@@ -935,6 +935,7 @@ class PeerOffer(
     val label: P2pChannelLabel = P2pChannelLabel.DATA,
     timeoutMs: Long = P2PConstants.OPEN_TIMEOUT_MS,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val trace: RdDesktopTrace.Punch? = null,
     private val sendMessage: (P2pMessage) -> Unit,
 ) {
     val id: String = randomAttemptId()
@@ -987,6 +988,7 @@ class PeerOffer(
                 val immediatePc: PeerConnection? = synchronized(lock) {
                     if (settled || remoteCandidateCount >= P2PConstants.MAX_CANDIDATES) return@synchronized null
                     remoteCandidateCount += 1
+                    trace?.candidate(message.candidate, local = false)
                     val item = PeerIceCandidate(candidate = message.candidate, sdpMid = message.mid)
                     if (remoteSet && pc != null) {
                         pc
@@ -1001,7 +1003,7 @@ class PeerOffer(
                     }
                 }
             }
-            is P2pMessage.Close -> fail(peerReason(message.reason ?: P2pFailureReason.CLOSED), notifyPeer = false)
+            is P2pMessage.Close -> fail(peerReason(message.reason ?: P2pFailureReason.CLOSED), notifyPeer = false, fromHost = true)
             is P2pMessage.Offer -> Unit
         }
     }
@@ -1267,6 +1269,7 @@ class PeerOffer(
         val queued: List<P2pMessage>? = synchronized(lock) {
             if (settled || offerSent) return@synchronized null
             offerSent = true
+            trace?.offered()
             val list = queuedLocalCandidates.toList()
             queuedLocalCandidates.clear()
             list
@@ -1291,6 +1294,7 @@ class PeerOffer(
         val sendNow = synchronized(lock) {
             if (settled || localCandidateCount >= P2PConstants.MAX_CANDIDATES) return@synchronized false
             localCandidateCount += 1
+            trace?.candidate(line, local = true)
             localCandidates.add(line)
             if (offerSent) {
                 true
@@ -1319,6 +1323,7 @@ class PeerOffer(
         val pending = synchronized(lock) {
             if (settled) return@synchronized emptyList<PeerIceCandidate>()
             remoteSet = true
+            trace?.answered()
             val list = pendingRemoteCandidates.toList()
             pendingRemoteCandidates.clear()
             list
@@ -1372,7 +1377,7 @@ class PeerOffer(
         }
     }
 
-    private fun fail(reason: P2pFailureReason, notifyPeer: Boolean) {
+    private fun fail(reason: P2pFailureReason, notifyPeer: Boolean, fromHost: Boolean = false) {
         val error = P2pPunchException(reason = reason)
         val teardown = synchronized(lock) {
             if (settled) return@synchronized null
@@ -1381,6 +1386,7 @@ class PeerOffer(
             val ch = initialChannel
             val timer = timerJob
             timerJob = null
+            if (fromHost) trace?.hostClosed()
             val shouldNotify = notifyPeer && offerSent
             Teardown(currentPc, ch, timer, shouldNotify)
         } ?: return

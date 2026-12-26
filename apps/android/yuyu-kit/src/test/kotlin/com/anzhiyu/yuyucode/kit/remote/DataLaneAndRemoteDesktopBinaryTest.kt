@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -836,6 +837,108 @@ class DataLaneAndRemoteDesktopBinaryTest {
     }
 
     @Test
+    fun `a downgrade before video times out binds the next candidate even on an old host`(): Unit = runBlocking {
+        for (modern in listOf(false, true)) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val session = RemoteDesktopBinarySession("rd_start", readsReplaces = modern)
+            val params = RemoteDesktopBinaryOpenParams(takeOver = true)
+            val requests = Channel<MuxIncomingRequest>(Channel.UNLIMITED)
+            val first = createInMemoryDataLaneHarness(scope) { requests.trySend(it) }
+            val second = createInMemoryDataLaneHarness(scope) { requests.trySend(it) }
+            try {
+                withTimeout(5_000L) {
+                    val pending = async { session.openPair(first.lane, params, owns = true, dialing = true) }
+                    val control = requests.receive().accept()
+                    val video = requests.receive()
+                    assertEquals(RemoteDesktopBinaryConstants.VIDEO_CHANNEL, (video.target as LaneTarget.Plugin).channel)
+                    session.send(RemoteDesktopViewerToHostControl.SessionSetMode(RemoteDesktopMode.CONTROL))
+                    val command = RemoteDesktopControlDecoder()
+                    for (event in control.events) {
+                        if (event !is MuxStreamEvent.Data) continue
+                        val message = command.push(event.data).firstOrNull() ?: continue
+                        assertEquals("session.setMode", message.str("type"))
+                        break
+                    }
+                    control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+                        "type" to "mode.changed", "viewerId" to session.viewerId, "mode" to "view",
+                    )))
+                    val update = session.events.receive() as RemoteDesktopBinaryInbound.Control
+                    assertEquals(RemoteDesktopMode.VIEW, (update.message as RemoteDesktopHostToViewerControl.ModeChanged).mode)
+                    assertEquals(RemoteDesktopMode.VIEW, session.pendingMode)
+                    video.reject(HostRpcException("timeout", "Video timed out"))
+                    assertFalse(pending.await())
+                    val next = async { session.openPair(second.lane, params, owns = true, dialing = true) }
+                    val request = requests.receive()
+                    val meta = checkNotNull(request.meta)
+                    assertEquals("view", meta.str("mode"))
+                    assertFalse("takeOver" in meta)
+                    assertEquals(modern, "replaces" in meta)
+                    request.accept()
+                    requests.receive().accept()
+                    assertTrue(next.await())
+                    assertEquals(RemoteDesktopBinaryInbound.Phase.LIVE,
+                        (session.events.receive() as RemoteDesktopBinaryInbound.PhaseChanged).phase)
+                }
+            } finally {
+                session.close()
+                first.close()
+                second.close()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun `an owner close while video is pending ends this dial immediately`(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val requests = Channel<MuxIncomingRequest>(Channel.UNLIMITED)
+        val harness = createInMemoryDataLaneHarness(scope) { requests.trySend(it) }
+        val session = RemoteDesktopBinarySession.attach(harness.lane)
+        try {
+            withTimeout(5_000L) {
+                val control = requests.receive().accept()
+                requests.receive() // Leave video unacknowledged.
+                control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+                    "type" to "session.closed", "viewerId" to session.viewerId, "reason" to "rd_owner_disconnected",
+                )))
+                val close = session.events.receive() as RemoteDesktopBinaryInbound.Control
+                assertEquals("rd_owner_disconnected", (close.message as RemoteDesktopHostToViewerControl.SessionClosed).reason)
+                assertEquals("rd_owner_disconnected", session.closeReason)
+                assertTrue(session.events.receiveCatching().isClosed)
+            }
+        } finally {
+            session.close()
+            harness.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `a control cancellation alone ends a pending video open with the host reason`(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val requests = Channel<MuxIncomingRequest>(Channel.UNLIMITED)
+        val harness = createInMemoryDataLaneHarness(scope) { requests.trySend(it) }
+        val session = RemoteDesktopBinarySession.attach(harness.lane)
+        try {
+            withTimeout(5_000L) {
+                val control = requests.receive().accept()
+                requests.receive() // No video reply and no session.closed.
+                control.cancel(HostRpcException("unavailable", "Closed: host_disconnected"))
+                val close = session.events.receive() as RemoteDesktopBinaryInbound.Closed
+                assertEquals("host_disconnected", close.reason)
+                assertFalse(close.transportDropped)
+                assertTrue(session.events.receiveCatching().isClosed)
+                assertEquals(close.reason, session.closeReason)
+                assertFalse(harness.lane.isClosed)
+            }
+        } finally {
+            session.close()
+            harness.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `readVideoLoop emits Closed and tears down session when rd-video closes independently`() = runBlocking {
         val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val controlStreamDeferred = CompletableDeferred<MuxStream>()
@@ -1119,7 +1222,7 @@ private suspend fun assertSettles(message: String, settled: () -> Boolean) {
     assertTrue(done == true, message)
 }
 
-private class InMemoryDataLaneHarness(
+internal class InMemoryDataLaneHarness(
     val lane: ClientDataLane,
     val hostMux: StreamMux,
     private val closeFn: () -> Unit,
@@ -1127,7 +1230,7 @@ private class InMemoryDataLaneHarness(
     fun close() = closeFn()
 }
 
-private suspend fun createInMemoryDataLaneHarness(
+internal suspend fun createInMemoryDataLaneHarness(
     scope: CoroutineScope,
     routeKind: DataLaneRouteKind = DataLaneRouteKind.P2P,
     onIncoming: (MuxIncomingRequest) -> Unit,
