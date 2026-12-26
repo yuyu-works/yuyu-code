@@ -20471,7 +20471,13 @@ export class SessionManager {
 
   private runOpening(live: Live): Promise<void> {
     if (live.opening) return live.opening
-    const run = this.reconnect(live)
+    const opening =
+      (live.thread.order.length > 0 || live.partial) &&
+      live.record.acpSessionId !== '' &&
+      isTakeoverCarry(live.record.carry)
+        ? this.attachTakeoverWithoutReplay(live)
+        : this.reconnect(live)
+    const run = opening
       .catch((error: unknown) => {
         // reconnect() normally moves the session to failed or auth_required; guard any unhandled throw.
         if (live.thread.session.status === 'starting' && this.live.get(live.id) === live) {
@@ -20484,6 +20490,40 @@ export class SessionManager {
       })
     live.opening = run
     return run
+  }
+
+  /**
+   * Attaches a takeover session whose thread already holds turns from other agents without
+   * running a full replay that would reset the thread and erase those intervening turns.
+   */
+  private async attachTakeoverWithoutReplay(live: Live): Promise<void> {
+    const expectedAgentId = live.record.agentId
+    const expectedGeneration = live.handoffGeneration ?? 0
+    const sameLive = (): boolean =>
+      !live.closing &&
+      !live.removing &&
+      this.live.get(live.id) === live &&
+      live.record.agentId === expectedAgentId &&
+      (live.handoffGeneration ?? 0) === expectedGeneration
+    this.update(live, { status: 'starting', error: null })
+    this.touch(live.id)
+    try {
+      await this.connect(live)
+    } catch (error) {
+      if (sameLive()) {
+        this.failStart(live, error, {
+          action: live.record.acpSessionId === '' ? 'create' : 'resume',
+        })
+      }
+      return
+    }
+    if (!sameLive()) return
+    live.failure = null
+    live.errorSeen = true
+    this.clearUnseenError(live.id, live.record, false)
+    this.update(live, { status: 'ready', error: null })
+    this.touch(live.id)
+    this.checkpoint(live)
   }
 
   /**
@@ -25159,7 +25199,11 @@ export class SessionManager {
         if (options?.signal?.aborted) throw error
         const moved = this.movedResume(live, error)
         const missingOmpModel = isOmp && !moved ? parseOmpModelRestoreError(error) : null
-        if (activeCarry && (!moved || moved === 'missing')) {
+        if (
+          activeCarry &&
+          (!moved || moved === 'missing') &&
+          resumeFailure(record.agentId, record.acpSessionId, error) !== 'temporary'
+        ) {
           // The session it had is gone, so it starts over with the whole conversation.
           const renewed = await this.renewFailedCarry(
             live,
@@ -28648,6 +28692,15 @@ export class SessionManager {
         await pendingNote.catch(() => {})
         assertOwned()
       }
+      if (
+        !isRoleHandoff &&
+        record.acpSessionId !== '' &&
+        record.outsideTail === undefined &&
+        this.usesTailBaseline(harnessOf(from))
+      ) {
+        await this.writtenOutside(record)
+        assertOwned()
+      }
       // Ensure any prior agent's MCP grant is revoked even when the session was already released,
       // and re-arm the Antigravity MCP-blocked warning for the incoming agent.
       this.deps.mcp?.detached(live.id)
@@ -28722,11 +28775,14 @@ export class SessionManager {
       const defaultProvider = skipEarlier
         ? null
         : this.resolveInitialProvider(agentId, undefined).provider
+      const legacyOfficialMatch =
+        provider === undefined && defaultProvider === null && nextProvider === null
       // Same-agent provider handoffs and role handoffs always start a fresh native session.
       // An earlier native session may only resume when it ran under the same provider and
-      // protocol; legacy entries without a recorded provider resume only when the target matches
-      // the agent's default. One its process still has open would go on there with MCP servers
-      // that ended as it was left.
+      // protocol; legacy entries without a recorded provider resume only for an implicit switch
+      // when both default and target are official sign-in. ZCode locks a thread to its initial
+      // model, so a model change starts fresh. One its process still has open would go on there
+      // with MCP servers that ended as it was left.
       const open = this.deps.agents.runtime(agentId)?.connection.keptOpen
       const candidate = skipEarlier
         ? undefined
@@ -28735,12 +28791,18 @@ export class SessionManager {
               item.agentId === agentId &&
               item.acpSessionId !== '' &&
               !open?.has(item.acpSessionId) &&
-              sameEarlierProvider(
-                this.deps.agentProviders,
-                agentId,
-                item.provider === undefined ? defaultProvider : item.provider,
-                nextProvider,
-              ),
+              !(
+                harnessOf(agentId) === 'zcode' &&
+                (item.provider?.model ?? null) !== (nextProvider?.model ?? null)
+              ) &&
+              (item.provider === undefined
+                ? legacyOfficialMatch
+                : sameEarlierProvider(
+                    this.deps.agentProviders,
+                    agentId,
+                    item.provider,
+                    nextProvider,
+                  )),
           )
       let back = candidate
       if (back) {
@@ -29012,8 +29074,8 @@ export class SessionManager {
     if (!tail) return item.outsideTail === undefined
     if (!tail.outside) return true
     if (this.usesTailBaseline(harnessOf(item.agentId))) {
-      if (item.outsideTail !== undefined) return tail.uuid === item.outsideTail
-      return !(tail.updatedAt !== undefined && tail.updatedAt > record.updatedAt)
+      if (item.outsideTail === undefined) return false
+      return tail.uuid === item.outsideTail
     }
     return tail.uuid === item.outsideTail
   }

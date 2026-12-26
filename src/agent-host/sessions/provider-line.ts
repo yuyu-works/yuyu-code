@@ -77,13 +77,12 @@ export function providerLine(
   }
 }
 
-/** Resolves the effective upstream protocol of a provider selection for earlier-session matching. */
-function providerProtocolOf(
+/** Resolves the current upstream protocol of a target provider from live settings. */
+function targetProtocolOf(
   providers: Providers | undefined,
   agentId: AgentId,
   view: SessionProviderView,
 ): ProviderProtocol | null {
-  if (view.protocol) return view.protocol
   const libraryProvider = providers?.library?.getProviderSync?.(view.providerId)
   if (!libraryProvider) return null
   const binding = providers
@@ -113,8 +112,9 @@ export function sameEarlierProvider(
   if (recorded === null && target === null) return true
   if (recorded === null || target === null) return false
   if (recorded.providerId !== target.providerId) return false
-  return (
-    providerProtocolOf(providers, agentId, recorded) ===
-    providerProtocolOf(providers, agentId, target)
-  )
+  const recordedProtocol = recorded.protocol ?? null
+  if (recordedProtocol === null) return false
+  const targetProtocol = targetProtocolOf(providers, agentId, target)
+  if (targetProtocol === null) return false
+  return recordedProtocol === targetProtocol
 }
