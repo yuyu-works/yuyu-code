@@ -328,9 +328,9 @@ class RemoteChannel private constructor(
         val handshakeHash: ByteArray,
     ) {
         // A trial may leave a multi-frame answer in progress when hello takes over.
-        val channel by lazy { NoiseChannel(ciphers) }
+        val channel by lazy { NoiseChannel(ciphers, handshakeMs = rttMs.toDouble()) }
 
-        fun trial(path: PathRef) = TrialPath(path, rttMs.toDouble(), channel, transport as HandoffTransport)
+        fun trial(path: PathRef) = TrialPath(path, channel, transport as HandoffTransport)
     }
 
     private data class Candidate(
@@ -3606,8 +3606,7 @@ class RemoteChannel private constructor(
                 if (!prep.mayTry || trial.skipped || isInUseLocked()) null else {
                     val candidates = opened.map { it.trial(makePathRef(it.reach)) }.toMutableList()
                     prep.keptStandby?.takeIf { it === standby && it.isStanding }?.let {
-                        val path = makePathRef(it.reach)
-                        candidates.add(it.trial(path, times.least(path.key) ?: 0.0))
+                        candidates.add(it.trial(makePathRef(it.reach)))
                     }
                     Triple(makePathRef(prep.currentReach), candidates, pings?.countMore())
                 }

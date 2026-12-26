@@ -61,7 +61,6 @@ internal class PaddedPings(private val send: (JsonObject) -> Boolean) {
 /** A standby already has a reader. A fresh connection lends its reader to the trial until hello. */
 internal class TrialPath(
     val path: PathRef,
-    val handshakeMs: Double,
     val channel: NoiseChannel,
     private val transport: HandoffTransport? = null,
     val pings: PaddedPings = PaddedPings { ping ->
@@ -189,7 +188,7 @@ internal class PathTrial(
 
     private suspend fun tryPath(path: TrialPath) = path.listen { replies ->
         val key = path.path.key
-        var rtt = synchronized(lock) { times.least(key) ?: path.handshakeMs }
+        var rtt = synchronized(lock) { times.least(key) ?: path.channel.handshakeMs }
         val before = path.channel.received
         val start = nowMs()
         for (pad in TRIAL_PADS) {
@@ -215,7 +214,7 @@ internal class PathTrial(
     }
 
     private suspend fun timePath(path: TrialPath, burst: (() -> Double)?) = path.listen { replies ->
-        val took = arrayListOf(path.handshakeMs)
+        val took = arrayListOf(path.channel.handshakeMs)
         val sent = ArrayDeque<Long>()
         var left = TIMED_PINGS
         var behind = 0
@@ -246,7 +245,8 @@ internal class PathTrial(
                         if (held(ms)) behind = sent.size
                         took.add(ms)
                     }
-                    val heldCount = took.count(::held)
+                    val limit = roundTrips(took).usual + PathTimes.HELD_UP_MS
+                    val heldCount = took.count { it > limit }
                     val enough = took.size >= PathTimes.WAITS_LEAST && (heldCount == 0 || heldCount >= PathTimes.HELD_UP_SURE)
                     if (enough || (left == 0 && sent.isEmpty())) return@withTimeoutOrNull true
                 }

@@ -219,8 +219,7 @@ class AsideConnection(
     private data class Ping(val at: Long, val from: Long)
     private val sent = ArrayDeque<Ping>()
 
-    internal fun trial(path: PathRef, handshakeMs: Double): TrialPath =
-        TrialPath(path, handshakeMs, channel, pings = pings)
+    internal fun trial(path: PathRef) = TrialPath(path, channel, pings = pings)
 
     private var standing: Boolean = false
     @Volatile private var done: Boolean = false

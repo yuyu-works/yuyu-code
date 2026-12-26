@@ -30,6 +30,8 @@ class NoiseChannel(
     private val rekeyBytes: Long = DEFAULT_REKEY_BYTES,
     private val rekeyIntervalMs: Long = DEFAULT_REKEY_INTERVAL_MS,
     private val nowMs: () -> Long = System::currentTimeMillis,
+    /** The first round trip on this connection, still available when it stands by. */
+    internal val handshakeMs: Double = 0.0,
 ) {
     /** 通道上承载的应用层消息。 */
     sealed class Message {
