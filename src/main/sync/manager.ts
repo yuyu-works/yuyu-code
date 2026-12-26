@@ -3833,7 +3833,7 @@ export class ConfigSyncManager {
       const isTaken =
         known &&
         !known.gated &&
-        (!known.pendingApply || waitingForDownload(known, now)) &&
+        (!known.pendingApply || (round.automatic && waitingForDownload(known, now))) &&
         !known.reread
       if (isTaken && isSameRevision(known, meta)) {
         const needsSecret =
@@ -4306,7 +4306,7 @@ export class ConfigSyncManager {
       ) {
         continue
       }
-      if (inBatch.has(key) || waitingForDownload(entry, round.now)) continue
+      if (inBatch.has(key) || (round.automatic && waitingForDownload(entry, round.now))) continue
       if (!this.isItemEnabled(domain, itemId, value)) continue
       if (local.gaps.has(domain, itemId)) continue
       if (this.hasUnresolvedConflict(domain, itemId, round.state)) continue
