@@ -752,7 +752,7 @@ import {
   writeOfflineShares,
 } from './OfflineShareStore';
 import { boxIsEmpty, boxIsUnedited, canHold, ComposerDrafts, withRefs } from './ComposerDrafts';
-import type { DraftOptions, DraftStorage, HeldMessage, SessionDraft } from './ComposerDrafts';
+import type { DraftOptions, DraftShare, DraftStorage, HeldMessage, SessionDraft } from './ComposerDrafts';
 import type { RoleEdit } from './RoleEditor';
 import { afterFailure, cannotCheck, confirmSend, mayHaveArrived, nextSend, SendOnce, sentMessage, withOtherOptions } from './PendingSend';
 import type { PendingSend } from './PendingSend';
@@ -5429,26 +5429,24 @@ export class AppStore implements BotGrantLabelStore {
   }
 
   /** Adds to a session's draft; resolves once that is stored. The files are with its computer already. */
-  async addToSessionDraft(fullSessionId: string, text: string, files: AttachmentRecord[] = []): Promise<void> {
+  async addToSessionDraft(fullSessionId: string, text: string, files: AttachmentRecord[] = []): Promise<boolean> {
     if (files.length > 0) {
       const box = this.attachmentBox(fullSessionId, fullSessionId.split('/')[0]);
       for (let i = 0; i < files.length; i++) box.addRecord(files[i]);
     }
     this.setDraft(fullSessionId, joinDraftText(this.loadDraft(fullSessionId).text, text));
-    await this.persistDraft(fullSessionId);
+    return this.persistDraft(fullSessionId);
   }
 
   /** Adds to the draft of a Bot's default chat, also when that chat has not begun. */
-  async addToBotDraft(hostId: string, botId: string, text: string, files: AttachmentRecord[] = []): Promise<void> {
+  async addToBotDraft(hostId: string, botId: string, text: string, files: AttachmentRecord[] = []): Promise<boolean> {
     const sessionId = this.botDefaultSessionId(hostId, botId);
-    if (sessionId.length > 0) {
-      await this.addToSessionDraft(`${hostId}/${sessionId}`, text, files);
-      return;
-    }
-    const before = this.botFirstDraft(hostId, botId);
-    this.setBotFirstDraft(
-      hostId, botId, joinDraftText(before?.text ?? '', text), (before?.attachments ?? []).concat(files));
-    await this.persistDraft(this.botFirstDraftId(hostId, botId));
+    if (sessionId.length > 0) return this.addToSessionDraft(`${hostId}/${sessionId}`, text, files);
+    const id = this.botFirstDraftId(hostId, botId);
+    const before = this.loadDraft(id);
+    this.changeDraft(id, { text: joinDraftText(before.text, text),
+      attachments: (before.attachments ?? []).concat(files), attachmentHost: hostId });
+    return this.persistDraft(id);
   }
 
   /** Asks a Bot to change what it made: a prompt in its draft, once however often the user taps. */
@@ -5473,15 +5471,27 @@ export class AppStore implements BotGrantLabelStore {
     return chat?.sessionId ?? bot?.mainSessionId ?? '';
   }
 
+  private shareDraftId(hostId: string, botId: string, fullSessionId: string): string {
+    if (!botId) return fullSessionId;
+    const session = this.botDefaultSessionId(hostId, botId);
+    return session ? `${hostId}/${session}` : this.botFirstDraftId(hostId, botId);
+  }
+
+  private importedFileIds(draft: SessionDraft, shareId: string): string[] {
+    const previous = draft.importedShares?.find((item: DraftShare): boolean => item.id === shareId);
+    return previous?.fileIds.map((id: string): string =>
+      draft.attachments?.some((file: AttachmentRecord): boolean => file.id === id) ? id : '') ?? [];
+  }
+
   /** Whether shared files can go into the draft of a Bot, or of a session when `botId` is empty. */
-  sharedDraftStateFor(hostId: string, botId: string, fullSessionId: string, fileCount: number): SharedDraftState {
-    const botSessionId = botId.length > 0 ? this.botDefaultSessionId(hostId, botId) : '';
-    const draftId = botId.length === 0
-      ? fullSessionId
-      : (botSessionId.length > 0 ? `${hostId}/${botSessionId}` : this.botFirstDraftId(hostId, botId));
-    const held = this.attachmentDrafts.get(draftId)?.items.length ?? this.loadDraft(draftId).attachments?.length ?? 0;
+  sharedDraftStateFor(hostId: string, botId: string, fullSessionId: string, fileCount: number,
+    shareId: string = ''): SharedDraftState {
+    const draftId = this.shareDraftId(hostId, botId, fullSessionId);
+    const draft = this.loadDraft(draftId);
+    const held = this.attachmentDrafts.get(draftId)?.items.length ?? draft.attachments?.length ?? 0;
+    const reused = this.importedFileIds(draft, shareId).filter((id: string): boolean => !!id).length;
     return sharedDraftState(
-      this.hostSignal(this.hostById(hostId)), this.canUpload(hostId), fileCount, ATTACHMENT_COUNT - held);
+      this.hostSignal(this.hostById(hostId)), this.canUpload(hostId), fileCount - reused, ATTACHMENT_COUNT - held);
   }
 
   /** Built on first use from the observed store, so that what it reports reaches the screen. */
@@ -5526,6 +5536,7 @@ export class AppStore implements BotGrantLabelStore {
 
   /** Why shared content could not be put where the user wanted it. */
   shareErrorText(error: Error, target: string, hostId: string): string {
+    if (error.message === 'share_draft_write') return this.shareCopy().shareNotStored;
     if (error instanceof SharedFileError) return this.shareCopy().shareFileMissing;
     if (error instanceof HostCallError && error.code === 'unsupported') return this.shareCopy().shareUploadUnsupported;
     return botActionErrorWords(
@@ -5752,11 +5763,36 @@ export class AppStore implements BotGrantLabelStore {
     fileUris: ReadonlyArray<string>,
     fileNames: ReadonlyArray<string>,
     fileKinds: ReadonlyArray<SharedItemKind>,
+    shareId: string = '',
   ): Promise<void> {
+    const id = this.shareDraftId(hostId, botId, fullSessionId);
+    const ids = this.importedFileIds(this.loadDraft(id), shareId);
+    const missing: number[] = [];
+    for (let i = 0; i < fileUris.length; i++) if (!ids[i]) missing.push(i);
     const files = await finishInBackground((): Promise<AttachmentRecord[]> =>
-      this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds));
-    if (botId.length > 0) await this.addToBotDraft(hostId, botId, promptText, files);
-    else await this.addToSessionDraft(fullSessionId, promptText, files);
+      this.uploadSharedFiles(hostId, missing.map((i: number): string => fileUris[i]),
+        missing.map((i: number): string => fileNames[i]), missing.map((i: number): SharedItemKind => fileKinds[i])));
+    const draft = this.loadDraft(id);
+    const held = this.attachmentDrafts.get(id)?.items.length ?? draft.attachments?.length ?? 0;
+    if (id !== this.shareDraftId(hostId, botId, fullSessionId) || held + files.length > ATTACHMENT_COUNT ||
+      JSON.stringify(this.importedFileIds(draft, shareId)) !== JSON.stringify(ids)) {
+      for (const file of files) this.discardAttachment(hostId, file.id);
+      throw new Error('share_draft_write');
+    }
+    if (shareId) {
+      const previous = draft.importedShares ?? [];
+      if (previous.some((item: DraftShare): boolean => item.id === shareId) && draft.text.includes(promptText)) {
+        promptText = '';
+      }
+      for (let i = 0; i < files.length; i++) ids[missing[i]] = files[i].id;
+      const imports = previous.filter((item: DraftShare): boolean => item.id !== shareId &&
+        pendingShares().some((s: PendingSystemShare): boolean => s.payload.id === item.id));
+      imports.push({ id: shareId, fileIds: ids });
+      this.drafts.replace(id, withSessionChanges(draft, { importedShares: imports }));
+    }
+    const saved = botId.length > 0 ? await this.addToBotDraft(hostId, botId, promptText, files) :
+      await this.addToSessionDraft(fullSessionId, promptText, files);
+    if (!saved) throw new Error('share_draft_write');
   }
 
   private upsertBotRequests(hostId: string, updated: BotRequest[]): void {

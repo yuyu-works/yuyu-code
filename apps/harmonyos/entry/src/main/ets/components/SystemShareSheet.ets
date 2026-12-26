@@ -245,10 +245,10 @@ export struct SystemShareSheet {
       ? this.store.sharedSessionState(this.shownPayloadId, this.selectedHostId, files) : 'ready';
     if (this.hasPersonalAgentMode()) {
       const bot = this.selectedBot();
-      return bot === undefined ? 'ready' : this.store.sharedDraftStateFor(bot.hostId, bot.id, '', files);
+      return bot === undefined ? 'ready' : this.store.sharedDraftStateFor(bot.hostId, bot.id, '', files, this.shownPayloadId);
     }
     const session = this.selectedSession();
-    return session === undefined ? 'ready' : this.store.sharedDraftStateFor(session.hostId, '', session.id, files);
+    return session === undefined ? 'ready' : this.store.sharedDraftStateFor(session.hostId, '', session.id, files, this.shownPayloadId);
   }
 
   /** Why the files cannot go into the draft now; empty when they can. */
@@ -438,6 +438,7 @@ export struct SystemShareSheet {
         this.fileUrisOf(p),
         this.fileNamesOf(p),
         this.fileKindsOf(p),
+        p.id,
       );
       this.store.showToast(this.copy().shareSavedDraftToast.replace('{name}', targetName));
       this.onClose('drafted', p.id);

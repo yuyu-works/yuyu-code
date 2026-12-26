@@ -149,6 +149,31 @@ function sharing(mac, payload) {
 
 const { sharePrimaryHandToIt: HAND, shareSecondaryDraft: DRAFT, shareCancel: CANCEL } = copy;
 
+test('a failed draft write keeps the share open and retries without repeating text or uploads', async () => {
+  for (const bots of [[], [ASSISTANT], [WRITER]]) {
+    const mac = paired({ bots, personal: bots[0]?.id ?? null });
+    mac.store.sessions = [{ id: 'h1/s-1', hostId: 'h1', hostName: 'Mac', title: 'Draft', updatedAt: 1, origin: 'user' }];
+    const { page, ends } = sharing(mac, shared([note, ...pdfs(20)]));
+    const id = bots[0] === WRITER ? 'h1/bot:bot-writer' : 'h1/s-1';
+    mac.store.setDraft(id, 'Before');
+    const writes = [];
+    mac.store.draftStorage.write = async (key, data) => {
+      writes.push(JSON.parse(data));
+      if (writes.length === 1) throw new Error('Disk full');
+    };
+    await press(page, DRAFT);
+    assert.deepEqual(ends, []);
+    assert.equal(page.submitError, copy.shareNotStored);
+    assert.equal(writes.length, 1);
+    await press(page, DRAFT);
+    assert.equal(ends[0], 'drafted');
+    assert.equal(writes.length, 2);
+    assert.equal(writes[1].text, 'Before\n\nQuote for Li');
+    assert.equal(writes[1].attachments.length, 20);
+    assert.equal(mac.asked.filter(([method]) => method === 'attachments.add').length, 20);
+  }
+});
+
 test('a share goes to the assistant while its computer is there', async () => {
   const mac = paired();
   const { page, ends } = sharing(mac, shared([note, ...pdfs(1)]));

@@ -41,7 +41,14 @@ export interface DraftOptions {
   summarize?: boolean;
 }
 
+export interface DraftShare {
+  id: string;
+  fileIds: string[];
+}
+
 export interface SessionDraft {
+  /** A write may succeed even when its flush fails. Match retries by inbox item. */
+  importedShares?: DraftShare[];
   text: string;
   held: HeldMessage[];
   attachments?: AttachmentRecord[];
@@ -198,6 +205,9 @@ export function decodeDraft(encoded: string): SessionDraft {
   const value = JSON.parse(encoded) as SessionDraft;
   if (!isObject(value) || typeof value.text !== 'string' || !Array.isArray(value.held) ||
     !validRecords(value.attachments) ||
+    (value.importedShares !== undefined && (!Array.isArray(value.importedShares) ||
+      value.importedShares.some((share: DraftShare): boolean => !isObject(share) || typeof share.id !== 'string' ||
+        !Array.isArray(share.fileIds) || share.fileIds.some((id: string): boolean => typeof id !== 'string')))) ||
     (value.sharedFileIds !== undefined && (!Array.isArray(value.sharedFileIds) ||
       value.sharedFileIds.some((id: string): boolean => typeof id !== 'string'))) ||
     (value.attachmentHost !== undefined && typeof value.attachmentHost !== 'string') ||
