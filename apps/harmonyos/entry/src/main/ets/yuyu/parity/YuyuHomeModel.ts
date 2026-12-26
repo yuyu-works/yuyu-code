@@ -1,6 +1,7 @@
 import {
   allBotChats, hasOpenTurn, isBotDefaultChat, isBotChatDefaultCandidate, resumeCommandOf, buildHomeGroups, buildHomeProjectsSnapshot, homeHostFoldKey, homeNodeTitle,
-  homeNodeUnseen, homeProjectFoldKey, homeTreeProjectMeta, orderProjectTreeNodes, resolveHomeTreeOpenStates,
+  homeNodeUnseen, homeProjectFoldKey, homeTreeProjectMeta, orderBotsWithPersonalFirst, orderHomeBots,
+  orderProjectTreeNodes, resolveHomeTreeOpenStates,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type {
   BotChannelView, BotChat, BotView, HomeChild, HomeNode, HomeTreeProjectMeta, HomeProjectLayout, HomeProjectRowModel, HomeProjectSort,
@@ -46,7 +47,11 @@ export interface HomeInput {
   noProjectByHost?: Record<string, NoProject>;
   // AppStore.bots has already passed through BotChatsOrder at the transport boundary.
   bots: BotView[];
+  homeBotOrder?: string;
+  keptBotOrders?: Map<string, string[]>;
   botSessions?: SessionSummary[];
+  // Localized request labels or current activity, keyed by the full session ID.
+  detailBySession?: Record<string, string>;
   visibilityBySession?: Record<string, HomeWorkVisibility>;
   shownBotIds?: string[];
   channels?: BotChannelView[];
@@ -337,6 +342,30 @@ export function homeView(input: HomeInput): HomeView {
   const sections: HomeSection[] = [];
   const pinned: HomeBlock[] = [];
   const bots: HomeBlock[] = [];
+  const byHost = new Map<string, HomeBlock[]>();
+  if (input.showBots !== false) {
+    const hosts = new Map<string, HostSummary>();
+    const supported = new Set<string>();
+    const personal = new Map<string, string | null>();
+    for (const host of input.hosts) {
+      hosts.set(host.id, host);
+      if (host.personalAgentSupported) supported.add(host.id);
+    }
+    for (const read of input.readings) personal.set(read.hostId, read.personalBotId ?? null);
+    const ordered = orderHomeBots(input.bots, input.homeBotOrder ?? '', input.keptBotOrders);
+    // Group a copy for the computer layout. The flat list keeps the user's mixed order.
+    for (const bot of orderBotsWithPersonalFirst(ordered, personal, supported)) {
+      const host = hosts.get(bot.hostId);
+      const read = input.readings.find((it: HomeReading): boolean => it.hostId === bot.hostId);
+      if (!host || read?.missing?.includes('bots.list')) continue;
+      const block = botBlock(host, read, bot, byId, input.channels ?? [],
+        work.unplaced.get(host.id + '/' + bot.id) ?? []);
+      bots.push(block);
+      const own = byHost.get(host.id) ?? [];
+      own.push(block);
+      byHost.set(host.id, own);
+    }
+  }
   const projects = new Map<string, HomeBlock>();
   let hiddenTotal = 0;
   const defaults = resolveHomeTreeOpenStates(snap.allDisplayedItems.map((row: HomeProjectRowModel): HomeTreeProjectMeta =>
@@ -344,16 +373,7 @@ export function homeView(input: HomeInput): HomeView {
   for (const group of snap.groups) {
     const host = group.host;
     const reading = input.readings.find((read: HomeReading): boolean => read.hostId === host.id);
-    const blocks: HomeBlock[] = [];
-    if (input.showBots !== false && !reading?.missing?.includes('bots.list')) {
-      for (const bot of input.bots) {
-        if (bot.hostId !== host.id) continue;
-        const block = botBlock(host, reading, bot, byId, input.channels ?? [],
-          work.unplaced.get(host.id + '/' + bot.id) ?? []);
-        blocks.push(block);
-        bots.push(block);
-      }
-    }
+    const blocks = byHost.get(host.id) ?? [];
     const prefs = input.noProjectByHost?.[host.id];
     let hidden = 0;
     const pinnedNodes: HomeNode[] = [];
@@ -569,15 +589,19 @@ export function homeTarget(block: HomeBlock, line?: HomeLine): HomeTarget {
     chatId: line?.chat?.id, sessionId: line?.session?.id, taskId: line?.node?.task?.id };
 }
 
+function supportsArchiveList(reading?: HomeReading): boolean {
+  return !reading?.missing?.includes('sessions.list') && !reading?.missing?.includes('sessions.archived');
+}
+
 export function hostActions(host: HostSummary, reading?: HomeReading): HomeAction[] {
   const actions: HomeAction[] = ['onlyHost', 'computerSettings', 'reorder', 'display'];
   if (!homeOnline(host)) actions.push('retry');
   if (!reading?.missing?.includes('bots.list')) {
     actions.push('bots');
     if (homeCan(host, reading, 'bots.create')) actions.push('newBot');
-    if (homeCan(host, reading, 'bots.archiveDone')) actions.push('idleBots');
+    if (homeCan(host, reading, 'bots.dismissIdle')) actions.push('idleBots');
   }
-  if (!reading?.missing?.includes('sessions.list')) actions.push('archived');
+  if (supportsArchiveList(reading)) actions.push('archived');
   return actions;
 }
 
@@ -593,9 +617,11 @@ export function blockActions(block: HomeBlock): HomeAction[] {
     }
     if (can('bots.setPaused')) actions.push(bot.paused ? 'resume' : 'pause');
     if (can('bots.update')) actions.push('botSettings');
-    if (can('bots.setOrder')) actions.push('reorder');
+    if (can('bots.setOrder') && !(block.host.personalAgentSupported && block.reading?.personalBotId === bot.id)) {
+      actions.push('reorder');
+    }
     if (can('bots.create')) actions.push('newBot');
-    if (can('bots.archiveDone')) actions.push('idleBots');
+    if (can('bots.dismissIdle')) actions.push('idleBots');
     actions.push('bots');
     return actions;
   }
@@ -604,17 +630,19 @@ export function blockActions(block: HomeBlock): HomeAction[] {
   if (can('sessions.create')) actions.push('newSession');
   if (block.project?.hasUnread && can('sessions.markUnread')) actions.push('allRead');
   if (project) {
-    if (can('projects.update')) actions.push(project.pinnedAt !== undefined ? 'unpinProject' : 'pinProject', 'editProject');
+    if (can('projects.pin')) actions.push(project.pinnedAt !== undefined ? 'unpinProject' : 'pinProject');
+    if (can('projects.update')) actions.push('editProject');
     if (can('projects.worktreeSettings')) actions.push('worktree');
     if (can('sessions.import')) actions.push('import');
     if (can('files.list')) actions.push('files');
     if (can('git.changes')) actions.push('changes');
     if (can('artifacts.list')) actions.push('artifacts');
     if (can('projects.move')) actions.push('reorder');
-    if (can('projects.update')) actions.push('archiveProject');
+    if (can('projects.archive')) actions.push('archiveProject');
     if (can('projects.remove')) actions.push('removeProject');
   }
-  actions.push('archived', 'display');
+  if (supportsArchiveList(block.reading)) actions.push('archived');
+  actions.push('display');
   return actions;
 }
 

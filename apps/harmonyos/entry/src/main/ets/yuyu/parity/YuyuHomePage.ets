@@ -111,7 +111,8 @@ export struct YuyuHomePage {
   onOpenChat: (hostId: string, botId: string, chatId: string) => void = () => {};
   onOpenProjectList: (hostId: string, path: string | null) => void = () => {};
   onOpenBotChats: (hostId: string, botId: string, tab: HomeTab) => void = () => {};
-  onOpenBotWork: (hostId: string, botId: string, path: string) => void = () => {};
+  // The project belongs to hostId. Only remote dispatch needs a separate Bot owner.
+  onOpenBotWork: (hostId: string, botId: string, path: string, homeHostId?: string) => void = () => {};
   onNewSession: (hostId: string, path: string | null) => void = () => {};
   onNewChat: (hostId: string, botId: string) => void = () => {};
   onRetry: (hostId: string) => void = () => {};
@@ -257,14 +258,15 @@ export struct YuyuHomePage {
     const w = homeWords(this.language);
     const s = line.session;
     const plan = s?.plan;
-    const active = plan?.current?.text ?? s?.attention ?? '';
+    const summary = s ? this.input.detailBySession?.[s.id] ?? '' : '';
+    const active = plan?.current?.text || summary;
     const progress = plan && plan.total > 0 ? plan.done + '/' + plan.total : '';
     const ago = relativeTimeText(line.updatedAt, this.language, this.nowMs);
     const pinned = block.kind === 'pinned' ? (s?.projectName || line.node?.task?.projectName || w.noProject) : '';
     const host = this.input.layout === 'flat' || (block.kind === 'pinned' && this.input.hosts.length > 1) ?
       block.host.name : '';
     const state = line.waiting ? (s?.needsYouReason ? sessionReasonText(s.needsYouReason, this.language) : w.approve) : line.running ? w.busy : line.failed ? w.error : s?.lastTurn ? w.done : '';
-    const detail = line.waiting ? s?.attention : line.failed ? s?.lastTurn?.error :
+    const detail = line.waiting ? summary : line.failed ? s?.lastTurn?.error :
       line.running ? [active, progress].filter((v: string): boolean => !!v).join(' · ') : ago;
     const title = line.title || (line.chat?.kind === 'main' ? w.main : w.chat);
     return {
@@ -454,7 +456,10 @@ export struct YuyuHomePage {
 
   private openLine(block: HomeBlock, line: HomeLine): void {
     if (line.batch && line.dispatchedBy && block.project?.project) {
-      this.onOpenBotWork(block.host.id, line.dispatchedBy.id, block.project.project.path);
+      const owner = line.dispatchedBy;
+      const path = block.project.project.path;
+      if (owner.hostId === block.host.id) this.onOpenBotWork(block.host.id, owner.id, path);
+      else this.onOpenBotWork(block.host.id, owner.id, path, owner.hostId);
       return;
     }
     if (line.bot && line.chat) this.onOpenChat(line.hostId, line.bot.id, line.chat.id);
