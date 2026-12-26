@@ -17,7 +17,7 @@ import {
   ListedRegion, localizedRegionName, MAX_FORWARDED_SIGNED_LISTS, normalizeHostRelayRoute,
   officialRelayUrls, parseRelayPreference, ownRelayEndpoint, OwnRelayEndpoint, parseHttpOrigin, parseRelayInfo,
   parseRelayOwnMessage, parseRelaySponsorsMessage, PathTimes, PREFERRED_REGIONS, ProSponsorPool, REGION_SIGNING_KEYS,
-  RelayAttempt, RelayCredentialCheck,
+  RelayAttempt, RelayCredentialCheck, availableRelays, parseRelayHistory, relayEvent, RelayEvent, RelayHistory, SavedRelayHistory,
   RelayEndpoint, RelayGroup, RelayMeasureRecord, RelayMeasureScheduler, RelayMeasureTarget, relayMeasureTargetKey, RelayOwnEndpoint,
   roundTrips, WAIT_WEIGHT, WAITS_LEAST, RelayPolicy, parseRegionCache, parseRelayRegionsMessage, parseSignedRegionList, rankedEndpoints,
   RankedEndpointsInput, REGIONS_FEATURE,
@@ -35,6 +35,7 @@ export const RELAY_REGION_STATE_KEY: string = 'kettu_relay_region_state';
 const PREFS_NAME: string = 'kettu-relay';
 const KEY_RELAY_ON: string = 'relayOn';
 const KEY_RD_HISTORY: string = 'rdHistory';
+const KEY_RELAY_REST: string = 'relayRest';
 const KEY_RD_APPROVAL: string = 'rdApproval';
 const KEY_OFFICIAL_ONLY: string = 'officialOnly';
 const KEY_PREFERRED: string = 'preferredRelay';
@@ -162,6 +163,7 @@ class RelayRegionStore {
   onStateChange: (() => void) | null = null;
   private filesDir: string = '';
   private prefs: preferences.Preferences | undefined;
+  private history: RelayHistory = {};
   private signed: SignedRegionList | null = null;
   private list: RegionList | null = null;
   private serial: number = -1;
@@ -300,6 +302,13 @@ class RelayRegionStore {
     } catch {
       this.prefs = undefined;
     }
+    try {
+      const saved = this.readString(KEY_RELAY_REST, '');
+      if (saved) this.history = parseRelayHistory(JSON.parse(saved), Date.now());
+    } catch {
+      // A damaged local history must not affect the signed lists or the user's choices.
+      this.history = {};
+    }
     this.loading = this.loadCache();
     this.publish();
     // The periodic check keeps the list fresh and re-times stale regions while foregrounded.
@@ -331,6 +340,20 @@ class RelayRegionStore {
     } catch {
       // A lost preference write only costs the change across a restart.
     }
+  }
+
+  private saveHistory(): void {
+    const saved: SavedRelayHistory = { version: 1, nodes: this.history };
+    this.writePref(KEY_RELAY_REST, JSON.stringify(saved));
+  }
+
+  /** Only a change in rest deadlines needs to refresh both sets of preferences. */
+  private recordRelay(event: RelayEvent): boolean {
+    const previous = this.history;
+    this.history = relayEvent(previous, RELAY_URL, event, Date.now());
+    this.saveHistory();
+    return Object.keys(previous).concat(Object.keys(this.history)).some((origin: string): boolean =>
+      (previous[origin]?.until ?? 0) !== (this.history[origin]?.until ?? 0));
   }
 
   private cachePath(): string {
@@ -1112,17 +1135,19 @@ class RelayRegionStore {
    * With an origin, records a drop/timeout/dial failure, updating 90s single-drop and
    * 15m repeated-failure cooldowns and notifying listeners when `relay.prefer` changes.
    */
-  failed(origin?: string): void {
+  failed(origin?: string, unexpected: boolean = true): void {
     if (origin !== undefined && origin.length > 0) {
       const normalized = this.normalizeOrigin(origin);
       const official = this.isOfficialOrigin(normalized) || this.isSponsorOrigin(normalized);
       const wasRepeated = official ? this.isRepeatedFailureCoolingDown(normalized) : false;
       const preferBefore = official ? JSON.stringify(this.preferredRegions()) : '';
+      const restChanged = official && unexpected && !this.isDrained(normalized) &&
+        this.recordRelay({ kind: 'dropped', url: normalized });
       this.failureTracker.failed(normalized);
       if (official) {
         const nowRepeated = this.isRepeatedFailureCoolingDown(normalized);
         const preferAfter = JSON.stringify(this.preferredRegions());
-        if ((!wasRepeated && nowRepeated) || preferBefore !== preferAfter) {
+        if (restChanged || (!wasRepeated && nowRepeated) || preferBefore !== preferAfter) {
           this.publish();
         }
       }
@@ -1170,6 +1195,9 @@ class RelayRegionStore {
     if (attempt === 'refusedNodeToken') {
       if (sent && accountSession.dropNodeToken(sent.id, sent)) this.askNodeTokens([sent.id]);
       return;
+    }
+    if (attempt === 'joined' && origin !== RELAY_URL && (this.isOfficialOrigin(origin) || this.isSponsorOrigin(origin))) {
+      if (this.recordRelay({ kind: 'joined', url: this.normalizeOrigin(origin) })) this.publish();
     }
     if (attempt === 'unreachable') {
       this.failed(origin);
@@ -1449,13 +1477,30 @@ class RelayRegionStore {
     includeOfficialOverride?: boolean,
     routePreference?: HostRelayRoutePreference
   ): string[] {
-    return rankedEndpoints(this.rankedInput(relay, lastRelay, excluding, includeOfficialOverride, routePreference));
+    return this.rankedOrigins(this.rankedInput(relay, lastRelay, includeOfficialOverride, routePreference), excluding);
+  }
+
+  private available(origins: string[]): Set<string> {
+    if (Object.keys(this.history).length === 0) return new Set<string>(origins);
+    const pick = this.preferring;
+    const manual = pick.kind === 'official'
+      ? this.officialOriginForId(pick.id) ?? origins.find((url: string): boolean => this.sponsorInUse(url)?.id === pick.id) ?? null
+      : null;
+    return new Set<string>(availableRelays(origins, (url: string): string => url, this.history, RELAY_URL, manual, Date.now()));
+  }
+
+  private rankedOrigins(input: RankedEndpointsInput, excluding?: string): string[] {
+    const origins = rankedEndpoints(input);
+    const own = (origin: string): boolean => input.own?.url === origin ||
+      input.owns?.some((ep: OwnRelayEndpoint): boolean => ep.url === origin) === true;
+    // Self-hosted routes stay separate. The current cloud relay counts toward the fallback.
+    const allowed = this.available(origins.filter((origin: string): boolean => !own(origin)));
+    return origins.filter((origin: string): boolean => origin !== excluding && (own(origin) || allowed.has(origin)));
   }
 
   private rankedInput(
     relay: HostRelay,
     lastRelay?: string,
-    excluding?: string,
     includeOfficialOverride?: boolean,
     routePreference?: HostRelayRoutePreference
   ): RankedEndpointsInput {
@@ -1526,7 +1571,6 @@ class RelayRegionStore {
       lastRelay,
       lastRelayRegion,
       coldStartRegions: coldStartRegions.length > 0 ? coldStartRegions : undefined,
-      excluding,
       routePreference,
       preference: this.preferring,
       officialOrigin: (id: string): string | null => this.officialOriginForId(id),
@@ -1562,6 +1606,9 @@ class RelayRegionStore {
           region.origin !== RELAY_URL && isCloudRelayGroupAllowed(regionGroupOf(region)))
         .map((region: ListedRegion): ListedRegion => this.withLatestRegionPenalty(region)),
     };
+    const active = regionalList.regions.filter((region: ListedRegion): boolean => region.state === 'active');
+    const allowed = this.available(active.map((region: ListedRegion): string => region.origin));
+    regionalList.regions = active.filter((region: ListedRegion): boolean => allowed.has(region.origin));
     const fastestIds = fastestRegions(
       regionalList,
       (region: ListedRegion): number | null => this.waitForOrigin(region.origin),
@@ -1602,8 +1649,8 @@ class RelayRegionStore {
       owns.length > 0 ? owns : undefined,
       RELAY_URL,
     );
-    const input = this.rankedInput(relay, options?.lastRelay, options?.excluding, options?.includeOfficial, routePref);
-    const origins = rankedEndpoints(input);
+    const input = this.rankedInput(relay, options?.lastRelay, options?.includeOfficial, routePref);
+    const origins = this.rankedOrigins(input, options?.excluding);
     const preference = this.preferring;
     const preferredOfficialOrigin = preference.kind === 'official'
       ? this.officialOriginForId(preference.id)
@@ -1655,6 +1702,16 @@ class RelayRegionStore {
     });
   }
 
+  /** The last-resort decision covers both lists, including the origins behind sponsor legs. */
+  private preferenceRegions(sponsors: boolean): ListedRegion[] {
+    const official = (this.list?.regions ?? []).filter((region: ListedRegion): boolean =>
+      region.state === 'active' && isCloudRelayGroupAllowed(regionGroupOf(region)));
+    const nodes = this.sponsorsOn() ? (this.sponsorList?.regions ?? []).filter((region: ListedRegion): boolean =>
+      this.sponsorInUse(region.origin) !== null) : [];
+    const allowed = this.available(official.concat(nodes).map((region: ListedRegion): string => region.origin));
+    return (sponsors ? nodes : official).filter((region: ListedRegion): boolean => allowed.has(region.origin));
+  }
+
   /** The regions `relay.prefer` reports: best active regional nodes by effectiveRtt + penaltyMs,
    * excluding regions in 15m repeated-failure cooldown unless all are cooling down. */
   preferredRegions(): string[] {
@@ -1664,9 +1721,8 @@ class RelayRegionStore {
     }
     const regionalList: RegionList = {
       serial: list.serial,
-      regions: list.regions
-        .filter((region: ListedRegion): boolean =>
-          region.origin !== RELAY_URL && region.id !== 'main' && isCloudRelayGroupAllowed(regionGroupOf(region)))
+      regions: this.preferenceRegions(false)
+        .filter((region: ListedRegion): boolean => region.origin !== RELAY_URL && region.id !== 'main')
         .map((region: ListedRegion): ListedRegion => this.withLatestRegionPenalty(region)),
     };
     const fastest = fastestRegions(
@@ -1704,11 +1760,11 @@ class RelayRegionStore {
    * the user chose one of them the legs stay out, as `regions` then decides.
    */
   preferSponsorMessage(): string | null {
-    const list = this.sponsorList;
     const signed = this.sponsorSigned;
-    if (list === null || signed === null || !this.sponsorsOn()) {
+    if (this.sponsorList === null || signed === null || !this.sponsorsOn()) {
       return null;
     }
+    const list: RegionList = { serial: this.sponsorList.serial, regions: this.preferenceRegions(true) };
     const cooling = (region: ListedRegion): boolean => this.isRepeatedFailureCoolingDown(region.origin);
     let regions = fastestRegions(
       list,
@@ -1802,8 +1858,10 @@ class RelayRegionStore {
       }
       return a.order - b.order;
     });
-    return candidates.map((item: DiscoveryCandidate): AccountHostRelay =>
-      item.pin !== undefined ? { url: item.url, pin: item.pin } : { url: item.url });
+    const allowed = this.available(candidates.map((item: DiscoveryCandidate): string => item.url));
+    return candidates.filter((item: DiscoveryCandidate): boolean => allowed.has(item.url))
+      .map((item: DiscoveryCandidate): AccountHostRelay =>
+        item.pin !== undefined ? { url: item.url, pin: item.pin } : { url: item.url });
   }
 
   /** Resolve host legs through its verified list, preserving this device's geographic list. */
