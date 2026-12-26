@@ -1112,6 +1112,8 @@ describe('Bot Routine permissions after an Overview answer (#1361)', () => {
     const next = await reopen()
     expect(await answer(next)).toEqual({ sandbox: 'dangerFullAccess', mode: 'agent-full-access' })
     const turnId = next.turns.get(threadId)
+    await next.window.request('routines.update', { routineId, changes: { name: 'My reports' } })
+    expect(next.server.sent('turn/interrupt')).toHaveLength(0)
     if (change === 'project') {
       await next.bots.update(botId, { grants: [] })
     } else {

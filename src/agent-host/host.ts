@@ -4815,6 +4815,7 @@ export class AgentHost {
       threads: this.threads,
       sessions: {
         ...routineSessions(this.sessions, () => this.env.ready()),
+        recheckContinuations: (botId, id) => this.sessions.recheckRoutineTurns(botId, id),
         cancel: async (sessionId, routineAccessRevoked) => {
           if (!routineAccessRevoked) return this.sessions.cancel(sessionId)
           await this.sessions.stopFromTool(sessionId).catch(() => this.sessions.cancel(sessionId))
@@ -4939,6 +4940,7 @@ export class AgentHost {
         discardPreparedBotSession: (botId, portId, preparedId) =>
           this.sessions.discardPreparedBotSession(botId, portId, preparedId),
         dropPreparedForBot: (botId) => this.sessions.dropPreparedForBot(botId),
+        recheckRoutineTurns: (botId) => this.sessions.recheckRoutineTurns(botId),
         listCommands: (params) => this.sessions.listCommandsForFolder(params),
         holdOpening: (sessionId) => this.sessions.holdBotMainOpening(sessionId),
         releaseOpeningHold: (sessionId) => this.sessions.releaseBotMainOpening(sessionId),

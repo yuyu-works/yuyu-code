@@ -86,6 +86,8 @@ export interface RoutineSessionStart {
 export interface RoutineSessions {
   createRun(params: RoutineSessionStart): Promise<SessionSummary>
   cancel(sessionId: string, routineAccessRevoked?: boolean): Promise<void>
+  /** An answer can still be running after the scheduled run left the active list. */
+  recheckContinuations?(botId: string, routineId: string): Promise<void>
   addNotice?(sessionId: string, notice: { severity: 'warning'; title: string }): Promise<void>
   /**
    * Deletes the session of a run. With `routineAccessRevoked`, what the run started and leaves

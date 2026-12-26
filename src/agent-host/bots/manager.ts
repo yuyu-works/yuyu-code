@@ -5620,6 +5620,9 @@ export class BotManager {
     }
     const { before: current, grantsChanged } = writeOutcome
     const next = writeOutcome.saved
+    if (grantsChanged || (next.paused && !current.paused)) {
+      await this.deps.sessions.recheckRoutineTurns?.(botId)
+    }
     if (changes.toolsEdit) await this.ownTools.edited(current, changes.toolsEdit)
     if (next.name !== current.name || next.handle !== current.handle) {
       this.deps.sessions.syncBotIdentity?.(botId, {

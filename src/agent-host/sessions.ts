@@ -706,7 +706,7 @@ import {
   type TurnPrompt,
   type TurnSource,
 } from './turn-origin'
-import type { RoutineSessionStart } from './routines/hooks'
+import { routineAccessRevokedNotice, type RoutineSessionStart } from './routines/hooks'
 import type { PendingSessionRequest } from './workflow/ask-user'
 import type { StepSendDelivery, StepSendOptions, TaskStepStart } from './workflow/engine'
 import { workflowOptionsFromConfig } from './workflow/host-agents'
@@ -1123,7 +1123,7 @@ import { planProgress } from './sessions/plan-progress'
 import { isOwnPrompt, mayUseCommands } from './sessions/prompt-sender'
 import { joinNeeds, sessionRole, yuyuAhead, compacted } from './sessions/session-values'
 import { RoundBreaks, segmentEnd } from './sessions/round-breaks'
-import { managedRun, restoreRunAccess, routineAccess, runConfig } from './sessions/routine-access'
+import { managedRun, restoreRunAccess, routineAccess, runAccessReduced, runConfig } from './sessions/routine-access'
 import { RoutineOwnerTurns } from './sessions/routine-owner-turns'
 import { WorktreeWentOnError, BotReportStallError } from './sessions/turn-errors'
 import {
@@ -9424,6 +9424,25 @@ export class SessionManager {
   /** Stops a run with all it started, and leaves what the user queued in it. */
   async stopRun(sessionId: string): Promise<void> {
     await this.stopFromTool(sessionId, true, { keepOwnQueued: true })
+  }
+
+  /** A continuation belongs to its session even after the scheduler has finished the run. */
+  async recheckRoutineTurns(botId: string, routineId?: string): Promise<void> {
+    const running = [...this.live.values()].filter(({ record, turn, routineTurnEnded }) =>
+      turn && !turn.ended && routineTurnEnded && managedRun(record) &&
+      record.bot?.botId === botId && (!routineId || record.routine?.routineId === routineId),
+    )
+    await Promise.all(running.map(async (live) => {
+      const { record, turn } = live
+      const access = await this.currentRunAccess(record, live.thread.session.config)
+      if (this.live.get(live.id) !== live || !managedRun(record) || live.turn !== turn || !turn || turn.ended) return
+      if (!runAccessReduced(live, access)) return
+      this.dropGivenAccess(record)
+      await this.stopRun(live.id)
+      if (this.live.get(live.id) !== live || !managedRun(record)) return
+      if (!live.turn) await this.restoreRoutine(live, true)
+      await this.addBotNotice(live.id, routineAccessRevokedNotice())
+    }))
   }
 
   /** Resolves to whether the list of sessions is on the disk as it is now. */
@@ -39713,7 +39732,10 @@ export class SessionManager {
       !blockedByPath &&
       live.routineScope !== null &&
       (live.record.origin !== 'routine' || this.routineRunActive(live))
-    if (scopeActive && !workDecision?.requiresUser) {
+    const routineNeedsUser =
+      live.record.origin === 'routine' && live.record.bot !== undefined &&
+      (risky || !fullAccessHolds(live.record.received))
+    if (scopeActive && !routineNeedsUser && !workDecision?.requiresUser) {
       const optionId = this.permissionScope.routineAnswer(
         live,
         live.routineScope!,
@@ -39963,12 +39985,13 @@ export class SessionManager {
       live.record.origin === 'routine' &&
       live.record.bot !== undefined &&
       this.routineRunActive(live) &&
-      this.surfaceAccessOf(live.id).fullAccess &&
-      !risky
+      live.record.permissionPolicy?.level === 'full-access' &&
+      this.surfaceAccessOf(live.id).fullAccess
     // Pi also stores this flag for Full access. In delegated work that flag alone is not a grant.
     if (
       !blockedByPath &&
       !held &&
+      !routineNeedsUser &&
       !request.askedByPlugin &&
       (fullAccessRoutineAutoAllow ||
         (!request.mustAsk &&

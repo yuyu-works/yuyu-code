@@ -9,6 +9,7 @@ import { allowsBotFullAccess, askingModeForScope, type PermissionScope } from '@
 import type { ConfigOption } from '@shared/thread'
 import { samePath } from '../paths'
 import type { SessionRecord } from '../storage'
+import { fullAccessHolds } from '../turn-origin'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
 
@@ -47,7 +48,7 @@ export async function routineAccess(
     const grant = await deps
       .botRoutineGrant?.(bot.botId, held.projectPath, projectPath)
       .catch(() => null)
-    if (!grant || current() !== stored) return denied
+    if (!grant || current() !== stored || !fullAccessHolds(record.received)) return denied
     const ceiling = allowsBotFullAccess(held) ? 'full' : grantLevelOfScope(scope.level)
     const level = minGrantLevel(grant, ceiling)
     permission = level === 'full' ? 'full-access' : null
@@ -73,6 +74,17 @@ export async function routineAccess(
     if (!bot) return denied
   }
   return { scope, policy: null, mode: askingModeForScope(agentId, scope.level), roots }
+}
+
+/** Increasing a grant never restarts or changes the level of an ongoing turn. */
+export function runAccessReduced(live: Live, access: RunAccess): boolean {
+  if (access.policy?.level === 'full-access') return false
+  if (live.record.permissionPolicy?.level === 'full-access') return true
+  const scope = live.routineScope
+  if (!scope) return false
+  if (!access.scope || (scope.web && !access.scope.web)) return true
+  const level = grantLevelOfScope(scope.level)
+  return minGrantLevel(level, grantLevelOfScope(access.scope.level)) !== level
 }
 
 export function restoreRunAccess(live: Live, access: RunAccess): void {
