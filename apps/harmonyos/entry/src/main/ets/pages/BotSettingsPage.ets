@@ -7,6 +7,8 @@
 //   channel entries, routines, Private mode & handoff collaboration rules/exceptions, notifications,
 //   guardrails & limits, Move home computer, Export .zip, Reset default chat, and BotDeleteSheet.
 
+import { securityLock } from '../state/SecurityLockStore';
+import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
 import {
   allBotChats,
@@ -21,6 +23,7 @@ import {
   botChannelTitle,
   botGrantDisplayLabel,
   botGrantId,
+  botGrantIsFullAccess,
   botGrantKey,
   botGrantWithLevel,
   botGrantWithSshLevel,
@@ -403,6 +406,20 @@ export struct BotSettingsPage {
   private async patchBot(changes: BotChanges): Promise<void> {
     if (!this.online()) return;
     try {
+      const bot = this.bot();
+      if (bot === undefined) return;
+      const grants = changes.grants !== undefined ? this.grants(bot) : [];
+      const addsFull = changes.grants?.some((next: BotGrant): boolean =>
+        botGrantIsFullAccess(next) && !grants.some((old: BotGrant): boolean =>
+          botGrantId(old) === botGrantId(next) && botGrantIsFullAccess(old)));
+      if (addsFull || (changes.chatLevel === 'full' && bot.chatLevel !== 'full')) {
+        const hostId = this.hostId;
+        const before = JSON.stringify(grants);
+        if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.lang()))) return;
+        const current = this.bot();
+        if (!this.online() || hostId !== this.hostId || current === undefined || current.id !== bot.id ||
+          current.chatLevel !== bot.chatLevel || (addsFull && JSON.stringify(this.grants(current)) !== before)) return;
+      }
       await this.store.updateBot(this.hostId, this.botId, changes);
     } catch (error) {
       this.store.showToast((error as Error).message, '', undefined, 'alert');
@@ -544,6 +561,7 @@ export struct BotSettingsPage {
   }
 
   private updateGrantLevel(bot: BotView, grant: BotGrant, nextLevel: BotGrantLevel): void {
+    if (botGrantIsFullAccess(grant) && nextLevel === 'full') return;
     const apply = (): void => {
       const all = this.grants(bot);
       const targetId = botGrantId(grant);
@@ -611,7 +629,6 @@ export struct BotSettingsPage {
     }
     const s = botStrings(lang);
     if (ho.status === 'completed') return s.completed;
-    if (ho.status === 'failed') return s.failed;
     const status = botHandoffState(this.hostId, ho, this.store.botRequests).status;
     switch (status) {
       case 'waiting_user': return s.needsApproval;
@@ -628,11 +645,15 @@ export struct BotSettingsPage {
   private handoffStatusInk(ho: BotHandoffView): string {
     if (ho.reassignedTo !== undefined) return this.palette.ink3;
     if (ho.status === 'completed') return this.palette.success;
-    if (ho.status === 'failed') return this.palette.dangerStrong;
     switch (botHandoffState(this.hostId, ho, this.store.botRequests).status) {
       case 'waiting_user': return this.palette.att;
       case 'waiting_host': return this.palette.warning;
-      case 'queued': return this.palette.ink3;
+      case 'queued':
+      case 'cancelled':
+      case 'expired':
+        return this.palette.ink3;
+      case 'failed':
+        return this.palette.dangerStrong;
       default: return this.palette.success;
     }
   }
@@ -640,11 +661,15 @@ export struct BotSettingsPage {
   private handoffStatusTint(ho: BotHandoffView): string {
     if (ho.reassignedTo !== undefined) return this.palette.subtle;
     if (ho.status === 'completed') return this.palette.successTint;
-    if (ho.status === 'failed') return this.palette.dangerTint;
     switch (botHandoffState(this.hostId, ho, this.store.botRequests).status) {
       case 'waiting_user': return this.palette.attTint;
       case 'waiting_host': return this.palette.warningTint;
-      case 'queued': return this.palette.subtle;
+      case 'queued':
+      case 'cancelled':
+      case 'expired':
+        return this.palette.subtle;
+      case 'failed':
+        return this.palette.dangerTint;
       default: return this.palette.successTint;
     }
   }
@@ -1783,6 +1808,7 @@ export struct BotSettingsPage {
                 .borderRadius(9)
                 .enabled(this.online())
                 .onClick((): void => {
+                  if (lvl === 'full' && this.bot()?.chatLevel === lvl) return;
                   if (lvl === 'full') {
                     const s = botV2Strings(this.lang());
                     this.getUIContext().showAlertDialog({

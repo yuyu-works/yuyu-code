@@ -8490,6 +8490,17 @@
         }
       }
     },
+    "Scroll to the bottom to review all": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "滑到底部查看全部后再允许"
+          }
+        }
+      }
+    },
     "Scroll wheel": {
       "extractionState": "manual",
       "localizations": {
@@ -11241,6 +11252,17 @@
         }
       }
     },
+    "This phone doesn’t recognize this grant. Edit it on your computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机不认识，要到电脑上改"
+          }
+        }
+      }
+    },
     "This phone forgets its certificate, your sign-in and its team keys. To use it again, you’ll add it, sign in and get approved again.": {
       "extractionState": "manual",
       "localizations": {
@@ -11824,6 +11846,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "未命名团队"
+          }
+        }
+      }
+    },
+    "Unrecognized grant": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "认不出的授权"
           }
         }
       }
@@ -16043,6 +16076,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@ 秒 · %2$lld 次请求"
+          }
+        }
+      }
+    },
+    "Reading the agents’ logs": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reading the agents’ logs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读取智能体的日志"
+          }
+        }
+      }
+    },
+    "Since %@. Usage appears when the logs are read.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Since %@. Usage appears when the logs are read."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 %@ 起，读完自动补上"
           }
         }
       }

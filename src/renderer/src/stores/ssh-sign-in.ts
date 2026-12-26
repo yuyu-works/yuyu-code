@@ -2,7 +2,7 @@
 // while the user is at it, and holds an answer no longer than it takes to send.
 
 import { create } from 'zustand'
-import type { SshSignInAsk, SshSignInEnd } from '@shared/ssh-sign-in'
+import { claimSignIn, type SshSignInAsk, type SshSignInEnd } from '@shared/ssh-sign-in'
 import { i18n } from '@renderer/lib/i18n'
 import { hostAt } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
@@ -48,14 +48,19 @@ export async function receiveSshSignInOffer(hostId: string | null, askId: string
   // A browser cannot tell whether the user is at the computer.
   if (isWeb) return
   if (!(await window.kettu.app.userAtWindow().catch(() => false))) return
+  if (claims.some((claim) => claim.hostId === hostId && claim.askId === askId)) return
   const claim: Claim = { hostId, askId, taken: false, early: null }
   claims = [...claims, claim]
-  const { taken } = await hostAt(hostId, 'ssh.claimSignIn', { askId }).catch(() => ({
-    taken: false,
-  }))
-  // Over before the answer came, or the host is gone.
-  if (!claims.includes(claim)) return
-  if (!taken) {
+  const current = () => claims.includes(claim)
+  const request = () => hostAt(hostId, 'ssh.claimSignIn', { askId })
+  const until = Date.now() + 3 * 60_000
+  let taken = await claimSignIn(request, current)
+  while (taken === undefined && current() && Date.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, 2_000))
+    taken = await claimSignIn(request, current)
+  }
+  if (!current()) return
+  if (taken !== true) {
     dropClaims((entry) => entry === claim)
     return
   }

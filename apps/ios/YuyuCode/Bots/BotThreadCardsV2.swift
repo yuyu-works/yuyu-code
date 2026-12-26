@@ -1197,18 +1197,21 @@ struct BotWorkApprovalContext {
   let route: BotWorkApprovalRoute
   let answerer: RequestAnswerer
   let workRequest: BotRequest?
-  let homeHost: HostModel
+  let homeHost: HostModel?
   let bot: BotView?
   let botName: String
 
   @MainActor
   static func resolve(model: SessionModel, app: AppModel) -> BotWorkApprovalContext {
     let botRef = model.summary?.bot ?? model.host.summary(model.id)?.bot
-    let homeHost = botRef?.homeHostId.flatMap { app.host($0) } ?? model.host
-    let bot = botRef.flatMap { homeHost.bot($0.botId) }
+    let resolvedHomeId = botRef.map { app.resolveBotHomeHost(for: $0, on: model.host.id) } ?? model.host.id
+    let homeHost = app.pairedBotHomeHost(resolvedHomeId)
+    let bot = botRef.flatMap { homeHost?.bot($0.botId) }
     let botName = bot?.name ?? botRef?.botName ?? String(localized: "Bot")
-    let workRequest = BotWorkApprovalRouting.findWorkRequest(
-      in: homeHost.botRequests, workSessionId: model.id, requestId: botRef?.requestId)
+    let workRequest = homeHost.flatMap {
+      BotWorkApprovalRouting.findWorkRequest(
+        in: $0.botRequests, workSessionId: model.id, requestId: botRef?.requestId)
+    }
     let target = bot.map { BotWorkApprovalTarget.resolve(bot: $0, request: workRequest) }
     let botMainSessionId = target?.chatSessionId ?? bot?.mainSessionId ?? bot?.defaultChat?.sessionId
 
@@ -1216,8 +1219,8 @@ struct BotWorkApprovalContext {
       workHostId: model.host.id,
       workSessionId: model.id,
       workRequest: workRequest,
-      botHomeHostId: homeHost.id,
-      botHomeHostOnline: homeHost.state.isConnected,
+      botHomeHostId: resolvedHomeId,
+      botHomeHostOnline: homeHost?.state.isConnected ?? false,
       botMainSessionId: botMainSessionId,
       botsLoaded: true,
       directRestrictedByHost: model.botWorkDirectRestricted
@@ -1226,7 +1229,7 @@ struct BotWorkApprovalContext {
     let answerer: RequestAnswerer
     if case .direct(let targetHostId, let targetSessionId, let fallbackHostId, let fallbackSessionId) = route {
       let targetHost = app.host(targetHostId) ?? model.host
-      let fallbackHost = fallbackHostId.flatMap { app.host($0) }
+      let fallbackHost = fallbackHostId.flatMap { app.pairedBotHomeHost($0) }
       answerer = RequestAnswerer(
         host: targetHost,
         sessionId: targetSessionId,
@@ -1299,28 +1302,16 @@ struct BotWorkReadOnlyPermissionCard: View {
     model.host.summary(model.id)?.bot
   }
 
-  private var homeHost: HostModel {
-    botRef?.homeHostId.flatMap { app.host($0) } ?? model.host
-  }
-
-  private var bot: BotView? {
-    botRef.flatMap { homeHost.bot($0.botId) }
-  }
-
-  private var botName: String {
-    bot?.name ?? botRef?.botName ?? String(localized: "Bot")
-  }
-
-  private var workRequest: BotRequest? {
-    BotWorkApprovalRouting.findWorkRequest(
-      in: homeHost.botRequests, workSessionId: model.id, requestId: botRef?.requestId)
-  }
-
-  private var escalated: Bool {
-    forceFallbackBanner || workRequest?.status == .waitingUser || workRequest?.status == .approvalTimeout
-  }
-
   var body: some View {
+    let resolvedRef = botRef
+    let homeHost = resolvedRef.flatMap { app.pairedBotHomeHost(app.resolveBotHomeHost(for: $0, on: model.host.id)) }
+    let bot = resolvedRef.flatMap { homeHost?.bot($0.botId) }
+    let botName = bot?.name ?? resolvedRef?.botName ?? String(localized: "Bot")
+    let workRequest = homeHost.flatMap {
+      BotWorkApprovalRouting.findWorkRequest(
+        in: $0.botRequests, workSessionId: model.id, requestId: resolvedRef?.requestId)
+    }
+    let escalated = forceFallbackBanner || workRequest?.status == .waitingUser || workRequest?.status == .approvalTimeout
     VStack(alignment: .leading, spacing: 9) {
       HStack(spacing: 8) {
         if escalated {
@@ -1360,7 +1351,7 @@ struct BotWorkReadOnlyPermissionCard: View {
 
       AskedAccessRows(tool: tool)
 
-      if escalated, let botId = botRef?.botId {
+      if escalated, let homeHost, let botId = botRef?.botId {
         let target = bot.map { BotWorkApprovalTarget.resolve(bot: $0, request: workRequest, bots: homeHost.bots) }
         Button {
           app.open(
@@ -1403,37 +1394,25 @@ struct BotWorkReadOnlyBar: View {
     model.host.summary(model.id)?.bot
   }
 
-  private var homeHost: HostModel {
-    botRef?.homeHostId.flatMap { app.host($0) } ?? model.host
-  }
-
-  private var bot: BotView? {
-    botRef.flatMap { homeHost.bot($0.botId) }
-  }
-
-  private var botName: String {
-    bot?.name ?? botRef?.botName ?? String(localized: "Bot")
-  }
-
-  private var workRequest: BotRequest? {
-    BotWorkApprovalRouting.findWorkRequest(
-      in: homeHost.botRequests, workSessionId: model.id, requestId: botRef?.requestId)
-  }
-
-  private var executionLevel: BotGrantLevel? {
-    BotWorkApprovalRouting.executionLevel(
-      agentId: session.agentId, request: workRequest, config: model.config)
-  }
-
   private var isRunning: Bool {
     session.status == .running || session.status == .starting || session.status == .awaitingPermission
   }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+    let resolvedRef = botRef
+    let homeHost = resolvedRef.flatMap { app.pairedBotHomeHost(app.resolveBotHomeHost(for: $0, on: model.host.id)) }
+    let bot = resolvedRef.flatMap { homeHost?.bot($0.botId) }
+    let botName = bot?.name ?? resolvedRef?.botName ?? String(localized: "Bot")
+    let workRequest = homeHost.flatMap {
+      BotWorkApprovalRouting.findWorkRequest(
+        in: $0.botRequests, workSessionId: model.id, requestId: resolvedRef?.requestId)
+    }
+    let executionLevel = BotWorkApprovalRouting.executionLevel(
+      agentId: session.agentId, request: workRequest, config: model.config)
     VStack(alignment: .leading, spacing: 10) {
       HStack(alignment: .top, spacing: 8) {
-        if let bot {
+        if let bot, let homeHost {
           BotAvatarView(
             avatar: bot.avatar, size: 22, status: bot.status, host: homeHost, botId: bot.id,
             fallbackName: bot.name, ground: Palette.card
@@ -1492,10 +1471,10 @@ struct BotWorkReadOnlyBar: View {
           .disabled(!model.host.state.isConnected)
         }
 
-        if let botId = botRef?.botId {
+        if let homeHost, let botId = botRef?.botId {
           Button {
             let quote = "Regarding \"\(session.title ?? model.id)\": "
-            let chatId = resolveSourceChatId(botId: botId)
+            let chatId = resolveSourceChatId(botId: botId, on: homeHost)
             app.open(.botChat(BotChatRoute(hostId: homeHost.id, botId: botId, chatId: chatId, draftQuote: quote)))
           } label: {
             Label("Tell \(botName)", image: .chat)
@@ -1536,7 +1515,7 @@ struct BotWorkReadOnlyBar: View {
     .failureAlert($failure)
   }
 
-  private func resolveSourceChatId(botId: String) -> String {
+  private func resolveSourceChatId(botId: String, on homeHost: HostModel) -> String {
     guard let bot = homeHost.bot(botId) else { return "main" }
     if let reqId = botRef?.requestId,
       let req = homeHost.botRequests.first(where: { $0.id == reqId }),

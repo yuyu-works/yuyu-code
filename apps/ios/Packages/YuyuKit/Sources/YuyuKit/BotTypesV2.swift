@@ -118,6 +118,10 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
   case ssh(serverId: String, name: String?, level: BotSshGrantLevel)
   /// Persistent Bot-scoped authorization for one concrete MCP tool (`server` + exact `tool` name).
   case mcpTool(server: String, tool: String, grantedAt: Int64? = nil)
+  /// A grant this version of the app does not fully recognize (unknown kind, unrecognized level,
+  /// unknown non-null extra fields, or malformed required fields). Preserved verbatim on round-trip
+  /// and shown read-only on phone so editing other grants never drops or relaxes it.
+  case unsupported(raw: JSONValue)
 
   public var id: String {
     switch self {
@@ -126,6 +130,64 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
     case .computer(let hostId, _, _): "computer:\(hostId ?? "__self__")"
     case .ssh(let serverId, _, _): "ssh:\(serverId)"
     case .mcpTool(let server, let tool, _): "mcp_tool:\(server)\u{0000}\(tool)"
+    case .unsupported(let raw): "unsupported:\(Self.canonicalJSONString(raw))"
+    }
+  }
+
+  /// Resource identity key shared by recognized grants and unrecognized grants targeting a known
+  /// resource kind, used to prevent phone-side additions from overwriting unrecognized grants.
+  public var resourceKey: String? {
+    switch self {
+    case .project(let hostId, _, let path, _, _): return "project:\(hostId ?? "__self__"):\(path)"
+    case .folder(let hostId, _, let path, _, _): return "folder:\(hostId ?? "__self__"):\(path)"
+    case .computer(let hostId, _, _): return "computer:\(hostId ?? "__self__")"
+    case .ssh(let serverId, _, _): return "ssh:\(serverId)"
+    case .mcpTool(let server, let tool, _): return "mcp_tool:\(server)\u{0000}\(tool)"
+    case .unsupported(let raw):
+      guard case .object(let obj) = raw, case .string(let kind) = obj["kind"] else { return nil }
+      switch kind {
+      case "project":
+        guard case .string(let path) = obj["path"], !path.isEmpty else { return nil }
+        return "project:\(obj["hostId"]?.stringValue ?? "__self__"):\(path)"
+      case "folder":
+        guard case .string(let path) = obj["path"], !path.isEmpty else { return nil }
+        return "folder:\(obj["hostId"]?.stringValue ?? "__self__"):\(path)"
+      case "computer":
+        return "computer:\(obj["hostId"]?.stringValue ?? "__self__")"
+      case "ssh":
+        guard case .string(let serverId) = obj["serverId"], !serverId.isEmpty else { return nil }
+        return "ssh:\(serverId)"
+      case "mcp_tool":
+        guard case .string(let server) = obj["server"], !server.isEmpty,
+          case .string(let tool) = obj["tool"], !tool.isEmpty
+        else { return nil }
+        return "mcp_tool:\(server)\u{0000}\(tool)"
+      default:
+        return nil
+      }
+    }
+  }
+
+  /// True when both grants refer to the same underlying resource (including an unrecognized grant
+  /// on the same path, computer, SSH server, or MCP tool).
+  public func matchesResource(of other: BotGrant) -> Bool {
+    if id == other.id { return true }
+    guard let a = resourceKey, let b = other.resourceKey else { return false }
+    return a == b
+  }
+
+  /// True when this grant is not fully understood by this version of the app and must stay read-only.
+  public var isUnsupported: Bool {
+    if case .unsupported = self { return true }
+    return false
+  }
+
+  /// True when this grant targets an SSH server (either recognized or an unrecognized SSH grant).
+  public var isSshGrant: Bool {
+    switch self {
+    case .ssh: return true
+    case .unsupported(let raw): return raw["kind"]?.stringValue == "ssh"
+    default: return false
     }
   }
 
@@ -133,7 +195,7 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
   public var isPlaceGrant: Bool {
     switch self {
     case .project, .folder, .computer: true
-    case .ssh, .mcpTool: false
+    case .ssh, .mcpTool, .unsupported: false
     }
   }
 
@@ -158,6 +220,8 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
     case .mcpTool(let server, let tool, _):
       if server == "kettu" { return YuyuBrand.toolTitle("kettu: \(tool)") }
       return server.isEmpty ? tool : "\(server) / \(tool)"
+    case .unsupported:
+      return ty("Unrecognized grant")
     }
   }
 
@@ -167,7 +231,7 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
       level == .full
     case .ssh(_, _, let level):
       level == .exec
-    case .mcpTool:
+    case .mcpTool, .unsupported:
       false
     }
   }
@@ -180,7 +244,7 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
       .folder(hostId: hostId, hostName: hostName, path: path, name: name, level: level)
     case .computer(let hostId, let hostName, _):
       .computer(hostId: hostId, hostName: hostName, level: level)
-    case .ssh, .mcpTool:
+    case .ssh, .mcpTool, .unsupported:
       self
     }
   }
@@ -197,62 +261,95 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
   }
 
   public init(from decoder: any Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    let kind = try c.decode(String.self, forKey: .kind)
+    let raw = try JSONValue(from: decoder)
+    self = Self.decodePreservingUnknown(raw)
+  }
+
+  /// Decodes a single JSON grant item, preserving any unrecognized kind, unrecognized level,
+  /// extra unknown non-null field, or malformed required field verbatim as `.unsupported(raw:)`.
+  public static func decodePreservingUnknown(_ raw: JSONValue) -> BotGrant {
+    guard !hasUnreadableGrants(in: .array([raw])),
+      case .object(let obj) = raw,
+      case .string(let kind) = obj["kind"]
+    else {
+      return .unsupported(raw: raw)
+    }
     switch kind {
     case "project":
-      self = .project(
-        hostId: try c.decodeIfPresent(String.self, forKey: .hostId),
-        hostName: try c.decodeIfPresent(String.self, forKey: .hostName),
-        path: try c.decodeIfPresent(String.self, forKey: .path) ?? "",
-        name: try c.decodeIfPresent(String.self, forKey: .name),
-        level: try c.decodeIfPresent(BotGrantLevel.self, forKey: .level) ?? .read
+      guard case .string(let path) = obj["path"],
+        case .string(let rawLevel) = obj["level"],
+        let level = BotGrantLevel(rawValue: rawLevel)
+      else { return .unsupported(raw: raw) }
+      return .project(
+        hostId: obj["hostId"]?.stringValue,
+        hostName: obj["hostName"]?.stringValue,
+        path: path,
+        name: obj["name"]?.stringValue,
+        level: level
       )
     case "folder":
-      self = .folder(
-        hostId: try c.decodeIfPresent(String.self, forKey: .hostId),
-        hostName: try c.decodeIfPresent(String.self, forKey: .hostName),
-        path: try c.decodeIfPresent(String.self, forKey: .path) ?? "",
-        name: try c.decodeIfPresent(String.self, forKey: .name),
-        level: try c.decodeIfPresent(BotGrantLevel.self, forKey: .level) ?? .read
+      guard case .string(let path) = obj["path"],
+        case .string(let rawLevel) = obj["level"],
+        let level = BotGrantLevel(rawValue: rawLevel)
+      else { return .unsupported(raw: raw) }
+      return .folder(
+        hostId: obj["hostId"]?.stringValue,
+        hostName: obj["hostName"]?.stringValue,
+        path: path,
+        name: obj["name"]?.stringValue,
+        level: level
       )
     case "computer":
-      self = .computer(
-        hostId: try c.decodeIfPresent(String.self, forKey: .hostId),
-        hostName: try c.decodeIfPresent(String.self, forKey: .hostName),
-        level: try c.decodeIfPresent(BotGrantLevel.self, forKey: .level) ?? .read
+      guard case .string(let rawLevel) = obj["level"],
+        let level = BotGrantLevel(rawValue: rawLevel)
+      else { return .unsupported(raw: raw) }
+      return .computer(
+        hostId: obj["hostId"]?.stringValue,
+        hostName: obj["hostName"]?.stringValue,
+        level: level
       )
     case "ssh":
-      self = .ssh(
-        serverId: try c.decodeIfPresent(String.self, forKey: .serverId) ?? "",
-        name: try c.decodeIfPresent(String.self, forKey: .name),
-        level: try c.decodeIfPresent(BotSshGrantLevel.self, forKey: .level) ?? .read
+      guard case .string(let serverId) = obj["serverId"],
+        case .string(let rawLevel) = obj["level"],
+        let level = BotSshGrantLevel(rawValue: rawLevel)
+      else { return .unsupported(raw: raw) }
+      return .ssh(
+        serverId: serverId,
+        name: obj["name"]?.stringValue,
+        level: level
       )
     case "mcp_tool":
-      let server = try c.decodeIfPresent(String.self, forKey: .server) ?? ""
-      let tool = try c.decodeIfPresent(String.self, forKey: .tool) ?? ""
+      guard case .string(let server) = obj["server"],
+        case .string(let tool) = obj["tool"]
+      else { return .unsupported(raw: raw) }
       let grantedAt: Int64?
-      if let intVal = try? c.decodeIfPresent(Int64.self, forKey: .grantedAt) {
-        grantedAt = intVal
-      } else if let doubleVal = try? c.decodeIfPresent(Double.self, forKey: .grantedAt) {
-        grantedAt = Int64(doubleVal.rounded())
-      } else {
-        grantedAt = nil
+      switch obj["grantedAt"] {
+      case .int(let intVal)?: grantedAt = Int64(intVal)
+      case .double(let doubleVal)?: grantedAt = Int64(doubleVal.rounded())
+      default: grantedAt = nil
       }
-      self = .mcpTool(server: server, tool: tool, grantedAt: grantedAt)
+      return .mcpTool(server: server, tool: tool, grantedAt: grantedAt)
     default:
-      throw DecodingError.dataCorruptedError(
-        forKey: .kind, in: c, debugDescription: "Unknown BotGrant kind: \(kind)")
+      return .unsupported(raw: raw)
     }
   }
 
-  /// Decodes an optional grant array item-by-item so one unrecognized kind or malformed item only
-  /// drops that single item instead of turning the entire `grants` list into `nil`.
+  /// Decodes an optional grant array item-by-item, preserving unrecognized items verbatim as
+  /// `.unsupported(raw:)` so editing other grants never drops or alters them.
   static func decodeLenientArray<Key: CodingKey>(
     from container: KeyedDecodingContainer<Key>, forKey key: Key
   ) -> [BotGrant]? {
     guard let raw = try? container.decodeIfPresent([JSONValue].self, forKey: key) else { return nil }
-    return raw.compactMap { try? $0.decode(as: BotGrant.self) }
+    return raw.map(decodePreservingUnknown)
+  }
+
+  private static func canonicalJSONString(_ value: JSONValue) -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    if let data = try? encoder.encode(value), let text = String(data: data, encoding: .utf8) {
+      return text
+    }
+    return String(describing: value)
   }
 
   /// Strictly inspects a raw JSON `grants` payload for `BotChangeEntry` confirmation cards.
@@ -336,6 +433,10 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
   }
 
   public func encode(to encoder: any Encoder) throws {
+    if case .unsupported(let raw) = self {
+      try raw.encode(to: encoder)
+      return
+    }
     var c = encoder.container(keyedBy: CodingKeys.self)
     switch self {
     case .project(let hostId, let hostName, let path, let name, let level):
@@ -367,15 +468,36 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
       try c.encode(server, forKey: .server)
       try c.encode(tool, forKey: .tool)
       try c.encodeIfPresent(grantedAt, forKey: .grantedAt)
+    case .unsupported:
+      break
     }
   }
 
-  /// Merges grant lists, keeping the latest entry per resource id (matching host `normalizeBotGrants`).
+  /// Merges grant lists, keeping the latest entry per resource id (matching host `normalizeBotGrants`)
+  /// while preserving all unrecognized `.unsupported` grants verbatim and never letting a phone-side
+  /// edit overwrite an unrecognized grant on the same resource.
   public static func merging(_ current: [BotGrant], with added: [BotGrant]) -> [BotGrant] {
     var result: [BotGrant] = []
     var indexById: [String: Int] = [:]
-    for grant in current + added {
-      if let idx = indexById[grant.id] {
+    var unsupportedResourceKeys: Set<String> = []
+    for grant in current {
+      if grant.isUnsupported {
+        if let key = grant.resourceKey { unsupportedResourceKeys.insert(key) }
+        result.append(grant)
+      } else if let idx = indexById[grant.id] {
+        result[idx] = grant
+      } else {
+        indexById[grant.id] = result.count
+        result.append(grant)
+      }
+    }
+    for grant in added {
+      if grant.isUnsupported {
+        if let key = grant.resourceKey { unsupportedResourceKeys.insert(key) }
+        result.append(grant)
+      } else if let key = grant.resourceKey, unsupportedResourceKeys.contains(key) {
+        continue
+      } else if let idx = indexById[grant.id] {
         result[idx] = grant
       } else {
         indexById[grant.id] = result.count
@@ -383,6 +505,12 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
       }
     }
     return result
+  }
+
+  /// Removes a recognized grant while leaving unrecognized `.unsupported` grants untouched.
+  public static func removing(_ target: BotGrant, from current: [BotGrant]) -> [BotGrant] {
+    guard !target.isUnsupported else { return current }
+    return current.filter { $0.isUnsupported || $0.id != target.id }
   }
 
   /// Replaces only place grants (project/folder/computer) while preserving all existing SSH and MCP tool grants.
@@ -1570,6 +1698,52 @@ public struct BotWebhookInput: Hashable, Sendable {
       }
     }
     return .object(obj)
+  }
+
+  /// Builds an update payload from the webhook detail form, omitting `project` whenever the user
+  /// has not changed the project picker so a webhook bound to an unrecognized grant keeps its
+  /// existing binding instead of clearing it to the Bot workspace.
+  public static func makeUpdate(
+    existing: BotWebhook,
+    name: String,
+    instruction: String,
+    maxLevel: BotGrantLevel,
+    callbackUrl: String,
+    authMode: BotWebhookAuthMode,
+    authHeader: String,
+    selectedProjectPath: String,
+    projectChanged: Bool,
+    grantedProjects: [BotChannelProject]
+  ) -> BotWebhookInput {
+    let cb = callbackUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    let nextAuthHeader: String?? =
+      if authMode == .token {
+        .some(cleanBotWebhookAuthHeader(authHeader))
+      } else if existing.authHeader != nil {
+        .some(nil)
+      } else {
+        nil
+      }
+    let nextProject: BotChannelProject?? =
+      if !projectChanged {
+        nil
+      } else if selectedProjectPath.isEmpty {
+        existing.project == nil ? nil : .some(nil)
+      } else if let matched = grantedProjects.first(where: { $0.path == selectedProjectPath }) {
+        existing.project?.path == matched.path && existing.project?.hostId == matched.hostId
+          ? nil : .some(matched)
+      } else {
+        nil
+      }
+    return BotWebhookInput(
+      name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+      instruction: instruction.trimmingCharacters(in: .whitespacesAndNewlines),
+      maxLevel: maxLevel,
+      callbackUrl: .some(cb.isEmpty ? nil : cb),
+      authMode: authMode,
+      authHeader: nextAuthHeader,
+      project: nextProject
+    )
   }
 }
 

@@ -783,11 +783,12 @@ export class SessionWorktrees {
         result = await manager.remove(record.projectPath, worktree, {
           branch,
           expected,
+          checkHiddenWork: true,
           ...(settled
             ? { onlySettled: true as const }
             : confirmed
-              ? { confirmed: true as const }
-              : { checkHiddenWork: true as const }),
+              ? { confirmed: true as const, fromClient: true as const }
+              : {}),
           ...(settled && finishLeftover ? { finishLeftover: true as const } : {}),
           ...(deliveredInto !== undefined ? { deliveredInto } : {}),
           ...(settled

@@ -201,6 +201,9 @@ const makeStore = (overrides = {}) => ({
   botSpaceFor: () => undefined,
   botMemoryStatusFor: () => undefined,
   channelsForHost: () => [],
+  hasPairedHost(hostId) {
+    return this.hosts.some((h) => h.id === hostId);
+  },
   botById(hostId, botId) {
     return this.bots.find((b) => b.hostId === hostId && b.id === botId);
   },

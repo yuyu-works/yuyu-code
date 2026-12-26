@@ -106,6 +106,7 @@ export interface NotificationSnapshot {
 
 export interface TurnEventNoticeInput {
   hostId: string;
+  botHomeHostId?: string | null;
   hostName: string;
   sessionId: string;
   sessionTitle: string;
@@ -410,7 +411,7 @@ class NotificationController {
     const isPersonalAgentCompletion = input.isBot === true &&
       input.supportsPersonalAgent === true && input.requestId !== undefined;
     const notifId = stableNotificationId(isPersonalAgentCompletion
-      ? `bot-done:${input.hostId}:${input.requestId}:${input.isError ? 'err' : 'done'}`
+      ? `bot-done:${input.botHomeHostId ?? input.hostId}:${input.requestId}:${input.isError ? 'err' : 'done'}`
       : `turn:${input.hostId}:${input.sessionId}:${input.isError ? 'err' : 'done'}`);
     const quiet = !isPersonalAgentCompletion && input.notice !== undefined && isQuietTurnNotice(input.notice);
     if (quiet && !(await this.isShown(notifId))) return;
@@ -431,6 +432,7 @@ class NotificationController {
       const spec = buildPersonalAgentNotificationSpec(
         {
           hostId: input.hostId,
+          botHomeHostId: input.botHomeHostId,
           hostName: input.hostName,
           sessionId: input.sessionId,
           sessionTitle: input.sessionTitle,

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { AlertCircleIcon } from '@hugeicons/core-free-icons'
+import { AlertCircleIcon, Timer02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
@@ -241,6 +241,7 @@ export function SignInRow({
   agent,
   providerManaged = false,
   credentialExpired = false,
+  waits = false,
   error,
   onRetry,
   switchAction,
@@ -251,12 +252,34 @@ export function SignInRow({
   providerManaged?: boolean
   /** True when the agent's cached credentials were rejected with HTTP 401. */
   credentialExpired?: boolean
+  /** The user signed in, and the session goes on by itself once no other needs the old process. */
+  waits?: boolean
   error: string | null
   onRetry?: () => void
   switchAction?: ReactNode
   onSignIn: () => void
 }) {
   const { t } = useTranslation(['session', 'common'])
+  if (waits) {
+    const title = t('signIn.codex.waitsTitle')
+    const note = t('stateRow.signInWaitsNote')
+    // Nothing but a switch can fail here: another error is from before the sign-in.
+    const failed = switchAction ? error : null
+    return (
+      <StateRow
+        kind="sign-in"
+        tone="neutral"
+        live
+        data-state="sign-in"
+        mark={<Glyph icon={Timer02Icon} size={15} />}
+        title={title}
+        note={note}
+        error={failed}
+        hint={`${title} · ${failed ?? note}`}
+        extraActions={switchAction}
+      />
+    )
+  }
   const expired = credentialExpired && !providerManaged
   return (
     <StateRow

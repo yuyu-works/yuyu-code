@@ -1634,7 +1634,7 @@ export struct BotTasksView {
           reduceMotion: this.store.reduceMotion,
         });
       } else if (req.status === 'waiting_user' || botRequestAwaitsDeliveryAction(req)) {
-        Column().width(8).height(8).borderRadius(4).backgroundColor(this.palette.attDot);
+        YuyuIcon({ icon: 'alert-circle', iconSize: 14, tint: this.palette.att });
       } else if (req.status === 'waiting_host') {
         YuyuIcon({ icon: 'wifi-off', iconSize: 14, tint: this.palette.warning });
       } else if (req.status === 'queued' || req.status === 'received') {
@@ -1741,7 +1741,7 @@ export struct BotTasksView {
   private HandoffCard(ho: BotHandoffView, group: 'needsYou' | 'running' | 'queued' | 'waitingHost' | 'todayDone') {
     Row({ space: 9 }) {
       if (group === 'needsYou') {
-        Column().width(8).height(8).borderRadius(4).backgroundColor(this.palette.attDot);
+        YuyuIcon({ icon: 'alert-circle', iconSize: 14, tint: this.palette.att });
       } else if (group === 'running') {
         TurnDots({
           phase: 'chase',
@@ -1885,7 +1885,7 @@ export struct BotTasksView {
     } else if (this.sections().notDone.length > 1) {
       Column() {
         Row({ space: 9 }) {
-          Column().width(8).height(8).borderRadius(4).backgroundColor(this.palette.dangerStrong);
+          YuyuIcon({ icon: 'alert-circle', iconSize: 16, tint: this.palette.dangerStrong });
           Column({ space: 1 }) {
             Text(botV2Strings(this.lang).notDoneTitle.replace('{n}', String(this.sections().notDone.length)))
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -1937,7 +1937,7 @@ export struct BotTasksView {
           ForEach(this.grantAsks(), (ask: BotGrantAsk) => {
             ListItem() {
               Row({ space: 9 }) {
-                Column().width(8).height(8).borderRadius(4).backgroundColor(this.palette.attDot);
+                YuyuIcon({ icon: ask.ssh !== undefined ? 'server' : 'folder-open', iconSize: 14, tint: this.palette.att });
                 Column({ space: 2 }) {
                   Text(ask.ssh !== undefined
                     ? `${botV2Strings(this.lang).sshAccessAskTitle}: ${ask.ssh.alias}`
@@ -1983,7 +1983,7 @@ export struct BotTasksView {
           ForEach(this.channelReplies(), (rep: BotChannelReplyWait) => {
             ListItem() {
               Row({ space: 9 }) {
-                Column().width(8).height(8).borderRadius(4).backgroundColor(this.palette.attDot);
+                YuyuIcon({ icon: 'reply', iconSize: 14, tint: this.palette.att });
                 Column({ space: 2 }) {
                   Text(botV2Strings(this.lang).replyAwaitingReview)
                     .fontSize(scaledFont(14, this.store.textSizeIndex))

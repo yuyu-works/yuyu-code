@@ -8,6 +8,7 @@ import com.anzhiyu.yuyucode.android.app.NeedItem
 import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
+import com.anzhiyu.yuyucode.android.app.buildBotHomeHostSnapshots
 import com.anzhiyu.yuyucode.android.system.BackgroundWords
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
@@ -24,6 +25,8 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStoreState
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.BotDelivery
+import com.anzhiyu.yuyucode.kit.model.BotHomeHostSnapshot
+import com.anzhiyu.yuyucode.kit.model.resolveBotHomeHost
 import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
@@ -759,8 +762,8 @@ internal data class OverviewLiveJob(
     val kind: OverviewLiveJobKind,
     val host: HostModel,
     val hostState: HostUiState,
-    val botHost: HostModel = host,
-    val botHostState: HostUiState = hostState,
+    val botHost: HostModel? = null,
+    val botHostState: HostUiState? = null,
     val targetId: String,
     val sessionId: String?,
     val runId: String?,
@@ -795,6 +798,8 @@ internal fun buildOverviewLiveJobs(
     val hostById = HashMap<String, Pair<HostModel, HostUiState>>(allHosts.size + scopedHosts.size)
     for (pair in allHosts) hostById[pair.first.id] = pair
     for (pair in scopedHosts) hostById[pair.first.id] = pair
+    val hostStatesById = hostById.mapValues { (_, pair) -> pair.second }
+    var homeHostSnapshots: List<BotHomeHostSnapshot>? = null
     val scopedHostIds = scopedHosts.mapTo(HashSet()) { it.first.id }
     val requestSources = if (allHosts.isNotEmpty()) allHosts else scopedHosts
 
@@ -815,7 +820,8 @@ internal fun buildOverviewLiveJobs(
             val targetPair = hostById[targetHostId]
             val runHost = targetPair?.first ?: homeHost
             val runState = targetPair?.second ?: homeState
-            val bot = homeState.bot(req.botId)
+            val pairedHome = homeHost.isPairedBotHomeHost && homeState.isPairedBotHomeHost
+            val bot = if (pairedHome) homeState.bot(req.botId) else null
             val sid = req.sessionId?.takeIf { it.isNotBlank() }
             if (sid != null && !seenSessions.add("$targetHostId/$sid")) continue
             val targetSession = sid?.let { runState.session(it) }
@@ -840,8 +846,8 @@ internal fun buildOverviewLiveJobs(
                     kind = OverviewLiveJobKind.Bot,
                     host = runHost,
                     hostState = runState,
-                    botHost = homeHost,
-                    botHostState = homeState,
+                    botHost = if (pairedHome) homeHost else null,
+                    botHostState = if (pairedHome) homeState else null,
                     targetId = req.id,
                     sessionId = sid,
                     runId = null,
@@ -931,10 +937,17 @@ internal fun buildOverviewLiveJobs(
             if (!waiting && !running && !background && !paused) continue
             seenSessions.add(composite)
             val isBot = summary.isBotMain || summary.isBotWork
-            val homePair = summary.bot?.homeHostId?.takeIf { it.isNotBlank() }?.let { hostById[it] }
-            val botHost = homePair?.first ?: host
-            val botHostState = homePair?.second ?: state
-            val bot = summary.bot?.botId?.let { botHostState.bot(it) }
+            val resolvedBotHomeId = summary.bot?.let { ref ->
+                resolveBotHomeHost(host.id, ref) {
+                    homeHostSnapshots ?: buildBotHomeHostSnapshots(hostStatesById).also { homeHostSnapshots = it }
+                }
+            }
+            val homePair = resolvedBotHomeId?.let { id ->
+                hostById[id]?.takeIf { (h, st) -> h.isPairedBotHomeHost && st.isPairedBotHomeHost }
+            }
+            val botHost = homePair?.first
+            val botHostState = homePair?.second
+            val bot = summary.bot?.botId?.let { botHostState?.bot(it) }
             val jobState = when {
                 waiting -> OverviewLiveJobState.NeedsYou
                 running -> OverviewLiveJobState.Running
@@ -957,7 +970,7 @@ internal fun buildOverviewLiveJobs(
                     taskId = summary.task?.taskId,
                     projectPath = summary.projectPath,
                     projectLabel = if (summary.scratch) YuyuStrings.t("No project") else state.projectName(summary.projectPath),
-                    title = bot?.name?.let { bName ->
+                    title = (bot?.name ?: summary.bot?.botName)?.let { bName ->
                         val base = summary.displayTitle
                         if (base.startsWith(bName)) base else "$bName · $base"
                     } ?: summary.displayTitle,
@@ -995,6 +1008,8 @@ internal fun buildOverviewLiveJobs(
                     kind = OverviewLiveJobKind.Routine,
                     host = host,
                     hostState = state,
+                    botHost = if (routine.botId != null && host.isPairedBotHomeHost && state.isPairedBotHomeHost) host else null,
+                    botHostState = if (routine.botId != null && host.isPairedBotHomeHost && state.isPairedBotHomeHost) state else null,
                     targetId = routine.id,
                     sessionId = sid,
                     runId = run.id,

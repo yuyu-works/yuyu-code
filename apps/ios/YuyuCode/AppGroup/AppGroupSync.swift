@@ -140,7 +140,14 @@ extension AppModel {
       await asks.refresh(sources)
       let loadedHosts = hosts.filter { !$0.wasRemoved && $0.loaded }
       let nodes = loadedHosts.flatMap(\.homeTree)
-      let botWaiting = waitingBotMainSessions(on: loadedHosts)
+      var cachedSnapshots: [BotHomeHostSnapshot]?
+      func snapshots() -> [BotHomeHostSnapshot] {
+        if let cachedSnapshots { return cachedSnapshots }
+        let built = botHomeHostSnapshots()
+        cachedSnapshots = built
+        return built
+      }
+      let botWaiting = waitingBotMainSessions(on: loadedHosts, snapshotsProvider: snapshots)
       let needs = NeedItem.items(nodes.filter(\.needsYou), botWaiting: botWaiting, asks: asks)
       let activeHosts = hosts.filter { !$0.wasRemoved }
       let onlineHosts = activeHosts.count { host in
@@ -162,7 +169,7 @@ extension AppModel {
       var runningBotRows: [SessionsSnapshot.Row] = []
       var runningBotCount = 0
       var finishedBotToday = 0
-      for (host, summary) in activeBotSessions(on: loadedHosts) {
+      for (host, summary) in activeBotSessions(on: loadedHosts, snapshotsProvider: snapshots) {
         guard let bucket = SessionsSnapshot.classifyBotSession(summary, startOfDayMs: startOfDay) else { continue }
         switch bucket {
         case .waiting:
@@ -171,10 +178,12 @@ extension AppModel {
           let ref = SessionRef(hostId: host.id, sessionId: summary.id)
           guard !waitingSessionRefs.contains(ref) else { continue }
           runningBotCount += 1
-          let botName = botDisplayName(for: summary, on: host)
-          let title = botSessionTitle(for: summary, on: host, botName: botName)
+          let botName = botDisplayName(for: summary, on: host, snapshotsProvider: snapshots)
+          let title = botSessionTitle(for: summary, on: host, botName: botName, snapshotsProvider: snapshots)
+          let faceKey = botFaceKey(for: summary, on: host, snapshotsProvider: snapshots)
           runningBotRows.append(
-            SessionsSnapshot.Row(running: summary, on: host, title: title, isBot: true, botName: botName))
+            SessionsSnapshot.Row(
+              running: summary, on: host, title: title, isBot: true, botName: botName, faceKey: faceKey))
         case .finishedToday:
           finishedBotToday += 1
         case .idle:
@@ -189,24 +198,41 @@ extension AppModel {
       let runningCount = nodes.count(where: \.running) + runningBotCount
       let waitingRows = needs.map { item -> SessionsSnapshot.Row in
         if case .session(let summary) = item.kind, summary.origin == .botMain || summary.origin == .botWork {
-          let botName = botDisplayName(for: summary, on: item.host)
-          let title = botSessionTitle(for: summary, on: item.host, botName: botName)
+          let botName = botDisplayName(for: summary, on: item.host, snapshotsProvider: snapshots)
+          let title = botSessionTitle(for: summary, on: item.host, botName: botName, snapshotsProvider: snapshots)
+          let faceKey = botFaceKey(for: summary, on: item.host, snapshotsProvider: snapshots)
           return SessionsSnapshot.Row(
             item, asks: asks, signingHostId: signingIds[item.host.id], blockInlineAllow: blockInlineAllow,
-            blockQuestionOptions: appLockEnabled, titleOverride: title, isBot: true, botName: botName)
+            blockQuestionOptions: appLockEnabled, titleOverride: title, isBot: true, botName: botName,
+            faceKey: faceKey)
         }
+        let faceKey: String? =
+          if case .session(let summary) = item.kind {
+            botFaceKey(for: summary, on: item.host, snapshotsProvider: snapshots)
+          } else {
+            nil
+          }
         return SessionsSnapshot.Row(
           item, asks: asks, signingHostId: signingIds[item.host.id], blockInlineAllow: blockInlineAllow,
-          blockQuestionOptions: appLockEnabled)
+          blockQuestionOptions: appLockEnabled, faceKey: faceKey)
+      }
+      let runningHomeRows = nodes.filter { $0.running && !$0.needsYou }.map { node -> SessionsSnapshot.Row in
+        let faceKey: String? =
+          if case .session(let summary) = node.kind {
+            botFaceKey(for: summary, on: node.host, snapshotsProvider: snapshots)
+          } else {
+            nil
+          }
+        return SessionsSnapshot.Row(node, faceKey: faceKey)
       }
       var snapshot = SessionsSnapshot(
         needs: needsCount, running: runningCount,
-        rows: waitingRows + nodes.filter { $0.running && !$0.needsYou }.map(SessionsSnapshot.Row.init) + runningBotRows,
+        rows: waitingRows + runningHomeRows + runningBotRows,
         onlineHosts: onlineHosts,
         finishedToday: finishedToday > 0 ? finishedToday : nil,
         syncedAt: written?.syncedAt,
         hostNames: hostNames)
-      addCards(to: &snapshot, waiting: waitingRows, hosts: activeHosts)
+      addCards(to: &snapshot, waiting: waitingRows, hosts: activeHosts, snapshotsProvider: snapshots)
       // The time alone is no reason to draw every widget again.
       if snapshot != written {
         snapshot.syncedAt = Date.now.timeIntervalSince1970 * 1000
@@ -260,7 +286,10 @@ extension AppModel {
 
   /// Active (non-archived, non-prepared) Bot main and work sessions on loaded hosts, excluding
   /// archived Bot chats.
-  private func activeBotSessions(on loadedHosts: [HostModel]) -> [(host: HostModel, summary: SessionSummary)] {
+  private func activeBotSessions(
+    on loadedHosts: [HostModel],
+    snapshotsProvider: () -> [BotHomeHostSnapshot]
+  ) -> [(host: HostModel, summary: SessionSummary)] {
     var result: [(host: HostModel, summary: SessionSummary)] = []
     for host in loadedHosts {
       for summary in host.summaries.values {
@@ -268,7 +297,7 @@ extension AppModel {
           summary.origin == .botMain || summary.origin == .botWork
         else { continue }
         if summary.origin == .botMain,
-          let bot = resolvedBot(for: summary, on: host),
+          let bot = resolvedBot(for: summary, on: host, snapshotsProvider: snapshotsProvider),
           bot.chat(forSessionId: summary.id)?.archived == true
         {
           continue
@@ -282,11 +311,26 @@ extension AppModel {
   /// Waiting Bot main sessions on loaded hosts eligible for widget approval rows (excluding
   /// read-only `bot_work` sessions and archived Bot chats).
   private func waitingBotMainSessions(on loadedHosts: [HostModel]) -> [(host: HostModel, summary: SessionSummary)] {
+    var cachedSnapshots: [BotHomeHostSnapshot]?
+    func snapshots() -> [BotHomeHostSnapshot] {
+      if let cachedSnapshots { return cachedSnapshots }
+      let built = botHomeHostSnapshots()
+      cachedSnapshots = built
+      return built
+    }
+    return waitingBotMainSessions(on: loadedHosts, snapshotsProvider: snapshots)
+  }
+
+  private func waitingBotMainSessions(
+    on loadedHosts: [HostModel],
+    snapshotsProvider: () -> [BotHomeHostSnapshot]
+  ) -> [(host: HostModel, summary: SessionSummary)] {
     loadedHosts.flatMap { host in
       host.waitingBotMainSessions
         .filter { summary in
           summary.prepared == nil && !host.isArchived(summary.id)
-            && resolvedBot(for: summary, on: host)?.chat(forSessionId: summary.id)?.archived != true
+            && resolvedBot(for: summary, on: host, snapshotsProvider: snapshotsProvider)?
+              .chat(forSessionId: summary.id)?.archived != true
         }
         .map { (host: host, summary: $0) }
     }
@@ -306,19 +350,60 @@ extension AppModel {
   }
 
   func resolvedBot(for summary: SessionSummary, on host: HostModel) -> BotView? {
+    resolvedBot(for: summary, on: host) { botHomeHostSnapshots() }
+  }
+
+  func resolvedBot(
+    for summary: SessionSummary,
+    on host: HostModel,
+    snapshotsProvider: () -> [BotHomeHostSnapshot]
+  ) -> BotView? {
     guard let ref = summary.bot else { return nil }
-    let homeId = ref.homeHostId ?? host.id
-    return self.host(homeId)?.bot(ref.botId) ?? host.bot(ref.botId)
+    let homeId = resolveBotHomeHost(for: ref, on: host.id, snapshotsProvider: snapshotsProvider)
+    return self.pairedBotHomeHost(homeId)?.bot(ref.botId)
+  }
+
+  func botFaceKey(for summary: SessionSummary, on host: HostModel) -> String? {
+    botFaceKey(for: summary, on: host) { botHomeHostSnapshots() }
+  }
+
+  func botFaceKey(
+    for summary: SessionSummary,
+    on host: HostModel,
+    snapshotsProvider: () -> [BotHomeHostSnapshot]
+  ) -> String? {
+    guard let ref = summary.bot else { return nil }
+    let homeId = resolveBotHomeHost(for: ref, on: host.id, snapshotsProvider: snapshotsProvider)
+    guard let home = self.pairedBotHomeHost(homeId) else { return nil }
+    return BotCard.key(hostId: home.id, botId: ref.botId)
   }
 
   func botDisplayName(for summary: SessionSummary, on host: HostModel) -> String? {
-    let candidate = resolvedBot(for: summary, on: host)?.name ?? summary.bot?.botName
+    botDisplayName(for: summary, on: host) { botHomeHostSnapshots() }
+  }
+
+  func botDisplayName(
+    for summary: SessionSummary,
+    on host: HostModel,
+    snapshotsProvider: () -> [BotHomeHostSnapshot]
+  ) -> String? {
+    let candidate =
+      resolvedBot(for: summary, on: host, snapshotsProvider: snapshotsProvider)?.name ?? summary.bot?.botName
     let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines)
     return (trimmed?.isEmpty == false) ? trimmed : nil
   }
 
   func botSessionTitle(for summary: SessionSummary, on host: HostModel, botName: String?) -> String {
-    let bot = resolvedBot(for: summary, on: host)
+    botSessionTitle(for: summary, on: host, botName: botName) { botHomeHostSnapshots() }
+  }
+
+  func botSessionTitle(
+    for summary: SessionSummary,
+    on host: HostModel,
+    botName: String?,
+    snapshotsProvider: () -> [BotHomeHostSnapshot]
+  ) -> String {
+    let bot = resolvedBot(for: summary, on: host, snapshotsProvider: snapshotsProvider)
     let chat = summary.origin == .botMain ? bot?.chat(forSessionId: summary.id) : nil
     let sessionTitle: String? =
       if let channelTitle = chat?.channel?.chatTitle, !channelTitle.isEmpty {
@@ -427,7 +512,8 @@ extension SessionsSnapshot.Row {
   /// A request that waits for the user, with what a widget needs to show and answer it.
   fileprivate init(
     _ item: NeedItem, asks: PendingAsks, signingHostId: String?, blockInlineAllow: Bool,
-    blockQuestionOptions: Bool, titleOverride: String? = nil, isBot: Bool? = nil, botName: String? = nil
+    blockQuestionOptions: Bool, titleOverride: String? = nil, isBot: Bool? = nil, botName: String? = nil,
+    faceKey: String? = nil
   ) {
     let hostName = item.host.displayName
     let platform = item.host.info.system
@@ -437,7 +523,7 @@ extension SessionsSnapshot.Row {
         hostId: item.host.id, itemId: summary.id, title: titleOverride ?? item.title, agentId: summary.agentId,
         waits: true, since: item.askedAt, hostName: hostName, platform: platform, signingHostId: signingHostId,
         isBot: isBot, botName: botName)
-      place(summary, on: item.host)
+      place(summary, on: item.host, faceKey: faceKey)
       if let ask = asks.ask(item.host, summary.id, entryId: item.entryId) {
         take(
           ask, folder: summary.projectPath, blockInlineAllow: blockInlineAllow,
@@ -460,19 +546,19 @@ extension SessionsSnapshot.Row {
   }
 
   /// The project a session belongs to; a Bot's own chat has none.
-  func placed(_ summary: SessionSummary, on host: HostModel) -> Self {
+  func placed(_ summary: SessionSummary, on host: HostModel, faceKey: String? = nil) -> Self {
     var row = self
-    row.place(summary, on: host)
+    row.place(summary, on: host, faceKey: faceKey)
     return row
   }
 
-  private mutating func place(_ summary: SessionSummary, on host: HostModel) {
+  private mutating func place(_ summary: SessionSummary, on host: HostModel, faceKey: String? = nil) {
     if !summary.scratch, summary.origin != .botMain, !summary.projectPath.isEmpty {
       projectPath = summary.projectPath
       projectName = host.projectName(summary.projectPath)
       projectIsRepo = host.isRepository(summary.projectPath)
     }
-    if let bot = summary.bot { faceKey = BotCard.key(hostId: bot.homeHostId ?? host.id, botId: bot.botId) }
+    self.faceKey = faceKey
   }
 
   /// What a request asks, and the answers a tap can give. One that cannot be undone, or that Face
@@ -534,7 +620,7 @@ extension SessionsSnapshot.Row {
   /// Running session row for either a Home user session or an active Bot session.
   init(
     running summary: SessionSummary, on host: HostModel, title: String? = nil,
-    isBot: Bool? = nil, botName: String? = nil
+    isBot: Bool? = nil, botName: String? = nil, faceKey: String? = nil
   ) {
     let activityText = summary.activity?.displayText
     let planStep = summary.plan?.current?.text
@@ -549,14 +635,14 @@ extension SessionsSnapshot.Row {
       hostName: host.displayName, platform: host.info.system, isCommand: isCommand ? true : nil,
       planDone: summary.plan?.done, planTotal: summary.plan?.total,
       isBot: isBot, botName: botName)
-    place(summary, on: host)
+    place(summary, on: host, faceKey: faceKey)
   }
 
   /// 正在运行中的会话或任务条目，携带计划步数与电脑归属供进度环展示。
-  init(_ node: HomeNode) {
+  init(_ node: HomeNode, faceKey: String? = nil) {
     switch node.kind {
     case .session(let summary):
-      self.init(running: summary, on: node.host)
+      self.init(running: summary, on: node.host, faceKey: faceKey)
     case .task(let task):
       let step = task.steps.first { $0.state == .running }
       self.init(

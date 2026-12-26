@@ -528,6 +528,7 @@ function SessionBody({
         agent={name}
         providerManaged={usesModelProviders(agentStatus)}
         credentialExpired={agentStatus?.credentialExpired === true}
+        waits={agentStatus?.signInWaits === true}
         error={actionError}
         switchAction={switchAction}
         onRetry={isSubagent || isBotWork || keptPage ? undefined : retry}

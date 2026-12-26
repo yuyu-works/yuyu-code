@@ -871,7 +871,7 @@ export struct OverviewPage {
       Column({ space: 14 }) {
         if (this.visibleTeamRows().length > 0) {
           Column({ space: 8 }) {
-            this.TierSectionHeader('team', yuyuTeamCopy(this.lang()).overviewGroup, this.palette.attDot);
+            this.TierSectionHeader('team', yuyuTeamCopy(this.lang()).overviewGroup, this.palette.att, this.palette.attTint);
             ForEach(
               this.visibleTeamRows(),
               (row: TeamOverviewRow) => {
@@ -895,7 +895,7 @@ export struct OverviewPage {
 
         if (this.visibleIn('blocking').length > 0) {
           Column({ space: 8 }) {
-            this.TierSectionHeader('blocking', overviewStrings(this.lang()).groupBlocking, this.palette.attDot);
+            this.TierSectionHeader('blocking', overviewStrings(this.lang()).groupBlocking, this.palette.att, this.palette.attTint);
             ForEach(
               this.visibleIn('blocking'),
               (item: UnifiedReviewItem) => { this.ReviewDecisionCard(item); },
@@ -908,7 +908,7 @@ export struct OverviewPage {
 
         if (this.visibleIn('delivery').length > 0) {
           Column({ space: 8 }) {
-            this.TierSectionHeader('delivery', overviewStrings(this.lang()).groupDelivery, this.palette.info);
+            this.TierSectionHeader('delivery', overviewStrings(this.lang()).groupDelivery, this.palette.info, this.palette.infoTint);
             ForEach(
               this.visibleIn('delivery'),
               (item: UnifiedReviewItem) => { this.ReviewDecisionCard(item); },
@@ -921,7 +921,7 @@ export struct OverviewPage {
 
         if (this.visibleIn('failure').length > 0) {
           Column({ space: 8 }) {
-            this.TierSectionHeader('failure', overviewStrings(this.lang()).groupFailure, this.palette.dangerStrong);
+            this.TierSectionHeader('failure', overviewStrings(this.lang()).groupFailure, this.palette.dangerStrong, this.palette.dangerTint);
             ForEach(
               this.visibleIn('failure'),
               (item: UnifiedReviewItem) => { this.ReviewDecisionCard(item); },
@@ -944,13 +944,15 @@ export struct OverviewPage {
   }
 
   @Builder
-  private TierSectionHeader(group: ReviewGroup, title: string, dotColor: string) {
+  private TierSectionHeader(group: ReviewGroup, title: string, ink: string, tint: string) {
     Row({ space: 6 }) {
-      Column().width(7).height(7).borderRadius(3.5).backgroundColor(dotColor);
       Text(title)
-        .fontSize(scaledFont(13, this.textStep()))
+        .fontSize(scaledFont(12, this.textStep()))
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.ink3);
+        .fontColor(ink)
+        .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+        .backgroundColor(tint)
+        .borderRadius(999);
       Text(`${this.countIn(group)}`)
         .fontSize(scaledFont(12.5, this.textStep()))
         .fontColor(this.palette.faint);

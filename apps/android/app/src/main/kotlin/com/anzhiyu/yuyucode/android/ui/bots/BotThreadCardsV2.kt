@@ -2007,9 +2007,9 @@ fun BotWorkReadOnlyBar(
     var copying by remember { mutableStateOf(false) }
 
     val botDisplayName = bot?.name ?: botRef.botName ?: YuyuStrings.t("Bot")
-    val resolvedChatId = remember(bot, botRef.requestId, host.state.value.botRequests) {
+    val resolvedChatId = remember(bot, botRef.requestId, homeHost?.state?.value?.botRequests) {
         val req = botRef.requestId?.let { rid ->
-            (homeHost ?: host).state.value.botRequests.firstOrNull { it.id == rid }
+            homeHost?.state?.value?.botRequests?.firstOrNull { it.id == rid }
         }
         req?.source?.chatId?.takeIf { it.isNotBlank() }
             ?: bot?.defaultChat?.id
@@ -2044,13 +2044,13 @@ fun BotWorkReadOnlyBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (bot != null) {
+                if (bot != null && homeHost != null) {
                     BotAvatarView(
                         avatar = bot.avatar,
                         name = bot.name,
                         size = 24.dp,
                         botId = bot.id,
-                        host = homeHost ?: host,
+                        host = homeHost,
                         status = if (isRunning) com.anzhiyu.yuyucode.kit.model.BotStatus.RUNNING else null,
                     )
                 } else {
@@ -2105,28 +2105,30 @@ fun BotWorkReadOnlyBar(
                         onClick = onStop,
                     )
                 }
-                YuyuButton(
-                    text = YuyuStrings.tf("Tell %@", botDisplayName),
-                    icon = YuyuIcon.Chat,
-                    style = YuyuButtonStyle.Primary,
-                    compact = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        val quote = if (sessionTitle.isNotBlank()) {
-                            YuyuStrings.tf("About “%@”: ", sessionTitle)
-                        } else {
-                            null
-                        }
-                        onNavigate(
-                            AppRoute.BotChat(
-                                hostId = homeHostId,
-                                botId = botRef.botId,
-                                chatId = resolvedChatId,
-                                draftQuote = quote,
-                            ),
-                        )
-                    },
-                )
+                if (homeHost != null) {
+                    YuyuButton(
+                        text = YuyuStrings.tf("Tell %@", botDisplayName),
+                        icon = YuyuIcon.Chat,
+                        style = YuyuButtonStyle.Primary,
+                        compact = true,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            val quote = if (sessionTitle.isNotBlank()) {
+                                YuyuStrings.tf("About “%@”: ", sessionTitle)
+                            } else {
+                                null
+                            }
+                            onNavigate(
+                                AppRoute.BotChat(
+                                    hostId = homeHostId,
+                                    botId = botRef.botId,
+                                    chatId = resolvedChatId,
+                                    draftQuote = quote,
+                                ),
+                            )
+                        },
+                    )
+                }
                 YuyuButton(
                     text = if (copying) YuyuStrings.t("Copying…") else YuyuStrings.t("Copy as mine"),
                     icon = YuyuIcon.Copy,
@@ -2271,13 +2273,13 @@ fun BotWorkEscalatedApprovalBar(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (bot != null) {
+                if (bot != null && homeHost != null) {
                     BotAvatarView(
                         avatar = bot.avatar,
                         name = bot.name,
                         size = 20.dp,
                         botId = bot.id,
-                        host = homeHost ?: host,
+                        host = homeHost,
                         status = null,
                     )
                 }

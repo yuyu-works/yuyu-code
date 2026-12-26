@@ -9,6 +9,7 @@ import type {
   BotToolItem,
   BotToolKind,
 } from './BotModels';
+import { managedSshServerEndpoint } from './BotModelsV2';
 import type { BotLimits } from './BotLimits';
 import type {
   BotGrant,
@@ -28,6 +29,7 @@ export const BOT_TOOLS_FOLD_LIMIT: number = 6;
 
 export interface ApprovalCardCopy {
   workEditContentMissing: string;
+  workEditContentMissingInSession: string;
   botChangeUnlistedWarning: string;
   botChangeBefore: string;
   botChangeNow: string;
@@ -64,6 +66,7 @@ export interface ApprovalCardCopy {
 
 const EN_COPY: ApprovalCardCopy = {
   workEditContentMissing: 'The computer did not send the edit details. Open the session to review.',
+  workEditContentMissingInSession: 'Edit details are not shown.',
   botChangeUnlistedWarning: 'Some changes cannot be fully shown on this phone. Review on your computer.',
   botChangeBefore: 'Before',
   botChangeNow: 'Now',
@@ -100,6 +103,7 @@ const EN_COPY: ApprovalCardCopy = {
 
 const ZH_COPY: ApprovalCardCopy = {
   workEditContentMissing: '电脑没有把改动内容发过来，打开会话看。',
+  workEditContentMissingInSession: '看不到改动内容。',
   botChangeUnlistedWarning: '部分改动在手机上显示不全，请在电脑上查看。',
   botChangeBefore: '原来',
   botChangeNow: '现在',
@@ -200,7 +204,7 @@ export function handoffTargetDisplay(handoff: BotHandoffAsk): string {
 }
 
 export function handoffTitleText(handoff: BotHandoffAsk, language: string): string {
-  const who = handoffTargetDisplay(handoff);
+  const who = visibleInlineText(handoffTargetDisplay(handoff));
   return isZhLang(language)
     ? `要把这项工作转交给 ${who} 吗？`
     : `Hand this work to ${who}?`;
@@ -743,6 +747,7 @@ function resolveGrantSshName(
   store: BotGrantLabelStore,
   homeHostId: string,
   serverId: string,
+  language: string,
 ): string {
   const rawId = serverId.trim();
   if (rawId.length === 0) return '';
@@ -750,7 +755,13 @@ function resolveGrantSshName(
   if (servers !== undefined) {
     for (let i = 0; i < servers.length; i++) {
       if (servers[i].id === rawId) {
-        const alias = servers[i].alias.trim();
+        const server = servers[i];
+        const name = server.name ?? '';
+        if (name.trim().length > 0) {
+          const endpoint = server.host.trim().length > 0 ? managedSshServerEndpoint(server) : rawId;
+          return language === 'zh-CN' ? `${name}（${endpoint}）` : `${name} (${endpoint})`;
+        }
+        const alias = server.alias.trim();
         if (alias.length > 0) return alias;
         const host = servers[i].host.trim();
         if (host.length > 0) return host;
@@ -778,7 +789,7 @@ export function botGrantDisplayLabel(
     const tool = visibleInlineText(g.tool.trim());
     return server.length > 0 ? `${server} / ${tool}` : tool;
   }
-  if (g.kind === 'ssh') return visibleInlineText(resolveGrantSshName(store, homeHostId, g.serverId));
+  if (g.kind === 'ssh') return visibleInlineText(resolveGrantSshName(store, homeHostId, g.serverId, language));
   const host = visibleInlineText(resolveGrantHostName(store, homeHostId, g.hostId, language));
   if (g.kind === 'computer') {
     const suffix = visibleInlineText((wholeComputerLabel ?? '').trim());

@@ -115,6 +115,7 @@ export interface RemotePairedDevice {
   isCurrent: boolean;
   addedAt?: number;
   lastSeenAt?: number;
+  twoWayHostId?: string;
 }
 
 export interface RemoteOfficialRegionItem {
@@ -852,12 +853,16 @@ export function parseRemoteStatus(
       if (typeof lastSeenAt === 'number' && Number.isFinite(lastSeenAt)) {
         device.lastSeenAt = lastSeenAt;
       }
+      const twoWayHostId = asString(item['twoWayHostId']);
+      if (twoWayHostId.length > 0) {
+        device.twoWayHostId = twoWayHostId;
+      }
       devices.push(device);
     }
   }
 
   const relayObj = asObject(obj['relay']);
-  const rawRelayState = asString(relayObj?.['state']) || 'off';
+  const rawRelayState = asString(relayObj?.['state']);
   const rawAvailable: JsonLikeValue[] = relayObj !== null && Array.isArray(relayObj['available'])
     ? relayObj['available'] as JsonLikeValue[]
     : [];
@@ -982,7 +987,7 @@ export function parseRemoteStatus(
     const ownConnState = asString(ownConn?.['state']);
     const ownRtt = asFiniteRtt(ownObj?.['rtt']);
     const ownState = ownConnState || asString(ownObj?.['state']) ||
-      (ownUrl.length > 0 ? (ownRtt !== null ? 'connected' : 'connecting') : 'off');
+      (ownUrl.length > 0 ? (ownRtt !== null ? 'connected' : 'connecting') : '');
     const ownKeyTail = asString(ownObj?.['keyEnd']) || fallbackKeyEnd;
     const ownId = asString(ownObj?.['id']);
     const rawName = ownObj?.['name'];
@@ -992,7 +997,7 @@ export function parseRemoteStatus(
     const ownVersion = asString(ownObj?.['version']);
     const enabledVal = ownObj?.['enabled'];
     const item: RemoteOwnRelayStatus = {
-      configured: ownUrl.length > 0 || ownState !== 'off' || ownObj?.['configured'] === true,
+      configured: ownUrl.length > 0 || (ownState.length > 0 && ownState !== 'off') || ownObj?.['configured'] === true,
       enabled: typeof enabledVal === 'boolean' ? enabledVal : (ownState !== 'off' && ownUrl.length > 0),
       state: ownState,
       pinned: ownObj?.['pinned'] === true || (typeof ownObj?.['pin'] === 'string' && (ownObj['pin'] as string).length > 0),

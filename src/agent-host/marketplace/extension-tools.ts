@@ -62,6 +62,7 @@ import {
   PluginAuthoring,
   RELOAD_PLUGIN,
   agentBlockedReason,
+  unmetPluginRequirements,
   type PluginAuthoringDeps,
 } from './plugin-authoring'
 import { githubSource } from './tarball'
@@ -1337,17 +1338,6 @@ export class ExtensionTools {
       )
     }
 
-    const needed = plan.requires?.filter((item) => item.state === 'missing') ?? []
-    if (needed.length > 0) {
-      this.deps.discardPlugin(plan.token)
-      throw new Refusal(
-        `Nothing was done: plugin "${plan.contents.title}" needs ` +
-          `${needed.map((item) => item.plugin).join(', ')}, which would be installed with it, each ` +
-          'with permissions of its own. Install those first, or ask the user to install it from the ' +
-          'Marketplace, which shows them together.',
-      )
-    }
-
     const { contents } = plan
     const isNative = contents.native === true
     const hasMcp = contents.servers.length > 0
@@ -1434,9 +1424,17 @@ export class ExtensionTools {
       ...(allowed.length > 0 ? { allowedTools: allowed.map(allowanceText) } : {}),
     }
 
+    const ask: ExtensionAsk = { action: 'install', install: preview, items: [] }
+    const needed = unmetPluginRequirements(plan)
+    if (needed) {
+      this.deps.discardPlugin(plan.token)
+      this.deps.recorded(sessionId, ask, { kind: 'failed', message: needed.message }, [])
+      throw new Refusal(needed.reason)
+    }
+
     let consumed = false
     return {
-      ask: { action: 'install', install: preview, items: [] },
+      ask,
       what: `install plugin "${contents.title}"`,
       canDirect,
       discard: () => {

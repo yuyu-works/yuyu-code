@@ -94,6 +94,43 @@ import Testing
     #expect(markedPlace.contains("⟨U+202E⟩"))
   }
 
+  @Test func botNamesInAccessTitlesAndButtonsUseSingleLineDisplay() throws {
+    let sneakyName = "Dev\n\u{301}只读\r\nSafe"
+    let targetEntry = BotTargetAccessEntry(
+      id: "e-nl", botId: "b1", botName: sneakyName, botHandle: "dev",
+      hostName: "MacBook", requestedProjectPath: "/Users/dev/app", requestedProjectName: "app", level: .full)
+
+    let cardTitle = BotTargetAccessCopy.cardTitle(for: targetEntry, level: .full)
+    #expect(!cardTitle.unicodeScalars.contains("\n"))
+    #expect(!cardTitle.unicodeScalars.contains("\r"))
+    #expect(cardTitle.contains("↵"))
+
+    let permTitle = BotTargetAccessCopy.permanentAllowTitle(for: targetEntry, level: .full)
+    #expect(!permTitle.unicodeScalars.contains("\n"))
+    #expect(!permTitle.unicodeScalars.contains("\r"))
+    #expect(permTitle.contains("↵"))
+
+    let handoff = BotTargetAccessEntry.Handoff(botId: "b2", name: sneakyName, handle: "dev", text: "do work")
+    let handoffName = BotTargetAccessCopy.handoffBotLabel(handoff)
+    #expect(!handoffName.unicodeScalars.contains("\n"))
+    #expect(!handoffName.unicodeScalars.contains("\r"))
+    #expect(handoffName.contains("↵"))
+
+    // RequestChoices must never pass raw e.botName through multi-line VisibleText.marked.
+    let choices = try read("YuyuCode/Requests/RequestChoices.swift")
+    let botLabel = BotTargetAccessCopy.botNameLabel(sneakyName)
+    #expect(!botLabel.unicodeScalars.contains("\n"))
+    #expect(!botLabel.unicodeScalars.contains("\r"))
+    #expect(botLabel.contains("↵"))
+
+    let sshLabel = BotTargetAccessCopy.sshServerLabel(alias: "prod\n\u{301}read", endpoint: "ops@10.0.0.1")
+    #expect(!sshLabel.unicodeScalars.contains("\n"))
+    #expect(sshLabel.unicodeScalars.contains("↵"))
+
+    #expect(!choices.contains("VisibleText.marked(e.botName)"))
+    #expect(choices.components(separatedBy: "BotTargetAccessCopy.botNameLabel(e.botName)").count - 1 == 3)
+  }
+
   @Test func targetAccessViewsUseBotTargetAccessCopyWithoutCompactingPaths() throws {
     let botCardsV2 = try read("YuyuCode/Bots/BotThreadCardsV2.swift")
     let cardStart = try #require(botCardsV2.range(of: "struct BotTargetAccessCard:"))

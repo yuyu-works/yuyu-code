@@ -1043,6 +1043,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         if (!known?.avatars) return null
         return admin('avatars.load', { url }).catch(() => null)
       },
+      // A browser has no other process to draw in, so its page draws the image itself.
+      draw: async (source) => source,
     },
     loginItem: {
       getStatus: async () => ({

@@ -349,11 +349,11 @@ function createSecurityLockHarness(initialPrefs = { lockEnabled: true, lockTimeo
   return {
     store,
     advance(ms) { now += ms; },
-    emitAuthResult(code) {
+    emitAuthResult(code, authType) {
       assert.ok(pendingCallback, 'expected active userAuth prompt callback');
       const cb = pendingCallback;
       pendingCallback = null;
-      cb.onResult({ result: code });
+      cb.onResult(authType !== undefined ? { result: code, authType } : { result: code });
     },
     privacyCalls: () => privacyCalls,
   };
@@ -503,4 +503,139 @@ test('pairing confirmIdentity with PIN fallback enabled still unlocks App Lock a
   h.emitAuthResult(USER_AUTH_SUCCESS);
   assert.equal(await authPromise, 'success');
   assert.equal(h.store.snapshot().locked, false, 'App Lock should unlock when allowPinFallback is enabled');
+});
+
+
+test('pairing confirmIdentity with PIN fallback disabled unlocks App Lock when completed with biometrics, but stays locked for PIN or unknown authType', async () => {
+  // UserAuthType constants matching HarmonyOS SDK: PIN = 1, FACE = 2, FINGERPRINT = 4.
+  const PIN = 1;
+  const FACE = 2;
+  const FINGERPRINT = 4;
+
+  // 1. Completed via fingerprint after locking during prompt -> unlocks without a second biometric prompt.
+  for (const [label, authType] of [['fingerprint', FINGERPRINT], ['face', FACE]]) {
+    const h = createSecurityLockHarness({
+      lockEnabled: true,
+      lockTimeoutMs: LOCK_TIMEOUT_1_MIN,
+      allowPinFallback: false,
+    });
+    await unlockFreshStore(h);
+
+    const authPromise = h.store.confirmIdentity('Confirm pairing');
+    h.store.onBackground();
+    h.advance(LOCK_TIMEOUT_1_MIN + 500);
+    h.store.onForeground();
+    assert.equal(h.store.snapshot().locked, true, `${label}: should lock on foreground timeout`);
+
+    h.emitAuthResult(USER_AUTH_SUCCESS, authType);
+    assert.equal(await authPromise, 'success');
+    assert.equal(h.store.snapshot().locked, false, `${label}: biometric pairing confirmation should unlock App Lock without a second prompt`);
+  }
+
+  // 2. Completed via fingerprint BEFORE onForeground -> clears backgroundedAt so returning to foreground stays unlocked.
+  {
+    const h = createSecurityLockHarness({
+      lockEnabled: true,
+      lockTimeoutMs: LOCK_TIMEOUT_1_MIN,
+      allowPinFallback: false,
+    });
+    await unlockFreshStore(h);
+
+    const authPromise = h.store.confirmIdentity('Confirm pairing');
+    h.store.onBackground();
+    h.advance(LOCK_TIMEOUT_1_MIN + 500);
+    h.emitAuthResult(USER_AUTH_SUCCESS, FINGERPRINT);
+    assert.equal(await authPromise, 'success');
+    h.store.onForeground();
+    assert.equal(h.store.snapshot().locked, false, 'biometric completion before foreground should not re-lock');
+  }
+
+  // 3. Completed via PIN (or omitted authType) while allowPinFallback is false -> stays locked in both orderings.
+  for (const [label, authType] of [['PIN', PIN], ['unknown authType', undefined]]) {
+    const h1 = createSecurityLockHarness({
+      lockEnabled: true,
+      lockTimeoutMs: LOCK_TIMEOUT_1_MIN,
+      allowPinFallback: false,
+    });
+    await unlockFreshStore(h1);
+    const p1 = h1.store.confirmIdentity('Confirm pairing');
+    h1.store.onBackground();
+    h1.advance(LOCK_TIMEOUT_1_MIN + 500);
+    h1.store.onForeground();
+    assert.equal(h1.store.snapshot().locked, true);
+    h1.emitAuthResult(USER_AUTH_SUCCESS, authType);
+    assert.equal(await p1, 'success');
+    assert.equal(h1.store.snapshot().locked, true, `${label}: must stay locked when allowPinFallback is false`);
+
+    const h2 = createSecurityLockHarness({
+      lockEnabled: true,
+      lockTimeoutMs: LOCK_TIMEOUT_1_MIN,
+      allowPinFallback: false,
+    });
+    await unlockFreshStore(h2);
+    const p2 = h2.store.confirmIdentity('Confirm pairing');
+    h2.store.onBackground();
+    h2.advance(LOCK_TIMEOUT_1_MIN + 500);
+    h2.emitAuthResult(USER_AUTH_SUCCESS, authType);
+    assert.equal(await p2, 'success');
+    h2.store.onForeground();
+    assert.equal(h2.store.snapshot().locked, true, `${label}: must still lock on foreground when allowPinFallback is false`);
+  }
+});
+
+test('verification settings default off and Full access still honors app lock', async () => {
+  const h = createSecurityLockHarness({});
+  assert.equal(h.store.snapshot().confirmFullAccess, false);
+  assert.equal(await h.store.confirmRoutineFullAccess('Grant'), true);
+  const change = h.store.setConfirmFullAccess(true, 'Change');
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  assert.equal(await change, 'success');
+  h.store.initialize({});
+  assert.equal(h.store.snapshot().confirmFullAccess, true);
+  const disable = h.store.setConfirmFullAccess(false, 'Change');
+  h.emitAuthResult(USER_AUTH_CANCELED);
+  assert.equal(await disable, 'canceled');
+  assert.equal(h.store.snapshot().confirmFullAccess, true);
+  const mode = h.store.mayChooseFullAccess('Mode');
+  h.emitAuthResult(USER_AUTH_CANCELED);
+  assert.equal(await mode, false);
+  const pick = h.store.confirmRoutineFullAccess('Grant');
+  h.emitAuthResult(USER_AUTH_CANCELED);
+  assert.equal(await pick, false);
+  const locked = createSecurityLockHarness();
+  await unlockFreshStore(locked);
+  assert.equal(await locked.store.mayChooseFullAccess('Mode'), true);
+  const existing = locked.store.confirmRoutineFullAccess('Grant');
+  locked.emitAuthResult(USER_AUTH_CANCELED);
+  assert.equal(await existing, false);
+});
+
+test('sensitive switches are independent and require verification to change', async () => {
+  const { load, open, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const { yuyuSecurityText } = await import('../main/ets/yuyu/YuyuSecurityText.ts');
+  const h = createSecurityLockHarness({});
+  const updates = [];
+  const { SecuritySettings } = load('pages/SecuritySettings.ets', {
+    ...securityModel, securityLock: h.store, yuyuSecurityText,
+    emptyNotificationSnapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }),
+    notificationController: { setRequireAuthBeforeAllow: (on) => updates.push(on) },
+    providersThemesStrings: () => ({}), scaledFont: (size) => size,
+  });
+  const page = open(SecuritySettings, {
+    store: { textSizeIndex: 1 }, palette: {}, strings: { language: 'en' }, security: h.store.snapshot(),
+  });
+  assert.match(textOn(page), /Require verification to allow a request/);
+  page.strings = { language: 'zh-CN' };
+  assert.match(textOn(page), /切换至「完全访问」前需要验证/);
+  const chinese = open(SecuritySettings, { store: page.store, palette: {}, strings: page.strings, security: h.store.snapshot() });
+  assert.match(textOn(chinese), /通知上只有「拒绝」/);
+  const denied = page.changeVerification(false, true);
+  h.emitAuthResult(USER_AUTH_CANCELED);
+  await denied;
+  assert.deepEqual(updates, []);
+  const allowed = page.changeVerification(false, true);
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  await allowed;
+  assert.deepEqual(updates, [true]);
+  assert.equal(h.store.snapshot().confirmFullAccess, false);
 });

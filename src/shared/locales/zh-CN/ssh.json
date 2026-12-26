@@ -1,6 +1,7 @@
 {
   "signIn": {
     "title": "{{server}} 要求你登录",
+    "wsl": "通过这台电脑上的 WSL（{{host}}）连接。",
     "otherComputer": "连接它的是 {{host}}，不是这台电脑。",
     "jumpHost": "它是连接 {{target}} 途中的跳板机。",
     "forSession": "“{{title}}”里的命令需要这个连接。",

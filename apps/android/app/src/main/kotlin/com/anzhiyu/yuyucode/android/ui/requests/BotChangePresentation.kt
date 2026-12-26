@@ -11,6 +11,7 @@ import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotLimits
 import com.anzhiyu.yuyucode.kit.model.BotToolItem
+import com.anzhiyu.yuyucode.kit.model.ManagedSshServer
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
 
 internal data class BotChangeDiffRow(
@@ -39,6 +40,7 @@ internal data class BotGrantLookup(
     val hostNamesById: Map<String, String> = emptyMap(),
     val projectNamesByHostAndPath: Map<Pair<String, String>, String> = emptyMap(),
     val sshNamesById: Map<String, String> = emptyMap(),
+    val sshEndpointsById: Map<String, String> = emptyMap(),
 ) {
     private fun hostNameCount(name: String): Int {
         var count = 0
@@ -110,11 +112,46 @@ internal data class BotGrantLookup(
         return !hostNamesById[cleanId]?.trim().isNullOrEmpty()
     }
 
-    /** Trusted SSH server alias/endpoint for [serverId]; null falls back to [serverId]. */
+    private fun sshNameCount(name: String): Int {
+        var count = 0
+        for ((id, candidate) in sshNamesById) {
+            if (id.trim().isEmpty()) continue
+            if (candidate.trim() == name) count++
+        }
+        return count
+    }
+
+    private fun sshNameAndEndpointCount(name: String, endpoint: String): Int {
+        var count = 0
+        for ((id, candidate) in sshNamesById) {
+            val cleanId = id.trim()
+            if (cleanId.isEmpty()) continue
+            if (candidate.trim() == name && sshEndpointsById[cleanId]?.trim() == endpoint) {
+                count++
+            }
+        }
+        return count
+    }
+
+    /**
+     * Trusted SSH server alias/endpoint for [serverId]; null falls back to [serverId].
+     * When multiple servers share an alias, appends username and address (and ID if identical)
+     * so each server stays distinguishable on approval cards and grant pickers.
+     */
     fun resolveSshName(serverId: String): String? {
         val cleanId = serverId.trim()
         if (cleanId.isEmpty()) return null
-        return sshNamesById[cleanId]?.trim()?.takeIf { it.isNotEmpty() }
+        val name = sshNamesById[cleanId]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (sshNameCount(name) <= 1) return name
+        val endpoint = sshEndpointsById[cleanId]?.trim()?.takeIf { it.isNotEmpty() }
+        if (endpoint == null || endpoint == name) {
+            return "$name ($cleanId)"
+        }
+        return if (sshNameAndEndpointCount(name, endpoint) > 1) {
+            "$name ($endpoint, $cleanId)"
+        } else {
+            "$name ($endpoint)"
+        }
     }
 
     companion object {
@@ -175,10 +212,15 @@ internal data class BotGrantLookup(
             }
 
             val ssh = linkedMapOf<String, String>()
+            val sshEndpoints = linkedMapOf<String, String>()
             hostState?.sshServers.orEmpty().forEach { srv ->
                 val id = srv.id.trim().takeIf { it.isNotEmpty() } ?: return@forEach
+                val address = formatSshServerAddress(srv)
+                if (address != null) {
+                    sshEndpoints.putIfAbsent(id, address)
+                }
                 val name = srv.alias.trim().takeIf { it.isNotEmpty() }
-                    ?: srv.endpoint.trim().takeIf { it.isNotEmpty() && it != "@" }
+                    ?: address
                     ?: return@forEach
                 ssh.putIfAbsent(id, name)
             }
@@ -189,6 +231,7 @@ internal data class BotGrantLookup(
                 hostNamesById = hosts,
                 projectNamesByHostAndPath = projects,
                 sshNamesById = ssh,
+                sshEndpointsById = sshEndpoints,
             )
         }
     }
@@ -251,6 +294,14 @@ internal fun formatBotLimitsSummary(limits: BotLimits): String {
         limits.inactivityLimitMinutes?.let { add(YuyuStrings.tf("%lld min idle", it.toLong())) }
     }
     return if (parts.isEmpty()) YuyuStrings.t("Unlimited") else parts.joinToString(" · ")
+}
+
+private fun formatSshServerAddress(server: ManagedSshServer): String? {
+    val host = server.host.trim()
+    if (host.isEmpty()) return null
+    val user = server.username.trim()
+    val hostPart = if (server.port > 0 && server.port != 22) "$host:${server.port}" else host
+    return if (user.isNotEmpty()) "$user@$hostPart" else hostPart
 }
 
 private fun normalizeGrantPathForLookup(path: String): String =
@@ -751,5 +802,120 @@ internal fun buildBotChangePresentation(
         roleChange = roleChange,
         showCreateGrantsList = snapshotGrants.isNotEmpty(),
         incompleteOnPhone = entry.hasUnknownFieldDiff || unshownLegacyUpdate || !hasShownItems,
+    )
+}
+internal enum class BotChangeTimelineStatusTone {
+    WAITING,
+    SUCCESS,
+    DANGER,
+    MUTED,
+}
+
+internal data class BotChangeTimelineGrantRow(
+    val title: String,
+    val detail: String?,
+    val grant: BotGrant,
+)
+
+internal data class BotChangeTimelineModel(
+    val waiting: Boolean,
+    val actionTitle: String,
+    val proposerLine: String?,
+    val statusText: String,
+    val statusTone: BotChangeTimelineStatusTone,
+    val widerThanProposer: Boolean,
+    val visibleGrants: List<BotChangeTimelineGrantRow>,
+    val extraGrantsCount: Int,
+    val missingLookup: BotGrantMissingLookup,
+    val canEditFirst: Boolean,
+    val editPrefill: com.anzhiyu.yuyucode.android.ui.bots.NewBotPrefill?,
+)
+
+internal fun buildBotChangeTimelineModel(
+    entry: BotChangeEntry,
+    grantLookup: BotGrantLookup = BotGrantLookup.EMPTY,
+    hasEditHandler: Boolean = false,
+    sessionId: String? = null,
+    hostId: String? = null,
+): BotChangeTimelineModel {
+    val waiting = entry.outcome == null
+    val safeBotName = visibleRequestSingleLine(entry.bot.name.ifBlank { YuyuStrings.t("Bot") })
+    val actionTitle = when (entry.action) {
+        BotChangeEntry.Action.CREATE -> YuyuStrings.tf("Create Bot %@", safeBotName)
+        BotChangeEntry.Action.UPDATE -> YuyuStrings.tf("Update Bot %@", safeBotName)
+        BotChangeEntry.Action.DELETE -> YuyuStrings.tf("Delete Bot %@", safeBotName)
+        BotChangeEntry.Action.ROLE_EDIT -> YuyuStrings.tf("Update role for %@", safeBotName)
+    }
+    val proposerLine = entry.proposer?.botName?.takeIf { it.isNotBlank() }?.let { proposer ->
+        YuyuStrings.tf("Proposed by %@", visibleRequestSingleLine(proposer))
+    }
+    val statusText = when (val out = entry.outcome) {
+        null -> YuyuStrings.t("Waiting for confirmation")
+        is BotChangeEntry.Outcome.Done -> YuyuStrings.t("Confirmed")
+        BotChangeEntry.Outcome.Declined -> YuyuStrings.t("Declined")
+        BotChangeEntry.Outcome.Expired -> YuyuStrings.t("Expired")
+        BotChangeEntry.Outcome.Ended -> YuyuStrings.t("Ended")
+        is BotChangeEntry.Outcome.Failed -> out.message.ifBlank { YuyuStrings.t("Failed") }
+    }
+    val statusTone = when (entry.outcome) {
+        null -> BotChangeTimelineStatusTone.WAITING
+        is BotChangeEntry.Outcome.Done -> BotChangeTimelineStatusTone.SUCCESS
+        is BotChangeEntry.Outcome.Failed -> BotChangeTimelineStatusTone.DANGER
+        else -> BotChangeTimelineStatusTone.MUTED
+    }
+    val grants = entry.bot.grants.orEmpty()
+    val visibleGrants = grants.take(4).map { grant ->
+        val display = resolveBotGrantDisplay(grant, grantLookup)
+        BotChangeTimelineGrantRow(
+            title = display.title,
+            detail = display.detail,
+            grant = grant,
+        )
+    }
+    val extraGrantsCount = (grants.size - visibleGrants.size).coerceAtLeast(0)
+    val missingLookup = botGrantsMissingLookup(grants, grantLookup)
+    val unshownLegacyCreate = entry.action == BotChangeEntry.Action.CREATE &&
+        entry.bot.grants == null && (
+            entry.bot.authorizedHosts.orEmpty().isNotEmpty() ||
+                entry.bot.targets.isNotEmpty() ||
+                entry.bot.scope != PermissionScope.STANDARD
+            )
+    val canEditFirst = waiting &&
+        hasEditHandler &&
+        entry.action == BotChangeEntry.Action.CREATE &&
+        entry.bot.ownTools.orEmpty().isEmpty() &&
+        entry.bot.installedTools != false &&
+        !entry.hasUnknownFieldDiff &&
+        !unshownLegacyCreate
+    val editPrefill = if (canEditFirst) {
+        com.anzhiyu.yuyucode.android.ui.bots.NewBotPrefill(
+            name = entry.bot.name,
+            handle = entry.bot.handle,
+            description = entry.bot.description,
+            avatar = entry.bot.avatar,
+            agentId = entry.bot.agentId,
+            model = entry.bot.model,
+            effort = entry.bot.effort,
+            roleMarkdown = entry.bot.roleMarkdown.orEmpty(),
+            grants = grants,
+            changeRequestId = entry.id,
+            changeSessionId = sessionId,
+            changeHostId = hostId,
+        )
+    } else {
+        null
+    }
+    return BotChangeTimelineModel(
+        waiting = waiting,
+        actionTitle = actionTitle,
+        proposerLine = proposerLine,
+        statusText = statusText,
+        statusTone = statusTone,
+        widerThanProposer = entry.proposer?.widerGrantIndices.orEmpty().isNotEmpty(),
+        visibleGrants = visibleGrants,
+        extraGrantsCount = extraGrantsCount,
+        missingLookup = missingLookup,
+        canEditFirst = canEditFirst,
+        editPrefill = editPrefill,
     )
 }
