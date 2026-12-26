@@ -114,6 +114,12 @@ describe('status labels use tinted pills without colored dots', () => {
 
     const taskPage = read('../features/tasks/task-page.tsx')
     expect(taskPage).not.toContain('shadow-[0_0_0_3px_var(--attention-halo)]')
+
+    const sshAccess = read('../features/session/entries/ssh-access-entry.tsx')
+    expect(sshAccess).not.toContain('attention-dot')
+
+    const sshExec = read('../features/session/entries/ssh-exec-entry.tsx')
+    expect(sshExec).not.toContain('attention-dot')
   })
 
   it('renders HostLine and ProviderProblemLabel as tinted pills with no dot element', () => {

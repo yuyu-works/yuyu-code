@@ -22,6 +22,8 @@ import {
   hasCommandText,
   singleLineCommandPreview,
 } from '@shared/command-preview'
+import { markHidden } from '@shared/hidden-text'
+import { sshServerDisplayName } from '@shared/ssh-vault'
 import type { SshExecEntry as Entry, SshExecNodeOutcome } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Bar } from '@renderer/components/ui/bar'
@@ -30,12 +32,22 @@ import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { toast } from '@renderer/components/ui/toast'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { host } from '@renderer/lib/host'
+import { formatShortcut } from '@renderer/lib/platform'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { cn } from '@renderer/lib/utils'
 import { TurnDots } from '../turn-dots'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
+import {
+  isVerticallyClipped,
+  RequestFoldsContext,
+  useCardRequestFolds,
+  useMeasuredOverflow,
+  useRegisterRequestFold,
+} from './request-folds'
 import { useSessionHost } from './session-host'
+import { hasMarkedHidden, hasMarkedHiddenLines, markHiddenLines } from './approval-text'
+import { HiddenTextNotice } from './tool-parts'
 import { SshTargetLabel } from './ssh-target'
 import { shortSshTargetName } from './ssh-target-name'
 import { useAnswering } from './use-answering'
@@ -80,20 +92,52 @@ export const SshExecEntry = memo(function SshExecEntry({
   }
 })
 
-function CommandBlock({ command }: { command: string }) {
+function CommandBlock({
+  command,
+  markHiddenText = false,
+}: {
+  command: string
+  markHiddenText?: boolean
+}) {
   const { t } = useTranslation('session')
+  const boxRef = useRef<HTMLDivElement>(null)
+  const preRef = useRef<HTMLPreElement>(null)
+  const [expanded, setExpanded] = useState(false)
+  const overflows = useMeasuredOverflow(preRef, expanded, command)
+  useRegisterRequestFold(!expanded, () => setExpanded(true), {
+    element: () => boxRef.current,
+    isFolded: () => overflows || isVerticallyClipped(preRef.current),
+    contentKey: command,
+  })
   const copy = (): void => {
     void copyOrTell(command, () => toast(t('ssh.exec.copied')))
   }
   return (
-    <div className="group relative rounded-xl border border-border-subtle bg-(--bg-code-block) px-3 py-2.5">
+    <div
+      ref={boxRef}
+      className="group relative rounded-xl border border-border-subtle bg-(--bg-code-block) px-3 py-2.5"
+    >
       <pre
+        ref={preRef}
         data-selectable=""
         data-search-body=""
-        className="max-h-40 overflow-y-auto pr-7 font-mono text-[calc(12px*var(--ui-scale))] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-foreground"
+        className={cn(
+          !expanded && 'max-h-40 overflow-y-auto',
+          'pr-7 font-mono text-[calc(12px*var(--ui-scale))] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-foreground',
+        )}
       >
-        {command}
+        {markHiddenText ? markHiddenLines(command) : command}
       </pre>
+      {(overflows || expanded) && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+          className="mt-1.5 inline-flex items-center gap-1 text-[calc(12px*var(--ui-scale))] font-medium text-secondary hover:text-foreground"
+        >
+          {expanded ? t('routineChange.showLess') : t('routineChange.showAll')}
+        </button>
+      )}
       <button
         type="button"
         onClick={copy}
@@ -108,7 +152,7 @@ function CommandBlock({ command }: { command: string }) {
 }
 
 /** Card 2: Command & batch rollout approval. */
-function SshExecApprovalCard({
+export function SshExecApprovalCard({
   sessionId,
   entry,
   agentName,
@@ -123,6 +167,8 @@ function SshExecApprovalCard({
   const { answering, error, away, send } = useAnswering(sessionId)
   const { name: hostLabel } = useSessionHost(sessionId)
   const card = useRef<HTMLDivElement>(null)
+  const targetsRef = useRef<HTMLDivElement>(null)
+  const folds = useCardRequestFolds()
 
   const canCanary = entry.targets.length >= 2
   const [canary, setCanary] = useState(canCanary && entry.defaultCanary)
@@ -135,8 +181,18 @@ function SshExecApprovalCard({
     revealWaiting(card.current)
   }, [])
 
+  const isHighRisk = entry.highRiskMatches.length > 0
+  const shownTargets = expanded ? entry.targets : entry.targets.slice(0, COLLAPSED_TARGETS)
+  const hiddenCount = Math.max(0, entry.targets.length - shownTargets.length)
+  useRegisterRequestFold(hiddenCount > 0, () => setExpanded(true), {
+    folds,
+    element: () => targetsRef.current,
+    contentKey: entry.targets.map((t) => t.id).join('\0'),
+  })
+
   const answer = async (decision: 'run' | 'deny'): Promise<void> => {
     if (away || answering !== null) return
+    if (decision === 'run' && folds.interceptAllow(true)) return
     const focused = containsActiveElement(card.current)
     const sent = await send(decision, () =>
       host('sessions.answerSshExec', {
@@ -149,10 +205,16 @@ function SshExecApprovalCard({
     if (sent && focused) emitAppEvent({ kind: 'focus-composer' })
   }
 
-  const isHighRisk = entry.highRiskMatches.length > 0
-  const shownTargets = expanded ? entry.targets : entry.targets.slice(0, COLLAPSED_TARGETS)
-  const hiddenCount = Math.max(0, entry.targets.length - shownTargets.length)
   const disabled = answering !== null || away
+  const hiddenDetected =
+    hasMarkedHiddenLines(entry.command) ||
+    hasMarkedHidden(
+      ...entry.targets.flatMap((target) => [
+        sshServerDisplayName(target),
+        target.endpoint,
+        target.jumpAlias,
+      ]),
+    )
   const danger = entry.hasProduction || isHighRisk
 
   const primaryLabel =
@@ -165,174 +227,183 @@ function SshExecApprovalCard({
   return (
     <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
       <ProtectedSurface surface="command-approval" scope="thread" elevated>
-        <section
-          aria-label={t('ssh.exec.cardLabel')}
-          className={cn(
-            'overflow-hidden rounded-2xl border bg-(--thread-card) shadow-(--thread-card-shadow)',
-            danger ? 'border-(--danger-border)' : 'border-border-strong',
-          )}
-        >
-          {/* Header */}
-          <div className="flex flex-wrap items-center gap-2 border-b border-border-subtle px-4 py-3">
-            <div
-              className={cn(
-                'flex size-7 shrink-0 items-center justify-center rounded-lg',
-                danger ? 'bg-(--danger-tint) text-(--danger)' : 'bg-subtle text-foreground',
-              )}
-            >
-              <HugeiconsIcon icon={CommandLineIcon} size={15} strokeWidth={1.8} />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-ui font-semibold text-foreground">
-                  {t('ssh.exec.title', { count: entry.targets.length })}
-                </span>
-                {entry.hasProduction && (
-                  <span className="rounded-md bg-(--danger-tint) px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-semibold tracking-wide text-(--danger)">
-                    PROD
-                  </span>
+        <RequestFoldsContext value={folds}>
+          <section
+            aria-label={t('ssh.exec.cardLabel')}
+            className={cn(
+              'overflow-hidden rounded-2xl border bg-(--thread-card) shadow-(--thread-card-shadow)',
+              danger ? 'border-(--danger-border)' : 'border-border-strong',
+            )}
+          >
+            {/* Header */}
+            <div className="flex flex-wrap items-center gap-2 border-b border-border-subtle px-4 py-3">
+              <div
+                className={cn(
+                  'flex size-7 shrink-0 items-center justify-center rounded-lg',
+                  danger ? 'bg-(--danger-tint) text-(--danger)' : 'bg-subtle text-foreground',
                 )}
-                {isHighRisk && (
-                  <span className="rounded-md bg-(--danger-tint) px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-semibold text-(--danger)">
-                    {t('ssh.exec.highRiskBadge')}
-                  </span>
-                )}
-                {entry.fullAccessOverride && (
-                  <span className="rounded-md bg-subtle px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-secondary">
-                    {t('ssh.exec.fullAccessGuard')}
-                  </span>
-                )}
+              >
+                <HugeiconsIcon icon={CommandLineIcon} size={15} strokeWidth={1.8} />
               </div>
-              <p className="text-[calc(12px*var(--ui-scale))] text-secondary">
-                {t('ssh.exec.subtitle', { agent: agentName, host: hostLabel ?? 'localhost' })}
-              </p>
-            </div>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-(--warning-tint) px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--attention)">
-              <span className="size-1.5 rounded-full bg-(--attention-dot)" />
-              {t('status.needsApproval')}
-            </span>
-          </div>
-
-          {/* Body */}
-          <div className="flex flex-col gap-3 px-4 py-3">
-            {isHighRisk && (
-              <div className="flex items-start gap-2 rounded-xl border border-(--danger-border) bg-(--danger-tint) px-3 py-2 text-[calc(12px*var(--ui-scale))] text-(--danger)">
-                <HugeiconsIcon
-                  icon={Alert02Icon}
-                  size={15}
-                  strokeWidth={1.9}
-                  className="mt-0.5 shrink-0"
-                />
-                <div className="min-w-0">
-                  <p className="font-semibold">{t('ssh.exec.highRiskWarning')}</p>
-                  <p className="mt-0.5 opacity-90">
-                    {entry.highRiskMatches.map((m) => m.label).join(' · ')}
-                  </p>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-ui font-semibold text-foreground">
+                    {t('ssh.exec.title', { count: entry.targets.length })}
+                  </span>
+                  {entry.hasProduction && (
+                    <span className="rounded-md bg-(--danger-tint) px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-semibold tracking-wide text-(--danger)">
+                      {t('ssh.targets.prodBadge')}
+                    </span>
+                  )}
+                  {isHighRisk && (
+                    <span className="rounded-md bg-(--danger-tint) px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-semibold text-(--danger)">
+                      {t('ssh.exec.highRiskBadge')}
+                    </span>
+                  )}
+                  {entry.fullAccessOverride && (
+                    <span className="rounded-md bg-subtle px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-secondary">
+                      {t('ssh.exec.fullAccessGuard')}
+                    </span>
+                  )}
                 </div>
+                <p className="text-[calc(12px*var(--ui-scale))] text-secondary">
+                  {t('ssh.exec.subtitle', { agent: agentName, host: hostLabel ?? 'localhost' })}
+                </p>
               </div>
-            )}
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-(--warning-tint) px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--attention)">
+                {t('status.needsApproval')}
+              </span>
+            </div>
 
-            <CommandBlock command={entry.command} />
-
-            {/* Targets */}
-            <div className="flex flex-col gap-1.5">
-              <div className="flex flex-wrap gap-1.5">
-                {shownTargets.map((target) => (
-                  <span
-                    key={target.id}
-                    className={cn(
-                      'inline-flex max-w-full flex-wrap items-center gap-x-1.5 rounded-md border px-2 py-0.5 text-[calc(11px*var(--ui-scale))]',
-                      target.tier === 'production'
-                        ? 'border-(--danger-border) bg-(--danger-tint) text-foreground'
-                        : 'border-border-subtle bg-surface text-secondary',
-                    )}
-                  >
-                    <SshTargetLabel target={target} />
-                    {target.tier === 'production' && (
-                      <span className="text-[calc(10px*var(--ui-scale))] font-semibold text-(--danger)">
-                        PROD
-                      </span>
-                    )}
-                  </span>
-                ))}
-              </div>
-              {(hiddenCount > 0 || expanded) && entry.targets.length > COLLAPSED_TARGETS && (
-                <button
-                  type="button"
-                  onClick={() => setExpanded((prev) => !prev)}
-                  className="inline-flex w-fit items-center gap-1 text-[calc(12px*var(--ui-scale))] font-medium text-secondary hover:text-foreground"
-                >
+            {/* Body */}
+            <div className="flex flex-col gap-3 px-4 py-3">
+              {hiddenDetected && <HiddenTextNotice />}
+              {isHighRisk && (
+                <div className="flex items-start gap-2 rounded-xl border border-(--danger-border) bg-(--danger-tint) px-3 py-2 text-[calc(12px*var(--ui-scale))] text-(--danger)">
                   <HugeiconsIcon
-                    icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
-                    size={13}
-                    strokeWidth={1.8}
+                    icon={Alert02Icon}
+                    size={15}
+                    strokeWidth={1.9}
+                    className="mt-0.5 shrink-0"
                   />
-                  <span>
-                    {expanded
-                      ? t('ssh.targets.collapse')
-                      : t('ssh.targets.showMore', { count: hiddenCount })}
-                  </span>
-                </button>
+                  <div className="min-w-0">
+                    <p className="font-semibold">{t('ssh.exec.highRiskWarning')}</p>
+                    <p className="mt-0.5 opacity-90">
+                      {entry.highRiskMatches.map((m) => m.label).join(' · ')}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              <CommandBlock command={entry.command} markHiddenText />
+
+              {/* Targets */}
+              <div ref={targetsRef} className="flex flex-col gap-1.5">
+                <div className="flex flex-wrap gap-1.5">
+                  {shownTargets.map((target) => (
+                    <span
+                      key={target.id}
+                      className={cn(
+                        'inline-flex max-w-full flex-wrap items-center gap-x-1.5 rounded-md border px-2 py-0.5 text-[calc(11px*var(--ui-scale))]',
+                        target.tier === 'production'
+                          ? 'border-(--danger-border) bg-(--danger-tint) text-foreground'
+                          : 'border-border-subtle bg-surface text-secondary',
+                      )}
+                    >
+                      <SshTargetLabel target={target} />
+                      {target.tier === 'production' && (
+                        <span className="text-[calc(10px*var(--ui-scale))] font-semibold text-(--danger)">
+                          {t('ssh.targets.prodBadge')}
+                        </span>
+                      )}
+                    </span>
+                  ))}
+                </div>
+                {(hiddenCount > 0 || expanded) && entry.targets.length > COLLAPSED_TARGETS && (
+                  <button
+                    type="button"
+                    onClick={() => setExpanded((prev) => !prev)}
+                    className="inline-flex w-fit items-center gap-1 text-[calc(12px*var(--ui-scale))] font-medium text-secondary hover:text-foreground"
+                  >
+                    <HugeiconsIcon
+                      icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
+                      size={13}
+                      strokeWidth={1.8}
+                    />
+                    <span>
+                      {expanded
+                        ? t('ssh.targets.collapse')
+                        : t('ssh.targets.showMore', { count: hiddenCount })}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {/* Canary toggle */}
+              {canCanary && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-subtle bg-subtle px-3 py-2 text-hint">
+                  <label className="flex cursor-pointer items-center gap-2 text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={canary}
+                      disabled={disabled}
+                      onChange={(e) => setCanary(e.target.checked)}
+                      className="size-4 rounded border-border-strong accent-(--focus)"
+                    />
+                    <span>{t('ssh.exec.canaryToggle')}</span>
+                  </label>
+                  {canary && (
+                    <select
+                      value={canaryAlias}
+                      disabled={disabled}
+                      onChange={(e) => setCanaryAlias(e.target.value)}
+                      className="h-7 max-w-full min-w-0 rounded-md border border-border-default bg-surface px-2 text-[calc(11px*var(--ui-scale))] text-foreground outline-none focus:border-(--focus)"
+                    >
+                      {entry.targets.map((target) => (
+                        <option key={target.id} value={target.alias}>
+                          {`${markHidden(target.endpoint)} \u00b7 ${markHidden(shortSshTargetName(target))}`}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
               )}
             </div>
 
-            {/* Canary toggle */}
-            {canCanary && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-subtle bg-subtle px-3 py-2 text-hint">
-                <label className="flex cursor-pointer items-center gap-2 text-foreground">
-                  <input
-                    type="checkbox"
-                    checked={canary}
-                    disabled={disabled}
-                    onChange={(e) => setCanary(e.target.checked)}
-                    className="size-4 rounded border-border-strong accent-(--focus)"
-                  />
-                  <span>{t('ssh.exec.canaryToggle')}</span>
-                </label>
-                {canary && (
-                  <select
-                    value={canaryAlias}
-                    disabled={disabled}
-                    onChange={(e) => setCanaryAlias(e.target.value)}
-                    className="h-7 max-w-full min-w-0 rounded-md border border-border-default bg-surface px-2 text-[calc(11px*var(--ui-scale))] text-foreground outline-none focus:border-(--focus)"
-                  >
-                    {entry.targets.map((target) => (
-                      <option key={target.id} value={target.alias}>
-                        {`${target.endpoint} \u00b7 ${shortSshTargetName(target)}`}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Footer */}
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border-subtle bg-subtle px-4 py-2.5">
-            <Button
-              type="button"
-              variant="outline"
-              size="dialog"
-              disabled={disabled}
-              className="ui-prc__btn--deny"
-              onClick={() => void answer('deny')}
-            >
-              <HugeiconsIcon icon={Cancel01Icon} size={13} strokeWidth={1.9} />
-              <span>{t('ssh.exec.cancel')}</span>
-            </Button>
-            <Button
-              type="button"
-              variant={isHighRisk ? 'destructive' : 'default'}
-              size="dialog"
-              disabled={disabled}
-              data-answer-enter=""
-              onClick={() => void answer('run')}
-            >
-              <HugeiconsIcon icon={Tick02Icon} size={14} strokeWidth={2} />
-              <span>{primaryLabel}</span>
-            </Button>
-          </div>
-        </section>
+            {/* Footer */}
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border-subtle bg-subtle px-4 py-2.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="dialog"
+                disabled={disabled}
+                className="ui-prc__btn--deny"
+                onClick={() => void answer('deny')}
+              >
+                <HugeiconsIcon icon={Cancel01Icon} size={13} strokeWidth={1.9} />
+                <span>{t('ssh.exec.cancel')}</span>
+              </Button>
+              <Button
+                type="button"
+                variant={isHighRisk ? 'destructive' : 'default'}
+                size="dialog"
+                disabled={disabled}
+                data-answer-enter=""
+                data-confirm-key={danger ? 'mod-enter' : undefined}
+                onClick={() => void answer('run')}
+              >
+                <HugeiconsIcon icon={Tick02Icon} size={14} strokeWidth={2} />
+                <span>{primaryLabel}</span>
+                <kbd
+                  aria-hidden="true"
+                  className="ml-0.5 inline-flex items-center rounded bg-current/15 px-1 py-0.5 font-sans text-[calc(10px*var(--ui-scale))] leading-none opacity-80"
+                >
+                  {danger ? formatShortcut('Mod+Enter') : '↵'}
+                </kbd>
+              </Button>
+            </div>
+          </section>
+        </RequestFoldsContext>
         {error && (
           <p role="alert" className="ks-card-error">
             {error}
@@ -460,7 +531,15 @@ function SshCanaryReviewCard({
   }
 
   const disabled = answering !== null || away
+  const danger = entry.hasProduction || entry.highRiskMatches.length > 0
   const preview = [canary?.stdout, canary?.stderr].filter(Boolean).join('\n').trim()
+  const outputRef = useRef<HTMLPreElement>(null)
+  const [outputExpanded, setOutputExpanded] = useState(false)
+  const outputOverflows = useMeasuredOverflow(outputRef, outputExpanded, preview)
+  const canaryName = shortNameOf(entry, canaryAlias)
+  const hiddenDetected =
+    hasMarkedHidden(canaryName, canaryTarget?.endpoint) ||
+    hasMarkedHiddenLines(preview, canary?.error)
 
   return (
     <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
@@ -490,15 +569,15 @@ function SshCanaryReviewCard({
             <div className="min-w-0 flex-1">
               <p className="text-ui font-semibold text-foreground">
                 {failed
-                  ? t('ssh.canary.failedTitle', { alias: shortNameOf(entry, canaryAlias) })
-                  : t('ssh.canary.passedTitle', { alias: shortNameOf(entry, canaryAlias) })}
+                  ? t('ssh.canary.failedTitle', { alias: markHidden(canaryName) })
+                  : t('ssh.canary.passedTitle', { alias: markHidden(canaryName) })}
               </p>
               {canaryTarget && (
                 <p
                   dir="ltr"
                   className="font-mono text-[calc(11px*var(--ui-scale))] [overflow-wrap:anywhere] text-secondary"
                 >
-                  {canaryTarget.endpoint}
+                  {markHidden(canaryTarget.endpoint)}
                 </p>
               )}
               <p className="font-mono text-[calc(11px*var(--ui-scale))] text-secondary tabular-nums">
@@ -510,24 +589,40 @@ function SshCanaryReviewCard({
               </p>
             </div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-(--warning-tint) px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--attention)">
-              <span className="size-1.5 rounded-full bg-(--attention-dot)" />
               {t('status.needsApproval')}
             </span>
           </div>
 
           <div className="flex flex-col gap-2.5 px-4 py-3">
+            {hiddenDetected && <HiddenTextNotice />}
             {canary?.error && (
-              <p className="rounded-lg bg-(--danger-tint) px-3 py-2 text-hint text-(--danger)">
-                {canary.error}
+              <p className="rounded-lg bg-(--danger-tint) px-3 py-2 text-hint whitespace-pre-wrap [overflow-wrap:anywhere] text-(--danger)">
+                {markHiddenLines(canary.error)}
               </p>
             )}
             {preview ? (
-              <pre
-                data-selectable=""
-                className="max-h-44 overflow-y-auto rounded-xl border border-border-subtle bg-(--bg-code-block) p-3 font-mono text-[calc(11px*var(--ui-scale))] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-foreground"
-              >
-                {preview}
-              </pre>
+              <div>
+                <pre
+                  ref={outputRef}
+                  data-selectable=""
+                  className={cn(
+                    'rounded-xl border border-border-subtle bg-(--bg-code-block) p-3 font-mono text-[calc(11px*var(--ui-scale))] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-foreground',
+                    !outputExpanded && 'max-h-44 overflow-y-auto',
+                  )}
+                >
+                  {markHiddenLines(preview)}
+                </pre>
+                {(outputOverflows || outputExpanded) && (
+                  <button
+                    type="button"
+                    aria-expanded={outputExpanded}
+                    onClick={() => setOutputExpanded((prev) => !prev)}
+                    className="mt-1.5 text-[calc(11px*var(--ui-scale))] font-medium text-secondary hover:text-foreground"
+                  >
+                    {outputExpanded ? t('routineChange.showLess') : t('routineChange.showAll')}
+                  </button>
+                )}
+              </div>
             ) : (
               <p className="text-hint text-tertiary">{t('ssh.canary.noOutput')}</p>
             )}
@@ -562,6 +657,12 @@ function SshCanaryReviewCard({
                 >
                   <HugeiconsIcon icon={Cancel01Icon} size={13} strokeWidth={1.9} />
                   <span>{t('ssh.canary.abortRecommended')}</span>
+                  <kbd
+                    aria-hidden="true"
+                    className="ml-0.5 inline-flex items-center rounded bg-current/15 px-1 py-0.5 font-sans text-[calc(10px*var(--ui-scale))] leading-none opacity-80"
+                  >
+                    ↵
+                  </kbd>
                 </Button>
               </>
             ) : (
@@ -582,10 +683,17 @@ function SshCanaryReviewCard({
                   size="dialog"
                   disabled={disabled}
                   data-answer-enter=""
+                  data-confirm-key={danger ? 'mod-enter' : undefined}
                   onClick={() => void answer('continue')}
                 >
                   <HugeiconsIcon icon={Tick02Icon} size={14} strokeWidth={2} />
                   <span>{t('ssh.canary.continue', { count: remainingCount })}</span>
+                  <kbd
+                    aria-hidden="true"
+                    className="ml-0.5 inline-flex items-center rounded bg-current/15 px-1 py-0.5 font-sans text-[calc(10px*var(--ui-scale))] leading-none opacity-80"
+                  >
+                    {danger ? formatShortcut('Mod+Enter') : '↵'}
+                  </kbd>
                 </Button>
               </>
             )}

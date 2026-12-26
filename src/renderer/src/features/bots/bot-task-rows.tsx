@@ -21,6 +21,8 @@ import {
   type BotTargetAccessDecision,
   type BotView,
 } from '@shared/bots'
+import { botTargetAccessGrantDisplay } from '@shared/bot-grants'
+import { markHidden } from '@shared/hidden-text'
 import type { BotSshAccessDecision } from '@shared/thread'
 import type { TaskSummary } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -29,16 +31,19 @@ import { Button } from '@renderer/components/ui/button'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { markHiddenLines } from '@renderer/features/session/entries/approval-text'
 import { useEntry } from '@renderer/features/session/use-thread'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { basename, clockTime, monthDay, shortAgo } from '@renderer/lib/format'
+import { guardModEnterButton } from '@renderer/lib/affect-popover'
 import { botHost, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { openBotTask } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useSshServers } from './bot-page-model'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { sessionTitle } from '@renderer/stores/sessions'
 import { closeBotManage, openSession, openTask } from '@renderer/stores/view'
@@ -376,8 +381,10 @@ export function GrantAskRow({
   const now = useNow()
   const showChat = useBotsStore((s) => s.showChat)
   const targetEntry = useEntry(ask.sessionId, ask.entryId, 'bot_target_access')
+  const sshEntry = useEntry(ask.sessionId, ask.entryId, 'bot_ssh_access')
   const [busy, setBusy] = useState(false)
   const botHome = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
+  const sshServers = useSshServers(botHome)
   const askHostId = ask.ssh
     ? undefined
     : ask.hostId !== undefined
@@ -450,62 +457,135 @@ export function GrantAskRow({
     }
   }
 
-  const isFolderMigration =
-    !ask.ssh &&
-    !ask.registerProjectOnly &&
-    !ask.unregisterProjectOnly &&
-    Boolean(ask.existingFolderGrantLevel)
-  const what =
-    ask.projectName === null
-      ? t('targetAccess.askHost')
-      : ask.level === 'read'
-        ? t('targetAccess.askRead')
-        : t('targetAccess.askWrite')
+  const { isFolderMigration, effectiveLevel, inheritedByComputer, unchecked } =
+    botTargetAccessGrantDisplay(
+      {
+        ...ask,
+        hostId: askHostId,
+        requestedFolder: ask.requestedFolder ?? targetEntry?.requestedFolder,
+      },
+      ask.level,
+    )
+  const showsTargetLevel = !ask.ssh && !ask.handoff && !ask.unregisterProjectOnly && !unchecked
+  const confirmProps = unchecked
+    ? { 'data-confirm-key': 'mod-enter', onKeyDownCapture: guardModEnterButton }
+    : {}
+  const isFullAccess = showsTargetLevel && effectiveLevel === 'full'
+  const sshServer = ask.ssh
+    ? sshServers.find((server) =>
+        sshEntry ? server.id === sshEntry.serverId : server.alias === ask.ssh?.alias,
+      )
+    : undefined
+  const sshEndpoint = ask.ssh
+    ? (sshEntry?.endpoint ??
+      (ask.hostName ||
+        (sshServer
+          ? `${sshServer.username}@${sshServer.host}${sshServer.port && sshServer.port !== 22 ? `:${sshServer.port}` : ''}`
+          : null)))
+    : null
+  const sshProduction = sshEntry?.production === true || sshServer?.tier === 'production'
+  const shownName = markHidden(name)
+  const shownBotName = markHidden(bot.name)
+  const shownHostName = markHidden(hostName)
+  const shownRequestedPath = requestedPath ? markHidden(requestedPath) : null
+  const shownSshEndpoint = sshEndpoint ? markHidden(sshEndpoint) : null
+  const levelLabel = t(`grants.levels.${effectiveLevel}`)
+  const grantDescKey =
+    ask.level === 'read'
+      ? 'profile.grantRead'
+      : ask.level === 'write'
+        ? 'profile.grantWrite'
+        : ask.level === 'commands'
+          ? 'profile.grantCommands'
+          : 'profile.grantFull'
   const title = request?.title
-    ? request.title
+    ? markHidden(request.title)
     : ask.ssh
-      ? t(ask.ssh.level === 'exec' ? 'sshAccess.askRowExec' : 'sshAccess.askRowRead', { name })
+      ? t(ask.ssh.level === 'exec' ? 'sshAccess.askRowExec' : 'sshAccess.askRowRead', {
+          name: shownName,
+        })
       : ask.handoff
-        ? t('targetAccess.handoffTitle', { handle: ask.handoff.handle })
+        ? t('targetAccess.handoffTitle', { handle: markHidden(ask.handoff.handle) })
         : ask.unregisterProjectOnly
           ? ask.projectName
-            ? t('targetAccess.askRowUnregisterProject', { name })
+            ? t('targetAccess.askRowUnregisterProject', { name: shownName })
             : t('targetAccess.askRowUnregisterProjects', {
                 count: ask.unregisterProjectCount ?? 1,
               })
           : ask.registerProjectOnly
-            ? t('targetAccess.askRowRegisterProject', { name })
+            ? t('targetAccess.askRowRegisterProject', { name: shownName })
             : isFolderMigration
-              ? t('targetAccess.askRowMigrateProject', { name })
-              : t('targetAccess.askRow', { what, name })
+              ? t('targetAccess.askRowMigrateProject', { name: shownName })
+              : t(`targetAccess.askRowLevel.${ask.level}`, { name: shownName })
   const desc = ask.ssh
-    ? t(ask.ssh.level === 'exec' ? 'profile.grantSshExec' : 'profile.grantSshRead', {
-        name,
-        bot: bot.name,
-      })
+    ? [
+        t(ask.ssh.level === 'exec' ? 'profile.grantSshExec' : 'profile.grantSshRead', {
+          name: shownName,
+          bot: shownBotName,
+        }),
+        shownSshEndpoint,
+      ]
+        .filter(Boolean)
+        .join(' · ')
     : ask.handoff
-      ? t('profile.grantHandoff', { ...ask.handoff, bot: bot.name })
+      ? t('profile.grantHandoff', {
+          handle: markHidden(ask.handoff.handle),
+          text: markHiddenLines(ask.handoff.text),
+          bot: shownBotName,
+        })
       : ask.unregisterProjectOnly
-        ? ask.projectName
-          ? t('profile.grantUnregisterProject', { name, bot: bot.name })
-          : t('profile.grantUnregisterProjects', {
-              count: ask.unregisterProjectCount ?? 1,
-              bot: bot.name,
-            })
-        : ask.registerProjectOnly
-          ? t('profile.grantRegisterProject', { name, bot: bot.name })
+        ? [
+            ask.projectName
+              ? t('profile.grantUnregisterProject', { name: shownName, bot: shownBotName })
+              : t('profile.grantUnregisterProjects', {
+                  count: ask.unregisterProjectCount ?? 1,
+                  bot: shownBotName,
+                }),
+            shownRequestedPath,
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : ask.registerProjectOnly || inheritedByComputer
+          ? [
+              t('profile.grantRegisterProject', { name: shownName, bot: shownBotName }),
+              !unchecked &&
+                t(
+                  inheritedByComputer
+                    ? 'targetAccess.registerInheritedNote'
+                    : 'targetAccess.registerPermanentNote',
+                  { level: levelLabel },
+                ),
+              shownRequestedPath,
+            ]
+              .filter(Boolean)
+              .join(' · ')
           : isFolderMigration && ask.existingFolderGrantLevel
-            ? t('profile.grantMigrateProject', {
-                name,
-                bot: bot.name,
-                level: t(`grants.levels.${ask.existingFolderGrantLevel}`),
-              })
-            : ask.projectName
-              ? t(ask.level === 'read' ? 'profile.grantRead' : 'profile.grantWrite', {
-                  name: ask.projectName,
-                  bot: bot.name,
-                })
-              : t('profile.grantHost', { name: hostName, bot: bot.name })
+            ? [
+                t('profile.grantMigrateProject', {
+                  name: shownName,
+                  bot: shownBotName,
+                  level: t(`grants.levels.${ask.existingFolderGrantLevel}`),
+                }),
+                t('targetAccess.migratePermanentNote', { level: levelLabel }),
+                shownRequestedPath,
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            : [
+                ask.projectName
+                  ? t(grantDescKey, {
+                      name: markHidden(ask.projectName),
+                      bot: shownBotName,
+                    })
+                  : t('profile.grantHostLevel', {
+                      name: shownHostName,
+                      level: levelLabel,
+                      bot: shownBotName,
+                    }),
+                shownRequestedPath,
+              ]
+                .filter(Boolean)
+                .join(' · ')
 
   const tile = request ? (
     <AgentMark
@@ -537,10 +617,33 @@ export function GrantAskRow({
       >
         <span className="kbp-it__tile">{tile}</span>
         <div className="kbp-it__main">
-          <span className="kbp-it__t" title={title}>
-            {title}
+          <span className="kbp-it__t inline-flex flex-wrap items-center gap-1.5" title={title}>
+            <span
+              className={isFullAccess ? 'text-danger' : undefined}
+              data-danger={isFullAccess || undefined}
+            >
+              {title}
+            </span>
+            {showsTargetLevel && (
+              <span
+                className={
+                  isFullAccess
+                    ? 'inline-flex items-center rounded-[5px] bg-(--danger-tint) px-1.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium leading-[1.45] text-danger'
+                    : 'inline-flex items-center rounded-[5px] bg-subtle px-1.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium leading-[1.45] text-secondary'
+                }
+                data-danger={isFullAccess || undefined}
+              >
+                {levelLabel}
+              </span>
+            )}
+            {sshProduction && <span className="ss-prod">{t('grants.production')}</span>}
           </span>
           <span className="kbp-it__d">{desc}</span>
+          {unchecked && (
+            <span className="kbp-it__d text-danger!" data-danger="true">
+              {t('targetAccess.registerUncheckedNote')}
+            </span>
+          )}
           <span className="kbp-it__m">
             <NeedsYouBadge>{t('needsYou.kinds.grant')}</NeedsYouBadge>
             {minutesLeft > 0 && <span>{t('profile.expiresIn', { count: minutesLeft })}</span>}
@@ -621,6 +724,7 @@ export function GrantAskRow({
                   type="button"
                   size="xs"
                   disabled={busy}
+                  {...confirmProps}
                   onClick={() => void answerTarget('allow_permanent', { registerProject: true })}
                 >
                   {t('targetAccess.addAsProjectAndAllow')}
@@ -670,6 +774,7 @@ export function GrantAskRow({
                   type="button"
                   size="xs"
                   disabled={busy}
+                  {...confirmProps}
                   onClick={() => void answerTarget('allow_once')}
                 >
                   {t('profile.allowOnce')}
@@ -679,6 +784,7 @@ export function GrantAskRow({
                   variant="outline"
                   size="xs"
                   disabled={busy}
+                  {...confirmProps}
                   onClick={() => void answerTarget('allow_permanent')}
                 >
                   {t('profile.alwaysAllow')}

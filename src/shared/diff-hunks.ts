@@ -863,9 +863,11 @@ export function expandToolContentForLegacy<T extends ToolContent | ToolContentDi
 
 /** Downgrades structured diffs on a single thread entry for legacy clients without mutating input. */
 export function downgradeEntryDiffs<T extends ThreadEntry | DigestedThreadEntry>(entry: T): T {
-  if (entry.kind !== 'tool' || entry.content.length === 0) return entry
-  const nextContent = expandToolContentForLegacy(entry.content)
-  if (nextContent === entry.content) return entry
+  if (entry.kind !== 'tool' && entry.kind !== 'bot_work_request') return entry
+  const { content } = entry
+  if (!content || content.length === 0) return entry
+  const nextContent = expandToolContentForLegacy(content)
+  if (nextContent === content) return entry
   return { ...entry, content: nextContent }
 }
 
@@ -891,7 +893,10 @@ export function downgradePatchBatchDiffs(batch: PatchBatch): PatchBatch {
   for (let i = 0; i < batch.patches.length; i++) {
     const patch = batch.patches[i]!
     let nextPatch: Patch = patch
-    if (patch.op === 'entry.add' && patch.entry.kind === 'tool') {
+    if (
+      patch.op === 'entry.add' &&
+      (patch.entry.kind === 'tool' || patch.entry.kind === 'bot_work_request')
+    ) {
       const nextEntry = downgradeEntryDiffs(patch.entry)
       if (nextEntry !== patch.entry) {
         nextPatch = { op: 'entry.add', entry: nextEntry }
