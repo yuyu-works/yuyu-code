@@ -291,7 +291,88 @@ test('a refused message is a new send, and so is one with another option', async
   store.endSend('h1/s1', second);
 });
 
-test('a computer too old to keep ids works as before', async (t) => {
+function oldComputer(t) {
+  const host = studio();
+  host.knowsIds = false;
+  const handle = host.handle.bind(host);
+  host.handle = request => {
+    const answer = handle(request);
+    return request.method === 'sessions.queue' && host.ids.length === 1 ? { result: 'broken' } : answer;
+  };
+  const app = phone(t, host);
+  const store = app.start();
+  const id = 'h1/s1';
+  const wire = store.clients.get('h1').wire;
+  let seq = 0;
+  const snapshot = (queue) => {
+    const request = wire.snapshotSession('s1');
+    const update = wire.receive({ type: 'response', id: request.id, result: {
+      seq: ++seq, entries: [],
+      session: { id: 's1', title: 'Fix the login page', agentId: 'a', status: 'running', updatedAt: 1, queue },
+    } });
+    assert.ok(update.thread);
+    store.readySession = id;
+    store.sendCoordinator.onThreadUpdated(id, [], true);
+  };
+  const echo = { id: 'q1', at: Date.now(), content: [{ type: 'text', text: 'First' }] };
+  // Control when the requested snapshot arrives.
+  store.loadSession = async () => {};
+  snapshot([]);
+  return { host, app, store, id, echo, snapshot };
+}
+
+test('an old computer confirms a lost queue reply only from a fresh snapshot', async t => {
+  const { host, store, id, echo, snapshot } = oldComputer(t);
+  assert.equal(await send(store, 'First'), false);
+  // A cached thread or an event alone cannot release the outbox.
+  store.readySession = id;
+  await store.flushHeld(id);
+  assert.equal(store.loadDraft(id).held[0].send.replyStarted, true);
+  assert.equal(store.loadDraft(id).held[0].send.needsReview, undefined);
+  snapshot([echo]);
+  assert.equal(await send(store, 'Second'), true);
+  assert.deepEqual(host.ran, ['First', 'Second']);
+  assert.deepEqual(store.loadDraft(id).held, []);
+});
+
+test('an unmatched message on an old computer stays available without blocking later sends', async t => {
+  const { host, store, id, snapshot, app } = oldComputer(t);
+  assert.equal(await send(store, 'First'), false);
+  snapshot([]);
+  assert.equal(await send(store, 'Second'), true);
+  await store.flushHeld(id);
+  assert.deepEqual(host.ran, ['First', 'Second']);
+  const [first] = store.loadDraft(id).held;
+  assert.equal(first.send.requestId, host.ids[0]);
+  assert.equal(first.send.unsure, true);
+  assert.equal(first.send.needsReview, true);
+  const [restored] = app.start().loadDraft(id).held;
+  assert.equal(restored.text, 'First');
+  assert.equal(restored.send.needsReview, true);
+  host.refusesNext = true;
+  await send(store, 'Third');
+  assert.equal(text(store), 'Third');
+  assert.equal(store.loadDraft(id).held[0].id, first.id);
+  store.restoreHeld(id, first.id);
+  assert.equal(text(store), 'First\n\nThird');
+  assert.deepEqual(store.loadDraft(id).held, []);
+  assert.equal(store.sessionIssue, 'delivery');
+  assert.deepEqual(host.ran, ['First', 'Second']);
+});
+
+test('a later snapshot can still settle an old computer send awaiting review', async t => {
+  const { host, store, id, echo, snapshot } = oldComputer(t);
+  await send(store, 'First');
+  snapshot([]);
+  await store.flushHeld(id);
+  assert.equal(store.loadDraft(id).held[0].send.needsReview, true);
+  snapshot([echo]);
+  await store.flushHeld(id);
+  assert.deepEqual(store.loadDraft(id).held, []);
+  assert.deepEqual(host.ran, ['First']);
+});
+
+test('a restart on an old computer never replays a send missing from the snapshot', async (t) => {
   const host = studio();
   host.knowsIds = false;
   const store = phone(t, host).start();
@@ -315,8 +396,8 @@ test('a computer too old to keep ids works as before', async (t) => {
   });
   await store.flushHeld('h1/s1');
   assert.equal(host.checks, 1);
-  assert.equal(host.ran.length, 3);
-  assert.deepEqual(store.loadDraft('h1/s1').held, []);
+  assert.equal(host.ran.length, 2);
+  assert.equal(store.loadDraft('h1/s1').held[0].send.requestId, host.ids[1]);
 });
 
 test('a message waiting in the outbox runs once, whether its answer or the app was lost', async (t) => {

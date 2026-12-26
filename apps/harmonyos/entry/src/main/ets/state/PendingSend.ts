@@ -19,6 +19,8 @@ export interface PendingSend {
   unsure?: boolean;
   /** The computer started replying. Check the receipt, even if an earlier check came back empty. */
   replyStarted?: boolean;
+  /** An older computer could not confirm this send. Only the user can put it back in the composer. */
+  needsReview?: boolean;
 }
 
 /** A failed call's `code` is the computer's own, or the link's as the message. */
@@ -84,6 +86,7 @@ export function savedSend(value: unknown): PendingSend | undefined {
   const saved: PendingSend = { requestId: send.requestId, scope: send.scope, message: send.message,
     options: send.options, unsure: send.unsure === true };
   if (saved.unsure && send.replyStarted === true) saved.replyStarted = true;
+  if (saved.unsure && send.needsReview === true) saved.needsReview = true;
   return saved;
 }
 

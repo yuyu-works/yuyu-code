@@ -3050,6 +3050,7 @@ export struct SessionDetailPage {
             onMoveQueued: (itemId: string, beforeItemId: string | null): Promise<QueueMoveOutcome> =>
               this.store.moveQueued(this.sessionId, itemId, beforeItemId),
             onRemoveHeld: (id: string): void => { void this.store.removeHeld(this.sessionId, id); },
+            onRestoreHeld: (id: string): void => this.store.restoreHeld(this.sessionId, id),
             onResume: (): Promise<boolean> => this.store.sessionAction(this.sessionId, 'resumeQueue'),
             onCancelModeSwitch: (optionId: string): void => {
               void this.store.cancelPendingConfig(this.sessionId, optionId);

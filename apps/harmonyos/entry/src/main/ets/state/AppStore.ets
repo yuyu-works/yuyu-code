@@ -8764,6 +8764,15 @@ export class AppStore implements BotGrantLabelStore {
     });
   }
 
+  restoreHeld(id: string, itemId: string): void {
+    const item = this.loadDraft(id).held.find((entry: HeldMessage): boolean => entry.id === itemId);
+    if (!item?.send?.needsReview || item.sending === true) return;
+    this.dropHeld(id, itemId);
+    this.coordHeldMeta.delete(itemId);
+    this.putBack(id, item.text, item.attachments, item.refs, item.switchTo);
+    this.issue(id, 'delivery');
+  }
+
   async removeHeld(id: string, itemId: string): Promise<void> {
     const removed = await this.sendCoordinator.removeHeld(id, itemId);
     if (removed !== undefined) {
