@@ -92,7 +92,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import com.anzhiyu.yuyucode.android.ui.common.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import android.view.WindowManager
@@ -168,6 +168,7 @@ import com.anzhiyu.yuyucode.kit.model.dialStops
 import com.anzhiyu.yuyucode.kit.model.isStale
 import com.anzhiyu.yuyucode.kit.model.menuAgents
 import com.anzhiyu.yuyucode.kit.model.modelConfigSelects
+import com.anzhiyu.yuyucode.kit.model.officialModels
 import com.anzhiyu.yuyucode.kit.model.planTier
 import com.anzhiyu.yuyucode.kit.model.switches
 import com.anzhiyu.yuyucode.kit.model.tightest
@@ -394,7 +395,8 @@ fun ModelPickerSheet(
     val modelOption = remember(options) {
         options.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
     }
-    val rawEffortOption = remember(options) {
+    // Callers resolve the level for the provider in use, so the chip and what is sent agree with it.
+    val effortOption = remember(options) {
         options.firstOrNull { it.category == ConfigOption.Category.THOUGHT_LEVEL && !it.isBoolean }
     }
     val providerCapable = remember(agentId, onPickProvider) {
@@ -415,20 +417,6 @@ fun ModelPickerSheet(
     val activeProviderName = remember(activeProvider, activeProviderRecord) {
         activeProvider?.let { activeProviderRecord?.name ?: it.providerId }
     }
-    val effortOption = remember(activeProvider, activeProviderRecord, agentId, hostState.agentOptions, rawEffortOption) {
-        if (activeProvider == null) {
-            rawEffortOption
-        } else {
-            val knownLevels = hostState.agentOptions.firstOrNull { it.agentId == agentId }?.levels
-            AgentProviderRouting.resolveEffortOption(
-                agentId = agentId,
-                providerView = activeProvider,
-                providerRecord = activeProviderRecord,
-                knownLevels = knownLevels,
-                fallbackOption = rawEffortOption,
-            )
-        }
-    }
     val modelConfigSelects = remember(options) { options.modelConfigSelects() }
     val switchOptions = remember(options) { options.switches() }
     val ultracodeOn = remember(switchOptions) {
@@ -437,7 +425,13 @@ fun ModelPickerSheet(
         }
     }
 
-    val allChoices = modelOption?.choices.orEmpty()
+    val onProvider = activeProvider != null || effectiveBaseProvider != null
+    val allChoices = remember(options, hostState.agentOptions, agentId, onProvider) {
+        options.officialModels(
+            agent = hostState.agentOptions.firstOrNull { it.agentId == agentId },
+            onProvider = onProvider,
+        )
+    }
     val currentModelValue = (modelOption?.value as? ConfigValue.Text)?.value
     val shownModels = remember(allChoices, currentModelValue) {
         val firstFour = allChoices.take(4)

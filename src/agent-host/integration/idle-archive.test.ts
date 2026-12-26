@@ -1,10 +1,12 @@
 // Archiving what was left alone, over a whole host: beside plain sessions, the chats next to a
 // Bot's main one and the workflow tasks that ended go too, each in its own list as well.
-import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { watch as fsWatch } from 'node:fs'
+import { access, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { DatabaseSync } from 'node:sqlite'
 import path from 'node:path'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest'
-import type { IdleArchiveDays } from '@shared/idle-archive'
+import { areIdleArchiveBackupFiles, type IdleArchiveDays } from '@shared/idle-archive'
 import type { HostSettings } from '@shared/settings'
 import type { AgentTerminal } from '@shared/terminal-agent'
 import type { TaskView } from '@shared/workflow'
@@ -16,6 +18,7 @@ import {
   IdleArchiver,
 } from '../sessions/idle-archive'
 import type { SessionsFile } from '../storage'
+import { UnreadableEntries } from '../unreadable'
 import {
   startTestHost,
   type TestHost,
@@ -466,6 +469,7 @@ it('archives nothing while the work sent to other computers cannot be read', asy
 
 it.each([
   'agent-inbox.json',
+  'bots.db',
   'bots-handoffs.json',
   'bots-requests.json',
   'returned.json',
@@ -506,4 +510,587 @@ it('leaves alone what a session that did not read is under, or a step of', async
   expect(await goneAfterRestart(dir, [parent, other], [task])).toEqual([other])
   await removeCopies(dir)
   expect(await goneAfterRestart(dir, [parent, other], [task])).toEqual([parent, other, task])
+})
+
+it('reports the copies pausing auto-archive and resumes without restart once they are removed', async () => {
+  const dir = await tempFolder('yuyu-idle-archive-')
+  const { host, window } = await start({ userDataPath: dir })
+  const left = await newSession(window, host.project)
+  await host.stop()
+
+  // Simulate a backup left behind from an earlier start.
+  const copy = path.join(dir, 'state', 'agent-inbox.json.corrupt-2026-10-20T12-00-00-000Z.json')
+  await writeFile(copy, '{ "version": 1, ')
+
+  const restarted = await start({ userDataPath: dir })
+  const w = restarted.window
+  expect(await w.request('sessions.idleArchivePause', undefined)).toEqual({ files: [copy] })
+  expect(await w.request('sessions.countInactive', { days: 7 })).toEqual({
+    count: 0,
+    paused: { files: [copy] },
+  })
+  await pass(8)
+  expect((await w.request('sessions.summary', { sessionId: left })).summary?.archivedAt).toBeNull()
+
+  // Removing the backup resumes auto-archive in the same host process without restarting.
+  await rm(copy)
+  expect(await w.request('sessions.idleArchivePause', undefined)).toEqual({ files: [] })
+  expect(
+    w.events.some(
+      (event) => event.type === 'idleArchive.changed' && event.pause.files.length === 0,
+    ),
+  ).toBe(true)
+  expect(await w.request('sessions.countInactive', { days: 7 })).toEqual({ count: 1 })
+  await pass(1)
+  expect(
+    (await w.request('sessions.summary', { sessionId: left })).summary?.archivedAt,
+  ).not.toBeNull()
+})
+
+interface PauseCase {
+  label: string
+  expectKind: 'backup' | 'live'
+  corrupt: (dir: string) => Promise<void>
+  /** When the existing sessions list cannot be read, create a fresh idle session after restart. */
+  freshAfterRestart?: boolean
+  /** The one file in `state/` to be told of, where a neighbor could be blamed instead. */
+  only?: string
+}
+
+/** Puts a folder where the file belongs, which nobody can read as a file on any system. */
+async function blockRead(dir: string, name: string): Promise<void> {
+  await mkdir(path.join(dir, 'state', name))
+}
+
+async function addBadSession(dir: string, extra: Record<string, unknown>): Promise<void> {
+  const file = path.join(dir, 'state', 'sessions.json')
+  const saved = JSON.parse(await readFile(file, 'utf8')) as SessionsFile
+  await writeFile(file, JSON.stringify({ ...saved, sessions: [...saved.sessions, extra] }))
+}
+
+const PAUSE_CASES: readonly PauseCase[] = [
+  {
+    label: 'sessions.json single corrupt entry without parentId',
+    expectKind: 'backup',
+    corrupt: (dir) => addBadSession(dir, { id: 'corrupt-no-parent', agentId: 7 }),
+  },
+  {
+    label: 'sessions.json single corrupt entry without parentId and damaged-records.json deleted',
+    expectKind: 'backup',
+    corrupt: async (dir) => {
+      await addBadSession(dir, { id: 'corrupt-no-parent', agentId: 7 })
+      const once = await start({ userDataPath: dir })
+      await once.host.stop()
+      await rm(path.join(dir, 'state', 'damaged-records.json'), { force: true })
+    },
+  },
+  {
+    label: 'sessions.json written by a newer version',
+    expectKind: 'live',
+    freshAfterRestart: true,
+    corrupt: (dir) =>
+      writeFile(
+        path.join(dir, 'state', 'sessions.json'),
+        JSON.stringify({ version: 99, sessions: [] }),
+      ),
+  },
+  {
+    label: 'sessions-unreadable.json corrupt',
+    expectKind: 'backup',
+    corrupt: (dir) => writeFile(path.join(dir, 'state', 'sessions-unreadable.json'), 'broken'),
+  },
+  {
+    label: 'sessions-unreadable.json that cannot be read beside a good sessions.json',
+    expectKind: 'live',
+    only: 'sessions-unreadable.json',
+    corrupt: (dir) => blockRead(dir, 'sessions-unreadable.json'),
+  },
+  {
+    label: 'sessions-unreadable.json that cannot be read without a sessions.json',
+    expectKind: 'live',
+    only: 'sessions-unreadable.json',
+    freshAfterRestart: true,
+    corrupt: async (dir) => {
+      await rm(path.join(dir, 'state', 'sessions.json'))
+      await blockRead(dir, 'sessions-unreadable.json')
+    },
+  },
+  {
+    label: 'bots-requests-unreadable.json that cannot be read',
+    expectKind: 'live',
+    only: 'bots-requests-unreadable.json',
+    corrupt: (dir) => blockRead(dir, 'bots-requests-unreadable.json'),
+  },
+  {
+    label: 'bots-handoffs-unreadable.json that cannot be read',
+    expectKind: 'live',
+    only: 'bots-handoffs-unreadable.json',
+    corrupt: (dir) => blockRead(dir, 'bots-handoffs-unreadable.json'),
+  },
+  {
+    label: 'bots.db single corrupt request row',
+    expectKind: 'backup',
+    corrupt: async (dir) => {
+      const db = new DatabaseSync(path.join(dir, 'state', 'bots.db'))
+      try {
+        db.prepare(
+          `INSERT INTO requests
+            (id, bot_id, host_id, session_id, task_id, open, archived, created_at, updated_at,
+              parent_id, source_session, thread_id, outside, json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          'req-bad-json',
+          'bot-1',
+          null,
+          null,
+          'req-bad-json',
+          1,
+          0,
+          2_000,
+          2_000,
+          null,
+          null,
+          null,
+          0,
+          '{"id":"req-bad-json","botId":null}',
+        )
+      } finally {
+        db.close()
+      }
+    },
+  },
+  {
+    label: 'bots.db wholly corrupt',
+    expectKind: 'backup',
+    corrupt: (dir) => writeFile(path.join(dir, 'state', 'bots.db'), '{ "version": 1, '),
+  },
+  {
+    label: 'bots-requests.json single corrupt entry',
+    expectKind: 'backup',
+    corrupt: (dir) =>
+      writeFile(
+        path.join(dir, 'state', 'bots-requests.json'),
+        JSON.stringify({ version: 1, requests: [{ id: 'req-bad', botId: null }] }),
+      ),
+  },
+  {
+    label: 'bots-requests.json wholly corrupt',
+    expectKind: 'backup',
+    corrupt: (dir) => writeFile(path.join(dir, 'state', 'bots-requests.json'), '{ "version": 1, '),
+  },
+  {
+    label: 'bots-handoffs.json single corrupt entry',
+    expectKind: 'backup',
+    corrupt: (dir) =>
+      writeFile(
+        path.join(dir, 'state', 'bots-handoffs.json'),
+        JSON.stringify({ version: 1, handoffs: [{ id: 'ho-bad' }] }),
+      ),
+  },
+  {
+    label: 'bots-handoffs.json wholly corrupt',
+    expectKind: 'backup',
+    corrupt: (dir) => writeFile(path.join(dir, 'state', 'bots-handoffs.json'), '{ "version": 1, '),
+  },
+  {
+    label: 'agent-inbox.json corrupt',
+    expectKind: 'backup',
+    corrupt: (dir) => writeFile(path.join(dir, 'state', 'agent-inbox.json'), '{ "version": 1, '),
+  },
+  {
+    label: 'workflow-suggestions.json corrupt',
+    expectKind: 'backup',
+    corrupt: (dir) =>
+      writeFile(path.join(dir, 'state', 'workflow-suggestions.json'), '{ "version": 1, '),
+  },
+  {
+    label: 'returned.json corrupt',
+    expectKind: 'backup',
+    corrupt: (dir) => writeFile(path.join(dir, 'state', 'returned.json'), '{ "version": 1, '),
+  },
+  {
+    label: 'dispatches.json corrupt',
+    expectKind: 'live',
+    corrupt: (dir) => writeFile(path.join(dir, 'state', 'dispatches.json'), '{ "version": 1, '),
+  },
+  {
+    label: 'threads.db corrupt',
+    expectKind: 'backup',
+    corrupt: (dir) => writeFile(path.join(dir, 'state', 'threads.db'), '{ "version": 1, '),
+  },
+]
+
+it.each(PAUSE_CASES)(
+  'pauses auto-archive and reports real on-disk files for $label',
+  async ({ expectKind, corrupt, freshAfterRestart, only }) => {
+    const dir = await tempFolder('yuyu-idle-archive-')
+    const { host, window } = await start({ userDataPath: dir })
+    const initial = await newSession(window, host.project)
+    await host.stop()
+
+    await corrupt(dir)
+    const restarted = await start({ userDataPath: dir })
+    const w = restarted.window
+    const target = freshAfterRestart ? await newSession(w, restarted.host.project) : initial
+
+    // 1. Restart and advance 8 days: protected session must not be archived.
+    await pass(8)
+    expect(
+      (await w.request('sessions.summary', { sessionId: target })).summary?.archivedAt,
+    ).toBeNull()
+
+    // 2. Every reported pause file exists on disk, and the list is non-empty.
+    const { files } = await w.request('sessions.idleArchivePause', undefined)
+    expect(files.length).toBeGreaterThan(0)
+    for (const file of files) await expect(access(file)).resolves.toBeUndefined()
+    if (only) expect(files).toEqual([path.join(dir, 'state', only)])
+
+    if (expectKind === 'backup') {
+      // 3. All reported files are backups: removing ONLY those listed resumes without restart.
+      expect(areIdleArchiveBackupFiles(files)).toBe(true)
+      for (const file of files) await rm(file)
+      expect(await w.request('sessions.idleArchivePause', undefined)).toEqual({ files: [] })
+      await pass(1)
+      expect(
+        (await w.request('sessions.summary', { sessionId: target })).summary?.archivedAt,
+      ).not.toBeNull()
+    } else {
+      // 4. Live files reported: Settings will not claim moving backups away is enough.
+      expect(areIdleArchiveBackupFiles(files)).toBe(false)
+    }
+  },
+)
+
+it('resumes via state watcher and clears the sweep wait without calling idleArchivePause', async () => {
+  const dir = await tempFolder('yuyu-idle-archive-')
+  const { host, window } = await start({ userDataPath: dir })
+  const left = await newSession(window, host.project)
+  await host.stop()
+
+  const copy = path.join(dir, 'state', 'agent-inbox.json.corrupt-2026-10-20T12-00-00-000Z.json')
+  await writeFile(copy, '{ "version": 1, ')
+
+  const restarted = await start({ userDataPath: dir })
+  const w = restarted.window
+  await pass(8)
+  expect((await w.request('sessions.summary', { sessionId: left })).summary?.archivedAt).toBeNull()
+
+  // Remove the backup without calling sessions.idleArchivePause; the watcher broadcasts the change.
+  await rm(copy)
+  await w.until(
+    () =>
+      w.events.some(
+        (event) => event.type === 'idleArchive.changed' && event.pause.files.length === 0,
+      ),
+    10_000,
+  )
+
+  // Advancing one minute (well under the 1-hour sweep interval) must archive immediately via resume().
+  const archiver = ticks.mock.contexts.at(-1) as IdleArchiver
+  vi.setSystemTime(Date.now() + IDLE_ARCHIVE_TICK_MS)
+  await archiver.tick()
+  expect(
+    (await w.request('sessions.summary', { sessionId: left })).summary?.archivedAt,
+  ).not.toBeNull()
+})
+
+it('resumes on the next archiver tick when the state folder cannot be watched', async () => {
+  const dir = await tempFolder('yuyu-idle-archive-')
+  const { host, window } = await start({ userDataPath: dir })
+  const left = await newSession(window, host.project)
+  await host.stop()
+
+  const copy = path.join(dir, 'state', 'agent-inbox.json.corrupt-2026-10-20T12-00-00-000Z.json')
+  await writeFile(copy, '{ "version": 1, ')
+
+  const restarted = await start({
+    userDataPath: dir,
+    watchState: () => {
+      throw Object.assign(new Error('watch limit reached'), { code: 'ENOSPC' })
+    },
+  })
+  const w = restarted.window
+  await pass(8)
+  expect((await w.request('sessions.summary', { sessionId: left })).summary?.archivedAt).toBeNull()
+
+  // Without a watcher or manual RPC, the next 1-minute tick refreshes pause state and archives.
+  await rm(copy)
+  const archiver = ticks.mock.contexts.at(-1) as IdleArchiver
+  vi.setSystemTime(Date.now() + IDLE_ARCHIVE_TICK_MS)
+  await archiver.tick()
+  expect(
+    w.events.some(
+      (event) => event.type === 'idleArchive.changed' && event.pause.files.length === 0,
+    ),
+  ).toBe(true)
+  expect(
+    (await w.request('sessions.summary', { sessionId: left })).summary?.archivedAt,
+  ).not.toBeNull()
+})
+
+it('archives nothing when a damaged sessions backup fails to write before refresh', async () => {
+  const dir = await tempFolder('yuyu-idle-archive-')
+  const { host, window } = await start({ userDataPath: dir })
+  const first = await newSession(window, host.project)
+  const second = await newSession(window, host.project)
+  await host.stop()
+
+  // Inject a damaged session record without parentId (session-wide hold) and fail the backup copy
+  // so sessions.json stays read-only without a backup on disk before refresh runs.
+  const sessionsPath = path.join(dir, 'state', 'sessions.json')
+  const saved = JSON.parse(await readFile(sessionsPath, 'utf8')) as SessionsFile
+  await writeFile(
+    sessionsPath,
+    JSON.stringify({
+      ...saved,
+      sessions: [...saved.sessions, { id: 'corrupt-session', agentId: 7 }],
+    }),
+  )
+  const copySpy = vi
+    .spyOn(
+      UnreadableEntries.prototype as unknown as { copyOf(target: string): Promise<string> },
+      'copyOf',
+    )
+    .mockRejectedValueOnce(Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }))
+
+  try {
+    const restarted = await start({ userDataPath: dir })
+    const w = restarted.window
+    expect(await w.request('sessions.idleArchivePause', undefined)).toEqual({
+      files: [sessionsPath],
+    })
+    await pass(8)
+    expect(
+      (await w.request('sessions.summary', { sessionId: first })).summary?.archivedAt,
+    ).toBeNull()
+    expect(
+      (await w.request('sessions.summary', { sessionId: second })).summary?.archivedAt,
+    ).toBeNull()
+    await restarted.host.stop()
+  } finally {
+    copySpy.mockRestore()
+  }
+
+  // Once backup writes succeed on the next start, removing the backup copy resumes without restart.
+  const recovered = await start({ userDataPath: dir })
+  const w2 = recovered.window
+  expect((await w2.request('sessions.idleArchivePause', undefined)).files).toEqual([
+    expect.stringMatching(/sessions\.json\.corrupt-/),
+  ])
+  await removeCopies(dir)
+  await w2.until(
+    () =>
+      w2.events.some(
+        (event) => event.type === 'idleArchive.changed' && event.pause.files.length === 0,
+      ),
+    10_000,
+  )
+  await pass(8)
+  expect(
+    (await w2.request('sessions.summary', { sessionId: first })).summary?.archivedAt,
+  ).not.toBeNull()
+})
+
+it('watches state/ only while auto-archive is enabled and closes the watcher when turned off', async () => {
+  const dir = await tempFolder('yuyu-idle-archive-')
+  const { host } = await start({ userDataPath: dir, settings: settingsWith(null) })
+  await host.stop()
+
+  const copy = path.join(dir, 'state', 'agent-inbox.json.corrupt-2026-10-20T12-00-00-000Z.json')
+  await writeFile(copy, '{ "version": 1, ')
+
+  const watchers: { closed: boolean }[] = []
+  const watchState = (stateDir: string, listener: () => void) => {
+    const entry = { closed: false }
+    watchers.push(entry)
+    const real = fsWatch(stateDir, { persistent: false }, listener)
+    return {
+      on: real.on.bind(real),
+      close: () => {
+        entry.closed = true
+        real.close()
+      },
+    }
+  }
+
+  // Disabled on startup: no watcher is opened, yet Settings can still read the pause reason.
+  const started = await start({ userDataPath: dir, settings: settingsWith(null), watchState })
+  expect(watchers).toHaveLength(0)
+  expect(await started.window.request('sessions.idleArchivePause', undefined)).toEqual({
+    files: [copy],
+  })
+  expect(watchers).toHaveLength(0)
+
+  // Turning auto-archive on starts watching state/.
+  await started.host.host.updateSettings(settingsWith(7))
+  await expect.poll(() => watchers.length, PATIENT).toBe(1)
+  expect(watchers[0]!.closed).toBe(false)
+
+  // Turning auto-archive off closes the watcher immediately.
+  await started.host.host.updateSettings(settingsWith(null))
+  expect(watchers[0]!.closed).toBe(true)
+})
+
+it.each([
+  { label: 'with damaged-records.json', dropDamaged: false },
+  { label: 'without damaged-records.json', dropDamaged: true },
+])(
+  'holds only the named parent when a damaged session has a valid parentId ($label)',
+  async ({ dropDamaged }) => {
+    const dir = await tempFolder('yuyu-idle-archive-')
+    const { host, window } = await start({ userDataPath: dir })
+    const parent = await newSession(window, host.project)
+    const other = await newSession(window, host.project)
+    await host.stop()
+
+    await addBadSession(dir, { id: 'corrupt-child', parentId: parent, agentId: 7 })
+    if (dropDamaged) {
+      const once = await start({ userDataPath: dir })
+      await once.host.stop()
+      await rm(path.join(dir, 'state', 'damaged-records.json'), { force: true })
+    }
+
+    const restarted = await start({ userDataPath: dir })
+    const w = restarted.window
+    expect(await w.request('sessions.idleArchivePause', undefined)).toEqual({ files: [] })
+    await pass(8)
+    expect(
+      (await w.request('sessions.summary', { sessionId: parent })).summary?.archivedAt,
+    ).toBeNull()
+    expect(
+      (await w.request('sessions.summary', { sessionId: other })).summary?.archivedAt,
+    ).not.toBeNull()
+  },
+)
+
+it.each([
+  {
+    label: 'sessions.json read-only (newer version)',
+    prepare: async (dir: string) => {
+      await writeFile(
+        path.join(dir, 'state', 'sessions.json'),
+        JSON.stringify({ version: 99, sessions: [] }),
+      )
+    },
+  },
+  {
+    label: 'sessions-unreadable.json corrupt',
+    prepare: async (dir: string, stepIds: readonly string[]) => {
+      const file = path.join(dir, 'state', 'sessions.json')
+      const saved = JSON.parse(await readFile(file, 'utf8')) as SessionsFile
+      const missing = new Set(stepIds)
+      await writeFile(
+        file,
+        JSON.stringify({
+          ...saved,
+          sessions: saved.sessions.filter((item) => !missing.has(item.id)),
+        }),
+      )
+      await writeFile(path.join(dir, 'state', 'sessions-unreadable.json'), 'broken')
+    },
+  },
+  {
+    label: 'damaged-records.json deleted after step record became unreadable',
+    prepare: async (dir: string, stepIds: readonly string[]) => {
+      const file = path.join(dir, 'state', 'sessions.json')
+      const saved = JSON.parse(await readFile(file, 'utf8')) as SessionsFile
+      const stepId = stepIds[0]!
+      const sessions = saved.sessions.map((item) =>
+        item.id === stepId ? { ...item, agentId: 7 } : item,
+      )
+      await writeFile(file, JSON.stringify({ ...saved, sessions }))
+      const once = await start({ userDataPath: dir })
+      await once.host.stop()
+      await rm(path.join(dir, 'state', 'damaged-records.json'), { force: true })
+    },
+  },
+])(
+  'does not archive a finished task when a step session is unread ($label)',
+  async ({ prepare }) => {
+    const dir = await tempFolder('yuyu-idle-archive-')
+    const { host, window } = await start({ userDataPath: dir })
+    const task = await startTask(window, host.project, SHIP)
+    const steps = await finish(host, window, task)
+    await window.request('tasks.update', { taskId: task, unread: false })
+    await host.stop()
+
+    await prepare(dir, steps)
+    const restarted = await start({ userDataPath: dir })
+    const w = restarted.window
+    await pass(8)
+    expect((await taskOf(w, task)).archivedAt).toBeNull()
+  },
+)
+
+it('does not fabricate a backup name when one of two damaged sessions becomes readable after notice seen', async () => {
+  const dir = await tempFolder('yuyu-idle-archive-')
+  const { host, window } = await start({ userDataPath: dir })
+  const left = await newSession(window, host.project)
+  await host.stop()
+
+  const sessionsPath = path.join(dir, 'state', 'sessions.json')
+  const saved = JSON.parse(await readFile(sessionsPath, 'utf8')) as SessionsFile
+  const template = saved.sessions[0]!
+  await writeFile(
+    sessionsPath,
+    JSON.stringify({
+      ...saved,
+      sessions: [
+        ...saved.sessions,
+        { id: 'bad-no-parent', agentId: 7 },
+        { ...template, id: 'bad-second', agentId: 'later-agent' },
+      ],
+    }),
+  )
+
+  const first = await start({ userDataPath: dir })
+  const notices = await first.window.request('sessions.unreadable', {})
+  expect(notices).toHaveLength(1)
+  await first.window.request('sessions.unreadable', { seen: notices.map(({ id }) => id) })
+  await first.host.stop()
+
+  // One of the two unreadable records now reads cleanly on the next start.
+  const keptPath = path.join(dir, 'state', 'sessions-unreadable.json')
+  await writeFile(keptPath, (await readFile(keptPath, 'utf8')).replace('later-agent', 'fake-agent'))
+  vi.setSystemTime(Date.now() + 2_000)
+
+  const second = await start({ userDataPath: dir })
+  const w = second.window
+  expect((await w.request('sessions.summary', { sessionId: 'bad-second' })).summary?.id).toBe(
+    'bad-second',
+  )
+  const { files } = await w.request('sessions.idleArchivePause', undefined)
+  expect(files.length).toBeGreaterThan(0)
+  expect(areIdleArchiveBackupFiles(files)).toBe(true)
+  for (const file of files) await expect(access(file)).resolves.toBeUndefined()
+
+  const damagedRaw = JSON.parse(
+    await readFile(path.join(dir, 'state', 'damaged-records.json'), 'utf8'),
+  ) as { files: { backup: string }[] }
+  for (const entry of damagedRaw.files) {
+    await expect(access(path.join(dir, 'state', entry.backup))).resolves.toBeUndefined()
+  }
+
+  await removeCopies(dir)
+  expect(await w.request('sessions.idleArchivePause', undefined)).toEqual({ files: [] })
+  await pass(8)
+  expect(
+    (await w.request('sessions.summary', { sessionId: left })).summary?.archivedAt,
+  ).not.toBeNull()
+})
+
+it('does not hold newly created sessions after whole-file sessions.json corruption is backed up', async () => {
+  const dir = await tempFolder('yuyu-idle-archive-')
+  const { host } = await start({ userDataPath: dir })
+  await host.stop()
+
+  await writeFile(path.join(dir, 'state', 'sessions.json'), '{ not json')
+  const restarted = await start({ userDataPath: dir })
+  const w = restarted.window
+  const fresh = await newSession(w, restarted.host.project)
+  expect(await w.request('sessions.idleArchivePause', undefined)).toEqual({ files: [] })
+  await pass(8)
+  expect(
+    (await w.request('sessions.summary', { sessionId: fresh })).summary?.archivedAt,
+  ).not.toBeNull()
 })

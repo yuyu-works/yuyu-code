@@ -1,9 +1,10 @@
 // A plugin's one home: its page in the Marketplace, which its listing turns into once it is
 // installed. One page from top to bottom: the state Kettu judges and the line its script sets,
 // its settings, the notices it is sent, its own views and actions, where else it shows up, what
-// its script may do, and Uninstall.
+// its script may do and what it did, and Uninstall.
 
 import { CLOUD_SYNC } from '@shared/yuyu/features'
+import { useInstalledText } from './use-item-text'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
@@ -23,6 +24,7 @@ import {
   Message01Icon,
   Search01Icon,
   SidebarRightIcon,
+  SquareLock02Icon,
   Tick02Icon,
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
@@ -30,9 +32,12 @@ import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
 import { isPageIcon } from '@shared/plugin-pages'
+import { TOOL_STOP_AGENTS } from '@shared/plugin-controls'
 import { parseLinkPattern } from '@shared/plugin-refs'
+import { slotOffered, slotSpec } from '@shared/plugin-slots'
 import {
   hasPermission,
+  declaredSettings,
   missingSettings,
   PLUGIN_LOG_BUFFER_LIMIT,
   pluginItemId,
@@ -48,6 +53,7 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Badge } from '@renderer/components/ui/badge'
+import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { toast } from '@renderer/components/ui/toast'
 import { PAGE_ICONS } from '@renderer/features/plugin-pages/page-icons'
 import {
@@ -57,18 +63,22 @@ import {
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { PluginView } from '@renderer/features/plugin-views/plugin-view'
 import { runPluginAction } from '@renderer/features/plugin-views/run-action'
+import { setEntryShown, useEntryShown } from '@renderer/features/slots/choices'
+import { slotIcon } from '@renderer/features/slots/plugin-icon'
+import { openPluginMain } from '@renderer/stores/plugin-page'
 import { MEMORY_GLYPH } from '@renderer/features/session/entries/tool-call-model'
-import { DangerButton, Pill, SetButton } from '@renderer/features/settings/controls'
+import { DangerButton, Pill, SetButton, SettingSwitch } from '@renderer/features/settings/controls'
 import { RowFrame, RowText } from '@renderer/features/settings/rows'
 import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
 import { FlashContext } from '@renderer/features/settings/model'
 import { PlaceAction } from '@renderer/features/settings/places'
 import { focusedPane } from '@renderer/features/split/layout'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
-import { isWeb } from '@renderer/lib/platform'
+import { isMac, isWeb } from '@renderer/lib/platform'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openPluginProfiles } from '@renderer/stores/plugin-profiles'
@@ -92,28 +102,38 @@ import { PluginToolAgentsDialog } from './dialogs'
 import { useAgentName, useBusy } from './hooks'
 import { glideListRows } from './list-glide'
 import { homeShort, itemKey, keptItemKey } from './model'
+import { PluginActivitySection } from './plugin-activity'
 import {
   applyAvailablePluginUpdate,
   pluginBusy,
   restoreSkippedUpdate,
   setPluginOn,
 } from './plugin-actions'
+import { AllowanceSection } from './plugin-allowances'
+import { PluginBackgroundSection } from './plugin-background'
 import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
 import { PermissionList } from './plugin-consent'
 import { pluginAccess } from './plugin-consent-model'
 import { Line, PluginUpdateDialog } from './plugin-install'
+import { PluginListenersSection } from './plugin-listeners'
 import { takePluginLanding, usePluginLanding, type PluginLanding } from './plugin-landing'
 import {
+  addedRows,
   contentsRows,
+  heldWords,
   mergeTemplateRows,
   missingWords,
-  pluginDescription,
   pluginTitle,
   SCRIPT_ICON,
+  scriptPermissions,
   settingRow,
   permissionRows,
 } from './plugin-model'
-import { PluginChannelSection, PluginSettingRow } from './plugin-settings'
+import { PluginControlsSection } from './plugin-controls'
+import { PluginNeedsSection } from './plugin-needs'
+import { PluginProgramBanner, PluginProgramSection } from './plugin-program'
+import { PluginRecallPanel } from './plugin-recall-panel'
+import { PluginChannelSection, PluginSettingCards } from './plugin-settings'
 import {
   PluginControls,
   PluginInstalledSide,
@@ -121,8 +141,14 @@ import {
   PluginUninstallDialog,
 } from './plugin-ui'
 import { backLabelForTab } from './item-page-model'
-import { ListingFrame, ListingSkeleton, Missing } from './parts'
+import { InstalledItemPart } from './item-parts'
+import { ListingFrame, ListingSkeleton, Missing, PluginsUnread } from './parts'
 import { KindTag } from './rows'
+import { ListedPluginUpdate } from './listed-plugin-update'
+import { SourceCopyLink } from './share-link'
+
+// Share links stay hidden until our Marketplace web service supports them.
+import { MARKETPLACE_SHARE_LINK as SHOW_SHARE_LINK } from '@shared/yuyu/features'
 import { kettuPluginSubject } from './tile-art'
 import { ItemTile } from './tiles'
 import { useWorkflows } from './workflow-actions'
@@ -185,6 +211,7 @@ function WhereSection({ plugin }: { plugin: InstalledYuyuPlugin }) {
   const last = useLastSession(scope.hostId)
   const sidebarPrefs = usePluginSidebarPrefs(scope.hostId)
   const [choosing, setChoosing] = useState(false)
+  const shown = useEntryShown()
   const locale = currentLocale()
   const { contents } = plugin
   const syncBackend = CLOUD_SYNC ? contents.syncBackend : null
@@ -279,6 +306,53 @@ function WhereSection({ plugin }: { plugin: InstalledYuyuPlugin }) {
               {t('plugin.where.openInSession')}
             </button>
           )
+        }
+      />,
+    )
+  }
+  const slots = contents.slots ?? []
+  for (const slot of slots) {
+    const view = contents.views.find((item) => item.id === slot.view)
+    const title = languageText(slot.title, locale)
+    const entry = { decl: slot, plugin: { pluginId: plugin.id }, offered: slotOffered(slot, slots) }
+    // A computer's own notifications are set on it; the menu bar's panel and the island are only in
+    // the desktop app on a Mac.
+    const notice = slot.slot === 'notice.kind'
+    const here =
+      !slotSpec(slot.slot).desktop || (!isWeb && (notice ? scope.hostId === null : isMac))
+    rows.push(
+      <WhereRow
+        key={`slot:${slot.id}`}
+        icon={slotIcon(slot, view?.icon)}
+        place={t(`plugin.where.slot.${slot.slot}`)}
+        title={title}
+        note={slot.description ? languageText(slot.description, locale) : null}
+        end={
+          plugin.enabled &&
+          (here ? (
+            <>
+              {view && slot.slot === 'sidebar.page' && (
+                <button
+                  type="button"
+                  className="k-plug-go"
+                  onClick={() =>
+                    openPluginMain({ hostId: scope.hostId, pluginId: plugin.id, viewId: view.id })
+                  }
+                >
+                  {t('plugin.where.openPage')}
+                </button>
+              )}
+              <SettingSwitch
+                label={t('plugin.where.switch', { title })}
+                checked={shown(entry)}
+                onChange={(on) => setEntryShown(entry, on)}
+              />
+            </>
+          ) : (
+            <span className="k-plug-where__place">
+              {t(notice ? 'plugin.where.itsComputer' : 'plugin.where.macOnly')}
+            </span>
+          ))
         }
       />,
     )
@@ -499,9 +573,11 @@ export function StatusSection({ plugin }: { plugin: InstalledYuyuPlugin }) {
         <div key={view.id} className="ui-sg-card k-plug-view">
           <PluginView
             request={scope.request}
+            hostId={scope.hostId}
             pluginId={plugin.id}
             viewId={view.id}
             revision={pluginViewRevision(plugin)}
+            fit
           />
         </div>
       ))}
@@ -701,12 +777,9 @@ function PluginDiagnosticsSection({
     const lines = logs.map(
       (entry) => `[${formatLogTime(entry.at)}] ${logLevelTag(entry.level)} ${entry.text}`,
     )
-    try {
-      await navigator.clipboard.writeText([...header, ...lines].join('\n'))
-      toast(t('plugin.diagnostics.copied'), undefined, { tone: 'success' })
-    } catch (error) {
-      toast(errorMessage(error), undefined, { tone: 'warning' })
-    }
+    await copyOrTell([...header, ...lines].join('\n'), () =>
+      toast(t('plugin.diagnostics.copied'), undefined, { tone: 'success' }),
+    )
   }
 
   return (
@@ -739,24 +812,18 @@ function PluginDiagnosticsSection({
         {open && (
           <div className="k-plug-diag__body">
             <div className="k-plug-diag__toolbar">
-              <div
-                className="k-plug-diag__seg"
-                role="group"
+              <SegmentedControl
+                variant="tray"
+                size="sm"
+                className="ui-segc--row"
                 aria-label={t('plugin.diagnostics.filterLabel')}
-              >
-                {(['all', 'warn', 'error'] as const).map((level) => (
-                  <button
-                    key={level}
-                    type="button"
-                    className="k-plug-diag__seg-btn"
-                    data-active={filter === level}
-                    aria-pressed={filter === level}
-                    onClick={() => setFilter(level)}
-                  >
-                    {t(`plugin.diagnostics.filter.${level}`)}
-                  </button>
-                ))}
-              </div>
+                value={filter}
+                onChange={setFilter}
+                options={(['all', 'warn', 'error'] as const).map((level) => ({
+                  value: level,
+                  label: t(`plugin.diagnostics.filter.${level}`),
+                }))}
+              />
               <div className="k-plug-diag__actions">
                 <Button
                   size="sm"
@@ -834,6 +901,7 @@ function PluginBody({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const agentName = useAgentName()
   const { entries: workflows } = useWorkflows()
   const [removing, setRemoving] = useState(false)
   const [loadedTemplates, setLoadedTemplates] = useState<{
@@ -873,7 +941,10 @@ function PluginBody({
     scope.hostId === null &&
     (Boolean(contents.platform?.profiles.length) ||
       contents.platform?.settings.some((field) => field.access === 'read'))
-  const permissions = pluginAccess(contents).required
+  const permissions = pluginAccess({
+    ...contents,
+    permissions: scriptPermissions(contents),
+  }).required
   const resolveOpenItem = (row: ReturnType<typeof contentsRows>[number]): (() => void) | null => {
     if (row.kind === 'skill' && row.name) {
       const id = pluginItemId(plugin.id, row.name)
@@ -906,26 +977,26 @@ function PluginBody({
     allItemRows.filter((row) => row.kind !== 'command' && row.kind !== 'role'),
     liveTemplates,
   )
-  const manifestCmdRoleRows = allItemRows.filter(
+  const added = addedRows(plugin.added)
+  const manifestCmdRoleRows = [...allItemRows, ...added].filter(
     (row) => row.kind === 'command' || row.kind === 'role',
   )
   return (
     <FlashContext.Provider value={flash}>
       <div className="k-mkt-body__main kettu-sd k-plug-home">
         <PluginDiagnosticsSection plugin={plugin} state={state} logsHandle={logsHandle} />
-        {(contents.settings.length > 0 || hasProfiles) && (
+        {(declaredSettings(contents).length > 0 || hasProfiles) && (
           <section className="k-plug-sec" data-attention={attention || undefined}>
             <h3>{t('plugin.page.settings')}</h3>
-            <div className="ui-sg-card">
-              {contents.settings.map((setting) => (
-                <PluginSettingRow
-                  key={setting.key}
-                  plugin={plugin}
-                  setting={setting}
-                  focus={setting.key === focus}
-                />
-              ))}
-              {hasProfiles && (
+            {declaredSettings(contents).length > 0 && (
+              <PluginSettingCards
+                plugin={plugin}
+                missing={attention ? missing : []}
+                focus={focus}
+              />
+            )}
+            {hasProfiles && (
+              <div className="ui-sg-card">
                 <RowFrame text={<RowText name={t('plugin.profiles.title')} />}>
                   <SetButton
                     disabled={!plugin.enabled}
@@ -934,8 +1005,8 @@ function PluginBody({
                     {t('plugin.profiles.manage')}
                   </SetButton>
                 </RowFrame>
-              )}
-            </div>
+              </div>
+            )}
             {attention && (
               <p className="k-plug-missing" role="status">
                 <Icon icon={Alert02Icon} size={14} />
@@ -944,13 +1015,23 @@ function PluginBody({
             )}
           </section>
         )}
+        <PluginControlsSection plugin={plugin} />
         {(contents.channels ?? []).map((channel) => (
           <PluginChannelSection key={channel.id} plugin={plugin} channel={channel} />
         ))}
         <StatusSection plugin={plugin} />
+        <PluginListenersSection plugin={plugin} />
+        <PluginBackgroundSection plugin={plugin} />
         <WhereSection plugin={plugin} />
+        <PluginNeedsSection plugin={plugin} />
         <PluginCommandsAndRolesSection pluginId={plugin.id} fallbackRows={manifestCmdRoleRows} />
         <PluginItemsSection rows={nonCommandRoleRows} resolveOpen={resolveOpenItem} />
+        <PluginItemsSection
+          heading={t('plugin.item.added')}
+          rows={added.filter((row) => row.kind !== 'command')}
+          resolveOpen={resolveOpenItem}
+        />
+        <AllowanceSection allows={contents.allows} />
         {contents.script && (
           <section className="k-plug-sec">
             <h3>
@@ -964,6 +1045,19 @@ function PluginBody({
                 note={t('plugin.script.runsNote')}
               />
               {permissions.length > 0 && <PermissionList names={permissions} />}
+              {contents.events.includes('session.beforeTool') && (
+                <Line
+                  icon={SquareLock02Icon}
+                  title={t('plugin.script.stopsTools', {
+                    agents: new Intl.ListFormat(currentLocale(), { type: 'conjunction' })
+                      .formatToParts(TOOL_STOP_AGENTS.map(agentName))
+                      // Chinese sets a space between its own words and Latin names.
+                      .map(({ value }) => value.replace(/^\p{Script=Han}+$/u, ' $& '))
+                      .join(''),
+                  })}
+                  note={t('plugin.script.stopsToolsNote')}
+                />
+              )}
               {contents.hooks && (
                 <Line
                   icon={Alert02Icon}
@@ -974,6 +1068,8 @@ function PluginBody({
             </div>
           </section>
         )}
+        <PluginProgramSection plugin={plugin} />
+        <PluginActivitySection plugin={plugin} />
         {contents.warnings.length > 0 && (
           <p className="k-mkt-section-note k-plug-devnote" data-selectable="">
             {t('plugin.note.warnings', { list: contents.warnings.slice(0, 3).join('; ') })}
@@ -1188,6 +1284,7 @@ export function PluginHome({
   const plugins = useInstalledPlugins()
   const error = useMarketplaceStore((s) => s.pluginsError)
   const publisher = usePluginPublisher()
+  const texts = useInstalledText()
   const [updating, setUpdating] = useState(false)
   const plugin = plugins?.find((item) => item.id === id) ?? null
   const pluginUpdating = useBusy(plugin ? pluginBusy(plugin.id) : '')
@@ -1200,16 +1297,36 @@ export function PluginHome({
         label={backLabel ?? backLabelForTab(tab, t)}
         preserveLabel={Boolean(backLabel)}
       >
-        {plugins === null && !error ? <ListingSkeleton /> : <Missing back={back} />}
+        {plugins !== null ? (
+          <Missing back={back} />
+        ) : error ? (
+          <PluginsUnread error={error} />
+        ) : (
+          <ListingSkeleton />
+        )}
       </ListingFrame>
     )
   }
-  const locale = currentLocale()
   const { contents } = plugin
-  const title = pluginTitle(contents, locale)
-  const description = cleanItemCopy(pluginDescription(contents, locale))
+  const text = texts.plugin(plugin)
+  const title = text.name
+  const description = cleanItemCopy(text.description)
   const state = pluginState(plugin)
   const crashSummary = state === 'error' ? latestErrorSummary(logsHandle.logs) : null
+  const icon = (
+    <ItemTile
+      subject={kettuPluginSubject({ name: contents.name, icon: contents.icon })}
+      size="big"
+    />
+  )
+  const listingId = plugin.source.kind === 'kettu' ? plugin.source.id : null
+  const actions = (
+    <PluginControls
+      plugin={plugin}
+      onRemoved={back}
+      share={SHOW_SHARE_LINK ? <SourceCopyLink listingId={listingId} /> : undefined}
+    />
+  )
   return (
     <ListingFrame
       back={back}
@@ -1218,33 +1335,45 @@ export function PluginHome({
       preserveLabel={Boolean(backLabel)}
       rise
     >
-      <header className="k-mkt-head">
-        <ItemTile
-          subject={kettuPluginSubject({ name: contents.name, icon: contents.icon })}
-          size="big"
-        />
-        <span className="k-mkt-head__title">
-          <span className="k-mkt-head__name">
-            <h1>{title}</h1>
-            <KindTag kind="plugin" />
-            {plugin.development && <Pill>{t('plugin.install.dev')}</Pill>}
+      <InstalledItemPart
+        place="page"
+        kind="plugin"
+        kindName={t('kind.plugin')}
+        name={title}
+        publisher={publisher(plugin)}
+        description={description}
+        version={contents.version}
+        host={namesHosts ? hostName(hostId) : null}
+        tag={plugin.development ? t('plugin.install.dev') : null}
+        on={plugin.enabled}
+        parts={{ icon, actions }}
+      >
+        <header className="k-mkt-head">
+          {icon}
+          <span className="k-mkt-head__title">
+            <span className="k-mkt-head__name">
+              <h1>{title}</h1>
+              <KindTag kind="plugin" />
+              {plugin.development && <Pill>{t('plugin.install.dev')}</Pill>}
+            </span>
+            <span className="k-mkt-head__pub">
+              {publisher(plugin)}
+              {contents.version && <span className="k-mkt-head__trust">{contents.version}</span>}
+              {namesHosts && (
+                <span className="k-mkt-head__trust">
+                  {'· '}
+                  {hostName(hostId)}
+                </span>
+              )}
+            </span>
+            {description && <span className="k-mkt-head__line">{description}</span>}
           </span>
-          <span className="k-mkt-head__pub">
-            {publisher(plugin)}
-            {contents.version && <span className="k-mkt-head__trust">{contents.version}</span>}
-            {namesHosts && (
-              <span className="k-mkt-head__trust">
-                {'· '}
-                {hostName(hostId)}
-              </span>
-            )}
-          </span>
-          {description && <span className="k-mkt-head__line">{description}</span>}
-        </span>
-        <span className="k-mkt-head__act">
-          <PluginControls plugin={plugin} onRemoved={back} />
-        </span>
-      </header>
+          <span className="k-mkt-head__act">{actions}</span>
+        </header>
+      </InstalledItemPart>
+      {plugin.recall && (
+        <PluginRecallPanel plugin={plugin} recall={plugin.recall} onRemoved={back} />
+      )}
       <StatusLine plugin={plugin} state={state} />
       {pluginScriptUnsupported(plugin) && (
         <div className="k-plug-banner" data-tone="danger" role="status">
@@ -1277,16 +1406,14 @@ export function PluginHome({
         </div>
       )}
 
+      <PluginProgramBanner plugin={plugin} />
+
       {plugin.held && (
         <div className="k-plug-banner" role="status">
           <Icon icon={Alert02Icon} size={16} />
           <span>
-            <b>
-              {plugin.held.version
-                ? t('plugin.row.asksForMore', { version: plugin.held.version })
-                : t('plugin.row.asksForMoreNoVersion')}
-            </b>
-            <small>{t('plugin.row.asksNote')}</small>
+            <b>{heldWords(plugin).title}</b>
+            <small>{heldWords(plugin).note}</small>
           </span>
           <Button size="md" variant="secondary" onClick={() => setUpdating(true)}>
             {t('plugin.row.viewUpdate')}
@@ -1314,6 +1441,9 @@ export function PluginHome({
             {t('workflow.update.button')}
           </Button>
         </div>
+      )}
+      {!plugin.held && !plugin.availableUpdate && !plugin.skippedUpdate && listingId && (
+        <ListedPluginUpdate plugin={plugin} listingId={listingId} />
       )}
       {!plugin.held && !plugin.availableUpdate && plugin.skippedUpdate && (
         <SkippedUpdateBanner plugin={plugin} skipped={plugin.skippedUpdate} />
@@ -1366,7 +1496,9 @@ function SkippedUpdateBanner({
   const permissions = permissionRows(skipped.held?.permissions ?? []).map((row) =>
     row.domain
       ? t('installSheet.plugin.connectDomainTitle', { domain: row.domain })
-      : t(row.nameKey as 'plugin.permission.tools.name'),
+      : row.nameKey
+        ? t(row.nameKey as 'plugin.permission.tools.name')
+        : row.permission,
   )
   return (
     <div className="k-plug-banner" role="status">

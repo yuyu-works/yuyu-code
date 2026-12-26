@@ -20,6 +20,7 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/compone
 import { Separator } from '@renderer/components/ui/separator'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { fullTime, longAgo } from '@renderer/lib/format'
@@ -34,7 +35,7 @@ import { ChangeRow, Count, ErrorRow, LineCounts, LoadingRows, PartHead, ROW } fr
 import { pushFromPopover } from './steps'
 import { useCommitCards, type Cards } from './commit-cards'
 import { planSync, pushTargetOf, PUSH_LABEL, PUSHING, type OperationKind } from './sync'
-import { loadCommit, useCommit } from './use-git-data'
+import { loadCommit, retryCommit, useCommit } from './use-git-data'
 
 /** Commits shown before "N more": the newest local ones, and the nearest pushed one. */
 const LOCAL_SHOWN = 3
@@ -46,7 +47,7 @@ export const TREE_GRID = 'grid grid-cols-[18px_minmax(0,1fr)_auto] items-center 
 type DotKind = 'local' | 'pushed' | 'pull' | 'gap' | 'base'
 
 const DOT: Record<DotKind, string> = {
-  local: 'bg-(--composer-card) shadow-[0_0_0_1.5px_var(--primary-foreground)]',
+  local: 'bg-(--composer-card) shadow-[0_0_0_1.5px_var(--control-on)]',
   pushed: 'bg-(--text-tertiary) shadow-[0_0_0_1.5px_var(--text-tertiary)]',
   pull: 'bg-(--composer-card) shadow-[0_0_0_1.5px_var(--warning)]',
   gap: 'top-[calc(50%-1.5px)] left-1.5 size-1 bg-(--text-placeholder)',
@@ -273,7 +274,7 @@ export function PushLine({
           className={cn(
             'relative z-1 inline-flex h-5.5 min-w-0 items-center gap-1.5 rounded-full bg-surface px-2.25 text-caption whitespace-nowrap text-secondary shadow-outline',
             attention &&
-              'bg-[color-mix(in_srgb,var(--primary-foreground)_9%,var(--bg-surface))] text-(--primary-foreground) shadow-[0_0_0_1px_color-mix(in_srgb,var(--primary-foreground)_22%,transparent)]',
+              'bg-[color-mix(in_srgb,var(--control-on)_9%,var(--bg-surface))] text-link shadow-[0_0_0_1px_color-mix(in_srgb,var(--control-on)_22%,transparent)]',
           )}
         >
           {!hasRemote ? (
@@ -316,7 +317,7 @@ export function PushLine({
               disabled={busy}
               aria-busy={busy || undefined}
               onClick={onPush}
-              className="px-2 text-(--primary-foreground) hover:text-(--primary-foreground) disabled:opacity-100"
+              className="px-2 text-link hover:text-link-hover disabled:opacity-100"
             >
               {busy ? <Spinner className="size-3" /> : <Glyph icon={CloudUploadIcon} size={12} />}
               {label}
@@ -367,15 +368,20 @@ export function CommitRow({
   const now = useNow()
   const [copied, setCopied] = useState(false)
   const open = cards.open.has(commit.oid)
-  const toggle = cards.toggle(commit.oid)
+  const retry = (): void => retryCommit(status.projectPath, commit.oid)
+  const toggle = (): void => {
+    if (!open) retry()
+    cards.toggle(commit.oid)()
+  }
   const details = useCommit(status.projectPath, commit.oid, open || pane)
   const remoteHost = remoteHostOf(status.remote)
   const commitUrl = remoteCommitUrl(status.remote, commit.oid)
-  const copy = (text: string) => void navigator.clipboard.writeText(text)
+  const copy = (text: string, done?: () => void) => void copyOrTell(text, done)
   const copyId = (): void => {
-    copy(commit.oid)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
+    copy(commit.oid, () => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    })
   }
   return (
     <>
@@ -518,7 +524,12 @@ export function CommitRow({
               />
             ))
           ) : details.error ? (
-            <ErrorRow message={details.error} />
+            <div className="flex flex-col items-start gap-1.5 pb-1.5 pl-8">
+              <ErrorRow message={details.error} />
+              <Button variant="outline" size="xs" onClick={retry}>
+                {t('pane.changes.retry')}
+              </Button>
+            </div>
           ) : (
             <LoadingRows />
           )}

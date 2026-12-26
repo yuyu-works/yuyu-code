@@ -1,6 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.bots
 
-import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -245,6 +244,7 @@ data class NewBotPrefill(
     val grants: List<BotGrant> = emptyList(),
     val changeRequestId: String? = null,
     val changeSessionId: String? = null,
+    val changeHostId: String? = null,
 )
 
 /** Shared Bot v2 localized copy, status labels, timestamps, and formatting helpers. */
@@ -337,6 +337,7 @@ object BotV2Labels {
 
     fun deliveryHeadline(delivery: BotDelivery): String = when {
         delivery.empty == true -> YuyuStrings.t("No code changes")
+        delivery.isPassed -> YuyuStrings.t("Continued in chat")
         delivery.isUnfinished -> YuyuStrings.t("Stopped with changes")
         delivery.awaitsChoice -> YuyuStrings.t("Ready to deliver")
         delivery.held == true -> YuyuStrings.t("Held")
@@ -389,22 +390,6 @@ object BotV2Labels {
             - Report clear impact and verification steps.
         """.trimIndent()
         else -> ""
-    }
-
-    fun grantTitle(grant: BotGrant): String = when (grant) {
-        is BotGrant.Project -> grant.displayName
-        is BotGrant.Folder -> grant.displayName
-        is BotGrant.Computer -> YuyuStrings.t("Whole computer")
-        is BotGrant.Ssh -> grant.displayName
-        is BotGrant.McpTool -> if (grant.server == McpCall.KETTU) McpCall.builtinTitle(grant.tool) else grant.displayName
-    }
-
-    fun grantSubtitle(grant: BotGrant, fallbackHostName: String? = null): String = when (grant) {
-        is BotGrant.Project -> listOfNotNull(grant.hostName ?: fallbackHostName, shortenGrantPath(grant.path)).joinToString(" · ")
-        is BotGrant.Folder -> listOfNotNull(grant.hostName ?: fallbackHostName, shortenGrantPath(grant.path)).joinToString(" · ")
-        is BotGrant.Computer -> grant.hostName ?: fallbackHostName ?: grant.hostId.orEmpty()
-        is BotGrant.Ssh -> YuyuStrings.t("Managed SSH server")
-        is BotGrant.McpTool -> YuyuStrings.t("Always allowed for this Bot")
     }
 
     fun grantKindIcon(grant: BotGrant): YuyuIcon = when (grant) {

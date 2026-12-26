@@ -113,7 +113,11 @@ sealed class YuyuLink {
          * yuyu: links that people copy have the app's own scheme. In a reply only those to content
          * count, since `yuyu://pairing` and sign-in links are for the system alone to hand over.
          */
-        private val OWN_CONTENT_PREFIXES = listOf("${OWN_SCHEME_PREFIX}artifact/", "${OWN_SCHEME_PREFIX}session/")
+        private val OWN_CONTENT_PREFIXES = listOf(
+            "${OWN_SCHEME_PREFIX}artifact/",
+            "${OWN_SCHEME_PREFIX}session/",
+            "${OWN_SCHEME_PREFIX}request/",
+        )
 
         /** An artifact's address in running text, which the marks after it are no part of. */
         private val ARTIFACT_ADDRESS_REGEX = Regex(

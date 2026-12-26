@@ -15,10 +15,15 @@ import {
   acceptedSuggestionText,
   activeChoice,
   activeSpeed,
+  cancelPendingConfigValue,
   canDisplaySuggestion,
+  choiceForValue,
+  choiceNameForValue,
   composerControls,
   extractComposerLinkChips,
   filterSlashCommands,
+  formatModelChoiceLabel,
+  hasOpenTurn,
   isBooleanOption,
   mentionQueryAt,
   previewSuggestionText,
@@ -36,8 +41,10 @@ import type {
   ComposerLinkChip,
   ConfigChoice,
   ContentRefItem,
+  HostModelProvider,
   HostSummary,
   MentionQuery,
+  PendingConfigWait,
   PromptSuggestionVisibilityInput,
   QueuedMessage,
   QueueMoveOutcome,
@@ -52,12 +59,15 @@ import type {
   SuggestionHoldToken,
 } from '@yuyu/kit';
 import type { ActiveDraft } from '../state/AppStore';
+import { refKey, withRefs } from '../state/ComposerDrafts';
 import { attachmentsReady } from '../state/AttachmentDraft';
 import type { DraftTile } from '../state/AttachmentDraft';
 import { visibleHeldCards } from '../state/DraftTypes';
 import type { HostMobileDevice, HostTerminalInfo } from '../state/LiveSessions';
 import {
+  cancelModeSwitchText,
   handingOverToText,
+  modePendingBannerText,
   sendingStatusText,
   slowConnectionWaitingText,
 } from '../yuyu/YuyuSessionText';
@@ -210,13 +220,13 @@ export struct ComposerBar {
   @Prop activeProvider: SessionProviderView | null = null;
   @Prop activeProviderName: string = '';
   @Prop activeProviderModelName: string = '';
+  @Prop providers: HostModelProvider[] = [];
   @Prop officialDisabled: boolean = false;
   @Prop hasUsableProvider: boolean = false;
   @Prop reduceMotion: boolean = false;
   @Prop slowHost: boolean = false;
   @State submitting: boolean = false;
   @State editorFocused: boolean = false;
-  @State pendingRefs: ContentRefItem[] = [];
   @State suggestionRevision: number = 0;
   @State cacheNow: number = Date.now();
   @State dismissedCacheExpiry: number = -1;
@@ -224,6 +234,9 @@ export struct ComposerBar {
   @State private pendingRev: number = 0;
 
   onDraft: (text: string) => void = () => {};
+  /** The text area changed. It also does when the page shown changes, so this is not always typing. */
+  onTyped: (text: string) => void = () => {};
+  onRefs: (refs: ContentRefItem[]) => void = () => {};
   onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft?: boolean) => Promise<boolean> = async () => false;
   onSwitchAgentSend: (text: string, refs: ContentRefItem[]) => Promise<boolean> = async () => false;
   onCancelSwitchAgent: () => void = () => {};
@@ -239,6 +252,7 @@ export struct ComposerBar {
   onMentionQueryChange: (query: string | null) => void = () => {};
   onPasteAttachment: (text: string) => boolean = () => false;
   onResume: () => Promise<boolean> = async () => false;
+  onCancelModeSwitch: (optionId: string) => void = () => {};
   onCardToggle: (kind: ComposerCardKind) => void = () => {};
   onOpenInfo: () => void = () => {};
   @Prop suppressLimitTab: boolean = false;
@@ -317,7 +331,6 @@ export struct ComposerBar {
       this.lastSessionId = this.session.id;
       this.suggestionState.reset();
       this.pending.reset();
-      this.pendingRefs = [];
       this.activeMentionQuery = null;
       this.dismissedCacheExpiry = -1;
       this.summarizeBeforeColdSend = false;
@@ -325,7 +338,7 @@ export struct ComposerBar {
   }
 
   private status(): SessionStatus {
-    return this.thread.status ?? (this.session.phase === 'running' ? 'running' :
+    return this.thread.status ?? (hasOpenTurn(this.session) ? 'running' :
       this.session.phase === 'needs_you' ? 'awaiting_permission' : 'ready');
   }
 
@@ -334,7 +347,7 @@ export struct ComposerBar {
   }
 
   private hasContent(): boolean {
-    return this.draft.text.trim().length > 0 || this.items.length > 0 || this.pendingRefs.length > 0;
+    return this.draft.text.trim().length > 0 || this.items.length > 0 || this.draft.refs.length > 0;
   }
 
   private switchAgentId(): string {
@@ -383,7 +396,7 @@ export struct ComposerBar {
       isSwitchingAgent: this.switchAgentId().length > 0,
       isRewound: this.thread.rewound !== undefined,
       hasDraftText: this.draft.text.length > 0,
-      hasAttachments: this.items.length > 0 || this.pendingRefs.length > 0,
+      hasAttachments: this.items.length > 0 || this.draft.refs.length > 0,
       isPickerOpen: this.openCard !== 'none',
     };
     if (this.thread.heldOutside === true || this.isPrimaryBusy()) return undefined;
@@ -488,7 +501,7 @@ export struct ComposerBar {
   // MARK: Mentions, Slash Commands & Link Chips
 
   private updateDraft(nextText: string): void {
-    this.onDraft(nextText);
+    this.onTyped(nextText);
     const mq = mentionQueryAt(nextText, Math.min(this.caret, nextText.length));
     const prevQuery = this.activeMentionQuery?.query ?? null;
     const nextQuery = mq !== null ? mq.query : null;
@@ -513,19 +526,12 @@ export struct ComposerBar {
     }
     if (payload.ref !== undefined) {
       const ref = payload.ref;
-      const key = this.refKey(ref);
-      if (!this.pendingRefs.some((existing: ContentRefItem): boolean => this.refKey(existing) === key)) {
-        this.pendingRefs = this.pendingRefs.concat(ref);
-      }
+      this.onRefs(withRefs(this.draft.refs, [ref]));
     }
   }
 
-  private refKey(ref: ContentRefItem): string {
-    return `${ref.kind}:${ref.id}:${ref.pluginId ?? ''}:${ref.source ?? ''}`;
-  }
-
   private removePendingRef(key: string): void {
-    this.pendingRefs = this.pendingRefs.filter((r: ContentRefItem): boolean => this.refKey(r) !== key);
+    this.onRefs(this.draft.refs.filter((ref: ContentRefItem): boolean => refKey(ref) !== key));
   }
 
   private matchingSlashCommands(): SessionCommand[] {
@@ -682,10 +688,7 @@ export struct ComposerBar {
   }
 
   private async sendTrackedDraft(action: 'send' | 'now' | 'deny' | 'switch', compact: boolean = false): Promise<void> {
-    const hadText = this.draft.text.trim().length > 0;
-    const prevHeld = this.draft.held.length;
-    const refsToSend = this.pendingRefs.slice();
-    this.pendingRefs = [];
+    const refsToSend = this.draft.refs.slice();
     await this.pending.run(
       'primary',
       async (): Promise<void> => {
@@ -699,10 +702,6 @@ export struct ComposerBar {
           ? await this.onSwitchAgentSend(this.draft.text, refsToSend)
           : await this.onSend(this.draft.text, action, refsToSend, true);
         if (!ok) {
-          if (refsToSend.length > 0 && this.draft.held.length <= prevHeld &&
-            (!hadText || this.draft.text.trim().length > 0)) {
-            this.pendingRefs = refsToSend.concat(this.pendingRefs);
-          }
           throw new Error('action_failed');
         }
       },
@@ -739,6 +738,40 @@ export struct ComposerBar {
 
   private modeOption(): SessionConfig | undefined {
     return this.config().find((option: SessionConfig): boolean => option.category === 'mode' && !isBooleanOption(option));
+  }
+
+  private pendingModeOption(): SessionConfig | undefined {
+    if (this.draft.handingOver || this.switchWaits()) return undefined;
+    const option = this.modeOption();
+    return option !== undefined && option.pending !== undefined ? option : undefined;
+  }
+
+  private pendingModeWait(): PendingConfigWait {
+    return this.pendingModeOption()?.pending?.wait ?? 'turn';
+  }
+
+  private pendingModeTargetValue(): string {
+    return this.pendingModeOption()?.pending?.value ?? '';
+  }
+
+  private pendingModeRawName(): string {
+    const option = this.pendingModeOption();
+    const target = this.pendingModeTargetValue();
+    return option !== undefined && target.length > 0 ? choiceNameForValue(option, target) : '';
+  }
+
+  private pendingModeShownName(): string {
+    const option = this.pendingModeOption();
+    const target = this.pendingModeTargetValue();
+    if (option === undefined || target.length === 0) return '';
+    const choice = choiceForValue(option, target);
+    return wordedText(choice?.nameMessage, choice?.name ?? target, this.strings.language);
+  }
+
+  private handleCancelModeSwitch(): void {
+    const option = this.pendingModeOption();
+    if (option === undefined || cancelPendingConfigValue(option) === undefined) return;
+    this.onCancelModeSwitch(option.id);
   }
 
   private modelOption(): SessionConfig | undefined {
@@ -786,7 +819,9 @@ export struct ComposerBar {
     const option = this.modelOption();
     if (option === undefined) return this.session.agentName;
     const choice = option.choices.find((item: ConfigChoice): boolean => item.value === option.value);
-    return choice?.name ?? this.session.model;
+    if (choice !== undefined && choice.name.length > 0) return choice.name;
+    const fallbackRaw = typeof option.value === 'string' && option.value.length > 0 ? option.value : this.session.model;
+    return formatModelChoiceLabel(this.session.agentId, fallbackRaw, [], this.providers) ?? fallbackRaw;
   }
 
   private speedBadge(): string | null {
@@ -1015,6 +1050,42 @@ export struct ComposerBar {
   }
 
   @Builder
+  private ModeSwitchBanner() {
+    Row({ space: 8 }) {
+      YuyuIcon({
+        icon: modeIconOf(this.pendingModeTargetValue(), this.pendingModeRawName()),
+        iconSize: 16,
+        tint: isFullAccessMode(this.pendingModeTargetValue(), this.pendingModeRawName())
+          ? this.palette.dangerStrong : this.palette.iconInk,
+      })
+        .flexShrink(0);
+      Text(modePendingBannerText(this.strings.language, this.pendingModeWait(), this.pendingModeShownName()))
+        .fontSize(scaledFont(12.5, this.textSizeIndex))
+        .fontColor(this.palette.ink2)
+        .layoutWeight(1);
+      if (this.pendingModeWait() !== 'restarting') {
+        Text(cancelModeSwitchText(this.strings.language))
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.control)
+          .flexShrink(0)
+          .maxLines(1)
+          .padding({ left: 6, right: 4, top: 6, bottom: 6 })
+          .opacity(this.online ? 1 : 0.45)
+          .onClick((): void => {
+            if (this.online) this.handleCancelModeSwitch();
+          });
+      }
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+    .padding({ left: 12, right: 10, top: 8, bottom: 8 })
+    .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.line })
+    .borderRadius(14);
+  }
+
+  @Builder
   private LimitSwitchTab() {
     Row({ space: 8 }) {
       YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.att });
@@ -1126,6 +1197,14 @@ export struct ComposerBar {
         .padding({ left: 16, right: 16 });
       }
 
+      if (this.pendingModeOption() !== undefined) {
+        Column() {
+          this.ModeSwitchBanner();
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, bottom: 6 });
+      }
+
       // Composer tray + card
       Column() {
         Stack({ alignContent: Alignment.TopStart }) {
@@ -1175,10 +1254,10 @@ export struct ComposerBar {
           }
 
           // Pending ContentRef chips (@page:, @terminal, @device, @plugin) & inline GitHub PR/Issue chips
-          if (this.pendingRefs.length > 0 || this.composerLinkChips().length > 0) {
+          if (this.draft.refs.length > 0 || this.composerLinkChips().length > 0) {
             Scroll() {
               Row({ space: 6 }) {
-                ForEach(this.pendingRefs, (ref: ContentRefItem) => {
+                ForEach(this.draft.refs, (ref: ContentRefItem) => {
                   Row({ space: 5 }) {
                     YuyuIcon({
                       icon: ref.kind === 'page' ? 'browser' : ref.kind === 'terminal' ? 'terminal' :
@@ -1193,12 +1272,12 @@ export struct ComposerBar {
                       .constraintSize({ maxWidth: 140 })
                       .textOverflow({ overflow: TextOverflow.Ellipsis });
                     YuyuIcon({ icon: 'close', iconSize: 10, tint: this.palette.ink3 })
-                      .onClick((): void => this.removePendingRef(this.refKey(ref)));
+                      .onClick((): void => this.removePendingRef(refKey(ref)));
                   }
                   .padding({ left: 8, right: 7, top: 4, bottom: 4 })
                   .borderRadius(9)
                   .backgroundColor(this.palette.controlTint);
-                }, (ref: ContentRefItem): string => this.refKey(ref));
+                }, (ref: ContentRefItem): string => refKey(ref));
 
                 ForEach(this.composerLinkChips(), (chip: ComposerLinkChip) => {
                   Row({ space: 4 }) {

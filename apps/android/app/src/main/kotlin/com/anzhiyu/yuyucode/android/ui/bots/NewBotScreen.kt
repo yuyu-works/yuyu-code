@@ -23,6 +23,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -53,20 +54,27 @@ import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.bottomSafeInsetPadding
+import com.anzhiyu.yuyucode.android.ui.requests.BotGrantLookup
+import com.anzhiyu.yuyucode.android.ui.requests.formatBotGrantDialogTarget
+import com.anzhiyu.yuyucode.android.ui.requests.resolveBotGrantDisplay
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestSingleLine
 import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.android.ui.common.filterEffectiveOnlineHosts
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
 import com.anzhiyu.yuyucode.kit.client.answerBotChange
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.BotAvatar
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.BotDraft
 import com.anzhiyu.yuyucode.kit.model.BotExampleSpec
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotLimits
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
@@ -99,21 +107,57 @@ fun NewBotScreen(
             hostIdOf = HostModel::id,
         )
     }
-    val onlineHosts = remember(onlineHostPairs) { onlineHostPairs.map { it.first } }
-    var selectedHostId by remember(initialHostId, onlineHosts.size) {
-        mutableStateOf(
-            initialHostId?.takeIf { id -> onlineHosts.any { it.id == id } }
-                ?: onlineHosts.firstOrNull()?.id
-                ?: initialHostId
-                ?: appState.hosts.firstOrNull()?.id,
-        )
+    val onlineHostIds = remember(onlineHostPairs) { onlineHostPairs.map { it.first.id }.toSet() }
+    val hostChoices = remember(allHostPairs, onlineHostIds) {
+        allHostPairs.map { (candidate, st) ->
+            NewBotHostChoice(
+                id = candidate.id,
+                name = st.name.ifBlank { candidate.knownHost.name.ifBlank { candidate.id } },
+                online = candidate.id in onlineHostIds,
+            )
+        }
     }
-    val host: HostModel? = remember(appState.hosts, onlineHosts, selectedHostId) {
-        selectedHostId?.let { app.hostById(it) } ?: onlineHosts.firstOrNull()
+
+    var avatar by remember(prefill) { mutableStateOf(prefill?.avatar ?: BotAvatar.DEFAULT) }
+    var name by remember(prefill) { mutableStateOf(prefill?.name.orEmpty()) }
+    var handle by remember(prefill) { mutableStateOf(prefill?.handle.orEmpty()) }
+    var description by remember(prefill) { mutableStateOf(prefill?.description.orEmpty()) }
+    var roleMarkdown by remember(prefill) { mutableStateOf(prefill?.roleMarkdown.orEmpty()) }
+    var limits by remember { mutableStateOf(BotLimits.STANDARD) }
+    var model by remember(prefill) { mutableStateOf(prefill?.model.orEmpty()) }
+    var effort by remember(prefill) { mutableStateOf(prefill?.effort.orEmpty()) }
+    var addResourceOpen by remember { mutableStateOf(false) }
+    val accessSwitchRef = remember { arrayOf<(String) -> Unit>({}) }
+
+    val homeSelection = rememberNewBotHomeSelection(
+        initialHostId = initialHostId,
+        hosts = hostChoices,
+        onHomeComputerSwitched = { _, toHostId, _, _ ->
+            model = ""
+            effort = ""
+            addResourceOpen = false
+            accessSwitchRef[0](toHostId)
+        },
+    )
+    val selectedHostId = homeSelection.selectedHostId
+    val accessState = rememberNewBotFullAccessState(
+        prefillKey = prefill,
+        currentHostId = selectedHostId,
+        initialGrants = prefill?.grants.orEmpty(),
+        initialDefaultChatLevel = prefill?.defaultChatLevel ?: BotGrantLevel.COMMANDS,
+    )
+    accessSwitchRef[0] = { toHostId -> accessState.onHomeComputerSwitched(toHostId) }
+    val grants = accessState.grants
+    val defaultChatLevel = accessState.defaultChatLevel
+    val host: HostModel? = remember(appState.hosts, selectedHostId) {
+        selectedHostId?.let { app.hostById(it) }
     }
     val hostState = host?.let { target ->
         allHostPairs.firstOrNull { it.first.id == target.id }?.second
             ?: key(target.id, target.state) { target.state.collectAsState().value }
+    }
+    val grantLookup = remember(hostState, appState.hosts) {
+        BotGrantLookup.from(hostState, appState.hosts)
     }
 
     LaunchedEffect(host?.id) {
@@ -124,29 +168,23 @@ fun NewBotScreen(
         }
     }
 
-    var avatar by remember(prefill) { mutableStateOf(prefill?.avatar ?: BotAvatar.DEFAULT) }
-    var name by remember(prefill) { mutableStateOf(prefill?.name.orEmpty()) }
-    var handle by remember(prefill) { mutableStateOf(prefill?.handle.orEmpty()) }
-    var description by remember(prefill) { mutableStateOf(prefill?.description.orEmpty()) }
-    var roleMarkdown by remember(prefill) { mutableStateOf(prefill?.roleMarkdown.orEmpty()) }
-    var grants by remember(prefill) { mutableStateOf(prefill?.grants.orEmpty()) }
-    var limits by remember { mutableStateOf(BotLimits.STANDARD) }
-    var defaultChatLevel by remember(prefill) { mutableStateOf(prefill?.defaultChatLevel ?: BotGrantLevel.COMMANDS) }
-
     val availableAgents = remember(hostState?.agents) {
         val raw = hostState?.agents.orEmpty()
         val listed = raw.menuAgents()
         if (listed.isNotEmpty()) listed else raw
     }
-    var agentId by remember(prefill, availableAgents.size) {
-        mutableStateOf(
-            prefill?.agentId?.takeIf { it.isNotBlank() }
-                ?: availableAgents.firstOrNull()?.id
-                ?: "claude-code",
-        )
-    }
-    var model by remember(prefill) { mutableStateOf(prefill?.model.orEmpty()) }
-    var effort by remember(prefill) { mutableStateOf(prefill?.effort.orEmpty()) }
+    val availableAgentIds = remember(availableAgents) { availableAgents.map { it.id } }
+    val agentSelection = rememberNewBotAgentSelection(
+        prefillKey = prefill,
+        prefillAgentId = prefill?.agentId,
+        selectedHostId = selectedHostId,
+        availableAgentIds = availableAgentIds,
+        onAgentChanged = {
+            model = ""
+            effort = ""
+        },
+    )
+    val agentId = agentSelection.agentId
 
     var examplesMenuOpen by remember { mutableStateOf(false) }
     var hostMenuOpen by remember { mutableStateOf(false) }
@@ -154,7 +192,7 @@ fun NewBotScreen(
     var modelMenuOpen by remember { mutableStateOf(false) }
     var levelMenuOpen by remember { mutableStateOf(false) }
     var avatarPickerOpen by remember { mutableStateOf(false) }
-    var addResourceOpen by remember { mutableStateOf(false) }
+
     var creating by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -164,7 +202,7 @@ fun NewBotScreen(
         handle = spec.defaultHandle
         description = BotV2Labels.exampleSubtitle(spec)
         roleMarkdown = BotV2Labels.exampleRoleMarkdown(spec)
-        defaultChatLevel = spec.defaultChatLevel
+        accessState.setChatLevel(spec.defaultChatLevel)
         limits = spec.limits
     }
 
@@ -318,15 +356,16 @@ fun NewBotScreen(
                 }
             }
 
-            // Home computer selector (when 2+ hosts exist)
-            if (appState.hosts.size > 1 && host != null) {
+            // Home computer selector (when 2+ hosts exist, current host is offline, or a fallback switch occurred)
+            if ((appState.hosts.size > 1 || homeSelection.homeSwitchedNotice != null || host?.isOnline == false) && host != null) {
+                val canSwitchHost = onlineHostPairs.any { it.first.id != host.id }
                 item(key = "newbot_host") {
                     BotFormSectionCard(title = YuyuStrings.t("Home computer")) {
                         Box {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { hostMenuOpen = true }
+                                    .clickable(enabled = canSwitchHost) { hostMenuOpen = true }
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -337,12 +376,16 @@ fun NewBotScreen(
                                     tint = colors.ink2,
                                 )
                                 Text(
-                                    text = hostState?.name ?: host.id,
+                                    text = formatNewBotHomeLabel(hostState?.name, host.id),
                                     style = YuyuType.rowTitle.copy(fontSize = 15.sp),
                                     color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                YuyuIconView(icon = YuyuIcon.ChevronDown, size = 14.dp, tint = colors.ink3)
+                                if (canSwitchHost) {
+                                    YuyuIconView(icon = YuyuIcon.ChevronDown, size = 14.dp, tint = colors.ink3)
+                                }
                             }
                             DropdownMenu(
                                 expanded = hostMenuOpen,
@@ -351,16 +394,76 @@ fun NewBotScreen(
                             ) {
                                 onlineHostPairs.forEach { (candidate, st) ->
                                     DropdownMenuItem(
-                                        text = { Text(st.name, style = YuyuType.facts, color = colors.ink) },
+                                        text = {
+                                            Text(
+                                                text = formatNewBotHomeLabel(
+                                                    st.name.ifBlank { candidate.knownHost.name },
+                                                    candidate.id,
+                                                ),
+                                                style = YuyuType.facts,
+                                                color = colors.ink,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
                                         trailingIcon = if (candidate.id == host.id) {
                                             { YuyuIconView(icon = YuyuIcon.Check, size = 14.dp, tint = colors.control) }
                                         } else null,
                                         onClick = {
-                                            selectedHostId = candidate.id
+                                            homeSelection.selectHost(
+                                                candidate.id,
+                                                st.name.ifBlank { candidate.knownHost.name.ifBlank { candidate.id } },
+                                            )
                                             hostMenuOpen = false
                                         },
                                     )
                                 }
+                            }
+                        }
+                        if (!host.isOnline) {
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                YuyuIconView(
+                                    icon = YuyuIcon.Alert,
+                                    size = 15.dp,
+                                    tint = colors.ink3,
+                                )
+                                Text(
+                                    text = YuyuStrings.t("Computer is offline"),
+                                    style = YuyuType.tag,
+                                    color = colors.ink3,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                        homeSelection.homeSwitchedNotice?.let { notice ->
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(colors.attTint)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                YuyuIconView(
+                                    icon = YuyuIcon.Alert,
+                                    size = 15.dp,
+                                    tint = colors.att,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                                Text(
+                                    text = YuyuNewBotText.homeComputerSwitched(notice.fromName, notice.toName),
+                                    style = YuyuType.tag,
+                                    color = colors.ink,
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
                     }
@@ -399,9 +502,7 @@ fun NewBotScreen(
                                         { YuyuIconView(icon = YuyuIcon.Check, size = 14.dp, tint = colors.control) }
                                     } else null,
                                     onClick = {
-                                        agentId = a.id
-                                        model = ""
-                                        effort = ""
+                                        agentSelection.selectAgent(a.id)
                                         agentMenuOpen = false
                                     },
                                 )
@@ -413,7 +514,7 @@ fun NewBotScreen(
                     // Model row
                     Box {
                         val modelDisplay = hostState?.formatModelChoiceLabel(agentId, model)
-                            ?: model.takeIf { it.isNotBlank() }
+                            ?: AgentProviderRouting.formatModelChoiceLabel(model)
                             ?: YuyuStrings.t("Agent default")
                         Row(
                             modifier = Modifier
@@ -448,6 +549,7 @@ fun NewBotScreen(
                                 } else null,
                                 onClick = {
                                     model = ""
+                                    effort = ""
                                     modelMenuOpen = false
                                 },
                             )
@@ -459,6 +561,13 @@ fun NewBotScreen(
                                     } else null,
                                     onClick = {
                                         model = ch.value
+                                        val nextEffort = hostState?.selectableEffortOption(agentId, ch.value)
+                                        if (
+                                            effort.isNotBlank() &&
+                                            (nextEffort == null || nextEffort.choices.orEmpty().none { it.value == effort })
+                                        ) {
+                                            effort = ""
+                                        }
                                         modelMenuOpen = false
                                     },
                                 )
@@ -507,8 +616,12 @@ fun NewBotScreen(
                                         { YuyuIconView(icon = YuyuIcon.Check, size = 14.dp, tint = colors.control) }
                                     } else null,
                                     onClick = {
-                                        defaultChatLevel = lvl
                                         levelMenuOpen = false
+                                        if (lvl == BotGrantLevel.FULL && defaultChatLevel != BotGrantLevel.FULL) {
+                                            accessState.confirmFullChatLevelPrompt()
+                                        } else {
+                                            accessState.setChatLevel(lvl)
+                                        }
                                     },
                                 )
                             }
@@ -553,29 +666,43 @@ fun NewBotScreen(
                         }
                     } else {
                         grants.forEachIndexed { idx, grant ->
+                            val display = resolveBotGrantDisplay(grant, grantLookup)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalAlignment = Alignment.Top,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                YuyuIconView(icon = BotV2Labels.grantKindIcon(grant), size = 16.dp, tint = colors.ink2)
-                                Column(modifier = Modifier.weight(1f)) {
+                                YuyuIconView(
+                                    icon = BotV2Labels.grantKindIcon(grant),
+                                    size = 16.dp,
+                                    tint = colors.ink2,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
                                     Text(
-                                        text = BotV2Labels.grantTitle(grant),
+                                        text = display.title,
                                         style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                                         color = colors.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        softWrap = true,
                                     )
-                                    Text(
-                                        text = BotV2Labels.grantSubtitle(grant, hostState?.name),
-                                        style = YuyuType.tag,
-                                        color = colors.ink3,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    val sub = display.detail ?: when (grant) {
+                                        is BotGrant.Ssh -> YuyuStrings.t("Managed SSH server")
+                                        is BotGrant.McpTool -> YuyuStrings.t("Always allowed for this Bot")
+                                        else -> null
+                                    }
+                                    if (!sub.isNullOrBlank()) {
+                                        Text(
+                                            text = sub,
+                                            style = YuyuType.code.copy(fontSize = 11.5.sp),
+                                            color = colors.ink3,
+                                            softWrap = true,
+                                        )
+                                    }
                                 }
                                 when (grant) {
                                     is BotGrant.Ssh -> BotSshLevelPill(grant.level)
@@ -593,7 +720,7 @@ fun NewBotScreen(
                                     size = 15.dp,
                                     tint = colors.faint,
                                     modifier = Modifier.clickable {
-                                        grants = grants.filterNot { it.id == grant.id }
+                                        accessState.removeGrant(grant.id)
                                     },
                                 )
                             }
@@ -659,6 +786,13 @@ fun NewBotScreen(
                         creating = true
                         error = null
                         scope.launch {
+                            val answeringChange = !prefill?.changeSessionId.isNullOrBlank() &&
+                                !prefill?.changeRequestId.isNullOrBlank()
+                            val grantsFull = accessState.hasUnverifiedFullAccess
+                            if (!h.answers.verifyAllow(allows = answeringChange, grantsFullAccess = grantsFull)) {
+                                creating = false
+                                return@launch
+                            }
                             val draft = BotDraft(
                                 name = name.trim(),
                                 handle = handle.trim().takeIf { it.isNotEmpty() },
@@ -674,14 +808,23 @@ fun NewBotScreen(
                             )
                             h.createBot(draft)
                                 .onSuccess { created ->
-                                    if (!prefill?.changeSessionId.isNullOrBlank() && !prefill?.changeRequestId.isNullOrBlank()) {
-                                        runCatching {
-                                            h.client.answerBotChange(
-                                                sessionId = prefill!!.changeSessionId!!,
-                                                entryId = prefill.changeRequestId!!,
-                                                decision = BotChangeEntry.Decision.CONFIRM,
-                                                createdBotId = created.id,
-                                            )
+                                    val originAnswer = resolveBotChangeOriginAnswer(
+                                        prefill = prefill,
+                                        initialHostId = initialHostId,
+                                        createdOnHostId = h.id,
+                                        createdBotId = created.id,
+                                    )
+                                    if (originAnswer != null) {
+                                        val originHost = app.hostById(originAnswer.hostId)
+                                        if (originHost != null) {
+                                            runCatching {
+                                                originHost.client.answerBotChange(
+                                                    sessionId = originAnswer.sessionId,
+                                                    entryId = originAnswer.entryId,
+                                                    decision = originAnswer.decision,
+                                                    createdBotId = originAnswer.createdBotId,
+                                                )
+                                            }
                                         }
                                     }
                                     creating = false
@@ -708,14 +851,108 @@ fun NewBotScreen(
     }
 
     if (addResourceOpen && host != null) {
+        val sheetHostId = host.id
         BotAddResourceSheet(
             host = host,
             existingGrants = grants,
             onAdd = { added ->
-                grants = BotGrant.merging(grants, listOf(added))
                 addResourceOpen = false
+                if (added.isFullAccess) {
+                    accessState.requestAddGrant(added, expectedHostId = sheetHostId)
+                } else if (added is BotGrant.Ssh &&
+                    added.level == BotSshGrantLevel.EXEC &&
+                    (grants.firstOrNull { it.id == added.id } as? BotGrant.Ssh)?.level != BotSshGrantLevel.EXEC
+                ) {
+                    scope.launch {
+                        if (!app.lock.mayChooseFullAccess()) return@launch
+                        accessState.requestAddGrant(added, expectedHostId = sheetHostId)
+                    }
+                } else {
+                    accessState.requestAddGrant(added, expectedHostId = sheetHostId)
+                }
             },
             onDismiss = { addResourceOpen = false },
+        )
+    }
+
+    if (accessState.confirmFullChatLevel) {
+        val promptHostId = accessState.confirmFullChatLevelHostId
+        val promptHostName = allHostPairs.firstOrNull { it.first.id == promptHostId }?.let { (candidate, st) ->
+            st.name.takeIf { it.isNotBlank() } ?: candidate.knownHost.name.takeIf { it.isNotBlank() } ?: candidate.id
+        } ?: promptHostId.orEmpty()
+        AlertDialog(
+            onDismissRequest = { accessState.dismissFullChatLevel() },
+            containerColor = colors.card,
+            title = { Text(YuyuStrings.t("Grant Full access?"), style = YuyuType.navTitle, color = colors.dangerStrong) },
+            text = {
+                Text(
+                    text = YuyuNewBotText.fullChatLevelConfirmation(promptHostName),
+                    style = YuyuType.body,
+                    color = colors.ink2,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { accessState.dismissFullChatLevel() }) {
+                    Text(YuyuStrings.t("Cancel"), color = colors.ink2)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val expectedHostId = promptHostId
+                        scope.launch {
+                            if (!app.lock.mayChooseFullAccess()) return@launch
+                            accessState.confirmFullChatLevelAccess(expectedHostId)
+                        }
+                    },
+                ) {
+                    Text(YuyuStrings.t("Grant Full access"), color = colors.dangerStrong)
+                }
+            },
+        )
+    }
+
+    accessState.pendingFullGrantPrompt?.let { pending ->
+        val target = pending.grant
+        val promptHostState = allHostPairs.firstOrNull { it.first.id == pending.hostId }?.second
+        val promptLookup = remember(promptHostState, appState.hosts) {
+            BotGrantLookup.from(promptHostState, appState.hosts)
+        }
+        val botLabel = visibleRequestSingleLine(name.trim().ifBlank { YuyuStrings.t("Bot") })
+        AlertDialog(
+            onDismissRequest = { accessState.dismissCurrentPendingGrant() },
+            containerColor = colors.card,
+            title = { Text(YuyuStrings.t("Grant Full access?"), style = YuyuType.navTitle, color = colors.dangerStrong) },
+            text = {
+                Text(
+                    text = YuyuStrings.tf(
+                        "%@ will be able to edit files and run commands in “%@” without asking for confirmation each step.",
+                        botLabel,
+                        formatBotGrantDialogTarget(target, promptLookup),
+                    ),
+                    style = YuyuType.body,
+                    color = colors.ink2,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { accessState.dismissCurrentPendingGrant() }) {
+                    Text(YuyuStrings.t("Cancel"), color = colors.ink2)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val expectedHostId = pending.hostId
+                        val expectedGrantId = pending.grant.id
+                        scope.launch {
+                            if (!app.lock.mayChooseFullAccess()) return@launch
+                            accessState.confirmCurrentPendingGrant(expectedHostId, expectedGrantId)
+                        }
+                    },
+                ) {
+                    Text(YuyuStrings.t("Grant Full access"), color = colors.dangerStrong)
+                }
+            },
         )
     }
 }

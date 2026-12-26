@@ -3,7 +3,7 @@
 // optional.routines、optional.providers）的快照读取与应用载荷，严格隔离敏感凭据。
 
 import { sha256 } from '@noble/hashes/sha2.js'
-import { harnessOf, isHarnessId, type AgentId, type HarnessId } from './agents'
+import { harnessOf, isHarnessId, pluginAgent, type AgentId, type HarnessId } from './agents'
 import type {
   Bot,
   BotAvatar,
@@ -17,6 +17,7 @@ import type { InstalledYuyuPlugin, PluginSettingValue } from './plugins'
 import type { ProjectIcon } from './project-icon'
 import type { ProjectScript } from './project-scripts'
 import type {
+  ModelEdits,
   ModelPrice,
   ModelProvider,
   ProviderAuthKind,
@@ -63,14 +64,15 @@ export function withLocalAgents(
 /**
  * The agent a synced Bot or routine runs with here. Sync names an added agent by its harness, so
  * that harness's default agent arriving leaves the added one chosen here, while it still exists.
+ * An agent of a plugin stays as well: `added` does not list those, and its harness alone runs none.
  */
 export function withLocalAgentChoice(
   synced: AgentId,
   local: AgentId,
   added: readonly { id: AgentId }[],
 ): AgentId {
-  const kept = synced === harnessOf(local) && added.some((agent) => agent.id === local)
-  return kept ? local : synced
+  const isOwn = pluginAgent(local) !== null || added.some((agent) => agent.id === local)
+  return isOwn && synced === harnessOf(local) ? local : synced
 }
 
 /** Scopes temporarily or intentionally excluded from sync snapshots so missing items are never tombstoned. */
@@ -141,7 +143,12 @@ export interface HostSyncCustomSkillItem {
 export interface HostSyncInstalledPlugin extends InstalledYuyuPlugin {
   /** Whether a plugin declares native capabilities, binaries or local MCP commands. */
   hasNativeBinary?: boolean
+  /** Digests of what it lets agents do without asking, its servers and its native code, if any. */
+  agreedAccess?: string[]
 }
+
+/** Why a synced plugin waits: its package is not what the user agreed to elsewhere. */
+export const INSTALL_BY_HAND = 'install_by_hand'
 
 /** 经 provider 脱敏后的便携插件条目（不含本地开发插件与任何密钥设置）。 */
 export interface HostSyncPluginItem {
@@ -158,6 +165,7 @@ export interface HostSyncPluginItem {
   channelKinds?: Record<string, string[]>
   hasScript: boolean
   hasNativeBinary?: boolean
+  agreedAccess?: string[]
   permissions: string[]
   needsCredentials: boolean
 }
@@ -187,6 +195,9 @@ export interface HostSyncBotPersonaItem {
   /** Portable routing profile; `null` indicates an explicit reset, while `undefined` comes from legacy sync clients. */
   routing?: PortableBotRoutingProfile | null
   showWorkInProjects?: Bot['showWorkInProjects']
+  ownTools?: Bot['ownTools']
+  /** False while the switch is off, true while on; an older Kettu sends neither this nor a list. */
+  installedTools?: boolean
   syncMode?: BotSyncMode
   homeHostId?: string | null
   homeHostName?: string | null
@@ -214,9 +225,12 @@ export interface HostSyncRoutineItem {
   reportPolicy?: Routine['reportPolicy']
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: Routine['keptRunSessions']
+  /** Sent beside 200 only; older versions omit it. */
   keepAllRunSessions?: boolean
   /** Added on this computer when the item arrives; never part of what is synced. */
   syncedFrom?: Routine['syncedFrom']
+  /** The turn that made or changed it, null for the owner's own; older versions omit it. */
+  hold?: Routine['hold'] | null
   /** 远端模板恒为 false，跨机应用时绝不允许自动激活重复触发。 */
   enabled: boolean
 }
@@ -231,9 +245,19 @@ export interface HostSyncProviderModel {
   reasoningLevels?: readonly NonNullable<ProviderModel['reasoningLevels']>[number][]
   protocols?: readonly ProviderProtocol[]
   price: ModelPrice | null
+  /** The user took the price out (see `ProviderModel.priceCleared`). */
+  priceCleared?: boolean
   enabled: boolean
   recommended?: boolean
   source: ProviderModel['source']
+}
+
+/** The marks of a model the user changed (see `ProviderModel`). */
+export interface SyncedModelEdits {
+  id: string
+  userModified?: boolean
+  onlyTicked?: boolean
+  edits?: ModelEdits
 }
 
 /** 经 provider 脱敏后的便携模型服务商结构（绝不含 API Key 或敏感 Header）。 */
@@ -257,6 +281,10 @@ export interface HostSyncModelProviderItem {
   models: HostSyncProviderModel[]
   /** True once the user has ticked or unticked a model (see `ModelProvider.modelsPicked`). */
   modelsPicked?: boolean
+  /** What the user edited of the models (see `ProviderModel`); 0.1.99 and earlier omit it. */
+  modelEdits?: SyncedModelEdits[]
+  /** The user chose this version: it applies whole. Set on this computer only, never synced. */
+  replaces?: boolean
   needsCredentials: boolean
   /** What a snapshot of this computer held before sync left out its keys; never uploaded. */
   original?: { endpoints: ProviderEndpoints; headers: Record<string, string> }
@@ -330,15 +358,41 @@ export interface HostSyncReadRanges {
   projects: HostSyncProjectRange[]
 }
 
+/** A memory the user deleted here, by the names its entry had in the snapshot. */
+export interface HostSyncDeletedMemory extends Pick<
+  HostSyncMemoryEntry,
+  'layer' | 'id' | 'projectKey' | 'repoId' | 'botId'
+> {
+  /** The SHA-256 of its title and text. */
+  content: string
+}
+
+/** The names of an open project, which find it for a memory from another computer. */
+export interface HostSyncMemoryProject {
+  rawName: string
+  normalizedFolder: string
+  normalizedName: string
+  baseKey: string
+  repoId: string | null
+  /** The `projectKey` its memories have in the snapshot. */
+  activeKey: string
+  disambiguatedKeys: string[]
+}
+
 /** agent-host 返回给主进程的真实状态快照。 */
 export interface HostSyncSnapshot {
   plugins: HostSyncInstalledPlugin[]
+  /** The plugins the user uninstalled here, by their synced IDs; any other may have been lost. */
+  uninstalledPlugins?: string[]
   customSkills: HostSyncCustomSkillInput[]
   botPersonas: HostSyncBotPersonaSnapshot[]
   routines: Routine[]
   /** The preset origins and local removal history are kept outside the portable value. */
   modelProviders: Array<ModelProvider & { presetOrigins?: string[]; removedModels?: string[] }>
   memories?: HostSyncMemoryEntry[]
+  /** The memories that are gone because they were deleted; any other may still exist. */
+  deletedMemories?: HostSyncDeletedMemory[]
+  memoryProjects?: HostSyncMemoryProject[]
   /** Memory backend routing config (`defaultBackend` + `layerOverrides`) synced under `settings`. */
   memoryProviders?: MemoryProvidersConfig
   /** Set when `memoryProviders` is the default and nobody chose it here. */

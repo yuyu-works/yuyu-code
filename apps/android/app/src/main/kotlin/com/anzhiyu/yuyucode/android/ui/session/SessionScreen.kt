@@ -124,6 +124,8 @@ import com.anzhiyu.yuyucode.android.app.RoutineRunRef
 import com.anzhiyu.yuyucode.android.app.SessionModel
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.answerKey
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.system.Traces
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -133,6 +135,8 @@ import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.ThemeBackgroundLayer
 import com.anzhiyu.yuyucode.android.theme.tabular
+import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
+import com.anzhiyu.yuyucode.android.ui.common.LocalThreadRefs
 import com.anzhiyu.yuyucode.kit.model.YuyuThemeBackgroundRegion
 import com.anzhiyu.yuyucode.android.ui.bots.BotChangeTimelineCard
 import com.anzhiyu.yuyucode.android.ui.bots.BotDispatchCard
@@ -159,12 +163,14 @@ import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.common.YuyuDialogTextField
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
-import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.LinkTapDecision
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.collectSessionProjectRoots
+import com.anzhiyu.yuyucode.android.app.resolveBotHomeHostId
+import com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost
+import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.PlanProgressRing
@@ -183,6 +189,7 @@ import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.routeLinkTap
 import com.anzhiyu.yuyucode.android.ui.common.routeSessionFileTap
 import com.anzhiyu.yuyucode.android.ui.common.shareImage
+import com.anzhiyu.yuyucode.android.ui.common.view
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerBottomBackdrop
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerTray
 import com.anzhiyu.yuyucode.android.ui.composer.SessionInfoSheet
@@ -203,10 +210,7 @@ import com.anzhiyu.yuyucode.kit.client.branches
 import com.anzhiyu.yuyucode.kit.client.cancelContinue
 import com.anzhiyu.yuyucode.kit.client.dismissFileAccessFallback
 import com.anzhiyu.yuyucode.kit.client.downloadMediaToDir
-import com.anzhiyu.yuyucode.kit.client.find
-import com.anzhiyu.yuyucode.kit.client.inspectWorktree
 import com.anzhiyu.yuyucode.kit.client.outline
-import com.anzhiyu.yuyucode.kit.client.removeWorktree
 import com.anzhiyu.yuyucode.kit.client.retryWorktreeSetup
 import com.anzhiyu.yuyucode.android.ui.composer.ModelPickerSheet
 import com.anzhiyu.yuyucode.kit.client.HostClient.RetrySwitchAgent
@@ -229,12 +233,10 @@ import com.anzhiyu.yuyucode.android.ui.swarm.SwarmUiCoordinator
 import com.anzhiyu.yuyucode.android.ui.swarm.rememberSwarmContext
 import com.anzhiyu.yuyucode.kit.model.SessionBranchesResult
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
+import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.StopReason
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
-import com.anzhiyu.yuyucode.kit.model.PlanEntry
-import com.anzhiyu.yuyucode.kit.model.PlanItem
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
-import com.anzhiyu.yuyucode.kit.model.SessionWorktree
 import com.anzhiyu.yuyucode.kit.model.SideChatAgent
 import com.anzhiyu.yuyucode.kit.model.SideChatEntry
 import com.anzhiyu.yuyucode.kit.model.SideChatView
@@ -243,7 +245,6 @@ import com.anzhiyu.yuyucode.kit.model.SshExecPhase
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
-import com.anzhiyu.yuyucode.kit.model.WorktreeInspection
 import com.anzhiyu.yuyucode.kit.model.botPrompt
 import com.anzhiyu.yuyucode.kit.model.computeEditFromFacts
 import com.anzhiyu.yuyucode.kit.model.editableUserEntryIds
@@ -251,6 +252,7 @@ import com.anzhiyu.yuyucode.kit.model.knownPromptCacheExpiry
 import com.anzhiyu.yuyucode.kit.model.lastUserEntryId
 import com.anzhiyu.yuyucode.kit.model.plainText
 import com.anzhiyu.yuyucode.kit.model.sessionTitle
+import com.anzhiyu.yuyucode.kit.model.visibleUserText
 import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
 import com.anzhiyu.yuyucode.kit.yuyu.shownTitle
 import java.io.File
@@ -519,6 +521,10 @@ fun SessionScreen(
     }
 
     val activeRequestIndex = sessionState.activeRequestIndex.coerceIn(0, (pendingRequests.size - 1).coerceAtLeast(0))
+    val cardsPause = remember(sessionRef) { AnswerPause() }
+    cardsPause.watch(answerableCards(pendingRequests, host.answers, sessionRef.sessionId))
+    val cardsPauseView = cardsPause.view()
+    val dockPause = remember(sessionRef) { AnswerPause() }
 
     // Track brief "Back online" transition in the top bar subtitle after reconnecting.
     var prevLinkVisual by remember(sessionRef) { mutableStateOf(hostState.linkVisual) }
@@ -880,19 +886,15 @@ fun SessionScreen(
         }
         delay(220)
         findingRemote = true
-        val remoteIds = if (isOnline) {
-            runCatching { host.client.find(sessionRef.sessionId, q).matches.map { it.entryId } }
-                .getOrDefault(emptyList())
-        } else {
-            emptyList()
-        }
-        val usingLocal = remoteIds.isEmpty()
-        val ids = if (!usingLocal) {
-            remoteIds
-        } else {
-            sessionModel.state.value.entries.filter { entryMatchesQuery(it, q) }.map { it.id }
-        }
-        findUsingLocalFallback = usingLocal
+        val outcome = searchSessionFind(
+            client = host.client,
+            sessionId = sessionRef.sessionId,
+            query = q,
+            isOnline = isOnline,
+            loadedEntries = sessionModel.state.value.entries,
+        )
+        val ids = outcome.matchIds
+        findUsingLocalFallback = outcome.usingLocalFallback
         findMatchIds = ids
         findingRemote = false
         if (lastAutoJumpedFindQuery != q) {
@@ -921,14 +923,16 @@ fun SessionScreen(
     }
 
     fun jumpToFindMatch(nextIndex: Int) {
-        if (findMatchIds.isEmpty()) return
-        val wrapped = ((nextIndex % findMatchIds.size) + findMatchIds.size) % findMatchIds.size
-        findMatchIndex = wrapped
-        val entryId = findMatchIds[wrapped]
-        val idx = findTimelineIndexForEntry(entryId)
-        if (idx >= 0) {
-            jumpToTimelineIndex(idx)
-        } else if (sessionState.hasOlder) {
+        val step = resolveSessionFindStep(
+            matchIds = findMatchIds,
+            nextIndex = nextIndex,
+            hasOlder = sessionState.hasOlder,
+            findTimelineIndexForEntry = ::findTimelineIndexForEntry,
+        ) ?: return
+        findMatchIndex = step.matchIndex
+        if (step.timelineIndex >= 0) {
+            jumpToTimelineIndex(step.timelineIndex)
+        } else if (step.needsLoadOlder) {
             loadOlder()
             app.showToast(YuyuStrings.t("Loading earlier messages\u2026"))
         }
@@ -950,7 +954,6 @@ fun SessionScreen(
     var showRenameDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showSessionInfo by remember { mutableStateOf(false) }
-    var showWorktreeSheet by remember { mutableStateOf(false) }
     var worktreeLogText by remember { mutableStateOf<String?>(null) }
     var worktreeBusy by remember { mutableStateOf(false) }
     var showSideChat by remember { mutableStateOf(false) }
@@ -1198,10 +1201,7 @@ fun SessionScreen(
 
         // 2. Top banners (PlanStrip now floats inside the conversation viewport below)
         val plan = sessionState.plan
-        val showFloatingPlanStrip = plan != null &&
-            plan.items.isNotEmpty() &&
-            !sessionState.findOpen &&
-            (sessionState.isRunning || plan.items.any { it.status != PlanItem.Status.COMPLETED })
+        val showFloatingPlanStrip = plan != null && !sessionState.findOpen
 
         AnimatedVisibility(
             visible = sessionState.findOpen,
@@ -1226,21 +1226,47 @@ fun SessionScreen(
         val botSessionRef = summary?.bot ?: view?.bot
         val isBotWorkSession = summary?.isBotWork == true ||
             view?.origin == com.anzhiyu.yuyucode.kit.model.SessionOrigin.BOT_WORK
-        val botHomeHostId = botSessionRef?.homeHostId ?: host.id
-        val pairedBotHomeHost = remember(botHomeHostId, host.id) {
-            app.hostById(botHomeHostId)
+        val crossHostBotHosts = if (isBotWorkSession && !botSessionRef?.homeHostId.isNullOrBlank()) {
+            app.state.collectSliceAsState { it.hosts }.value
+        } else {
+            emptyList()
         }
-        val botHomeHost = pairedBotHomeHost ?: host
-        val botHomeState by botHomeHost.state.collectAsState()
-        val owningBot = remember(botHomeState.bots, botSessionRef?.botId) {
-            botSessionRef?.botId?.let { bid -> botHomeState.bot(bid) }
+        val crossHostBotPairs = collectKeyedHostStates(crossHostBotHosts)
+        val crossHostBotStates = remember(host.id, hostState, crossHostBotPairs) {
+            buildMap {
+                put(host.id, hostState)
+                for ((h, st) in crossHostBotPairs) put(h.id, st)
+            }
+        }
+        val botHomeHostId = remember(host.id, botSessionRef, crossHostBotStates) {
+            resolveBotHomeHostId(
+                sessionHostId = host.id,
+                botRef = botSessionRef,
+                hostStatesById = crossHostBotStates,
+            )
+        }
+        val pairedBotHomeHost = remember(botHomeHostId, host.id, crossHostBotHosts, crossHostBotStates) {
+            val candidate = if (botHomeHostId == host.id) host else app.hostById(botHomeHostId)
+            val candidateState = candidate?.let { crossHostBotStates[it.id] ?: it.state.value }
+            candidate?.takeIf {
+                isPairedBotHomeHost(
+                    closingReason = candidateState?.closingReason,
+                    wasRemoved = it.isDeviceForgotten,
+                )
+            }
+        }
+        val botHomeState = pairedBotHomeHost?.let { h ->
+            crossHostBotStates[h.id] ?: h.state.value
+        }
+        val owningBot = remember(botHomeState?.bots, botSessionRef?.botId) {
+            botSessionRef?.botId?.let { bid -> botHomeState?.bot(bid) }
         }
         val matchingBotWorkRequest = remember(
-            botHomeState.botRequests,
+            botHomeState?.botRequests,
             sessionRef.sessionId,
             botSessionRef?.requestId,
         ) {
-            if (isBotWorkSession) {
+            if (isBotWorkSession && botHomeState != null) {
                 findBotWorkRequest(
                     requests = botHomeState.botRequests,
                     workSessionId = sessionRef.sessionId,
@@ -1272,14 +1298,24 @@ fun SessionScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.subtle)
-                    .clickable { onNavigate(AppRoute.BotPage(botHomeHostId, botSessionRef.botId)) }
+                    .then(
+                        if (pairedBotHomeHost != null) {
+                            Modifier.clickable { onNavigate(AppRoute.BotPage(botHomeHostId, botSessionRef.botId)) }
+                        } else {
+                            Modifier
+                        },
+                    )
                     .padding(horizontal = 14.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 BotWorkAttributionChip(
                     ref = botSessionRef,
-                    sourceBadgeLabel = resolveBotSessionSourceLabel(botSessionRef, botHomeState.botRequests),
+                    sourceBadgeLabel = resolveBotSessionSourceLabel(
+                        botSessionRef,
+                        botHomeState?.botRequests.orEmpty(),
+                    ),
+                    bot = owningBot,
                 )
                 Text(
                     text = YuyuStrings.t("Bot work session"),
@@ -1289,7 +1325,9 @@ fun SessionScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                YuyuIconView(icon = YuyuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
+                if (pairedBotHomeHost != null) {
+                    YuyuIconView(icon = YuyuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
+                }
             }
             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
         }
@@ -1498,7 +1536,12 @@ fun SessionScreen(
                     ) { item ->
                         val isWaitingHighlighted = highlightedWaitingEntryId != null &&
                             timelineItemMatchesEntryId(item, highlightedWaitingEntryId!!)
-                        WaitingCardHighlightFrame(highlighted = isWaitingHighlighted) {
+                        WaitingCardHighlightFrame(
+                            highlighted = isWaitingHighlighted,
+                            pauseView = cardsPauseView.takeIf {
+                                pendingRequests.any { timelineItemMatchesEntryId(item, it.id) }
+                            },
+                        ) {
                         when (item) {
                             is SessionTimelineItem.WorkGroup -> {
                                 WorkGroupRow(
@@ -1519,16 +1562,20 @@ fun SessionScreen(
                                                 .onFailure { app.showToast(it.message ?: YuyuStrings.t("Undo failed")) }
                                         }
                                     },
-                                    onOpenBotMemory = botSessionRef?.let { ref ->
-                                        {
-                                            onNavigate(
-                                                AppRoute.BotPanel(
-                                                    hostId = botHomeHostId,
-                                                    botId = ref.botId,
-                                                    section = com.anzhiyu.yuyucode.android.ui.bots.BotPanelSection.Memory,
-                                                ),
-                                            )
+                                    onOpenBotMemory = if (pairedBotHomeHost != null) {
+                                        botSessionRef?.let { ref ->
+                                            {
+                                                onNavigate(
+                                                    AppRoute.BotPanel(
+                                                        hostId = botHomeHostId,
+                                                        botId = ref.botId,
+                                                        section = com.anzhiyu.yuyucode.android.ui.bots.BotPanelSection.Memory,
+                                                    ),
+                                                )
+                                            }
                                         }
+                                    } else {
+                                        null
                                     },
                                     toolStartMillis = { sessionModel.toolStartMillis(it) },
                                     toolDurationMillis = { sessionModel.toolDurationMillis(it) },
@@ -1626,20 +1673,16 @@ fun SessionScreen(
                                     is ThreadEntry.Agent -> AgentReplyBlock(
                                         entry = entry.entry,
                                         sessionId = sessionRef.sessionId,
+                                        sessionModel = sessionModel,
                                         host = host,
                                         highlightQuery = if (sessionState.findOpen) sessionState.findQuery else "",
                                         onLinkClick = { url -> handleMarkdownLink(url) },
-                                        onRunShellCommand = { command, notifyAgent ->
-                                            sessionModel.runShellCommand(command, notifyAgent)
-                                        },
+                                        onShellCommand = sessionModel::shellCommand,
                                         onOpenFile = { path ->
                                             handleSessionFileOpen(path)
                                         },
                                         onOpenImage = openImage,
-                                        onAddAnnotation = { quote, note ->
-                                            sessionModel.addAnnotation(quote, note)
-                                            app.showToast(YuyuStrings.t("Added to composer"))
-                                        },
+                                        onAnnotated = { app.showToast(YuyuStrings.t("Added to composer")) },
                                         onAskSideChat = { quote ->
                                             sideChatInitialQuote = quote
                                             showSideChat = true
@@ -1848,6 +1891,8 @@ fun SessionScreen(
                                     is ThreadEntry.BotChange -> BotChangeTimelineCard(
                                         entry = entry.entry,
                                         sessionId = sessionRef.sessionId,
+                                        hostState = hostState,
+                                        host = host,
                                         onEditFirst = { prefill ->
                                             onNavigate(AppRoute.NewBot(host.id, prefill))
                                         },
@@ -2047,19 +2092,28 @@ fun SessionScreen(
                                         hostName = hostState.name,
                                     )
 
-                                    is ThreadEntry.TurnEnd -> TurnEndRow(
-                                        entry = entry.entry,
-                                        onEditCancelledTurn = if (
-                                            entry.id == lastTurnEndId &&
-                                            lastTurnUserId != null &&
-                                            lastTurnUserId in editableEntryIds &&
-                                            !sessionState.rewinding
-                                        ) {
-                                            { requestEditFrom(lastTurnUserId) }
-                                        } else {
-                                            null
-                                        },
-                                    )
+                                    is ThreadEntry.TurnEnd -> Column {
+                                        EmptyReplyUnderTurn(
+                                            endId = entry.id,
+                                            state = sessionState,
+                                            archived = isArchived,
+                                            isOnline = isOnline,
+                                            onRetry = sessionModel::retryEmptyReply,
+                                        )
+                                        TurnEndRow(
+                                            entry = entry.entry,
+                                            onEditCancelledTurn = if (
+                                                entry.id == lastTurnEndId &&
+                                                lastTurnUserId != null &&
+                                                lastTurnUserId in editableEntryIds &&
+                                                !sessionState.rewinding
+                                            ) {
+                                                { requestEditFrom(lastTurnUserId) }
+                                            } else {
+                                                null
+                                            },
+                                        )
+                                    }
 
                                     is ThreadEntry.Unsupported -> UnsupportedRow(
                                         kind = entry.kind,
@@ -2207,8 +2261,8 @@ fun SessionScreen(
             // Floating centered glass PlanStrip overlaid over the top of the conversation viewport
             if (showFloatingPlanStrip) {
                 FloatingPlanStrip(
-                    plan = plan,
-                    isRunning = sessionState.isRunning,
+                    plan = plan.plan,
+                    isRunning = plan.running,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 8.dp, start = 16.dp, end = 16.dp),
@@ -2227,6 +2281,15 @@ fun SessionScreen(
             } else {
                 pendingRequests
             }).filterNot { it is ThreadRequest.Questions }
+            val showsRequestDock = directPendingRequests.isNotEmpty() &&
+                (isBotWorkSession || !sessionState.replyInsteadMode)
+            if (!showsRequestDock && sessionState.sessionView != null) {
+                dockPause.composer(
+                    waiting = directPendingRequests.map { it.answerKey },
+                    draft = sessionState.draft,
+                    opening = summary?.status == SessionStatus.AWAITING_PERMISSION,
+                )
+            }
             val firstWaitingTarget = remember(timelineItems, pendingRequests, topHeaderCount) {
                 findFirstWaitingCardTarget(
                     items = timelineItems,
@@ -2365,11 +2428,11 @@ fun SessionScreen(
 
                     // Bottom interactive tray: RequestDock (including direct bot_work approval per #4795) vs legacy fallback bar vs Archived vs Subagent read-only vs BotWork watch-only bar vs ComposerTray
                     if (openFailure == null) {
-                        val botHomeOnline = botHomeState.effectiveLinkVisual() == HostLinkVisual.Online
+                        val botHomeOnline = botHomeState?.effectiveLinkVisual() == HostLinkVisual.Online
                         Box(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                        if (directPendingRequests.isNotEmpty() && (isBotWorkSession || !sessionState.replyInsteadMode)) {
+                        if (showsRequestDock) {
                             ComposerBottomBackdrop(
                                 fadeHeight = 14.dp,
                                 surfaceColor = colors.app,
@@ -2377,6 +2440,10 @@ fun SessionScreen(
                             ) {
                                 RequestDock(
                                     requests = directPendingRequests,
+                                    pause = dockPause,
+                                    onOpenWorkSession = { thid, sid ->
+                                        onNavigate(AppRoute.Session(SessionRef(thid ?: host.id, sid)))
+                                    },
                                     activeIndex = activeRequestIndex.coerceIn(0, directPendingRequests.lastIndex),
                                     onSelectIndex = { sessionModel.setActiveRequestIndex(it) },
                                     replyInstead = if (isBotWorkSession) false else sessionState.replyInsteadMode,
@@ -2399,9 +2466,13 @@ fun SessionScreen(
                                             )
                                             when (route) {
                                                 is BotWorkApprovalRoute.Direct -> {
-                                                    val targetHost = if (route.targetHostId == botHomeHost.id) botHomeHost else host
+                                                    val targetHost = if (pairedBotHomeHost != null && route.targetHostId == pairedBotHomeHost.id) {
+                                                        pairedBotHomeHost
+                                                    } else {
+                                                        host
+                                                    }
                                                     val fallbackHost = route.fallbackHostId?.let { fhid ->
-                                                        if (fhid == botHomeHost.id) botHomeHost else app.hostById(fhid)
+                                                        if (fhid == pairedBotHomeHost?.id) pairedBotHomeHost else app.pairedBotHomeHostById(fhid)
                                                     }
                                                     host.answers.answerWithFallback(
                                                         trackingSessionId = sessionRef.sessionId,
@@ -2416,8 +2487,8 @@ fun SessionScreen(
                                                             botWorkDirectRestricted = true
                                                         },
                                                         onAnswered = {
-                                                            if (botHomeHost.id != host.id || route.fallbackSessionId != null) {
-                                                                botHomeHost.scheduleRefresh()
+                                                            if (pairedBotHomeHost != null && (pairedBotHomeHost.id != host.id || route.fallbackSessionId != null)) {
+                                                                pairedBotHomeHost.scheduleRefresh()
                                                             }
                                                         },
                                                     )
@@ -2474,7 +2545,7 @@ fun SessionScreen(
                                     botRef = botSessionRef,
                                     bot = owningBot,
                                     homeHostId = botHomeHostId,
-                                    homeHost = botHomeHost,
+                                    homeHost = pairedBotHomeHost,
                                     canOpenBotMainChat = pairedBotHomeHost != null,
                                     host = host,
                                     pendingTitle = requestHeadline(firstRestricted, hostState.name),
@@ -2528,7 +2599,7 @@ fun SessionScreen(
                                     botRef = botSessionRef,
                                     bot = owningBot,
                                     homeHostId = botHomeHostId,
-                                    homeHost = botHomeHost,
+                                    homeHost = pairedBotHomeHost,
                                     host = host,
                                     isRunning = sessionState.isRunning,
                                     isOnline = isOnline,
@@ -2655,7 +2726,12 @@ fun SessionScreen(
             },
             onManageWorktree = {
                 showTitleMenu = false
-                showWorktreeSheet = true
+                summary?.let { current ->
+                    app.worktreeQuestions.askAboutSession(host, current, title) { said ->
+                        said?.let { app.showToast(it) }
+                        host.scheduleRefresh()
+                    }
+                }
             },
             onCopySessionId = {
                 showTitleMenu = false
@@ -2908,21 +2984,6 @@ fun SessionScreen(
         )
     }
 
-    if (showWorktreeSheet && summary?.worktree != null) {
-        WorktreeInspectRemoveSheet(
-            worktree = summary.worktree!!,
-            sessionId = sessionRef.sessionId,
-            host = host,
-            onRemoved = {
-                showWorktreeSheet = false
-                app.showToast(YuyuStrings.t("Worktree removed"))
-                scope.launch { host.refreshAll() }
-            },
-            onError = { msg -> app.showToast(msg) },
-            onDismiss = { showWorktreeSheet = false },
-        )
-    }
-
     val logContent = worktreeLogText
     if (logContent != null) {
         AlertDialog(
@@ -2953,18 +3014,27 @@ fun SessionScreen(
     }
 
     if (showSideChat) {
-        SideChatSheet(
-            sessionModel = sessionModel,
-            host = host,
-            sessionId = sessionRef.sessionId,
-            sideChat = sessionState.sideChat,
-            initialQuote = sideChatInitialQuote,
-            onLinkClick = { url -> handleMarkdownLink(url, closeSideChat = true) },
-            onDismiss = {
+        val threadRefs = LocalThreadRefs.current
+        val sideChatRefs = remember(threadRefs) {
+            threadRefs?.opening {
                 showSideChat = false
                 sideChatInitialQuote = null
-            },
-        )
+            }
+        }
+        CompositionLocalProvider(LocalThreadRefs provides sideChatRefs) {
+            SideChatSheet(
+                sessionModel = sessionModel,
+                host = host,
+                sessionId = sessionRef.sessionId,
+                sideChat = sessionState.sideChat,
+                initialQuote = sideChatInitialQuote,
+                onLinkClick = { url -> handleMarkdownLink(url, closeSideChat = true) },
+                onDismiss = {
+                    showSideChat = false
+                    sideChatInitialQuote = null
+                },
+            )
+        }
     }
 
     val gallery = viewingImages
@@ -3006,83 +3076,6 @@ fun SessionScreen(
 // ============================================================================
 // Top utility strips: SessionFindBar / StatusStripBanner
 // ============================================================================
-
-@Composable
-private fun SessionFindBar(
-    query: String,
-    matchIndex: Int,
-    matchCount: Int,
-    searching: Boolean,
-    onQueryChange: (String) -> Unit,
-    onPrev: () -> Unit,
-    onNext: () -> Unit,
-    onClose: () -> Unit,
-) {
-    val colors = Palette.colors
-    Column(modifier = Modifier.fillMaxWidth().background(colors.subtle)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            YuyuIconView(icon = YuyuIcon.Search, size = 15.dp, tint = colors.faint)
-            Box(modifier = Modifier.weight(1f)) {
-                if (query.isEmpty()) {
-                    Text(YuyuStrings.t("Find in session…"), style = YuyuType.body.copy(fontSize = 15.sp), color = colors.faint)
-                }
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = YuyuType.body.copy(fontSize = 15.sp, color = colors.ink),
-                    cursorBrush = SolidColor(colors.control),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            if (query.isNotBlank()) {
-                Text(
-                    text = when {
-                        searching -> "…"
-                        matchCount == 0 -> "0/0"
-                        else -> "${matchIndex + 1}/$matchCount"
-                    },
-                    style = YuyuType.tag,
-                    color = colors.ink3,
-                )
-            }
-            YuyuIconView(
-                icon = YuyuIcon.ChevronUp,
-                size = 16.dp,
-                tint = if (matchCount > 0) colors.ink else colors.disabled,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(enabled = matchCount > 0, onClick = onPrev)
-                    .padding(4.dp),
-            )
-            YuyuIconView(
-                icon = YuyuIcon.ChevronDown,
-                size = 16.dp,
-                tint = if (matchCount > 0) colors.ink else colors.disabled,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(enabled = matchCount > 0, onClick = onNext)
-                    .padding(4.dp),
-            )
-            YuyuIconView(
-                icon = YuyuIcon.Close,
-                size = 16.dp,
-                tint = colors.ink2,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(onClick = onClose)
-                    .padding(4.dp),
-            )
-        }
-        HorizontalDivider(color = colors.line, thickness = 0.5.dp)
-    }
-}
 
 @Composable
 private fun StatusStripBanner(
@@ -3750,154 +3743,6 @@ private fun SessionPanelsGridSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun WorktreeInspectRemoveSheet(
-    worktree: SessionWorktree,
-    sessionId: String,
-    host: HostModel,
-    onRemoved: () -> Unit,
-    onError: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = Palette.colors
-    val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    var inspection by remember { mutableStateOf<WorktreeInspection?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var removing by remember { mutableStateOf(false) }
-    var deleteBranch by remember { mutableStateOf(false) }
-
-    LaunchedEffect(sessionId) {
-        loading = true
-        runCatching { host.client.inspectWorktree(sessionId) }
-            .onSuccess { res ->
-                inspection = res
-                deleteBranch = res.choice == WorktreeInspection.Choice.BRANCH
-            }
-            .onFailure { err -> onError(err.message ?: YuyuStrings.t("Failed to inspect worktree")) }
-        loading = false
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = colors.raised,
-        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp)
-                .padding(bottom = 26.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                YuyuIconView(icon = YuyuIcon.Branch, size = 18.dp, tint = colors.control)
-                Text(YuyuStrings.t("Session worktree"), style = YuyuType.navTitle, color = colors.ink)
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(colors.subtle)
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(worktree.branch, style = YuyuType.code.copy(fontWeight = FontWeight.SemiBold), color = colors.ink)
-                Text(worktree.path, style = YuyuType.code.copy(fontSize = 11.5.sp), color = colors.ink3)
-                Text(
-                    text = YuyuStrings.tf("Base: %@ · State: %@", worktree.base, worktree.state),
-                    style = YuyuType.tag,
-                    color = colors.ink3,
-                )
-            }
-
-            if (loading) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DotMatrix(size = 12.dp, color = colors.fox, animated = true)
-                    Text(YuyuStrings.t("Checking worktree status…"), style = YuyuType.facts, color = colors.ink3)
-                }
-            } else {
-                val info = inspection
-                if (info != null) {
-                    val atStake = info.choice == WorktreeInspection.Choice.AT_STAKE
-                    SelectionContainer {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (atStake) colors.dangerTint else colors.successTint)
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = if (atStake) YuyuStrings.t("Uncommitted or unpushed work") else YuyuStrings.t("Clean to remove"),
-                                style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (atStake) colors.dangerStrong else colors.success,
-                            )
-                            Text(
-                                text = YuyuStrings.tf(
-                                    "Uncommitted: %lld · Unpushed: %lld · Merged: %@",
-                                    info.uncommitted,
-                                    info.unpushed,
-                                    if (info.merged) YuyuStrings.t("Yes") else YuyuStrings.t("No"),
-                                ),
-                                style = YuyuType.tag,
-                                color = colors.ink2,
-                            )
-                        }
-                    }
-
-                    if (info.branchExists) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = YuyuStrings.t("Also delete local branch"),
-                                style = YuyuType.body,
-                                color = colors.ink,
-                                modifier = Modifier.weight(1f),
-                            )
-                            YuyuSwitch(checked = deleteBranch, onCheckedChange = { deleteBranch = it })
-                        }
-                    }
-
-                    if (worktree.canRemove) {
-                        YuyuButton(
-                            text = if (removing) YuyuStrings.t("Removing…") else YuyuStrings.t("Remove worktree"),
-                            onClick = {
-                                removing = true
-                                scope.launch {
-                                    runCatching {
-                                        host.client.removeWorktree(
-                                            sessionId = sessionId,
-                                            deleteBranch = deleteBranch,
-                                            inspected = info,
-                                        )
-                                    }.onSuccess {
-                                        onRemoved()
-                                    }.onFailure { err ->
-                                        onError(err.message ?: YuyuStrings.t("Failed to remove worktree"))
-                                    }
-                                    removing = false
-                                }
-                            },
-                            style = YuyuButtonStyle.Danger,
-                            icon = YuyuIcon.Trash,
-                            enabled = !removing,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
 @Composable
 private fun RenameSessionDialog(
     currentTitle: String,
@@ -4237,81 +4082,6 @@ private fun SideChatTurnCard(
 // ============================================================================
 // 辅助函数：本地搜索匹配 & CLI Resume 命令构造
 // ============================================================================
-
-private fun entryMatchesQuery(entry: ThreadEntry, query: String): Boolean {
-    return when (entry) {
-        is ThreadEntry.User -> entry.entry.content.plainText().contains(query, ignoreCase = true)
-        is ThreadEntry.Agent -> entry.entry.markdown.contains(query, ignoreCase = true)
-        is ThreadEntry.Thought -> entry.entry.markdown.contains(query, ignoreCase = true)
-        is ThreadEntry.Tool -> entry.entry.displayTitle.contains(query, ignoreCase = true) ||
-            (entry.entry.rawInput?.contains(query, ignoreCase = true) == true)
-        is ThreadEntry.Notice -> entry.entry.shownTitle.contains(query, ignoreCase = true) ||
-            (entry.entry.shownDescription?.contains(query, ignoreCase = true) == true)
-        is ThreadEntry.BotDispatch -> entry.entry.title.contains(query, ignoreCase = true) ||
-            entry.entry.projectName.contains(query, ignoreCase = true) ||
-            (entry.entry.summary?.contains(query, ignoreCase = true) == true)
-        is ThreadEntry.BotHandoff -> entry.entry.botName.contains(query, ignoreCase = true) ||
-            entry.entry.prompt.contains(query, ignoreCase = true) ||
-            (entry.entry.summary?.contains(query, ignoreCase = true) == true)
-        is ThreadEntry.BotChange -> entry.entry.bot.name.contains(query, ignoreCase = true) ||
-            entry.entry.bot.handle.contains(query, ignoreCase = true) ||
-            entry.entry.bot.description.contains(query, ignoreCase = true)
-        is ThreadEntry.BotTargetAccess -> entry.entry.hostName.contains(query, ignoreCase = true) ||
-            (entry.entry.requestedProjectName?.contains(query, ignoreCase = true) == true) ||
-            entry.entry.reason.contains(query, ignoreCase = true)
-        is ThreadEntry.BotSshAccess -> entry.entry.alias.contains(query, ignoreCase = true) ||
-            entry.entry.endpoint.contains(query, ignoreCase = true) ||
-            entry.entry.reason.contains(query, ignoreCase = true)
-        is ThreadEntry.BotWorkRequest -> entry.entry.displayTitle.contains(query, ignoreCase = true) ||
-            entry.entry.workSessionTitle.contains(query, ignoreCase = true) ||
-            (entry.entry.reason?.contains(query, ignoreCase = true) == true)
-        is ThreadEntry.BotChannelReply -> entry.entry.body.contains(query, ignoreCase = true) ||
-            entry.entry.channelTitle.contains(query, ignoreCase = true) ||
-            (entry.entry.chatTitle?.contains(query, ignoreCase = true) == true)
-        is ThreadEntry.BotReceipt -> entry.entry.jobs.any {
-            it.title.contains(query, ignoreCase = true) || it.projectName.contains(query, ignoreCase = true)
-        }
-        is ThreadEntry.BotNotice -> entry.entry.sourceLabel.contains(query, ignoreCase = true) ||
-            entry.entry.asked.contains(query, ignoreCase = true) ||
-            entry.entry.job.title.contains(query, ignoreCase = true)
-        is ThreadEntry.BotEvent -> entry.entry.botName.contains(query, ignoreCase = true)
-        is ThreadEntry.BotDelivery -> entry.entry.title.contains(query, ignoreCase = true) ||
-            entry.entry.projectName.contains(query, ignoreCase = true) ||
-            entry.entry.delivery.summary.contains(query, ignoreCase = true)
-        is ThreadEntry.RoutineChange -> entry.entry.routine.name.contains(query, ignoreCase = true) ||
-            entry.entry.routine.prompt.contains(query, ignoreCase = true) ||
-            (entry.entry.before?.name?.contains(query, ignoreCase = true) == true) ||
-            (entry.entry.before?.prompt?.contains(query, ignoreCase = true) == true)
-        is ThreadEntry.ExtensionChange -> entry.entry.install?.let {
-            it.title.contains(query, true) || it.sourceLabel.contains(query, true) || it.version?.contains(query, true) == true
-        } ?: entry.entry.items.any { it.title.contains(query, true) }
-        is ThreadEntry.McpChange -> mcpChangeMatchesQuery(entry.entry, query)
-        is ThreadEntry.GenUi -> entry.entry.title.contains(query, ignoreCase = true) ||
-            (entry.entry.spec?.subtitle?.contains(query, ignoreCase = true) == true) ||
-            (entry.entry.fallbackMarkdown?.contains(query, ignoreCase = true) == true) ||
-            (entry.entry.submission?.summary?.contains(query, ignoreCase = true) == true)
-        is ThreadEntry.SshAccess -> entry.entry.reason.contains(query, ignoreCase = true) ||
-            (entry.entry.groupLabel?.contains(query, ignoreCase = true) == true) ||
-            entry.entry.targets.any {
-                it.alias.contains(query, ignoreCase = true) || it.endpoint.contains(query, ignoreCase = true)
-            }
-        is ThreadEntry.SshExec -> entry.entry.command.contains(query, ignoreCase = true) ||
-            (entry.entry.cwd?.contains(query, ignoreCase = true) == true) ||
-            entry.entry.targets.any {
-                it.alias.contains(query, ignoreCase = true) || it.endpoint.contains(query, ignoreCase = true)
-            }
-        is ThreadEntry.SshAlert -> entry.entry.alias.contains(query, ignoreCase = true) ||
-            entry.entry.endpoint.contains(query, ignoreCase = true) ||
-            (entry.entry.expectedFingerprint?.contains(query, ignoreCase = true) == true) ||
-            (entry.entry.receivedFingerprint?.contains(query, ignoreCase = true) == true)
-        is ThreadEntry.Decision -> entry.entry.title.contains(query, ignoreCase = true) ||
-            (entry.entry.prompt?.contains(query, ignoreCase = true) == true) ||
-            entry.entry.options.any {
-                it.label.contains(query, ignoreCase = true) || it.summary.contains(query, ignoreCase = true)
-            }
-        else -> false
-    }
-}
 
 private fun buildCliResumeCommand(agentId: String, sessionId: String): String? {
     val harness = agentId.substringBefore("~").lowercase()

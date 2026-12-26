@@ -679,6 +679,44 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
     }
   }
 
+  /// What a scheduled config change is waiting for, or that it is already restarting.
+  public enum PendingWait: String, Codable, Hashable, Sendable {
+    case turn
+    case background
+    case restarting
+
+    public init(from decoder: any Decoder) throws {
+      let raw = (try? decoder.singleValueContainer().decode(String.self))?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .lowercased()
+      self = raw.flatMap(Self.init(rawValue:)) ?? .turn
+    }
+  }
+
+  /// Target value scheduled on the host while waiting for the current turn, background work, or restart.
+  public struct Pending: Codable, Hashable, Sendable {
+    public var value: String
+    public var wait: PendingWait
+
+    public init(value: String, wait: PendingWait = .turn) {
+      self.value = value
+      self.wait = wait
+    }
+
+    private enum CodingKeys: String, CodingKey { case value, wait }
+
+    public init(from decoder: any Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      let rawValue = try container.decode(String.self, forKey: .value)
+      guard !rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        throw DecodingError.dataCorruptedError(
+          forKey: .value, in: container, debugDescription: "Pending config value must not be empty")
+      }
+      value = rawValue
+      wait = (try? container.decodeIfPresent(PendingWait.self, forKey: .wait)) ?? .turn
+    }
+  }
+
   public var id: String
   public var name: String
   public var description: String?
@@ -689,6 +727,8 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
   public var idleOnly: Bool?
   /// A boolean's inherited value; nil until the agent has resolved its settings.
   public var defaultValue: Bool? = nil
+  /// Target value scheduled to apply once the current turn or background work finishes.
+  public var pending: Pending? = nil
 
   private static let standardSpeedAliases: Set<String> = ["default", "standard", "off", "normal"]
 
@@ -774,8 +814,62 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
     }
     switch value {
     case .bool(let on): return on ? "On" : "Off"
-    case .string(let value): return choices?.first(where: { $0.value == value })?.name ?? value
+    case .string(let value): return choiceName(for: value)
     }
+  }
+
+  /// The choice matching `value`, if any.
+  public func choice(for value: String) -> Choice? {
+    choices?.first { $0.value == value }
+  }
+
+  /// The host's own name for `value`, or `value` itself when no choice names it.
+  public func choiceName(for value: String) -> String {
+    choice(for: value)?.name ?? value
+  }
+
+  /// Whether `value` matches the host-reported pending target value.
+  public func matchesPending(_ value: ConfigValue) -> Bool {
+    guard let pending, case .string(let picked) = value else { return false }
+    return pending.value == picked
+  }
+
+  /// What tapping a permission mode choice in the mode menu should do.
+  public enum ModePickAction: Hashable, Sendable {
+    /// Re-tapping the currently active mode: pass through to `pick` without biometric confirmation
+    /// (cancels a pending switch away from it, or keeps an ordinary mode as the user's own choice).
+    case pickSelected
+    /// Only close the menu; send nothing and skip biometrics: the choice is already queued as
+    /// `pending`, or it is the active Full access and there is no switch away from it to cancel.
+    case dismiss
+    /// Tapping an unselected Full access choice: confirm via App Lock before calling `pick`.
+    case confirmFullAccess
+    /// Tapping any other unselected choice: call `pick` directly.
+    case pick
+  }
+
+  /// Resolves what tapping `choiceValue` in the permission mode menu should do.
+  public func modePickAction(for choiceValue: String, isFullAccess: Bool) -> ModePickAction {
+    if matchesPending(.string(choiceValue)) { return .dismiss }
+    if stringValue == choiceValue { return isFullAccess && pending == nil ? .dismiss : .pickSelected }
+    return isFullAccess ? .confirmFullAccess : .pick
+  }
+
+  /// Returns a copy with an optimistic local pick applied: keeps host state when `pick` already
+  /// matches `pending`, and clears stale `pending` when `pick` overrides `value` to another choice.
+  public func applyingOptimisticPick(_ pick: ConfigValue) -> ConfigOption {
+    if matchesPending(pick) { return self }
+    var copy = self
+    copy.value = pick
+    copy.pending = nil
+    return copy
+  }
+
+  /// The value to send when cancelling a pending switch (re-sending the current active value),
+  /// or nil when no pending switch exists or the host is already restarting into the new value.
+  public var cancelPendingValue: ConfigValue? {
+    guard let pending, pending.wait != .restarting else { return nil }
+    return value
   }
 
   /// Builds a model option focused on `value`, falling back to a synthetic select option when
@@ -797,6 +891,26 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
       idleOnly: nil
     )
   }
+
+  private enum CodingKeys: String, CodingKey {
+    case id, name, description, category, type, value, choices, idleOnly, defaultValue, pending
+  }
+}
+
+extension ConfigOption {
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    id = try container.decode(String.self, forKey: .id)
+    name = try container.decode(String.self, forKey: .name)
+    description = try container.decodeIfPresent(String.self, forKey: .description)
+    category = try container.decode(Category.self, forKey: .category)
+    type = try container.decode(String.self, forKey: .type)
+    value = try container.decode(ConfigValue.self, forKey: .value)
+    choices = try container.decodeIfPresent([Choice].self, forKey: .choices)
+    idleOnly = try container.decodeIfPresent(Bool.self, forKey: .idleOnly)
+    defaultValue = try container.decodeIfPresent(Bool.self, forKey: .defaultValue)
+    pending = try? container.decodeIfPresent(Pending.self, forKey: .pending)
+  }
 }
 
 extension [ConfigOption] {
@@ -814,33 +928,36 @@ extension [ConfigOption] {
     return first(where: \.isFast)?.activeSpeed
   }
 
-  /// The options with what was picked and the agent has not answered yet. While a model is picked,
-  /// the level is the one that model offered when last seen, since levels differ by model.
+  /// The options with what was picked and the agent has not answered yet. While another model is
+  /// picked, the level is the one that model offered when last seen, since levels differ by model;
+  /// for the model in use the options hold the agent's own answer, which what was last seen, and
+  /// may be long out of date, never replaces.
   public func showing(
     picks: [String: ConfigValue], levels: [String: ConfigOption], noLevels: [String] = []
   ) -> [ConfigOption] {
     let model = first { $0.category == .model && !$0.isBoolean }
     var picked: String?
-    if let model, case .string(let value)? = picks[model.id], model.takes(.string(value)) { picked = value }
-    let activeModel = picked ?? model?.stringValue
-    let hidesLevel = activeModel.map { noLevels.contains($0) } == true
+    if let model, case .string(let value)? = picks[model.id], value != model.stringValue, model.takes(.string(value)) {
+      picked = value
+    }
+    let hidesLevel = picked.map { noLevels.contains($0) } == true
     let hasLevel = contains { $0.category == .thoughtLevel }
-    let addedLevel = !hasLevel && !hidesLevel ? activeModel.flatMap { levels[$0] } : nil
+    let addedLevel = !hasLevel && !hidesLevel ? picked.flatMap { levels[$0] } : nil
 
     var resolved: [ConfigOption] = compactMap { option in
       var option = option
       if option.category == .thoughtLevel {
         // 目标模型已知不提供思考等级时隐藏该选项，避免回退显示默认模型的思考等级。
         if hidesLevel { return nil }
-        if let activeModel, let level = levels[activeModel] { option = level }
+        if let picked, let level = levels[picked] { option = level }
       }
-      if let pick = picks[option.id], option.takes(pick) { option.value = pick }
+      if let pick = picks[option.id], option.takes(pick) { option = option.applyingOptimisticPick(pick) }
       return option
     }
 
     if var extra = addedLevel {
       // 默认模型无思考等级但切换到的目标模型已知支持时，补回对应思考等级选项。
-      if let pick = picks[extra.id], extra.takes(pick) { extra.value = pick }
+      if let pick = picks[extra.id], extra.takes(pick) { extra = extra.applyingOptimisticPick(pick) }
       let insertAt = (resolved.firstIndex { $0.category == .model }).map { $0 + 1 } ?? resolved.endIndex
       resolved.insert(extra, at: insertAt)
     }

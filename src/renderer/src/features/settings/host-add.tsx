@@ -129,14 +129,14 @@ function AddHostFlow({
   const { take, abandon } = wsl
   useEffect(() => {
     if (!open || !isWindows) return
+    const buffered = early.current
     const off = window.kettu.hosts.onPairing(({ pairId, pairing }) => {
-      if (!take(pairId, pairing))
-        early.current.set(pairId, [...(early.current.get(pairId) ?? []), pairing])
+      if (!take(pairId, pairing)) buffered.set(pairId, [...(buffered.get(pairId) ?? []), pairing])
     })
     return () => {
       off()
       abandon()
-      early.current.clear()
+      buffered.clear()
     }
   }, [open, take, abandon])
   const { step } = link

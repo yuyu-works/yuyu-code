@@ -16,14 +16,37 @@ import {
   botGrantLevelsUpTo,
   botJobEnding,
   botTargetAccessRequestedLevel,
+  minBotGrantLevel,
+  visibleInlineText,
+  visibleText,
   botWorkRequestTitle,
   botWorkRequestWaits,
   defaultBotChat,
   findBotWorkRequest,
+  isBotDeliveryPendingDecision,
   isDestructivePermission,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
   permissionAllows,
+  ASKED_ACCESS_FOLD_LIMIT,
+  askedAccess,
+  boxAllowStep,
+  foldedAllowStep,
+  listHasHidden,
+  permissionDiffs,
+  permissionEditContentMissing,
+  permissionOpenKey,
+  approvalCardCopy,
+  formatCardBytes,
+  handoffSettledText,
+  handoffTargetDisplay,
+  handoffTitleText,
+  REPLY_FILES_FOLD_LIMIT,
+  replyFileKindLabel,
+  replyFileProblemText,
+  replyFilesHeaderText,
+  textShownWhole,
+  permissionTarget,
   permissionRiskOf,
   previewableDeliverables,
   resolveBotWorkExecutionLevel,
@@ -32,7 +55,10 @@ import {
 } from '@yuyu/kit';
 import type {
   ArtifactSummary,
+  AllowStep,
+  AnswerCheck,
   BotChannelReplyEntry,
+  BotReplyFile,
   BotDeliverable,
   BotDelivery,
   BotDeliveryAction,
@@ -62,6 +88,8 @@ import type {
   BotNoticeDisplay,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { discardQuestion } from '../state/WorktreeQuestions';
+import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
 import { stringsFor } from '../theme/Strings';
 import type { AppLanguage } from '../theme/Strings';
@@ -92,12 +120,15 @@ import { QuestionCard } from './QuestionCard';
 import { permissionOptionLabel, RequestSubject } from './RequestCardParts';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
+import { confirmAllowUnseen, ExpandableCode, PermissionTargetBox } from './PermissionTargetBox';
 import { TurnDots } from './TurnDots';
+import { askWorktreeRemoval } from './WorktreeRemovalSheet';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { botAsksText, personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { botWorkStatusBadge } from '../yuyu/YuyuBotStatus';
+import { confirmBotDiscard } from '../yuyu/YuyuBotDiscard';
 
 // MARK: 1. BotReceiptCard (bot_receipt)
 
@@ -142,7 +173,7 @@ export struct BotReceiptCard {
         });
       } else if ((this.liveReq(job.requestId)?.status ?? job.status) === 'waiting_user' ||
         (this.liveReq(job.requestId)?.status ?? job.status) === 'approval_timeout') {
-        Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.attDot);
+        YuyuIcon({ icon: 'alert-circle', iconSize: 14, tint: this.palette.att });
       } else if (agentMarkMedia(job.agentId, this.isDark) !== null) {
         Image(agentMarkMedia(job.agentId, this.isDark) as Resource)
           .width(14)
@@ -239,16 +270,20 @@ export struct BotDeliveryCard {
   @Prop isDark: boolean = false;
   @State private pendingTick: number = 0;
   @State actionError: string = '';
+  private alive: boolean = true;
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
   onOpenSession: (fullSessionId: string) => void = () => {};
+  /** Asked right before an answer is sent; throws to stop it. */
+  check: AnswerCheck | undefined = undefined;
   onAnswered: () => void = () => {};
   /** Without it the card shows no files. */
   onOpenArtifact?: (art: ArtifactSummary) => void;
   onOpenSheet?: (request: BotJobSheetRequest) => void;
 
   aboutToDisappear(): void {
+    this.alive = false;
     this.pendingActions.dispose();
   }
 
@@ -302,13 +337,62 @@ export struct BotDeliveryCard {
     return botDeliveryAwaitsAction(this.liveDelivery());
   }
 
+  private cardPalette(): ThemePalette {
+    return isBotDeliveryPendingDecision(this.liveDelivery()) ? resolveProtectedPalette(this.isDark) : this.palette;
+  }
+
   private async runAction(action: BotDeliveryAction): Promise<void> {
     if (!this.online) return;
     this.actionError = '';
+    const reqId = this.entry.requestId;
+    const uiContext = this.getUIContext();
     await this.pendingActions.run(
       `del:${action}`,
       async (): Promise<void> => {
-        await this.store.botDeliveryAction(this.hostId, this.entry.requestId, action);
+        if (this.entry.requestId !== reqId) return;
+        if (action === 'discard') {
+          const question = await discardQuestion(this.store, {
+            hostId: this.hostId, requestId: reqId, targetHostId: this.entry.targetHostId,
+            sessionId: this.entry.sessionId,
+            branch: this.entry.branch, summary: this.liveDelivery().summary || this.entry.title,
+          }, this.lang, this.check);
+          if (question !== undefined) {
+            question.onRemoved = (text: string): void => {
+              if (text.length > 0) this.store.showToast(text);
+              this.onAnswered();
+            };
+            askWorktreeRemoval(question);
+            return;
+          }
+          if (this.alive && this.entry.requestId === reqId) {
+            confirmBotDiscard(uiContext, this.cardPalette(), this.lang, (): void => {
+              void this.runConfirmedDiscard(reqId);
+            });
+          }
+          return;
+        }
+        await this.store.botDeliveryAction(this.hostId, this.entry.requestId, action, undefined, this.check);
+        this.onAnswered();
+      },
+      {
+        groupKey: 'delivery',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.actionError = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
+  }
+
+  private async runConfirmedDiscard(requestId: string): Promise<void> {
+    if (!this.online || this.entry.requestId !== requestId) return;
+    this.actionError = '';
+    await this.pendingActions.run(
+      'del:discard',
+      async (): Promise<void> => {
+        if (this.entry.requestId !== requestId) return;
+        await this.store.botDeliveryAction(this.hostId, requestId, 'discard', undefined, this.check);
         this.onAnswered();
       },
       {
@@ -328,18 +412,18 @@ export struct BotDeliveryCard {
         YuyuIcon({
           icon: 'pr',
           iconSize: 15,
-          tint: this.needsAttention() ? this.palette.att : this.palette.primaryInk,
+          tint: this.needsAttention() ? this.cardPalette().att : this.cardPalette().primaryInk,
         });
         Column({ space: 1 }) {
           Text(this.entry.title.length > 0 ? this.entry.title : this.entry.projectName)
             .fontSize(scaledFont(14.5, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink)
+            .fontColor(this.cardPalette().ink)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis });
           Text(this.entry.projectName)
             .fontSize(scaledFont(12, this.store.textSizeIndex))
-            .fontColor(this.palette.ink3)
+            .fontColor(this.cardPalette().ink3)
             .maxLines(1);
         }
         .layoutWeight(1)
@@ -349,7 +433,7 @@ export struct BotDeliveryCard {
           Text(botV2Strings(this.lang).sessionLink)
             .fontSize(scaledFont(12, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.primaryInk)
+            .fontColor(this.cardPalette().primaryInk)
             .padding({ left: 6, right: 2, top: 4, bottom: 4 })
             .onClick((): void => {
               const targetRaw = this.entry.targetHostId;
@@ -365,7 +449,7 @@ export struct BotDeliveryCard {
       if (this.actionError.length > 0) {
         Text(this.actionError)
           .fontSize(scaledFont(12, this.store.textSizeIndex))
-          .fontColor(this.palette.danger)
+          .fontColor(this.cardPalette().danger)
           .width('100%');
       }
 
@@ -375,10 +459,11 @@ export struct BotDeliveryCard {
         busy: this.isBusy(),
         spinnerAction: this.spinningAction(),
         disabledState: !this.online,
-        palette: this.palette,
+        palette: this.cardPalette(),
         lang: this.lang,
         textSizeIndex: this.store.textSizeIndex,
         reduceMotion: this.store.reduceMotion,
+        confirmsDiscard: false,
         onAction: (action: BotDeliveryAction): void => { void this.runAction(action); },
       });
 
@@ -389,7 +474,7 @@ export struct BotDeliveryCard {
           ownerBotId: this.entry.botId,
           parentSessionId: this.parentSessionId,
           items: this.files(),
-          palette: this.palette,
+          palette: this.cardPalette(),
           lang: this.lang,
           onOpenArtifact: (art: ArtifactSummary): void => {
             if (this.onOpenArtifact !== undefined) this.onOpenArtifact(art);
@@ -401,10 +486,10 @@ export struct BotDeliveryCard {
             Text(personalAgentCopy(this.lang).resultSendBack)
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
+              .fontColor(this.cardPalette().control)
               .padding({ left: 10, right: 10, top: 7, bottom: 7 })
               .borderRadius(9)
-              .backgroundColor(this.palette.controlTint)
+              .backgroundColor(this.cardPalette().controlTint)
               .accessibilityRole(AccessibilityRoleType.BUTTON)
               .onClick((): void => this.sendBack());
           }
@@ -414,13 +499,13 @@ export struct BotDeliveryCard {
     }
     .width('100%')
     .padding(13)
-    .backgroundColor(this.palette.card)
+    .backgroundColor(this.cardPalette().card)
     .borderRadius(16)
     .border({
       width: this.needsAttention() ? 0.8 : 0.5,
-      color: this.needsAttention() ? this.palette.attRing : this.palette.line,
+      color: this.needsAttention() ? this.cardPalette().attRing : this.cardPalette().line,
     })
-    .outline({ width: this.highlighted ? 2 : 0, color: this.palette.control, radius: 16 });
+    .outline({ width: this.highlighted ? 2 : 0, color: this.cardPalette().control, radius: 16 });
   }
 }
 
@@ -581,20 +666,48 @@ export struct BotEventLine {
 export struct BotTargetAccessCard {
   @ObjectLink store: AppStore;
   @Prop fullSessionId: string;
-  @Prop entry: BotTargetAccessEntry;
+  @Prop @Watch('onEntryChanged') entry: BotTargetAccessEntry;
   @Prop online: boolean = true;
   @Prop answersInDock: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
+  @Prop isDark: boolean = false;
   @State chosenLevel: BotGrantLevel = 'read';
+  @State handoffOpenedKey: string = '';
   @State private pendingTick: number = 0;
   @State actionError: string = '';
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
 
+  private approvalPalette(): ThemePalette {
+    return resolveProtectedPalette(this.isDark);
+  }
+
   aboutToAppear(): void {
     this.chosenLevel = botTargetAccessRequestedLevel(this.entry);
+  }
+
+  private onEntryChanged(): void {
+    this.chosenLevel = botTargetAccessRequestedLevel(this.entry);
+    this.handoffOpenedKey = '';
+    this.actionError = '';
+  }
+
+  private isHandoff(): boolean {
+    return this.entry.handoff !== undefined;
+  }
+
+  private handoffKey(): string {
+    return `${this.entry.id}\n${this.entry.handoff?.text ?? ''}`;
+  }
+
+  private handoffOpen(): boolean {
+    return this.handoffOpenedKey === this.handoffKey();
+  }
+
+  private handoffShownWhole(): boolean {
+    return this.entry.handoff === undefined || textShownWhole(this.entry.handoff.text, this.handoffOpen());
   }
 
   aboutToDisappear(): void {
@@ -618,10 +731,9 @@ export struct BotTargetAccessCard {
       return this.entry.requestedProjectName;
     }
     if (this.entry.requestedProjectPath !== undefined && this.entry.requestedProjectPath.length > 0) {
-      const parts = this.entry.requestedProjectPath.replace(/[\\/]+$/, '').split(/[\\/]/);
-      return parts[parts.length - 1] ?? this.entry.requestedProjectPath;
+      return this.entry.requestedProjectPath;
     }
-    return this.entry.hostName;
+    return `${this.entry.hostName} (${botV2Strings(this.lang).wholeComputer})`;
   }
 
   private kindLabel(): string {
@@ -644,6 +756,9 @@ export struct BotTargetAccessCard {
   }
 
   private settledText(): string {
+    if (this.entry.handoff !== undefined) {
+      return handoffSettledText(this.entry.handoff, this.entry.outcome, this.lang);
+    }
     const s = botV2Strings(this.lang);
     const target = this.entry.requestedProjectName ?? this.entry.hostName;
     const out = this.entry.outcome;
@@ -664,14 +779,17 @@ export struct BotTargetAccessCard {
 
   private async submit(decision: BotTargetAccessDecision, registerProject: boolean = false): Promise<void> {
     if (!this.online) return;
+    if (decision !== 'decline' && this.entry.unknownLevel === true) return;
+    if (this.isHandoff() && decision !== 'decline' && !this.handoffShownWhole()) return;
     this.actionError = '';
+    const handoff = this.isHandoff();
     const actionKey = registerProject ? 'allow_permanent_register' : decision;
     const mode: BotHostProjectMode | undefined = decision === 'decline'
       ? undefined
-      : (this.entry.requestedProjectPath === undefined ? 'all_projects' : 'selected_projects');
+      : (handoff || this.entry.requestedProjectPath === undefined ? 'all_projects' : 'selected_projects');
     const paths: string[] | undefined = decision === 'decline'
       ? undefined
-      : (this.entry.requestedProjectPath !== undefined ? [this.entry.requestedProjectPath] : undefined);
+      : (handoff ? [] : (this.entry.requestedProjectPath !== undefined ? [this.entry.requestedProjectPath] : undefined));
     await this.pendingActions.run(
       `ta:${actionKey}`,
       async (): Promise<void> => {
@@ -681,8 +799,9 @@ export struct BotTargetAccessCard {
           decision,
           mode,
           paths,
-          decision === 'decline' ? undefined : this.chosenLevel,
-          decision !== 'decline' && registerProject ? true : undefined,
+          decision === 'decline' || handoff ? undefined : minBotGrantLevel(this.chosenLevel, botTargetAccessRequestedLevel(this.entry)),
+          decision !== 'decline' && !handoff && registerProject ? true : undefined,
+          decision !== 'decline' ? ['handoff'] : undefined,
         );
       },
       {
@@ -720,68 +839,188 @@ export struct BotTargetAccessCard {
       .alignItems(VerticalAlign.Center);
     } else {
       Column({ space: 10 }) {
-        Row({ space: 8 }) {
-          YuyuIcon({
-            icon: this.entry.requestedProjectPath === undefined ? 'computer' : 'folder',
-            iconSize: 17,
-            tint: this.palette.att,
-          });
-          Column({ space: 2 }) {
-            Text((this.isRegisterProjectOnly()
-              ? botV2Strings(this.lang).wantsRegisterProject
-              : botV2Strings(this.lang).asksForTarget)
-              .replace('{bot}', this.entry.botName)
-              .replace('{target}', this.targetLabel()))
-              .fontSize(scaledFont(14.5, this.store.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink);
-            Text(`${this.entry.hostName} · ${this.kindLabel()}`)
-              .fontSize(scaledFont(12, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3);
+        if (this.entry.handoff !== undefined) {
+          Row({ space: 8 }) {
+            YuyuIcon({ icon: 'bot', iconSize: 17, tint: this.approvalPalette().att });
+            Column({ space: 2 }) {
+              Text(visibleText(handoffTitleText(this.entry.handoff, this.lang)))
+                .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.approvalPalette().ink);
+              Text(`${visibleText(this.entry.botName)} → ${visibleText(handoffTargetDisplay(this.entry.handoff))}`)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.approvalPalette().ink3);
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start);
           }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start);
+          .width('100%')
+          .alignItems(VerticalAlign.Center);
 
-          BotGrantLevelPill({
-            level: this.chosenLevel,
-            compact: true,
-            palette: this.palette,
-            lang: this.lang,
-            textSizeIndex: this.store.textSizeIndex,
-          });
+          Column() {
+            ExpandableCode({
+              content: this.entry.handoff.text,
+              open: this.handoffOpen(),
+              palette: this.approvalPalette(),
+              lang: this.lang,
+              textSizeIndex: this.store.textSizeIndex,
+              onOpenChange: (open: boolean): void => { this.handoffOpenedKey = open ? this.handoffKey() : ''; },
+            });
+          }
+          .width('100%')
+          .padding(10)
+          .borderRadius(10)
+          .backgroundColor(this.approvalPalette().codeBlock)
+          .border({ width: 0.5, color: this.approvalPalette().line });
+        } else {
+          Row({ space: 8 }) {
+            YuyuIcon({
+              icon: this.entry.requestedProjectPath === undefined ? 'computer' : 'folder',
+              iconSize: 17,
+              tint: this.approvalPalette().att,
+            });
+            Column({ space: 2 }) {
+              Text(visibleText((this.isRegisterProjectOnly()
+                ? botV2Strings(this.lang).wantsRegisterProject
+                : botV2Strings(this.lang).asksForTarget)
+                .replace('{bot}', this.entry.botName)
+                .replace('{target}', this.targetLabel())))
+                .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.approvalPalette().ink);
+              Text(`${visibleInlineText(this.entry.hostName)} · ${this.kindLabel()}`)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.approvalPalette().ink3);
+              if (this.entry.requestedProjectPath !== undefined && this.entry.requestedProjectPath.length > 0) {
+                Text(visibleInlineText(this.entry.requestedProjectPath))
+                  .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                  .fontFamily(MONO_FONT_FAMILY)
+                  .fontColor(this.approvalPalette().ink2)
+                  .wordBreak(WordBreak.BREAK_ALL)
+                  .width('100%');
+              }
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start);
+
+            BotGrantLevelPill({
+              level: this.chosenLevel,
+              compact: true,
+              palette: this.approvalPalette(),
+              lang: this.lang,
+              textSizeIndex: this.store.textSizeIndex,
+            });
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center);
+
+          if (this.entry.reason.length > 0) {
+            Text(visibleText(this.entry.reason))
+              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+              .fontColor(this.approvalPalette().ink2)
+              .width('100%');
+          }
         }
-        .width('100%')
-        .alignItems(VerticalAlign.Center);
 
-        if (this.entry.reason.length > 0) {
-          Text(this.entry.reason)
-            .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-            .fontColor(this.palette.ink2)
+        if (this.entry.unknownLevel === true) {
+          Text(approvalCardCopy(this.lang).botChangeUnlistedWarning)
+            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.approvalPalette().dangerStrong)
             .width('100%');
         }
 
         if (this.actionError.length > 0) {
           Text(this.actionError)
             .fontSize(scaledFont(12, this.store.textSizeIndex))
-            .fontColor(this.palette.danger)
+            .fontColor(this.approvalPalette().danger)
             .width('100%');
         }
 
-        if (!this.answersInDock) {
+        if (!this.answersInDock && this.entry.unknownLevel === true) {
+          Row({ space: 8 }) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('decline')) {
+                  TurnDots({ phase: 'chase', color: this.approvalPalette().ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                }
+                Text(botV2Strings(this.lang).deny)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.approvalPalette().ink2);
+              }
+            }
+              .layoutWeight(1)
+              .height(36)
+              .backgroundColor(this.approvalPalette().subtle)
+              .borderRadius(10)
+              .enabled(!this.isBusy() && this.online)
+              .onClick((): void => { void this.submit('decline'); });
+          }
+          .width('100%');
+        } else if (!this.answersInDock && this.entry.handoff !== undefined) {
+          Row({ space: 8 }) {
+            if (this.handoffShownWhole()) {
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  if (this.isSpinning('allow_once')) {
+                    TurnDots({ phase: 'chase', color: this.approvalPalette().primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                  }
+                  Text(requestStrings(this.lang).allowOnce)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.approvalPalette().primaryInk);
+                }
+              }
+                .layoutWeight(1)
+                .height(36)
+                .backgroundColor(this.approvalPalette().primaryBg)
+                .borderRadius(10)
+                .enabled(!this.isBusy() && this.online)
+                .onClick((): void => { void this.submit('allow_once'); });
+            } else {
+              Button(requestStrings(this.lang).targetOpen)
+                .layoutWeight(1)
+                .height(36)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.approvalPalette().primaryInk)
+                .backgroundColor(this.approvalPalette().primaryBg)
+                .borderRadius(10)
+                .onClick((): void => { this.handoffOpenedKey = this.handoffKey(); });
+            }
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('decline')) {
+                  TurnDots({ phase: 'chase', color: this.approvalPalette().ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                }
+                Text(botV2Strings(this.lang).deny)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.approvalPalette().ink2);
+              }
+            }
+              .height(36)
+              .padding({ left: 14, right: 14 })
+              .backgroundColor(this.approvalPalette().subtle)
+              .borderRadius(10)
+              .enabled(!this.isBusy() && this.online)
+              .onClick((): void => { void this.submit('decline'); });
+          }
+          .width('100%');
+        } else if (!this.answersInDock) {
           if (botGrantLevelsUpTo(botTargetAccessRequestedLevel(this.entry)).length > 1) {
             Row({ space: 5 }) {
               Text(botV2Strings(this.lang).grantLevelPrefix)
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                .fontColor(this.palette.ink3);
+                .fontColor(this.approvalPalette().ink3);
               Text(grantLevelTitle(this.chosenLevel, this.lang))
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink);
-              YuyuIcon({ icon: 'chevron-down', iconSize: 10, tint: this.palette.ink3 });
+                .fontColor(this.approvalPalette().ink);
+              YuyuIcon({ icon: 'chevron-down', iconSize: 10, tint: this.approvalPalette().ink3 });
             }
             .padding({ left: 10, right: 10, top: 6, bottom: 6 })
             .borderRadius(999)
-            .backgroundColor(this.palette.subtle)
+            .backgroundColor(this.approvalPalette().subtle)
             .bindMenu(this.LevelMenu);
           }
 
@@ -790,33 +1029,33 @@ export struct BotTargetAccessCard {
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 5 }) {
                   if (this.isSpinning('allow_permanent_register')) {
-                    TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                    TurnDots({ phase: 'chase', color: this.approvalPalette().primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
                   }
                   Text(botV2Strings(this.lang).addAsProjectAndAllow)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.primaryInk);
+                    .fontColor(this.approvalPalette().primaryInk);
                 }
               }
                 .layoutWeight(1)
                 .height(36)
-                .backgroundColor(this.palette.primaryBg)
+                .backgroundColor(this.approvalPalette().primaryBg)
                 .borderRadius(10)
                 .enabled(!this.isBusy() && this.online)
                 .onClick((): void => { void this.submit('allow_permanent', true); });
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 5 }) {
                   if (this.isSpinning('decline')) {
-                    TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                    TurnDots({ phase: 'chase', color: this.approvalPalette().ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
                   }
                   Text(botV2Strings(this.lang).deny)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink2);
+                    .fontColor(this.approvalPalette().ink2);
                 }
               }
                 .height(36)
                 .padding({ left: 14, right: 14 })
-                .backgroundColor(this.palette.subtle)
+                .backgroundColor(this.approvalPalette().subtle)
                 .borderRadius(10)
                 .enabled(!this.isBusy() && this.online)
                 .onClick((): void => { void this.submit('decline'); });
@@ -827,52 +1066,52 @@ export struct BotTargetAccessCard {
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 5 }) {
                   if (this.isSpinning('allow_once')) {
-                    TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                    TurnDots({ phase: 'chase', color: this.approvalPalette().primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
                   }
                   Text(botV2Strings(this.lang).justThisOnce)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.primaryInk);
+                    .fontColor(this.approvalPalette().primaryInk);
                 }
               }
                 .layoutWeight(1)
                 .height(36)
-                .backgroundColor(this.palette.primaryBg)
+                .backgroundColor(this.approvalPalette().primaryBg)
                 .borderRadius(10)
                 .enabled(!this.isBusy() && this.online)
                 .onClick((): void => { void this.submit('allow_once'); });
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 5 }) {
                   if (this.isSpinning('allow_permanent')) {
-                    TurnDots({ phase: 'chase', color: this.palette.ink, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                    TurnDots({ phase: 'chase', color: this.approvalPalette().ink, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
                   }
                   Text(this.canPromoteProject()
                     ? botV2Strings(this.lang).allowFolderPermanent
                     : botV2Strings(this.lang).addToGrants)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink);
+                    .fontColor(this.approvalPalette().ink);
                 }
               }
                 .layoutWeight(1)
                 .height(36)
-                .backgroundColor(this.palette.subtle)
+                .backgroundColor(this.approvalPalette().subtle)
                 .borderRadius(10)
                 .enabled(!this.isBusy() && this.online)
                 .onClick((): void => { void this.submit('allow_permanent'); });
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 5 }) {
                   if (this.isSpinning('decline')) {
-                    TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                    TurnDots({ phase: 'chase', color: this.approvalPalette().ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
                   }
                   Text(botV2Strings(this.lang).deny)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink2);
+                    .fontColor(this.approvalPalette().ink2);
                 }
               }
                 .height(36)
                 .padding({ left: 12, right: 12 })
-                .backgroundColor(this.palette.subtle)
+                .backgroundColor(this.approvalPalette().subtle)
                 .borderRadius(10)
                 .enabled(!this.isBusy() && this.online)
                 .onClick((): void => { void this.submit('decline'); });
@@ -883,20 +1122,20 @@ export struct BotTargetAccessCard {
               Button() {
                 Row({ space: 6 }) {
                   if (this.isSpinning('allow_permanent_register')) {
-                    TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                    TurnDots({ phase: 'chase', color: this.approvalPalette().control, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
                   } else {
-                    YuyuIcon({ icon: 'folder', iconSize: 13, tint: this.palette.control });
+                    YuyuIcon({ icon: 'folder', iconSize: 13, tint: this.approvalPalette().control });
                   }
                   Text(botV2Strings(this.lang).addAsProjectAndAllow)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.control);
+                    .fontColor(this.approvalPalette().control);
                 }
               }
               .width('100%')
               .height(36)
-              .backgroundColor(this.palette.controlTint)
-              .border({ width: 0.5, color: this.palette.control })
+              .backgroundColor(this.approvalPalette().controlTint)
+              .border({ width: 0.5, color: this.approvalPalette().control })
               .borderRadius(10)
               .enabled(!this.isBusy() && this.online)
               .onClick((): void => { void this.submit('allow_permanent', true); });
@@ -906,9 +1145,9 @@ export struct BotTargetAccessCard {
       }
       .width('100%')
       .padding(13)
-      .backgroundColor(this.palette.card)
+      .backgroundColor(this.approvalPalette().card)
       .borderRadius(16)
-      .border({ width: 0.8, color: this.palette.attRing });
+      .border({ width: 0.8, color: this.approvalPalette().attRing });
     }
   }
 }
@@ -919,11 +1158,12 @@ export struct BotTargetAccessCard {
 export struct BotSshAccessCard {
   @ObjectLink store: AppStore;
   @Prop fullSessionId: string;
-  @Prop entry: BotSshAccessEntry;
+  @Prop @Watch('onEntryChanged') entry: BotSshAccessEntry;
   @Prop online: boolean = true;
   @Prop answersInDock: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
+  @Prop isDark: boolean = false;
   @State chosenLevel: BotSshGrantLevel = 'read';
   @State private pendingTick: number = 0;
   @State actionError: string = '';
@@ -931,8 +1171,17 @@ export struct BotSshAccessCard {
     this.pendingTick++;
   });
 
+  private approvalPalette(): ThemePalette {
+    return resolveProtectedPalette(this.isDark);
+  }
+
   aboutToAppear(): void {
     this.chosenLevel = this.entry.level;
+  }
+
+  private onEntryChanged(): void {
+    this.chosenLevel = this.entry.level;
+    this.actionError = '';
   }
 
   aboutToDisappear(): void {
@@ -973,6 +1222,7 @@ export struct BotSshAccessCard {
 
   private async submit(decision: BotSshAccessDecision): Promise<void> {
     if (!this.online) return;
+    if (decision !== 'decline' && this.entry.unknownLevel === true) return;
     this.actionError = '';
     await this.pendingActions.run(
       `ssh:${decision}`,
@@ -981,7 +1231,7 @@ export struct BotSshAccessCard {
           this.fullSessionId,
           this.entry.id,
           decision,
-          decision === 'decline' ? undefined : this.chosenLevel,
+          decision === 'decline' ? undefined : (this.entry.level === 'read' ? 'read' : this.chosenLevel),
         );
       },
       {
@@ -1013,37 +1263,38 @@ export struct BotSshAccessCard {
           YuyuIcon({
             icon: 'server',
             iconSize: 17,
-            tint: this.entry.production ? this.palette.danger : this.palette.att,
+            tint: this.entry.production ? this.approvalPalette().danger : this.approvalPalette().att,
           });
           Column({ space: 2 }) {
             Row({ space: 6 }) {
-              Text(this.displayName())
+              Text(visibleInlineText(this.displayName()))
                 .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink)
+                .fontColor(this.approvalPalette().ink)
                 .maxLines(1);
               if (this.entry.production) {
                 Text(botV2Strings(this.lang).productionBadge)
                   .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(this.palette.danger)
+                  .fontColor(this.approvalPalette().danger)
                   .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                   .borderRadius(999)
-                  .backgroundColor(this.palette.dangerTint);
+                  .backgroundColor(this.approvalPalette().dangerTint);
               }
             }
-            Text(this.entry.endpoint)
+            Text(visibleInlineText(this.entry.endpoint))
               .fontSize(scaledFont(12, this.store.textSizeIndex))
               .fontFamily(MONO_FONT_FAMILY)
-              .fontColor(this.palette.ink3)
-              .maxLines(1);
+              .fontColor(this.approvalPalette().ink3)
+              .wordBreak(WordBreak.BREAK_ALL)
+              .width('100%');
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start);
 
           BotSshLevelPill({
             level: this.chosenLevel,
-            palette: this.palette,
+            palette: this.approvalPalette(),
             lang: this.lang,
             textSizeIndex: this.store.textSizeIndex,
           });
@@ -1052,20 +1303,48 @@ export struct BotSshAccessCard {
         .alignItems(VerticalAlign.Center);
 
         if (this.entry.reason.length > 0) {
-          Text(this.entry.reason)
+          Text(visibleText(this.entry.reason))
             .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-            .fontColor(this.palette.ink2)
+            .fontColor(this.approvalPalette().ink2)
+            .width('100%');
+        }
+
+        if (this.entry.unknownLevel === true) {
+          Text(approvalCardCopy(this.lang).botChangeUnlistedWarning)
+            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.approvalPalette().dangerStrong)
             .width('100%');
         }
 
         if (this.actionError.length > 0) {
           Text(this.actionError)
             .fontSize(scaledFont(12, this.store.textSizeIndex))
-            .fontColor(this.palette.danger)
+            .fontColor(this.approvalPalette().danger)
             .width('100%');
         }
 
-        if (!this.answersInDock) {
+        if (!this.answersInDock && this.entry.unknownLevel === true) {
+          Row({ space: 8 }) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('decline')) {
+                  TurnDots({ phase: 'chase', color: this.approvalPalette().ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                }
+                Text(botV2Strings(this.lang).deny)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.approvalPalette().ink2);
+              }
+            }
+              .layoutWeight(1)
+              .height(36)
+              .backgroundColor(this.approvalPalette().subtle)
+              .borderRadius(10)
+              .enabled(!this.isBusy() && this.online)
+              .onClick((): void => { void this.submit('decline'); });
+          }
+          .width('100%');
+        } else if (!this.answersInDock) {
           if (this.entry.level === 'exec' && this.entry.current === 'none') {
             Row({ space: 6 }) {
               Text(sshLevelTitle('read', this.lang))
@@ -1073,76 +1352,76 @@ export struct BotSshAccessCard {
                 .textAlign(TextAlign.Center)
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                 .fontWeight(this.chosenLevel === 'read' ? FontWeight.Medium : FontWeight.Regular)
-                .fontColor(this.chosenLevel === 'read' ? this.palette.ink : this.palette.ink3)
+                .fontColor(this.chosenLevel === 'read' ? this.approvalPalette().ink : this.approvalPalette().ink3)
                 .padding({ top: 7, bottom: 7 })
                 .borderRadius(8)
-                .backgroundColor(this.chosenLevel === 'read' ? this.palette.card : Color.Transparent)
+                .backgroundColor(this.chosenLevel === 'read' ? this.approvalPalette().card : Color.Transparent)
                 .onClick((): void => { this.chosenLevel = 'read'; });
               Text(sshLevelTitle('exec', this.lang))
                 .layoutWeight(1)
                 .textAlign(TextAlign.Center)
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                 .fontWeight(this.chosenLevel === 'exec' ? FontWeight.Medium : FontWeight.Regular)
-                .fontColor(this.chosenLevel === 'exec' ? this.palette.ink : this.palette.ink3)
+                .fontColor(this.chosenLevel === 'exec' ? this.approvalPalette().ink : this.approvalPalette().ink3)
                 .padding({ top: 7, bottom: 7 })
                 .borderRadius(8)
-                .backgroundColor(this.chosenLevel === 'exec' ? this.palette.card : Color.Transparent)
+                .backgroundColor(this.chosenLevel === 'exec' ? this.approvalPalette().card : Color.Transparent)
                 .onClick((): void => { this.chosenLevel = 'exec'; });
             }
             .width('100%')
             .padding(3)
             .borderRadius(10)
-            .backgroundColor(this.palette.subtle);
+            .backgroundColor(this.approvalPalette().subtle);
           }
 
           Row({ space: 8 }) {
             Button({ type: ButtonType.Normal }) {
               Row({ space: 5 }) {
                 if (this.isSpinning('allow_once')) {
-                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                  TurnDots({ phase: 'chase', color: this.approvalPalette().primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
                 }
                 Text(botV2Strings(this.lang).justThisOnce)
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.primaryInk);
+                  .fontColor(this.approvalPalette().primaryInk);
               }
             }
               .layoutWeight(1)
               .height(36)
-              .backgroundColor(this.palette.primaryBg)
+              .backgroundColor(this.approvalPalette().primaryBg)
               .borderRadius(10)
               .enabled(!this.isBusy() && this.online)
               .onClick((): void => { void this.submit('allow_once'); });
             Button({ type: ButtonType.Normal }) {
               Row({ space: 5 }) {
                 if (this.isSpinning('allow_permanent')) {
-                  TurnDots({ phase: 'chase', color: this.palette.ink, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                  TurnDots({ phase: 'chase', color: this.approvalPalette().ink, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
                 }
                 Text(botV2Strings(this.lang).addToGrants)
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.ink);
+                  .fontColor(this.approvalPalette().ink);
               }
             }
               .layoutWeight(1)
               .height(36)
-              .backgroundColor(this.palette.subtle)
+              .backgroundColor(this.approvalPalette().subtle)
               .borderRadius(10)
               .enabled(!this.isBusy() && this.online)
               .onClick((): void => { void this.submit('allow_permanent'); });
             Button({ type: ButtonType.Normal }) {
               Row({ space: 5 }) {
                 if (this.isSpinning('decline')) {
-                  TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                  TurnDots({ phase: 'chase', color: this.approvalPalette().ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
                 }
                 Text(botV2Strings(this.lang).deny)
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink2);
+                  .fontColor(this.approvalPalette().ink2);
               }
             }
               .height(36)
               .padding({ left: 12, right: 12 })
-              .backgroundColor(this.palette.subtle)
+              .backgroundColor(this.approvalPalette().subtle)
               .borderRadius(10)
               .enabled(!this.isBusy() && this.online)
               .onClick((): void => { void this.submit('decline'); });
@@ -1152,11 +1431,11 @@ export struct BotSshAccessCard {
       }
       .width('100%')
       .padding(13)
-      .backgroundColor(this.palette.card)
+      .backgroundColor(this.approvalPalette().card)
       .borderRadius(16)
       .border({
         width: 0.8,
-        color: this.entry.production ? this.palette.dangerBorder : this.palette.attRing,
+        color: this.entry.production ? this.approvalPalette().dangerBorder : this.approvalPalette().attRing,
       });
     }
   }
@@ -1172,14 +1451,22 @@ export struct BotChannelReplyCard {
   @Prop online: boolean = true;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
+  @Prop isDark: boolean = false;
   @State editing: boolean = false;
   @State editedBody: string = '';
+  @State filesOpenedKey: string = '';
   @State private pendingTick: number = 0;
   @State actionError: string = '';
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
+  /** Asked right before an answer is sent; throws to stop it. */
+  check: AnswerCheck | undefined = undefined;
   onAnswered: () => void = () => {};
+
+  private approvalPalette(): ThemePalette {
+    return resolveProtectedPalette(this.isDark);
+  }
 
   aboutToDisappear(): void {
     this.pendingActions.dispose();
@@ -1215,13 +1502,36 @@ export struct BotChannelReplyCard {
     return s.waitingSendReply.replace('{target}', dest);
   }
 
+  private filesKey(): string {
+    return `${this.entry.id}\n${this.entry.replyId}\n${this.entry.files?.length ?? 0}`;
+  }
+
+  private filesExpanded(): boolean {
+    return this.filesOpenedKey === this.filesKey();
+  }
+
+  private hasHiddenFiles(): boolean {
+    return listHasHidden(this.entry.files?.length ?? 0, REPLY_FILES_FOLD_LIMIT, this.filesExpanded());
+  }
+
   private async submit(sendToChannel: boolean, customText?: string): Promise<void> {
     if (!this.online) return;
+    if (sendToChannel && this.hasHiddenFiles()) return;
     this.actionError = '';
+    const replyId = this.entry.replyId;
     await this.pendingActions.run(
       sendToChannel ? 'reply:send' : 'reply:keep',
       async (): Promise<void> => {
-        await this.store.answerBotChannelReply(this.hostId, this.entry.botId, this.entry.replyId, sendToChannel, customText);
+        if (this.entry.replyId !== replyId) return;
+        await this.store.answerBotChannelReply(
+          this.hostId,
+          this.entry.botId,
+          replyId,
+          sendToChannel,
+          customText,
+          this.check,
+          sendToChannel ? ['files'] : undefined,
+        );
         this.onAnswered();
       },
       {
@@ -1242,20 +1552,20 @@ export struct BotChannelReplyCard {
         Button(botV2Strings(this.lang).cancel)
           .height(34)
           .fontSize(scaledFont(14, this.store.textSizeIndex))
-          .fontColor(this.palette.ink2)
+          .fontColor(this.approvalPalette().ink2)
           .backgroundColor(Color.Transparent)
           .onClick((): void => { this.editing = false; });
         Text(botV2Strings(this.lang).editBeforeSending)
           .fontSize(scaledFont(16, this.store.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.ink)
+          .fontColor(this.approvalPalette().ink)
           .layoutWeight(1)
           .textAlign(TextAlign.Center);
         Button(botV2Strings(this.lang).sendAction)
           .height(34)
           .fontSize(scaledFont(14, this.store.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.control)
+          .fontColor(this.approvalPalette().control)
           .backgroundColor(Color.Transparent)
           .enabled(this.editedBody.trim().length > 0 && !this.isBusy() && this.online)
           .onClick((): void => {
@@ -1269,13 +1579,13 @@ export struct BotChannelReplyCard {
 
       Text(botV2Strings(this.lang).replyCopy)
         .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-        .fontColor(this.palette.ink3)
+        .fontColor(this.approvalPalette().ink3)
         .width('100%');
 
       TextArea({ text: this.editedBody })
         .fontSize(scaledFont(14.5, this.store.textSizeIndex))
-        .fontColor(this.palette.ink)
-        .backgroundColor(this.palette.subtle)
+        .fontColor(this.approvalPalette().ink)
+        .backgroundColor(this.approvalPalette().subtle)
         .borderRadius(12)
         .width('100%')
         .height(220)
@@ -1283,7 +1593,7 @@ export struct BotChannelReplyCard {
     }
     .width('100%')
     .padding({ left: 16, right: 16, top: 12, bottom: 24 })
-    .backgroundColor(this.palette.card);
+    .backgroundColor(this.approvalPalette().card);
   }
 
   build() {
@@ -1294,7 +1604,7 @@ export struct BotChannelReplyCard {
           iconSize: 13,
           tint: this.entry.state === 'failed' ? this.palette.danger : this.palette.ink3,
         });
-        Text(this.settledText())
+        Text(visibleText(this.settledText()))
           .fontSize(scaledFont(12.5, this.store.textSizeIndex))
           .fontColor(this.entry.state === 'failed' ? this.palette.danger : this.palette.ink3)
           .layoutWeight(1);
@@ -1305,17 +1615,17 @@ export struct BotChannelReplyCard {
     } else {
       Column({ space: 10 }) {
         Row({ space: 7 }) {
-          YuyuIcon({ icon: 'message', iconSize: 15, tint: this.palette.att });
-          Text(botV2Strings(this.lang).replyToTarget.replace('{target}', this.destination()))
+          YuyuIcon({ icon: 'message', iconSize: 15, tint: this.approvalPalette().att });
+          Text(visibleText(botV2Strings(this.lang).replyToTarget.replace('{target}', this.destination())))
             .fontSize(scaledFont(14, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink)
+            .fontColor(this.approvalPalette().ink)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1);
           BotMiniTag({
-            text: this.entry.channelTitle,
-            palette: this.palette,
+            text: visibleText(this.entry.channelTitle),
+            palette: this.approvalPalette(),
             textSizeIndex: this.store.textSizeIndex,
           });
         }
@@ -1324,85 +1634,153 @@ export struct BotChannelReplyCard {
 
         if (this.entry.ask !== undefined && this.entry.ask.text.length > 0) {
           Row({ space: 6 }) {
-            Column().width(2).height(30).backgroundColor(this.palette.line);
-            Text((this.entry.ask.senderLabel !== undefined && this.entry.ask.senderLabel.length > 0
-              ? `${this.entry.ask.senderLabel}: ` : '') + this.entry.ask.text)
+            Column().width(2).height(30).backgroundColor(this.approvalPalette().line);
+            Text(visibleText((this.entry.ask.senderLabel !== undefined && this.entry.ask.senderLabel.length > 0
+              ? `${this.entry.ask.senderLabel}: ` : '') + this.entry.ask.text))
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3)
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .fontColor(this.approvalPalette().ink3)
               .layoutWeight(1);
           }
           .width('100%')
           .alignItems(VerticalAlign.Center);
         }
 
-        Text(this.entry.body)
+        Text(visibleText(this.entry.body))
           .fontSize(scaledFont(14, this.store.textSizeIndex))
-          .fontColor(this.palette.ink)
+          .fontColor(this.approvalPalette().ink)
           .width('100%')
           .padding(10)
           .borderRadius(10)
-          .backgroundColor(this.palette.subtle);
+          .backgroundColor(this.approvalPalette().subtle);
+
+        if (this.entry.files !== undefined && this.entry.files.length > 0) {
+          Column({ space: 6 }) {
+            Text(replyFilesHeaderText(this.entry.files.length, this.lang))
+              .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.approvalPalette().ink2)
+              .width('100%');
+            ForEach(
+              this.entry.files.slice(0, this.filesExpanded() ? this.entry.files.length : REPLY_FILES_FOLD_LIMIT),
+              (f: BotReplyFile, idx: number) => {
+                Column({ space: 2 }) {
+                  Row({ space: 6 }) {
+                    YuyuIcon({
+                      icon: f.kind === 'image' ? 'image' : 'file',
+                      iconSize: 13,
+                      tint: f.problem !== undefined ? this.approvalPalette().dangerStrong : this.approvalPalette().ink3,
+                    });
+                    Text(visibleText(f.name))
+                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                      .fontFamily(MONO_FONT_FAMILY)
+                      .fontColor(this.approvalPalette().ink)
+                      .wordBreak(WordBreak.BREAK_ALL)
+                      .layoutWeight(1);
+                    Text(`${replyFileKindLabel(f.kind, this.lang)} · ${formatCardBytes(f.size)}`)
+                      .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                      .fontColor(this.approvalPalette().ink3);
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Top);
+                  if (f.problem !== undefined) {
+                    Text(replyFileProblemText(f.problem, this.lang))
+                      .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                      .fontColor(this.approvalPalette().dangerStrong)
+                      .width('100%');
+                  }
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start);
+              },
+              (f: BotReplyFile, idx: number): string => `rf-${idx}-${f.name}-${f.size}-${f.kind}-${f.problem ?? ''}`,
+            );
+            if (this.entry.files.length > REPLY_FILES_FOLD_LIMIT) {
+              Text(this.filesExpanded() ? requestStrings(this.lang).hideDetails : requestStrings(this.lang).targetOpen)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.approvalPalette().control)
+                .padding({ top: 2, bottom: 2 })
+                .onClick((): void => { this.filesOpenedKey = this.filesExpanded() ? '' : this.filesKey(); });
+            }
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .padding(10)
+          .borderRadius(10)
+          .backgroundColor(this.approvalPalette().subtle)
+          .border({ width: 0.5, color: this.approvalPalette().lineSubtle });
+        }
 
         if (this.entry.sendAs !== undefined && this.entry.sendAs.length > 0) {
-          Text(botV2Strings(this.lang).willSendAs.replace('{name}', this.entry.sendAs))
+          Text(visibleText(botV2Strings(this.lang).willSendAs.replace('{name}', this.entry.sendAs)))
             .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-            .fontColor(this.palette.ink3)
+            .fontColor(this.approvalPalette().ink3)
             .width('100%');
         }
 
         if (this.actionError.length > 0) {
           Text(this.actionError)
             .fontSize(scaledFont(12, this.store.textSizeIndex))
-            .fontColor(this.palette.danger)
+            .fontColor(this.approvalPalette().danger)
             .width('100%');
         }
 
         Row({ space: 8 }) {
-          Button({ type: ButtonType.Normal }) {
-            Row({ space: 5 }) {
-              if (this.isSpinning('send')) {
-                TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+          if (this.hasHiddenFiles()) {
+            Button(requestStrings(this.lang).targetOpen)
+              .layoutWeight(2)
+              .height(36)
+              .fontSize(scaledFont(13, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.approvalPalette().primaryInk)
+              .backgroundColor(this.approvalPalette().primaryBg)
+              .borderRadius(10)
+              .onClick((): void => { this.filesOpenedKey = this.filesKey(); });
+          } else {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('send')) {
+                  TurnDots({ phase: 'chase', color: this.approvalPalette().primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                }
+                Text(botV2Strings(this.lang).sendAction)
+                  .fontSize(scaledFont(13, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.approvalPalette().primaryInk);
               }
-              Text(botV2Strings(this.lang).sendAction)
-                .fontSize(scaledFont(13, this.store.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.primaryInk);
             }
+              .layoutWeight(1)
+              .height(36)
+              .backgroundColor(this.approvalPalette().primaryBg)
+              .borderRadius(10)
+              .enabled(!this.isBusy() && this.online)
+              .onClick((): void => { void this.submit(true); });
+            Button(botV2Strings(this.lang).editAction)
+              .layoutWeight(1)
+              .height(36)
+              .fontSize(scaledFont(13, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.approvalPalette().ink)
+              .backgroundColor(this.approvalPalette().subtle)
+              .borderRadius(10)
+              .enabled(!this.isBusy() && this.online)
+              .onClick((): void => {
+                this.editedBody = this.entry.body;
+                this.editing = true;
+              });
           }
-            .layoutWeight(1)
-            .height(36)
-            .backgroundColor(this.palette.primaryBg)
-            .borderRadius(10)
-            .enabled(!this.isBusy() && this.online)
-            .onClick((): void => { void this.submit(true); });
-          Button(botV2Strings(this.lang).editAction)
-            .layoutWeight(1)
-            .height(36)
-            .fontSize(scaledFont(13, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink)
-            .backgroundColor(this.palette.subtle)
-            .borderRadius(10)
-            .enabled(!this.isBusy() && this.online)
-            .onClick((): void => {
-              this.editedBody = this.entry.body;
-              this.editing = true;
-            });
           Button({ type: ButtonType.Normal }) {
             Row({ space: 5 }) {
               if (this.isSpinning('keep')) {
-                TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                TurnDots({ phase: 'chase', color: this.approvalPalette().ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
               }
               Text(botV2Strings(this.lang).keepInKettu)
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                .fontColor(this.palette.ink2);
+                .fontColor(this.approvalPalette().ink2);
             }
           }
             .layoutWeight(1)
             .height(36)
-            .backgroundColor(this.palette.subtle)
+            .backgroundColor(this.approvalPalette().subtle)
             .borderRadius(10)
             .enabled(!this.isBusy() && this.online)
             .onClick((): void => { void this.submit(false); });
@@ -1411,14 +1789,14 @@ export struct BotChannelReplyCard {
       }
       .width('100%')
       .padding(13)
-      .backgroundColor(this.palette.card)
+      .backgroundColor(this.approvalPalette().card)
       .borderRadius(16)
-      .border({ width: 0.8, color: this.palette.attRing })
+      .border({ width: 0.8, color: this.approvalPalette().attRing })
       .bindSheet($$this.editing, this.EditSheet, {
         height: SheetSize.MEDIUM,
         dragBar: true,
         showClose: false,
-        backgroundColor: this.palette.card,
+        backgroundColor: this.approvalPalette().card,
         onDisappear: (): void => { this.editing = false; },
       });
     }
@@ -1436,14 +1814,29 @@ export struct BotWorkRequestCard {
   @Prop entry: BotWorkRequestEntry;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
+  /** Stands in the Bot's chat, and not in Overview or the Needs you panel. */
+  @Prop inThread: boolean = false;
   @Prop isDark: boolean = false;
   @State private pendingTick: number = 0;
   @State actionError: string = '';
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
+  @State openedKey: string = '';
+  @State accessOpenedKey: string = '';
   onOpenSession: (fullSessionId: string) => void = () => {};
+  /** Asked right before an answer is sent; throws to stop it. */
+  check: AnswerCheck | undefined = undefined;
   onAnswered: () => void = () => {};
+
+  private isPending(): boolean {
+    return botWorkRequestWaits(this.entry) ||
+      (this.entry.step?.question !== undefined && !this.entry.step.question.submitted);
+  }
+
+  private cardPalette(): ThemePalette {
+    return this.isPending() ? resolveProtectedPalette(this.isDark) : this.palette;
+  }
 
   aboutToDisappear(): void {
     this.pendingActions.dispose();
@@ -1463,6 +1856,61 @@ export struct BotWorkRequestCard {
 
   private isDestructiveWorkPermission(): boolean {
     return this.entry.permission !== undefined && isDestructivePermission(this.entry.permission);
+  }
+
+  private targetOpen(): boolean {
+    return this.entry.permission !== undefined && this.openedKey === permissionOpenKey(this.entry.permission);
+  }
+
+  private setTargetOpen(open: boolean): void {
+    this.openedKey = open && this.entry.permission !== undefined ? permissionOpenKey(this.entry.permission) : '';
+  }
+
+  private accessOpen(): boolean {
+    return this.entry.permission !== undefined && this.accessOpenedKey === permissionOpenKey(this.entry.permission);
+  }
+
+  private setAccessOpen(open: boolean): void {
+    this.accessOpenedKey = open && this.entry.permission !== undefined ? permissionOpenKey(this.entry.permission) : '';
+  }
+
+  private editContentMissing(): boolean {
+    return permissionEditContentMissing(this.entry.permission);
+  }
+
+  private allowStep(): AllowStep {
+    if (this.entry.permission === undefined) return 'never';
+    if (permissionDiffs(this.entry.permission).length > 0) return 'elsewhere';
+    if (this.editContentMissing()) return 'elsewhere';
+    const base = boxAllowStep(this.entry.permission, this.targetOpen(), this.inThread);
+    const hiddenAccess = listHasHidden(askedAccess(this.entry.permission, this.lang).length, ASKED_ACCESS_FOLD_LIMIT, this.accessOpen());
+    return foldedAllowStep(base, hiddenAccess);
+  }
+
+  private mayAllow(): boolean {
+    const step = this.allowStep();
+    return step === 'now' || step === 'warn';
+  }
+
+  private async choose(permission: PermissionRequest, option: PermissionOption): Promise<void> {
+    const shown = this.entry.permission;
+    const key = permissionOpenKey(permission);
+    if (shown === undefined || !botWorkRequestWaits(this.entry) || permissionOpenKey(shown) !== key) return;
+    if (permissionAllows(option.kind)) {
+      const step = this.allowStep();
+      if (step === 'warn') {
+        confirmAllowUnseen(this.getUIContext(), permission, this.lang, (): void => {
+          // The request may be answered or changed while the question stands.
+          const now = this.entry.permission;
+          if (now !== undefined && botWorkRequestWaits(this.entry) && permissionOpenKey(now) === key) {
+            void this.respond(now.requestId, option.optionId);
+          }
+        });
+        return;
+      }
+      if (step !== 'now') return;
+    }
+    await this.respond(permission.requestId, option.optionId);
   }
 
   private workPermissionBadge(): string {
@@ -1485,13 +1933,15 @@ export struct BotWorkRequestCard {
     const filtered = this.isDestructiveWorkPermission()
       ? opts.filter((o: PermissionOption): boolean => o.kind !== 'allow_always')
       : opts;
+    const mayAllow = this.mayAllow();
     return filtered
-      .filter((o: PermissionOption): boolean => o.optionId !== KETTU_ALLOW_BOT_MCP_OPTION_ID)
+      .filter((o: PermissionOption): boolean => o.optionId !== KETTU_ALLOW_BOT_MCP_OPTION_ID &&
+        (mayAllow || !permissionAllows(o.kind)))
       .slice(0, 3);
   }
 
   private botMcpWorkOption(): PermissionOption | undefined {
-    if (this.isDestructiveWorkPermission()) return undefined;
+    if (this.isDestructiveWorkPermission() || !this.mayAllow()) return undefined;
     const opts = this.entry.permission?.options ?? [];
     return opts.find((o: PermissionOption): boolean => o.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID);
   }
@@ -1571,7 +2021,7 @@ export struct BotWorkRequestCard {
     this.actionError = '';
     await this.pendingActions.run(
       `opt:${optionId}`,
-      (): Promise<void> => this.choose(requestId, optionId),
+      (): Promise<void> => this.sendPermission(requestId, optionId),
       {
         groupKey: 'work_req',
         onError: (err: Error, timedOut: boolean): void => {
@@ -1583,8 +2033,10 @@ export struct BotWorkRequestCard {
     );
   }
 
-  private async choose(requestId: string, optionId: string, note?: string): Promise<void> {
-    await this.store.resolvePermission(this.sessionId, requestId, optionId, note);
+  private async sendPermission(requestId: string, optionId: string, note?: string): Promise<void> {
+    const currentId = this.entry.permission?.requestId ?? this.planOrForm()?.requestId;
+    if (currentId !== undefined && currentId !== requestId) return;
+    await this.store.resolvePermission(this.sessionId, requestId, optionId, note, this.check);
     this.onAnswered();
   }
 
@@ -1597,14 +2049,14 @@ export struct BotWorkRequestCard {
   }
 
   @Builder
-  private Asker(avatarSize: number) {
+  private Asker(avatarSize: number, useCardPalette: boolean) {
     JobAvatar({
       store: this.store,
       hostId: this.hostId,
       botId: this.entry.askedBy?.botId ?? '',
       botName: this.entry.askedBy?.botName ?? '',
       avatarSize: avatarSize,
-      palette: this.palette,
+      palette: useCardPalette ? this.cardPalette() : this.palette,
       isDark: this.isDark,
     });
   }
@@ -1612,7 +2064,7 @@ export struct BotWorkRequestCard {
   @Builder
   private AnsweredQuestion() {
     Row({ space: 8 }) {
-      this.Asker(18);
+      this.Asker(18, false);
       Column({ space: 2 }) {
         Text(personalAgentCopy(this.lang).askedQuestion
           .replace('{name}', (): string => this.entry.askedBy?.botName ?? '')
@@ -1641,34 +2093,34 @@ export struct BotWorkRequestCard {
     Column({ space: 9 }) {
       Row({ space: 7 }) {
         if (this.entry.askedBy !== undefined) {
-          this.Asker(24);
+          this.Asker(24, true);
         } else {
           YuyuIcon({
             icon: botWorkRequestWaits(this.entry) ? 'alert' : 'check-circle',
             iconSize: 15,
-            tint: botWorkRequestWaits(this.entry) ? this.palette.att : this.palette.ink3,
+            tint: botWorkRequestWaits(this.entry) ? this.cardPalette().att : this.cardPalette().ink3,
           });
         }
         Column({ space: 1 }) {
           if (this.otherBotAsks()) {
-            Text(botAsksText(this.entry.askedBy, this.entry.workSessionTitle, this.lang))
+            Text(visibleText(botAsksText(this.entry.askedBy, this.entry.workSessionTitle, this.lang)))
               .fontSize(scaledFont(13, this.store.textSizeIndex))
-              .fontColor(this.palette.ink2)
+              .fontColor(this.cardPalette().ink2)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
           }
           if (this.titleText().length > 0) {
-            Text(this.titleText())
+            Text(visibleText(this.titleText()))
               .fontSize(scaledFont(14.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink)
+              .fontColor(this.cardPalette().ink)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
           }
           if (this.subtitleText().length > 0) {
-            Text(this.subtitleText())
+            Text(visibleText(this.subtitleText()))
               .fontSize(scaledFont(12, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3)
+              .fontColor(this.cardPalette().ink3)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
           }
@@ -1680,88 +2132,109 @@ export struct BotWorkRequestCard {
           Text(this.workPermissionBadge())
             .fontSize(scaledFont(11, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.dangerStrong)
+            .fontColor(this.cardPalette().dangerStrong)
             .padding({ left: 7, right: 7, top: 2, bottom: 2 })
             .borderRadius(999)
-            .backgroundColor(this.palette.dangerTint);
+            .backgroundColor(this.cardPalette().dangerTint);
         }
 
         Text(botV2Strings(this.lang).openAction)
           .fontSize(scaledFont(12.5, this.store.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.primaryInk)
+          .fontColor(this.cardPalette().primaryInk)
           .padding({ left: 6, right: 2, top: 4, bottom: 4 })
           .onClick((): void => this.onOpenSession(this.fullWorkSessionId()));
       }
       .width('100%')
       .alignItems(VerticalAlign.Center);
 
-      if (!this.asksInFull() && this.entry.rawInput !== undefined && this.entry.rawInput.length > 0) {
+      if (!this.asksInFull() && this.entry.permission !== undefined && this.entry.permission.plan === undefined) {
+        PermissionTargetBox({
+          request: this.entry.permission,
+          open: this.targetOpen(),
+          waiting: botWorkRequestWaits(this.entry),
+          inThread: this.inThread,
+          palette: this.cardPalette(),
+          lang: this.lang,
+          textSizeIndex: this.store.textSizeIndex,
+          onOpenChange: (open: boolean): void => this.setTargetOpen(open),
+        });
+        if (botWorkRequestWaits(this.entry) && this.editContentMissing()) {
+          Text(approvalCardCopy(this.lang).workEditContentMissing)
+            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+            .fontColor(this.cardPalette().ink2)
+            .width('100%');
+        }
+      } else if (!this.asksInFull() && this.entry.rawInput !== undefined && this.entry.rawInput.length > 0) {
         RequestSubject({
           subject: this.entry.rawInput,
-          palette: this.palette,
+          palette: this.cardPalette(),
           baseSize: 12,
           textSizeIndex: this.store.textSizeIndex,
         })
           .width('100%')
           .padding(9)
           .borderRadius(9)
-          .backgroundColor(this.palette.codeBlock);
+          .backgroundColor(this.cardPalette().codeBlock);
       }
 
       if (this.entry.permission !== undefined && showsAskedAccess(this.entry.permission, this.lang)) {
         AskedAccessRows({
           permission: this.entry.permission,
-          palette: this.palette,
+          palette: this.cardPalette(),
           lang: this.lang,
           textSizeIndex: this.store.textSizeIndex,
+          expanded: this.accessOpen(),
+          onExpandedChange: (open: boolean): void => this.setAccessOpen(open),
         });
       }
 
       if (this.actionError.length > 0) {
         Text(this.actionError)
           .fontSize(scaledFont(12, this.store.textSizeIndex))
-          .fontColor(this.palette.danger)
+          .fontColor(this.cardPalette().danger)
           .width('100%');
       }
 
       if (this.entry.step?.question !== undefined) {
         QuestionCard({
           question: this.entry.step!.question!,
-          palette: this.palette,
+          palette: this.cardPalette(),
           strings: stringsFor(this.lang),
           textSizeIndex: this.store.textSizeIndex,
           online: this.store.isHostConnected(this.hostId),
           isDark: this.isDark,
           nested: true,
           onSubmit: async (requestId: string, answers: QuestionAnswer[]): Promise<void> => {
-            await this.store.submitQuestion(this.sessionId, requestId, answers);
+            if (this.entry.step?.question?.requestId !== requestId) return;
+            await this.store.submitQuestion(this.sessionId, requestId, answers, this.check);
             this.onAnswered();
           },
         });
       } else if (this.planOrForm()?.plan !== undefined) {
         PlanApprovalCard({
           request: this.planOrForm()!,
-          palette: this.palette,
+          palette: this.cardPalette(),
           strings: stringsFor(this.lang),
           textSizeIndex: this.store.textSizeIndex,
           online: this.store.isHostConnected(this.hostId),
           onRespond: (requestId: string, optionId: string, note?: string): Promise<void> =>
-            this.choose(requestId, optionId, note),
+            this.sendPermission(requestId, optionId, note),
         });
       } else if (this.planOrForm() !== undefined) {
         ElicitationCard({
           request: this.planOrForm()!,
-          palette: this.palette,
+          palette: this.cardPalette(),
           lang: this.lang,
           textSizeIndex: this.store.textSizeIndex,
           online: this.store.isHostConnected(this.hostId),
           isDark: this.isDark,
           onSubmitForm: async (requestId: string, values: Record<string, ElicitationFormValue>): Promise<void> => {
-            await this.store.submitElicitationForm(this.sessionId, requestId, values);
+            if (this.planOrForm()?.requestId !== requestId) return;
+            await this.store.submitElicitationForm(this.sessionId, requestId, values, this.check);
             this.onAnswered();
           },
-          onRespondOption: (requestId: string, optionId: string): Promise<void> => this.choose(requestId, optionId),
+          onRespondOption: (requestId: string, optionId: string): Promise<void> => this.sendPermission(requestId, optionId),
         });
       } else if (botWorkRequestWaits(this.entry) && this.entry.permission !== undefined) {
         Column({ space: 7 }) {
@@ -1771,31 +2244,31 @@ export struct BotWorkRequestCard {
                 Button({ type: ButtonType.Normal }) {
                   Row({ space: 5 }) {
                     if (this.isSpinning(opt.optionId)) {
-                      TurnDots({ phase: 'chase', color: this.palette.danger, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                      TurnDots({ phase: 'chase', color: this.cardPalette().danger, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
                     }
                     Text(this.workOptionLabel(opt))
                       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.danger);
+                      .fontColor(this.cardPalette().danger);
                   }
                 }
                   .layoutWeight(1)
                   .height(36)
-                  .backgroundColor(this.palette.card)
-                  .border({ width: 0.5, color: this.palette.line })
+                  .backgroundColor(this.cardPalette().card)
+                  .border({ width: 0.5, color: this.cardPalette().line })
                   .stateStyles({
                     normal: {
-                      .backgroundColor(this.palette.card)
+                      .backgroundColor(this.cardPalette().card)
                     },
                     pressed: {
-                      .backgroundColor(this.palette.dangerTint)
+                      .backgroundColor(this.cardPalette().dangerTint)
                     },
                   })
                   .borderRadius(10)
                   .enabled(!this.isBusy() && this.store.isHostConnected(this.hostId))
                   .onClick((): void => {
                     if (this.entry.permission !== undefined) {
-                      void this.respond(this.entry.permission.requestId, opt.optionId);
+                      void this.choose(this.entry.permission, opt);
                     }
                   });
               } else {
@@ -1804,7 +2277,7 @@ export struct BotWorkRequestCard {
                     if (this.isSpinning(opt.optionId)) {
                       TurnDots({
                         phase: 'chase',
-                        color: opt.tone === 'primary' ? this.palette.primaryInk : (opt.tone === 'danger' ? this.palette.danger : this.palette.ink),
+                        color: opt.tone === 'primary' ? this.cardPalette().primaryInk : (opt.tone === 'danger' ? this.cardPalette().danger : this.cardPalette().ink),
                         dotGridSize: 12,
                         reduceMotion: this.store.reduceMotion,
                       });
@@ -1812,21 +2285,36 @@ export struct BotWorkRequestCard {
                     Text(this.workOptionLabel(opt))
                       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(opt.tone === 'primary' ? this.palette.primaryInk : (opt.tone === 'danger' ? this.palette.danger : this.palette.ink));
+                      .fontColor(opt.tone === 'primary' ? this.cardPalette().primaryInk : (opt.tone === 'danger' ? this.cardPalette().danger : this.cardPalette().ink));
                   }
                 }
                   .layoutWeight(1)
                   .height(36)
-                  .backgroundColor(opt.tone === 'primary' ? this.palette.primaryBg : (opt.tone === 'danger' ? this.palette.dangerTint : this.palette.subtle))
+                  .backgroundColor(opt.tone === 'primary' ? this.cardPalette().primaryBg : (opt.tone === 'danger' ? this.cardPalette().dangerTint : this.cardPalette().subtle))
                   .borderRadius(10)
                   .enabled(!this.isBusy() && this.store.isHostConnected(this.hostId))
                   .onClick((): void => {
                     if (this.entry.permission !== undefined) {
-                      void this.respond(this.entry.permission.requestId, opt.optionId);
+                      void this.choose(this.entry.permission, opt);
                     }
                   });
               }
             }, (opt: PermissionOption): string => `${opt.optionId}:${this.isDestructiveWorkPermission() ? 1 : 0}`);
+
+            if (this.allowStep() === 'open' || this.allowStep() === 'elsewhere') {
+              Button(this.allowStep() === 'open' ? requestStrings(this.lang).targetOpen : requestStrings(this.lang).open)
+                .layoutWeight(1)
+                .height(36)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.cardPalette().primaryInk)
+                .backgroundColor(this.cardPalette().primaryBg)
+                .borderRadius(10)
+                .onClick((): void => {
+                  if (this.allowStep() === 'open') { this.setTargetOpen(true); this.setAccessOpen(true); }
+                  else this.onOpenSession(this.fullWorkSessionId());
+                });
+            }
           }
           .width('100%');
 
@@ -1834,26 +2322,26 @@ export struct BotWorkRequestCard {
             Button() {
               Row({ space: 6 }) {
                 if (this.isSpinning(this.botMcpWorkOption()!.optionId)) {
-                  TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                  TurnDots({ phase: 'chase', color: this.cardPalette().control, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
                 } else {
-                  YuyuIcon({ icon: 'bot', iconSize: 13.5, tint: this.palette.control });
+                  YuyuIcon({ icon: 'bot', iconSize: 13.5, tint: this.cardPalette().control });
                 }
                 Text(this.workOptionLabel(this.botMcpWorkOption()!))
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.control);
+                  .fontColor(this.cardPalette().control);
               }
             }
             .width('100%')
             .height(36)
-            .backgroundColor(this.palette.controlTint)
-            .border({ width: 0.5, color: this.palette.control })
+            .backgroundColor(this.cardPalette().controlTint)
+            .border({ width: 0.5, color: this.cardPalette().control })
             .borderRadius(10)
             .enabled(!this.isBusy() && this.store.isHostConnected(this.hostId))
             .onClick((): void => {
               const mcpOpt = this.botMcpWorkOption();
               if (this.entry.permission !== undefined && mcpOpt !== undefined) {
-                void this.respond(this.entry.permission.requestId, mcpOpt.optionId);
+                void this.choose(this.entry.permission, mcpOpt);
               }
             });
           }
@@ -1862,17 +2350,17 @@ export struct BotWorkRequestCard {
       } else if (this.entry.permissionResult !== undefined) {
         Text(this.resultLabel())
           .fontSize(scaledFont(12, this.store.textSizeIndex))
-          .fontColor(this.palette.ink3)
+          .fontColor(this.cardPalette().ink3)
           .width('100%');
       }
     }
     .width('100%')
     .padding(this.planOrForm() !== undefined ? 0 : 13)
-    .backgroundColor(this.planOrForm() !== undefined ? Color.Transparent : this.palette.card)
+    .backgroundColor(this.planOrForm() !== undefined ? Color.Transparent : this.cardPalette().card)
     .borderRadius(this.planOrForm() !== undefined ? 0 : 16)
     .border({
       width: this.planOrForm() !== undefined ? 0 : (botWorkRequestWaits(this.entry) ? 0.8 : 0.5),
-      color: botWorkRequestWaits(this.entry) ? this.palette.attRing : this.palette.line,
+      color: botWorkRequestWaits(this.entry) ? this.cardPalette().attRing : this.cardPalette().line,
     });
   }
 }
@@ -1962,14 +2450,15 @@ export struct BotWorkReadOnlyBar {
   }
 
   private homeHostId(): string {
-    const raw = this.botRef()?.homeHostId;
-    return (raw !== undefined && raw.length > 0) ? raw : this.sessionHostId();
+    return this.store.resolveBotHomeHost(this.sessionHostId(), this.botRef());
+  }
+
+  private canOpenBot(): boolean {
+    return this.store.hasPairedHost(this.homeHostId());
   }
 
   private bot(): BotView | undefined {
-    const id = this.botRef()?.botId;
-    if (id === undefined || id.length === 0) return undefined;
-    return this.store.botById(this.homeHostId(), id);
+    return this.store.resolveBotForSession(this.sessionHostId(), this.botRef());
   }
 
   private botName(): string {
@@ -1980,28 +2469,29 @@ export struct BotWorkReadOnlyBar {
     return 'Bot';
   }
 
-  private isRunning(): boolean {
-    const st = this.thread.status;
-    return st === 'running' || st === 'awaiting_permission' || this.summary?.phase === 'running';
-  }
-
   private executionLevel(): BotGrantLevel | undefined {
+    const homeHostId = this.homeHostId();
     const bid = this.botRef()?.botId;
     const reqs: BotRequest[] = bid !== undefined && bid.length > 0
-      ? this.store.requestsForBot(this.homeHostId(), bid)
-      : this.store.botRequests.filter((r: BotRequest): boolean => r.hostId === this.homeHostId());
+      ? this.store.requestsForBot(homeHostId, bid)
+      : this.store.botRequests.filter((r: BotRequest): boolean => r.hostId === homeHostId);
     const matchedReq = findBotWorkRequest(reqs, this.rawSessionId(), this.botRef()?.requestId);
     const agentId = this.summary?.agentId ?? this.thread.agentId ?? '';
     return resolveBotWorkExecutionLevel(agentId, matchedReq, this.thread.config);
   }
 
-  private resolveSourceChatId(botId: string): string {
-    const b = this.store.botById(this.homeHostId(), botId);
+  private isRunning(): boolean {
+    const st = this.thread.status;
+    return st === 'running' || st === 'awaiting_permission' || this.summary?.phase === 'running';
+  }
+
+  private resolveSourceChatId(botId: string, homeHostId: string): string {
+    const b = this.store.botById(homeHostId, botId);
     if (b === undefined) return 'main';
     const reqId = this.botRef()?.requestId;
     if (reqId !== undefined && reqId.length > 0) {
       const req = this.store.botRequests.find((r: BotRequest): boolean =>
-        r.hostId === this.homeHostId() && r.id === reqId);
+        r.hostId === homeHostId && r.id === reqId);
       if (req?.source.sessionId !== undefined) {
         const matched = botChatForSessionId(b, req.source.sessionId);
         if (matched !== undefined && !matched.archived) return matched.id;
@@ -2010,10 +2500,10 @@ export struct BotWorkReadOnlyBar {
     return defaultBotChat(b)?.id ?? 'main';
   }
 
-  private confirmCopyAsMine(): void {
+  private confirmCopyAsMine(botName: string): void {
     const s = botV2Strings(this.lang);
     const body = (this.isRunning() ? s.copyAsMineBodyRunning : s.copyAsMineBodyIdle)
-      .replace('{name}', this.botName());
+      .replace('{name}', botName);
     this.getUIContext().showAlertDialog({
       title: s.copyAsMineTitle,
       message: body,
@@ -2066,7 +2556,7 @@ export struct BotWorkReadOnlyBar {
               botHostId: this.homeHostId(),
               botId: this.bot()!.id,
               botUpdatedAt: this.bot()!.updatedAt,
-              customImageUrl: this.store.botAvatars[`${this.homeHostId()}/${this.bot()!.id}`] ?? '',
+              customImageUrl: this.store.botAvatarUrl(this.homeHostId(), this.bot()!.id),
               palette: this.palette,
               isDark: this.isDark,
               quiet: true,
@@ -2136,7 +2626,7 @@ export struct BotWorkReadOnlyBar {
             .onClick((): void => { if (this.online && !this.isStopping()) void this.performStop(); });
           }
 
-          if (this.botRef()?.botId !== undefined && this.botRef()!.botId.length > 0) {
+          if (this.botRef()?.botId !== undefined && this.botRef()!.botId.length > 0 && this.canOpenBot()) {
             Row({ space: 6 }) {
               YuyuIcon({ icon: 'chat', iconSize: 14, tint: this.palette.primaryInk });
               Text(botV2Strings(this.lang).tellBot.replace('{name}', this.botName()))
@@ -2156,7 +2646,9 @@ export struct BotWorkReadOnlyBar {
               const bid = this.botRef()!.botId;
               const title = this.summary?.title ?? this.thread.title ?? this.rawSessionId();
               const quote = this.lang === 'zh-CN' ? `关于“${title}”：` : `Regarding "${title}": `;
-              this.onTellBot(this.homeHostId(), bid, this.resolveSourceChatId(bid), quote);
+              const hid = this.homeHostId();
+              if (!this.store.hasPairedHost(hid)) return;
+              this.onTellBot(hid, bid, this.resolveSourceChatId(bid, hid), quote);
             });
           }
 
@@ -2183,7 +2675,7 @@ export struct BotWorkReadOnlyBar {
           .backgroundColor(this.palette.subtle)
           .opacity(!this.isCopying() && this.online ? 1 : 0.45)
           .onClick((): void => {
-            if (!this.isCopying() && this.online) this.confirmCopyAsMine();
+            if (!this.isCopying() && this.online) this.confirmCopyAsMine(this.botName());
           });
         }
         .width('100%')

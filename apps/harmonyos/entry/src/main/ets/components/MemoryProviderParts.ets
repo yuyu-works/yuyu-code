@@ -14,6 +14,7 @@ import { hostAdminStrings } from '../theme/HostAdminStrings';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { YuyuIcon } from './YuyuIcon';
 
 export function memoryStateSuffix(state: MemoryLayerBackendState, s: HostAdminStrings): string {
@@ -24,11 +25,23 @@ export function memoryStateSuffix(state: MemoryLayerBackendState, s: HostAdminSt
   return '';
 }
 
-export function memoryStatusDotColor(state: MemoryLayerBackendState, palette: ThemePalette): string {
+export function memoryPickerStateLabel(state: MemoryLayerBackendState, lang: AppLanguage): string {
+  if (state === 'ready') return yuyuUiCopy(lang).memoryProviderReady;
+  return memoryStateSuffix(state, hostAdminStrings(lang));
+}
+
+export function memoryStatusInk(state: MemoryLayerBackendState, palette: ThemePalette): string {
   if (state === 'ready') return palette.ok;
   if (state === 'needs_setup') return palette.warning;
-  if (state === 'error' || state === 'missing') return palette.danger;
+  if (state === 'error' || state === 'missing') return palette.dangerStrong;
   return palette.ink3;
+}
+
+export function memoryStatusTint(state: MemoryLayerBackendState, palette: ThemePalette): string {
+  if (state === 'ready') return palette.successTint;
+  if (state === 'needs_setup') return palette.warningTint;
+  if (state === 'error' || state === 'missing') return palette.dangerTint;
+  return palette.subtle;
 }
 
 export function memoryLayerShortLabel(layer: MemoryLayer, s: HostAdminStrings): string {
@@ -65,26 +78,34 @@ export struct MemorySourcePill {
     return this.providerName;
   }
 
+  private pillTint(): string {
+    if (this.state === 'ready') return this.palette.successTint;
+    if (this.state === 'needs_setup') return this.palette.warningTint;
+    if (this.state === 'error' || this.state === 'missing') return this.palette.dangerTint;
+    return this.palette.subtle;
+  }
+
+  private pillInk(): string {
+    if (this.state === 'ready') return this.palette.ok;
+    if (this.state === 'needs_setup') return this.palette.warning;
+    if (this.state === 'error' || this.state === 'missing') return this.palette.dangerStrong;
+    return this.palette.ink2;
+  }
+
   build() {
-    Row({ space: 6 }) {
-      Column()
-        .width(6)
-        .height(6)
-        .borderRadius(3)
-        .backgroundColor(memoryStatusDotColor(this.state, this.palette));
+    Row({ space: 5 }) {
       Text(this.labelText())
         .fontSize(scaledFont(11.5, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.ink2)
+        .fontColor(this.pillInk())
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .constraintSize({ maxWidth: 220 });
-      YuyuIcon({ icon: 'chevron-right', iconSize: 11, tint: this.palette.ink3 });
+      YuyuIcon({ icon: 'chevron-right', iconSize: 11, tint: this.pillInk() });
     }
     .padding({ left: 9, right: 8, top: 4, bottom: 4 })
     .borderRadius(999)
-    .backgroundColor(this.palette.card)
-    .border({ width: 0.5, color: this.palette.line })
+    .backgroundColor(this.pillTint())
     .alignItems(VerticalAlign.Center)
     .onClick((): void => this.onTap());
   }

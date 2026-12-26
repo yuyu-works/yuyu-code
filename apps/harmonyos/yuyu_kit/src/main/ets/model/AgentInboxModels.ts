@@ -7,8 +7,8 @@
 // zero Node/DOM globals).
 
 import type { BotRequest } from './BotModels';
-import { botDeliveryAwaitsAction, isBotDeliveryMerged } from './BotModelsV2';
 import type { BotDelivery } from './BotModelsV2';
+import { botDeliveryAwaitsChoice, botDeliveryHeldBack, botDeliveryIsUnfinished } from './BotModelsV2';
 
 export const AGENT_INBOX_FORMAT: number = 1;
 
@@ -1369,10 +1369,8 @@ export function botDeliveryPrNumber(delivery: BotDelivery | undefined): number |
  * Mirrors `isBotDeliveryPendingDecision` in Kettu desktop.
  */
 export function isBotDeliveryPendingDecision(delivery: BotDelivery | undefined): boolean {
-  if (delivery === undefined || delivery.empty === true) return false;
-  if (delivery.cleanedAt !== undefined || delivery.passedAt !== undefined || delivery.choice === 'discard') return false;
-  if (isBotDeliveryMerged(delivery)) return false;
-  return delivery.held === true || botDeliveryAwaitsAction(delivery);
+  if (delivery === undefined) return false;
+  return botDeliveryHeldBack(delivery) || botDeliveryAwaitsChoice(delivery) || botDeliveryIsUnfinished(delivery);
 }
 
 /**
@@ -1397,7 +1395,8 @@ export function selectPendingBotWorktreeDeliveries(
   for (let i = 0; i < requests.length; i++) {
     const req = requests[i];
     if (!isPendingBotWorktreeDelivery(req)) continue;
-    const reqHost = req.targetHostId || req.hostId;
+    const target = req.targetHostId ?? '';
+    const reqHost = target.length > 0 ? target : req.hostId;
     if (hostId !== undefined && hostId !== null && reqHost !== hostId) continue;
     out.push(req);
   }

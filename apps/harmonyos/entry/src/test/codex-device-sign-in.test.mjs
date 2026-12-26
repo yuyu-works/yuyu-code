@@ -18,7 +18,9 @@ import {
 import { parseRichAgentList, parseRichAgentStatus } from '../main/ets/state/HostAgentsProtocol.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
+import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
+import * as sends from '../main/ets/state/PendingSend.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { codexSignInSubtitle, codexSignInText } from '../main/ets/yuyu/YuyuCodexSignInText.ts';
 
@@ -490,10 +492,37 @@ test('CodexDeviceSignInController handles legacy host unsupported errors, failur
     assert.equal(sent.length, 1);
   }
 
+  // 5. Direct connection close (HostSessions.close -> host_restarted) also transitions to offline and wipes code
+  {
+    const { sent, hostSessions, transport } = createWireHarness();
+    const controller = new CodexDeviceSignInController('codex', transport, () => {}, () => 'attempt-close');
+    const run = controller.start(true, true);
+    hostSessions.receive({
+      type: 'event',
+      event: {
+        type: 'agents.signInLink',
+        agentId: 'codex',
+        signInId: 'attempt-close',
+        url: CODEX_DEVICE_PAGE,
+        deviceCode: 'CLOS-6666',
+      },
+    });
+    assert.equal(controller.snapshot().code, 'CLOS-6666');
+    hostSessions.close();
+    assert.equal(await run, false);
+    assert.equal(controller.snapshot().phase, 'offline');
+    assert.equal(controller.snapshot().errorCode, 'host_restarted');
+    assert.equal(controller.snapshot().code, null);
+    assert.equal(sent.length, 1);
+  }
+
   assert.deepEqual(classifyCodexSignInError('unknown_method'), { kind: 'unsupported', code: 'unknown_method' });
   assert.deepEqual(classifyCodexSignInError('forbidden'), { kind: 'unsupported', code: 'forbidden' });
   assert.deepEqual(classifyCodexSignInError('transport'), { kind: 'offline', code: 'transport' });
+  assert.deepEqual(classifyCodexSignInError('host_restarted'), { kind: 'offline', code: 'host_restarted' });
   assert.deepEqual(classifyCodexSignInError('', 'offline'), { kind: 'offline', code: 'offline' });
+  assert.deepEqual(classifyCodexSignInError('', 'host_restarted'), { kind: 'offline', code: 'host_restarted' });
+  assert.deepEqual(classifyCodexSignInError('', 'transport'), { kind: 'offline', code: 'transport' });
   assert.deepEqual(classifyCodexSignInError('agent_error', 'failed'), { kind: 'failed', code: 'agent_error' });
 });
 
@@ -541,6 +570,10 @@ function createAppStoreSignInHarness() {
 
   const deps = {
     ...kit,
+    ...drafts,
+    ...sends,
+    PreferencesDraftStorage: class { read() { return ''; } async write() {} },
+    currentHostStorageScope: () => 'official',
     HostCallError,
     HostSessions,
     normalizeLoadedDraft,
@@ -592,7 +625,7 @@ function createAppStoreSignInHarness() {
     'refreshHostAgents', 'refreshHostProjects', 'refreshHostModelProviders', 'syncRelayPrefer',
     'loadHostList', 'refreshTasks', 'refreshRoutines', 'refreshWorkflows', 'refreshBots',
     'refreshSshServers', 'refreshAgentInbox', 'refreshPendingDiscovery', 'refreshHostSettings',
-    'refreshStarState', 'reconcileHostUpdateOnConnect', 'refreshDevices',
+    'refreshHostRemoteStatus', 'refreshStarState', 'reconcileHostUpdateOnConnect', 'refreshDevices',
   ]) {
     store[method] = async () => {};
   }
@@ -718,4 +751,44 @@ test('AppStore cancelHostAgentSignIn clears pending agents.authenticate while re
     await retry;
     assert.equal(client.calls.size, 0);
   }
+});
+
+
+test('AppStore onDisconnect mid-flow classifies HostSessions.close host_restarted as offline and wipes code', async () => {
+  const { store, hostId, link, client, sent } = createAppStoreSignInHarness();
+  const controller = new CodexDeviceSignInController(
+    'codex',
+    {
+      authenticate: (agentId, methodId, signInId) => store.authenticateHostAgent(hostId, agentId, methodId, signInId),
+      cancelSignIn: (agentId, signInId) => store.cancelHostAgentSignIn(hostId, agentId, signInId),
+      subscribeSignInLink: (listener) => store.subscribeAgentSignInLink(hostId, listener),
+    },
+    () => {},
+    () => 'attempt-ondisconnect',
+  );
+
+  const run = controller.start(true, true);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].method, 'agents.authenticate');
+
+  client.receive({
+    type: 'event',
+    event: {
+      type: 'agents.signInLink',
+      agentId: 'codex',
+      signInId: 'attempt-ondisconnect',
+      url: CODEX_DEVICE_PAGE,
+      deviceCode: 'DISC-7777',
+    },
+  });
+  assert.equal(controller.snapshot().phase, 'waiting');
+  assert.equal(controller.snapshot().code, 'DISC-7777');
+
+  // Direct onDisconnect -> closeClient -> HostSessions.close() rejects with host_restarted.
+  link.callbacks.onDisconnect();
+  assert.equal(await run, false);
+  assert.equal(controller.snapshot().phase, 'offline');
+  assert.equal(controller.snapshot().errorCode, 'host_restarted');
+  assert.equal(controller.snapshot().code, null);
+  assert.equal(sent.length, 1);
 });

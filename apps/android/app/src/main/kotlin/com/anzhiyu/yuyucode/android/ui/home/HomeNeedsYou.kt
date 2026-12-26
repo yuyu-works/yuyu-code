@@ -40,7 +40,11 @@ import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.WorkflowSegmentedRing
+import com.anzhiyu.yuyucode.kit.model.BotHomeHostSnapshot
 import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost
+import com.anzhiyu.yuyucode.kit.model.resolveBotHomeHost
+import com.anzhiyu.yuyucode.kit.remote.ClosingReason
 import com.anzhiyu.yuyucode.kit.model.BotStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.Routine
@@ -63,6 +67,9 @@ internal data class HomeNeedsYouHostData(
     val isOnline: Boolean = true,
     val workAskedInChats: Set<String> = emptySet(),
     val botRequests: List<BotRequest> = emptyList(),
+    val pairedDeviceHostIds: Map<String, String> = emptyMap(),
+    val closingReason: ClosingReason? = null,
+    val wasRemoved: Boolean = false,
 )
 
 /** Render-ready item in Home's "Needs you" section (regular sessions, tasks, runs, and waiting Bots). */
@@ -91,6 +98,7 @@ internal data class HomeNeedsYouItem(
             val agentId: String,
             val isSubagent: Boolean,
             val bot: BotView? = null,
+            val botHomeHostId: String? = null,
         ) : Kind()
 
         @Immutable
@@ -139,17 +147,30 @@ internal object HomeNeedsYouAggregator {
         val seenSessions = HashSet<String>()
         val askedInChats = hosts.flatMapTo(HashSet()) { it.workAskedInChats }
 
+        val pairedHostIds = hosts.mapNotNullTo(HashSet()) { h ->
+            h.hostId.takeIf { isPairedBotHomeHost(h.closingReason, h.wasRemoved) }
+        }
         val botsByHostAndId = hosts.associate { host ->
             host.hostId to LazyListKeyUtils.deduplicateByKey(host.bots) { it.id }.associateBy { it.id }
         }
+        var cachedHomeHostSnapshots: List<BotHomeHostSnapshot>? = null
+        fun homeHostSnapshots(): List<BotHomeHostSnapshot> = cachedHomeHostSnapshots ?: hosts.mapNotNull { h ->
+            if (h.hostId !in pairedHostIds) return@mapNotNull null
+            BotHomeHostSnapshot(
+                hostId = h.hostId,
+                pairedDeviceHostIds = h.pairedDeviceHostIds,
+                botIds = h.bots.mapTo(HashSet()) { it.id },
+                botRequestIds = h.botRequests.mapTo(HashSet()) { it.id },
+                workBotRefs = h.sessions.mapNotNull { s -> s.bot?.takeIf { s.isBotWork } },
+            )
+        }.also { cachedHomeHostSnapshots = it }
 
         fun resolveBot(hostId: String, session: SessionSummary): Pair<String, BotView>? {
             val ref = session.bot
             if (ref != null) {
-                val homeId = ref.homeHostId ?: hostId
-                val matched = botsByHostAndId[homeId]?.get(ref.botId)
-                    ?: botsByHostAndId[hostId]?.get(ref.botId)
-                if (matched != null) return homeId to matched
+                val homeId = resolveBotHomeHost(hostId, ref) { homeHostSnapshots() }
+                val matched = if (homeId in pairedHostIds) botsByHostAndId[homeId]?.get(ref.botId) else null
+                return if (matched != null) homeId to matched else null
             }
             if (session.isBotMain) {
                 val matched = botsByHostAndId[hostId]?.values?.firstOrNull { bot ->
@@ -234,7 +255,7 @@ internal object HomeNeedsYouAggregator {
                 if (!seenSessions.add(sessionToken)) continue
                 val resolved = resolveBot(hostId, session)
                 val botId = session.bot?.botId ?: resolved?.second?.id
-                if (botId != null) {
+                if (botId != null && resolved?.first == hostId) {
                     waitingWorkCountByBot[botId] = (waitingWorkCountByBot[botId] ?: 0) + 1
                 }
                 val key = LazyListKeyUtils.scopedKey("home_needs_botwork_$hostId", session.id)
@@ -261,6 +282,7 @@ internal object HomeNeedsYouAggregator {
                             agentId = session.agentId,
                             isSubagent = false,
                             bot = resolved?.second,
+                            botHomeHostId = resolved?.first,
                         ),
                         destination = destination,
                     ),
@@ -279,7 +301,9 @@ internal object HomeNeedsYouAggregator {
                 val sessionToken = "$hostId/${session.id}"
                 if (!seenSessions.add(sessionToken)) continue
 
-                val botHomeHostId = resolved?.first ?: session.bot?.homeHostId ?: hostId
+                val botHomeHostId = resolved?.first
+                    ?: session.bot?.let { resolveBotHomeHost(hostId, it) { homeHostSnapshots() } }
+                    ?: hostId
                 val botId = matchedBot?.id ?: session.bot?.botId
                 if (botId != null) {
                     coveredBotMainIds.add(botId)
@@ -296,7 +320,7 @@ internal object HomeNeedsYouAggregator {
                 val chatId = matchedBot?.chatForSessionId(session.id)?.id
                     ?: matchedBot?.defaultChat?.id
                     ?: "main"
-                val destination = if (botId != null) {
+                val destination = if (botId != null && botHomeHostId in pairedHostIds) {
                     AppRoute.BotChat(hostId = botHomeHostId, botId = botId, chatId = chatId)
                 } else {
                     AppRoute.Session(SessionRef(hostId, session.id))
@@ -508,12 +532,15 @@ private fun HomeNeedsYouRow(
             }
             is HomeNeedsYouItem.Kind.Session -> {
                 if (kind.bot != null) {
+                    val botHost = kind.botHomeHostId?.let { hid ->
+                        if (hid == host?.id) host else host?.app?.hostById(hid)
+                    } ?: host
                     BotAvatarView(
                         avatar = kind.bot.avatar,
                         name = kind.bot.name,
                         size = 36.dp,
                         botId = kind.bot.id,
-                        host = host,
+                        host = botHost,
                         isPrivate = kind.bot.isPrivate,
                     )
                 } else {

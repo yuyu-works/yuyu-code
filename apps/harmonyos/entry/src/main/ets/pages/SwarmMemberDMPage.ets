@@ -20,6 +20,7 @@ import type { WorkbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { MarkdownText } from '../components/MarkdownText';
 import { TurnDots } from '../components/TurnDots';
+import { BackArrow } from '../components/BackStep';
 
 interface SentDmEntry {
   id: string;
@@ -113,25 +114,31 @@ export struct SwarmMemberDMPage {
     this.sending = true;
     this.draft = '';
     try {
-      await this.store.requestHost(
-        this.hostId,
-        'sessions.prompt',
-        buildSwarmDirectMessageParams(rawMemberSid, text),
-      );
-      const now = new Date();
-      const h = now.getHours();
-      const m = now.getMinutes();
-      this.sentMessages = this.sentMessages.concat([{
-        id: `${Date.now()}:${this.sentMessages.length}`,
-        text,
-        time: `${h < 10 ? '0' : ''}${h}:${m < 10 ? '0' : ''}${m}`,
-      }]);
+      await this.store.sendOnce(this.hostId, 'direct', rawMemberSid, [text], async (requestId: string): Promise<void> => {
+        await this.store.requestHost(
+          this.hostId, 'sessions.prompt', buildSwarmDirectMessageParams(rawMemberSid, text, requestId));
+      }, (): void => {
+        this.showSent(text);
+        if (this.draft === text) this.draft = '';
+      });
+      this.showSent(text);
     } catch (err) {
       this.draft = text;
-      this.store.showToast(err instanceof Error ? err.message : String(err));
+      this.store.showToast(this.store.sendFailureWords(this.hostId, err as Error, this.language));
     } finally {
       this.sending = false;
     }
+  }
+
+  private showSent(text: string): void {
+    const now = new Date();
+    const h = now.getHours();
+    const m = now.getMinutes();
+    this.sentMessages = this.sentMessages.concat([{
+      id: `${Date.now()}:${this.sentMessages.length}`,
+      text,
+      time: `${h < 10 ? '0' : ''}${h}:${m < 10 ? '0' : ''}${m}`,
+    }]);
   }
 
   private memberMenu(): MenuElement[] {
@@ -161,7 +168,7 @@ export struct SwarmMemberDMPage {
     Column({ space: 0 }) {
       // Top navigation bar
       Row({ space: 10 }) {
-        Row() { YuyuIcon({ icon: 'back', iconSize: 17, tint: this.palette.ink }); }
+        Row() { BackArrow({ iconSize: 17, tint: this.palette.ink, onBack: (): void => this.onBack() }); }
           .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
           .justifyContent(FlexAlign.Center)
           .onClick((): void => this.onBack());
@@ -308,6 +315,7 @@ export struct SwarmMemberDMPage {
         .width('100%')
         .padding(14);
       }
+      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%')
       .backgroundColor(this.palette.desk);

@@ -59,7 +59,7 @@ public struct ShareChoices: Codable, Hashable, Sendable {
     }
   }
 
-  /// A Bot destination offered in the iOS Share Extension when its host supports `personal-agent-v1`.
+  /// A Bot destination offered in the iOS Share Extension.
   public struct Bot: Codable, Hashable, Sendable, Identifiable {
     public var hostId: String
     public var id: String
@@ -70,6 +70,12 @@ public struct ShareChoices: Codable, Hashable, Sendable {
     public var isPersonal: Bool
     public var offline: Bool
     public var hostName: String
+
+    /// The Bot's id on its host (alias for `id`).
+    public var botId: String { id }
+
+    /// The key its rendered face is kept under in `BotFaces`.
+    public var faceKey: String { BotCard.key(hostId: hostId, botId: id) }
 
     /// Unique key across multiple paired hosts.
     public var selectionKey: String { "\(hostId):\(id)" }
@@ -96,6 +102,10 @@ public struct ShareChoices: Codable, Hashable, Sendable {
       self.hostName = hostName
     }
 
+    public init(hostId: String, botId: String, name: String) {
+      self.init(hostId: hostId, id: botId, name: name)
+    }
+
     public init(hostId: String, hostName: String, bot: BotView, isPersonal: Bool, offline: Bool) {
       self.init(
         hostId: hostId,
@@ -110,10 +120,18 @@ public struct ShareChoices: Codable, Hashable, Sendable {
       )
     }
 
+    private enum CodingKeys: String, CodingKey {
+      case hostId, id, botId, name, handle, description, avatar, isPersonal, offline, hostName
+    }
+
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: CodingKeys.self)
       hostId = try c.decode(String.self, forKey: .hostId)
-      id = try c.decode(String.self, forKey: .id)
+      if let rawId = try c.decodeIfPresent(String.self, forKey: .id) {
+        id = rawId
+      } else {
+        id = try c.decode(String.self, forKey: .botId)
+      }
       name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
       handle = try c.decodeIfPresent(String.self, forKey: .handle) ?? ""
       description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
@@ -122,12 +140,25 @@ public struct ShareChoices: Codable, Hashable, Sendable {
       offline = try c.decodeIfPresent(Bool.self, forKey: .offline) ?? false
       hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? ""
     }
+
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: CodingKeys.self)
+      try c.encode(hostId, forKey: .hostId)
+      try c.encode(id, forKey: .id)
+      try c.encode(name, forKey: .name)
+      try c.encode(handle, forKey: .handle)
+      try c.encode(description, forKey: .description)
+      try c.encode(avatar, forKey: .avatar)
+      try c.encode(isPersonal, forKey: .isPersonal)
+      try c.encode(offline, forKey: .offline)
+      try c.encode(hostName, forKey: .hostName)
+    }
   }
 
   public var hosts: [Host]
   /// The latest updated first, at most `recent` of them.
   public var sessions: [Session]
-  /// Bots available as share targets on hosts advertising `personal-agent-v1`; nil when none or
+  /// Bots available as share targets (Personal Agent first, then latest used); nil when none or
   /// in files written by older app versions.
   public var bots: [Bot]?
   /// Signed-in account ID when these choices were written; nil when signed out or legacy.

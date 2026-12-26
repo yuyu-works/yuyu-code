@@ -6,6 +6,7 @@
 //   `cancelled` 取消整个 Turn，使模型得以继续自然作答。
 
 import os from 'node:os'
+import { fileURLToPath } from 'node:url'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { Platform } from '@shared/platform'
 import {
@@ -14,6 +15,7 @@ import {
   normalizePath,
   type AgyAskRule,
 } from './agy-auto-policy'
+import { TOOL_PATH_INPUT_KEYS } from '../tool-path-fields'
 import { agyMcpOrigin } from './agy-tools'
 
 /** 兼容 ACP v1 与 v2 的权限请求工具调用最小视图。 */
@@ -94,21 +96,6 @@ const CLOUD_METADATA_HOSTS = new Set([
   '100.100.100.200',
 ])
 
-/** 文件类工具常见路径参数键。 */
-const PATH_INPUT_KEYS = [
-  'Path',
-  'TargetFile',
-  'AbsolutePath',
-  'DirectoryPath',
-  'SearchPath',
-  'SearchDirectory',
-  'path',
-  'file_path',
-  'filePath',
-  'directory',
-  'dir',
-] as const
-
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -168,12 +155,13 @@ function extractPaths(
     if (typeof loc.path === 'string' && loc.path.trim() !== '') paths.add(loc.path)
   }
   if (input) {
-    for (const key of PATH_INPUT_KEYS) {
+    for (const key of TOOL_PATH_INPUT_KEYS) {
       const value = input[key]
       if (typeof value === 'string' && value.trim() !== '') paths.add(value)
     }
-    if (Array.isArray(input.paths)) {
-      for (const item of input.paths) {
+    for (const list of [input.paths, input.files]) {
+      if (!Array.isArray(list)) continue
+      for (const item of list) {
         if (typeof item === 'string' && item.trim() !== '') paths.add(item)
       }
     }
@@ -293,6 +281,14 @@ export function isSafeHiddenReadOnlyTool(
   const platform = ctx.platform ?? (process.platform as Platform)
   const home = ctx.homeDir ?? os.homedir()
   const paths = extractPaths(toolCall, input)
+  for (const value of [...paths]) {
+    if (!/^file:/i.test(value.trim())) continue
+    try {
+      paths.push(fileURLToPath(value.trim(), { windows: platform === 'win32' }))
+    } catch {
+      return false
+    }
+  }
   for (const p of paths) {
     const canonical = canonicalizePathSync(p, ctx.cwd, platform, home)
     if (canonical === null) return false

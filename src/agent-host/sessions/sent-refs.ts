@@ -13,25 +13,27 @@ export interface LiveMessages {
   setAside: unknown
   /** A replay is rebuilding the thread, failed partway, or brought nothing. */
   replaying: boolean
-  partial: boolean
-  emptyReplay: boolean
+  partial?: boolean
+  emptyReplay?: boolean
   /** Over zero when only the store holds the whole thread. */
-  windowFrom: number
+  windowFrom?: number
   pendingInterSession: unknown
   /** Messages on their way to the agent, or that did not get there. */
   first: unknown
-  heldFirst: unknown
+  heldFirst?: unknown
   turn: { content: unknown; written: unknown } | null
-  failure: unknown
+  failure?: unknown
 }
 
 export interface SentRefsHost {
   /** How the session list and the returned messages were read, as `listStatus` tells. */
-  status: LoadStatus
+  status?: LoadStatus
+  /** How the session list and the returned messages were read. */
+  statuses?: readonly LoadStatus[]
   records: ReadonlyMap<string, SessionRecord>
   live: ReadonlyMap<string, LiveMessages>
   /** Other messages kept in memory. */
-  kept: readonly unknown[]
+  kept: Iterable<unknown>
 }
 
 /** Bytes in base64, which hold no path. */
@@ -56,7 +58,7 @@ function sentNothing(record: SessionRecord): boolean {
 }
 
 const holdsWhole = (live: LiveMessages | undefined): boolean =>
-  !!live && !live.replaying && !live.partial && !live.emptyReplay && live.windowFrom === 0
+  !!live && !live.replaying && !live.partial && !live.emptyReplay && (live.windowFrom ?? 0) === 0
 
 /** How the lists were read: `sessions`, unless what was returned to a composer cannot be read. */
 export function listStatus(sessions: LoadStatus, returned: LoadStatus): LoadStatus {
@@ -90,6 +92,8 @@ export function sessionSentRefs(host: SentRefsHost): SessionSentRefs {
       hashes,
     )
   }
-  addFrom(host.kept, hashes)
-  return { status: host.status, hashes, stored }
+  for (const message of host.kept) addFrom(message, hashes)
+  const statuses = host.statuses ?? (host.status !== undefined ? [host.status] : [])
+  const lost = statuses.find((status) => status === 'corrupt' || status === 'newer')
+  return { status: lost ?? statuses[0] ?? 'corrupt', hashes, stored }
 }

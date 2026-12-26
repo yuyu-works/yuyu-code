@@ -1,5 +1,6 @@
 import Foundation
 import YuyuKit
+import Synchronization
 import UIKit
 
 /// Executes a host RPC for interactive Live Activity and notification actions without waiting for
@@ -71,6 +72,35 @@ enum BackgroundResponder {
     return try await withTimeout(timeout) {
       try await operation(client, channel)
     }
+  }
+
+  /// `withHostClient` for a message, whose `operation` takes the id it goes with. Running out of
+  /// time throws `TimedOut` while the host was not reached, so nothing went out, and the host's
+  /// `timeout` once the message was on its way, when it may have arrived.
+  @MainActor
+  static func sendMessage<T: Sendable>(
+    signingHostId: String, app: AppModel?, timeout: Duration, to scope: String,
+    operation: @escaping @Sendable (HostClient, _ requestId: String) async throws -> T
+  ) async throws -> T {
+    let requestId = UUID().uuidString.lowercased()
+    let went = WentOut()
+    do {
+      return try await withHostClient(signingHostId: signingHostId, app: app, timeout: timeout) { client, _ in
+        // Any answer, a refusal too, says the host is reached.
+        _ = try? await client.checkSend(requestId, to: scope)
+        try Task.checkCancellation()
+        went.mark()
+        return try await operation(client, requestId)
+      }
+    } catch is TimedOut where went.isMarked {
+      throw HostRequestError(code: "timeout", message: "")
+    }
+  }
+
+  private nonisolated final class WentOut: Sendable {
+    private let value = Mutex(false)
+    var isMarked: Bool { value.withLock { $0 } }
+    func mark() { value.withLock { $0 = true } }
   }
 
   /// Builds a lightweight standalone `RemoteChannel` for cold background intent execution.

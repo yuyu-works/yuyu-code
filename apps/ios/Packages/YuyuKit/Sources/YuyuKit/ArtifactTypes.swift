@@ -150,6 +150,14 @@ public struct ArtifactContent: Codable, Hashable, Sendable {
 
   /// A canvas document is its entry, whatever its page count.
   public var isCanvasDocument: Bool { files.contains { $0.path == ArtifactPaths.canvas } }
+
+  /// Whether this app has no way to show the version: it is of a type, or a format of one, the app
+  /// has no viewer for. A host names no type to an app older than the type, so a version without
+  /// one is a page only when it holds an entry page.
+  public var isUnknown: Bool {
+    if let type { return ArtifactTypeName(rawValue: type.name)?.format != type.format }
+    return !isCanvasDocument && !has(ArtifactPaths.entry)
+  }
 }
 
 /// A file of a version: its path, its size in bytes and the type it is served with.

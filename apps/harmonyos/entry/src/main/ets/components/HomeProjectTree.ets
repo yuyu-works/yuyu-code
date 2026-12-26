@@ -13,6 +13,7 @@ import { HostIcon } from './HostIcon';
 import { YuyuIcon } from './YuyuIcon';
 import { ProjectIconMark } from './ProjectIconMark';
 import { SwarmSidebarMemberRows } from './SwarmMarks';
+import { BackgroundWait } from './BackgroundWait';
 import { TaskRing } from './TaskRing';
 import { TurnDots } from './TurnDots';
 
@@ -293,16 +294,14 @@ export struct HomeTreeProjectRow {
             .maxLines(1);
         } else if (!this.expanded) {
           if (this.collapsedWaitingCount() > 0 && this.collapsedRunningCount() > 0) {
-            Row({ space: 4 }) {
-              Column()
-                .width(7)
-                .height(7)
-                .borderRadius(3.5)
-                .backgroundColor(this.palette.attDot);
-              Text(String(this.collapsedWaitingCount()))
-                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+            Row({ space: 5 }) {
+              Text(this.strings.homeWaitingCount.replace('{n}', String(this.collapsedWaitingCount())))
+                .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.att)
+                .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+                .backgroundColor(this.palette.attTint)
+                .borderRadius(999)
                 .maxLines(1);
               Text('·')
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
@@ -322,19 +321,14 @@ export struct HomeTreeProjectRow {
             }
             .alignItems(VerticalAlign.Center);
           } else if (this.collapsedWaitingCount() > 0) {
-            Row({ space: 4 }) {
-              Column()
-                .width(7)
-                .height(7)
-                .borderRadius(3.5)
-                .backgroundColor(this.palette.attDot);
-              Text(String(this.collapsedWaitingCount()))
-                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.att)
-                .maxLines(1);
-            }
-            .alignItems(VerticalAlign.Center);
+            Text(this.strings.homeWaitingCount.replace('{n}', String(this.collapsedWaitingCount())))
+              .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.att)
+              .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+              .backgroundColor(this.palette.attTint)
+              .borderRadius(999)
+              .maxLines(1);
           } else if (this.collapsedRunningCount() > 0) {
             Row({ space: 4 }) {
               TurnDots({
@@ -351,18 +345,14 @@ export struct HomeTreeProjectRow {
             }
             .alignItems(VerticalAlign.Center);
           } else if (this.item.hasUnread) {
-            Row({ space: 5 }) {
-              Column()
-                .width(6.5)
-                .height(6.5)
-                .borderRadius(3.25)
-                .backgroundColor(this.palette.control);
-              Text(String(this.item.nodes.length))
-                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                .fontColor(this.palette.faint)
-                .maxLines(1);
-            }
-            .alignItems(VerticalAlign.Center);
+            Text(String(this.item.nodes.length))
+              .fontSize(scaledFont(12, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.control)
+              .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+              .backgroundColor(this.palette.controlTint)
+              .borderRadius(999)
+              .maxLines(1);
           } else {
             Text(String(this.item.nodes.length))
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
@@ -603,19 +593,11 @@ export struct HomeTreeSessionRow {
         }
 
         if (this.node.needsYou) {
-          Row({ space: 4 }) {
-            Column()
-              .width(7)
-              .height(7)
-              .borderRadius(3.5)
-              .backgroundColor(this.palette.attDot);
-            Text(this.strings.homeTreeWaiting)
-              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.att)
-              .maxLines(1);
-          }
-          .alignItems(VerticalAlign.Center);
+          Text(this.strings.homeTreeWaiting)
+            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.att)
+            .maxLines(1);
         } else if (this.isRunning()) {
           if (this.hasPlanProgress()) {
             Row({ space: 3.5 }) {
@@ -651,6 +633,20 @@ export struct HomeTreeSessionRow {
               .maxLines(1);
           }
           .alignItems(VerticalAlign.Center);
+        } else if (this.node.session?.phase === 'background') {
+          BackgroundWait({
+            palette: this.palette,
+            language: this.lang(),
+            textSize: scaledFont(12.5, this.store.textSizeIndex),
+            brief: true,
+          });
+          if (this.isUnread()) {
+            Column()
+              .width(6.5)
+              .height(6.5)
+              .borderRadius(3.25)
+              .backgroundColor(this.palette.control);
+          }
         } else if (this.isUnread()) {
           Row({ space: 5 }) {
             Column()

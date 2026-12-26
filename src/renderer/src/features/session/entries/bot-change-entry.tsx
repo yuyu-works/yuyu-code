@@ -3,6 +3,7 @@
 // what it changes, and a delete keeps the work sessions the Bot opened in projects.
 
 import { KETTU_SERVER } from '@shared/mcp-call'
+import { botToolKey, partsOf, toolKeys } from '@shared/yuyu/shown-parts'
 import { builtinToolTitle } from '@shared/yuyu/tool-labels'
 import { currentLocale } from '@renderer/lib/i18n'
 import { Fragment, memo, useEffect, useRef, useState, type ReactNode } from 'react'
@@ -21,10 +22,16 @@ import { Trans } from '@renderer/components/trans'
 import {
   BOT_NAME_CHARS,
   DEFAULT_BOT_LIMITS,
+  botAvatarPreset,
   botProjectBasename,
+  normalizeBotProjectPath,
+  type BotAvatar as BotAvatarSpec,
   type BotGrant,
   type BotLimits,
 } from '@shared/bots'
+import { formatModelAndEffortLabels } from '@shared/model-choice-label'
+import { markHidden } from '@shared/hidden-text'
+import { botToolTitle, findBotTool, mayUninstallBotTool, type BotToolItem } from '@shared/bot-tools'
 import type { BotChangeEntry as Entry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { PermissionRequest } from '@renderer/components/affect/permission-request'
@@ -32,24 +39,25 @@ import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { emitAppEvent } from '@renderer/app/events'
+import { sameAvatar } from '@renderer/features/bots/avatar-picks'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { host } from '@renderer/lib/host'
+import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
+import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
+import { scopeOfHost } from '@renderer/stores/host-scope'
 import { useHostsStore, useResolveHostLabel } from '@renderer/stores/hosts'
+import { useProjectsStore } from '@renderer/stores/projects'
+import { refreshSshVault, useHostSshState, useSshServerName } from '@renderer/stores/ssh-vault'
 import { openBot, openBotEditor } from '@renderer/stores/view'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { useSessionHost } from './session-host'
 import { useAnswering } from './use-answering'
-
-function formatEffort(effort: string | null): string | null {
-  if (!effort) return null
-  const trimmed = effort.trim()
-  if (!trimmed) return null
-  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1)
-}
 
 export const BotChangeEntry = memo(function BotChangeEntry({
   sessionId,
@@ -81,24 +89,45 @@ function BotChangeCard({
   agentName: string
   className?: string
 }) {
+  const effortName = useLevelName()
   const { t } = useTranslation(['bots', 'session'])
   const { answering, error, away, send } = useAnswering(sessionId)
   const { hostId, name: sessionHostName } = useSessionHost(sessionId)
+  const optionsByAgent = useAgentOptionsStore((s) => optionsOn(s, hostId))
+  const { providers } = useHostModelProviders(hostId)
+  const { useSettingsStore } = scopeOfHost(hostId)
+  const library = useSettingsStore((s) => s.settings.marketplace)
   const selfName = useHostsStore((s) => s.status?.self.name?.trim() || null)
+  const selfHostId = useHostsStore((s) => s.status?.self.hostId ?? null)
   const resolveHostName = useResolveHostLabel(hostId)
+  const resolveSshName = useSshServerName(hostId)
+  const { loaded: sshLoaded, loading: sshLoading } = useHostSshState(hostId)
+  const projects = useProjectsStore((s) => s.projects)
   const proposerBot = useBotsStore((s) =>
     entry.proposer?.botId ? s.byId[entry.proposer.botId] : undefined,
   )
   const card = useRef<HTMLDivElement>(null)
   const [doing, setDoing] = useState(false)
 
+  const hasSshGrant =
+    entry.action !== 'delete' &&
+    ((entry.bot.grants?.some((grant) => grant.kind === 'ssh') ?? false) ||
+      (entry.before?.grants?.some((grant) => grant.kind === 'ssh') ?? false))
+
   useEffect(() => {
     revealWaiting(card.current)
   }, [])
 
+  useEffect(() => {
+    if (hasSshGrant && !sshLoaded && !sshLoading) {
+      void refreshSshVault(scopeOfHost(hostId))
+    }
+  }, [hasSshGrant, hostId, sshLoaded, sshLoading])
+
   const answer = async (decision: 'confirm' | 'decline') => {
     if (away || answering !== null || doing) return
     const focused = containsActiveElement(card.current)
+    const shown = decision === 'confirm' ? partsOf(entry) : []
     const sent = await send(decision, () =>
       host('bots.answerChange', {
         sessionId,
@@ -106,6 +135,7 @@ function BotChangeCard({
         decision,
         // The work sessions a deleted Bot opened in projects stay with the user.
         ...(entry.action === 'delete' ? { keepSessions: true } : {}),
+        ...(shown.length > 0 ? { shown } : {}),
       }),
     )
     if (sent && decision === 'confirm') setDoing(true)
@@ -118,14 +148,70 @@ function BotChangeCard({
   const confirmLabel = t(`bots:changeCard.confirm_${entry.action}`)
   // A Bot's chat or work session asks as the Bot, any other session as its agent.
   const proposerName = proposerBot?.name ?? entry.proposer?.botName ?? asker
-  const homeHostLabel = sessionHostName ?? selfName ?? t('bots:thisComputer')
+  const homeHostLabel =
+    hostId !== null
+      ? (sessionHostName ?? hostId)
+      : (sessionHostName ?? selfName ?? t('bots:thisComputer'))
   const limits = entry.bot.limits ?? DEFAULT_BOT_LIMITS
-  const agentLabel = (fields: Entry['bot']): string =>
-    [agentName(fields.agentId, hostId), fields.model, formatEffort(fields.effort)]
+  const agentLabel = (fields: Entry['bot']): string => {
+    const labels = formatModelAndEffortLabels({
+      agentId: fields.agentId,
+      model: fields.model,
+      effort: fields.effort,
+      options: optionsByAgent[fields.agentId],
+      providers,
+    })
+    return [
+      agentName(fields.agentId, hostId),
+      labels.model,
+      fields.effort && effortName(fields.effort, labels.effort),
+    ]
       .filter(Boolean)
       .join(' · ')
-  const grantLabel = (grant: BotGrant): string =>
-    `${grantName(grant, homeHostLabel, resolveHostName)} · ${levelName(grant, t)}`
+  }
+  const resolveGrantHost = (grantHostId: string | null): string => {
+    if (grantHostId === null) return resolveHostName(null, homeHostLabel)
+    if (selfHostId && grantHostId === selfHostId && selfName) return selfName
+    return resolveHostName(grantHostId, '') || grantHostId
+  }
+
+  const resolveProjectDisplayName = (
+    grant: Extract<BotGrant, { kind: 'project' | 'folder' }>,
+  ): string => {
+    const targetHostId =
+      grant.hostId === null
+        ? hostId
+        : selfHostId && grant.hostId === selfHostId
+          ? null
+          : grant.hostId
+    const exactKey = onHost(targetHostId, grant.path)
+    const direct = projects.find((p) => p.path === exactKey)
+    if (direct?.name?.trim()) return direct.name.trim()
+    const platform = grant.path.includes('\\') ? 'win32' : 'linux'
+    const want = normalizeBotProjectPath(grant.path, platform)
+    const normalized = projects.find(
+      (p) =>
+        hostOfPath(p.path) === targetHostId &&
+        normalizeBotProjectPath(hostPath(p.path), platform) === want,
+    )
+    if (normalized?.name?.trim()) return normalized.name.trim()
+    return botProjectBasename(grant.path, platform)
+  }
+
+  const grantTarget = (grant: BotGrant): ReactNode => {
+    const info = resolveGrantDisplay(grant, {
+      resolveGrantHost,
+      resolveProjectDisplayName,
+      resolveSshName,
+    })
+    return (
+      <span className="kbh-grant__target">
+        <span className="kbh-grant__name">{info.name}</span>
+        {info.path && <span className="kbh-grant__path">{info.path}</span>}
+        {info.host && <span className="kbh-grant__host">{info.host}</span>}
+      </span>
+    )
+  }
   const limitsLabel = (value: BotLimits): string => {
     const parts: string[] = []
     if (value.maxConcurrent !== null) {
@@ -159,6 +245,7 @@ function BotChangeCard({
         effort: entry.bot.effort,
         grants: proposedGrants,
         limits,
+        description: entry.bot.description,
         roleMarkdown: entry.bot.roleMarkdown ?? '',
         createdBy: entry.proposer?.createdBy,
         proposal: { sessionId, entryId: entry.id, hostId },
@@ -215,6 +302,19 @@ function BotChangeCard({
         diff(orNone(before.description), orNone(after.description)),
       )
     }
+    if (!sameAvatar(before.avatar, after.avatar)) {
+      const avatarItem = (avatar: BotAvatarSpec, name: string) => (
+        <span className="inline-flex items-center gap-1.5">
+          <BotAvatar avatar={avatar} name={name} botId={entry.botId ?? undefined} size={18} />
+          {avatarLabel(avatar, t)}
+        </span>
+      )
+      row(
+        'avatar',
+        t('bots:changeCard.fieldAvatar'),
+        diff(avatarItem(before.avatar, before.name), avatarItem(after.avatar, after.name)),
+      )
+    }
     if (agentLabel(before) !== agentLabel(after)) {
       row(
         'agent',
@@ -237,14 +337,26 @@ function BotChangeCard({
           {grants.map((change) => (
             <span key={change.key}>
               {change.kind === 'added' ? (
-                <ins>{t('bots:changeCard.grantAdded', { grant: grantLabel(change.grant) })}</ins>
+                <ins className="kbh-grant-row">
+                  <span aria-hidden className="kbh-grant__sign">
+                    +
+                  </span>
+                  {grantTarget(change.grant)}
+                  <GrantLevelTag grant={change.grant} t={t} />
+                </ins>
               ) : change.kind === 'removed' ? (
-                <del>{grantLabel(change.grant)}</del>
+                <del className="kbh-grant-row">
+                  {grantTarget(change.grant)}
+                  <GrantLevelTag grant={change.grant} t={t} />
+                </del>
               ) : (
-                <>
-                  {grantName(change.grant, homeHostLabel, resolveHostName)} ·{' '}
-                  {diff(levelName(change.from, t), levelName(change.grant, t))}
-                </>
+                <span className="kbh-grant-row">
+                  {grantTarget(change.grant)}
+                  {diff(
+                    <GrantLevelTag grant={change.from} t={t} />,
+                    <GrantLevelTag grant={change.grant} t={t} />,
+                  )}
+                </span>
               )}
             </span>
           ))}
@@ -257,6 +369,19 @@ function BotChangeCard({
         'limits',
         t('bots:changeCard.fieldLimits'),
         diff(limitsLabel(beforeLimits), limitsLabel(limits)),
+      )
+    }
+    const beforeInactivity = beforeLimits.inactivityLimitMinutes ?? null
+    const afterInactivity = limits.inactivityLimitMinutes ?? null
+    if (beforeInactivity !== afterInactivity) {
+      const inactivityLabel = (minutes: number | null) =>
+        minutes !== null
+          ? t('bots:changeCard.limitInactivity', { count: minutes })
+          : t('bots:changeCard.limitsUnlimited')
+      row(
+        'inactivityLimit',
+        t('bots:changeCard.fieldInactivityLimit'),
+        diff(inactivityLabel(beforeInactivity), inactivityLabel(afterInactivity)),
       )
     }
     if (
@@ -274,6 +399,57 @@ function BotChangeCard({
             ? t('bots:changeCard.showWorkInProjectsOn')
             : t('bots:changeCard.showWorkInProjectsOff'),
         ),
+      )
+    }
+    const [had, has] = [new Set(toolKeys(before.ownTools)), new Set(toolKeys(after.ownTools))]
+    const added = (after.ownTools ?? []).filter((item) => !had.has(botToolKey(item)))
+    const gone = (before.ownTools ?? []).filter((item) => !has.has(botToolKey(item)))
+    const toolLine = (item: BotToolItem, counterpart: readonly BotToolItem[]) => {
+      const title = botToolTitle(item)
+      const source = t(`bots:tools.card.source.${item.source}`)
+      const nameChanged = counterpart.some(
+        (other) => other.kind === item.kind && other.id === item.id && other.name !== item.name,
+      )
+      const label =
+        nameChanged && item.title && item.title !== item.name ? `${title} (${item.name})` : title
+      return `${label} · ${source}`
+    }
+    if (added.length + gone.length > 0) {
+      row(
+        'tools',
+        t('bots:tools.card.field'),
+        <span className="kbh-facts__lines">
+          {added.map((item) => (
+            <span key={`+${botToolKey(item)}`}>
+              <ins>{toolLine(item, gone)}</ins>
+            </span>
+          ))}
+          {gone.map((item) => {
+            const kept =
+              item.kind === 'skill'
+                ? findBotTool(item, library.skills)
+                : findBotTool(item, library.mcp)
+            return (
+              <span key={`-${botToolKey(item)}`}>
+                <del>{toolLine(item, added)}</del>
+                {mayUninstallBotTool(item, { kept }) && (
+                  <span className="text-tertiary">{t('bots:tools.card.uninstallNote')}</span>
+                )}
+              </span>
+            )
+          })}
+        </span>,
+      )
+    }
+    const usedInstalled = before.installedTools !== false
+    const usesInstalled = after.installedTools !== false
+    if (usedInstalled !== usesInstalled) {
+      const words = (on: boolean) =>
+        on ? t('bots:tools.card.installedOn') : t('bots:tools.card.installedOff')
+      row(
+        'installedTools',
+        t('bots:tools.card.installed'),
+        diff(words(usedInstalled), words(usesInstalled)),
       )
     }
     if ((before.roleMarkdown ?? '') !== (after.roleMarkdown ?? '')) {
@@ -381,7 +557,8 @@ function BotChangeCard({
                 <div className="kbh-nb__who">
                   <div className="kbh-nb__name">{entry.bot.name}</div>
                   <div className="kbh-nb__handle">
-                    @{entry.bot.handle} · {t('bots:changeCard.livesOn', { host: homeHostLabel })}
+                    @{entry.bot.handle} ·{' '}
+                    {t('bots:changeCard.livesOn', { host: markHidden(homeHostLabel) })}
                   </div>
                 </div>
               </div>
@@ -399,13 +576,14 @@ function BotChangeCard({
                     ) : (
                       <span className="kbh-facts__lines">
                         {proposedGrants.map((grant, idx) => (
-                          <span key={idx}>
+                          <span key={idx} className="kbh-grant-row">
                             {Boolean(entry.proposer?.botId) && widerGrantIndices.has(idx) && (
                               <span className="kbh-wider">
                                 {t('bots:changeCard.proposerLacks', { name: proposerName })}
                               </span>
                             )}
-                            {grantLabel(grant)}
+                            {grantTarget(grant)}
+                            <GrantLevelTag grant={grant} t={t} />
                           </span>
                         ))}
                       </span>
@@ -415,6 +593,24 @@ function BotChangeCard({
                   <dd>
                     <span className="text-tertiary">{t('bots:changeCard.noneYet')}</span>
                   </dd>
+                  {(entry.bot.ownTools?.length ?? 0) > 0 && (
+                    <>
+                      <dt>{t('bots:tools.card.field')}</dt>
+                      <dd>
+                        <span className="kbh-facts__lines">
+                          {entry.bot.ownTools!.map((item) => (
+                            <span key={`${item.kind}:${item.id}`}>{botToolTitle(item)}</span>
+                          ))}
+                        </span>
+                      </dd>
+                    </>
+                  )}
+                  {entry.bot.installedTools === false && (
+                    <>
+                      <dt>{t('bots:tools.card.installed')}</dt>
+                      <dd>{t('bots:tools.card.installedOff')}</dd>
+                    </>
+                  )}
                   {entry.bot.roleMarkdown ? role(entry.bot.roleMarkdown) : null}
                 </dl>
               ) : isDelete ? (
@@ -437,18 +633,74 @@ function BotChangeCard({
 
 type T = TFunction<['bots', 'session']>
 
-function grantName(
+function avatarLabel(avatar: BotAvatarSpec, t: T): string {
+  switch (avatar.kind) {
+    case 'preset': {
+      const preset = botAvatarPreset(avatar.preset) ?? 'fox'
+      return `${t(`bots:avatar.shortPresets.${preset}`)} · ${t(`bots:avatar.palettes.${avatar.palette}`)}`
+    }
+    case 'monogram':
+      return `${avatar.text} · ${t(`bots:avatar.palettes.${avatar.palette}`)}`
+    case 'image':
+      return avatar.file
+    case 'pack':
+      return avatar.palette
+        ? `${avatar.avatarId} · ${t(`bots:avatar.palettes.${avatar.palette}`)}`
+        : avatar.avatarId
+  }
+}
+
+function resolveGrantDisplay(
   grant: BotGrant,
-  homeHost: string,
-  resolveHostName: (hostId: string | null | undefined, fallback?: string | null) => string,
-): string {
-  if (grant.kind === 'mcp_tool')
-    return grant.server === KETTU_SERVER
-      ? builtinToolTitle(grant.tool, currentLocale())
-      : `${grant.server} · ${grant.tool}`
-  if (grant.kind === 'ssh') return grant.name ?? grant.serverId
-  if (grant.kind === 'computer') return resolveHostName(grant.hostId, grant.hostName ?? homeHost)
-  return grant.name ?? botProjectBasename(grant.path, grant.path.includes('\\') ? 'win32' : 'linux')
+  resolvers: {
+    resolveGrantHost: (hostId: string | null) => string
+    resolveProjectDisplayName: (grant: Extract<BotGrant, { kind: 'project' | 'folder' }>) => string
+    resolveSshName: (id: string, fallback: string) => string
+  },
+): { name: string; path: string | null; host: string | null } {
+  if (grant.kind === 'mcp_tool') {
+    const raw =
+      grant.server === KETTU_SERVER
+        ? builtinToolTitle(grant.tool, currentLocale())
+        : `${grant.server} · ${grant.tool}`
+    return { name: markHidden(raw), path: null, host: null }
+  }
+  if (grant.kind === 'ssh') {
+    return {
+      name: markHidden(resolvers.resolveSshName(grant.serverId, grant.serverId)),
+      path: null,
+      host: null,
+    }
+  }
+  if (grant.kind === 'computer') {
+    return {
+      name: markHidden(resolvers.resolveGrantHost(grant.hostId)),
+      path: null,
+      host: null,
+    }
+  }
+  const rawName =
+    grant.kind === 'project'
+      ? resolvers.resolveProjectDisplayName(grant)
+      : botProjectBasename(grant.path, grant.path.includes('\\') ? 'win32' : 'linux')
+  return {
+    name: markHidden(rawName),
+    path: markHidden(grant.path),
+    host: grant.hostId !== null ? markHidden(resolvers.resolveGrantHost(grant.hostId)) : null,
+  }
+}
+
+function GrantLevelTag({ grant, t }: { grant: BotGrant; t: T }) {
+  const isFull = grant.kind !== 'mcp_tool' && grant.kind !== 'ssh' && grant.level === 'full'
+  return (
+    <span
+      className="kbh-grant__level"
+      data-grant-level={grant.kind === 'mcp_tool' ? 'always' : grant.level}
+      data-danger={isFull ? 'true' : undefined}
+    >
+      {levelName(grant, t)}
+    </span>
+  )
 }
 
 function levelName(grant: BotGrant, t: T): string {

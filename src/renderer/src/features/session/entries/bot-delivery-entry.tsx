@@ -35,8 +35,10 @@ import { shortDuration } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
+import { useBotRequest } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
+import { answerDelivery } from '@renderer/features/bots/discard-work'
 import { openSession } from '@renderer/stores/view'
 import { TurnDots } from '../turn-dots'
 import { useEntry, useEntryAnimation } from '../use-thread'
@@ -63,9 +65,8 @@ function DeliveryCard({
   className?: string
 }) {
   const { t } = useTranslation('bots')
-  const live = useBotsStore((s) => s.requestsById[entry.requestId]?.delivery)
+  const live = useBotRequest(entry.botId, entry.requestId)?.delivery
   const botName = useBotsStore((s) => s.byId[entry.botId]?.name ?? '')
-  const act = useBotsStore((s) => s.deliveryAction)
   const [busy, setBusy] = useState(false)
   const delivery = live ?? entry.delivery
   const empty = delivery.empty === true
@@ -86,7 +87,7 @@ function DeliveryCard({
   const run = (action: BotDeliveryAction): void => {
     if (pageIsKept(sessionId) || busy) return
     setBusy(true)
-    void act(entry.requestId, action)
+    void answerDelivery({ ...entry, id: entry.requestId }, action)
       .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
       .finally(() => setBusy(false))
   }

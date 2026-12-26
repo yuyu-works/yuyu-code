@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // What the dock shows above the answers of the two MCP requests: the folder's card for its own
 // settings, and an agent's card that adds or switches a library server.
@@ -38,13 +38,13 @@ struct DockFact<Value: View>: View {
   var body: some View {
     HStack(alignment: compact ? .top : .firstTextBaseline, spacing: 10) {
       label
-        .font(Typography.scaled(compact ? 12.5 : 13.5, relativeTo: .footnote))
+        .yuyuFont(.scaled(compact ? 12.5 : 13.5, relativeTo: .footnote))
         .foregroundStyle(Palette.ink3)
         .frame(width: width, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.top, compact ? 1 : 0)
       value
-        .font(Typography.scaled(13.5, relativeTo: .footnote))
+        .yuyuFont(.scaled(13.5, relativeTo: .footnote))
         .foregroundStyle(Palette.ink)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -53,13 +53,12 @@ struct DockFact<Value: View>: View {
   }
 }
 
-/// A value in the code face, 12.5 points, on one line cut in the middle.
+/// A value in the code face, wrapped so long commands and targets are never silently truncated.
 private func mono(_ text: String, size: CGFloat = 12.5) -> some View {
-  Text(verbatim: text)
-    .font(Typography.mono(size, relativeTo: .footnote))
+  Text(verbatim: VisibleText.marked(text))
+    .font(Typography.mono(size, relativeTo: .footnote, protected: true))
     .tracking(-size * 0.02)
-    .lineLimit(1)
-    .truncationMode(.middle)
+    .fixedSize(horizontal: false, vertical: true)
 }
 
 /// The folder's own settings in the dock: where they come from and that they run as the user once
@@ -68,35 +67,49 @@ private func mono(_ text: String, size: CGFloat = 12.5) -> some View {
 struct ProjectSettingsDock: View {
   let entry: ProjectMcpEntry
   let agentName: String
+  var folder: String? = nil
+  var projectName: String? = nil
 
   var body: some View {
     VStack(alignment: .leading, spacing: 7) {
+      if entry.isFolderTrust,
+        let folderText = ProjectMcpEntry.trustFolderDisplay(folderPath: folder, projectName: projectName)
+      {
+        DockFacts {
+          DockFact(label: Text("Folder"), width: 86, compact: true) {
+            mono(folderText, size: 12.5)
+          }
+        }
+      }
       reason
-        .font(Typography.scaled(13, relativeTo: .footnote))
+        .yuyuFont(.scaled(13, relativeTo: .footnote))
         .foregroundStyle(Palette.ink2)
         .lineSpacing(2)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 4)
-      Text(entry.whole ? "What this project runs or changes" : "Servers")
-        .font(Typography.scaled(12.5, .medium, relativeTo: .footnote))
-        .foregroundStyle(Palette.ink3)
-        .padding(.horizontal, 4)
-        .padding(.top, 4)
-        .accessibilityAddTraits(.isHeader)
-      DockFacts {
-        ForEach(Array(entry.servers.enumerated()), id: \.offset) { _, server in
-          DockFact(label: Text("MCP server"), width: 86, compact: true) {
-            VStack(alignment: .leading, spacing: 1) {
-              Text(verbatim: server.name).fontWeight(.medium)
-              if !server.target.isEmpty {
-                mono(server.target, size: 12).foregroundStyle(Palette.ink2)
+      if !entry.servers.isEmpty || !rows.isEmpty {
+        Text(entry.whole ? "What this project runs or changes" : "Servers")
+          .yuyuFont(.scaled(12.5, .medium, relativeTo: .footnote))
+          .foregroundStyle(Palette.ink3)
+          .padding(.horizontal, 4)
+          .padding(.top, 4)
+          .accessibilityAddTraits(.isHeader)
+        DockFacts {
+          ForEach(Array(entry.servers.enumerated()), id: \.offset) { _, server in
+            DockFact(label: Text("MCP server"), width: 86, compact: true) {
+              VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: VisibleText.marked(server.name)).fontWeight(.medium)
+                  .fixedSize(horizontal: false, vertical: true)
+                if !server.target.isEmpty {
+                  mono(server.target, size: 12).foregroundStyle(Palette.ink2)
+                }
               }
             }
           }
-        }
-        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-          DockFact(label: row.label, width: 86, compact: true) {
-            mono(row.text, size: 12.5)
+          ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+            DockFact(label: row.label, width: 86, compact: true) {
+              mono(row.text, size: 12.5)
+            }
           }
         }
       }
@@ -106,11 +119,18 @@ struct ProjectSettingsDock: View {
   /// "From the project's .mcp.json and .codex/config.toml. Once used, …", with what the harness
   /// runs itself.
   private var reason: Text {
+    if entry.isFolderTrust {
+      return Text(
+        "Once trusted, \(agentName) may run commands without asking for each one and will load hooks and settings from this folder.",
+        tableName: "Yuyu"
+      )
+    }
     guard let files = entry.files else {
       return Text("Declared in the project’s .mcp.json. Once used, they run on this computer as you.")
     }
     let named = files.map {
-      Text(verbatim: $0).font(Typography.mono(12, relativeTo: .footnote)).foregroundStyle(Palette.ink)
+      Text(verbatim: VisibleText.marked($0)).font(Typography.mono(12, relativeTo: .footnote, protected: true))
+        .foregroundStyle(Palette.ink)
     }
     let list = named.isEmpty ? Text(verbatim: "") : Self.joined(named)
     var text = Text(
@@ -191,12 +211,14 @@ struct McpChangeDock: View {
         DockFacts {
           DockFact(label: Text("Name")) { mono(server.name, size: 13.5) }
           DockFact(label: server.remote ? Text("Address") : Text("Command")) { mono(server.target, size: 13.5) }
-          DockFact(label: Text("Runs")) { runs(server).lineLimit(2) }
+          DockFact(label: Text(LocalizedStringResource("What it runs", defaultValue: "Runs").shown)) {
+            runs(server).fixedSize(horizontal: false, vertical: true)
+          }
           if server.remote {
             DockFact(label: Text("Sign-in")) { signIn(server) }
           }
           ForEach(server.values, id: \.name) { value in
-            DockFact(label: Text(verbatim: value.name)) {
+            DockFact(label: Text(verbatim: VisibleText.marked(value.name))) {
               switch value.state {
               case .reference: mono(value.reference ?? "", size: 13.5)
               case .unset: Text("Not set").foregroundStyle(Palette.warning)
@@ -218,9 +240,9 @@ struct McpChangeDock: View {
       } else {
         DockFacts {
           ForEach(Array(entry.items.enumerated()), id: \.offset) { _, item in
-            DockFact(label: Text(verbatim: item.title)) {
-              HStack(spacing: 5) {
-                McpTargetWords(target: item.target, host: host).lineLimit(1)
+            DockFact(label: Text(verbatim: VisibleText.marked(item.title))) {
+              HStack(alignment: .firstTextBaseline, spacing: 5) {
+                McpTargetWords(target: item.target, host: host).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 Text(item.from ? "On" : "Off").strikethrough(color: Palette.ink3).foregroundStyle(Palette.ink3)
                 Image(icon: .arrowRight).font(Typography.icon(12)).foregroundStyle(Palette.ink3)
@@ -258,7 +280,7 @@ struct McpChangeDock: View {
 
   @ViewBuilder private func agents(_ server: McpChangeEntry.Server) -> some View {
     if let ids = server.agents {
-      HStack(spacing: 6) {
+      WrapLayout(spacing: 6, lineSpacing: 4) {
         ForEach(ids, id: \.self) { id in
           HStack(spacing: 4) {
             AgentMark(id, size: 14)
@@ -266,7 +288,6 @@ struct McpChangeDock: View {
           }
         }
       }
-      .lineLimit(1)
     } else {
       Text("Every agent")
     }
@@ -284,23 +305,150 @@ struct McpTargetWords: View {
     switch target {
     case .server: Text("Whole server")
     case .agent(let id): Text("For \(host.agentName(id))")
-    case .project(let path): Text("In \(SessionLocationInfo.lastPathComponent(path))")
-    case .tool(let tool): Text("Tool \(tool)")
+    case .project(let path): Text("In \(VisibleText.marked(SessionLocationInfo.lastPathComponent(path)))")
+    case .tool(let tool): Text("Tool \(VisibleText.marked(tool))")
     }
   }
 }
 
 /// What the dock shows above its answers, scrolling past 300 points so the answers stay at the
-/// thumb with the keyboard down.
+/// thumb with the keyboard down. When overflowing inside an approval dock (`requestFoldGate`),
+/// allowing stays blocked until the user has scrolled to the bottom so long paths never hide
+/// later grants off-screen.
 struct DockScroll<Content: View>: View {
+  private static var maxHeight: CGFloat { CGFloat(DockScrollReview.maxViewport) }
+
+  var scrollKey: String = ""
   @ViewBuilder var content: Content
-  @State private var height: CGFloat = 0
+  @Environment(\.requestFoldGate) private var foldGate
+
+  init(scrollKey: String = "", @ViewBuilder content: () -> Content) {
+    self.scrollKey = scrollKey
+    self.content = content()
+  }
 
   var body: some View {
-    ScrollView {
-      content.onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
-    }
-    .scrollBounceBehavior(.basedOnSize)
-    .frame(height: height > 0 ? min(height, 300) : nil)
+    DockScrollBody(scrollKey: scrollKey, maxHeight: Self.maxHeight, content: content)
+      .id(scrollKey)
+      .onChange(of: scrollKey) { oldKey, _ in
+        let oldId = oldKey.isEmpty ? "dock-scroll" : "dock-scroll:\(oldKey)"
+        foldGate?.remove(oldId)
+      }
   }
+}
+
+private struct DockScrollBody<Content: View>: View {
+  let scrollKey: String
+  let maxHeight: CGFloat
+  let content: Content
+  @Environment(\.requestFoldGate) private var foldGate
+  @State private var height: CGFloat = 0
+  @State private var review: DockScrollReview
+  @State private var scrollPosition = ScrollPosition(edge: .top)
+
+  init(scrollKey: String, maxHeight: CGFloat, content: Content) {
+    self.scrollKey = scrollKey
+    self.maxHeight = maxHeight
+    self.content = content
+    _review = State(initialValue: DockScrollReview(key: scrollKey))
+  }
+
+  private var scrollId: String {
+    scrollKey.isEmpty ? "dock-scroll" : "dock-scroll:\(scrollKey)"
+  }
+
+  private var showsScrollHint: Bool {
+    foldGate != nil && review.overflows && !review.isReviewedToBottom
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      ScrollView {
+        content.onGeometryChange(for: CGFloat.self, of: \.size.height) { nextHeight in
+          height = nextHeight
+          let measured = Double(nextHeight)
+          let viewport = min(measured, Double(maxHeight))
+          let visibleBottom =
+            measured <= Double(maxHeight) + DockScrollReview.overflowThreshold
+            ? measured
+            : max(viewport, review.key == scrollKey ? review.visibleBottom : viewport)
+          review.update(
+            key: scrollKey,
+            contentHeight: measured,
+            viewportHeight: viewport,
+            visibleBottom: visibleBottom
+          )
+          reportScrollState()
+        }
+      }
+      .scrollPosition($scrollPosition)
+      .onScrollGeometryChange(
+        for: DockScrollGeometrySample.self,
+        of: { geo in
+          DockScrollGeometrySample(
+            contentHeight: Double(geo.contentSize.height),
+            viewportHeight: Double(geo.containerSize.height),
+            visibleBottom: Double(geo.visibleRect.maxY)
+          )
+        }
+      ) { _, sample in
+        review.update(
+          key: scrollKey,
+          contentHeight: sample.contentHeight,
+          viewportHeight: sample.viewportHeight,
+          visibleBottom: sample.visibleBottom
+        )
+        reportScrollState()
+      }
+      .scrollBounceBehavior(.basedOnSize)
+      .scrollIndicators(review.overflows ? .visible : .automatic)
+      .frame(height: height > 0 ? min(height, maxHeight) : maxHeight)
+
+      if showsScrollHint {
+        Button {
+          scrollDownOneStep()
+        } label: {
+          HStack(spacing: 5) {
+            Image(icon: .chevronDown).font(Typography.icon(11, .semibold))
+            Text("Scroll to the bottom to review all", tableName: "Yuyu")
+              .font(Typography.scaled(12, .medium, relativeTo: .caption, protected: true))
+          }
+          .foregroundStyle(Palette.att)
+          .frame(maxWidth: .infinity, alignment: .center)
+          .padding(.vertical, 3)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+      }
+    }
+    .onAppear {
+      if review.key != scrollKey {
+        review.reset(key: scrollKey)
+      }
+      reportScrollState()
+    }
+    .onDisappear {
+      foldGate?.remove(scrollId)
+    }
+  }
+
+  private func reportScrollState() {
+    guard let foldGate else { return }
+    foldGate.reportScroll(scrollId, reviewed: review.isReviewedToBottom) {
+      scrollDownOneStep()
+    }
+  }
+
+  private func scrollDownOneStep() {
+    let target = review.nextScrollTargetY
+    withAnimation(.easeOut(duration: 0.25)) {
+      scrollPosition.scrollTo(y: target)
+    }
+  }
+}
+
+private struct DockScrollGeometrySample: Equatable {
+  var contentHeight: Double
+  var viewportHeight: Double
+  var visibleBottom: Double
 }

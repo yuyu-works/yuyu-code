@@ -3,10 +3,22 @@
 
 import { compareNativePluginVersions } from './native-plugins'
 import { PortRequestError, type PortConnectionState } from './port-rpc'
+import type { SettingsFile } from './settings'
+import {
+  parseClipboardPart,
+  type RemoteDesktopClipboardPart,
+  type RemoteDesktopOwnClipboard,
+} from './remote-desktop-clipboard'
+import { wholeJson } from './whole-text'
 
 /**
- * Tier 3 native plugin IPC protocol version used in the signed channel manifest
- * (`minProtocolVersion` / `maxProtocolVersion`) and the initial `kettu.handshake` stdio frame.
+ * What its channels between computers, and its program's handshake, go by. It was a plugin once, and
+ * older apps and phones still ask for it by that plugin's id.
+ */
+export const REMOTE_DESKTOP_ID = 'sh.kettu.remote-desktop' as const
+
+/**
+ * The version of the protocol with its program, in the initial `kettu.handshake` stdio frame.
  * Distinct from `PLUGIN_STREAM_BUS_PROTOCOL_VERSION` (1) and `REMOTE_DESKTOP_VIDEO_PROTOCOL_VERSION` (1).
  */
 export const REMOTE_DESKTOP_IPC_PROTOCOL_VERSION = 4
@@ -122,6 +134,8 @@ export const REMOTE_DESKTOP_NOTICE_CODES = [
   'screen_saver_protected',
   'screen_saver_active',
   'screen_saver_cleared',
+  'screen_locked',
+  'screen_unlocked',
 ] as const
 export type RemoteDesktopNoticeCode = (typeof REMOTE_DESKTOP_NOTICE_CODES)[number]
 
@@ -131,11 +145,12 @@ const REMOTE_DESKTOP_NOTICE_ENDS: Partial<
 > = {
   uipi_cleared: ['uipi_blocked'],
   screen_saver_cleared: ['screen_saver_view_only', 'screen_saver_protected', 'screen_saver_active'],
+  screen_unlocked: ['screen_locked'],
 }
 
 /**
  * The notice a viewer shows after `next` arrives. A code this version does not know, from a newer
- * plugin or host, leaves the shown one alone.
+ * host, leaves the shown one alone.
  */
 export function remoteDesktopNoticeAfter<T extends { code: RemoteDesktopNoticeCode }>(
   shown: T | null,
@@ -168,6 +183,8 @@ export interface RemoteDesktopSettings {
   defaultQuality: RemoteDesktopQuality
   autoLockOnDisconnect: boolean
   smartModifierMap: boolean
+  /** Whether text copied on either side can be pasted on the other. */
+  shareClipboard: boolean
 }
 
 export const DEFAULT_REMOTE_DESKTOP_SETTINGS: RemoteDesktopSettings = {
@@ -175,6 +192,14 @@ export const DEFAULT_REMOTE_DESKTOP_SETTINGS: RemoteDesktopSettings = {
   defaultQuality: 'auto',
   autoLockOnDisconnect: false,
   smartModifierMap: true,
+  shareClipboard: true,
+}
+
+/** An unset switch cannot be turned on until the local settings have been read and migrated. */
+export function remoteDesktopSwitch(settings: SettingsFile): boolean | undefined {
+  return !settings.unread && settings.remoteDesktopVersion === 1
+    ? settings.remoteDesktop.enabled
+    : undefined
 }
 
 export interface RemoteDesktopPermissions {
@@ -233,6 +258,7 @@ export interface RemoteDesktopIndicatorState {
 
 export interface RemoteDesktopHostStatus {
   supported: boolean
+  /** Whether it has the program. An older host has it only with the Remote Desktop plugin. */
   installed: boolean
   enabled: boolean
   permissions: RemoteDesktopPermissions
@@ -261,6 +287,8 @@ export interface RemoteDesktopOpenParams {
    * with `takeOver` or `setMode`, and open without `takeOver`. Left out when the user opens it.
    */
   replaces?: string
+  /** The viewer can take part in sharing the clipboard. */
+  clipboard?: boolean
 }
 
 export interface RemoteDesktopIdrReasons {
@@ -277,7 +305,7 @@ export interface RemoteDesktopFrameTiming {
   sendMs: number
 }
 
-/** Periodic (~1 Hz) encoder and transport diagnostics emitted by the native Remote Desktop plugin. */
+/** Periodic (~1 Hz) encoder and transport diagnostics emitted by the Remote Desktop program. */
 export interface RemoteDesktopSessionStats {
   fps: number
   bitrateBps: number
@@ -353,7 +381,7 @@ export interface RemoteDesktopVideoPacket {
   payload: Uint8Array
 }
 
-/** Control messages sent from host to the native Remote Desktop plugin over `rd/control`. */
+/** Control messages sent from host to the Remote Desktop program over `rd/control`. */
 export type RemoteDesktopHostToPluginControl =
   | {
       type: 'session.start'
@@ -405,6 +433,7 @@ export type RemoteDesktopViewerToHostControl =
   | { type: 'session.setLocalCursor'; localCursor: boolean }
   | { type: 'session.takeOver' }
   | { type: 'session.ping'; id: number; sentAtMs: number }
+  | RemoteDesktopClipboardPart
 
 /** Control messages sent from host to viewer over the binary Data Lane `rd/control` channel. */
 export type RemoteDesktopHostToViewerControl =
@@ -422,6 +451,8 @@ export type RemoteDesktopHostToViewerControl =
       agentOperator?: RemoteDesktopAgentOperator | null
       /** As in `RemoteDesktopOpenResult`. */
       capabilities?: string[]
+      /** The computer shares its clipboard with the device that controls it. */
+      clipboard?: boolean
     }
   | {
       type: 'displays.changed'
@@ -458,8 +489,11 @@ export type RemoteDesktopHostToViewerControl =
       sentAtMs: number
       hostTimeMs: number
     }
+  | RemoteDesktopClipboardPart
+  /** Something was copied there that is too long to be carried over. */
+  | { type: 'clipboard.long' }
 
-/** Control messages sent from the native Remote Desktop plugin to host over `rd/control`. */
+/** Control messages sent from the Remote Desktop program to host over `rd/control`. */
 export type RemoteDesktopPluginToHostControl =
   | {
       type: 'session.ready'
@@ -784,6 +818,8 @@ export interface RemoteDesktopApi {
     hostId: string | null,
     params?: RemoteDesktopBinaryViewerOpenParams,
   ): RemoteDesktopBinaryViewerHandle
+  /** This device's clipboard, which a page in a browser may not read by itself. */
+  clipboard?: RemoteDesktopOwnClipboard
 }
 
 const textEncoder = new TextEncoder()
@@ -793,14 +829,14 @@ const KEY_CODE_RE = /^[A-Za-z][A-Za-z0-9]{0,31}$/
 const PLUGIN_SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]{1,64}))?$/
 
 /**
- * Last `sh.kettu.remote-desktop` plugin version that did not recognize `input.releaseAll`.
+ * Last version of the program that did not recognize `input.releaseAll`.
  * Binaries at or below this version reject unknown control variants and cancel `rd/control`.
  */
 const INPUT_RELEASE_ALL_UNSUPPORTED_MAX_VERSION = '1.1.0'
 
 /**
- * Returns true when the running `sh.kettu.remote-desktop` native plugin binary supports the
- * `input.releaseAll` control message (> 1.1.0).
+ * Returns true when the running program supports the `input.releaseAll` control message
+ * (> 1.1.0).
  */
 export function pluginSupportsRemoteDesktopInputReleaseAll(
   version: string | null | undefined,
@@ -1085,6 +1121,8 @@ export function parseRemoteDesktopViewerControl(
         Number.isFinite(value.sentAtMs)
         ? { type: 'session.ping', id: value.id, sentAtMs: value.sentAtMs }
         : null
+    case 'clipboard':
+      return parseClipboardPart(value)
     default:
       return null
   }
@@ -1318,7 +1356,7 @@ export function encodeRemoteDesktopControlMessage(message: unknown): Uint8Array 
       message: 'Remote desktop control message cannot be undefined',
     })
   }
-  const body = textEncoder.encode(json)
+  const body = textEncoder.encode(wholeJson(json))
   if (body.byteLength === 0 || body.byteLength > REMOTE_DESKTOP_MAX_CONTROL_MESSAGE_BYTES) {
     throw new PortRequestError({
       code: 'invalid_params',

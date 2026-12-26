@@ -292,6 +292,36 @@ export default function CompanyHomePage() {
     )
   }
 
+  // 2a. Saved server list temporarily unreadable: keep all network access closed until Retry reads it.
+  if (policy.blockedReason === 'registry-unreadable') {
+    return (
+      <TeamPageLayout
+        glyph={Building03Icon}
+        title={instance.name}
+        state={<span>{t('teamInstances.switcher.notePolicyPaused')}</span>}
+        tone="fail"
+        fadeKey={`${instance.id}-registry-err-${switchEpoch}`}
+      >
+        <TeamCard>
+          <div className="yy-team-status-hero">
+            <div className="yy-team-status-hero__head" data-tone="bad">
+              <TeamIcon icon={Shield01Icon} size={18} />
+              <h1>{t('teamInstances.home.registryUnreadableTitle')}</h1>
+            </div>
+            <p className="yy-team-status-hero__body">
+              {t('teamInstances.home.registryUnreadableBody')}
+            </p>
+            <div className="yy-team-buttons">
+              <Button size="md" onClick={() => void window.kettu?.unreadFiles?.retry()}>
+                {t('teamInstances.common.retry')}
+              </Button>
+            </div>
+          </div>
+        </TeamCard>
+      </TeamPageLayout>
+    )
+  }
+
   // 2. Managed device policy unreadable (Section 9)
   if (policy.blockedReason === 'managed-policy-unreadable') {
     return (

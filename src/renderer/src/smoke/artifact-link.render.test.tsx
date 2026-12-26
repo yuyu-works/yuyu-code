@@ -49,7 +49,7 @@ function answering(name: 'app' | 'artifacts', calls: Record<string, unknown>): v
 }
 
 beforeEach(async () => {
-  applyLanguage('en')
+  await applyLanguage('en')
   seedStores()
   // Only one of the lists was read, so nothing says yet that the other artifact is gone.
   useArtifactsStore.setState({ list: [report], deleted: null, hostsRead: [], awayLists: {} })
@@ -58,10 +58,10 @@ beforeEach(async () => {
   guard = mountGuard()
 })
 
-afterEach(() => {
+afterEach(async () => {
   cleanup()
   guard.restore()
-  applyLanguage('en')
+  await applyLanguage('en')
   Object.defineProperty(window, 'kettu', { value: bridge, configurable: true })
   vi.restoreAllMocks()
 })
@@ -131,7 +131,7 @@ describe.each(['kettu', 'yuyu'])('a %s:// link to an artifact in a reply', (sche
     const root = await reply(`${unknown}\n\n<${unknown}>`)
     const names = () => links(root).map((link) => link.textContent)
     expect(names()).toEqual(['Artifact', 'Artifact'])
-    act(() => applyLanguage('zh-CN'))
+    await act(() => applyLanguage('zh-CN'))
     expect(names()).toEqual(['\u4ea7\u7269', '\u4ea7\u7269'])
   })
 })

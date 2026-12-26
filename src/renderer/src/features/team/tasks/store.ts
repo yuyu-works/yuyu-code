@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
+import { randomId } from '@shared/random-id'
 import type { TeamToolConfirmationRequest } from '@shared/team-isolation'
 import {
   TEAM_TASK_STATUSES,
@@ -623,7 +624,7 @@ async function once<T>(
   what: string,
   call: (requestId: string) => Promise<TeamTaskResult<T>>,
 ): Promise<TeamTaskResult<T>> {
-  const requestId = requestIds.get(what) ?? crypto.randomUUID()
+  const requestId = requestIds.get(what) ?? randomId()
   requestIds.set(what, requestId)
   const result = await call(requestId)
   if (result.ok || result.code !== 'unconfirmed') requestIds.delete(what)

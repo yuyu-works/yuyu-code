@@ -243,6 +243,8 @@ export interface SyncConflictCopy {
   id: string
   domain: ConfigSyncDomain
   itemId: string
+  /** The names that lead to the entry in conflict, when it is one entry of a setting. */
+  entry?: string[]
   detectedAt: number
   localUpdatedAt: number
   remoteUpdatedAt: number
@@ -252,6 +254,8 @@ export interface SyncConflictCopy {
   remoteValue: unknown
   localChecksum: string
   remoteChecksum: string
+  /** The item the other version came as, when that is the same memory under another project name. */
+  fromItemId?: string
   resolved: boolean
 }
 
@@ -291,6 +295,8 @@ export interface SyncBackupSnapshot {
   sizeBytes: number
   /** Whether what followed deleted something here, which keeps the snapshot longer. */
   hasDeletions?: boolean
+  /** Taken by a sync the user did not start. These have a limit of their own. */
+  automatic?: true
 }
 
 /** 可选同步扩展域的显式开关（模型服务商结构默认关闭）。 */
@@ -336,6 +342,8 @@ export type SyncIssueReason =
   | 'store_full'
   | 'undecryptable'
   | 'blob_missing'
+  /** A plugin whose package is not what the user agreed to on the other computer. */
+  | 'install_by_hand'
 
 /** An empty settings group, so earlier clients can read it without applying any fields. */
 export function isConflictNoticeGroup(domain: ConfigSyncDomain, itemId: string): boolean {
@@ -379,6 +387,8 @@ export interface SyncStatusSummary {
   quotaBytes: number | null
   pendingApprovals: number
   unresolvedConflicts: number
+  /** Items automatic syncs leave out for having gone back and forth between computers. */
+  pausedItems: Array<{ domain: ConfigSyncDomain; itemId: string; value: unknown }>
   backupCount: number
   enabledDomains: ConfigSyncDomain[]
   optionalDomains: SyncOptionalDomains
@@ -622,6 +632,8 @@ export interface ConfigSyncBackendOption {
   kind: 'official' | 'own-relay' | 'plugin'
   /** 当 `kind === 'plugin'` 时指向提供该存储后端的已安装插件 ID。 */
   pluginId?: string
+  /** Changes with the settings and secrets of the plugin. */
+  settingsRevision?: number
   description?: string
   requiresPro?: boolean
   /** 为 `true` 时在后端选择器中以禁用态展示，不可切换至该后端。 */
@@ -657,11 +669,14 @@ export interface ConfigSyncConflictItem {
   id: string
   domain: ConfigSyncDomain
   itemId: string
+  /** Set when only one entry of a setting is in conflict. */
+  entry?: string[]
   title: string
   detectedAt: number
   localUpdatedAt: number
   remoteUpdatedAt: number
   localDeviceName: string
+  /** Empty when the other computer has not told its name, as versions before 0.1.99. */
   remoteDeviceName: string
   localPreview: string
   remotePreview: string
@@ -672,6 +687,8 @@ export interface ConfigSyncConflictItem {
   /** Whether a side is a deletion, whose preview is empty. Hosts before it leave them out. */
   localDeleted?: boolean
   remoteDeleted?: boolean
+  /** The fingerprints, when it is an SSH bookmark with another host key on each side. */
+  hostKeys?: { local: string; remote: string }
 }
 
 /** 导出给用户备份的同步恢复码结果。 */
@@ -775,6 +792,11 @@ export interface ConfigSyncState {
   conflicts: ConfigSyncConflictItem[]
   /** Only the computer that detected the conflict has copies to compare and resolve. */
   peerConflictNotices?: { id: string; slot: string; deviceName: string }[]
+  /**
+   * The names of the items automatic sync leaves out for having gone back and forth between
+   * computers; versions before 0.1.105 leave it out.
+   */
+  pausedItems?: string[]
   snapshots: SyncBackupSnapshot[]
   maxSnapshots: number
   handoff: ConfigSyncKeyHandoffRequest | null

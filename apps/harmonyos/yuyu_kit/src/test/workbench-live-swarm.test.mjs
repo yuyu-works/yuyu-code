@@ -412,8 +412,9 @@ test('swarm snapshot parsing, activity counts, sidebar members, host events, and
 
   assert.ok(swarmSwitchModelPrompt('ui').includes('@ui'));
   assert.ok(swarmRemoveMemberPrompt('ui').includes('@ui'));
-  assert.deepEqual(buildSwarmDirectMessageParams('s1', '  hi there  '), {
+  assert.deepEqual(buildSwarmDirectMessageParams('s1', '  hi there  ', 'r1'), {
     sessionId: 's1',
     content: [{ type: 'text', text: 'hi there' }],
+    requestId: 'r1',
   });
 });

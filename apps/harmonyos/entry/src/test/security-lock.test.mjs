@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 
+import * as securityModel from '../main/ets/state/SecurityLockModel.ts';
 import {
   LOCK_TIMEOUT_15_MIN,
   LOCK_TIMEOUT_1_MIN,
@@ -156,4 +158,427 @@ test('HarmonyOS manifest, EntryAbility, Index, Settings and Search wire native s
   assert.match(store, /userAuth\.getAvailableStatus/);
   assert.match(store, /userAuth\.getUserAuthInstance/);
   assert.match(store, /setWindowPrivacyMode/);
+});
+
+test('changing auto-lock timeout or PIN fallback requires identity verification while App Lock is enabled', async () => {
+  const enrolled = { face: 'available', fingerprint: 'unsupported', pin: 'available' };
+  const base = { enabled: true, timeoutMs: LOCK_TIMEOUT_IMMEDIATE, allowPinFallback: false, hideInRecents: false };
+
+  let authCalls = 0;
+  let lastAllowPin = null;
+  const rejectWith = (outcome) => async (allowPin) => {
+    authCalls += 1;
+    lastAllowPin = allowPin;
+    return outcome;
+  };
+
+  // Unverified changes (canceled / failed / busy) leave timeoutMs and allowPinFallback unchanged.
+  for (const outcome of ['canceled', 'failed', 'timeout', 'busy']) {
+    const t = await securityModel.applyGuardedTimeoutChange(base, LOCK_TIMEOUT_15_MIN, false, enrolled, rejectWith(outcome));
+    assert.equal(t.changed, false);
+    assert.equal(t.outcome, outcome);
+    assert.equal(t.prefs.timeoutMs, LOCK_TIMEOUT_IMMEDIATE);
+    assert.equal(lastAllowPin, false);
+
+    const p = await securityModel.applyGuardedPinFallbackChange(base, true, false, enrolled, rejectWith(outcome));
+    assert.equal(p.changed, false);
+    assert.equal(p.outcome, outcome);
+    assert.equal(p.prefs.allowPinFallback, false);
+    assert.equal(lastAllowPin, false);
+  }
+  assert.equal(authCalls, 8);
+
+  // While locked or with no enrolled credentials, neither setting changes and auth is not bypassed.
+  const lockedTimeout = await securityModel.applyGuardedTimeoutChange(base, LOCK_TIMEOUT_5_MIN, true, enrolled, rejectWith('success'));
+  assert.equal(lockedTimeout.changed, false);
+  assert.equal(lockedTimeout.prefs.timeoutMs, LOCK_TIMEOUT_IMMEDIATE);
+  const lockedPin = await securityModel.applyGuardedPinFallbackChange(base, true, true, enrolled, rejectWith('success'));
+  assert.equal(lockedPin.changed, false);
+  assert.equal(lockedPin.prefs.allowPinFallback, false);
+
+  const none = emptyCapability();
+  const unenrolledTimeout = await securityModel.applyGuardedTimeoutChange(base, LOCK_TIMEOUT_5_MIN, false, none, rejectWith('success'));
+  assert.equal(unenrolledTimeout.changed, false);
+  assert.equal(unenrolledTimeout.outcome, 'notEnrolled');
+  assert.equal(unenrolledTimeout.prefs.timeoutMs, LOCK_TIMEOUT_IMMEDIATE);
+  const unenrolledPin = await securityModel.applyGuardedPinFallbackChange(base, true, false, none, rejectWith('success'));
+  assert.equal(unenrolledPin.changed, false);
+  assert.equal(unenrolledPin.outcome, 'notEnrolled');
+  assert.equal(unenrolledPin.prefs.allowPinFallback, false);
+
+  // Verified changes succeed and update only the requested field.
+  const okTimeout = await securityModel.applyGuardedTimeoutChange(base, LOCK_TIMEOUT_5_MIN, false, enrolled, rejectWith('success'));
+  assert.equal(okTimeout.changed, true);
+  assert.equal(okTimeout.outcome, 'success');
+  assert.equal(okTimeout.prefs.timeoutMs, LOCK_TIMEOUT_5_MIN);
+  assert.equal(okTimeout.prefs.allowPinFallback, false);
+
+  const okPin = await securityModel.applyGuardedPinFallbackChange(okTimeout.prefs, true, false, enrolled, rejectWith('success'));
+  assert.equal(okPin.changed, true);
+  assert.equal(okPin.outcome, 'success');
+  assert.equal(okPin.prefs.allowPinFallback, true);
+  assert.equal(okPin.prefs.timeoutMs, LOCK_TIMEOUT_5_MIN);
+
+  // Store & UI wiring must go through the guarded async methods and resync the PIN fallback toggle on rev.
+  const storeSrc = readFileSync(new URL('../main/ets/state/SecurityLockStore.ets', import.meta.url), 'utf8');
+  assert.match(storeSrc, /async setTimeoutMs\(ms: number, promptTitle: string\): Promise<AuthAttemptOutcome>/);
+  assert.match(storeSrc, /async setAllowPinFallback\(allow: boolean, promptTitle: string\): Promise<AuthAttemptOutcome>/);
+  assert.match(storeSrc, /applyGuardedTimeoutChange\(/);
+  assert.match(storeSrc, /applyGuardedPinFallbackChange\(/);
+
+  const uiSrc = readFileSync(new URL('../main/ets/pages/SecuritySettings.ets', import.meta.url), 'utf8');
+  assert.match(uiSrc, /this\.handleTimeoutChange\(ms\)/);
+  assert.match(uiSrc, /this\.handlePinFallbackToggle\(on\)/);
+  assert.match(uiSrc, /pin:\$\{rev\}:\$\{this\.security\.allowPinFallback\}/);
+  assert.doesNotMatch(uiSrc, /securityLock\.setTimeoutMs\(ms\)/);
+  assert.doesNotMatch(uiSrc, /securityLock\.setAllowPinFallback\(on\)/);
+});
+
+
+test('backgrounding during an active authentication prompt records backgroundedAt and auth success clears it', () => {
+  const storeSrc = readFileSync(new URL('../main/ets/state/SecurityLockStore.ets', import.meta.url), 'utf8');
+
+  const bgStart = storeSrc.indexOf('  onBackground(): void {');
+  assert.ok(bgStart >= 0, 'onBackground() found');
+  const bgEnd = storeSrc.indexOf('\n  /**\n   * Locks the app', bgStart);
+  assert.ok(bgEnd > bgStart, 'onBackground() block bounded');
+  const bgBlock = storeSrc.slice(bgStart, bgEnd);
+  assert.match(bgBlock, /if \(this\.config\.enabled && !this\.locked\)\s*\{\s*this\.backgroundedAt = this\.monotonicMs\(\);/);
+  assert.doesNotMatch(bgBlock, /!this\.authenticating/, 'onBackground must still record backgroundedAt while authenticating');
+
+  const authStart = storeSrc.indexOf('  private authenticate(');
+  assert.ok(authStart >= 0, 'authenticate() found');
+  const authEnd = storeSrc.indexOf('  private toUserAuthTypes(', authStart);
+  assert.ok(authEnd > authStart, 'authenticate() block bounded');
+  const authBlock = storeSrc.slice(authStart, authEnd);
+  assert.match(
+    authBlock,
+    /const outcome = mapUserAuthResultCode\(code\);\s*if \(outcome === 'success' && mayUnlockAppLock\)\s*\{\s*this\.backgroundedAt = null;[\s\S]*?this\.locked = false;/,
+    'successful authentication must clear backgroundedAt and unlock if backgrounded during auth',
+  );
+});
+
+
+function createSecurityLockHarness(initialPrefs = { lockEnabled: true, lockTimeoutMs: LOCK_TIMEOUT_IMMEDIATE }) {
+  const raw = readFileSync(new URL('../main/ets/state/SecurityLockStore.ets', import.meta.url), 'utf8');
+  const withoutImports = raw
+    .replace(/^import\s+[\s\S]*?from\s+['"][^'"]+['"];\s*$/gm, '')
+    .replace(/^export\s+\{[^}]*\};\s*$/gm, '')
+    .replace(/^export\s+const\s+SECURITY_LOCK_STATE_KEY/m, 'const SECURITY_LOCK_STATE_KEY')
+    .replace(/^export\s+const\s+securityLock\s*:/m, 'const securityLock:');
+  const js = `${stripTypeScriptTypes(withoutImports, { mode: 'strip' })}\nreturn securityLock;`;
+
+  let now = 10_000;
+  let pendingCallback = null;
+  const prefMap = new Map(Object.entries(initialPrefs));
+  const appStorageMap = new Map();
+  let privacyCalls = 0;
+
+  const preferences = {
+    getPreferencesSync: () => ({
+      getSync: (k, fallback) => (prefMap.has(k) ? prefMap.get(k) : fallback),
+      putSync: (k, v) => { prefMap.set(k, v); },
+      flush: async () => {},
+    }),
+  };
+  const systemDateTime = {
+    TimeType: { STARTUP: 1 },
+    getUptime: () => now,
+  };
+  const cryptoFramework = {
+    createRandom: () => ({
+      generateRandomSync: (n) => ({ data: new Uint8Array(n) }),
+    }),
+  };
+  const hilog = { info: () => {}, warn: () => {}, error: () => {} };
+  const userAuth = {
+    AuthTrustLevel: { ATL1: 10000, ATL2: 20000 },
+    UserAuthType: { PIN: 1, FACE: 2, FINGERPRINT: 4 },
+    getAvailableStatus: () => {},
+    getUserAuthInstance: () => {
+      let cb = null;
+      return {
+        on: (_ev, callback) => { cb = callback; },
+        off: () => { cb = null; },
+        start: () => { pendingCallback = cb; },
+        cancel: () => {
+          const active = cb;
+          cb = null;
+          pendingCallback = null;
+          active?.onResult({ result: USER_AUTH_CANCELED });
+        },
+      };
+    },
+  };
+  const AppStorage = {
+    get: (k) => appStorageMap.get(k),
+    setOrCreate: (k, v) => { appStorageMap.set(k, v); },
+  };
+  const downgradePendingAllowEnvelope = (s) => s;
+  const PENDING_NOTIFICATION_ACTION_KEY = 'pending_notification_action';
+
+  const modelKeys = Object.keys(securityModel);
+  const modelValues = modelKeys.map((k) => securityModel[k]);
+  const factory = new Function(
+    'preferences',
+    'systemDateTime',
+    'cryptoFramework',
+    'hilog',
+    'userAuth',
+    'AppStorage',
+    'downgradePendingAllowEnvelope',
+    'PENDING_NOTIFICATION_ACTION_KEY',
+    ...modelKeys,
+    js,
+  );
+  const store = factory(
+    preferences,
+    systemDateTime,
+    cryptoFramework,
+    hilog,
+    userAuth,
+    AppStorage,
+    downgradePendingAllowEnvelope,
+    PENDING_NOTIFICATION_ACTION_KEY,
+    ...modelValues,
+  );
+  store.attachWindow({
+    setWindowPrivacyMode: async () => { privacyCalls += 1; },
+  });
+  store.initialize({});
+  return {
+    store,
+    advance(ms) { now += ms; },
+    emitAuthResult(code, authType) {
+      assert.ok(pendingCallback, 'expected active userAuth prompt callback');
+      const cb = pendingCallback;
+      pendingCallback = null;
+      cb.onResult(authType !== undefined ? { result: code, authType } : { result: code });
+    },
+    privacyCalls: () => privacyCalls,
+  };
+}
+
+async function unlockFreshStore(h) {
+  assert.equal(h.store.snapshot().locked, true);
+  const p = h.store.unlock('Unlock');
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  assert.equal(await p, 'success');
+  assert.equal(h.store.snapshot().locked, false);
+}
+
+test('immediate lock: foreground before auth success unlocks and clears backgroundedAt', async () => {
+  const h = createSecurityLockHarness();
+  await unlockFreshStore(h);
+
+  const authPromise = h.store.confirmIdentity('Confirm');
+  assert.equal(h.store.snapshot().authenticating, true);
+
+  // System auth sheet backgrounds the app, then foregrounds BEFORE auth result arrives.
+  h.store.onBackground();
+  h.advance(200);
+  h.store.onForeground();
+  assert.equal(h.store.snapshot().locked, true, 'immediate lock engages on foreground while auth result is pending');
+
+  // Auth succeeds right after foreground -> must unlock and leave backgroundedAt cleared.
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  assert.equal(await authPromise, 'success');
+  assert.equal(h.store.snapshot().locked, false, 'successful auth must undo the lock caused by system auth prompt');
+  assert.equal(h.store.snapshot().authenticating, false);
+
+  // A later real background -> foreground without auth still locks immediately.
+  h.store.onBackground();
+  h.advance(50);
+  h.store.onForeground();
+  assert.equal(h.store.snapshot().locked, true, 'subsequent real backgrounding must still lock immediately');
+});
+
+test('immediate lock: auth success before foreground keeps app unlocked', async () => {
+  const h = createSecurityLockHarness();
+  await unlockFreshStore(h);
+
+  const authPromise = h.store.confirmIdentity('Confirm');
+  h.store.onBackground();
+  h.advance(150);
+
+  // Auth result arrives BEFORE onForeground.
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  assert.equal(await authPromise, 'success');
+  assert.equal(h.store.snapshot().locked, false);
+
+  // Now onForeground runs -> backgroundedAt was cleared, so app must stay unlocked.
+  h.store.onForeground();
+  assert.equal(h.store.snapshot().locked, false, 'onForeground after auth success must not re-lock');
+});
+
+test('immediate lock: auth failure leaves lock engaged regardless of foreground ordering', async () => {
+  // Ordering 1: onForeground before failure
+  const h1 = createSecurityLockHarness();
+  await unlockFreshStore(h1);
+  const p1 = h1.store.confirmIdentity('Confirm');
+  h1.store.onBackground();
+  h1.advance(100);
+  h1.store.onForeground();
+  assert.equal(h1.store.snapshot().locked, true);
+  h1.emitAuthResult(USER_AUTH_FAIL);
+  assert.equal(await p1, 'failed');
+  assert.equal(h1.store.snapshot().locked, true, 'failed auth must not unlock');
+
+  // Ordering 2: failure before onForeground
+  const h2 = createSecurityLockHarness();
+  await unlockFreshStore(h2);
+  const p2 = h2.store.confirmIdentity('Confirm');
+  h2.store.onBackground();
+  h2.advance(100);
+  h2.emitAuthResult(USER_AUTH_FAIL);
+  assert.equal(await p2, 'failed');
+  h2.store.onForeground();
+  assert.equal(h2.store.snapshot().locked, true, 'failed auth must keep backgroundedAt so onForeground locks');
+});
+
+test('immediate lock: auth cancel leaves lock engaged regardless of foreground ordering', async () => {
+  // Ordering 1: onForeground before cancel
+  const h1 = createSecurityLockHarness();
+  await unlockFreshStore(h1);
+  const p1 = h1.store.confirmIdentity('Confirm');
+  h1.store.onBackground();
+  h1.advance(100);
+  h1.store.onForeground();
+  assert.equal(h1.store.snapshot().locked, true);
+  h1.emitAuthResult(USER_AUTH_CANCELED);
+  assert.equal(await p1, 'canceled');
+  assert.equal(h1.store.snapshot().locked, true, 'canceled auth must not unlock');
+
+  // Ordering 2: cancel before onForeground
+  const h2 = createSecurityLockHarness();
+  await unlockFreshStore(h2);
+  const p2 = h2.store.confirmIdentity('Confirm');
+  h2.store.onBackground();
+  h2.advance(100);
+  h2.emitAuthResult(USER_AUTH_CANCELED_FROM_WIDGET);
+  assert.equal(await p2, 'canceled');
+  h2.store.onForeground();
+  assert.equal(h2.store.snapshot().locked, true, 'canceled auth must keep backgroundedAt so onForeground locks');
+});
+
+
+test('pairing confirmIdentity with PIN fallback disabled does not unlock App Lock after background timeout', async () => {
+  const h = createSecurityLockHarness({
+    lockEnabled: true,
+    lockTimeoutMs: LOCK_TIMEOUT_1_MIN,
+    allowPinFallback: false,
+  });
+  await unlockFreshStore(h);
+
+  // Pairing confirmation allows PIN fallback even when App Lock forbids PIN fallback.
+  const authPromise = h.store.confirmIdentity('Confirm pairing');
+  assert.equal(h.store.snapshot().authenticating, true);
+
+  // Background, exceed timeout, foreground -> App Lock engages.
+  h.store.onBackground();
+  h.advance(LOCK_TIMEOUT_1_MIN + 500);
+  h.store.onForeground();
+  assert.equal(h.store.snapshot().locked, true);
+
+  // Passing the PIN-relaxed pairing check must NOT unlock App Lock.
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  assert.equal(await authPromise, 'success');
+  assert.equal(h.store.snapshot().locked, true, 'App Lock must stay locked when allowPinFallback is false');
+});
+
+test('pairing confirmIdentity with PIN fallback enabled still unlocks App Lock after background timeout', async () => {
+  const h = createSecurityLockHarness({
+    lockEnabled: true,
+    lockTimeoutMs: LOCK_TIMEOUT_1_MIN,
+    allowPinFallback: true,
+  });
+  await unlockFreshStore(h);
+
+  const authPromise = h.store.confirmIdentity('Confirm pairing');
+  h.store.onBackground();
+  h.advance(LOCK_TIMEOUT_1_MIN + 500);
+  h.store.onForeground();
+  assert.equal(h.store.snapshot().locked, true);
+
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  assert.equal(await authPromise, 'success');
+  assert.equal(h.store.snapshot().locked, false, 'App Lock should unlock when allowPinFallback is enabled');
+});
+
+
+test('pairing confirmIdentity with PIN fallback disabled unlocks App Lock when completed with biometrics, but stays locked for PIN or unknown authType', async () => {
+  // UserAuthType constants matching HarmonyOS SDK: PIN = 1, FACE = 2, FINGERPRINT = 4.
+  const PIN = 1;
+  const FACE = 2;
+  const FINGERPRINT = 4;
+
+  // 1. Completed via fingerprint after locking during prompt -> unlocks without a second biometric prompt.
+  for (const [label, authType] of [['fingerprint', FINGERPRINT], ['face', FACE]]) {
+    const h = createSecurityLockHarness({
+      lockEnabled: true,
+      lockTimeoutMs: LOCK_TIMEOUT_1_MIN,
+      allowPinFallback: false,
+    });
+    await unlockFreshStore(h);
+
+    const authPromise = h.store.confirmIdentity('Confirm pairing');
+    h.store.onBackground();
+    h.advance(LOCK_TIMEOUT_1_MIN + 500);
+    h.store.onForeground();
+    assert.equal(h.store.snapshot().locked, true, `${label}: should lock on foreground timeout`);
+
+    h.emitAuthResult(USER_AUTH_SUCCESS, authType);
+    assert.equal(await authPromise, 'success');
+    assert.equal(h.store.snapshot().locked, false, `${label}: biometric pairing confirmation should unlock App Lock without a second prompt`);
+  }
+
+  // 2. Completed via fingerprint BEFORE onForeground -> clears backgroundedAt so returning to foreground stays unlocked.
+  {
+    const h = createSecurityLockHarness({
+      lockEnabled: true,
+      lockTimeoutMs: LOCK_TIMEOUT_1_MIN,
+      allowPinFallback: false,
+    });
+    await unlockFreshStore(h);
+
+    const authPromise = h.store.confirmIdentity('Confirm pairing');
+    h.store.onBackground();
+    h.advance(LOCK_TIMEOUT_1_MIN + 500);
+    h.emitAuthResult(USER_AUTH_SUCCESS, FINGERPRINT);
+    assert.equal(await authPromise, 'success');
+    h.store.onForeground();
+    assert.equal(h.store.snapshot().locked, false, 'biometric completion before foreground should not re-lock');
+  }
+
+  // 3. Completed via PIN (or omitted authType) while allowPinFallback is false -> stays locked in both orderings.
+  for (const [label, authType] of [['PIN', PIN], ['unknown authType', undefined]]) {
+    const h1 = createSecurityLockHarness({
+      lockEnabled: true,
+      lockTimeoutMs: LOCK_TIMEOUT_1_MIN,
+      allowPinFallback: false,
+    });
+    await unlockFreshStore(h1);
+    const p1 = h1.store.confirmIdentity('Confirm pairing');
+    h1.store.onBackground();
+    h1.advance(LOCK_TIMEOUT_1_MIN + 500);
+    h1.store.onForeground();
+    assert.equal(h1.store.snapshot().locked, true);
+    h1.emitAuthResult(USER_AUTH_SUCCESS, authType);
+    assert.equal(await p1, 'success');
+    assert.equal(h1.store.snapshot().locked, true, `${label}: must stay locked when allowPinFallback is false`);
+
+    const h2 = createSecurityLockHarness({
+      lockEnabled: true,
+      lockTimeoutMs: LOCK_TIMEOUT_1_MIN,
+      allowPinFallback: false,
+    });
+    await unlockFreshStore(h2);
+    const p2 = h2.store.confirmIdentity('Confirm pairing');
+    h2.store.onBackground();
+    h2.advance(LOCK_TIMEOUT_1_MIN + 500);
+    h2.emitAuthResult(USER_AUTH_SUCCESS, authType);
+    assert.equal(await p2, 'success');
+    h2.store.onForeground();
+    assert.equal(h2.store.snapshot().locked, true, `${label}: must still lock on foreground when allowPinFallback is false`);
+  }
 });

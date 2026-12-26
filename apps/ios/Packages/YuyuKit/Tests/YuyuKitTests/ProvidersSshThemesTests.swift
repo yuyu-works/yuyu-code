@@ -442,7 +442,7 @@ private final class StubChannel: HostChannel {
     )
     #expect(
       AgentProviderRouting.hasUsableBoundProvider(
-        agentId: "antigravity",
+        agentId: "cursor",
         config: AgentProvidersConfig(bindings: [AgentProviderBinding(providerId: "prov_anth")]),
         providers: [anthropicProvider]
       ) == false
@@ -692,7 +692,7 @@ private final class StubChannel: HostChannel {
       "serverId": "s", "alias": "repo", "host": "git.example.org", "port": 22, "username": "git", "status": "git_only",
     ]
     let probe = try json.decode(as: SshProbeResult.self)
-    #expect(probe.status == .error)
+    #expect(probe.status == .gitOnly)
     #expect(probe.error?.contains("Git") == true)
   }
 
@@ -823,6 +823,52 @@ private final class StubChannel: HostChannel {
     #expect(credJson["authType"] == .string("ssh_agent"))
     #expect(credJson["agentProvider"] == .string("1password"))
   }
+
+  @Test func decodesSshBookmarksWhenHostKeyOmitsVerifiedAt() async throws {
+    let channel = StubChannel([
+      "sshVault.get": [
+        "enabled": true,
+        "plainTextSecrets": false,
+        "servers": [
+          [
+            "id": "srv_with_time",
+            "alias": "prod-a",
+            "host": "10.0.1.10",
+            "port": 22,
+            "username": "deploy",
+            "tier": "production",
+            "hostKey": [
+              "algorithm": "ssh-ed25519",
+              "fingerprint": "SHA256:withTime123",
+              "verifiedAt": 1_762_000_000_000,
+            ],
+          ],
+          [
+            "id": "srv_no_time",
+            "alias": "prod-b",
+            "host": "10.0.1.11",
+            "port": 2222,
+            "username": "ops",
+            "tier": "standard",
+            "hostKey": [
+              "algorithm": "ssh-ed25519",
+              "fingerprint": "SHA256:withoutTime456",
+            ],
+          ],
+        ],
+        "credentials": [],
+      ]
+    ])
+    let client = HostClient(channel: channel)
+    let snapshot = try await client.sshVaultDetails()
+    #expect(snapshot.activeServers.count == 2)
+    #expect(snapshot.activeServers[0].hostKey?.algorithm == "ssh-ed25519")
+    #expect(snapshot.activeServers[0].hostKey?.fingerprint == "SHA256:withTime123")
+    #expect(snapshot.activeServers[0].hostKey?.verifiedAt == 1_762_000_000_000)
+    #expect(snapshot.activeServers[1].hostKey?.algorithm == "ssh-ed25519")
+    #expect(snapshot.activeServers[1].hostKey?.fingerprint == "SHA256:withoutTime456")
+    #expect(snapshot.activeServers[1].hostKey?.verifiedAt == 0)
+  }
 }
 
 @Suite struct ThemesProtocolAndColorTests {
@@ -859,7 +905,7 @@ private final class StubChannel: HostChannel {
           ]
         ],
         "failed": [],
-      ],
+      ]
     ])
     let client = HostClient(channel: channel)
 

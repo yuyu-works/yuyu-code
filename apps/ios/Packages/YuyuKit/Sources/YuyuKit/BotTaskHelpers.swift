@@ -106,6 +106,29 @@ public struct BotTaskSections: Equatable, Sendable {
     sections.todayDone.sort { $0.endTimestampMs > $1.endTimestampMs }
     return sections
   }
+
+  /// How many of the jobs a Bot's Tasks view lists are today's: they came in or ended today.
+  /// The host's `todayCount` is for the daily limit, which cancelled and repeated work uses up too.
+  public func todayCount(now: Date = Date(), calendar: Calendar = .current) -> Int {
+    let startOfTodayMs = calendar.startOfDay(for: now).timeIntervalSince1970 * 1000
+    let listed = needsYou + running + queued + waitingHost + notDone + todayDone
+    return listed.count { req in
+      let ended = req.status.isTerminal || req.status == .approvalTimeout
+      return req.createdAt >= startOfTodayMs || (ended && req.endTimestampMs >= startOfTodayMs)
+    }
+  }
+
+  /// How many jobs a Bot delivered today, those cleared from its Tasks view since too.
+  public static func doneTodayCount(
+    from requests: [BotRequest],
+    now: Date = Date(),
+    calendar: Calendar = .current
+  ) -> Int {
+    let startOfTodayMs = calendar.startOfDay(for: now).timeIntervalSince1970 * 1000
+    return BotRequest.groupedAttempts(requests).rows.count { req in
+      req.status == .delivered && req.endTimestampMs >= startOfTodayMs
+    }
+  }
 }
 
 /// The jobs a Bot handed to others by where each one stands, for the Tasks view to list after its own.
@@ -164,6 +187,16 @@ public struct BotHandoffSections: Equatable, Sendable {
       }
     }
     return sections
+  }
+
+  /// How many of the handed-off jobs listed in a Bot's Tasks view came in or ended today.
+  public func todayCount(now: Date = Date(), calendar: Calendar = .current) -> Int {
+    let startOfTodayMs = calendar.startOfDay(for: now).timeIntervalSince1970 * 1000
+    let listed = needsYou + running + queued + waitingHost + todayDone
+    return listed.count { row in
+      row.handoff.createdAt >= startOfTodayMs
+        || (row.handoff.status == .completed && (row.handoff.endedAt ?? row.handoff.createdAt) >= startOfTodayMs)
+    }
   }
 }
 

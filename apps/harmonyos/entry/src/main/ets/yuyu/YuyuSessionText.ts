@@ -2,6 +2,8 @@
 // Upstream sync replaces entry/src/main/ets/theme/*Strings.ets whole, so copy
 // owned by Yuyu Code lives here and selects language by the same zh prefix rule.
 
+import type { PendingConfigWait } from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
+
 function isZh(language: string): boolean {
   return language.toLowerCase().startsWith('zh');
 }
@@ -38,4 +40,35 @@ export function connectionDroppedUnansweredText(language: string, computer: stri
   return isZh(language)
     ? `${computer} 还没回应，连接就断了。再发之前，先看看对话里有没有这条。`
     : `The connection dropped before ${computer} answered. Check the conversation before you send this again.`;
+}
+
+/** Banner sentence shown above the composer while a permission mode switch waits to apply. */
+export function modePendingBannerText(language: string, wait: PendingConfigWait, modeName: string): string {
+  if (wait === 'restarting') {
+    return isZh(language) ? `正在切换为${modeName}…` : `Switching to ${modeName}…`;
+  }
+  if (wait === 'background') {
+    return isZh(language)
+      ? `后台任务结束后将切换为${modeName}。`
+      : `Switches to ${modeName} once background work ends.`;
+  }
+  return isZh(language)
+    ? `本轮结束后将切换为${modeName}。`
+    : `Switches to ${modeName} after this turn.`;
+}
+
+/** Short status hint shown beside a pending choice inside the permission mode menu. */
+export function modePendingShortHintText(language: string, wait: PendingConfigWait): string {
+  if (wait === 'restarting') {
+    return isZh(language) ? '正在切换…' : 'Switching…';
+  }
+  if (wait === 'background') {
+    return isZh(language) ? '后台任务结束后切换' : 'Switches after background work';
+  }
+  return isZh(language) ? '本轮结束后切换' : 'Switches after this turn';
+}
+
+/** Cancel action label on the pending permission mode switch banner. */
+export function cancelModeSwitchText(language: string): string {
+  return isZh(language) ? '取消' : 'Cancel';
 }

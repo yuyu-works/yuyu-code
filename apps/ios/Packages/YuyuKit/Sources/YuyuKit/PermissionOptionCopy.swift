@@ -4,9 +4,22 @@ import Foundation
 /// Code, Codex, and Yuyu Code. Unknown or dynamic rule IDs return `nil` so callers fall back to
 /// the host-supplied `option.name` and `option.description`.
 public enum PermissionOptionCopy {
-  /// Returns the localized display title for a fixed option ID, or `nil` for unknown/dynamic IDs.
+  /// Truthful generic label derived solely from `kind`.
+  private static func kindTitle(_ kind: PermissionKind, isEdit: Bool) -> String {
+    switch kind {
+    case .allowOnce: isEdit ? t("Allow this edit") : t("Allow once")
+    case .allowAlways: t("Always allow")
+    case .rejectOnce: t("Deny")
+    case .rejectAlways: t("Always deny")
+    }
+  }
+
+  /// Returns the localized display title for a fixed option ID, gated by `kind` when provided so a
+  /// spoofed or mismatched `optionId` (such as `allow_once` with `kind == .allowAlways`) never
+  /// misrepresents the option's actual permission semantics.
   public static func title(
     optionId: String?,
+    kind: PermissionKind? = nil,
     isEdit: Bool = false,
     note: Bool = false,
     hasMultipleRejects: Bool = false
@@ -14,59 +27,138 @@ public enum PermissionOptionCopy {
     guard let optionId else { return nil }
     switch optionId {
     case kettuAllowBotMcpOptionId:
+      if let kind, !kind.allows { return kindTitle(kind, isEdit: isEdit) }
       return t("Always allow for this Bot")
     case kettuAllowSessionOptionId:
+      if let kind, !kind.allows { return kindTitle(kind, isEdit: isEdit) }
       return t("Always allow in this session")
     case "allow_once", "allow-once":
+      if let kind, kind != .allowOnce { return kindTitle(kind, isEdit: isEdit) }
       return isEdit ? t("Allow this edit") : t("Allow once")
     case "allow_for_session", "allow_session", "allow_permissions_session":
+      if let kind, !kind.allows { return kindTitle(kind, isEdit: isEdit) }
       return t("Allow for this session")
     case "allow_always":
+      if let kind, kind != .allowAlways { return kindTitle(kind, isEdit: isEdit) }
       return t("Always allow")
     case "allow_permissions_turn":
+      if let kind, kind != .allowOnce { return kindTitle(kind, isEdit: isEdit) }
       return t("Allow for this turn")
     case "decline", "reject_permissions":
+      if let kind, kind.allows { return kindTitle(kind, isEdit: isEdit) }
       return hasMultipleRejects ? t("Deny, and keep going") : t("Deny")
     case "cancel":
+      if let kind, kind.allows { return kindTitle(kind, isEdit: isEdit) }
       return t("Deny, and say what to do instead")
     case "dismiss":
+      if let kind, kind.allows { return kindTitle(kind, isEdit: isEdit) }
       return t("Dismiss without answering")
     case "reject" where note, "keep_planning":
+      if let kind, kind.allows { return kindTitle(kind, isEdit: isEdit) }
       return t("Keep planning")
     case "reject", "reject-once":
-      return t("Deny")
+      if let kind, kind.allows { return kindTitle(kind, isEdit: isEdit) }
+      return kind == .rejectAlways ? t("Always deny") : t("Deny")
     case "exit-plan-auto":
+      if let kind, !kind.allows { return kindTitle(kind, isEdit: isEdit) }
       return t("Auto")
     case "exit-plan-accept-edits":
+      if let kind, !kind.allows { return kindTitle(kind, isEdit: isEdit) }
       return t("Accept edits")
     case "exit-plan-default":
+      if let kind, !kind.allows { return kindTitle(kind, isEdit: isEdit) }
       return t("Ask before edits")
     default:
       return nil
     }
   }
 
-  /// Localized title for an option, falling back to `fallback` (or `option.shownName`) for unknown IDs.
+  /// Truthful generic scope label for an unrecognized option, elevating session-scoped IDs when
+  /// `kind == .allowOnce` and never understating `.allowAlways`.
+  private static func fallbackScopeTitle(for option: PendingPermission.Option, isEdit: Bool) -> String {
+    switch option.kind {
+    case .allowOnce:
+      if option.id.lowercased().contains("session") {
+        return t("Allow for this session")
+      }
+      return isEdit ? t("Allow this edit") : t("Allow once")
+    case .allowAlways:
+      return t("Always allow")
+    case .rejectOnce:
+      return t("Deny")
+    case .rejectAlways:
+      return t("Always deny")
+    }
+  }
+
+  /// Localized title for an option, checking fixed option IDs and structured host templates first.
+  /// When neither recognizes the option, states the actual permission scope (`Allow once`,
+  /// `Allow for this session`, `Always allow`, `Deny`, or `Always deny`) before appending the
+  /// visibly-marked agent wording as context so an unknown option cannot disguise a wider scope.
   public static func title(
     for option: PendingPermission.Option,
     isEdit: Bool = false,
     hasMultipleRejects: Bool = false,
     fallback: String? = nil
   ) -> String {
-    title(
+    if let known = title(
       optionId: option.id,
+      kind: option.kind,
       isEdit: isEdit,
       note: option.note == true,
       hasMultipleRejects: hasMultipleRejects
-    ) ?? fallback ?? option.shownName
+    ) {
+      return known
+    }
+    if fallback == nil, let resolved = option.resolvedLocalizedName {
+      return VisibleText.marked(resolved)
+    }
+    let rawCandidate = fallback ?? option.name
+    let marked = VisibleText.marked(rawCandidate).trimmingCharacters(in: .whitespacesAndNewlines)
+    let normalized = marked.lowercased()
+    let isKnownDynamicRuleId =
+      option.id == "allow-with-updates" || option.id == "accept_execpolicy_amendment"
+    if fallback == nil, isKnownDynamicRuleId, option.kind == .allowAlways,
+      normalized.hasPrefix("always allow ")
+    {
+      return marked
+    }
+    let scopeTitle = fallbackScopeTitle(for: option, isEdit: isEdit)
+    if marked.isEmpty || normalized == scopeTitle.lowercased() {
+      return scopeTitle
+    }
+    switch option.kind {
+    case .allowAlways:
+      if ["allow once", "allow this edit", "always allow", "deny", "reject", "always deny", "always reject"]
+        .contains(normalized)
+      {
+        return scopeTitle
+      }
+    case .allowOnce:
+      if ["allow once", "allow this edit", "allow for this session", "deny", "reject", "always deny", "always reject"]
+        .contains(normalized)
+      {
+        return scopeTitle
+      }
+    case .rejectOnce, .rejectAlways:
+      if ["allow once", "allow this edit", "always allow", "allow", "deny", "reject", "always deny", "always reject"]
+        .contains(normalized)
+      {
+        return scopeTitle
+      }
+    }
+    if fallback != nil {
+      return marked
+    }
+    return "\(scopeTitle) · \(marked)"
   }
 
   /// Returns the localized title for a settled permission answer when `optionId` is a known fixed
-  /// ID that carries more specific copy than the generic `PermissionKind` label, or when a host
-  /// `detailsName` would otherwise leak in the host's language. Returns `nil` to let callers use
-  /// their generic past-tense label or host `detailsName`.
+  /// ID consistent with `kind` that carries more specific copy than the generic `PermissionKind`
+  /// label, or when a host `detailsName` would otherwise leak in the host's language.
   public static func settledTitle(
     optionId: String?,
+    kind: PermissionKind? = nil,
     isEdit: Bool = false,
     hasDetailsName: Bool
   ) -> String? {
@@ -75,9 +167,9 @@ public enum PermissionOptionCopy {
     case "allow_for_session", "allow_session", "allow_permissions_session",
       "allow_permissions_turn", "cancel", "dismiss",
       "exit-plan-auto", "exit-plan-accept-edits", "exit-plan-default":
-      return title(optionId: optionId, isEdit: isEdit, hasMultipleRejects: true)
+      return title(optionId: optionId, kind: kind, isEdit: isEdit, hasMultipleRejects: true)
     case "allow_once", "allow-once", "allow_always", "decline", "reject_permissions", "reject", "reject-once":
-      return hasDetailsName ? title(optionId: optionId, isEdit: isEdit, hasMultipleRejects: true) : nil
+      return hasDetailsName ? title(optionId: optionId, kind: kind, isEdit: isEdit, hasMultipleRejects: true) : nil
     default:
       return nil
     }

@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.kit.model
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import com.anzhiyu.yuyucode.kit.client.PendingSend
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -57,6 +58,8 @@ data class UnsentMessage(
     val failure: String? = null,
     /** Where the thread was when it went, which tells later whether it arrived; null while it never did. */
     val sent: SentMark? = null,
+    /** Its send, which the next try carries on unless the computer refused it. */
+    val send: PendingSend? = null,
 ) {
     fun resolveSwitchProviderArg(): SessionProviderArg? = when {
         switchProvider != null -> SessionProviderArg.Provider(switchProvider)
@@ -77,6 +80,28 @@ data class DraftPageRef(
         fun fromContentRef(ref: ContentRef.Page): DraftPageRef = DraftPageRef(tabId = ref.tabId, name = ref.name)
     }
 }
+
+/** How a message that a Bot chat did not take would have started the chat. */
+@Serializable
+data class BotUnsentStart(
+    /** Null when it was sent to the Bot's main chat. */
+    val chatId: String? = null,
+    val start: BotChatStart? = null,
+    /** Options set once the chat has its session. */
+    val options: Map<String, ConfigValue> = emptyMap(),
+)
+
+/** What was picked for a Bot chat that has not started. */
+@Serializable
+data class BotStartDraft(
+    val agentId: String? = null,
+    val options: Map<String, ConfigValue> = emptyMap(),
+    val provider: SessionProviderView? = null,
+    /** True when the agent's official account was picked. */
+    val providerOfficial: Boolean = false,
+    /** By the id of the message in [SessionDraft.unsent]. */
+    val unsent: Map<String, BotUnsentStart> = emptyMap(),
+)
 
 /** What a session's composer holds and has not sent, kept on the device across restarts. */
 @Serializable
@@ -102,11 +127,15 @@ data class SessionDraft(
     /** True when the pending switch explicitly targets the agent's official account (`provider: null`). */
     val switchProviderOfficial: Boolean = false,
     val summarize: Boolean = true,
+    /** Only for a Bot chat that has not started. */
+    val botStart: BotStartDraft? = null,
+    /** The draft's send that got no answer; it goes with the draft. */
+    val pending: PendingSend? = null,
 ) {
     val isEmpty: Boolean
         get() = text.isEmpty() && pasted.isEmpty() && annotations.isEmpty() &&
             attachments.isEmpty() && files.isEmpty() && pluginMentions.isEmpty() &&
-            pages.isEmpty() && unsent.isEmpty() && switchAgentId.isNullOrBlank()
+            pages.isEmpty() && unsent.isEmpty() && switchAgentId.isNullOrBlank() && botStart == null
 
     fun resolveSwitchProviderArg(): SessionProviderArg? = when {
         switchProvider != null -> SessionProviderArg.Provider(switchProvider)

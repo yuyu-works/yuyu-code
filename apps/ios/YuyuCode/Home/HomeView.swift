@@ -1,530 +1,534 @@
 import SwiftUI
 import YuyuKit
 
-/// Home (Sessions tab root): computer scope top bar + greeting & live status + collapsible cross-host
-/// Bots strip + Projects list (Project list / Expandable tree, By computer / Flat list) with direct
-/// hold-and-drag reordering in place when Sort = Custom.
+/// Home: the Bots and the projects of every computer in one list, grouped by computer when there
+/// are several. A Bot opens its main chat, a project unfolds its sessions, and the bar over the
+/// list picks the computer and leads to usage and search.
 struct HomeView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.inSplitLayout) private var inSplitLayout
-  @Environment(\.splitSidebarDocked) private var splitSidebarDocked
-  @AppStorage(HomeBotsStripStorage.collapsedKey) private var botsCollapsed = false
+  @AppStorage(HomeBotOrder.key) private var botOrder = ""
   @State private var runs = RunLines()
   /// Home's reads of running sessions stop while another page covers it, so they do not hold up
   /// the session opened from it.
   @State private var onScreen = false
-  /// What Home showed when another page covered it. Drawn from this until it is back, so the
-  /// summaries of a session streaming in front do not draw Home again behind it.
-  @State private var covered: Covered?
-  /// Currently dragged project row ID during direct hold-and-drag reorder.
-  @State private var draggingProjectId: String?
+  /// The list, made apart from the summaries that change under it. It holds still while another
+  /// page covers Home, so a session streaming in front does not draw Home again behind it.
+  @State private var board = HomeBoard()
+  /// The row held and moved while the list is in the order the user gave it.
+  @State private var dragging: String?
+  /// A computer's heading is in the air.
+  @State private var movingComputer = false
 
-  private struct Covered {
-    let groups: HomeGroups
-    let snapshot: HomeProjectsSnapshot
-    let empty: Bool
-  }
-
-  /// The computer the list is filtered to, while it is still paired.
+  /// The computer the list is narrowed to, while it is still paired.
   private var filtered: HostModel? { app.hostFilter.flatMap(app.host) }
   private var hosts: [HostModel] { filtered.map { [$0] } ?? app.hosts }
-  /// Several computers are shown, so each row names its own.
-  private var several: Bool { app.hosts.count > 1 && filtered == nil }
-  /// Whether Projects are currently grouped by computer.
-  private var isGrouped: Bool { several && app.homeProjectLayout == .computer }
-  /// Whether Projects are rendered as the desktop-style expandable tree.
-  private var isTreeStyle: Bool { app.homeProjectStyle == .tree }
-  /// Direct hold-and-drag project reordering is active only in Custom sort.
-  private var isCustomSort: Bool { app.homeProjectSort == .custom }
-  /// True when a single computer is chosen and offline, dimming the cached content below the banner.
-  private var filteredOffline: Bool { filtered?.isOffline == true }
-
-  /// Nothing on any computer: no session, project or Bot. Only once a host has answered: before
-  /// that Home is still loading.
-  private var isEmpty: Bool {
-    if let covered { return covered.empty }
-    return app.hosts.allSatisfy { host in
-      host.homeTree.isEmpty && host.bots.isEmpty && host.waitingBotWorkSessions.isEmpty
-        && !host.projects.contains { $0.archivedAt == nil }
-    } && (app.hosts.isEmpty || app.hosts.contains(where: \.loaded))
-  }
-
-  /// While none of those shown is connected: the computers still being reached, else all of them.
-  private var reaching: [HostModel] {
-    guard !hosts.contains(where: { $0.state.isConnected }) else { return [] }
-    let busy = hosts.filter { $0.signal.isBusy }
-    return busy.isEmpty ? hosts : busy
-  }
-
-  /// Whether every visible host group is currently collapsed.
-  private var allHostsCollapsed: Bool {
-    !hosts.isEmpty && hosts.allSatisfy { !app.folds.isOpen(key: homeHostFoldKey($0.id), defaultOpen: true) }
-  }
 
   var body: some View {
-    let groups = covered?.groups ?? HomeGroups(merging: hosts.map(\.homeGroups))
-    let nodes = groups.all
-    let snapshot =
-      covered?.snapshot
-      ?? HomeProjectsSnapshot.build(
-        hosts: hosts,
-        several: several,
-        layout: app.homeProjectLayout,
-        sort: app.homeProjectSort,
-        showEmpty: app.homeShowEmptyProjects,
-        flatOrder: app.homeFlatProjectOrder,
-        hiddenBotIds: app.hiddenProjectBotIds
-      )
-    let empty = isEmpty
+    let (app, hosts, botOrder) = (app, hosts, botOrder)
     let companyHome = app.showsCompanyHome
-    let treeStates: [String: Bool] =
-      isTreeStyle
-      ? HomeTreeExpansion.resolve(
-        projects: snapshot.allDisplayedItems.map(\.treeMeta),
-        savedFolds: app.folds.savedStates
-      )
-      : [:]
-    let nonEmptyDisplayed = snapshot.allDisplayedItems.filter { !$0.nodes.isEmpty }
-    let hasVisibleBots = hosts.contains { !$0.bots.isEmpty }
-    let hasOnlineHost = hosts.contains { $0.state.isConnected }
-    let showBotsInMenu = HomeBotsVisibility.resolve(preference: app.homeShowBots, hasBots: hasVisibleBots)
-    let showBotsSection =
-      !companyHome
-      && HomeBotsVisibility.shouldShowSection(
-        preference: app.homeShowBots,
-        hasBots: hasVisibleBots,
-        hasOnlineHost: hasOnlineHost
-      )
-    let projectsAllCollapsed: Bool =
-      isTreeStyle
-      ? (!nonEmptyDisplayed.isEmpty && nonEmptyDisplayed.allSatisfy { treeStates[$0.foldKey] != true })
-      : (isGrouped && hosts.count > 1 ? allHostsCollapsed : true)
-    let allCollapsed: Bool = projectsAllCollapsed && (!showBotsSection || botsCollapsed)
-    let canToggleCollapseAll =
-      showBotsSection || (isTreeStyle ? !nonEmptyDisplayed.isEmpty : (isGrouped && hosts.count > 1))
-
-    List {
-      Group {
-        if !app.pairingRequests.dismissedCards.isEmpty {
-          PendingPairingBanner()
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 4)
-        }
-        if inSplitLayout && !splitSidebarDocked {
-          HostFilterChips().padding(.horizontal, 20).padding(.top, 8)
-        }
-        if !companyHome {
-          if let trouble = app.companyTrouble { CompanyTroubleBanner(trouble: trouble) }
-          if let ends = app.companySignInEnds { CompanySignInEnds(ends: ends) }
-          HomeGreeting(line: greetingLine(nodes: nodes, running: groups.running), chosen: filtered)
-            .padding(.bottom, 4)
-        }
-        if let filtered, filtered.isOffline {
-          offline(filtered)
-        }
-        let queuedOfflineShares = app.pendingOfflineBotShares.filter { share in
-          hosts.contains { $0.id == share.destination.hostId && $0.supportsPersonalAgent }
-        }
-        if !queuedOfflineShares.isEmpty {
-          let firstHost = app.host(queuedOfflineShares[0].destination.hostId)
-          let anyTargetOnline = queuedOfflineShares.contains { share in
-            app.host(share.destination.hostId)?.state.isConnected == true
-          }
-          OfflineBotSharesBanner(
-            shares: queuedOfflineShares,
-            host: firstHost,
-            canSendNow: anyTargetOnline,
-            onRetry: {
-              for hostId in Set(queuedOfflineShares.map(\.destination.hostId)) {
-                app.flushOfflineBotShares(for: hostId, includeFailed: true)
-              }
-            },
-            onCancel: { app.cancelOfflineBotShare($0) }
-          )
-          .padding(.horizontal, 16)
-          .padding(.top, 4)
-          .padding(.bottom, 6)
-        }
-        if showBotsSection {
-          HomeBotsStrip(hosts: hosts, several: several)
-            .opacity(filteredOffline ? 0.45 : 1)
-            .moveDisabled(true)
-        }
-        if companyHome {
+    let content = board.content(HomeBoard.Key(app, hosts: hosts, botOrder: botOrder)) {
+      HomeContent.build(app, hosts: hosts, botOrder: botOrder)
+    }
+    let open = HomeTreeExpansion.resolve(
+      projects: content.allProjects.map(\.treeMeta), savedFolds: app.folds.savedStates)
+    let followed = onScreen ? followed(content, open: open) : []
+    Group {
+      if companyHome {
+        ScrollView {
           CompanyHome()
-        } else if empty {
-          HomeEmpty()
-        } else {
-          HomeProjectsSectionBar(
-            count: snapshot.visibleProjectCount,
-            several: several,
-            grouped: isGrouped,
-            showBots: showBotsInMenu,
-            hiddenEmptyCount: snapshot.hiddenEmptyCount,
-            allCollapsed: allCollapsed,
-            canToggleCollapseAll: canToggleCollapseAll,
-            hosts: hosts,
-            onToggleCollapseAll: {
-              toggleCollapseAll(snapshot: snapshot, treeStates: treeStates, includesBots: showBotsSection)
-            }
-          )
-          .opacity(filteredOffline ? 0.45 : 1)
-          if snapshot.flatItems.isEmpty && snapshot.hiddenEmptyCount == 0, let filtered {
-            Text(
-              filtered.state.isConnected
-                ? "No projects on \(filtered.displayName) yet."
-                : "\(filtered.displayName) is offline. Its projects show here once it is back."
-            )
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 20)
-            .padding(.top, 4)
-          }
         }
-      }
-      .plainRow()
-      if !empty {
-        browseContent(snapshot: snapshot, treeStates: treeStates)
+        .scrollBounceBehavior(.basedOnSize)
+        .background(Palette.app)
+      } else if app.hosts.isEmpty {
+        HomeNoComputer()
+      } else {
+        list(content, open: open)
       }
     }
-    // Allow compact rows without forcing a minimum list row height.
-    .environment(\.defaultMinListRowHeight, 0)
-    .plainList()
-    .contentMargins(.bottom, 24, for: .scrollContent)
     .fadesInAfterSwitch()
-    .modifier(HomeBars())
-    .onChange(of: app.hostFilter) { draggingProjectId = nil }
-    .onChange(of: app.homeProjectLayout) { draggingProjectId = nil }
-    .onChange(of: app.homeProjectStyle) { draggingProjectId = nil }
-    .onChange(of: app.homeProjectSort) { draggingProjectId = nil }
+    .tabTopBar(
+      search: companyHome ? .hidden : .app,
+      home: companyHome || !app.hosts.isEmpty || (app.teamInstancesEnabled && !app.teams.all.isEmpty)
+    )
+    .onChange(of: app.hostFilter) { dragging = nil }
     .onAppear {
       onScreen = true
-      covered = nil
+      board.setCovered(false)
     }
     .onDisappear {
+      // Beside a page in a split layout the list stays in view and follows on.
+      guard !inSplitLayout else { return }
       onScreen = false
-      draggingProjectId = nil
-      covered = Covered(groups: groups, snapshot: snapshot, empty: empty)
+      dragging = nil
+      movingComputer = false
+      board.setCovered(true)
     }
-    .task(id: onScreen ? runs.key(followed(snapshot.allDisplayedItems, treeStates: treeStates)) : nil) {
-      if onScreen { await runs.follow(followed(snapshot.allDisplayedItems, treeStates: treeStates)) }
+    .task(id: onScreen ? runs.key(followed) : nil) {
+      if onScreen { await runs.follow(followed) }
     }
-    .task(id: onScreen ? missingSteps(nodes) : nil) {
-      if onScreen { await loadSteps(nodes) }
+    .sheet(isPresented: Binding(get: { app.cleaningBots }, set: { app.cleaningBots = $0 })) {
+      IdleBotsSheet(items: HostBot.idle(on: hosts))
     }
-  }
-
-  /// Running counts sessions at work now and not waiting for the user, who is counted once, under
-  /// need you: the requests of the computers shown, as the request bar holds them, and the Bots'
-  /// work a restart interrupted, which waits to be resumed and has nothing to answer there.
-  private func greetingLine(nodes: [HomeNode], running: [HomeNode]) -> HomeGreeting.Line {
-    if isEmpty { return .empty }
-    if !reaching.isEmpty && filtered == nil { return .reaching(reaching) }
-    let ready = nodes.count { OverviewRow.state($0) == .ready }
-    let requests = app.requests.items(in: app, on: hosts)
-    let interrupted = hosts.flatMap { BotRequest.waitingToResume(in: $0.botRequests) }
-    return .status(
-      requests: requests.count + interrupted.count,
-      requestAgents: requests.flatMap(\.agentIds) + interrupted.map(\.agentId),
-      running: running.count, runningAgents: running.flatMap(\.runningAgents), ready: ready, host: filtered)
-  }
-
-  /// The chosen computer is offline: what shows is what it last synced.
-  private func offline(_ host: HostModel) -> some View {
-    Banner(tone: .warn, icon: .wifiOff) {
-      HStack(alignment: .firstTextBaseline, spacing: 10) {
-        Text("Showing what it last synced. New sessions and requests appear once it’s back.")
-          .frame(maxWidth: .infinity, alignment: .leading)
-        Button("Retry") { host.retry() }
-          .buttonStyle(.secondary(.small))
-      }
+    .fullScreenCover(isPresented: Binding(get: { app.selectingSessions }, set: { app.selectingSessions = $0 })) {
+      SelectSessionsPage(hosts: hosts)
     }
-    .padding(.horizontal, 16)
-    .padding(.top, 8)
-  }
-
-  // MARK: Projects browse & direct drag reorder
-
-  /// The running turn a project's row names, when it names one session.
-  private func run(_ item: HomeProject) -> RunLine? {
-    item.runningSession.flatMap { runs.line(item.host, $0) }
-  }
-
-  /// Toggles collapse/expand across visible project groups/trees AND the Bots strip together.
-  private func toggleCollapseAll(snapshot: HomeProjectsSnapshot, treeStates: [String: Bool], includesBots: Bool) {
-    if isTreeStyle {
-      let targets = snapshot.allDisplayedItems.filter { !$0.nodes.isEmpty }
-      let projectsCollapsed = targets.isEmpty || targets.allSatisfy { treeStates[$0.foldKey] != true }
-      let nextOpen = projectsCollapsed && (!includesBots || botsCollapsed)
-      withAnimation(.snappy(duration: 0.22)) {
-        if includesBots { botsCollapsed = !nextOpen }
-        var updates = targets.map { (key: $0.foldKey, open: nextOpen) }
-        if nextOpen && isGrouped {
-          let hostKeys = Set(targets.map { homeHostFoldKey($0.host.id) })
-          updates.append(contentsOf: hostKeys.map { (key: $0, open: true) })
-        }
-        app.folds.setMany(updates)
-      }
-    } else if isGrouped && hosts.count > 1 {
-      let nextOpen = allHostsCollapsed && (!includesBots || botsCollapsed)
-      withAnimation(.snappy(duration: 0.22)) {
-        if includesBots { botsCollapsed = !nextOpen }
-        app.folds.setMany(hosts.map { (key: homeHostFoldKey($0.id), open: nextOpen) })
-      }
-    } else if includesBots {
-      withAnimation(.snappy(duration: 0.22)) {
-        botsCollapsed.toggle()
-      }
-    }
-  }
-
-  @ViewBuilder private func browseContent(snapshot: HomeProjectsSnapshot, treeStates: [String: Bool]) -> some View {
-    if isGrouped {
-      ForEach(Array(snapshot.groups.enumerated()), id: \.element.id) { index, group in
-        let foldKey = homeHostFoldKey(group.host.id)
-        let isOpen = app.folds.isOpen(key: foldKey, defaultOpen: true)
-        HomeHostSectionHeader(
-          group: group,
-          isFirst: index == 0,
-          collapsed: !isOpen,
-          onToggle: {
-            withAnimation(.snappy(duration: 0.22)) {
-              app.folds.set(key: foldKey, open: !isOpen)
-            }
-          }
-        )
-        .plainRow()
-        if isOpen {
-          if group.items.isEmpty && group.hiddenEmptyCount > 0 {
-            HomeHostEmptyProjectsNote(hiddenCount: group.hiddenEmptyCount) {
-              withAnimation(.snappy) { app.homeShowEmptyProjects = true }
-            }
-            .plainRow()
-          } else if group.items.isEmpty {
-            HomeHostNoProjectsHint(host: group.host)
-              .plainRow()
-          } else {
-            ForEach(group.items) { item in
-              projectBrowseItem(
-                item: item,
-                siblings: group.items,
-                showHostPill: false,
-                flatAcrossHosts: false,
-                treeStates: treeStates
-              )
-            }
-          }
-        }
-      }
-    } else {
-      if snapshot.flatItems.isEmpty && snapshot.hiddenEmptyCount > 0 {
-        HomeHostEmptyProjectsNote(hiddenCount: snapshot.hiddenEmptyCount) {
-          withAnimation(.snappy) { app.homeShowEmptyProjects = true }
-        }
-        .plainRow()
-      } else {
-        ForEach(snapshot.flatItems) { item in
-          projectBrowseItem(
-            item: item,
-            siblings: snapshot.flatItems,
-            showHostPill: several,
-            flatAcrossHosts: several,
-            treeStates: treeStates
+    .sheet(
+      item: Binding(get: { app.addingProject }, set: { app.addingProject = $0 })
+    ) { target in
+      if let host = app.host(target.hostId) {
+        HostFolderBrowser(
+          host: host,
+          note: Text(
+            "The project stays on \(host.displayName) and is not copied to this \(UIDevice.current.model); the agent reads and writes it there."
           )
+        ) { path in
+          _ = try await host.client.addProject(path)
         }
       }
     }
   }
 
-  @ViewBuilder private func projectBrowseItem(
-    item: HomeProject,
-    siblings: [HomeProject],
-    showHostPill: Bool,
-    flatAcrossHosts: Bool,
-    treeStates: [String: Bool]
-  ) -> some View {
-    let dragHandler = makeDragHandler(for: item, siblings: siblings, flatAcrossHosts: flatAcrossHosts)
-    if isTreeStyle {
-      let open = treeStates[item.foldKey] ?? false
-      HomeTreeProjectSection(
-        item: item,
-        isOpen: open,
-        showHostPill: showHostPill,
-        runs: runs,
-        drag: dragHandler,
-        onToggle: {
-          withAnimation(.snappy(duration: 0.22)) {
-            app.folds.set(key: item.foldKey, open: !open)
+  private func list(_ content: HomeContent, open: [String: Bool]) -> some View {
+    // Until the sessions came or failed to; what came of the other lists then shows without them.
+    let opening = opening
+    let grouped = opening == .lists && !content.parts && !(content.isEmpty && app.homeOnly == .all)
+    return List {
+      notices
+      // Under its own heading where the computer has one.
+      ForEach(hosts.filter { host in !grouped || !content.groups.contains { $0.host === host } }) { host in
+        ListGapNotice(host, named: hosts.count > 1)?.plainRow()
+      }
+      if opening == .loading {
+        HomeLoading()
+      } else if opening == .missed {
+        ForEach(hosts) { HomeMissedComputer(host: $0, first: $0.id == hosts.first?.id) }
+      } else if opening == .deviceOffline {
+        EmptyView()
+      } else if content.isEmpty && app.homeOnly == .all {
+        fresh
+      } else {
+        if content.isEmpty {
+          Text("Nothing here right now").font(Typography.body).foregroundStyle(Palette.ink3)
+            .homeRow().plainRow()
+        }
+        pinned(content.pinned)
+        if content.parts {
+          parts(content, open: open)
+        } else {
+          ForEach(content.groups) { group in
+            computer(group, first: group.id == content.groups.first?.id && content.pinned.isEmpty, open: open)
           }
         }
+      }
+    }
+    .environment(\.defaultMinListHeaderHeight, 0)
+    .plainList()
+    .listSectionSpacing(0)
+    .contentMargins(.top, 0, for: .scrollContent)
+    .contentMargins(.bottom, 24, for: .scrollContent)
+    .onScrollPhaseChange { _, phase in board.setMoving(phase != .idle) }
+  }
+
+  private var opening: HomeOpening {
+    .of(hosts.map { ($0.loaded || $0.gaps[.sessions] != nil, $0.arrival) }, deviceOnline: app.online)
+  }
+
+  // MARK: What stands above the list
+
+  @ViewBuilder private var notices: some View {
+    if !app.pairingRequests.dismissedCards.isEmpty {
+      PendingPairingBanner().padding(.horizontal, 16).padding(.vertical, 6).plainRow()
+    }
+    if let trouble = app.companyTrouble {
+      CompanyTroubleBanner(trouble: trouble).plainRow()
+    }
+    if let ends = app.companySignInEnds {
+      CompanySignInEnds(ends: ends).plainRow()
+    }
+    if !app.online {
+      HomeNotice(icon: .wifiOff, text: Text("Your \(UIDevice.current.model) is offline"), note: asOf).plainRow()
+    } else if let filtered, filtered.isOffline, opening != .missed {
+      HomeNotice(
+        icon: .wifiOff, text: Text(verbatim: filtered.pickerConnection()),
+        button: (Text("Retry"), { filtered.retry() })
       )
-    } else {
-      HomeProjectRow(item: item, run: run(item), several: several, showHostPill: showHostPill, drag: dragHandler)
-        .equatable()
-        .plainRow()
+      .plainRow()
+    }
+    let queuedOfflineShares = app.pendingOfflineBotShares.filter { share in
+      hosts.contains { $0.id == share.destination.hostId && $0.supportsPersonalAgent }
+    }
+    if !queuedOfflineShares.isEmpty {
+      let firstHost = app.host(queuedOfflineShares[0].destination.hostId)
+      let anyTargetOnline = queuedOfflineShares.contains { share in
+        app.host(share.destination.hostId)?.state.isConnected == true
+      }
+      OfflineBotSharesBanner(
+        shares: queuedOfflineShares,
+        host: firstHost,
+        canSendNow: anyTargetOnline,
+        onRetry: {
+          for hostId in Set(queuedOfflineShares.map(\.destination.hostId)) {
+            app.flushOfflineBotShares(for: hostId, includeFailed: true)
+          }
+        },
+        onCancel: { app.cancelOfflineBotShare($0) }
+      )
+      .padding(.horizontal, 16)
+      .padding(.top, 4)
+      .padding(.bottom, 6)
+      .plainRow()
+    }
+    if app.homeOnly != .all {
+      HomeNotice(
+        icon: .filter, text: Text("Filter: \(app.homeOnly.name)"),
+        button: (Text("Clear"), { withAnimation(.snappy) { app.homeOnly = .all } })
+      )
+      .plainRow()
     }
   }
 
-  /// Builds direct hold-and-drag reorder handler when Sort == Custom.
-  /// `No project` is fixed first; pinned projects reorder among pinned; unpinned among unpinned.
-  private func makeDragHandler(
-    for item: HomeProject,
-    siblings: [HomeProject],
-    flatAcrossHosts: Bool
-  ) -> HomeProjectDragHandler? {
-    guard isCustomSort, item.project != nil else { return nil }
-    let canDrag: Bool =
-      if flatAcrossHosts {
-        true
-      } else {
-        item.host.state.isConnected && item.project?.movable == true
-      }
-    guard canDrag else { return nil }
-    return HomeProjectDragHandler(
-      canDrag: true,
-      isDragging: draggingProjectId == item.id,
-      draggingId: { draggingProjectId },
-      onBeginDrag: { draggingProjectId = item.id },
-      onReorder: { sourceId, target in
-        reorderProject(sourceId: sourceId, target: target, in: siblings, flatAcrossHosts: flatAcrossHosts)
-      },
-      onEndDrag: { draggingProjectId = nil }
-    )
+  /// When the lists shown were last current.
+  private var asOf: Text? {
+    hosts.compactMap(\.cachedAt).max().map {
+      Text("As of \(RelativeTime.clock($0.timeIntervalSince1970 * 1000))")
+    }
   }
 
-  private func reorderProject(
-    sourceId: String,
-    target: HomeProject,
-    in siblings: [HomeProject],
-    flatAcrossHosts: Bool
-  ) {
-    guard let sourceIndex = siblings.firstIndex(where: { $0.id == sourceId }),
-      let targetIndex = siblings.firstIndex(where: { $0.id == target.id }),
-      sourceIndex != targetIndex
-    else { return }
-    let source = siblings[sourceIndex]
-    guard source.project != nil, target.project != nil else { return }
-    // Pinned projects reorder only among pinned projects, and unpinned among unpinned.
-    guard source.isPinned == target.isPinned else { return }
+  // MARK: The list
 
-    if flatAcrossHosts {
-      let ids = siblings.map(\.id)
-      let destination = targetIndex > sourceIndex ? targetIndex + 1 : targetIndex
+  @ViewBuilder private func pinned(_ nodes: [HomeNode]) -> some View {
+    if !nodes.isEmpty {
+      Section {
+        ForEach(nodes) { node in
+          HomeNodeRow(
+            node: node, run: node.session.flatMap { runs.line(node.host, $0) }, place: .top,
+            computer: app.hosts.count > 1 && filtered == nil ? node.host.displayName : nil, selected: isOpen(node))
+        }
+      } header: {
+        header {
+          HStack(spacing: 10) {
+            Image(icon: .pin).font(Typography.icon(18)).frame(width: HomeSize.mark)
+            Text("Pinned").font(Typography.scaled(16, .semibold, relativeTo: .callout))
+            Spacer(minLength: 0)
+          }
+          .foregroundStyle(Palette.ink)
+          .homeRow()
+          .accessibilityAddTraits(.isHeader)
+        }
+      }
+      .listSectionSeparator(.hidden)
+    }
+  }
+
+  @ViewBuilder private func computer(_ group: HomeContent.Group, first: Bool, open: [String: Bool]) -> some View {
+    let key = homeHostFoldKey(group.host.id)
+    // While a computer is moved only the headings stand, close enough to reach.
+    let unfolded = !movingComputer && app.folds.isOpen(key: key, defaultOpen: true)
+    Section {
+      ListGapNotice(group.host)?.plainRow()
+      if unfolded {
+        bots(group.bots, among: group.bots)
+        projects(group.projects, open: open, across: false)
+        if group.bots.isEmpty && group.projects.isEmpty && group.host.state.isConnected {
+          start(on: group.host)
+        }
+      }
+    } header: {
+      header {
+        HomeComputerHeader(
+          host: group.host, folded: !unfolded, first: first, waiting: group.waiting, running: group.running
+        ) {
+          withAnimation(.snappy(duration: 0.22)) { app.folds.set(key: key, open: !unfolded) }
+        }
+        .background {
+          HomeComputerDrag(
+            hostId: group.host.id, enabled: app.homeProjectSort == .custom && app.homeOnly == .all,
+            moving: $movingComputer
+          ) { moveComputer($0, to: group.host.id) }
+        }
+      }
+    }
+    .listSectionSeparator(.hidden)
+  }
+
+  @ViewBuilder private func parts(_ content: HomeContent, open: [String: Bool]) -> some View {
+    let online = hosts.filter(\.state.isConnected)
+    let shownBots = content.bots
+    // A computer whose list did not come may well have some.
+    let botless = online.first { $0.gaps[.bots] == nil }
+    let projectless = online.first { $0.gaps[.projects] == nil }
+    if !shownBots.isEmpty || (app.homeOnly == .all && botless != nil) {
+      Section {
+        if shownBots.isEmpty, let botless { HomeFirstBotRow(host: botless).plainRow() }
+        bots(shownBots, among: shownBots)
+      } header: {
+        header {
+          HomePartHeader(title: Text("Bots"), hosts: online) { host in
+            app.open(.newBot(NewBotRoute(hostId: host.id)))
+          }
+        }
+      }
+      .listSectionSeparator(.hidden)
+    }
+    if !content.projects.isEmpty || (app.homeOnly == .all && (projectless != nil || online.isEmpty)) {
+      Section {
+        projects(content.projects, open: open, across: hosts.count > 1)
+        if content.projects.isEmpty, let projectless { HomeFirstProjectRow(host: projectless).plainRow() }
+      } header: {
+        header {
+          HomePartHeader(title: Text("Projects"), hosts: online) { host in
+            app.addingProject = AddProjectTarget(hostId: host.id)
+          }
+        }
+      }
+      .listSectionSeparator(.hidden)
+    }
+  }
+
+  private func header<C: View>(@ViewBuilder _ content: () -> C) -> some View {
+    content()
+      .background(Palette.app)
+      .textCase(nil)
+      .listRowInsets(EdgeInsets())
+  }
+
+  @ViewBuilder private func bots(_ items: [HostBot], among shown: [HostBot]) -> some View {
+    ForEach(items) { item in
+      let place = item.host.id
+      HomeBotRow(
+        item: item, place: hosts.count > 1 && app.homeProjectLayout == .flat ? item.host.displayName : nil,
+        selected: isOpen(item)
+      )
+      .opacity(dragging == item.id ? 0.6 : 1)
+      .homeDrag(id: item.id, dragging: $dragging, enabled: !item.isPersonal) { source in
+        guard shown.contains(where: { $0.id == source }),
+          let next = HomeBotOrder.move(source, to: item.id, shown: shown, saved: botOrder)
+        else { return }
+        withAnimation(.snappy(duration: 0.2)) { botOrder = next }
+        HomeBotOrder.send(next, shown: shown)
+      }
+      .plainRow()
+      if app.folds.isOpen(key: item.bot.chatsFoldKey(on: place), defaultOpen: false), item.bot.openChats.count > 1 {
+        ForEach(Array(item.bot.openChats.enumerated()), id: \.element.id) { index, chat in
+          HomeBotChatRow(item: item, chat: chat, main: index == 0, selected: isOpen(chat, of: item)).plainRow()
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private func projects(_ items: [HomeProject], open: [String: Bool], across: Bool) -> some View {
+    ForEach(items) { item in
+      let unfolded = open[item.foldKey] ?? false
+      HomeProjectRow(
+        item: item, open: unfolded, place: across ? item.host.displayName : nil, dragging: dragging == item.id
+      ) {
+        withAnimation(.snappy(duration: 0.22)) { app.folds.set(key: item.foldKey, open: !unfolded) }
+      }
+      .homeDrag(id: item.id, dragging: $dragging, enabled: movable(item, across: across)) { source in
+        reorder(source, to: item, among: items, across: across)
+      }
+      .plainRow()
+      if unfolded {
+        let shown = item.visibleRows
+        ForEach(shown) { row in
+          if row.botId == nil {
+            ForEach(row.nodes) { node in
+              HomeNodeRow(node: node, run: node.session.flatMap { runs.line(item.host, $0) }, selected: isOpen(node))
+            }
+          } else {
+            botWork(row)
+          }
+        }
+        if item.nodes.count > shown.reduce(0, { $0 + $1.nodes.count }) {
+          HomeMoreRow(count: item.nodes.count, dim: item.host.isOffline) { item.openProjectPage(in: app) }.plainRow()
+        }
+      }
+    }
+  }
+
+  /// A Bot's work sessions in a project, folded until the user opens them.
+  @ViewBuilder private func botWork(_ row: HomeRow) -> some View {
+    let unfolded = app.folds.isOpen(key: row.id, defaultOpen: false)
+    HomeBotWorkRow(row: row, open: unfolded, selected: !unfolded && row.nodes.contains(where: isOpen)) {
+      withAnimation(.snappy(duration: 0.22)) { app.folds.set(key: row.id, open: !unfolded) }
+    }
+    .plainRow()
+    if unfolded {
+      ForEach(row.nodes) { node in
+        HomeNodeRow(
+          node: node, run: node.session.flatMap { runs.line(node.host, $0) }, place: .underBot, selected: isOpen(node))
+      }
+    }
+  }
+
+  /// A computer with nothing on it yet, among others that have something.
+  @ViewBuilder private func start(on host: HostModel) -> some View {
+    if host.gaps[.projects] == nil { HomeFirstProjectRow(host: host).plainRow() }
+  }
+
+  /// Nothing on any computer shown yet.
+  @ViewBuilder private var fresh: some View {
+    let online = hosts.filter(\.state.isConnected)
+    if !online.isEmpty {
+      if let host = online.first(where: { $0.gaps[.bots] == nil }) {
+        Section {
+          HomeFirstBotRow(host: host).plainRow()
+        } header: {
+          header { HomePartHeader(title: Text("Bots")) }
+        }
+        .listSectionSeparator(.hidden)
+      }
+      if let host = online.first(where: { $0.gaps[.projects] == nil }) {
+        Section {
+          HomeFirstProjectRow(host: host).plainRow()
+        } header: {
+          header { HomePartHeader(title: Text("Projects")) }
+        }
+        .listSectionSeparator(.hidden)
+      }
+    } else {
+      ForEach(hosts) { host in
+        HomeComputerHeader(host: host, folded: false, first: host.id == hosts.first?.id, waiting: 0, running: 0) {}
+          .plainRow()
+      }
+    }
+  }
+
+  // MARK: What is open beside the list
+
+  private func isOpen(_ node: HomeNode) -> Bool {
+    guard inSplitLayout else { return false }
+    if let session = node.session {
+      let ref = SessionRef(hostId: node.host.id, sessionId: session.id)
+      return app.selection == ref || app.paths[.home]?.first == .session(ref)
+    }
+    if let task = node.task {
+      return app.selection == nil && app.paths[.home]?.first == .task(TaskRef(hostId: node.host.id, taskId: task.id))
+    }
+    return false
+  }
+
+  private func isOpen(_ item: HostBot) -> Bool {
+    guard inSplitLayout, app.selection == nil else { return false }
+    let ref = BotRef(hostId: item.host.id, botId: item.bot.id)
+    return app.paths[.home]?.first == .bot(ref)
+  }
+
+  private func isOpen(_ chat: BotChat, of item: HostBot) -> Bool {
+    guard inSplitLayout, app.selection == nil, case .botChat(let route)? = app.paths[.home]?.first else { return false }
+    return route.hostId == item.host.id && route.botId == item.bot.id && route.chatId == chat.id
+  }
+
+  // MARK: The user's own order
+
+  private func movable(_ item: HomeProject, across: Bool) -> Bool {
+    guard app.homeProjectSort == .custom, app.homeOnly == .all, let project = item.project else { return false }
+    return across || (item.host.state.isConnected && project.movable)
+  }
+
+  /// Moves a computer to another's place in the order kept on this device.
+  private func moveComputer(_ source: String, to target: String) {
+    let ids = app.hosts.map(\.id)
+    guard let from = ids.firstIndex(of: source), let to = ids.firstIndex(of: target), from != to else { return }
+    withAnimation(.snappy(duration: 0.2)) {
+      app.moveHosts(from: IndexSet(integer: from), to: to > from ? to + 1 : to)
+    }
+  }
+
+  /// Moves a project to another's place: pinned ones among pinned ones, the others among
+  /// themselves. A computer keeps the order of its own projects; the flat list's is kept here.
+  private func reorder(_ sourceId: String, to target: HomeProject, among items: [HomeProject], across: Bool) {
+    guard let from = items.firstIndex(where: { $0.id == sourceId }),
+      let to = items.firstIndex(where: { $0.id == target.id }), from != to
+    else { return }
+    let source = items[from]
+    guard source.project != nil, target.project != nil, source.isPinned == target.isPinned else { return }
+    if across {
       withAnimation(.snappy(duration: 0.2)) {
-        app.moveFlatProjects(ids, from: IndexSet(integer: sourceIndex), to: destination)
+        app.moveFlatProjects(items.map(\.id), from: IndexSet(integer: from), to: to > from ? to + 1 : to)
       }
       return
     }
-
-    guard source.host === target.host,
-      let sourcePath = source.project?.path,
-      let targetPath = target.project?.path
+    guard source.host === target.host, let path = source.project?.path else { return }
+    let host = source.host
+    let peers = items.filter { $0.project != nil && $0.isPinned == source.isPinned }
+    guard let peerFrom = peers.firstIndex(where: { $0.id == sourceId }),
+      let peerTo = peers.firstIndex(where: { $0.id == target.id })
     else { return }
-
-    let sameBucket = siblings.filter { $0.project != nil && $0.isPinned == source.isPinned }
-    guard let bucketFrom = sameBucket.firstIndex(where: { $0.id == sourceId }),
-      let bucketTo = sameBucket.firstIndex(where: { $0.id == target.id }),
-      bucketFrom != bucketTo
-    else { return }
-
     if source.isPinned {
-      var paths = sameBucket.compactMap { $0.project?.path }
-      let moved = paths.remove(at: bucketFrom)
-      paths.insert(moved, at: bucketTo)
-      let host = source.host
+      var paths = peers.compactMap { $0.project?.path }
+      paths.insert(paths.remove(at: peerFrom), at: peerTo)
       Task {
-        do { try await host.client.setPinnedProjectOrder(paths) } catch {
-          host.actionError = host.words(for: error)
-        }
+        do { try await host.client.setPinnedProjectOrder(paths) } catch { host.actionError = host.words(for: error) }
       }
     } else {
-      let beforePath: String? =
-        if bucketTo < bucketFrom {
-          targetPath
-        } else {
-          bucketTo + 1 < sameBucket.count ? sameBucket[bucketTo + 1].project?.path : nil
-        }
+      let next = peerTo < peerFrom ? peerTo : peerTo + 1
       withAnimation(.snappy(duration: 0.2)) {
-        source.host.moveProject(sourcePath, before: beforePath)
+        host.moveProject(path, before: next < peers.count ? peers[next].project?.path : nil)
+        HomeBoard.refreshNow()
       }
     }
   }
 
   // MARK: What the rows read
 
-  /// The sessions whose running turn Home displays: each project's summary session in drilldown,
-  /// or every visible running session under expanded projects in tree mode.
-  private func followed(_ projects: [HomeProject], treeStates: [String: Bool]) -> [HomeSession] {
-    if isTreeStyle {
-      var result: [HomeSession] = []
-      for item in projects where treeStates[item.foldKey] == true {
-        for node in item.visibleTreeNodes {
-          if let summary = node.session, summary.status.isRunning {
-            result.append((item.host, summary))
-          }
-        }
-      }
-      return result
-    }
-    return projects.compactMap { item -> HomeSession? in
-      guard let summary = item.runningSession, summary.status.isRunning else { return nil }
-      return (item.host, summary)
-    }
-  }
-
-  /// The step sessions of the tasks shown that the lists do not have yet.
-  private func missingSteps(_ nodes: [HomeNode]) -> String {
-    nodes.compactMap { node -> String? in
-      guard let task = node.task, node.host.state.isConnected else { return nil }
-      let missing = task.steps.compactMap(\.sessionId).filter { node.host.summaries[$0] == nil }
-      return missing.isEmpty ? nil : "\(node.host.id)/\(task.id):\(missing.joined(separator: ","))"
-    }
-    .joined(separator: ";")
-  }
-
-  private func loadSteps(_ nodes: [HomeNode]) async {
-    for node in nodes {
-      guard let task = node.task, node.host.state.isConnected,
-        task.steps.contains(where: { $0.sessionId.map { node.host.summaries[$0] == nil } ?? false })
-      else { continue }
-      await node.host.loadTaskSessions(task.id)
+  /// The running sessions in view, whose plans their rows show.
+  private func followed(_ content: HomeContent, open: [String: Bool]) -> [HomeSession] {
+    let rows = content.allProjects.filter { open[$0.foldKey] == true }.flatMap(\.visibleRows)
+      .filter { $0.botId == nil || app.folds.isOpen(key: $0.id, defaultOpen: false) }
+    let nodes = content.pinned + rows.flatMap(\.nodes)
+    return nodes.compactMap { node in
+      guard let summary = node.session, summary.status.isRunning else { return nil }
+      return (node.host, summary)
     }
   }
 }
 
-/// Home's bars: the tabs' own top bar on iPhone; on iPad, where Home is the detail column, the
-/// navigation bar with search and, when the split sidebar is collapsed, the account entry.
-private struct HomeBars: ViewModifier {
-  @Environment(AppModel.self) private var app
-  @Environment(\.inSplitLayout) private var inSplitLayout
-  @Environment(\.splitSidebarDocked) private var splitSidebarDocked
+extension View {
+  /// Lets a row be held and moved among the others in the user's own order. `onReorder` gets the
+  /// moved row's id each time it passes this one.
+  fileprivate func homeDrag(
+    id: String, dragging: Binding<String?>, enabled: Bool = true, onReorder: @escaping (String) -> Void
+  ) -> some View {
+    modifier(HomeDrag(id: id, dragging: dragging, enabled: enabled, onReorder: onReorder))
+  }
+}
+
+private struct HomeDrag: ViewModifier {
+  let id: String
+  @Binding var dragging: String?
+  let enabled: Bool
+  let onReorder: (String) -> Void
 
   func body(content: Content) -> some View {
-    if inSplitLayout {
+    if enabled {
       content
-        .navigationTitle("Sessions")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-          ToolbarItem(placement: .principal) { Text(verbatim: "") }
-          AccountToolbarItem()
-          if !splitSidebarDocked {
-            ToolbarItem(placement: .topBarTrailing) {
-              OverviewButton()
-            }
-            .yuyuSharedBackgroundHidden()
-            ToolbarItem(placement: .topBarTrailing) {
-              Button {
-                app.open(.search)
-              } label: {
-                Image(icon: .search)
-              }
-              .accessibilityLabel("Search")
-            }
-          }
+        .onDrag {
+          dragging = id
+          return NSItemProvider(object: id as NSString)
         }
+        .onDrop(of: [.plainText], delegate: HomeDrop(id: id, dragging: $dragging, onReorder: onReorder))
     } else {
-      content.tabTopBar(overview: true)
+      content
     }
+  }
+}
+
+private struct HomeDrop: DropDelegate {
+  let id: String
+  @Binding var dragging: String?
+  let onReorder: (String) -> Void
+
+  func dropEntered(info: DropInfo) {
+    guard let source = dragging, source != id else { return }
+    onReorder(source)
+  }
+
+  func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+
+  func performDrop(info: DropInfo) -> Bool {
+    dragging = nil
+    return true
   }
 }

@@ -27,6 +27,10 @@ struct SessionTitleLabel: View {
   /// When true, viewers are shown in the `AlsoOpenOnCapsule` glass pill below the title instead of inline here.
   var hideViewersInSubtitle = false
   var showViewers: (() -> Void)? = nil
+  /// The title opens its menu.
+  var opens = true
+  /// At the start of the page instead of centered in the bar.
+  var leading = false
 
   private var inlineOpenOn: Int { hideViewersInSubtitle ? 0 : openOn }
 
@@ -45,13 +49,13 @@ struct SessionTitleLabel: View {
   }
 
   var body: some View {
-    VStack(spacing: 1) {
+    VStack(alignment: leading ? .leading : .center, spacing: 1) {
       HStack(spacing: 6) {
         Text(title)
           .font(.headline)
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
-        if subagentOf == nil {
+        if opens {
           Image(icon: .chevronDown)
             .font(Typography.icon(13))
             .foregroundStyle(.secondary)
@@ -60,12 +64,7 @@ struct SessionTitleLabel: View {
         }
       }
       if let connection {
-        HStack(spacing: 6) {
-          ConnectionMark(signal: connection.signal, size: 6)
-          Text(verbatim: connection.words).lineLimit(1)
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
+        Pill(Text(verbatim: connection.words), tone: connection.signal.tone, fixed: false)
       } else if let subagentOf {
         Text("Sub-agent of \(subagentOf)")
           .font(.caption)
@@ -210,62 +209,19 @@ enum PullRequestLook {
   }
 }
 
-/// The panel button: three dots on iPhone (opening the Workbench sheet or panel menu) and the side
-/// panel icon on iPad split layouts, with a blue dot when something new landed since it was opened.
+/// The tools button, with a blue dot when something new landed since they were opened: three dots
+/// where it opens a sheet or a menu, the side panel only where it shows and hides a column.
 struct PanelButtonLabel: View {
   let dot: Bool
-  var sidebar = false
+  var column = false
 
   var body: some View {
-    Image(icon: sidebar ? .panel : .more)
+    Image(icon: column ? .panel : .more)
+      // The three dots are low, and the blue one would sit beside them as a fourth.
+      .frame(minHeight: 17)
       .overlay(alignment: .topTrailing) {
         if dot { Circle().fill(Palette.control).frame(width: 7, height: 7).offset(x: 6, y: -7) }
       }
-  }
-}
-
-/// Quick-access panel icon for the outer-display vertical bar, mirroring `PanelButtonLabel`'s
-/// subtle blue update dot when fresh changes or artifacts arrived since the panel was last opened.
-struct VerticalBarPanelIcon: View {
-  let icon: ImageResource
-  let dot: Bool
-
-  var body: some View {
-    Image(icon: icon)
-      .overlay(alignment: .topTrailing) {
-        if dot { Circle().fill(Palette.control).frame(width: 7, height: 7).offset(x: 6, y: -7) }
-      }
-  }
-}
-
-/// Compact jump-to-latest glyph anchored at the thumb end of the outer-display vertical bar.
-/// Rests subtly dimmed when already at the latest entry, and reflects `JumpState` while scrolled up.
-struct VerticalBarJumpIcon: View {
-  let state: JumpState
-  let highlighted: Bool
-
-  var body: some View {
-    if !highlighted {
-      Image(icon: .arrowDown)
-        .foregroundStyle(Palette.ink3)
-    } else {
-      switch state {
-      case .idle:
-        Image(icon: .arrowDown)
-          .foregroundStyle(Palette.ink)
-      case .running:
-        DotMatrix(phase: .chase).scaleEffect(14 / 16)
-      case .waiting:
-        WaitDot()
-      case .newBelow:
-        Image(icon: .arrowDown)
-          .foregroundStyle(Palette.fox)
-      case .failed:
-        Text(verbatim: "!")
-          .font(.system(size: 17, weight: .bold))
-          .foregroundStyle(Palette.dangerStrong)
-      }
-    }
   }
 }
 
@@ -317,7 +273,7 @@ struct AlsoOpenOnCapsule: View {
 struct BotWorkHeaderPill: View {
   let bot: BotView?
   let botName: String
-  let homeHost: HostModel
+  let homeHost: HostModel?
   let openBotChat: (() -> Void)?
 
   var body: some View {
@@ -325,7 +281,7 @@ struct BotWorkHeaderPill: View {
       openBotChat?()
     } label: {
       HStack(spacing: 7) {
-        if let bot {
+        if let bot, let homeHost {
           BotAvatarView(
             avatar: bot.avatar, size: 18, status: bot.status, host: homeHost, botId: bot.id,
             fallbackName: bot.name, ground: Palette.card
@@ -371,9 +327,12 @@ struct SessionBackButton: View {
     count > 99 ? "99+" : count.formatted()
   }
 
-  /// Where the count starts, its ring included: clear of the arrow at the arrow's largest. Larger
-  /// text widens it towards the title, never back over the arrow.
-  private var badgeStart: CGFloat { count < 10 ? 27 : 23.5 }
+  /// 角标左边的位置（已计入 2pt 切口外环尺寸），按位数定。左边和底边固定，字号变大时角标往右上长，不压住返回箭头。
+  private var badgeLeading: CGFloat {
+    if count > 99 { return 20 }
+    if count >= 10 { return 24 }
+    return 27
+  }
 
   var body: some View {
     GlassButton(action: action) {
@@ -388,6 +347,8 @@ struct SessionBackButton: View {
           // As large as fits between the arrow and the title, where 99+ has no room to grow.
           .font(Typography.scaled(11.5, .semibold, relativeTo: .caption2, largest: count > 99 ? 1 : 1.2))
           .monospacedDigit()
+          .lineLimit(1).fixedSize()
+          .dynamicTypeSize(...DynamicTypeSize.xxLarge)
           .foregroundStyle(.white)
           .padding(.horizontal, count > 99 ? 3.5 : 5.5)
           .frame(minWidth: 19, minHeight: 19)
@@ -395,7 +356,9 @@ struct SessionBackButton: View {
           .padding(2)
           .background(Palette.app, in: Capsule())
           .shadow(color: Palette.attDot.opacity(0.24), radius: 2, y: 1)
-          .offset(x: badgeStart, y: -4)
+          .fixedSize()
+          .frame(width: 0, height: 19, alignment: .bottomLeading)
+          .offset(x: badgeLeading)
           .allowsHitTesting(false)
           .accessibilityHidden(true)
       }
@@ -612,18 +575,20 @@ struct OfflineCapsule: View {
 
   var body: some View {
     let name = Text(host.displayName).fontWeight(.medium)
-    HStack(spacing: 7) {
-      ConnectionMark(signal: .offline)
+    let tone = HostSignal.offline.tone
+    Group {
       if let since {
         Text("\(name) is offline since \(Self.time(since))")
       } else {
         Text("\(name) is offline")
       }
     }
-    .font(.footnote)
-    .lineLimit(1)
+    .font(Typography.scaled(13, .medium, relativeTo: .footnote))
+    .foregroundStyle(tone.ink)
+    .lineLimit(2)
     .padding(.horizontal, 12)
     .padding(.vertical, 7)
+    .background(tone.tint, in: Capsule())
     .yuyuGlass(in: Capsule())
     .padding(.horizontal, 16)
     .accessibilityElement(children: .combine)

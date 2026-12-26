@@ -166,24 +166,23 @@ extension NeedItem {
     }
   }
 
-  /// Semantic category of this waiting request for Inbox filtering and destructive styling.
-  func inboxKind(_ asks: PendingAsks) -> InboxRequestRowKind {
-    guard let ask = ask(asks) else { return .other }
-    switch ask {
-    case .permission(let tool): return .permission(tool.effectivePermissionRisk)
-    case .decision: return .decision
-    case .questions: return .question
-    case .plan: return .plan
-    default: return .other
-    }
-  }
-
   /// Non-nil only for connected, unflagged permissions eligible for Inbox batch actions.
   func batchPermission(_ asks: PendingAsks) -> (sessionId: String, entryId: String, tool: ToolEntry)? {
     guard host.state.isConnected, let sessionId, case .permission(let tool)? = ask(asks),
-      tool.isBatchSafePermission
+      tool.isBatchSafePermission(folder: folder)
     else { return nil }
     return (sessionId, entryId ?? tool.id, tool)
+  }
+
+  /// What it asks for in the batch's list, all of it: its command, file or address.
+  func batchLine(_ asks: PendingAsks) -> String {
+    guard let tool = batchPermission(asks)?.tool else { return "" }
+    let line = AskedSubject(tool, folder: folder).line
+    switch tool.toolKind {
+    case .execute: return line
+    case .read, .edit, .delete, .move, .fetch: return tool.askedLine(folder: folder)
+    default: return tool.title.isEmpty || tool.title.contains(line) ? line : "\(tool.title): \(line)"
+    }
   }
 
   /// Whether this row can be selected in Inbox batch mode.
@@ -227,8 +226,8 @@ extension NeedItem {
       summary.origin == .botMain || summary.origin == .botWork,
       let ref = summary.bot
     else { return nil }
-    let homeId = ref.homeHostId ?? host.id
-    let bot = app.host(homeId)?.bot(ref.botId) ?? host.bot(ref.botId)
+    let homeId = app.resolveBotHomeHost(for: ref, on: host.id)
+    let bot = app.pairedBotHomeHost(homeId)?.bot(ref.botId)
     let name = bot?.name ?? ref.botName ?? String(localized: "Bot")
     let chatId = summary.origin == .botMain ? bot?.chat(forSessionId: summary.id)?.id : nil
     return NeedBot(ref: BotRef(hostId: homeId, botId: ref.botId), bot: bot, name: name, chatId: chatId)
@@ -250,7 +249,7 @@ extension NeedItem {
   func open(in app: AppModel, regular: Bool) {
     switch kind {
     case .session(let summary):
-      if let bot = bot(in: app), app.host(bot.ref.hostId) != nil {
+      if let bot = bot(in: app), app.pairedBotHomeHost(bot.ref.hostId) != nil {
         if let chatId = bot.chatId {
           app.open(.botChat(BotChatRoute(hostId: bot.ref.hostId, botId: bot.ref.botId, chatId: chatId)))
         } else {
@@ -263,6 +262,22 @@ extension NeedItem {
       app.open(TaskRef(hostId: host.id, taskId: task.id))
     case .run(let need):
       need.open()
+    }
+  }
+}
+
+extension NeedItem: Equatable {
+  /// Whether both read the same on screen and open the same thing.
+  static func == (a: NeedItem, b: NeedItem) -> Bool {
+    guard a.host === b.host, a.askedAt == b.askedAt, a.entryId == b.entryId, a.suggestionId == b.suggestionId,
+      a.parentTitle == b.parentTitle
+    else { return false }
+    switch (a.kind, b.kind) {
+    case (.session(let one), .session(let other)): return one == other && a.node == b.node
+    case (.task(let one), .task(let other)): return one == other && a.node == b.node
+    case (.run(let one), .run(let other)):
+      return one.routine == other.routine && one.run == other.run && one.sessionId == other.sessionId
+    default: return false
     }
   }
 }

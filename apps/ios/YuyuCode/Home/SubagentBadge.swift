@@ -120,7 +120,7 @@ struct SubagentList: View {
         .lineLimit(1)
       Spacer(minLength: 8)
       TimelineView(.periodic(from: .now, by: agent.working ? 1 : 60)) { context in
-        meta(agent, now: context.date)
+        meta(agent, now: host.clock.hostTime(context.date))
       }
     }
     .font(.subheadline)

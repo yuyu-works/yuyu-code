@@ -46,6 +46,104 @@ struct BotTypesV2Tests {
     }
   }
 
+  @Test func preservesUnrecognizedGrantsVerbatimAcrossSettingsEdits() throws {
+    let unknownKind: JSONValue = .object([
+      "kind": "database",
+      "dbId": "prod-main",
+      "level": "readonly",
+      "tables": .array(["orders"]),
+    ])
+    let unknownPlaceLevel: JSONValue = .object([
+      "kind": "project",
+      "hostId": "h1",
+      "hostName": "Mac",
+      "path": "/repo/super",
+      "name": "super",
+      "level": "superuser",
+    ])
+    let unknownSshLevel: JSONValue = .object([
+      "kind": "ssh",
+      "serverId": "srv-1",
+      "name": "prod",
+      "level": "root_tunnel",
+    ])
+    let extraRestrictedFields: JSONValue = .object([
+      "kind": "project",
+      "hostId": "h1",
+      "hostName": "Mac",
+      "path": "/repo/guarded",
+      "name": "guarded",
+      "level": "write",
+      "denyPaths": .array([".env", "secrets/**"]),
+      "futureFlag": true,
+    ])
+    let editableProject: JSONValue = .object([
+      "kind": "project",
+      "hostId": "h1",
+      "hostName": "Mac",
+      "path": "/repo/normal",
+      "name": "normal",
+      "level": "read",
+    ])
+
+    let bot = try JSONValue.object([
+      "id": "bot-keep",
+      "name": "Keeper",
+      "grants": .array([
+        unknownKind,
+        unknownPlaceLevel,
+        unknownSshLevel,
+        extraRestrictedFields,
+        editableProject,
+      ]),
+    ]).decode(as: BotView.self)
+
+    #expect(bot.grants?.count == 5)
+    #expect(bot.effectiveGrants.count == 5)
+
+    // Editing the normal grant and encoding BotChanges must keep all four unrecognized grants verbatim.
+    let updatedNormal = BotGrant.project(
+      hostId: "h1", hostName: "Mac", path: "/repo/normal", name: "normal", level: .write)
+    let nextGrants = BotGrant.merging(bot.effectiveGrants, with: [updatedNormal])
+    let encodedChanges = try JSONValue(encoding: BotChanges(grants: nextGrants))
+    guard case .array(let written)? = encodedChanges["grants"] else {
+      Issue.record("Expected grants array in encoded BotChanges")
+      return
+    }
+    #expect(written.count == 5)
+    #expect(written.contains(unknownKind))
+    #expect(written.contains(unknownPlaceLevel))
+    #expect(written.contains(unknownSshLevel))
+    #expect(written.contains(extraRestrictedFields))
+
+    // Removing the normal grant must also preserve all four unrecognized grants verbatim.
+    let afterRemove = bot.effectiveGrants.filter { $0.id != updatedNormal.id }
+    let encodedAfterRemove = try JSONValue(encoding: BotChanges(grants: afterRemove))
+    guard case .array(let keptAfterRemove)? = encodedAfterRemove["grants"] else {
+      Issue.record("Expected grants array after removing normal grant")
+      return
+    }
+    #expect(keptAfterRemove.count == 4)
+    #expect(keptAfterRemove.contains(unknownKind))
+    #expect(keptAfterRemove.contains(unknownPlaceLevel))
+    #expect(keptAfterRemove.contains(unknownSshLevel))
+    #expect(keptAfterRemove.contains(extraRestrictedFields))
+
+    // Adding a duplicate normal grant for the same path/server as an unrecognized grant must not overwrite it.
+    let duplicateGuarded = BotGrant.project(
+      hostId: "h1", hostName: "Mac", path: "/repo/guarded", name: "guarded", level: .full)
+    let duplicateSsh = BotGrant.ssh(serverId: "srv-1", name: "prod", level: .exec)
+    let mergedConflict = BotGrant.merging(bot.effectiveGrants, with: [duplicateGuarded, duplicateSsh])
+    let encodedConflict = try JSONValue(encoding: BotChanges(grants: mergedConflict))
+    guard case .array(let conflictWritten)? = encodedConflict["grants"] else {
+      Issue.record("Expected grants array after conflict merge")
+      return
+    }
+    #expect(conflictWritten.count == 5)
+    #expect(conflictWritten.contains(extraRestrictedFields))
+    #expect(conflictWritten.contains(unknownSshLevel))
+  }
+
   @Test func computesChatLevelsCeilingsAndIdleEligibility() throws {
     let bot = BotView(
       id: "b1", name: "Dev", handle: "dev",
@@ -360,7 +458,17 @@ struct BotTypesV2Tests {
     #expect(synthetic.status == .pending)
     #expect(synthetic.locations.first?.path == "apps/android/LynkTheme.kt")
     #expect(synthetic.rawInput == "LynkTheme.kt")
-    #expect(synthetic.description == "First write outside grant")
+    // Why it came to the Bot's chat is a reason to ask, not the agent's words about the call.
+    #expect(synthetic.description == nil)
+    #expect(synthetic.permission?.reason == "First write outside grant")
+    let subject = AskedSubject(synthetic)
+    #expect(subject.reason == "First write outside grant")
+    #expect(subject.agentWords.isEmpty)
+    var explained = work
+    explained.permission?.reason = "It writes a file"
+    #expect(AskedSubject(explained.syntheticToolEntry).reason == "It writes a file\nFirst write outside grant")
+    explained.permission?.reason = explained.reason
+    #expect(AskedSubject(explained.syntheticToolEntry).reason == "First write outside grant")
     #expect(synthetic.permission?.requestId == "perm-1")
     #expect(synthetic.planVersion == 1)
 
@@ -792,6 +900,57 @@ struct BotTypesV2Tests {
     #expect(
       BotWorkApprovalRouting.executionLevel(agentId: "antigravity", request: nil, config: [fullModeOption]) == .full
     )
+  }
+
+  @Test func botTodayCountLeavesCancelledAndRepeatedWorkOut() {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+    let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 15))!
+    let nowMs = now.timeIntervalSince1970 * 1000
+    let yesterdayMs = nowMs - 24 * 60 * 60 * 1000
+
+    // Desktop #1237 example: one running, one delivered, one cancelled -> 2.
+    let desktopExample = [
+      BotRequest(id: "works", botId: "b1", title: "Works", status: .running, createdAt: nowMs - 60_000, updatedAt: nowMs, startedAt: nowMs - 50_000),
+      BotRequest(id: "done", botId: "b1", title: "Done", status: .delivered, createdAt: nowMs - 60_000, updatedAt: nowMs, endedAt: nowMs),
+      BotRequest(id: "cancelled", botId: "b1", title: "Cancelled", status: .cancelled, createdAt: nowMs - 60_000, updatedAt: nowMs, endedAt: nowMs),
+    ]
+    #expect(BotTaskSections.build(from: desktopExample, now: now, calendar: calendar).todayCount(now: now, calendar: calendar) == 2)
+
+    // Two delivered and one cancelled today -> Today is 2, matching the two listed below.
+    let twoDoneOneCancelled = [
+      BotRequest(id: "d1", botId: "b1", title: "Done 1", status: .delivered, createdAt: nowMs - 120_000, updatedAt: nowMs - 60_000, endedAt: nowMs - 60_000),
+      BotRequest(id: "d2", botId: "b1", title: "Done 2", status: .delivered, createdAt: nowMs - 90_000, updatedAt: nowMs - 30_000, endedAt: nowMs - 30_000),
+      BotRequest(id: "c1", botId: "b1", title: "Cancelled", status: .cancelled, createdAt: nowMs - 80_000, updatedAt: nowMs - 10_000, endedAt: nowMs - 10_000),
+    ]
+    let sections = BotTaskSections.build(from: twoDoneOneCancelled, now: now, calendar: calendar)
+    #expect(sections.todayDone.count == 2)
+    #expect(sections.todayCount(now: now, calendar: calendar) == 2)
+    #expect(BotTaskSections.doneTodayCount(from: twoDoneOneCancelled, now: now, calendar: calendar) == 2)
+
+    // Yesterday's running job is excluded; yesterday's job delivered today counts; retries collapse;
+    // archived delivered work leaves Tasks' Today count but stays in doneTodayCount.
+    let mixed = [
+      BotRequest(id: "old-run", botId: "b1", title: "Old run", status: .running, createdAt: yesterdayMs, updatedAt: nowMs, startedAt: yesterdayMs),
+      BotRequest(id: "old-done", botId: "b1", title: "Old done", status: .delivered, createdAt: yesterdayMs, updatedAt: nowMs - 5_000, endedAt: nowMs - 5_000),
+      BotRequest(id: "retry-1", botId: "b1", title: "Retry 1", status: .failed, createdAt: nowMs - 40_000, updatedAt: nowMs - 35_000, endedAt: nowMs - 35_000, taskId: "t-retry", attempt: 1, supersededBy: "retry-2"),
+      BotRequest(id: "retry-2", botId: "b1", title: "Retry 2", status: .delivered, createdAt: nowMs - 30_000, updatedAt: nowMs - 20_000, endedAt: nowMs - 20_000, taskId: "t-retry", attempt: 2),
+      BotRequest(id: "archived", botId: "b1", title: "Archived", status: .delivered, createdAt: nowMs - 50_000, updatedAt: nowMs - 45_000, endedAt: nowMs - 45_000, archivedAt: nowMs - 1_000),
+    ]
+    #expect(BotTaskSections.build(from: mixed, now: now, calendar: calendar).todayCount(now: now, calendar: calendar) == 2)
+    #expect(BotTaskSections.doneTodayCount(from: mixed, now: now, calendar: calendar) == 3)
+
+    // Handed-off jobs created today (still running) or completed today count in handoff todayCount.
+    let assistant = BotView(
+      id: "b-pa", name: "Assistant", handle: "assistant", todayCount: 5,
+      handoffs: [
+        BotHandoffView(id: "ho-run", toBotId: "b-dev", status: .running, createdAt: nowMs - 30_000),
+        BotHandoffView(id: "ho-done", toBotId: "b-dev", status: .completed, createdAt: nowMs - 90_000, endedAt: nowMs - 20_000),
+        BotHandoffView(id: "ho-old", toBotId: "b-dev", status: .running, createdAt: yesterdayMs),
+      ]
+    )
+    let handed = BotHandoffSections.build(for: assistant, requests: [], now: now, calendar: calendar)
+    #expect(handed.todayCount(now: now, calendar: calendar) == 2)
   }
 }
 

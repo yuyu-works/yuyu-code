@@ -39,6 +39,7 @@ import {
   SurfaceTapGuardBubble,
 } from '../components/LiveSurfaceParts';
 import { TurnDots } from '../components/TurnDots';
+import { BackArrow } from '../components/BackStep';
 
 let deviceViewerWatchSeq: number = 0;
 
@@ -484,7 +485,7 @@ export struct DeviceViewerPage {
       // Top navigation bar (compact action strip when embedded inside SurfacesPage)
       if (!this.embedded) {
         Row({ space: 10 }) {
-          Row() { YuyuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink }); }
+          Row() { BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onClose() }); }
             .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
             .justifyContent(FlexAlign.Center).onClick((): void => this.onClose());
           Column({ space: 1 }) {
@@ -621,9 +622,15 @@ export struct DeviceViewerPage {
           // Floating bottom bars (Recording pill + Unified Operator Card)
           Column({ space: 8 }) {
             if (this.recording) {
-              Row({ space: 10 }) {
-                Column().width(9).height(9).borderRadius(4.5).backgroundColor(this.palette.dangerStrong);
-                Text(`${this.copy().recording} · ${formatDurationMinuteSecond(this.recordingSeconds)}`)
+              Row({ space: 8 }) {
+                Text(this.copy().recording)
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.dangerStrong)
+                  .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                  .backgroundColor(this.palette.dangerTint)
+                  .borderRadius(999);
+                Text(formatDurationMinuteSecond(this.recordingSeconds))
                   .fontSize(13).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
                 Button(this.copy().stopTurn)
                   .height(30).fontSize(12.5).fontWeight(600).fontColor('#FFFFFF')

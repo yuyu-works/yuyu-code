@@ -2,15 +2,20 @@ import Foundation
 
 extension HostClient {
   /// Per-day rows for the days `dayStarts` bounds, and the models and projects of [from, to);
-  /// with `clock`, that range by hour of the day as well.
+  /// with `clock`, that range by hour of the day as well. `model` and `project` keep only that
+  /// one's usage, an empty string for an unknown model or no project; hosts before them answer
+  /// with everything, which `UsageSummary.keeps` tells.
   public func usageSummary(
-    dayStarts: [Double], from: Double, to: Double, scope: UsageScope, clock: ClockRequest? = nil
+    dayStarts: [Double], from: Double, to: Double, scope: UsageScope, clock: ClockRequest? = nil,
+    model: String? = nil, project: String? = nil
   ) async throws -> UsageSummary {
     var params: JSONObject = [
       "dayStarts": .array(dayStarts.map(JSONValue.double)), "from": .double(from), "to": .double(to),
       "scope": .string(scope.rawValue),
     ]
     if let clock { params["clock"] = try JSONValue(encoding: clock) }
+    if let model { params["model"] = .string(model) }
+    if let project { params["project"] = .string(project) }
     return try await call("usage.summary", .object(params))
   }
 
@@ -39,5 +44,20 @@ extension HostClient {
   /// Asks the agent for the current use of its plan limits; they arrive in its status.
   public func refreshLimits(_ agentId: String) async throws {
     try await send("agents.refreshLimits", ["agentId": .string(agentId)])
+  }
+
+  /// The plan windows and balances the host's plugins and API providers report beside its agents;
+  /// nil from hosts that report none.
+  public func externalQuotas() async throws -> ExternalQuotas? {
+    do { return try await call("usage.externalQuotas") } catch let error as HostRequestError
+      where error.code == "unknown_method"
+    { return nil }
+  }
+
+  /// Reads the sources again and answers with what they report now.
+  public func refreshExternalQuotas() async throws -> ExternalQuotas? {
+    do { return try await call("usage.refreshExternalQuotas", ["force": .bool(true)]) } catch let error
+      as HostRequestError where error.code == "unknown_method"
+    { return nil }
   }
 }

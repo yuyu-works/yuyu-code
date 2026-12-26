@@ -51,13 +51,12 @@ describe('DirectWindowEvents direct remote RPC routing', () => {
     const win = makeWindowPort()
     events.connectWindow(1, win.channel)
     const toMain = vi.fn()
-    const prompt = {
-      type: 'event',
-      event: { type: 'agents.signInLink', agentId: 'codex', signInId: 'current' },
+    for (const type of ['agents.signInLink', 'agents.signInAuthorized']) {
+      const prompt = { type: 'event', event: { type, agentId: 'codex', signInId: 'current' } }
+      events.dispatch(HOST_A, prompt, toMain)
+      expect(toMain).toHaveBeenLastCalledWith(prompt)
     }
-    events.dispatch(HOST_A, prompt, toMain)
     expect(win.sent).toEqual([])
-    expect(toMain).toHaveBeenCalledWith(prompt)
     expect(MAIN_ONLY_REMOTE_METHODS.has('agents.authenticate')).toBe(true)
   })
 
@@ -423,5 +422,17 @@ describe('DirectWindowEvents direct remote RPC routing', () => {
     })
     expect(win2.closed).toBe(true)
     expect(events.pendingRequestCount).toBe(0)
+  })
+
+  it("tells main and the windows of another computer's reminder, whose notification main closes", () => {
+    const events = new DirectWindowEvents()
+    events.setEnabled(true)
+    const window = makeWindowPort()
+    events.connectWindow(1, window.channel)
+    const toMain = vi.fn()
+    const message = { type: 'event', event: { type: 'reminder.changed', removedId: 'r1' } }
+    events.dispatch(HOST_A, message, toMain)
+    expect(toMain).toHaveBeenCalledTimes(1)
+    expect(window.sent).toContainEqual({ kind: 'message', hostId: HOST_A, message })
   })
 })

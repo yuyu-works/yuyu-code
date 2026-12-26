@@ -11,6 +11,9 @@ import { join } from 'node:path';
 import * as kit from '../main/ets/index.ts';
 import { hostModule } from './host-source.mjs';
 import { HostCallError, HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import * as drafts from '../../../entry/src/main/ets/state/ComposerDrafts.ts';
+import { normalizeLoadedDraft } from '../../../entry/src/main/ets/state/DraftTypes.ts';
+import * as sends from '../../../entry/src/main/ets/state/PendingSend.ts';
 import { SessionSendCoordinator } from '../../../entry/src/main/ets/state/SessionSendCoordinator.ts';
 import { withSessionChanges, withThread } from '../../../entry/src/main/ets/state/SessionUpdates.ts';
 import { hostRenamedText } from '../../../entry/src/main/ets/yuyu/YuyuHostText.ts';
@@ -69,7 +72,9 @@ function phoneStore() {
   const source = stripTypeScriptTypes(read('state/AppStore.ets').replace(/^@Observed\r?\n/gm, ''))
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
   const parts = {
-    ...kit, HostCallError, SessionSendCoordinator, withSessionChanges, withThread,
+    ...kit, ...drafts, ...sends, normalizeLoadedDraft, HostCallError, SessionSendCoordinator, withSessionChanges, withThread,
+    PreferencesDraftStorage: class { read() { return ''; } async write() {} },
+    currentHostStorageScope: () => 'official',
     LiveHost: { updatePairedHost: async (host) => store.keep(structuredClone(host)) },
     accountSession: { state: { status: 'signedOut' } },
     relayRegions: { signedList: () => undefined, registerOwnRelays() {} },

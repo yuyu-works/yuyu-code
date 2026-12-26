@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import type { WebContents } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import { HOST_REQUEST_LIMITS } from '@shared/host-request-limits'
 import { isOtherHostMethod } from '@shared/host-sessions'
@@ -122,19 +123,32 @@ describe('HostSessions remote harness update proxy', () => {
       deviceCode: 'DEMO-12345',
     }
     const prompt = { type: 'event', event }
-    host.postMessage({ type: 'event', event: { ...event, signInId: undefined } })
-    host.postMessage({ type: 'event', event: { ...event, signInId: 'stale' } })
-    host.postMessage({ type: 'event', event: { ...event, agentId: 'codex~other' } })
-    host.postMessage(prompt)
-    expect(ownerPort.sent).toEqual([{ kind: 'message', hostId: HOST_A, message: prompt }])
+    const authorized = {
+      type: 'event',
+      event: {
+        type: 'agents.signInAuthorized',
+        agentId: params.agentId,
+        signInId: params.signInId,
+      },
+    }
+    for (const sent of [prompt, authorized]) {
+      host.postMessage({ type: 'event', event: { ...sent.event, signInId: undefined } })
+      host.postMessage({ type: 'event', event: { ...sent.event, signInId: 'stale' } })
+      host.postMessage({ type: 'event', event: { ...sent.event, agentId: 'codex~other' } })
+      host.postMessage(sent)
+    }
+    expect(ownerPort.sent).toEqual(
+      [prompt, authorized].map((message) => ({ kind: 'message', hostId: HOST_A, message })),
+    )
     host.postMessage({ type: 'response', id, result: null })
     host.postMessage(prompt)
-    expect(ownerPort.sent).toHaveLength(2)
+    host.postMessage(authorized)
+    expect(ownerPort.sent).toHaveLength(3)
     expect(otherPort.sent).toHaveLength(0)
     const next = { type: 'event', event: { ...event, signInId: 'another' } }
     host.postMessage(next)
     expect(otherPort.sent).toEqual([{ kind: 'message', hostId: HOST_A, message: next }])
-    expect(ownerPort.sent).toHaveLength(2)
+    expect(ownerPort.sent).toHaveLength(3)
     relay.close()
   })
 
@@ -696,4 +710,28 @@ describe('HostSessions remote harness update proxy', () => {
       relay.close()
     },
   )
+})
+
+describe('HostSessions windows', () => {
+  it('keeps one listener on a page that reloads many times', () => {
+    const page = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false,
+      postMessage: vi.fn(),
+    })
+    const ports: FakePort[] = []
+    const relay = new HostSessions({
+      channel: () => {
+        const [port1, port2] = portPair()
+        ports.push(port1)
+        return { port1, port2 }
+      },
+    })
+    for (let i = 0; i < 20; i++) {
+      relay.connect(page as unknown as WebContents)
+      expect(page.listenerCount('destroyed')).toBe(1)
+      // The old document's port closes as the page loads again.
+      ports[i]!.close()
+    }
+    expect(page.listenerCount('destroyed')).toBe(0)
+  })
 })

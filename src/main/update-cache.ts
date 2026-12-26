@@ -61,7 +61,7 @@ export async function readPendingUpdateVersion(cacheDir: string): Promise<string
  * 清理已安装完成的过期更新缓存：
  * - 所有平台：若 pending/update-info.json 指向的版本 <= currentVersion，则清空 pending/
  *   （保留版本号 > currentVersion 的待安装更新，避免误删已下载未重启的更新）。
- * - Windows：因已禁用增量下载（disableDifferentialDownload = true），额外删除根目录冗余的 installer.exe。
+ * - Windows: keeps the installer.exe that an install leaves there, like the files of macOS below.
  * - macOS：保留根目录 update.zip 和 current.blockmap 以维持增量下载；
  *   同时清理 Link 模式 <userData>/updates/ 下版本号 <= currentVersion 的 .dmg 及残留 .part。
  */
@@ -93,10 +93,7 @@ export async function cleanupStaleUpdateCache(options: {
     }
   }
 
-  // 2. Windows 清理根目录冗余的 installer.exe（Windows 已禁用增量下载）
-  if (options.platform === 'win32') {
-    await rm(join(cacheDir, 'installer.exe'), { force: true }).catch(() => undefined)
-  }
+  // 2. installer.exe on Windows stays: the next update downloads only what differs from it.
 
   // 3. macOS Link 模式清理已过期的 .dmg / 残留 .part
   if (options.platform === 'darwin' && options.dmgFolder) {

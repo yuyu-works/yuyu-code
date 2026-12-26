@@ -13,15 +13,19 @@ import {
   type Welcome,
 } from '@shared/remote/protocol'
 import { boot } from '@renderer/boot/boot'
-import { webApi } from './api'
+import { commandOn, webApi } from './api'
 import { refreshWebCache } from './cache-refresh'
 import { hello, HostLink, retryDelay, type Dial, type LinkRoute } from '@shared/remote/link'
 import { startMediaWorker } from './media'
 import mediaWorker from './media-worker.ts?worker&url'
 import type { Paired } from '@shared/remote/pair'
 import { encodeRelayBytes } from '@shared/remote/relay'
+import type { OtherLink } from './links'
 import { markWebAppMounted, registerWebTeardown } from './lock-lifecycle'
-import { WebPush, type WebPushOptions } from './push'
+import { PoolPush } from './pool-push'
+import { WebPush } from './push'
+import { webHostMoved } from '@renderer/stores/web-host'
+import type { HostPool } from './host-pool'
 import type { WebSettings } from './settings'
 
 export interface LaunchOptions {
@@ -65,20 +69,21 @@ export interface LaunchOptions {
   remember(known: { name: string; deviceName: string }, welcome: Welcome | null): void
   /** The host's id on the relay as this browser paired with it, which its push key must give. */
   relayId?: string
-  /** The account's other hosts, which a click on one's notification opens. */
-  others?: WebPushOptions['others']
-  /** The browser's push subscription went to the host. */
-  pushSynced?(): void
   /** What the hosted build puts in place of the served page's own, given the link and that API. */
   overrides?: (link: HostLink, api: YuyuApi) => Partial<YuyuApi>
   /** Hosted and relay web clients cannot reach a host's direct port and render live artifacts via virtual sandboxed frames instead. */
   virtualFrames?: boolean
+  /** A try to reach the host is over, and none of its routes did. */
+  onUnreached?: () => void
+  /** The other computers this page shows beside this one, connected on their own. */
+  pool?: HostPool
   /** Called once `window.kettu` is set, before the app starts. */
   ready?: () => void
 }
 
 export async function launchApp(options: LaunchOptions, root: HTMLElement): Promise<HostLink> {
   let known = options.known
+  const { pool } = options
   boot.step('connecting', known.name)
   const link = new HostLink({
     dial: options.dial,
@@ -86,7 +91,10 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
       options.routes ??
       (() => [{ key: 'host', relay: options.address === null, dial: options.dial }]),
     ...(options.preferredRelay ? { preferredRelay: options.preferredRelay } : {}),
-    ...(options.onRoute ? { onRoute: options.onRoute } : {}),
+    onRoute: (route) => {
+      options.onRoute?.(route)
+      if (route && pool) webHostMoved(pool.relayOf(link))
+    },
     ...(options.onRouteFailed ? { onRouteFailed: options.onRouteFailed } : {}),
     hostKey: options.hostKey,
     key: options.key,
@@ -96,6 +104,7 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     ...(options.punched ? { punched: options.punched } : {}),
     visible: () => document.visibilityState === 'visible',
     retryDelay: (failures) => {
+      options.onUnreached?.()
       boot.interrupt()
       return retryDelay(failures)
     },
@@ -104,21 +113,30 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     link,
     direct: options.dataLaneDirect ?? null,
   })
+  const others: OtherLink | undefined = pool && ((hostId) => pool.linkOf(hostId))
+  const poolPush = pool && new PoolPush(pool, () => options.settings.current())
   options.settings.attach(link)
   const push = new WebPush({
     link,
     settings: () => options.settings.current(),
     onSettingsChanged: (listener) => options.settings.onChanged(listener),
     hostId: options.relayId ?? null,
-    ...(options.others ? { others: options.others } : {}),
-    ...(options.pushSynced ? { synced: options.pushSynced } : {}),
+    ...(pool && poolPush
+      ? {
+          others: (relayId, command) => {
+            const hostId = pool.idOf(relayId)
+            return hostId === null ? null : commandOn(hostId, command)
+          },
+          synced: () => poolPush.syncAll(),
+        }
+      : {}),
   })
   let virtualFrames: Awaited<
     ReturnType<typeof import('./virtual-frames').createVirtualFrames>
   > | null = null
   if (options.virtualFrames) {
     const { createVirtualFrames } = await import('./virtual-frames')
-    virtualFrames = createVirtualFrames(link)
+    virtualFrames = createVirtualFrames(link, others)
   }
   const api = webApi(link, options.settings, {
     id: encodeRelayBytes(options.hostKey),
@@ -133,6 +151,7 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     push,
     dataLane,
     officialRelayOnly: options.officialRelayOnly === true,
+    ...(pool && poolPush ? { pool, pushedBy: (hostId) => poolPush.active(hostId) } : {}),
   })
   const mergedApi: YuyuApi = virtualFrames
     ? {
@@ -146,7 +165,7 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     : api
   Object.assign(window.kettu, mergedApi, options.overrides?.(link, mergedApi))
   options.ready?.()
-  startMediaWorker(link, mediaWorker)
+  startMediaWorker(mediaWorker)
   // A page in the back takes patches a batch a second, which the host merges meanwhile.
   const pace = (): void =>
     link.setPace(document.visibilityState === 'visible' ? 0 : BACKGROUND_PACE_MS)
@@ -169,6 +188,7 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     connection?.removeEventListener('change', onConnectionChange)
     dataLane.close()
     link.stop()
+    pool?.stop()
   })
 
   const remember = (next: { name: string; deviceName: string }, welcome: Welcome | null): void => {
@@ -182,7 +202,7 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     if (state.kind === 'connected') {
       boot.step('connected')
       const now = state.welcome.host.version
-      if (version !== null && now !== version) void offerReload()
+      if (version !== null && now !== version) void offerReload(options.settings)
       version ??= now
       remember(
         { name: state.welcome.host.name, deviceName: state.welcome.device.name },
@@ -215,10 +235,17 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     import('@renderer/features/artifacts/virtual-frame-host'),
     import('./runtime-relay'),
     import('@renderer/stores/web-lock'),
+    // The strings come beside the code, before anything in it asks for one.
+    showLanguage(options.settings),
   ])
   setVirtualFrameHost(virtualFrames?.host ?? null)
   setRuntimeRelay((url, port) =>
-    attachRuntimePort(link, url, port, virtualFrames?.host.allowCapability),
+    attachRuntimePort(
+      virtualFrames?.linkOf(url) ?? link,
+      url,
+      port,
+      virtualFrames?.host.allowCapability,
+    ),
   )
   await Promise.all([bootstrap(), initWebLockStore()])
   boot.step('themed')
@@ -235,10 +262,17 @@ function withFeatures(said: Hello, features: string[]): Hello {
   return features.length > 0 ? { ...said, features: [...(said.features ?? []), ...features] } : said
 }
 
-async function offerReload(): Promise<void> {
+/** Reads and shows the language this browser's settings choose. */
+async function showLanguage(settings: LaunchOptions['settings']): Promise<void> {
+  const { applyLanguage } = await import('@renderer/lib/i18n')
+  await applyLanguage(settings.current().general.language)
+}
+
+async function offerReload(settings: LaunchOptions['settings']): Promise<void> {
   const [{ toast }, { i18n }] = await Promise.all([
     import('@renderer/components/ui/toast'),
     import('@renderer/lib/i18n'),
+    showLanguage(settings),
   ])
   toast(i18n.t('web:connection.updated'), {
     label: i18n.t('web:connection.reload'),

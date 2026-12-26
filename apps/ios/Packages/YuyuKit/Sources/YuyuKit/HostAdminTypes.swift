@@ -19,6 +19,37 @@ public struct HostSettings: Codable, Hashable, Sendable {
     /// The use of a plan limit, in percent, that pauses an agent's routines, changed on the
     /// computer; nil from older hosts, where it is 90.
     public var routinePausePercent: Double?
+    // Nil from hosts older than each.
+    /// A session waiting on a full plan window goes on by itself once it resets.
+    public var continueAfterLimit: Bool?
+    /// Agents ask before anything that is not only reading.
+    public var strictPermissions: Bool?
+    /// Agents may type passwords and codes, each time after asking.
+    public var agentPasswords: Bool?
+  }
+
+  /// How many sessions agents start themselves run, report back and stay unarchived at once; nil
+  /// for no limit.
+  public struct StartedSessions: Codable, Hashable, Sendable {
+    public var working: Int?
+    public var reports: Int?
+    public var unarchived: Int?
+
+    public static let limits = 1...100
+  }
+
+  /// How one agent reaches the network, when not as the rest of the host does.
+  public struct AgentProxy: Codable, Hashable, Sendable {
+    /// `follow`, `direct` or `custom`.
+    public var mode: String
+    public var url: String?
+    public var noProxy: String?
+
+    public init(mode: String, url: String? = nil, noProxy: String? = nil) {
+      self.mode = mode
+      self.url = url
+      self.noProxy = noProxy
+    }
   }
 
   /// `small`: a small model of the task's agent, else the session's; `session`: the session's
@@ -94,6 +125,13 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var backgroundFetch: Bool
     /// Where sessions' worktrees go; nil puts them beside each project.
     public var worktreeRoot: String?
+    /// Where new sessions work: `local`, `worktree` or `remember`; nil from older hosts.
+    public var newSessionWorkspace: String?
+    /// How many failures in a row stop AutoFix; nil from older hosts.
+    public var autoFixMaxFailures: Int?
+
+    public static let workspaces = ["local", "worktree", "remember"]
+    public static let autoFixFailures = 1...20
   }
 
   public struct Mcp: Codable, Hashable, Sendable {
@@ -108,6 +146,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
   public struct Updates: Codable, Hashable, Sendable {
     /// `download`, `restart`, `notify` or `off`.
     public var automatic: String
+    /// `stable` or `beta`; nil from hosts with one channel.
+    public var channel: String?
   }
 
   public struct Usage: Codable, Hashable, Sendable {
@@ -285,6 +325,12 @@ public struct HostSettings: Codable, Hashable, Sendable {
   public var idleSessions: IdleSessions?
   /// Nil from hosts without Workflows.
   public var workflow: Workflow?
+  // Nil from hosts older than each.
+  /// The agents in the order the owner set; the rest follow in the host's own.
+  public var agentOrder: [String]?
+  /// The agents that reach the network their own way.
+  public var agentProxies: [String: AgentProxy]?
+  public var startedSessions: StartedSessions?
   /// Read-only cloud availability reported by the host; absent from older hosts, which are treated as on.
   public var cloud: Cloud?
   /// Read-only computer use settings reported by the host; absent from older hosts and from hosts
@@ -367,6 +413,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
   public struct Workflow: Codable, Hashable, Sendable {
     /// How many step sessions work at once across the host's tasks.
     public var maxWorkingSteps: Int
+    /// Model ids the owner typed in, by agent, beside the ones each agent lists.
+    public var customModels: [String: [String]]?
 
     public static let workingStepLimits = Array(1...12)
   }
@@ -481,6 +529,35 @@ public struct HostSettingsPatch: Hashable, Sendable {
     return next
   }
 
+  public func continueAfterLimit(_ on: Bool) -> Self { setting("general", ["continueAfterLimit": .bool(on)]) }
+  public func strictPermissions(_ on: Bool) -> Self { setting("general", ["strictPermissions": .bool(on)]) }
+  public func agentPasswords(_ on: Bool) -> Self { setting("general", ["agentPasswords": .bool(on)]) }
+  /// The order the agents show in, replaced whole; the rest follow in the host's own.
+  public func agentOrder(_ ids: [String]) -> Self {
+    replacing("agentOrder", .array(ids.map(JSONValue.string)))
+  }
+  /// Nil has the agent follow the host's proxy again.
+  public func agentProxy(_ agentId: String, _ proxy: HostSettings.AgentProxy?) -> Self {
+    setting("agentProxies", [agentId: proxy.flatMap { try? JSONValue(encoding: $0) } ?? .null])
+  }
+  /// How many sessions agents start themselves work at once; nil for no limit.
+  public func startedWorking(_ count: Int?) -> Self {
+    setting("startedSessions", ["working": count.map(JSONValue.int) ?? .null])
+  }
+  /// Every agent's typed-in model ids, replaced whole.
+  public func customModels(_ ids: [String: [String]]) -> Self {
+    setting("workflow", ["customModels": .object(ids.mapValues { .array($0.map(JSONValue.string)) })])
+  }
+  public func newSessionWorkspace(_ mode: String) -> Self {
+    setting("git", ["newSessionWorkspace": .string(mode)])
+  }
+  public func autoFixMaxFailures(_ count: Int) -> Self { setting("git", ["autoFixMaxFailures": .int(count)]) }
+  public func computerUse(_ on: Bool) -> Self { setting("computerUse", ["enabled": .bool(on)]) }
+  public func computerPauseOnUse(_ on: Bool) -> Self { setting("computerUse", ["pauseOnUse": .bool(on)]) }
+  /// The apps agents may use without asking, replaced whole.
+  public func computerApps(_ apps: [HostSettings.ComputerUse.App]) -> Self {
+    setting("computerUse", ["allowedApps": (try? JSONValue(encoding: apps)) ?? .array([])])
+  }
   public func sessionTitles(_ on: Bool) -> Self { setting("general", ["sessionTitles": .bool(on)]) }
   public func promptSuggestions(_ on: Bool) -> Self { setting("general", ["promptSuggestions": .bool(on)]) }
   /// Replaced whole. Hosts before 0.1.13 refuse the key.
@@ -513,6 +590,7 @@ public struct HostSettingsPatch: Hashable, Sendable {
   }
   public func usageFromComputer(_ on: Bool) -> Self { setting("usage", ["fromComputer": .bool(on)]) }
   public func automaticUpdates(_ mode: String) -> Self { setting("updates", ["automatic": .string(mode)]) }
+  public func updateChannel(_ channel: String) -> Self { setting("updates", ["channel": .string(channel)]) }
   public func allowUserForwards(_ on: Bool) -> Self { setting("remote", ["allowUserForwards": .bool(on)]) }
   public func allowLanForwards(_ on: Bool) -> Self { setting("remote", ["allowLanForwards": .bool(on)]) }
   public func inboxRequireConfirm(_ on: Bool) -> Self { setting("remote", ["inbox": ["requireConfirm": .bool(on)]]) }
@@ -639,10 +717,12 @@ public struct PairedDevice: Codable, Hashable, Sendable, Identifiable {
   public var lastConnectedAt: Double?
   /// The Kettu account its last hello named; nil when it named none, and from hosts before it.
   public var account: String?
+  /// Confirmed two-way linked computer host ID recorded by the host, or nil when not two-way paired.
+  public var twoWayHostId: String?
 
   public init(
     id: String, name: String, kind: String, platform: String, model: String, addedAt: Double,
-    lastConnectedAt: Double?, account: String? = nil
+    lastConnectedAt: Double?, account: String? = nil, twoWayHostId: String? = nil
   ) {
     self.id = id
     self.name = name
@@ -652,6 +732,7 @@ public struct PairedDevice: Codable, Hashable, Sendable, Identifiable {
     self.addedAt = addedAt
     self.lastConnectedAt = lastConnectedAt
     self.account = account
+    self.twoWayHostId = twoWayHostId
   }
 }
 
@@ -1252,13 +1333,18 @@ public struct HostDetails: Codable, Hashable, Sendable {
   public var configSync: Bool?
   /// Supports managed SSH Vault (`sshVault.*`, `ssh.*`); absent from older hosts.
   public var sshVault: Bool?
+  /// Measuring and clearing Kettu's own files (`storage.*`); absent from older hosts.
+  public var storage: Bool?
+  /// Finding and bringing in sessions across the whole host (`sessions.discoverImportable`,
+  /// `sessions.importBatch`); absent from older hosts.
+  public var sessionImportV2: Bool?
 
   public init(
     name: String, version: String, system: String, sharing: Bool, updates: Bool, remoteUpdateFlow: Bool? = nil,
     remoteSwitch: Bool, remoteReset: Bool, ownRelay: Bool? = nil, dualRelay: Bool? = nil,
     multiRelay: Bool? = nil, relayMeasure: Bool? = nil, drives: Bool? = nil, computerUse: Bool? = nil,
     logsPath: String? = nil, diagnostics: Bool? = nil, remoteDataControl: Bool? = nil,
-    configSync: Bool? = nil, sshVault: Bool? = nil
+    configSync: Bool? = nil, sshVault: Bool? = nil, storage: Bool? = nil, sessionImportV2: Bool? = nil
   ) {
     self.name = name
     self.version = version
@@ -1279,6 +1365,8 @@ public struct HostDetails: Codable, Hashable, Sendable {
     self.remoteDataControl = remoteDataControl
     self.configSync = configSync
     self.sshVault = sshVault
+    self.storage = storage
+    self.sessionImportV2 = sessionImportV2
   }
 }
 

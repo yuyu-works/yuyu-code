@@ -678,6 +678,14 @@ export class HostConnection {
 
   cancelDownload(request: number): void { this.downloads.cancelRequest(request); }
 
+  expectRawResponse(request: number, onBytes: (bytes: Uint8Array) => void): void {
+    this.downloads.expectRawResponse(request, onBytes);
+  }
+
+  clearRawResponse(request: number): void {
+    this.downloads.clearRawResponse(request);
+  }
+
   keepAsStandby(): void {
     this.pings = null;
     this.aside = true;
@@ -1891,6 +1899,7 @@ export class HostConnection {
       if (this.callbacks.expectsResponse?.(value.id) === false) {
         this.downloads.rejectStream(stream);
       } else if (encoding !== undefined && encoding !== null && encoding !== 'deflate') {
+        this.downloads.clearRawResponse(value.id);
         this.downloads.rejectStream(stream);
         this.callbacks.onReceive(JSON.stringify({
           type: 'error',
@@ -1927,6 +1936,7 @@ export class HostConnection {
       }
     } else {
       if (value.type === 'response' || value.type === 'error') {
+        if (typeof value.id === 'number') this.downloads.clearRawResponse(value.id);
         for (const [stream, pending] of this.uploads.entries()) {
           if (pending.request === value.id) this.uploads.delete(stream);
         }

@@ -5,7 +5,7 @@ import type { ControlStep } from './control'
 import type { FileAccessMode } from './file-access'
 import type { PendingPermission, ThreadEntry, ToolEntry } from './thread'
 
-/** What is shown of a tool: its kind, title, paths and command. */
+/** What is shown of a tool: its kind, title, paths and command; its content when the entry has it. */
 export type PendingTool = Pick<
   ToolEntry,
   'toolKind' | 'title' | 'titleTemplate' | 'locations' | 'rawInput' | 'question'

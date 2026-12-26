@@ -95,6 +95,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.agentColorValue
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -166,6 +167,7 @@ import com.anzhiyu.yuyucode.android.ui.artifacts.SHARING_CLOSED_NOTE
 import com.anzhiyu.yuyucode.android.ui.artifacts.TAKEN_DOWN_NOTE
 import com.anzhiyu.yuyucode.android.ui.artifacts.sharingFailureText
 import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
+import com.anzhiyu.yuyucode.android.ui.composer.pickMode
 import com.anzhiyu.yuyucode.kit.client.openSharedLink
 import com.anzhiyu.yuyucode.kit.client.refreshSharing
 import com.anzhiyu.yuyucode.kit.client.refreshAccount
@@ -212,6 +214,7 @@ import com.anzhiyu.yuyucode.kit.client.updateProgram
 import com.anzhiyu.yuyucode.kit.client.usageStatus
 import com.anzhiyu.yuyucode.kit.client.workflowSettings
 import com.anzhiyu.yuyucode.kit.model.AgentProvider
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.ArtifactSummary
 import com.anzhiyu.yuyucode.kit.model.AutoCompactSettings
@@ -2106,16 +2109,20 @@ private fun HostRemoteAccessPage(
         }
     }
 
-    fun updateSettings(patch: HostSettingsPatch) {
+    fun updateSettings(patch: HostSettingsPatch, verifyRelaxing: Boolean = false) {
         if (!RemoteAccessPolicy.isRemoteSettingsPatchAllowedForAndroid(patch)) return
         busy = true
         error = null
         scope.launch {
-            runCatching {
-                settings = host.client.updateHostSettings(patch)
-                status = runCatching { host.client.remoteStatus() }.getOrNull() ?: status
-            }.onFailure { error = it.message ?: YuyuStrings.t("Could not save setting") }
-            busy = false
+            try {
+                if (verifyRelaxing && !app.lock.mayChooseFullAccess()) return@launch
+                runCatching {
+                    settings = host.client.updateHostSettings(patch)
+                    status = runCatching { host.client.remoteStatus() }.getOrNull() ?: status
+                }.onFailure { error = it.message ?: YuyuStrings.t("Could not save setting") }
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -2348,7 +2355,7 @@ private fun HostRemoteAccessPage(
                 }
 
                 // Remote Desktop readiness & one-tap launch card (hidden on headless/unsupported hosts).
-                if (remoteDesktopStatus?.supported == true) {
+                if (remoteDesktopStatus?.isOffered == true) {
                     item(key = "remote_desktop_section") {
                         RemoteDesktopSettingsSection(
                             status = remoteDesktopStatus,
@@ -2969,7 +2976,7 @@ private fun HostRemoteAccessPage(
                                     subtitle = YuyuStrings.tf("Paired devices can tunnel localhost ports on %@.", displayHostName),
                                     checked = tunnelsAllowed,
                                     enabled = !busy,
-                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().allowUserForwards(on)) },
+                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().allowUserForwards(on), verifyRelaxing = on) },
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 HostSwitchRow(
@@ -2977,7 +2984,7 @@ private fun HostRemoteAccessPage(
                                     subtitle = YuyuStrings.tf("Also allow forwarding private LAN targets reachable from %@.", displayHostName),
                                     checked = lanAllowed,
                                     enabled = !busy && tunnelsAllowed,
-                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().allowLanForwards(on)) },
+                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().allowLanForwards(on), verifyRelaxing = on) },
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 HostSwitchRow(
@@ -2985,7 +2992,7 @@ private fun HostRemoteAccessPage(
                                     subtitle = YuyuStrings.tf("Ask before saving files pushed to %@'s inbox.", displayHostName),
                                     checked = confirmInbox,
                                     enabled = !busy,
-                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().inboxRequireConfirm(on)) },
+                                    onCheckedChange = { on -> updateSettings(HostSettingsPatch().inboxRequireConfirm(on), verifyRelaxing = !on) },
                                 )
                             } else {
                                 HostReadOnlyStatusRow(
@@ -3561,25 +3568,14 @@ private fun OwnRelayStatusRow(
                     )
                 }
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
+            SelectionContainer {
+                Text(
+                    text = statusLine,
+                    style = YuyuType.facts,
+                    color = if (dotColor == colors.ok) colors.ink3 else dotColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                SelectionContainer {
-                    Text(
-                        text = statusLine,
-                        style = YuyuType.facts,
-                        color = if (dotColor == colors.ok) colors.ink3 else dotColor,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
         }
         if (showRetry) {
@@ -4585,11 +4581,7 @@ private fun HostUpdateBaseStateSection(
             if (runningSessionsCount > 0) {
                 Spacer(Modifier.height(10.dp))
                 HostBanner(
-                    title = if (runningSessionsCount == 1) {
-                        YuyuStrings.t("1 turn is running")
-                    } else {
-                        YuyuStrings.tf("%lld turns are running", runningSessionsCount)
-                    },
+                    title = YuyuStrings.tf("%lld turns are running", runningSessionsCount),
                     text = YuyuStrings.t("It resumes after the restart; the session keeps its place."),
                     icon = YuyuIcon.Alert,
                     tone = "warn",
@@ -4860,7 +4852,7 @@ private fun HostMemoryPage(
     suspend fun reloadOverviewAndScope(target: MemoryScope = currentScope, queryText: String = search) {
         loading = true
         error = null
-        runCatching {
+        runCatchingActive {
             val ov = host.client.memoryOverview()
             overview = ov
             fetchScopeEntries(ov, target, queryText)
@@ -4908,9 +4900,13 @@ private fun HostMemoryPage(
         if (search.isNotEmpty()) delay(280)
         loading = true
         error = null
-        runCatching { fetchScopeEntries(ov, currentScope, search) }
-            .onFailure { error = memoryErrorText(it) }
-        loading = false
+        try {
+            runCatchingActive { fetchScopeEntries(ov, currentScope, search) }
+                .onFailure { error = memoryErrorText(it) }
+        } finally {
+            // Going back to the query already shown starts no new load that would clear this.
+            loading = false
+        }
     }
 
     // Refresh when host broadcasts memory or plugin state updates
@@ -8592,13 +8588,18 @@ fun AgentDetailScreen(
                                 .background(if (picked) colors.primaryBg else Color.Transparent)
                                 .clickable {
                                     showModeSheet = false
-                                    busy = true
-                                    scope.launch {
-                                        runCatching {
-                                            settings = host.client.updateHostSettings(HostSettingsPatch().startMode(a.id, value))
-                                        }.onFailure { error = it.message }
-                                        busy = false
+                                    val save = {
+                                        busy = true
+                                        scope.launch {
+                                            runCatching {
+                                                settings = host.client.updateHostSettings(HostSettingsPatch().startMode(a.id, value))
+                                            }.onFailure { error = it.message }
+                                            busy = false
+                                        }
+                                        Unit
                                     }
+                                    val choice = modeChoices.firstOrNull { it.value == value }
+                                    if (choice == null) save() else scope.pickMode(app.lock, choice, currentMode, save)
                                 }
                                 .padding(horizontal = 10.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -8795,6 +8796,7 @@ fun HostSettingsScreen(
     var noProxyDraft by remember(host.id) { mutableStateOf("") }
     var pinnedAgentId by remember(host.id) { mutableStateOf("") }
     var pinnedModel by remember(host.id) { mutableStateOf("") }
+    var pinnedModelDraft by remember(host.id) { mutableStateOf("") }
 
     // 危险确认弹窗
     var confirmClearUsage by remember { mutableStateOf(false) }
@@ -8817,6 +8819,11 @@ fun HostSettingsScreen(
             (cfg.general.lightModel as? HostSettings.LightModel.Pinned)?.let {
                 pinnedAgentId = it.agentId
                 pinnedModel = it.model
+                pinnedModelDraft = if (AgentProviderRouting.decodeProviderModelChoice(it.model.trim()) != null) {
+                    ""
+                } else {
+                    it.model
+                }
             }
             val fetchedDetails = runCatching { host.client.hostDetails() }.getOrNull()
             if (fetchedDetails != null) details = fetchedDetails
@@ -9039,7 +9046,8 @@ fun HostSettingsScreen(
                                         "pinned" -> {
                                             val defaultAgent = pinnedAgentId.ifBlank { lightAgents.firstOrNull()?.agentId ?: "claude-code" }
                                             pinnedAgentId = defaultAgent
-                                            val pinned = HostSettings.LightModel.Pinned(defaultAgent, pinnedModel.trim())
+                                            val effectiveModel = pinnedModelDraft.trim().ifEmpty { pinnedModel.trim() }
+                                            val pinned = HostSettings.LightModel.Pinned(defaultAgent, effectiveModel)
                                             if (pinned.model.isNotBlank()) {
                                                 savePatch(
                                                     key = "lightModel",
@@ -9075,14 +9083,26 @@ fun HostSettingsScreen(
                                     }
                                     Spacer(Modifier.height(6.dp))
                                 }
+                                val savedPinnedLabel = hostUi.formatModelChoiceLabel(pinnedAgentId, pinnedModel)
+                                if (savedPinnedLabel != null && savedPinnedLabel != pinnedModelDraft.trim()) {
+                                    Text(
+                                        text = savedPinnedLabel,
+                                        style = YuyuType.facts,
+                                        color = colors.ink2,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                }
+                                val effectiveModelToSave = pinnedModelDraft.trim().ifEmpty { pinnedModel.trim() }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     HostTextField(
-                                        value = pinnedModel,
-                                        onValueChange = { pinnedModel = it },
+                                        value = pinnedModelDraft,
+                                        onValueChange = { pinnedModelDraft = it },
                                         placeholder = YuyuStrings.t("Model ID (e.g. claude-haiku-4-5)"),
                                         mono = true,
                                         modifier = Modifier.weight(1f),
@@ -9090,9 +9110,10 @@ fun HostSettingsScreen(
                                     YuyuButton(
                                         text = YuyuStrings.t("Save"),
                                         compact = true,
-                                        enabled = !savingPinnedModel && pinnedAgentId.isNotBlank() && pinnedModel.trim().isNotEmpty(),
+                                        enabled = !savingPinnedModel && pinnedAgentId.isNotBlank() && effectiveModelToSave.isNotEmpty(),
                                         onClick = {
-                                            val pinned = HostSettings.LightModel.Pinned(pinnedAgentId, pinnedModel.trim())
+                                            pinnedModel = effectiveModelToSave
+                                            val pinned = HostSettings.LightModel.Pinned(pinnedAgentId, effectiveModelToSave)
                                             savePatch(
                                                 key = "lightModel",
                                                 patch = HostSettingsPatch().lightModel(pinned),

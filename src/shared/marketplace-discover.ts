@@ -1,7 +1,9 @@
 // Pure Marketplace Discover logic: publisher display names, skill scenario mapping,
 // relevance-ranked search scoring, and case-insensitive match highlighting.
 
+import { REDACTED } from './log/redact'
 import type { CatalogServer, MarketCatalog, MarketSearch, SkillCategory } from './marketplace'
+import { redactCredentialsInText } from './proxy-text'
 
 export type DiscoverSearchKind = 'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes'
 
@@ -745,4 +747,127 @@ export function resolveCatalogServerEntry(
     state.rememberedServers?.[id] ??
     null
   )
+}
+
+export type CatalogViewState = 'loading' | 'ready' | 'failed' | 'empty'
+
+export interface CatalogViewStateInput {
+  itemCount: number
+  pending: boolean
+  errors: readonly (string | null | undefined)[]
+}
+
+/** Whether a curated MCP catalog actually contains at least one server across its sections. */
+export function catalogHasItems(
+  catalog: Pick<MarketCatalog, 'sections'> | null | undefined,
+): boolean {
+  return catalog?.sections.some((section) => section.items.length > 0) ?? false
+}
+
+/**
+ * Classifies a Marketplace directory view so failed reads are never collapsed into an empty
+ * catalog. Non-empty items stay `ready` (inline notes cover partial/stale failures); zero items are
+ * `loading` while initial reads are in flight, `failed` if any backing read failed, and `empty`
+ * only when every read succeeded with zero items.
+ */
+export function resolveCatalogViewState(input: CatalogViewStateInput): CatalogViewState {
+  if (input.itemCount > 0) return 'ready'
+  if (input.pending) return 'loading'
+  if (input.errors.some((error) => typeof error === 'string' && error.trim().length > 0)) {
+    return 'failed'
+  }
+  return 'empty'
+}
+
+// Match only our own localized Marketplace/registry wrapper prefixes (including multiline causes),
+// never splitting on URL schemes (`://`), `host:port`, or colons inside arbitrary error messages.
+const DUPLICATE_ERROR_PREFIXES: readonly RegExp[] = [
+  /^(?:Could not (?:reach|read)|Couldn[’']t (?:reach|read|search)) (?:the MCP Registry|(?:more of )?the Yuyu Code Marketplace|the skills catalog(?:, so it may be out of date)?|the plugins|\d+ skill repositor(?:y|ies), so some skills may be missing or out of date|[^\s/:]+\/[^\s/:]+(?: again, so these may be out of date)?):(?![/]{2}|\d+\b)\s*([\s\S]+)$/i,
+  /^(?:(?:连不上|无法连接|无法读取|无法重新读取|无法搜索|没能读到|没能读取|读不到)\s*(?:MCP Registry|鱼鱼 Code\s*市场(?:后面的内容)?|技能目录(?:，内容可能不是最新的)?|插件|[^\s/：:]+\/[^\s/：:]+(?:，下面的可能不是最新的)?)|有 \d+ 个技能仓库没能读到，部分技能可能缺失或不是最新的)(?:：|:(?![/]{2}|\d+\b))\s*([\s\S]+)$/,
+]
+
+const BEARER_OR_BASIC_CRED = /\b(Bearer|Basic)([ \t]+)[^\s"'\\,;)]+/gi
+const QUERY_TOKEN_CRED =
+  /([?&;\s,]|\b)((?:access_|auth_|refresh_|id_)?token|api_?key)=([^&\s"'\\,;)#]+)/gi
+
+function redactMarketCredentials(text: string): string {
+  return redactCredentialsInText(text)
+    .replace(BEARER_OR_BASIC_CRED, `$1$2${REDACTED}`)
+    .replace(QUERY_TOKEN_CRED, `$1$2=${REDACTED}`)
+}
+
+/**
+ * Strips repeated localized Marketplace wrapper prefixes and redacts embedded credentials
+ * (`user:pass@`, `Bearer ...`, `token=...`) before showing technical details inside Details.
+ */
+export function extractMarketErrorDetail(raw: string | null | undefined): string | null {
+  let text = raw?.trim() ?? ''
+  if (!text) return null
+  for (let i = 0; i < 3; i++) {
+    let stripped: string | null = null
+    for (const pattern of DUPLICATE_ERROR_PREFIXES) {
+      const match = pattern.exec(text)
+      const inner = match?.[1]?.trim()
+      if (inner) {
+        stripped = inner
+        break
+      }
+    }
+    if (!stripped || stripped === text) break
+    text = stripped
+  }
+  const safe = redactMarketCredentials(text).trim()
+  return safe || null
+}
+
+export interface MarketErrorEntry {
+  label?: string
+  error: string | null | undefined
+}
+
+/**
+ * Combines failure details from one or more Marketplace sources for a collapsible Details panel.
+ * A single failing source omits its label; multiple sources are grouped by error text so each
+ * distinct error appears once as `Source A, Source B: error` (or `来源 A、来源 B：报错` in zh).
+ */
+export function combineMarketErrorDetails(
+  entries: readonly (string | MarketErrorEntry | null | undefined)[],
+  locale?: string,
+): string | null {
+  const uniqueEntries: { label?: string; detail: string }[] = []
+  const seenPairs = new Set<string>()
+  for (const entry of entries) {
+    if (!entry) continue
+    const raw = typeof entry === 'string' ? entry : entry.error
+    const label = typeof entry === 'string' ? undefined : entry.label?.trim() || undefined
+    const detail = extractMarketErrorDetail(raw)
+    if (!detail) continue
+    const pairKey = `${label ?? ''}\0${detail}`
+    if (seenPairs.has(pairKey)) continue
+    seenPairs.add(pairKey)
+    uniqueEntries.push({ label, detail })
+  }
+  if (uniqueEntries.length === 0) return null
+  if (uniqueEntries.length === 1) {
+    const [only] = uniqueEntries
+    return only ? only.detail : null
+  }
+  const groups = new Map<string, string[]>()
+  for (const item of uniqueEntries) {
+    const labels = groups.get(item.detail) ?? []
+    if (item.label && !labels.includes(item.label)) labels.push(item.label)
+    groups.set(item.detail, labels)
+  }
+  const isZh = locale
+    ? locale.toLowerCase().startsWith('zh')
+    : uniqueEntries.some(
+        (item) => /[\u4e00-\u9fff]/.test(item.label ?? '') || /[\u4e00-\u9fff]/.test(item.detail),
+      )
+  const listSep = isZh ? '、' : ', '
+  const colon = isZh ? '：' : ': '
+  const lines: string[] = []
+  for (const [detail, labels] of groups) {
+    lines.push(labels.length > 0 ? `${labels.join(listSep)}${colon}${detail}` : detail)
+  }
+  return lines.join('\n')
 }

@@ -1,13 +1,18 @@
 import type { ReactNode } from 'react'
-import { AlertCircleIcon, Cancel01Icon } from '@hugeicons/core-free-icons'
+import { AlertCircleIcon, Timer02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
-import { openHarnessPage } from '@renderer/features/agents/problem-fix'
+import type { MissingProgram } from '@renderer/features/agents/harness-problem'
+import {
+  fixAction,
+  foundBinaryAction,
+  openHarnessPage,
+} from '@renderer/features/agents/problem-fix'
 import { openInstall, type MissingCopy } from '@renderer/features/settings/harness-install'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { openReport } from '@renderer/stores/report'
-import { StateDetailText, StateRow, TrayButton } from './tray-state'
+import { StateDetailText, StateRow, type StateAction } from './tray-state'
 import { useStartAccessFix } from './use-start-access-fix'
 
 const ALERT = <Glyph icon={AlertCircleIcon} size={15} />
@@ -24,6 +29,7 @@ export function FailedRow({
   error,
   onRetry,
   switchAction,
+  onStartOver,
   missingCopy,
   harness,
   report,
@@ -34,6 +40,8 @@ export function FailedRow({
   error: string | null
   onRetry?: () => void
   switchAction?: ReactNode
+  /** Goes on in a new conversation, where the agent may no longer have this one. */
+  onStartOver?: () => void
   missingCopy: MissingCopy | null
   /** The agent's status when the failure came from its harness, whose page fixes it. */
   harness: { status: AgentStatus; hostId: string | null } | null
@@ -43,25 +51,55 @@ export function FailedRow({
   const whole = detail ? `${message}\n\n${detail}` : message
   const accessFix = useStartAccessFix(whole, report.hostId)
   const note = accessFix?.note ?? message
-  const fix = accessFix ? (
-    <TrayButton variant="ink" onClick={accessFix.run}>
-      {accessFix.label}
-    </TrayButton>
-  ) : missingCopy ? (
-    <TrayButton
-      variant="ink"
-      disabled={missingCopy.installing}
-      onClick={() => void openInstall(missingCopy.harness)}
-    >
-      {t(missingCopy.installing ? 'failed.installing' : 'failed.install')}
-    </TrayButton>
-  ) : harness ? (
-    <TrayButton variant="ink" onClick={() => openHarnessPage(harness.status, harness.hostId)}>
-      {t('settings:agents.openHarness', { harness: harness.status.harnessName })}
-    </TrayButton>
-  ) : null
+  const found = accessFix
+    ? { label: accessFix.label, onPress: accessFix.run }
+    : missingCopy
+      ? {
+          label: t(missingCopy.installing ? 'failed.installing' : 'failed.install'),
+          disabled: missingCopy.installing,
+          onPress: () => void openInstall(missingCopy.harness),
+        }
+      : harness
+        ? {
+            label: t('settings:agents.openHarness', { harness: harness.status.harnessName }),
+            onPress: () => openHarnessPage(harness.status, harness.hostId),
+          }
+        : null
+  const actions: StateAction[] = [
+    {
+      id: 'report',
+      label: t('failed.reportProblem'),
+      variant: 'ghost',
+      onPress: () =>
+        void openReport({
+          hostId: report.hostId,
+          origin: 'error',
+          context: { sessionId: report.sessionId, agentId: report.agentId, error: whole },
+        }),
+    },
+  ]
+  if (onStartOver) {
+    actions.unshift({
+      id: 'start-over',
+      label: t('failed.startOver'),
+      variant: 'quiet',
+      tip: t('failed.startOverHint'),
+      onPress: onStartOver,
+    })
+  }
+  if (onRetry) {
+    actions.unshift({
+      id: 'retry',
+      label: t('common:actions.retry'),
+      variant: found ? 'quiet' : 'ink',
+      main: !found,
+      onPress: onRetry,
+    })
+  }
+  if (found) actions.unshift({ id: 'fix', variant: 'ink', main: true, ...found })
   return (
     <StateRow
+      kind="failed"
       tone="danger"
       data-state="failed"
       mark={ALERT}
@@ -69,32 +107,76 @@ export function FailedRow({
       note={note}
       error={error}
       hint={`${title} · ${error ?? note}`}
-      actions={
-        <>
-          {fix}
-          {switchAction}
-          {onRetry && (
-            <TrayButton variant={fix ? 'quiet' : 'ink'} onClick={onRetry}>
-              {t('common:actions.retry')}
-            </TrayButton>
-          )}
-          <TrayButton
-            variant="ghost"
-            onClick={() =>
-              void openReport({
-                hostId: report.hostId,
-                origin: 'error',
-                context: { sessionId: report.sessionId, agentId: report.agentId, error: whole },
-              })
-            }
-          >
-            {t('failed.reportProblem')}
-          </TrayButton>
-        </>
-      }
+      extraActions={switchAction}
+      actions={actions}
       details={
         <StateDetailText>{accessFix ? `${accessFix.note}\n\n${whole}` : whole}</StateDetailText>
       }
+    />
+  )
+}
+
+/**
+ * The session stopped because the program picked for its harness is no longer there: the one of its
+ * name found on PATH, which one click runs instead, or choosing the program again. Details shows
+ * both paths.
+ */
+export function ProgramGoneRow({
+  status,
+  hostId,
+  missing,
+  error,
+  onRetry,
+}: {
+  status: AgentStatus
+  hostId: string | null
+  missing: MissingProgram
+  error: string | null
+  onRetry?: () => void
+}) {
+  const { t } = useTranslation(['agents', 'common'])
+  const title = t('problem.fileGoneTitle')
+  const lost = t('problem.fileGoneAt', { path: missing.path })
+  const found = missing.found && t('problem.foundOnPath', { path: missing.found })
+  const useFound = foundBinaryAction(status, hostId)
+  const choose = fixAction(status, 'choose', hostId)
+  const actions: StateAction[] = [
+    {
+      id: 'choose',
+      label: choose.label,
+      variant: useFound ? 'quiet' : 'ink',
+      main: !useFound,
+      onPress: () => choose.run?.(),
+    },
+  ]
+  if (useFound) {
+    actions.unshift({
+      id: 'use-found',
+      label: useFound.label,
+      variant: 'ink',
+      main: true,
+      onPress: () => useFound.run?.(),
+    })
+  } else if (onRetry) {
+    actions.unshift({
+      id: 'retry',
+      label: t('common:actions.retry'),
+      variant: 'ghost',
+      onPress: onRetry,
+    })
+  }
+  return (
+    <StateRow
+      kind="program-gone"
+      tone="danger"
+      data-state="program-gone"
+      mark={ALERT}
+      title={title}
+      note={found ?? missing.path}
+      error={error}
+      hint={[lost, found].filter(Boolean).join('\n')}
+      actions={actions}
+      details={<StateDetailText>{[lost, found].filter(Boolean).join('\n\n')}</StateDetailText>}
     />
   )
 }
@@ -122,6 +204,7 @@ export function AccountMovedRow({
   const title = t('view.accountMoved', { agent })
   return (
     <StateRow
+      kind="account-moved"
       tone="amber"
       data-state="account-moved"
       mark={ALERT}
@@ -129,19 +212,26 @@ export function AccountMovedRow({
       note={message}
       error={error}
       hint={`${title} · ${error ?? message}`}
-      actions={
-        <>
-          {switchAction}
-          {onRetry && (
-            <TrayButton variant="ghost" onClick={onRetry}>
-              {t('common:actions.retry')}
-            </TrayButton>
-          )}
-          <TrayButton variant="amber" onClick={onOpen}>
-            {t('view.openHarness', { name: to })}
-          </TrayButton>
-        </>
-      }
+      extraActions={switchAction}
+      actions={[
+        ...(onRetry
+          ? [
+              {
+                id: 'retry',
+                label: t('common:actions.retry'),
+                variant: 'ghost' as const,
+                onPress: onRetry,
+              },
+            ]
+          : []),
+        {
+          id: 'open',
+          label: t('view.openHarness', { name: to }),
+          variant: 'amber',
+          main: true,
+          onPress: onOpen,
+        },
+      ]}
     />
   )
 }
@@ -151,6 +241,7 @@ export function SignInRow({
   agent,
   providerManaged = false,
   credentialExpired = false,
+  waits = false,
   error,
   onRetry,
   switchAction,
@@ -161,15 +252,38 @@ export function SignInRow({
   providerManaged?: boolean
   /** True when the agent's cached credentials were rejected with HTTP 401. */
   credentialExpired?: boolean
+  /** The user signed in, and the session goes on by itself once no other needs the old process. */
+  waits?: boolean
   error: string | null
   onRetry?: () => void
   switchAction?: ReactNode
   onSignIn: () => void
 }) {
   const { t } = useTranslation(['session', 'common'])
+  if (waits) {
+    const title = t('signIn.codex.waitsTitle')
+    const note = t('stateRow.signInWaitsNote')
+    // Nothing but a switch can fail here: another error is from before the sign-in.
+    const failed = switchAction ? error : null
+    return (
+      <StateRow
+        kind="sign-in"
+        tone="neutral"
+        live
+        data-state="sign-in"
+        mark={<Glyph icon={Timer02Icon} size={15} />}
+        title={title}
+        note={note}
+        error={failed}
+        hint={`${title} · ${failed ?? note}`}
+        extraActions={switchAction}
+      />
+    )
+  }
   const expired = credentialExpired && !providerManaged
   return (
     <StateRow
+      kind="sign-in"
       tone="amber"
       data-state="sign-in"
       mark={ALERT}
@@ -183,19 +297,28 @@ export function SignInRow({
       )}
       note={t(expired ? 'stateRow.credentialsExpiredNote' : 'stateRow.signInNote')}
       error={error}
-      actions={
-        <>
-          {switchAction}
-          {onRetry && (
-            <TrayButton variant="ghost" onClick={onRetry}>
-              {t('common:actions.retry')}
-            </TrayButton>
-          )}
-          <TrayButton variant="amber" onClick={onSignIn}>
-            {t(providerManaged ? 'view.addProvider' : expired ? 'view.reSignIn' : 'view.signIn')}
-          </TrayButton>
-        </>
-      }
+      extraActions={switchAction}
+      actions={[
+        ...(onRetry
+          ? [
+              {
+                id: 'retry',
+                label: t('common:actions.retry'),
+                variant: 'ghost' as const,
+                onPress: onRetry,
+              },
+            ]
+          : []),
+        {
+          id: 'sign-in',
+          label: t(
+            providerManaged ? 'view.addProvider' : expired ? 'view.reSignIn' : 'view.signIn',
+          ),
+          variant: 'amber',
+          main: true,
+          onPress: onSignIn,
+        },
+      ]}
     />
   )
 }
@@ -213,16 +336,21 @@ export function AgentGoneRow({
   const { t } = useTranslation('session')
   return (
     <StateRow
+      kind={removed ? 'agent-removed' : 'agent-off'}
       tone="amber"
       data-state={removed ? 'agent-removed' : 'agent-off'}
       mark={ALERT}
       title={t(removed ? 'view.agentRemoved' : 'view.agentTurnedOff', { agent })}
       note={t(removed ? 'stateRow.removedNote' : 'stateRow.offNote')}
-      actions={
-        <TrayButton variant="amber" onClick={onOpen}>
-          {t(removed ? 'view.openAgents' : 'view.openAgent')}
-        </TrayButton>
-      }
+      actions={[
+        {
+          id: 'open',
+          label: t(removed ? 'view.openAgents' : 'view.openAgent'),
+          variant: 'amber',
+          main: true,
+          onPress: onOpen,
+        },
+      ]}
     />
   )
 }
@@ -232,22 +360,14 @@ export function ActionErrorRow({ error, onDismiss }: { error: string; onDismiss:
   const { t } = useTranslation(['session', 'common'])
   return (
     <StateRow
+      kind="action-error"
       tone="danger"
       data-state="action-error"
       mark={ALERT}
       title={t('stateRow.actionFailed')}
       error={error}
       hint={error}
-      actions={
-        <button
-          type="button"
-          className="ks-ibtn"
-          aria-label={t('common:actions.dismiss')}
-          onClick={onDismiss}
-        >
-          <Glyph icon={Cancel01Icon} size={14} />
-        </button>
-      }
+      close={{ label: t('common:actions.dismiss'), onPress: onDismiss, size: 14 }}
     />
   )
 }

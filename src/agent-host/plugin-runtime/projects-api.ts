@@ -29,6 +29,7 @@ import {
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { HostError } from '../errors'
 import type { PluginApiCall } from './call'
+import type { PluginProjectRefs } from './project-refs'
 
 /** Maximum confirmation cards a single plugin may raise in one rolling rate-limit window. */
 export const PLUGIN_PROJECT_ADD_RATE_LIMIT = 10
@@ -575,15 +576,24 @@ export class PluginProjectAddService implements PluginProjectsDeps {
 }
 
 /** Registers the `projects.add` plugin API call gated by the `projects.add` permission. */
-export function projectCalls(deps?: PluginProjectsDeps): Record<string, PluginApiCall> {
+export function projectCalls(
+  deps?: PluginProjectsDeps,
+  refs?: Pick<PluginProjectRefs, 'one'>,
+): Record<string, PluginApiCall> {
   return {
     'projects.add': {
       permission: 'projects.add',
-      run: deps
-        ? ({ pluginId }, [input]) => deps.add(pluginId, input)
-        : () => {
-            throw new PluginCallError('unavailable', 'projects.add is unavailable in this host')
-          },
+      run: async ({ pluginId }, [input]) => {
+        if (!deps) {
+          throw new PluginCallError('unavailable', 'projects.add is unavailable in this host')
+        }
+        const result = await deps.add(pluginId, input)
+        if (!result.project || !refs) return result
+        return {
+          ...result,
+          project: { ...result.project, ...(await refs.one(result.project.path)) },
+        }
+      },
     },
   }
 }

@@ -150,9 +150,21 @@ struct PluginConsentSheet: View {
   @State private var busy = false
   @State private var done = false
   @State private var failure: String?
+  /// The other computers that get it too.
+  @State private var also: Set<String> = []
+  @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
 
   private var host: HostModel { model.host }
+
+  /// The other computers it can go to at once: online, without it. A folder is on this one alone.
+  private var others: [HostModel] {
+    if case .local = source { return [] }
+    return app.hosts.filter { other in
+      other.id != host.id && other.state.isConnected
+        && !MarketplaceModel.of(other).kettuPlugins.installed.contains { $0.source == source }
+    }
+  }
 
   private var name: String {
     if case .ready(let plan) = phase { return plan.contents.shownTitle(locale: WorkflowLocale.code) }
@@ -190,12 +202,12 @@ struct PluginConsentSheet: View {
         ToolbarItem(placement: .principal) {
           VStack(spacing: 1) {
             Group { replaces ? Text("Replace \(name)") : Text("Install \(name)") }
-              .font(Typography.navTitle).foregroundStyle(Palette.ink).lineLimit(1)
+              .font(Typography.Role.navTitle.font(protected: true)).foregroundStyle(Palette.ink).lineLimit(1)
             HStack(spacing: 4) {
               HostIcon(host.info, size: 11, relativeTo: .caption)
               Text(verbatim: host.displayName).lineLimit(1)
             }
-            .font(Typography.scaled(12.5, relativeTo: .caption))
+            .font(Typography.scaled(12.5, relativeTo: .caption, protected: true))
             .foregroundStyle(Palette.ink3)
           }
           .accessibilityElement(children: .combine)
@@ -217,6 +229,7 @@ struct PluginConsentSheet: View {
         }
       }
     }
+    .yuyuProtectedSurface()
     .interactiveDismissDisabled(busy)
     .task { await read() }
     .onDisappear {
@@ -232,7 +245,7 @@ struct PluginConsentSheet: View {
       MarketRow(
         tile: MarketTile(
           art: .kettuPlugin(
-            name: contents.name, title: contents.shownTitle(locale: WorkflowLocale.code), icon: contents.icon),
+            name: contents.name, icon: contents.icon),
           size: .list),
         title: contents.shownTitle(locale: WorkflowLocale.code), tight: true
       ) {
@@ -252,10 +265,35 @@ struct PluginConsentSheet: View {
     }
     if let blocked = plan.blocked {
       Section {
-        Banner(tone: .bad, icon: .alert) { Text(verbatim: blocked) }.formBareRow()
+        Banner(tone: .bad, icon: .alert) {
+          Text(verbatim: VisibleText.marked(blocked))
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .formBareRow()
       }
     }
     PluginHolds(contents: contents)
+    if !replaces, !others.isEmpty {
+      Section {
+        ForEach(others) { other in
+          Toggle(
+            isOn: Binding(
+              get: { also.contains(other.id) },
+              set: { if $0 { also.insert(other.id) } else { also.remove(other.id) } })
+          ) {
+            HStack(spacing: 10) {
+              HostIcon(other.info, size: 19)
+              Text(verbatim: other.displayName)
+            }
+          }
+          .disabled(busy)
+        }
+      } header: {
+        Text("Install on these too")
+      } footer: {
+        Text("Each computer gets it only if it reads the same version with the same permissions.")
+      }
+    }
     Section {
       if contents.hooks {
         Label {
@@ -315,12 +353,35 @@ struct PluginConsentSheet: View {
     busy = true
     failure = nil
     defer { busy = false }
+    guard await AppLock.mayAllow() else { return }
+    guard case .ready(let current) = phase, current.token == plan.token, current.blocked == nil else { return }
     do {
-      try await model.installPlan(plan)
+      let others = others.filter { also.contains($0.id) }
+      try await model.installPlan(plan, verified: true)
       done = true
+      for other in others { await Self.install(plan, on: .of(other)) }
       dismiss()
     } catch {
       failure = error.localizedDescription
+    }
+  }
+
+  /// Installs on another computer what was agreed to here, and nothing else: that computer reads
+  /// the package itself, and one that differs is put back.
+  private static func install(_ plan: PluginPlan, on model: MarketplaceModel) async {
+    let host = model.host
+    do {
+      let own = try await host.client.inspectPlugin(plan.source)
+      guard own.blocked == nil, own.replaces == nil, own.contents == plan.contents else {
+        try? await host.client.discardPlugin(token: own.token)
+        model.show(
+          own.blocked ?? String(localized: "\(host.displayName) reads another version. Install it from there."),
+          ok: false)
+        return
+      }
+      try await model.installPlan(own, verified: true)
+    } catch {
+      model.show("\(host.displayName): \(error.localizedDescription)", ok: false)
     }
   }
 }
@@ -354,12 +415,12 @@ struct PluginUpdateSheet: View {
       .toolbar {
         ToolbarItem(placement: .principal) {
           VStack(spacing: 1) {
-            heading.font(Typography.navTitle).foregroundStyle(Palette.ink).lineLimit(1)
+            heading.font(Typography.Role.navTitle.font(protected: true)).foregroundStyle(Palette.ink).lineLimit(1)
             HStack(spacing: 4) {
               HostIcon(host.info, size: 11, relativeTo: .caption)
               Text(verbatim: host.displayName).lineLimit(1)
             }
-            .font(Typography.scaled(12.5, relativeTo: .caption))
+            .font(Typography.scaled(12.5, relativeTo: .caption, protected: true))
             .foregroundStyle(Palette.ink3)
           }
           .accessibilityElement(children: .combine)
@@ -382,6 +443,7 @@ struct PluginUpdateSheet: View {
         }
       }
     }
+    .yuyuProtectedSurface()
     .interactiveDismissDisabled(busy)
   }
 
@@ -441,12 +503,14 @@ struct PluginUpdateSheet: View {
   }
 
   private func apply() async {
-    guard let plugin else { return }
+    guard let plugin, let held = plugin.held else { return }
     busy = true
     failure = nil
     defer { busy = false }
+    guard await AppLock.mayAllow() else { return }
+    guard let current = self.plugin, current.held == held else { return }
     do {
-      try await model.applyHeldUpdate(plugin)
+      try await model.applyHeldUpdate(current, verified: true)
       dismiss()
     } catch {
       failure = error.localizedDescription
@@ -470,7 +534,7 @@ struct AddPluginSheet: View {
   /// Asks for a sheet to follow this one once it closes.
   let follow: (MarketSheet) -> Void
   @State private var url = ""
-  @Environment(\.dismiss) private var dismiss
+  @Environment(\.putAway) private var putAway
 
   private var link: String { url.trimmingCharacters(in: .whitespaces) }
 
@@ -498,10 +562,11 @@ struct AddPluginSheet: View {
       SheetButton(title: Text("Continue"), busy: false) {
         let source = PluginSource.github(url: link)
         let title = link.split(separator: "/").last.map(String.init) ?? link
-        dismiss()
+        putAway()
         follow(.pluginInstall(source, title: title))
       }
       .disabled(!isGithubAddress(link))
     }
+    .yuyuProtectedSurface()
   }
 }

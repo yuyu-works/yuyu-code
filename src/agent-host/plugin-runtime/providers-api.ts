@@ -2,6 +2,7 @@
 // the `providers.read` permission. Never exposes API keys, masked key suffixes, or custom headers.
 
 import type { PluginProviderSummary } from '@shared/external-quotas'
+import { sanitizeProviderUrl } from '@shared/left-out-values'
 import { PROVIDER_PROTOCOLS, type ModelProvider } from '@shared/providers'
 import type { PluginApiCall } from './call'
 
@@ -16,16 +17,9 @@ function sanitizeProvider(provider: ModelProvider): PluginProviderSummary {
   for (const proto of PROVIDER_PROTOCOLS) {
     const raw = provider.endpoints[proto]?.trim()
     if (!raw) continue
-    try {
-      const parsed = new URL(raw)
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue
-      // Strip any accidental credentials even though validated endpoints never carry them.
-      parsed.username = ''
-      parsed.password = ''
-      endpoints[proto] = parsed.toString().replace(/\/+$/, '')
-    } catch {
-      // Skip malformed endpoints.
-    }
+    const clean = sanitizeProviderUrl(raw)
+    if (!clean) continue
+    endpoints[proto] = clean.url.replace(/\/+$/, '')
   }
   const models = provider.models.filter((m) => m.enabled).map((m) => m.id)
   return {

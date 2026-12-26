@@ -35,8 +35,10 @@ import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { SignInBrowserId } from '@shared/signins'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { BrowserMark } from '@renderer/features/browser/sign-in-parts'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { errorMessage } from '@renderer/lib/host'
 import {
   openBrowserExtensionUpdateDialog,
   useBrowserExtensionUpdatesStore,
@@ -122,7 +124,7 @@ function ExtensionProfileRow({
       })
       .catch((error: unknown) => {
         setPing((prev) => ({
-          result: { ok: false, error: error instanceof Error ? error.message : String(error) },
+          result: { ok: false, error: errorMessage(error) },
           seq: (prev?.seq ?? 0) + 1,
         }))
         onPingFailed()
@@ -149,18 +151,15 @@ function ExtensionProfileRow({
         }
         name={
           <span className="k-ext-row-title">
-            <span className="truncate" title={label}>
-              {label}
-            </span>
+            <span title={label}>{label}</span>
             {inst.isDefault && (
               <span className="k-ext-pill-badge">{t('browser.engine.defaultExternalTarget')}</span>
             )}
           </span>
         }
       >
-        <ItemLine>
+        <ItemLine wrap>
           <span className="k-ext-inline-meta">
-            <span className="k-ext-dot" data-live="true" />
             <span>
               {inst.activeTabs > 0
                 ? t('browser.engine.extensionConnectedMeta', {
@@ -261,7 +260,7 @@ function ExtensionDownloadRow({
         }
         name={
           <span className="k-ext-row-title">
-            <span className="truncate">{t('browser.engine.extensionDownloadTitle')}</span>
+            <span>{t('browser.engine.extensionDownloadTitle')}</span>
             {hasUpdate && updateVersion ? (
               <span className="k-ext-pill-badge k-ext-pill-badge--mono">v{updateVersion}</span>
             ) : variant === 'connected' && upToDateVersion ? (
@@ -272,7 +271,7 @@ function ExtensionDownloadRow({
           </span>
         }
       >
-        <ItemLine>{hint}</ItemLine>
+        <ItemLine wrap>{hint}</ItemLine>
       </Thing>
       <div className="k-ext-step__acts">
         <LinkButton href={docsUrl} variant="ghost" icon={<Icon icon={BookOpen01Icon} size={14} />}>
@@ -379,7 +378,7 @@ export function BrowserExternalConnectionRow() {
       })
       .catch((error: unknown) => {
         if (probeSeq.current === seq) {
-          setTestError(error instanceof Error ? error.message : String(error))
+          setTestError(errorMessage(error))
         }
       })
   }
@@ -416,9 +415,10 @@ export function BrowserExternalConnectionRow() {
   }
 
   const copyUrl = (): void => {
-    void navigator.clipboard?.writeText(REMOTE_DEBUGGING_URL)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1600)
+    void copyOrTell(REMOTE_DEBUGGING_URL, () => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1600)
+    })
   }
 
   const testing = testRefresh.phase === 'turning'
@@ -487,7 +487,7 @@ export function BrowserExternalConnectionRow() {
                   : t('browser.engine.nativeHostMissing')
               }
             >
-              <ItemLine>{t('browser.engine.extensionNotConnected')}</ItemLine>
+              <ItemLine wrap>{t('browser.engine.extensionNotConnected')}</ItemLine>
             </Thing>
             <div className="k-ext-step__acts">
               {!status?.nativeHostRegistered ? (
@@ -604,9 +604,8 @@ export function BrowserExternalConnectionRow() {
               mark={<BrowserMark browser={toSignInBrowserId(browser.id)} size={20} />}
               name={browser.name}
             >
-              <ItemLine>
+              <ItemLine wrap>
                 <span className="k-ext-inline-meta">
-                  <span className="k-ext-dot" data-live={isLive || undefined} />
                   <span>{subText}</span>
                 </span>
               </ItemLine>

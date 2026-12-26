@@ -162,6 +162,7 @@ export struct OverviewContextSheet {
         .padding({ left: 16, right: 16, top: 12, bottom: 28 })
         .alignItems(HorizontalAlign.Start);
       }
+      .align(Alignment.Top)
       .width('100%')
       .layoutWeight(1)
       .scrollBar(BarState.Off)
@@ -203,6 +204,7 @@ export struct OverviewContextSheet {
         diff: this.inlineDiff,
         palette: this.palette,
         textSizeIndex: this.textSizeIndex,
+        language: this.lang,
       });
     } else if (this.loadingDiff) {
       Row({ space: 8 }) {

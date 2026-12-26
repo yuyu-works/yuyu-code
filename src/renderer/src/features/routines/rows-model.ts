@@ -17,6 +17,7 @@ import {
   dayWord,
   firstLine,
   offRoutines,
+  owedNotice,
   pausePercent,
   pauseWindow,
   routineState,
@@ -183,7 +184,7 @@ export interface RoutineGroups {
 function nextMove(routine: RoutineView): number {
   const state = routineState(routine)
   if (state.kind === 'running' || state.kind === 'queued' || state.kind === 'waiting') return 0
-  if (state.kind === 'paused') return state.pause?.resetsAt ?? Infinity
+  if (state.kind === 'paused' || state.kind === 'owed') return state.pause?.resetsAt ?? Infinity
   return routine.nextRunAt ?? Infinity
 }
 
@@ -423,6 +424,8 @@ export function stateSentences(
           ]),
           sentence([set]),
         ]
+      case 'owed':
+        return [owedNotice(state, now, routineHost(routine.id))]
       case 'done': {
         const ran = routine.lastRun ? runAt(routine.lastRun) : null
         return [

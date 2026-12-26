@@ -70,10 +70,13 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     public var switchTo: Switch?
     /// Where the thread was when it went, which tells later whether it arrived; nil while it never did.
     public var sent: SentMark?
+    /// Its send, so one the app closed on while it was on its way runs once. Messages held before
+    /// sends had ids have none.
+    public var pending: PendingSend?
 
     public init(
       text: String, comments: [Comment] = [], items: [Item] = [], surfaces: [Surface] = [], switchTo: Switch? = nil,
-      sent: SentMark? = nil
+      sent: SentMark? = nil, pending: PendingSend? = nil
     ) {
       self.text = text
       self.comments = comments
@@ -81,6 +84,7 @@ public struct SessionDraft: Codable, Hashable, Sendable {
       self.surfaces = surfaces
       self.switchTo = switchTo
       self.sent = sent
+      self.pending = pending
     }
   }
 
@@ -89,21 +93,27 @@ public struct SessionDraft: Codable, Hashable, Sendable {
   public var surfaces: [Surface]
   /// Oldest first.
   public var held: [Held]
+  /// The send of this draft that got no answer, kept as long as the draft holds something.
+  public var pending: PendingSend?
 
-  public init(text: String, items: [Item] = [], surfaces: [Surface] = [], held: [Held] = []) {
+  public init(
+    text: String, items: [Item] = [], surfaces: [Surface] = [], held: [Held] = [], pending: PendingSend? = nil
+  ) {
     self.text = text
     self.items = items
     self.surfaces = surfaces
     self.held = held
+    self.pending = pending
   }
 
-  /// Drafts saved before messages were held have none.
+  /// Drafts saved before messages were held, or sends had ids, have none.
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     text = try container.decode(String.self, forKey: .text)
     items = try container.decode([Item].self, forKey: .items)
     surfaces = try container.decode([Surface].self, forKey: .surfaces)
     held = try container.decodeIfPresent([Held].self, forKey: .held) ?? []
+    pending = try container.decodeIfPresent(PendingSend.self, forKey: .pending)
   }
 
   public var isEmpty: Bool { text.isEmpty && items.isEmpty && surfaces.isEmpty && held.isEmpty }
@@ -192,8 +202,8 @@ public final class DraftStore: Sendable {
     }
   }
 
-  /// Keeps the draft in place of the one saved; an empty one removes it. With `immediate`,
-  /// dispatches the write right away instead of coalescing behind `delay`.
+  /// Keeps the draft in place of the one saved; an empty one removes it right away. With
+  /// `immediate`, dispatches the write right away instead of coalescing behind `delay`.
   public func save(_ draft: SessionDraft, for sessionId: String, on hostId: String, immediate: Bool = false) {
     put(draft.isEmpty ? nil : draft, in: draftFile(sessionId, on: hostId), hostId: hostId, immediate: immediate)
   }
@@ -232,6 +242,8 @@ public final class DraftStore: Sendable {
   }
 
   private func put(_ draft: SessionDraft?, in file: URL, hostId: String?, immediate: Bool = false) {
+    // A draft that went must not wait: an app closed before the write would open with it again.
+    let immediate = immediate || draft == nil
     enum Action { case none, immediate, delayed }
     let action = state.withLock { state -> Action in
       guard !state.discarded else { return .none }

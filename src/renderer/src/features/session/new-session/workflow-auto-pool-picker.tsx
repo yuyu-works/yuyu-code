@@ -211,7 +211,7 @@ export function AutoModelPoolPicker({
                     title={
                       isIssue
                         ? issueLabel(status)
-                        : `${agentName(candidate.agentId, hostId)} · ${candidate.model}`
+                        : `${agentName(candidate.agentId, hostId)} · ${modelLabel(candidate.agentId, candidate.model)}`
                     }
                   >
                     <AgentMark agent={candidate.agentId} size={11} hostId={hostId} />
@@ -219,7 +219,7 @@ export function AutoModelPoolPicker({
                       {modelLabel(candidate.agentId, candidate.model)}
                     </span>
                     {isIssue && (
-                      <span className="shrink-0 text-[10.5px] opacity-90">
+                      <span className="shrink-0 text-[calc(10.5px*var(--ui-scale))] opacity-90">
                         ({issueLabel(status)})
                       </span>
                     )}
@@ -228,7 +228,7 @@ export function AutoModelPoolPicker({
                       disabled={disabled}
                       aria-label={t('workflow.autoPool.removeCandidate', {
                         agent: agentName(candidate.agentId, hostId),
-                        model: candidate.model,
+                        model: modelLabel(candidate.agentId, candidate.model),
                       })}
                       onClick={() => removeCandidate(candidate.agentId, candidate.model)}
                       className="ml-0.5 inline-flex size-3.5 shrink-0 items-center justify-center rounded-full hover:bg-hover disabled:opacity-50"
@@ -295,7 +295,7 @@ export function AutoModelPoolPicker({
                         <span className="truncate">{agent.name}</span>
                       </span>
                       {blockedByPerm && (
-                        <span className="shrink-0 rounded-full bg-(--warning-tint) px-1.5 py-0.5 text-[10.5px] text-warning">
+                        <span className="shrink-0 rounded-full bg-(--warning-tint) px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] text-warning">
                           {t('workflow.autoPool.issue.notAllowed')}
                         </span>
                       )}
@@ -342,13 +342,13 @@ export function AutoModelPoolPicker({
                                   {model.name}
                                 </span>
                                 {model.name !== model.value && (
-                                  <span className="ml-1.5 font-mono text-[11px] text-tertiary">
+                                  <span className="ml-1.5 font-mono text-[calc(11px*var(--ui-scale))] text-tertiary">
                                     {model.value}
                                   </span>
                                 )}
                               </span>
                               {model.custom && (
-                                <span className="shrink-0 rounded bg-subtle px-1 py-0.5 text-[10px] text-tertiary">
+                                <span className="shrink-0 rounded bg-subtle px-1 py-0.5 text-[calc(10px*var(--ui-scale))] text-tertiary">
                                   {t('workflow.autoPool.customBadge')}
                                 </span>
                               )}

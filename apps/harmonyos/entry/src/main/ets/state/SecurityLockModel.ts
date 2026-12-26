@@ -137,6 +137,24 @@ export function approvalAuthDecision(cap: BiometricCapability): ApprovalAuthDeci
   return 'not_enrolled';
 }
 
+/**
+ * Whether a successful auth result may also unlock App Lock when the app locked during the prompt:
+ * - If the prompt did not relax to PIN, or App Lock itself allows PIN, any success unlocks.
+ * - If the prompt allowed PIN while App Lock forbids PIN (e.g. pairing confirmIdentity),
+ *   unlock only when the system explicitly reports biometric verification (face or fingerprint).
+ *   PIN completion or an omitted/unknown authType stays locked (fail closed).
+ */
+export function authResultMayUnlockAppLock(
+  promptAllowedPin: boolean,
+  appLockAllowsPin: boolean,
+  usedMethod: AuthMethodKind | undefined,
+): boolean {
+  if (!promptAllowedPin || appLockAllowsPin) {
+    return true;
+  }
+  return usedMethod === 'face' || usedMethod === 'fingerprint';
+}
+
 export function selectAuthMethods(cap: BiometricCapability, allowPinFallback: boolean): AuthMethodKind[] {
   const methods: AuthMethodKind[] = [];
   if (cap.face === 'available') {
@@ -221,4 +239,79 @@ export function mapUserAuthResultCode(code: number): AuthAttemptOutcome {
     default:
       return 'error';
   }
+}
+
+export interface GuardedPrefsChange {
+  prefs: SecurityLockPrefs;
+  changed: boolean;
+  outcome: AuthAttemptOutcome;
+}
+
+export async function applyGuardedTimeoutChange(
+  current: SecurityLockPrefs,
+  nextMs: number,
+  locked: boolean,
+  cap: BiometricCapability,
+  authenticate: (allowPinFallback: boolean) => Promise<AuthAttemptOutcome>,
+): Promise<GuardedPrefsChange> {
+  const normalized = normalizeTimeoutMs(nextMs);
+  if (current.timeoutMs === normalized) {
+    return { prefs: current, changed: false, outcome: 'success' };
+  }
+  if (current.enabled) {
+    if (locked) {
+      return { prefs: current, changed: false, outcome: 'canceled' };
+    }
+    if (!hasAnyEnrolledAuth(cap)) {
+      return { prefs: current, changed: false, outcome: 'notEnrolled' };
+    }
+    const outcome = await authenticate(current.allowPinFallback);
+    if (outcome !== 'success') {
+      return { prefs: current, changed: false, outcome };
+    }
+  }
+  return {
+    prefs: {
+      enabled: current.enabled,
+      timeoutMs: normalized,
+      allowPinFallback: current.allowPinFallback,
+      hideInRecents: current.hideInRecents,
+    },
+    changed: true,
+    outcome: 'success',
+  };
+}
+
+export async function applyGuardedPinFallbackChange(
+  current: SecurityLockPrefs,
+  nextAllow: boolean,
+  locked: boolean,
+  cap: BiometricCapability,
+  authenticate: (allowPinFallback: boolean) => Promise<AuthAttemptOutcome>,
+): Promise<GuardedPrefsChange> {
+  if (current.allowPinFallback === nextAllow) {
+    return { prefs: current, changed: false, outcome: 'success' };
+  }
+  if (current.enabled) {
+    if (locked) {
+      return { prefs: current, changed: false, outcome: 'canceled' };
+    }
+    if (!hasAnyEnrolledAuth(cap)) {
+      return { prefs: current, changed: false, outcome: 'notEnrolled' };
+    }
+    const outcome = await authenticate(current.allowPinFallback);
+    if (outcome !== 'success') {
+      return { prefs: current, changed: false, outcome };
+    }
+  }
+  return {
+    prefs: {
+      enabled: current.enabled,
+      timeoutMs: current.timeoutMs,
+      allowPinFallback: nextAllow,
+      hideInRecents: current.hideInRecents,
+    },
+    changed: true,
+    outcome: 'success',
+  };
 }

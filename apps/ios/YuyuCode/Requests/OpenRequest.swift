@@ -1,11 +1,13 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A request in a session that waits for the user and is answered from the dock: its card in the
 /// thread only says what is asked. MCP forms and pages, Marketplace publishes and problem reports
 /// bring their own dock, which the screen that shows them draws.
 enum OpenRequest: Identifiable, Hashable {
   case permission(ToolEntry)
+  /// Escalated Bot work edit without diff or extra rawInput: cannot be approved on phone.
+  case botWorkUnshownEdit(BotWorkRequestEntry)
   case questions(ToolEntry)
   case plan(ToolEntry)
   case settings(SettingsChangeEntry)
@@ -13,8 +15,9 @@ enum OpenRequest: Identifiable, Hashable {
   case device(DeviceAccessEntry)
   case projectMcp(ProjectMcpEntry)
   /// An agent's card that adds or switches a library MCP server.
-  case extensionChange(ExtensionChangeEntry)
   case mcpChange(McpChangeEntry)
+  /// An agent's card that installs a plugin, skill or theme, or switches installed ones.
+  case extensionChange(ExtensionChangeEntry)
   /// An agent's card that proposes creating, updating, deleting, or editing a Bot's role.
   case botChange(BotChangeEntry)
   /// Bot 就地放行项目、文件夹或整台电脑的授权申请。
@@ -48,14 +51,15 @@ enum OpenRequest: Identifiable, Hashable {
   var id: String {
     switch self {
     case .permission(let e), .questions(let e), .plan(let e), .mcpAsk(let e): e.id
+    case .botWorkUnshownEdit(let e): e.id
     case .publish(let e): e.id
     case .report(let e): e.id
     case .settings(let e): e.id
     case .surface(let e): e.id
     case .device(let e): e.id
     case .projectMcp(let e): e.id
-    case .extensionChange(let e): e.id
     case .mcpChange(let e): e.id
+    case .extensionChange(let e): e.id
     case .botChange(let e): e.id
     case .botTargetAccess(let e): e.id
     case .botSshAccess(let e): e.id
@@ -74,6 +78,22 @@ enum OpenRequest: Identifiable, Hashable {
     }
   }
 
+  /// Identifies this specific waiting request instance (including permission `requestId`), so a
+  /// drawer opened for one request cannot answer a different request after a background switch.
+  var drawerKey: String {
+    switch self {
+    case .permission(let tool): "\(tool.id):\(tool.permission?.requestId ?? "")"
+    case .botWorkUnshownEdit(let e): "\(e.id):\(e.permission?.requestId ?? "")"
+    default: id
+    }
+  }
+
+  /// Identifies both the request and a digest of its current content so in-place updates on the
+  /// same request reset `DockScroll` progress and re-lock Allow until scrolled to the bottom.
+  var scrollKey: String {
+    DockScrollKey.make(requestKey: drawerKey, content: self)
+  }
+
   /// When the host stops waiting for it, in its milliseconds, where it says.
   var expiresAt: Double? {
     switch self {
@@ -81,8 +101,8 @@ enum OpenRequest: Identifiable, Hashable {
     case .surface(let e): e.expiresAt
     case .device(let e): e.expiresAt
     case .hostRequest(let e): e.expiresAt
-    case .extensionChange(let e): e.expiresAt > 0 ? e.expiresAt : nil
     case .mcpChange(let e): e.expiresAt
+    case .extensionChange(let e): e.expiresAt > 0 ? e.expiresAt : nil
     case .botChange(let e): e.expiresAt > 0 ? e.expiresAt : nil
     case .botTargetAccess(let e): e.expiresAt > 0 ? e.expiresAt : nil
     case .botSshAccess(let e): e.expiresAt > 0 ? e.expiresAt : nil
@@ -112,14 +132,23 @@ enum OpenRequest: Identifiable, Hashable {
       }
     case .botWorkRequest(let work):
       // Bot 工作会话上报到主对话的权限/提问/计划/表单请求，统一复用原生请求模型，经由当前 Bot 对话提交审批。
-      guard work.waits, let resolved = OpenRequest(.tool(work.syntheticToolEntry)) else { return nil }
+      guard work.waits else { return nil }
+      if work.lacksEditChanges,
+        work.permission?.elicitation == nil,
+        work.permission?.questions?.isEmpty != false,
+        work.permission?.plan == nil
+      {
+        self = .botWorkUnshownEdit(work)
+        return
+      }
+      guard let resolved = OpenRequest(.tool(work.syntheticToolEntry)) else { return nil }
       self = resolved
     case .settingsChange(let e) where e.asked && e.outcome == nil: self = .settings(e)
     case .surfaceAccess(let e) where e.decision == nil: self = .surface(e)
     case .deviceAccess(let e) where e.decision == nil: self = .device(e)
     case .projectMcp(let e) where e.waits: self = .projectMcp(e)
-    case .extensionChange(let e) where e.waits: self = .extensionChange(e)
     case .mcpChange(let e) where e.outcome == nil: self = .mcpChange(e)
+    case .extensionChange(let e) where e.waits: self = .extensionChange(e)
     case .botChange(let e) where e.outcome == nil: self = .botChange(e)
     case .botTargetAccess(let e) where e.outcome == nil: self = .botTargetAccess(e)
     case .botSshAccess(let e) where e.outcome == nil: self = .botSshAccess(e)
@@ -144,7 +173,7 @@ enum OpenRequest: Identifiable, Hashable {
   /// without until answered. Its dock is calm, the status line stays as it is, and it never stands
   /// for the session on Home.
   var calm: Bool {
-    if case .projectMcp = self { return true }
+    if case .projectMcp(let e) = self { return !e.isFolderTrust }
     return false
   }
 
@@ -175,6 +204,8 @@ enum OpenRequest: Identifiable, Hashable {
 extension EnvironmentValues {
   /// The request cards in the thread leave their answers to the dock.
   @Entry var answersInDock = false
+  /// The requests a Bot's chat keeps to one line while the dock asks them, by their entry's id.
+  @Entry var dockedAsks: [String: OpenRequest] = [:]
   /// Optional override answerer used by `bot_work` sessions for direct approval with legacy `restricted` fallback.
   @Entry var requestAnswerer: RequestAnswerer? = nil
 }

@@ -359,6 +359,7 @@ export struct ModelMenuCard {
         id: activeProv.providerId,
         name: provName,
         category: 'custom',
+        enabled: true,
         hasKey: true,
         endpoints: {},
         models: [fallbackModel],
@@ -1085,6 +1086,7 @@ export struct ModelMenuCard {
         .width('100%')
         .alignItems(HorizontalAlign.Start);
       }
+      .align(Alignment.Top)
       .scrollBar(BarState.Off)
       .layoutWeight(1)
       .width('100%');

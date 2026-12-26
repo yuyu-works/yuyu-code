@@ -35,6 +35,27 @@ const SAMPLE_PRESET: ProviderPreset = {
 }
 
 describe('parseProviderImportLink', () => {
+  it('accepts legacy kettu://provider/import links pasted directly', () => {
+    expect(
+      parseProviderImportLink('kettu://provider/import?preset=deepseek#key=sk-legacy-123'),
+    ).toEqual({
+      ok: true,
+      draft: {
+        presetId: 'deepseek',
+        apiKey: 'sk-legacy-123',
+      },
+    })
+    expect(
+      parseProviderImportLink('KETTU://Provider/Import/?preset=deepseek#key=sk-upper'),
+    ).toEqual({
+      ok: true,
+      draft: {
+        presetId: 'deepseek',
+        apiKey: 'sk-upper',
+      },
+    })
+  })
+
   it('parses a preset import link with optional fragment API key', () => {
     const res = parseProviderImportLink(
       'yuyu://provider/import?preset=deepseek#key=sk-test+abc/123=',

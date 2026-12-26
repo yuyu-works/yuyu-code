@@ -1,4 +1,4 @@
-// Settings › Roles host section: manage custom roles (`marketplace/roles/*.md`) and copy plugin roles.
+// Settings › Roles host section: manage custom roles (`marketplace/roles/*.md`) and copy them or plugin roles.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
@@ -6,13 +6,14 @@ import {
   Copy01Icon,
   Delete02Icon,
   Folder01Icon,
+  MoreHorizontalIcon,
   PencilEdit02Icon,
   RefreshIcon,
   UserStar01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { EditableKettuRole } from '@shared/agent-host'
-import { Icon } from '@renderer/components/affect/app-shell'
+import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -27,11 +28,12 @@ import { toast } from '@renderer/components/ui/toast'
 import { useHostContext } from '@renderer/lib/host-features'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
+import { useSuggestedModelLabel } from '@renderer/features/agents/suggested-model'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadYuyuRoles } from '@renderer/stores/yuyu-roles'
 import { openSettingsItem, useViewStore } from '@renderer/stores/view'
-import { ControlError, IconAction, Pill, SetButton } from '../controls'
+import { ControlError, Pill, SetButton } from '../controls'
 import type { GroupDef, RowDef, SectionDef } from '../model'
 import { PlaceAction } from '../places'
 import { EmptyRow, ItemLine, Notice, PageHeader, PendingCard, RowLine, Thing } from '../rows'
@@ -48,6 +50,7 @@ import './roles.css'
 function renderRoleMetaPills(
   role: EditableKettuRole,
   hostId: string | null,
+  modelLabel: (agent: string | undefined, model: string | undefined) => string | null,
   labels: {
     followCurrent: string
     needsSkills: (items: string) => string
@@ -56,7 +59,7 @@ function renderRoleMetaPills(
 ) {
   const { agent, model, effort } = role.suggests
   const agentLabel = agent ? agentName(agent as Parameters<typeof agentName>[0], hostId) : null
-  const configParts = [agentLabel || agent, model, effort].filter(Boolean)
+  const configParts = [agentLabel || agent, modelLabel(agent, model), effort].filter(Boolean)
   return (
     <div className="kro-row__meta">
       <Pill>{configParts.length > 0 ? configParts.join(' · ') : labels.followCurrent}</Pill>
@@ -124,6 +127,7 @@ export function useRolesSection(): SectionDef {
   const scope = useHostScope()
   const { hostId, request } = scope
   const active = useViewStore((s) => s.settings.open && s.settings.section === 'roles')
+  const modelLabel = useSuggestedModelLabel(hostId)
   const [hostState, setHostState] = useState<RolesHostState | null>(null)
   const [actionError, setActionError] = useState<{
     hostId: string | null
@@ -410,7 +414,7 @@ export function useRolesSection(): SectionDef {
                       }
                     >
                       {role.description && <ItemLine wrap>{role.description}</ItemLine>}
-                      {renderRoleMetaPills(role, hostId, metaLabels)}
+                      {renderRoleMetaPills(role, hostId, modelLabel, metaLabels)}
                     </Thing>
                   }
                 >
@@ -423,11 +427,33 @@ export function useRolesSection(): SectionDef {
                     {t('roles.actions.edit')}
                   </SetButton>
                   {!isWeb && hostId === null && role.file && <PlaceAction path={role.file} icon />}
-                  <IconAction
-                    label={t('roles.actions.deleteAria', { title: role.title })}
-                    icon={Delete02Icon}
-                    danger
-                    onClick={() => setDeleteTarget({ hostId, role })}
+                  <Dropdown
+                    align="end"
+                    items={[
+                      {
+                        label: t('roles.actions.duplicate'),
+                        icon: Copy01Icon,
+                        onSelect: () => openSettingsItem('roles', roleCopyItem(role.ref)),
+                      },
+                      {
+                        label: t('roles.actions.delete'),
+                        icon: Delete02Icon,
+                        danger: true,
+                        divider: true,
+                        onSelect: () => setDeleteTarget({ hostId, role }),
+                      },
+                    ]}
+                    trigger={({ open, toggle }) => (
+                      <SetButton
+                        variant="ghost"
+                        size="md"
+                        aria-label={t('roles.actions.moreAria', { title: role.title })}
+                        aria-haspopup="menu"
+                        aria-expanded={open}
+                        icon={<Icon icon={MoreHorizontalIcon} size={15} />}
+                        onClick={toggle}
+                      />
+                    )}
                   />
                 </RowLine>
               </div>
@@ -460,7 +486,7 @@ export function useRolesSection(): SectionDef {
                       }
                     >
                       {role.description && <ItemLine wrap>{role.description}</ItemLine>}
-                      {renderRoleMetaPills(role, hostId, metaLabels)}
+                      {renderRoleMetaPills(role, hostId, modelLabel, metaLabels)}
                     </Thing>
                   }
                 >

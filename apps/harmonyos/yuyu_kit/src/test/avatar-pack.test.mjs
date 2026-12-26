@@ -128,7 +128,7 @@ test('editing a Bot sends its look only when a new one is picked', async () => {
     const sheet = open(BotEditorSheet, { initialHostId: 'mac', editingBot: bot(avatar), onSaved() {}, onClose() {},
       palette: {}, lang: 'en',
       store: { hosts: [], hostAgentsByHost: {}, agentOptionsByHost: {}, hostById: () => undefined, isHostConnected: () => true,
-        agentNameForHost: () => 'Claude', refreshAgentOptions: async () => {}, hostSupportsOrigamiAvatars: () => true, updateBot: async (_host, _id, changes) => { sent.push(changes.avatar); return bot(avatar); } } });
+        agentNameForHost: () => 'Claude', formatModelChoiceLabel: (_host, agentId, model) => kit.formatModelChoiceLabel(agentId, model, [], []), selectableModelChoices: () => [], refreshAgentOptions: async () => {}, hostSupportsOrigamiAvatars: () => true, updateBot: async (_host, _id, changes) => { sent.push(changes.avatar); return bot(avatar); } } });
     change?.(sheet);
     await sheet.submit();
     assert.equal(sheet.errorMessage, '');

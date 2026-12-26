@@ -1441,7 +1441,7 @@ test('HostLink.relayChanged immediately disconnects official bare-IP relays on s
   const ownOrigin = 'https://own.example:7443';
   const ownPin = encodeBase64Url(new Uint8Array(32).fill(10));
 
-  async function openLink({ mode, relay, direct = false }) {
+  async function openLink({ mode, relay, direct = false, relayDelay = 0 }) {
     let officialAllowed = true;
     const rounds = [];
     const connected = [];
@@ -1460,6 +1460,7 @@ test('HostLink.relayChanged immediately disconnects official bare-IP relays on s
         close() { round.closed = true; closeHandler?.(1000); },
         async send(frame) {
           if (!handshake.finished) {
+            if (path !== 'direct' && relayDelay > 0) await delay(relayDelay);
             await handshake.readMessage(frame);
             const reply = await handshake.writeMessage();
             channel = new EncryptedChannel(await handshake.split(), {
@@ -1467,6 +1468,7 @@ test('HostLink.relayChanged immediately disconnects official bare-IP relays on s
               message(msg) {
                 if (msg.kind === 'json' && msg.value.type === 'hello') {
                   if (msg.value.standby === 'join') {
+                    round.standby = true;
                     void channel.send({ kind: 'json', value: { type: 'standby' } });
                     return;
                   }
@@ -1542,18 +1544,30 @@ test('HostLink.relayChanged immediately disconnects official bare-IP relays on s
   await delay(20);
   assert.equal(own.rounds[0].closed, false);
 
-  // 3) Direct LAN stays connected while its official standby socket is severed immediately.
-  const lan = await openLink({ mode: 'lan', direct: true, relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL] } });
-  // A dial attempt is not a joined standby. Wait for the welcome and standby replies.
-  await until(() => lan.link.standby?.isStandby);
+  // 3) Direct LAN stays connected while its official standby socket is severed immediately. The first
+  // dial races both paths and keeps the first to answer, so the relay answers late here.
+  const lanRelay = { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL] };
+  const lan = await openLink({ mode: 'lan', direct: true, relayDelay: 100, relay: lanRelay });
   assert.equal(lan.connected[0].route, 'direct');
   const directRound = lan.rounds.find(r => r.path === 'direct');
-  const standbyRound = lan.rounds.find(r => r.path === cnOrigin);
+  await until(() => lan.rounds.some(r => r.path === cnOrigin && r.standby));
+  const standbyRound = lan.rounds.find(r => r.standby);
+  // A dial attempt is not a joined standby. Wait for the welcome and standby replies.
+  await until(() => lan.link.standby?.isStandby);
   assert.equal(directRound.closed, false);
   assert.equal(standbyRound.closed, false);
   lan.disableOfficial();
   assert.equal(directRound.closed, false);
   assert.equal(standbyRound.closed, true);
+
+  // 4) A standby still on its way when the official relay goes off is not kept either.
+  const joining = await openLink({ mode: 'lan', direct: true, relayDelay: 100, relay: lanRelay });
+  assert.equal(joining.connected[0].route, 'direct');
+  await until(() => joining.rounds.filter(r => r.path === cnOrigin).some(r => !r.closed));
+  joining.disableOfficial();
+  await delay(250);
+  assert.equal(joining.rounds.find(r => r.path === 'direct').closed, false);
+  assert.equal(joining.rounds.filter(r => r.path === cnOrigin && !r.closed).length, 0);
 });
 
 test('turning sponsor nodes off leaves the session and the standby through one at once, and no other path', async t => {

@@ -246,6 +246,12 @@ describe('createRedactor', () => {
     expect(redact('"/Users/ann"')).toBe('"~"')
   })
 
+  it('keeps the literal {{secret:key}} syntax example while masking other secret names', () => {
+    expect(redact('Write {{secret:key}}, not {{secret:token}} or secret:key')).toBe(
+      `Write {{secret:key}}, not {{secret:${REDACTED}}} or secret:${REDACTED}`,
+    )
+  })
+
   it('writes the home folder as ~ where a URL or an id encodes it', () => {
     expect(redact('p/notes/%2FUsers%2Fann%2Fwork')).toBe('p/notes/~%2Fwork')
     expect(redact('item=%2fUsers%2fann&x=1 and %2FUsers%2Fanna')).toBe(

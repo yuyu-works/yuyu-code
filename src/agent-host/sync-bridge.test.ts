@@ -27,10 +27,14 @@ import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { applyListEdit, DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
-import { BotManager, type BotSessionBridge } from './bots/manager'
+import { BotManager } from './bots/manager'
+import type { BotSessionBridge } from './bots/manager-deps'
 import { configBackupsLedgerFile, SealedConfigBackups } from './config-backup'
 import { MarketSkillsService, skillFolder, skillsCatalogFile } from './marketplace/skills'
 import { MemoryService } from './memory/service'
+import { computePackageAccessDigests } from './plugins/access'
+import { agreedAccessOf } from './plugins/agreed-access'
+import { readPackage } from './plugins/package'
 import { PluginsService } from './plugins/service'
 import { emptyPluginsFile, type PluginsFile } from './plugins/store'
 import { Projects } from './projects'
@@ -331,6 +335,8 @@ async function createTestHarness(options?: {
       mustStay: async () => false,
       keep: async () => {},
       flush: async () => true,
+      runHold: () => null,
+      settledRunHold: async () => null,
       summary: () => null,
     },
     agents: {
@@ -525,7 +531,7 @@ async function createMemoryBridgeHarness(projects: Project[]) {
     log,
   })
 
-  return { memory, projects, appliedProjectMetas, bridge }
+  return { userDataPath, memory, projects, appliedProjectMetas, bridge }
 }
 
 describe('AgentHostSyncBridge', () => {
@@ -684,8 +690,17 @@ describe('AgentHostSyncBridge', () => {
       expect(h.pluginSecrets[demo!.id]?.apiToken).toBe('local-secret-token-999')
 
       // 3. 显式声明 hasNativeBinary=true（模拟已过 S6 门禁批准）后允许安装，且导出携带 hasNativeBinary=true
+      const approved = readPackage(
+        Object.entries(nativePackageFiles).map(([name, data]) => ({
+          path: name,
+          data: Buffer.from(data as string),
+          mode: 0o644,
+        })),
+        '0.3.0',
+      )
+      const agreedAccess = agreedAccessOf(approved.contents, computePackageAccessDigests(approved))
       const resNative = await h.bridge.applyChanges({
-        pluginUpserts: [{ ...itemEscalated, hasNativeBinary: true }],
+        pluginUpserts: [{ ...itemEscalated, hasNativeBinary: true, agreedAccess }],
       })
       expect(resNative.warnings).toEqual([])
       const snapNative = await h.bridge.readSnapshot()
@@ -2084,6 +2099,7 @@ describe('AgentHostSyncBridge', () => {
     } finally {
       devA.projects.dispose()
       devB.projects.dispose()
+      await Promise.all([devA.file.flush(), devB.file.flush()])
     }
   }, 15_000)
 
@@ -2410,6 +2426,35 @@ describe('AgentHostSyncBridge', () => {
     expect(
       await matchedReceiver.memory.list({ layer: 'project', project: '/device-b/alpha' }),
     ).toHaveLength(1)
+  })
+
+  it('names the memories deleted here, and none whose file is only gone', async () => {
+    const host = await createMemoryBridgeHarness([
+      { path: '/device-a/alpha', name: 'Alpha', missing: false, lastOpenedAt: 2_000 },
+    ])
+    const project = { layer: 'project', project: '/device-a/alpha' } as const
+    for (const scope of [{ layer: 'global' } as const, project]) {
+      for (const id of ['m-deleted', 'm-lost']) {
+        await host.memory.syncUpsert(scope, {
+          id,
+          title: id,
+          description: '',
+          body: 'Text',
+          source: { agentId: null, sessionId: null },
+          updatedAt: 1_000,
+        })
+      }
+      await host.memory.syncDelete(scope, 'm-deleted')
+    }
+    await rm(path.join(host.userDataPath, 'memory', 'global', 'm-lost.md'))
+
+    const { memories, deletedMemories } = await host.bridge.readSnapshot()
+    expect(memories?.map(({ layer, id }) => `${layer}:${id}`)).toEqual(['project:m-lost'])
+    const content: unknown = expect.any(String)
+    expect(deletedMemories).toEqual([
+      { layer: 'global', id: 'm-deleted', content },
+      { layer: 'project', id: 'm-deleted', projectKey: memories?.[0]?.projectKey, content },
+    ])
   })
 
   it('defers Bot-layer memory entries when the target Bot is not hosted locally', async () => {

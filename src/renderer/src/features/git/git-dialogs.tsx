@@ -20,8 +20,10 @@ import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import {
+  gitlabFullPath,
   isRepositoryName,
   MAX_STASH_MESSAGE_LENGTH,
+  pullRequestNumberPrefix,
   type GitRemote,
   type GitStatus,
   type PushTag,
@@ -74,6 +76,7 @@ import {
 } from '@renderer/components/ui/select'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import {
@@ -88,7 +91,8 @@ import {
 } from '@renderer/stores/git'
 import { CopyButton } from './copy-button'
 import { dialogReturn } from './dialog-focus'
-import { runStep } from './steps'
+import { mergeMethodText } from './merge-method'
+import { runMerge, runStep } from './steps'
 import { failureOf, lastLine, parseConflictFiles, pushTargetOf } from './sync'
 import { isBranchName } from './switcher-model'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -128,6 +132,7 @@ function GitDialogs({ status, returnFocus }: { status: GitStatus; returnFocus: R
       />
       <DiscardDialog status={status} dialog={dialog} returnFocus={returnFocus} onClose={close} />
       <DropStashDialog status={status} dialog={dialog} returnFocus={returnFocus} onClose={close} />
+      <MergeDialog status={status} dialog={dialog} returnFocus={returnFocus} onClose={close} />
       <Dialog open={shown('dirtyConflict')} onOpenChange={onOpenChange}>
         <DialogContent finalFocus={returnFocus} showCloseButton={false}>
           {dialog?.kind === 'dirtyConflict' && (
@@ -391,6 +396,57 @@ function DropStashDialog({
   )
 }
 
+function MergeDialog({
+  status,
+  dialog,
+  returnFocus,
+  onClose,
+}: {
+  status: GitStatus
+  dialog: GitDialog | null
+  returnFocus: ReturnFocus
+  onClose: () => void
+}) {
+  const { t } = useTranslation(['git', 'common'])
+  const merge = dialog?.kind === 'merge' ? dialog : null
+  const number = merge ? `${pullRequestNumberPrefix(merge.pr)}${merge.pr.number}` : ''
+  return (
+    <AlertDialog
+      protected
+      surface="confirm"
+      open={!!merge}
+      onOpenChange={(open) => !open && onClose()}
+    >
+      <AlertDialogContent finalFocus={returnFocus}>
+        <AlertDialogHeader>
+          <AlertDialogTitle className="[overflow-wrap:anywhere]">
+            {t('merge.confirm.title', { number, base: merge?.request.base ?? '' })}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {merge &&
+              t('merge.confirm.description', {
+                method: mergeMethodText(merge.pr, merge.request.method),
+                oid: merge.request.headOid.slice(0, 7),
+              })}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+          <AlertDialogAction
+            onClick={() => {
+              if (!merge) return
+              onClose()
+              void runMerge(status.projectPath, merge.pr, merge.request)
+            }}
+          >
+            {t('merge.action')}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
 const CONFLICT_FILES_SHOWN = 6
 
 function DirtyConflictForm({
@@ -586,7 +642,7 @@ function useRemotes(projectPath: string): { remotes: GitRemote[] | null; error: 
 /** Compact host/path for a GitHub or GitLab remote, else its URL. */
 function remoteWhere(remote: GitRemote): string {
   if (remote.github) return `github.com/${remote.github.owner}/${remote.github.repo}`
-  if (remote.gitlab) return `${remote.gitlab.host}/${remote.gitlab.projectPath}`
+  if (remote.gitlab) return `${remote.gitlab.host}/${gitlabFullPath(remote.gitlab)}`
   return remote.url
 }
 
@@ -777,9 +833,15 @@ function RemoteLabel({ remote }: { remote: GitRemote }) {
 
 export function NewBranchForm({
   status,
+  expectedHead,
+  onConflict,
+  onWrongCommit,
   onClose,
 }: {
   status: Pick<GitStatus, 'projectPath' | 'head'>
+  expectedHead?: string
+  onConflict?: () => void
+  onWrongCommit?: (info: { branch: string; actualCommit: string | null }) => void
   onClose: () => void
 }) {
   const { t } = useTranslation(['git', 'common'])
@@ -796,13 +858,38 @@ export function NewBranchForm({
     setError(null)
     const done = await runStep(
       status.projectPath,
-      { kind: 'switch', branch: typed, create: true },
+      {
+        kind: 'switch',
+        branch: typed,
+        create: true,
+        ...(expectedHead === undefined ? {} : { expectedHead }),
+      },
       { quietFailure: true },
     )
     setBusy(false)
-    if (done) onClose()
-    else
-      setError(gitFailureText(useGitStore.getState().failed[status.projectPath], t('failure.busy')))
+    if (done) {
+      if (expectedHead !== undefined) {
+        const rawOid = done.status?.head?.oid
+        const createdAt =
+          typeof rawOid === 'string' && rawOid.trim() !== '' ? rawOid.trim().toLowerCase() : null
+        if (createdAt !== expectedHead.toLowerCase()) {
+          if (onWrongCommit) {
+            onWrongCommit({ branch: typed, actualCommit: createdAt })
+          } else {
+            onConflict?.()
+          }
+          return
+        }
+      }
+      onClose()
+      return
+    }
+    const failed = useGitStore.getState().failed[status.projectPath]
+    if (failed?.code === 'conflict' && onConflict) {
+      onConflict()
+      return
+    }
+    setError(gitFailureText(failed, t('failure.busy')))
   }
 
   return (
@@ -1025,7 +1112,7 @@ function LogView({ projectPath }: { projectPath: string }) {
   const [copied, setCopied] = useState(false)
   const log = gitFailureText(failed, t('failure.busy'))
   const copy = (): void => {
-    void navigator.clipboard.writeText(log).then(() => {
+    void copyOrTell(log, () => {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     })

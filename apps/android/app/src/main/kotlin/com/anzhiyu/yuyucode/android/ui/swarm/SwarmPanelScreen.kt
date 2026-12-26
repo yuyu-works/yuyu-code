@@ -17,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,7 +64,7 @@ fun SwarmPanelScreen(
     val swarmId = ctx.swarmId
     val focusedAgentId = SwarmUiCoordinator.focusOf(swarmId)
 
-    var tickNow by remember(swarmId) { mutableLongStateOf(System.currentTimeMillis()) }
+    var tickNow by remember(swarmId) { mutableLongStateOf(System.currentTimeMillis() - ctx.clockOffsetMs) }
     var activeTaskId by remember(swarmId) { mutableStateOf<String?>(null) }
 
     // Probe whether any open work stretch (running, waiting approval, or unclosed stall) exists.
@@ -72,7 +73,7 @@ fun SwarmPanelScreen(
             deriveSwarmLanes(
                 snapshot = it,
                 pendingApprovals = ctx.approvals,
-                now = System.currentTimeMillis(),
+                now = System.currentTimeMillis() - ctx.clockOffsetMs,
                 memberTurnStartedAt = ctx.memberTurnStartedAt,
             )
         }
@@ -85,11 +86,13 @@ fun SwarmPanelScreen(
             )
     }
 
+    val clockOffsetMs by rememberUpdatedState(ctx.clockOffsetMs)
+
     // Tick at 1s cadence only while live work, pending approvals, or an open stall is active.
     LaunchedEffect(swarmId, hasOpenBlock) {
         if (!hasOpenBlock) return@LaunchedEffect
         while (isActive) {
-            tickNow = System.currentTimeMillis()
+            tickNow = System.currentTimeMillis() - clockOffsetMs
             delay(1000L)
         }
     }

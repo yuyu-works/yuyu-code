@@ -4,7 +4,7 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { KETTU_COMMIT, KETTU_VERSION } from './kettu-version'
+import { hostKnownSince, KETTU_COMMIT, KETTU_VERSION, SINCE_KETTU_0_1_107 } from './kettu-version'
 
 const bases = JSON.parse(
   readFileSync(new URL('../../../tools/yuyu/upstream-bases.json', import.meta.url), 'utf8'),
@@ -24,5 +24,28 @@ describe('the Kettu release this app is built on', () => {
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim()
     if (tags) expect(tags.split('\n')).toContain(`kettu/v${KETTU_VERSION}`)
+  })
+})
+
+describe('hostKnownSince', () => {
+  it('treats missing, placeholder, malformed, and pre-release versions as older (fail-closed)', () => {
+    for (const version of [
+      undefined,
+      null,
+      '',
+      '0.0.0',
+      '0.0.0-dev',
+      'v0.2.14',
+      'not-a-version',
+      '0.2.11',
+      '0.2.12',
+      '0.2.13',
+      '0.2.14-beta.1',
+    ]) {
+      expect(hostKnownSince(version, SINCE_KETTU_0_1_107), String(version)).toBe(false)
+    }
+    for (const version of [SINCE_KETTU_0_1_107, '0.2.15', '0.3.0', '1.0.0']) {
+      expect(hostKnownSince(version, SINCE_KETTU_0_1_107), version).toBe(true)
+    }
   })
 })

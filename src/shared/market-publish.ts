@@ -5,6 +5,9 @@
 import type { MarketAvatarPackSummary } from './avatar-packs'
 import type { Locale } from './locale'
 import { LISTING_LINE_WIDTH, listingTextWidth } from './listing-locale'
+import type { PluginReportEntry } from './plugin-activity'
+import type { ListedNative } from './plugin-native'
+import type { PluginReportBody, PluginReportCategory } from './plugin-recalls'
 
 /** Listing kinds that can be published or installed in Kettu. */
 export const PUBLISHABLE_KINDS = [
@@ -104,7 +107,12 @@ export interface PublishListingText {
   homepage?: string
   /** An SPDX identifier, such as MIT. */
   license?: string
+  /** Every screenshot to show, in order; hosts before 0.1.105 show the folder's own instead. */
+  screenshots?: PublishScreenshot[]
 }
+
+/** A first publish's screenshot: one of the folder's files, or an image in base64. */
+export type PublishScreenshot = { path: string } | { type: MarketIconType; data: string }
 
 /** How many screenshots a listing may have, and how large each may be. */
 export const LISTING_SCREENSHOTS = { max: 8, bytes: 2 * 1024 * 1024 } as const
@@ -123,6 +131,58 @@ export interface ListingSource {
   repository?: string
   folder?: string
   private?: true
+  /** What brings new versions, for a listing published through Kettu's GitHub App. */
+  follow?: SourceFollow
+  /** `revoked` once the App may no longer read the repository. */
+  authorization?: 'revoked'
+}
+
+/** Whether new versions come with the repository's releases, or from a branch when asked for. */
+export type SourceFollow = 'release' | 'branch'
+
+/** Whether a listing follows `folder` of the GitHub repository `repository`, an `owner/repo`. */
+export function isSourcedFrom(
+  { source }: Pick<MineListing, 'source'>,
+  repository: string,
+  folder: string,
+): boolean {
+  return (
+    source?.follow !== undefined &&
+    source.repository?.toLowerCase() === `https://github.com/${repository}`.toLowerCase() &&
+    (source.folder ?? '') === folder
+  )
+}
+
+/** A version waiting for its publisher: of a new release, or of a branch when they asked for it. */
+export interface SourceDraft {
+  id: string
+  reason: 'release' | 'request'
+  tag?: string
+  commit?: string
+  notes?: string
+  createdAt: string
+}
+
+/** What a version is published from, for the service to read by itself at the commit in `ref`. */
+export interface GithubSource {
+  /** `owner/repo`, or the address of the release whose version it is. */
+  repository: string
+  folder?: string
+  ref: string
+  follow?: SourceFollow
+  branch?: string
+}
+
+/** A listing's field that can follow its repository, such as `locales.zh-CN.description`. */
+export const PIN_PATH =
+  /^(?:name|description|readme|examples|category|tags|homepage|license|screenshots|locales\.[A-Za-z0-9-]{2,35}\.(?:name|description|examples|readme))$/
+
+/** What a version was read from on GitHub; a private repository's name only its publisher gets. */
+export interface VersionSource {
+  repository?: string
+  folder: string
+  tag?: string
+  commit: string
 }
 
 /** A listing's name and one line in one language, as the service takes them. */
@@ -193,8 +253,9 @@ export interface MarketPublisher {
  * One group of what an install adds, by a key the clients translate: `skills`, `commands`,
  * `agents`, `hooks` or `servers`; a workflow's are `steps`, `waits` and the `servers` and `skills`
  * its steps name; a plugin's are `skills`, `servers`, `commands`, `roles`, `workflows`, `themes`
- * and `templates`, each with the names of what it holds, and `script`, the permissions of a
- * script it runs, present only when it runs one.
+ * and `templates`, each with the names of what it holds, `native`, the systems it brings a program
+ * of its own for, such as `darwin arm64`, and `script`, the permissions of a script it runs, present
+ * only when it runs one.
  */
 export interface PublishAdds {
   label: string
@@ -225,7 +286,7 @@ export interface PublishManifest {
   tags?: string[]
   /** The language `name` and `description` are written in, a BCP 47 tag. */
   language?: string
-  locales?: Record<string, { name?: string; description?: string }>
+  locales?: Record<string, { name?: string; description?: string; readme?: string }>
   examples?: Record<string, string[]>
   homepage?: string
   license?: string
@@ -286,6 +347,8 @@ export interface MineVersion {
   findings?: VersionFinding[]
   /** Why a `refused` version was not approved, and when. */
   refusal?: { reason: string; at: string; field?: string }
+  /** The repository and commit it was published from, if any. */
+  source?: VersionSource
   publishedAt: string
 }
 
@@ -337,6 +400,12 @@ export interface MineListing {
   license?: string | null
   source?: ListingSource | null
   screenshots?: ListingScreenshot[]
+  /**
+   * Only for a listing published through Kettu's GitHub App: the fields (`PIN_PATH`) its publisher
+   * changed, which no longer follow the repository, and the versions waiting for them.
+   */
+  pins?: string[]
+  drafts?: SourceDraft[]
   /** Why the newest version was refused, and the block (a field path) it is about, if any. */
   refusal?: { version: string; reason: string; at: string; field?: string }
   visibility: ListingVisibility
@@ -352,6 +421,8 @@ export interface MineListing {
   theme?: MarketThemeSummary
   /** Summary for Bot avatar pack listings so private cards render sample previews. */
   avatarPack?: MarketAvatarPackSummary
+  /** Its page on the web, which people it is shared with open; null or absent without one. */
+  shareUrl?: string | null
   versions: MineVersion[]
   /** `days`: the last 30, oldest first. */
   installs: { total: number; week: number; days: number[] }
@@ -361,7 +432,14 @@ export interface MineListing {
 }
 
 /** What a publish answers: the listing, and the version held for review when it is not listed yet. */
-export type PublishResult = MineListing & { held?: string; holdReason?: VersionHoldReason }
+export type PublishResult = MineListing & {
+  held?: string
+  holdReason?: VersionHoldReason
+  /** Why the text changed on the publish page is not on the listing, though the version is out. */
+  textError?: string
+  /** Why the listing does not show every screenshot the publish page did, though it is out. */
+  screenshotsError?: string
+}
 
 /**
  * The versions of a listing that wait for review or were not approved, which its publisher still
@@ -394,6 +472,8 @@ export interface MarketMine {
   publisher: MarketPublisher | null
   listings: MineListing[]
   storage: { bytes: number; limit: number }
+  /** Whether the service keeps a listing's text with the listing, when it says so. */
+  savesListingText?: boolean
 }
 
 /** Community directory sort order. */
@@ -485,6 +565,8 @@ export interface MarketListing {
   /** Summary for Bot avatar pack listings so cards preview sample characters before install. */
   avatarPack?: MarketAvatarPackSummary
   adds?: PublishAdds[]
+  /** The programs of its own a plugin brings, with the build each came from. */
+  native?: ListedNative
   server?: Record<string, unknown>
   installs: number
   updatedAt: string
@@ -499,7 +581,27 @@ export interface MarketListing {
   screenshots?: MarketIcon[]
   /** Up to two category slugs, the first the same as `category`. */
   categories?: string[]
+  /** Its page on the web; null or absent for a listing without one. */
+  shareUrl?: string | null
 }
+
+/**
+ * The listing a shared address names: its id, that it was taken down, or that nothing is there.
+ * `newer` is a listing of a kind this Kettu does not know, with what its page can still say.
+ */
+export type MarketSharedListing =
+  | { state: 'found'; id: string }
+  | {
+      state: 'newer'
+      name: string
+      handle: string
+      official: boolean
+      description: string
+      version: string
+      shareUrl: string | null
+    }
+  | { state: 'taken-down' }
+  | { state: 'gone' }
 
 export interface MarketDirectory {
   items: MarketListing[]
@@ -573,6 +675,25 @@ export interface MarketFailure {
   problems?: MarketProblem[]
   bytes?: number
   limit?: number
+  /** How long the service asks to wait, when it refused for too many requests and said so. */
+  retryAfterMs?: number
+  /** Where the publisher lets Kettu's GitHub App read the repository. */
+  installUrl?: string
+  /** What the publisher's GitHub account may do in the repository. */
+  role?: string
+  /** The publisher's own listing of the same repository folder. */
+  listing?: string
+  /** Someone else's listing of it, which who manages the repository can claim. */
+  claim?: { listing: string; handle: string; slug: string }
+}
+
+/**
+ * What stands between the account and publishing a repository through Kettu's GitHub App.
+ * `unsupported` is a service without the App, where a repository is published as any folder is.
+ */
+export interface GithubAccess {
+  state: 'ok' | 'install' | 'connect' | 'only-you' | 'unsupported' | 'unknown'
+  installUrl?: string
 }
 
 /** A file of a version to publish, base64 since a forked host's messages are JSON. */
@@ -590,6 +711,13 @@ export type MarketCall = { uiLocale?: Locale } & (
   | { kind: 'set-publisher'; handle: string }
   | { kind: 'mine' }
   | { kind: 'publish'; manifest: PublishManifest; files: PublishFileData[] }
+  | { kind: 'publish-github'; manifest: PublishManifest; source: GithubSource }
+  | { kind: 'github-access'; repository: string }
+  | { kind: 'claim'; id: string }
+  | { kind: 'create-draft'; id: string }
+  | { kind: 'publish-draft'; id: string; draft: string; manifest: PublishManifest }
+  | { kind: 'dismiss-draft'; id: string; draft: string }
+  | { kind: 'unpin'; id: string; path: string }
   | { kind: 'update'; id: string; change: ListingChange }
   | { kind: 'withdraw'; id: string; version: string }
   | { kind: 'delete'; id: string }
@@ -604,13 +732,22 @@ export type MarketCall = { uiLocale?: Locale } & (
       cursor?: string
     }
   | { kind: 'listing'; id: string }
+  | { kind: 'shared'; address: string }
   | { kind: 'featured' }
   | { kind: 'standings'; ids: string[] }
   | { kind: 'version'; id: string; version: string }
   | { kind: 'file'; id: string; version: string; path: string }
   | { kind: 'icon'; url: string; preview?: boolean; avatar?: boolean }
   | { kind: 'install'; id: string; version: string; reason: 'install' | 'update' }
-  | { kind: 'report'; id: string; message: string }
+  | {
+      kind: 'report'
+      id: string
+      message: string
+      category?: PluginReportCategory
+      activity?: PluginReportEntry[]
+    }
+  | { kind: 'plugin-report'; report: PluginReportBody }
+  | { kind: 'recalls'; etag: string | null }
   | { kind: 'text'; id: string; locale: string; text: ListingTextWrite }
   | { kind: 'screenshot'; id: string; type: MarketIconType; data: string }
 )
@@ -621,11 +758,19 @@ export interface MarketResults {
   'set-publisher': MarketPublisher
   mine: MarketMine
   publish: PublishResult
+  'publish-github': PublishResult
+  'github-access': GithubAccess
+  claim: MineListing
+  'create-draft': SourceDraft[]
+  'publish-draft': PublishResult
+  'dismiss-draft': SourceDraft[]
+  unpin: MineListing
   update: MineListing
   withdraw: MineListing
   delete: null
   directory: MarketDirectory
   listing: MarketListing
+  shared: MarketSharedListing
   /** What a person at Kettu picked for Featured, in order; empty when nobody did. */
   featured: MarketListing[]
   standings: Record<string, MarketStandingRecord>
@@ -634,9 +779,15 @@ export interface MarketResults {
   icon: { data: string; sha256: string | null }
   install: null
   report: null
+  'plugin-report': null
+  recalls: MarketRecalls
   text: MineListing
   screenshot: MineListing
 }
+
+/** The list of recalls as the service gave it, unread, or that the one asked with is the latest. */
+export type MarketRecalls =
+  { changed: false } | { changed: true; list: unknown; etag: string | null }
 
 /**
  * One language's text of a listing as its publisher writes it, which takes effect at once with
@@ -852,9 +1003,14 @@ export function clearUnsaved(now: UnsavedListing, saved: UnsavedListing): Unsave
   }
 }
 
-/** Whether a service keeps a listing's text with the listing, so that an edit saves at once. */
+/**
+ * Whether a service keeps a listing's text with the listing, so that an edit saves at once: the
+ * service's own answer when it gives one, else whether any listing already carries categories.
+ */
 export function savesListingText(mine: MarketMine | null | undefined): boolean {
-  return Boolean(mine?.listings.some((item) => Array.isArray(item.categories)))
+  return (
+    mine?.savesListingText ?? Boolean(mine?.listings.some((item) => Array.isArray(item.categories)))
+  )
 }
 
 /**
@@ -868,10 +1024,11 @@ export function isSpentDraft(draft: PublishDraft, mine: MarketMine | null): bool
   if (edits.notes?.trim()) return false
   if (edits.unsaved) return Object.keys(edits.unsaved).length === 0
   // Older versions kept what was saved to the listing too. While the listings cannot be read,
-  // it is taken for that.
-  return (
-    mine === null || (savesListingText(mine) && mine.listings.some((item) => item.id === listingId))
-  )
+  // it is taken for that; a service that says nothing must show that it kept some text.
+  if (mine === null) return true
+  const saved =
+    mine.savesListingText ?? mine.listings.some((item) => Array.isArray(item.categories))
+  return saved && mine.listings.some((item) => item.id === listingId)
 }
 
 /**

@@ -2,7 +2,12 @@ import { randomInt } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { stamped, stampOf } from '@shared/file-stamp'
-import { FIGMA_LOCAL_MCP_URL, FIGMA_MCP_ID, FIGMA_REMOTE_MCP_URL } from '@shared/marketplace'
+import {
+  FIGMA_LOCAL_MCP_URL,
+  FIGMA_MCP_ID,
+  FIGMA_REMOTE_MCP_URL,
+  type MarketServer,
+} from '@shared/marketplace'
 import {
   DEFAULT_SETTINGS,
   type AddedAgent,
@@ -11,9 +16,13 @@ import {
   type RelayRoutingMode,
   type SettingsFile,
 } from '@shared/settings'
+import type { DirectListen } from '@shared/remote/listen'
 import { LEGACY_DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import { HARNESS_IDS, isHarnessId, type AgentId, type HarnessId } from '@shared/thread'
 import { isRetiredHarness } from '@shared/agents'
+import type { Platform } from '@shared/platform'
+import { newMoves, type ProjectFolderMove } from '@shared/project-move'
+import { marketplaceAfter } from '../agent-host/project-move/settings'
 import { parseSessionsFile, parseRoutinesFile } from '../agent-host/storage'
 import {
   JsonFileWriter,
@@ -22,6 +31,13 @@ import {
   type JsonFileFlushOptions,
 } from './json-file'
 import { createLogger } from './log'
+import { noteUnread } from './unread-files'
+import {
+  directListenFile,
+  directListenPath,
+  readDirectListen,
+  saysWhereToListen,
+} from './direct-listen-file'
 import {
   changedSections,
   mergeSettings,
@@ -33,6 +49,7 @@ import {
   validateSettingsPatch,
   withAddedAgent,
   withFirstStart,
+  withUsedAgent,
   withAgentBinary,
   withAgentColor,
   withAgentSharedConfig,
@@ -69,6 +86,14 @@ function randomDirectPort(): number {
 }
 
 export type SettingsListener = (settings: SettingsFile, changed: Set<SettingsSection>) => void
+
+export interface SettingsLoadOptions {
+  /**
+   * Whether the plugin that Remote Desktop came as before was in use. Left out by an app without
+   * Remote Desktop, which leaves its switch to be settled by one that has it.
+   */
+  remoteDesktopWasOn?: () => Promise<boolean | null>
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -219,6 +244,8 @@ function without(settings: SettingsFile, keys: ReadonlySet<string>): Record<stri
 /** Owns settings.json: read once at startup, validated on every change, written atomically. */
 export class SettingsStore {
   private readonly listeners = new Set<SettingsListener>()
+  private listenWriter: JsonFileWriter | null
+  private retrying: Promise<boolean> | null = null
 
   /**
    * `unset` has the synced settings whose value here is a default nobody chose. The file leaves
@@ -227,19 +254,32 @@ export class SettingsStore {
   private constructor(
     private readonly path: string,
     private current: SettingsFile,
-    private readonly writer: JsonFileWriter | null,
-    private readonly unset: Set<string>,
+    /** Null while nothing is saved: a newer version wrote the file, or it could not be read. */
+    private writer: JsonFileWriter | null,
+    private unset: Set<string>,
     readonly dataPath: string,
+    /** What direct-listen.json holds; undefined while there is no such file. */
+    private savedListen: DirectListen | undefined,
     private recovery?: Record<string, unknown>,
-  ) {}
+    /** What loading asked, for a file that could not be read and is read again. */
+    private readonly loadOptions?: SettingsLoadOptions,
+  ) {
+    this.listenWriter = writer && new JsonFileWriter(directListenPath(dataPath), log)
+    this.saveListen()
+  }
 
-  static async load(userDataPath: string): Promise<SettingsStore> {
+  static async load(
+    userDataPath: string,
+    options: SettingsLoadOptions = {},
+  ): Promise<SettingsStore> {
     // Every process that writes synced files loads the settings first.
     await noteLostFiles(userDataPath)
     const path = join(userDataPath, 'settings.json')
     const read = await readJsonFile(path)
+    const savedListen = await readDirectListen(userDataPath)
     if (read.kind === 'missing') {
       const { settings } = parseSettingsFile({ version: SETTINGS_VERSION })
+      if (savedListen !== undefined) settings.remote.direct.listen = savedListen
       // A lost file belongs to someone who may have had this off.
       if (await isAwaited(userDataPath, 'settings.json')) settings.usage.fromComputer = false
       return new SettingsStore(
@@ -248,6 +288,7 @@ export class SettingsStore {
         writer(),
         unsetIn({}, settings),
         userDataPath,
+        savedListen,
         await savedChoices(userDataPath),
       )
     }
@@ -255,6 +296,11 @@ export class SettingsStore {
       read.kind === 'ok'
         ? parseSettingsFile(read.value)
         : { ...parseSettingsFile(null), problems: [read.reason], readOnly: false }
+    if (read.kind === 'failed') loaded.settings.unread = true
+    if (savedListen !== undefined && !(read.kind === 'ok' && saysWhereToListen(read.value))) {
+      loaded.settings.remote.direct.listen = savedListen
+      if (savedListen) log.warn('Kept where direct connections may listen from its own copy')
+    }
     // A file saved before the first start was recorded belongs to a host already set up by hand.
     const recorded = read.kind === 'ok' && isRecord(read.value) && 'initialSetup' in read.value
     if (!recorded) {
@@ -291,11 +337,35 @@ export class SettingsStore {
       loaded.settings.usage.fromComputer = isRecord(usage) && usage.fromComputer === true
       loaded.settings.usageLogsVersion = 1
     }
+    // Remote Desktop came as a plugin, whose own switch kept the computer from being controlled
+    // whatever this one said. A file from then keeps it on only where the plugin was in use. That is
+    // settled once, in one save with the note of it, so what the user chooses afterwards stays. The
+    // stand-ins for a file that could not be read settle nothing; `retry` does, with the file.
+    const needsRemoteDesktop = !(
+      read.kind === 'ok' &&
+      isRecord(read.value) &&
+      read.value.remoteDesktopVersion === 1
+    )
+    if (needsRemoteDesktop) delete loaded.settings.remoteDesktopVersion
+    const { remoteDesktopWasOn } = options
+    const settlesRemoteDesktop =
+      needsRemoteDesktop && read.kind !== 'failed' && remoteDesktopWasOn !== undefined
+    let remoteDesktopNotice = false
+    if (settlesRemoteDesktop) {
+      const { remoteDesktop } = loaded.settings
+      const wasOn = remoteDesktop.enabled && (await remoteDesktopWasOn())
+      if (remoteDesktop.enabled && !wasOn) {
+        remoteDesktopNotice = wasOn === null
+        remoteDesktop.enabled = false
+        log.info('Turned Remote Desktop off because previous use could not be confirmed')
+      }
+      loaded.settings.remoteDesktopVersion = 1
+    }
     // A file that turns direct connections on by hand gets its port as a change would.
     const settings = withDirectPort(loaded.settings, randomDirectPort)
     if (loaded.readOnly) {
       log.warn('settings.json comes from a newer version; changes this run are not saved')
-      return new SettingsStore(path, settings, null, new Set(), userDataPath)
+      return new SettingsStore(path, settings, null, new Set(), userDataPath, savedListen)
     }
     const savedMarker =
       read.kind === 'ok' && isRecord(read.value) ? read.value.agentRegistrationVersion : undefined
@@ -374,6 +444,24 @@ export class SettingsStore {
         rawAppearance.textSize !== settings.appearance.textSize) ||
         (rawAppearance.codeSize !== undefined &&
           rawAppearance.codeSize !== settings.appearance.codeSize))
+    if (read.kind === 'failed') {
+      log.error(
+        `Could not read ${path}: ${read.reason}; it stays as it is, and Kettu runs with the ` +
+          'default settings and saves no change of them until it reads',
+      )
+      const store = new SettingsStore(
+        path,
+        settings,
+        null,
+        unset,
+        userDataPath,
+        savedListen,
+        undefined,
+        options,
+      )
+      noteUnread(path, () => store.retry())
+      return store
+    }
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
       await noteSetAside(userDataPath, 'settings.json')
@@ -381,7 +469,7 @@ export class SettingsStore {
         log.warn(`Moved the invalid file to ${await quarantineFile(path)}`)
       } catch (error) {
         log.error('Could not move the invalid settings.json aside', error)
-        return new SettingsStore(path, settings, null, unset, userDataPath)
+        return new SettingsStore(path, settings, null, unset, userDataPath, savedListen)
       }
     }
     // Quarantine also marks the file as lost. Read the recovery copy only once that is
@@ -392,8 +480,10 @@ export class SettingsStore {
       writer(),
       unset,
       userDataPath,
+      savedListen,
       await savedChoices(userDataPath),
     )
+    store.remoteDesktopNotice = remoteDesktopNotice
     if (
       loaded.problems.length > 0 ||
       settings !== loaded.settings ||
@@ -401,6 +491,7 @@ export class SettingsStore {
       needsRegistration ||
       needsDirect ||
       needsUsageLogs ||
+      settlesRemoteDesktop ||
       clearedHide ||
       migratedTerminal ||
       needsStartedSessionsMigration ||
@@ -426,6 +517,15 @@ export class SettingsStore {
 
   get(): SettingsFile {
     return this.current
+  }
+
+  private remoteDesktopNotice = false
+
+  /** Only the first local window needs to explain why the upgrade turned the switch off. */
+  takeRemoteDesktopNotice(): boolean {
+    const show = this.remoteDesktopNotice && !this.current.remoteDesktop.enabled
+    this.remoteDesktopNotice = false
+    return show
   }
 
   /** The last saved choices, including edits made after the loss and before rejoining. */
@@ -528,6 +628,56 @@ export class SettingsStore {
     return [...this.unset]
   }
 
+  /** Whether these are stand-ins, as settings.json is there but could not be read. */
+  get unread(): boolean {
+    return this.current.unread === true
+  }
+
+  /**
+   * The installed MCP servers, or null while the settings are stand-ins: what is kept for a server
+   * must not go because they do not name it.
+   */
+  marketServers(): readonly MarketServer[] | null {
+    return this.unread ? null : this.current.marketplace.mcp
+  }
+
+  /**
+   * Reads settings.json again after it could not be read. Once it does, its settings replace the
+   * stand-ins, with what was changed of them, and changes are saved again.
+   */
+  retry(): Promise<boolean> {
+    if (!this.unread) return Promise.resolve(true)
+    this.retrying ??= SettingsStore.load(this.dataPath, this.loadOptions)
+      .then((read) => {
+        if (read.unread) return false
+        const before = this.current
+        this.current = read.current
+        this.remoteDesktopNotice = read.remoteDesktopNotice
+        this.writer = read.writer
+        this.unset = read.unset
+        this.listenWriter = read.listenWriter
+        this.savedListen = read.savedListen
+        this.recovery = read.recovery
+        log.info('Read settings.json again; its settings are used from now on')
+        // The host is told even when they equal the stand-ins, as it holds back clean-ups for them,
+        // and so is Remote Desktop, which counts as off until now.
+        this.tell(
+          this.current,
+          new Set([
+            ...changedSections(before, this.current),
+            'general',
+            'marketplace',
+            'remoteDesktop',
+          ] as const),
+        )
+        return true
+      })
+      .finally(() => {
+        this.retrying = null
+      })
+    return this.retrying
+  }
+
   /**
    * Applies a patch from the renderer; throws a `SettingsError` and changes nothing if invalid.
    * Only the plugin service's own patch (`plugins`) may remove an item a plugin brought.
@@ -593,6 +743,11 @@ export class SettingsStore {
   /** The agent host's first start found the programs of these harnesses. */
   firstStart(found: unknown): SettingsFile {
     return this.replace(withFirstStart(this.current, found))
+  }
+
+  /** The user started a session with this agent, or switched one to it. */
+  agentUsed(agentId: unknown): SettingsFile {
+    return this.replace(withUsedAgent(this.current, agentId))
   }
 
   renameAgent(agentId: AgentId, name: string): SettingsFile {
@@ -682,17 +837,35 @@ export class SettingsStore {
     return this.replace(withAllowedComputerApp(this.current, app))
   }
 
+  /** Projects got another folder: what the settings hold by the old one follows, once for each. */
+  followMoves(moves: readonly ProjectFolderMove[], platform: Platform): void {
+    const followed = this.current.projectMoves ?? []
+    const fresh = newMoves(moves, followed)
+    if (fresh.length === 0) return
+    const next: SettingsFile = {
+      ...this.current,
+      projectMoves: [...followed, ...fresh.map(({ id }) => id)],
+      marketplace: marketplaceAfter(this.current.marketplace, fresh, platform),
+    }
+    if (changedSections(this.current, next).size > 0) {
+      this.replace(next)
+      return
+    }
+    this.current = next
+    this.save()
+  }
+
   onChange(listener: SettingsListener): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
   }
 
   get hasPendingWrite(): boolean {
-    return this.writer?.hasPending ?? false
+    return (this.writer?.hasPending ?? false) || (this.listenWriter?.hasPending ?? false)
   }
 
-  flush(options?: JsonFileFlushOptions): Promise<void> {
-    return this.writer?.flush(options) ?? Promise.resolve()
+  async flush(options?: JsonFileFlushOptions): Promise<void> {
+    await Promise.all([this.writer?.flush(options), this.listenWriter?.flush(options)])
   }
 
   /** `flush`, resolving to whether the last write reached the disk. */
@@ -719,14 +892,18 @@ export class SettingsStore {
     }
     this.current = next
     this.save()
+    this.tell(next, changed)
+    return next
+  }
+
+  private tell(settings: SettingsFile, changed: Set<SettingsSection>): void {
     for (const listener of this.listeners) {
       try {
-        listener(next, changed)
+        listener(settings, changed)
       } catch (error) {
         log.error('A settings listener failed', error)
       }
     }
-    return next
   }
 
   private save(): void {
@@ -736,5 +913,15 @@ export class SettingsStore {
     this.writer?.schedule(file, () =>
       rememberSettings(dirname(this.path), { savedAt: stampOf(file), choices }, recovering),
     )
+    this.saveListen()
+  }
+
+  /** Keeps the copy of where direct connections may listen, once something was picked. */
+  private saveListen(): void {
+    const listen = this.current.remote.direct.listen ?? null
+    if (listen === null && !this.savedListen) return
+    if (JSON.stringify(listen) === JSON.stringify(this.savedListen)) return
+    this.savedListen = listen
+    this.listenWriter?.schedule(directListenFile(listen))
   }
 }

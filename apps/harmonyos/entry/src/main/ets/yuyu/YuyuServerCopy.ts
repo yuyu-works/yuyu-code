@@ -2,6 +2,7 @@
 // server-originated notice titles, fixed permission option IDs, status/reason codes,
 // page sharing failures, bot routine schedules, and unified host RPC error messages.
 
+import { visibleText } from '../../../../../yuyu_kit/src/main/ets/model/PermissionTarget';
 import { HostCallError } from '../state/HostSessions';
 
 function isZh(language: string): boolean {
@@ -61,6 +62,20 @@ export function formatNoticeEntryText(
 // ---------------------------------------------------------------------------
 
 const BOT_MCP_OPTION_ID = '__kettu_allow_bot_mcp__';
+const GENERIC_ALLOW_ALWAYS_LABELS: ReadonlyArray<string> = [
+  'always allow',
+  'allow always',
+  'always',
+  '始终允许',
+  '总是允许',
+];
+const GENERIC_REJECT_ALWAYS_LABELS: ReadonlyArray<string> = [
+  'always deny',
+  'deny always',
+  'always reject',
+  'reject always',
+  '始终拒绝',
+];
 const SESSION_OPTION_IDS: ReadonlyArray<string> = [
   '__kettu_allow_session__',
   'allow_session',
@@ -120,23 +135,27 @@ export function resolvePermissionOptionLabel(
     return zh ? '允许一次' : 'Allow once';
   }
   if (kind === 'allow_always') {
-    if ((optionId === 'accept_execpolicy_amendment' ||
-      optionId.startsWith('apply_network_policy_amendment:') ||
-      optionId === 'allow-with-updates') && rawLabel.trim().length > 0) {
-      return rawLabel;
-    }
+    const shown = visibleText(rawLabel);
+    const trimmed = rawLabel.trim();
+    const generic = trimmed.length === 0 || (
+      shown === rawLabel && GENERIC_ALLOW_ALWAYS_LABELS.includes(trimmed.toLowerCase())
+    );
+    if (!generic) return shown;
     return zh ? '始终允许' : 'Always allow';
   }
   if (kind === 'reject_once') {
     return zh ? '拒绝' : 'Deny';
   }
   if (kind === 'reject_always') {
-    if (optionId.startsWith('apply_network_policy_amendment:') && rawLabel.trim().length > 0) {
-      return rawLabel;
-    }
+    const shown = visibleText(rawLabel);
+    const trimmed = rawLabel.trim();
+    const generic = trimmed.length === 0 || (
+      shown === rawLabel && GENERIC_REJECT_ALWAYS_LABELS.includes(trimmed.toLowerCase())
+    );
+    if (!generic) return shown;
     return zh ? '始终拒绝' : 'Always deny';
   }
-  return rawLabel;
+  return visibleText(rawLabel);
 }
 
 /** Localizes known exit-plan mode IDs; preserves raw host labels for any other plan option. */

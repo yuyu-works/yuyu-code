@@ -498,7 +498,7 @@ export function buildTrayUsageView(
     only === null
       ? agentRows(activeSummary, 'all')
       : agentRows(
-          { models: activeSummary.models.map((row) => partsIn(row, only, true)) },
+          { projects: activeSummary.projects.map((row) => partsIn(row, only, true)) },
           'all',
           'cost',
         )

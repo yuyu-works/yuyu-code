@@ -4,6 +4,7 @@
 
 import type { AgentUpdate } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
+import { hostFetch } from './network'
 import {
   npmFailure,
   programFailure,
@@ -16,6 +17,7 @@ import {
 } from './adapter-install'
 import { WINGET_QUIET } from './binary-install'
 import type { Env } from './find-command'
+import { downloadError, downloadFailure } from './download-failure'
 import { t } from './i18n'
 import type { Fetch } from './proxy-fetch'
 import { readLimited } from './registry'
@@ -269,6 +271,13 @@ export interface ProgramLatestOptions {
   fetch?: Fetch
 }
 
+/** The error for a vendor's address that did not say which version is the newest. */
+export function lookupFailed(name: string, error: unknown, url: string, answer?: Response): Error {
+  const failure = downloadFailure(error, url, answer)
+  const reason = failure.message
+  return downloadError(t('agent.update.lookupFailed', { name, reason }), failure, error)
+}
+
 /**
  * Reads a vendor's official release version endpoint over HTTPS, trying fallback URLs in order.
  * Rejects with a user-readable reason when none returns a valid semantic version.
@@ -282,12 +291,13 @@ export async function fetchProgramLatest(options: ProgramLatestOptions): Promise
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
     let response: Response
     try {
-      response = await (options.fetch ?? fetch)(url, { signal, redirect: 'follow' })
-    } catch {
-      if (options.signal?.aborted) throw new Error(t('agent.update.stopped'))
-      lastError = timeout.aborted
-        ? new Error(t('agent.update.timeout', { seconds: String(options.timeoutMs / 1000) }))
-        : new Error(t('agent.update.offline'))
+      response = await (options.fetch ?? hostFetch)(url, { signal, redirect: 'follow' })
+    } catch (error) {
+      if (options.signal?.aborted) {
+        throw new Error(t('agent.update.stopped'), { cause: error })
+      }
+      const reason: unknown = timeout.aborted ? timeout.reason : error
+      lastError = lookupFailed(options.name, reason, url)
       continue
     }
     if (!response.ok) {
@@ -300,11 +310,12 @@ export async function fetchProgramLatest(options: ProgramLatestOptions): Promise
     let body: string | null
     try {
       body = await readLimited(response, MAX_VERSION_BYTES)
-    } catch {
-      if (options.signal?.aborted) throw new Error(t('agent.update.stopped'))
-      lastError = timeout.aborted
-        ? new Error(t('agent.update.timeout', { seconds: String(options.timeoutMs / 1000) }))
-        : new Error(t('agent.update.offline'))
+    } catch (error) {
+      if (options.signal?.aborted) {
+        throw new Error(t('agent.update.stopped'), { cause: error })
+      }
+      const reason: unknown = timeout.aborted ? timeout.reason : error
+      lastError = lookupFailed(options.name, reason, url, response)
       continue
     }
     const version = body === null ? null : normalizeVersion(options.parse(body))

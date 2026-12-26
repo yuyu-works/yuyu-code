@@ -9,7 +9,9 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as artifactsProtocol from '../main/ets/state/ArtifactsProtocol.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import * as mobileDeviceProblems from '../main/ets/state/MobileDeviceProblems.ts';
 import * as mobileDeviceProtocol from '../main/ets/state/MobileDeviceProtocol.ts';
+import * as providerEdits from '../main/ets/state/ProviderEdits.ts';
 import * as providersProtocol from '../main/ets/state/ProvidersProtocol.ts';
 import * as sshVaultProtocol from '../main/ets/state/SshVaultProtocol.ts';
 import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
@@ -31,7 +33,9 @@ const parts = {
   ...kit,
   ...serverCopy,
   ...artifactsProtocol,
+  ...mobileDeviceProblems,
   ...mobileDeviceProtocol,
+  ...providerEdits,
   ...providersProtocol,
   ...sshVaultProtocol,
   ...sshText,
@@ -56,6 +60,7 @@ const { HostDevicesSettingsPage } = load('pages/HostDevicesSettingsPage.ets', pa
 const { HostNotificationsSettingsPage } = load('pages/HostNotificationsSettingsPage.ets', parts);
 const { HostSharingSettingsPage } = load('pages/HostSharingSettingsPage.ets', parts);
 const { SshServersPage } = load('pages/SshServersPage.ets', parts);
+Object.assign(parts, load('components/ProviderAgents.ets', parts));
 const { ModelProvidersPage } = load('pages/ModelProvidersPage.ets', parts);
 
 const PLUGIN = {
@@ -679,6 +684,7 @@ test('ModelProvidersPage keeps unsaved detail and wizard drafts across reconnect
     },
   };
   mac.handlers['providers.list'] = [saved];
+  mac.handlers['providers.update'] = saved;
   await page.saveEndpoints(page.providers[0]);
   await settled();
   assert.equal(page.endpointAnthropic, 'https://saved-normalized.example');
@@ -764,7 +770,7 @@ test('SshServersPage and ModelProvidersPage reload automatically when disconnect
   });
   await Promise.resolve();
   assert.equal(provPage.loading, true);
-  assert.equal(provMac.asked.length, 1);
+  assert.equal(provMac.asked.filter((m) => m === 'providers.list').length, 1);
 
   provMac.setOnline(false);
   assert.equal(provPage.loading, false, 'disconnecting mid-load must stop providers loading indicator');

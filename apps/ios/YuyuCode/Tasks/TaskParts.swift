@@ -54,11 +54,8 @@ extension AgentOptions {
 extension HostModel {
   /// A pick's model and effort as its agent names them, else the values themselves.
   func pickNames(_ pick: StepPick) -> (model: String?, effort: String?) {
-    let entry = agentOptions.first { $0.agentId == pick.agentId }
-    let model = pick.model.map { value in entry?.modelOption?.choices?.first { $0.value == value }?.name ?? value }
-    let effort = pick.effort.map { value in
-      entry?.effortOption(for: pick.model)?.effortDisplayName(for: value) ?? value
-    }
+    let model = formatModelChoiceLabel(agentId: pick.agentId, model: pick.model, includeProvider: false)
+    let effort = formatEffortChoiceLabel(agentId: pick.agentId, model: pick.model, effort: pick.effort)
     return (model, effort)
   }
 
@@ -69,5 +66,32 @@ extension HostModel {
       [withAgent || (names.model == nil && names.effort == nil) ? agentName(pick.agentId) : nil]
       + [names.model, names.effort]
     return parts.compactMap(\.self).joined(separator: " · ")
+  }
+}
+
+/// The answer that lets the work go on, Approve, in green beside a white Send back or Delete.
+struct ApproveButtonStyle: ButtonStyle {
+  /// As tall as the dock's answers instead of the kit's large button.
+  var dock = false
+  @Environment(\.isEnabled) private var isEnabled
+  @Environment(\.yuyuProtectedSurface) private var protectedSurface
+
+  func makeBody(configuration: Configuration) -> some View {
+    let shape = RoundedRectangle(cornerRadius: dock ? 17 : 15, style: .continuous)
+    configuration.label
+      .font(
+        dock
+          ? Typography.Role.bodyMedium.font(protected: protectedSurface)
+          : Typography.Role.buttonLarge.font(protected: protectedSurface))
+      .lineLimit(1)
+      .labelStyle(.titleAndIcon)
+      .foregroundStyle(Palette.success)
+      .padding(.horizontal, 12)
+      .frame(maxWidth: .infinity, minHeight: dock ? 50 : 48)
+      .background(Palette.successTint, in: shape)
+      .overlay(shape.strokeBorder(Palette.successEdge, lineWidth: 0.5))
+      .contentShape(shape)
+      .opacity(configuration.isPressed ? 0.72 : isEnabled ? 1 : 0.45)
+      .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
   }
 }

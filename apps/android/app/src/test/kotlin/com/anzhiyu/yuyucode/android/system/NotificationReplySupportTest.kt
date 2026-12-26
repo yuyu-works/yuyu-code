@@ -8,7 +8,10 @@ import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.model.PendingQuestion
 import com.anzhiyu.yuyucode.kit.model.QuestionAnswer
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.android.widget.WidgetSessionItem
+import com.anzhiyu.yuyucode.android.widget.resolveWidgetSessionApproval
 import com.anzhiyu.yuyucode.kit.push.HostAttention
+import java.io.File
 
 class NotificationReplySupportTest {
 
@@ -234,5 +237,267 @@ class NotificationReplySupportTest {
         assertTrue(biometricActions.openOverviewEnabled)
 
         assertEquals(LiveNotificationActionsSpec.None, resolveLiveNotificationActions(state.copy(redacted = true)))
+    }
+
+    @Test
+    fun `app lock alone withholds Allow once across notifications, Live Updates, and widgets, and withholds question quick replies`() {
+        // Pure helper covers all 4 combinations of (appLockEnabled, requireBiometricForAllow).
+        assertFalse(NotificationReplySupport.blocksExternalAllow(appLockEnabled = false, requireBiometricForAllow = false))
+        assertTrue(NotificationReplySupport.blocksExternalAllow(appLockEnabled = true, requireBiometricForAllow = false))
+        assertTrue(NotificationReplySupport.blocksExternalAllow(appLockEnabled = false, requireBiometricForAllow = true))
+        assertTrue(NotificationReplySupport.blocksExternalAllow(appLockEnabled = true, requireBiometricForAllow = true))
+        assertTrue(NotificationReplySupport.blocksExternalQuestionReply(appLockEnabled = true))
+        assertFalse(NotificationReplySupport.blocksExternalQuestionReply(appLockEnabled = false))
+
+        // 1. Standard approval notification with App Lock ON and confirmApprovals OFF: Deny + Open, no Allow once.
+        val allowOnce = HostAttention.AllowOnce(requestId = "req-lock", optionId = "allow")
+        val lockedNotif = NotificationReplySupport.resolvePermissionActions(
+            allowOnce = allowOnce,
+            denyRequestId = "req-lock",
+            showsDetails = true,
+            isDestructive = false,
+            requireBiometricForAllow = false,
+            appLockEnabled = true,
+        )
+        assertEquals(listOf(PermissionActionKind.DENY, PermissionActionKind.OPEN), lockedNotif.orderedActions)
+        assertNull(lockedNotif.allowOnce)
+        assertEquals("req-lock", lockedNotif.denyRequestId)
+
+        // 2. Question notification with App Lock ON: no option buttons, no inline reply, Open only.
+        val question = NotificationReplySupport.fromPendingQuestions(
+            requestId = "q-lock",
+            questions = listOf(
+                PendingQuestion(
+                    header = "Branch",
+                    question = "Keep branch?",
+                    options = listOf(PendingQuestion.Choice("Yes"), PendingQuestion.Choice("No")),
+                    allowsText = true,
+                ),
+            ),
+        )!!
+        val lockedQuestion = NotificationReplySupport.resolveQuestionActions(
+            spec = question,
+            showsDetails = true,
+            appLockEnabled = true,
+        )
+        assertTrue(lockedQuestion.optionActions.isEmpty())
+        assertFalse(lockedQuestion.showTextReply)
+        assertTrue(lockedQuestion.showOpenAction)
+
+        // 3. Live Updates with App Lock ON and confirmApprovals OFF: Deny + Open, no Allow once.
+        val reducer = LiveUpdateReducer()
+        val now = 1_700_000_000_000L
+        val liveState = reducer.reduce(
+            sessions = listOf(
+                LiveSessionSnapshot(
+                    hostId = "mac",
+                    hostName = "MacBook Pro",
+                    sessionId = "s1",
+                    agentId = "claude-code",
+                    agentName = "Claude Code",
+                    title = "Run checks",
+                    status = SessionStatus.AWAITING_PERMISSION,
+                    permissionCount = 1,
+                    turnStartedAtMs = now - 10_000L,
+                    pendingApproval = LivePendingApproval(allowOnce = allowOnce, summary = "pnpm test"),
+                ),
+            ),
+            appInForeground = false,
+            showLockScreenDetails = true,
+            nowMs = now,
+            requireBiometricForAllow = false,
+            appLockEnabled = true,
+        )
+        val liveActions = resolveLiveNotificationActions(liveState) as LiveNotificationActionsSpec.Approval
+        assertEquals("req-lock", liveActions.requestId)
+        assertFalse(liveActions.allowOnceEnabled)
+        assertTrue(liveActions.openActionEnabled)
+
+        // 4. Glance widget with App Lock ON and confirmApprovals OFF: Deny allowed, Allow once blocked.
+        PendingWidgetApprovalCache.clear()
+        val widgetItem = WidgetSessionItem(
+            title = "Run checks",
+            hostName = "MacBook Pro",
+            waiting = true,
+            hostId = "mac",
+            sessionId = "s1",
+            summary = "pnpm test",
+            requestId = "req-lock",
+            allowOptionId = "allow",
+            requireBiometricForAllow = false,
+            appLockEnabled = true,
+        )
+        val widgetApproval = resolveWidgetSessionApproval(widgetItem)
+        assertTrue(widgetApproval.canQuickDeny)
+        assertFalse(widgetApproval.canQuickAllowOnce)
+        assertTrue(widgetApproval.blocksQuickAllow)
+
+        // Even a stale snapshot item with appLockEnabled = false is blocked when liveAppLockEnabled = true.
+        val staleWidgetApproval = resolveWidgetSessionApproval(
+            widgetItem.copy(appLockEnabled = false),
+            liveAppLockEnabled = true,
+        )
+        assertTrue(staleWidgetApproval.canQuickDeny)
+        assertFalse(staleWidgetApproval.canQuickAllowOnce)
+    }
+
+    @Test
+    fun `receiver re-checks App Lock and approval verification on stale notifications and always allows Deny`() {
+        assertEquals(
+            NotificationActionDisposition.OPEN_APP,
+            resolveNotificationActionDisposition(
+                action = YuyuNotificationManager.ACTION_ALLOW_ONCE,
+                appLockEnabled = true,
+                requireBiometricForAllow = false,
+            ),
+        )
+        assertEquals(
+            NotificationActionDisposition.OPEN_APP,
+            resolveNotificationActionDisposition(
+                action = YuyuNotificationManager.ACTION_ALLOW_ONCE,
+                appLockEnabled = false,
+                requireBiometricForAllow = true,
+            ),
+        )
+        assertEquals(
+            NotificationActionDisposition.SEND,
+            resolveNotificationActionDisposition(
+                action = YuyuNotificationManager.ACTION_ALLOW_ONCE,
+                appLockEnabled = false,
+                requireBiometricForAllow = false,
+            ),
+        )
+        assertEquals(
+            NotificationActionDisposition.SEND,
+            resolveNotificationActionDisposition(
+                action = YuyuNotificationManager.ACTION_DENY,
+                appLockEnabled = true,
+                requireBiometricForAllow = true,
+            ),
+        )
+        assertEquals(
+            NotificationActionDisposition.OPEN_APP,
+            resolveNotificationActionDisposition(
+                action = YuyuNotificationManager.ACTION_QUESTION_CHOICE,
+                appLockEnabled = true,
+                requireBiometricForAllow = false,
+            ),
+        )
+        assertEquals(
+            NotificationActionDisposition.OPEN_APP,
+            resolveNotificationActionDisposition(
+                action = YuyuNotificationManager.ACTION_QUESTION_REPLY,
+                appLockEnabled = true,
+                requireBiometricForAllow = false,
+            ),
+        )
+        assertEquals(
+            NotificationActionDisposition.SEND,
+            resolveNotificationActionDisposition(
+                action = YuyuNotificationManager.ACTION_QUESTION_REPLY,
+                appLockEnabled = false,
+                requireBiometricForAllow = true,
+            ),
+        )
+
+        // Source guard: NotificationActionReceiver.onReceive checks resolveNotificationActionDisposition
+        // before dispatching question or quick-allow answers.
+        val mgr = File("src/main/kotlin/com/anzhiyu/yuyucode/android/system/YuyuNotificationManager.kt")
+        assertTrue(mgr.isFile)
+        val text = mgr.readText()
+        val recvStart = text.indexOf("class NotificationActionReceiver")
+        assertTrue(recvStart >= 0)
+        val recvBody = text.substring(recvStart)
+        val gateIdx = recvBody.indexOf("resolveNotificationActionDisposition(")
+        val questionIdx = recvBody.indexOf("dispatchQuestionAnswer(")
+        val quickIdx = recvBody.indexOf("onQuickAnswer")
+        assertTrue(gateIdx >= 0, "NotificationActionReceiver must call resolveNotificationActionDisposition")
+        assertTrue(gateIdx < questionIdx, "App Lock gate must run before dispatchQuestionAnswer")
+        assertTrue(gateIdx < recvBody.indexOf("val allow ="), "App Lock gate must run before Allow dispatch")
+        assertTrue(quickIdx >= 0)
+    }
+
+    @Test
+    fun `disposition matrix across Android versions and lock switches never sends Allow when locked and avoids Android 12 trampolines`() {
+        val preAndroid12 = 30
+        val android12 = 31
+        val android14 = 34
+
+        // All 4 combinations of (appLockEnabled, requireBiometricForAllow) for ACTION_ALLOW_ONCE.
+        assertEquals(
+            NotificationActionDisposition.SEND,
+            resolveNotificationActionDisposition(YuyuNotificationManager.ACTION_ALLOW_ONCE, false, false, preAndroid12),
+        )
+        assertEquals(
+            NotificationActionDisposition.SEND,
+            resolveNotificationActionDisposition(YuyuNotificationManager.ACTION_ALLOW_ONCE, false, false, android12),
+        )
+
+        for ((lockOn, verifyOn) in listOf(true to false, false to true, true to true)) {
+            assertEquals(
+                NotificationActionDisposition.OPEN_APP,
+                resolveNotificationActionDisposition(YuyuNotificationManager.ACTION_ALLOW_ONCE, lockOn, verifyOn, preAndroid12),
+                "Pre-Android 12 should open app for lock=$lockOn verify=$verifyOn",
+            )
+            assertEquals(
+                NotificationActionDisposition.NOTIFY_OPEN_IN_APP,
+                resolveNotificationActionDisposition(YuyuNotificationManager.ACTION_ALLOW_ONCE, lockOn, verifyOn, android12),
+                "Android 12 should prompt in notification for lock=$lockOn verify=$verifyOn",
+            )
+            assertEquals(
+                NotificationActionDisposition.NOTIFY_OPEN_IN_APP,
+                resolveNotificationActionDisposition(YuyuNotificationManager.ACTION_ALLOW_ONCE, lockOn, verifyOn, android14),
+                "Android 14 should prompt in notification for lock=$lockOn verify=$verifyOn",
+            )
+        }
+
+        // Question quick replies are gated by App Lock across all versions and never SEND when App Lock is ON.
+        for (qAction in listOf(YuyuNotificationManager.ACTION_QUESTION_REPLY, YuyuNotificationManager.ACTION_QUESTION_CHOICE)) {
+            assertEquals(
+                NotificationActionDisposition.SEND,
+                resolveNotificationActionDisposition(qAction, false, false, android12),
+            )
+            assertEquals(
+                NotificationActionDisposition.SEND,
+                resolveNotificationActionDisposition(qAction, false, true, android12),
+            )
+            for (verifyOn in listOf(false, true)) {
+                assertEquals(
+                    NotificationActionDisposition.OPEN_APP,
+                    resolveNotificationActionDisposition(qAction, true, verifyOn, preAndroid12),
+                )
+                assertEquals(
+                    NotificationActionDisposition.NOTIFY_OPEN_IN_APP,
+                    resolveNotificationActionDisposition(qAction, true, verifyOn, android12),
+                )
+                assertEquals(
+                    NotificationActionDisposition.NOTIFY_OPEN_IN_APP,
+                    resolveNotificationActionDisposition(qAction, true, verifyOn, android14),
+                )
+            }
+        }
+
+        // Deny is never blocked under any combination or Android version.
+        for (sdk in listOf(preAndroid12, android12, android14)) {
+            for (lockOn in listOf(false, true)) {
+                for (verifyOn in listOf(false, true)) {
+                    assertEquals(
+                        NotificationActionDisposition.SEND,
+                        resolveNotificationActionDisposition(YuyuNotificationManager.ACTION_DENY, lockOn, verifyOn, sdk),
+                    )
+                }
+            }
+        }
+
+        // Source guard: NOTIFY_OPEN_IN_APP posts showAnswerNotSent and returns before dispatch/dismiss.
+        val mgr = File("src/main/kotlin/com/anzhiyu/yuyucode/android/system/YuyuNotificationManager.kt").readText()
+        val recvBody = mgr.substringAfter("class NotificationActionReceiver")
+        val notifyBranch = recvBody
+            .substringAfter("NotificationActionDisposition.NOTIFY_OPEN_IN_APP ->")
+            .substringBefore("NotificationActionDisposition.SEND ->")
+        assertTrue("showAnswerNotSent(" in notifyBranch)
+        assertTrue("return" in notifyBranch)
+        assertFalse("startActivity(" in notifyBranch)
+        assertFalse("dismissNotificationAfterAction(" in notifyBranch)
     }
 }

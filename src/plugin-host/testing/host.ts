@@ -10,6 +10,7 @@ import { PLUGIN_PAGE_COMPONENTS } from '@shared/plugin-pages'
 import type { PluginInvocationContext } from '../../agent-host/plugin-runtime/call'
 import {
   PageDataError,
+  parsePage,
   parsePageActionResult,
   parsePageData,
 } from '../../agent-host/plugin-runtime/page-data'
@@ -57,8 +58,11 @@ function viewValidator(manifest: PluginManifest, name: string, payload: unknown)
     const picked = pickHookAnswer(name, answers)
     if (!picked.ok) throw new Error('Invalid view response')
     try {
-      if (name === 'view.data') parseViewContent(entry.kind, picked.value, check)
-      else parseActionResult(picked.value, check)
+      if (name === 'view.data') {
+        if (entry.kind === 'custom') throw new Error('A page of the plugin has no data to read')
+        if (entry.kind === 'page') parsePage(picked.value, check)
+        else parseViewContent(entry.kind, picked.value, check)
+      } else parseActionResult(picked.value, check)
     } catch {
       throw new Error('Invalid view response')
     }
@@ -209,7 +213,7 @@ export class PluginTestHost {
     const manager = new PluginManager({
       functions: HOST_FUNCTIONS,
       engine: this.engine,
-      forward: async (id, name, args, invocation) => {
+      forward: async (id, name, args, _asked, invocation) => {
         await ready.promise
         if (this.current?.api !== api) throw new Error('Inactive test instance')
         const action = invocation === this.action?.id ? this.action : undefined

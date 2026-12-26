@@ -17,6 +17,7 @@ import type { HostStatus } from '@shared/remote/hosts'
 import { MAX_MEDIA_STREAMS, type MediaReadParams } from '@shared/remote/streams'
 import { t } from './i18n'
 import { createLogger } from './log'
+import { onPageGone } from './page-cleanup'
 
 const log = createLogger('host-sessions')
 
@@ -43,6 +44,8 @@ export interface RelayPort {
 
 interface Window {
   port: RelayPort
+  /** Takes the window's end off its page's cleanup: a reloaded page brings a new port. */
+  leave?: () => void
 }
 
 type Answer = { type: 'response'; result: unknown } | { type: 'error'; error: PortError }
@@ -161,7 +164,7 @@ export class HostSessions {
     const { port1, port2 } = this.channel()
     const window = this.attach(port1)
     webContents.postMessage('host-sessions:port', null, [port2 as MessagePortMain])
-    webContents.once('destroyed', () => this.detach(window))
+    window.leave = onPageGone(webContents, () => this.detach(window))
   }
 
   /** A window's end: what tests and `connect` share. */
@@ -295,6 +298,7 @@ export class HostSessions {
 
   private detach(window: Window): void {
     if (!this.windows.delete(window)) return
+    window.leave?.()
     for (const [mainId, request] of [...this.inFlight]) {
       if (request.asker.window === window) this.inFlight.delete(mainId)
     }
@@ -605,7 +609,10 @@ export class HostSessions {
           signInId?: unknown
         }
       | undefined
-    if (message.type === 'event' && event?.type === 'agents.signInLink') {
+    if (
+      message.type === 'event' &&
+      (event?.type === 'agents.signInLink' || event?.type === 'agents.signInAuthorized')
+    ) {
       // Windows share one connection to this host. Never broadcast a login URL or device code.
       for (const request of this.inFlight.values()) {
         const { signIn, asker } = request

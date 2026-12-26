@@ -6,6 +6,8 @@
 // - RoutineTimeLimitRow (time limit presets)
 
 import {
+  isDefaultChoice,
+  providerEffortOptionId,
   showingConfigOptions,
 } from '@yuyu/kit';
 import type {
@@ -68,6 +70,30 @@ function findStartOptions(store: AppStore, hostId: string, agentId: string): Age
   return undefined;
 }
 
+function collectThoughtLevelIds(
+  entry: AgentStartOptions | undefined,
+  agentId: string,
+  extraId?: string,
+): Set<string> {
+  const ids = new Set<string>();
+  if (entry !== undefined) {
+    for (let i = 0; i < entry.config.length; i++) {
+      if (entry.config[i].category === 'thought_level') ids.add(entry.config[i].id);
+    }
+    if (entry.levels !== undefined) {
+      const keys = Object.keys(entry.levels);
+      for (let i = 0; i < keys.length; i++) {
+        const opt = entry.levels[keys[i]];
+        if (opt !== undefined && opt.category === 'thought_level') ids.add(opt.id);
+      }
+    }
+  }
+  const providerEffId = providerEffortOptionId(agentId);
+  if (providerEffId !== null) ids.add(providerEffId);
+  if (extraId !== undefined && extraId.length > 0) ids.add(extraId);
+  return ids;
+}
+
 function resolveShownConfigs(store: AppStore, hostId: string, agentId: string, options: RoutineOption[]): SessionConfig[] {
   const entry = findStartOptions(store, hostId, agentId);
   if (entry === undefined) return [];
@@ -75,7 +101,29 @@ function resolveShownConfigs(store: AppStore, hostId: string, agentId: string, o
   for (let i = 0; i < options.length; i++) {
     picks.set(options[i].id, options[i].value);
   }
-  return showingConfigOptions(entry.config, picks, entry.levels ?? {}, entry.noLevels ?? []);
+  const shown = showingConfigOptions(entry.config, picks, entry.levels ?? {}, entry.noLevels ?? []);
+  const modelCfg = shown.find((c: SessionConfig): boolean => c.category === 'model');
+  const pickedModel = modelCfg !== undefined ? optionValue(options, modelCfg.id) : '';
+  const activeModel =
+    pickedModel.length > 0
+      ? pickedModel
+      : (modelCfg !== undefined && typeof modelCfg.value === 'string' ? modelCfg.value : undefined);
+  const effortOpt = store.selectableEffortOption(hostId, agentId, activeModel);
+  const out: SessionConfig[] = [];
+  for (let i = 0; i < shown.length; i++) {
+    if (shown[i].category !== 'thought_level') {
+      out.push(shown[i]);
+    }
+  }
+  if (effortOpt !== undefined && effortOpt.choices.length > 0) {
+    const modelIdx = out.findIndex((c: SessionConfig): boolean => c.category === 'model');
+    if (modelIdx >= 0) {
+      out.splice(modelIdx + 1, 0, effortOpt);
+    } else {
+      out.push(effortOpt);
+    }
+  }
+  return out;
 }
 
 @Component
@@ -115,9 +163,32 @@ export struct RoutineWhereRows {
     return this.store.hostAgentsByHost[this.hostId] ?? [];
   }
 
+  private modelChoicesFor(cfg: SessionConfig): ConfigChoice[] {
+    return this.store.selectableModelChoices(
+      this.hostId,
+      this.agentId,
+      optionValue(this.options, cfg.id),
+    );
+  }
+
+  /** What is listed below the row that stands for the agent's own Default. */
+  private choicesBelowDefault(cfg: SessionConfig): ConfigChoice[] {
+    return cfg.category === 'model'
+      ? this.modelChoicesFor(cfg)
+      : cfg.choices.filter((ch: ConfigChoice): boolean => !isDefaultChoice(ch));
+  }
+
+  /** The value picked for the option, empty for the agent's own Default however it was kept. */
+  private pickedValue(cfg: SessionConfig): string {
+    const value = optionValue(this.options, cfg.id);
+    return cfg.category !== 'model' && value.toLowerCase() === 'default' ? '' : value;
+  }
+
   private modelConfig(): SessionConfig | undefined {
     const list = resolveShownConfigs(this.store, this.hostId, this.agentId, this.options);
-    return list.find((cfg: SessionConfig): boolean => cfg.category === 'model' && cfg.choices.length > 0);
+    const cfg = list.find((c: SessionConfig): boolean => c.category === 'model');
+    if (cfg === undefined) return undefined;
+    return this.modelChoicesFor(cfg).length > 0 ? cfg : undefined;
   }
 
   private effortConfig(): SessionConfig | undefined {
@@ -127,6 +198,14 @@ export struct RoutineWhereRows {
 
   private choiceLabel(cfg: SessionConfig, rawVal: string): string {
     if (rawVal.length === 0) return routineCopy(this.lang).fieldDefault;
+    if (cfg.category === 'model') {
+      return this.store.formatModelChoiceLabel(this.hostId, this.agentId, rawVal) ?? rawVal;
+    }
+    if (cfg.category === 'thought_level') {
+      const modelCfg = this.modelConfig();
+      const modelVal = modelCfg !== undefined ? optionValue(this.options, modelCfg.id) : '';
+      return this.store.formatEffortChoiceLabel(this.hostId, this.agentId, modelVal, rawVal) ?? rawVal;
+    }
     const found = cfg.choices.find((ch: ConfigChoice): boolean => ch.value === rawVal);
     return found !== undefined ? found.name : rawVal;
   }
@@ -416,31 +495,55 @@ export struct RoutineWhereRows {
       Row({ space: 10 }) {
         Text(routineCopy(this.lang).fieldDefault)
           .fontSize(13.5)
-          .fontWeight(optionValue(this.options, cfg.id).length === 0 ? 600 : 400)
-          .fontColor(optionValue(this.options, cfg.id).length === 0 ? this.palette.control : this.palette.ink)
+          .fontWeight(this.pickedValue(cfg).length === 0 ? 600 : 400)
+          .fontColor(this.pickedValue(cfg).length === 0 ? this.palette.control : this.palette.ink)
           .layoutWeight(1);
-        if (optionValue(this.options, cfg.id).length === 0) {
+        if (this.pickedValue(cfg).length === 0) {
           YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.control });
         }
       }
       .width('100%')
       .padding({ left: 40, right: 14, top: 9, bottom: 9 })
       .onClick((): void => {
-        const nextOpts = withRoutineOption(this.options, cfg.id, null);
+        let nextOpts = withRoutineOption(this.options, cfg.id, null);
+        if (clearsIncompatibleEffort) {
+          const startEntry = findStartOptions(this.store, this.hostId, this.agentId);
+          const origModelCfg = startEntry?.config.find(
+            (c: SessionConfig): boolean => c.category === 'model',
+          );
+          const defaultModel =
+            origModelCfg !== undefined && typeof origModelCfg.value === 'string'
+              ? origModelCfg.value
+              : undefined;
+          const nextEffort = this.store.selectableEffortOption(this.hostId, this.agentId, defaultModel);
+          const thoughtIds = collectThoughtLevelIds(startEntry, this.agentId, this.effortConfig()?.id);
+          nextOpts = nextOpts.filter((opt: RoutineOption): boolean => {
+            if (!thoughtIds.has(opt.id)) return true;
+            return (
+              nextEffort !== undefined &&
+              opt.id === nextEffort.id &&
+              nextEffort.choices.some((item: ConfigChoice): boolean => item.value === String(opt.value))
+            );
+          });
+        } else if (cfg.category === 'thought_level') {
+          const startEntry = findStartOptions(this.store, this.hostId, this.agentId);
+          const thoughtIds = collectThoughtLevelIds(startEntry, this.agentId, cfg.id);
+          nextOpts = nextOpts.filter((opt: RoutineOption): boolean => !thoughtIds.has(opt.id));
+        }
         this.expandedPicker = '';
         this.emit(this.hostId, this.projectPath, this.agentId, nextOpts);
       });
 
       ForEach(
-        cfg.choices,
+        this.choicesBelowDefault(cfg),
         (ch: ConfigChoice) => {
           Row({ space: 10 }) {
             Text(ch.name)
               .fontSize(13.5)
-              .fontWeight(optionValue(this.options, cfg.id) === ch.value ? 600 : 400)
-              .fontColor(optionValue(this.options, cfg.id) === ch.value ? this.palette.control : this.palette.ink)
+              .fontWeight(this.pickedValue(cfg) === ch.value ? 600 : 400)
+              .fontColor(this.pickedValue(cfg) === ch.value ? this.palette.control : this.palette.ink)
               .layoutWeight(1);
-            if (optionValue(this.options, cfg.id) === ch.value) {
+            if (this.pickedValue(cfg) === ch.value) {
               YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.control });
             }
           }
@@ -450,12 +553,21 @@ export struct RoutineWhereRows {
             let nextOpts = withRoutineOption(this.options, cfg.id, ch.value);
             if (clearsIncompatibleEffort) {
               const startEntry = findStartOptions(this.store, this.hostId, this.agentId);
-              if (startEntry !== undefined && (startEntry.noLevels ?? []).includes(ch.value)) {
-                const eff = this.effortConfig();
-                if (eff !== undefined) {
-                  nextOpts = withRoutineOption(nextOpts, eff.id, null);
-                }
-              }
+              const nextEffort = this.store.selectableEffortOption(this.hostId, this.agentId, ch.value);
+              const thoughtIds = collectThoughtLevelIds(startEntry, this.agentId, this.effortConfig()?.id);
+              nextOpts = nextOpts.filter((opt: RoutineOption): boolean => {
+                if (!thoughtIds.has(opt.id)) return true;
+                return (
+                  nextEffort !== undefined &&
+                  opt.id === nextEffort.id &&
+                  nextEffort.choices.some((item: ConfigChoice): boolean => item.value === String(opt.value))
+                );
+              });
+            } else if (cfg.category === 'thought_level') {
+              const startEntry = findStartOptions(this.store, this.hostId, this.agentId);
+              const thoughtIds = collectThoughtLevelIds(startEntry, this.agentId, cfg.id);
+              nextOpts = nextOpts.filter((opt: RoutineOption): boolean => !thoughtIds.has(opt.id));
+              nextOpts.push({ id: cfg.id, value: ch.value });
             }
             this.expandedPicker = '';
             this.emit(this.hostId, this.projectPath, this.agentId, nextOpts);

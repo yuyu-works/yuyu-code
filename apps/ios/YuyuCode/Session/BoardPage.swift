@@ -6,12 +6,66 @@ import SwiftUI
 /// waits says what it asks, with Review; a running command has Stop.
 struct BoardPage: View {
   let session: SessionModel
+
+  var body: some View {
+    BoardList(session: session)
+      .panelPage(Text("Board"), subtitle: Self.summary(session.host, session: session))
+  }
+
+  /// "2 running · 1 needs you", under the title.
+  static func summary(_ host: HostModel, session: SessionModel) -> String? {
+    let agents = host.subagents(of: session.id)
+    let waiting = agents.count(where: \.needsAnswer)
+    let running = running(host, session: session)
+    let parts = [
+      running > 0 ? String(localized: "\(running) running") : nil,
+      waiting > 0 ? String(localized: "\(waiting) needs you") : nil,
+    ]
+    let line = parts.compactMap(\.self).joined(separator: " \u{00B7} ")
+    return line.isEmpty ? nil : line
+  }
+
+  /// The sub-agents and commands running now.
+  static func running(_ host: HostModel, session: SessionModel) -> Int {
+    host.subagents(of: session.id).count { !$0.needsAnswer && $0.isLive }
+      + (session.session?.background?.count { $0.status == .running } ?? 0)
+  }
+}
+
+/// The Board over a session on a phone; a command's page takes its place, with a way back.
+struct BoardDrawer: View {
+  let session: SessionModel
+  @State private var task: String?
+
+  var body: some View {
+    VStack(spacing: 0) {
+      if let task {
+        DrawerHead(title: Text("Background command"), back: { self.task = nil })
+        BackgroundTaskPage(session: session, taskId: task)
+      } else {
+        DrawerHead(
+          title: Text("Board"), note: BoardPage.summary(session.host, session: session).map { Text(verbatim: $0) })
+        BoardList(session: session) { task = $0 }
+      }
+    }
+    .drawerHeight(.half(440, tall: 760))
+  }
+}
+
+/// What the Board lists, in its panel or its drawer.
+struct BoardList: View {
+  let session: SessionModel
+  /// Shows a command's page in the drawer; pushed when there is none.
+  var openTask: ((String) -> Void)?
   @Environment(AppModel.self) private var app
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @State private var details = SubSessionDetails()
   @State private var asks = PendingAsks()
   @State private var artifacts: [ArtifactSummary] = []
   @State private var failure: String?
+
+  @Environment(\.putAway) private var putAway
+  @Environment(\.drawerPulledUp) private var pulledUp
 
   private var host: HostModel { session.host }
   private var tasks: [YuyuKit.BackgroundTask] { session.session?.background ?? [] }
@@ -63,32 +117,13 @@ struct BoardPage: View {
       }
       .padding(.bottom, 24)
     }
-    .panelPage(Text("Board"), subtitle: Self.summary(host, session: session))
+    .scrollDisabled(!pulledUp)
     .task(id: SubSessionDetails.key(host, running)) { await details.refresh(host, running) }
     .task(id: asks.key(waiting.map { AskSource(host: host, sessionId: $0.id, changedAt: $0.updatedAt) })) {
       await asks.refresh(waiting.map { AskSource(host: host, sessionId: $0.id, changedAt: $0.updatedAt) })
     }
     .task { await followArtifacts() }
     .stopFailedAlert($failure)
-  }
-
-  /// "2 running · 1 needs you", under the title.
-  static func summary(_ host: HostModel, session: SessionModel) -> String? {
-    let agents = host.subagents(of: session.id)
-    let waiting = agents.count(where: \.needsAnswer)
-    let running = running(host, session: session)
-    let parts = [
-      running > 0 ? String(localized: "\(running) running") : nil,
-      waiting > 0 ? String(localized: "\(waiting) needs you") : nil,
-    ]
-    let line = parts.compactMap(\.self).joined(separator: " \u{00B7} ")
-    return line.isEmpty ? nil : line
-  }
-
-  /// The sub-agents and commands running now.
-  static func running(_ host: HostModel, session: SessionModel) -> Int {
-    host.subagents(of: session.id).count { !$0.needsAnswer && $0.isLive }
-      + (session.session?.background?.count { $0.status == .running } ?? 0)
   }
 
   // MARK: Parts
@@ -143,7 +178,7 @@ struct BoardPage: View {
   /// What a waiting sub-agent asks, in a line.
   private func wants(_ agent: SessionSummary) -> Text {
     guard let ask = asks.ask(host, agent.id) else { return Text("Waiting for you (board)") }
-    if case .permission(let tool) = ask, tool.toolKind == .execute, let command = tool.rawInput {
+    if case .permission(let tool) = ask, tool.toolKind == .execute, let command = AskedSubject(tool).preview {
       return Text("Wants to run \(Text(verbatim: command).font(Typography.mono(13, relativeTo: .footnote)))")
     }
     return ask.headline(computer: host.displayName, folder: agent.projectPath, mono: 13)
@@ -155,7 +190,7 @@ struct BoardPage: View {
     } label: {
       HStack(spacing: 11) {
         Tile(icon: .subagent, size: .small)
-        let start = (details[agent.id]?.turnStartedAt ?? agent.createdAt) / 1000
+        let start = host.clock.local(details[agent.id]?.turnStartedAt ?? agent.createdAt) / 1000
         TimelineView(.periodic(from: .now, by: 1)) { context in
           let took = Elapsed.text(context.date.timeIntervalSince1970 - start)
           let note =
@@ -175,14 +210,13 @@ struct BoardPage: View {
   }
 
   private func commandRow(_ task: YuyuKit.BackgroundTask) -> some View {
-    NavigationLink {
-      BackgroundTaskPage(session: session, taskId: task.id)
-    } label: {
+    taskLink(task.id) {
       HStack(spacing: 11) {
         Tile(icon: .terminal, size: .small)
         TimelineView(.periodic(from: .now, by: 30)) { context in
           rowText(
-            Text(verbatim: task.command ?? task.title), Text("Running \(task.took(now: context.date))"), mono: true)
+            Text(verbatim: task.command ?? task.title),
+            Text("Running \(task.took(now: host.clock.hostTime(context.date)))"), mono: true)
         }
         StopTask(session: session, task: task, failure: $failure)
       }
@@ -245,9 +279,7 @@ struct BoardPage: View {
   }
 
   private func endedCommandRow(_ task: YuyuKit.BackgroundTask) -> some View {
-    NavigationLink {
-      BackgroundTaskPage(session: session, taskId: task.id)
-    } label: {
+    taskLink(task.id) {
       let took = task.took(now: .now)
       let ended = task.note(agent: nil).map { "\($0) \u{00B7} \(took)" } ?? took
       endedRow(failed: task.status == .failed, Text(verbatim: task.command ?? task.title), mono: true, Text(ended))
@@ -256,9 +288,7 @@ struct BoardPage: View {
   }
 
   private func artifactRow(_ artifact: ArtifactSummary) -> some View {
-    NavigationLink {
-      ArtifactViewer(host: host, id: artifact.id)
-    } label: {
+    artifactLink(artifact.id) {
       HStack(spacing: 10) {
         Image(icon: artifact.kind.symbol).font(Typography.icon(16)).foregroundStyle(artifact.kind.color)
         Text(verbatim: artifact.title)
@@ -279,7 +309,41 @@ struct BoardPage: View {
     .buttonStyle(PanelRowStyle())
   }
 
+  @ViewBuilder private func taskLink(_ id: String, @ViewBuilder label: () -> some View) -> some View {
+    if let openTask {
+      Button {
+        openTask(id)
+      } label: {
+        label()
+      }
+    } else {
+      NavigationLink {
+        BackgroundTaskPage(session: session, taskId: id).background(Palette.app)
+      } label: {
+        label()
+      }
+    }
+  }
+
+  @ViewBuilder private func artifactLink(_ id: String, @ViewBuilder label: () -> some View) -> some View {
+    if openTask != nil {
+      Button {
+        putAway()
+        app.open(.artifact(hostId: host.id, id: id, sheet: nil))
+      } label: {
+        label()
+      }
+    } else {
+      NavigationLink {
+        ArtifactViewer(host: host, id: id)
+      } label: {
+        label()
+      }
+    }
+  }
+
   private func open(_ agent: SessionSummary) {
+    putAway()
     app.open(SessionRef(hostId: host.id, sessionId: agent.id), regular: splitCanDockColumns)
   }
 
@@ -332,6 +396,7 @@ private struct StopTask: View {
 struct BackgroundTaskPage: View {
   let session: SessionModel
   let taskId: String
+  @Environment(\.drawerPulledUp) private var pulledUp
   @State private var output: String?
   @State private var truncated = false
   @State private var error: String?
@@ -381,7 +446,7 @@ struct BackgroundTaskPage: View {
           .minimumScaleFactor(0.8)
           Spacer(minLength: 8)
           TimelineView(.periodic(from: .now, by: live ? 30 : 3600)) { context in
-            statePill(task, now: context.date)
+            statePill(task, now: session.host.clock.hostTime(context.date))
           }
           .fixedSize()
         }
@@ -426,6 +491,7 @@ struct BackgroundTaskPage: View {
       }
       .padding(.bottom, 96)
     }
+    .scrollDisabled(!pulledUp)
     .defaultScrollAnchor(.top, for: .alignment)
     .defaultScrollAnchor(live ? .bottom : .top, for: .initialOffset)
     .defaultScrollAnchor(live ? .bottom : nil, for: .sizeChanges)
@@ -474,7 +540,6 @@ struct BackgroundTaskPage: View {
         }
       }
     }
-    .background(Palette.app)
     .stopFailedAlert($failure)
   }
 
@@ -489,11 +554,8 @@ struct BackgroundTaskPage: View {
         (Text(verbatim: [task.note(agent: nil), took].compactMap(\.self).joined(separator: " \u{00B7} ")), .ok)
       default: (Text(verbatim: "\(task.note(agent: nil) ?? String(localized: "Stopped")) \u{00B7} \(took)"), .neutral)
       }
-    return HStack(spacing: 5) {
-      if task.status == .running { Circle().fill(Palette.online).frame(width: 6, height: 6) }
-      text
-    }
-    .font(Typography.pill)
+    return text
+      .font(Typography.pill)
     .foregroundStyle(tone.ink)
     .padding(.horizontal, 8)
     .frame(minHeight: 22)
@@ -541,7 +603,7 @@ extension View {
 }
 
 extension YuyuKit.BackgroundTask {
-  /// How long it ran, or has run so far: "12m", "6s".
+  /// How long it ran, or has run so far by the host's clock: "12m", "6s".
   func took(now: Date) -> String {
     Elapsed.text(((endedAt ?? now.timeIntervalSince1970 * 1000) - startedAt) / 1000)
   }

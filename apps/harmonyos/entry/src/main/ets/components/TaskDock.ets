@@ -12,6 +12,7 @@ import type {
   WorkflowOutcome,
   WorkflowStep,
 } from '@yuyu/kit';
+import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
@@ -21,14 +22,13 @@ import {
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
-/** What tells one waiting item from another while others come and go. */
 export function taskNeedKey(need: TaskNeedSummary): string {
-  return `${need.kind}:${need.stepId ?? ''}:${need.roundId ?? ''}`;
+  return `${need.kind}/${need.stepId ?? ''}/${need.roundId ?? ''}`;
 }
 
 @Component
 export struct TaskDock {
-  @Prop @Watch('dropOldNote') taskView: TaskViewSummary;
+  @Prop @Watch('onTaskViewChange') taskView: TaskViewSummary;
   /** The item it shows, by its key. The page may set it, too, to open another. */
   @Link @Watch('dropOldNote') shownNeed: string;
   @Prop hostId: string = '';
@@ -51,16 +51,43 @@ export struct TaskDock {
   private shownAt: number = 0;
 
   aboutToAppear(): void {
+    this.onTaskViewChange();
+  }
+
+  onTaskViewChange(): void {
     this.dropOldNote();
   }
 
   private dropOldNote(): void {
-    this.shownAt = this.shownIndex();
-    const need = this.current();
-    const key = need !== undefined ? taskNeedKey(need) : '';
+    const list = this.items();
+    const idx = this.shownIndex();
+    this.shownAt = idx;
+    const key = idx >= 0 && idx < list.length ? taskNeedKey(list[idx]) : '';
+    if (key.length > 0 && key !== this.shownNeed) {
+      this.shownNeed = key;
+    }
     if (key === this.noteNeed) return;
     this.noteNeed = key;
     this.noteText = '';
+  }
+
+  private showAt(index: number): void {
+    const list = this.items();
+    if (index < 0 || index >= list.length) return;
+    const key = taskNeedKey(list[index]);
+    this.shownAt = index;
+    if (key === this.shownNeed) return;
+    this.shownNeed = key;
+    this.noteNeed = key;
+    // A note belongs to the step it was written for.
+    this.noteText = '';
+  }
+
+  private shownIndex(): number {
+    const list = this.items();
+    if (list.length === 0) return 0;
+    const at = list.findIndex((need: TaskNeedSummary): boolean => taskNeedKey(need) === this.shownNeed);
+    return at >= 0 ? at : Math.max(0, Math.min(this.shownAt, list.length - 1));
   }
 
   private items(): TaskNeedSummary[] {
@@ -72,15 +99,17 @@ export struct TaskDock {
     return list.length === 0 ? undefined : list[this.shownIndex()];
   }
 
-  private shownIndex(): number {
-    const list = this.items();
-    const at = list.findIndex((need: TaskNeedSummary): boolean => taskNeedKey(need) === this.shownNeed);
-    return at >= 0 ? at : Math.max(0, Math.min(this.shownAt, list.length - 1));
-  }
-
   private turnPage(by: number): void {
     const list = this.items();
-    this.shownNeed = taskNeedKey(list[(this.shownIndex() + by + list.length) % list.length]);
+    if (list.length === 0) return;
+    this.showAt((this.shownIndex() + by + list.length) % list.length);
+  }
+
+  /** The need on screen as a list of one, or empty when nothing waits. */
+  private shownNeeds(): TaskNeedSummary[] {
+    const list = this.items();
+    if (list.length === 0) return [];
+    return [list[this.shownIndex()]];
   }
 
   /** The words a review is about when its step handed in no document. */
@@ -139,9 +168,13 @@ export struct TaskDock {
     return 'merge';
   }
 
+  private approvalPalette(): ThemePalette {
+    return resolveProtectedPalette(this.isDark);
+  }
+
   private tintFor(item: TaskNeedSummary): string {
-    if (item.kind === 'blocked' || item.kind === 'stuck') return this.palette.danger;
-    return this.palette.fox;
+    if (item.kind === 'blocked' || item.kind === 'stuck') return this.approvalPalette().danger;
+    return this.approvalPalette().fox;
   }
 
   private fullSessionId(raw: string): string {
@@ -155,21 +188,25 @@ export struct TaskDock {
   }
 
   build() {
-    if (this.current() !== undefined) {
+    if (this.items().length > 0) {
       Column() {
-        // A builder keeps what it was first given, so each need gets a dock of its own.
-        ForEach(this.items().slice(this.shownIndex(), this.shownIndex() + 1), (item: TaskNeedSummary) => {
-          this.DockContent(item);
-        }, (item: TaskNeedSummary): string => JSON.stringify(item));
+        // Keyed, because a @Builder parameter passed by value does not refresh when the need changes.
+        ForEach(
+          this.shownNeeds(),
+          (item: TaskNeedSummary) => {
+            this.DockContent(item);
+          },
+          (item: TaskNeedSummary): string => JSON.stringify(item),
+        );
       }
       .width('100%')
       .borderRadius(18)
       .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
         policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
         colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
-        inactiveColor: this.palette.card,
+        inactiveColor: this.approvalPalette().card,
       })
-      .border({ width: 0.75, color: this.isDark ? '#30FFFFFF' : this.palette.attRing })
+      .border({ width: 0.75, color: this.isDark ? '#30FFFFFF' : this.approvalPalette().attRing })
       .shadow({ radius: 14, color: this.isDark ? '#44000000' : '#1A000000', offsetY: 4 })
       .clip(true);
     }
@@ -184,7 +221,7 @@ export struct TaskDock {
         Text(this.stepTitleOf(item.stepId))
           .fontSize(14)
           .fontWeight(600)
-          .fontColor(this.palette.ink)
+          .fontColor(this.approvalPalette().ink)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1);
@@ -192,30 +229,30 @@ export struct TaskDock {
         if (this.items().length > 1) {
           Row({ space: 6 }) {
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'chevron-left', iconSize: 14, tint: this.palette.ink2 });
+              YuyuIcon({ icon: 'chevron-left', iconSize: 14, tint: this.approvalPalette().ink2 });
             }
             .width(24)
             .height(24)
             .borderRadius(12)
-            .backgroundColor(this.palette.subtle)
+            .backgroundColor(this.approvalPalette().subtle)
             .onClick((): void => {
-              this.turnPage(-1);
+              this.showAt((this.shownIndex() - 1 + this.items().length) % this.items().length);
             });
 
             Text(`${this.shownIndex() + 1}/${this.items().length}`)
               .fontSize(11.5)
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink3);
+              .fontColor(this.approvalPalette().ink3);
 
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink2 });
+              YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.approvalPalette().ink2 });
             }
             .width(24)
             .height(24)
             .borderRadius(12)
-            .backgroundColor(this.palette.subtle)
+            .backgroundColor(this.approvalPalette().subtle)
             .onClick((): void => {
-              this.turnPage(1);
+              this.showAt((this.shownIndex() + 1) % this.items().length);
             });
           }
           .alignItems(VerticalAlign.Center);
@@ -228,29 +265,29 @@ export struct TaskDock {
       if (item.kind === 'review') {
         if (this.reviewDocFor(item) !== undefined) {
           Row({ space: 10 }) {
-            YuyuIcon({ icon: 'doc', iconSize: 17, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'doc', iconSize: 17, tint: this.approvalPalette().ink2 });
             Column({ space: 2 }) {
               Text(this.reviewDocFor(item)!.title)
                 .fontSize(14)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink)
+                .fontColor(this.approvalPalette().ink)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
               Row({ space: 0 }) {
                 Text(workflowCopy(this.lang).reviewVersionOnly
                   .replace('{v}', String(this.reviewDocFor(item)!.version)))
                   .fontSize(12)
-                  .fontColor(this.palette.ink3);
+                  .fontColor(this.approvalPalette().ink3);
                 if (this.reviewDocFor(item)!.version > 1) {
                   Text(' · ')
                     .fontSize(12)
-                    .fontColor(this.palette.ink3);
+                    .fontColor(this.approvalPalette().ink3);
                   Text(this.lang === 'zh-CN'
                     ? `与第 ${this.reviewDocFor(item)!.version - 1} 版对比`
                     : `Compare with version ${this.reviewDocFor(item)!.version - 1}`)
                     .fontSize(12)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.control)
+                    .fontColor(this.approvalPalette().control)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis });
                 }
@@ -259,13 +296,13 @@ export struct TaskDock {
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1);
-            YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
+            YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.approvalPalette().ink3 });
           }
           .width('100%')
           .padding({ left: 11, right: 10, top: 9, bottom: 9 })
           .borderRadius(12)
-          .backgroundColor(this.palette.subtle)
-          .border({ width: 0.5, color: this.palette.lineSubtle })
+          .backgroundColor(this.approvalPalette().subtle)
+          .border({ width: 0.5, color: this.approvalPalette().lineSubtle })
           .alignItems(VerticalAlign.Center)
           .onClick((): void => {
             const doc = this.reviewDocFor(item);
@@ -279,7 +316,7 @@ export struct TaskDock {
               .width('100%')
               .fontSize(13)
               .lineHeight(18.5)
-              .fontColor(this.palette.prose)
+              .fontColor(this.approvalPalette().prose)
               .copyOption(CopyOptions.LocalDevice);
           }
           .width('100%')
@@ -290,9 +327,9 @@ export struct TaskDock {
 
         TextInput({ text: this.noteText, placeholder: workflowCopy(this.lang).reviewNotePlaceholder })
           .fontSize(13.5)
-          .fontColor(this.palette.ink)
-          .placeholderColor(this.palette.faint)
-          .backgroundColor(this.palette.subtle)
+          .fontColor(this.approvalPalette().ink)
+          .placeholderColor(this.approvalPalette().faint)
+          .backgroundColor(this.approvalPalette().subtle)
           .borderRadius(10)
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
           .onChange((val: string): void => { this.noteText = val; });
@@ -300,17 +337,17 @@ export struct TaskDock {
         Row({ space: 8 }) {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 5 }) {
-              YuyuIcon({ icon: 'reply', iconSize: 14, tint: this.palette.ink });
+              YuyuIcon({ icon: 'reply', iconSize: 14, tint: this.approvalPalette().ink });
               Text(workflowCopy(this.lang).reviewSendBack)
                 .fontSize(13.5)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink);
+                .fontColor(this.approvalPalette().ink);
             }
           }
           .height(38)
           .layoutWeight(1)
           .borderRadius(11)
-          .backgroundColor(this.palette.subtle)
+          .backgroundColor(this.approvalPalette().subtle)
           .enabled(this.hostOnline && !this.busy && item.roundId !== undefined)
           .onClick((): void => {
             if (this.onReview !== undefined && item.roundId !== undefined) {
@@ -334,7 +371,7 @@ export struct TaskDock {
           .height(38)
           .layoutWeight(1.3)
           .borderRadius(11)
-          .backgroundColor(this.palette.control)
+          .backgroundColor(this.approvalPalette().control)
           .enabled(this.hostOnline && !this.busy && item.roundId !== undefined)
           .onClick((): void => {
             if (this.onReview !== undefined && item.roundId !== undefined) {
@@ -348,16 +385,16 @@ export struct TaskDock {
           Text(this.stepOf(item.stepId)!.prompt)
             .fontSize(13)
             .lineHeight(18)
-            .fontColor(this.palette.ink2)
+            .fontColor(this.approvalPalette().ink2)
             .maxLines(4)
             .textOverflow({ overflow: TextOverflow.Ellipsis });
         }
 
         TextInput({ text: this.noteText, placeholder: workflowCopy(this.lang).personNotePlaceholder })
           .fontSize(13.5)
-          .fontColor(this.palette.ink)
-          .placeholderColor(this.palette.faint)
-          .backgroundColor(this.palette.subtle)
+          .fontColor(this.approvalPalette().ink)
+          .placeholderColor(this.approvalPalette().faint)
+          .backgroundColor(this.approvalPalette().subtle)
           .borderRadius(10)
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
           .onChange((val: string): void => { this.noteText = val; });
@@ -371,13 +408,13 @@ export struct TaskDock {
                   Text(workflowOutcomeName(this.taskView, item.stepId ?? '', oc.name, this.lang))
                     .fontSize(13.5)
                     .fontWeight(idx === 0 ? 600 : 500)
-                    .fontColor(idx === 0 ? '#FFFFFF' : this.palette.ink);
+                    .fontColor(idx === 0 ? '#FFFFFF' : this.approvalPalette().ink);
                 }
                 .height(36)
                 .padding({ left: 14, right: 14 })
                 .margin({ right: 8, bottom: 6 })
                 .borderRadius(10)
-                .backgroundColor(idx === 0 ? this.palette.control : this.palette.subtle)
+                .backgroundColor(idx === 0 ? this.approvalPalette().control : this.approvalPalette().subtle)
                 .enabled(this.hostOnline && !this.busy && item.roundId !== undefined)
                 .onClick((): void => {
                   if (this.onAnswer !== undefined && item.roundId !== undefined) {
@@ -399,7 +436,7 @@ export struct TaskDock {
           .height(38)
           .width('100%')
           .borderRadius(11)
-          .backgroundColor(this.palette.control)
+          .backgroundColor(this.approvalPalette().control)
           .enabled(this.hostOnline && !this.busy && item.roundId !== undefined)
           .onClick((): void => {
             if (this.onAnswer !== undefined && item.roundId !== undefined) {
@@ -410,7 +447,7 @@ export struct TaskDock {
       } else if (item.kind === 'asking') {
         Text(workflowCopy(this.lang).askingDetail)
           .fontSize(12.5)
-          .fontColor(this.palette.ink2);
+          .fontColor(this.approvalPalette().ink2);
         Button({ type: ButtonType.Normal }) {
           Row({ space: 6 }) {
             YuyuIcon({ icon: 'arrow-right', iconSize: 14, tint: '#FFFFFF' });
@@ -423,7 +460,7 @@ export struct TaskDock {
         .height(38)
         .width('100%')
         .borderRadius(11)
-        .backgroundColor(this.palette.fox)
+        .backgroundColor(this.approvalPalette().fox)
         .enabled(item.sessionId !== undefined && item.sessionId.length > 0)
         .onClick((): void => {
           if (this.onOpenSession !== undefined && item.sessionId !== undefined && item.sessionId.length > 0) {
@@ -436,13 +473,13 @@ export struct TaskDock {
           : (item.detail ?? workflowCopy(this.lang).stuckDetail))
           .fontSize(12.5)
           .lineHeight(18)
-          .fontColor(this.palette.danger);
+          .fontColor(this.approvalPalette().danger);
 
         TextInput({ text: this.noteText, placeholder: workflowCopy(this.lang).blockedNotePlaceholder })
           .fontSize(13.5)
-          .fontColor(this.palette.ink)
-          .placeholderColor(this.palette.faint)
-          .backgroundColor(this.palette.subtle)
+          .fontColor(this.approvalPalette().ink)
+          .placeholderColor(this.approvalPalette().faint)
+          .backgroundColor(this.approvalPalette().subtle)
           .borderRadius(10)
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
           .onChange((val: string): void => { this.noteText = val; });
@@ -459,7 +496,7 @@ export struct TaskDock {
         .height(38)
         .width('100%')
         .borderRadius(11)
-        .backgroundColor(this.palette.control)
+        .backgroundColor(this.approvalPalette().control)
         .enabled(this.hostOnline && !this.busy && item.stepId !== undefined)
         .onClick((): void => {
           if (this.onRetryStep !== undefined && item.stepId !== undefined) {
@@ -469,18 +506,18 @@ export struct TaskDock {
       } else if (item.kind === 'stuck') {
         Text(item.detail ?? workflowCopy(this.lang).stuckDetail)
           .fontSize(12.5)
-          .fontColor(this.palette.ink2);
+          .fontColor(this.approvalPalette().ink2);
         Row({ space: 8 }) {
           Button({ type: ButtonType.Normal }) {
             Text(workflowCopy(this.lang).stuckCancel)
               .fontSize(13.5)
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.danger);
+              .fontColor(this.approvalPalette().danger);
           }
           .height(38)
           .layoutWeight(1)
           .borderRadius(11)
-          .backgroundColor(this.palette.dangerTint)
+          .backgroundColor(this.approvalPalette().dangerTint)
           .enabled(this.hostOnline && !this.busy)
           .onClick((): void => {
             if (this.onCancelTask !== undefined) this.onCancelTask();
@@ -495,7 +532,7 @@ export struct TaskDock {
           .height(38)
           .layoutWeight(1.3)
           .borderRadius(11)
-          .backgroundColor(this.palette.control)
+          .backgroundColor(this.approvalPalette().control)
           .enabled(this.hostOnline && !this.busy && item.stepId !== undefined)
           .onClick((): void => {
             if (this.onRetryStep !== undefined && item.stepId !== undefined) {
@@ -507,7 +544,7 @@ export struct TaskDock {
       } else {
         Text(wordedText(item.errorMessage, item.error ?? workflowCopy(this.lang).endMergeDetail, this.lang))
           .fontSize(12.5)
-          .fontColor(this.palette.ink2);
+          .fontColor(this.approvalPalette().ink2);
         Button({ type: ButtonType.Normal }) {
           Text(workflowCopy(this.lang).endMergeOpen)
             .fontSize(13.5)
@@ -517,7 +554,7 @@ export struct TaskDock {
         .height(38)
         .width('100%')
         .borderRadius(11)
-        .backgroundColor(this.palette.control)
+        .backgroundColor(this.approvalPalette().control)
         .enabled(item.sessionId !== undefined && item.sessionId.length > 0)
         .onClick((): void => {
           if (this.onOpenSession !== undefined && item.sessionId !== undefined && item.sessionId.length > 0) {

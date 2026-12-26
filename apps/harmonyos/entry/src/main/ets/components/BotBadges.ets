@@ -68,14 +68,14 @@ export function botChannelToneStyle(key: string, palette: ThemePalette, isDark: 
   return styles[hash % styles.length];
 }
 
-export function botChannelDotColor(ch: BotChannelView, palette: ThemePalette): string {
-  if (ch.missingRequiredSettings.length > 0) return palette.warning;
+export function botChannelStatusTone(ch: BotChannelView, palette: ThemePalette): BotToneStyle {
+  if (ch.missingRequiredSettings.length > 0) return { ink: palette.warning, tint: palette.warningTint };
   switch (ch.state) {
-    case 'connected': return palette.online;
+    case 'connected': return { ink: palette.success, tint: palette.successTint };
     case 'connecting':
-    case 'reconnecting': return palette.warning;
-    case 'error': return palette.dangerStrong;
-    default: return palette.disabled;
+    case 'reconnecting': return { ink: palette.warning, tint: palette.warningTint };
+    case 'error': return { ink: palette.danger, tint: palette.dangerTint };
+    default: return { ink: palette.ink3, tint: palette.subtle };
   }
 }
 
@@ -313,13 +313,8 @@ export function botStatusSubtitle(
 }
 
 export function botModelDisplayName(bot: BotView, store: AppStore, hostId: string): string {
-  if (bot.model !== undefined && bot.model.length > 0) {
-    const opt = (store.agentOptionsByHost[hostId] ?? [])
-      .find((o: AgentStartOptions): boolean => o.agentId === bot.agentId);
-    const choice = opt?.config.find((c): boolean => c.category === 'model')
-      ?.choices.find((c: ConfigChoice): boolean => c.value === bot.model);
-    return choice !== undefined ? choice.name : bot.model;
-  }
+  const formatted = store.formatModelChoiceLabel(hostId, bot.agentId, bot.model);
+  if (formatted !== null) return formatted;
   return store.agentNameForHost(hostId, bot.agentId);
 }
 
@@ -378,26 +373,22 @@ export struct BotChannelMicroTag {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
 
+  private statusTone(): BotToneStyle {
+    return botChannelStatusTone(this.channel, this.palette);
+  }
+
   build() {
-    Row({ space: 3.5 }) {
-      Column()
-        .width(5)
-        .height(5)
-        .borderRadius(2.5)
-        .backgroundColor(botChannelDotColor(this.channel, this.palette));
-      Text(botChannelBadgeLabel(this.channel, this.lang))
-        .fontSize(scaledFont(10, this.textSizeIndex))
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.ink2)
-        .constraintSize({ maxWidth: 120 })
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis });
-    }
-    .padding({ left: 5.5, right: 5.5 })
-    .height(18)
-    .backgroundColor(this.palette.subtle)
-    .borderRadius(5)
-    .alignItems(VerticalAlign.Center);
+    Text(botChannelBadgeLabel(this.channel, this.lang))
+      .fontSize(scaledFont(10, this.textSizeIndex))
+      .fontWeight(FontWeight.Medium)
+      .fontColor(this.statusTone().ink)
+      .padding({ left: 6, right: 6 })
+      .height(18)
+      .backgroundColor(this.statusTone().tint)
+      .borderRadius(5)
+      .constraintSize({ maxWidth: 120 })
+      .maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis });
   }
 }
 

@@ -130,7 +130,11 @@ it('names the computer it dials, and gives way once it cannot be reached', async
     known: { name: 'MacBook Pro', deviceName: 'Chrome' },
     paired: null,
     client: base.client,
-    settings: { attach: () => {}, current: () => ({}), onChanged: () => () => {} },
+    settings: {
+      attach: () => {},
+      current: () => ({ general: { language: 'en' } }),
+      onChanged: () => () => {},
+    },
     address: null,
     storage: null,
     // Only the dial matters here: the app itself is not loaded.

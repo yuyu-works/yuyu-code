@@ -7,13 +7,14 @@ import type { ProjectConfigConsentRow } from '@shared/agent-host'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
+import { AGENT_NAMES } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { ControlError, PathText, Pill, SetButton } from './controls'
-import { EmptyCard, Notice, PendingCard, Thing } from './rows'
+import { EmptyCard, ItemLine, Notice, PendingCard, Thing } from './rows'
 
 /** One folder row in Settings › Project config: path, allow/skip pill, and Allow / Reset actions. */
 export function ProjectConfigRow({ row }: { row: ProjectConfigConsentRow }) {
-  const { t } = useTranslation('settings')
+  const { t, i18n } = useTranslation('settings')
   const { request } = useHostScope()
   const [busy, setBusy] = useState<'allow' | 'reset' | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -59,6 +60,16 @@ export function ProjectConfigRow({ row }: { row: ProjectConfigConsentRow }) {
         name={<span className="k-name">{row.name}</span>}
       >
         <PathText path={row.path} />
+        {row.harnesses.length > 0 && (
+          <ItemLine wrap>
+            {t('projectConfig.agents', {
+              agents: row.harnesses
+                .map((harness) => AGENT_NAMES[harness] ?? harness)
+                .join(i18n.language.startsWith('zh') ? '、' : ', '),
+            })}
+          </ItemLine>
+        )}
+        {row.hasMcp && <ItemLine wrap>{t('projectConfig.mcpAllAgents')}</ItemLine>}
       </Thing>
       <span className="ui-sg-control">
         <ControlError error={error} />

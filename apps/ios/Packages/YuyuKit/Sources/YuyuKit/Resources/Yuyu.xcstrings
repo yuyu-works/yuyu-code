@@ -397,6 +397,28 @@
         }
       }
     },
+    "This phone doesn’t recognize this grant. Edit it on your computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台手机不认识，要到电脑上改"
+          }
+        }
+      }
+    },
+    "Unrecognized grant": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "认不出的授权"
+          }
+        }
+      }
+    },
     "Workflow": {
       "extractionState": "manual",
       "localizations": {
@@ -415,6 +437,142 @@
           "stringUnit": {
             "state": "translated",
             "value": "工作流"
+          }
+        }
+      }
+    },
+    "Hand this job to %@?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hand this job to %@?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把这项任务转交给 %@？"
+          }
+        }
+      }
+    },
+    "Hand off to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hand off to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转交给 %@"
+          }
+        }
+      }
+    },
+    "1 needs you, and %lld working. Unlock Yuyu Code to see details.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 needs you, and %lld working. Unlock Yuyu Code to see details."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 个等你处理，%lld 个正在运行。解锁鱼鱼 Code 查看详情。"
+          }
+        }
+      }
+    },
+    "1 needs you. Unlock Yuyu Code to see details.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 needs you. Unlock Yuyu Code to see details."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 个等你处理。解锁鱼鱼 Code 查看详情。"
+          }
+        }
+      }
+    },
+    "%lld need you, and %lld working. Unlock Yuyu Code to see details.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld need you, and %2$lld working. Unlock Yuyu Code to see details."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld 个等你处理，%2$lld 个正在运行。解锁鱼鱼 Code 查看详情。"
+          }
+        }
+      }
+    },
+    "%lld need you. Unlock Yuyu Code to see details.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld need you. Unlock Yuyu Code to see details."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个等你处理。解锁鱼鱼 Code 查看详情。"
+          }
+        }
+      }
+    },
+    "%lld working. Nothing needs you.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld working. Nothing needs you."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个正在运行，现在没有需要你处理的。"
+          }
+        }
+      }
+    },
+    "Nothing needs you and nothing is working.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing needs you and nothing is working."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现在没有需要你处理的，也没有正在运行的任务。"
           }
         }
       }

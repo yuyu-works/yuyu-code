@@ -11,11 +11,18 @@ public enum MathMarkup {
   public static let inlineMark: Character = "\u{E000}"
 
   /// 将 Markdown 源文本中的数学公式改写为 Foundation 解析器安全保留的形式。
-  public static func prepare(_ markdown: String) -> String {
-    guard markdown.contains("$") || markdown.contains("\\(") || markdown.contains("\\[") else {
+  public static func prepare(_ markdown: String, streaming: Bool = false) -> String {
+    guard markdown.contains("$") || markdown.contains("\\") else {
       return markdown
     }
-    let normalized = markdown.replacingOccurrences(of: "\r\n", with: "\n")
+    let source =
+      markdown.contains("\\")
+      ? BareTex.fence(markdown, live: streaming, validate: BareTex.validateDisplayTex)
+      : markdown
+    guard source.contains("$") || source.contains("\\(") || source.contains("\\[") else {
+      return source
+    }
+    let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
       .replacingOccurrences(of: "\r", with: "\n")
     let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     var out: [String] = []

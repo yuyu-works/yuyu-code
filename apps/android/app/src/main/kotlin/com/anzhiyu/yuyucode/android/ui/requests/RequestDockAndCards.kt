@@ -1,7 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
-import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import com.anzhiyu.yuyucode.android.ui.session.displayTitle
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -43,6 +42,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -55,12 +55,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -76,13 +80,20 @@ import kotlinx.coroutines.delay
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.answerAllows
 import com.anzhiyu.yuyucode.android.app.answerKey
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.bots.BotDiscardDialog
+import com.anzhiyu.yuyucode.android.ui.bots.botWorkPermission
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkApprovalSubRequest
+import com.anzhiyu.yuyucode.android.ui.common.AnnounceItemByItself
+import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
+import com.anzhiyu.yuyucode.android.ui.common.AnswerPauseScope
+import com.anzhiyu.yuyucode.android.ui.common.AnswerRow
+import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
 import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
@@ -92,12 +103,17 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
+import com.anzhiyu.yuyucode.android.ui.common.LocalAnswerPause
+import com.anzhiyu.yuyucode.android.ui.common.answerPauseAlpha
+import com.anzhiyu.yuyucode.android.ui.common.answersPaused
+import com.anzhiyu.yuyucode.android.ui.common.dropsPausedTaps
 import com.anzhiyu.yuyucode.android.ui.common.isRejectRequestDecision
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.marketplace.rememberPublishingAccount
 import com.anzhiyu.yuyucode.android.ui.marketplace.PublisherHandleProblem
 import com.anzhiyu.yuyucode.android.ui.marketplace.validPublisherHandle
+import com.anzhiyu.yuyucode.android.ui.common.view
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
 import com.anzhiyu.yuyucode.android.ui.routines.RoutineChangeRequestBody
 import com.anzhiyu.yuyucode.android.ui.routines.routineChangeActionTitle
@@ -111,6 +127,7 @@ import com.anzhiyu.yuyucode.android.ui.session.sshAccessHeadline
 import com.anzhiyu.yuyucode.android.ui.session.sshExecHeadline
 import com.anzhiyu.yuyucode.android.ui.session.sshRolloutHeadline
 import com.anzhiyu.yuyucode.android.ui.settings.formatByteSize
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.ControlAskEntry
@@ -152,9 +169,10 @@ import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
 import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
 import com.anzhiyu.yuyucode.kit.yuyu.wordedName
 import kotlin.math.ceil
+import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 
 // ============================================================================
-// 全部 15 种 ThreadRequest 底部回答停靠区（RequestDock）与 Home 卡片（InlinePendingRequestCard）
+// 全部 15 种 ThreadRequest 底部回答停靠区（RequestDock）
 // 1:1 复刻 iOS RequestDock.swift / RequestCard.swift / WaitingCards.swift
 // ============================================================================
 
@@ -165,8 +183,10 @@ import kotlin.math.ceil
  * - 完整覆盖全部 15 种 `ThreadRequest` 交互形态
  */
 @Composable
-fun RequestDock(
+internal fun RequestDock(
     requests: List<ThreadRequest>,
+    /** Kept by the page, which tells it while the composer stands here instead. */
+    pause: AnswerPause,
     activeIndex: Int,
     onSelectIndex: (Int) -> Unit,
     replyInstead: Boolean,
@@ -189,6 +209,7 @@ fun RequestDock(
     selectedDecisionOptionId: ((String) -> String?)? = null,
     onSelectDecisionOption: ((entryId: String, optionId: String) -> Unit)? = null,
     onOpenDecisionCompare: ((DecisionEntry) -> Unit)? = null,
+    onOpenWorkSession: ((hostId: String?, sessionId: String) -> Unit)? = null,
 ) {
     if (requests.isEmpty()) return
     val colors = Palette.colors
@@ -196,10 +217,24 @@ fun RequestDock(
     val safeIndex = activeIndex.coerceIn(0, requests.lastIndex)
     val current = requests[safeIndex]
 
-    val dockShape = RoundedCornerShape(30.dp)
     val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    pause.show(
+        item = AnswerableItem(current.answerKey) {
+            host != null && sessionId != null && host.answers.answeredHere(sessionId, current)
+        },
+        waiting = requests.map { it.answerKey },
+        keyboardUp = imeBottomPx > 0,
+    )
+    // The keyboard goes with the composer, and the answers come down with it.
+    pause.settle(moving = pause.whileWriting && imeBottomPx > 0, place = imeBottomPx)
+    val pauseView = pause.view()
+    val sessionAgentName = resolveSessionAgentName(hostState, sessionId)
+    AnnounceItemByItself(pauseView, formatRequestHeaderHeadline(requestHeadline(current, hostState?.name, sessionAgentName)))
+
+    val dockShape = RoundedCornerShape(30.dp)
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
-    val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp().value }
+    val imeBottomDp = with(density) { imeBottomPx.toDp().value }
     val visibleBudgetDp = (screenHeightDp - imeBottomDp - 140f).coerceAtLeast(200f)
     val preferredMaxHeight = minOf(
         resolveRequestDockMaxHeightDp(screenHeightDp),
@@ -258,7 +293,7 @@ fun RequestDock(
                         )
                     }
                     Text(
-                        text = formatRequestHeaderHeadline(requestHeader(current, hostState?.name)),
+                        text = formatRequestHeaderHeadline(requestHeader(current, hostState?.name, sessionAgentName)),
                         style = YuyuType.rowTitle.copy(fontSize = 15.sp),
                         color = colors.ink,
                         maxLines = REQUEST_HEADER_MAX_LINES,
@@ -365,6 +400,7 @@ fun RequestDock(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
+                        .dropsPausedTaps(pause)
                         .verticalScroll(bodyScrollState),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -374,26 +410,33 @@ fun RequestDock(
                         contentKey = { it.answerKey },
                         label = "requestDockBody",
                     ) { req ->
-                        RequestInteractiveContent(
-                            request = req,
-                            compact = false,
-                            onAnswer = { decision, payload -> onAnswer(req, decision, payload) },
-                            onOpenSession = null,
-                            problemReportSaveOnly = problemReportSaveOnly,
-                            problemReportBusy = problemReportBusy,
-                            onProblemReportSend = onProblemReportSend,
-                            onProblemReportSave = onProblemReportSave,
-                            onProblemReportEdit = onProblemReportEdit,
-                            onJumpToEntry = onJumpToEntry,
-                            hostState = hostState,
-                            onOpenRoutine = onOpenRoutine,
-                            onEditBotChange = onEditBotChange,
-                            sessionId = sessionId,
-                            host = host,
-                            selectedDecisionOptionId = selectedDecisionOptionId,
-                            onSelectDecisionOption = onSelectDecisionOption,
-                            onOpenDecisionCompare = onOpenDecisionCompare,
-                        )
+                        AnswerPauseScope(pauseView) {
+                            RequestInteractiveContent(
+                                request = req,
+                                compact = false,
+                                onAnswer = { decision, payload -> onAnswer(req, decision, payload) },
+                                onOpenSession = (req as? ThreadRequest.BotWorkRequest)?.entry
+                                    ?.takeIf { it.workSessionId.isNotBlank() && botWorkPermission(it) != null }
+                                    ?.let { work ->
+                                        onOpenWorkSession?.let { open -> { open(work.workHostId, work.workSessionId) } }
+                                    },
+                                inOwnSession = true,
+                                problemReportSaveOnly = problemReportSaveOnly,
+                                problemReportBusy = problemReportBusy,
+                                onProblemReportSend = onProblemReportSend,
+                                onProblemReportSave = onProblemReportSave,
+                                onProblemReportEdit = onProblemReportEdit,
+                                onJumpToEntry = onJumpToEntry,
+                                hostState = hostState,
+                                onOpenRoutine = onOpenRoutine,
+                                onEditBotChange = onEditBotChange,
+                                sessionId = sessionId,
+                                host = host,
+                                selectedDecisionOptionId = selectedDecisionOptionId,
+                                onSelectDecisionOption = onSelectDecisionOption,
+                                onOpenDecisionCompare = onOpenDecisionCompare,
+                            )
+                        }
                     }
 
                     failure(current)?.let { HostBanner(text = it) }
@@ -403,90 +446,20 @@ fun RequestDock(
     }
 }
 
-/**
- * A waiting request on Home's Needs you card, answered with the session dock's own bodies and the
- * request's real options. What needs the whole session to read or answer opens it instead.
- */
-@Composable
-fun InlinePendingRequestCard(
-    request: ThreadRequest,
-    failure: String?,
-    onAnswer: (decision: String, payload: Map<String, Any?>) -> Unit,
-    onOpenSession: () -> Unit,
-    modifier: Modifier = Modifier,
-    hostState: HostUiState? = null,
-    onOpenRoutine: ((String) -> Unit)? = null,
-    onEditBotChange: ((com.anzhiyu.yuyucode.android.ui.bots.NewBotPrefill) -> Unit)? = null,
-    sessionId: String? = null,
-    host: HostModel? = null,
-    selectedDecisionOptionId: ((String) -> String?)? = null,
-    onSelectDecisionOption: ((entryId: String, optionId: String) -> Unit)? = null,
-    onOpenDecisionCompare: ((DecisionEntry) -> Unit)? = null,
-) {
-    val colors = Palette.colors
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            YuyuIconView(
-                icon = requestIcon(request),
-                size = 15.dp,
-                tint = colors.attDot,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-            Text(
-                text = formatRequestHeaderHeadline(requestHeader(request, hostState?.name)),
-                style = YuyuType.buttonSmall,
-                color = colors.ink,
-                maxLines = REQUEST_HEADER_MAX_LINES,
-                overflow = TextOverflow.Ellipsis,
-                softWrap = true,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        if (answersOnCard(request)) {
-            RequestInteractiveContent(
-                request = request,
-                compact = true,
-                onAnswer = onAnswer,
-                onOpenSession = onOpenSession,
-                hostState = hostState,
-                onOpenRoutine = onOpenRoutine,
-            )
-        } else {
-            YuyuButton(
-                text = YuyuStrings.t("Open session"),
-                icon = YuyuIcon.External,
-                style = YuyuButtonStyle.Primary,
-                compact = true,
-                onClick = onOpenSession,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        if (failure != null) HostBanner(text = failure)
-    }
-}
-
-/** An MCP server's form or page, a publish, a problem report and a workflow suggestion are answered in their session. */
-private fun answersOnCard(request: ThreadRequest): Boolean = when (request) {
-    is ThreadRequest.Elicitation,
-    is ThreadRequest.MarketPublish,
-    is ThreadRequest.ProblemReport,
-    is ThreadRequest.WorkflowProposal,
-    is ThreadRequest.GenUi,
-    is ThreadRequest.Decision,
-    -> false
-    is ThreadRequest.BotWorkRequest -> request.entry.permission?.elicitation == null
-    else -> true
-}
-
 // ============================================================================
 // 全部 15 种请求交互实现分发
 // ============================================================================
+
+internal fun requestFoldBlocksDecision(
+    request: ThreadRequest,
+    decision: String,
+    payload: Map<String, Any?> = emptyMap(),
+): Boolean =
+    answerAllows(request, decision, payload) ||
+        (request is ThreadRequest.MemoryProposal && decision == "remember") ||
+        (request is ThreadRequest.WorkflowProposal &&
+            (decision == WorkflowSuggestion.Reply.START.rawValue ||
+                decision == WorkflowSuggestion.Reply.SAVE.rawValue))
 
 @Composable
 internal fun RequestInteractiveContent(
@@ -508,9 +481,15 @@ internal fun RequestInteractiveContent(
     selectedDecisionOptionId: ((String) -> String?)? = null,
     onSelectDecisionOption: ((entryId: String, optionId: String) -> Unit)? = null,
     onOpenDecisionCompare: ((DecisionEntry) -> Unit)? = null,
+    inOwnSession: Boolean = false,
 ) {
     val haptics = rememberYuyuHaptics()
-    val hapticOnAnswer: (String, Map<String, Any?>) -> Unit = { decision, payload ->
+    val pause = LocalAnswerPause.current?.pause
+    val folds = remember(request.answerKey) { RequestFolds() }
+    val hapticOnAnswer: (String, Map<String, Any?>) -> Unit = answer@{ decision, payload ->
+        // Also for what is not a tap, such as a screen reader's or a keyboard's click.
+        if (pause?.active == true) return@answer
+        if (folds.interceptAllow(requestFoldBlocksDecision(request, decision, payload))) return@answer
         if (isRejectRequestDecision(decision)) {
             haptics.reject()
         } else {
@@ -518,13 +497,20 @@ internal fun RequestInteractiveContent(
         }
         onAnswer(decision, payload)
     }
+    RequestFoldsScope(folds) {
     when (request) {
-        is ThreadRequest.Permission -> PermissionRequestBody(request, compact, hapticOnAnswer)
+        is ThreadRequest.Permission ->
+            PermissionRequestBody(request, compact, hapticOnAnswer, inOwnSession, onOpenSession)
         is ThreadRequest.Questions -> QuestionsRequestBody(request, compact, hapticOnAnswer)
         is ThreadRequest.PlanApproval -> PlanApprovalRequestBody(request, compact, hapticOnAnswer, onOpenSession)
         is ThreadRequest.Elicitation -> ElicitationRequestBody(request, compact, hapticOnAnswer)
         is ThreadRequest.DeviceAccess -> DeviceAccessRequestBody(request, compact, hapticOnAnswer)
-        is ThreadRequest.ProjectMcp -> ProjectMcpRequestBody(request, compact, hapticOnAnswer)
+        is ThreadRequest.ProjectMcp -> ProjectMcpRequestBody(
+            request = request,
+            compact = compact,
+            onAnswer = hapticOnAnswer,
+            sessionAgentName = resolveSessionAgentName(hostState, sessionId),
+        )
         is ThreadRequest.HostAccess -> HostAccessRequestBody(request, compact, hapticOnAnswer)
         is ThreadRequest.MemoryProposal -> MemoryProposalRequestBody(request, compact, hapticOnAnswer)
         is ThreadRequest.ControlStep -> ControlStepRequestBody(request, compact, hapticOnAnswer)
@@ -558,6 +544,8 @@ internal fun RequestInteractiveContent(
             onAnswer = hapticOnAnswer,
             onEditFirst = onEditBotChange,
             sessionId = sessionId,
+            hostState = hostState,
+            host = host,
         )
         is ThreadRequest.BotTargetAccess -> BotTargetAccessRequestBody(request, compact, hapticOnAnswer)
         is ThreadRequest.BotSshAccess -> BotSshAccessRequestBody(request, compact, hapticOnAnswer)
@@ -625,6 +613,7 @@ internal fun RequestInteractiveContent(
             onDecline = { hapticOnAnswer("decline", emptyMap()) },
         )
     }
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -636,6 +625,8 @@ private fun PermissionRequestBody(
     request: ThreadRequest.Permission,
     compact: Boolean,
     onAnswer: (String, Map<String, Any?>) -> Unit,
+    inOwnSession: Boolean,
+    onOpenSession: (() -> Unit)?,
 ) {
     val colors = Palette.colors
     val tool = request.tool
@@ -643,15 +634,49 @@ private fun PermissionRequestBody(
     var noteMode by remember(request.id) { mutableStateOf(false) }
     var noteText by remember(request.id) { mutableStateOf("") }
 
-    val firstDiff = remember(tool) {
-        tool.content.firstOrNull { it is ToolContent.Diff } as? ToolContent.Diff
+    val diffs = remember(tool) {
+        tool.content.filterIsInstance<ToolContent.Diff>()
     }
+    val diffTotals = remember(diffs) {
+        var added = 0
+        var removed = 0
+        diffs.forEach { d ->
+            val computed = d.computeLineDiff()
+            added += computed.insertions
+            removed += computed.deletions
+        }
+        added to removed
+    }
+    val diffPaths = remember(diffs) { diffs.map { it.path }.toSet() }
     val risk = remember(request.permission, tool.toolKind) {
         resolvePermissionRisk(request.permission, tool.toolKind)
     }
-    val presentation = remember(tool) { buildPermissionRequestPresentation(tool) }
-    val orderedOptions = remember(options, risk) {
+    val presentation = remember(request) { buildPermissionRequestPresentation(request) }
+    val folds = LocalRequestFolds.current
+    val folded = folds?.any == true
+    val allowStep = allowStep(presentation, inOwnSession, folded = folded)
+    val mustShowAll = allowStep == AllowStep.SHOW || (allowStep == AllowStep.CONFIRM && folded)
+    val orderedOptions = remember(options, risk, allowStep, mustShowAll) {
         distinctPermissionOptionsByLabel(orderPermissionOptions(options, risk))
+            .filter { (allowStep != AllowStep.OPEN && !mustShowAll) || !it.option.kind.allows }
+    }
+    var unseenAllow by remember(request.id) { mutableStateOf<Pair<String, Map<String, Any?>>?>(null) }
+    val onAllow: (String, Map<String, Any?>) -> Unit = { decision, payload ->
+        when {
+            folds?.interceptAllow(true) == true -> Unit
+            allowStep == AllowStep.CONFIRM -> unseenAllow = decision to payload
+            else -> onAnswer(decision, payload)
+        }
+    }
+    unseenAllow?.let { (decision, payload) ->
+        AllowUnseenDialog(
+            presentation = presentation,
+            onConfirm = {
+                unseenAllow = null
+                onAnswer(decision, payload)
+            },
+            onDismiss = { unseenAllow = null },
+        )
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -666,13 +691,13 @@ private fun PermissionRequestBody(
                 color = colors.att,
                 background = colors.attTint,
             )
-            if (firstDiff != null) {
-                val diff = remember(firstDiff) { firstDiff.computeLineDiff() }
-                if (diff.insertions > 0) {
-                    Text("+${diff.insertions}", style = YuyuType.code.copy(fontSize = 12.sp), color = colors.added)
+            if (diffs.isNotEmpty()) {
+                val (insertions, deletions) = diffTotals
+                if (insertions > 0) {
+                    Text("+$insertions", style = YuyuType.code.copy(fontSize = 12.sp), color = colors.added)
                 }
-                if (diff.deletions > 0) {
-                    Text("−${diff.deletions}", style = YuyuType.code.copy(fontSize = 12.sp), color = colors.removed)
+                if (deletions > 0) {
+                    Text("−$deletions", style = YuyuType.code.copy(fontSize = 12.sp), color = colors.removed)
                 }
             }
             if (risk != PermissionRisk.SAFE) {
@@ -681,33 +706,14 @@ private fun PermissionRequestBody(
             }
         }
 
-        // File diff preview or full wrapped command/path preview box (selectable and expandable).
-        if (firstDiff != null) {
-            val diff = remember(firstDiff) { firstDiff.computeLineDiff() }
-            SelectionContainer {
-                Text(
-                    text = firstDiff.path,
-                    style = YuyuType.code.copy(fontWeight = FontWeight.Medium),
-                    color = colors.ink,
-                    softWrap = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            CompactDiffPreview(diff = diff, maxLines = if (compact) 6 else 10)
-        } else if (!presentation.targetText.isNullOrBlank()) {
-            RequestCodePreviewBox(
-                text = presentation.targetText,
-                maxLines = if (compact) 4 else 6,
-            )
-        }
-
+        // Render every edited file's diff preview (selectable and expandable).
+        PermissionDiffsSection(diffs = diffs, maxLines = if (compact) 6 else 10)
+        PermissionRequestDetails(
+            presentation = presentation,
+            maxLines = if (compact) 4 else 6,
+            diffPaths = diffPaths,
+        )
         AskedAccessRows(tool)
-
-        // Tool reason or context description (selectable and expandable when long).
-        val reasonText = presentation.reason ?: request.permission.reason?.trim()?.takeIf { it.isNotEmpty() }
-        if (!reasonText.isNullOrBlank()) {
-            RequestReasonQuote(reasonText)
-        }
 
         // Reject-with-note input flow.
         if (noteMode) {
@@ -738,8 +744,34 @@ private fun PermissionRequestBody(
                 },
             )
         } else {
+            if (allowStep == AllowStep.OPEN && onOpenSession != null) {
+                YuyuButton(
+                    text = YuyuStrings.t("Open session"),
+                    icon = YuyuIcon.External,
+                    style = YuyuButtonStyle.Primary,
+                    compact = compact,
+                    onClick = onOpenSession,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else if (mustShowAll) {
+                YuyuButton(
+                    text = YuyuStrings.t("Show all"),
+                    icon = YuyuIcon.ChevronDown,
+                    style = YuyuButtonStyle.Primary,
+                    compact = compact,
+                    onClick = { folds?.openAll() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             if (orderedOptions.isEmpty()) {
-                if (risk == PermissionRisk.DESTRUCTIVE) {
+                if (allowStep == AllowStep.OPEN || mustShowAll) {
+                    PermissionActionCardButton(
+                        label = YuyuStrings.t("Deny"),
+                        description = null,
+                        role = PermissionActionRole.Destructive,
+                        onClick = { onAnswer("reject_once", emptyMap()) },
+                    )
+                } else if (risk == PermissionRisk.DESTRUCTIVE) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -748,7 +780,7 @@ private fun PermissionRequestBody(
                             label = YuyuStrings.t("Allow once"),
                             description = null,
                             role = PermissionActionRole.DestructiveAllow,
-                            onClick = { onAnswer("allow_once", emptyMap()) },
+                            onClick = { onAllow("allow_once", emptyMap()) },
                         )
                         PermissionActionCardButton(
                             label = YuyuStrings.t("Deny"),
@@ -767,7 +799,7 @@ private fun PermissionRequestBody(
                         primaryText = YuyuStrings.t("Allow"),
                         primaryStyle = YuyuButtonStyle.Primary,
                         primaryIcon = YuyuIcon.Check,
-                        onPrimaryClick = { onAnswer("allow_once", emptyMap()) },
+                        onPrimaryClick = { onAllow("allow_once", emptyMap()) },
                     )
                 }
             } else {
@@ -799,7 +831,8 @@ private fun PermissionRequestBody(
                             role = ordered.role,
                             iconOverride = optIcon,
                             onClick = {
-                                onAnswer(opt.kind.rawValue, mapOf("optionId" to opt.id))
+                                val answer = if (opt.kind.allows) onAllow else onAnswer
+                                answer(opt.kind.rawValue, mapOf("optionId" to opt.id))
                             },
                         )
                     }
@@ -1518,10 +1551,7 @@ private fun ElicitationRequestBody(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                AnswerRow {
                     YuyuButton(
                         text = YuyuStrings.t("Decline"),
                         onClick = { onAnswer("reject_once", emptyMap()) },
@@ -1582,10 +1612,7 @@ private fun ElicitationRequestBody(
                         color = colors.warning,
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                AnswerRow {
                     YuyuButton(
                         text = YuyuStrings.t("Decline"),
                         onClick = { onAnswer("reject_once", emptyMap()) },
@@ -1593,9 +1620,12 @@ private fun ElicitationRequestBody(
                         modifier = Modifier.weight(1f),
                         compact = compact,
                     )
+                    val urlFolds = LocalRequestFolds.current
+                    val urlFolded = urlFolds?.any == true
                     YuyuButton(
-                        text = YuyuStrings.t("Open in browser"),
+                        text = if (urlFolded) YuyuStrings.t("Show all") else YuyuStrings.t("Open in browser"),
                         onClick = onClick@{
+                            if (urlFolds?.interceptAllow(true) == true) return@onClick
                             // Answering says the user was sent there, so a page that never opened leaves it waiting.
                             if (!openExternalUrl(context, elicitation.url)) return@onClick
                             val allowOpt = request.permission.options.firstOrNull { it.kind.allows }
@@ -1605,7 +1635,7 @@ private fun ElicitationRequestBody(
                             )
                         },
                         style = YuyuButtonStyle.Primary,
-                        icon = YuyuIcon.External,
+                        icon = if (urlFolded) YuyuIcon.ChevronDown else YuyuIcon.External,
                         modifier = Modifier.weight(1.5f),
                         compact = compact,
                     )
@@ -1613,10 +1643,7 @@ private fun ElicitationRequestBody(
             }
         }
         PendingElicitation.Other -> {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            AnswerRow {
                 YuyuButton(
                     text = YuyuStrings.t("Decline"),
                     onClick = { onAnswer("reject_once", emptyMap()) },
@@ -1674,51 +1701,85 @@ private fun ProjectMcpRequestBody(
     request: ThreadRequest.ProjectMcp,
     compact: Boolean,
     onAnswer: (String, Map<String, Any?>) -> Unit,
+    sessionAgentName: String? = null,
 ) {
     val colors = Palette.colors
     val entry = request.entry
-    val rows = remember(entry.items, entry.servers) {
-        val declared = entry.items.orEmpty()
-        if (declared.isNotEmpty()) {
-            declared.map { item -> item.kind to item.target }
-        } else {
-            entry.servers.map { it.name to it.target }
-        }
+    val presentation = remember(entry, sessionAgentName) {
+        buildProjectMcpPresentation(entry, sessionAgentName)
     }
     val files = entry.files.orEmpty()
     val selfRun = entry.selfRun.orEmpty()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (files.isNotEmpty()) {
+        if (!presentation.explanation.isNullOrBlank()) {
             Text(
-                text = YuyuStrings.tf("From %@", files.joinToString(", ")),
+                text = presentation.explanation,
+                style = YuyuType.facts,
+                color = colors.ink2,
+                softWrap = true,
+            )
+        }
+        if (presentation.mode == ProjectMcpMode.PROJECT_CONFIG && files.isNotEmpty()) {
+            Text(
+                text = YuyuStrings.tf("From %@", visibleRequestText(files.joinToString(", "))),
                 style = YuyuType.tag,
                 color = colors.ink3,
             )
         }
-        RequestKeyValueList(
-            rows = rows,
-            maxVisible = if (compact) 3 else 6,
-        )
+        if (!presentation.loadsHeading.isNullOrBlank()) {
+            Text(
+                text = presentation.loadsHeading,
+                style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.ink3,
+            )
+        }
+        if (presentation.rows.isNotEmpty()) {
+            RequestKeyValueList(
+                rows = presentation.rows,
+                maxVisible = if (compact) 3 else 6,
+            )
+        }
         if (selfRun.isNotEmpty()) {
             Text(
                 text = YuyuStrings.tf(
                     "Run directly by the agent: %@",
-                    selfRun.joinToString(", "),
+                    visibleRequestText(selfRun.joinToString(", ")),
                 ),
                 style = YuyuType.tag,
                 color = colors.ink3,
             )
         }
-        ThreeChoiceActionBar(
-            compact = compact,
-            primaryLabel = YuyuStrings.t("Use"),
-            primaryDecision = "use",
-            secondaryLabel = YuyuStrings.t("Allow all"),
-            secondaryDecision = "all",
-            declineLabel = YuyuStrings.t("Skip"),
-            declineDecision = "skip",
-            onAnswer = onAnswer,
-        )
+        if (presentation.secondaryLabel != null) {
+            ThreeChoiceActionBar(
+                compact = compact,
+                primaryLabel = presentation.primaryLabel,
+                primaryDecision = "use",
+                secondaryLabel = presentation.secondaryLabel,
+                secondaryDecision = "all",
+                declineLabel = presentation.declineLabel,
+                declineDecision = "skip",
+                onAnswer = onAnswer,
+            )
+        } else {
+            val showingAll = LocalRequestFolds.current?.any == true
+            AnswerRow {
+                YuyuButton(
+                    text = presentation.declineLabel,
+                    onClick = { onAnswer("skip", emptyMap()) },
+                    style = YuyuButtonStyle.Subtle,
+                    modifier = Modifier.weight(1f),
+                    compact = compact,
+                )
+                YuyuButton(
+                    text = if (showingAll) YuyuStrings.t("Show all") else presentation.primaryLabel,
+                    onClick = { onAnswer("use", emptyMap()) },
+                    style = YuyuButtonStyle.Primary,
+                    icon = if (showingAll) YuyuIcon.ChevronDown else YuyuIcon.Check,
+                    modifier = Modifier.mainAnswer().weight(1.3f),
+                    compact = compact,
+                )
+            }
+        }
     }
 }
 
@@ -1843,27 +1904,35 @@ private fun MemoryProposalRequestBody(
             color = colors.ink2,
             background = colors.subtle,
         )
-        RequestResourceRow(icon = YuyuIcon.Brain, title = title)
+        RequestResourceRow(icon = YuyuIcon.Brain, title = visibleRequestText(title))
         if (!entry.draft?.description.isNullOrBlank()) {
-            Text(entry.draft!!.description, style = YuyuType.facts, color = colors.ink2)
+            ExpandableRequestText(
+                text = entry.draft!!.description,
+                maxLines = if (compact) 3 else 5,
+                style = YuyuType.facts,
+                color = colors.ink2,
+                countInFolds = true,
+            )
         }
         if (!body.isNullOrBlank()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = if (compact) 110.dp else 180.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(colors.subtle)
-                    .verticalScroll(rememberScrollState())
                     .padding(10.dp),
             ) {
-                YuyuMarkdown(markdown = body)
+                ExpandableRequestText(
+                    text = body,
+                    maxLines = if (compact) 4 else 8,
+                    style = YuyuType.facts,
+                    color = colors.ink,
+                    countInFolds = true,
+                )
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        val showingAll = LocalRequestFolds.current?.any == true
+        AnswerRow {
             YuyuButton(
                 text = YuyuStrings.t("Skip"),
                 onClick = { onAnswer("skip", emptyMap()) },
@@ -1872,14 +1941,18 @@ private fun MemoryProposalRequestBody(
                 compact = compact,
             )
             YuyuButton(
-                text = when (entry.action) {
-                    MemoryWriteEntry.Action.FORGET -> YuyuStrings.t("Forget")
-                    MemoryWriteEntry.Action.UPDATE -> YuyuStrings.t("Update")
-                    MemoryWriteEntry.Action.REMEMBER -> YuyuStrings.t("Remember")
+                text = if (showingAll) {
+                    YuyuStrings.t("Show all")
+                } else {
+                    when (entry.action) {
+                        MemoryWriteEntry.Action.FORGET -> YuyuStrings.t("Forget")
+                        MemoryWriteEntry.Action.UPDATE -> YuyuStrings.t("Update")
+                        MemoryWriteEntry.Action.REMEMBER -> YuyuStrings.t("Remember")
+                    }
                 },
                 onClick = { onAnswer("remember", emptyMap()) },
                 style = YuyuButtonStyle.Primary,
-                icon = YuyuIcon.Check,
+                icon = if (showingAll) YuyuIcon.ChevronDown else YuyuIcon.Check,
                 modifier = Modifier.weight(1.5f),
                 compact = compact,
             )
@@ -1909,10 +1982,7 @@ private fun ControlStepRequestBody(
         if (entry.reason.isNotBlank()) {
             RequestReasonQuote(entry.reason)
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        AnswerRow {
             YuyuButton(
                 text = YuyuStrings.t("Skip"),
                 onClick = { onAnswer("skipped", emptyMap()) },
@@ -1990,7 +2060,7 @@ private fun ProblemReportRequestBody(
             )
         }
         if (!entry.error.isNullOrBlank()) {
-            RequestCodePreviewBox(text = entry.error!!, maxLines = 3)
+            RequestCodePreviewBox(text = entry.error!!, maxLines = 3, countInFolds = false)
         }
         if (!compact) {
             Column(
@@ -2026,10 +2096,7 @@ private fun ProblemReportRequestBody(
                 compact = compact,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            AnswerRow {
                 YuyuButton(
                     text = YuyuStrings.t("Don't send"),
                     onClick = onDecline,
@@ -2133,10 +2200,7 @@ private fun MarketPublishRequestBody(
                 )
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        AnswerRow {
             YuyuButton(
                 text = YuyuStrings.t("Not now"),
                 onClick = { onAnswer("later", emptyMap()) },
@@ -2174,6 +2238,7 @@ private fun MarketPublishRequestBody(
 // 13. SettingsChange：逐条渲染设置旧值 → 新值变更清单
 // ----------------------------------------------------------------------------
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsChangeRequestBody(
     request: ThreadRequest.SettingsChange,
@@ -2193,34 +2258,40 @@ private fun SettingsChangeRequestBody(
                 if (idx > 0) HorizontalDivider(color = colors.line, thickness = 0.5.dp)
                 Column(
                     modifier = Modifier.padding(vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Row(
+                    Text(
+                        text = visibleRequestText(item.name),
+                        style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink2,
+                        softWrap = true,
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = item.name,
-                            style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                            color = colors.ink2,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = item.from.text,
-                            style = YuyuType.facts.copy(textDecoration = TextDecoration.LineThrough),
-                            color = colors.faint,
-                            maxLines = 1,
-                        )
-                        YuyuIconView(icon = YuyuIcon.ArrowRight, size = 12.dp, tint = colors.ink3)
-                        Text(
-                            text = item.to.text,
-                            style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.ink,
-                            maxLines = 1,
-                        )
+                    )
+                    SelectableAsSent(item.from.text, item.to.text) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = visibleRequestText(item.from.text),
+                                style = YuyuType.facts.copy(textDecoration = TextDecoration.LineThrough),
+                                color = colors.faint,
+                                softWrap = true,
+                            )
+                            YuyuIconView(
+                                icon = YuyuIcon.ArrowRight,
+                                size = 12.dp,
+                                tint = colors.ink3,
+                                modifier = Modifier.align(Alignment.CenterVertically),
+                            )
+                            Text(
+                                text = visibleRequestText(item.to.text),
+                                style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.ink,
+                                softWrap = true,
+                            )
+                        }
                     }
                     if (!item.warning.isNullOrBlank()) {
                         SelectionContainer {
@@ -2234,10 +2305,7 @@ private fun SettingsChangeRequestBody(
                 }
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        AnswerRow {
             YuyuButton(
                 text = YuyuStrings.t("Keep current"),
                 onClick = { onAnswer("keep", emptyMap()) },
@@ -2307,10 +2375,7 @@ private fun SurfaceAccessRequestBody(
                 maxVisible = if (compact) 3 else 6,
             )
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        AnswerRow {
             YuyuButton(
                 text = when {
                     isRename -> YuyuStrings.t("Keep the name")
@@ -2322,8 +2387,10 @@ private fun SurfaceAccessRequestBody(
                 modifier = Modifier.weight(1f),
                 compact = compact,
             )
+            val surfaceFolded = LocalRequestFolds.current?.any == true
             YuyuButton(
                 text = when {
+                    surfaceFolded -> YuyuStrings.t("Show all")
                     upload != null -> YuyuStrings.t("Allow upload")
                     isRename -> YuyuStrings.t("Rename")
                     else -> YuyuStrings.t("Allow")
@@ -2331,6 +2398,7 @@ private fun SurfaceAccessRequestBody(
                 onClick = { onAnswer("allow", emptyMap()) },
                 style = YuyuButtonStyle.Primary,
                 icon = when {
+                    surfaceFolded -> YuyuIcon.ChevronDown
                     upload != null -> YuyuIcon.Upload
                     isRename -> YuyuIcon.Rename
                     else -> YuyuIcon.Check
@@ -2357,20 +2425,26 @@ private fun WorkflowProposalRequestBody(
     val isSave = s.purpose == WorkflowSuggestion.Purpose.SAVE
     val localeKey = if (YuyuStrings.isChinese()) "zh-CN" else null
     val (wfName, wfDesc) = s.workflow.text(localeKey)
+    val rawTitle = s.title?.takeIf { it.isNotBlank() } ?: wfName
+    var titleExpanded by remember(s.id, rawTitle) { mutableStateOf(false) }
+    var titleCut by remember(s.id, rawTitle) { mutableStateOf(false) }
+    RegisterRequestFold(folded = titleCut && !titleExpanded) { titleExpanded = true }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                text = s.title?.takeIf { it.isNotBlank() } ?: wfName,
+                text = visibleRequestText(rawTitle),
                 style = YuyuType.rowTitle.copy(fontSize = 15.sp),
                 color = colors.ink,
                 modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                maxLines = if (titleExpanded) Int.MAX_VALUE else 1,
+                overflow = if (titleExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                onTextLayout = { if (!titleExpanded && it.hasVisualOverflow) titleCut = true },
+                softWrap = true,
             )
             YuyuTag(
                 text = YuyuStrings.tf("%lld steps", s.workflow.steps.size),
@@ -2387,12 +2461,12 @@ private fun WorkflowProposalRequestBody(
         }
         val descText = s.task.ifBlank { wfDesc }
         if (descText.isNotBlank()) {
-            Text(
+            ExpandableRequestText(
                 text = descText,
+                maxLines = if (compact) 2 else 4,
                 style = YuyuType.facts,
                 color = colors.ink2,
-                maxLines = if (compact) 2 else 4,
-                overflow = TextOverflow.Ellipsis,
+                countInFolds = true,
             )
         }
         if (s.workflow.steps.isNotEmpty()) {
@@ -2416,10 +2490,8 @@ private fun WorkflowProposalRequestBody(
             }
         }
         if (isSave) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            val showingAll = LocalRequestFolds.current?.any == true
+            AnswerRow {
                 YuyuButton(
                     text = YuyuStrings.t("Don't save"),
                     onClick = { onAnswer(WorkflowSuggestion.Reply.NOT_SAVE.rawValue, emptyMap()) },
@@ -2428,10 +2500,10 @@ private fun WorkflowProposalRequestBody(
                     compact = compact,
                 )
                 YuyuButton(
-                    text = YuyuStrings.t("Save"),
+                    text = if (showingAll) YuyuStrings.t("Show all") else YuyuStrings.t("Save"),
                     onClick = { onAnswer(WorkflowSuggestion.Reply.SAVE.rawValue, emptyMap()) },
                     style = YuyuButtonStyle.Primary,
-                    icon = YuyuIcon.Save,
+                    icon = if (showingAll) YuyuIcon.ChevronDown else YuyuIcon.Save,
                     modifier = Modifier.weight(1.5f),
                     compact = compact,
                 )
@@ -2731,36 +2803,42 @@ private fun PermissionActionCardButton(
         PermissionActionRole.Primary -> colors.primaryBg
         PermissionActionRole.Secondary -> colors.subtle
         PermissionActionRole.Destructive -> colors.dangerTint
+        PermissionActionRole.DestructiveAlways -> colors.card
         PermissionActionRole.DestructiveAllow -> if (pressed) colors.dangerTint else colors.card
     }
     val border = when (role) {
         PermissionActionRole.Primary -> BorderStroke(1.dp, colors.control.copy(alpha = 0.28f))
         PermissionActionRole.Secondary -> BorderStroke(0.75.dp, colors.lineStrong)
         PermissionActionRole.Destructive -> BorderStroke(0.85.dp, colors.dangerBorder)
+        PermissionActionRole.DestructiveAlways -> BorderStroke(0.85.dp, colors.dangerBorder)
         PermissionActionRole.DestructiveAllow -> BorderStroke(0.75.dp, colors.line)
     }
     val titleColor = when (role) {
         PermissionActionRole.Primary -> colors.primaryInk
         PermissionActionRole.Secondary -> colors.ink
         PermissionActionRole.Destructive -> colors.dangerStrong
+        PermissionActionRole.DestructiveAlways -> colors.dangerStrong
         PermissionActionRole.DestructiveAllow -> colors.dangerStrong
     }
     val descColor = when (role) {
         PermissionActionRole.Primary -> colors.primaryInk.copy(alpha = 0.85f)
         PermissionActionRole.Secondary -> colors.ink2
         PermissionActionRole.Destructive -> colors.danger.copy(alpha = 0.9f)
+        PermissionActionRole.DestructiveAlways -> colors.danger.copy(alpha = 0.9f)
         PermissionActionRole.DestructiveAllow -> colors.danger.copy(alpha = 0.9f)
     }
     val icon = iconOverride ?: when (role) {
         PermissionActionRole.Primary -> YuyuIcon.Check
         PermissionActionRole.Secondary -> YuyuIcon.CheckDouble
         PermissionActionRole.Destructive -> YuyuIcon.Close
+        PermissionActionRole.DestructiveAlways -> YuyuIcon.MinusCircle
         PermissionActionRole.DestructiveAllow -> YuyuIcon.Check
     }
     val iconTint = when (role) {
         PermissionActionRole.Primary -> colors.primaryInk
         PermissionActionRole.Secondary -> colors.ok
         PermissionActionRole.Destructive -> colors.dangerStrong
+        PermissionActionRole.DestructiveAlways -> colors.dangerStrong
         PermissionActionRole.DestructiveAllow -> colors.dangerStrong
     }
 
@@ -2768,8 +2846,10 @@ private fun PermissionActionCardButton(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 44.dp)
+            .alpha(answerPauseAlpha())
             .clip(shape)
             .clickable(
+                enabled = !answersPaused(),
                 interactionSource = interactionSource,
                 indication = if (role == PermissionActionRole.DestructiveAllow) null else LocalIndication.current,
                 onClick = onClick,
@@ -2873,10 +2953,7 @@ private fun AdaptiveRequestActionBar(
             )
         }
     } else {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        AnswerRow {
             YuyuButton(
                 text = secondaryText,
                 onClick = onSecondaryClick,
@@ -2916,6 +2993,20 @@ private fun ThreeChoiceActionBar(
     declineDecision: String,
     onAnswer: (String, Map<String, Any?>) -> Unit,
 ) {
+    if (LocalRequestFolds.current?.any == true) {
+        AdaptiveRequestActionBar(
+            compact = compact,
+            secondaryText = declineLabel,
+            secondaryStyle = YuyuButtonStyle.Danger,
+            secondaryIcon = YuyuIcon.Close,
+            onSecondaryClick = { onAnswer(declineDecision, emptyMap()) },
+            primaryText = YuyuStrings.t("Show all"),
+            primaryStyle = YuyuButtonStyle.Primary,
+            primaryIcon = YuyuIcon.ChevronDown,
+            onPrimaryClick = { onAnswer(primaryDecision, emptyMap()) },
+        )
+        return
+    }
     if (compact) {
         AdaptiveRequestActionBar(
             compact = true,
@@ -2969,16 +3060,14 @@ private fun ThreeChoiceActionBar(
                         .heightIn(min = 44.dp),
                 )
             } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                AnswerRow {
                     YuyuButton(
                         text = secondaryLabel,
                         onClick = { onAnswer(secondaryDecision, emptyMap()) },
                         style = YuyuButtonStyle.Subtle,
                         maxLines = Int.MAX_VALUE,
                         modifier = Modifier
+                            .mainAnswer()
                             .weight(1f)
                             .heightIn(min = 44.dp),
                     )
@@ -3021,10 +3110,10 @@ private fun RequestResourceRow(
             tint = colors.ink2,
             modifier = Modifier.padding(top = 2.dp),
         )
-        SelectionContainer(modifier = Modifier.weight(1f)) {
+        SelectableAsSent(title, modifier = Modifier.weight(1f)) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = title,
+                    text = visibleRequestText(title),
                     style = if (mono) YuyuType.code else YuyuType.facts.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
                     color = colors.ink,
                     softWrap = true,
@@ -3042,29 +3131,237 @@ private fun RequestResourceRow(
     }
 }
 
+/** Renders every edited file's diff preview for a permission request. */
+@Composable
+internal fun PermissionDiffsSection(
+    diffs: List<ToolContent.Diff>,
+    maxLines: Int,
+) {
+    if (diffs.isEmpty()) return
+    val colors = Palette.colors
+    val computed = remember(diffs) { diffs.map { it to it.computeLineDiff() } }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        computed.forEach { (diffEntry, lineDiff) ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                SelectableAsSent(diffEntry.path) {
+                    Text(
+                        text = visibleRequestText(diffEntry.path),
+                        style = YuyuType.code.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                        softWrap = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                CompactDiffPreview(diff = lineDiff, maxLines = maxLines)
+            }
+        }
+    }
+}
+
+/**
+ * What a permission request would do, whole or one tap from whole, with the agent's words apart
+ * from it. [diffPaths] are files whose changes are already shown above.
+ */
+@Composable
+internal fun PermissionRequestDetails(
+    presentation: PermissionRequestPresentation,
+    maxLines: Int = 6,
+    diffPath: String? = null,
+    diffPaths: Set<String> = if (diffPath != null) setOf(diffPath) else emptySet(),
+) {
+    val colors = Palette.colors
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        presentation.toolName?.let { name ->
+            SelectableAsSent(name) {
+                Text(
+                    text = visibleRequestText(name),
+                    style = YuyuType.code.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink,
+                    softWrap = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        val target = presentation.targetText
+        val shownInDiff = diffPaths.isNotEmpty() && target != null &&
+            target.lines().all { it.isBlank() || it in diffPaths }
+        if (target == null && presentation.textMissing) {
+            Text(
+                text = permissionTextNotSent(presentation),
+                style = YuyuType.facts,
+                color = colors.ink2,
+            )
+        } else if (target != null && !shownInDiff) {
+            RequestCodePreviewBox(text = target, maxLines = maxLines)
+        }
+        if (diffPaths.isEmpty()) {
+            presentation.inputText?.let { RequestCodePreviewBox(text = it, maxLines = maxLines) }
+        }
+        if (presentation.inputCut) {
+            Text(
+                text = allowUnseenMessage(presentation),
+                style = YuyuType.facts,
+                color = colors.ink2,
+            )
+        } else if (target != null && presentation.textMissing) {
+            Text(
+                text = permissionTextNotSent(presentation),
+                style = YuyuType.facts,
+                color = colors.ink2,
+            )
+        }
+        if (presentation.agentWords.isNotEmpty()) {
+            Text(
+                text = YuyuStrings.t("Agent’s words"),
+                style = YuyuType.tag,
+                color = colors.ink3,
+            )
+            presentation.agentWords.forEach { RequestReasonQuote(it) }
+        }
+    }
+}
+
+/** The second question before a request is allowed whose text the computer never sent. */
+@Composable
+private fun AllowUnseenDialog(
+    presentation: PermissionRequestPresentation,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = Palette.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(YuyuStrings.t("Allow without seeing it?"), style = YuyuType.navTitle, color = colors.ink) },
+        text = { Text(allowUnseenMessage(presentation), style = YuyuType.body, color = colors.ink2) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(YuyuStrings.t("Allow anyway"), color = colors.dangerStrong)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(YuyuStrings.t("Cancel"), color = colors.ink2)
+            }
+        },
+    )
+}
+
+internal fun allowUnseenMessage(presentation: PermissionRequestPresentation): String = when {
+    presentation.inputCut && presentation.toolKind == ToolEntry.Kind.EXECUTE ->
+        YuyuStrings.t("The computer only sent part of the command, so you can’t see all of it.")
+    presentation.inputCut ->
+        YuyuStrings.t("The computer only sent part of what this request would do, so you can’t see all of it.")
+    presentation.toolKind == ToolEntry.Kind.EXECUTE ->
+        YuyuStrings.t("The computer didn’t send the command, so you can’t see what will run.")
+    else ->
+        YuyuStrings.t("The computer didn’t send what this request would do, so you can’t see it here.")
+}
+
+/** Says that the computer did not send what the request would do, and its size when it sent that. */
+internal fun permissionTextNotSent(presentation: PermissionRequestPresentation): String {
+    val runs = presentation.toolKind == ToolEntry.Kind.EXECUTE
+    val omitted = presentation.omittedInput
+    return when {
+        omitted != null && runs -> YuyuStrings.tf(
+            "The computer didn’t send the command itself, only its size: %lld lines, %@.",
+            omitted.lines,
+            formatByteSize(omitted.size.toLong()),
+        )
+        omitted != null -> YuyuStrings.tf(
+            "The computer didn’t send what this request would do, only its size: %lld lines, %@.",
+            omitted.lines,
+            formatByteSize(omitted.size.toLong()),
+        )
+        runs -> YuyuStrings.t("The computer didn’t send the command itself.")
+        else -> YuyuStrings.t("The computer didn’t send what this request would do.")
+    }
+}
+
 /** A command or path, folded to [maxLines]; opened, it scrolls past [openHeight] where one is given. */
 @Composable
-internal fun RequestCodePreviewBox(text: String, maxLines: Int = 4, openHeight: Dp = Dp.Unspecified) {
+internal fun RequestCodePreviewBox(
+    text: String,
+    maxLines: Int = 4,
+    openHeight: Dp = Dp.Unspecified,
+    countInFolds: Boolean = true,
+) {
     val colors = Palette.colors
-    val trimmed = remember(text) { text.trim() }
-    // The estimate alone misses a text that large type folds.
-    var folded by remember(trimmed, maxLines) {
-        mutableStateOf(shouldOfferPreviewExpansion(trimmed, collapsedMaxLines = maxLines))
-    }
-    var expanded by remember(trimmed) { mutableStateOf(false) }
-
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(colors.codeBlock)
             .border(0.5.dp, colors.lineSubtle, RoundedCornerShape(10.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        ExpandableRequestText(
+            text = text,
+            maxLines = maxLines,
+            style = YuyuType.code,
+            color = colors.threadInk,
+            openHeight = openHeight,
+            countInFolds = countInFolds,
+        )
+    }
+}
+
+/** Lets [content] be selected, unless it draws [texts] with marks that a copy would take along. */
+@Composable
+internal fun SelectableAsSent(
+    vararg texts: String,
+    modifier: Modifier = Modifier,
+    markBlanks: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    val marked = remember(texts.toList(), markBlanks) { texts.any { visibleRequestText(it, markBlanks) != it } }
+    if (marked) Box(modifier) { content() } else SelectionContainer(modifier) { content() }
+}
+
+/** Request text with its hidden characters marked. One cut at [maxLines] says so and opens whole. */
+@Composable
+internal fun ExpandableRequestText(
+    text: String,
+    maxLines: Int,
+    style: TextStyle,
+    color: Color,
+    charsPerLine: Int = 34,
+    offersCopy: Boolean = true,
+    openHeight: Dp = Dp.Unspecified,
+    countInFolds: Boolean = true,
+) {
+    val colors = Palette.colors
+    val shown = remember(text) { visibleRequestText(text.trim()) }
+    val marked = shown != text.trim()
+    var expanded by remember(shown) { mutableStateOf(false) }
+    // The estimate can miss a cut with large text or a narrow box, so the layout has the last word.
+    var cut by remember(shown, maxLines) { mutableStateOf(false) }
+    val expandable = cut || remember(shown, maxLines, charsPerLine) {
+        shouldOfferPreviewExpansion(shown, collapsedMaxLines = maxLines, charsPerLine = charsPerLine)
+    }
+    if (countInFolds) {
+        RegisterRequestFold(folded = expandable && !expanded) { expanded = true }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         // Avoid nested verticalScroll inside RequestDock / RequestSheetPage so scrolling down to
-        // approval actions is never intercepted by the expanded preview box.
+        // approval actions is never intercepted by the expanded text.
         val scrolls = expanded && openHeight.isSpecified
+        val body: @Composable () -> Unit = {
+            Text(
+                text = shown,
+                style = style,
+                color = color,
+                softWrap = true,
+                onTextLayout = { if (!expanded && it.hasVisualOverflow) cut = true },
+                maxLines = if (expanded) Int.MAX_VALUE else maxLines,
+                overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        // A selection would take the marks along, so marked text is copied whole and as sent.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -3072,20 +3369,21 @@ internal fun RequestCodePreviewBox(text: String, maxLines: Int = 4, openHeight: 
                     if (scrolls) Modifier.heightIn(max = openHeight).verticalScroll(rememberScrollState()) else Modifier,
                 ),
         ) {
-            SelectionContainer {
-                Text(
-                    text = trimmed,
-                    style = YuyuType.code,
-                    color = colors.threadInk,
-                    softWrap = true,
-                    maxLines = if (expanded) Int.MAX_VALUE else maxLines,
-                    overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
-                    onTextLayout = { if (it.hasVisualOverflow) folded = true },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            if (marked) body() else SelectionContainer { body() }
         }
-        if (folded) {
+        if (marked && offersCopy) {
+            val clipboard = LocalClipboardManager.current
+            Text(
+                text = YuyuStrings.t("Copy"),
+                style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.control,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { clipboard.setText(AnnotatedString(text)) }
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
+        if (expandable) {
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
@@ -3112,62 +3410,25 @@ internal fun RequestCodePreviewBox(text: String, maxLines: Int = 4, openHeight: 
 @Composable
 internal fun RequestReasonQuote(reason: String) {
     val colors = Palette.colors
-    val trimmed = remember(reason) { reason.trim() }
-    val collapsedLines = 4
-    val expandable = remember(trimmed) {
-        shouldOfferPreviewExpansion(trimmed, collapsedMaxLines = collapsedLines, charsPerLine = 38)
-    }
-    var expanded by remember(trimmed) { mutableStateOf(false) }
-
-    Column(
+    Row(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(2.dp)
-                    .heightIn(min = 18.dp)
-                    .background(colors.lineStrong, RoundedCornerShape(1.dp)),
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .heightIn(min = 18.dp)
+                .background(colors.lineStrong, RoundedCornerShape(1.dp)),
+        )
+        Box(modifier = Modifier.weight(1f)) {
+            ExpandableRequestText(
+                text = reason,
+                maxLines = 4,
+                style = YuyuType.facts,
+                color = colors.threadMuted,
+                charsPerLine = 38,
+                countInFolds = false,
             )
-            // Avoid nested verticalScroll so outer RequestDock scrolling always reaches actions.
-            Box(modifier = Modifier.weight(1f)) {
-                SelectionContainer {
-                    Text(
-                        text = trimmed,
-                        style = YuyuType.facts,
-                        color = colors.threadMuted,
-                        softWrap = true,
-                        maxLines = if (expanded) Int.MAX_VALUE else collapsedLines,
-                        overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-        if (expandable) {
-            Row(
-                modifier = Modifier
-                    .padding(start = 10.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                YuyuIconView(
-                    icon = if (expanded) YuyuIcon.ChevronUp else YuyuIcon.ChevronDown,
-                    size = 12.dp,
-                    tint = colors.control,
-                )
-                Text(
-                    text = if (expanded) YuyuStrings.t("Show less") else YuyuStrings.t("Show more"),
-                    style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.control,
-                )
-            }
         }
     }
 }
@@ -3178,6 +3439,8 @@ private fun RequestKeyValueList(
     maxVisible: Int,
 ) {
     val colors = Palette.colors
+    var showAll by remember(rows) { mutableStateOf(false) }
+    RegisterRequestFold(folded = rows.size > maxVisible && !showAll) { showAll = true }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -3185,9 +3448,9 @@ private fun RequestKeyValueList(
             .background(colors.subtle)
             .padding(horizontal = 12.dp, vertical = 2.dp),
     ) {
-        rows.take(maxVisible).forEachIndexed { idx, (name, target) ->
+        rows.take(if (showAll) rows.size else maxVisible).forEachIndexed { idx, (name, target) ->
             if (idx > 0) HorizontalDivider(color = colors.line, thickness = 0.5.dp)
-            SelectionContainer {
+            SelectableAsSent(name, target) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3195,14 +3458,14 @@ private fun RequestKeyValueList(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = name,
+                        text = visibleRequestText(name),
                         style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink,
                         softWrap = true,
                     )
                     if (target.isNotBlank()) {
                         Text(
-                            text = target,
+                            text = visibleRequestText(target),
                             style = YuyuType.code.copy(fontSize = 12.sp),
                             color = colors.ink3,
                             softWrap = true,
@@ -3214,10 +3477,13 @@ private fun RequestKeyValueList(
         if (rows.size > maxVisible) {
             HorizontalDivider(color = colors.line, thickness = 0.5.dp)
             Text(
-                text = YuyuStrings.tf("%lld more", rows.size - maxVisible),
-                style = YuyuType.tag,
-                color = colors.ink3,
-                modifier = Modifier.padding(vertical = 6.dp),
+                text = if (showAll) YuyuStrings.t("Show less") else YuyuStrings.tf("%lld more", rows.size - maxVisible),
+                style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.control,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showAll = !showAll }
+                    .padding(vertical = 6.dp),
             )
         }
     }
@@ -3255,8 +3521,12 @@ internal fun CompactDiffPreview(
     }
     val hasMore = allRows.size > maxLines
     var expanded by remember(diff) { mutableStateOf(false) }
+    RegisterRequestFold(folded = hasMore && !expanded) { expanded = true }
     val visibleRows = remember(allRows, maxLines, expanded) {
         if (expanded) allRows else allRows.take(maxLines)
+    }
+    val lineTexts = remember(visibleRows) {
+        visibleRows.mapNotNull { (it as? CompactDiffDisplayRow.Line)?.line?.text }.toTypedArray()
     }
 
     Column(
@@ -3276,7 +3546,7 @@ internal fun CompactDiffPreview(
             Modifier.fillMaxWidth()
         }
         Box(modifier = linesModifier) {
-            SelectionContainer {
+            SelectableAsSent(*lineTexts, markBlanks = false) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     visibleRows.forEach { row ->
                         when (row) {
@@ -3311,7 +3581,7 @@ internal fun CompactDiffPreview(
                                     DiffLine.Kind.CONTEXT -> " "
                                 }
                                 Text(
-                                    text = "$prefix ${line.text}",
+                                    text = "$prefix ${visibleRequestText(line.text, markBlanks = false)}",
                                     style = YuyuType.code.copy(fontSize = 12.sp, lineHeight = 16.sp),
                                     color = fg,
                                     softWrap = true,
@@ -3512,7 +3782,11 @@ internal fun requestIcon(request: ThreadRequest): YuyuIcon = when (request) {
     is ThreadRequest.PlanApproval -> YuyuIcon.Plan
     is ThreadRequest.Elicitation -> YuyuIcon.Mcp
     is ThreadRequest.DeviceAccess -> YuyuIcon.Phone
-    is ThreadRequest.ProjectMcp -> YuyuIcon.Mcp
+    is ThreadRequest.ProjectMcp -> when {
+        request.entry.folderTrust == true -> YuyuIcon.FolderOpen
+        request.entry.instructions == true -> YuyuIcon.File
+        else -> YuyuIcon.Mcp
+    }
     is ThreadRequest.HostAccess -> when (request.entry.subject) {
         is HostRequestEntry.Subject.Site -> YuyuIcon.Globe
         is HostRequestEntry.Subject.App -> YuyuIcon.Browser
@@ -3527,7 +3801,7 @@ internal fun requestIcon(request: ThreadRequest): YuyuIcon = when (request) {
     is ThreadRequest.SurfaceAccess -> if (request.entry.surface == SurfaceAccessEntry.Surface.TERMINAL) YuyuIcon.Terminal else YuyuIcon.Browser
     is ThreadRequest.WorkflowProposal -> YuyuIcon.Workflow
     is ThreadRequest.BotChange -> YuyuIcon.Bot
-    is ThreadRequest.BotTargetAccess -> YuyuIcon.FolderOpen
+    is ThreadRequest.BotTargetAccess -> if (request.entry.handoff != null) YuyuIcon.Bot else YuyuIcon.FolderOpen
     is ThreadRequest.BotSshAccess -> YuyuIcon.Terminal
     is ThreadRequest.BotChannelReply -> YuyuIcon.Send
     is ThreadRequest.BotWorkRequest -> if (request.entry.permission?.questions.isNullOrEmpty()) {
@@ -3579,10 +3853,12 @@ private fun setupStepLabel(step: HostRequestEntry.SetupStep): String = when (ste
     HostRequestEntry.SetupStep.SCREEN_RECORDING -> YuyuStrings.t("Screen recording permission")
 }
 
-internal fun requestHeadline(request: ThreadRequest, computerName: String? = null): String = when (request) {
-    is ThreadRequest.Permission -> request.tool.label?.let { McpCall.displayTitle(it) }?.trim()?.takeIf { it.isNotEmpty() }
-        ?: request.tool.displayTitle.trim().takeIf { it.isNotEmpty() }
-        ?: YuyuStrings.t(permissionActionTagKey(request.tool.toolKind))
+internal fun requestHeadline(
+    request: ThreadRequest,
+    computerName: String? = null,
+    sessionAgentName: String? = null,
+): String = when (request) {
+    is ThreadRequest.Permission -> buildPermissionRequestPresentation(request).headline
     is ThreadRequest.Questions -> request.questions.firstOrNull()?.header?.takeIf { it.isNotBlank() }
         ?: YuyuStrings.t("Questions")
     is ThreadRequest.PlanApproval -> YuyuStrings.t("Plan ready")
@@ -3592,11 +3868,7 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
         PendingElicitation.Other -> YuyuStrings.t("Input requested")
     }
     is ThreadRequest.DeviceAccess -> YuyuStrings.tf("Use %@", request.entry.deviceName)
-    is ThreadRequest.ProjectMcp -> {
-        val declared = request.entry.items.orEmpty()
-        val count = if (declared.isNotEmpty()) declared.size else request.entry.servers.size
-        YuyuStrings.tf("%lld MCP servers", count)
-    }
+    is ThreadRequest.ProjectMcp -> buildProjectMcpPresentation(request.entry, sessionAgentName).title
     is ThreadRequest.HostAccess -> when (val s = request.entry.subject) {
         is HostRequestEntry.Subject.Site -> YuyuStrings.tf("Open %@", s.origin)
         is HostRequestEntry.Subject.App -> YuyuStrings.tf("Use %@", s.name)
@@ -3647,13 +3919,17 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
         BotChangeEntry.Action.ROLE_EDIT -> YuyuStrings.t("Update Bot role")
     }
     is ThreadRequest.BotTargetAccess -> {
-        val target = request.entry.requestedProjectName?.takeIf { it.isNotBlank() }
-            ?: request.entry.requestedProjectPath?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-            ?: request.entry.hostName.ifBlank { YuyuStrings.t("Target access") }
-        if (request.entry.registerProjectOnly) {
-            YuyuStrings.tf("Register %@ as project", target)
+        if (request.entry.handoff != null) {
+            buildBotTargetAccessCardSummary(request.entry).title
         } else {
-            target
+            val target = request.entry.requestedProjectName?.takeIf { it.isNotBlank() }
+                ?: request.entry.requestedProjectPath?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                ?: request.entry.hostName.ifBlank { YuyuStrings.t("Target access") }
+            if (request.entry.registerProjectOnly) {
+                YuyuStrings.tf("Register %@ as project", target)
+            } else {
+                target
+            }
         }
     }
     is ThreadRequest.BotSshAccess -> request.entry.alias.ifBlank {
@@ -3662,9 +3938,11 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
     is ThreadRequest.BotChannelReply -> request.entry.chatTitle?.takeIf { it.isNotBlank() }
         ?: request.entry.channelTitle.ifBlank { YuyuStrings.t("Channel reply") }
     is ThreadRequest.BotWorkRequest -> {
-        val title = request.entry.displayTitle.ifBlank {
-            request.entry.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") }
-        }
+        val title = botWorkPermission(request.entry)
+            ?.let { buildPermissionRequestPresentation(it).headline }
+            ?: request.entry.displayTitle.ifBlank {
+                request.entry.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") }
+            }
         request.entry.askedBy?.let { YuyuStrings.tf("%@ asks you: %@", it.botName, title) } ?: title
     }
     is ThreadRequest.BotDelivery -> request.entry.title.ifBlank {
@@ -3682,9 +3960,13 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
 }
 
 /** The header over a request's own body: another Bot's question names the Bot, as the body says what it asks. */
-internal fun requestHeader(request: ThreadRequest, computerName: String?): String =
+internal fun requestHeader(
+    request: ThreadRequest,
+    computerName: String?,
+    sessionAgentName: String? = null,
+): String =
     (request as? ThreadRequest.BotWorkRequest)?.entry?.askedBy?.let { YuyuStrings.tf("%@ asks you", it.botName) }
-        ?: requestHeadline(request, computerName)
+        ?: requestHeadline(request, computerName, sessionAgentName)
 
 /** Keeps one button for options that would show the same label and mean the same answer. */
 internal fun distinctPermissionOptionsByLabel(
@@ -3701,27 +3983,59 @@ internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): S
     option.wordedName?.let { return it }
     val trimmed = option.name.trim()
     val lowered = trimmed.lowercase(java.util.Locale.US)
-    when (option.id) {
-        KETTU_ALLOW_BOT_MCP_OPTION_ID -> return YuyuStrings.t("Always allow for this Bot")
-        KETTU_ALLOW_SESSION_OPTION_ID -> return YuyuStrings.t("Always allow in this session")
-        // Fixed Codex approval option IDs (src/agent-host/codex/approvals.ts)
-        "allow_for_session", "allow_permissions_session" -> return YuyuStrings.t("Allow for this session")
-        "allow_permissions_turn" -> return localizedPermissionFallback("Allow for this turn", "这一轮内都允许")
-        "reject_permissions" -> return YuyuStrings.t("Deny")
-        "decline" -> return localizedPermissionFallback("Deny, and keep going", "拒绝，并继续")
-        "cancel" -> return localizedPermissionFallback("Deny, and say what to do instead", "拒绝，并说明该怎么做")
-        // Fixed Claude approval and ExitPlanMode option IDs (src/agent-host/claude/permissions.ts)
-        "exit-plan-auto" -> return YuyuStrings.t("Auto")
-        "exit-plan-accept-edits" -> return YuyuStrings.t("Accept edits")
-        "exit-plan-default" -> return YuyuStrings.t("Ask before edits")
-        "allow-once", "allow_once" -> {
-            if (lowered == "allow this edit" || lowered == "allow edit" || trimmed == "允许这次修改") {
-                return localizedPermissionFallback("Allow this edit", "允许这次修改")
+    val kindDefault = YuyuStrings.t(permissionKindLabelKey(option.kind))
+    val genericNames = setOf(
+        "",
+        "allow", "approve", "yes",
+        "allow once", "approve once", "allow this time",
+        "always allow", "allow always",
+        "deny", "reject", "decline", "no",
+        "reject once", "deny once",
+        "always deny", "always reject", "reject always", "deny always",
+    )
+    // Check kind before option id or phrase so an Always option never wears a Once label.
+    return when (option.kind) {
+        PermissionKind.ALLOW_ONCE -> when {
+            option.id == "allow_permissions_turn" ->
+                localizedPermissionFallback("Allow for this turn", "这一轮内都允许")
+            option.id == "exit-plan-default" -> YuyuStrings.t("Ask before edits")
+            option.id == "allow-once" || option.id == "allow_once" -> {
+                if (lowered == "allow this edit" || lowered == "allow edit" || trimmed == "允许这次修改") {
+                    localizedPermissionFallback("Allow this edit", "允许这次修改")
+                } else {
+                    kindDefault
+                }
             }
-            return YuyuStrings.t("Allow once")
+            lowered == "allow this edit" || lowered == "allow edit" || trimmed == "允许这次修改" ->
+                localizedPermissionFallback("Allow this edit", "允许这次修改")
+            lowered == "allow for this turn" ->
+                localizedPermissionFallback("Allow for this turn", "这一轮内都允许")
+            lowered in genericNames -> kindDefault
+            else -> trimmed
         }
-        "reject" -> {
-            return when {
+        PermissionKind.ALLOW_ALWAYS -> when {
+            option.id == KETTU_ALLOW_BOT_MCP_OPTION_ID -> YuyuStrings.t("Always allow for this Bot")
+            option.id == KETTU_ALLOW_SESSION_OPTION_ID -> YuyuStrings.t("Always allow in this session")
+            option.id == "allow_for_session" || option.id == "allow_permissions_session" ->
+                YuyuStrings.t("Allow for this session")
+            option.id == "exit-plan-auto" -> YuyuStrings.t("Auto")
+            option.id == "exit-plan-accept-edits" -> YuyuStrings.t("Accept edits")
+            lowered == "allow all edits in this session" ->
+                localizedPermissionFallback("Allow all edits in this session", "允许本会话中的所有修改")
+            lowered == "allow for this session" -> YuyuStrings.t("Allow for this session")
+            lowered == "always allow in this session" -> YuyuStrings.t("Always allow in this session")
+            lowered in genericNames ||
+                lowered == "allow this edit" || lowered == "allow edit" ||
+                trimmed == "允许这次修改" || trimmed == "允许一次" -> kindDefault
+            else -> trimmed
+        }
+        PermissionKind.REJECT_ONCE -> when {
+            option.id == "reject_permissions" -> kindDefault
+            option.id == "decline" -> localizedPermissionFallback("Deny, and keep going", "拒绝，并继续")
+            option.id == "cancel" ->
+                localizedPermissionFallback("Deny, and say what to do instead", "拒绝，并说明该怎么做")
+            option.id == "other" -> YuyuStrings.t("Something else")
+            option.id == "reject" -> when {
                 lowered == "keep planning" || lowered == "no, keep planning" ||
                     trimmed == "继续规划" || trimmed == "否，继续规划" ->
                     localizedPermissionFallback("Keep planning", "继续规划")
@@ -3729,42 +4043,35 @@ internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): S
                     lowered == "stop and tell it what to do instead" ||
                     trimmed == "拒绝，并说明该怎么做" ->
                     localizedPermissionFallback("Deny, and say what to do instead", "拒绝，并说明该怎么做")
-                lowered in setOf("", "deny", "reject", "decline", "no", "reject once", "deny once") ||
-                    trimmed == "拒绝" ->
-                    YuyuStrings.t("Deny")
+                lowered in genericNames || trimmed == "拒绝" -> kindDefault
                 else -> trimmed
             }
+            lowered == "keep planning" || lowered == "no, keep planning" ||
+                trimmed == "继续规划" || trimmed == "否，继续规划" ->
+                localizedPermissionFallback("Keep planning", "继续规划")
+            lowered == "deny, and keep going" ->
+                localizedPermissionFallback("Deny, and keep going", "拒绝，并继续")
+            lowered == "deny, and say what to do instead" ||
+                lowered == "stop and tell it what to do instead" ||
+                trimmed == "拒绝，并说明该怎么做" ->
+                localizedPermissionFallback("Deny, and say what to do instead", "拒绝，并说明该怎么做")
+            lowered == "something else" -> YuyuStrings.t("Something else")
+            lowered in genericNames || trimmed == "拒绝" -> kindDefault
+            else -> trimmed
         }
-        "other" -> return YuyuStrings.t("Something else")
-    }
-    when (lowered) {
-        "allow this edit", "allow edit" -> return localizedPermissionFallback("Allow this edit", "允许这次修改")
-        "allow all edits in this session" ->
-            return localizedPermissionFallback("Allow all edits in this session", "允许本会话中的所有修改")
-        "allow for this session" -> return YuyuStrings.t("Allow for this session")
-        "allow for this turn" -> return localizedPermissionFallback("Allow for this turn", "这一轮内都允许")
-        "always allow in this session" -> return YuyuStrings.t("Always allow in this session")
-        "keep planning", "no, keep planning" -> return localizedPermissionFallback("Keep planning", "继续规划")
-        "deny, and keep going" -> return localizedPermissionFallback("Deny, and keep going", "拒绝，并继续")
-        "deny, and say what to do instead", "stop and tell it what to do instead" ->
-            return localizedPermissionFallback("Deny, and say what to do instead", "拒绝，并说明该怎么做")
-        "something else" -> return YuyuStrings.t("Something else")
-    }
-    val canonical = when (lowered) {
-        "" -> when (option.kind) {
-            PermissionKind.ALLOW_ONCE -> "Allow once"
-            PermissionKind.ALLOW_ALWAYS -> "Always allow"
-            PermissionKind.REJECT_ONCE -> "Deny"
-            PermissionKind.REJECT_ALWAYS -> "Always deny"
+        PermissionKind.REJECT_ALWAYS -> when {
+            option.id == "reject_permissions" || lowered in genericNames || trimmed == "拒绝" -> kindDefault
+            else -> trimmed
         }
-        "allow", "approve", "yes" -> "Allow"
-        "allow once", "approve once", "allow this time" -> "Allow once"
-        "always allow", "allow always" -> "Always allow"
-        "deny", "reject", "decline", "no", "reject once", "deny once" -> "Deny"
-        "always deny", "always reject", "reject always", "deny always" -> "Always deny"
-        else -> null
     }
-    return if (canonical != null) YuyuStrings.t(canonical) else trimmed
+}
+
+/** The desktop app's words for each kind of answer. */
+internal fun permissionKindLabelKey(kind: PermissionKind): String = when (kind) {
+    PermissionKind.ALLOW_ONCE -> "Allow once"
+    PermissionKind.ALLOW_ALWAYS -> "Always allow"
+    PermissionKind.REJECT_ONCE -> "Deny"
+    PermissionKind.REJECT_ALWAYS -> "Always deny"
 }
 
 @Composable
@@ -3773,26 +4080,124 @@ private fun BotTargetAccessRequestBody(
     compact: Boolean,
     onAnswer: (String, Map<String, Any?>) -> Unit,
 ) {
+    val colors = Palette.colors
     val entry = request.entry
+    val summary = remember(entry) { buildBotTargetAccessCardSummary(entry) }
+    if (summary.isHandoff) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            RequestResourceRow(
+                icon = YuyuIcon.Bot,
+                title = summary.title,
+                subtitle = summary.scopeLabel,
+            )
+            summary.handoffText?.let { handoffBody ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.subtle)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    ExpandableRequestText(
+                        text = handoffBody,
+                        maxLines = if (compact) 4 else 6,
+                        style = YuyuType.facts,
+                        color = colors.ink,
+                        countInFolds = true,
+                    )
+                }
+            }
+            val showingAll = LocalRequestFolds.current?.any == true
+            AnswerRow {
+                YuyuButton(
+                    text = YuyuStrings.t("Decline"),
+                    onClick = { onAnswer("decline", emptyMap()) },
+                    style = YuyuButtonStyle.Subtle,
+                    modifier = Modifier.weight(1f),
+                    compact = compact,
+                )
+                YuyuButton(
+                    text = if (showingAll) YuyuStrings.t("Show all") else YuyuStrings.t("Allow once"),
+                    icon = if (showingAll) YuyuIcon.ChevronDown else YuyuIcon.Check,
+                    onClick = { onAnswer("allow_once", emptyMap()) },
+                    style = YuyuButtonStyle.Primary,
+                    modifier = Modifier.mainAnswer().weight(1.3f),
+                    compact = compact,
+                )
+            }
+        }
+        return
+    }
     val registerOnly = entry.registerProjectOnly
     val canPromoteProject = entry.requestedFolder == true &&
         entry.hostId == null &&
         !entry.requestedProjectPath.isNullOrBlank() &&
         !registerOnly
-    val targetTitle = entry.requestedProjectName?.takeIf { it.isNotBlank() }
-        ?: entry.requestedProjectPath?.takeIf { it.isNotBlank() }
-        ?: entry.hostName
-    val subtitle = buildList {
-        if (registerOnly) add(YuyuStrings.t("Register folder as project"))
-        entry.hostName.takeIf { it.isNotBlank() && it != targetTitle }?.let { add(it) }
-    }.joinToString(" · ").takeIf { it.isNotBlank() }
+    val subtitle = listOfNotNull(
+        summary.hostName?.takeIf { it != summary.title },
+        summary.scopeLabel,
+    ).joinToString(" · ")
+    val scopeIcon = when {
+        registerOnly -> YuyuIcon.FolderAdd
+        summary.isWholeComputer -> YuyuIcon.Computer
+        entry.requestedFolder == true -> YuyuIcon.Folder
+        else -> YuyuIcon.FolderOpen
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        RequestResourceRow(
-            icon = if (registerOnly) YuyuIcon.FolderAdd else YuyuIcon.FolderOpen,
-            title = targetTitle.ifBlank { YuyuStrings.t("Target access") },
-            subtitle = subtitle,
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.subtle)
+                .padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            YuyuIconView(
+                icon = scopeIcon,
+                size = 16.dp,
+                tint = colors.ink2,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = summary.title.ifBlank { YuyuStrings.t("Target access") },
+                    style = YuyuType.facts.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
+                    color = colors.ink,
+                    softWrap = true,
+                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = YuyuType.tag,
+                        color = colors.ink3,
+                        softWrap = true,
+                    )
+                }
+            }
+            com.anzhiyu.yuyucode.android.ui.bots.BotGrantLevelPill(entry.requestedLevel)
+        }
+        val rawPath = entry.requestedProjectPath?.trim()?.takeIf { it.isNotEmpty() }
+        if (rawPath != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.subtle)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+            ) {
+                ExpandableRequestText(
+                    text = rawPath,
+                    maxLines = if (compact) 2 else 3,
+                    style = YuyuType.code.copy(fontSize = 12.sp),
+                    color = colors.ink2,
+                )
+            }
+        }
         if (entry.reason.isNotBlank()) RequestReasonQuote(entry.reason)
         val paths = entry.requestedProjectPath?.let { listOf(it) }
         val mode = if (paths != null) BotHostProjectMode.SELECTED_PROJECTS else BotHostProjectMode.ALL_PROJECTS
@@ -3802,8 +4207,26 @@ private fun BotTargetAccessRequestBody(
             put("level", entry.requestedLevel)
         }
         val promotePayload = payload + ("registerProject" to true)
-        if (registerOnly) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (LocalRequestFolds.current?.any == true) {
+            AnswerRow {
+                YuyuButton(
+                    text = YuyuStrings.t("Decline"),
+                    onClick = { onAnswer("decline", emptyMap()) },
+                    style = YuyuButtonStyle.Subtle,
+                    modifier = Modifier.weight(1f),
+                    compact = compact,
+                )
+                YuyuButton(
+                    text = YuyuStrings.t("Show all"),
+                    icon = YuyuIcon.ChevronDown,
+                    onClick = { onAnswer("allow_once", payload) },
+                    style = YuyuButtonStyle.Primary,
+                    modifier = Modifier.mainAnswer().weight(1.4f),
+                    compact = compact,
+                )
+            }
+        } else if (registerOnly) {
+            AnswerRow {
                 YuyuButton(
                     text = YuyuStrings.t("Decline"),
                     onClick = { onAnswer("decline", emptyMap()) },
@@ -3821,7 +4244,7 @@ private fun BotTargetAccessRequestBody(
                 )
             }
         } else {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AnswerRow {
                 YuyuButton(
                     text = YuyuStrings.t("Decline"),
                     onClick = { onAnswer("decline", emptyMap()) },
@@ -3833,7 +4256,7 @@ private fun BotTargetAccessRequestBody(
                     text = YuyuStrings.t("Allow once"),
                     onClick = { onAnswer("allow_once", payload) },
                     style = YuyuButtonStyle.Primary,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.mainAnswer().weight(1f),
                     compact = compact,
                 )
                 YuyuButton(
@@ -3850,6 +4273,7 @@ private fun BotTargetAccessRequestBody(
                     icon = YuyuIcon.FolderAdd,
                     onClick = { onAnswer("allow_permanent", promotePayload) },
                     style = YuyuButtonStyle.Subtle,
+                    maxLines = Int.MAX_VALUE,
                     modifier = Modifier.fillMaxWidth(),
                     compact = compact,
                 )
@@ -3858,22 +4282,71 @@ private fun BotTargetAccessRequestBody(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BotSshAccessRequestBody(
     request: ThreadRequest.BotSshAccess,
     compact: Boolean,
     onAnswer: (String, Map<String, Any?>) -> Unit,
 ) {
+    val colors = Palette.colors
     val entry = request.entry
+    val summary = remember(entry) { buildBotSshAccessCardSummary(entry) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        RequestResourceRow(
-            icon = YuyuIcon.Terminal,
-            title = entry.alias.ifBlank { entry.endpoint },
-            subtitle = entry.endpoint.takeIf { it.isNotBlank() && it != entry.alias },
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.subtle)
+                .padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            YuyuIconView(
+                icon = YuyuIcon.Server,
+                size = 16.dp,
+                tint = if (entry.production) colors.dangerStrong else colors.ink2,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = summary.title,
+                        style = YuyuType.facts.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                        softWrap = true,
+                    )
+                    if (entry.production) {
+                        com.anzhiyu.yuyucode.android.ui.bots.BotMiniTag(
+                            text = YuyuStrings.t("Production"),
+                            fg = colors.dangerStrong,
+                            bg = colors.dangerTint,
+                            border = colors.dangerBorder,
+                        )
+                    }
+                }
+                if (!summary.endpoint.isNullOrBlank()) {
+                    SelectableAsSent(entry.endpoint) {
+                        Text(
+                            text = summary.endpoint,
+                            style = YuyuType.code.copy(fontSize = 12.sp),
+                            color = colors.ink3,
+                            softWrap = true,
+                        )
+                    }
+                }
+            }
+            com.anzhiyu.yuyucode.android.ui.bots.BotSshLevelPill(entry.level)
+        }
         if (entry.reason.isNotBlank()) RequestReasonQuote(entry.reason)
         val payload = mapOf<String, Any?>("level" to entry.level)
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        AnswerRow {
             YuyuButton(
                 text = YuyuStrings.t("Decline"),
                 onClick = { onAnswer("decline", emptyMap()) },
@@ -3885,7 +4358,7 @@ private fun BotSshAccessRequestBody(
                 text = YuyuStrings.t("Allow once"),
                 onClick = { onAnswer("allow_once", payload) },
                 style = YuyuButtonStyle.Primary,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.mainAnswer().weight(1f),
                 compact = compact,
             )
             YuyuButton(
@@ -3913,20 +4386,27 @@ private fun BotChannelReplyRequestBody(
             title = entry.chatTitle?.takeIf { it.isNotBlank() } ?: entry.channelTitle,
             subtitle = entry.sendAs,
         )
+        BotChannelReplyAskLine(ask = entry.ask, compact = compact)
         if (entry.body.isNotBlank()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = if (compact) 100.dp else 160.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(colors.subtle)
-                    .verticalScroll(rememberScrollState())
                     .padding(10.dp),
             ) {
-                Text(text = entry.body, style = YuyuType.facts, color = colors.ink)
+                ExpandableRequestText(
+                    text = entry.body,
+                    maxLines = if (compact) 4 else 8,
+                    style = YuyuType.facts,
+                    color = colors.ink,
+                    countInFolds = true,
+                )
             }
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        BotChannelReplyFilesSection(files = entry.files.orEmpty(), compact = compact)
+        val showingAll = LocalRequestFolds.current?.any == true
+        AnswerRow {
             YuyuButton(
                 text = YuyuStrings.t("Keep in Kettu"),
                 onClick = { onAnswer("keep", emptyMap()) },
@@ -3935,10 +4415,10 @@ private fun BotChannelReplyRequestBody(
                 compact = compact,
             )
             YuyuButton(
-                text = YuyuStrings.t("Send"),
+                text = if (showingAll) YuyuStrings.t("Show all") else YuyuStrings.t("Send"),
                 onClick = { onAnswer("send", emptyMap()) },
                 style = YuyuButtonStyle.Primary,
-                icon = YuyuIcon.Send,
+                icon = if (showingAll) YuyuIcon.ChevronDown else YuyuIcon.Send,
                 modifier = Modifier.weight(1.2f),
                 compact = compact,
             )
@@ -3969,7 +4449,7 @@ private fun BotWorkRequestBody(
             )
         }
         when (subRequest) {
-            is ThreadRequest.Permission -> PermissionRequestBody(subRequest, compact, onAnswer)
+            is ThreadRequest.Permission -> PermissionRequestBody(subRequest, compact, onAnswer, false, onOpenSession)
             is ThreadRequest.Questions -> QuestionsRequestBody(subRequest, compact, onAnswer)
             is ThreadRequest.PlanApproval -> PlanApprovalRequestBody(subRequest, compact, onAnswer, onOpenSession)
             is ThreadRequest.Elicitation -> ElicitationRequestBody(subRequest, compact, onAnswer)
@@ -4002,7 +4482,7 @@ private fun BotDeliveryRequestBody(
             subtitle = entry.branch,
         )
         if (delivery.summary.isNotBlank()) RequestReasonQuote(delivery.summary)
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        AnswerRow {
             YuyuButton(
                 text = YuyuStrings.t("Discard"),
                 onClick = { confirmDiscard = true },
@@ -4023,7 +4503,7 @@ private fun BotDeliveryRequestBody(
                     text = YuyuStrings.t("Push PR"),
                     onClick = { onAnswer("push_pr", emptyMap()) },
                     style = YuyuButtonStyle.Primary,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.mainAnswer().weight(1f),
                     compact = compact,
                 )
                 YuyuButton(
@@ -4040,12 +4520,35 @@ private fun BotDeliveryRequestBody(
 
 /** Confirmation body for a Bot self-management proposal (create, update, delete, or role edit). */
 @Composable
+private fun BotGrantLevelBadge(
+    grant: com.anzhiyu.yuyucode.kit.model.BotGrant,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Palette.colors
+    when (grant) {
+        is com.anzhiyu.yuyucode.kit.model.BotGrant.Ssh -> com.anzhiyu.yuyucode.android.ui.bots.BotSshLevelPill(grant.level, modifier = modifier)
+        is com.anzhiyu.yuyucode.kit.model.BotGrant.Project -> com.anzhiyu.yuyucode.android.ui.bots.BotGrantLevelPill(grant.level, modifier = modifier)
+        is com.anzhiyu.yuyucode.kit.model.BotGrant.Folder -> com.anzhiyu.yuyucode.android.ui.bots.BotGrantLevelPill(grant.level, modifier = modifier)
+        is com.anzhiyu.yuyucode.kit.model.BotGrant.Computer -> com.anzhiyu.yuyucode.android.ui.bots.BotGrantLevelPill(grant.level, modifier = modifier)
+        is com.anzhiyu.yuyucode.kit.model.BotGrant.McpTool -> com.anzhiyu.yuyucode.android.ui.bots.BotMiniTag(
+            text = YuyuStrings.t("Always allow"),
+            fg = colors.control,
+            bg = colors.controlTint,
+            modifier = modifier,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun BotChangeRequestBody(
     request: ThreadRequest.BotChange,
     compact: Boolean,
     onAnswer: (String, Map<String, Any?>) -> Unit,
     onEditFirst: ((com.anzhiyu.yuyucode.android.ui.bots.NewBotPrefill) -> Unit)? = null,
     sessionId: String? = null,
+    hostState: HostUiState? = null,
+    host: HostModel? = null,
 ) {
     val colors = Palette.colors
     val entry = request.entry
@@ -4053,12 +4556,38 @@ private fun BotChangeRequestBody(
     val grants = fields.grants.orEmpty()
     val widerIndices = entry.proposer?.widerGrantIndices.orEmpty().toSet()
     var keepSessions by remember(request.id) { mutableStateOf(fields.keepSessions ?: true) }
+    val pairedHosts = host?.app?.state?.collectAsState()?.value?.hosts.orEmpty()
+    val grantLookup = remember(hostState, pairedHosts) { BotGrantLookup.from(hostState, pairedHosts) }
+    val allCardGrants = remember(entry) { entry.bot.grants.orEmpty() + entry.before?.grants.orEmpty() }
+    val missingLookup = remember(allCardGrants, grantLookup) { botGrantsMissingLookup(allCardGrants, grantLookup) }
+    BotGrantLookupRefresher(
+        cardKey = request.id,
+        hostId = host?.id,
+        isOnline = host?.isOnline == true,
+        missingLookup = missingLookup,
+        onRefreshBotTargets = { host?.refreshBotTargets() ?: Result.failure<Unit>(IllegalStateException("Host unavailable")) },
+        onRefreshSshServers = { host?.refreshSshServers() ?: Result.failure<Unit>(IllegalStateException("Host unavailable")) },
+    )
+    val presentation = remember(entry, grantLookup, hostState?.agentOptions, hostState?.providers) {
+        buildBotChangePresentation(
+            entry = entry,
+            grantLookup = grantLookup,
+            resolveModelName = { agentId, model ->
+                hostState?.formatModelChoiceLabel(agentId, model)
+                    ?: AgentProviderRouting.formatModelChoiceLabel(model)
+            },
+            resolveEffortName = { agentId, model, effort ->
+                hostState?.formatEffortChoiceLabel(agentId, model, effort)
+                    ?: AgentProviderRouting.formatEffortChoiceLabel(agentId, model, effort)
+            },
+        )
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val targetLabel = buildString {
-            append(fields.name.ifBlank { YuyuStrings.t("Bot") })
+            append(visibleRequestSingleLine(fields.name.ifBlank { YuyuStrings.t("Bot") }))
             if (fields.handle.isNotBlank()) {
-                append(" (@${fields.handle})")
+                append(" (@${visibleRequestSingleLine(fields.handle)})")
             }
         }
         val subtitleParts = buildList {
@@ -4071,7 +4600,7 @@ private fun BotChangeRequestBody(
                 },
             )
             entry.proposer?.botName?.takeIf { it.isNotBlank() }?.let { proposer ->
-                add(YuyuStrings.tf("Proposed by %@", proposer))
+                add(YuyuStrings.tf("Proposed by %@", visibleRequestSingleLine(proposer)))
             }
         }
         Row(
@@ -4095,15 +4624,245 @@ private fun BotChangeRequestBody(
                 )
             }
         }
-        val preview = when {
-            entry.action == BotChangeEntry.Action.ROLE_EDIT && !fields.roleMarkdown.isNullOrBlank() -> fields.roleMarkdown
-            fields.description.isNotBlank() -> fields.description
-            else -> null
+
+        if (presentation.incompleteOnPhone) {
+            HostBanner(
+                text = YuyuStrings.t("Some changes cannot be fully shown on this phone. Review and apply on your computer."),
+                icon = YuyuIcon.Alert,
+                tone = "warn",
+            )
         }
-        if (!preview.isNullOrBlank()) {
-            RequestReasonQuote(preview)
+
+        if (presentation.diffRows.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.subtle)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                presentation.diffRows.forEachIndexed { idx, row ->
+                    if (idx > 0) HorizontalDivider(color = colors.line, thickness = 0.5.dp)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = row.label,
+                            style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.ink3,
+                        )
+                        if (row.beforeText != null) {
+                            Text(
+                                text = "${YuyuStrings.t("Before")}: ${row.beforeText}",
+                                style = YuyuType.tag,
+                                color = colors.ink3,
+                                softWrap = true,
+                            )
+                            Text(
+                                text = "${YuyuStrings.t("After")}: ${row.afterText}",
+                                style = YuyuType.facts,
+                                color = colors.ink,
+                                softWrap = true,
+                            )
+                        } else {
+                            ExpandableRequestText(
+                                text = row.afterText,
+                                maxLines = 3,
+                                style = YuyuType.facts,
+                                color = colors.ink,
+                                countInFolds = true,
+                            )
+                        }
+                    }
+                }
+            }
         }
-        if (grants.isNotEmpty()) {
+
+        if (presentation.toolRows.isNotEmpty()) {
+            val maxTools = 4
+            var showAllTools by rememberBotChangeListExpanded(request.id, entry)
+            RegisterRequestFold(folded = presentation.toolRows.size > maxTools && !showAllTools) {
+                showAllTools = true
+            }
+            val visibleTools = if (showAllTools) presentation.toolRows else presentation.toolRows.take(maxTools)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.subtle)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = YuyuStrings.t("Skills & MCP"),
+                    style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.ink3,
+                )
+                visibleTools.forEachIndexed { idx, tool ->
+                    if (idx > 0) HorizontalDivider(color = colors.line, thickness = 0.5.dp)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (tool.added) "+ ${tool.kindLabel} · ${tool.label}" else "- ${tool.kindLabel} · ${tool.label}",
+                                style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                                color = if (tool.added) colors.ink else colors.dangerStrong,
+                                softWrap = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (!tool.note.isNullOrBlank()) {
+                            Text(
+                                text = tool.note,
+                                style = YuyuType.tag,
+                                color = colors.dangerStrong,
+                                softWrap = true,
+                            )
+                        }
+                    }
+                }
+                if (presentation.toolRows.size > maxTools) {
+                    Text(
+                        text = if (showAllTools) {
+                            YuyuStrings.t("Show less")
+                        } else {
+                            YuyuStrings.tf("Show all %lld", presentation.toolRows.size.toLong())
+                        },
+                        style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.control,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { showAllTools = !showAllTools }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        }
+
+        if (presentation.grantDiffRows.isNotEmpty()) {
+            val maxGrantDiffs = 4
+            var showAllGrantDiffs by rememberBotChangeListExpanded(request.id, entry)
+            RegisterRequestFold(folded = presentation.grantDiffRows.size > maxGrantDiffs && !showAllGrantDiffs) {
+                showAllGrantDiffs = true
+            }
+            val visibleGrantDiffs = if (showAllGrantDiffs) {
+                presentation.grantDiffRows
+            } else {
+                presentation.grantDiffRows.take(maxGrantDiffs)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.subtle)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = YuyuStrings.t("Resources"),
+                    style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.ink3,
+                )
+                visibleGrantDiffs.forEachIndexed { idx, row ->
+                    if (idx > 0) HorizontalDivider(color = colors.line, thickness = 0.5.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        YuyuIconView(
+                            icon = com.anzhiyu.yuyucode.android.ui.bots.BotV2Labels.grantKindIcon(row.grant),
+                            size = 13.dp,
+                            tint = if (row.kind == BotChangeGrantRow.Kind.REMOVED) colors.dangerStrong else colors.ink2,
+                            modifier = Modifier.padding(top = 3.dp),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            val titleText = when (row.kind) {
+                                BotChangeGrantRow.Kind.ADDED -> "+ ${row.title}"
+                                BotChangeGrantRow.Kind.REMOVED -> "- ${row.title}"
+                                BotChangeGrantRow.Kind.CHANGED -> row.title
+                            }
+                            Text(
+                                text = titleText,
+                                style = if (row.kind == BotChangeGrantRow.Kind.CHANGED) {
+                                    YuyuType.facts.copy(fontWeight = FontWeight.Medium)
+                                } else {
+                                    YuyuType.facts
+                                },
+                                color = if (row.kind == BotChangeGrantRow.Kind.REMOVED) colors.dangerStrong else colors.ink,
+                                softWrap = true,
+                            )
+                            if (!row.detail.isNullOrBlank()) {
+                                Text(
+                                    text = row.detail,
+                                    style = YuyuType.code.copy(fontSize = 11.5.sp),
+                                    color = colors.ink3,
+                                    softWrap = true,
+                                )
+                            }
+                            if (row.kind == BotChangeGrantRow.Kind.CHANGED && row.previousGrant != null) {
+                                FlowRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    BotGrantLevelBadge(
+                                        grant = row.previousGrant,
+                                        modifier = Modifier.align(Alignment.CenterVertically),
+                                    )
+                                    Text(
+                                        text = "→",
+                                        style = YuyuType.tag,
+                                        color = colors.ink3,
+                                        modifier = Modifier.align(Alignment.CenterVertically),
+                                    )
+                                    BotGrantLevelBadge(
+                                        grant = row.grant,
+                                        modifier = Modifier.align(Alignment.CenterVertically),
+                                    )
+                                }
+                            }
+                        }
+                        if (row.kind != BotChangeGrantRow.Kind.CHANGED) {
+                            BotGrantLevelBadge(row.grant)
+                        }
+                    }
+                }
+                if (presentation.grantDiffRows.size > maxGrantDiffs) {
+                    Text(
+                        text = if (showAllGrantDiffs) {
+                            YuyuStrings.t("Show less")
+                        } else {
+                            YuyuStrings.tf("Show all %lld", presentation.grantDiffRows.size.toLong())
+                        },
+                        style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.control,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { showAllGrantDiffs = !showAllGrantDiffs }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        }
+
+        if (presentation.showCreateGrantsList && presentation.createGrantRows.isNotEmpty()) {
+            var showAllGrants by rememberBotChangeListExpanded(request.id, entry)
+            RegisterRequestFold(folded = presentation.createGrantRows.size > 4 && !showAllGrants) { showAllGrants = true }
+            val visibleGrants = if (showAllGrants) presentation.createGrantRows else presentation.createGrantRows.take(4)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -4112,47 +4871,110 @@ private fun BotChangeRequestBody(
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                grants.take(4).forEachIndexed { idx, grant ->
+                visibleGrants.forEachIndexed { idx, row ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         YuyuIconView(
-                            icon = com.anzhiyu.yuyucode.android.ui.bots.BotV2Labels.grantKindIcon(grant),
+                            icon = com.anzhiyu.yuyucode.android.ui.bots.BotV2Labels.grantKindIcon(row.grant),
                             size = 13.dp,
                             tint = if (idx in widerIndices) colors.att else colors.ink2,
+                            modifier = Modifier.padding(top = 3.dp),
                         )
-                        Text(
-                            text = com.anzhiyu.yuyucode.android.ui.bots.BotV2Labels.grantTitle(grant),
-                            style = YuyuType.facts,
-                            color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        Column(
                             modifier = Modifier.weight(1f),
-                        )
-                        when (grant) {
-                            is com.anzhiyu.yuyucode.kit.model.BotGrant.Ssh -> com.anzhiyu.yuyucode.android.ui.bots.BotSshLevelPill(grant.level)
-                            is com.anzhiyu.yuyucode.kit.model.BotGrant.Project -> com.anzhiyu.yuyucode.android.ui.bots.BotGrantLevelPill(grant.level)
-                            is com.anzhiyu.yuyucode.kit.model.BotGrant.Folder -> com.anzhiyu.yuyucode.android.ui.bots.BotGrantLevelPill(grant.level)
-                            is com.anzhiyu.yuyucode.kit.model.BotGrant.Computer -> com.anzhiyu.yuyucode.android.ui.bots.BotGrantLevelPill(grant.level)
-                            is com.anzhiyu.yuyucode.kit.model.BotGrant.McpTool -> com.anzhiyu.yuyucode.android.ui.bots.BotMiniTag(
-                                text = YuyuStrings.t("Always allow"),
-                                fg = colors.control,
-                                bg = colors.controlTint,
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Text(
+                                text = row.title,
+                                style = YuyuType.facts,
+                                color = colors.ink,
+                                softWrap = true,
                             )
+                            if (!row.detail.isNullOrBlank()) {
+                                Text(
+                                    text = row.detail,
+                                    style = YuyuType.code.copy(fontSize = 11.5.sp),
+                                    color = colors.ink3,
+                                    softWrap = true,
+                                )
+                            }
                         }
+                        BotGrantLevelBadge(row.grant)
                     }
                 }
                 if (grants.size > 4) {
                     Text(
-                        text = YuyuStrings.tf("+%lld more", (grants.size - 4).toLong()),
-                        style = YuyuType.tag,
-                        color = colors.ink3,
+                        text = if (showAllGrants) {
+                            YuyuStrings.t("Show less")
+                        } else {
+                            YuyuStrings.tf("+%lld more", (grants.size - 4).toLong())
+                        },
+                        style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.control,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { showAllGrants = !showAllGrants }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                     )
                 }
             }
         }
+
+        presentation.roleChange?.let { role ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.subtle)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = YuyuStrings.t("Role"),
+                    style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.ink3,
+                )
+                if (!role.beforeMarkdown.isNullOrBlank()) {
+                    Text(
+                        text = YuyuStrings.t("Before"),
+                        style = YuyuType.tag,
+                        color = colors.ink3,
+                    )
+                    ExpandableRequestText(
+                        text = role.beforeMarkdown,
+                        maxLines = 4,
+                        style = YuyuType.facts,
+                        color = colors.ink2,
+                        countInFolds = true,
+                    )
+                    HorizontalDivider(color = colors.line, thickness = 0.5.dp)
+                    Text(
+                        text = YuyuStrings.t("After"),
+                        style = YuyuType.tag,
+                        color = colors.ink3,
+                    )
+                }
+                if (role.afterMarkdown.isBlank()) {
+                    Text(
+                        text = YuyuStrings.t("None"),
+                        style = YuyuType.facts,
+                        color = colors.ink3,
+                    )
+                } else {
+                    ExpandableRequestText(
+                        text = role.afterMarkdown,
+                        maxLines = 4,
+                        style = YuyuType.facts,
+                        color = colors.ink,
+                        countInFolds = true,
+                    )
+                }
+            }
+        }
+
         if (entry.action == BotChangeEntry.Action.DELETE) {
             Row(
                 modifier = Modifier
@@ -4188,10 +5010,7 @@ private fun BotChangeRequestBody(
             BotChangeEntry.Action.DELETE -> YuyuStrings.t("Delete")
             BotChangeEntry.Action.ROLE_EDIT -> YuyuStrings.t("Apply")
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        AnswerRow {
             YuyuButton(
                 text = YuyuStrings.t("Cancel"),
                 onClick = { onAnswer("decline", emptyMap()) },
@@ -4200,47 +5019,51 @@ private fun BotChangeRequestBody(
                 modifier = Modifier.weight(1f),
                 compact = compact,
             )
-            if (entry.action == BotChangeEntry.Action.CREATE && onEditFirst != null) {
+            if (!presentation.incompleteOnPhone) {
+                if (entry.action == BotChangeEntry.Action.CREATE && onEditFirst != null) {
+                    YuyuButton(
+                        text = YuyuStrings.t("Edit first"),
+                        onClick = {
+                            onEditFirst(
+                                com.anzhiyu.yuyucode.android.ui.bots.NewBotPrefill(
+                                    name = fields.name,
+                                    handle = fields.handle,
+                                    description = fields.description,
+                                    avatar = fields.avatar,
+                                    agentId = fields.agentId,
+                                    model = fields.model,
+                                    effort = fields.effort,
+                                    roleMarkdown = fields.roleMarkdown.orEmpty(),
+                                    grants = grants,
+                                    changeRequestId = entry.id,
+                                    changeSessionId = sessionId,
+                                    changeHostId = host?.id,
+                                ),
+                            )
+                        },
+                        style = YuyuButtonStyle.Subtle,
+                        icon = YuyuIcon.Edit,
+                        modifier = Modifier.weight(1.1f),
+                        compact = compact,
+                    )
+                }
+                val showingAll = LocalRequestFolds.current?.any == true
                 YuyuButton(
-                    text = YuyuStrings.t("Edit first"),
+                    text = if (showingAll) YuyuStrings.t("Show all") else confirmText,
                     onClick = {
-                        onEditFirst(
-                            com.anzhiyu.yuyucode.android.ui.bots.NewBotPrefill(
-                                name = fields.name,
-                                handle = fields.handle,
-                                description = fields.description,
-                                avatar = fields.avatar,
-                                agentId = fields.agentId,
-                                model = fields.model,
-                                effort = fields.effort,
-                                roleMarkdown = fields.roleMarkdown.orEmpty(),
-                                grants = grants,
-                                changeRequestId = entry.id,
-                                changeSessionId = sessionId,
-                            ),
-                        )
+                        val payload = if (entry.action == BotChangeEntry.Action.DELETE) {
+                            mapOf("keepSessions" to keepSessions)
+                        } else {
+                            emptyMap()
+                        }
+                        onAnswer("confirm", payload)
                     },
-                    style = YuyuButtonStyle.Subtle,
-                    icon = YuyuIcon.Edit,
-                    modifier = Modifier.weight(1.1f),
+                    style = if (showingAll) YuyuButtonStyle.Primary else confirmStyle,
+                    icon = if (showingAll) YuyuIcon.ChevronDown else YuyuIcon.Check,
+                    modifier = Modifier.weight(1.3f),
                     compact = compact,
                 )
             }
-            YuyuButton(
-                text = confirmText,
-                onClick = {
-                    val payload = if (entry.action == BotChangeEntry.Action.DELETE) {
-                        mapOf("keepSessions" to keepSessions)
-                    } else {
-                        emptyMap()
-                    }
-                    onAnswer("confirm", payload)
-                },
-                style = confirmStyle,
-                icon = YuyuIcon.Check,
-                modifier = Modifier.weight(1.3f),
-                compact = compact,
-            )
         }
     }
 }
@@ -4263,10 +5086,7 @@ private fun GenUiRequestBody(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        AnswerRow {
             YuyuButton(
                 text = YuyuStrings.t("Dismiss"),
                 style = YuyuButtonStyle.Ghost,

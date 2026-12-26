@@ -45,7 +45,10 @@ class ShownTitleTest {
         val asked = tool(network)
         assertEquals("https 网络访问 example.com", asked.displayTitle)
         assertEquals(asked.displayTitle, ToolNames.resolve(asked, done = false).target)
-        assertEquals(asked.displayTitle, buildPermissionRequestPresentation(asked).headline)
+        // Execute requests without command text never pass the title off as the command; it stays in agentWords.
+        assertEquals(listOf(asked.displayTitle), buildPermissionRequestPresentation(asked).agentWords)
+        val otherTool = tool(JsonObject(network + json("""{"toolKind": "other"}""")))
+        assertEquals(asked.displayTitle, buildPermissionRequestPresentation(otherTool).headline)
 
         // The agent has named the call since.
         val named = tool(JsonObject(network + json("""{"title": "Run curl example.com", "titleTemplate": null}""")))

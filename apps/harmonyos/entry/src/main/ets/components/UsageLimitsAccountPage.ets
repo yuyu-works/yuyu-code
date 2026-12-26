@@ -240,7 +240,16 @@ export struct UsageLimitsAccountPage {
                       .fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3)
                       .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
                   }.layoutWeight(1).alignItems(HorizontalAlign.Start);
-                  Circle().width(8).height(8).fill(place.connected ? this.palette.online : this.palette.disabled);
+                  Text(place.connected
+                    ? usageLimitsText(this.language, 'Connected', '已连接')
+                    : usageLimitsText(this.language, 'Offline', '离线'))
+                    .fontSize(scaledFont(11.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(place.connected ? this.palette.success : this.palette.ink3)
+                    .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                    .backgroundColor(place.connected ? this.palette.successTint : this.palette.subtle)
+                    .borderRadius(999)
+                    .maxLines(1);
                   if (!this.card!.provider) {
                     Text('›').fontSize(22).fontColor(this.palette.faint);
                   }
@@ -275,7 +284,7 @@ export struct UsageLimitsAccountPage {
             }.width('100%').backgroundColor(this.palette.card).borderRadius(16)
               .onClick(() => { if (this.card) this.onOpenUsage(this.card.hostId, this.card.agentId); });
           }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 8, bottom: 32 });
-        }.width('100%').layoutWeight(1);
+        }.align(Alignment.Top).width('100%').layoutWeight(1);
       }
     }.width('100%').height('100%').backgroundColor(this.palette.desk);
   }

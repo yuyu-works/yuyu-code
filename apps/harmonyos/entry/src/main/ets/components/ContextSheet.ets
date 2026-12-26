@@ -68,8 +68,8 @@ interface CacheDetailView {
 
 interface McpStateDisplay {
   label: string;
-  dot: string;
   ink: string;
+  tint: string;
 }
 
 @Component
@@ -318,7 +318,10 @@ export struct ContextSheet {
     const config = this.store.activeThread.config ?? [];
     const modelOption = config.find((opt: SessionConfig): boolean => opt.category === 'model' && !isBooleanOption(opt));
     const modelChoice = modelOption?.choices.find((c: ConfigChoice): boolean => c.value === modelOption.value);
-    const modelName = modelChoice?.name ?? (typeof modelOption?.value === 'string' && modelOption.value.length > 0 ? modelOption.value : summary.model);
+    const rawModel = typeof modelOption?.value === 'string' && modelOption.value.length > 0 ? modelOption.value : summary.model;
+    const modelName = modelChoice?.name
+      ?? this.store.formatModelChoiceLabel(summary.hostId, summary.agentId, rawModel)
+      ?? rawModel;
     const effortOption = config.find((opt: SessionConfig): boolean => opt.category === 'thought_level' && !isBooleanOption(opt));
     const effortName = effortOption ? (shownEffortName(effortOption) ?? '') : '';
     const modelAndEffort = [modelName, effortName].filter((part: string): boolean => part.length > 0).join(' ');
@@ -407,16 +410,16 @@ export struct ContextSheet {
 
   private mcpStateInfo(server: SessionMcpServer): McpStateDisplay | null {
     switch (server.state.kind) {
-      case 'running': return { label: this.t('Connected', '已连接'), dot: this.palette.ok, ink: this.palette.success };
-      case 'idle': return { label: this.t('Idle', '空闲'), dot: this.palette.faint, ink: this.palette.ink3 };
-      case 'starting': return { label: this.t('Starting…', '正在启动…'), dot: this.palette.control, ink: this.palette.primaryInk };
-      case 'needs-sign-in': return { label: this.t('Needs sign-in', '需要登录'), dot: this.palette.limitWarn, ink: this.palette.warning };
-      case 'by-agent': return { label: this.t('Run by the agent', '由智能体运行'), dot: this.palette.faint, ink: this.palette.ink3 };
+      case 'running': return { label: this.t('Connected', '已连接'), ink: this.palette.success, tint: this.palette.successTint };
+      case 'idle': return { label: this.t('Idle', '空闲'), ink: this.palette.ink3, tint: this.palette.subtle };
+      case 'starting': return { label: this.t('Starting…', '正在启动…'), ink: this.palette.control, tint: this.palette.controlTint };
+      case 'needs-sign-in': return { label: this.t('Needs sign-in', '需要登录'), ink: this.palette.warning, tint: this.palette.warningTint };
+      case 'by-agent': return { label: this.t('Run by the agent', '由智能体运行'), ink: this.palette.ink3, tint: this.palette.subtle };
       case 'error':
         if (server.state.held === true) {
-          return { label: yuyuUiCopy(this.strings.language).mcpKeysHeld, dot: this.palette.limitWarn, ink: this.palette.warning };
+          return { label: yuyuUiCopy(this.strings.language).mcpKeysHeld, ink: this.palette.warning, tint: this.palette.warningTint };
         }
-        return { label: server.state.reason || this.t('Error', '错误'), dot: this.palette.limitBad, ink: this.palette.danger };
+        return { label: server.state.reason || this.t('Error', '错误'), ink: this.palette.danger, tint: this.palette.dangerTint };
       default: return null;
     }
   }
@@ -555,6 +558,7 @@ export struct ContextSheet {
         .width('100%')
         .padding({ left: 20, right: 20, top: 6, bottom: 28 });
       }
+      .align(Alignment.Top)
       .width('100%')
       .layoutWeight(1)
       .scrollBar(BarState.Off);
@@ -987,17 +991,15 @@ export struct ContextSheet {
                             .backgroundColor(this.palette.warningTint)
                             .maxLines(1);
                         } else {
-                          Row({ space: 5 }) {
+                          Row({ space: 6 }) {
                             if (this.mcpStateInfo(server) !== null) {
-                              Row()
-                                .width(7)
-                                .height(7)
-                                .borderRadius(3.5)
-                                .backgroundColor(this.mcpStateInfo(server)?.dot ?? this.palette.faint)
-                                .flexShrink(0);
                               Text(this.mcpStateInfo(server)?.label ?? '')
-                                .fontSize(this.font(12.5))
+                                .fontSize(this.font(11.5))
+                                .fontWeight(FontWeight.Medium)
                                 .fontColor(this.mcpStateInfo(server)?.ink ?? this.palette.ink3)
+                                .padding({ left: 6.5, right: 6.5, top: 1.5, bottom: 1.5 })
+                                .backgroundColor(this.mcpStateInfo(server)?.tint ?? this.palette.subtle)
+                                .borderRadius(999)
                                 .maxLines(1)
                                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                                 .constraintSize({ maxWidth: 135 });
@@ -1578,6 +1580,7 @@ export struct ContextSheet {
           .alignItems(HorizontalAlign.Start)
           .padding({ bottom: 20 });
         }
+        .align(Alignment.Top)
         .width('100%')
         .layoutWeight(1)
         .scrollBar(BarState.Off);

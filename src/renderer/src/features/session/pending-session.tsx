@@ -10,15 +10,17 @@ import {
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
 import { AccountMovedAlert } from '@renderer/features/agents/moved-accounts'
-import { HarnessPageButton } from '@renderer/features/agents/fix-button'
-import { harnessAtFault } from '@renderer/features/agents/problem-fix'
+import { FixButton, HarnessPageButton } from '@renderer/features/agents/fix-button'
+import { foundBinaryAction, harnessAtFault } from '@renderer/features/agents/problem-fix'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
 import { FloatingBoardStage } from '@renderer/features/board/floating-board-stage'
 import { HeaderTools } from '@renderer/features/shell/header-tools'
-import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
+import { BAR_TITLE } from '@renderer/features/shell/top-bar-layout'
 import { usePane } from '@renderer/features/split/pane-context'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { routeOf } from '@renderer/lib/host'
+import { cn } from '@renderer/lib/utils'
 import { useMissingCopy } from '@renderer/features/settings/harness-install'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import {
@@ -101,6 +103,7 @@ export function PendingSessionView({ pending }: { pending: PendingSession }) {
   } else if (error) {
     const fromHarness =
       !!status && (error.code === 'agent_unavailable' || harnessAtFault(status)) ? status : null
+    const useFound = fromHarness && foundBinaryAction(fromHarness, hostId)
     body = (
       <ColumnScroller>
         <div className="ks-thread__column mx-auto w-full px-8 pt-8">
@@ -117,7 +120,12 @@ export function PendingSessionView({ pending }: { pending: PendingSession }) {
               ) : missing ? (
                 <InstallCopyButton missing={missing} />
               ) : (
-                fromHarness && <HarnessPageButton status={fromHarness} hostId={hostId} />
+                fromHarness && (
+                  <>
+                    {useFound && <FixButton action={useFound} size="compact" />}
+                    <HarnessPageButton status={fromHarness} hostId={hostId} />
+                  </>
+                )
               )
             }
             report={{
@@ -149,7 +157,7 @@ export function PendingSessionView({ pending }: { pending: PendingSession }) {
   return (
     <div className="ks-session flex h-full min-h-0 flex-col">
       <TopBar cornered={usePane()?.cornered}>
-        <NoDrag className="min-w-0 gap-1.5">
+        <BarGroup className={cn('gap-1.5', BAR_TITLE)}>
           {error && (
             <Button
               variant="quiet"
@@ -169,8 +177,8 @@ export function PendingSessionView({ pending }: { pending: PendingSession }) {
             <AgentMark agent={pending.agentId} size={12} hostId={hostId} />
             {name}
           </span>
-        </NoDrag>
-        <span className="flex-1" />
+        </BarGroup>
+        <BarRoom />
         <HeaderTools projectPath={pending.projectPath} panel={panel} />
       </TopBar>
       <FloatingBoardStage

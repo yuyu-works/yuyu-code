@@ -167,7 +167,7 @@ export struct StackedAgentMarks {
   }
 }
 
-/** Rounded pill showing a dot and status label (Ready, Running, Needs sign-in, Off, etc.). */
+/** Rounded pill showing a status label on a tinted surface (Ready, Running, Needs sign-in, Off, etc.). */
 @Component
 export struct MarketStatusPill {
   @Prop label: string = '';
@@ -176,22 +176,14 @@ export struct MarketStatusPill {
   @Prop textSizeIndex: number = 2;
 
   build() {
-    Row({ space: 5 }) {
-      Column()
-        .width(6)
-        .height(6)
-        .borderRadius(3)
-        .backgroundColor(this.fgColor);
-      Text(this.label)
-        .fontSize(scaledFont(11.5, this.textSizeIndex))
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.fgColor)
-        .maxLines(1);
-    }
-    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-    .borderRadius(11)
-    .backgroundColor(this.bgColor)
-    .alignItems(VerticalAlign.Center);
+    Text(this.label)
+      .fontSize(scaledFont(11.5, this.textSizeIndex))
+      .fontWeight(FontWeight.Medium)
+      .fontColor(this.fgColor)
+      .maxLines(1)
+      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+      .borderRadius(11)
+      .backgroundColor(this.bgColor);
   }
 }
 

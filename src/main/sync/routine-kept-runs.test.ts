@@ -134,7 +134,9 @@ describe('the kept runs of a synced routine', () => {
     // It skips a routine with a number it does not know, and sends one with other fields back.
     expect(value).toHaveProperty('keptRunSessions', 200)
     expect(value).not.toHaveProperty('keepAllRunSessions')
-    expect(laterFields).toEqual({ keepAllRunSessions: true })
+    // The hold, which limits what a routine may do, goes along the same way. Null says that there is
+    // none, so a version that leaves it out is told apart from a user who took it back.
+    expect(laterFields).toEqual({ keepAllRunSessions: true, hold: null })
 
     await sync(a, b)
     for (const each of [a, b]) {
@@ -170,6 +172,7 @@ it('leaves the runs still needed here when the routine is deleted on another com
   const b = await host(gateway, 'dev-b', a, ['optional'], threads, {
     has: (sessionId) => present.has(sessionId) && !kept.has(sessionId),
     mustStay: async (sessionId) => sessionId === 'pinned',
+    settledRunHold: async () => null,
     delete: async (sessionId) => void present.delete(sessionId),
     keep: async (sessionId) => void kept.add(sessionId),
     flush: async () => saves,

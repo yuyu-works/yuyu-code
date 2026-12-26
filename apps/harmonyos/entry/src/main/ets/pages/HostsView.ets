@@ -57,9 +57,11 @@ import { FleetUpdateBanner, FleetUpdateSheet } from '../components/FleetUpdateSh
 import { HostMarkTile, platformDisplayName } from '../components/HostIcon';
 import { HostLoadLine } from '../components/HostLoadParts';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { DamagedPairingsCard } from '../components/DamagedPairingsCard';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { RemoteAccessPage } from './RemoteAccessPage';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { Scrim } from '../components/Scrim';
 
 interface HostRowStats {
   running: number;
@@ -955,24 +957,22 @@ export struct HostsView {
                 // Active failover / primary status banner
                 if (this.inspectedHost()!.connection !== 'offline') {
                   Row({ space: 8 }) {
-                    Column()
-                      .width(8)
-                      .height(8)
-                      .borderRadius(4)
-                      .backgroundColor(this.hostActiveRouteFor(this.inspectedHost()!).isFailover
-                        ? this.palette.warning
-                        : this.palette.online);
                     Text(this.hostActiveRouteFor(this.inspectedHost()!).isFailover
                       ? relayComboStrings(this.strings.language).routeFailoverBadge
                         .replace('%d', String(this.hostActiveRouteFor(this.inspectedHost()!).activeRank ?? 2))
                       : (this.inspectedHost()!.connection === 'direct'
                         ? relayComboStrings(this.strings.language).routeBadgeDirect
                         : relayComboStrings(this.strings.language).routePrimaryOnline))
-                      .fontSize(scaledFont(13, this.store.textSizeIndex))
+                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.hostActiveRouteFor(this.inspectedHost()!).isFailover
                         ? this.palette.warning
-                        : this.palette.success);
+                        : this.palette.success)
+                      .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
+                      .backgroundColor(this.hostActiveRouteFor(this.inspectedHost()!).isFailover
+                        ? this.palette.warningTint
+                        : this.palette.successTint)
+                      .borderRadius(999);
                     Blank();
                     if (this.inspectedHost()!.latencyMs !== null) {
                       Text(`${this.inspectedHost()!.latencyMs} ms`)
@@ -1378,13 +1378,9 @@ export struct HostsView {
   @Builder
   private RemoveConfirmDialog() {
     Stack() {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.scrim)
-        .onClick(() => {
+      Scrim({ tint: this.palette.scrim, onBack: () => {
           this.confirmRemoveId = '';
-        });
+        } });
 
       Column({ space: 10 }) {
         Text(this.strings.hostsRemoveConfirmTitle.replace('%s', this.confirmRemoveName))
@@ -1553,6 +1549,10 @@ export struct HostsView {
               .onClick(() => {
                 this.store.reopenPairingRequestSheet();
               });
+            }
+
+            if (this.store.hostsUnread || this.store.unreadableHostIds.length > 0) {
+              DamagedPairingsCard({ store: this.store, palette: this.palette, strings: this.strings });
             }
 
             // Host storage warning banner, if any
