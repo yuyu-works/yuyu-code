@@ -17,13 +17,17 @@ struct DotMatrix: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
+    loop(reduceMotion: reduceMotion)
+      .frame(width: size, height: size)
+      .accessibilityHidden(true)
+  }
+
+  func loop(reduceMotion: Bool) -> LoopDots {
     let loop = Self.loops[phase]!
-    LoopDots(
+    return LoopDots(
       dots: live ? loop.dots : Self.still, color: live ? tint : Palette.faint, period: loop.period,
       eased: loop.eased, moves: live && !reduceMotion
     )
-    .frame(width: size, height: size)
-    .accessibilityHidden(true)
   }
 
   private struct Loop {
