@@ -38,7 +38,7 @@ export interface PluginContract
   // servers go into settings.marketplace marked with the plugin, its workflows into the library.
   // The user's yes to a plan's recall is its id; to the plugins it needs, their plans' tokens.
   'plugins.install': {
-    params: { token: string; acceptRecall?: string; required?: string[] }
+    params: { token: string; acceptRecall?: string; required?: string[]; shown?: ShownPart[] }
     result: InstalledYuyuPlugin
   }
   'plugins.discard': { params: { token: string }; result: void }
