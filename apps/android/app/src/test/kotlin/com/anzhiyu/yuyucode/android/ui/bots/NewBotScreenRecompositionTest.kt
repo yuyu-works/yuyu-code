@@ -19,6 +19,7 @@ import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotHostTarget
 import com.anzhiyu.yuyucode.kit.model.Project
+import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -364,6 +365,43 @@ class NewBotScreenRecompositionTest {
         }
 
     @Test
+    fun handledOriginCardCannotCreateAnotherBot() = runTest {
+        val card = BotChangeEntry(
+            id = "card",
+            action = BotChangeEntry.Action.CREATE,
+            bot = BotChangeEntry.CardFields(),
+        )
+        suspend fun attempt(entries: List<ThreadEntry>): Int {
+            var creations = 0
+            val result = createAndOpenBot(
+                prefill = NewBotPrefill(changeSessionId = "session", changeRequestId = card.id, changeHostId = "origin"),
+                initialHostId = "initial",
+                homeId = "home",
+                originEntries = { host, session ->
+                    assertEquals("origin", host)
+                    assertEquals("session", session)
+                    entries
+                },
+                create = {
+                    creations++
+                    Result.success("bot")
+                },
+                launchAction = { block -> launch { block() } },
+                answer = {},
+                onCreated = { _, _ -> },
+            )
+            if (creations == 0) assertEquals(YuyuNewBotText.cardAlreadyHandled(), result.exceptionOrNull()?.message)
+            return creations
+        }
+
+        assertEquals(0, attempt(listOf(ThreadEntry.BotChange(card.copy(outcome = BotChangeEntry.Outcome.Done("other"))))))
+        assertEquals(0, attempt(listOf(ThreadEntry.BotChange(card.copy(outcome = BotChangeEntry.Outcome.Declined)))))
+        assertEquals(0, attempt(listOf(ThreadEntry.BotChange(card.copy(id = "different")))))
+        assertEquals(0, attempt(emptyList()))
+        assertEquals(1, attempt(listOf(ThreadEntry.BotChange(card))))
+    }
+
+    @Test
     fun openCreatedBotWhileCardReplyIsPending() = runTest {
         val reply = CompletableDeferred<Unit>()
         val events = mutableListOf<String>()
@@ -372,6 +410,7 @@ class NewBotScreenRecompositionTest {
                 prefill = NewBotPrefill(changeSessionId = "session", changeRequestId = "card"),
                 initialHostId = "origin",
                 homeId = "home",
+                originEntries = { _, _ -> null },
                 create = {
                     events += "create"
                     Result.success("bot")

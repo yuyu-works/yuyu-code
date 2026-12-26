@@ -32,6 +32,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
@@ -79,27 +81,51 @@ import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotLimits
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
+import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
+import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.menuAgents
+
+private fun isOriginCardStillOpen(entries: List<ThreadEntry>, entryId: String): Boolean =
+    entries.any {
+        it is ThreadEntry.BotChange && it.id == entryId &&
+            it.entry.action == BotChangeEntry.Action.CREATE && it.entry.outcome == null
+    }
 
 internal suspend fun createAndOpenBot(
     prefill: NewBotPrefill?,
     initialHostId: String?,
     homeId: String,
+    originEntries: suspend (String, String) -> List<ThreadEntry>?,
     create: suspend () -> Result<String>,
     launchAction: (suspend () -> Unit) -> Job,
     answer: suspend (BotChangeOriginAnswer) -> Unit,
     onCreated: (String, String) -> Unit,
-): Result<String> = create().onSuccess { id ->
-    val origin = resolveBotChangeOriginAnswer(prefill, initialHostId, homeId, id)
-    onCreated(homeId, id)
-    if (origin != null) {
-        launchAction {
-            try {
-                answer(origin)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // The Bot already exists. A lost reply must never invite another creation.
+): Result<String> {
+    val originId = resolveBotChangeAnswerHostId(prefill, initialHostId)
+    if (originId != null && prefill != null) {
+        val entries = try {
+            originEntries(originId, requireNotNull(prefill.changeSessionId))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return Result.failure(IllegalStateException(YuyuNewBotText.cannotCheckCard()))
+        }
+        if (entries != null && !isOriginCardStillOpen(entries, requireNotNull(prefill.changeRequestId))) {
+            return Result.failure(IllegalStateException(YuyuNewBotText.cardAlreadyHandled()))
+        }
+    }
+    return create().onSuccess { id ->
+        val origin = resolveBotChangeOriginAnswer(prefill, initialHostId, homeId, id)
+        onCreated(homeId, id)
+        if (origin != null) {
+            launchAction {
+                try {
+                    answer(origin)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // The Bot already exists. A lost reply must never invite another creation.
+                }
             }
         }
     }
@@ -165,6 +191,7 @@ fun NewBotScreen(
         },
     )
     val selectedHostId = homeSelection.selectedHostId
+    val latestHomeId by rememberUpdatedState(selectedHostId)
     val accessState = rememberNewBotFullAccessState(
         prefillKey = prefill,
         currentHostId = selectedHostId,
@@ -784,12 +811,6 @@ fun NewBotScreen(
                     }
                 }
             }
-
-            if (!error.isNullOrBlank()) {
-                item(key = "newbot_err") {
-                    Text(text = error!!, style = YuyuType.facts, color = colors.dangerStrong)
-                }
-            }
         }
 
         // Bottom Create CTA
@@ -800,7 +821,8 @@ fun NewBotScreen(
             color = colors.card,
             border = BorderStroke(0.5.dp, colors.line),
         ) {
-            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                error?.let { Text(text = it, style = YuyuType.facts, color = colors.dangerStrong) }
                 YuyuButton(
                     text = if (creating) YuyuStrings.t("Creating…") else YuyuStrings.t("Create Bot"),
                     style = YuyuButtonStyle.Primary,
@@ -836,7 +858,23 @@ fun NewBotScreen(
                                 prefill = prefill,
                                 initialHostId = initialHostId,
                                 homeId = h.id,
-                                create = { h.createBot(draft).map { it.id } },
+                                originEntries = { hostId, sessionId ->
+                                    val source = app.hostById(hostId)
+                                    if (source?.isOnline == true) {
+                                        // The session stops watching patches when the form covers it.
+                                        val open = withTimeoutOrNull(5_000) { source.client.requests(sessionId) }
+                                        checkNotNull(open).entries.map { ThreadEntry.fromJson(it) }
+                                    } else {
+                                        source?.loadedThread(sessionId)?.entries
+                                    }
+                                },
+                                create = {
+                                    if (latestHomeId == h.id && app.hostById(h.id) === h && h.isOnline) {
+                                        h.createBot(draft).map { it.id }
+                                    } else {
+                                        Result.failure(IllegalStateException(YuyuStrings.t("Failed to create Bot")))
+                                    }
+                                },
                                 launchAction = app::launchPersistentAction,
                                 answer = { origin ->
                                     app.hostById(origin.hostId)?.client?.answerBotChange(

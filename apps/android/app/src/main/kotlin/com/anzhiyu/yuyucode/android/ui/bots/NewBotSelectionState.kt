@@ -27,6 +27,12 @@ internal fun formatNewBotHomeLabel(hostName: String?, hostId: String): String =
     visibleRequestSingleLine(hostName?.takeIf { it.isNotBlank() } ?: hostId)
 
 internal object YuyuNewBotText {
+    fun cardAlreadyHandled(): String =
+        if (YuyuStrings.isChinese()) "这张卡已经处理过了。" else "This card was already handled."
+
+    fun cannotCheckCard(): String =
+        if (YuyuStrings.isChinese()) "无法确认这张卡是否仍在等待处理，请重试。" else "Could not check if this card is still open. Try again."
+
     fun homeComputerSwitched(fromName: String, toName: String): String {
         val safeFrom = visibleRequestSingleLine(fromName)
         val safeTo = visibleRequestSingleLine(toName)

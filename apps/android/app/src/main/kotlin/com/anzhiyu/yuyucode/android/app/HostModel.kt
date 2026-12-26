@@ -3655,6 +3655,8 @@ class HostModel(
         }
     }
 
+    internal fun loadedThread(sessionId: String): ThreadState? = sessionModels[sessionId]?.state?.value?.thread
+
     fun readCachedThread(sessionId: String): CachedThread? = deviceCache?.thread(sessionId, id)
 
     fun readDraft(sessionId: String): SessionDraft? = drafts?.read(id, sessionId)
