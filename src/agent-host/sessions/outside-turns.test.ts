@@ -288,6 +288,7 @@ async function setup(
     >
     workingSubagents(live: unknown): { child: { id: string } }[]
     refreshRelease(live: unknown): void
+    resolveAttachments(live: unknown, content: unknown): Promise<unknown>
     detachStale(live: unknown): Promise<void>
   }
   /** A subagent of the agent's that works from now on; ends once the answer is called. */
@@ -1091,6 +1092,35 @@ describe('a stricter mode the agent stays out of', () => {
     const { itemId } = await h.hear('Then deploy it', 'act')
     await h.sessions.steer(CHAT, itemId!)
     expect(h.agent.steered).toEqual([])
+  })
+
+  it.each([
+    ['stays out of it', [ASK], []],
+    ['takes it by then', [], [ASK]],
+  ])('comes before a message that is about to go out, as the agent %s', async (_how, then, ran) => {
+    let member: BotGrantLevel = 'full'
+    const h = await setup(ASK, { botModeChosen: undefined }, EVERY_MODE, () => member)
+    const files = vi.spyOn(h.inside, 'resolveAttachments')
+    let read!: () => void
+    files.mockImplementationOnce(async (_live, content) => {
+      await new Promise<void>((resolve) => (read = resolve))
+      return { wire: content, shown: content, written: content, ids: [] }
+    })
+    await h.hear('Ship it', 'act')
+    await vi.waitFor(() => expect(files).toHaveBeenCalled())
+    expect(h.agent.mode).toBe(FULL)
+    h.agent.refuses = [ASK]
+    member = 'read'
+    await h.sessions.capBotChat(CHAT)
+    h.agent.refuses = then
+    read()
+    await vi.waitFor(() =>
+      expect(h.agent.prompts.length || h.sessions.summary(CHAT).error).toBeTruthy(),
+    )
+    await settled()
+    expect(h.agent.prompts.map(({ mode }) => mode)).toEqual(ran)
+    // It did not go on, so nothing says that it does.
+    expect(await noticesOf(h)).not.toContain('notice.levelAfterTurn.title')
   })
 
   it('takes no message of the turn again', async () => {

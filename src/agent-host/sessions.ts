@@ -33131,13 +33131,16 @@ export class SessionManager {
           await live.originSaved
           if (cancelledBeforePrompt()) return
         }
+        // What was to go ahead of a message that does not go out goes ahead of the next one.
+        const keepAhead = (): void => {
+          if (carry && carried !== resolved.wire) live.record.carry = carry
+          if (ahead) delete live.record.memorySentTo
+        }
         const leaveIfWidened = (): boolean => {
           if (attempt !== 0 || !turn.openedWith || !this.waitsForUser(live, turn.openedWith)) {
             return false
           }
-          // What was to go ahead of it goes ahead of the next one.
-          if (carry && carried !== resolved.wire) live.record.carry = carry
-          if (ahead) delete live.record.memorySentTo
+          keepAhead()
           this.leaveTurnToUser(live, turn, turn.openedWith)
           return true
         }
@@ -33150,6 +33153,21 @@ export class SessionManager {
             await this.runningTurns.kept()
             return
           }
+        }
+        // The owner may have its sender do less since the agent was put at its level.
+        if (live.outsideTurn) {
+          const unheld = await this.outsideTurns.apply(live)
+          if (cancelledBeforePrompt()) return
+          if (unheld) {
+            keepAhead()
+            this.failTurn(live, turn, unheld)
+            return
+          }
+          if (leaveIfWidened()) {
+            await this.runningTurns.kept()
+            return
+          }
+          connection = live.connection ?? connection
         }
         const runtimeConnection = this.deps.agents.runtime(expectedAgentId)?.connection
         if (
