@@ -543,8 +543,9 @@ export function bridgeRemoteDesktopDataLane(
         } else if (msg.type === 'lane.limits') {
           limits(msg.bitrateBps, msg.fps)
         } else if (msg.type === 'lane.data' && msg.data instanceof Uint8Array) {
-          if (ended || (channel === REMOTE_DESKTOP_VIDEO_CHANNEL && leaving.signal.aborted)) return
+          if (channel === REMOTE_DESKTOP_VIDEO_CHANNEL && leaving.signal.aborted) return
           if (media) {
+            if (ended) return
             const wasMedia = media.onMedia
             if (!media.video(msg.data)) {
               endHere({ code: 'invalid_params', message: 'Malformed video' })
