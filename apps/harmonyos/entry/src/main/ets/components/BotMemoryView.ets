@@ -49,6 +49,7 @@ import { botV2Strings, relativeTimeText } from '../theme/BotV2Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { scaledFont } from '../theme/Typography';
 import { botStrings } from '../theme/BotStrings';
+import { botMemoryStrings } from '../yuyu/YuyuBotMemoryStrings';
 import { ExpandableCode } from './PermissionTargetBox';
 import { BotDetailEmptyStage, copyPlainText } from './BotV2Parts';
 import { YuyuIcon } from './YuyuIcon';
@@ -1010,7 +1011,7 @@ export struct BotMemoryView {
                 .width('100%');
 
                 if ((prop.action === 'update' || prop.action === 'forget') && (prop.targetTitle ?? '').trim().length > 0) {
-                  Text((prop.action === 'update' ? botV2Strings(this.lang).updateTarget : botV2Strings(this.lang).forgetTarget)
+                  Text((prop.action === 'update' ? botMemoryStrings(this.lang).updateTarget : botMemoryStrings(this.lang).forgetTarget)
                     .split('{title}').join(visibleText(prop.targetTitle ?? '')))
                     .fontSize(scaledFont(13, this.store.textSizeIndex))
                     .fontColor(this.palette.ink)

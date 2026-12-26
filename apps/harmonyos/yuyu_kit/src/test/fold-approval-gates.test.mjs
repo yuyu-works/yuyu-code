@@ -92,6 +92,7 @@ for (const path of [
   'theme/SshSessionStrings.ets',
   'theme/WorktreeStrings.ets',
   'yuyu/YuyuBotDiscard.ets',
+  'yuyu/YuyuBotMemoryStrings.ets',
   'yuyu/YuyuOverviewNoteStrings.ets',
   'state/WorktreeQuestions.ets',
   'components/ReviewItemTitle.ets',
