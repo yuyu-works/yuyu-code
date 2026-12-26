@@ -130,6 +130,7 @@ test('AppStore wires pendingDiscovery on connect, live events, PairGroup batchin
 
   const Store = new Function(
     ...Object.keys(kit),
+    'securityLock',
     'HostCallError',
     'HostSessions',
     'normalizeLoadedDraft',
@@ -146,6 +147,7 @@ test('AppStore wires pendingDiscovery on connect, live events, PairGroup batchin
     source + '\nreturn AppStore;',
   )(
     ...Object.values(kit),
+    { isLocked: false },
     HostCallError,
     HostSessions,
     normalizeLoadedDraft,

@@ -5,7 +5,6 @@ import { setImmediate } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { controls, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { fullAccessVerifyPrompt } from '../main/ets/yuyu/YuyuNewBotText.ts';
-import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import {
   cancelModeSwitchText,
@@ -1009,19 +1008,23 @@ for (const kind of ['mode', 'permission', 'bot_change', 'bot_target_access']) {
   });
 }
 
-function appWithTrackedRequests() {
+async function appWithTrackedRequests() {
+  const securityLock = { isLocked: false };
   const { store, calls } = openApp(new Map(), {
+    securityLock, shownHostName: (host) => host.name,
     swarmFullSnapshotOf: () => undefined,
     swarmBadgeSummaryOf: () => undefined,
     swarmMemberInfoOf: () => undefined,
   });
-  const client = new HostSessions('h1', 'Computer', async (raw) => {
-    calls.push(JSON.parse(raw).method);
-    throw new Error('offline');
-  }, () => {});
-  store.clients.set('h1', client);
-  store.connections.get('h1').setDesktopLocked = () => {};
-  return { store, client, calls };
+  store.savedHosts.set('h1', store.hosts[0]);
+  store.connections.clear();
+  store.newLink = () => ({
+    carriesBytes: true, setDesktopLocked() {}, async connect() {},
+    async send(raw) { calls.push(JSON.parse(raw).method); throw new Error('offline'); },
+  });
+  await store.reconnect('h1');
+  const client = store.clients.get('h1');
+  return { store, client, calls, securityLock };
 }
 
 for (const [index, act] of [
@@ -1030,7 +1033,7 @@ for (const [index, act] of [
   (store) => store.approveWorkflow('h1', 'flow', 'v1'),
 ].entries()) {
   test(`The lock screen covers every page (${index + 20})`, async () => {
-    const app = appWithTrackedRequests();
+    const app = await appWithTrackedRequests();
     await act(app.store).catch(() => {});
     assert.equal(app.calls.length, 1);
     app.calls.length = 0;
@@ -1059,7 +1062,7 @@ test('The lock screen covers every page (23)', () => {
 });
 
 test('The lock screen covers every page (27)', async () => {
-  const { store, client, calls } = appWithTrackedRequests();
+  const { store, client, calls } = await appWithTrackedRequests();
   const prepared = client.wire.respond('s', 'p', 'one');
   store.setDesktopLocked(true);
   await assert.rejects(client.call(prepared));
@@ -1071,11 +1074,19 @@ test('The lock screen covers every page (27)', async () => {
 });
 
 test('The lock screen covers every page (34)', async () => {
-  const { store, client, calls } = appWithTrackedRequests();
+  const { store, client, calls } = await appWithTrackedRequests();
   store.setDesktopLocked(true);
   for (const method of ['host.submitReport', 'diagnostics.clearVerbose', 'bots.channelOwnerUnbind',
     'artifacts.consent', 'remote.answerDiscovery', 'bots.channelGroupRemove', 'files.delete']) {
     await assert.rejects(client.call(client.wire.request(method, null)));
   }
+  assert.deepEqual(calls, []);
+});
+
+test('The lock screen covers every page (36)', async () => {
+  const { client, securityLock, calls } = await appWithTrackedRequests();
+  const prepared = client.wire.respond('s', 'p', 'one');
+  securityLock.isLocked = true;
+  await assert.rejects(client.call(prepared));
   assert.deepEqual(calls, []);
 });

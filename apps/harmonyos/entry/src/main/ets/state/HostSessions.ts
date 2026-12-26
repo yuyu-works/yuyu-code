@@ -56,7 +56,7 @@ function saysSomething(update: LiveSessionUpdate): boolean {
  * of the kinds to pass on here, so a new event cannot be read and then lost.
  */
 export class HostSessions {
-  appLocked: boolean = false;
+  isAppLocked: () => boolean = (): boolean => false;
   readonly wire: LiveSessions;
   private calls = new Map<number, PendingCall>();
   private frame: ReturnType<typeof setTimeout> | undefined;
@@ -199,7 +199,7 @@ export class HostSessions {
           request.method === 'sessions.open' ? 120000 : 60000);
       }
       this.calls.set(request.id, call);
-      if (this.appLocked && needsUnlockedApp(request.method)) {
+      if (this.isAppLocked() && needsUnlockedApp(request.method)) {
         this.fail(request.id, new Error(yuyuSecurityText(shownLanguage()).unlockFirst));
         return;
       }

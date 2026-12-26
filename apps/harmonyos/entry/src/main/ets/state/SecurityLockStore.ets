@@ -125,6 +125,10 @@ class SecurityLockStore {
     this.lockWindow?.update(this.locked, this.config.enabled && this.inactive);
   }
 
+  get isLocked(): boolean {
+    return this.locked;
+  }
+
   snapshot(): SecurityLockSnapshot {
     return {
       loaded: this.loaded,
