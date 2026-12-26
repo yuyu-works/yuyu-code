@@ -669,7 +669,11 @@ export struct HostGeneralSettingsPage {
                   .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
                   .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
-                  .onChange((v: string): void => { this.shellEdited = true; this.shellPathDraft = v; });
+                  .onChange((v: string): void => {
+                    if (v === this.shellPathDraft) return;
+                    this.shellEdited = true;
+                    this.shellPathDraft = v;
+                  });
               }.alignItems(HorizontalAlign.Start).width('100%');
 
               Column({ space: 4 }) {
@@ -679,7 +683,11 @@ export struct HostGeneralSettingsPage {
                   .height(40).borderRadius(10).backgroundColor(this.palette.subtle)
                   .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
-                  .onChange((v: string): void => { this.worktreeEdited = true; this.worktreeDirDraft = v; });
+                  .onChange((v: string): void => {
+                    if (v === this.worktreeDirDraft) return;
+                    this.worktreeEdited = true;
+                    this.worktreeDirDraft = v;
+                  });
               }.alignItems(HorizontalAlign.Start).width('100%');
 
               Button(this.saving ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).save)

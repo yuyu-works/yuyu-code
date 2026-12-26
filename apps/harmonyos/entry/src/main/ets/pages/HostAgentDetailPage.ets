@@ -697,6 +697,7 @@ export struct HostAgentDetailPage {
                       .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink)
                       .enabled(this.online() && !this.busy)
                       .onChange((v: string): void => {
+                        if (v === this.binaryDraft) return;
                         this.binaryTouched = true;
                         this.binaryDraft = v;
                       });

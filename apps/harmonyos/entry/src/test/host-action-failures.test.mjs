@@ -494,6 +494,28 @@ test('asking each time clears the default agent explicitly and other changes omi
   assert.deepEqual(sent, [{ patch: { general: { promptSuggestions: true } } }]);
 });
 
+for (const [index, draft, edited, refreshed] of [
+  [0, 'shellPathDraft', 'shellEdited', '/bin/sh'],
+  [1, 'worktreeDirDraft', 'worktreeEdited', '/new'],
+]) {
+  test(`a ${draft} refill does not count as an edit until the user changes it`, async () => {
+    const { page, settings } = await computerSettings();
+    const change = all(page, 'TextInput')[index].onChange[0];
+    change(page[draft]);
+    assert.equal(page[edited], false);
+    settings.terminal.shellPath = '/bin/sh';
+    settings.git.worktreeRoot = '/new';
+    await page.load(false);
+    assert.equal(page[draft], refreshed);
+    assert.equal(page.canSavePaths(), false);
+    change('/edited');
+    assert.equal(page[edited], true);
+    await page.load(false);
+    assert.equal(page[draft], '/edited');
+    assert.equal(page.canSavePaths(), true);
+  });
+}
+
 test('computer paths read the host fields, save only edits and clear with null', async () => {
   const { page, sent, settings } = await computerSettings();
   assert.deepEqual([page.shellPathDraft, page.worktreeDirDraft], ['/bin/zsh', '/trees']);
