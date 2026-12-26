@@ -91,6 +91,7 @@ import type {
 } from './remote/discovery'
 import type {
   AddConfirmation,
+  DeviceKeyPrompt,
   AddDecision,
   ReapprovalDecision,
   HostPairingState,
@@ -1169,6 +1170,14 @@ export interface IpcInvokeContract
   'config-sync:reset-cloud-vault': { args: []; result: ConfigSyncState }
   'config-sync:leave-pending-reset': { args: [pendingResetId: string]; result: ConfigSyncState }
   'hosts:status': { args: []; result: HostsStatus }
+  'hosts:retry-device-key': {
+    args: [prepareReset: boolean]
+    result: 'recovered' | 'failed' | DeviceKeyPrompt
+  }
+  'hosts:answer-device-key-reset': {
+    args: [answer: AddDecision]
+    result: 'recovered' | 'reset' | 'failed' | 'cancelled'
+  }
   'session-pages:list': { args: [hostId: string]; result: KeptPageInfo[] }
   'session-pages:read': { args: [hostId: string, sessionId: string]; result: string | null }
   'session-pages:save': { args: [hostId: string, page: PageToKeep]; result: boolean }
@@ -2051,6 +2060,10 @@ export interface YuyuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPa
   /** Other hosts this computer connects to as a device. */
   hosts: {
     status(): Promise<HostsStatus>
+    retryDeviceKey?(prepareReset: boolean): Promise<IpcInvokeResult<'hosts:retry-device-key'>>
+    answerDeviceKeyReset?(
+      answer: AddDecision,
+    ): Promise<IpcInvokeResult<'hosts:answer-device-key-reset'>>
     /**
      * Pairs with the host of a pasted link, unless it is no link or this computer's own. When
      * `hostId` is given, rejects links belonging to any other host.

@@ -218,6 +218,7 @@ import {
 import { parseScreenHandover, screenHostId } from '@shared/screen-window'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
 import type { ScreenWindows } from './remote-desktop/screen-windows'
+import { DeviceKeyApprovals } from './device-key-approval'
 import type { HostPairingListener, RemoteHost } from './remote-host'
 import { listenChoices } from '../remote-host/addresses'
 import type { RemoteOffers } from './remote-offer'
@@ -1716,7 +1717,7 @@ export function registerIpcHandlers({
   )
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())
-  const profileOwner = ({ event, window, deferred }: Caller) => {
+  const localOwner = ({ event, window, deferred }: Caller, message: string) => {
     const active = () =>
       !deferred &&
       !!window &&
@@ -1725,9 +1726,10 @@ export function registerIpcHandlers({
       !hasPendingFrame(event.sender) &&
       isTrusted(event) &&
       canReloadWindow(event)
-    if (!active()) throw new Error('Profiles unavailable')
+    if (!active()) throw new Error(message)
     return active
   }
+  const profileOwner = (caller: Caller) => localOwner(caller, 'Profiles unavailable')
   handle('plugin-profiles:acknowledge', 2, (caller, id, opened) => {
     if (typeof id !== 'string' || typeof opened !== 'boolean') throw new Error('Invalid response')
     profileOwner(caller)
@@ -2647,6 +2649,18 @@ export function registerIpcHandlers({
   if (configSync) registerConfigSyncIpc(handle, configSync)
 
   handle('hosts:status', 0, () => hostsStatus())
+  const keyApprovals = new DeviceKeyApprovals(
+    remoteHost,
+    () => settings.dataPath,
+    () => account.signedIn()?.id ?? null,
+  )
+  handle('hosts:retry-device-key', 1, (caller, prepare) =>
+    keyApprovals.retry(caller.event.sender, localOwner(caller, 'Recovery unavailable'), prepare),
+  )
+  handle('hosts:answer-device-key-reset', 1, (caller, answer) => {
+    localOwner(caller, 'Recovery unavailable')
+    return keyApprovals.answer(caller.event.sender, answer)
+  })
   handle('session-pages:list', 1, (_, hostId) => sessionPages.list(pageHostId(hostId)))
   handle('session-pages:read', 2, (_, hostId, sessionId) =>
     sessionPages.read(pageHostId(hostId), pageSessionId(sessionId)),

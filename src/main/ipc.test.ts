@@ -1,8 +1,9 @@
 import { EventEmitter } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AccountApi, isDaemonRequestId } from '@shared/account-api'
+import { DeviceKeyDecryptionError } from './remote-identity'
 import { grantDaemon } from './account/daemon-grant'
 import { rememberRedemption, takeDaemonRetry, type DaemonRetry } from './daemon-retry'
 import { pairingLink } from '@shared/remote/pairing'
@@ -1737,6 +1738,91 @@ describe('chooseProgramDialogOptions (#7495)', () => {
       })
       expect(opts.filters).toBeUndefined()
       expect(opts.properties).toEqual(['openFile', 'dontAddToRecent'])
+    }
+  })
+})
+
+describe('outbound device key recovery', () => {
+  it('requires the current local window and consumes only its own approval once', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'key-confirm-'))
+    try {
+      const contents = new FakeContents()
+      const other = new FakeContents()
+      let focused = true
+      for (const page of [contents, other]) {
+        watch(page)
+        windows.set(page, { webContents: page, isDestroyed: () => false, isFocused: () => focused })
+      }
+      let account = 'alice'
+      let writes = 0
+      const recoverDeviceKey = vi.fn(
+        async (active: () => boolean, approved?: DeviceKeyDecryptionError) => {
+          if (!active()) return 'failed'
+          if (!approved) return new DeviceKeyDecryptionError('sealed')
+          writes++
+          return 'reset'
+        },
+      )
+      registerIpcHandlers({
+        account: { signedIn: () => ({ id: account }) },
+        settings: { dataPath: dir },
+        remoteHost: { recoverDeviceKey },
+      } as unknown as Parameters<typeof registerIpcHandlers>[0])
+      const retry = ipcHandlers.get('hosts:retry-device-key')!
+      const answer = ipcHandlers.get('hosts:answer-device-key-reset')!
+      const event = eventFrom(contents)
+      const prepare = async () =>
+        (await retry(event, true)) as { approvalId: string; names: string[]; incomplete: boolean }
+      const decide = (approvalId: string, approve: boolean, page = contents) =>
+        answer(eventFrom(page), { approvalId, approve })
+      await expect(retry({ ...event, senderFrame: null }, true)).rejects.toThrow('untrusted')
+      focused = false
+      await expect(retry(event, true)).rejects.toThrow()
+      focused = true
+      expect(recoverDeviceKey).not.toHaveBeenCalled()
+      await mkdir(join(dir, 'remote'))
+      const path = join(dir, 'remote', 'hosts.json')
+      await writeFile(path, '{')
+      const first = await prepare()
+      expect(first.incomplete).toBe(true)
+      await decide(first.approvalId, false)
+      await decide(first.approvalId, true)
+      const host = {
+        id: 'a'.repeat(32),
+        publicKey: Buffer.alloc(32).toString('base64'),
+        name: 'Office',
+        platform: 'linux',
+        version: '1',
+        deviceName: 'Test',
+        addresses: [],
+        addedAt: 1,
+        lastOnlineAt: null,
+      }
+      await writeFile(
+        path,
+        JSON.stringify({
+          version: 1,
+          hosts: [
+            { ...host, account: 'alice' },
+            { ...host, name: 'Private', account: 'bob' },
+            { ...host, name: 'Hidden', otherAccount: 'alice' },
+            {},
+          ],
+        }),
+      )
+      const next = await prepare()
+      expect(next.names).toEqual(['Office'])
+      expect(next.incomplete).toBe(true)
+      await decide(next.approvalId, true, other)
+      account = 'bob'
+      await decide(next.approvalId, true)
+      account = 'alice'
+      const last = await prepare()
+      expect(writes).toBe(0)
+      await Promise.all([decide(last.approvalId, true), decide(last.approvalId, true)])
+      expect(writes).toBe(1)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
     }
   })
 })

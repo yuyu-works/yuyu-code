@@ -644,6 +644,13 @@ export type SshStep =
   /** The encrypted channel, through SSH to the daemon. */
   | { step: 'opening' }
 
+export interface DeviceKeyPrompt {
+  approvalId: string
+  expiresAt: number
+  names: string[]
+  incomplete: boolean
+}
+
 export interface AddConfirmation {
   approvalId: string
   expiresAt: number
