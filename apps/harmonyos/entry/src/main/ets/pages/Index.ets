@@ -205,6 +205,8 @@ import { HostReportPage } from './HostReportPage';
 import { HostSharingSettingsPage } from './HostSharingSettingsPage';
 import { HostUpdatesPage } from './HostUpdatesPage';
 import { HostArtifactsPermissionsPage } from './HostArtifactsPermissionsPage';
+import { HostDevicesPage } from './HostDevicesPage';
+import { SurfacesPage } from './SurfacesPage';
 import { HostDevicesSettingsPage } from './HostDevicesSettingsPage';
 import { SurfacesPage } from './SurfacesPage';
 import { HostManageDestination, HostViewPage } from './HostViewPage';
@@ -303,6 +305,8 @@ type NavRouteKind =
   | 'host_plugins'
   | 'host_notifications'
   | 'host_artifacts_permissions'
+  | 'host_device_list'
+  | 'host_device_session'
   | 'host_devices'
   | 'host_providers'
   | 'host_ssh'
@@ -330,6 +334,7 @@ interface NavRoute {
   artifactBotId?: string;
   artifactInitialPlace?: string;
   artifactOpenLatest?: boolean;
+  deviceId?: string;
   sessionId?: string;
   entryId?: string;
   botId?: string;
@@ -1337,6 +1342,7 @@ struct Index {
     else if (dest === 'plugins') kind = 'host_plugins';
     else if (dest === 'notifications') kind = 'host_notifications';
     else if (dest === 'artifactsPermissions') kind = 'host_artifacts_permissions';
+    else if (dest === 'devices') kind = 'host_device_list';
     else if (dest === 'mobileDevices') kind = 'host_devices';
     else if (dest === 'providers') kind = 'host_providers';
     else if (dest === 'ssh') kind = 'host_ssh';
@@ -2924,6 +2930,34 @@ struct Index {
         palette: this.palette(),
         language: this.strings().language,
         onBack: (): void => { this.popRoute(); },
+      });
+    } else if (route.kind === 'host_device_list') {
+      HostDevicesPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        palette: this.palette(),
+        language: this.strings().language,
+        onBack: (): void => { this.popRoute(); },
+        onOpen: (sessionId: string, deviceId: string): void => {
+          const session = this.store.findSession(sessionId);
+          if (session && session.hostId === route.hostId) {
+            this.pushRoute({ id: this.nextRouteId(), kind: 'host_device_session',
+              hostId: session.hostId, sessionId, deviceId, projectPath: session.projectPath });
+          }
+        },
+      });
+    } else if (route.kind === 'host_device_session') {
+      SurfacesPage({
+        store: this.store,
+        hostId: route.hostId ?? '',
+        sessionId: route.sessionId ?? '',
+        projectPath: route.projectPath ?? '',
+        initialFocus: 'device',
+        initialDeviceId: route.deviceId ?? '',
+        palette: this.palette(),
+        language: this.strings().language,
+        isDark: this.isDark(),
+        onClose: (): void => { this.popRoute(); },
       });
     } else if (route.kind === 'host_devices') {
       HostDevicesSettingsPage({

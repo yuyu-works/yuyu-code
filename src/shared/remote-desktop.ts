@@ -795,6 +795,21 @@ export interface RemoteDesktopBinaryViewerHandle {
   close(): void
 }
 
+/** A local system shortcut that macOS would otherwise handle before the page sees it. */
+export type SystemKeyEvent =
+  | { type: 'ready' | 'accessibility' | 'stopped' }
+  | (RemoteDesktopModifierFlagsLike & {
+      type: 'key'
+      action: 'down' | 'up'
+      code: string
+      repeat: boolean
+    })
+
+export interface SystemKeys {
+  capture(listener: (event: SystemKeyEvent) => void): () => void
+  openAccessibility(): Promise<void>
+}
+
 /** Renderer bridge exposed as `window.kettu.remoteDesktop`. */
 export interface RemoteDesktopApi {
   request<M extends RemoteDesktopMethod>(
@@ -813,6 +828,7 @@ export interface RemoteDesktopApi {
   ): RemoteDesktopBinaryViewerHandle
   /** This device's clipboard, which a page in a browser may not read by itself. */
   clipboard?: RemoteDesktopOwnClipboard
+  systemKeys?: SystemKeys
 }
 
 const textEncoder = new TextEncoder()

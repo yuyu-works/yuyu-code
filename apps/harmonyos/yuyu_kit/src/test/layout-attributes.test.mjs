@@ -1,6 +1,7 @@
 // ArkUI attributes that compile and do nothing, or not what they seem to, found on screen (#408).
 
 import test from 'node:test';
+import { devicePreviewText } from '../../../entry/src/main/ets/yuyu/YuyuDeviceText.ts';
 import { terminalPageText } from '../../../entry/src/main/ets/yuyu/YuyuProjectToolsText.ts';
 import { hostFilesCopy } from '../../../entry/src/main/ets/yuyu/YuyuHostFilesText.ts';
 import assert from 'node:assert/strict';
@@ -100,7 +101,7 @@ test('HostViewPage icon picker sheet uses two-way binding and clears iconPickerP
   let pickerProps = null;
   const parts = {
     ...kit,
-    hostFilesCopy, terminalPageText, yuyuUiCopy,
+    devicePreviewText, hostFilesCopy, terminalPageText, yuyuUiCopy,
     $r: (k) => k,
     MONO_FONT_FAMILY: 'mono',
     BOTTOM_INSET_KEY: 'bottom',

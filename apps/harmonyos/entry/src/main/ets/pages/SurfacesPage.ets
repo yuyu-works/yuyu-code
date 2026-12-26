@@ -29,7 +29,7 @@ import { AuthAttemptOutcome, hasNoDeviceAuth } from '../state/SecurityLockModel'
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot, securityLock } from '../state/SecurityLockStore';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { HostWireEvent } from '../state/LiveSessions';
-import { parseMobileDeviceWireEvent } from '../state/MobileDeviceProtocol';
+import { deviceOpenMatches, parseMobileDeviceWireEvent } from '../state/MobileDeviceProtocol';
 import {
   buildTerminalsRevokeAccessParams,
   parseTerminalWireEvent,
@@ -37,6 +37,7 @@ import {
 } from '../state/TerminalProtocol';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
+import { devicePreviewText } from '../yuyu/YuyuDeviceText';
 import { terminalDevicesCopy } from '../theme/TerminalDevicesStrings';
 import type { TerminalDevicesCopy } from '../theme/TerminalDevicesStrings';
 import { MONO_FONT_FAMILY } from '../theme/Typography';
@@ -70,7 +71,8 @@ function rawIdFromFullSession(fullSessionId: string): string {
 export struct SurfacesPage {
   @ObjectLink store: AppStore;
   @Prop @Watch('onHostChanged') hostId: string = '';
-  @Prop sessionId: string = '';
+  @Prop @Watch('onHostChanged') sessionId: string = '';
+  @Prop initialDeviceId: string = '';
   @Prop @Watch('onHostChanged') projectPath: string = '';
   @Prop terminalOnly: boolean = false;
   @StorageProp(HOST_FOREGROUND_KEY) @Watch('syncTerminalLock') foreground: boolean = true;
@@ -98,6 +100,9 @@ export struct SurfacesPage {
   @State private killConfirmTerminalId: string = '';
   @State private killConfirmOpen: boolean = false;
   @State @Watch('syncDeviceListWatch') private addSheetOpen: boolean = false;
+  private deviceRevision: number = 0;
+  private pageGeneration: number = 0;
+  private changingTarget: boolean = false;
   private deviceListWatchToken: string = '';
   private watchedHostId: string = '';
   private isOnScreen: boolean = false;
@@ -122,6 +127,7 @@ export struct SurfacesPage {
     surfacesDeviceWatchSeq += 1;
     this.deviceListWatchToken = `surfaces-device-list-${surfacesDeviceWatchSeq}`;
     this.isOnScreen = true;
+    this.changingTarget = false;
     this.fontSize = terminalFontSize(loadStoredNumberPref(APPEARANCE_KEY_TERMINAL_SIZE, 12));
     if (this.terminalOnly) {
       this.unsubConnection = this.store.onHostConnectionChange((id: string): void => {
@@ -137,6 +143,7 @@ export struct SurfacesPage {
   }
 
   aboutToDisappear(): void {
+    this.pageGeneration++;
     this.isOnScreen = false;
     this.reloadVersion++;
     this.syncTerminalLock();
@@ -151,6 +158,23 @@ export struct SurfacesPage {
 
   onHostChanged(): void {
     if (!this.isOnScreen) return;
+    const generation = ++this.pageGeneration;
+    this.reloadVersion++;
+    this.deviceRevision++;
+    this.changingTarget = true;
+    this.loading = true;
+    this.listReady = false;
+    this.pendingChanges.clear();
+    this.devices = [];
+    this.environment = null;
+    this.openingDeviceId = '';
+    this.renamingTerminalId = '';
+    this.renameDraft = '';
+    this.renameSheetOpen = false;
+    this.killConfirmTerminalId = '';
+    this.killConfirmOpen = false;
+    this.addSheetOpen = false;
+    this.fontSheetOpen = false;
     this.firstHandled = false;
     this.checkingWrite = false;
     this.loadError = '';
@@ -160,8 +184,14 @@ export struct SurfacesPage {
     this.selectedKind = 'none';
     this.selectedId = '';
     this.busy = false;
-    this.syncDeviceListWatch('hostId');
-    void this.reloadAll(true);
+    this.syncTerminalLock();
+    // ArkUI assigns session, project and computer separately within one workbench update.
+    void Promise.resolve().then((): void => {
+      if (!this.isOnScreen || generation !== this.pageGeneration) return;
+      this.changingTarget = false;
+      this.syncDeviceListWatch('hostId');
+      void this.reloadAll(true);
+    });
   }
 
   private terminalAllowed(): boolean {
@@ -179,7 +209,7 @@ export struct SurfacesPage {
   }
 
   syncTerminalLock(): void {
-    const visible = this.isOnScreen && this.foreground && (this.terminalOnly
+    const visible = this.isOnScreen && !this.changingTarget && this.foreground && (this.terminalOnly
       ? this.terminalAllowed() && this.store.hostOnline(this.hostId) : this.selectedKind === 'terminal');
     if (visible === this.terminalPresent) return;
     this.terminalPresent = visible;
@@ -250,6 +280,7 @@ export struct SurfacesPage {
   }
 
   syncDeviceListWatch(changedProperty?: string): void {
+    if (this.changingTarget) return;
     const shouldWatch = this.isOnScreen && this.hostId.length > 0 && this.watchesDeviceList();
     if (!shouldWatch) {
       this.releaseDeviceListWatch();
@@ -268,11 +299,12 @@ export struct SurfacesPage {
   }
 
   private async refreshDevicesList(): Promise<void> {
+    const revision = ++this.deviceRevision;
     const targetHostId = this.hostId;
     if (targetHostId.length === 0) return;
     try {
       const list = await this.store.listMobileDevicesFull(targetHostId);
-      if (this.isOnScreen && this.hostId === targetHostId) {
+      if (revision === this.deviceRevision && this.isOnScreen && this.hostId === targetHostId) {
         this.devices = list;
       }
     } catch {
@@ -300,17 +332,11 @@ export struct SurfacesPage {
 
   private openDevices(): MobileDeviceInfo[] {
     const rawSid = this.rawSessionId();
-    return this.devices.filter((d: MobileDeviceInfo): boolean => {
-      if (d.id === this.openingDeviceId) return true;
-      if (rawSid.length > 0 && d.sessionId === rawSid) return true;
-      if (d.operator !== undefined) return true;
-      return false;
-    });
+    return this.devices.filter((d: MobileDeviceInfo): boolean => rawSid.length > 0 && d.sessionId === rawSid);
   }
 
   private availableToAddDevices(): MobileDeviceInfo[] {
-    const openIds = new Set<string>(this.openDevices().map((d: MobileDeviceInfo): string => d.id));
-    return this.devices.filter((d: MobileDeviceInfo): boolean => !openIds.has(d.id));
+    return this.devices.filter((d: MobileDeviceInfo): boolean => !d.sessionId);
   }
 
   private selectedTerminal(): TerminalInfoFull | null {
@@ -320,7 +346,8 @@ export struct SurfacesPage {
 
   private selectedDevice(): MobileDeviceInfo | null {
     if (this.selectedKind !== 'device') return null;
-    return this.devices.find((d: MobileDeviceInfo): boolean => d.id === this.selectedId) ?? null;
+    if (this.selectedId === this.openingDeviceId) return null;
+    return this.openDevices().find((d: MobileDeviceInfo): boolean => d.id === this.selectedId) ?? null;
   }
 
   private deviceTabState(d: MobileDeviceInfo, selected: boolean): SurfaceTabState {
@@ -331,6 +358,7 @@ export struct SurfacesPage {
   }
 
   private handleHostEvent(ev: HostWireEvent): void {
+    if (this.changingTarget) return;
     const tEv = parseTerminalWireEvent(ev.type, ev.raw);
     if (tEv !== null) {
       if (tEv.kind === 'terminal.allowed') {
@@ -385,7 +413,12 @@ export struct SurfacesPage {
     const dEv = parseMobileDeviceWireEvent(ev.type, ev.raw);
     if (dEv !== null) {
       if (dEv.kind === 'devices.changed' && dEv.devices !== undefined) {
+        this.deviceRevision++;
         this.devices = dEv.devices;
+        if (this.selectedKind === 'device' && this.selectedId !== this.openingDeviceId && !this.selectedDevice()) {
+          this.selectedKind = 'picker';
+          this.store.showToast(devicePreviewText(this.language).previewReleased);
+        }
       } else if (dEv.kind === 'devices.restarted') {
         void this.refreshDevicesList();
       } else if (dEv.kind === 'device.opened' && dEv.deviceId !== undefined) {
@@ -427,6 +460,7 @@ export struct SurfacesPage {
   }
 
   private async reloadTerminals(): Promise<void> {
+    if (this.changingTarget) return;
     const version = ++this.reloadVersion;
     const host = this.hostId;
     const project = this.projectPath;
@@ -476,6 +510,7 @@ export struct SurfacesPage {
   }
 
   async reloadAll(applyInitialFocus: boolean): Promise<void> {
+    if (this.changingTarget) return;
     if (this.terminalOnly) return this.reloadTerminals();
     const version = ++this.reloadVersion;
     if (this.hostId.length === 0) {
@@ -484,6 +519,8 @@ export struct SurfacesPage {
     }
     if (applyInitialFocus) this.loading = true;
     this.loadError = '';
+    const generation = this.pageGeneration;
+    const revision = ++this.deviceRevision;
     try {
       const opening = openingTerminals.get(this.hostId);
       if (opening !== undefined) {
@@ -498,6 +535,8 @@ export struct SurfacesPage {
         this.store.fetchDevicesEnvironment(this.hostId)
           .catch((): MobileDeviceEnvironment | null => null),
       ]);
+      if (generation !== this.pageGeneration) return;
+      if (revision === this.deviceRevision) this.devices = results[1];
       if (version !== this.reloadVersion) return;
       if (results[0] === null && (this.checkingWrite || unconfirmedCreates.has(this.hostId))) {
         this.loadError = terminalPageText(this.language).unconfirmed;
@@ -505,24 +544,26 @@ export struct SurfacesPage {
       }
       this.terminals = results[0] ?? [];
       this.terminalListReady();
-      this.devices = results[1];
       this.environment = results[2];
       if (applyInitialFocus || this.selectedKind === 'none') {
         this.pickDefaultSelection();
       }
       this.syncTerminalLock();
     } finally {
-      if (version === this.reloadVersion) this.loading = false;
+      if (generation === this.pageGeneration && version === this.reloadVersion) this.loading = false;
     }
   }
 
   private pickDefaultSelection(): void {
     const openedDevs = this.openDevices();
     if (this.initialFocus === 'device') {
-      if (openedDevs.length > 0) {
+      const target = this.initialDeviceId.length > 0
+        ? openedDevs.find((d: MobileDeviceInfo): boolean => d.id === this.initialDeviceId) : openedDevs[0];
+      if (target) {
         this.selectedKind = 'device';
-        this.selectedId = openedDevs[0].id;
+        this.selectedId = target.id;
       } else {
+        if (this.initialDeviceId) this.store.showToast(devicePreviewText(this.language).refreshOwner);
         this.selectedKind = 'picker';
         this.selectedId = '';
       }
@@ -583,9 +624,10 @@ export struct SurfacesPage {
     const folder = this.terminalOnly ? this.startFolder() : project;
     if (!folder) return;
     const session = this.sessionId;
+    const generation = this.pageGeneration;
     const lock = this.lockMachine;
-    const current = (): boolean => this.isOnScreen && this.hostId === host && this.projectPath === project &&
-      this.sessionId === session;
+    const current = (): boolean => generation === this.pageGeneration && this.isOnScreen &&
+      this.hostId === host && this.projectPath === project && this.sessionId === session;
     const canSend = (): boolean => current() && this.foreground && !this.appLocked() && !this.locked &&
       lock === this.lockMachine && this.terminalAllowed() && this.store.hostOnline(host) && this.startFolder() === folder;
     this.firstHandled = true;
@@ -617,42 +659,63 @@ export struct SurfacesPage {
         this.store.showToast(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      if (host === this.hostId && project === this.projectPath) this.busy = false;
+      if (current()) this.busy = false;
     }
   }
 
   private async openDeviceSurface(device: MobileDeviceInfo): Promise<void> {
-    if (device.state === 'unavailable') return;
+    const host = this.hostId;
+    const session = this.rawSessionId();
+    if (!session || !host || this.openingDeviceId || !this.isOnScreen || device.state === 'unavailable' ||
+      (this.sessionId.includes('/') && !this.sessionId.startsWith(host + '/')) ||
+      (device.sessionId && device.sessionId !== session)) return;
+    const generation = this.pageGeneration;
+    const revision = ++this.deviceRevision;
     this.openingDeviceId = device.id;
-    this.selectedKind = 'device';
-    this.selectedId = device.id;
     this.addSheetOpen = false;
     try {
-      const opened = await this.store.deviceOpen(this.hostId, device.id, this.rawSessionId());
-      if (opened !== null) {
-        this.devices = this.devices.map((d: MobileDeviceInfo): MobileDeviceInfo => (d.id === opened.id ? opened : d));
+      const list = await this.store.listMobileDevicesFull(host);
+      if (generation !== this.pageGeneration) return;
+      if (revision === this.deviceRevision) this.devices = list;
+      const current = this.devices.find((d: MobileDeviceInfo): boolean => d.id === device.id);
+      if (!current || current.state === 'unavailable' || (current.sessionId && current.sessionId !== session)) {
+        this.store.showToast(devicePreviewText(this.language).refreshOwner);
+        return;
       }
+      const opened = current.sessionId === session && current.state !== 'shutdown'
+        ? current : await this.store.deviceOpen(host, device.id, session);
+      if (generation !== this.pageGeneration) return;
+      if (!opened || !deviceOpenMatches(current, opened, session, this.devices)) {
+        this.store.showToast(devicePreviewText(this.language).refreshOwner);
+        return;
+      }
+      this.deviceRevision++;
+      this.devices = this.devices.filter((d: MobileDeviceInfo): boolean =>
+        d.id !== device.id && d.id !== opened.id).concat([opened]);
+      this.selectedId = opened.id;
+      this.selectedKind = 'device';
     } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err));
+      if (generation === this.pageGeneration) this.store.showToast(err instanceof Error ? err.message : String(err));
     } finally {
-      if (this.openingDeviceId === device.id) {
-        this.openingDeviceId = '';
-      }
+      if (generation === this.pageGeneration) this.openingDeviceId = '';
     }
   }
 
   private async revokeAgentTerminalAccess(term: TerminalInfoFull): Promise<void> {
     const rawSid = this.rawSessionId();
     if (rawSid.length === 0) return;
+    const generation = this.pageGeneration;
     try {
       await this.store.requestHost(
         this.hostId,
         'terminals.revokeAccess',
         buildTerminalsRevokeAccessParams(rawSid, term.id),
       );
+      if (generation !== this.pageGeneration) return;
       this.store.showToast(formatLiveCopy(this.copy().stopAgentUsingIt, 'agent', this.agentName()));
       await this.reloadAll(false);
     } catch (err) {
+      if (generation !== this.pageGeneration) return;
       this.store.showToast(err instanceof Error ? err.message : String(err));
     }
   }
@@ -662,12 +725,14 @@ export struct SurfacesPage {
     const nextName = this.renameDraft.trim();
     this.renameSheetOpen = false;
     if (id.length === 0 || nextName.length === 0) return;
+    const generation = this.pageGeneration;
     try {
       const updated = await this.store.terminalRename(this.hostId, id, nextName);
-      if (updated !== null) {
+      if (generation === this.pageGeneration && updated !== null) {
         this.terminals = this.terminals.map((t: TerminalInfoFull): TerminalInfoFull => (t.id === id ? updated : t));
       }
     } catch (err) {
+      if (generation !== this.pageGeneration) return;
       this.store.showToast(err instanceof Error ? err.message : String(err));
     }
   }
@@ -690,10 +755,12 @@ export struct SurfacesPage {
     this.killConfirmOpen = false;
     this.killConfirmTerminalId = '';
     if (terminalId.length === 0) return;
+    const generation = this.pageGeneration;
     try {
       await this.store.terminalKill(this.hostId, terminalId);
-      await this.reloadAll(false);
+      if (generation === this.pageGeneration) await this.reloadAll(false);
     } catch (err) {
+      if (generation !== this.pageGeneration) return;
       this.store.showToast(err instanceof Error ? err.message : String(err));
     }
   }
@@ -767,7 +834,9 @@ export struct SurfacesPage {
           ? `${this.copy().disconnect} (${this.copy().kettuStartedShutsDown})`
           : this.copy().disconnect,
         action: (): void => {
+          const generation = this.pageGeneration;
           void this.store.deviceClose(this.hostId, dev.id, this.rawSessionId(), false).then((): void => {
+            if (generation !== this.pageGeneration) return;
             if (this.selectedKind === 'device' && this.selectedId === dev.id) this.pickDefaultSelection();
             void this.reloadAll(false);
           });
@@ -778,7 +847,9 @@ export struct SurfacesPage {
       items.push({
         value: this.copy().shutDown,
         action: (): void => {
+          const generation = this.pageGeneration;
           void this.store.deviceClose(this.hostId, dev.id, this.rawSessionId(), true).then((): void => {
+            if (generation !== this.pageGeneration) return;
             if (this.selectedKind === 'device' && this.selectedId === dev.id) this.pickDefaultSelection();
             void this.reloadAll(false);
           });
@@ -1122,6 +1193,7 @@ export struct SurfacesPage {
             sessionId: this.rawSessionId(),
             fullSessionId: this.sessionId,
             initialDevice: this.selectedDevice()!,
+            onStart: (device: MobileDeviceInfo): void => { void this.openDeviceSurface(device); },
             palette: this.palette,
             language: this.language,
             isDark: this.isDark,

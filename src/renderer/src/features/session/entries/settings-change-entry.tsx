@@ -269,8 +269,8 @@ function SettingsLine({
         ? 'settingsChange.notChanged'
         : 'settingsChange.notChangedMany'
   const notes = [
-    name,
-    entry.device ? t('settingsChange.answeredOn', { device: entry.device.name }) : null,
+    name && markHidden(name),
+    entry.device ? t('settingsChange.answeredOn', { device: markHidden(entry.device.name) }) : null,
     outcome.kind === 'expired' ? t('settingsChange.noAnswer') : null,
     outcome.kind === 'failed' ? outcome.message : null,
   ].filter((note): note is string => !!note)

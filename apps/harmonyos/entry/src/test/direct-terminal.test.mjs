@@ -654,3 +654,65 @@ test('leaving while the unconfirmed create is being checked cannot start another
   assert.equal(next.listReady, true);
   assert.ok(textOn(next).includes('New terminal'));
 });
+
+test('a reused workbench reloads only the final host, session and project, discarding old results', async () => {
+  const old = Promise.withResolvers();
+  const view = surfaces({ project: '/p', session: 'h/s', list: () => old.promise });
+  const page = view.page;
+  const sent = [];
+  page.store.listTerminalsFull = async (h, p) => {
+    sent.push([h, page.sessionId, p]);
+    return [info('new', p)];
+  };
+  textOn(page);
+  for (const [key, value] of [['hostId', 'b'], ['sessionId', 'b/t'], ['projectPath', '/next']]) {
+    page[key] = value;
+    textOn(page);
+  }
+  await tick();
+  old.resolve([info('old')]);
+  await tick();
+  assert.deepEqual(sent, [['b', 'b/t', '/next']]);
+  assert.equal(page.selectedId, 'new');
+  page.sessionId = 'b/third';
+  textOn(page);
+  await tick();
+  assert.deepEqual(sent.at(1), ['b', 'b/third', '/next']);
+});
+
+test('fresh devices survive terminal revocation and a device push cannot discard a terminal list', async () => {
+  const wait = Promise.withResolvers();
+  const view = surfaces({ project: '/p', session: 'h/s', list: () => wait.promise });
+  const device = { id: 'phone', kind: 'simulator', platform: 'ios', state: 'booted', sessionId: 's', name: 'Phone' };
+  view.event('devices.changed', { devices: [device] });
+  wait.resolve([info('live')]);
+  await tick();
+  assert.equal(view.page.devices[0]?.id, 'phone');
+  assert.equal(view.page.selectedId, 'live');
+  const next = Promise.withResolvers();
+  view.page.store.listMobileDevicesFull = () => next.promise;
+  const updating = view.page.reloadAll(false);
+  view.event('terminal', { allowed: false });
+  next.resolve([{ ...device, id: 'new-device' }]);
+  await updating;
+  assert.equal(view.page.devices[0]?.id, 'new-device');
+  assert.deepEqual(view.page.terminals, []);
+});
+
+test('a late rename cannot overwrite the same terminal id after switching projects', async () => {
+  const view = surfaces({ session: 'h/s', project: '/p', list: () => [info('shared')] });
+  await tick();
+  const page = view.page;
+  const reply = Promise.withResolvers();
+  page.store.terminalRename = () => reply.promise;
+  page.renamingTerminalId = 'shared';
+  page.renameDraft = 'old name';
+  const pending = page.submitRenameTerminal();
+  page.store.listTerminalsFull = async () => [info('shared', '/next')];
+  page.projectPath = '/next';
+  page.onHostChanged();
+  await tick();
+  reply.resolve(info('shared', '/p'));
+  await pending;
+  assert.equal(page.selectedTerminal()?.projectPath, '/next');
+});

@@ -281,6 +281,10 @@
       "title": "更早的历史记录不可用",
       "description": "{{agent}} 无法回放会话，这个会话将在没有历史记录的情况下继续。"
     },
+    "botModeRetry": {
+      "title": "一条 Bot 消息还在排队",
+      "description": "智能体没能切换到这条消息需要的更严模式。稍后会自动重试，你可以继续在这里发消息。"
+    },
     "levelAfterTurn": {
       "title": "更严的级别在这一轮结束后才生效",
       "description": "{{agent}} 在这一轮里没能换到更严的模式。不想让它照原来的继续，就停下这一轮。"
@@ -440,6 +444,10 @@
     "fullAccessNotCarried": {
       "title": "没有带上完全访问",
       "description": "这个会话在 Kettu 外面是完全访问。Kettu 不以完全访问接上会话，这里改成了「{{mode}}」。"
+    },
+    "claudeUncInstructionsSkipped": {
+      "title": "网络路径下未加载 CLAUDE.md",
+      "description": "Claude Code 从网络路径（UNC）启动时不会读取 CLAUDE.md。请把共享文件夹映射成盘符，再从该盘符重新打开项目。"
     },
     "updateResumed": {
       "title": "更新重启后已自动继续",

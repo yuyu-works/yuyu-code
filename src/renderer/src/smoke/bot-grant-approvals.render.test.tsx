@@ -298,7 +298,8 @@ describe('Full access styling, open full webhook banner, and pairing focus', () 
     expect(view.container.querySelector('.kbh-warn')).toBeNull()
   })
 
-  it('does not autoFocus #pair-name in remote pairing confirmation', async () => {
+  it('marks the pairing name without focusing or renaming the device', async () => {
+    const name = 'My\nPhone\u202E1'
     const onAnswer = vi.fn()
     const view = render(
       <TooltipProvider>
@@ -321,7 +322,7 @@ describe('Full access styling, open full webhook banner, and pairing focus', () 
                 code: '123456',
                 device: {
                   id: 'dev-1',
-                  name: 'iPhone',
+                  name,
                   kind: 'phone',
                   platform: 'ios',
                   known: false,
@@ -343,6 +344,11 @@ describe('Full access styling, open full webhook banner, and pairing focus', () 
       fireEvent.keyDown(document.activeElement, { key: 'Enter' })
     }
     expect(onAnswer).not.toHaveBeenCalled()
+    const form = input.form!
+    expect(form.textContent).toContain('My↵Phone[U+202E]1')
+    expect(form.textContent).not.toContain('\u202E')
+    fireEvent.submit(form)
+    expect(onAnswer).toHaveBeenCalledWith(true, name)
   })
 })
 
