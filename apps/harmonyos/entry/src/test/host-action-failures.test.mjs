@@ -11,6 +11,7 @@ import * as marketText from '../main/ets/yuyu/YuyuMarketText.ts';
 import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { openApp } from './app-store.mjs';
+import { tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import * as batchUpdates from '../main/ets/yuyu/YuyuUpdateBatch.ts';
 
 const REASON = 'The disk is full';
@@ -70,10 +71,10 @@ const ASKING = update({ kind: 'ready', version: '1.1.0' }, {
 });
 
 /** A phone paired with one computer, which refuses with an error, or with `refusal` as its answer. */
-async function paired(status = READY) {
+async function paired(status = READY, system = {}) {
   const lock = { isLocked: false, lockCount: 0 };
   const { store } = openApp(new Map(), { rpcFailureWords: serverCopy.rpcFailureWords, ...marketText,
-    ...batchUpdates, securityLock: lock, LiveHost: { pairingKey: id => id + '/' + mac.pairing } });
+    ...batchUpdates, tabComputers, ...system, securityLock: lock, LiveHost: { pairingKey: id => id + '/' + mac.pairing } });
   const mac = { store, lock, pairing: 1, answered: [], asked: [], refuse: undefined, plugin, applied: [] };
   const answers = {
     'plugins.list': () => [mac.plugin], 'sharing.status': () => sharing, 'updates.status': () => status,
@@ -471,6 +472,93 @@ test('update actions on another computer proceed, and disconnect retires only th
   next.resolve({ updateStatus: store.hostUpdateTrackersByHost.h1.status });
   await Promise.all([second, duplicate]);
   assert.equal(store.hostUpdateBusy('h1'), false);
+});
+
+async function switchingComputer() {
+  const accountSession = { state: { status: 'signedIn', reading: { account: { id: 'A' } } } };
+  const mac = await paired(READY, { relayRegions: { accountChanged() {} }, accountSession, shownHostName: h => h.name });
+  const { store } = mac;
+  store.signedInAccount = 'A';
+  store.botShareQueue = () => ({ accountChanged() {} });
+  store.selectNewSessionDraft = store.syncSelection = store.updateUsageHosts = () => {};
+  store.refreshDevices = async () => {};
+  store.connections.get('h1').accountChanged = () => {
+    store.showHost({ id: 'h1', name: 'Computer A', addresses: [], platform: 'darwin', version: '1.0', account: 'A' },
+      'unreachable', 'other_account');
+    store.connections.get('h1').carriesBytes = false;
+  };
+  mac.changeAccount = signedOut => {
+    accountSession.state = signedOut ? { status: 'signedOut' } : { status: 'signedIn', reading: { account: { id: 'B' } } };
+    store.accountChanged();
+  };
+  return mac;
+}
+
+test('account updates exclude the previous computer, its error and its batch choices after logout or a switch', async () => {
+  for (const signedOut of [false, true]) {
+    const mac = await switchingComputer();
+    const { store } = mac;
+    mac.refuse = ERROR;
+    await assert.rejects(store.checkHostUpdate('h1'));
+    store.setFleetUpdateStrategy('now');
+    store.setFleetHostSkipped('h1', true);
+    mac.changeAccount(signedOut);
+    store.hosts.push({ id: 'h2', name: 'Computer B', connection: 'direct', signal: 'connected' });
+    const sheet = await show(FleetUpdateSheet, mac);
+    assert.doesNotMatch(textOn(sheet), /Computer A|The disk is full/);
+    assert.deepEqual(store.fleetUpdateSummary().hosts.map(h => h.id), ['h2']);
+    assert.deepEqual(store.hostUpdateErrorByHost, {});
+    assert.deepEqual(store.hostUpdateTrackersByHost, {});
+    assert.deepEqual(store.hostUpdateSupportedByHost, {});
+    assert.deepEqual(store.fleetSkippedHosts, {});
+    assert.equal(store.fleetStrategy, 'whenIdle');
+    statusEvent(mac, READY);
+    assert.deepEqual(store.hostUpdateTrackersByHost, {});
+  }
+});
+
+test('account updates ignore late responses and events even when the next account uses the same computer', async () => {
+  const mac = await switchingComputer();
+  const { store } = mac;
+  const client = store.clients.get('h1');
+  const pending = [];
+  client.send = async raw => { pending.push(JSON.parse(raw)); };
+  const check = store.fleetCheckAll();
+  const read = store.reconcileHostUpdateOnConnect('h1', '1.0.0');
+  await settled();
+  assert.deepEqual(pending.map(r => r.method), ['updates.check', 'updates.status']);
+  mac.changeAccount(false);
+  Object.assign(store.hosts[0], { signal: 'connected', connectionReason: undefined, connection: 'direct' });
+  statusEvent(mac, AVAILABLE);
+  const fresh = store.fleetCheckAll();
+  await settled();
+  for (const req of pending.slice(0, 2)) client.receive({ type: 'response', id: req.id, result: READY });
+  await Promise.all([check, read]);
+  assert.equal(store.hostUpdateTrackersByHost.h1.status.stateKind, 'available');
+  assert.equal(store.fleetCheckingAll, true);
+  assert.equal(pending.length, 3);
+  client.receive({ type: 'response', id: pending[2].id, result: DOWNLOADING });
+  await fresh;
+  assert.equal(store.hostUpdateTrackersByHost.h1.status.stateKind, 'downloading');
+  assert.equal(store.fleetCheckingAll, false);
+});
+
+test('account updates drop a resolved read and a rejected action that resume after the switch', async () => {
+  const mac = await switchingComputer();
+  const { store } = mac;
+  const client = store.clients.get('h1');
+  const status = store.hostUpdateTrackersByHost.h1.status;
+  client.call = async req => {
+    if (req.method === 'updates.status') return { updateStatus: status };
+    throw new Error(REASON);
+  };
+  const action = store.fleetUpdateAll();
+  const read = store.reconcileHostUpdateOnConnect('h1', '1.0.0');
+  mac.changeAccount(false);
+  await Promise.all([read, action]);
+  assert.deepEqual(store.hostUpdateTrackersByHost, {});
+  assert.deepEqual(store.hostUpdateSupportedByHost, {});
+  assert.deepEqual(store.hostUpdateErrorByHost, {});
 });
 
 const updates = [
