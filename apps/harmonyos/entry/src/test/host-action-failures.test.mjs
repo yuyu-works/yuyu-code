@@ -561,6 +561,85 @@ test('account updates drop a resolved read and a rejected action that resume aft
   assert.deepEqual(store.hostUpdateErrorByHost, {});
 });
 
+const restarting = { ...READY, phase: 'restarting', requestId: 'restart-1' };
+
+async function restartPage(mac, delay = 0) {
+  const timers = new Map();
+  let now = (mac.store.hostUpdateTrackersByHost.h1.restartSession?.startedAt ?? Date.now()) + delay;
+  let id = 0;
+  const { HostUpdatesPage: Page } = load('pages/HostUpdatesPage.ets', {
+    ...parts, Date: { now: () => now },
+    setTimeout: (run, ms) => { timers.set(++id, { run, at: now + ms }); return id; },
+    clearTimeout: key => timers.delete(key),
+  });
+  const page = await show(Page, mac);
+  page.strings.hostsReconnect = 'Reconnect';
+  const advanceTo = when => {
+    now = when;
+    for (const [key, timer] of [...timers]) {
+      if (timer.at <= now) {
+        timers.delete(key);
+        timer.run();
+      }
+    }
+  };
+  return { page, timers, advanceTo };
+}
+
+function disconnectForRestart(mac) {
+  mac.store.markHostUpdateDisconnected('h1');
+  Object.assign(mac.store.hosts[0], { signal: 'unreachable', connection: 'offline' });
+}
+
+test('restart timeout refreshes the open page and reconnects only the original computer without another install', async () => {
+  const mac = await paired();
+  const { page, timers, advanceTo } = await restartPage(mac);
+  textOn(page);
+  statusEvent(mac, restarting);
+  disconnectForRestart(mac);
+  const end = mac.store.hostUpdateTrackersByHost.h1.restartSession.startedAt + kit.DEFAULT_RESTART_TIMEOUT_MS;
+  assert.ok(textOn(page).includes(copy.updateRestarting));
+  assert.equal(timers.size, 1);
+  advanceTo(end - 1);
+  assert.ok(textOn(page).includes(copy.updateRestarting));
+  advanceTo(end);
+  assert.equal(timers.size, 0);
+  assert.match(textOn(page), /check the computer/i);
+  assert.ok(!controls(page).some(c => c.label === copy.updateRestartToInstall));
+  const retried = [];
+  mac.store.reconnect = async id => retried.push(id);
+  const retry = controls(page).find(c => c.label === 'Reconnect');
+  retry.press();
+  mac.pairing++;
+  retry.press();
+  await settled();
+  assert.deepEqual(retried, ['h1']);
+  assert.deepEqual(mac.asked, []);
+  mac.store.hosts[0].signal = 'connected';
+  statusEvent(mac, update({ kind: 'idle' }, { current: '1.1.0' }));
+  assert.ok(textOn(page).includes(copy.updateCompleted));
+  assert.ok(!controls(page).some(c => c.label === 'Reconnect'));
+});
+
+test('restart timeout already elapsed on entry, or retired on departure or a completed update', async () => {
+  const mac = await paired(restarting);
+  disconnectForRestart(mac);
+  const expired = await restartPage(mac, 3600000);
+  expired.page.strings.language = 'zh-CN';
+  assert.match(textOn(expired.page), /可能还没装好.*电脑/);
+  assert.equal(expired.timers.size, 0);
+  const open = await restartPage(mac);
+  assert.equal(open.timers.size, 1);
+  open.page.aboutToDisappear();
+  assert.equal(open.timers.size, 0);
+  const active = await restartPage(mac);
+  textOn(active.page);
+  mac.store.hosts[0].signal = 'connected';
+  statusEvent(mac, update({ kind: 'idle' }, { current: '1.1.0' }));
+  assert.ok(textOn(active.page).includes(copy.updateCompleted));
+  assert.equal(active.timers.size, 0);
+});
+
 const updates = [
   [copy.updateRestartToInstall, 'restart', READY], [copy.updateDismiss, 'dismiss', READY],
   [copy.updateDownloadNow, 'download', AVAILABLE], [copy.updateCancel, 'cancel', DOWNLOADING],
