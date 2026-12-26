@@ -603,7 +603,7 @@ private final class SlowingSession {
     pings = PathPings(key: here.key)
     steady = SteadyPings(at: began)
     (heardAt, lastAnswer) = (began, began)
-    times.sample(here.key, .milliseconds(ms))
+    times.sample(here.key, .milliseconds(ms), at: began)
     take(pings.begin(&times, at: began))
     clock.after(Self.quiet) { [unowned self] in check() }
     if everyMs > 0 { clock.every(.milliseconds(everyMs)) { [unowned self] in hear() } }
@@ -636,8 +636,14 @@ private final class SlowingSession {
     case .nothing: break
     case .check(let check, let limit):
       send()
-      clock.after(limit) { [unowned self] in take(pings.unanswered(check, &times)) }
-    case .slow(let since): compare(after: schedule.slowPingDelay(since: since, at: clock.now))
+      clock.after(limit) { [unowned self] in take(pings.unanswered(check, &times, at: clock.now)) }
+    case .slow(let since):
+      // RemoteChannel.timePath gives a rise its own gap, even when two pings were slow.
+      let now = clock.now
+      let delay = times.hasRisen(here.key, at: now)
+        ? schedule.worseDelay(since: since, at: now)
+        : schedule.slowPingDelay(since: since, at: now)
+      compare(after: delay)
     }
   }
 
@@ -651,11 +657,11 @@ private final class SlowingSession {
       schedule.started(at: clock.now)
       compared += 1
       clock.after(.milliseconds(other)) { [unowned self] in
-        times.sample(there.key, .milliseconds(other))
+        times.sample(there.key, .milliseconds(other), at: clock.now)
         if times.shouldMove(from: here, to: there, failing: false, at: clock.now) {
           moved = true
         } else {
-          times.settled(here.key)
+          times.settled(here.key, at: clock.now)
         }
       }
     }
@@ -683,7 +689,7 @@ private final class SlowingSession {
   private func ping() {
     guard steady.pinged() else { return }
     pinged.append(sinceBegan)
-    pings.pinged(at: clock.now)
+    pings.pinged(&times, at: clock.now)
     send()
   }
 }
@@ -728,11 +734,15 @@ private final class SlowingSession {
   @Test(arguments: [0, 2_000])
   func staysForASlowPingNowAndThen(everyMs: Int) {
     let session = SlowingSession(60, beside: 20, hearing: everyMs)
-    for _ in 0..<60 {
+    for interval in 1...60 {
       session.extraMs = 500
       session.clock.pass(.seconds(30))
+      // The third and fifth delays each raise the baseline. Neither waits for the 120 s slow-ping gap.
+      if interval == 4 { #expect(session.compared == 1) }
+      if interval == 5 { #expect(session.compared == 2) }
     }
-    #expect(session.compared == 0 && !session.moved)
+    // Compare as repeated delays become apparent, but stay without a known better line.
+    #expect(session.compared == 2 && !session.moved)
   }
 
   /// A long message or a picture comes, or the host pings as it does while it takes one.
@@ -778,5 +788,244 @@ private final class SlowingSession {
       session.clock.pass(.seconds(30))
       #expect(session.givenUpAt == 75_000 + second * 1_000)
     }
+  }
+}
+
+@Suite struct PathLoadTests {
+  let near = PathRef(key: "relay near", relay: true)
+  let steady = PathRef(key: "relay steady", relay: true)
+  let direct = PathRef(key: "direct lan", relay: false)
+  let now = ContinuousClock.now
+
+  @Test func matchesDesktopScoresInSampleOrder() {
+    let cases: [([Int], Bool, Int, Int, Int, Double)] = [
+      ([35, 35, 35, 35, 35], true, 0, 0, 0, 12.25),
+      ([35, 35, 35, 35, 35], true, 150, 0, 0, 162.25),
+      ([140, 140, 140, 140, 140], true, 0, 0, 0, 49),
+      ([30, 30, 30, 30, 210], true, 0, 0, 0, 60.5),
+      ([100], false, 400, 0, 0, 29.1666666667),
+      ([35, 35, 35, 35, 35], true, 0, 1, 0, 132.25),
+      ([20, 20, 20, 20, 900], true, 0, 0, 0, 307),
+      ([230, 230, 230, 230, 230], true, 0, 0, 3, 312.5),
+      ([230, 230, 230, 230, 230], true, 0, 0, 4, 372.5),
+      ([25, 25, 25, 25, 25], true, 0, 0, 3, 68.75),
+    ]
+    for (values, relay, penalty, failures, held, expected) in cases {
+      let path = PathRef(key: "path", relay: relay, penaltyMs: penalty)
+      var times = PathTimes()
+      for i in 0..<(held >= 3 ? 20 : values.count) {
+        let ms = values[i % values.count]
+        let first = held >= 3 && i % 5 == 4 && i / 5 < held ? ms + 400 : ms
+        times.sample(path.key, .milliseconds(ms), first: .milliseconds(first), at: now)
+      }
+      for _ in 0..<failures { times.failed(path.key, at: now) }
+      #expect(abs((times.score(path, at: now) ?? -1) - expected) < 0.000001)
+    }
+  }
+
+  @Test func leavesTheShorterRelayWhenFifteenPercentAreHeldUp() {
+    var times = PathTimes()
+    for i in 1...20 {
+      let first = i % 6 == 0 ? 630 : 230
+      times.sample(near.key, .milliseconds(230), first: .milliseconds(first), at: now)
+      times.sample(steady.key, .milliseconds(300), at: now)
+    }
+    #expect(times.rank([near, steady], at: now).first == steady)
+    #expect(times.shouldMove(from: near, to: steady, failing: false, at: now))
+    #expect(times.extraWait(near.key, at: now + .seconds(3601)) == nil)
+    times.networkChanged()
+    #expect(times.extraWait(near.key, at: now) == nil)
+    times.sample(near.key, .milliseconds(50), at: now)
+    #expect(times.rtt(near.key) == 50)
+  }
+
+  @Test func limitsCarriersAfterFilteringAndKeepsTheRelayOrderOnTies() {
+    var times = PathTimes()
+    times.carries("relay current", 18 * 1024, at: now)
+    times.carries("relay standby", 300 * 1024, at: now)
+    times.carries("relay slow", 10 * 1024, seen: 10 * 1024, at: now)
+    times.carries("relay hk", 286 * 1024, at: now)
+    let origins = ["current", "standby", "slow", "one", "one", "two", "hk"]
+    func candidates(after seconds: Int) -> [String] {
+      times.carriers(origins, current: "relay current", standby: "relay standby", at: now + .seconds(seconds))
+    }
+    #expect(candidates(after: 0) == ["hk", "one"])
+    #expect(candidates(after: 600) == ["hk", "slow"])
+    #expect(candidates(after: 3600) == ["slow", "one"])
+  }
+
+  @Test func carriesTheBacklogAndReturnsOnlyWhenDemandSubsides() {
+    var times = PathTimes()
+    times.sample(direct.key, .milliseconds(230), at: now)
+    times.sample(steady.key, .milliseconds(520), at: now)
+    times.carries(direct.key, 18 * 1024, at: now)
+    times.carries(steady.key, 286 * 1024, at: now)
+    let next = times.shouldCarry(from: direct, paths: [steady], lastedMs: 20_000, at: now)
+    #expect(next == steady)
+    times.moved(from: direct.key, to: steady.key, backlog: true, at: now)
+    for minute in 1...35 {
+      let at = now + .seconds(minute * 60)
+      times.needs(24 * 1024, at: at)
+      times.carries(direct.key, 18 * 1024, at: at)
+      #expect(!times.shouldMove(from: steady, to: direct, failing: false, at: at))
+    }
+    #expect(!times.shouldMove(from: steady, to: direct, failing: false, at: now + .seconds(64 * 60)))
+    #expect(times.shouldMove(from: steady, to: direct, failing: false, at: now + .seconds(65 * 60)))
+  }
+
+  @Test func needsALargerGainForHalfAnHourUnlessThePathFails() {
+    var times = PathTimes()
+    times.sample(near.key, .milliseconds(230), at: now)
+    times.sample(steady.key, .milliseconds(300), at: now)
+    times.moved(from: near.key, to: steady.key, backlog: false, at: now)
+    #expect(!times.shouldMove(from: steady, to: near, failing: false, at: now + .seconds(1799)))
+    #expect(times.shouldMove(from: steady, to: near, failing: true, at: now))
+    #expect(times.shouldMove(from: steady, to: near, failing: false, at: now + .seconds(1800)))
+    times.networkChanged(at: now)
+    #expect(times.shouldMove(from: steady, to: near, failing: false, at: now))
+  }
+
+  @Test func movesAtMostThriceAnHourBetweenTwoBadLines() {
+    var times = PathTimes()
+    var current = direct
+    var moves = 0
+    for second in stride(from: 0, to: 3600, by: 10) {
+      let at = now + .seconds(second)
+      times.needs(20 * 1024, at: at)
+      for (path, ms, kb, loss) in [(direct, 230, 18, 15), (near, 250, 30, 17)] {
+        let first = (second / 10 * loss) % 100 < loss ? ms + 400 : ms
+        times.sample(path.key, .milliseconds(ms), first: .milliseconds(first), at: at)
+        times.carries(path.key, Double(kb * 1024), at: at)
+      }
+      let other = current == direct ? near : direct
+      let backlog = current == direct && second >= 20
+      let leave = backlog
+        ? times.shouldCarry(from: current, paths: [other], lastedMs: Double(second * 1000), at: at) != nil
+        : times.shouldMove(from: current, to: other, failing: false, at: at)
+      if leave {
+        times.moved(from: current.key, to: other.key, backlog: backlog, at: at)
+        current = other
+        moves += 1
+      }
+    }
+    #expect((1...3).contains(moves))
+  }
+
+  @Test func onlyLightOutputLetsTwoSlowPingsTimeThePath() {
+    var times = PathTimes()
+    times.sample(near.key, .milliseconds(40), at: now)
+    var pings = PathPings(key: near.key)
+    // One small output frame every 20 ms for a second, plus the pong, before a steady rate is known.
+    pings.pinged(&times, at: now)
+    pings.received(51 * 272)
+    #expect(pings.answered(&times, at: now + .seconds(1)) == .nothing)
+    #expect(times.rtt(near.key) == 40)
+
+    // The same delay with only one frame every 100 ms warrants a second ping.
+    let sent = now + .seconds(1)
+    pings.pinged(&times, at: sent)
+    pings.received(11 * 272)
+    let check = PathPings.Check(sentAt: sent, rtt: .seconds(1))
+    #expect(pings.answered(&times, at: sent + .seconds(1)) == .check(check, limit: .seconds(1)))
+    pings.received(11 * 272)
+    #expect(pings.answered(&times, at: sent + .seconds(2)) == .slow(since: sent))
+  }
+
+  @Test func infersBacklogAndIgnoresSlowerLoadedAnswers() {
+    var times = PathTimes()
+    times.sample(near.key, .milliseconds(230), at: now)
+    var pings = PathPings(key: near.key)
+    for second in [0, 10, 20] {
+      let at = now + .seconds(second)
+      pings.pinged(&times, at: at)
+      pings.received(8192)
+      #expect(pings.answered(&times, at: at + .milliseconds(630)) == .nothing)
+    }
+    #expect(times.rtt(near.key) == 230)
+    #expect(pings.backlogMs(times, at: now + .seconds(21)) == 20_630)
+    times.sample(steady.key, .milliseconds(300), at: now)
+    #expect(times.shouldCarry(from: near, paths: [steady], lastedMs: 59_999, at: now) == nil)
+    #expect(times.shouldCarry(from: near, paths: [steady], lastedMs: 60_000, at: now) == steady)
+    pings.pinged(&times, at: now + .seconds(30))
+    pings.received(8192)
+    _ = pings.answered(&times, behind: 0, at: now + .milliseconds(30_100))
+    #expect(times.rtt(near.key) == 165)
+    #expect(pings.backlogMs(times) == 0)
+  }
+}
+
+@Suite struct PathTrialTests {
+  let start = ContinuousClock.now
+
+  @Test func decodesOnlyValidOptionalPongFields() {
+    #expect(PathTrial.behind(["behind": 230]) == 230)
+    #expect(PathTrial.behind(["behind": -1]) == nil)
+    #expect(PathTrial.behind(["behind": "100"]) == nil)
+    #expect(PathTrial.behind(["behind": true]) == nil)
+    #expect(PathTrial.isPadded(["pad": "x"]))
+    #expect(!PathTrial.isPadded(["pad": 1]))
+  }
+
+  @Test func measuresOnlyIndependentDelaysAndStopsAtForty() {
+    var trial = PathTrial.Timing(handshakeMs: 200)
+    for i in 0..<3 {
+      let sent = trial.ask(at: start + .milliseconds(i * 100))
+      #expect(sent)
+    }
+    let paused = trial.ask(at: start + .milliseconds(400))
+    #expect(!paused)
+    for _ in 0..<3 { _ = trial.answered(at: start + .milliseconds(600)) }
+    #expect(trial.took == [200, 600])
+    for i in 3..<40 {
+      let now = start + .milliseconds(i * 300)
+      let sent = trial.ask(at: now)
+      #expect(sent)
+      let done = trial.answered(at: now + .milliseconds(200))
+      #expect(done == (i == 39))
+    }
+    let another = trial.ask(at: start + .seconds(20))
+    #expect(!another)
+    #expect(PathTrial.timedMs == .seconds(6))
+  }
+
+  @Test func stopsEarlyOnASteadyLineAndCountsASilentOneOnce() {
+    var trial = PathTrial.Timing(handshakeMs: 50)
+    for i in 0..<19 {
+      let now = start + .milliseconds(i * 100)
+      _ = trial.ask(at: now)
+      let done = trial.answered(at: now + .milliseconds(50))
+      #expect(done == (i == 18))
+    }
+    var silent = PathTrial.Timing(handshakeMs: 230)
+    _ = silent.ask(at: start)
+    _ = silent.ask(at: start + .milliseconds(100))
+    #expect(silent.finished(at: start + .seconds(6)) == [230, 6_000])
+  }
+
+  @Test func measuresWhatArrivedByTheDeadline() {
+    #expect(PathTrial.trialPads == [1, 16384, 16384, 16384, 16384])
+    #expect(PathTrial.trialTimeoutMs == .seconds(5))
+    let result = PathTrial.capacity(bytes: 35_200, tookMs: 5_000, rtt: 200)
+    #expect(result.likely == 8_000)
+    #expect(abs(result.seen - 7333.333333) < 0.00001)
+  }
+
+  @Test func latePaddedAnswersCannotAnswerTheNextTrial() async {
+    let pings = PaddedPings()
+    let first = pings.listen()
+    pings.asked()
+    first.continuation.finish()
+    let second = pings.listen()
+    pings.asked()
+    pings.received(272)
+    pings.answered()
+    pings.received(272)
+    pings.answered()
+    pings.close()
+    var bytes: [Int] = []
+    for await event in second.stream {
+      if case .answer(let count) = event { bytes.append(count) }
+    }
+    #expect(bytes == [544])
   }
 }

@@ -424,6 +424,7 @@ private final class FakeRegionRelays: Sendable {
     var etag = "\"42\""
     /// This device's round trip to each region, by origin; one missing does not answer.
     var pings: [String: Int] = [:]
+    var subsequent: [String: [Int]] = [:]
     var reports: [(token: String?, body: JSONValue)] = []
     var listReads = 0
     var exchanges = 0
@@ -500,7 +501,14 @@ private final class FakeRegionRelays: Sendable {
           return try answer(404, nil, [:])
         }
       },
-      ping: { [self] endpoint in state.withLock { $0.pings[endpoint.origin] } },
+      ping: { [self] endpoint in
+        state.withLock { state in
+          if state.subsequent[endpoint.origin]?.isEmpty == false {
+            return state.subsequent[endpoint.origin]?.removeFirst()
+          }
+          return state.pings[endpoint.origin]
+        }
+      },
       timing: timing, now: { [self] in clock.withLock { $0 } }, rdAccount: signedIn)
   }
 
@@ -587,6 +595,54 @@ private final class TokenAsk: Sendable {
     #expect(await service.snapshot.serial == 42)
   }
 
+  @Test func prefersTheSteadyRegionAfterTheFirstPassWithoutChangingReportedRtts() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let gate = Latch()
+    gate.shut()
+    defer { gate.open() }
+    var timing = RelayRegionService.Timing()
+    timing.waitGap = { gap in
+      #expect(gap == .milliseconds(200))
+      await gate.pass()
+    }
+    let near = relays.origin("hk-1")
+    let steady = relays.origin("main")
+    relays.state.withLock { $0.pings = [near: 230, steady: 300] }
+    let service = relays.service(timing: timing)
+    await service.setActive(true)
+    await service.setForeground(true)
+    try await waitFor { gate.held == 2 }
+    #expect(await service.preferMessage()?["regions"] == ["hk-1", "main"])
+    #expect(await service.snapshot.roundTrips[near] == 230)
+    relays.state.withLock { state in
+      state.subsequent[near] = (1...20).map { $0 % 6 == 0 ? 630 : 230 }
+    }
+    gate.open()
+    try await waitFor { await service.preferMessage()?["regions"] == ["main", "hk-1"] }
+    #expect(await service.snapshot.roundTrips[near] == 230)
+    #expect(relays.state.withLock { $0.subsequent[near]?.isEmpty } == true)
+    await service.setForeground(false)
+  }
+
+  @Test func aBackgroundRegionDoesNotStartAnotherPing() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let gate = Latch()
+    gate.shut()
+    defer { gate.open() }
+    var timing = RelayRegionService.Timing()
+    timing.waitGap = { _ in await gate.pass() }
+    let service = try await running(relays, timing: timing)
+    try await waitFor { gate.held == 4 }
+    await service.setForeground(false)
+    let near = relays.origin("hk-1")
+    relays.state.withLock { $0.subsequent[near] = [630] }
+    gate.open()
+    try await waitFor { await service.timingWaits == false }
+    #expect(relays.state.withLock { $0.subsequent[near] } == [630])
+  }
+
   @Test func ranksAHostsRegionsAndTellsItTheFastest() async throws {
     let file = try #require(RegionVectors.file)
     let relays = FakeRegionRelays(file)
@@ -657,8 +713,42 @@ private final class TokenAsk: Sendable {
     #expect(!ask.isAnswered)
     relays.account.open()
     try await waitFor { ask.token == "kr1.3" }
+    try await waitFor { relays.main.held == 1 && relays.exchanges == 3 }
     #expect(relays.main.held == 1 && relays.exchanges == 3)
     relays.main.open()
+  }
+
+  @Test func aLoneSponsorWaitsFromRenewalEvenWithANodeTokenInThePlan() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let service = try await running(relays)
+    await service.setForeground(false)
+    relays.clock.withLock { $0 += 3600 - 20 }
+    let endpoint = RelayEndpoint(origin: relays.origin("hk-1"))
+    var planned = try #require(await service.authorized([endpoint]).first)
+    planned.isSponsor = true
+    planned.proPool = .sponsor
+    #expect(planned.token == nodeToken("hk-1"))
+
+    relays.exchange.shut()
+    defer { relays.exchange.open() }
+    let lookup = DialToken(timeout: nil, waiting: nil)
+    let scheduled = ContinuousClock.now
+    let ask = Task { await lookup.value { await service.token(refused: nil) } }
+    try await waitFor { relays.exchange.held == 1 }
+    let released = ContinuousClock.now
+    relays.exchange.open()
+    #expect(await ask.value == "kr1.2")
+    // In auto mode the first sponsor is a batch of one. Nobody else awaited this lookup.
+    let start = await lookup.sponsorStart(for: planned, scheduled: scheduled, mixed: false, hasRegions: true)
+    let delayed = try #require(start)
+    #expect(delayed >= released + Relay.sponsorStartDelay)
+    let cached = DialToken(timeout: nil, waiting: nil)
+    let held = await cached.value { await service.token(refused: nil) }
+    #expect(held == "kr1.2")
+    #expect(await cached.sponsorStart(for: planned, scheduled: scheduled, mixed: false, hasRegions: true) == nil)
+    planned.proPool = .premium
+    #expect(await lookup.sponsorStart(for: planned, scheduled: scheduled, mixed: false, hasRegions: true) == nil)
   }
 
   @Test func givesATokenARelayRefusedToNoOneAgain() async throws {
