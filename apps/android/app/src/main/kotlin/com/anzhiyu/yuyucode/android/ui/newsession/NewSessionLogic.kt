@@ -4,11 +4,32 @@ import androidx.compose.ui.text.input.TextFieldValue
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
 import com.anzhiyu.yuyucode.android.ui.composer.programmaticDraftValue
+import com.anzhiyu.yuyucode.android.ui.home.HomeProject
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectRpcActions
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.harnessOf
+import com.anzhiyu.yuyucode.kit.model.menuAgents
 import java.util.Calendar
+
+internal fun newSessionProjects(projects: List<Project>, pinnedOrder: List<String>): List<Project> {
+    val active = projects.filterNot { it.missing || it.archivedAt != null }
+    return HomeProject.orderPinnedProjects(active, pinnedOrder) +
+        active.filter { it.pinnedAt == null }.sortedByDescending { it.lastOpenedAt }
+}
+
+internal class NewSessionAgentGroups(agents: List<AgentStatus>, order: List<String>) {
+    private val ordered = if (order.isEmpty()) agents else {
+        val rank = HashMap<String, Int>()
+        order.forEachIndexed { index, id -> rank.putIfAbsent(id, index) }
+        agents.sortedBy { rank[it.id] ?: Int.MAX_VALUE }
+    }
+    val usable = ordered.menuAgents()
+    val outdated = ordered.filter { NewSessionAgentFormat.isOutdatedForNewSession(it) }
+    val turnedOff = ordered.filter { NewSessionAgentFormat.isTurnedOff(it) }
+    val notInstalled = ordered.filter { NewSessionAgentFormat.isNotInstalled(it) }
+    val all = usable + outdated + turnedOff + notInstalled
+}
 
 /**
  * Pure greeting moment logic matching iOS `NewSessionGreeting` & Desktop's moment-aware lines.
