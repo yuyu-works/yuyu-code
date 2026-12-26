@@ -915,6 +915,76 @@ test('session approval waits for successful verification in overview and Bot con
   }
 });
 
+function escalatedApproval() {
+  const app = sessionApproval(true, false);
+  const { store } = app;
+  const sent = [];
+  const link = { connectionGeneration: 1 };
+  store.hosts.push({ ...store.hosts[0], id: 'home' });
+  store.connections.set('home', link);
+  store.clients.set('home', {
+    wire: store.clients.get('h1').wire,
+    async call(req) { sent.push(req.params); return {}; },
+  });
+  store.sessions = [{ id: app.id, hostId: 'h1', origin: 'bot_work', bot: { role: 'work', requestId: 'job' } }];
+  store.resolveBotHomeHost = () => 'home';
+  const job = { hostId: 'home', id: 'job', sessionId: 's', escalatedSessionId: 'review' };
+  store.botRequests = [job];
+  assert.equal(store.botWorkApprovalRouteFor(app.id, 'permission').targetHostId, 'home');
+  return { ...app, sent, link, job };
+}
+
+test('verified Bot approvals stay with the receiving computer, session and connection', async () => {
+  const stable = escalatedApproval();
+  await stable.answer('once');
+  assert.equal(stable.sent[0].sessionId, 'review');
+  assert.equal(stable.prompts.length, 1);
+  for (const change of [
+    (app) => { app.link.connectionGeneration++; },
+    (app) => { app.job.escalatedSessionId = 'another'; },
+    (app) => { app.job.escalatedSessionId = ''; },
+    (app) => { app.store.clients.delete('home'); },
+  ]) {
+    const app = escalatedApproval();
+    const pending = app.answer('once');
+    change(app);
+    await assert.rejects(pending);
+    assert.deepEqual([...app.calls, ...app.sent], []);
+  }
+});
+
+test('an older host can forward the approval only to the original fallback connection', async () => {
+  for (const reconnect of [false, true]) {
+    const app = escalatedApproval();
+    app.store.botWorkApprovalRouteFor = () => ({
+      kind: 'direct', targetHostId: 'h1', targetSessionId: 's',
+      fallbackHostId: 'home', fallbackSessionId: 'review',
+    });
+    app.store.clients.get('h1').call = async () => {
+      if (reconnect) app.link.connectionGeneration++;
+      throw Object.assign(new Error('restricted'), { code: 'restricted' });
+    };
+    const outcome = await app.store.resolvePermissionOutcome(app.id, 'p', 'once');
+    assert.equal(outcome.status, reconnect ? 'failed' : 'answered');
+    assert.equal(app.sent.length, reconnect ? 0 : 1);
+    assert.equal(app.prompts.length, 1);
+  }
+});
+
+test('a queued Bot approval rechecks the receiving connection before the first write', async () => {
+  const app = escalatedApproval();
+  let checked = false;
+  app.store.clients.get('home').call = async (_request, _upload, canSend) => {
+    assert.equal(canSend(), true);
+    app.link.connectionGeneration++;
+    assert.equal(canSend(), false);
+    checked = true;
+    throw new Error('Request cancelled');
+  };
+  await assert.rejects(app.answer('once'));
+  assert.equal(checked, true);
+});
+
 test('a verified session approval still requires the original pending option', async () => {
   for (const change of [
     (permission) => { permission.options.splice(1, 1); },
