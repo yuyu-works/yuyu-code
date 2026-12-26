@@ -44,6 +44,7 @@ import { accountScopeKey, accountSession, initializeAccount, observeAccountState
 import { SecureAccountVault } from '../state/AccountVault';
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { initializeDeviceCache } from '../state/DeviceCacheStore';
+import { crashReports } from '../state/CrashReportStore';
 import { initializeDrafts } from '../state/DraftStore';
 import {
   cleanupStagedShareFiles, initializeOfflineShares, nextShareSequence, savePendingShare, shareOwner, stageSharedFileUri,
@@ -132,7 +133,7 @@ export default class EntryAbility extends UIAbility {
     }
   };
 
-  onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+  onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     try {
       // Must run before any Web component initializes ArkWeb so off-screen inline math snapshots succeed.
       webview.WebviewController.enableWholeWebPageDrawing();
@@ -165,6 +166,7 @@ export default class EntryAbility extends UIAbility {
     appUpdateStore.initialize();
     themeStore.initialize(this.context.filesDir);
     initializeAccount(this.context.filesDir);
+    crashReports.start(this.context.filesDir, launchParam);
     initializeDrafts(this.context, accountScopeKey() || 'official', accountSession.state);
     initializeTeams(this.context.filesDir);
     relayRegions.initialize(this.context.filesDir, this.context);

@@ -54,6 +54,7 @@ import { NotificationSoundRows } from '../components/NotificationSoundRows';
 import { soundSectionNote, soundSectionTitle } from '../yuyu/YuyuSoundText';
 import { AccountPage, companyAccountView } from './AccountPage';
 import { HostNotificationsSettingsPage } from './HostNotificationsSettingsPage';
+import { CrashReportCard } from '../components/CrashReportCard';
 import { HostReportPage } from './HostReportPage';
 import type { ReportRoute } from './HostReportPage';
 import { ThemeLibraryPage } from './ThemeLibraryPage';
@@ -1612,13 +1613,15 @@ export struct SettingsPage {
   }
 
   // ============================================================================
-  // Help sub page (Kettu for iOS HelpView): Documentation / What's new group,
-  // Report / GitHub star group, and a note footer. Reporting and starring have
-  // no account or host CLI transport on HarmonyOS, so they open GitHub instead.
+  // Help keeps local exit reports separate from the manual report form.
   // ============================================================================
 
   @Builder
   private HelpContent() {
+    if (!this.security.locked) {
+      CrashReportCard({ store: this.store, palette: this.livePalette(), language: this.strings.language });
+    }
+
     // 5-item collapsible FAQ
     Column() {
       SettingsGroupHeader({

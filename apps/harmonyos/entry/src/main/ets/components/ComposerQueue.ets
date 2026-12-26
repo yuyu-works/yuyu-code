@@ -811,7 +811,7 @@ export struct ComposerQueue {
           .fontSize(scaledFont(13, this.textSizeIndex))
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
-        if (item.send?.needsReview === true) {
+        if (item.denyRequestId !== undefined || item.send?.needsReview === true) {
           Text(yuyuQueueStrings(this.language).reviewSend)
             .fontColor(this.palette.warning)
             .fontSize(scaledFont(12, this.textSizeIndex));

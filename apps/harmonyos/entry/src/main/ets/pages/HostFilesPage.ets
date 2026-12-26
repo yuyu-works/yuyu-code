@@ -294,13 +294,17 @@ export struct HostFilesPage {
   @Builder
   private NameSheet() {
     Column({ space: 16 }) {
-      Text(this.selected === null ? this.copy().newFolder : this.copy().rename)
-        .fontSize(17).fontWeight(600).fontColor(this.palette.ink);
-      TextInput({ text: this.draft })
-        .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
-        .enterKeyType(EnterKeyType.Done)
-        .onSubmit((): void => this.submitName())
-        .onChange((text: string): void => { this.draft = text; });
+      Scroll() {
+        Column({ space: 16 }) {
+          Text(this.selected === null ? this.copy().newFolder : this.copy().rename)
+            .fontSize(17).fontWeight(600).fontColor(this.palette.ink);
+          TextInput({ text: this.draft })
+            .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
+            .enterKeyType(EnterKeyType.Done)
+            .onSubmit((): void => this.submitName())
+            .onChange((text: string): void => { this.draft = text; });
+        }.width('100%');
+      }.width('100%').flexShrink(1);
       Row({ space: 12 }) {
         Button(this.copy().cancel).layoutWeight(1).fontColor(this.palette.ink)
           .backgroundColor(this.palette.subtle).onClick((): void => { this.naming = false; });
@@ -308,7 +312,7 @@ export struct HostFilesPage {
           .layoutWeight(1).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
           .enabled(this.draft.trim().length > 0)
           .onClick((): void => this.submitName());
-      }.width('100%');
+      }.width('100%').flexShrink(0);
     }.padding(20).width('100%').backgroundColor(this.palette.card);
   }
 
@@ -457,6 +461,7 @@ export struct HostFilesPage {
         });
         Column().height(0).width(0).bindSheet($$this.naming, this.NameSheet, {
           height: SheetSize.FIT_CONTENT, showClose: false,
+          keyboardAvoidMode: SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE,
         });
       }
     }.width('100%').height('100%').backgroundColor(this.palette.desk);

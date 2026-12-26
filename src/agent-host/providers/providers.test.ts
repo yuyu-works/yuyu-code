@@ -5040,7 +5040,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       // yuyu: Codex's own catalog is asked for beside the list.
       if (String(input).includes('client_version=')) return new Response(null, { status: 404 })
       sharedRequests++
-      expect(String(input)).toBe('https://shared.example.com/v1/models?limit=1000')
+      expect(String(input)).toBe('https://shared.example.com/v1/models')
       return new Response(JSON.stringify({ data: [{ id: 'kept-model' }] }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
@@ -5060,7 +5060,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     expect(sharedProbe.modelsComplete).toBe(true)
     expect(sharedRequests).toBe(1)
 
-    // Case 2: Same URL rejected when anthropic-version is sent, then succeeds on chat -> complete.
+    // Case 2: The shared list rejects anthropic-version, but the plain list is complete.
     const sameUrlRetryProbe = await fetchProviderModels({
       endpoints: {
         anthropic: 'https://header-strict.example.com',
