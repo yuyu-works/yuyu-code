@@ -2973,3 +2973,20 @@ test('only the last approved server, account, node, generation and pin survive a
   f.store.accountChanged();
   assert.equal((await consent()).approved(), false);
 });
+
+test('a returning desktop prefers its last node only while it still has a matching grant', async () => {
+  const f = desktopFixture();
+  f.answer.sponsors = rd.multiSponsors;
+  const { nodes } = await f.verifySponsors(rd.multiSponsors);
+  for (const node of nodes) {
+    const body = { ...issued, n: node.id, rd: node.generation };
+    f.tokens.set(node.id, { token: 'kr2.' + encoded(body) + '.' + rd.token.split('.')[2], expiresAtMs: body.e });
+  }
+  await f.initialize();
+  const first = await f.store.rdGrant();
+  const other = nodes.find(n => n.id !== first.node.id);
+  assert.equal((await f.store.rdGrant(undefined, other)).node.id, other.id, 'use the last node');
+  for (const change of [{ generation: other.generation + 1 }, { pin: 'different' }]) {
+    assert.equal((await f.store.rdGrant(undefined, { ...other, ...change })).node.id, first.node.id);
+  }
+});

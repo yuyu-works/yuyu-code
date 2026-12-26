@@ -1359,3 +1359,22 @@ test('a live data lane remains usable through a control reconnect, then ends on 
   f.link.close();
   assert.ok(lane.closed && picture.closed);
 });
+
+test('only the original control connection can answer for a closing viewer', async t => {
+  const f = await fixture(t, (n) => ({ ...peerWelcome(), ...(n > 1 ? { resumed: { request: 0 } } : {}) }));
+  const binding = f.link.desktopConnection(f.host.id, () => {}, () => {});
+  binding.options.selected('p2p');
+  assert.equal(await binding.link.hostAnswers(), true);
+  const blocked = Promise.withResolvers();
+  t.after(blocked.resolve);
+  f.rounds[0].blockWrites = blocked.promise;
+  const checking = binding.link.hostAnswers();
+  f.rounds[0].drop();
+  await until(() => f.connections.length === 2);
+  assert.equal(await checking, false);
+  assert.equal(await binding.link.hostAnswers(), false);
+  binding.dispose();
+  assert.ok(binding.allowed());
+  f.link.accountChanged();
+  assert.equal(binding.allowed(), false, 'a queued retry must not outlive a sign-in');
+});

@@ -26,10 +26,11 @@ function desktop(kept = {}) {
     ...parts, ...prefs, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState,
     emptySecuritySnapshot: () => ({ locked: false }), resolveProtectedPalette: () => ({}),
     TransitionEffect: { translate: () => ({ animation() {} }) },
-    RemoteDesktopVideoController: class { close() {} },
+    RemoteDesktopVideoController: class { close() { this.closed = true; } holdPicture() { this.held = true; } },
     RemoteDesktopViewer: class {
       constructor(to) { output = to; }
       start() {}
+      close() {}
       release() {}
       input(event) { sent.push(event); }
     },
@@ -44,7 +45,7 @@ function desktop(kept = {}) {
     return drawn;
   };
   return {
-    stage, sent, see, live,
+    stage, sent, see, live, stop: () => output.update({ ...new DesktopViewState(), phase: 'stopped', lost: true }),
     choose(way, value) {
       see().controls.onPanel();
       see().panel[way](value);
@@ -156,4 +157,19 @@ test('a touch beside the picture and typed text end a glide', () => {
   see().panel.onInput(key);
   assert.equal(ended, 2);
   assert.deepEqual(sent, [wheel, key]);
+});
+
+test('an automatic retry keeps the canvas, zoom and video surface', () => {
+  const f = desktop();
+  const before = f.see().canvas;
+  f.stage.reconnect = { stopped: () => true, pictureCame() {} };
+  f.stage.reconnecting = true;
+  f.stop();
+  assert.ok(before.controller.held, 'hold the picture while the next viewer dials');
+  assert.ok(!before.controller.closed);
+  f.stage.reopen();
+  f.live();
+  const next = f.see().canvas;
+  assert.equal(next.controller, before.controller);
+  assert.equal(next.resetId, before.resetId);
 });

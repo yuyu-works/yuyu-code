@@ -703,3 +703,32 @@ test('a prepared node loses to a punch, or wins after 3s and cancels the outstan
     assert.equal(log.filter(entry => entry[0] === 'cancel').length, 1);
   }
 });
+
+test('node close 1000 and 4404 report the host leaving, 44xx refusals are final', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+  for (const [code, ending] of [[1000, 'left'], [4404, 'left'], [4403, 'refused'], [4429, 'refused'], [1006, 'lost']]) {
+    const { options, opened } = await nodeFixture(t);
+    const ended = Promise.withResolvers();
+    options.onEnded = ended.resolve;
+    await ClientDataLane.dial(options, rdRequest);
+    opened[0].disconnect(code);
+    assert.equal((await ended.promise).nodeEnd, ending, String(code));
+  }
+});
+
+test('a replacement uses only the control welcome and never combines replaces with takeOver', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+  for (const supports of [true, false]) {
+    const { options, opened } = await nodeFixture(t);
+    const features = supports ? ['data-lane', 'remote-desktop-replaces'] : ['data-lane'];
+    const client = new RemoteDesktopClient({ features, route: 'cloud', hostId: options.host.id });
+    const replaces = 'rd_0123456789abcdef';
+    const session = await client.open(options, { mode: 'control', takeOver: true, replaces }, {
+      consent: async () => true, onControl() {}, onVideo() {}, onClose() {}, decoderQueueDepth: () => 0, nowUs: () => 0,
+    });
+    session.close();
+    const meta = opened[0].messages[1].meta;
+    assert.equal(meta.replaces, supports ? replaces : undefined);
+    assert.equal(meta.takeOver, supports ? undefined : true);
+  }
+});

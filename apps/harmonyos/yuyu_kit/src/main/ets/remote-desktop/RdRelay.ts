@@ -9,7 +9,7 @@ import type { CancelSignal, FrameTransport, RdTransport, TransportDialer } from 
 
 export const RD_RELAY_FEATURE = 'rd-relay-v1';
 export const RD_PLUGIN_ID = 'sh.kettu.remote-desktop';
-const reasons = ['signed-out', 'policy', 'unavailable', 'failed', 'forbidden', 'busy', 'account-limit'] as const;
+const reasons = ['signed-out', 'policy', 'unavailable', 'failed', 'forbidden', 'busy', 'account-limit', 'approval-timeout'] as const;
 type Reply = typeof reasons[number];
 export type RdFailure = 'signed-out' | 'host-signed-out' | 'policy' | 'host-policy' | 'unsupported' |
   'no-node' | 'declined' | 'approval-timeout' | 'forbidden' | 'busy' | 'account-limit' | 'node-failed';
@@ -24,7 +24,7 @@ export interface RdRelayAccess {
   rdAccountCurrent(account: string): boolean;
   allowsRdRelay(hostId: string, relay: HostRelay): boolean;
   isSponsorOrigin(origin: string): boolean;
-  rdGrant(previous?: RdGrant): Promise<RdGrant | null>;
+  rdGrant(previous?: RdGrant, preferred?: RdNode): Promise<RdGrant | null>;
   renewRdGrant(previous: RdGrant, rejected: boolean): Promise<RdGrant | null>;
   isRdGrantCurrent(grant: RdGrant): boolean;
   onRdChange(listener: () => void): () => void;
@@ -38,6 +38,9 @@ interface Binding {
 }
 
 export interface RdRequest {
+  preferred?: RdNode;
+  freshId?: () => string;
+  hostAnswers?: () => Promise<boolean>;
   viewerId: string;
   purpose?: string;
   language?: string;
@@ -117,6 +120,13 @@ export class RdDenied extends Error {
   constructor(reason: RdFailure) { super('Desktop relay unavailable'); this.reason = reason; }
 }
 
+export type NodeEnd = 'left' | 'refused' | 'lost';
+
+function nodeEnd(code: number): NodeEnd {
+  if (code === 1000 || code === 4404) return 'left';
+  return code >= 4400 && code < 4500 ? 'refused' : 'lost';
+}
+
 function refused(code: number): RdFailure {
   if (code === 4430) return 'busy';
   if (code === 4431) return 'account-limit';
@@ -144,6 +154,8 @@ export class RdSession {
   private ended = false;
   private closeHandler?: (code: number, reason: string) => void;
   failure?: RdFailure;
+  nodeEnd?: NodeEnd;
+  get node(): RdNode | undefined { return this.grant?.node; }
   name = '';
   maxStreams = 0;
 
@@ -184,7 +196,7 @@ export class RdSession {
     this.unsubscribe = signal?.onCancel(() => this.close());
     this.check();
     const access = this.control.access;
-    const offered = await this.bounded(access.rdGrant(), 15000);
+    const offered = await this.bounded(access.rdGrant(undefined, request.preferred), 15000);
     if (!offered || !this.valid(offered)) throw new RdDenied('no-node');
     this.grant = offered;
     this.unwatch = access.onRdChange(() => {
@@ -232,7 +244,9 @@ export class RdSession {
         });
       } catch (error) {
         this.check();
-        const reason = refused((error as { code?: number })?.code ?? 0);
+        const code = (error as { code?: number })?.code ?? 0;
+        this.nodeEnd = nodeEnd(code);
+        const reason = refused(code);
         if (reason !== 'forbidden' || attempt !== 0) throw new RdDenied(reason);
         const fresh = await this.bounded(access.renewRdGrant(grant, true), 15000);
         this.check();
@@ -242,7 +256,12 @@ export class RdSession {
       }
       if (!this.valid(grant)) { socket.close(); throw new RdDenied('node-failed'); }
       this.socket = socket;
-      socket.onClose(code => this.fail(refused(code)));
+      this.nodeEnd = undefined;
+      socket.onClose(code => {
+        if (this.ended) return;
+        this.nodeEnd = nodeEnd(code);
+        this.fail(refused(code));
+      });
       this.check();
       this.schedule(grant);
       return {

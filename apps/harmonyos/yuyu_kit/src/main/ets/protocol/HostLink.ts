@@ -46,6 +46,8 @@ export interface HostLinkCallbacks {
 
 export interface DesktopConnection {
   readonly link: DesktopControlLink;
+  allowed(): boolean;
+  observe(listener: (network: boolean) => void): () => void;
   readonly options: DataLaneOptions;
   dispose(): void;
 }
@@ -133,6 +135,8 @@ export class HostLink {
   private readonly peerSystem?: PeerSystem;
   private peer: PeerOffer | null = null;
   private desktop?: DesktopBinding;
+  private desktopEpoch = 0;
+  private readonly desktopListeners = new Set<(network: boolean) => void>();
   private rdEnded?: string;
   private advertisesRelay = false;
   private punchFailed = false;
@@ -318,7 +322,18 @@ export class HostLink {
       connection, cancel: new CancelController(), calls: new Map(), legacy, onEvent, onDisconnect,
       relayId: snapshot.relay?.id, owner: legacy ? own : undefined,
     };
+    const desktopEpoch = this.desktopEpoch;
+    const original = (): boolean => this.desktop === binding && this.connection === connection &&
+      this.welcomed && !this.moving && !connection.failure && this.foreground && !this.desktopLocked;
     const link: DesktopControlLink = {
+      hostAnswers: async (): Promise<boolean> => {
+        if (!original()) return false;
+        connection.probe();
+        while (original() && connection.desktopProbePending) {
+          await new Promise<void>(resolve => { setTimeout(resolve, 50); });
+        }
+        return original();
+      },
       hostId, features, route: connection.isDirect ? 'direct' : own ? 'ownRelay' : 'cloud',
       request: (method, params) => this.desktopRequest(binding, method, params),
     };
@@ -400,6 +415,24 @@ export class HostLink {
     this.desktop = binding;
     return {
       link, options,
+      allowed: () => {
+        if (this.stopped || this.desktopLocked || desktopEpoch !== this.desktopEpoch ||
+          !this.host || this.host.id !== hostId || this.belongsElsewhere()) return false;
+        if (binding.owner) return this.advertisesRelay && this.host.relay?.id === binding.relayId &&
+          this.desktopRelays(this.host).some(ep => ep.origin === binding.owner?.origin && ep.pin === binding.owner?.pin);
+        if (binding.route === 'rdRelay') {
+          const relay = this.host.relay;
+          return !!relay && this.advertisesRelay && relay.id === binding.relayId &&
+            this.options.isOfficialRelayAllowed?.() !== false && access?.allowsRdRelay(hostId, relay) === true &&
+            !!binding.account && access.rdAccountCurrent(binding.account) && this.host.account === binding.account &&
+            (!this.welcomed || this.connection?.welcomeFeatures.includes(RD_RELAY_FEATURE) === true);
+        }
+        return binding.route !== 'p2p' || !binding.usedRelay || this.options.isOfficialRelayAllowed?.() !== false;
+      },
+      observe: listener => {
+        this.desktopListeners.add(listener);
+        return (): void => { this.desktopListeners.delete(listener); };
+      },
       dispose: (): void => {
         if (this.desktop === binding) this.retireDesktop(false);
       },
@@ -696,6 +729,7 @@ export class HostLink {
     const unlocking = this.desktopLocked && !locked;
     this.desktopLocked = locked;
     if (locked) {
+      this.desktopEpoch++;
       this.retireDesktop();
       this.retireComputerLive();
     } else if (unlocking && this.welcomed && !this.moving && this.foreground && !this.stopped) {
@@ -738,6 +772,7 @@ export class HostLink {
     this.networkEpoch++;
     this.punchFailed = false;
     this.cellularOnly = cellularOnly;
+    this.desktopListeners.forEach(listener => listener(true));
     this.leftAt = Date.now();
     this.times.clearFailures();
     this.checkPaths();
@@ -763,6 +798,7 @@ export class HostLink {
   }
 
   accountChanged(): void {
+    this.desktopEpoch++;
     if (this.stopped) return;
     this.retireDesktop();
     this.retireComputerLive();
@@ -1088,6 +1124,7 @@ export class HostLink {
   }
 
   close(): void {
+    this.desktopEpoch++;
     this.stopped = true;
     this.welcomed = false;
     this.cancelDial();
@@ -1250,6 +1287,7 @@ export class HostLink {
       clearTimeout(this.signalTimer);
       this.setSignal('connected');
       this.callbacks.onConnected(next, read !== undefined, link.deviceId);
+      this.desktopListeners.forEach(listener => listener(false));
       link.setForeground(this.foreground);
       link.release();
       link.timePath(new PathPings(this.times, link.pathKey, (): void => link.sendPing(),

@@ -643,8 +643,8 @@ class RelayRegionStore {
     return approval;
   }
 
-  async rdGrant(previous?: RdGrant): Promise<RdGrant | null> {
-    return this.rd.acquire(previous);
+  async rdGrant(previous?: RdGrant, preferred?: RdNode): Promise<RdGrant | null> {
+    return this.rd.acquire(previous, false, false, preferred);
   }
 
   async renewRdGrant(previous: RdGrant, rejected: boolean): Promise<RdGrant | null> {

@@ -16,7 +16,8 @@ import type { CancelSignal, FrameTransport, TransportDialer } from '../transport
 import { COMPUTER_LIVE_FEATURE, DATA_LANE_FEATURE, DATA_LANE_IDLE_MS } from './DataLane';
 import type { LaneTarget } from './DataLane';
 import { RD_PLUGIN_ID, RD_RELAY_FEATURE, RdDenied, RdSession } from './RdRelay';
-import type { RdControl, RdFailure, RdRequest } from './RdRelay';
+import type { RdNode } from '../protocol/RdCatalog';
+import type { NodeEnd, RdControl, RdFailure, RdRequest } from './RdRelay';
 import { raceViewer } from './ViewerDial';
 import type { ViewerAttempt } from './ViewerDial';
 import { StreamMux } from './StreamMux';
@@ -35,15 +36,17 @@ export class DataLaneFailure extends Error {
   readonly relay: 'unavailable' | 'failed' | RdFailure;
   readonly nodeName: string;
   readonly maxStreams: number;
+  readonly nodeEnd?: NodeEnd;
 
   constructor(direct: DirectFailure, peer: PeerFailure, relay: 'unavailable' | 'failed' | RdFailure,
-    nodeName: string = '', maxStreams: number = 0) {
+    nodeName: string = '', maxStreams: number = 0, nodeEnd?: NodeEnd) {
     super('No permitted desktop data route connected');
     this.direct = direct;
     this.peer = peer;
     this.relay = relay;
     this.nodeName = nodeName;
     this.maxStreams = maxStreams;
+    this.nodeEnd = nodeEnd;
   }
 }
 
@@ -224,6 +227,8 @@ export class ClientDataLane {
   readonly nodeName: string;
   private readonly reader: FrameReader;
   private readonly rd?: RdSession;
+  get node(): RdNode | undefined { return this.rd?.node; }
+  get nodeViewerId(): string | undefined { return this.rd?.binding?.viewerId; }
   private readonly rdFailure?: (reason: RdFailure) => DataLaneFailure;
   private readonly computerLiveViewerId?: string;
   private computerLiveOpened = false;
@@ -299,7 +304,7 @@ export class ClientDataLane {
     if (options.rd && viewer) ways.push('rdRelay');
     let nodeError: DataLaneFailure | undefined;
     const failure = (): DataLaneFailure => new DataLaneFailure(direct, peer,
-      nodeError?.relay ?? (relays.length ? 'failed' : 'unavailable'), nodeError?.nodeName, nodeError?.maxStreams);
+      nodeError?.relay ?? (relays.length ? 'failed' : 'unavailable'), nodeError?.nodeName, nodeError?.maxStreams, nodeError?.nodeEnd);
     const connect = async (way: DataLaneRoute, options: DataLaneOptions,
       path?: ViewerAttempt): Promise<ClientDataLane> => {
       if (way === 'direct') {
@@ -342,7 +347,7 @@ export class ClientDataLane {
       if (way === 'rdRelay' && options.rd && viewer) {
         const rd = new RdSession(options.rd);
         const failure = (reason: RdFailure): DataLaneFailure =>
-          new DataLaneFailure(direct, peer, reason, rd.name, rd.maxStreams);
+          new DataLaneFailure(direct, peer, reason, rd.name, rd.maxStreams, rd.nodeEnd);
         try {
           if (!options.controlFeatures?.includes(DATA_LANE_FEATURE) ||
             !options.controlFeatures.includes(RD_RELAY_FEATURE) ||
@@ -350,6 +355,7 @@ export class ClientDataLane {
             throw new RdDenied('unsupported');
           }
           if (viewer.purpose === COMPUTER_LIVE_FEATURE) options.onStage?.('rdRelay');
+          if (path?.retry && viewer.freshId) viewer.viewerId = viewer.freshId();
           const transport = await rd.connect(options.host.relay?.id ?? '', viewer, options.dialer,
             options.signal, options.dialTimeoutMs, path);
           rd.check();
@@ -365,6 +371,7 @@ export class ClientDataLane {
           if (error instanceof DataLaneUnsupported) throw error;
           nodeError = failure(rd.failure ?? (error instanceof RdDenied ? error.reason :
             error instanceof DataLaneForbidden ? 'forbidden' : 'node-failed'));
+          if (path && rd.nodeEnd === 'left' && await viewer.hostAnswers?.()) throw new DataLaneForbidden();
         }
       }
       throw failure();
@@ -392,8 +399,10 @@ export class ClientDataLane {
           ? options.welcomeTimeoutMs ?? 8000 : options.welcomeTimeoutMs, idleTimeoutMs: options.idleTimeoutMs,
       };
       return connect(path.way, attempt, path);
-    }, failure, () => new DataLaneCancelled(), error => error instanceof DataLaneFailure,
-      error => error instanceof DataLaneFailure && error.relay === 'node-failed' && options.canRetryNode?.() === true);
+    }, failure, () => new DataLaneCancelled(), error => error instanceof DataLaneFailure &&
+      !(error.relay === 'account-limit' && options.lastRoute === 'rdRelay'),
+      error => error instanceof DataLaneFailure && error.relay === 'node-failed' &&
+        error.nodeEnd !== 'refused' && options.canRetryNode?.() === true);
     if (stage !== winner.route) show(winner.route, winner.nodeName);
     return winner;
   }
@@ -468,7 +477,8 @@ export class ClientDataLane {
     if (this.ended) return;
     const value = message.kind === 'json' ? message.value as Record<string, unknown> : undefined;
     if (value?.type === 'closing') {
-      const forbidden = value.reason === 'removed' || value.reason === 'otherAccount';
+      const forbidden = typeof value.reason === 'string' && ['removed', 'otherAccount', 'other_account',
+        'remote_off', 'rejected', 'update_host', 'update_client', 'invalid'].includes(value.reason);
       this.close(forbidden ? new DataLaneForbidden() : new AuthenticationFailed());
       return;
     }
@@ -525,7 +535,9 @@ export class ClientDataLane {
   private updateIdle(count: number): void {
     clearTimeout(this.idle);
     if ((this.rd && this.rdStreams > count) || (this.computerLiveOpened && count === 0)) {
-      this.close();
+      // Let the stream deliver the computer's closing reason before retiring the node.
+      if (this.computerLiveOpened) this.close();
+      else void Promise.resolve().then(() => this.close());
       return;
     }
     if (!this.ended && count === 0) this.idle = setTimeout((): void => this.close(), this.idleMs);

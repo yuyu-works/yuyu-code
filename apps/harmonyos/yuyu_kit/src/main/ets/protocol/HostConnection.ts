@@ -620,6 +620,7 @@ export class HostConnection {
   get isDirect(): boolean { return this.online && this.routeKind === 'direct'; }
   get isOwnRelay(): boolean { return this.routeKind === 'relay' && this.routeSendsToken === false; }
   /** When the ping went that ends the connection unless something comes, or 0 when none is out. */
+  get desktopProbePending(): boolean { return this.pingSending || this.pingAt !== 0; }
   get pendingPingAt(): number { return this.pingSending ? 0 : this.pingAt; }
   get isPingPending(): boolean { return this.pendingPingAt !== 0; }
   /** Whether the host has been quiet for so long that this side takes the connection for given up. */

@@ -1,3 +1,4 @@
+import type { RdNode } from '../protocol/RdCatalog';
 import { encodeHex } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import { ClientDataLane, DataLaneCancelled, DataLaneFailure } from './ClientDataLane';
@@ -24,7 +25,10 @@ function newViewerId(): string {
 }
 export type RemoteDesktopQuality = 'auto' | 'smooth' | 'crisp' | 'native';
 
+export const REMOTE_DESKTOP_REPLACES = 'remote-desktop-replaces';
+
 export interface RemoteDesktopOpenParams {
+  replaces?: string;
   mode: RemoteDesktopMode;
   takeOver?: boolean;
   quality?: RemoteDesktopQuality;
@@ -34,18 +38,21 @@ export interface RemoteDesktopOpenParams {
   localCursor?: boolean;
 }
 
-function openParams(params: RemoteDesktopOpenParams): Record<string, unknown> {
+function openParams(params: RemoteDesktopOpenParams, readsReplaces = false): Record<string, unknown> {
   if ((params.mode !== 'control' && params.mode !== 'view') ||
     (params.quality !== undefined && !['auto', 'smooth', 'crisp', 'native'].includes(params.quality)) ||
     (params.codec !== undefined && params.codec !== 'h264' && params.codec !== 'jpeg') ||
     (params.displayIndex !== undefined && !displayIndex(params.displayIndex))) {
     throw new RangeError('Invalid desktop parameters');
   }
-  return {
-    mode: params.mode, takeOver: params.takeOver === true, quality: params.quality,
+  const meta: DesktopEvent = {
+    mode: params.mode, quality: params.quality,
     codec: params.codec, displayIndex: params.displayIndex, mapPrimaryModifier: params.mapPrimaryModifier,
     localCursor: params.localCursor ?? true,
   };
+  if (readsReplaces && params.replaces && /^rd_[0-9a-f]{16}$/.test(params.replaces)) meta.replaces = params.replaces;
+  else if (params.takeOver) meta.takeOver = true;
+  return meta;
 }
 
 function displayIndex(value: unknown): value is number {
@@ -60,7 +67,9 @@ export interface RemoteDesktopSink {
   withdraw?: () => void;
   onControl: (message: DesktopEvent) => void;
   onVideo: (packet: RemoteDesktopVideoPacket) => void;
-  onClose: (error?: Error) => void;
+  onClose: (error?: Error, hasLine?: boolean) => void;
+  attaching?: (id: string) => void;
+  preferred?: RdNode;
   decoderQueueDepth: () => number;
   nowUs: () => number;
   pluginVersion?: string;
@@ -69,6 +78,7 @@ export interface RemoteDesktopSink {
 // This adapter must stay bound to one authenticated connection and never retry RPCs on a new route.
 export interface DesktopControlLink {
   readonly hostId: string;
+  hostAnswers?: () => Promise<boolean>;
   readonly features: readonly string[];
   readonly route: 'direct' | 'ownRelay' | 'p2p' | 'cloud' | 'offline';
   request(method: string, params: Record<string, unknown>): Promise<unknown>;
@@ -108,17 +118,22 @@ export class RemoteDesktopClient {
   async open(options: DataLaneOptions, params: RemoteDesktopOpenParams,
     sink: RemoteDesktopSink): Promise<RemoteDesktopBinarySession> {
     if (this.link.hostId !== options.host.id) throw new Error('Different desktop host');
-    const meta = openParams(params);
-    const viewerId = newViewerId();
+    const modern = this.link.features.includes(REMOTE_DESKTOP_REPLACES);
+    const meta = openParams(params, modern);
     let lane: ClientDataLane;
     try {
-      lane = await ClientDataLane.dial(options, { viewerId, consent: sink.consent, withdraw: sink.withdraw, language: sink.language });
+      lane = await ClientDataLane.dial(options, {
+        viewerId: newViewerId(), freshId: newViewerId, consent: sink.consent, withdraw: sink.withdraw,
+        language: sink.language, preferred: sink.preferred, hostAnswers: modern ? undefined : this.link.hostAnswers,
+      });
     } catch (error) {
       if (error instanceof DataLaneFailure && await this.confirmsDisabled()) {
         throw new RemoteDesktopDisabled('Desktop sharing is disabled on this host');
       }
       throw error;
     }
+    const viewerId = lane.nodeViewerId ?? newViewerId();
+    sink.attaching?.(viewerId);
     return RemoteDesktopBinarySession.attach(lane, meta, sink, options.signal, viewerId);
   }
 
@@ -211,6 +226,7 @@ export class RemoteDesktopBinarySession {
   }
 
   get closed(): boolean { return this.ended; }
+  get node(): RdNode | undefined { return this.lane.node; }
 
   static async attach(lane: ClientDataLane, params: Record<string, unknown>, sink: RemoteDesktopSink,
     signal?: DataLaneOptions['signal'], viewerId: string = newViewerId()): Promise<RemoteDesktopBinarySession> {
@@ -246,8 +262,8 @@ export class RemoteDesktopBinarySession {
         this.close(error instanceof Error ? error : new Error('Invalid desktop data'));
       }
     });
-    stream.onEnd(() => this.close());
-    stream.onClose(error => this.close(error));
+    stream.onEnd(() => this.close(undefined, !this.lane.closed));
+    stream.onClose(error => this.close(error, !this.lane.closed));
   }
 
   private receiveControl(bytes: Uint8Array): void {
@@ -374,7 +390,7 @@ export class RemoteDesktopBinarySession {
   ping(id: number): Promise<void> { return this.send({ type: 'session.ping', id, sentAtMs: this.sink.nowUs() / 1000 }); }
   pause(paused: boolean): Promise<void> { return this.send({ type: 'video.pause', paused }); }
 
-  close(error?: Error): void {
+  close(error?: Error, hasLine = false): void {
     if (this.ended) return;
     this.ended = true;
     this.unsubscribe?.();
@@ -382,6 +398,6 @@ export class RemoteDesktopBinarySession {
     this.keys.clear();
     this.acks.reset();
     this.lane.close(error);
-    this.sink.onClose(error);
+    this.sink.onClose(error, hasLine);
   }
 }
