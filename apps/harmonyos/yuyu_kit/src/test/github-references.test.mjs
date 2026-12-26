@@ -398,3 +398,23 @@ test('a folder change moves the panel watch once and ignores a previous visit’
   assert.deepEqual(urls('#2', directory.github.repository), ['https://github.com/Current/repo/issues/2']);
   view.releasePanelWatch();
 });
+
+test('long pressing a session or Bot request updates lists without replacing live GitHub cards', async (t) => {
+  const { store, directory, sync } = referenceApp();
+  t.after(() => directory.dispose());
+  store.requestHost = async (_, method) => method === 'git.issue' ? found(2) : null;
+  sync('/work');
+  const [ref] = kit.extractComposerLinkChips('#2', repo);
+  const refs = directory.github;
+  refs.show([ref], ignore);
+  await drain();
+  const { ThreadRefDetailsSheet } = load('components/ThreadRefViews.ets', kit);
+  store.sessions = [{ hostId: 'h1', id: 'h1/other', title: 'Session' }];
+  store.botRequests = [{ hostId: 'h1', id: 'job', title: 'Job' }];
+  for (const [kind, id, label] of [['session', 'other', 'Session'], ['request', 'job', 'Job']]) {
+    const sheet = open(ThreadRefDetailsSheet, { directory, store, target: { kind, id }, language: 'en' });
+    assert.equal(sheet.title(), label);
+    assert.equal(directory.github?.lookup(ref)?.title, 'Keep <b>literal</b>');
+    assert.equal(directory.github, refs);
+  }
+});

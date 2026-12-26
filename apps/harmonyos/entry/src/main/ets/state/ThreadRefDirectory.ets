@@ -48,8 +48,8 @@ export class ThreadRefDirectory implements ThreadRefLookup {
   private timer: number = -1;
   private disposed: boolean = false;
 
-  /** Takes the store's lists. Called on every change of the store, so it only compares them. */
-  sync(store: AppStore, threadHostId: string, language: AppLanguage, sessionId: string = '', folder: string = ''): void {
+  /** Only the thread page owns the session binding and its GitHub subscription. */
+  sync(store: AppStore, threadHostId: string, language: AppLanguage, sessionId: string, folder: string): void {
     if (this.sessionId !== sessionId) {
       this.github?.dispose();
       this.stopEvents?.();
@@ -67,6 +67,11 @@ export class ThreadRefDirectory implements ThreadRefLookup {
       this.github.setRepository(current ? store.gitStatusFor(threadHostId, folder)?.github : undefined);
       this.github.setActive(current && store.inForeground);
     }
+    this.syncLists(store, threadHostId, language);
+  }
+
+  /** Detail sheets also need fresh lists, even while the thread stays unchanged. */
+  syncLists(store: AppStore, threadHostId: string, language: AppLanguage): void {
     const lists: SessionSummary[][] = [
       store.sessions, store.subSessions, store.botSessions, store.taskSessions, store.archivedSessions,
     ];
