@@ -1,6 +1,6 @@
 import type {
   EditableRole, EditableRoles, RoleNeeds, RoleOrigin, RoleSuggests, SaveRoleParams, YuyuRole,
-} from '@yuyu/kit';
+} from '../../../../../yuyu_kit/src/main/ets/index';
 import { HostCallError } from './HostSessions';
 
 interface RoleHost {

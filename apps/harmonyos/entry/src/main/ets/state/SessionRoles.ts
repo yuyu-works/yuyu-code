@@ -1,5 +1,5 @@
-import type { ConfigChoice, RoleSuggests, SessionConfig, YuyuRole } from '@yuyu/kit';
-import { harnessIdOf, isBooleanOption } from '@yuyu/kit';
+import type { ConfigChoice, RoleSuggests, SessionConfig, YuyuRole } from '../../../../../yuyu_kit/src/main/ets/index';
+import { harnessIdOf, isBooleanOption } from '../../../../../yuyu_kit/src/main/ets/index';
 
 export interface SessionRole {
   hostId: string;

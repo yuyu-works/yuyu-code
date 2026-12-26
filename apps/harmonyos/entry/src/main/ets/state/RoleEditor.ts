@@ -1,5 +1,5 @@
-import type { EditableRole, EditableRoles, RoleDraft, SaveRoleParams } from '@yuyu/kit';
-import { utf8Encode } from '@yuyu/kit';
+import type { EditableRole, EditableRoles, RoleDraft, SaveRoleParams } from '../../../../../yuyu_kit/src/main/ets/index';
+import { utf8Encode } from '../../../../../yuyu_kit/src/main/ets/index';
 import type { RolesProtocol } from './RolesProtocol';
 
 export function roleDraft(source?: RoleDraft): RoleDraft {
