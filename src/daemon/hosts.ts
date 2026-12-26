@@ -1484,7 +1484,7 @@ export class Hosts {
   private async reset(): Promise<void> {
     if (!this.remoteStatus) throw new ControlError('unavailable', 'Remote access is not running')
     const answer = await this.request((requestId) => ({ type: 'remote-host:reset', requestId }))
-    if (answer?.type !== 'remote-host:reset' || !answer.ok) {
+    if (answer?.type !== 'remote-host:reset') {
       throw new ControlError('unavailable', 'The remote host did not reset')
     }
     this.privateKey = await this.options.newIdentity()

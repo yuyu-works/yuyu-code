@@ -458,7 +458,6 @@ export class RemoteHost {
   private nextRequest = 1
   /** The device files while the remote host does not serve devices, which leaves them alone. */
   private stored: StoredDevices | null = null
-  private workerWritingDevices = false
   /** The paired devices as last read, from the remote host's reports or the files. */
   private paired: PairedDevice[] = []
   /** What waits for the user and whether they are at the computer, for each process to start with. */
@@ -1753,8 +1752,7 @@ export class RemoteHost {
     const run = this.changes.then(async () => {
       if (!this.host || !this.serving || !this.latest) throw new Error(t('remoteHost.notOn'))
       const answer = await this.request((requestId) => ({ type: 'remote-host:reset', requestId }))
-      if (answer?.type !== 'remote-host:reset' || !answer.ok)
-        throw new Error(t('remoteHost.resetFailed'))
+      if (!answer) throw new Error(t('remoteHost.resetFailed'))
       await this.stopServing()
       this.ownKey = null
       this.ownHostId = null
@@ -1843,10 +1841,7 @@ export class RemoteHost {
     // A key that would not decrypt is remote access's failure, which ends with the setting.
     if (!this.enabled) this.failed = false
     // The remote host reads the device files as it starts serving, after what main wrote.
-    if (this.enabled && !(await this.releaseDevices())) {
-      this.failed = true
-      return this.deps.changed?.()
-    }
+    if (this.enabled) await this.releaseDevices()
     if (!this.enabled && !this.known && !this.pairingHosts) {
       await this.end('remote_off')
       if (firstRead && !this.hostsReadFailed) this.deps.hostsChanged?.()
@@ -1859,7 +1854,7 @@ export class RemoteHost {
 
   /** Reads the device files, which the remote host leaves alone while it does not serve. */
   private async takeDevices(): Promise<void> {
-    if (this.stored || this.quitting || this.workerWritingDevices) return
+    if (this.stored || this.quitting) return
     try {
       this.stored = await this.deps.devices()
     } catch (error) {
@@ -1871,15 +1866,12 @@ export class RemoteHost {
   }
 
   /** Hands the device files back to the remote host, with what main still had to write. */
-  private async releaseDevices(): Promise<boolean> {
-    try {
-      await this.stored?.release()
-      this.stored = null
-      return true
-    } catch (error) {
+  private async releaseDevices(): Promise<void> {
+    const stored = this.stored
+    this.stored = null
+    await stored?.flush().catch((error: unknown) => {
       log.error('Could not write the paired devices', error)
-      return false
-    }
+    })
   }
 
   /** The device key, loaded once; null when the system cannot decrypt it. */
@@ -2139,9 +2131,7 @@ export class RemoteHost {
     this.voidCodes()
     this.deps.changed?.()
     if (this.ownHostId !== null) this.deps.hostsChanged?.()
-    const reply = await stopped
-    this.workerWritingDevices =
-      this.host !== null && (reply?.type !== 'remote-host:stop-serving' || reply.written === false)
+    await stopped
   }
 
   private async end(reason: RemoteHostStopReason): Promise<void> {
@@ -2187,7 +2177,6 @@ export class RemoteHost {
 
   /** The process is gone: its codes, pairings, ports and unanswered requests with it. */
   private lost(): void {
-    this.workerWritingDevices = false
     this.processGeneration++
     this.voidCodes()
     for (const pairId of [...this.hostPairings.keys()]) {
@@ -2609,18 +2598,8 @@ export class RemoteHost {
           this.openHostPort(host, message.requestId, message.hostId)
         }
         break
-      case 'remote-host:serve-failed':
-        if (this.host === host && this.serving) {
-          log.error('Could not read the paired devices')
-          this.workerWritingDevices = true
-          this.serving = false
-          this.failed = true
-          this.deps.changed?.()
-        }
-        break
       case 'remote-host:status':
         if (this.host === host && this.serving && isStatus(message.status)) {
-          this.workerWritingDevices = false
           const prevKey = this.ownKey
           this.latest = message.status
           this.paired = message.status.devices

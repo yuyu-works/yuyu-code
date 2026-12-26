@@ -187,7 +187,7 @@ function createRemoteHost(options?: {
         remove: async () => false,
         rename: async () => false,
         activity: () => [],
-        release: async () => {},
+        flush: async () => {},
       })),
     direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
     terminal: () => true,
@@ -292,10 +292,10 @@ describe('two-way pairing with remote access off', () => {
       const stored = await loadStoredDevices(dir, log)
       expect(await stored.rename(paired.id, 'Office')).toBe(true)
       expect(await stored.rename(paired.id, 'Unexpected', 'device')).toBe(true)
-      await stored.release()
+      await stored.flush()
       const reloaded = await loadStoredDevices(dir, log)
       expect(reloaded.list()[0]).toMatchObject({ name: 'Unexpected', pairingName: 'Office' })
-      await reloaded.release()
+      await reloaded.flush()
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -323,7 +323,7 @@ describe('two-way pairing with remote access off', () => {
         remove: async (id) => id === device.id && !!devices.pop(),
         rename: async () => false,
         activity: () => [],
-        release: async () => {},
+        flush: async () => {},
       }),
     })
     await host.setEnabled(false)
@@ -1463,59 +1463,8 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
     await expect(host.stop()).resolves.toBeUndefined()
   })
 
-  it('does not reload stale devices while the worker still owns a failed write', async () => {
-    const devices = vi.fn(async () => ({
-      list: () => [],
-      remove: async () => false,
-      rename: async () => false,
-      activity: () => [],
-      release: async () => {},
-    }))
-    const { host } = createRemoteHost({ hostsKnown: async () => true, devices })
-    await host.setEnabled(true)
-    const child = fakeHosts.instances.at(0)
-    if (!child) throw new Error('Missing worker')
-    const disabled = host.setEnabled(false)
-    const stop = () => child.posted.find((msg) => msg.type === 'remote-host:stop-serving')
-    await expect.poll(stop).toBeDefined()
-    const message = stop()
-    if (!message) throw new Error('Missing stop request')
-    child.emit({ ...message, written: false })
-    await disabled
-    expect(devices).not.toHaveBeenCalled()
-    await host.setEnabled(true)
-    child.emit({ type: 'remote-host:serve-failed' })
-    expect(host.state).toBe('failed')
-    await host.setEnabled(false)
-    expect(devices).not.toHaveBeenCalled()
-    await host.setEnabled(true)
-    expect(host.state).toBe('starting')
-    await host.stop()
-  })
-
-  it('keeps the device writer in main until it can hand off to the worker', async () => {
-    const release = vi.fn(async () => {}).mockRejectedValueOnce(new Error('Write failed'))
-    const { host } = createRemoteHost({
-      devices: async () => ({
-        list: () => [],
-        remove: async () => false,
-        rename: async () => false,
-        activity: () => [],
-        release,
-      }),
-    })
-    await host.setEnabled(false)
-    await host.setEnabled(true)
-    expect(host.state).toBe('failed')
-    expect(fakeHosts.instances).toHaveLength(0)
-    await host.setEnabled(true)
-    expect(release).toHaveBeenCalledTimes(2)
-    expect(host.state).toBe('starting')
-    await host.stop()
-  })
-
-  it('still releases devices and isolates the queue when stop() encounters an end() rejection', async () => {
-    const release = vi.fn(async () => {})
+  it('still flushes devices and isolates the queue when stop() encounters an end() rejection', async () => {
+    const flush = vi.fn(async () => {})
     const host = new RemoteHost({
       userDataPath: '/tmp/kettu-test',
       appVersion: '0.1.82',
@@ -1537,7 +1486,7 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
         remove: async () => false,
         rename: async () => false,
         activity: () => [],
-        release,
+        flush,
       })),
       direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
       terminal: () => true,
@@ -1553,12 +1502,12 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
     await host.setEnabled(true)
     const child = fakeHosts.instances[0]!
     // Put a stored handle in place to verify releaseDevices() runs in finally even when end() throws.
-    ;(host as unknown as { stored: { release: () => Promise<void> } | null }).stored = { release }
-    release.mockClear()
+    ;(host as unknown as { stored: { flush: () => Promise<void> } | null }).stored = { flush }
+    flush.mockClear()
     child.stopError = new Error('stop failed')
 
     await expect(host.stop()).rejects.toThrow('stop failed')
-    expect(release).toHaveBeenCalledTimes(1)
+    expect(flush).toHaveBeenCalledTimes(1)
     // Internal queue remains settled so a follow-up stop() does not replay the old failure.
     await expect(host.stop()).resolves.toBeUndefined()
   })
@@ -1585,7 +1534,7 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
         remove: async () => false,
         rename: async () => false,
         activity: () => [],
-        release: async () => {},
+        flush: async () => {},
       })),
       direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
       terminal: () => true,
@@ -1648,7 +1597,7 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
         remove: async () => false,
         rename: async () => false,
         activity: () => [],
-        release: async () => {},
+        flush: async () => {},
       })),
       direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
       terminal: () => true,
@@ -1744,7 +1693,7 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
         remove: async () => false,
         rename: async () => false,
         activity: () => [],
-        release: async () => {},
+        flush: async () => {},
       })),
       direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
       terminal: () => true,
@@ -1799,7 +1748,7 @@ describe('RemoteHost change queue failure isolation (#6938)', () => {
       const resetReq = child.posted.find((m) => m.type === 'remote-host:reset')
       expect(resetReq).toBeDefined()
       if (resetReq?.type === 'remote-host:reset') {
-        child.emit({ type: 'remote-host:reset', requestId: resetReq.requestId, ok: true })
+        child.emit({ type: 'remote-host:reset', requestId: resetReq.requestId })
       }
     })
     await vi.waitFor(() => {
