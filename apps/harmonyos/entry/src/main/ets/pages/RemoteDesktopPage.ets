@@ -196,6 +196,7 @@ struct DesktopStage {
   private visible: boolean = false;
   private streamed: boolean = false;
   private paused: boolean = false;
+  private resumeTimer: number = -1;
   private unwatch?: () => void;
   // Always over the black stage, whatever the theme.
   private dark: ThemePalette = resolveProtectedPalette(true);
@@ -298,7 +299,8 @@ struct DesktopStage {
       if (!this.choices.allowed) this.choices.allowed = binding.allowed;
       this.unwatch?.();
       this.unwatch = binding.observe(network => {
-        if (network) this.reconnect?.networkChanged();
+        if (this.paused) this.checkVisibility();
+        else if (network) this.reconnect?.networkChanged();
         else this.reconnect?.sessionConnected();
       });
     }
@@ -307,6 +309,7 @@ struct DesktopStage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.cancelResume();
     this.unwatch?.();
     this.choices.reopen = undefined;
     this.viewer?.close('paused');
@@ -314,7 +317,8 @@ struct DesktopStage {
   }
 
   private pause(): void {
-    this.paused = !this.security.locked && (this.paused || this.info.phase === 'live' || !!this.reconnect?.isActive);
+    if (this.security.locked) this.cancelResume();
+    else if (this.info.phase !== 'stopped' || this.reconnect?.isActive) this.paused = true;
     this.reconnect?.stop();
     this.viewer?.close('paused');
     this.video.close();
@@ -323,15 +327,31 @@ struct DesktopStage {
   private checkVisibility(): void {
     if (this.security.locked || !this.foreground) this.pause();
     else if (this.inactive) this.release();
-    else if (this.visible && this.paused) {
-      this.paused = false;
-      if (this.choices.allowed?.() === false) return;
-      this.video = new RemoteDesktopVideoController();
-      this.reconnect?.resume();
+    else if (this.visible && this.paused && this.resumeTimer === -1) {
+      // EntryAbility publishes foreground before the relay store and security state are ready.
+      this.resumeTimer = setTimeout((): void => {
+        this.resumeTimer = -1;
+        if (!this.visible || !this.paused || !this.foreground || this.inactive || this.security.locked ||
+          this.choices.allowed?.() === false) return;
+        this.paused = false;
+        this.video = new RemoteDesktopVideoController();
+        if (this.streamed || this.choices.lastRoute !== undefined) this.reconnect?.resume();
+        else {
+          this.info = new DesktopViewState();
+          this.reopen();
+        }
+      }, 0);
     }
   }
 
+  private cancelResume(): void {
+    clearTimeout(this.resumeTimer);
+    this.resumeTimer = -1;
+    this.paused = false;
+  }
+
   private leave(): void {
+    this.cancelResume();
     this.reconnect?.stop();
     this.viewer?.close('paused');
     this.onBack();
