@@ -2,13 +2,63 @@
 // and what a newer version asks for that the installed one does not.
 
 import { createHash } from 'node:crypto'
+import path from 'node:path'
 import type { PluginAllowance } from '@shared/plugin-allowances'
 import type { PluginContents, PluginHeldServer } from '@shared/plugins'
-import { addedAllowances } from './allowances'
-import { packagePath } from './manifest'
+import { SKILL_IGNORED_FILES } from '../marketplace/ignored-entries'
+import { addedAllowances, upgradedAllowances } from './allowances'
+import { packagePath, type PluginAppVersion } from './manifest'
 import type { PortableServer } from './mcp'
-import type { PluginPackage } from './package'
-import type { PluginAccessDigests } from './store'
+import { readPackage, readPackageFolder, type PluginPackage } from './package'
+import { fingerprintOf } from './recall-hold'
+import type { PluginAccessDigests, PluginRecord } from './store'
+
+/**
+ * Only an update or a sync export needs the old package. Never use an unverified legacy
+ * allowance as consent, but keep it on disk so a later read can recover the approval.
+ */
+export async function installedAccess(
+  record: PluginRecord,
+  root: string,
+  appVersion: PluginAppVersion,
+  needDigests = true,
+) {
+  const { contents, fingerprint, accessDigests } = record
+  const legacy =
+    (contents.skills.length > 0 || contents.commands.length > 0) &&
+    (!contents.allows || record.allowanceVersion !== 2)
+  const digests = accessDigests ?? null
+  if (!legacy && (!needDigests || digests)) return { contents, digests, changed: false }
+
+  const unknown = {
+    contents: legacy ? { ...contents, allows: [] } : contents,
+    digests,
+    changed: false,
+  }
+  try {
+    let files = await readPackageFolder(root)
+    if (record.contents !== contents || (legacy && !fingerprint)) return unknown
+    if (fingerprint && fingerprintOf(files) !== fingerprint) {
+      // Finder and Explorer can add metadata after installation. Still require an exact
+      // fingerprint of the original package, including any metadata it shipped with.
+      const original = files.filter(
+        (file) => !SKILL_IGNORED_FILES.has(path.posix.basename(file.path).toLowerCase()),
+      )
+      if (original.length === files.length || fingerprintOf(original) !== fingerprint) return unknown
+      files = original
+    }
+    const computed =
+      needDigests && !digests ? computePackageAccessDigests(readPackage(files, appVersion)) : null
+    if (legacy) {
+      contents.allows = upgradedAllowances(contents, files)
+      record.allowanceVersion = 2
+    }
+    if (computed) record.accessDigests = computed
+    return { contents, digests: record.accessDigests ?? null, changed: true }
+  } catch {
+    return unknown
+  }
+}
 
 /** The file extensions of native binaries, whose arrival holds an update for the user. */
 const NATIVE_BINARY_EXTENSIONS = new Set([

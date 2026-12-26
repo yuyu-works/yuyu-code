@@ -95,10 +95,10 @@ import { placeState } from '../replace-folder'
 import { renameWithRetry, type JsonFile, type LogFn } from '../storage'
 import type { InstalledScript } from '../plugin-runtime/installed'
 import type { NativePlugin } from '../plugin-runtime/native-programs'
-import { addedAccess, computePackageAccessDigests } from './access'
+import { addedAccess, computePackageAccessDigests, installedAccess } from './access'
 import { activationOf } from './activation'
 import { PluginExtensions } from './added'
-import { addedAllowances, readAllowances } from './allowances'
+import { addedAllowances } from './allowances'
 import { changedItems, type ChangedItem } from './changes'
 import {
   changeChannelKinds,
@@ -151,7 +151,6 @@ import {
   parsePendingRemoval,
   sanitizePendingRemovals,
   type KeptProgram,
-  type PluginAccessDigests,
   type PluginRecord,
   type PluginsFile,
 } from './store'
@@ -537,7 +536,6 @@ export class PluginsService {
       load: () => this.load(),
       installed: (record) => this.installed(record),
       packageDir: (record) => this.packageDir(record),
-      accessDigests: (record) => this.baselineAccessDigests(record),
       idOf: (source, file) => this.idOf(source, file.plugins),
       fetch: (source, revision) => this.fetch(source, { revision }),
       verifySync: (source, fetched, item) => {
@@ -2032,8 +2030,9 @@ export class PluginsService {
       const record = await this.record(id)
       if (!record.development) throw new HostError('invalid_params', t('plugins.notDevelopment'))
       const fetched = await this.fetch(record.source)
-      const added = addedAccess(record.contents, fetched.pkg.contents, {
-        before: await this.baselineAccessDigests(record),
+      const before = await installedAccess(record, this.packageDir(record), this.deps.appVersion)
+      const added = addedAccess(before.contents, fetched.pkg.contents, {
+        before: before.digests,
         after: computePackageAccessDigests(fetched.pkg),
       })
       if (
@@ -2219,20 +2218,6 @@ export class PluginsService {
     })
   }
 
-  /** Resolves the installed package's access digests, reading from disk for legacy persisted records. */
-  private async baselineAccessDigests(record: PluginRecord): Promise<PluginAccessDigests | null> {
-    if (record.accessDigests) return record.accessDigests
-    try {
-      const files = await readPackageFolder(this.packageDir(record))
-      const pkg = readPackage(files, this.deps.appVersion)
-      const digests = computePackageAccessDigests(pkg)
-      record.accessDigests = digests
-      return digests
-    } catch {
-      return null
-    }
-  }
-
   /**
    * Fetches the source's current version and installs it over `record` when it is newer; with
    * `agreed`, the user answered the update that waited, which is installed unless it grew since.
@@ -2248,11 +2233,10 @@ export class PluginsService {
     if (!agreed && fetched.revision === record.declined) return
     // A newer version than the one skipped is offered as usual, and the skip is done with.
     if (record.skippedUpdate?.revision !== fetched.revision) record.skippedUpdate = null
-    const beforeDigests = await this.baselineAccessDigests(record)
-    const afterDigests = computePackageAccessDigests(fetched.pkg)
-    const added = addedAccess(record.contents, fetched.pkg.contents, {
-      before: beforeDigests,
-      after: afterDigests,
+    const before = await installedAccess(record, this.packageDir(record), this.deps.appVersion)
+    const added = addedAccess(before.contents, fetched.pkg.contents, {
+      before: before.digests,
+      after: computePackageAccessDigests(fetched.pkg),
     })
     const shown = record.held
     const needsReview = reviewPackageChange(record.source, record.contents, fetched.pkg.contents)
@@ -2972,7 +2956,7 @@ export class PluginsService {
   private async read(): Promise<PluginsFile> {
     const file = await this.deps.file.load()
     const records = Object.values(file.plugins)
-    let changed = await readAllowances(records, (record) => this.packageDir(record))
+    let changed = false
     for (const record of records) {
       const platform = record.contents.platform
       if (

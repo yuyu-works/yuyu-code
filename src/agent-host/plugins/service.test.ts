@@ -2205,6 +2205,8 @@ describe('updating a plugin', () => {
     delete record.allowanceVersion
     record.contents.allows = []
     const reopened = await host(saved, { restoredSettings: h.settings })
+    expect((await reopened.plugins.load()).plugins[id]!.allowanceVersion).toBeUndefined()
+    await writeFile(path.join(h.plugins.packageDirOf(id)!, 'skills/review/.DS_Store'), 'metadata')
     next(reopened, '1.1.0', version('echo one'))
     expect((await reopened.plugins.checkUpdates())[0]).toMatchObject({
       revision: '1.1.0',
@@ -2215,6 +2217,36 @@ describe('updating a plugin', () => {
       revision: '1.1.0',
       held: { allows: [{ kind: 'runs', what: 'sh ./run.sh' }] },
     })
+  })
+
+  it('withholds unverified legacy approvals from sync and updates until a successful read', async () => {
+    const h = await host()
+    const files = packageFiles({
+      'skills/review/SKILL.md': '---\nname: review\ndescription: Reviews.\nallowed-tools: Write\n---\n',
+    })
+    h.market.files = files
+    const { id } = await h.plugins.install(
+      (await h.plugins.inspect(fromMarket, false, ['access'])).token,
+    )
+    const old = structuredClone(h.saved())
+    const record = old.plugins[id]!
+    delete record.allowanceVersion
+    const dir = h.plugins.packageDirOf(id)!
+    await writeFile(path.join(dir, 'skills/review/notes.md'), 'different')
+    const again = await host(old, { restoredSettings: h.settings })
+    expect((await again.plugins.listForSync())[0]!.agreedAccess).toEqual(
+      agreedAccessOf({ servers: record.contents.servers }, record.accessDigests!),
+    )
+    next(again, '1.1.0', files)
+    expect((await again.plugins.checkUpdates(id))[0]!.held?.allows).toMatchObject([
+      { what: 'Write' },
+    ])
+    expect(again.saved().plugins[id]!.allowanceVersion).toBeUndefined()
+    await writeFile(path.join(dir, 'skills/review/notes.md'), files['skills/review/notes.md']!)
+    expect((await again.plugins.listForSync())[0]!.agreedAccess).toEqual(
+      (await h.plugins.listForSync())[0]!.agreedAccess,
+    )
+    expect(again.saved().plugins[id]!.allowanceVersion).toBe(2)
   })
 
   it('holds an update that lets agents do more without asking, and no other', async () => {
@@ -2259,14 +2291,18 @@ describe('updating a plugin', () => {
     const wider = await check('1.4.0', 'allowed-tools: Bash(*)\n')
     expect(wider).toMatchObject({ revision: '1.3.0', held: { allows: [{ what: 'Bash(*)' }] } })
 
-    // A host that starts again keeps both, and reads the package of a record from before this.
+    // Sync checks the installed package before exporting a legacy approval.
     const old = structuredClone(h.saved())
     const kept = parsePluginsFile(old as unknown as Record<string, unknown>) as PluginsFile
     expect(kept.plugins[id]!.held).toEqual(wider.held)
     expect(kept.plugins[id]!.contents.allows).toEqual(wider.contents.allows)
     delete old.plugins[id]!.contents.allows
     const again = await host(old)
-    expect((await again.plugins.view(id)).contents.allows).toEqual(wider.contents.allows)
+    expect((await again.plugins.view(id)).contents.allows).toBeUndefined()
+    expect((await again.plugins.listForSync())[0]!.agreedAccess).toEqual(
+      (await h.plugins.listForSync())[0]!.agreedAccess,
+    )
+    expect(again.saved().plugins[id]!.contents.allows).toEqual(wider.contents.allows)
   })
 
   it('queues safe updates in availableUpdate when autoUpdateSafeExtensions is off and blocks privilege escalation on apply', async () => {
