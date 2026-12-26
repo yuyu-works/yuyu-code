@@ -1029,6 +1029,45 @@ private extension KeyboardRect {
   }
 }
 
+extension View {
+  /// Scrolls the field being typed in back above a keyboard that changed height, for a container
+  /// that only resizes for the keyboard: its scroll views are not told, so nothing else does.
+  func revealsFocusedInputOnKeyboardChange() -> some View {
+    onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidChangeFrameNotification)) { _ in
+      // The next turn, once the container has its new height.
+      DispatchQueue.main.async { revealFocusedInput() }
+    }
+  }
+}
+
+private func revealFocusedInput() {
+  let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+  guard
+    let window = scenes.first(where: { $0.activationState == .foregroundActive })?.keyWindow,
+    let input = UIResponder.activeTextInputView(in: window)
+  else { return }
+  var ancestor = input.superview
+  while let current = ancestor {
+    if let scrollView = current as? UIScrollView, !(scrollView is UITextView), scrollView.isScrollEnabled {
+      let target = caretRect(of: input, in: scrollView) ?? input.convert(input.bounds, to: scrollView)
+      scrollView.scrollRectToVisible(target.insetBy(dx: 0, dy: -12), animated: true)
+      return
+    }
+    ancestor = current.superview
+  }
+}
+
+/// Where the typing happens, in `view`'s coordinates: the end of the selection, since a field that
+/// grew taller than the room above the keyboard cannot all be shown. Nil when the input has no
+/// usable caret.
+private func caretRect(of input: UIView, in view: UIView) -> CGRect? {
+  guard let text = input as? UITextInput, let end = text.selectedTextRange?.end else { return nil }
+  let caret = text.caretRect(for: end)
+  let usable = !caret.isInfinite && caret.minX.isFinite && caret.minY.isFinite && caret.height.isFinite
+  guard usable, caret.height > 0 else { return nil }
+  return (text.textInputView ?? input).convert(caret, to: view)
+}
+
 private enum FirstResponderProbe {
   static weak var current: UIResponder?
 }
