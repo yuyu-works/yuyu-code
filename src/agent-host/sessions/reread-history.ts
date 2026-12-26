@@ -106,7 +106,7 @@ export async function rereadHistory(
       throw new HostError('restricted', t('session.otherConfigFolder', { path: folder }))
     }
     check()
-    const aliases = new Map<string,string>()
+    const aliases = new Map<string, string>()
     await connection.replayHistory(acpSessionId, cwd, target, {
       promptAlias: (ref, alias) => aliases.set(ref, alias),
       ...(record.imported && record.scratch ? { searchAllProjects: true } : {}),

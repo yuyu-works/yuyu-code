@@ -106,7 +106,11 @@ export async function replayPiBranch(
   const mapper = new SessionMapper(cwd)
   await paced(branch, (entry) => {
     const message = entry.message
-    if (entry.type === 'message' && message?.role === 'user' && typeof message.timestamp === 'number') {
+    if (
+      entry.type === 'message' &&
+      message?.role === 'user' &&
+      typeof message.timestamp === 'number'
+    ) {
       promptAlias?.(entry.id, TIMESTAMP_REF_PREFIX + message.timestamp)
     }
     let part = 0

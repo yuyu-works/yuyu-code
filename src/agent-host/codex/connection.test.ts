@@ -4239,16 +4239,26 @@ describe('a replay', () => {
   it('never makes a second prompt in a turn an independent rewind point', async () => {
     const { server, connection } = await connect()
     server.on('thread/read', () => ({ thread: threadResponse('thread-old').thread }))
-    server.history.set('thread-old', ['t1','t1','t2',''].map((turnId,i)=>({
-      turnId,
-      item: {type:'userMessage' as const,id:'u'+i,content:[{type:'text' as const,text:'Continue',text_elements:[]}]},
-    })))
+    server.history.set(
+      'thread-old',
+      ['t1', 't1', 't2', ''].map((turnId, i) => ({
+        turnId,
+        item: {
+          type: 'userMessage' as const,
+          id: 'u' + i,
+          content: [{ type: 'text' as const, text: 'Continue', text_elements: [] }],
+        },
+      })),
+    )
     const t = threadTarget()
     t.state.replaying = true
     await connection.replayHistory('thread-old', '/project', t.target)
-    expect(t.entries().map((_,i)=>canEditAt(t.thread(),i))).toEqual([true,false,true,false])
-    expect(t.entries().map((e)=>e.kind==='user' && [e.id,e.agentRef,!!e.steered])).toEqual([
-      ['m:u0','t1',false],['m:u1',undefined,true],['m:u2','t2',false],['m:u3',undefined,true],
+    expect(t.entries().map((_, i) => canEditAt(t.thread(), i))).toEqual([true, false, true, false])
+    expect(t.entries().map((e) => e.kind === 'user' && [e.id, e.agentRef, !!e.steered])).toEqual([
+      ['m:u0', 't1', false],
+      ['m:u1', undefined, true],
+      ['m:u2', 't2', false],
+      ['m:u3', undefined, true],
     ])
   })
 

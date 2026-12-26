@@ -12181,7 +12181,7 @@ export class SessionManager {
   }
 
   private makeLive(record: SessionRecord, saved: boolean, status: SessionStatus): Live {
-    const live = this.createLive(record,saved,status)
+    const live = this.createLive(record, saved, status)
     this.live.set(record.id, live)
     this.indexRecordLinks(record)
     this.deps.agents.sessionsChanged(record.agentId)
@@ -24236,9 +24236,7 @@ export class SessionManager {
     // One whose worktree is being deleted comes back to what that left, not to an attach that fails.
     const folder = rootRecord.worktree?.path
     if (folder) await this.worktreeRemovals.get(pathKey(folder, this.deps.platform))
-    const stored = this.live.has(sessionId)
-      ? null
-      : await this.readThread(rootRecord, true)
+    const stored = this.live.has(sessionId) ? null : await this.readThread(rootRecord, true)
     const existing = this.live.get(sessionId)
     if (existing) return existing
     const record = this.recordOf(sessionId)
@@ -24317,15 +24315,16 @@ export class SessionManager {
     const snapshot = this.createLive(record, true, 'closed')
     snapshot.thread = threadFromSnapshot({
       session: snapshot.thread.session,
-      entries: stored.entries.map(({entry}) => entry),
+      entries: stored.entries.map(({ entry }) => entry),
       seq: snapshot.seq,
     })
-    for (const {entry,pos} of stored.entries) {
-      snapshot.positions.set(entry.id,pos)
-      snapshot.counter = Math.max(snapshot.counter,idNumber(entry.id))
-      snapshot.nextPos = Math.max(snapshot.nextPos,pos + 1)
+    for (const { entry, pos } of stored.entries) {
+      snapshot.positions.set(entry.id, pos)
+      snapshot.counter = Math.max(snapshot.counter, idNumber(entry.id))
+      snapshot.nextPos = Math.max(snapshot.nextPos, pos + 1)
     }
-    for (const {entry} of stored.setAside) snapshot.counter = Math.max(snapshot.counter,idNumber(entry.id))
+    for (const { entry } of stored.setAside)
+      snapshot.counter = Math.max(snapshot.counter, idNumber(entry.id))
     return snapshot
   }
 
@@ -24352,7 +24351,7 @@ export class SessionManager {
 
     const release = this.beginExclusiveReservation(this.historyEdits, sessionId)
     try {
-      const live = current ?? await this.historySnapshot(record)
+      const live = current ?? (await this.historySnapshot(record))
       await this.notingTail.get(sessionId)
       if (current) {
         await live.lastWrite
@@ -24368,9 +24367,13 @@ export class SessionManager {
         {
           deps: this.deps,
           idle: () =>
-            (current ? this.isLiveCurrent(sessionId, live) :
-              !this.stopped && this.records.get(sessionId) === record && !this.live.has(sessionId) &&
-              !this.reviving.has(sessionId) && !this.runningTurns.takesBack(record)) &&
+            (current
+              ? this.isLiveCurrent(sessionId, live)
+              : !this.stopped &&
+                this.records.get(sessionId) === record &&
+                !this.live.has(sessionId) &&
+                !this.reviving.has(sessionId) &&
+                !this.runningTurns.takesBack(record)) &&
             !this.isArchived(record) &&
             !this.isTeardownPending(sessionId) &&
             this.holdsWholeThread(live) &&
@@ -24397,7 +24400,7 @@ export class SessionManager {
       )
       if (filled) {
         this.flushPatches(live)
-        if (!current) this.seqs.set(sessionId,live.seq)
+        if (!current) this.seqs.set(sessionId, live.seq)
         this.touch(sessionId)
         this.saveIndex(sessionId)
       }

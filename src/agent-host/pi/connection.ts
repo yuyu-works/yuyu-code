@@ -75,7 +75,12 @@ import {
   statsMessage,
   type ParsedCommand,
 } from './commands'
-import { buildPiBranches, readPiSessionEntries, replayPiBranch, resolveEffectiveLeaf } from './branches'
+import {
+  buildPiBranches,
+  readPiSessionEntries,
+  replayPiBranch,
+  resolveEffectiveLeaf,
+} from './branches'
 import { dialogOf } from './dialogs'
 import { PiExtensionUi } from './extension-ui'
 import {

@@ -2339,7 +2339,8 @@ export class CodexConnection implements AgentConnection {
     const home = this.effectiveCodexHome()
     const replay = mapper.historyReplay(sessionId)
     await paced(entries, ({ item, turnId }) => {
-      const apply = (value: ThreadItem): void => target.apply(replay(value, target.context(), turnId))
+      const apply = (value: ThreadItem): void =>
+        target.apply(replay(value, target.context(), turnId))
       if (home && lacksGeneratedImage(item)) {
         return this.hydrateGeneratedImage(sessionId, home, item).then(apply)
       }

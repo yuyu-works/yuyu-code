@@ -74,7 +74,9 @@ export function restoredOrigins(
     const origin = originOf(entry)
     const text = originText(entry.content)
     if (origin) {
-      const index = wanted.findIndex((want, i) => !taken.has(i) && want === text && isDeepStrictEqual(kept[i]!.origin, origin))
+      const index = wanted.findIndex(
+        (want, i) => !taken.has(i) && want === text && isDeepStrictEqual(kept[i]!.origin, origin),
+      )
       if (index >= 0) taken.add(index)
     } else if (saved && text && !saved.has(entry.id)) {
       const group = unknown.get(text) ?? []
@@ -85,18 +87,23 @@ export function restoredOrigins(
   if (saved) {
     // Insertions can be a sparse subset of the transcript. Never guess which of
     // several identical messages carried a particular origin.
-    const remaining = new Map<string,MessageOrigin[]>()
-    for (const [i,item] of kept.entries()) {
+    const remaining = new Map<string, MessageOrigin[]>()
+    for (const [i, item] of kept.entries()) {
       if (taken.has(i)) continue
       const text = wanted[i]!
       const group = remaining.get(text) ?? []
       group.push(item.origin)
-      remaining.set(text,group)
+      remaining.set(text, group)
     }
-    for (const [text,ids] of unknown) {
+    for (const [text, ids] of unknown) {
       const origins = remaining.get(text)
-      if (!origins || origins.length !== ids.length || !origins.every(origin=>isDeepStrictEqual(origin,origins[0]))) continue
-      for (const id of ids) out.set(id,origins[0]!)
+      if (
+        !origins ||
+        origins.length !== ids.length ||
+        !origins.every((origin) => isDeepStrictEqual(origin, origins[0]))
+      )
+        continue
+      for (const id of ids) out.set(id, origins[0]!)
     }
     return out
   }

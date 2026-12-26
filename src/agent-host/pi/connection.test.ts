@@ -1558,14 +1558,22 @@ describe('sessions pi keeps', () => {
 
   it('reports the live prompt reference alongside its Pi file id on reread', async () => {
     const setup = await connect()
-    const file = await sessionFile(setup,'pi-session-1')
-    await appendFile(file, JSON.stringify({type:'message',id:'p1',parentId:null,message:{role:'user',timestamp:123,content:text('Continue')}})+'\n')
+    const file = await sessionFile(setup, 'pi-session-1')
+    await appendFile(
+      file,
+      JSON.stringify({
+        type: 'message',
+        id: 'p1',
+        parentId: null,
+        message: { role: 'user', timestamp: 123, content: text('Continue') },
+      }) + '\n',
+    )
     const seen = watch()
-    const aliases = new Map<string,string>()
-    await setup.connection.replayHistory('pi-session-1',setup.cwd,seen.target,{
-      promptAlias:(id,ref)=>aliases.set(id,ref),
+    const aliases = new Map<string, string>()
+    await setup.connection.replayHistory('pi-session-1', setup.cwd, seen.target, {
+      promptAlias: (id, ref) => aliases.set(id, ref),
     })
-    expect(seen.entries()).toMatchObject([{kind:'user',agentRef:'p1'}])
+    expect(seen.entries()).toMatchObject([{ kind: 'user', agentRef: 'p1' }])
     expect(aliases.get('p1')).toBe('ts:123')
   })
 

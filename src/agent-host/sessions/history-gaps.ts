@@ -52,7 +52,12 @@ function ref(entry: ThreadEntry): string | undefined {
 }
 
 /** A turn can contain several prompts. Only fall back from item id to turn id if unambiguous. */
-function anchors(saved: ThreadEntry[], replay: ThreadEntry[], start: number, aliases: ReadonlyMap<string,string>): Pair[] {
+function anchors(
+  saved: ThreadEntry[],
+  replay: ThreadEntry[],
+  start: number,
+  aliases: ReadonlyMap<string, string>,
+): Pair[] {
   const ids = new Map<string, number>()
   const refs = new Map<string, number>()
   const oldRefs = new Map<string, number>()
@@ -113,14 +118,20 @@ function texts(entries: ThreadEntry[], from: number, to: number): Map<string, nu
 
 /** Split a native gap at ordered, unique text matches. A repeated prompt may span
  * several of these matches. Protect the whole span from becoming new anchors. */
-function textGaps(saved: ThreadEntry[], replay: ThreadEntry[], left: Pair, right: Pair, aliases: ReadonlyMap<string,string>): [Pair,Pair][] {
-  if(right.remote===left.remote+1) return []
-  if(right.local===left.local+1) return [[left,right]]
-  const local = texts(saved, left.local+1, right.local)
-  const remote = texts(replay,left.remote+1,right.remote)
+function textGaps(
+  saved: ThreadEntry[],
+  replay: ThreadEntry[],
+  left: Pair,
+  right: Pair,
+  aliases: ReadonlyMap<string, string>,
+): [Pair, Pair][] {
+  if (right.remote === left.remote + 1) return []
+  if (right.local === left.local + 1) return [[left, right]]
+  const local = texts(saved, left.local + 1, right.local)
+  const remote = texts(replay, left.remote + 1, right.remote)
   const pairs = [left]
   const ambiguous = new Set<string>()
-  for (const [key,j] of remote) {
+  for (const [key, j] of remote) {
     const pos = local.get(key)
     if (pos === undefined) continue
     if (j < 0 || pos < 0) {
@@ -129,41 +140,41 @@ function textGaps(saved: ThreadEntry[], replay: ThreadEntry[], left: Pair, right
     }
     const a = ref(saved[pos]!)
     const b = ref(replay[j]!)
-    if (a && b && a!==b) continue
+    if (a && b && a !== b) continue
     if (pos <= pairs.at(-1)!.local) return []
-    pairs.push({local:pos,remote:j})
+    pairs.push({ local: pos, remote: j })
   }
   pairs.push(right)
-  const localRefs = new Set(saved.slice(left.local+1,right.local).map(ref))
-  const first = new Map<string,number>()
-  const until = new Map<number,number>()
-  const mark = (key:string,i:number) => {
+  const localRefs = new Set(saved.slice(left.local + 1, right.local).map(ref))
+  const first = new Map<string, number>()
+  const until = new Map<number, number>()
+  const mark = (key: string, i: number) => {
     const from = first.get(key) ?? i
     first.set(key, from)
     until.set(from, i)
   }
-  for (let i=1;i<pairs.length;i++) {
-    const before=pairs[i-1]!
-    const after=pairs[i]!
-    for (let k=before.local+1;k<after.local;k++) {
-      const key=messageKey(saved[k]!)
-      if(key && ambiguous.has(key)) mark(key,i)
+  for (let i = 1; i < pairs.length; i++) {
+    const before = pairs[i - 1]!
+    const after = pairs[i]!
+    for (let k = before.local + 1; k < after.local; k++) {
+      const key = messageKey(saved[k]!)
+      if (key && ambiguous.has(key)) mark(key, i)
     }
-    for (let j=before.remote+1;j<after.remote;j++) {
-      const entry=replay[j]!
-      const key=messageKey(entry)
-      if (key && ambiguous.has(key)) mark(key,i)
-      const nativeRef=ref(entry)
-      const alias=nativeRef && aliases.get(nativeRef)
-      if (alias && localRefs.has(alias)) mark('alias:'+alias,i)
+    for (let j = before.remote + 1; j < after.remote; j++) {
+      const entry = replay[j]!
+      const key = messageKey(entry)
+      if (key && ambiguous.has(key)) mark(key, i)
+      const nativeRef = ref(entry)
+      const alias = nativeRef && aliases.get(nativeRef)
+      if (alias && localRefs.has(alias)) mark('alias:' + alias, i)
     }
   }
   // Merge overlapping spans without rescanning the rows for each duplicate.
-  let through=0
-  const result:[Pair,Pair][]=[]
-  for (let i=1;i<pairs.length;i++) {
-    through=Math.max(through,until.get(i)??0)
-    if (through<i) result.push([pairs[i-1]!,pairs[i]!])
+  let through = 0
+  const result: [Pair, Pair][] = []
+  for (let i = 1; i < pairs.length; i++) {
+    through = Math.max(through, until.get(i) ?? 0)
+    if (through < i) result.push([pairs[i - 1]!, pairs[i]!])
   }
   return result
 }
@@ -174,28 +185,29 @@ export function fillHistory(
   native: ThreadEntry[],
   start: number,
   origins: readonly StoredOrigin[],
-  aliases: ReadonlyMap<string,string> = new Map(),
+  aliases: ReadonlyMap<string, string> = new Map(),
 ): ThreadEntry[] {
   const replay = sanitizeEntries(native).flatMap(clean)
   const pairs = anchors(saved, replay, start, aliases)
   const entries = saved.slice(0, start)
   const ids = new Set(saved.map((entry) => entry.id))
   let cursor = start
-  for (let i=1;i<pairs.length;i++) {
-    const gaps = textGaps(saved,replay,pairs[i-1]!,pairs[i]!,aliases)
-    for(const [left,right] of gaps){
-      while(cursor<right.local) entries.push(saved[cursor++]!)
+  for (let i = 1; i < pairs.length; i++) {
+    const gaps = textGaps(saved, replay, pairs[i - 1]!, pairs[i]!, aliases)
+    for (const [left, right] of gaps) {
+      while (cursor < right.local) entries.push(saved[cursor++]!)
       // A mapper may allocate a fresh local id for a plan or notice on every replay.
-      const kinds=new Set(saved.slice(left.local+1,right.local).map((entry)=>entry.kind))
-      for(let j=left.remote+1;j<right.remote;j++){
-        const entry=replay[j]!
-        if (!messageKey(entry) && !ref(entry) && /^e:\d+$/.test(entry.id) && kinds.has(entry.kind)) continue
+      const kinds = new Set(saved.slice(left.local + 1, right.local).map((entry) => entry.kind))
+      for (let j = left.remote + 1; j < right.remote; j++) {
+        const entry = replay[j]!
+        if (!messageKey(entry) && !ref(entry) && /^e:\d+$/.test(entry.id) && kinds.has(entry.kind))
+          continue
         if (ids.has(entry.id)) throw mismatch()
         entries.push(entry)
       }
     }
   }
-  while(cursor<saved.length) entries.push(saved[cursor++]!)
+  while (cursor < saved.length) entries.push(saved[cursor++]!)
   const restored = restoredOrigins(entries, origins, ids)
   return entries.map((entry) => {
     const origin = !ids.has(entry.id) && restored.get(entry.id)

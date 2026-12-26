@@ -68,7 +68,8 @@ export async function commitHistory(
   // Appends during the transaction must not reuse a replay-generated id.
   const pending = live.historyWrite
   if (pending) {
-    for (const { entry } of inserted) pending.counter = Math.max(pending.counter, idNumber(entry.id))
+    for (const { entry } of inserted)
+      pending.counter = Math.max(pending.counter, idNumber(entry.id))
   }
   try {
     await deps.threads!.write(live.id, {

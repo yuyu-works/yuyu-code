@@ -480,9 +480,9 @@ describe('manual history reload', () => {
   }
 
   it('keeps a failed cut at its original positions until the retry succeeds', async () => {
-    const [a,b] = makeTurnEntries(1, 'First', 'One')
-    const c = prompt('c','turn-c','Third')
-    const x = prompt('x','turn-x','Second')
+    const [a, b] = makeTurnEntries(1, 'First', 'One')
+    const c = prompt('c', 'turn-c', 'Third')
+    const x = prompt('x', 'turn-x', 'Second')
     const saved = [a!, b!, c]
     const check = original(saved)
     const { sessions, threads, id } = await cached('codex', saved, replay([a!, x, b!, c]))
@@ -498,129 +498,140 @@ describe('manual history reload', () => {
     expect(await live.lastWrite).toBe(false)
     expect(live.cutAt).toBe(2)
     const attempt = await sessions.rereadHistory(id).catch((error: unknown) => error)
-    host.checkpoint(live, { final:true })
+    host.checkpoint(live, { final: true })
     expect(await live.lastWrite).toBe(true)
-    const stored = () => threads.stored.get(id)!.entries.map(({entry})=>entry)
+    const stored = () => threads.stored.get(id)!.entries.map(({ entry }) => entry)
     check(stored())
-    expect(attempt).toMatchObject({code:'busy'})
+    expect(attempt).toMatchObject({ code: 'busy' })
     expect(write).toHaveBeenCalledTimes(2)
     expect(await sessions.rereadHistory(id)).toBe(true)
-    expect(stored()).toEqual([a,x,b,c])
+    expect(stored()).toEqual([a, x, b, c])
     write.mockClear()
     expect(await sessions.rereadHistory(id)).toBe(false)
     expect(write).not.toHaveBeenCalled()
   })
 
-  it('waits for an ordinary checkpoint before moving any positions',async()=>{
-    const saved = makeTurnEntries(1,'First','One')
-    const extra = makeTurnEntries(2,'Next','Two')
-    const {sessions,threads,id} = await cached('codex',saved,replay([...saved,...extra]))
+  it('waits for an ordinary checkpoint before moving any positions', async () => {
+    const saved = makeTurnEntries(1, 'First', 'One')
+    const extra = makeTurnEntries(2, 'Next', 'Two')
+    const { sessions, threads, id } = await cached('codex', saved, replay([...saved, ...extra]))
     const host = internals(sessions)
     const live = await host.revive(id)
     const gate = deferred<void>()
     const save = threads.store.write.bind(threads.store)
-    const order:string[] = []
-    const write = vi.spyOn(threads.store,'write').mockImplementationOnce(async(sid,change)=>{
-      await gate.promise
-      await save(sid,change)
-      order.push('checkpoint')
-    }).mockImplementation(async(sid,change)=>{
-      order.push('history')
-      await save(sid,change)
-    })
+    const order: string[] = []
+    const write = vi
+      .spyOn(threads.store, 'write')
+      .mockImplementationOnce(async (sid, change) => {
+        await gate.promise
+        await save(sid, change)
+        order.push('checkpoint')
+      })
+      .mockImplementation(async (sid, change) => {
+        order.push('history')
+        await save(sid, change)
+      })
     live.dirty.add('a-1')
     host.checkpoint(live)
     const loading = sessions.rereadHistory(id)
     try {
-      await new Promise<void>((resolve)=>setImmediate(resolve))
+      await new Promise<void>((resolve) => setImmediate(resolve))
     } finally {
       gate.resolve()
     }
     expect(await loading).toBe(true)
-    expect(order).toEqual(['checkpoint','history'])
-    expect(threads.stored.get(id)!.entries.map(({entry})=>entry)).toEqual([...saved,...extra])
+    expect(order).toEqual(['checkpoint', 'history'])
+    expect(threads.stored.get(id)!.entries.map(({ entry }) => entry)).toEqual([...saved, ...extra])
     write.mockClear()
     expect(await sessions.rereadHistory(id)).toBe(false)
     expect(write).not.toHaveBeenCalled()
   })
 
-  it.each([true,false])('saves a concurrent report after a history commit (success %s)', async (success) => {
+  it.each([true, false])(
+    'saves a concurrent report after a history commit (success %s)',
+    async (success) => {
+      const saved = makeTurnEntries(1, 'First', 'One')
+      const check = original(saved)
+      const { sessions, threads, id } = await cached('codex', saved, async (target) => {
+        const missing = prompt(target.context().nextId(), 'turn-x', 'Second')
+        await replay([saved[0]!, missing, saved[1]!])(target)
+      })
+      const host = internals(sessions)
+      const live = await host.revive(id)
+      const missing = prompt('e:' + (live.counter + 1), 'turn-x', 'Second')
+      const gate = deferred<void>()
+      const started = deferred<void>()
+      const save = threads.store.write.bind(threads.store)
+      const write = vi.spyOn(threads.store, 'write').mockImplementation(async (sid, change) => {
+        if (change.insertOnly) {
+          started.resolve()
+          await gate.promise
+          if (!success) throw new Error('disk full')
+        }
+        await save(sid, change)
+      })
+      const reload = sessions.rereadHistory(id)
+      await started.promise
+      const from = { sessionId: 'bot', title: 'Report' }
+      let during = 0
+      try {
+        await sessions.showBotReport(id, 'Done', from)
+        host.checkpoint(live, { final: true })
+        during = write.mock.calls.length
+      } finally {
+        gate.resolve()
+        if (success) expect(await reload).toBe(true)
+        else await expect(reload).rejects.toMatchObject({ code: 'unavailable' })
+      }
+      await live.lastWrite
+      const entries = (await sessions.open(id)).entries
+      check(entries)
+      expect(entries.at(-1)).toMatchObject({
+        kind: 'user',
+        shown: true,
+        from,
+        content: [{ type: 'text', text: 'Done' }],
+      })
+      expect(entries.slice(0, -1)).toEqual(success ? [saved[0], missing, saved[1]] : saved)
+      expect(threads.stored.get(id)!.entries).toEqual(entries.map((entry, pos) => ({ entry, pos })))
+      expect(during).toBe(1)
+      expect(write).toHaveBeenCalledTimes(2)
+      if (!success) expect(await sessions.rereadHistory(id)).toBe(true)
+      write.mockClear()
+      expect(await sessions.rereadHistory(id)).toBe(false)
+      expect(write).not.toHaveBeenCalled()
+    },
+  )
+
+  it('waits for a closed session insert before reviving it for a report', async () => {
     const saved = makeTurnEntries(1, 'First', 'One')
     const check = original(saved)
-    const {sessions,threads,id} = await cached('codex', saved,async(target)=>{
-      const missing = prompt(target.context().nextId(), 'turn-x','Second')
-      await replay([saved[0]!,missing,saved[1]!])(target)
-    })
-    const host = internals(sessions)
-    const live = await host.revive(id)
-    const missing = prompt('e:' + (live.counter+1), 'turn-x','Second')
-    const gate = deferred<void>()
-    const started = deferred<void>()
-    const save = threads.store.write.bind(threads.store)
-    const write = vi.spyOn(threads.store,'write').mockImplementation(async (sid,change)=>{
-      if(change.insertOnly){
-        started.resolve()
-        await gate.promise
-        if(!success) throw new Error('disk full')
-      }
-      await save(sid,change)
-    })
-    const reload = sessions.rereadHistory(id)
-    await started.promise
-    const from = {sessionId:'bot',title:'Report'}
-    let during = 0
-    try {
-      await sessions.showBotReport(id, 'Done', from)
-      host.checkpoint(live,{final:true})
-      during = write.mock.calls.length
-    } finally {
-      gate.resolve()
-      if(success) expect(await reload).toBe(true)
-      else await expect(reload).rejects.toMatchObject({code:'unavailable'})
-    }
-    await live.lastWrite
-    const entries = (await sessions.open(id)).entries
-    check(entries)
-    expect(entries.at(-1)).toMatchObject({kind:'user',shown:true,from,content:[{type:'text',text:'Done'}]})
-    expect(entries.slice(0,-1)).toEqual(success?[saved[0],missing,saved[1]]:saved)
-    expect(threads.stored.get(id)!.entries).toEqual(entries.map((entry,pos)=>({entry,pos})))
-    expect(during).toBe(1)
-    expect(write).toHaveBeenCalledTimes(2)
-    if(!success) expect(await sessions.rereadHistory(id)).toBe(true)
-    write.mockClear()
-    expect(await sessions.rereadHistory(id)).toBe(false)
-    expect(write).not.toHaveBeenCalled()
-  })
-
-  it('waits for a closed session insert before reviving it for a report', async()=>{
-    const saved = makeTurnEntries(1,'First','One')
-    const check = original(saved)
-    const extra = makeTurnEntries(2,'Second','Two')
-    const {sessions,id,threads}=await cached('codex',saved,replay([...saved,...extra]))
+    const extra = makeTurnEntries(2, 'Second', 'Two')
+    const { sessions, id, threads } = await cached('codex', saved, replay([...saved, ...extra]))
     const begun = deferred<void>()
     const gate = deferred<void>()
     const save = threads.store.write.bind(threads.store)
-    const write = vi.spyOn(threads.store,'write').mockImplementationOnce(async(sid,change)=>{
+    const write = vi.spyOn(threads.store, 'write').mockImplementationOnce(async (sid, change) => {
       begun.resolve()
       await gate.promise
-      await save(sid,change)
+      await save(sid, change)
     })
     const read = sessions.rereadHistory(id)
     await begun.promise
-    const from = {sessionId:'child',title:'Child'}
-    const report = sessions.showBotReport(id,'Done',from)
+    const from = { sessionId: 'child', title: 'Child' }
+    const report = sessions.showBotReport(id, 'Done', from)
     try {
-      await new Promise<void>((resolve)=>setImmediate(resolve))
+      await new Promise<void>((resolve) => setImmediate(resolve))
       expect(write).toHaveBeenCalledTimes(1)
     } finally {
       gate.resolve()
-      await Promise.all([read,report])
+      await Promise.all([read, report])
     }
     await internals(sessions).live.get(id)!.lastWrite
-    const rows = threads.stored.get(id)!.entries.map(({entry})=>entry)
+    const rows = threads.stored.get(id)!.entries.map(({ entry }) => entry)
     check(rows)
-    expect(rows.slice(0,-1)).toEqual([...saved,...extra])
-    expect(rows.at(-1)).toMatchObject({kind:'user',from,shown:true})
+    expect(rows.slice(0, -1)).toEqual([...saved, ...extra])
+    expect(rows.at(-1)).toMatchObject({ kind: 'user', from, shown: true })
     expect((await sessions.open(id)).entries).toEqual(rows)
     write.mockClear()
     expect(await sessions.rereadHistory(id)).toBe(false)
@@ -661,135 +672,203 @@ describe('manual history reload', () => {
   )
 
   it('matches live Pi timestamps and file ids without changing either saved prompt', async () => {
-    const saved = [prompt('e:1','ts:123'), makeTurnEntries(1,'','One')[1]!, prompt('e:2','p2')]
+    const saved = [prompt('e:1', 'ts:123'), makeTurnEntries(1, '', 'One')[1]!, prompt('e:2', 'p2')]
     const check = original(saved)
-    const native = [prompt('pi:p1:1','p1'),saved[1]!,prompt('pi:p2:1','p2')]
-    const { sessions,id,threads,fake } = await cached('pi',saved,replay(native))
-    fake.connection.replayHistory = async (_id,_cwd,target,options) => {
-      options.promptAlias?.('p1','ts:123')
-      options.promptAlias?.('p2','ts:124')
+    const native = [prompt('pi:p1:1', 'p1'), saved[1]!, prompt('pi:p2:1', 'p2')]
+    const { sessions, id, threads, fake } = await cached('pi', saved, replay(native))
+    fake.connection.replayHistory = async (_id, _cwd, target, options) => {
+      options.promptAlias?.('p1', 'ts:123')
+      options.promptAlias?.('p2', 'ts:124')
       await replay(native)(target)
     }
-    const write = vi.spyOn(threads.store,'write')
+    const write = vi.spyOn(threads.store, 'write')
     expect(await sessions.rereadHistory(id)).toBe(false)
     expect(write).not.toHaveBeenCalled()
-    native.push(prompt('pi:p3:1','p3','New'))
+    native.push(prompt('pi:p3:1', 'p3', 'New'))
     expect(await sessions.rereadHistory(id)).toBe(true)
-    const entries = threads.stored.get(id)!.entries.map(({entry})=>entry)
+    const entries = threads.stored.get(id)!.entries.map(({ entry }) => entry)
     check(entries)
-    expect(entries).toEqual([...saved,native.at(-1)])
+    expect(entries).toEqual([...saved, native.at(-1)])
     write.mockClear()
     expect(await sessions.rereadHistory(id)).toBe(false)
     expect(write).not.toHaveBeenCalled()
   })
 
   it('skips a reused Pi timestamp without losing a separate gap', async () => {
-    const saved = [prompt('e:1','ts:123'), makeTurnEntries(1,'','One')[1]!]
+    const saved = [prompt('e:1', 'ts:123'), makeTurnEntries(1, '', 'One')[1]!]
     const check = original(saved)
-    const more = makeTurnEntries(2,'More','Two')
-    const native = [prompt('pi:p1:1','p1'),prompt('pi:p2:1','p2'),saved[1]!,...more]
-    const { sessions,id,threads,fake } = await cached('pi',saved,replay(native))
-    fake.connection.replayHistory = async (_id,_cwd,target,options) => {
-      options.promptAlias?.('p1','ts:123')
-      options.promptAlias?.('p2','ts:123')
+    const more = makeTurnEntries(2, 'More', 'Two')
+    const native = [prompt('pi:p1:1', 'p1'), prompt('pi:p2:1', 'p2'), saved[1]!, ...more]
+    const { sessions, id, threads, fake } = await cached('pi', saved, replay(native))
+    fake.connection.replayHistory = async (_id, _cwd, target, options) => {
+      options.promptAlias?.('p1', 'ts:123')
+      options.promptAlias?.('p2', 'ts:123')
       await replay(native)(target)
     }
     expect(await sessions.rereadHistory(id)).toBe(true)
-    const entries = threads.stored.get(id)!.entries.map(({entry})=>entry)
+    const entries = threads.stored.get(id)!.entries.map(({ entry }) => entry)
     check(entries)
-    expect(entries).toEqual([...saved,...more])
-    const write = vi.spyOn(threads.store,'write')
+    expect(entries).toEqual([...saved, ...more])
+    const write = vi.spyOn(threads.store, 'write')
     expect(await sessions.rereadHistory(id)).toBe(false)
     expect(write).not.toHaveBeenCalled()
   })
 
   it('leaves a reply between ambiguous prompts out on both reads', async () => {
     const saved: ThreadEntry[] = [
-      prompt('start','start','Start'),
-      {kind:'user',id:'local',content:[{type:'text',text:'Continue'},{type:'ref',ref:{kind:'link',name:'Notes',uri:'file:///notes'}}]},
-      {kind:'session_started',id:'card',sessionId:'other',after:'local'},
-      prompt('end','end','End'),
+      prompt('start', 'start', 'Start'),
+      {
+        kind: 'user',
+        id: 'local',
+        content: [
+          { type: 'text', text: 'Continue' },
+          { type: 'ref', ref: { kind: 'link', name: 'Notes', uri: 'file:///notes' } },
+        ],
+      },
+      { kind: 'session_started', id: 'card', sessionId: 'other', after: 'local' },
+      prompt('end', 'end', 'End'),
     ]
     const check = original(saved)
-    const safe = makeTurnEntries(3,'Next','Three')
-    const native = [saved[0]!, prompt('u1','one'), makeTurnEntries(1,'','One')[1]!, prompt('u2','two'),saved[3]!, ...safe]
-    const {sessions,id,threads} = await cached('codex',saved,replay(native))
-    const write = vi.spyOn(threads.store,'write')
+    const safe = makeTurnEntries(3, 'Next', 'Three')
+    const native = [
+      saved[0]!,
+      prompt('u1', 'one'),
+      makeTurnEntries(1, '', 'One')[1]!,
+      prompt('u2', 'two'),
+      saved[3]!,
+      ...safe,
+    ]
+    const { sessions, id, threads } = await cached('codex', saved, replay(native))
+    const write = vi.spyOn(threads.store, 'write')
     expect(await sessions.rereadHistory(id)).toBe(true)
     write.mockClear()
     const second = await sessions.rereadHistory(id)
-    const entries = threads.stored.get(id)!.entries.map(({entry})=>entry)
+    const entries = threads.stored.get(id)!.entries.map(({ entry }) => entry)
     check(entries)
-    expect(entries).toEqual([...saved,...safe])
+    expect(entries).toEqual([...saved, ...safe])
     expect(second).toBe(false)
     expect(write).not.toHaveBeenCalled()
   })
 
   it('does not split an ambiguous interval at a new reply between text matches', async () => {
-    const say = (id:string,text:string):ThreadEntry=>({kind:'user',id,content:[{type:'text',text}]})
-    const saved = [prompt('start','a','Start'), say('local-x','X'),say('local-y','Y'),say('local','Continue'),say('local-z','Z'),prompt('end','b','End')]
+    const say = (id: string, text: string): ThreadEntry => ({
+      kind: 'user',
+      id,
+      content: [{ type: 'text', text }],
+    })
+    const saved = [
+      prompt('start', 'a', 'Start'),
+      say('local-x', 'X'),
+      say('local-y', 'Y'),
+      say('local', 'Continue'),
+      say('local-z', 'Z'),
+      prompt('end', 'b', 'End'),
+    ]
     const check = original(saved)
-    const extra = makeTurnEntries(3,'New','Three')
-    const native = [saved[0]!,say('r1','Continue'),say('rx','X'),makeTurnEntries(1,'','One')[1]!,say('ry','Y'),say('r2','Continue'),say('rz','Z'),...extra,saved.at(-1)!]
-    const {sessions,id,threads}=await cached('codex',saved,replay(native))
+    const extra = makeTurnEntries(3, 'New', 'Three')
+    const native = [
+      saved[0]!,
+      say('r1', 'Continue'),
+      say('rx', 'X'),
+      makeTurnEntries(1, '', 'One')[1]!,
+      say('ry', 'Y'),
+      say('r2', 'Continue'),
+      say('rz', 'Z'),
+      ...extra,
+      saved.at(-1)!,
+    ]
+    const { sessions, id, threads } = await cached('codex', saved, replay(native))
     expect(await sessions.rereadHistory(id)).toBe(true)
-    const write = vi.spyOn(threads.store,'write')
+    const write = vi.spyOn(threads.store, 'write')
     const second = await sessions.rereadHistory(id)
-    const rows = threads.stored.get(id)!.entries.map(({entry})=>entry)
+    const rows = threads.stored.get(id)!.entries.map(({ entry }) => entry)
     check(rows)
-    expect(rows).toEqual([...saved.slice(0,-1),...extra,saved.at(-1)])
+    expect(rows).toEqual([...saved.slice(0, -1), ...extra, saved.at(-1)])
     expect(second).toBe(false)
     expect(write).not.toHaveBeenCalled()
   })
 
-  it.each([true,false])('reserves exact origins and skips uncertain assignments (known %s)',async(known)=>{
-    const saved: ThreadEntry[] = [{kind:'user',id:'local',agentRef:'approval',approval:true,content:[{type:'text',text:'Yes'}]}]
-    const check = original(saved)
-    const device = {id:'phone',name:'Phone'}
-    const missing = prompt('new','device','Yes')
-    const more = known ? [] : [prompt('other','unknown','Yes')]
-    const {sessions,id,threads} = await cached('codex',saved,replay([missing,...more,saved[0]!]))
-    threads.store.origins = async()=>[{text:'Yes',origin:{device}},{text:'Yes',origin:{approval:true}}]
-    const write = vi.spyOn(threads.store,'write')
-    expect(await sessions.rereadHistory(id)).toBe(true)
-    const entries = threads.stored.get(id)!.entries.map(({entry})=>entry)
-    check(entries)
-    expect(entries).toEqual([known?{...missing,device}:missing,...more,...saved])
-    write.mockClear()
-    expect(await sessions.rereadHistory(id)).toBe(false)
-    expect(write).not.toHaveBeenCalled()
-  })
-
-  it.each(['failure','unchanged','gap'])('keeps unopened tools and links untouched on %s',async(mode)=>{
-    const first = prompt('start','start','Start')
-    const tool = {kind:'tool',id:'tool',status:'pending',title:'Read',toolKind:'read',permission:null,permissionResult:null,content:[],locations:[],artifact:{id:'doc',title:'Doc',action:'create',version:1}} as const
-    const saved: ThreadEntry[] = [first,{...tool,content:[],locations:[]}]
-    const check = original(saved)
-    const extra = mode==='gap' ? makeTurnEntries(2,'Next','Two') : []
-    const {sessions,id,threads} = await cached('codex',[first],async(target)=>{
-      if(mode==='failure') throw new Error('read failed')
-      await replay([first,...extra])(target)
-    })
-    const host = internals(sessions)
-    expect(host.live.has(id)).toBe(false)
-    threads.stored.get(id)!.entries.push({pos:1,entry:saved[1]!})
-    const write = vi.spyOn(threads.store,'write')
-    for (let i=0;i<2;i++){
-      if(mode==='failure') await expect(sessions.rereadHistory(id)).rejects.toMatchObject({code:'unavailable'})
-      else expect(await sessions.rereadHistory(id)).toBe(mode==='gap' && i===0)
-      const live = host.live.get(id)
-      if(live){
-        host.checkpoint(live,{final:true})
-        await live.lastWrite
-      }
-      const entries = threads.stored.get(id)!.entries.map(({entry})=>entry)
+  it.each([true, false])(
+    'reserves exact origins and skips uncertain assignments (known %s)',
+    async (known) => {
+      const saved: ThreadEntry[] = [
+        {
+          kind: 'user',
+          id: 'local',
+          agentRef: 'approval',
+          approval: true,
+          content: [{ type: 'text', text: 'Yes' }],
+        },
+      ]
+      const check = original(saved)
+      const device = { id: 'phone', name: 'Phone' }
+      const missing = prompt('new', 'device', 'Yes')
+      const more = known ? [] : [prompt('other', 'unknown', 'Yes')]
+      const { sessions, id, threads } = await cached(
+        'codex',
+        saved,
+        replay([missing, ...more, saved[0]!]),
+      )
+      threads.store.origins = async () => [
+        { text: 'Yes', origin: { device } },
+        { text: 'Yes', origin: { approval: true } },
+      ]
+      const write = vi.spyOn(threads.store, 'write')
+      expect(await sessions.rereadHistory(id)).toBe(true)
+      const entries = threads.stored.get(id)!.entries.map(({ entry }) => entry)
       check(entries)
-      expect(entries).toEqual([...saved,...extra])
-      expect(host.live.has(id)).toBe(false)
-      expect(write).toHaveBeenCalledTimes(mode==='gap' && i===0?1:0)
+      expect(entries).toEqual([known ? { ...missing, device } : missing, ...more, ...saved])
       write.mockClear()
-    }
-  })
+      expect(await sessions.rereadHistory(id)).toBe(false)
+      expect(write).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['failure', 'unchanged', 'gap'])(
+    'keeps unopened tools and links untouched on %s',
+    async (mode) => {
+      const first = prompt('start', 'start', 'Start')
+      const tool = {
+        kind: 'tool',
+        id: 'tool',
+        status: 'pending',
+        title: 'Read',
+        toolKind: 'read',
+        permission: null,
+        permissionResult: null,
+        content: [],
+        locations: [],
+        artifact: { id: 'doc', title: 'Doc', action: 'create', version: 1 },
+      } as const
+      const saved: ThreadEntry[] = [first, { ...tool, content: [], locations: [] }]
+      const check = original(saved)
+      const extra = mode === 'gap' ? makeTurnEntries(2, 'Next', 'Two') : []
+      const { sessions, id, threads } = await cached('codex', [first], async (target) => {
+        if (mode === 'failure') throw new Error('read failed')
+        await replay([first, ...extra])(target)
+      })
+      const host = internals(sessions)
+      expect(host.live.has(id)).toBe(false)
+      threads.stored.get(id)!.entries.push({ pos: 1, entry: saved[1]! })
+      const write = vi.spyOn(threads.store, 'write')
+      for (let i = 0; i < 2; i++) {
+        if (mode === 'failure')
+          await expect(sessions.rereadHistory(id)).rejects.toMatchObject({ code: 'unavailable' })
+        else expect(await sessions.rereadHistory(id)).toBe(mode === 'gap' && i === 0)
+        const live = host.live.get(id)
+        if (live) {
+          host.checkpoint(live, { final: true })
+          await live.lastWrite
+        }
+        const entries = threads.stored.get(id)!.entries.map(({ entry }) => entry)
+        check(entries)
+        expect(entries).toEqual([...saved, ...extra])
+        expect(host.live.has(id)).toBe(false)
+        expect(write).toHaveBeenCalledTimes(mode === 'gap' && i === 0 ? 1 : 0)
+        write.mockClear()
+      }
+    },
+  )
 
   it('does not import a previous segment after switching back to an agent', async () => {
     const saved: ThreadEntry[] = [
@@ -820,13 +899,18 @@ describe('manual history reload', () => {
     const { sessions, threads, id } = await cached(
       'claude-code',
       saved,
-      replay([prompt('m:old', 'old', 'First'),makeTurnEntries(9,'','Old reply')[1]!,prompt('m:new', 'new', 'Last'), ...missing]),
+      replay([
+        prompt('m:old', 'old', 'First'),
+        makeTurnEntries(9, '', 'Old reply')[1]!,
+        prompt('m:new', 'new', 'Last'),
+        ...missing,
+      ]),
     )
     await sessions.rereadHistory(id)
     const entries = threads.stored.get(id)!.entries.map(({ entry }) => entry)
     check(entries)
     expect(entries).toEqual([...saved, ...missing])
-    const write = vi.spyOn(threads.store,'write')
+    const write = vi.spyOn(threads.store, 'write')
     expect(await sessions.rereadHistory(id)).toBe(false)
     expect(write).not.toHaveBeenCalled()
   })
@@ -1078,32 +1162,35 @@ describe('manual history reload', () => {
         saved: true,
       } as unknown as Live
       let result = entries
-      const run = () => rereadHistory(
-        live,
-        {
-          deps,
-          idle: () => true,
-          commit: async (merged) => {
-            result = merged
-            filled++
-            return true
+      const run = () =>
+        rereadHistory(
+          live,
+          {
+            deps,
+            idle: () => true,
+            commit: async (merged) => {
+              result = merged
+              filled++
+              return true
+            },
           },
-        },
-        [],
-      )
+          [],
+        )
       if (native.some((entry) => entries.includes(entry))) {
         await run()
         const inserted = result.filter((entry) => !entries.includes(entry))
         const anchors = native.filter((entry) => entries.includes(entry))
-        const between = (rows:ThreadEntry[]) => rows.slice(rows.indexOf(anchors[0]!),rows.indexOf(anchors.at(-1)!)+1)
+        const between = (rows: ThreadEntry[]) =>
+          rows.slice(rows.indexOf(anchors[0]!), rows.indexOf(anchors.at(-1)!) + 1)
         expect(between(result)).toEqual(between(native))
-        expect(inserted).toEqual(native.filter((entry)=>inserted.some(({id})=>entry.id===id)))
-        live.thread = threadFromSnapshot({session:live.thread.session,entries:result,seq:0})
+        expect(inserted).toEqual(
+          native.filter((entry) => inserted.some(({ id }) => entry.id === id)),
+        )
+        live.thread = threadFromSnapshot({ session: live.thread.session, entries: result, seq: 0 })
         const writes = filled
         expect(await run()).toBe(false)
         expect(filled).toBe(writes)
-      }
-      else await expect(run()).rejects.toMatchObject({ code: 'unavailable' })
+      } else await expect(run()).rejects.toMatchObject({ code: 'unavailable' })
       check(result)
     }
     expect(filled).toBeGreaterThan(50)

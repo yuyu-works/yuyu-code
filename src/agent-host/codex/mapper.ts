@@ -693,7 +693,11 @@ export class ThreadMapper {
   /** Keep prompt identity local to one manual history read, across all of its pages. */
   historyReplay(threadId: string) {
     const prompted = new Set<string>()
-    return (item: ThreadItem, ctx: MapperContext, turnId: string | null | undefined): MapperOutput => {
+    return (
+      item: ThreadItem,
+      ctx: MapperContext,
+      turnId: string | null | undefined,
+    ): MapperOutput => {
       const out = this.replay(item, ctx, threadId)
       if (item.type !== 'userMessage') return out
       // Only the opening prompt can rewind this turn. Count even prompts mapped to cards.
