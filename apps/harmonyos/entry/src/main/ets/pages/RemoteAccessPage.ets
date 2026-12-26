@@ -660,10 +660,10 @@ export struct RemoteAccessPage {
     const c = relayComboStrings(this.strings.language);
     if (entry.connected) return c.ownConnected;
     if (entry.connecting) return c.ownConnecting;
+    if (entry.kind === 'own' && !entry.ownReport?.state) return '—';
     if (entry.failed) return c.ownDisconnected;
     const status = this.status();
     if (status === undefined) return '—';
-    if (entry.kind === 'own' && !entry.ownReport?.state) return '—';
     if (entry.kind === 'community' && !status.communityRelays?.length && !entry.regions.length) return '—';
     if (entry.kind === 'official' && !status.officialRelays?.length && !entry.regions.length) return '—';
     return c.ownDisconnected;

@@ -943,3 +943,30 @@ test('missing relay status with settings shows a dash until a report arrives', (
     page.aboutToDisappear?.();
   }
 });
+
+for (const multiRelay of [true, false]) {
+  test('enabled own relay waits for a report before showing offline, multiRelay=' + multiRelay, () => {
+    const page = openRemoteAccessPage({ multiRelay });
+    const settings = page.store.remoteSettingsForHost();
+    settings.ownRelayConfigured = true;
+    settings.ownRelayEnabled = true;
+    const own = { id: 'local', name: 'Home', url: 'https://relay.example.com', enabled: true, pin: null };
+    settings.ownRelays = [own];
+    settings.relayOrder = ['own:local', 'community'];
+    const label = () => multiRelay
+      ? page.entryStateLabel(page.relayChainEntries().find((item) => item.slot === 'own:local'))
+      : page.ownStatusLabel();
+    page.store.remoteStatusForHost = () => undefined;
+    assert.equal(label(), '—');
+    const empty = kit.parseRemoteStatus({}, '', 'zh-CN', '', '');
+    page.store.remoteStatusForHost = () => empty;
+    assert.equal(label(), '—');
+    assert.equal(empty.ownRelay.configured, false);
+    assert.doesNotMatch(textOn(page), /离线/);
+    const failed = { ...own, state: 'failed', rtt: null, keyTail: '', error: '' };
+    page.store.remoteStatusForHost = () => ({ ...empty, ownRelay: failed, ownRelays: [failed] });
+    page.store.remoteAccessRevision++;
+    assert.notEqual(label(), '—');
+    page.aboutToDisappear?.();
+  });
+}
