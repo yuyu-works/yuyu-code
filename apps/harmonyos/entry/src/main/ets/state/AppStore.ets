@@ -2503,9 +2503,33 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  async markAllAgentInboxRead(hostId?: string | null): Promise<void> {
+  async markAllAgentInboxRead(hostId?: string | null, current?: () => boolean): Promise<'read' | 'failed' | 'unsupported' | 'empty'> {
+    const before = this.agentInboxState;
     const outcome = applyAgentInboxMarkAllRead(this.agentInboxState, hostId);
-    if (outcome.affectedHosts.length === 0) return;
+    if (outcome.affectedHosts.length === 0) return 'empty';
+    // The overview reports each computer separately. Keep unread items until that computer confirms.
+    if (current !== undefined) {
+      if (!hostId || !current()) return 'failed';
+      if (this.agentInboxUnsupportedHosts.has(hostId)) return 'unsupported';
+      const client = this.clients.get(hostId);
+      if (!client || !this.hostOnline(hostId)) return 'failed';
+      try {
+        const reply = await client.call(client.wire.markAllAgentInboxRead(), undefined, current, 'noReplay');
+        if (!current() || this.clients.get(hostId) !== client || reply.agentInboxCount === undefined) return 'failed';
+      } catch (err) {
+        return this.isAgentInboxMethodUnsupported(err as Object) ? 'unsupported' : 'failed';
+      }
+      // A message that arrived or changed during the write retains its newer state.
+      const latest = this.agentInboxState;
+      const byKey: Record<string, ScopedAgentInboxItem> = {};
+      for (const key of Object.keys(latest.byKey)) {
+        const row = latest.byKey[key];
+        byKey[key] = row === before.byKey[key] ? outcome.state.byKey[key] : row;
+      }
+      this.agentInboxState = { byKey, loadedHosts: latest.loadedHosts };
+      this.agentInboxRevision++;
+      return 'read';
+    }
     this.agentInboxState = outcome.state;
     this.agentInboxRevision++;
     const failedHosts: string[] = [];
@@ -2525,6 +2549,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     for (let i = 0; i < failedHosts.length; i++) {
       void this.refreshAgentInbox(failedHosts[i]);
     }
+    return failedHosts.length ? 'failed' : 'read';
   }
 
   async laterAgentInbox(hostId: string, id: string, until?: number): Promise<AgentInboxItem> {
@@ -2655,7 +2680,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   recordOverviewResolved(record: OverviewResolvedRecord): void {
     const filtered = this.overviewResolvedRecords.filter(
-      (item: OverviewResolvedRecord): boolean => item.key !== record.key,
+      (item: OverviewResolvedRecord): boolean => item.hostId !== record.hostId || item.key !== record.key,
     );
     const next = [record].concat(filtered);
     this.overviewResolvedRecords = next.length > 100 ? next.slice(0, 100) : next;
@@ -3680,10 +3705,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  async fetchFreshRoutine(hostId: string, routineId: string): Promise<Routine | undefined> {
+  async fetchFreshRoutine(hostId: string, routineId: string, current?: () => boolean): Promise<Routine | undefined> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const res = await client.call(client.wire.listRoutines());
+    const res = await client.call(client.wire.listRoutines(), undefined, current);
+    if (current && !current()) return undefined;
     if (this.clients.get(hostId) !== client) throw new Error('Host connection changed');
     if (res.fullRoutines === undefined) throw new Error('Missing routines');
     this.routines = this.routines.filter((r: Routine): boolean => r.hostId !== hostId).concat(res.fullRoutines);
@@ -3694,25 +3720,26 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return res.fullRoutines.find((r: Routine): boolean => r.id === routineId);
   }
 
-  async createRoutine(hostId: string, draft: RoutineDraft): Promise<Routine> {
+  async createRoutine(hostId: string, draft: RoutineDraft, current?: () => boolean): Promise<Routine> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const res = await client.call(client.wire.createRoutine(draft));
+    const res = await client.call(client.wire.createRoutine(draft), undefined, current, current ? 'noReplay' : undefined);
+    if (current && !current()) throw new Error('Routine changed');
     if (res.routineChanged === undefined) throw new Error('Missing routine');
     this.upsertRoutineLocal(res.routineChanged);
     return res.routineChanged;
   }
 
-  async updateRoutine(hostId: string, routineId: string, patch: RoutineUpdatePatch): Promise<Routine> {
+  async updateRoutine(hostId: string, routineId: string, patch: RoutineUpdatePatch, current?: () => boolean): Promise<Routine> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const res = await client.call(client.wire.updateRoutine(routineId, patch));
+    const res = await client.call(client.wire.updateRoutine(routineId, patch), undefined, current, current ? 'noReplay' : undefined);
     if (res.routineChanged === undefined) throw new Error('Missing routine');
-    this.upsertRoutineLocal(res.routineChanged);
+    if (!current || current()) this.upsertRoutineLocal(res.routineChanged);
     return res.routineChanged;
   }
 
-  async duplicateRoutine(hostId: string, routine: Routine, copySuffix: string): Promise<Routine> {
+  async duplicateRoutine(hostId: string, routine: Routine, copySuffix: string, current?: () => boolean): Promise<Routine> {
     const draft: RoutineDraft = {
       name: `${routine.name} ${copySuffix}`.trim(),
       prompt: routine.prompt,
@@ -3723,23 +3750,24 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       scope: { level: routine.scope.level, web: routine.scope.web },
       timeLimitMinutes: routine.timeLimitMinutes,
     };
-    const created = await this.createRoutine(hostId, draft);
-    return await this.updateRoutine(hostId, created.id, { enabled: false });
+    const created = await this.createRoutine(hostId, draft, current);
+    if (current && (!current() || created.hostId !== hostId || created.id === routine.id)) throw new Error('Routine changed');
+    return await this.updateRoutine(hostId, created.id, { enabled: false }, current);
   }
 
-  async deleteRoutine(hostId: string, routineId: string): Promise<void> {
+  async deleteRoutine(hostId: string, routineId: string, current?: () => boolean): Promise<void> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    await client.call(client.wire.deleteRoutine(routineId));
-    this.removeRoutineLocal(hostId, routineId);
+    await client.call(client.wire.deleteRoutine(routineId), undefined, current, current ? 'noReplay' : undefined);
+    if (!current || current()) this.removeRoutineLocal(hostId, routineId);
   }
 
-  async runRoutineNow(hostId: string, routineId: string): Promise<RoutineRun> {
+  async runRoutineNow(hostId: string, routineId: string, current?: () => boolean): Promise<RoutineRun> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const res = await client.call(client.wire.runRoutineNow(routineId));
+    const res = await client.call(client.wire.runRoutineNow(routineId), undefined, current, current ? 'noReplay' : undefined);
     if (res.routineRunEvent === undefined) throw new Error('Missing routine run');
-    this.recordRoutineRunLocal(hostId, res.routineRunEvent);
+    if (!current || current()) this.recordRoutineRunLocal(hostId, res.routineRunEvent);
     return res.routineRunEvent;
   }
 
@@ -7744,31 +7772,38 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     /** Told why the answer was not taken, also when the request waits no longer. */
     refused?: (error: Error) => void,
     verified?: (fallback: boolean, resending?: boolean) => boolean,
+    batchCurrent?: () => boolean,
   ): Promise<PermissionResolveResult> {
     const route = this.botWorkApprovalRouteFor(sessionId, requestKind);
     const recipients = botWorkApprovalRecipients(sessionId, route);
     const primaryFullId = recipients.primary;
+    if (batchCurrent && (primaryFullId !== sessionId || !batchCurrent())) throw new AnswerNotShown(requestId);
     const primaryTarget = this.target(primaryFullId);
     const slash = primaryFullId.indexOf('/');
     const primaryHostId = slash > 0 ? primaryFullId.substring(0, slash) : '';
+    if (batchCurrent && primaryTarget?.client !== this.clients.get(primaryHostId)) throw new AnswerNotShown(requestId);
     if (primaryTarget === undefined || (primaryHostId.length > 0 && !this.hostOnline(primaryHostId))) {
       return { status: 'failed', error: this.fallbackError('computer_offline') };
     }
     this.clearIssue(sessionId);
     try {
+      const guard = (resending?: boolean): boolean =>
+        (!batchCurrent || (!resending && batchCurrent())) && (!verified || verified(false, resending));
       await sendAnswer(requestId, check, (): Promise<LiveSessionUpdate> =>
         primaryTarget.client.call(buildRequest(primaryTarget.client.wire, primaryTarget.id), undefined,
-          verified === undefined ? undefined : (resending?: boolean): boolean => verified(false, resending)));
+          verified || batchCurrent ? guard : undefined, batchCurrent ? 'noReplay' : undefined));
+      if (batchCurrent && !batchCurrent()) throw new AnswerNotShown(requestId);
       this.clearBotWorkDirectRestricted(sessionId);
       return { status: 'answered' };
     } catch (error) {
       if (error instanceof AnswerNotShown) throw error as Error;
+      if (batchCurrent && !batchCurrent()) throw new AnswerNotShown(requestId);
       const code = (error as HostCallError)?.code;
       if (code === 'not_found') {
         refused?.(error as Error);
         return { status: 'already_answered' };
       }
-      if (shouldFallbackFromBotWorkDirectError(code)) {
+      if (!batchCurrent && shouldFallbackFromBotWorkDirectError(code)) {
         const fallbackFullId = recipients.fallback;
         if (fallbackFullId !== undefined && route?.fallbackHostId !== undefined) {
           if (verified !== undefined && !verified(true)) {
@@ -7835,6 +7870,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private async sendPermissionChoice(
     sessionId: string, requestId: string, optionId: string, note?: string, check?: AnswerCheck,
+    batchCurrent?: () => boolean,
   ): Promise<PermissionResolveResult> {
     if (this.isAppLocked()) {
       return { status: 'failed', error: yuyuSecurityText(this.effectiveAppLanguage()).unlockFirst, verificationFailed: true };
@@ -7885,7 +7921,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       check,
       undefined,
       verified,
+      batchCurrent,
     );
+  }
+
+  // A batch owns the precise open request id. Do not remove the session's first pending request here.
+  async resolveBatchPermission(
+    sessionId: string, requestId: string, optionId: string, current: () => boolean,
+  ): Promise<PermissionResolveResult> {
+    if (!current()) throw new AnswerNotShown(requestId);
+    return this.sendPermissionChoice(sessionId, requestId, optionId, undefined, undefined, current);
   }
 
   async resolvePermission(sessionId: string, requestId: string, optionId: string, note?: string,

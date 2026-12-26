@@ -1,11 +1,16 @@
-import { AccountViewState, initialAccountState } from '@yuyu/kit';
+import { AccountViewState, initialAccountState, SECOND_TAP_MS } from '@yuyu/kit';
 import type { RoutineExample, RoutineRun } from '@yuyu/kit';
+import { Scrim } from '../../components/Scrim';
 import { ACCOUNT_STATE_KEY, accountScopeKey, accountSession } from '../../state/AccountState';
 import type { AppStore } from '../../state/AppStore';
 import { HostCallError } from '../../state/HostSessions';
 import { buildRoutineRunsParams, parseRoutineRun, parseRoutineRunPage } from '../../state/RoutineProtocol';
 import type { ThemePalette } from '../../theme/Palette';
+import { projectStrings } from '../../theme/ProjectStrings';
+import { routineCopy, routineDeleteSessionsNote, routineDeleteTitle } from '../../theme/RoutineStrings';
 import type { AppLanguage } from '../../theme/Strings';
+import { openRoutineRequest, performRoutineAction, routineAt, routineChanged, routineRevision } from './YuyuRoutineActions';
+import type { RoutineAction } from './YuyuRoutinesModel';
 import { RoutineReading, YuyuRoutinesPage } from './YuyuRoutinesPage';
 
 interface RoutineCall {
@@ -14,6 +19,16 @@ interface RoutineCall {
   generation: number;
   cancel?: () => void;
   live?: RoutineRun[];
+}
+
+interface RoutineDeletion {
+  hostId: string;
+  id: string;
+  name: string;
+  sessions: number;
+  revision: string;
+  connection: string;
+  token: number;
 }
 
 function missingMethod(error: Error): boolean {
@@ -33,16 +48,16 @@ export struct YuyuRoutinesRoute {
   @Prop bottomInset: number = 0;
   @Prop reduceMotion: boolean = false;
   onLeave: () => void = () => {};
-  onAddComputer: () => void = () => {};
   onNewRoutine: (hostId: string, example?: RoutineExample) => void = () => {};
   onOpenRoutine: (hostId: string, routineId: string) => void = () => {};
   onOpenSession: (hostId: string, sessionId: string) => void = () => {};
-  onOpenRequest: (hostId: string, requestId: string) => void = () => {};
-  onRunNow: (hostId: string, routineId: string) => void = () => {};
-  onToggle: (hostId: string, routineId: string, enabled: boolean) => void = () => {};
-  onDuplicate: (hostId: string, routineId: string) => void = () => {};
-  onConfirmDelete: (hostId: string, routineId: string) => void = () => {};
 
+  @State private actionGeneration: number = 0;
+  @State private pendingDelete: RoutineDeletion | null = null;
+  @State private deleting: boolean = false;
+  private busy: Set<string> = new Set();
+  private lastOpen: string = '';
+  private openedAt: number = 0;
   @State private support: RoutineReading[] = [];
   private connections: Map<string, string> = new Map();
   private reads: Map<string, RoutineCall> = new Map();
@@ -75,6 +90,7 @@ export struct YuyuRoutinesRoute {
     this.offEvent?.();
     this.offConnection = undefined;
     this.offEvent = undefined;
+    this.pendingDelete = null;
     for (const key of Array.from(this.reads.keys())) this.cancel(key);
     this.connections.clear();
     this.visible.clear();
@@ -99,6 +115,8 @@ export struct YuyuRoutinesRoute {
     for (const id of Array.from(this.connections.keys())) {
       if (store.hosts.some(h => h.id === id) && this.stamp(id) === this.connections.get(id)) continue;
       this.connections.delete(id);
+      this.actionGeneration++;
+      if (this.pendingDelete?.hostId === id) this.pendingDelete = null;
       this.support = this.support.filter(r => r.hostId !== id);
     }
     this.reads.forEach((call, key) => {
@@ -184,15 +202,116 @@ export struct YuyuRoutinesRoute {
     this.support = this.support.slice();
   }
 
+  private online(hostId: string): boolean {
+    return !!this.offConnection && this.store.isHostConnected(hostId) &&
+      this.connections.get(hostId) === this.stamp(hostId);
+  }
+
+  private open(hostId: string = '', requestId: string = ''): void {
+    if (!this.offConnection) return;
+    const key = JSON.stringify([hostId, requestId]);
+    if (this.lastOpen === key && Date.now() - this.openedAt < SECOND_TAP_MS) return;
+    this.lastOpen = key;
+    this.openedAt = Date.now();
+    if (!hostId) {
+      if (!this.store.hosts.length && !this.store.hostsUnread && !this.store.unreadableHostIds.length &&
+        !this.store.pairing?.active) this.store.openPairingSheet();
+    } else if (this.online(hostId)) {
+      openRoutineRequest(this.store, hostId, requestId);
+    } else {
+      this.store.showToast(projectStrings(this.language).computerOffline, '', undefined, 'alert');
+    }
+  }
+
+  private async act(
+    action: RoutineAction, hostId: string, id: string, enabled: boolean = false, confirm?: RoutineDeletion,
+  ): Promise<void> {
+    const key = JSON.stringify([hostId, id]);
+    if (!this.offConnection || this.busy.has(key)) return;
+    if (confirm && (this.pendingDelete?.token !== confirm.token || confirm.connection !== this.stamp(hostId))) {
+      if (this.pendingDelete?.token === confirm.token) this.pendingDelete = null;
+      return;
+    }
+    if (!this.online(hostId)) {
+      this.store.showToast(projectStrings(this.language).computerOffline, '', undefined, 'alert');
+      return;
+    }
+    const row = routineAt(this.store, hostId, id);
+    if (!row || (confirm && confirm.revision !== routineRevision(row))) {
+      if (confirm) this.pendingDelete = null;
+      this.store.showToast(routineChanged(this.language), '', undefined, 'alert');
+      return;
+    }
+    const connection = this.stamp(hostId);
+    if (action === 'delete' && !confirm) {
+      if (!this.pendingDelete) this.pendingDelete = {
+        hostId, id, connection, name: row.name, sessions: row.sessions, revision: routineRevision(row), token: ++this.generation,
+      };
+      return;
+    }
+    const visit = this.offConnection;
+    const connected = (): boolean => this.offConnection === visit && this.online(hostId) && connection === this.stamp(hostId);
+    this.busy.add(key);
+    if (confirm) this.deleting = true;
+    try {
+      await performRoutineAction(this.store, action, row, enabled, this.language, connected,
+        (host, session) => this.onOpenSession(host, session));
+      if (confirm && this.pendingDelete?.token === confirm.token) this.pendingDelete = null;
+    } catch (e) {
+      if (connected()) this.store.showToast((e as Error).message, '', undefined, 'alert');
+    } finally {
+      if (confirm) this.deleting = false;
+      this.busy.delete(key);
+    }
+  }
+
+  @Builder
+  private DeleteConfirmModal(target: RoutineDeletion) {
+    Stack({ alignContent: Alignment.Center }) {
+      Scrim({ tint: this.palette.scrim, onBack: (): void => {
+        if (!this.deleting) this.pendingDelete = null;
+      } });
+      Column({ space: 12 }) {
+        Text(routineDeleteTitle(target.name, this.language)).fontSize(16.5).fontWeight(600).fontColor(this.palette.ink);
+        Text(routineDeleteSessionsNote(target.sessions, this.language)).fontSize(13.5).lineHeight(19).fontColor(this.palette.ink2);
+        Row({ space: 10 }) {
+          Button({ type: ButtonType.Normal }) {
+            Text(routineCopy(this.language).cancel).fontSize(14).fontColor(this.palette.ink);
+          }
+          .height(38).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle).enabled(!this.deleting)
+          .onClick((): void => { if (!this.deleting) this.pendingDelete = null; });
+          Button({ type: ButtonType.Normal }) {
+            Text(this.deleting ? routineCopy(this.language).deleting : routineCopy(this.language).delete)
+              .fontSize(14).fontWeight(600).fontColor('#FFFFFF');
+          }
+          .height(38).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.danger).enabled(!this.deleting)
+          .onClick((): void => { void this.act('delete', target.hostId, target.id, false, target); });
+        }
+        .width('100%').margin({ top: 4 });
+      }
+      .width('86%').padding(18).borderRadius(16).backgroundColor(this.palette.card).alignItems(HorizontalAlign.Start);
+    }
+    .width('100%').height('100%');
+  }
+
   build() {
-    YuyuRoutinesPage({
-      store: this.store, support: this.support, palette: this.palette, language: this.language, isDark: this.isDark,
-      textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion, topInset: this.topInset, bottomInset: this.bottomInset,
-      onRefresh: (id: string) => this.refresh(id), onScopeChange: (id: string) => this.select(id),
-      onReadHistory: (id: string, routineId: string) => { void this.read(id, routineId); },
-      onLeave: this.onLeave, onAddComputer: this.onAddComputer, onNewRoutine: this.onNewRoutine,
-      onOpenRoutine: this.onOpenRoutine, onOpenSession: this.onOpenSession, onOpenRequest: this.onOpenRequest,
-      onRunNow: this.onRunNow, onToggle: this.onToggle, onDuplicate: this.onDuplicate, onConfirmDelete: this.onConfirmDelete,
-    });
+    Stack() {
+      YuyuRoutinesPage({
+        store: this.store, support: this.support, palette: this.palette, language: this.language, isDark: this.isDark,
+        textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion, topInset: this.topInset, bottomInset: this.bottomInset,
+        onRefresh: (id: string) => this.refresh(id), onScopeChange: (id: string) => this.select(id),
+        onReadHistory: (id: string, routineId: string) => { void this.read(id, routineId); },
+        actionGeneration: this.actionGeneration, onLeave: this.onLeave, onAddComputer: () => this.open(), onNewRoutine: this.onNewRoutine,
+        onOpenRoutine: this.onOpenRoutine, onOpenSession: this.onOpenSession, onOpenRequest: (id, key) => this.open(id, key),
+        onRunNow: (host, id) => { void this.act('run', host, id); },
+        onToggle: (host, id, enabled) => { void this.act('toggle', host, id, enabled); },
+        onDuplicate: (host, id) => { void this.act('duplicate', host, id); },
+        onConfirmDelete: (host, id) => { void this.act('delete', host, id); },
+      });
+      if (this.pendingDelete !== null) {
+        this.DeleteConfirmModal(this.pendingDelete);
+      }
+    }
+    .width('100%').height('100%');
   }
 }
