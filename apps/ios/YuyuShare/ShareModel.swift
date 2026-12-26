@@ -63,11 +63,22 @@ final class ShareModel {
   @ObservationIgnored private let folder = FileManager.default.temporaryDirectory.appending(
     path: "Shared-\(UUID().uuidString)")
 
-  private let access: ShareSheetAccess
+  private var access: ShareSheetAccess
   private(set) var accessExpired = false
 
-  func checkAccess() {
-    if !access.isValid { accessExpired = true }
+  func enterBackground() {
+    access.enterBackground()
+    accessExpired = !access.isValid
+  }
+
+  func enterForeground() {
+    access.enterForeground()
+    accessExpired = !access.isValid
+  }
+
+  func renewAccess(_ grant: ShareSheetAccess) {
+    access = grant
+    accessExpired = !grant.isValid
   }
 
   init(choices: ShareChoices, access: ShareSheetAccess) {
@@ -145,6 +156,7 @@ final class ShareModel {
 
   /// Leaves the share for the app, which either hands it off right away or puts it in the draft.
   func save(action: PendingShare.Action = .draft) async -> Bool {
+    let access = self.access
     guard access.isValid, !accessExpired else {
       accessExpired = true
       return false
@@ -189,7 +201,7 @@ final class ShareModel {
       }.value
       return true
     } catch let error as CocoaError where error.code == .userCancelled {
-      accessExpired = true
+      if self.access === access { accessExpired = !access.isValid }
       return false
     } catch {
       failure = error.localizedDescription

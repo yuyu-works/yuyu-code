@@ -39,7 +39,8 @@ final class AppLock {
   static func publishShareLock(_ enabled: Bool) {
     guard let container = AppGroup.container else { return }
     do {
-      try ShareSheetAccess.publish(enabled: enabled, in: container)
+      try ShareSheetAccess.publish(
+        enabled: enabled, delaySeconds: UserDefaults.standard.integer(forKey: delayKey), in: container)
     } catch {
       Logger.appGroup.error("Could not update App Lock for sharing")
     }

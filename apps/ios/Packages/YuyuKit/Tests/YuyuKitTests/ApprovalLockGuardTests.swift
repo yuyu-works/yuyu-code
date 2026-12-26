@@ -353,6 +353,18 @@ struct ApprovalLockGuardTests {
     #expect(addAuthIdx.lowerBound < addExecIdx.lowerBound)
   }
 
+  @Test("App Lock covers sharing")
+  func appLockCoversShareSheet() throws {
+    let view = try read("YuyuShare/ShareView.swift")
+    #expect(view.contains(".NSExtensionHostDidEnterBackground"))
+    #expect(!view.contains(".NSExtensionHostWillResignActive"))
+    #expect(view.contains("model?.enterBackground("))
+    #expect(view.contains("model?.enterForeground("))
+    #expect(view.contains("model.renewAccess("))
+    let app = try read("YuyuCode/App/AppLock.swift")
+    #expect(try slice(app, from: "ShareSheetAccess.publish(", to: "catch").contains("delaySeconds:"))
+  }
+
   @Test("App Lock covers sharing", arguments: ["receiveShares", "flushOfflineBotShares", "performBotShareSend"])
   func appLockCoversSharing(_ entry: String) throws {
     let source = try read("YuyuCode/AppGroup/SharedInbox.swift")

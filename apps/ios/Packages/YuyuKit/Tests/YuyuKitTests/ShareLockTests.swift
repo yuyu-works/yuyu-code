@@ -84,4 +84,61 @@ struct ShareLockTests {
     state.sceneChanged(from: .active, to: .background, isEnabled: false, delaySeconds: delay)
     #expect(state.canProcessShares)
   }
+
+  @Test("App Lock covers sharing", arguments: [0, 60, 300, 900])
+  @MainActor func appLockCoversShareSheet(delay: Int) async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try ShareSheetAccess.publish(enabled: true, delaySeconds: delay, in: folder)
+    let access = try #require(await ShareSheetAccess.authorize(in: folder) { true })
+    let store = PendingShareStore(folder: folder.appending(path: "Shares"))
+    let share = PendingShare(destination: .bot(hostId: "h", botId: "b"), text: "one", files: [])
+    let now = Date.now
+    access.enterBackground(now: now)
+    #expect(!access.isValid)
+    #expect(throws: CocoaError.self) { try store.add(share, copying: [], access: access) }
+    if delay > 0 {
+      access.enterForeground(now: now.addingTimeInterval(Double(delay) - 1))
+      #expect(access.isValid)
+      access.enterBackground(now: now)
+    }
+    access.enterForeground(now: now.addingTimeInterval(Double(delay)))
+    #expect(!access.isValid)
+    #expect(throws: CocoaError.self) { try store.add(share, copying: [], access: access) }
+    #expect(store.pending().isEmpty)
+    #expect(await ShareSheetAccess.authorize(in: folder) { false } == nil)
+    let renewed = try #require(await ShareSheetAccess.authorize(in: folder) { true })
+    try store.add(share, copying: [], access: renewed)
+    #expect(store.pending() == [share])
+    #expect(!access.isValid)
+  }
+
+  @Test("App Lock covers sharing")
+  @MainActor func appLockCoversSharingSettings() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let file = AppGroupFile.shareLock(in: folder)
+    try Data("false".utf8).write(to: file.url)
+    let off = try #require(
+      await ShareSheetAccess.authorize(in: folder) {
+        Issue.record("Unexpected prompt"); return false
+      })
+    off.enterBackground()
+    off.enterForeground()
+    #expect(off.isValid)
+    try Data("true".utf8).write(to: file.url)
+    #expect(!off.isValid)
+    let access = try #require(await ShareSheetAccess.authorize(in: folder) { true })
+    let now = Date.now
+    access.enterBackground(now: now)
+    access.enterForeground(now: now)
+    #expect(!access.isValid)
+    try ShareSheetAccess.publish(enabled: true, delaySeconds: 300, in: folder)
+    let next = try #require(await ShareSheetAccess.authorize(in: folder) { true })
+    next.enterBackground(now: now)
+    try ShareSheetAccess.publish(enabled: true, delaySeconds: 0, in: folder)
+    next.enterForeground(now: now)
+    #expect(!next.isValid)
+  }
 }

@@ -8,6 +8,8 @@ struct ShareView: View {
   let close: (_ saved: Bool) -> Void
   @State private var model: ShareModel?
   @State private var closed = false
+  @State private var inBackground = false
+  @State private var request = UUID()
 
   var body: some View {
     ZStack {
@@ -21,17 +23,32 @@ struct ShareView: View {
           .background(Palette.app)
       }
     }
-    .task {
-      guard model == nil, !closed, let access = await ShareSheetAccess.authorize(authenticate: authenticate),
-        !Task.isCancelled, !closed, access.isValid
+    .task(id: request) {
+      let current = request
+      guard !inBackground, !closed, model?.accessExpired != false,
+        let access = await ShareSheetAccess.authorize(authenticate: authenticate),
+        !Task.isCancelled, current == request, !inBackground, !closed, access.isValid
       else { return }
+      if let model {
+        model.renewAccess(access)
+        return
+      }
       let choices = AppGroup.container.flatMap { AppGroupFile.shareChoices(in: $0).read() }
-      let form = ShareModel(choices: choices ?? ShareChoices(hosts: [], sessions: []), access: access)
-      model = form
-      await form.load(items)
+      model = ShareModel(choices: choices ?? ShareChoices(hosts: [], sessions: []), access: access)
     }
-    .onReceive(NotificationCenter.default.publisher(for: .NSExtensionHostWillEnterForeground)) { _ in
-      model?.checkAccess()
+    .task(id: model != nil) { [model] in await model?.load(items) }
+    .onReceive(NotificationCenter.default.publisher(for: .NSExtensionHostDidEnterBackground)) { _ in
+      inBackground = true
+      model?.enterBackground()
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .NSExtensionHostDidBecomeActive)) { _ in
+      guard inBackground else { return }
+      model?.enterForeground()
+      inBackground = false
+      request = UUID()
+    }
+    .onChange(of: model?.accessExpired) { _, expired in
+      if expired == true && !inBackground { request = UUID() }
     }
   }
 

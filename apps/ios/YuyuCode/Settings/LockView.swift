@@ -130,6 +130,7 @@ struct LockView: View {
     guard seconds != delay, !verifying else { return }
     if seconds < delay {
       delay = seconds
+      AppLock.publishShareLock(openKettu)
       return
     }
     verifying = true
@@ -140,6 +141,7 @@ struct LockView: View {
         requested: seconds,
         authenticate: { await AppLock.mayTurnOff(reason: String(localized: "Change app lock delay")) }
       )
+      AppLock.publishShareLock(openKettu)
     }
   }
 
