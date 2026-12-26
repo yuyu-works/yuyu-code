@@ -66,13 +66,26 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
       text = sent
     case .read:
       kind = .file
-      text = Self.files(tool, folder: folder) ?? sent
+      if let fileList = Self.files(tool, folder: folder) {
+        if let sent,
+          Self.hasUnlistedFilePaths(rawInput: sent, paths: Self.listedFilePaths(tool), folder: folder)
+        {
+          text = "\(fileList)\n\(sent)"
+        } else {
+          text = fileList
+        }
+      } else {
+        text = sent
+      }
     case .edit, .delete, .move:
       kind = .file
       if let fileList = Self.files(tool, folder: folder) {
-        if !toolHasDiff,
-          let sent,
-          Self.hasFileChangeDetails(rawInput: sent, paths: tool.locations.map(\.path), folder: folder)
+        let listedPaths = Self.listedFilePaths(tool)
+        if let sent,
+          (tool.toolKind == .move && Set(listedPaths).count > 1)
+            || (toolHasDiff
+              ? Self.hasUnlistedFilePaths(rawInput: sent, paths: listedPaths, folder: folder)
+              : Self.hasUnshownInput(rawInput: sent, paths: listedPaths, folder: folder))
         {
           text = "\(fileList)\n\(sent)"
         } else {
@@ -313,39 +326,69 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     return line.count > previewLength ? line.prefix(previewLength) + " …" : line
   }
 
-  /// Keys in a file tool's JSON `rawInput` that only identify a single target path without showing
-  /// what changes will be made (matching desktop `hasEditChanges`).
-  private static let filePathOnlyKeys: Set<String> = [
-    "file_path", "path", "notebook_path", "filePath", "absolute_path", "target_file", "targetFile",
+  /// Lowercased keys in a file tool's JSON `rawInput` that only identify a single target path
+  /// without showing what changes will be made (matching desktop `hasEditChanges`).
+  private static let filePathOnlyKeysLowercased: Set<String> = [
+    "file_path", "path", "notebook_path", "filepath", "notebookpath",
+    "absolute_path", "absolutepath", "target_file", "targetfile",
+    "target_path", "targetpath", "filename", "file_name",
   ]
 
-  /// Keys whose value may be a string or array of path strings identifying target files only.
-  private static let filePathListKeys: Set<String> = ["paths", "files"]
+  /// Lowercased keys whose value may be a string or array of path strings identifying target files only.
+  private static let filePathListKeysLowercased: Set<String> = ["paths", "files", "file_paths", "filepaths"]
 
-  private static func isPathOnlyEntry(key: String, value: JSONValue) -> Bool {
-    if value == .null { return true }
-    if filePathOnlyKeys.contains(key) {
-      if case .string = value { return true }
+  private static func isFilePathOnlyKey(_ key: String) -> Bool {
+    filePathOnlyKeysLowercased.contains(key.lowercased())
+  }
+
+  private static func isFilePathListKey(_ key: String) -> Bool {
+    filePathListKeysLowercased.contains(key.lowercased())
+  }
+
+  private static func hasSubstantiveEditValue(_ value: JSONValue) -> Bool {
+    switch value {
+    case .null:
       return false
+    case .bool, .int, .double:
+      return false
+    case .string(let text):
+      return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    case .bytes(let data):
+      return !data.isEmpty
+    case .array(let items):
+      return items.contains(where: hasSubstantiveEditValue)
+    case .object(let dict):
+      return objectHasFileChangeDetails(dict)
     }
-    if filePathListKeys.contains(key) {
-      switch value {
-      case .string:
-        return true
-      case .array(let items):
-        return items.allSatisfy {
-          if case .string = $0 { true } else { false }
-        }
-      default:
-        return false
+  }
+
+  private static func objectHasFileChangeDetails(_ dict: JSONObject) -> Bool {
+    dict.contains { key, value in
+      if value == .null { return false }
+      if isFilePathOnlyKey(key) {
+        if case .string = value { return false }
+        return hasSubstantiveEditValue(value)
       }
+      if isFilePathListKey(key) {
+        switch value {
+        case .string:
+          return false
+        case .array(let items):
+          return items.contains { item in
+            if case .string = item { return false }
+            return hasSubstantiveEditValue(item)
+          }
+        default:
+          return hasSubstantiveEditValue(value)
+        }
+      }
+      return hasSubstantiveEditValue(value)
     }
-    return false
   }
 
   /// Whether `rawInput` contains change details beyond the target file path(s): either a JSON
-  /// object with a field carrying non-path data outside path-only keys, or non-object text that is
-  /// not merely the target path itself.
+  /// object with a field carrying substantive non-path data outside path-only keys, or non-object
+  /// text that is not merely the target path itself.
   public static func hasFileChangeDetails(
     rawInput: String?, paths: [String], folder: String? = nil
   ) -> Bool {
@@ -355,13 +398,16 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
       let decoded = try? JSONDecoder().decode(JSONValue.self, from: data)
     {
       if case .object(let dict) = decoded {
-        return dict.contains { key, value in
-          !isPathOnlyEntry(key: key, value: value)
-        }
+        return objectHasFileChangeDetails(dict)
+      }
+      if case .array(let items) = decoded {
+        return items.contains(where: hasSubstantiveEditValue)
       }
       if case .string(let scalar) = decoded {
-        return !matchesKnownFilePath(scalar.trimmingCharacters(in: .whitespacesAndNewlines), paths: paths, folder: folder)
+        let clean = scalar.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !clean.isEmpty && !matchesKnownFilePath(clean, paths: paths, folder: folder)
       }
+      return false
     }
     return !matchesKnownFilePath(trimmed, paths: paths, folder: folder)
   }
@@ -391,12 +437,130 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     return known.contains(candidate) || known.contains(unprivate(candidate))
   }
 
-  /// The files it touches, each once, named within the project.
-  private static func files(_ tool: ToolEntry, folder: String?) -> String? {
+  /// Whether `rawInput` says anything the file list does not: another path, or any field that is
+  /// not a path at all, flags, numbers and empty text included.
+  public static func hasUnshownInput(rawInput: String?, paths: [String], folder: String? = nil) -> Bool {
+    guard let sent = filled(rawInput) else { return false }
+    let trimmed = sent.trimmingCharacters(in: .whitespacesAndNewlines)
+    func listed(_ path: String) -> Bool { matchesSingleKnownFilePath(path, paths: paths, folder: folder) }
+    guard let data = trimmed.data(using: .utf8),
+      let decoded = try? JSONDecoder().decode(JSONValue.self, from: data)
+    else { return !listed(trimmed) }
+    switch decoded {
+    case .string(let path): return !listed(path)
+    case .object(let dict):
+      if dict.isEmpty { return true }
+      return dict.contains { key, value in
+        switch value {
+        case .null: false
+        case .string(let path) where isFilePathOnlyKey(key) || isFilePathListKey(key): !listed(path)
+        case .array(let items) where isFilePathListKey(key):
+          items.isEmpty || items.contains { if case .string(let path) = $0 { !listed(path) } else { true } }
+        default: true
+        }
+      }
+    default: return true
+    }
+  }
+
+  /// Whether `rawInput` names, at any depth, a file path not already present in `paths`.
+  public static func hasUnlistedFilePaths(rawInput: String?, paths: [String], folder: String? = nil) -> Bool {
+    guard let sent = filled(rawInput),
+      let data = sent.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8),
+      let decoded = try? JSONDecoder().decode(JSONValue.self, from: data)
+    else { return false }
+    func unlisted(_ path: String) -> Bool {
+      let clean = path.trimmingCharacters(in: .whitespacesAndNewlines)
+      return !clean.isEmpty && !matchesSingleKnownFilePath(clean, paths: paths, folder: folder)
+    }
+    func search(_ value: JSONValue, namesFiles: Bool) -> Bool {
+      switch value {
+      case .string(let path): return namesFiles && unlisted(path)
+      case .array(let items): return items.contains { search($0, namesFiles: namesFiles) }
+      case .object(let dict):
+        return dict.contains { key, value in
+          if key.contains("/") || key.contains("\\"), unlisted(key) { return true }
+          if key.lowercased() == "changes", case .object(let changesMap) = value {
+            return changesMap.contains { changeKey, changeValue in
+              unlisted(changeKey) || search(changeValue, namesFiles: false)
+            }
+          }
+          return search(
+            value,
+            namesFiles: isFilePathOnlyKey(key) || isFilePathListKey(key) || key.lowercased() == "targets")
+        }
+      default: return false
+      }
+    }
+    return search(decoded, namesFiles: true)
+  }
+
+  private static func matchesSingleKnownFilePath(
+    _ candidate: String, paths: [String], folder: String?
+  ) -> Bool {
+    func unprivate(_ path: String) -> String { path.hasPrefix("/private/") ? String(path.dropFirst(8)) : path }
+    func isWindowsPath(_ path: String) -> Bool {
+      let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+      let chars = Array(trimmed)
+      if chars.count >= 2, chars[0].isASCII, chars[0].isLetter, chars[1] == ":" {
+        return chars.count == 2 || chars[2] == "\\" || chars[2] == "/"
+      }
+      return trimmed.hasPrefix("\\\\") || trimmed.contains("\\")
+    }
+    let isWindows = (folder.map(isWindowsPath) ?? false) || paths.contains(where: isWindowsPath)
+    func normalize(_ path: String) -> String {
+      var value = unprivate(path.trimmingCharacters(in: .whitespacesAndNewlines))
+      if isWindows {
+        value = value.replacingOccurrences(of: "\\", with: "/")
+      }
+      while value.hasPrefix("./") { value = String(value.dropFirst(2)) }
+      while value.count > 1 && value.hasSuffix("/") {
+        if isWindows, value.count == 3, value[value.index(value.startIndex, offsetBy: 1)] == ":" {
+          break
+        }
+        value.removeLast()
+      }
+      return isWindows ? value.lowercased() : value
+    }
+    let normalizedFolder = folder.map(normalize).flatMap { $0.isEmpty ? nil : $0 }
+    func relativeToFolder(_ normalizedPath: String) -> String? {
+      guard let normalizedFolder else { return nil }
+      let prefix = normalizedFolder.hasSuffix("/") ? normalizedFolder : normalizedFolder + "/"
+      guard normalizedPath.hasPrefix(prefix) else { return nil }
+      return String(normalizedPath.dropFirst(prefix.count))
+    }
+    var known: Set<String> = []
+    for path in paths where !path.isEmpty {
+      let clean = path.trimmingCharacters(in: .whitespacesAndNewlines)
+      let normalizedPath = normalize(clean)
+      known.insert(normalizedPath)
+      known.insert(normalize(name(clean, in: folder)))
+      if let rel = relativeToFolder(normalizedPath), !rel.isEmpty {
+        known.insert(rel)
+      }
+    }
+    let normalizedCandidate = normalize(candidate)
+    if known.contains(normalizedCandidate) { return true }
+    if let relCandidate = relativeToFolder(normalizedCandidate), known.contains(relCandidate) {
+      return true
+    }
+    if let folder, !folder.isEmpty {
+      let relCandidate = normalize(name(candidate, in: folder))
+      if known.contains(relCandidate) { return true }
+    }
+    return false
+  }
+
+  private static func listedFilePaths(_ tool: ToolEntry) -> [String] {
     var paths = tool.locations.map(\.path)
     for case .diff(let diff) in tool.content { paths.append(diff.path) }
+    return paths
+  }
+
+  /// The files it touches, each once, named within the project.
+  private static func files(_ tool: ToolEntry, folder: String?) -> String? {
     var names: [String] = []
-    for path in paths where !path.isEmpty {
+    for path in listedFilePaths(tool) where !path.isEmpty {
       let name = name(path, in: folder)
       if !names.contains(name) { names.append(name) }
     }
@@ -482,7 +646,8 @@ extension SwarmPendingApproval {
   /// plan or a form. It has an answer that approves only when the popover's line shows all of what
   /// it would run, so a longer one is opened instead.
   public init?(
-    entry: ThreadEntry, memberName: String, sessionId: String, requestedAt: Double, fallbackTitle: String
+    entry: ThreadEntry, memberName: String, sessionId: String, requestedAt: Double,
+    fallbackTitle: String, folder: String? = nil
   ) {
     let tool: ToolEntry
     let lacksEditChanges: Bool
@@ -501,7 +666,7 @@ extension SwarmPendingApproval {
     func option(_ first: PermissionKind, _ second: PermissionKind) -> String? {
       (permission.options.first { $0.kind == first } ?? permission.options.first { $0.kind == second })?.id
     }
-    let subject = AskedSubject(tool)
+    let subject = AskedSubject(tool, folder: folder)
     let canApprove =
       !lacksEditChanges
       && tool.effectivePermissionRisk != .destructive
