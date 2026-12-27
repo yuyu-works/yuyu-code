@@ -1,7 +1,8 @@
-import YuyuTerminal
 import Observation
 import SwiftUI
 import UIKit
+import YuyuKit
+import YuyuTerminal
 
 /// The keys a phone keyboard lacks, in a row above it that scrolls sideways: Esc, Tab, Ctrl and
 /// Alt, the arrows and the symbols a shell needs. SwiftTerm's own accessory has a fixed
@@ -85,7 +86,11 @@ struct KeyBar: View {
   var body: some View {
     ScrollView(.horizontal) {
       HStack(spacing: 5) {
-        key("esc", label: Text("Escape")) { send([0x1b]) }
+        key("esc", label: Text("Escape")) {
+          guard let terminal else { return }
+          TerminalEscape.press(
+            hasMarkedText: terminal.markedTextRange != nil, setMarkedText: terminal.setMarkedText, send: send)
+        }
         key("tab", label: Text("Tab")) { send([0x09]) }
         toggle("ctrl", label: "Control", on: state.ctrl) {
           guard let terminal else { return }
