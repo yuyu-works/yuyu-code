@@ -2120,7 +2120,8 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       idleSuspendMs: 300_000,
     })
     vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close() {} }))
-    attachRemoteDesktopViewer('rpc', 'Mac', noopCanvasSink)
+    const drawFrame = vi.fn(() => true)
+    attachRemoteDesktopViewer('rpc', 'Mac', { ...noopCanvasSink, drawFrame })
     await flushMicrotasks()
     const report = (activeDisplayIndex: number, displays = screens) =>
       emit({
@@ -2149,8 +2150,73 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     const inputs = () => request.mock.calls.filter(([, method]) => method === 'remoteDesktop.input')
     const status = (displays: typeof screens) =>
       emit({ type: 'remoteDesktop.status', status: makeStatus({ displays }) })
-    return { first, back, replies, request, report, frame, snapshot, inputs, status }
+    return { first, back, replies, request, report, frame, snapshot, inputs, status, drawFrame }
   }
+
+  it.each(['queued return', 'status during return', 'index-only receipt', 'unchanged display'])(
+    'checks the identity of a decoding rollback frame before enabling input (%s)',
+    async (scenario) => {
+      const { first, back, replies, frame, snapshot, inputs, status, drawFrame } =
+        await rpcDisplaySession()
+      const wheel = wheelCanvas('darwin', 'darwin', 1, 'rpc')
+      const unchanged = scenario === 'unchanged display'
+      const queued = scenario === 'queued return' || unchanged
+      const receipt = {
+        activeDisplayIndex: 1,
+        ...(scenario === 'index-only receipt' ? {} : { display: screen(1) }),
+      }
+      const select = selectRemoteDesktopDisplay('rpc', 1)
+      if (!queued) {
+        first.resolve(receipt)
+        await select
+      }
+      const returning = selectRemoteDesktopDisplay('rpc', 0)
+      if (queued) {
+        expect(replies).toHaveLength(1)
+        first.resolve(receipt)
+        await flushMicrotasks()
+      }
+      expect(replies).toHaveLength(0)
+      if (scenario === 'status during return') status(screens)
+      back.reject(new Error('failed'))
+      await Promise.all([select, returning])
+      expect(snapshot()).toMatchObject({ activeDisplayIndex: 1, hasFirstFrame: false })
+
+      drawFrame.mockClear()
+      const old = { width: 800, height: 600, close: vi.fn() }
+      const fresh = { width: 800, height: 600, close: vi.fn() }
+      const decoding = createDeferred<typeof old>()
+      const decode = vi.fn().mockReturnValueOnce(decoding.promise).mockResolvedValue(fresh)
+      vi.stubGlobal('createImageBitmap', decode)
+      frame(1)
+      expect(decode).toHaveBeenCalledOnce()
+      // B is still at index 1, or it has gone and A has taken its index.
+      status([screen(0, 2), screen(1, unchanged ? 1 : 0)])
+      decoding.resolve(old)
+      await flushMicrotasks()
+      expect(old.close).toHaveBeenCalledOnce()
+      if (!unchanged) {
+        sendRemoteDesktopInput('rpc', enter)
+        wheel(10)
+        await vi.advanceTimersByTimeAsync(16)
+        expect.soft(drawFrame).not.toHaveBeenCalled()
+        expect.soft(snapshot()).toMatchObject({ activeDisplayIndex: 1, hasFirstFrame: false })
+        expect(inputs()).toEqual([])
+        frame(1)
+        await flushMicrotasks()
+      }
+      expect(drawFrame).toHaveBeenCalledOnce()
+      expect(drawFrame).toHaveBeenCalledWith(unchanged ? old : fresh, 800, 600)
+      expect(snapshot()).toMatchObject({ activeDisplayIndex: 1, hasFirstFrame: true })
+      sendRemoteDesktopInput('rpc', enter)
+      wheel(20)
+      await vi.advanceTimersByTimeAsync(16)
+      expect(inputs()).toMatchObject([
+        ['rpc', 'remoteDesktop.input', { event: enter }],
+        ['rpc', 'remoteDesktop.input', { event: { kind: 'wheel', deltaY: 20 } }],
+      ])
+    },
+  )
 
   it.each(['late removal', 'late reuse', 'reported removal', 'moved before return'])(
     'allows input only on the surviving display after a failed return (%s)',

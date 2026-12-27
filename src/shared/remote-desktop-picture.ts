@@ -55,12 +55,16 @@ export class RemoteDesktopPictureTarget {
   reject(revision: number): number | undefined {
     if (revision !== this.revision || !this.pending) return
     this.revision++
-    return this.rollback(this.pending)
+    const active = this.rollback(this.pending)
+    // A failed write restores just the index in the viewer. Remember its ID before
+    // decoding starts so a later list can invalidate a frame at that same index.
+    if (active?.id !== undefined) this.identity = active
+    return active?.index
   }
 
   // The list can change on either side of a rejection. Keep an undrawn receipt
   // separate from the last picture so a late removal can still recover that picture.
-  private rollback(requested: Display): number | undefined {
+  private rollback(requested: Display): Display | undefined {
     this.rejected = requested
     const receipt = this.locate(this.receipt)
     const active =
@@ -72,7 +76,7 @@ export class RemoteDesktopPictureTarget {
     if (!active) return
     this.receipt = receipt
     if (!receipt) this.confirmed = active
-    return active.index
+    return active
   }
 
   // Serialize RPC writes and coalesce further choices while one is outstanding. The opening
@@ -142,7 +146,7 @@ export class RemoteDesktopPictureTarget {
   status(displays: readonly Display[]): number | undefined {
     if (!displays.length) return
     this.displays = displays
-    if (this.rejected) return this.rollback(this.rejected)
+    if (this.rejected) return this.rollback(this.rejected)?.index
     const target = this.pending ?? this.receipt
     if (target?.id === undefined) return
     const moved = displays.find((d) => displayId(d) === target.id)
