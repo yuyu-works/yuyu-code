@@ -516,6 +516,7 @@ import {
 import { projectRequestForClient } from './client-requests'
 import { botChangeError, assertBotAgentUsable, highPlanUsage } from './agent-checks'
 import { remoteToolEntryToSnapshot, sendRemoteWork } from './remote-work'
+import { RemoteWorkRetries, type RemoteWorkRetry } from './remote-work-retry'
 import { ChatCards } from './chat-cards'
 import { MainTurns } from './main-turns'
 import {
@@ -749,11 +750,25 @@ export class BotManager {
   private readonly reworkRearmTokens = new WeakMap<BotRequest, symbol>()
   /** Rearmed requests waiting to observe the new rework turn enter running or end after rearm. */
   private readonly pendingRework = new Map<string, BotRequestReworkBoundary>()
-  /** Retained only until the remote turn starts or the execution host declines the retry. */
-  private readonly remoteRetries = new Map<
-    string,
-    { attempt: string; rearm: BotReworkRearmHandle }
-  >()
+  private readonly remoteRetries = new RemoteWorkRetries({
+    request: (id) => this.requests.get(id),
+    stopped: (r) =>
+      this.disposed ||
+      !this.bots.has(r.botId) ||
+      !r.sessionId ||
+      this.isStoppingSession(r.targetHostId, r.sessionId),
+    lastEnd: (r) => this.lastWorkTurnEndedAt.get(r.id),
+    read: async (r) => {
+      const probe = await this.readWorkStateProbe(r)
+      return probe.kind === 'found' ? probe.state : null
+    },
+    rearm: (r, retry) =>
+      this.rearmForRework(r.targetHostId, retry.sessionId, { byUser: true, remoteRetry: retry }),
+    apply: (r, state) => {
+      if (state.archivedAt == null) this.workers.seen(r.targetHostId, r.sessionId!, state)
+      return this.applySessionState(r, state)
+    },
+  })
   /** Requests woken by a resume prompt or child folder report, waiting for a newer turn to finish. */
   private readonly wakeBoundaries = new Map<
     string,
@@ -13784,6 +13799,7 @@ export class BotManager {
     request.escalatedEntryId = null
     request.escalatedSessionId = null
     this.heldAnswers.delete(request.id)
+    this.remoteRetries.reset(request)
     this.pendingRework.delete(request.id)
     this.wakeBoundaries.delete(request.id)
     this.lastWaitingProbeFailure.delete(request.id)
@@ -14858,6 +14874,7 @@ export class BotManager {
     // Establish the terminal cancelled state and drop pending reports before stopping the session
     // so synchronous session updates emitted during teardown cannot mark it delivered.
     request.status = 'cancelled'
+    this.remoteRetries.delete(request.id)
     if (revoked && request.targetHostId && request.sessionId) request.pendingRoutineStop = true
     request.waitingTitle = null
     request.escalatedEntryId = null
@@ -15483,9 +15500,11 @@ export class BotManager {
     options: {
       byUser?: boolean
       sentBy?: { origin: TurnOrigin | undefined; ceiling: BotGrantLevel | undefined }
+      remoteRetry?: RemoteWorkRetry
     } = {},
   ): Promise<BotReworkRearmHandle | null> {
-    await this.load()
+    // A live retry update already loaded the ledger. Claim it before the next summary can arrive.
+    if (!options.remoteRetry) await this.load()
     if (this.disposed) return null
     if (!this.findLatestRequestForSession(targetHostId, sessionId)) {
       await this.requests.recallSession(sessionId)
@@ -15494,6 +15513,9 @@ export class BotManager {
     if (!request) return null
     const bot = this.bots.get(request.botId)
     if (!bot) return null
+    if (options.remoteRetry && !this.remoteRetries.current(request, options.remoteRetry)) {
+      return null
+    }
     // 本机工作会话需确认仍归属该 Bot（排除已 detach 转为普通用户会话的历史任务记录）。
     if (targetHostId === null && this.deps.sessions.botRefOf) {
       const ref = this.deps.sessions.botRefOf(sessionId)
@@ -15512,6 +15534,8 @@ export class BotManager {
       clearArchived: true,
       ...(options.byUser ? { byUser: true } : {}),
     })
+    this.remoteRetries.rearmed(request, options.remoteRetry)
+    if (options.remoteRetry) this.pendingRework.delete(request.id)
     if (targetHostId === null) this.deps.sessions.refreshRelease?.(sessionId)
     await this.persistRequests()
     if (request.delivery !== snapshot.delivery) {
@@ -15576,27 +15600,14 @@ export class BotManager {
   /** Only the executing computer can reopen its own failed request. Passive updates never do. */
   async remoteWorkRetry(
     hostId: string | null,
-    { sessionId, action, attempt }: HostContract['bots.workRetry']['params'],
+    params: HostContract['bots.workRetry']['params'],
   ): Promise<boolean> {
     if (!hostId) return false
     await this.load()
-    const request = this.findLatestRequestForSession(hostId, sessionId)
+    const request = this.findLatestRequestForSession(hostId, params.sessionId)
     if (!request || request.supersededBy || request.archivedAt !== null || this.disposed)
       return false
-    if (action === 'check') return request.status === 'failed' || request.status === 'running'
-    if (!attempt) return false
-    if (action === 'rollback') {
-      const pending = this.remoteRetries.get(request.id)
-      if (pending?.attempt !== attempt) return false
-      this.remoteRetries.delete(request.id)
-      await pending.rearm.rollback()
-      return true
-    }
-    if (request.status !== 'failed') return false
-    const rearm = await this.rearmForRework(hostId, sessionId, { byUser: true })
-    if (!rearm || request.supersededBy) return false
-    this.remoteRetries.set(request.id, { attempt, rearm })
-    return true
+    return this.remoteRetries.answer(request, params)
   }
 
   /** Sends follow-up instructions to a running or completed Bot work session. */
@@ -15810,6 +15821,7 @@ export class BotManager {
       }
     }
     const releasedStartupSlot = this.releaseStartupAutoResumeSlot(req.id)
+    this.remoteRetries.delete(req.id)
     this.pendingRework.delete(req.id)
     this.wakeBoundaries.delete(req.id)
     const hadChildOutcomes = this.requestChildHandoffs.delete(req.id)
@@ -18063,6 +18075,7 @@ export class BotManager {
           .filter((r) => r.pendingRoutineStop && r.targetHostId === event.hostId)
           .map((r) => this.retryRoutineStop(r)),
       )
+      await this.remoteRetries.reconnect(event.hostId)
       await this.settleCutWork(event.hostId)
       // Waiting work does not get marked as cut. Its last answer or status may have been lost.
       for (const request of this.requests.values()) {
@@ -18177,9 +18190,13 @@ export class BotManager {
           }
         }
       }
-      if (!request) return
+      if (!request || this.remoteRetries.ignore(request, event)) return
+      const confirming = this.remoteRetries.confirmUpdate(request, event)
+      if (confirming && !(await confirming)) return
       this.workers.seen(event.hostId, event.sessionId, event)
-      await this.noteRemoteResume(request, event)
+      if (this.remoteRetries.shouldNoteResume(request, event)) {
+        await this.noteRemoteResume(request, event)
+      }
       // Read a newer delivery first, so the turn that reported it ends with its card.
       if (
         typeof event.deliveryAt === 'number' &&
@@ -18299,6 +18316,12 @@ export class BotManager {
               `Could not probe remote Bot work ${request.id} on ${request.targetHostName}: ${probe.message}`,
             )
           }
+          continue
+        }
+        const retry = this.remoteRetries.startedTurn(request)
+        if (retry?.hasResult(probe.state)) {
+          if (!retry.priorFailure(request, probe.state))
+            await this.applySessionState(request, probe.state)
           continue
         }
         const verdict = this.classifyCutProbe(request, probe.state)
@@ -19062,6 +19085,11 @@ export class BotManager {
       interrupted?: SessionInterrupted | null
     },
   ): Promise<boolean> {
+    if (this.remoteRetries.startedTurn(request)?.hasResult(update)) {
+      delete request.cutAt
+      delete request.reconnectedAt
+      return false
+    }
     const failed = updateTurnFailureError(update) !== null
     const working =
       update.status === 'running' ||
