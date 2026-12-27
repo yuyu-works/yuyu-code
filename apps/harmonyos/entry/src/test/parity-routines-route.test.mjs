@@ -398,10 +398,103 @@ test('adding a computer opens pairing once only while the empty page is active',
   assert.equal(count, 1);
 });
 
+function copyFixture() {
+  const { store } = openApp();
+  const row = { ...routine('h1', 'Daily'), options: [], scope: { level: 'read', web: false },
+    prompt: 'Review', timeLimitMinutes: 60 };
+  store.routines = [row];
+  store.hostOnline = () => true;
+  const client = store.clients.get('h1');
+  const copy = { ...row, name: 'Daily copy', id: 'copy' };
+  const off = { ...copy, state: 'off', enabled: false };
+  return { store, client, row, copy, off };
+}
+
+test('duplicate requests an off copy and only disables it separately on older hosts', async () => {
+  for (const legacy of [false, true]) {
+    const { store, client, row, copy, off } = copyFixture();
+    const writes = [];
+    client.call = async (request, upload, guard, mode) => {
+      writes.push([request.method, request.params, mode]);
+      return { routineChanged: legacy && writes.length === 1 ? copy : off };
+    };
+    const result = await store.duplicateRoutine('h1', row, 'copy', () => true);
+    assert.equal(writes[0][1].enabled, false);
+    assert.deepEqual(writes[0][1].scope, row.scope);
+    assert.equal(writes[0][0], 'routines.create');
+    assert.equal(writes[0][2], 'noReplay');
+    assert.deepEqual(writes.slice(1), legacy
+      ? [['routines.update', { routineId: 'copy', changes: { enabled: false } }, 'noReplay']] : []);
+    assert.deepEqual(result, off);
+    assert.deepEqual(store.routines, [row, off]);
+    assert.equal(row.enabled, true);
+    assert.equal('enabled' in client.wire.createRoutine({ ...row, schedule: row.trigger.schedule,
+      enabled: undefined }).params, false);
+  }
+});
+
+test('a failed or unconfirmed disable keeps the enabled copy visible without recreating it', async () => {
+  for (const failure of ['timeout', 'still on', 'wrong id']) {
+    const { store, client, row, copy, off } = copyFixture();
+    store.effectiveAppLanguage = () => failure === 'timeout' ? 'zh-CN' : 'en';
+    const writes = [];
+    client.call = async request => {
+      writes.push(request.method);
+      if (request.method === 'routines.create') return { routineChanged: copy };
+      if (failure === 'timeout') throw new Error('timeout');
+      return { routineChanged: failure === 'wrong id' ? { ...off, id: row.id } : copy };
+    };
+    await assert.rejects(store.duplicateRoutine('h1', row, 'copy'),
+      failure === 'timeout' ? /副本.*可能.*开启/ : /copy may still be on/i);
+    assert.deepEqual(writes, ['routines.create', 'routines.update']);
+    assert.deepEqual(store.routines, [row, copy]);
+  }
+});
+
+test('a copy receipt cannot publish the original or assume a missing switch is off', async () => {
+  for (const failure of ['original', 'missing', 'stale', 'wrong update']) {
+    const { store, client, row, copy, off } = copyFixture();
+    let current = true;
+    const methods = [];
+    client.call = async request => {
+      methods.push(request.method);
+      const update = request.method === 'routines.update';
+      const result = failure === 'original' || update ? { ...off, id: row.id } : { ...copy };
+      if (failure === 'missing') delete result.enabled;
+      if (failure === 'stale') current = false;
+      const reply = client.wire.receive({ type: 'response', id: request.id, result });
+      // HostSessions also publishes the reply before the caller resumes.
+      if (reply.routineChanged) store.upsertRoutineLocal(reply.routineChanged);
+      return reply;
+    };
+    await assert.rejects(store.duplicateRoutine('h1', row, 'copy', () => current), /copy may still be on/i);
+    assert.equal(store.routines[0], row);
+    assert.equal(store.routines.length, failure === 'wrong update' ? 2 : 1);
+    assert.equal(methods.length, failure === 'wrong update' ? 2 : 1);
+  }
+});
+
+test('duplicate warns on disconnect while disabling and ignores the late reply', async () => {
+  const { store, client, row, copy, off } = copyFixture();
+  let connected = true;
+  const notices = [];
+  store.showToast = message => notices.push(message);
+  client.call = async request => {
+    if (request.method === 'routines.create') return { routineChanged: copy };
+    connected = false;
+    return { routineChanged: off };
+  };
+  await assert.rejects(store.duplicateRoutine('h1', row, 'copy', () => connected));
+  assert.match(notices[0], /copy may still be on/i);
+  assert.deepEqual(store.routines, [row, copy]);
+});
+
 test('duplicate never changes a new connection after the first write', async () => {
   const { store } = openApp();
   const methods = [];
   const gate = Promise.withResolvers();
+  const notices = [];
+  store.showToast = message => notices.push(message);
   store.hostOnline = () => true;
   store.clients.get('h1').call = (request, upload, guard, mode) => {
     methods.push([request.method, guard(), mode]);
@@ -415,6 +508,7 @@ test('duplicate never changes a new connection after the first write', async () 
   await assert.rejects(pending);
   assert.deepEqual(methods, [['routines.create', true, 'noReplay']]);
   assert.deepEqual(store.routines, []);
+  assert.match(notices[0], /copy may still be on/i);
 });
 
 test('an unreadable computer list or a newly paired host invalidates the empty-state action', t => {
