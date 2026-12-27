@@ -50,6 +50,8 @@ class CardWorkIndexTest {
         host.stop()
     }
 
+    private fun hostById(id: String): HostModel? = host.takeIf { it.id == id }
+
     private fun work(id: String) = SessionSummary(
         id = id, agentId = "a", projectPath = project.path, status = SessionStatus.RUNNING,
         origin = SessionOrigin.BOT_WORK, bot = BotSessionRef(bot.id, visibility = BotWorkVisibility.PROJECT),
@@ -121,7 +123,8 @@ class CardWorkIndexTest {
         val idle = visible.copy(id = "idle", status = SessionStatus.READY, permissionCount = 0)
         val snapshot = snapshot(listOf(visible, idle, waiting, waiting.copy(id = "second"), work("running")))
         val state = snapshot.allFlatEditableItems.single().hostState
-        val entries = RequestStore(this).collectEntries(listOf(host), mapOf(host.id to state), emptyMap())
+        val entries = RequestStore(this, hostById = ::hostById)
+            .collectEntries(listOf(host), mapOf(host.id to state), emptyMap())
         val section = cardHomeRows(snapshot, listOf(HomeBotItem(host, state, bot)), entries).projects.single()
         val first = section.rows.single { it.node.parentId == visible.id }
         val previous = mapOf(first.key to 0)
@@ -172,7 +175,7 @@ class CardWorkIndexTest {
                 put("id", id)
             }
         })
-        val entries = RequestStore(this).collectEntries(
+        val entries = RequestStore(this, hostById = ::hostById).collectEntries(
             listOf(host), mapOf(host.id to state), emptyMap(),
             RequestStore.Snapshot(asksByKey = mapOf("${host.id}/${pending.id}" to asks)),
         )
@@ -202,7 +205,7 @@ class CardWorkIndexTest {
             escalatedSessionId = chat.id, escalatedEntryId = "card",
         )
         val agent = work("agent").copy(origin = SessionOrigin.SUBAGENT, bot = null, parentId = waiting.id)
-        val store = RequestStore(this)
+        val store = RequestStore(this, hostById = ::hostById)
         for (child in listOf(null, agent)) {
             val snapshot = snapshot(listOfNotNull(chat, waiting, child), listOf(assistant, bot), listOf(request))
             val project = snapshot.allFlatEditableItems.single()
@@ -235,7 +238,7 @@ class CardWorkIndexTest {
         val nonBlockingDecision = child.copy(permissionCount = 1, attention = SessionAttention.PERMISSION)
         val blocked = nonBlockingDecision.copy(status = SessionStatus.AWAITING_PERMISSION)
         val done = child.copy(status = SessionStatus.READY)
-        val store = RequestStore(this)
+        val store = RequestStore(this, hostById = ::hostById)
         for (session in listOf(child, nonBlockingDecision, blocked, done)) {
             val waiting = session.permissionCount
             val running = if (session.status == SessionStatus.RUNNING) 1 else 0
@@ -275,7 +278,8 @@ class CardWorkIndexTest {
         val asking = child.copy(id = "asking", status = SessionStatus.AWAITING_PERMISSION, permissionCount = 1)
         val snapshot = snapshot(listOf(parent, child, asking))
         val state = snapshot.allFlatEditableItems.single().hostState
-        val entries = RequestStore(this).collectEntries(listOf(host), mapOf(host.id to state), emptyMap())
+        val entries = RequestStore(this, hostById = ::hostById)
+            .collectEntries(listOf(host), mapOf(host.id to state), emptyMap())
         val bots = listOf(HomeBotItem(host, state, bot))
         val section = cardHomeRows(snapshot, bots, entries).projects.single()
         val node = section.rows.single().node
