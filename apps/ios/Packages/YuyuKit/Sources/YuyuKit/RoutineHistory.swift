@@ -26,8 +26,9 @@ public struct RoutineHistory: Sendable {
       .sorted { ($0.id ?? .distantFuture) > ($1.id ?? .distantFuture) }
     latestSuccess = sorted.first { $0.status == .succeeded }?.id
     let finished = sorted.filter { !$0.status.isActive }
-    latestFinished = finished.first?.id
-    consecutiveFailures = finished.prefix { $0.status.isFailed }.count
+    let attempted = finished.lazy.filter { $0.status != .skipped }
+    latestFinished = attempted.first?.id
+    consecutiveFailures = attempted.prefix { $0.status.isFailed }.count
     for run in finished {
       switch run.status {
       case .succeeded: succeeded += 1

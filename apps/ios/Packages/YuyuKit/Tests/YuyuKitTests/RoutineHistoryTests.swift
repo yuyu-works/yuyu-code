@@ -97,4 +97,17 @@ import YuyuKit
     }
     #expect(!missing)
   }
+
+  @Test func skipsNeitherBreakNorExtendAFailureStreak() {
+    let skipped = run("skipped", .skipped, 8, count: 4)
+    let history = RoutineHistory([
+      skipped, run("last", .timedOut, 7), run("missed", .skipped, 6),
+      run("first", .failed, 5), run("ok", .succeeded, 4), run("old", .failed, 3),
+    ])
+    #expect(history.latestFinished == "last")
+    #expect(history.consecutiveFailures == 2)
+    #expect(history.skipped == 5)
+    #expect(RoutineHistory([skipped]).latestFinished == nil)
+    #expect(RoutineHistory([skipped]).consecutiveFailures == 0)
+  }
 }
