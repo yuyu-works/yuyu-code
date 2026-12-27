@@ -150,6 +150,19 @@ describe('RepeatedNotices', () => {
     expect(notices.repeated(limit('near'), 301_000)).toBe(true)
   })
 
+  it('ignores a delayed exhaustion observed on another host before the reset', () => {
+    const notices = new RepeatedNotices()
+    // Without a reset time, both periods have the same key. Reached notices wait two seconds.
+    const reached = (observedAt: number) => ({ ...limit('reached'), observedAt })
+    const reset = { ...limit('reset'), observedAt: 20_000 }
+    expect([
+      notices.repeated(reached(10_000), 12_000),
+      notices.repeated(reset, 20_000),
+      notices.repeated(reached(19_000), 21_000),
+      notices.repeated(reached(80_000), 82_000),
+    ]).toEqual([false, false, true, false])
+  })
+
   it('only clears prior alerts for the account and window that reset', () => {
     const notices = new RepeatedNotices()
     const otherAccount = limit('reached', 'codex:b:5h')

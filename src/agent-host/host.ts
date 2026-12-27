@@ -6523,6 +6523,7 @@ export class AgentHost {
       level: notice.level,
       key: notice.key,
       usedPercent: notice.limit.usedPercent,
+      observedAt: notice.limit.observedAt,
       ...(summary ? { sessionId: summary.id } : {}),
       ...text,
     })
