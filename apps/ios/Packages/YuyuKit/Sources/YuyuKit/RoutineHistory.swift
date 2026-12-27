@@ -62,6 +62,59 @@ public struct RoutineHistory: Sendable {
     return run.time ?? run.endedAt
   }
 
+  /// Reads in progress for one host and routine. Each refresh keeps its original
+  /// join point even if only its second or later page reaches the old history.
+  public struct Reads: Sendable {
+    private struct RunRead: Sendable {
+      var cached: RunPage?
+      let newestReadID: String?
+      var events: [String: RoutineRun] = [:]
+    }
+
+    private var newestReadID: String?
+    private var next = 0
+    private var active: [Int: RunRead] = [:]
+
+    public init() {}
+
+    public mutating func begin(keeping cached: RunPage?) -> Int {
+      next += 1
+      active[next] = RunRead(cached: cached, newestReadID: newestReadID)
+      return next
+    }
+
+    public mutating func end(_ id: Int) {
+      active[id] = nil
+    }
+
+    public mutating func record(_ run: RoutineRun) {
+      for id in active.keys { active[id]?.events[run.id] = run }
+    }
+
+    public mutating func publish(_ page: RunPage, for id: Int) -> RunPage? {
+      guard let read = active[id] else { return nil }
+      newestReadID = page.runs.first?.id
+      return RoutineHistory.pageForDisplay(
+        page, keeping: read.cached, newestReadID: read.newestReadID, events: read.events)
+    }
+
+    /// A page requested from All Runs may arrive after returning to the detail.
+    /// Extend each matching snapshot independently of the currently visible page.
+    public mutating func appendEarlier(_ page: RunPage, before cursor: Double, to current: RunPage?) -> RunPage? {
+      func extended(_ base: RunPage?) -> RunPage? {
+        guard let base, base.older == cursor else { return nil }
+        var seen = Set(base.runs.map(\.id))
+        let more = page.runs.filter { seen.insert($0.id).inserted }
+        return RunPage(runs: base.runs + more, older: page.older)
+      }
+
+      for (id, read) in active {
+        if let updated = extended(read.cached) { active[id]?.cached = updated }
+      }
+      return extended(current)
+    }
+  }
+
   /// Events received during this read take precedence, but never decide where
   /// pages meet or which runs count towards the host's unread total.
   public static func pageForDisplay(

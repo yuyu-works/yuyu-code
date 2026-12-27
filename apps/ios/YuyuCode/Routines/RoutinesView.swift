@@ -364,19 +364,7 @@ final class RoutinesStore {
   var actionError: String?
   /// Each routine's latest runs as read, newest first, by host and routine.
   private(set) var runs: [String: RunPage] = [:]
-  /// First run fetched by paging, excluding any events prepended by record().
-  @ObservationIgnored private var newestReadID: [String: String] = [:]
-
-  /// Concurrent reads can start at different times. Only record() feeds their
-  /// event buffers, so paging backwards never looks like a new run.
-  private final class RunRead {
-    let key: String
-    var events: [String: RoutineRun] = [:]
-
-    init(_ key: String) { self.key = key }
-  }
-
-  @ObservationIgnored private var runReads: [RunRead] = []
+  @ObservationIgnored private var runReads: [String: RoutineHistory.Reads] = [:]
 
   /// A routine's runs, newest first: what its list says until they are read.
   func history(_ hostId: String, _ routine: Routine) -> [RoutineRun] {
@@ -394,17 +382,13 @@ final class RoutinesStore {
     _ host: HostModel, _ routineId: String, unseen: Routine.Unseen, remember: ([RoutineRun]) -> Void
   ) async throws -> Bool {
     let key = "\(host.id)/\(routineId)"
-    // A later page can reach the previous history even when the first one did not.
-    let cached = runs[key]
-    let cachedNewest = newestReadID[key]
-    let read = RunRead(key)
-    runReads.append(read)
-    defer { runReads.removeAll { $0 === read } }
+    let read = runReads[key, default: .init()].begin(keeping: runs[key])
+    defer { runReads[key]?.end(read) }
     return try await RoutineHistory.readUnseen(unseen) { cursor in
       try await host.client.runs(routineId, before: cursor)
     } publish: { page in
-      newestReadID[key] = page.runs.first?.id
-      runs[key] = RoutineHistory.pageForDisplay(page, keeping: cached, newestReadID: cachedNewest, events: read.events)
+      guard let shown = runReads[key]?.publish(page, for: read) else { return }
+      runs[key] = shown
       remember(page.runs)
     }
   }
@@ -414,9 +398,9 @@ final class RoutinesStore {
     guard let known = runs[key], let cursor = known.older else { return }
     do {
       let page = try await host.client.runs(routineId, before: cursor)
-      let seen = Set(known.runs.map(\.id))
-      let more = page.runs.filter { !seen.contains($0.id) }
-      runs[key] = RunPage(runs: known.runs + more, older: more.isEmpty ? nil : page.older)
+      if let extended = runReads[key]?.appendEarlier(page, before: cursor, to: known) {
+        runs[key] = extended
+      }
     } catch {
       actionError = host.words(for: error)
     }
@@ -474,9 +458,7 @@ final class RoutinesStore {
   /// A run's change, into its routine's active and last run.
   private func record(_ hostId: String, _ run: RoutineRun) {
     let key = "\(hostId)/\(run.routineId)"
-    for read in runReads where read.key == key {
-      read.events[run.id] = run
-    }
+    runReads[key]?.record(run)
     if var known = runs[key] {
       if let at = known.runs.firstIndex(where: { $0.id == run.id }) {
         known.runs[at] = run
