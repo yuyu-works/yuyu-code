@@ -581,6 +581,153 @@ test('a stop held only in memory protects the next page until the queue can save
   assert.equal(fs.readFileSync(path, 'utf8'), 'copy');
 });
 
+async function unsavedStop(t, withWaiting = false) {
+  const fixture = inbox(t);
+  const { restart, deps, storage, prefs, filesDir, accountSession } = fixture;
+  accountSession.state = { status: 'signedIn', reading: { account: { id: 'one' } } };
+  const disk = { ...restart(), accountSession, currentHostStorageScope: deps.currentHostStorageScope };
+  const { store, calls } = offlinePhone(disk);
+  const { item, path, submit } = fileShare(disk, deps);
+  await submit(store);
+  store.finishBotShare(item.payload.id);
+  if (withWaiting) await store.handOverToBot(store.bots[0], 'Second', '', [], [], [], 'share-two');
+  const [{ id }] = store.offlineBotShares;
+  const before = new Map(prefs);
+  const marker = join(filesDir, 'shared-cancellations.json');
+  const { flush } = storage;
+  const { openSync, renameSync, unlinkSync } = deps.fileIo;
+  const deny = () => { throw new Error('read-only'); };
+  storage.flush = async () => deny();
+  Object.assign(deps.fileIo, { openSync: deny, renameSync: deny, unlinkSync: deny });
+  assert.equal(await store.cancelOfflineBotShare(id), false);
+  assert.deepEqual(prefs, before);
+  assert.equal(fs.existsSync(marker) || fs.existsSync(marker + '.tmp'), false);
+  const reason = () => shareFailureReason(store.offlineBotShares[0], 'Writer', 'en');
+  assert.equal(reason(), personalAgentCopy('en').shareCancelFailed);
+  function recover() {
+    storage.flush = flush;
+    Object.assign(deps.fileIo, { openSync, renameSync, unlinkSync });
+  }
+  return { ...fixture, disk, store, calls, id, path, marker, reason, recover, deny };
+}
+
+for (const event of ['reconnect', 'foreground', 'reconnect with only a temporary file']) {
+  test('a memory-only cancellation survives restart after ' + event, async t => {
+    const { disk, restart, store, storage, deps, calls, id, path, marker, reason, recover, deny } = await unsavedStop(t);
+    recover();
+    const payload = kit.normalizeIncomingShareRecords('share-next', 2, [{ content: 'Next' }]);
+    assert.ok(disk.savePendingShare({ owner: disk.shareOwner(), payload, note: 'New note', hostId: '',
+      projectPath: '', newSession: false }));
+    const staged = event.includes('temporary');
+    if (staged) {
+      storage.flush = async () => deny();
+      deps.fileIo.renameSync = deny;
+    }
+    if (event === 'foreground') {
+      store.refreshDevices = async () => {};
+      store.connections.get('h1').setForeground = () => {};
+      store.setForeground(false);
+      store.setForeground(true);
+      await store.shareReader.writeTail;
+    } else {
+      store.hosts[0].signal = 'connected';
+      await store.flushOfflineBotShares('h1');
+    }
+    assert.deepEqual(calls, []);
+    recover();
+    const restored = restart();
+    const cold = offlinePhone({ ...restored, accountSession: disk.accountSession });
+    cold.store.hosts[0].signal = 'connected';
+    await cold.store.flushOfflineBotShares('h1');
+    assert.deepEqual(cold.calls.map(call => call.method), []);
+    assert.equal(reason(), personalAgentCopy('en').shareCancelStopped);
+    assert.deepEqual(cold.store.offlineBotShares.map(row => [row.id, row.failure?.kind]), [[id, 'cancel_failed']]);
+    assert.deepEqual(restored.pendingShares().map(share => share.note), ['New note']);
+    assert.equal(fs.readFileSync(path, 'utf8'), 'copy');
+    if (staged) assert.deepEqual(JSON.parse(fs.readFileSync(marker + '.tmp', 'utf8')), [id]);
+    assert.ok(await cold.store.cancelOfflineBotShare(id));
+    assert.deepEqual(restart().readOfflineShares(), []);
+  });
+}
+
+test('a memory-only cancellation stays unsaved after concurrent reconnects on read-only storage', async t => {
+  const { store, storage, prefs, calls, reason, recover, id } = await unsavedStop(t);
+  const before = new Map(prefs);
+  const flush = t.mock.method(storage, 'flush');
+  store.hosts[0].signal = 'connected';
+  await Promise.all([store.flushOfflineBotShares('h1'), store.flushOfflineBotShares('h1')]);
+  await new Promise(setImmediate);
+  assert.equal(flush.mock.callCount(), 1);
+  assert.deepEqual(prefs, before);
+  assert.deepEqual(calls, []);
+  assert.equal(reason(), personalAgentCopy('en').shareCancelFailed);
+  recover();
+  assert.ok(await store.cancelOfflineBotShare(id));
+});
+
+test('a memory-only cancellation cannot be saved by a different owner or a replaced page', async t => {
+  const { disk, accountSession, switchScope, store, storage, recover } = await unsavedStop(t);
+  recover();
+  const flush = t.mock.method(storage, 'flush');
+  store.hosts[0].signal = 'connected';
+  const original = accountSession.state;
+  for (const state of [{ status: 'loading' }, { status: 'signedIn', reading: { account: { id: 'two' } } }]) {
+    accountSession.state = state;
+    await store.flushOfflineBotShares('h1');
+  }
+  accountSession.state = original;
+  switchScope('company');
+  await store.flushOfflineBotShares('h1');
+  switchScope('official');
+  const next = offlineApp(disk);
+  await next.shareReader.pending;
+  await store.flushOfflineBotShares('h1');
+  assert.equal(flush.mock.callCount(), 0);
+  next.hosts[0].signal = 'connected';
+  await next.flushOfflineBotShares('h1');
+  await next.flushOfflineBotShares('h1');
+  assert.equal(flush.mock.callCount(), 1);
+});
+
+test('saving a memory-only cancellation cannot undo a later removal or overwrite a new share', async t => {
+  const { restart, store, storage, calls, id, path, reason, recover } = await unsavedStop(t);
+  recover();
+  const { started, finish } = pauseFlush(storage);
+  store.hosts[0].signal = 'connected';
+  const reconnect = store.flushOfflineBotShares('h1');
+  assert.ok(store.shareReader.writeTail);
+  await started;
+  assert.equal(reason(), personalAgentCopy('en').shareCancelFailed);
+  store.hosts[0].signal = 'offline';
+  const removing = store.cancelOfflineBotShare(id);
+  const adding = store.handOverToBot(store.bots[0], 'New', '', [], [], [], 'share-new');
+  finish.resolve();
+  await reconnect;
+  assert.ok(await removing);
+  assert.ok(await adding);
+  assert.deepEqual(calls, []);
+  assert.equal(fs.existsSync(path), false);
+  assert.deepEqual(restart().readOfflineShares().map(row => [row.promptText, row.status]), [['New', 'waiting_host']]);
+});
+
+test('a memory-only cancellation leaves ordinary delivery to the current page exactly once', async t => {
+  const { disk, restart, store, storage, calls, id, recover } = await unsavedStop(t, true);
+  recover();
+  const { started, finish } = pauseFlush(storage);
+  store.hosts[0].signal = 'connected';
+  const reconnect = store.flushOfflineBotShares('h1');
+  await started;
+  const next = offlinePhone(disk);
+  next.store.hosts[0].signal = 'connected';
+  finish.resolve();
+  await reconnect;
+  await next.store.shareReader.pending;
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(next.calls.map(call => call.method), ['bots.sendMain']);
+  assert.deepEqual(restart().readOfflineShares().map(row => [row.id, row.failure?.kind]), [[id, 'cancel_failed']]);
+});
+
 for (const failure of ['none', 'rename', 'pre-send and rename']) {
   test('cold reconnect after a share stop: ' + failure, async (t) => {
     const { restart, deps, storage, prefs } = inbox(t);

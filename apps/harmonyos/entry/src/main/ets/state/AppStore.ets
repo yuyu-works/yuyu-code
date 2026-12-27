@@ -6254,7 +6254,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return false;
   }
 
-  private resumeShares(): void {
+  private resumeShares(returning: boolean = false): void {
+    // A failed removal can be the only item, even when delivery was never paused.
+    if ((returning || this.sharesPaused) && !this.shareReader.pending) void this.botShares?.savePendingStops();
     if (!this.sharesPaused || !this.canProcessShares()) return;
     this.sharesPaused = false;
     this.wakeShareWaiters();
@@ -6266,6 +6268,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async flushOfflineBotShares(hostId: string): Promise<void> {
+    const reader = this.shareReader;
+    if (!reader.current || reader.pending) return;
+    const saving = this.botShares?.savePendingStops(hostId);
+    if (saving) {
+      await saving;
+      if (!reader.current) return;
+    }
     if (!this.queuedBotShares.some(item => item.hostId === hostId && item.status === 'waiting_host')) return;
     if (!shareAccountOf(accountSession.state).known) {
       this.sharesPaused = true;
@@ -11266,7 +11275,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     for (const link of this.connections.values()) link.setForeground(foreground);
     this.notifyReadAheadUpdate();
     if (returning) {
-      this.resumeShares();
+      this.resumeShares(true);
       this.resumeAttachmentCleanup();
       this.connectDeferredPairs();
       // The store may be readable by now.

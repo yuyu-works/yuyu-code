@@ -229,6 +229,19 @@ export class BotShareQueue {
     await this.flush(item.hostId);
   }
 
+  /** A reconnect or foreground return can be the only write opportunity after a failed removal. */
+  savePendingStops(hostId?: string): Promise<void> | undefined {
+    const writer = this.io.writer?.();
+    if (!writer?.current) return undefined;
+    const pending = this.items.some(item => item.failure?.kind === 'cancel_failed' &&
+      (hostId === undefined || item.hostId === hostId) && writer.stopSaved?.(item.id) === false &&
+      this.belongsTo(item, this.io.account()));
+    if (!pending || this.io.canProcess?.() === false) return undefined;
+    // An active write already includes the stop or is removing the share. Join it instead
+    // of queuing retries, and let save publish only the evidence the writer actually kept.
+    return writer.writeTail ?? this.trySave();
+  }
+
   /** Sends what waits for a computer, one share at a time. */
   async flush(hostId: string): Promise<void> {
     this.checkRecipients();
