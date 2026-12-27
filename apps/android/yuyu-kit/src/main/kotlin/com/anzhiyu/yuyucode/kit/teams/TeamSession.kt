@@ -343,6 +343,7 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
     fun clear(store: TeamStore, account: String, left: SavedTeam) {
         val lost = saved.lost + listOfNotNull(deviceId, request?.deviceId).map(TeamIds::text)
         saved = left.copy(isClearing = true, lost = lost)
+        leaveConfirmation?.discard()
         leaveConfirmation = null
         leftToOthers.clear()
         reported.clear()

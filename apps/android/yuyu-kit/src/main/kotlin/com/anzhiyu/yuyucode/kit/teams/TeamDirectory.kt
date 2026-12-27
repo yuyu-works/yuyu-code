@@ -499,16 +499,27 @@ class TeamDirectory internal constructor(
         return TeamKeyChanges(account, session, api, sync, nowMs, log, readOn = { project -> readOn(session, project) })
     }
 
+    @Volatile
+    private var teamPreview: TeamLeave.Confirmation? = null
+
+    internal fun discardTeamPreview() {
+        teamPreview?.discard()
+    }
+
     /** Checks the current grants without changing them. Only the resulting confirmation can be submitted. */
     suspend fun checkLeave(team: String, project: String? = null): TeamLeave = leaving(team, project, null)
 
-    suspend fun confirmLeave(confirmation: TeamLeave.Confirmation): TeamLeave =
+    suspend fun confirmLeave(confirmation: TeamLeave.Confirmation): TeamLeave = try {
         leaving(confirmation.team, confirmation.project, confirmation)
+    } finally {
+        confirmation.discard()
+    }
 
     private suspend fun leaving(team: String, project: String?, confirmation: TeamLeave.Confirmation?): TeamLeave {
         var answer: TeamLeave? = null
         val trouble = act(team) { session ->
             if (confirmation != null && session.leaveConfirmation !== confirmation) return@act TeamTrouble.CHANGED
+            if (confirmation == null) discardTeamPreview()
             session.leaveConfirmation = null
             val saved = session.saved
             val view = saved.view
@@ -517,16 +528,24 @@ class TeamDirectory internal constructor(
             if (project != null && (project in saved.leavingProjects || view.projects.none { it.id == project })) {
                 return@act TeamTrouble.CHANGED
             }
-            val through = if (project == null) api.forTeamLeave() else api
-            val checked = through.checkLeave(account, view, project, confirmation)
-            if (checked !is TeamLeave.Confirmation || confirmation == null) {
-                session.leaveConfirmation = checked as? TeamLeave.Confirmation
+            if (project == null && view.role == TeamRole.OWNER) return@act TeamTrouble.TEAM_OWNER
+            if (project != null) {
+                val checked = api.checkProjectLeave(account, view, project)
+                if (confirmation == null || checked !is TeamLeave.Confirmation) {
+                    session.leaveConfirmation = checked as? TeamLeave.Confirmation
+                    answer = checked
+                    return@act null
+                }
+            } else if (confirmation == null) {
+                val checked = api.previewLeave(team)
+                teamPreview = checked
+                session.leaveConfirmation = checked
                 answer = checked
                 return@act null
             }
 
-            if (project == null) currentCoroutineContext().ensureActive()
-            session.sendLeave(through, store, account, project)
+            currentCoroutineContext().ensureActive()
+            session.sendLeave(api, store, account, confirmation)
             val done = guarded(session) {
                 if (project == null) clear(session, TeamEnding.LEFT)
                 else session.clearProject(store, account, project)

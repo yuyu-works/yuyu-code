@@ -240,7 +240,11 @@ internal class AppTeams(
             val target = LeaveTarget(serverKey, checked.account, team, project)
             val result = leaves.submit(target, request, isCurrent = { directory === checked }) {
                 checked.confirmLeave(confirmation)
-            } ?: return@launch
+            } ?: run {
+                confirmation.discard()
+                request.busy = false
+                return@launch
+            }
             if (result is TeamLeave.Left) {
                 val requests = view?.waiting.orEmpty().filter { project == null || it.project == project }.map { it.request }
                 requests.forEach { lettingIn.remove(it) }

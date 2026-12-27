@@ -3,6 +3,8 @@ package com.anzhiyu.yuyucode.android.ui.teams
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -57,13 +59,29 @@ internal fun rememberLeaveButton(
         val target = LeaveTarget(server.key, directory.account, view.id, project?.id)
         val request = remember { app.teams.leaves.request(target) }
 
+        if (project == null) {
+            DisposableEffect(request) {
+                onDispose { (request.answer as? TeamLeave.Confirmation)?.discard() }
+            }
+            val preview = request.answer as? TeamLeave.Confirmation
+            if (preview != null) LaunchedEffect(preview) {
+                preview.awaitInvalidation()
+                if (request.answer === preview) request.answer = TeamLeave.Blocked(TeamTrouble.CHANGED)
+            }
+        }
+
         fun check() {
             if (request.busy) return
             app.teams.leaves.dismiss(target, request)
+            (request.answer as? TeamLeave.Confirmation)?.discard()
             request.busy = true
             scope.launch {
                 try {
-                    request.answer = directory.checkLeave(view.id, project?.id)
+                    val result = directory.checkLeave(view.id, project?.id)
+                    request.answer = result
+                    if (project == null && result is TeamLeave.Blocked && result.reason == TeamTrouble.UNREACHABLE) {
+                        directory.refresh()
+                    }
                 } finally {
                     request.busy = false
                 }
@@ -77,6 +95,8 @@ internal fun rememberLeaveButton(
                 if (!verified || !scope.isActive || request.answer !== asked) {
                     request.busy = false
                 } else {
+                    // Once approved, the app owns this request even if the page closes.
+                    if (project == null) request.answer = null
                     app.teams.confirmLeave(directory, target.server, asked, request) { result ->
                         when (result) {
                             is TeamLeave.Left -> app.showToast(
@@ -102,6 +122,7 @@ internal fun rememberLeaveButton(
         val cancel = StepAction(YuyuStrings.t("Cancel"), isEnabled = !busy, settles = false) {
             if (!request.busy) {
                 app.teams.leaves.dismiss(target, request)
+                (request.answer as? TeamLeave.Confirmation)?.discard()
                 request.answer = null
             }
         }
@@ -120,10 +141,7 @@ internal fun rememberLeaveButton(
                         ),
                     )
                     add(t("Your running tasks here will stop. Code on your computers, including undelivered changes, will be kept. You may lose access to it in the app."))
-                    if (result.emptyProjects.isNotEmpty()) {
-                        add(t("These projects will be empty. Only a project recovery code or the company’s recovery key can reopen them."))
-                        add(result.emptyProjects.joinToString("\n"))
-                    }
+                    if (project == null) add(result.projectList(view))
                 }.joinToString("\n\n"),
                 confirm = StepAction(t("Leave and keep code"), isBusy = busy, isEnabled = !busy) { confirm(result) },
                 cancel = cancel,
@@ -132,13 +150,46 @@ internal fun rememberLeaveButton(
                 activity = activity,
                 title = action,
                 text = result.message(),
-                confirm = StepAction(t("Try again"), style = YuyuButtonStyle.Primary, isBusy = busy, run = ::check),
+                confirm = StepAction(
+                    t("Try again"),
+                    style = YuyuButtonStyle.Primary,
+                    isBusy = busy,
+                    isEnabled = project != null || result.reason !in setOf(
+                        TeamTrouble.SIGN_IN, TeamTrouble.SIGN_IN_AGAIN, TeamTrouble.NOT_ALLOWED, TeamTrouble.STOPPED,
+                    ),
+                    run = ::check,
+                ),
                 cancel = cancel,
             )
             else -> Unit
         }
         TeamPageButton(action, YuyuButtonStyle.Danger, isBusy = busy, onClick = ::check)
     }
+}
+
+private fun TeamLeave.Confirmation.projectList(view: TeamView): String {
+    val t = YuyuTeamStrings::t
+    if (projects.isEmpty()) return t("You’re not in any projects in this team.")
+    val names = view.projects.associate { it.id to it.name }
+    fun line(row: TeamLeave.Project): String {
+        val name = names[row.id]?.takeIf { it.isNotBlank() && it != row.code }
+        val title = if (name == null) row.code else "$name (${row.code})"
+        val role = t(if (row.role == "lead") "Lead" else "Member")
+        val count = YuyuTeamStrings.tf(if (row.memberCount == 1L) "%@ member" else "%@ members", row.memberCount)
+        return "$title · $role · $count"
+    }
+
+    val (empty, others) = projects.partition { it.willEmpty }
+    return buildList {
+        if (empty.isNotEmpty()) {
+            add(t("These projects will be empty. Only a project recovery code or the company’s recovery key can reopen them."))
+            add(empty.joinToString("\n", transform = ::line))
+        }
+        if (others.isNotEmpty()) {
+            add(t("Projects you’ll leave that will still have members"))
+            add(others.joinToString("\n", transform = ::line))
+        }
+    }.joinToString("\n\n")
 }
 
 private fun TeamLeave.Blocked.message(): String {

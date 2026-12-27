@@ -1,15 +1,31 @@
 package com.anzhiyu.yuyucode.kit.teams
 
+import com.anzhiyu.yuyucode.kit.account.YuyuAccount
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicReference
+
 /** A confirmation belongs to the directory that checked it, and can be used once. */
 sealed interface TeamLeave {
+    data class Project(val id: String, val code: String, val role: String, val memberCount: Long, val willEmpty: Boolean)
+
     class Confirmation internal constructor(
         val team: String,
         val project: String?,
-        private val empty: Map<String, String>,
+        val projects: List<Project> = emptyList(),
+        internal val scope: LeaveScope? = null,
     ) : TeamLeave {
-        val emptyProjects: List<String> get() = empty.values.toList()
+        fun discard() {
+            scope?.discard()
+        }
 
-        internal fun covers(projects: Map<String, String>): Boolean = empty.keys == projects.keys
+        /** The dialog may be open when the login ends or the preview expires. */
+        suspend fun awaitInvalidation() {
+            scope?.awaitInvalidation()
+        }
     }
 
     data class Blocked(val reason: TeamTrouble, val projects: List<String> = emptyList()) : TeamLeave
@@ -17,44 +33,67 @@ sealed interface TeamLeave {
     data class Left(val cleanupPending: Boolean) : TeamLeave
 }
 
-/** Use active grants here. A signed record can still include a member who has left. */
-internal suspend fun TeamApi.checkLeave(
-    account: String,
-    view: TeamView,
-    project: String?,
-    confirmation: TeamLeave.Confirmation?,
-): TeamLeave {
+/** Only the dialog's lifetime and the original login can keep a team preview usable. */
+internal class LeaveScope(
+    val login: YuyuAccount.Session,
+    token: String,
+    private val started: Long,
+    private val nowMs: () -> Long,
+    timer: CoroutineScope = CoroutineScope(Dispatchers.Default),
+) {
+    private val remaining: Long get() = (nowMs() - started).let { if (it < 0) 0L else LIFETIME_MS - it }
+    private val kept = AtomicReference<String?>(token)
+    private val expiry: Job
+
+    init {
+        checkCurrent()
+        // Expire even if the screen is suspended or never receives the preview.
+        expiry = timer.launch { delay(remaining) }
+        val observer = login.ended.invokeOnCompletion { discard() }
+        expiry.invokeOnCompletion {
+            kept.set(null)
+            observer.dispose()
+        }
+    }
+
+    fun discard() {
+        kept.set(null)
+        expiry.cancel()
+    }
+
+    suspend fun awaitInvalidation() = expiry.join()
+
+    fun checkCurrent() {
+        if (!login.isCurrent || remaining <= 0) throw TeamTroubleException(TeamTrouble.CHANGED)
+    }
+
+    fun take(): String {
+        checkCurrent()
+        val token = kept.getAndSet(null)
+        expiry.cancel()
+        return token ?: throw TeamTroubleException(TeamTrouble.CHANGED)
+    }
+
+    private companion object {
+        const val LIFETIME_MS = 5 * 60_000L
+    }
+}
+
+/** A single project still uses active grants and the project's own leave endpoint. */
+internal suspend fun TeamApi.checkProjectLeave(account: String, view: TeamView, project: String): TeamLeave {
     val changed = TeamLeave.Blocked(TeamTrouble.CHANGED)
     val team = teams().singleOrNull { it.id == view.id } ?: return changed
     if (team.isRestoring) return TeamLeave.Blocked(TeamTrouble.RESTORING)
-    if (project == null && team.role == "owner") return TeamLeave.Blocked(TeamTrouble.TEAM_OWNER)
     if (team.role !in setOf("owner", "admin", "member")) return changed
-
-    // On leaving the team, check earlier projects again after reading the later ones.
-    val passes = if (confirmation != null && project == null) 2 else 1
-    repeat(passes) { pass ->
-        val listed = projects(team.id).filter { project == null || it.id == project }
-        if (project != null && listed.size != 1) return changed
-        if (listed.distinctBy { it.id }.size != listed.size) return changed
-        val empty = linkedMapOf<String, String>()
-        val needsLead = mutableListOf<String>()
-        for (row in if (pass == 0) listed else listed.asReversed()) {
-            val members = projectMembers(team.id, row.id)
-            val me = members[account] ?: return changed
-            val name = view.projects.firstOrNull { it.id == row.id }?.name ?: row.code
-            if (members.size == 1) {
-                if (project != null) return TeamLeave.Blocked(TeamTrouble.LAST_MEMBER)
-                empty[row.id] = name
-            } else if (me == "lead" && members.values.count { it == "lead" } == 1) {
-                needsLead.add(name)
-            }
-        }
-        if (needsLead.isNotEmpty()) return TeamLeave.Blocked(TeamTrouble.LAST_LEAD, needsLead)
-        if (confirmation == null) return TeamLeave.Confirmation(team.id, project, empty)
-        if (!confirmation.covers(empty)) return changed
-        if (pass == 0 && project == null) beginLeaveRecheck(listed.size)
+    val row = projects(team.id).singleOrNull { it.id == project } ?: return changed
+    val members = projectMembers(team.id, project)
+    val me = members[account] ?: return changed
+    if (members.size == 1) return TeamLeave.Blocked(TeamTrouble.LAST_MEMBER)
+    if (me == "lead" && members.values.count { it == "lead" } == 1) {
+        val name = view.projects.firstOrNull { it.id == project }?.name ?: row.code
+        return TeamLeave.Blocked(TeamTrouble.LAST_LEAD, listOf(name))
     }
-    return checkNotNull(confirmation)
+    return TeamLeave.Confirmation(team.id, project)
 }
 
 /** Hide the scope of an unanswered request without destroying its saved data. */
@@ -70,23 +109,35 @@ internal fun TeamView.withoutProjects(ids: Set<String>, recount: Boolean = true)
 }
 
 /** Record the intent before the request. Only a matching receipt authorizes immediate cleanup. */
-internal suspend fun TeamSession.sendLeave(api: TeamApi, store: TeamStore, account: String, project: String?) {
+internal suspend fun TeamSession.sendLeave(api: TeamApi, store: TeamStore, account: String, confirmation: TeamLeave.Confirmation) {
+    val project = confirmation.project
     val before = saved
-    saved = if (project == null) {
-        before.copy(leavingTeam = true)
-    } else {
-        before.copy(leavingProjects = before.leavingProjects + project)
+    fun recordIntent() {
+        saved = if (project == null) {
+            before.copy(leavingTeam = true)
+        } else {
+            before.copy(leavingProjects = before.leavingProjects + project)
+        }
+        try {
+            saveState(store, account)
+        } catch (e: TeamStoreException) {
+            saved = before
+            throw e
+        }
     }
     try {
-        saveState(store, account)
-    } catch (e: TeamStoreException) {
+        if (project == null) {
+            api.confirmLeave(id, account, checkNotNull(confirmation.scope), ::recordIntent)
+        } else {
+            recordIntent()
+            api.leaveProject(id, project, account)
+        }
+    } catch (e: TeamTroubleException) {
         saved = before
+        saveState(store, account)
         throw e
-    }
-    try {
-        api.leave(TeamPlace(id, project), account)
     } catch (e: TeamCallException) {
-        if (e is TeamCallException.Refused || e is TeamCallException.SignInNeeded) {
+        if (e is TeamCallException.Refused || e is TeamCallException.SignInNeeded || e is TeamCallException.Spent) {
             saved = before
             saveState(store, account)
         }

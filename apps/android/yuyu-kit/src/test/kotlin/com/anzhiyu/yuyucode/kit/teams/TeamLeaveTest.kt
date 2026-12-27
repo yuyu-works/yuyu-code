@@ -1,9 +1,13 @@
 package com.anzhiyu.yuyucode.kit.teams
 
+import com.anzhiyu.yuyucode.kit.account.YuyuAccount
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.addJsonObject
@@ -20,6 +24,9 @@ import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 class TeamLeaveTest {
@@ -34,8 +41,10 @@ class TeamLeaveTest {
     private val phone by lazy { WorldPhone(world, me, folder) }
     private val app get() = phone.app
     private val view get() = phone.view(team)
-    private val posts get() = world.asked.filter { it.endsWith("/leave") }
-    private var soleMemberPath: String? = null
+    private val previewPath = "/teams/${team.id}/leave/preview"
+    private val confirmPath = "/teams/${team.id}/leave/confirm"
+    private val posts get() = world.asked.filter { it.endsWith("/leave") || it == confirmPath }
+    private val changed = TeamLeave.Blocked(TeamTrouble.CHANGED)
 
     private fun join(isLead: Boolean = false): WorldProject {
         phone.identify(team)
@@ -51,196 +60,176 @@ class TeamLeaveTest {
     private suspend fun preview(project: WorldProject? = null) =
         app.checkLeave(team.id, project?.id) as TeamLeave.Confirmation
 
-    /** Only the active grants are needed for the extra projects. */
-    private suspend fun prepareTeamLeave(count: Int): List<String> {
+    @ParameterizedTest
+    @ValueSource(ints = [0, 119])
+    fun `119 projects need one preview and one explicit confirmation`(count: Int) = runTest {
         join()
         app.refresh()
-        world.now += 60_000
         world.asked.clear()
         val ids = List(count) { UUID.randomUUID().toString() }
-        val projects = TeamWorld.answer {
-            putJsonArray("projects") {
-                for (id in ids) addJsonObject {
-                    put("id", id)
-                    put("code", "P")
-                    put("role", "member")
+        val opaque = " synthetic/+== "
+        world.instead = { path ->
+            when (path) {
+                previewPath -> TeamWorld.answer {
+                    put("scopeToken", opaque)
+                    putJsonArray("projects") {
+                        ids.forEachIndexed { i, id ->
+                            addJsonObject {
+                                put("id", id)
+                                put("code", "P$i")
+                                put("role", if (i == 118) "lead" else "member")
+                                put("memberCount", if (i == 118) 1 else 2)
+                                put("willEmpty", i == 118)
+                            }
+                        }
+                    }
                 }
-            }
-        }
-        fun grants(alone: Boolean) = TeamWorld.answer {
-            putJsonArray("members") {
-                addJsonObject {
+                confirmPath -> TeamWorld.answer {
                     put("accountId", me.account)
-                    put("role", "member")
+                    put("status", "removed")
                 }
-                if (!alone) addJsonObject {
-                    put("accountId", owner.account)
-                    put("role", "lead")
-                }
+                else -> error("Unexpected leave request")
             }
         }
-        val members = grants(alone = false)
-        val alone = grants(alone = true)
-        val recent = ArrayDeque<Long>()
-        world.instead = { path ->
-            while (recent.isNotEmpty() && recent.first() <= world.now - 60_000) recent.removeFirst()
-            recent.addLast(world.now)
-            when {
-                recent.size > 120 -> TeamWorld.tooMany()
-                path.endsWith("/projects") -> projects
-                path == soleMemberPath -> alone
-                path.endsWith("/members") -> members
-                else -> null
-            }
-        }
-        return ids.map { "/teams/${team.id}/projects/$it/members" }
-    }
-
-    @ParameterizedTest
-    @ValueSource(ints = [0, 3, 38, 39, 48, 49])
-    fun `team preview both rechecks and one submission share a rolling minute`(count: Int) = runTest {
-        val members = prepareTeamLeave(count)
-        val start = world.now
         val question = preview()
-        val first = listOf("/teams", "/teams/${team.id}/projects") + members
-        assertEquals(first, world.asked)
+        assertEquals(listOf(previewPath), world.asked)
+        assertEquals(ids, question.projects.map { it.id })
+        if (count != 0) {
+            assertEquals("P118", question.projects.single { it.willEmpty }.code)
+            assertEquals("lead", question.projects.last().role)
+            assertEquals(2L, question.projects.first().memberCount)
+        }
+        assertFalse(question.toString().contains(opaque))
+        assertFalse(phone.file(team, TeamSession.STATE).readText().contains(opaque))
         assertEquals(TeamLeave.Left(false), app.confirmLeave(question))
-        assertEquals(first + first + "/teams/${team.id}/projects" + members.reversed() + "/teams/${team.id}/leave", world.asked)
-        assertEquals(if (count <= 38) 0L else 60_000L, world.now - start)
+        assertTrue(app.confirmLeave(question) is TeamLeave.Blocked)
+        assertEquals(listOf(previewPath, confirmPath), world.asked)
     }
 
     @Test
-    fun `a refresh between preview and confirmation shares the leave window`() = runTest {
-        val members = prepareTeamLeave(38)
-        val question = preview()
-        val serve = world.instead
-        world.instead = { null }
-        val before = world.asked.size
+    fun `the reviewed membership must still match even when the count did not change`() = runTest {
+        val project = join()
         app.refresh()
-        assertTrue(world.asked.size > before)
-        world.instead = serve
-        checkChangeWhileWaiting(question, members)
-    }
-
-    @ParameterizedTest
-    @ValueSource(ints = [39, 48, 49])
-    fun `a project becoming empty during the wait needs a new confirmation`(count: Int) = runTest {
-        val members = prepareTeamLeave(count)
-        checkChangeWhileWaiting(preview(), members)
-    }
-
-    private suspend fun checkChangeWhileWaiting(question: TeamLeave.Confirmation, members: List<String>) {
-        assertTrue(question.emptyProjects.isEmpty())
-        var atWait = -1
-        world.waitForLeave = { remaining ->
-            assertEquals(-1, atWait)
-            atWait = world.asked.size
-            soleMemberPath = members.last()
-            world.now += remaining
-        }
-        assertEquals(TeamLeave.Blocked(TeamTrouble.CHANGED), app.confirmLeave(question))
-        assertTrue(atWait >= 0)
-        assertEquals(listOf("/teams/${team.id}/projects") + members.reversed(), world.asked.drop(atWait))
-        assertTrue(posts.isEmpty())
-        assertEquals(TeamLeave.Blocked(TeamTrouble.CHANGED), app.confirmLeave(question))
-        assertEquals(listOf("P"), preview().emptyProjects)
-    }
-
-    @Test
-    fun `a renewed read counts and time spent confirming reduces the wait`() = runTest {
-        val members = prepareTeamLeave(38)
-        val serve = world.instead
-        world.instead = { path ->
-            val answer = serve(path)
-            if (world.asked.size == 1) TeamWorld.refusal(401, "invalid_token") else answer
-        }
-        val question = preview()
-        world.now += 17_000
-        world.waitForLeave = { remaining ->
-            assertEquals(43_000L, remaining)
-            assertEquals(81, world.asked.size)
-            world.now += remaining
-        }
-        assertEquals(TeamLeave.Left(false), app.confirmLeave(question))
-        assertEquals(121, world.asked.size)
-        assertEquals(listOf(members.first(), "/teams/${team.id}/leave"), world.asked.takeLast(2))
-    }
-
-    @Test
-    fun `the reverse pass waits for just enough earlier reads to expire`() = runTest {
-        prepareTeamLeave(39)
-        world.waits = { _, _ ->
-            if (world.asked.size == 3) world.now += 1_000
-            if (world.asked.size == 4) world.now += 16_000
-        }
-        val question = preview()
-        // Three reads must expire. The first two are 17 seconds old and the third is 16.
-        world.waitForLeave = { remaining ->
-            assertEquals(82, world.asked.size)
-            assertEquals(44_000L, remaining)
-            world.now += remaining
-        }
-        assertEquals(TeamLeave.Left(false), app.confirmLeave(question))
+        val first = preview()
+        project.people.remove(owner.account)
+        val other = Person("Other")
+        project.people[other.account] = other
+        assertEquals(changed, app.confirmLeave(first))
+        assertEquals(changed, app.confirmLeave(first))
+        assertNotNull(phone.keys(team))
         assertEquals(1, posts.size)
+        val next = preview()
+        assertFalse(next.projects.single().willEmpty)
+        project.people.remove(other.account)
+        assertEquals(changed, app.confirmLeave(next))
+        val last = preview()
+        assertTrue(last.projects.single().willEmpty)
+        assertEquals(2, posts.size)
+        assertEquals(TeamLeave.Left(false), app.confirmLeave(last))
+        assertEquals(3, posts.size)
     }
 
     @Test
-    fun `a renewed read cannot split the reverse pass at the limit`() = runTest {
-        val members = prepareTeamLeave(38)
-        val question = preview()
-        val serve = world.instead
-        world.instead = { path ->
-            val answer = serve(path)
-            if (world.asked.size == 119) TeamWorld.refusal(401, "invalid_token") else answer
-        }
-        world.waitForLeave = { error("Already checking the final list") }
-        assertEquals(TeamLeave.Blocked(TeamTrouble.TOO_OFTEN), app.confirmLeave(question))
-        assertEquals(119, world.asked.size)
-        assertEquals(members.first(), world.asked.last())
+    fun `close replacement switching teams and five minutes invalidate a preview`() = runTest {
+        join()
+        val other = world.team("Other", desk)
+        phone.identify(other)
+        other.admit(phone.gear)
+        app.refresh()
+        val closed = preview()
+        closed.discard()
+        assertEquals(changed, app.confirmLeave(closed))
+        val old = preview()
+        val newer = preview()
+        assertEquals(changed, app.confirmLeave(old))
+        val another = app.checkLeave(other.id) as TeamLeave.Confirmation
+        assertEquals(changed, app.confirmLeave(newer))
+        world.now += 300_000
+        assertEquals(changed, app.confirmLeave(another))
         assertTrue(posts.isEmpty())
-        assertEquals(TeamLeave.Blocked(TeamTrouble.CHANGED), app.confirmLeave(question))
+        assertNotNull(phone.keys(team))
+        assertNotNull(phone.keys(other))
+        val valid = preview()
+        world.now += 299_999
+        assertEquals(TeamLeave.Left(false), app.confirmLeave(valid))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an unobserved scope is discarded after five minutes even with a stalled wall clock`() = runTest {
+        val scope = LeaveScope(YuyuAccount.Session(0), "synthetic", world.now, { world.now }, this)
+        advanceTimeBy(300_000)
+        runCurrent()
+        assertTrue(runCatching { scope.take() }.exceptionOrNull() is TeamTroubleException)
     }
 
     @Test
-    fun `a reverse pass larger than the window stops without waiting forever`() = runTest {
-        prepareTeamLeave(119)
-        val question = preview()
-        var waits = 0
-        world.waitForLeave = { remaining ->
-            assertEquals(0, waits++)
-            world.now += remaining
-        }
-        assertEquals(TeamLeave.Blocked(TeamTrouble.TOO_OFTEN), app.confirmLeave(question))
+    fun `the server cannot return an already expired preview`() = runTest {
+        join()
+        app.refresh()
+        world.waits = { _, path -> if (path == previewPath) world.now += 300_000 }
+        assertEquals(changed, app.checkLeave(team.id))
         assertTrue(posts.isEmpty())
+        assertEquals(TeamStanding.APPROVED, view.standing)
     }
 
     @Test
-    fun `a wait never carries the previous sign-in to another account`() = runTest {
-        prepareTeamLeave(39)
+    fun `a failed team intent write consumes the preview without sending the confirmation`() = runTest {
+        join()
+        app.refresh()
         val question = preview()
-        world.waitForLeave = { remaining ->
-            phone.signIn.isSignedIn = false
-            world.now += remaining
+        val obstacle = phone.file(team, "${TeamSession.STATE}.tmp")
+        assertTrue(obstacle.mkdir())
+        assertEquals(TeamLeave.Blocked(TeamTrouble.STORAGE), app.confirmLeave(question))
+        assertTrue(obstacle.delete())
+        assertEquals(changed, app.confirmLeave(question))
+        assertTrue(posts.isEmpty())
+        assertNotNull(phone.keys(team))
+    }
+
+    @Test
+    fun `two simultaneous confirmations can submit only once`() = runTest {
+        join()
+        app.refresh()
+        val question = preview()
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        world.waits = { _, path ->
+            if (path == confirmPath) {
+                started.complete(Unit)
+                finish.await()
+            }
         }
-        assertEquals(TeamLeave.Blocked(TeamTrouble.SIGN_IN), app.confirmLeave(question))
-        assertEquals(82, world.asked.size)
+        val first = async { app.confirmLeave(question) }
+        started.await()
+        val second = async { app.confirmLeave(question) }
+        finish.complete(Unit)
+        assertEquals(TeamLeave.Left(false), first.await())
+        assertTrue(second.await() is TeamLeave.Blocked)
+        assertEquals(listOf(confirmPath), posts)
+    }
+
+    @Test
+    fun `a delayed preview is discarded when the login ends before the reply`() = runTest {
+        join()
+        app.refresh()
+        world.waits = { _, path -> if (path == previewPath) phone.signIn.session.ended.complete(Unit) }
+        assertTrue(app.checkLeave(team.id) is TeamLeave.Blocked)
         assertTrue(posts.isEmpty())
         assertNotNull(phone.keys(team))
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun `cancelling a wait during the last recheck leaves no intent to recover`() = runTest {
-        prepareTeamLeave(39)
-        val question = preview()
-        world.waitForLeave = { awaitCancellation() }
-        val job = launch { app.confirmLeave(question) }
+    fun `cancelling a preview never records a leave`() = runTest {
+        join()
+        app.refresh()
+        world.waits = { _, path -> if (path == previewPath) awaitCancellation() }
+        val job = launch { app.checkLeave(team.id) }
         runCurrent()
         assertTrue(job.isActive)
-        assertEquals(82, world.asked.size)
         job.cancelAndJoin()
         assertTrue(posts.isEmpty())
-        assertEquals(TeamLeave.Blocked(TeamTrouble.CHANGED), app.confirmLeave(question))
         phone.restart()
         app.load()
         assertEquals(TeamStanding.APPROVED, view.standing)
@@ -248,21 +237,103 @@ class TeamLeaveTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = [401, 429])
-    fun `a refused team submission is never replayed`(status: Int) = runTest {
+    @ValueSource(ints = [401, 403, 429])
+    fun `neither leave request retries a refusal or bypasses Retry-After`(status: Int) = runTest {
         join()
         app.refresh()
-        val question = preview()
         val before = phone.keys(team)!!.encoded()
-        world.instead = { path ->
-            if (!path.endsWith("/leave")) null
-            else if (status == 401) TeamWorld.refusal(401, "invalid_token") else TeamWorld.tooMany(1)
+        val reason = when (status) {
+            401 -> TeamTrouble.SIGN_IN
+            403 -> TeamTrouble.NOT_ALLOWED
+            else -> TeamTrouble.TOO_OFTEN
         }
-        val reason = if (status == 401) TeamTrouble.SIGN_IN else TeamTrouble.TOO_OFTEN
-        assertEquals(TeamLeave.Blocked(reason), app.confirmLeave(question))
-        assertEquals(1, posts.size)
-        assertArrayEquals(before, phone.keys(team)!!.encoded())
-        assertEquals(TeamStanding.APPROVED, view.standing)
+        for (refused in listOf(previewPath, confirmPath)) {
+            world.asked.clear()
+            world.instead = { path ->
+                if (path != refused) null
+                else if (status == 429) TeamWorld.tooMany(1).copy(headers = mapOf("retry-after" to "7"))
+                else TeamWorld.refusal(status, "forbidden")
+            }
+            val result = if (refused == previewPath) app.checkLeave(team.id) else {
+                val question = preview()
+                app.confirmLeave(question).also { assertEquals(changed, app.confirmLeave(question)) }
+            }
+            assertEquals(TeamLeave.Blocked(reason), result)
+            if (status == 429) {
+                world.now += 6_999
+                assertEquals(TeamLeave.Blocked(reason), app.checkLeave(team.id))
+                world.now++
+            }
+            assertEquals(if (refused == previewPath) listOf(previewPath) else listOf(previewPath, confirmPath), world.asked)
+            assertArrayEquals(before, phone.keys(team)!!.encoded())
+            assertEquals(TeamStanding.APPROVED, view.standing)
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = [90L, 90_000L])
+    fun `Retry-After as a date or a long delay blocks preview without scheduling confirmation`(seconds: Long) = runTest {
+        join()
+        app.refresh()
+        world.asked.clear()
+        val question = preview()
+        val until = world.now + seconds * 1000
+        val header = if (seconds == 90L) {
+            DateTimeFormatter.RFC_1123_DATE_TIME.format(Instant.ofEpochMilli(until).atZone(ZoneOffset.UTC))
+        } else {
+            seconds.toString()
+        }
+        world.instead = { TeamWorld.tooMany(1).copy(headers = mapOf("Retry-After" to header)) }
+        val limited = TeamLeave.Blocked(TeamTrouble.TOO_OFTEN)
+        assertEquals(limited, app.confirmLeave(question))
+        world.instead = { null }
+        world.now = until - 1
+        assertEquals(limited, app.checkLeave(team.id))
+        world.now++
+        assertEquals(changed, app.confirmLeave(question))
+        preview().discard()
+        assertEquals(listOf(previewPath, confirmPath, previewPath), world.asked)
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = [404, 503])
+    fun `an unsupported or unavailable leave never falls back or clears saved data`(status: Int) = runTest {
+        join()
+        app.refresh()
+        val before = phone.keys(team)!!.encoded()
+        for (failed in listOf(previewPath, confirmPath)) {
+            world.asked.clear()
+            world.instead = { path -> if (path == failed) TeamWorld.refusal(status, "not_found") else null }
+            val result = if (failed == previewPath) app.checkLeave(team.id) else app.confirmLeave(preview())
+            assertEquals(TeamLeave.Blocked(TeamTrouble.UNREACHABLE), result)
+            assertEquals(if (failed == previewPath) listOf(previewPath) else listOf(previewPath, confirmPath), world.asked)
+            assertArrayEquals(before, phone.keys(team)!!.encoded())
+            app.refresh()
+            assertEquals(TeamStanding.APPROVED, view.standing)
+            assertArrayEquals(before, phone.keys(team)!!.encoded())
+            assertFalse(world.asked.any { it.endsWith("/leave") })
+        }
+    }
+
+    @Test
+    fun `a refusal stops the team leave and consumes the preview`() = runTest {
+        join()
+        app.refresh()
+        for ((code, reason) in listOf(
+            "leave_scope_changed" to TeamTrouble.CHANGED,
+            "leave_scope_unavailable" to TeamTrouble.STOPPED,
+            "team_owner" to TeamTrouble.TEAM_OWNER,
+            "last_lead" to TeamTrouble.LAST_LEAD,
+            "restore_replay_mode" to TeamTrouble.RESTORING,
+        )) {
+            val question = preview()
+            world.instead = { path -> if (path == confirmPath) TeamWorld.refusal(409, code) else null }
+            assertEquals(TeamLeave.Blocked(reason), app.confirmLeave(question))
+            assertEquals(changed, app.confirmLeave(question))
+            assertNotNull(phone.keys(team))
+            assertEquals(TeamStanding.APPROVED, view.standing)
+        }
+        assertEquals(5, posts.size)
     }
 
     @Test
@@ -275,7 +346,7 @@ class TeamLeaveTest {
         val keys = phone.keys(team)!!
         val question = preview(project)
         assertTrue(posts.isEmpty())
-        assertTrue(question.emptyProjects.isEmpty())
+        assertTrue(question.projects.isEmpty())
         assertEquals(TeamLeave.Left(false), app.confirmLeave(question))
         assertEquals(TeamLeave.Blocked(TeamTrouble.CHANGED), app.confirmLeave(question))
         assertEquals(listOf("/teams/${team.id}/projects/${project.id}/leave"), posts)
@@ -310,7 +381,7 @@ class TeamLeaveTest {
         val otherKeys = phone.keys(other)!!.encoded()
         val rules = view.resources.single()
         assertEquals(TeamLeave.Left(false), app.confirmLeave(preview()))
-        assertEquals(listOf("/teams/${team.id}/leave"), posts)
+        assertEquals(listOf(confirmPath), posts)
         assertEquals("{}", world.sent.last())
         assertTrue(owner.account in team.people)
         assertFalse(me.account in team.people)
@@ -348,31 +419,15 @@ class TeamLeaveTest {
         val another = Person("Another")
         project.people[another.account] = another
         val blocked = TeamLeave.Blocked(TeamTrouble.LAST_LEAD, listOf("Garden"))
-        assertEquals(blocked, app.checkLeave(team.id))
+        assertEquals(TeamLeave.Blocked(TeamTrouble.LAST_LEAD), app.checkLeave(team.id))
         assertEquals(blocked, app.checkLeave(team.id, project.id))
         project.people.remove(another.account)
         assertEquals(TeamLeave.Blocked(TeamTrouble.LAST_MEMBER), app.checkLeave(team.id, project.id))
         val question = preview()
-        assertEquals(listOf("Garden"), question.emptyProjects)
+        assertEquals(project.id, question.projects.single { it.willEmpty }.id)
         project.people[owner.account] = owner
-        assertEquals(TeamLeave.Blocked(TeamTrouble.CHANGED), app.confirmLeave(question))
-        assertTrue(posts.isEmpty())
-    }
-
-    @Test
-    fun `recheck earlier projects before submitting and check restore mode again`() = runTest {
-        val project = join()
-        val second = team.project("Orchard").also { it.place(me) }
-        app.refresh()
-        val question = preview()
-        world.waits = { _, path ->
-            if (path.endsWith("/${second.id}/members")) project.people.remove(owner.account)
-        }
-        assertEquals(TeamLeave.Blocked(TeamTrouble.CHANGED), app.confirmLeave(question))
-        val next = preview()
-        world.isRestoring = true
-        assertEquals(TeamLeave.Blocked(TeamTrouble.RESTORING), app.confirmLeave(next))
-        assertTrue(posts.isEmpty())
+        assertEquals(changed, app.confirmLeave(question))
+        assertEquals(listOf(confirmPath), posts)
     }
 
     @Test
@@ -423,7 +478,7 @@ class TeamLeaveTest {
         world.instead = { path ->
             if (path.endsWith("/${project.id}/members")) TeamWorld.answer { } else null
         }
-        assertEquals(TeamLeave.Blocked(TeamTrouble.UNREACHABLE), app.checkLeave(team.id))
+        assertEquals(TeamLeave.Blocked(TeamTrouble.UNREACHABLE), app.checkLeave(team.id, project.id))
         world.instead = { null }
         val question = preview(project)
         val obstacle = phone.file(team, "${TeamSession.STATE}.tmp")
@@ -441,7 +496,7 @@ class TeamLeaveTest {
         join()
         app.refresh()
         val rules = view.resources.single()
-        world.losesAnswer = { _, path -> path.endsWith("/leave") }
+        world.losesAnswer = { _, path -> path == confirmPath }
         assertEquals(TeamLeave.Blocked(TeamTrouble.UNREACHABLE), app.confirmLeave(preview()))
         assertTrue(app.state.value.teams.isEmpty())
         assertNull(phone.text(team, rules))
@@ -464,7 +519,7 @@ class TeamLeaveTest {
         val before = phone.keys(team)!!.encoded()
         for (wrongAccount in listOf(true, false)) {
             world.instead = { path ->
-                if (path.endsWith("/leave")) TeamWorld.answer {
+                if (path == confirmPath) TeamWorld.answer {
                     put("accountId", if (wrongAccount) owner.account else me.account)
                     if (wrongAccount) put("status", "removed")
                 } else null

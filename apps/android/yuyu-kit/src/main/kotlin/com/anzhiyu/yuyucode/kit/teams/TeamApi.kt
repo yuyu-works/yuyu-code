@@ -3,13 +3,16 @@ package com.anzhiyu.yuyucode.kit.teams
 import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
 import com.anzhiyu.yuyucode.kit.account.AccountHttpRequest
 import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
+import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.instance.InstanceDiscovery
 import com.anzhiyu.yuyucode.kit.teamcrypto.ChainHead
 import com.anzhiyu.yuyucode.kit.teamcrypto.ProjectAnchor
 import com.anzhiyu.yuyucode.kit.teamcrypto.SignedRecord
 import com.anzhiyu.yuyucode.kit.teamcrypto.WrittenRecord
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -20,6 +23,8 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
 import java.time.Instant
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Why a request about a team brought nothing to go by. */
@@ -100,6 +105,9 @@ internal suspend fun signing(block: suspend () -> Unit) {
 interface TeamSignIn {
     /** Whether this account is signed in, which a renewal that failed on the way does not change. */
     val isSignedIn: Boolean
+
+    /** A new login, even to the same account, invalidates a pending team departure. */
+    val session: YuyuAccount.Session?
 
     /** A token to call with, one other than [refused], or null when there is none now. */
     suspend fun token(refused: String? = null): String?
@@ -247,35 +255,38 @@ internal class DeviceRequestAnswer(
     }
 }
 
-/** Keep one slot for the leave itself so the last membership check never goes stale waiting to post. */
-internal class TeamRequestWindow(
-    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
-    private val pause: suspend (Long) -> Unit = { delay(it) },
-) {
+/** All reads count against the login's limit. Neither leave request is queued or replayed. */
+internal class TeamRequestWindow(val nowMs: () -> Long = System::currentTimeMillis) {
     private val recent = ArrayDeque<Long>()
+    private var retryAt = 0L
 
     fun record() = synchronized(recent) {
-        if (recent.size == REQUESTS_PER_MINUTE - 1) recent.removeFirst()
+        if (recent.size == REQUESTS_PER_MINUTE) recent.removeFirst()
         recent.addLast(nowMs())
     }
 
-    suspend fun beforeLeaveRead(reads: Int = 1, canWait: Boolean = true) {
-        if (reads >= REQUESTS_PER_MINUTE) throw TeamCallException.Spent()
-        fun remaining() = synchronized(recent) {
-            // The last request that must expire to fit these reads and one POST.
-            val index = recent.size + reads - REQUESTS_PER_MINUTE
-            if (index < 0) 0L else recent[index] + WINDOW_MS - nowMs()
+    fun retryAfter(header: String?, fallbackMs: Long?) = synchronized(recent) {
+        val now = nowMs()
+        val seconds = header?.toLongOrNull()
+        val until = when {
+            seconds != null && seconds >= 0 -> now + seconds.coerceAtMost((Long.MAX_VALUE - now) / 1000L) * 1000L
+            header != null -> runCatching {
+                ZonedDateTime.parse(header, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+            }.getOrNull()
+            else -> null
         }
-        val wait = remaining()
-        if (wait <= 0) return
-        if (!canWait) throw TeamCallException.Spent()
-        pause(wait)
-        if (remaining() > 0) throw TeamCallException.Spent()
+        retryAt = maxOf(retryAt, until ?: (now + (fallbackMs ?: 60_000L)))
+    }
+
+    fun beforeLeave() = synchronized(recent) {
+        val now = nowMs()
+        if (now < retryAt || recent.size == REQUESTS_PER_MINUTE && now - recent.first() < 60_000L) {
+            throw TeamCallException.Spent()
+        }
     }
 
     private companion object {
         const val REQUESTS_PER_MINUTE = 120
-        const val WINDOW_MS = 60_000L
     }
 }
 
@@ -291,7 +302,6 @@ internal class TeamApi(
     /** How many requests may still go out. Null for as many as it takes. */
     private val left: AtomicInteger? = null,
     private val window: TeamRequestWindow = TeamRequestWindow(),
-    private val leavingTeam: Boolean = false,
 ) {
     private val base = origin.trimEnd('/') + "/api/v1"
 
@@ -300,17 +310,6 @@ internal class TeamApi(
      * minute for all parts of the app, and ends with [TeamCallException.Spent] from there on.
      */
     fun forOneReading() = TeamApi(origin, fetcher, signIn, AtomicInteger(ONE_READING), window)
-
-    /** Preview and confirmation are separate actions, with other reads possible in between. */
-    fun forTeamLeave() = TeamApi(origin, fetcher, signIn, window = window, leavingTeam = true)
-
-    private var inLeaveRecheck = false
-
-    /** Wait before listing projects again. Even a renewed GET must not split the final pass. */
-    suspend fun beginLeaveRecheck(projectCount: Int) {
-        window.beforeLeaveRead(projectCount + 1)
-        inLeaveRecheck = true
-    }
 
     /** The teams this account is an active member of. */
     suspend fun teams(): List<TeamRow> = get("/teams") { answer ->
@@ -370,11 +369,90 @@ internal class TeamApi(
             members
         }
 
-    suspend fun leave(place: TeamPlace, account: String) {
-        call("${place.path}/leave", "POST", JsonObject(emptyMap())) { answer ->
-            if (answer.id("accountId") != account || place.project == null && answer.text("status") != "removed") {
-                throw NotTheServiceException()
+    suspend fun previewLeave(team: String): TeamLeave.Confirmation {
+        val login = signIn.session ?: throw TeamCallException.SignInNeeded()
+        val started = window.nowMs()
+        return leaveCall(team, "preview", login, body = { JsonObject(emptyMap()) }) { answer ->
+            if (answer["projects"] !is JsonArray) throw NotTheServiceException()
+            val seen = HashSet<String>()
+            val projects = answer.rows("projects").map { row ->
+                val id = row.id("id")
+                val code = row.text("code")
+                val role = row.text("role")
+                val count = row.number("memberCount")
+                val empty = (row["willEmpty"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+                    ?: throw NotTheServiceException()
+                if (!seen.add(id) || code != row.name("code") || role !in setOf("lead", "member") ||
+                    count < 1 || empty != (count == 1L)
+                ) throw NotTheServiceException()
+                TeamLeave.Project(id, code, role, count, empty)
             }
+            val token = answer.text("scopeToken").takeIf { it.isNotBlank() } ?: throw NotTheServiceException()
+            checkLogin(login)
+            TeamLeave.Confirmation(team, null, projects, LeaveScope(login, token, started, window.nowMs))
+        }
+    }
+
+    suspend fun confirmLeave(team: String, account: String, scope: LeaveScope, recordIntent: () -> Unit) {
+        leaveCall(team, "confirm", scope.login, body = {
+            val token = scope.take()
+            recordIntent()
+            checkLogin(scope.login)
+            scope.checkCurrent()
+            buildJsonObject { put("scopeToken", JsonPrimitive(token)) }
+        }) { answer ->
+            if (answer.id("accountId") != account || answer.text("status") != "removed") throw NotTheServiceException()
+        }
+    }
+
+    private fun checkLogin(login: YuyuAccount.Session) {
+        if (!signIn.isSignedIn) throw TeamCallException.SignInNeeded()
+        if (!login.isCurrent || login !== signIn.session) throw TeamTroubleException(TeamTrouble.CHANGED)
+    }
+
+    private suspend fun <T> leaveCall(
+        team: String,
+        action: String,
+        login: YuyuAccount.Session,
+        body: () -> JsonObject,
+        read: (JsonObject) -> T,
+    ): T {
+        checkLogin(login)
+        window.beforeLeave()
+        val access = signIn.token() ?: throw noToken()
+        currentCoroutineContext().ensureActive()
+        checkLogin(login)
+        val response = send("${TeamPlace(team).path}/leave/$action", "POST", body(), emptyMap(), access)
+        val answer = response.answer()
+        // Do not include arbitrary response text (including an echoed scope token) in exceptions or logs.
+        val code = answer?.textOrNull("error")
+        when (response.statusCode) {
+            200 -> return readAnswer(response, answer, read)
+            401 -> throw TeamCallException.SignInNeeded()
+            403 -> throw TeamTroubleException(
+                if (code == TeamCallException.REAUTH_REQUIRED) TeamTrouble.SIGN_IN_AGAIN else TeamTrouble.NOT_ALLOWED,
+            )
+            409 -> throw TeamTroubleException(
+                when (code) {
+                    "leave_scope_changed" -> TeamTrouble.CHANGED
+                    "leave_scope_unavailable" -> TeamTrouble.STOPPED
+                    "team_owner" -> TeamTrouble.TEAM_OWNER
+                    "last_lead" -> TeamTrouble.LAST_LEAD
+                    TeamCallException.RESTORING -> TeamTrouble.RESTORING
+                    else -> TeamTrouble.FAILED
+                },
+            )
+            429 -> {
+                window.retryAfter(response.retryAfterHeader, retryAfterMs(response, answer))
+                throw TeamCallException.Spent()
+            }
+            else -> throw TeamCallException.Unreachable(response.statusCode)
+        }
+    }
+
+    suspend fun leaveProject(team: String, project: String, account: String) {
+        call("${TeamPlace(team, project).path}/leave", "POST", JsonObject(emptyMap())) { answer ->
+            if (answer.id("accountId") != account) throw NotTheServiceException()
         }
     }
 
@@ -711,29 +789,14 @@ internal class TeamApi(
         headers: Map<String, String> = emptyMap(),
         read: (JsonObject) -> T,
     ): T {
-        suspend fun accessToken(refused: String? = null): String {
-            // Check the account after any wait, including on a renewed read.
-            if (leavingTeam && method == "GET") window.beforeLeaveRead(canWait = !inLeaveRecheck)
-            return signIn.token(refused) ?: throw noToken()
-        }
-        var token = accessToken()
+        val token = signIn.token() ?: throw noToken()
         var response = send(path, method, body, headers, token)
-        if (response.statusCode == 401 && (!leavingTeam || method == "GET")) {
-            token = accessToken(refused = token)
-            response = send(path, method, body, headers, token)
+        if (response.statusCode == 401) {
+            val renewed = signIn.token(refused = token) ?: throw noToken()
+            response = send(path, method, body, headers, renewed)
         }
-        val answer = try {
-            Json.parseToJsonElement(response.body.toString(Charsets.UTF_8)) as? JsonObject
-        } catch (_: IllegalArgumentException) {
-            null
-        }
-        if (response.statusCode in 200..299 && answer != null) {
-            return try {
-                read(answer)
-            } catch (_: NotTheServiceException) {
-                throw TeamCallException.Unreachable(response.statusCode)
-            }
-        }
+        val answer = response.answer()
+        if (response.statusCode in 200..299) return readAnswer(response, answer, read)
         val code = answer?.textOrNull("error")?.takeIf { ERROR_CODE.matches(it) }
         throw when {
             // Without a reason of its own, nor can one trouble tell from another, the server said nothing.
@@ -743,9 +806,23 @@ internal class TeamApi(
         }
     }
 
+    private fun AccountHttpResponse.answer(): JsonObject? = try {
+        Json.parseToJsonElement(body.toString(Charsets.UTF_8)) as? JsonObject
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+    private fun <T> readAnswer(response: AccountHttpResponse, answer: JsonObject?, read: (JsonObject) -> T): T = try {
+        read(answer ?: throw NotTheServiceException())
+    } catch (_: NotTheServiceException) {
+        throw TeamCallException.Unreachable(response.statusCode)
+    }
+
+    private val AccountHttpResponse.retryAfterHeader: String?
+        get() = headers.entries.firstOrNull { it.key.equals("Retry-After", ignoreCase = true) }?.value?.trim()
+
     private fun retryAfterMs(response: AccountHttpResponse, answer: JsonObject?): Long? {
-        val header = response.headers.entries.firstOrNull { it.key.equals("Retry-After", ignoreCase = true) }?.value
-        val seconds = header?.trim()?.toLongOrNull() ?: (answer?.get("retryAfter") as? JsonPrimitive)?.longOrNull
+        val seconds = response.retryAfterHeader?.toLongOrNull() ?: (answer?.get("retryAfter") as? JsonPrimitive)?.longOrNull
         return seconds?.takeIf { it in 0..MAX_RETRY_AFTER_S }?.times(1000)
     }
 

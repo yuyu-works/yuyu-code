@@ -37,6 +37,11 @@ object YuyuTeamStrings {
             "你在这里运行的任务会停止。电脑上的代码和未交付的改动都会保留，退出后可能无法再从应用里找到它们。",
         "These projects will be empty. Only a project recovery code or the company’s recovery key can reopen them." to
             "以下项目将不再有成员，只能用项目恢复码或公司的恢复密钥重新打开。",
+        "You’re not in any projects in this team." to "你未加入这个团队的任何项目。",
+        "Projects you’ll leave that will still have members" to "你退出后仍有成员的项目",
+        "Member" to "成员",
+        "%@ member" to "%@ 名成员",
+        "%@ members" to "%@ 名成员",
         "Leave and keep code" to "退出并保留代码",
         "You own this team. Transfer ownership to another member or dissolve the team first." to
             "你是团队所有者，请先把团队转让给其他成员或解散团队。",

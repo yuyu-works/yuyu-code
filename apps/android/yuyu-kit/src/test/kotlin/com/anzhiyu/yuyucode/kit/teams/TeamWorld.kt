@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.kit.teams
 import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
 import com.anzhiyu.yuyucode.kit.account.AccountHttpRequest
 import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
+import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.teamcrypto.CborArray
@@ -37,6 +38,7 @@ import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -73,7 +75,7 @@ internal class Gear(
 internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
     val instance: ByteArray = TeamSuite.hexDecode(UUID.randomUUID().toString().replace("-", ""))
     var now: Long = Instant.parse("2026-12-01T09:12:00Z").toEpochMilli()
-    var waitForLeave: suspend (Long) -> Unit = { now += it }
+    private val previews = mutableMapOf<String, Map<String, Set<String>>>()
     val teams = LinkedHashMap<String, WorldTeam>()
 
     /** Who a token stands for. */
@@ -145,7 +147,7 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
             read(person, path)
         } else {
             val body = request.body?.toString(Charsets.UTF_8)
-            body?.let(sent::add)
+            if (!path.endsWith("/leave/confirm")) body?.let(sent::add)
             write(person, request, path, body?.let { Json.parseToJsonElement(it).jsonObject })
         }
         if (losesAnswer(request.method, path)) throw IOException("The connection was lost")
@@ -162,21 +164,47 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
         val rest = parts.drop(1)
         val team = teams[parts[0]]?.takeIf { it.lets(person, method, rest) } ?: return refusal(404, "not_found")
         return when {
-            rest.lastOrNull() == "leave" -> {
+            rest == listOf("leave", "preview") -> {
                 check(method == "POST" && body != null && body.isEmpty())
-                val project = rest.projectId()
-                if (project == null) {
-                    check(rest.size == 1)
-                    team.people.remove(person.account)
-                    team.projects.values.forEach { it.people.remove(person.account) }
-                } else {
-                    check(rest.size == 3)
-                    team.projects.getValue(project).people.remove(person.account)
+                val projects = team.projects.values.filter { person.account in it.people }
+                fun leads(project: WorldProject, member: Person) =
+                    project.records.states.lastOrNull()?.members?.get(member.hex)?.role == 1
+                val lastLead = projects.any { project ->
+                    project.people.size > 1 && leads(project, person) &&
+                        project.people.values.none { it != person && leads(project, it) }
                 }
+                if (lastLead) return refusal(409, "last_lead")
+                val token = " scope/${UUID.randomUUID()}+== "
+                previews[token] = projects.associate { it.id to it.people.keys.toSet() }
+                answer {
+                    put("scopeToken", token)
+                    putJsonArray("projects") {
+                        for (project in projects) addJsonObject {
+                            put("id", project.id)
+                            put("code", "P${project.id.take(4)}")
+                            put("role", if (leads(project, person)) "lead" else "member")
+                            put("memberCount", project.people.size)
+                            put("willEmpty", project.people.size == 1)
+                        }
+                    }
+                }
+            }
+            rest == listOf("leave", "confirm") -> {
+                check(method == "POST" && body != null && body.keys == setOf("scopeToken"))
+                val reviewed = previews.remove(body.getValue("scopeToken").jsonPrimitive.content)
+                val current = team.projects.values.filter { person.account in it.people }.associate { it.id to it.people.keys }
+                if (current != reviewed) return refusal(409, "leave_scope_changed")
+                team.people.remove(person.account)
+                team.projects.values.forEach { it.people.remove(person.account) }
                 answer {
                     put("accountId", person.account)
-                    if (project == null) put("status", "removed")
+                    put("status", "removed")
                 }
+            }
+            rest.lastOrNull() == "leave" -> {
+                check(method == "POST" && body != null && body.isEmpty() && rest.size == 3)
+                team.projects.getValue(checkNotNull(rest.projectId())).people.remove(person.account)
+                answer { put("accountId", person.account) }
             }
             rest == listOf("security-alarms") -> {
                 alarms.add(body!!)
@@ -794,6 +822,7 @@ internal class WorldProject(world: TeamWorld, val id: String, private val team: 
 /** A sign-in that the world knows. */
 internal class WorldSignIn(private val world: TeamWorld, private val person: Person) : TeamSignIn {
     override var isSignedIn = true
+    override val session = YuyuAccount.Session(0)
     private var token = issue()
 
     private fun issue() = "token-${UUID.randomUUID()}".also { world.tokens[it] = person }
@@ -835,7 +864,7 @@ internal class WorldPhone(private val world: TeamWorld, val person: Person, val 
 
     private fun start() = TeamDirectory(
         account = person.account,
-        api = TeamApi(TeamWorld.ORIGIN, world, signIn, window = TeamRequestWindow({ world.now }, { world.waitForLeave(it) })),
+        api = TeamApi(TeamWorld.ORIGIN, world, signIn, window = TeamRequestWindow { world.now }),
         store = TeamStore(folder, secrets),
         server = TeamServerSource(known) { world.saysItIs() },
         model = "Pixel 9",
