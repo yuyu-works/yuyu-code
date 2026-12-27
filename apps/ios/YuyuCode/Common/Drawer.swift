@@ -25,6 +25,15 @@ extension EnvironmentValues {
   @Entry fileprivate var drawerStage = DrawerStageSize()
   /// The height a drawer can take at most, for a list in it that scrolls before the buttons leave.
   var drawerRoom: CGFloat { drawerStage.height }
+  @Entry var drawerHandleColor: Color?
+}
+
+private struct DrawerHandle: View {
+  @Environment(\.drawerHandleColor) private var color
+
+  var body: some View {
+    Capsule().fill(color ?? Palette.ink.opacity(0.22))
+  }
 }
 
 private struct DrawerStageSize: Equatable {
@@ -236,7 +245,7 @@ private struct DrawerBody: ViewModifier {
       .background(fill)
       .overlay(alignment: .top) {
         if !stage.card {
-          Capsule().fill(Palette.ink.opacity(0.22)).frame(width: 36, height: 5).padding(.top, 5)
+          DrawerHandle().frame(width: 36, height: 5).padding(.top, 5)
             .allowsHitTesting(false)
         }
       }

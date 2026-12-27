@@ -9,6 +9,7 @@ struct SharePicture: View {
   @State private var current: UIImage?
   @State private var previous: UIImage?
   @State private var visible = true
+  @State private var generation = 0
 
   private var name: String {
     scene.rawValue + (scheme == .dark && scene != .private ? "-dark" : "")
@@ -28,9 +29,19 @@ struct SharePicture: View {
     .clipped()
     .accessibilityHidden(true)
     .task(id: name) { await load(name) }
+    .onChange(of: current) {
+      guard !visible else { return }
+      let transition = generation
+      withAnimation(.easeInOut(duration: 0.45)) {
+        visible = true
+      } completion: {
+        if generation == transition { previous = nil }
+      }
+    }
   }
 
   private func load(_ name: String) async {
+    generation += 1
     previous = nil
     let next = await Task.detached(priority: .userInitiated) { () -> UIImage? in
       guard let path = Bundle.main.path(forResource: name, ofType: "heic"),
@@ -42,11 +53,5 @@ struct SharePicture: View {
     previous = still ? nil : current
     current = next
     visible = previous == nil
-    guard !visible else { return }
-    withAnimation(.easeInOut(duration: 0.45)) {
-      visible = true
-    } completion: {
-      if current === next { previous = nil }
-    }
   }
 }
