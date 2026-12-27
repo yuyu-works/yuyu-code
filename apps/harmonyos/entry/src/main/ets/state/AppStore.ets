@@ -8562,7 +8562,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
             before !== undefined && permissionToVerify(this.permissionForAnswer(sessionId, requestId), optionId) === before;
         };
         if (target === undefined || primary === undefined || before === undefined ||
-          await securityLock.verifySensitiveAction(prompt) !== 'success' || !verified(false)) {
+          await securityLock.verifySensitiveAction(prompt) !== 'success') {
+          return { status: 'failed', error: copy.verificationRequired, verificationFailed: true };
+        }
+        if (batchCurrent) await this.waitForPendingAsks(sessionId);
+        if (!verified(false)) {
           return { status: 'failed', error: copy.verificationRequired, verificationFailed: true };
         }
       }

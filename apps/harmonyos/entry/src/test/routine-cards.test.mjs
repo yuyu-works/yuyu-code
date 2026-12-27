@@ -750,3 +750,37 @@ test('a running task keeps its dots and duration together below the name', () =>
   assert.equal(all(side, 'Row').length, 0);
   assert.equal(all(side, 'Column').length, 1);
 });
+
+test('an approval finishing during a pending read waits and verifies the refreshed request before sending', async () => {
+  for (const result of ['same', 'account', 'connection', 'request', 'withdrawn']) {
+    const auth = Promise.withResolvers();
+    const read = Promise.withResolvers();
+    const { store, calls } = openApp(new Map(), {
+      securityLock: { verifySensitiveAction: () => auth.promise },
+      notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: true } }) },
+    });
+    store.hostOnline = () => true;
+    store.botWorkApprovalRouteFor = () => undefined;
+    let permission = request().entry.permission;
+    store.permissionForAnswer = () => permission;
+    const id = 'h1/s';
+    let valid = true;
+    const answer = store.resolveBatchPermission(id, 'permission', 'yes',
+      () => valid && !store.pendingAsksBySession[id]?.loading);
+    const pending = { loading: true };
+    store.pendingAsksBySession[id] = pending;
+    store.pendingAskReads.set(id, read.promise);
+    auth.resolve('success');
+    await tick();
+    assert.deepEqual(calls, []);
+    if (result === 'account') store.accountConnectionEpoch++;
+    if (result === 'connection') store.hostConnectionGeneration = () => 99;
+    if (result === 'request') permission = undefined;
+    if (result === 'withdrawn') valid = false;
+    pending.loading = false;
+    read.resolve();
+    if (result === 'withdrawn') await assert.rejects(answer, kit.AnswerNotShown);
+    else assert.equal((await answer).status, result === 'same' ? 'answered' : 'failed', result);
+    assert.deepEqual(calls.map(c => c.method), result === 'same' ? ['permissions.respond'] : []);
+  }
+});
