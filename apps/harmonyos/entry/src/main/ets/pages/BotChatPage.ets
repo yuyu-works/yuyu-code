@@ -147,8 +147,9 @@ export struct BotChatPage {
   });
   // Where an empty chat's draft is saved until its first message goes.
   private firstDraftId: string = '';
+  private firstDraftCurrent: () => boolean = (): boolean => false;
   private readonly firstTilesChanged: (recoveredText?: string) => void = (recoveredText?: string): void => {
-    if (this.firstBox === null) return;
+    if (this.firstBox === null || !this.firstDraftCurrent()) return;
     if (recoveredText !== undefined) this.firstDraft = recoveredText;
     this.firstTiles = this.firstBox.items.slice();
     this.syncFirstSend();
@@ -254,7 +255,8 @@ export struct BotChatPage {
   }
 
   private restoreFirstDraft(): void {
-    const id = firstMessageDraftId(this.hostId, this.botId, this.effectiveChatId());
+    this.firstDraftCurrent = this.store.firstSendGuard(this.hostId);
+    const id = this.store.firstDraftKey(firstMessageDraftId(this.hostId, this.botId, this.effectiveChatId()));
     this.firstDraftId = id;
     this.firstCaret = -1;
     const options = this.store.draftOptions(id);
@@ -293,6 +295,7 @@ export struct BotChatPage {
   }
 
   private setFirstDraft(text: string): void {
+    if (!this.firstDraftCurrent()) return;
     this.firstDraft = text;
     if (this.firstDraftId.length === 0) return;
     this.store.setDraft(this.firstDraftId, text);
@@ -305,7 +308,9 @@ export struct BotChatPage {
   }
 
   private keepFirstOptions(): void {
-    if (this.firstDraftId.length > 0) this.store.setDraftOptions(this.firstDraftId, this.firstOptions());
+    if (this.firstDraftId.length > 0 && this.firstDraftCurrent()) {
+      this.store.setDraftOptions(this.firstDraftId, this.firstOptions());
+    }
   }
 
   private switchToChat(nextChatId: string): void {
@@ -476,8 +481,9 @@ export struct BotChatPage {
   }
 
   onStoreChanged(): void {
-    // The chat in view is gone. As after a tap on another one, what was typed for it goes to no other.
-    if (this.shownChat.length > 0 && this.liveBot() !== undefined && this.chatInView() !== this.shownChat) {
+    // The same chat ID can refer to a different account after sign-in.
+    if (this.shownChat.length > 0 && (!this.firstDraftCurrent() ||
+      (this.liveBot() !== undefined && this.chatInView() !== this.shownChat))) {
       this.resetForChatSwitch();
     }
     this.syncFirstSend();
@@ -493,7 +499,7 @@ export struct BotChatPage {
 
   /** A chat owns its first draft. Only the default chat also owns the Bot's incoming shares. */
   private onChatShown(): void {
-    if (this.isSendingFirst() || this.firstUnsure || this.shownChat !== this.chatInView()) return;
+    if (!this.firstDraftCurrent() || this.isSendingFirst() || this.firstUnsure || this.shownChat !== this.chatInView()) return;
     const session = this.resolvedFullSessionId();
     if (!session) return;
     // Retry an unread draft while its watcher can still pick up an unanswered first send.
@@ -726,7 +732,8 @@ export struct BotChatPage {
 
   private async sendFirstMessage(text: string, sourceKey: string = 'send_first', reviewed: boolean = false): Promise<void> {
     const draftId = this.firstDraftId;
-    if (!draftId || !this.store.prepareDraftSend(draftId) ||
+    const current = this.firstDraftCurrent;
+    if (!draftId || !current() || !this.store.prepareDraftSend(draftId) ||
       this.shownChat !== this.chatInView() || this.rawSessionId().length > 0) return;
     const bot = this.liveBot();
     const trimmed = text.trim();
@@ -778,9 +785,11 @@ export struct BotChatPage {
     const res = await this.pendingActions.run(
       sourceKey,
       async (): Promise<void> => {
+        if (!current()) return;
         const reply = useMainRpc
           ? await this.store.sendBotMain(hostId, bot.id, trimmed, records, start)
           : await this.store.sendBotChat(hostId, bot.id, chatId, trimmed, records, start, [], item.send?.requestId);
+        if (!current()) return;
         this.store.firstSendAnswered(draftId, item);
         if (this.shownChat !== sentFrom) return;
         this.activeSessionId = reply.sessionId;
@@ -795,6 +804,7 @@ export struct BotChatPage {
         groupKey: 'send_first',
       },
     );
+    if (!current()) return;
     if (res.status === 'completed') {
       box?.releaseTiles(taken);
       if (this.shownChat === sentFrom) this.onChatShown();

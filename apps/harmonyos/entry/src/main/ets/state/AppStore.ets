@@ -784,7 +784,9 @@ import {
   readOfflineShares,
   writeOfflineShares,
 } from './OfflineShareStore';
-import { boxIsEmpty, boxIsUnedited, canHold, ComposerDrafts, sharedMessage, withRefs } from './ComposerDrafts';
+import {
+  boxIsEmpty, boxIsUnedited, canHold, ComposerDrafts, firstBotDelivery, isFirstBotSend, sharedMessage, withRefs,
+} from './ComposerDrafts';
 import type { DraftOptions, DraftShare, DraftStorage, HeldMessage, SessionDraft, SharedSessionSend } from './ComposerDrafts';
 import type { RoleEdit } from './RoleEditor';
 import { afterFailure, cannotCheck, confirmSend, mayHaveArrived, nextSend, SendOnce, sentMessage, withOtherOptions } from './PendingSend';
@@ -10381,11 +10383,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
    */
   keepUnanswered(id: string, item: HeldMessage, error: Error, text: string, box?: AttachmentDraft | null,
     tiles: DraftTile[] = []): boolean {
-    this.endSend(id, item);
     const pending = item.send === undefined ? undefined : afterFailure(item.send, error);
+    const first = isFirstBotSend(id, pending);
+    // Persist the transition from outgoing to pending together. Neither write may lose the request.
+    if (!first) this.endSend(id, item);
     if (pending === undefined) return false;
     const draft = this.loadDraft(id);
-    const first = id.startsWith(`${id.split('/')[0]}/bot-chat/`);
     if (boxIsEmpty(draft) || first) {
       // A first message has start options and cannot go in a session's outbox.
       // Keep its request even when the user has started writing the next message.
@@ -10394,7 +10397,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         text = `${text}\n\n${draft.text}`;
       }
       box?.putBack(tiles);
-      this.changeDraft(id, { text: text || draft.text, refs: item.refs ?? [], pending });
+      const outgoing = first ? draft.outgoing?.filter((sent: HeldMessage): boolean => sent.id !== item.id) : draft.outgoing;
+      this.changeDraft(id, { text: text || draft.text, refs: item.refs ?? [], pending, outgoing });
       void this.persistDraft(id);
       this.checkPendingSend(id);
       return true;
@@ -10418,18 +10422,31 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return answer['sent'] === true;
   }
 
-  /** Asks whether the message in a draft arrived, and empties the box once it did. */
+  firstDraftKey(id: string): string {
+    const account = accountSession.state;
+    const owner = account.status === 'signedIn' ? account.reading?.account.id : undefined;
+    return this.drafts.firstDraftKey(id, newSessionDraftKey(currentHostStorageScope(), owner));
+  }
+
+  /** A reconnect can still confirm the same request. A different account or pairing cannot. */
+  firstSendGuard(hostId: string): () => boolean {
+    const owner = this.attachmentOwner(hostId);
+    return (): boolean => this.attachmentOwner(hostId) === owner;
+  }
+
+  /** Asks whether the message in a draft arrived, retiring only what was sent. */
   checkPendingSend(id: string): void {
     const send = this.loadDraft(id).pending;
     if (send?.unsure !== true) return;
     const turn = (this.sendChecks.get(id) ?? 0) + 1;
     this.sendChecks.set(id, turn);
-    const pending = (): boolean => this.loadDraft(id).pending?.requestId === send.requestId;
-    const current = (): boolean => this.sendChecks.get(id) === turn && pending();
     const hostId = id.split('/')[0];
-    const accept = id.startsWith(`${hostId}/bot-chat/`) ? pending : current;
-    void confirmSend(send, (scope: string, requestId: string): Promise<boolean> => this.checkSend(hostId, scope, requestId),
-      current, undefined, accept)
+    const owner = isFirstBotSend(id, send) ? this.firstSendGuard(hostId) : undefined;
+    const pending = (): boolean => (!owner || owner()) && this.loadDraft(id).pending?.requestId === send.requestId;
+    const current = (): boolean => this.sendChecks.get(id) === turn && pending();
+    const accept = owner ? pending : current;
+    void confirmSend(send, (scope: string, requestId: string): Promise<boolean> =>
+      this.checkSend(hostId, scope, requestId, owner), current, undefined, accept)
       .then((arrived: boolean): void => { if (arrived && accept()) this.sendArrived(id); });
   }
 
@@ -10441,35 +10458,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (item.send && draft.pending?.requestId === item.send.requestId) this.sendArrived(id);
   }
 
-  /** The timeout put the first text and files before the follow-up. Only retire a matching prefix. */
-  private firstFollowUp(draft: SessionDraft): PendingBotDraft | undefined {
-    const later = draft.pending?.firstFollowUp ?? '';
-    if (!later) return undefined;
-    const split = draft.text.lastIndexOf('\n\n' + later);
-    if (split < 0) return undefined;
-    const original = draft.text.slice(0, split);
-    const files = draft.attachments ?? [];
-    for (let n = files.length; n >= 0; n--) {
-      if (sentMessage(original, files.slice(0, n), draft.refs) === draft.pending?.message) {
-        return { text: draft.text.slice(split + 2), attachments: files.slice(n) };
-      }
-    }
-    return undefined;
-  }
-
   /** What was written since is another message, and stays. */
   private sendArrived(id: string): void {
     const draft = this.loadDraft(id);
-    const later = this.firstFollowUp(draft);
-    if (later) {
+    const delivered = firstBotDelivery(id, draft);
+    if (delivered) {
       const box = this.attachmentDrafts.get(id);
-      const count = (draft.attachments?.length ?? 0) - later.attachments.length;
-      if (box && count > 0) {
+      const sent = (tile: DraftTile): boolean => delivered.fileIds.includes(tile.record?.id ?? tile.expired?.id ?? '');
+      if (box && box.items.some(sent)) {
         const tiles = box.take();
-        box.releaseTiles(tiles.slice(0, count));
-        box.putBack(tiles.slice(count));
+        box.releaseTiles(tiles.filter(sent));
+        box.putBack(tiles.filter((tile: DraftTile): boolean => !sent(tile)));
       }
-      this.changeDraft(id, { text: later.text, attachments: later.attachments, refs: [], options: undefined, pending: undefined });
+      const attachments = draft.attachments?.filter((file: AttachmentRecord): boolean => !delivered.fileIds.includes(file.id));
+      this.changeDraft(id, { text: delivered.remainingText, attachments, pending: undefined });
     } else if (boxIsUnedited(draft)) {
       this.attachmentDrafts.get(id)?.take();
       this.changeDraft(id, { text: '', attachments: [], refs: [], options: undefined, pending: undefined });

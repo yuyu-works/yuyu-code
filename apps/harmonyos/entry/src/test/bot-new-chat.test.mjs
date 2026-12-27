@@ -334,9 +334,10 @@ test('first Bot receipt: typing during the timeout cannot bypass confirmation', 
 });
 
 // Stop before the button times out, while the saved first send still lives in outgoing.
-async function restartDuringFirstSend(t, sessionReady, failFirstRead = false) {
+async function restartDuringFirstSend(t, sessionReady, failFirstRead = false, followUp = 'Two') {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const phone = await onPage([EMPTY_MAIN]);
+  const accountSession = { sessionGeneration: 1, state: { status: 'signedIn', reading: { account: { id: 'a' } } } };
+  const phone = await onPage([EMPTY_MAIN], undefined, {}, { accountSession });
   await phone.newChat();
   const key = firstMessageDraftId('h1', 'bot-busy', 'blank');
   const file = id => ({ id, name: id + '.txt', type: 'text/plain' });
@@ -344,16 +345,15 @@ async function restartDuringFirstSend(t, sessionReady, failFirstRead = false) {
   phone.type('One');
   if (sessionReady) phone.page.firstBox.addRecord(file('sent'));
   await phone.send();
-  phone.type('Two');
+  if (followUp) phone.type(followUp);
   if (sessionReady) phone.page.firstBox.addRecord(file('later'));
   phone.page.aboutToDisappear();
   await settled();
   const [sent] = phone.asked.filter(call => call.method === 'bots.sendChat');
   const saved = phone.disk.get(key);
   assert.equal(saved.outgoing[0].send.requestId, sent.params.requestId);
-  assert.equal(saved.text, 'Two');
+  assert.equal(saved.text, followUp);
 
-  const accountSession = { sessionGeneration: 1, state: { status: 'signedIn', reading: { account: { id: 'a' } } } };
   const checks = [];
   const receipt = Promise.withResolvers();
   const back = await onPage([EMPTY_MAIN, sessionReady ? SENT : BLANK], (store, disk) => {
@@ -402,6 +402,68 @@ test('first Bot receipt: restart with a follow-up still requires confirmation af
   assert.equal(back.page.firstUnsure, true);
   back.store.flushDraft(back.key);
   assert.equal(back.disk.get(back.key).pending.requestId, back.requestId);
+});
+
+test('first Bot receipt: clearing and retyping after restart still needs the original confirmation', async t => {
+  const back = await restartDuringFirstSend(t, false);
+  back.type('');
+  back.store.flushDraft(back.key);
+  const cleared = back.disk.get(back.key);
+  back.type('One');
+  await back.send();
+  assert.deepEqual(back.sends(), []);
+  assert.equal(cleared.text, '');
+  assert.equal(cleared.pending.requestId, back.requestId);
+  assert.equal(back.alerts.length, 1);
+  back.alerts[0].primaryButton.action();
+  await back.send();
+  back.alerts[1].secondaryButton.action();
+  await settled();
+  assert.deepEqual(back.sends().map(call => call.params.requestId), [back.requestId]);
+});
+
+test('first Bot receipt: an account switch invalidates the outstanding check and retry', async t => {
+  const back = await restartDuringFirstSend(t, false);
+  back.type('One');
+  await back.send();
+  assert.equal(back.alerts.length, 1);
+  back.accountSession.sessionGeneration++;
+  back.accountSession.state.reading = { account: { id: 'b' } };
+  back.alerts[0].secondaryButton.action();
+  back.receipt.resolve(true);
+  await settled();
+  assert.deepEqual(back.sends(), []);
+  assert.equal(back.store.draftIsUnsure(back.key), true);
+  assert.equal(back.view().typed, 'One');
+  await back.send();
+  assert.equal(back.alerts.length, 1);
+  assert.deepEqual(back.sends(), []);
+  back.page.onStoreChanged();
+  assert.equal(back.view().typed, '');
+  assert.equal(back.page.firstUnsure, false);
+  back.page.aboutToDisappear();
+  await settled();
+  const other = await onPage([EMPTY_MAIN, BLANK], (store, disk) => {
+    disk.set(back.key, structuredClone(back.disk.get(back.key)));
+    store.checkSend = async () => { back.checks.push('other'); return false; };
+  }, {}, { accountSession: back.accountSession });
+  other.show('blank');
+  await settled();
+  assert.equal(other.view().typed, '');
+  assert.equal(other.page.firstUnsure, false);
+  assert.equal(back.checks.includes('other'), false);
+  assert.equal(other.disk.get(back.key).pending.requestId, back.requestId);
+});
+
+test('first Bot receipt: restart with only a later file retires the delivered text and file', async t => {
+  const back = await restartDuringFirstSend(t, true, false, '');
+  back.receipt.resolve(true);
+  await settled();
+  const saved = back.disk.get('h1/sess-blank');
+  assert.equal(saved.text, '');
+  assert.deepEqual(saved.attachments, [back.file('later')]);
+  assert.equal(back.disk.has(back.key), false);
+  assert.deepEqual(back.sends(), []);
 });
 
 test('first Bot receipt: restart with a follow-up keeps later edits when the open prompt goes stale', async t => {
@@ -490,6 +552,15 @@ async function confirmFollowUp(phone, check, receipt, reply, expected) {
   phone.page.syncSessionAndVisibility();
   await settled();
 }
+
+test('first Bot receipt: editing the whole follow-up before a late reply keeps only the replacement', async t => {
+  const { phone, key, check } = await timedOutFollowUp(t, 'blank');
+  phone.type('One\n\nThree');
+  const reply = { sessionId: 'sess-blank', bot: botAt(6000, [EMPTY_MAIN, SENT]) };
+  await confirmFollowUp(phone, check, 'late reply', reply, 'Three');
+  assert.equal(phone.disk.get('h1/sess-blank').text, 'Three');
+  assert.equal(phone.disk.has(key), false);
+});
 
 for (const chatId of ['blank', 'main']) {
   for (const receipt of ['late reply', 'positive check']) {
