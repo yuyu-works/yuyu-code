@@ -28,7 +28,9 @@ import {
   type BotChat,
   type BotRequest,
 } from '@shared/bots'
+import { isNonLimitTurnError, parseAgentQuotaError } from '@shared/plan-limits'
 import { hostWords } from '@renderer/lib/host-words'
+import { i18n } from '@renderer/lib/i18n'
 
 /** How far back the done list reaches. */
 export const BOT_DONE_DAYS = 7
@@ -201,10 +203,56 @@ export function botNotDoneBuckets(
     .slice(0, maxBuckets)
 }
 
+// The dock's usageLimit bucket includes temporary throttling. Only explicit provider
+// refusals from out-of-credit and plan-limits warrant a more specific reason here.
+const BALANCE_REFUSAL =
+  /^(?:insufficient[ _]balance|(?:your )?(?:ai )?credits? balance is too low|credit_balance_too_low)\b/i
+const QUOTA_CODE = /^(?:insufficient_(?:user_)?quota|key_quota_exhausted|usage_limit)$/i
+
+function providerRefusal(reply: string): string | null {
+  if (!reply.startsWith('{')) return reply
+  try {
+    const body = JSON.parse(reply) as Record<string, unknown>
+    const error = body.error ?? body
+    if (typeof error !== 'object' || !error) return null
+    const { code, type, message } = error as Record<string, unknown>
+    const kind = code ?? type
+    const reason = !kind || kind === 'invalid_request_error' ? message : kind
+    return typeof reason === 'string' ? reason : null
+  } catch {
+    return null
+  }
+}
+
+export function botQuotaReason(error: string | null): string | null {
+  const text = error?.trim()
+  if (!text) return null
+  const reply = text.replace(/^(?:API Error:\s*)?(?:HTTP\s+)?(?:400|402|403|429)[:\s]+/i, '')
+  const refusal = providerRefusal(reply)
+  if (!refusal || AUTH_RE.test(reply)) return null
+  // A 429 can wrap insufficient_quota. Otherwise keep the status and any short retry hint.
+  const quotaCode = QUOTA_CODE.test(refusal)
+  if (isNonLimitTurnError(quotaCode ? reply : text)) return null
+  if (BALANCE_REFUSAL.test(refusal)) {
+    return i18n.t('settings:providers.errors.insufficientBalanceTitle')
+  }
+  if (refusal === 'out_of_credit') {
+    return i18n.t('session:sessionReport.failureReason.out_of_credit')
+  }
+  if (quotaCode || parseAgentQuotaError(refusal, Date.now())) {
+    return i18n.t('session:sessionReport.failureReason.usage_limit')
+  }
+  return null
+}
+
 /** Collapses a request's error into a single compact line suitable for list rows. */
 export function botErrorOneLine(
-  request: Pick<BotRequest, 'error' | 'errorCode' | 'errorParams'>,
+  request: Pick<BotRequest, 'status' | 'error' | 'errorCode' | 'errorParams'>,
 ): string | null {
+  if (request.status === 'failed' && !request.errorCode) {
+    const reason = botQuotaReason(request.error)
+    if (reason) return reason
+  }
   const error = hostWords(request.error, request.errorCode, request.errorParams)
   return error?.replace(/\s+/g, ' ').trim() || null
 }
