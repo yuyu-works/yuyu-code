@@ -422,6 +422,7 @@ export interface LiveSessionError {
   params?: unknown;
   /** Why the Marketplace refused, where the host passes that on: its `data.code`. */
   marketCode?: string;
+  sharingUnchanged?: boolean;
   serverMessage?: string;
   requestId?: number;
   method?: string;
@@ -485,7 +486,9 @@ function resultFailure(method: string, result: unknown): LiveSessionError | unde
   const answer = optionalObject(result);
   const reason = text(answer?.failed);
   if (reason.length === 0) return undefined;
-  return { code: 'sharing_failed', message: text(answer?.message) || 'Host request failed', reason, method };
+  const refusal: LiveSessionError = { code: 'sharing_failed', message: text(answer?.message) || 'Host request failed', reason, method };
+  if (answer?.unchanged === true) refusal.sharingUnchanged = true;
+  return refusal;
 }
 
 function publishedMarks(status: unknown): PublishedArtifactMark[] {
@@ -2547,6 +2550,7 @@ export class LiveSessions {
   private clockThrough: number = 0;
   private clockOffset: number = 0;
   private nextId: number = 1;
+  private sharingThrough: number = 0;
   private settingsThrough: number = 0;
   private notificationsThrough: number = 0;
   private pending: Map<number, PendingRequest> = new Map();
@@ -4923,6 +4927,15 @@ export class LiveSessions {
         }
         if (pending.readAhead !== true && readsThread(request)) resyncSessionId = sessionId;
         const update = this.response(pending, raw.result);
+        if (update.sharingStatus !== undefined) {
+          // A later event must win in the viewer cache as well as in the drawer.
+          if (id <= this.sharingThrough) {
+            update.sharingStatus = undefined;
+            update.publishedMarks = undefined;
+          } else {
+            this.sharingThrough = id;
+          }
+        }
         if (pending.clockGeneration !== undefined) {
           this.takeHostClock(pending, optionalNumber(object(raw.result).hostNow));
         }
@@ -4940,6 +4953,8 @@ export class LiveSessions {
       }
       const event = raw.type === 'event' ? object(raw.event) : raw;
       if (event.type === 'sharing.changed') {
+        if (!Array.isArray(optionalObject(event.status)?.published)) return { hostEvent: wireEvent(event) };
+        this.sharingThrough = this.nextId - 1;
         return {
           publishedMarks: publishedMarks(event.status),
           sharingStatus: parseSharingStatus(event.status),
@@ -5475,8 +5490,11 @@ export class LiveSessions {
       return snapshot !== undefined ? { hostLoad: snapshot } : {};
     }
     if (request.method === 'sharing.setAuto' || request.method === 'sharing.refresh' ||
-      request.method === 'sharing.remove' || request.method === 'sharing.unpublish') {
+      request.method === 'sharing.remove' || request.method === 'sharing.unpublish' ||
+      request.method === 'sharing.publish' || request.method === 'sharing.update' ||
+      request.method === 'sharing.setAccess' || request.method === 'sharing.newCode') {
       const statusObj = optionalObject(result)?.status ?? result;
+      if (!Array.isArray(optionalObject(statusObj)?.published)) throw new Error('Missing sharing status');
       return {
         publishedMarks: publishedMarks(statusObj),
         sharingStatus: parseSharingStatus(statusObj),

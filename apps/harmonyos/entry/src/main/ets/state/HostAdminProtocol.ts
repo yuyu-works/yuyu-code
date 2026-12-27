@@ -56,6 +56,7 @@ import type {
   ReportRange,
   ShareAccess,
   SharingAutoBlocked,
+  UnansweredArtifact,
   SharingStatus,
   SharingTarget,
   SubmittedReport,
@@ -806,6 +807,7 @@ function parsePublishedArtifact(raw: unknown): PublishedArtifact | undefined {
   const rawTarget = str(o.target);
   const target: SharingTarget = rawTarget === 'cloudflare' ? 'cloudflare' : rawTarget === 'kettu' || rawTarget.length === 0 ? 'kettu' : 'other';
   const rawAccess = str(o.access);
+  const uncertain = optStr(o.unconfirmed);
   const access: ShareAccess = rawAccess === 'private' ? 'private' : rawAccess === 'code' ? 'code' : 'public';
   return {
     id,
@@ -816,7 +818,9 @@ function parsePublishedArtifact(raw: unknown): PublishedArtifact | undefined {
     otherAccount: bool(o.otherAccount, false),
     accountEmail: optStr(o.accountEmail),
     access,
-    code: optStr(o.code),
+    takenDown: optBool(o.takenDown),
+    unconfirmed: uncertain === 'private' || uncertain === 'code' || uncertain === 'public' ? uncertain : undefined,
+    code: uncertain === undefined && o.takenDown !== true ? optStr(o.code) : undefined,
     codeLocked: bool(o.codeLocked, false),
   };
 }
@@ -837,6 +841,15 @@ export function parseSharingStatus(raw: unknown): SharingStatus {
     }
   }
 
+  const unanswered: UnansweredArtifact[] = [];
+  if (Array.isArray(o.unanswered)) {
+    for (let i = 0; i < o.unanswered.length; i++) {
+      const entry = obj(o.unanswered[i]);
+      const id = optStr(entry?.id);
+      if (id !== undefined) unanswered.push({ id, unmatched: optBool(entry?.unmatched) });
+    }
+  }
+
   const blocked: SharingAutoBlocked[] = [];
   if (autoObj !== undefined && Array.isArray(autoObj.blocked)) {
     const rawBlocked = autoObj.blocked as unknown[];
@@ -849,7 +862,10 @@ export function parseSharingStatus(raw: unknown): SharingStatus {
   }
 
   return {
+    unanswered: unanswered.length > 0 ? unanswered : undefined,
     kettu: {
+      offered: optBool(kObj.offered),
+      unreached: optBool(kObj.unreached),
       accountEmail: optStr(accObj?.email),
       storage: storObj !== undefined ? { used: num(storObj.used, 0), limit: num(storObj.limit, 0) } : undefined,
     },

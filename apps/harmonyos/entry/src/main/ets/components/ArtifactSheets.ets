@@ -1,9 +1,7 @@
-// Artifacts Collaboration Sheets matching Kettu for iOS ArtifactSheets.swift & ShareSheet.swift:
+// Artifacts Collaboration Sheets matching Kettu for iOS ArtifactSheets.swift:
 // - ArtifactCommentsSheet (open/resolved threads, replies, resolve/reopen, add comment, Send-to-Agent footer)
 // - ArtifactVersionsSheet (version history list, preview older version, Restore version)
-// - ArtifactShareSheet (Kettu/Cloudflare publish, access level cards, access code, update, unpublish)
 
-import { pasteboard } from '@kit.BasicServicesKit';
 import {
   buildArtifactCommentsPrompt,
   rankArtifactCommentSendTargets,
@@ -15,22 +13,16 @@ import type {
   ArtifactCommentThreadFull,
   ArtifactSummary,
   ArtifactVersionSummary,
-  PublishedArtifact,
   SessionSummary,
-  SharingStatus,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { HostCallError } from '../state/HostSessions';
-import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { artifactCopy } from '../theme/ArtifactStrings';
-import { sharingErrorWords } from '../yuyu/YuyuServerCopy';
-import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
-import { askLinkConfirmation } from './LinkConfirmationSheet';
 import { TurnDots } from './TurnDots';
 
 // MARK: - 1. Comments & Replies Sheet
@@ -468,203 +460,6 @@ export struct ArtifactVersionsSheet {
               .textAlign(TextAlign.Center).width('100%');
           }
         }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 18 });
-      }
-    }
-    .width('100%').height('100%').backgroundColor(this.palette.card);
-  }
-}
-
-// MARK: - 3. Share Sheet (Kettu / Cloudflare Publish, Access Level, Code, Update, Unpublish)
-
-@Component
-export struct ArtifactShareSheet {
-  @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
-  @ObjectLink store: AppStore;
-  @Prop art: ArtifactSummary;
-  @Prop headVersion: number = 1;
-  @Prop palette: ThemePalette;
-  @Prop language: AppLanguage = 'en';
-  @State private loading: boolean = true;
-  @State private status: SharingStatus | null = null;
-  @State private target: 'kettu' | 'cloudflare' = 'kettu';
-  @State private access: 'private' | 'code' | 'public' = 'code';
-  @State private busy: boolean = false;
-  @State private errorText: string = '';
-  onClose: () => void = () => {};
-
-  aboutToAppear(): void {
-    void this.reload();
-  }
-
-  private copy() {
-    return artifactCopy(this.language);
-  }
-
-  private publishedEntry(): PublishedArtifact | undefined {
-    return this.status?.published.find((p: PublishedArtifact): boolean => p.id === this.art.id);
-  }
-
-  async reload(): Promise<void> {
-    this.loading = true;
-    this.errorText = '';
-    try {
-      this.status = await this.store.fetchSharingStatus(this.art.hostId);
-      const existing = this.publishedEntry();
-      if (existing !== undefined) {
-        this.access = existing.access;
-        if (existing.target === 'cloudflare') this.target = 'cloudflare';
-      }
-    } catch (err) {
-      this.errorText = sharingErrorWords(err, this.language, undefined, this.art.hostName);
-    } finally {
-      this.loading = false;
-    }
-  }
-
-  private async runAction(task: () => Promise<void>): Promise<void> {
-    if (this.busy) return;
-    this.busy = true;
-    this.errorText = '';
-    try {
-      await task();
-      await this.reload();
-    } catch (err) {
-      this.errorText = sharingErrorWords(err, this.language, undefined, this.art.hostName);
-    } finally {
-      this.busy = false;
-    }
-  }
-
-  private copyShareLink(pub: PublishedArtifact): void {
-    const text = pub.access === 'code' && pub.code !== undefined
-      ? `${pub.url}\n${this.copy().accessCode}: ${pub.code}`
-      : pub.url;
-    const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
-    void pasteboard.getSystemPasteboard().setData(data);
-    this.store.showToast(this.language === 'zh-CN' ? '已复制分享链接' : 'Link copied');
-  }
-
-  build() {
-    Column({ space: 0 }) {
-      Row({ space: 10 }) {
-        Text(this.copy().share).fontSize(17).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
-        Row() { YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 }); }
-          .width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
-          .justifyContent(FlexAlign.Center).onClick((): void => this.onClose());
-      }.width('100%').padding({ left: 18, right: 14, top: 16, bottom: 12 });
-
-      Divider().color(this.palette.lineSubtle);
-
-      if (this.loading) {
-        Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20 }); }
-          .layoutWeight(1).width('100%').justifyContent(FlexAlign.Center);
-      } else {
-        Scroll() {
-          Column({ space: 14 }) {
-            if (this.errorText.length > 0) {
-              Text(this.errorText).fontSize(13).fontColor(this.palette.danger).width('100%');
-            }
-
-            if (!this.instanceState.policy.allowPublicSharing) {
-              Text(yuyuInstanceCopy(this.language).managedSharingOff)
-                .fontSize(13).lineHeight(19).fontColor(this.palette.ink2).width('100%');
-            }
-
-            if (this.publishedEntry() !== undefined) {
-              Column({ space: 12 }) {
-                Text(this.publishedEntry()!.url)
-                  .fontSize(13).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.control)
-                  .padding(12).width('100%').borderRadius(12).backgroundColor(this.palette.subtle);
-
-                Row({ space: 10 }) {
-                  Button(this.copy().copyLink)
-                    .height(38).layoutWeight(1).fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
-                    .onClick((): void => this.copyShareLink(this.publishedEntry()!));
-                  Button(this.copy().openInBrowser)
-                    .height(38).layoutWeight(1).fontColor(this.palette.ink).backgroundColor(this.palette.subtle).borderRadius(12)
-                    .onClick((): void => { askLinkConfirmation(this.publishedEntry()!.url); });
-                }.width('100%');
-
-                if (this.publishedEntry()!.code !== undefined) {
-                  Row({ space: 10 }) {
-                    Text(`${this.copy().accessCode}: ${this.publishedEntry()!.code}`)
-                      .fontSize(14).fontFamily(MONO_FONT_FAMILY).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
-                    Button(this.copy().newCode)
-                      .height(30).fontSize(12).fontColor(this.palette.control).backgroundColor(this.palette.controlTint).borderRadius(10)
-                      .enabled(!this.busy)
-                      .onClick((): void => {
-                        void this.runAction(async (): Promise<void> => {
-                          await this.store.sharingNewCode(this.art.hostId, this.art.id);
-                        });
-                      });
-                  }.width('100%').padding(12).borderRadius(12).backgroundColor(this.palette.subtle);
-                }
-
-                if (this.instanceState.policy.allowPublicSharing && this.publishedEntry()!.target !== 'cloudflare') {
-                  Row({ space: 8 }) {
-                    ForEach(['private', 'code', 'public'], (mode: string) => {
-                      Text(mode === 'private' ? this.copy().accessPrivate : mode === 'code' ? this.copy().accessCode : this.copy().accessPublic)
-                        .fontSize(12.5).fontWeight(FontWeight.Medium)
-                        .fontColor(this.publishedEntry()!.access === mode ? this.palette.onFill : this.palette.ink2)
-                        .padding({ left: 10, right: 10, top: 7, bottom: 7 }).borderRadius(10)
-                        .backgroundColor(this.publishedEntry()!.access === mode ? this.palette.control : this.palette.subtle)
-                        .layoutWeight(1).textAlign(TextAlign.Center)
-                        .onClick((): void => {
-                          void this.runAction(async (): Promise<void> => {
-                            await this.store.sharingSetAccess(this.art.hostId, this.art.id, mode as 'private' | 'code' | 'public');
-                          });
-                        });
-                    }, (m: string): string => m);
-                  }.width('100%');
-                }
-
-                if (this.instanceState.policy.allowPublicSharing && this.publishedEntry()!.version < this.headVersion) {
-                  Button(`${this.copy().updatePublished} (v${this.headVersion})`)
-                    .height(40).width('100%').fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
-                    .enabled(!this.busy)
-                    .onClick((): void => {
-                      void this.runAction(async (): Promise<void> => {
-                        await this.store.sharingUpdateVersion(this.art.hostId, this.art.id, this.headVersion);
-                      });
-                    });
-                }
-
-                Button(this.copy().unpublish)
-                  .height(40).width('100%').fontColor(this.palette.danger).backgroundColor(this.palette.dangerTint).borderRadius(12)
-                  .enabled(!this.busy)
-                  .onClick((): void => {
-                    void this.runAction(async (): Promise<void> => {
-                      await this.store.unpublishArtifact(this.art.hostId, this.art.id);
-                    });
-                  });
-              }.width('100%');
-            } else if (this.instanceState.policy.allowPublicSharing) {
-              Column({ space: 12 }) {
-                Row({ space: 8 }) {
-                  ForEach(['private', 'code', 'public'], (mode: string) => {
-                    Text(mode === 'private' ? this.copy().accessPrivate : mode === 'code' ? this.copy().accessCode : this.copy().accessPublic)
-                      .fontSize(12.5).fontWeight(FontWeight.Medium)
-                      .fontColor(this.access === mode ? this.palette.onFill : this.palette.ink2)
-                      .padding({ left: 10, right: 10, top: 7, bottom: 7 }).borderRadius(10)
-                      .backgroundColor(this.access === mode ? this.palette.control : this.palette.subtle)
-                      .layoutWeight(1).textAlign(TextAlign.Center)
-                      .onClick((): void => { this.access = mode as 'private' | 'code' | 'public'; });
-                  }, (m: string): string => m);
-                }.width('100%');
-
-                Button(this.copy().publish)
-                  .height(42).width('100%').fontSize(15).fontWeight(600)
-                  .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
-                  .enabled(!this.busy)
-                  .onClick((): void => {
-                    void this.runAction(async (): Promise<void> => {
-                      await this.store.sharingPublishArtifact(this.art.hostId, this.art.id, this.headVersion, this.target, this.access);
-                    });
-                  });
-              }.width('100%');
-            }
-          }.padding(16);
-        }.align(Alignment.Top).layoutWeight(1).width('100%');
       }
     }
     .width('100%').height('100%').backgroundColor(this.palette.card);

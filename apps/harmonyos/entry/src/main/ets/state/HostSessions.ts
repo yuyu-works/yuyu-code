@@ -70,16 +70,18 @@ export class HostCallError extends Error {
   readonly reason: string | undefined;
   /** What the host wrote, for code that looks for something in it. */
   readonly hostText: string;
+  readonly sharingUnchanged?: boolean;
   /** The message its reason names, for an error that is kept and told later. */
   readonly words: HostMessage | undefined;
 
-  constructor(code: string, message: string, reason?: string, params?: unknown, marketCode?: string) {
+  constructor(code: string, message: string, reason?: string, params?: unknown, marketCode?: string, sharingUnchanged?: boolean) {
     const words = hostMessage(reason, params) ??
       (marketCode === undefined ? undefined : hostMessage(`market.code.${marketCode}`));
     super(wordedText(words, message, shownLanguage()));
     this.code = code;
     this.reason = reason;
     this.hostText = message;
+    this.sharingUnchanged = sharingUnchanged;
     this.words = words;
   }
 
@@ -364,7 +366,7 @@ export class HostSessions {
           ));
         } else {
           const error = update.error;
-          call.reject(new HostCallError(error.code, error.message, error.reason, error.params, error.marketCode));
+          call.reject(new HostCallError(error.code, error.message, error.reason, error.params, error.marketCode, error.sharingUnchanged));
         }
       } else call.resolve(update);
       if (id === this.probeId) {

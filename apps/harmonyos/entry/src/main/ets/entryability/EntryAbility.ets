@@ -100,6 +100,7 @@ export interface DemoLaunchConfig {
   theme?: string;
   onboarding?: string;
   route?: string;
+  shareExample?: string;
   themeId?: string;
 }
 
@@ -548,6 +549,7 @@ export default class EntryAbility extends UIAbility {
       lang: typeof params['kettu_demo_lang'] === 'string' ? (params['kettu_demo_lang'] as string) : undefined,
       theme: typeof params['kettu_demo_theme'] === 'string' ? (params['kettu_demo_theme'] as string) : undefined,
       onboarding: typeof params['kettu_demo_onboarding'] === 'string' ? (params['kettu_demo_onboarding'] as string) : undefined,
+      shareExample: typeof params['kettu_demo_share'] === 'string' ? (params['kettu_demo_share'] as string) : undefined,
       route: typeof params['kettu_demo_route'] === 'string' ? (params['kettu_demo_route'] as string) : undefined,
       themeId: typeof params['kettu_demo_theme_id'] === 'string' ? (params['kettu_demo_theme_id'] as string) : undefined,
     };

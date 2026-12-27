@@ -16639,6 +16639,26 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   // Sharing & Cloudflare
+  async hostPublishes(hostId: string): Promise<boolean> {
+    const client = this.requireHostClient(hostId);
+    return (await client.call(client.wire.hostInfo())).publishes === true;
+  }
+
+  async shareVisitors(hostId: string, id: string): Promise<number | undefined> {
+    const client = this.requireHostClient(hostId);
+    const res = await client.call(client.wire.shareVisitors(id));
+    return res.shareVisitors ?? undefined;
+  }
+
+  async changeSharedPage(hostId: string, method: string, params: Object,
+    current: () => boolean): Promise<SharingStatus | undefined> {
+    const client = this.requireHostClient(hostId);
+    const owner = this.hostWriteGuard(hostId);
+    const res = await client.call(client.wire.request(method, params), undefined,
+      (): boolean => owner() && current(), 'noReplay');
+    return res.sharingStatus;
+  }
+
   async refreshHostSharing(hostId: string): Promise<SharingStatus | undefined> {
     const client = this.requireHostClient(hostId);
     const res = await client.call(client.wire.refreshSharing());

@@ -321,7 +321,7 @@ test('H-03, H-04, H-05, H-07, H-08, H-24: pages and components avoid hardcoded E
   const artSheets = readEts('components/ArtifactSheets.ets');
   assert.ok(!artSheets.includes('`Version ${v.version}`'));
   assert.match(artSheets, /yuyuUiCopy\(this\.language\)\.versionNumber/);
-  assert.match(artSheets, /sharingErrorWords\(/);
+  assert.match(readEts('yuyu/share/SharePageText.ts'), /sharingErrorWords\(/);
 
   const sharingPage = readEts('pages/HostSharingSettingsPage.ets');
   assert.ok(!sharingPage.includes('err instanceof Error ? err.message'));
