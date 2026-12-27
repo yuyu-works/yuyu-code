@@ -23,6 +23,9 @@ struct RoutineQuickAnswer {
     guard suggestions == 0, requests.count == 1, let ask = requests.first,
       case .permission(let tool) = ask, tool.toolKind == .execute || tool.toolKind == .fetch,
       ask.isWholeInHeadline(folder: folder), let permission = tool.permission, !permission.requestId.isEmpty,
+      // A form the phone cannot draw can fall back to an ordinary permission.
+      permission.elicitation == nil, permission.questions == nil, permission.plan == nil,
+      tool.elicitation == nil, tool.question == nil, tool.planVersion == nil,
       let once = permission.options.first(where: { $0.kind == .allowOnce }),
       !once.choosesFullAccess, once.id != kettuAllowBotMcpOptionId, !once.id.lowercased().contains("session"),
       once.id != "allow_permissions_turn", !once.id.lowercased().contains("always"),
