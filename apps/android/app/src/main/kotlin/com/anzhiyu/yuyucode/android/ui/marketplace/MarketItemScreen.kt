@@ -31,7 +31,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
@@ -40,7 +39,6 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,7 +54,6 @@ import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonObject
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -89,7 +86,6 @@ import com.anzhiyu.yuyucode.kit.client.discardPlugin
 import com.anzhiyu.yuyucode.kit.client.editMarketServers
 import com.anzhiyu.yuyucode.kit.client.inspectPlugin
 import com.anzhiyu.yuyucode.kit.client.marketCatalog
-import com.anzhiyu.yuyucode.kit.client.marketConnect
 import com.anzhiyu.yuyucode.kit.client.marketSkills
 import com.anzhiyu.yuyucode.kit.client.marketplace
 import com.anzhiyu.yuyucode.kit.client.plugins
@@ -109,7 +105,7 @@ import com.anzhiyu.yuyucode.kit.model.ConnectStart
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.YuyuThemeMode
 import com.anzhiyu.yuyucode.kit.model.MarketAgents
-import com.anzhiyu.yuyucode.kit.model.MarketConnectionChange
+import com.anzhiyu.yuyucode.kit.model.MarketConnection
 import com.anzhiyu.yuyucode.kit.model.MarketServer
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
 import com.anzhiyu.yuyucode.kit.model.MarketThemeSummary
@@ -146,6 +142,14 @@ internal sealed interface McpInstallFlowStage {
         val isExpired: Boolean = false,
     ) : McpInstallFlowStage
 
+    /** Device flows start as soon as the sheet owns the request and its event subscription. */
+    data class StartDevice(
+        override val serverId: String,
+        override val title: String,
+        val domain: String,
+        val agentSummary: String,
+    ) : McpInstallFlowStage
+
     data class WaitingBrowser(
         override val serverId: String,
         override val title: String,
@@ -173,6 +177,23 @@ internal sealed interface McpInstallFlowStage {
         val agentSummary: String,
         val tryPrompt: String,
     ) : McpInstallFlowStage
+}
+
+internal fun mcpReconnectStage(
+    server: MarketServer,
+    agentNames: Map<String, String>,
+    connection: MarketConnection?,
+): McpInstallFlowStage {
+    val title = server.title.ifBlank { server.name }
+    val domain = extractOAuthDisplayDomain(serverUrl = server.spec.url, fallback = title)
+    val summary = formatAgentScopeSummary(server.agents, agentNames)
+    return if (server.spec.oauthFlow == "browser") {
+        McpInstallFlowStage.ConfirmSignIn(
+            server.id, title, domain, summary, isExpired = connection is MarketConnection.NeedsReconnect,
+        )
+    } else {
+        McpInstallFlowStage.StartDevice(server.id, title, domain, summary)
+    }
 }
 
 /**
@@ -2038,6 +2059,7 @@ internal fun MarketMcpInstallFlowSheet(
     onSettingsUpdated: (MarketSettings) -> Unit,
     onDismiss: () -> Unit,
     onTryInNewSession: (String) -> Unit,
+    installedDeviceReconnect: Boolean = false,
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
@@ -2055,7 +2077,7 @@ internal fun MarketMcpInstallFlowSheet(
     val routes = hostUi.marketRoutes
     var busy by remember(activeHost, routes, stage.serverId) { mutableStateOf(false) }
     var error by remember(activeHost, routes, stage.serverId) { mutableStateOf<String?>(null) }
-    var failedLogin by remember(activeHost, routes, stage.serverId) { mutableStateOf(false) }
+    var loginResult by remember(activeHost, routes, stage.serverId) { mutableStateOf<McpLoginResult?>(null) }
     var showHostSheet by remember { mutableStateOf(false) }
     var confirmUrl by remember { mutableStateOf<String?>(null) }
 
@@ -2070,11 +2092,17 @@ internal fun MarketMcpInstallFlowSheet(
 
     val agentSummary = when (stage) {
         is McpInstallFlowStage.ConfirmSignIn -> stage.agentSummary
+        is McpInstallFlowStage.StartDevice -> stage.agentSummary
         is McpInstallFlowStage.WaitingBrowser -> stage.agentSummary
         else -> agentListSummary
     }
 
     fun ready(account: String?) {
+        if (installedDeviceReconnect && stage !is McpInstallFlowStage.WaitingBrowser) {
+            app.showToast(YuyuStrings.tf("%@ connected", stage.title))
+            onDismiss()
+            return
+        }
         onStageChange(
             McpInstallFlowStage.Ready(
                 serverId = stage.serverId,
@@ -2086,61 +2114,31 @@ internal fun MarketMcpInstallFlowSheet(
         )
     }
 
-    val finishLogin by rememberUpdatedState<(McpLoginResult) -> Unit> { result ->
+    val logins = rememberMcpLoginReceipts(activeHost, routes, stage.serverId) { result ->
         if (activeHost.state.value.marketRoutes === routes) {
             confirmUrl = null
             busy = false
-            failedLogin = result !is McpLoginResult.Connected
+            loginResult = result
             when (result) {
                 is McpLoginResult.Connected -> ready(result.account)
                 is McpLoginResult.Failed -> error = result.message?.takeIf { it.isNotBlank() }
                     ?: YuyuStrings.t("The sign-in did not finish.")
+                McpLoginResult.Unconfirmed -> Unit
                 McpLoginResult.TimedOut -> error = YuyuStrings.t("It timed out before the sign-in finished.")
             }
         }
     }
-    val logins = remember(activeHost, routes, stage.serverId) {
-        McpLoginReceipts(activeHost.id, stage.serverId, scope, activeHost::cancelMarketConnect) { finishLogin(it) }
-    }
-    DisposableEffect(logins) {
-        onDispose { logins.cancel() }
-    }
-
-    // Subscribe before market.connect and keep the same collector across the start reply.
-    LaunchedEffect(logins) {
-        activeHost.channel.events.collect { raw ->
-            val obj = raw.payload as? JsonObject ?: return@collect
-            MarketConnectionChange.fromEvent(obj)?.let { logins.receive(activeHost.id, it) }
-        }
-    }
     val waitingLoginId = waitingLoginIdFor(stage)
-    val owner = remember(stage) { logins }
-    if (waitingLoginId != null && owner !== logins) {
-        LaunchedEffect(logins) { onDismiss() }
-        return
-    }
-    DisposableEffect(logins, waitingLoginId) {
-        if (waitingLoginId != null && logins.attach(waitingLoginId)) {
-            error = null
-            failedLogin = false
-        }
-        onDispose {
-            if (waitingLoginId != null && logins.waiting(waitingLoginId) != null) logins.cancel()
-        }
-    }
-
-    fun owns(attempt: McpLoginReceipts.Attempt): Boolean =
-        attempt.isCurrent && activeHost.state.value.marketRoutes === routes
 
     fun submit(fallback: String, action: suspend (McpLoginReceipts.Attempt) -> Unit) {
         val attempt = logins.begin()
         busy = true
         error = null
-        failedLogin = false
+        loginResult = null
         scope.launch {
-            if (!owns(attempt)) return@launch
+            if (!attempt.isCurrent) return@launch
             runCatchingActive { action(attempt) }.onFailure {
-                if (!owns(attempt)) return@onFailure
+                if (!attempt.isCurrent) return@onFailure
                 logins.cancel()
                 error = it.message ?: fallback
                 busy = false
@@ -2149,9 +2147,7 @@ internal fun MarketMcpInstallFlowSheet(
     }
 
     suspend fun connect(attempt: McpLoginReceipts.Attempt, domain: String) {
-        if (!owns(attempt)) return
-        val start = activeHost.client.marketConnect(stage.serverId, openOnHost = true)
-        if (!attempt.bind(start.loginId) || activeHost.state.value.marketRoutes !== routes) return
+        val start = attempt.start(activeHost.client) ?: return
         val install = stage as? McpInstallFlowStage.Configure
         when (start) {
             is ConnectStart.Browser -> onStageChange(
@@ -2172,10 +2168,23 @@ internal fun MarketMcpInstallFlowSheet(
                 ),
             )
             is ConnectStart.Device -> onStageChange(
-                McpInstallFlowStage.WaitingDevice(stage.serverId, stage.title, start, domain),
+                McpInstallFlowStage.WaitingDevice(
+                    stage.serverId,
+                    stage.title,
+                    start,
+                    domain = if (stage is McpInstallFlowStage.StartDevice) {
+                        extractOAuthDisplayDomain(authUrl = start.verificationUri, fallback = domain)
+                    } else domain,
+                ),
             )
             // Even an open server publishes a separate, cancellable completion.
             is ConnectStart.Open -> Unit
+        }
+    }
+
+    if (stage is McpInstallFlowStage.StartDevice) {
+        LaunchedEffect(logins) {
+            submit(YuyuStrings.t("Could not start sign-in")) { connect(it, stage.domain) }
         }
     }
 
@@ -2187,8 +2196,12 @@ internal fun MarketMcpInstallFlowSheet(
     ModalBottomSheet(
         onDismissRequest = ::cancelWaitingAndClose,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.desk,
+        containerColor = if (installedDeviceReconnect) colors.card else colors.desk,
     ) {
+        if (installedDeviceReconnect && stage is McpInstallFlowStage.WaitingDevice && loginResult == null) {
+            InstalledDeviceCode(app, stage) { confirmUrl = stage.device.verificationUri }
+            return@ModalBottomSheet
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2197,14 +2210,33 @@ internal fun MarketMcpInstallFlowSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (waitingLoginId != null && failedLogin) {
+            val unconfirmed = loginResult == McpLoginResult.Unconfirmed
+            val failed = loginResult is McpLoginResult.Failed || loginResult == McpLoginResult.TimedOut
+            if (unconfirmed || (waitingLoginId != null && failed)) {
                 MarketSheetHeader(title = stage.title, onClose = ::cancelWaitingAndClose)
                 Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    MarketBanner(text = error.orEmpty(), tone = "danger")
+                    if (unconfirmed) {
+                        MarketBanner(
+                            text = YuyuStrings.tf("%@ %@", YuyuStrings.t("Sign-in"), YuyuStrings.t("not confirmed")),
+                            tone = "warn",
+                        )
+                    } else {
+                        MarketBanner(text = error.orEmpty(), tone = "danger")
+                    }
                 }
                 return@Column
             }
             when (stage) {
+                is McpInstallFlowStage.StartDevice -> {
+                    MarketSheetHeader(title = stage.title, onClose = ::cancelWaitingAndClose)
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        if (error == null) {
+                            MarketInlineLoading(YuyuStrings.t("Waiting for authorization…"))
+                        } else {
+                            MarketBanner(text = error.orEmpty(), tone = "danger")
+                        }
+                    }
+                }
                 is McpInstallFlowStage.Configure -> {
                     MarketSheetHeader(
                         title = YuyuStrings.tf("Install %@", stage.title),
@@ -2426,7 +2458,7 @@ internal fun MarketMcpInstallFlowSheet(
                                             keyInputs.mapValues { it.value.trim().ifBlank { null } },
                                         )
                                     }
-                                    if (!owns(attempt)) return@submit
+                                    if (!attempt.isCurrent) return@submit
                                     val added = MarketServer(
                                         id = stage.serverId,
                                         name = MarketServer.nameFor(stage.serverId, currentServers),
@@ -2440,7 +2472,7 @@ internal fun MarketMcpInstallFlowSheet(
                                         put = listOf(added),
                                         kept = currentServers,
                                     )
-                                    if (!owns(attempt)) return@submit
+                                    if (!attempt.isCurrent) return@submit
                                     onSettingsUpdated(updated)
 
                                     if (stage.spec.oauthFlow != null) {

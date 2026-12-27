@@ -77,7 +77,6 @@ import com.anzhiyu.yuyucode.kit.client.communityInstalled
 import com.anzhiyu.yuyucode.kit.client.disconnectServer
 import com.anzhiyu.yuyucode.kit.client.editMarketServers
 import com.anzhiyu.yuyucode.kit.client.marketCatalog
-import com.anzhiyu.yuyucode.kit.client.marketConnect
 import com.anzhiyu.yuyucode.kit.client.marketConnections
 import com.anzhiyu.yuyucode.kit.client.marketHeldKeys
 import com.anzhiyu.yuyucode.kit.client.marketKeys
@@ -95,7 +94,6 @@ import com.anzhiyu.yuyucode.kit.client.mcpToolChanges
 import com.anzhiyu.yuyucode.kit.client.mcpToolDiff
 import com.anzhiyu.yuyucode.kit.client.stopMcp
 import com.anzhiyu.yuyucode.kit.model.CommunityIds
-import com.anzhiyu.yuyucode.kit.model.ConnectStart
 import com.anzhiyu.yuyucode.kit.model.MarketAgents
 import com.anzhiyu.yuyucode.kit.model.MarketConnection
 import com.anzhiyu.yuyucode.kit.model.MarketConnectionChange
@@ -172,7 +170,7 @@ fun McpServerDetailScreen(
     var terminalAction by remember { mutableStateOf<TerminalSheetAction?>(null) }
     var confirmRemove by remember { mutableStateOf(false) }
     var confirmUrl by remember { mutableStateOf<String?>(null) }
-    var reconnectStage by remember { mutableStateOf<McpInstallFlowStage?>(null) }
+    var reconnectStage by remember(host, hostUi.marketRoutes, serverId) { mutableStateOf<McpInstallFlowStage?>(null) }
     var availableUpdateVersion by remember(host.id, serverId) { mutableStateOf<String?>(null) }
 
     val server = remember(settings.mcp, serverId) { settings.mcp.firstOrNull { it.id == serverId } }
@@ -252,62 +250,7 @@ fun McpServerDetailScreen(
     }
 
     fun startSignIn(srv: MarketServer) {
-        val title = srv.title.ifBlank { srv.name }
-        val agentsText = formatAgentScopeSummary(srv.agents, agentNames)
-        val domain = extractOAuthDisplayDomain(serverUrl = srv.spec.url, fallback = title)
-        // 浏览器 OAuth 需在主机端拉起浏览器，先弹出确认页（主按钮为“在 <电脑> 上继续”）再触发 market.connect
-        if (srv.spec.oauthFlow == "browser") {
-            reconnectStage = McpInstallFlowStage.ConfirmSignIn(
-                serverId = srv.id,
-                title = title,
-                domain = domain,
-                agentSummary = agentsText,
-                isExpired = connection is MarketConnection.NeedsReconnect,
-            )
-            return
-        }
-        scope.launch {
-            busy = true
-            error = null
-            runCatching {
-                val res = host.client.marketConnect(srv.id, openOnHost = true)
-                when (res) {
-                    is ConnectStart.Browser -> {
-                        reconnectStage = McpInstallFlowStage.WaitingBrowser(
-                            serverId = srv.id,
-                            title = title,
-                            loginId = res.loginId,
-                            authUrl = res.url,
-                            domain = extractOAuthDisplayDomain(
-                                authUrl = res.url,
-                                serverUrl = srv.spec.url,
-                                fallback = title,
-                            ),
-                            agentSummary = agentsText,
-                            openedOnHost = res.openedOnHost,
-                            isInstallFlow = false,
-                        )
-                    }
-                    is ConnectStart.Device -> {
-                        reconnectStage = McpInstallFlowStage.WaitingDevice(
-                            serverId = srv.id,
-                            title = title,
-                            device = res,
-                            domain = extractOAuthDisplayDomain(
-                                authUrl = res.verificationUri,
-                                serverUrl = srv.spec.url,
-                                fallback = title,
-                            ),
-                        )
-                    }
-                    is ConnectStart.Open -> {
-                        reloadDetail()
-                        app.showToast(YuyuStrings.tf("%@ connected", title))
-                    }
-                }
-            }.onFailure { error = it.message ?: YuyuStrings.t("Could not sign in") }
-            busy = false
-        }
+        reconnectStage = mcpReconnectStage(srv, agentNames, connection)
     }
 
     Column(

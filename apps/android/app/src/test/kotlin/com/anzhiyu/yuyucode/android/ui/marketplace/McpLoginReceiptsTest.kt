@@ -1,9 +1,10 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 
+import com.anzhiyu.yuyucode.kit.model.ConnectStart
 import com.anzhiyu.yuyucode.kit.model.MarketConnection
 import com.anzhiyu.yuyucode.kit.model.MarketConnectionChange
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -18,11 +19,12 @@ class McpLoginReceiptsTest {
     private val results = mutableListOf<McpLoginResult>()
     private val cancelled = mutableListOf<String>()
 
-    private fun TestScope.receipts() = McpLoginReceipts(
+    private fun CoroutineScope.receipts(ownsRoute: () -> Boolean = { true }) = McpLoginReceipts(
         hostId = "computer",
         serverId = "service",
         scope = this,
         cancelLogin = { cancelled += it },
+        ownsRoute = ownsRoute,
         onResult = { results += it },
     )
 
@@ -32,6 +34,101 @@ class McpLoginReceiptsTest {
         error: String? = null,
     ) = MarketConnectionChange("service", connection, id, error)
 
+    private fun device(id: String) = ConnectStart.Device(id, "EXAMPLE", "https://example.invalid", 0.0)
+
+    @Test
+    fun `legacy cancellation returning the saved connection cannot confirm either sign-in flow`() = runTest {
+        for (start in listOf(ConnectStart.Browser("browser", "https://example.invalid"), device("device"))) {
+            val logins = receipts()
+            val saved = MarketConnection.Connected("saved")
+            logins.begin().start({ saved }) {
+                logins.receive("computer", change(start.loginId, saved))
+                start
+            }
+            logins.receive("computer", change(start.loginId, MarketConnection.Connected("late")))
+            logins.cancel()
+        }
+        assertEquals(listOf(McpLoginResult.Unconfirmed, McpLoginResult.Unconfirmed), results)
+        assertTrue(cancelled.isEmpty())
+    }
+
+    @Test
+    fun `unlabelled accounts and an unavailable baseline do not prove a new connection`() = runTest {
+        val logins = receipts()
+        logins.begin().start({ MarketConnection.Connected() }) { device("one") }
+        logins.receive("computer", change("one", MarketConnection.Connected()))
+        logins.begin().start({ error("no snapshot") }) { device("two") }
+        logins.receive("computer", change("two"))
+        assertEquals(listOf(McpLoginResult.Unconfirmed, McpLoginResult.Unconfirmed), results)
+    }
+
+    @Test
+    fun `only a matching receipt with a new connection or changed account confirms success`() = runTest {
+        val logins = receipts()
+        logins.begin().start({ MarketConnection.Disconnected }) { ConnectStart.Open("open") }
+        logins.receive("computer", change("open", MarketConnection.Connected()))
+        logins.begin().start({ MarketConnection.NeedsReconnect("expired") }) { device("renew") }
+        logins.receive("computer", change("renew"))
+        logins.begin().start({ MarketConnection.Connected("saved") }) { device("switch") }
+        logins.receive("computer", change("switch", MarketConnection.Connected("other")))
+        assertEquals(
+            listOf(McpLoginResult.Connected(null), McpLoginResult.Connected("saved"), McpLoginResult.Connected("other")),
+            results,
+        )
+        assertTrue(cancelled.isEmpty())
+    }
+
+    @Test
+    fun `installed device sign-in ignores old cancellations and snapshots but accepts its own host error`() = runTest {
+        val logins = receipts()
+        val saved = MarketConnection.Connected("saved")
+        val attempt = logins.begin()
+        val cancelledLogin = MarketConnection.Error("cancelled")
+        assertEquals(device("new"), attempt.start({ saved }) {
+            logins.receive("computer", change("old", cancelledLogin, "cancelled"))
+            device("new")
+        })
+        logins.receive("computer", change("old", cancelledLogin, "cancelled"))
+        logins.receive("computer", change(null, saved))
+        advanceTimeBy(2_501)
+        assertTrue(attempt.isWaiting)
+        assertTrue(results.isEmpty())
+        logins.receive("computer", change("new", cancelledLogin, "cancelled"))
+        logins.cancel()
+        assertEquals(listOf(McpLoginResult.Failed("cancelled")), results)
+        assertTrue(cancelled.isEmpty())
+    }
+
+    @Test
+    fun `disconnect during preflight start or wait cannot finish on the replacement route`() = runTest {
+        var route = 1
+        val old = receipts { route == 1 }
+        old.begin().start({
+            route++
+            MarketConnection.Disconnected
+        }) {
+            error("must not send on a different route")
+        }
+        val second = receipts { route == 2 }
+        second.begin().start({ MarketConnection.Disconnected }) {
+            route++
+            device("dropped")
+        }
+        second.receive("computer", change("dropped"))
+        second.cancel()
+        val waiting = receipts { route == 3 }
+        waiting.begin().start({ MarketConnection.Disconnected }) { device("waiting") }
+        route++
+        waiting.receive("computer", change("waiting"))
+        waiting.cancel()
+        val live = receipts { route == 4 }
+        live.begin().start({ MarketConnection.Disconnected }) { device("live") }
+        live.receive("computer", change("dropped", MarketConnection.Error("cancelled"), "cancelled"))
+        live.receive("computer", change("live"))
+        assertEquals(listOf("dropped", "waiting"), cancelled)
+        assertEquals(listOf(McpLoginResult.Connected("saved")), results)
+    }
+
     @Test
     fun `early cancellation beats a saved connection and other early replies`() = runTest {
         val logins = receipts()
@@ -40,7 +137,7 @@ class McpLoginReceiptsTest {
         logins.receive("computer", change("other"))
         logins.receive("computer", change("one"))
         assertTrue(results.isEmpty())
-        assertFalse(attempt.bind("one"))
+        assertFalse(attempt.bind("one", MarketConnection.Connected("saved")))
         logins.receive("computer", change("one"))
         logins.cancel()
         advanceUntilIdle()
@@ -54,7 +151,7 @@ class McpLoginReceiptsTest {
         val attempt = logins.begin()
         logins.receive("other", change("one", error = "wrong computer"))
         logins.receive("computer", change("one", error = "wrong service").copy(serverId = "other"))
-        assertTrue(attempt.bind("one"))
+        assertTrue(attempt.bind("one", MarketConnection.Disconnected))
         logins.receive("computer", change(null))
         logins.receive("other", change("one"))
         logins.receive("computer", change("one").copy(serverId = "other"))
@@ -75,8 +172,8 @@ class McpLoginReceiptsTest {
         val second = logins.begin()
         logins.receive("computer", change("second", MarketConnection.Connected("new")))
         logins.receive("computer", change("first", error = "cancelled"))
-        assertFalse(first.bind("first"))
-        assertFalse(second.bind("second"))
+        assertFalse(first.bind("first", MarketConnection.Disconnected))
+        assertFalse(second.bind("second", MarketConnection.Disconnected))
         logins.cancel()
         assertEquals(listOf("first"), cancelled)
         assertEquals(listOf(McpLoginResult.Connected("new")), results)
@@ -87,8 +184,8 @@ class McpLoginReceiptsTest {
         val logins = receipts()
         val old = logins.begin()
         val current = logins.begin()
-        assertTrue(current.bind("new"))
-        assertFalse(old.bind("old"))
+        assertTrue(current.bind("new", MarketConnection.Disconnected))
+        assertFalse(old.bind("old", MarketConnection.Disconnected))
         logins.receive("computer", change("old", MarketConnection.Error("cancelled")))
         assertTrue(current.isWaiting)
         logins.receive("computer", change("new", MarketConnection.Connected()))
@@ -99,7 +196,7 @@ class McpLoginReceiptsTest {
     @Test
     fun `a matching disconnected receipt ends the wait even without an error message`() = runTest {
         val logins = receipts()
-        logins.attach("pending")
+        logins.begin().bind("pending", MarketConnection.Disconnected)
         logins.receive("computer", change("pending", MarketConnection.Disconnected))
         logins.receive("computer", change("pending"))
         advanceUntilIdle()
@@ -111,15 +208,14 @@ class McpLoginReceiptsTest {
     fun `replacing a wait drops its timer and ignores its delayed cancellation`() = runTest {
         val logins = receipts()
         val first = logins.begin()
-        assertTrue(first.bind("first"))
+        assertTrue(first.bind("first", MarketConnection.Disconnected))
         advanceTimeBy(60_000)
-        logins.attach("second")
+        logins.begin().bind("second", MarketConnection.Disconnected)
         logins.receive("computer", change("first", MarketConnection.Error("cancelled")))
         advanceTimeBy(240_001)
         assertTrue(results.isEmpty())
         assertFalse(first.isWaiting)
         logins.receive("computer", change("second", MarketConnection.Error("denied")))
-        logins.attach("second")
         logins.cancel()
         assertEquals(listOf("first"), cancelled)
         assertEquals(listOf(McpLoginResult.Failed("denied")), results)
@@ -128,7 +224,7 @@ class McpLoginReceiptsTest {
     @Test
     fun `saved snapshots cannot complete a login without its receipt`() = runTest {
         val logins = receipts()
-        logins.attach("pending")
+        logins.begin().bind("pending", MarketConnection.Disconnected)
         repeat(3) {
             advanceTimeBy(2_500)
             logins.receive("computer", change(null))
@@ -148,8 +244,8 @@ class McpLoginReceiptsTest {
         val old = logins.begin()
         logins.receive("computer", change("old"))
         logins.cancel()
-        assertFalse(old.bind("old"))
-        logins.attach("next")
+        assertFalse(old.bind("old", MarketConnection.Disconnected))
+        logins.begin().bind("next", MarketConnection.Disconnected)
         logins.cancel()
         logins.cancel()
         advanceUntilIdle()
