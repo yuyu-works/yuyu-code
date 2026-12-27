@@ -166,6 +166,32 @@ private class ListClock(val now: Long, val zone: ZoneId, val zh: Boolean, use24:
     }
 }
 
+internal class RoutineCardLists {
+    val snapshots = mutableStateMapOf<String, HostRoutinesSnapshot>()
+    private val hasReceipt = mutableStateMapOf<String, Boolean>()
+
+    fun rows(hostId: String, cached: List<Routine>): List<Routine> {
+        val snapshot = snapshots[hostId] ?: return cached
+        if (!snapshot.loaded) return cached
+        // An empty list after deleting the last routine is authoritative, even if
+        // the next refresh fails before the removal reaches the shared cache.
+        if (snapshot.error != null && snapshot.list.routines.isEmpty() && hasReceipt[hostId] != true) return cached
+        return snapshot.list.routines
+    }
+
+    fun applyReceipt(hostId: String, cached: List<Routine>, routineId: String, updated: Routine?) {
+        val snapshot = snapshots[hostId] ?: HostRoutinesSnapshot()
+        val current = rows(hostId, cached)
+        val next = when {
+            updated == null -> current.filterNot { it.id == routineId }
+            current.none { it.id == routineId } -> listOf(updated) + current
+            else -> current.map { if (it.id == routineId) updated else it }
+        }
+        hasReceipt[hostId] = true
+        snapshots[hostId] = snapshot.copy(list = snapshot.list.copy(routines = next), loaded = true)
+    }
+}
+
 private data class Computer(
     val host: HostModel,
     val state: HostUiState,
@@ -268,7 +294,7 @@ internal fun RoutineCardList(
     val hosts = remember(allHosts, hostIdFilter) {
         allHosts.filter { hostIdFilter == null || it.id == hostIdFilter }
     }
-    val snapshots = remember(hosts) { mutableStateMapOf<String, HostRoutinesSnapshot>() }
+    val lists = remember(hosts) { RoutineCardLists() }
     val requests by app.requests.state.collectSliceAsState {
         RequestStore.Snapshot(asksByKey = it.asksByKey, routinesByHost = it.routinesByHost, barHeightDp = it.barHeightDp)
     }
@@ -277,18 +303,13 @@ internal fun RoutineCardList(
         hostIdOf = HostModel::id,
         stateFlowOf = HostModel::state,
         fetchRoutines = { it.client.routines() },
-        snapshots = snapshots,
+        snapshots = lists.snapshots,
         fallbackErrorMessage = { tr(zh, "Failed to load routines", "加载定时任务失败") },
     )
     val loadHost by rememberUpdatedState(loading.loadHost)
     val computers = loading.targetHostStates.map { (host, state) ->
-        val snapshot = snapshots[host.id]
-        val cached = requests.routinesByHost[host.id].orEmpty()
-        val rows = when {
-            snapshot == null || !snapshot.loaded -> cached
-            snapshot.error != null && snapshot.list.routines.isEmpty() -> cached
-            else -> snapshot.list.routines
-        }
+        val snapshot = lists.snapshots[host.id]
+        val rows = lists.rows(host.id, requests.routinesByHost[host.id].orEmpty())
         Computer(host, state, snapshot, LazyListKeyUtils.deduplicateByKey(rows) { it.id })
     }
     hosts.forEach { host ->
@@ -362,11 +383,13 @@ internal fun RoutineCardList(
                         host.client.runNow(routine.id)
                         app.showToast(tr(zh, "Started “${routine.name}”", "已启动「${routine.name}」"))
                     }
-                    ListAction.TOGGLE -> host.client.updateRoutine(
-                        routine.id, listOf(RoutineChange.Enabled(!routine.enabled)),
-                    )
+                    ListAction.TOGGLE -> {
+                        val updated = host.client.updateRoutine(routine.id, listOf(RoutineChange.Enabled(!routine.enabled)))
+                        lists.applyReceipt(host.id, entry.computer.routines, routine.id, updated)
+                    }
                     ListAction.DELETE -> {
                         host.client.deleteRoutine(routine.id)
+                        lists.applyReceipt(host.id, entry.computer.routines, routine.id, updated = null)
                         app.showToast(tr(zh, "Routine deleted", "已删除定时任务"))
                     }
                 }

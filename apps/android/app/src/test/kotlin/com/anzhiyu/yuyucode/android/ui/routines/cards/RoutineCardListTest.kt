@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.routines
 
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.RoutineDraft
+import com.anzhiyu.yuyucode.kit.model.RoutineList
 import com.anzhiyu.yuyucode.kit.model.RoutineListHost
 import com.anzhiyu.yuyucode.kit.model.RoutineRun
 import com.anzhiyu.yuyucode.kit.model.RoutineTrigger
@@ -18,6 +19,35 @@ class RoutineCardListTest {
         id = "r", name = "Daily", prompt = "Check", agentId = "codex",
         trigger = RoutineTrigger(schedule = Schedule.STANDARD),
     )
+
+    @Test
+    fun toggleReceiptUpdatesTheCurrentListBeforeARefreshCanFail() {
+        val lists = RoutineCardLists()
+        val cached = listOf(routine)
+        val other = routine.copy(id = "other")
+        lists.snapshots["a"] = HostRoutinesSnapshot(RoutineList(cached + other), loaded = true)
+        val updated = routine.copy(enabled = false, state = Routine.State.Off, nextRunAt = null)
+        lists.applyReceipt("a", cached, routine.id, updated)
+        val expected = listOf(updated, other)
+        assertEquals(expected, lists.rows("a", cached))
+        lists.snapshots["a"] = lists.snapshots.getValue("a").copy(error = "offline")
+        assertEquals(expected, lists.rows("a", cached))
+        assertEquals(cached, lists.rows("b", cached))
+    }
+
+    @Test
+    fun deletingTheLastCachedRoutineSurvivesAFailedRefresh() {
+        val lists = RoutineCardLists()
+        val cached = listOf(routine)
+        lists.snapshots["a"] = HostRoutinesSnapshot(loaded = true, error = "timeout")
+        assertEquals(cached, lists.rows("a", cached))
+        lists.applyReceipt("a", cached, routine.id, updated = null)
+        assertEquals(emptyList<Routine>(), lists.rows("a", cached))
+        lists.snapshots["a"] = lists.snapshots.getValue("a").copy(error = "offline")
+        assertEquals(emptyList<Routine>(), lists.rows("a", cached))
+        lists.snapshots["a"] = HostRoutinesSnapshot(RoutineList(cached), loaded = true)
+        assertEquals(cached, lists.rows("a", cached))
+    }
 
     @Test
     fun draftAndTargetComputerReachTheFormOnlyOnce() {
