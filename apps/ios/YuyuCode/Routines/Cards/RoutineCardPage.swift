@@ -10,6 +10,9 @@ struct RoutineCardPage: View {
   @State private var settings = false
   @State private var scrolled = false
   @State private var renaming = false
+  @State private var nameEdit = RoutineTextEdit("")
+  @State private var savingName = false
+  @State private var retryRename = false
   @State private var deleting: (host: HostModel, routine: Routine)?
   @State private var artifacts: [String: [ArtifactSummary]] = [:]
   @State private var visit = RoutineResultVisit()
@@ -93,9 +96,14 @@ struct RoutineCardPage: View {
     .deleteRoutineAlert($deleting, store: store) { dismiss() }
     .routineFailure(store)
     .textAlert(
-      "Rename the routine", isPresented: $renaming, text: routine?.name ?? "", placeholder: "Name", confirm: "Rename"
-    ) { name in
-      if live { store.update(host, routineId, [.name(name)]) }
+      "Rename the routine", isPresented: $renaming, text: nameEdit.text, placeholder: "Name", confirm: "Rename",
+      action: rename
+    )
+    .onChange(of: store.actionError) {
+      if retryRename, store.actionError == nil {
+        retryRename = false
+        renaming = live
+      }
     }
     .transaction { if reduceMotion { $0.disablesAnimations = true } }
   }
@@ -125,11 +133,52 @@ struct RoutineCardPage: View {
 
   private func menu(_ routine: Routine) -> [PopItem] {
     [
-      .row(String(localized: "Rename…"), icon: .edit, disabled: !live) { renaming = true },
+      .row(String(localized: "Rename…"), icon: .edit, disabled: !live || savingName) {
+        nameEdit = names.edit ?? RoutineTextEdit(routine.name)
+        renaming = true
+      },
       .row(String(localized: "Duplicate"), icon: .copy, disabled: !live) { store.duplicate(host, routine) },
       .line,
       .row(String(localized: "Delete…"), icon: .trash, danger: true, disabled: !live) { deleting = (host, routine) },
     ]
+  }
+
+  private var names: RoutineTextStorage {
+    RoutineTextStorage(app.draftStore, host: host.id, routine: routineId, field: .name)
+  }
+
+  private func rename(_ name: String) {
+    let storage = names
+    nameEdit.text = name
+    storage.keep(nameEdit)
+    guard live else {
+      store.actionError = String(localized: "\(host.displayName) is offline.")
+      return
+    }
+    savingName = true
+    RoutinesStore.cardWrites.enqueue(host: host.id, routine: routineId) {
+      defer { savingName = false }
+      do {
+        guard let saved = try await store.readForEdit(host, routineId) else {
+          store.actionError = String(localized: "The routine was modified. Please confirm again.", table: "Yuyu")
+          return
+        }
+        switch nameEdit.decision(saved: saved.name) {
+        case .unchanged: break
+        case .confirm:
+          nameEdit.original = saved.name
+          storage.keep(nameEdit)
+          retryRename = true
+          store.actionError = String(localized: "The routine was modified. Please confirm again.", table: "Yuyu")
+          return
+        case .save:
+          store.put(host.id, try await host.client.updateRoutine(routineId, [.name(name)]))
+        }
+        storage.clear(nameEdit)
+      } catch {
+        store.actionError = live ? host.words(for: error) : String(localized: "\(host.displayName) is offline.")
+      }
+    }
   }
 
   private var tabs: some View {

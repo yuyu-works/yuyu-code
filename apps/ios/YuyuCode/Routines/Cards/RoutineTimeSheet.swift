@@ -40,6 +40,9 @@ struct RoutineTimeSheet: View {
   let store: RoutinesStore
   let host: HostModel
   let routine: Routine
+  @State private var original: Schedule
+  @State private var saving = false
+  @State private var failure: String?
   @State private var draft: Schedule
   @State private var kind: ScheduleEditor.Kind
   @Environment(\.dismiss) private var dismiss
@@ -49,6 +52,7 @@ struct RoutineTimeSheet: View {
     self.store = store
     self.host = host
     self.routine = routine
+    _original = State(initialValue: routine.schedule)
     _draft = State(initialValue: routine.schedule)
     switch routine.schedule {
     case .once: _kind = State(initialValue: .once)
@@ -64,7 +68,7 @@ struct RoutineTimeSheet: View {
       let problem = draft.problem(now: now)
       let live = host.state.isConnected
       FittedSheet(desk: true) {
-        RoutineEditHeader(title: Text("Time"), enabled: live && problem == nil, save: save)
+        RoutineEditHeader(title: Text("Time"), enabled: live && problem == nil, busy: saving, save: save)
       } content: {
         VStack(spacing: 16) {
           kinds
@@ -80,19 +84,47 @@ struct RoutineTimeSheet: View {
             .font(Typography.scaled(13, relativeTo: .footnote))
             .foregroundStyle(Palette.ink3)
         }
-        .disabled(!live)
+        .disabled(!live || saving)
         .font(Typography.scaled(16, relativeTo: .callout))
         .foregroundStyle(Palette.ink)
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
       }
     }
+    .interactiveDismissDisabled(saving)
+    .alert("Something went wrong", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text(verbatim: failure ?? "")
+    }
   }
 
   private func save() {
-    guard host.state.isConnected, draft.problem(now: Date.now.timeIntervalSince1970 * 1000) == nil else { return }
-    if draft != routine.schedule { store.update(host, routine.id, [.schedule(draft)]) }
-    dismiss()
+    guard host.state.isConnected, !saving else { return }
+    saving = true
+    RoutinesStore.cardWrites.enqueue(host: host.id, routine: routine.id) {
+      defer { saving = false }
+      do {
+        let modified = String(localized: "The routine was modified. Please confirm again.", table: "Yuyu")
+        guard let saved = try await store.readForEdit(host, routine.id) else {
+          failure = modified
+          return
+        }
+        switch RoutineFieldEdit.compare(original: original, draft: draft, saved: saved.schedule) {
+        case .unchanged: break
+        case .confirm:
+          original = saved.schedule
+          failure = modified
+          return
+        case .save:
+          guard host.state.isConnected, draft.problem(now: Date.now.timeIntervalSince1970 * 1000) == nil else { return }
+          store.put(host.id, try await host.client.updateRoutine(routine.id, [.schedule(draft)]))
+        }
+        dismiss()
+      } catch {
+        failure = host.words(for: error)
+      }
+    }
   }
 
   @ViewBuilder private var kinds: some View {
