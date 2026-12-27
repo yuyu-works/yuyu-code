@@ -85,7 +85,7 @@ export struct YuyuRoutineCardPage {
   @State private sheetRevision: number = 0;
   @State private repair: Routine | undefined = undefined;
   private promptBase: Routine | undefined = undefined;
-  private promptEdited: boolean = false;
+  @State private promptEdited: boolean = false;
   private promptSave: Promise<boolean> | undefined = undefined;
   private routineRows: Routine[] = [];
   private unsubEvents: HostEventUnsubscribe | null = null;
@@ -551,13 +551,13 @@ export struct YuyuRoutineCardPage {
   }
 
   private async closeEditor(retry: boolean = false): Promise<void> {
-    if (this.editor === 'prompt') {
-      if (this.promptError && !retry) {
-        this.store.showToast(this.promptError, '', undefined, 'alert');
-        return;
+    if (this.editor === 'prompt' && this.promptEdited) {
+      if (retry) {
+        if (!await this.flushPromptIfNeeded() || this.promptEdited || this.unsubEvents === null) return;
+      } else if (!this.promptError) {
+        // Back may leave immediately. Keep the draft until the host confirms this exact text.
+        void this.flushPromptIfNeeded();
       }
-      if (this.promptEdited && !await this.flushPromptIfNeeded()) return;
-      if (this.promptEdited || this.unsubEvents === null) return;
     }
     this.rememberEdits();
     this.editor = '';
@@ -572,10 +572,7 @@ export struct YuyuRoutineCardPage {
       await this.closeEditor();
       return;
     }
-    if (this.routine() && (this.promptError || (this.promptEdited && !await this.flushPromptIfNeeded()))) {
-      this.editor = 'prompt';
-      return;
-    }
+    this.rememberEdits();
     if (this.unsubEvents !== null) this.onBack();
   }
 
@@ -872,7 +869,7 @@ export struct YuyuRoutineCardPage {
               YuyuRoutineSettings({ store: this.store, rt: this.routine()!, palette: this.palette, lang: this.lang,
                 isDark: this.isDark, hour24: this.hour24, hostName: this.hostName(), online: this.hostOnline(),
                 webValue: this.queuedWeb ?? this.routine()!.scope.web,
-                prompt: this.editingPrompt, busy: this.writing, switchVersion: this.switchVersion,
+                promptPending: this.promptEdited, prompt: this.editingPrompt, busy: this.writing, switchVersion: this.switchVersion,
                 onEdit: (key: string): void => this.edit(key, revision),
                 onWeb: (web: boolean): void => this.changeWeb(revision, web),
                 onLimit: (minutes: number): void => {

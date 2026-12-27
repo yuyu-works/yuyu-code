@@ -74,6 +74,7 @@ export struct YuyuRoutineSettings {
   @Prop switchVersion: number = 0;
   @Prop webValue: boolean = false;
   @Prop prompt: string = '';
+  @Prop promptPending: boolean = false;
   onEdit: (key: string) => void = () => {};
   onWeb: (web: boolean) => void = () => {};
   onLimit: (minutes: number) => void = () => {};
@@ -222,8 +223,13 @@ export struct YuyuRoutineSettings {
       Text(routineCopy(this.lang).sectionPrompt).fontSize(this.font(15)).fontWeight(600).fontColor(this.palette.ink2)
         .margin({ top: 20, bottom: 8, left: 8 });
       Row({ space: 10 }) {
-        Text(this.prompt.slice(0, 512)).fontSize(this.font(15.5)).lineHeight(this.font(23)).layoutWeight(1)
-          .fontColor(this.palette.ink).maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis });
+        Column({ space: 4 }) {
+          Text(this.prompt.slice(0, 512)).fontSize(this.font(15.5)).lineHeight(this.font(23))
+            .fontColor(this.palette.ink).maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis });
+          if (this.promptPending) {
+            Text(this.lang === 'zh-CN' ? '未保存' : 'Unsaved').fontSize(this.font(13)).fontColor(this.palette.danger);
+          }
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1);
         YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
       }.width('100%').constraintSize({ minHeight: 52 }).padding(16).backgroundColor(this.palette.card)
       .border({ width: 0.5, color: this.palette.lineSubtle }).borderRadius(22)

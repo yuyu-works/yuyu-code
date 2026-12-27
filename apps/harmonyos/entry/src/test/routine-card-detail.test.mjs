@@ -534,3 +534,28 @@ test('web switch and padded target both reverse a queued toggle while a downgrad
     assert.equal(page.routine().scope.web, false);
   }
 });
+
+test('offline back and close keep the prompt, base and error without trapping the user', async t => {
+  for (const back of [true, false]) {
+    let left = 0;
+    const { page, edit, store, mount, writes } = await detail(t, { props: { onBack: () => left++ } });
+    page.settings = true;
+    edit('prompt');
+    page.typePrompt('Offline draft');
+    store.isHostConnected = () => false;
+    if (back) await page.goBack();
+    else await page.closeEditor();
+    assert.equal(page.editor, '');
+    assert.match(textOn(page), /Unsaved/);
+    const error = page.promptError;
+    assert.ok(error);
+    await page.goBack();
+    assert.equal(left, 1);
+    page.aboutToDisappear();
+    const restored = mount();
+    assert.equal(restored.editingPrompt, 'Offline draft');
+    assert.equal(restored.promptBase.prompt, 'First');
+    assert.equal(restored.promptError, error);
+    assert.deepEqual(writes, []);
+  }
+});
