@@ -56,7 +56,7 @@ class HostClient(
     /** Told of every session snapshot read, with when it was asked for by [nowMs]. */
     private val onSnapshot: (snapshot: SessionSnapshot, sentAtMs: Long) -> Unit = { _, _ -> },
 ) {
-    internal val sharing by lazy { ShareState() }
+    internal val sharing by lazy { ShareState(channel.pendingPublishes ?: PendingPublishes()) }
 
     /** Sends an RPC request and decodes the strongly typed result; throws if empty/null. */
     internal suspend inline fun <reified T> call(

@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.client
 
+import com.anzhiyu.yuyucode.kit.core.CancelledBeforeSend
 import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
@@ -110,13 +111,13 @@ class ShareSession(private val id: String, private val client: HostClient) {
         applyStatus(next, pushed = 0L)
     }
 
-    private fun applyStatus(next: SharingStatus, pushed: Long? = null, checked: Boolean = false): Boolean {
+    private fun applyStatus(next: SharingStatus, pushed: Long? = null, checkedAt: Long? = null): Boolean {
         val wasPending = pending
         val wasUnmatched = unmatched
         val wasUnreachable = status?.kettu?.serviceUnavailable == true
         val previous = page
         val oldAccount = account(page?.target ?: target ?: SharingTarget.KETTU)
-        if (!shared.accept(next, pushed, id.takeIf { checked })) return false
+        if (!shared.accept(next, pushed, id, checkedAt)) return false
         val last = attempt?.selection
         val unreachable = next.kettu.serviceUnavailable
         if (last != null && (last.page != page || last.account != account(last.target) ||
@@ -189,7 +190,7 @@ class ShareSession(private val id: String, private val client: HostClient) {
         if (turn != request) return false
         if (write !== prior) return false
         if (event != before && result.place == null && result != status) return false
-        return applyStatus(result, checked = checking && client.cloudSharing)
+        return applyStatus(result, checkedAt = before.takeIf { checking && client.cloudSharing })
     }
 
     suspend fun open(input: Input) {
@@ -348,13 +349,16 @@ class ShareSession(private val id: String, private val client: HostClient) {
                 target = null
             }
         } catch (e: CancellationException) {
-            if (submitted) shared.finish(id, uncertain = action != Action.Update)
+            if (submitted) shared.finish(id, uncertain = action != Action.Update && e !is CancelledBeforeSend)
             throw e
         } catch (e: Exception) {
             val forbidden = e is HostRpcException && e.code == "forbidden"
-            val error = e as? SharingFailureException ?: SharingFailureException(
-                if (action == Action.Publish) "unconfirmed" else "unavailable",
-            )
+            val error = when {
+                e is SharingFailureException -> e
+                e is HostRpcException && e.notSent -> SharingFailureException("network", unchanged = true)
+                action == Action.Publish -> SharingFailureException("unconfirmed")
+                else -> SharingFailureException("unavailable")
+            }
             val uncertain = !forbidden && error.unchanged != true && when (action) {
                 Action.Publish -> error.reason == "unconfirmed"
                 Action.Update -> false

@@ -29,9 +29,10 @@ class ShareLifecycleTest {
     private fun status(
         page: String = "", account: String = "one", offline: Boolean = false, unanswered: String = "",
         cloud: String = "cf", extra: String = "", code: String? = "abcd", version: Int = 11,
+        url: String = "https://example.invalid",
     ): JsonObject {
         val record = if (page.isEmpty()) "" else """
-            {"id":"art","version":$version,"url":"https://example.invalid","publishedAt":1,
+            {"id":"art","version":$version,"url":"$url","publishedAt":1,
              "access":"$page","code":${JsonPrimitive(code)}$extra}
         """
         return json("""{"kettu":{"account":{"email":"$account@example.invalid"},"offered":true,"unreached":$offline},
@@ -252,6 +253,83 @@ class ShareLifecycleTest {
     }
 
     @Test
+    fun pendingEventCanArriveBeforeTheLostReply() = runTest {
+        with(Computer(backgroundScope)) {
+            open(status("code"))
+            channel.handle("sharing.newCode") {
+                push(status("code", code = null, extra = ""","unconfirmed":"code""""), 2)
+                error("Reply lost")
+            }
+            press(Action.NewCode)
+            onlyAddress()
+            place = 2
+            open(status("code"))
+            assertEquals("abcd", viewer.item(view, input)?.code)
+            assertEquals(1, writes.size)
+        }
+    }
+
+    @Test
+    fun onlyARefreshStartedAfterThePendingEventCanConfirmRefusal() = runTest {
+        with(Computer(backgroundScope)) {
+            open(status("code"))
+            channel.fail("sharing.newCode", "timeout")
+            press(Action.NewCode)
+            channel.handle("sharing.refresh") {
+                push(status("code", code = null, extra = ""","unconfirmed":"code""""), 3)
+                place = 3
+                status("code")
+            }
+            viewer.open(input)
+            onlyAddress()
+            push(status("code", code = "past"), 2)
+            onlyAddress()
+            open(status("code", offline = true))
+            onlyAddress()
+            open(status("code"))
+            assertEquals("abcd", viewer.item(view, input)?.code)
+            assertTrue(view.plan.canSend)
+            assertEquals(listOf("sharing.newCode"), writes.map { it.method })
+        }
+    }
+
+    @TestFactory
+    fun pendingOutsideRefresh() = listOf("push", "prefetch").map { source ->
+        dynamicTest("pending code seen only by $source before refusal") {
+            runTest {
+                with(Computer(backgroundScope)) {
+                    open(status("code"))
+                    channel.fail("sharing.newCode", "timeout")
+                    press(Action.NewCode)
+                    val marked = status("code", code = null, extra = ""","unconfirmed":"code"""", version = 12)
+                    if (source == "push") {
+                        push(marked, 3)
+                    } else {
+                        viewer.close()
+                        viewer = ShareSession("art", client)
+                        place = 3
+                        channel.respond("sharing.status", marked)
+                        viewer.prefetch()
+                    }
+                    place = 2
+                    open(status("code", version = 12))
+                    onlyAddress()
+                    place = 4
+                    open(status("code", version = 11))
+                    onlyAddress()
+                    push(status("code", version = 12), 5)
+                    onlyAddress()
+                    place = 5
+                    open(status("code", version = 12))
+                    assertEquals("abcd", viewer.item(view, input)?.code)
+                    assertTrue(view.plan.canSend)
+                    assertEquals(listOf("sharing.newCode"), writes.map { it.method })
+                }
+            }
+        }
+    }
+
+    @Test
     fun unrelatedChecksCannotSettleALostCodeChange() = runTest {
         with(Computer(backgroundScope)) {
             open(status("code"))
@@ -268,6 +346,11 @@ class ShareLifecycleTest {
             open(status("code", version = 10, code = "past"))
             onlyAddress()
             push(status("code", code = null, extra = waiting), 2)
+            push(status("code", code = null, extra = waiting, version = 10), 4)
+            push(status("code", code = null, extra = waiting, offline = true), 5)
+            push(status("code", code = null, extra = waiting + ""","otherAccount":true"""), 6)
+            push(status("code", code = null, extra = waiting, url = "https://else.invalid"), 7)
+            place = 7
             open(status("code"))
             onlyAddress()
             assertEquals(1, writes.size)
