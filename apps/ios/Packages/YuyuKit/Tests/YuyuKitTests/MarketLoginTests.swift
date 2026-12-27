@@ -174,6 +174,133 @@ import Testing
       spec: McpSpec(json: ["type": "http", "url": "https://example.invalid/"]), agents: .all, on: true)
   }
 
+  private func legacyRetry(on host: LoginHost) async throws -> (MarketLogins, MarketLogin) {
+    let client = HostClient(channel: host)
+    let logins = MarketLogins(hostId: "A")
+    let notes = server("notes")
+    let first = logins.makeAttempt(serverId: notes.id)
+    _ = try await logins.prepare(first, on: client) { _ in notes }
+    first.begin()
+    _ = first.started(.open(loginId: ""))
+    first.cancel()
+    _ = await logins.discard(first, on: client)
+    let retry = logins.makeAttempt(serverId: notes.id)
+    _ = try await logins.prepare(retry, on: client) { _ in notes }
+    await retry.begin(on: client)
+    return (logins, retry)
+  }
+
+  @Test func legacyRetryConfirmsANewConnectionInEitherOrder() async throws {
+    for early in [true, false] {
+      let host = LoginHost()
+      let client = HostClient(channel: host)
+      let (logins, retry) = try await legacyRetry(on: host)
+      let success = try receipt(nil)
+      let start = ConnectStart.open(loginId: "")
+      if !early { #expect(retry.started(start) == nil) }
+      #expect(retry.receive(try receipt(nil, error: "old"), from: "A") == nil)
+      #expect(retry.receive(success, from: "A") == nil)
+      if early {
+        #expect(!retry.needsConfirmation)
+        #expect(retry.started(start) == nil)
+      }
+      #expect(retry.needsConfirmation)
+      let stale = await retry.confirm(on: client)
+      #expect(stale == nil)
+      await host.setConnection(success.connection)
+      let verified = await retry.confirm(on: client)
+      #expect(verified == success)
+      #expect(!retry.needsConfirmation)
+      retry.cancel()
+      _ = await logins.discard(retry, on: client)
+      let saved = try await client.marketplace()
+      #expect(saved.mcp == [server("notes")])
+    }
+  }
+
+  @Test func ambiguousSuccessCannotConfirmOrRemoveAnInstallation() async throws {
+    let success = try receipt(nil)
+    for scenario in ["unchanged", "no baseline", "unavailable", "different account", "disconnected"] {
+      let host = LoginHost()
+      let client = HostClient(channel: host)
+      if scenario == "unchanged" { await host.setConnection(success.connection) }
+      if scenario == "no baseline" { await host.setConnection(nil) }
+      let (logins, retry) = try await legacyRetry(on: host)
+      _ = retry.started(.open(loginId: ""))
+      _ = retry.receive(success, from: "A")
+      switch scenario {
+      case "no baseline": await host.setConnection(success.connection)
+      case "unavailable": await host.setConnection(nil)
+      case "different account": await host.setConnection(.connected(account: "other"))
+      default: break
+      }
+      let result = await retry.confirm(on: client)
+      #expect(result == nil)
+      #expect(retry.needsConfirmation)
+      retry.cancel()
+      _ = await logins.discard(retry, on: client)
+      let saved = try await client.marketplace()
+      #expect(saved.mcp == [server("notes")])
+    }
+  }
+
+  @Test func dismissalWhileWaitingForALegacyStartPreservesPossibleSuccess() async throws {
+    let host = LoginHost()
+    let client = HostClient(channel: host)
+    let (logins, retry) = try await legacyRetry(on: host)
+    _ = retry.receive(try receipt(nil), from: "A")
+    retry.cancel()
+    _ = await logins.discard(retry, on: client)
+    let saved = try await client.marketplace()
+    #expect(saved.mcp == [server("notes")])
+    #expect(retry.started(.open(loginId: "")) == nil)
+  }
+
+  @Test func confirmationCannotFinishAReplacement() async throws {
+    let host = LoginHost()
+    let client = HostClient(channel: host)
+    let (logins, retry) = try await legacyRetry(on: host)
+    _ = retry.started(.open(loginId: ""))
+    let success = try receipt(nil)
+    _ = retry.receive(success, from: "A")
+    await host.setConnection(success.connection)
+    let gate = RequestGate()
+    await host.pauseNextRead(gate)
+    let check = Task {
+      defer { gate.sent.continuation.finish() }
+      return await retry.confirm(on: client)
+    }
+    try await gate.waitForRequest()
+    let next = logins.makeAttempt(serverId: "notes")
+    gate.release()
+    let result = await check.value
+    #expect(result == nil)
+    #expect(logins.current("notes") === next)
+    #expect(!retry.needsConfirmation)
+  }
+
+  @Test func lateDenialCannotDisconnectASuccessfulRetry() throws {
+    let logins = MarketLogins(hostId: "A")
+    let first = logins.makeAttempt(serverId: "notes")
+    first.begin()
+    _ = first.started(.open(loginId: "first"))
+    first.cancel()
+    let retry = logins.makeAttempt(serverId: "notes")
+    retry.begin()
+    _ = retry.started(.open(loginId: "second"))
+    let success = try receipt("second")
+    #expect(retry.receive(success, from: "A") == success)
+    retry.cancel()
+    var failure = try receipt("first", error: "denied")
+    failure.connection = .disconnected
+    #expect(!logins.acceptsUpdate(failure))
+    failure.loginId = nil
+    #expect(!logins.acceptsUpdate(failure))
+    failure.error = nil
+    #expect(logins.acceptsUpdate(failure))
+    #expect(logins.acceptsUpdate(try receipt("other", server: "mail", error: "denied")))
+  }
+
   @Test func lateCancelRemovesOnlyItsOwnInstallation() async throws {
     let host = LoginHost()
     let client = HostClient(channel: host)
@@ -204,13 +331,13 @@ import Testing
     let logins = MarketLogins(hostId: "A")
     let notes = server("notes")
     let first = logins.makeAttempt(serverId: notes.id)
-    let gate = EditGate()
+    let gate = RequestGate()
     await host.pauseNextEdit(gate)
     let installation = Task {
       defer { gate.sent.continuation.finish() }
       return try await logins.prepare(first, on: client) { _ in notes }
     }
-    try await gate.waitForEdit()
+    try await gate.waitForRequest()
     first.cancel()
     let other = logins.makeAttempt(serverId: "mail")
     other.begin()
@@ -252,6 +379,48 @@ import Testing
     }
   }
 
+  @Test(arguments: [true, false])
+  func retryDuringCleanupReadOwnsTheTemporaryServer(legacy: Bool) async throws {
+    let notes = server("notes")
+    let firstId = legacy ? "" : "first"
+    let retryId = legacy ? "" : "second"
+    for outcome in ["dismiss", "denied", "timeout", "success"] {
+      let host = LoginHost()
+      let client = HostClient(channel: host)
+      let logins = MarketLogins(hostId: "A")
+      let first = logins.makeAttempt(serverId: notes.id)
+      _ = try await logins.prepare(first, on: client) { _ in notes }
+      first.begin()
+      _ = first.started(.open(loginId: firstId))
+      _ = first.receive(try receipt(legacy ? nil : firstId, error: "denied"), from: "A")
+      let gate = RequestGate()
+      await host.pauseNextRead(gate)
+      let cleanup = Task {
+        defer { gate.sent.continuation.finish() }
+        return await logins.discard(first, on: client)
+      }
+      try await gate.waitForRequest()
+      let retry = logins.makeAttempt(serverId: notes.id)
+      if outcome == "dismiss" { retry.cancel() }
+      gate.release()
+      _ = await cleanup.value
+      _ = try await logins.prepare(retry, on: client) { _ in notes }
+      #expect(retry.fresh)
+      if outcome != "dismiss" {
+        retry.begin()
+        _ = retry.started(.open(loginId: retryId))
+        if outcome != "timeout" {
+          let event = try receipt(legacy ? nil : retryId, error: outcome == "success" ? nil : "denied")
+          #expect(retry.receive(event, from: "A") == event)
+        }
+      }
+      retry.cancel()
+      _ = await logins.discard(retry, on: client)
+      let saved = try await client.marketplace()
+      #expect(saved.mcp == (outcome == "success" ? [notes] : []), "Retry ended in \(outcome)")
+    }
+  }
+
   @Test func retryWaitsForRemovalAndInstallsAgain() async throws {
     let host = LoginHost()
     let client = HostClient(channel: host)
@@ -262,13 +431,13 @@ import Testing
     first.begin()
     _ = first.started(.open(loginId: "failed"))
     _ = first.receive(try receipt("failed", error: "denied"), from: "A")
-    let gate = EditGate()
+    let gate = RequestGate()
     await host.pauseNextEdit(gate)
     let cleanup = Task {
       defer { gate.sent.continuation.finish() }
       return await logins.discard(first, on: client)
     }
-    try await gate.waitForEdit()
+    try await gate.waitForRequest()
     let retry = logins.makeAttempt(serverId: notes.id)
     // Start preparing the retry while the removal is still suspended.
     Task { @MainActor in gate.release() }
@@ -280,25 +449,34 @@ import Testing
   }
 }
 
-private struct EditGate: Sendable {
+private struct RequestGate: Sendable {
   let sent = AsyncStream<Bool>.makeStream()
   let resume = AsyncStream<Void>.makeStream()
 
-  func waitForEdit() async throws {
+  func waitForRequest() async throws {
     var iterator = sent.stream.makeAsyncIterator()
     let started = await iterator.next()
     try #require(started == true)
   }
 
   func release() { resume.continuation.finish() }
+
+  func pause() async {
+    sent.continuation.yield(true)
+    for await _ in resume.stream { break }
+  }
 }
 
 private actor LoginHost: HostChannel {
   private var settings = MarketSettings()
-  private var nextEdit: EditGate?
+  private var connection: MarketConnection? = .disconnected
+  private var nextEdit: RequestGate?
+  private var nextRead: RequestGate?
 
   func keep(_ server: MarketServer) { settings.mcp = [server] }
-  func pauseNextEdit(_ gate: EditGate) { nextEdit = gate }
+  func setConnection(_ value: MarketConnection?) { connection = value }
+  func pauseNextEdit(_ gate: RequestGate) { nextEdit = gate }
+  func pauseNextRead(_ gate: RequestGate) { nextRead = gate }
 
   func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
     if method == "settings.update" {
@@ -307,11 +485,18 @@ private actor LoginHost: HostChannel {
       let remove: [String] = try edit["remove"]?.decode() ?? []
       if let gate = nextEdit {
         nextEdit = nil
-        gate.sent.continuation.yield(true)
-        for await _ in gate.resume.stream { break }
+        await gate.pause()
       }
       settings.mcp = HostClient.applied(settings.mcp, put: put, remove: remove)
     } else {
+      if let gate = nextRead {
+        nextRead = nil
+        await gate.pause()
+      }
+      if method == "market.connections" {
+        guard let connection else { throw CancellationError() }
+        return try JSONValue(encoding: ["notes": connection])
+      }
       #expect(method == "settings.get")
     }
     return ["marketplace": try JSONValue(encoding: settings)]

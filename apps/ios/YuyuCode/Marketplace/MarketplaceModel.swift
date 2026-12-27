@@ -149,6 +149,7 @@ struct ConnectFlow: Equatable {
   /// Keeps the sheet open in the ready state after sign-in completes.
   var showReady = true
   var phase: Phase
+  var needsConfirmation = false
 }
 
 /// One host's Marketplace: its catalogs, what Kettu and the agents keep, and the changes made from
@@ -241,6 +242,7 @@ final class MarketplaceModel {
     if activeLogin != nil {
       activeLogin = nil
       connecting?.fresh = false
+      connecting?.needsConfirmation = false
       connecting?.phase = .failed(String(localized: "The sign-in did not finish."))
     }
     communityPages = [:]
@@ -276,8 +278,10 @@ final class MarketplaceModel {
       if let attempt = activeLogin, attempt.serverId == change.serverId {
         if let result = attempt.receive(change, from: host.id) {
           await finishConnect(result, for: attempt)
+        } else if attempt.needsConfirmation, change.signedIn, (change.loginId ?? "").isEmpty {
+          await checkSignIn(serverId: change.serverId)
         }
-      } else {
+      } else if logins.acceptsUpdate(change) {
         connections[change.serverId] = change.connection
       }
       return
@@ -399,7 +403,16 @@ final class MarketplaceModel {
   func savedInputs(_ serverId: String) -> [String] { (keys[serverId] ?? []) + (heldKeys[serverId] ?? []) }
 
   private func loadConnections() async {
-    if let read = try? await host.client.marketConnections() { connections = read }
+    let revision = accountRevision
+    let attempt = activeLogin
+    let checking = attempt?.needsConfirmation == true
+    guard let read = try? await host.client.marketConnections(), accountRevision == revision,
+      activeLogin === attempt
+    else { return }
+    connections = read
+    if checking, let attempt, let result = attempt.confirm(using: read[attempt.serverId]) {
+      await finishConnect(result, for: attempt)
+    }
   }
 
   private func loadStatus() async {
@@ -870,7 +883,8 @@ final class MarketplaceModel {
     }
     let openOnHost = (server?.spec.oauthFlow ?? keptOne?.spec.oauthFlow) != "device"
     let start: ConnectStart
-    attempt.begin()
+    await attempt.begin(on: host.client)
+    guard activeLogin === attempt else { return }
     do {
       start = try await host.client.marketConnect(serverId: id, openOnHost: openOnHost)
     } catch {
@@ -889,10 +903,25 @@ final class MarketplaceModel {
       do { try await Task.sleep(for: .seconds(300)) } catch { return }
       guard let self, let attempt, self.activeLogin === attempt else { return }
       self.loginTimeout = nil
+      if attempt.needsConfirmation {
+        await self.checkSignIn(serverId: id)
+        return
+      }
       await self.fail(attempt, String(localized: "It timed out before the sign-in finished."))
       if !loginId.isEmpty, self.accountRevision == revision {
         try? await self.host.client.cancelConnect(loginId)
       }
+    }
+    if attempt.needsConfirmation { await checkSignIn(serverId: id) }
+  }
+
+  private func checkSignIn(serverId: String) async {
+    guard let attempt = activeLogin, attempt.serverId == serverId, attempt.needsConfirmation else { return }
+    if let result = await attempt.confirm(on: host.client) {
+      await finishConnect(result, for: attempt)
+    } else if activeLogin === attempt, attempt.needsConfirmation {
+      connecting?.fresh = false
+      connecting?.needsConfirmation = true
     }
   }
 

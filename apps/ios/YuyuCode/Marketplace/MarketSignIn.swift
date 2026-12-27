@@ -44,6 +44,10 @@ struct MarketSignInView: View {
     return flow.phase
   }
 
+  private var needsConfirmation: Bool {
+    model.connecting?.serverId == serverId && model.connecting?.needsConfirmation == true
+  }
+
   var body: some View {
     Group {
       if case .ready(let account) = phase {
@@ -77,6 +81,9 @@ struct MarketSignInView: View {
         title: String(localized: "Sign in to \(title)"),
         note: step.map { String(localized: "\(host.displayName), computer \($0.at) of \($0.of)") })
 
+      if needsConfirmation {
+        Text("Confirm on computer").font(.subheadline).foregroundStyle(Palette.ink2)
+      }
       switch phase {
       case .waiting(.device(_, let code, let uri, let expiresAt)):
         deviceWaitingContent(code: code, uri: uri, expiresAt: expiresAt)
@@ -438,7 +445,8 @@ struct MarketSignInView: View {
   }
 
   private var cancelButtonTitle: LocalizedStringKey {
-    kept != nil ? "Cancel" : "Cancel install"
+    if needsConfirmation { return "Close" }
+    return kept != nil ? "Cancel" : "Cancel install"
   }
 
   private func startConnect() {
