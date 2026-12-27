@@ -550,7 +550,12 @@ import {
 import { RoutineResults } from './routine-results'
 import { BotRoutineRuns, routineRunKey } from './routine-runs'
 import { DeliveryActions } from './delivery-actions'
-import { handoffRequestIds, markDeletedHandoffWork } from './handoff-ledger'
+import {
+  handoffRequestIds,
+  historyView,
+  markDeletedHandoffWork,
+  type HandoffHistoryEntry,
+} from './handoff-ledger'
 import { isUnseenFailure, UnseenFailures } from './unseen-failures'
 import { TempRounds } from './temp-rounds'
 import { WorkStall } from './work-stall'
@@ -654,7 +659,7 @@ export class BotManager {
   /** Settled nested child hand-off outcomes keyed by parent work request ID until it finishes. */
   private readonly requestChildHandoffs = new Map<string, BotChildHandoffOutcome[]>()
   /** The latest hand-offs that ended, the newest first, for Tasks and the Collaboration tab. */
-  private handoffHistory: BotHandoffView[] = []
+  private handoffHistory: HandoffHistoryEntry[] = []
   /** Bounded in-memory prompts of settled handoffs so users can reassign recently ended handoffs. */
   private readonly endedHandoffPrompts = new Map<string, string>()
   /** Per-source serialization locks preventing concurrent bots.reassign calls from double-running. */
@@ -4716,7 +4721,7 @@ export class BotManager {
   /** The hand-off `id` names, in flight or ended. */
   private handoffViewById(id: string): BotHandoffView | undefined {
     const ended = this.handoffHistory.find((item) => item.id === id)
-    if (ended) return ended
+    if (ended) return historyView(ended)
     const record = this.handoffs.get(id) ?? this.settlingHandoffs.get(id)
     return record ? this.handoffView(record) : undefined
   }
@@ -4736,11 +4741,11 @@ export class BotManager {
           (item.chain.includes(botId) || item.fromBotId === botId) &&
           (item.endedAt ?? item.createdAt) >= since,
       )
-      .map((item) =>
-        this.endedHandoffPrompts.has(item.id)
-          ? item
-          : { ...item, originalPromptUnavailable: true as const },
-      )
+      .map((item) => {
+        const view = historyView(item)
+        if (!this.endedHandoffPrompts.has(item.id)) view.originalPromptUnavailable = true
+        return view
+      })
     return [...live, ...ended]
       .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
       .slice(0, BOT_HANDOFF_VIEW_MAX)
@@ -5797,7 +5802,7 @@ export class BotManager {
 
     let sourceRequest: BotRequest | null = null
     let liveHandoff: BotHandoffRecord | null = null
-    let endedHandoff: BotHandoffView | null = null
+    let endedHandoff: HandoffHistoryEntry | null = null
     let originBotId: string | null = null
     let sourceSessionId: string | null = null
     let title = ''
@@ -5880,7 +5885,7 @@ export class BotManager {
     let incomplete = false
     if (endedHandoff) {
       const stored = await this.storage.records.allRequests(endedHandoff.toBotId)
-      incomplete = !stored || stored.unread.length > 0
+      incomplete = endedHandoff.allRequestsPresent !== true || !stored || stored.unread.length > 0
       for (const { id, source } of stored?.requests ?? []) {
         if (source.kind === 'handoff' && source.handoffId === endedHandoff.id) requestIds.push(id)
       }
@@ -22442,8 +22447,9 @@ export class BotManager {
       if (deliverables.length > 0) handoff.deliverables = deliverables
       else delete handoff.deliverables
       const endedAt = this.now()
+      const allRequestsPresent = handoffRequestIds(handoff).every((id) => this.requests.has(id))
       this.handoffHistory = [
-        { ...this.handoffView(handoff), status, endedAt },
+        { ...this.handoffView(handoff), status, endedAt, allRequestsPresent },
         ...this.handoffHistory.filter((item) => item.id !== handoff.id),
       ].slice(0, MAX_HANDOFF_HISTORY)
       if (handoff.prompt) {

@@ -93,7 +93,6 @@ import {
   type BotGrantHold,
   type BotGrantLevel,
   type BotWorkOrigin,
-  type BotHandoffView,
   type BotMoveFile,
   type BotRequest,
   type BotSpaceList,
@@ -132,7 +131,7 @@ import { UnreadableRows } from '../unreadable-rows'
 import { BotRecords, localBotRecords, type BotListEntry } from './bot-records'
 import type { BotRecordStore } from './records/calls'
 import { BOT_RECORDS_FILE } from './records/db'
-import { readHandoffLedger, type HandoffLedger } from './handoff-ledger'
+import { readHandoffLedger, type HandoffHistoryEntry, type HandoffLedger } from './handoff-ledger'
 import { RequestStore } from './request-store'
 import { sweepTempFolder, type TempSweep, type TempSweepOptions } from './temp-sweep'
 import { parseResume } from './remote-resume'
@@ -576,7 +575,7 @@ interface HandoffsEnvelope {
   version: 1
   handoffs: BotHandoffRecord[]
   /** Absent from files written before hand-offs were kept once they ended. */
-  history?: BotHandoffView[]
+  history?: HandoffHistoryEntry[]
   /** Settled nested child hand-offs keyed by parent work request ID until that request finishes. */
   requestChildHandoffs?: Record<string, BotChildHandoffOutcome[]>
 }
@@ -1859,7 +1858,7 @@ function parseChain(raw: unknown, fromBotId: string | null, botId: string): stri
   return chain
 }
 
-function parseHandoffView(raw: unknown): BotHandoffView | null {
+function parseHandoffView(raw: unknown): HandoffHistoryEntry | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
   if (
@@ -1904,6 +1903,7 @@ function parseHandoffView(raw: unknown): BotHandoffView | null {
     chain: parseChain(o.chain, fromBotId, o.toBotId),
     // A hand-off kept only once it ended never stays running.
     status: o.status === 'running' ? 'failed' : o.status,
+    allRequestsPresent: o.allRequestsPresent === true,
     ...(deliverables.length > 0 ? { deliverables } : {}),
     ...(routingReason ? { routingReason } : {}),
     ...(targetHostId !== undefined ? { targetHostId } : {}),
@@ -3010,7 +3010,7 @@ export class BotStorage {
   /** Atomically persists in-flight @Bot handoffs ordered by creation time, and those that ended. */
   async saveHandoffs(
     handoffs: readonly BotHandoffRecord[],
-    history: readonly BotHandoffView[] = [],
+    history: readonly HandoffHistoryEntry[] = [],
     requestChildHandoffs?: Record<string, BotChildHandoffOutcome[]>,
   ): Promise<void> {
     if (this.handoffsStuck) return

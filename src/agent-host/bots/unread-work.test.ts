@@ -3,7 +3,7 @@
 // and goes on once the record reads again or its copy is gone. Every `start` is the host starting
 // over the same files.
 
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RECORD_DAMAGED, type AgentStatus } from '@shared/agent-host'
@@ -15,6 +15,7 @@ import { DamagedRecords } from '../damaged-records'
 import { HostError } from '../errors'
 import { QuietBotManager } from '../testing/bot-manager'
 import { tempFolder } from '../testing/temp'
+import { fullAccessHolds } from '../turn-origin'
 import type { BotSessionBridge } from './manager'
 import { BotStorage, type BotHandoffRecord } from './storage'
 
@@ -620,12 +621,21 @@ describe('deleted work of a hand-off', () => {
       source: { kind: 'handoff', handoffId: 'h', sessionId: 's-caller' },
     })
   }
+  const handoffsFile = () => path.join(dir, 'state', 'bots-handoffs.json')
   const ledger = () => new BotStorage(dir, log).loadHandoffLedger()
   const openHandoff = async (id = 'h') => (await ledger()).handoffs.find((h) => h.id === id)
 
+  async function reassignToSelf(): Promise<BotRequest> {
+    const next = await manager.reassign({
+      handoffId: 'h',
+      target: { kind: 'self', hostId: null, projectPath: APP },
+    })
+    return (await work(next.request!.id))!
+  }
+
   async function pair(): Promise<void> {
     await leave(
-      [done('a', { turnOrigin: 'owner' }), running('b'), job('broken')],
+      [done('a', { turnOrigin: 'owner', prompt: 'Deleted prompt' }), running('b'), job('broken')],
       ['broken'],
       [handoff('h', { requestIds: ['a', 'b'], fromBotId: bot.id })],
       true,
@@ -666,6 +676,29 @@ describe('deleted work of a hand-off', () => {
         expect(reports).toHaveLength(1)
       },
     )
+
+    it('keeps a gap when reassigning a settled hand-off after restart', async () => {
+      await pair()
+      expect(await remove()).toEqual(['a'])
+      await endTurn('b')
+      await vi.waitFor(() => expect(reports).toHaveLength(1), PATIENT)
+      expect(reports[0]!.turnOrigin).toBeUndefined()
+      const saved = await readFile(handoffsFile(), 'utf8')
+      expect(saved).not.toContain('Deleted prompt')
+      expect(saved).not.toContain('"a"')
+      await start()
+      expect(manager.unreadable[0].mayHold('a')).toBe(true)
+      expect(await ledger()).toMatchObject({
+        handoffs: [],
+        history: [{ id: 'h', status: 'completed' }],
+      })
+      expect(await work('a')).toBeUndefined()
+      expect(await work('b')).toMatchObject({ status: 'delivered', turnOrigin: 'owner' })
+      const replacement = await reassignToSelf()
+      expect(replacement.turnOrigin).toBeUndefined()
+      expect(fullAccessHolds(replacement.turnOrigin)).toBe(false)
+      expect(reports).toHaveLength(1)
+    })
 
     it('includes earlier attempts without a session', async () => {
       await leave(
@@ -840,17 +873,48 @@ describe('deleted work of a hand-off', () => {
     },
   )
 
+  async function settleCompleteHandoff(): Promise<void> {
+    await leave(
+      [running('b'), job('broken')],
+      ['broken'],
+      [handoff('h', { requestIds: ['b'], fromBotId: bot.id })],
+      true,
+    )
+    await start()
+    await endTurn('b')
+    await vi.waitFor(() => expect(reports).toHaveLength(1), PATIENT)
+  }
+
+  it('keeps a complete origin when reassigning a settled hand-off after restart', async () => {
+    await settleCompleteHandoff()
+    await start()
+    expect(manager.unreadable[0].mayHold('any-missing-id')).toBe(true)
+    expect((await ledger()).history).toMatchObject([{ id: 'h', status: 'completed' }])
+    const [view] = (await manager.get(bot.id)).handoffs!
+    expect(view).not.toHaveProperty('allRequestsPresent')
+    expect((await reassignToSelf()).turnOrigin).toBe('owner')
+  })
+
+  it.each([undefined, 'true'])(
+    'requires explicit evidence of complete work in history (stored: %s)',
+    async (allRequestsPresent) => {
+      await settleCompleteHandoff()
+      await manager.dispose()
+      const saved = await ledger()
+      const history = [{ ...saved.history[0], allRequestsPresent }]
+      await writeFile(handoffsFile(), JSON.stringify({ version: 1, ...saved, history }))
+      await start()
+      expect((await reassignToSelf()).turnOrigin).toBeUndefined()
+    },
+  )
+
   it.each([false, true])(
     'keeps reassignment origin conservative after restarting (deleted: %s)',
     async (deleted) => {
       await pair()
       if (deleted) await manager.deleteRequests(['a'])
       await start()
-      const next = await manager.reassign({
-        handoffId: 'h',
-        target: { kind: 'self', hostId: null, projectPath: APP },
-      })
-      expect((await work(next.request!.id))!.turnOrigin).toBe(deleted ? undefined : 'owner')
+      expect((await reassignToSelf()).turnOrigin).toBe(deleted ? undefined : 'owner')
     },
   )
 })

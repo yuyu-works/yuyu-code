@@ -4,9 +4,20 @@ import type { BotHandoffView, BotRequest } from '@shared/bots'
 import type { UnreadableEntries, UnreadableEntry } from '../unreadable'
 import type { BotChildHandoffOutcome, BotHandoffRecord } from './storage'
 
+export interface HandoffHistoryEntry extends BotHandoffView {
+  /** History drops the request ids, so a later lookup cannot see a gap at settlement. */
+  allRequestsPresent?: boolean
+}
+
+export function historyView(entry: HandoffHistoryEntry): BotHandoffView {
+  const view = { ...entry }
+  delete view.allRequestsPresent
+  return view
+}
+
 export interface HandoffLedger {
   handoffs: BotHandoffRecord[]
-  history: BotHandoffView[]
+  history: HandoffHistoryEntry[]
   requestChildHandoffs: Record<string, BotChildHandoffOutcome[]>
 }
 
@@ -37,7 +48,7 @@ export function markDeletedHandoffWork(
 
 interface Parsers {
   handoff: (raw: unknown) => BotHandoffRecord | null
-  view: (raw: unknown) => BotHandoffView | null
+  view: (raw: unknown) => HandoffHistoryEntry | null
   outcome: (raw: unknown) => BotChildHandoffOutcome | null
 }
 
