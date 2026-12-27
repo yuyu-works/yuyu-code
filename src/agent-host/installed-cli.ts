@@ -733,7 +733,7 @@ export function packageCli(command: string, installedAt: readonly string[] = [])
   }
 }
 
-export type CliProbeStrategy = 'claude-code' | 'pi'
+export type CliProbeStrategy = 'claude-code' | 'pi' | 'profer'
 
 export interface CliProbeOptions {
   strategy?: CliProbeStrategy
@@ -845,7 +845,9 @@ export class CliVersions {
             ? this.askClaude(program, words, env)
             : strategy === 'pi'
               ? this.askPi(program, words, env)
-              : this.ask(program, words, env))
+              : strategy === 'profer'
+                ? this.askProfer(program, words, env)
+                : this.ask(program, words, env))
           return { ...once, answer: await this.named(once.answer, program) }
         }
         const first = await askOnce()
@@ -907,6 +909,32 @@ export class CliVersions {
     const version = parseCliVersion(result.stdout)
     const answer = version ? { version } : { error: t('agent.program.noVersion', { name }) }
     return { answer, transient: null }
+  }
+
+  // Older desktop builds also ship a profer command and may print top-level help for
+  // unknown subcommands. A version alone cannot identify the standalone ACP CLI.
+  private async askProfer(
+    program: string,
+    words: readonly string[],
+    env: Env,
+  ): Promise<{ answer: CliVersion; transient: TransientFailure }> {
+    const timeoutMs = this.options.timeoutMs ?? 10_000
+    const help = await (this.options.run ?? runProgram)({
+      program,
+      args: [...words, 'acp', '--help'],
+      cwd: os.homedir(),
+      env,
+      platform: this.options.platform,
+      timeoutMs,
+      lingerMs: LINGER_MS,
+    })
+    const failure = programFailure('profer', help, timeoutMs)
+    const transient = transientOf(help)
+    if (failure && (transient || help.error)) return { answer: { error: failure }, transient }
+    if (failure || !/\bacp\b/i.test(help.output.toString())) {
+      return { answer: { error: tYuyu('detect.proferNoAcp') }, transient: null }
+    }
+    return this.ask(program, words, env)
   }
 
   /**

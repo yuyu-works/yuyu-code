@@ -1,0 +1,100 @@
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
+import { expect, it, vi } from 'vitest'
+import { spawnAgent } from '../agent-process'
+import { protocolOf } from '../catalog'
+import { inProcessLauncher, loadFakeAgent, startTestHost } from '../testing/harness'
+import { tempFolder } from '../testing/temp'
+
+it('streams Profer over stdio, cancels pending approvals and refuses unsupported resume', async () => {
+  const dir = await tempFolder('profer-')
+  const events = () => readFile(path.join(dir, 'events'), 'utf8')
+  const other = inProcessLauncher(await loadFakeAgent())
+  const start = () =>
+    startTestHost({
+      userDataPath: dir,
+      fakeAs: ['profer'],
+      programVersions: { profer: '0.1.4' },
+      launcher: {
+        launch(def, spec, env, output) {
+          if (def.id !== 'profer') return other.launch(def, spec, env, output)
+          expect(protocolOf(def)).toBe('acp')
+          if (def.launch.kind !== 'binary') throw new Error('Expected the standalone CLI')
+          const script = path.resolve('src/agent-host/integration/fixtures/profer.mjs')
+          return spawnAgent(
+            {
+              ...spec,
+              command: process.execPath,
+              args: [script, ...def.launch.args],
+              shell: false,
+            },
+            { platform: process.platform, cwd: dir, env: {}, onStderr: output.stderr },
+          )
+        },
+      },
+    })
+  let host = await start()
+  try {
+    const port = host.connect()
+    const { id: sessionId } = await port.request('sessions.create', {
+      agentId: 'profer',
+      projectPath: host.project,
+    })
+    await port.open(sessionId)
+    await port.untilStatus(sessionId, 'ready')
+    expect(port.thread(sessionId).session.config.some((c) => c.category === 'model')).toBe(false)
+    await expect(
+      port.request('sessions.setConfigOption', { sessionId, optionId: 'model', value: 'other' }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    const prompt = { sessionId, content: [{ type: 'text' as const, text: 'edit' }] }
+    const request = async () => {
+      await port.request('sessions.prompt', prompt)
+      await port.untilStatus(sessionId, 'awaiting_permission')
+      const { entries } = await port.request('sessions.requests', { sessionId })
+      const entry = entries[0]
+      if (entry?.kind !== 'tool' || !entry.permission) throw new Error('Missing approval')
+      return { sessionId, requestId: entry.permission.requestId, optionId: 'yes' }
+    }
+    const first = await request()
+    await port.untilEntry(sessionId, (e) => e.kind === 'agent' && e.markdown === 'Part two')
+    await port.request('permissions.respond', first)
+    await port.untilStatus(sessionId, 'ready')
+    expect(await events()).toContain('1=yes')
+    const second = await request()
+    await port.request('sessions.cancel', { sessionId })
+    await port.until(() => port.summary(sessionId)?.lastTurn?.reason === 'cancelled')
+    await expect(port.request('permissions.respond', second)).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    await vi.waitFor(async () => expect(await events()).toContain('2=cancelled'))
+    await vi.waitFor(async () => expect(await events()).toContain('late=cancelled'))
+    expect(port.summary(sessionId)?.permissionCount).toBe(0)
+    expect(
+      port.entries(sessionId).some((e) => e.kind === 'agent' && e.markdown.includes('late')),
+    ).toBe(false)
+
+    const third = await request()
+    await port.request('permissions.respond', { ...third, optionId: 'no' })
+    await port.untilStatus(sessionId, 'ready')
+    expect(await events()).toContain('3=no')
+
+    await host.stop()
+    host = await start()
+    const reopened = host.connect()
+    await reopened.open(sessionId)
+    expect(
+      reopened
+        .entries(sessionId)
+        .some((e) => e.kind === 'agent' && e.markdown.includes('Part two')),
+    ).toBe(true)
+    await reopened.request('sessions.prompt', prompt)
+    await reopened.untilStatus(sessionId, 'failed')
+    expect(reopened.thread(sessionId).session.error?.message).toContain('neither load nor resume')
+    const log = await events()
+    expect(log.match(/initialize/g)).toHaveLength(2)
+    expect(log.match(/session\/new/g)).toHaveLength(1)
+    expect(log).not.toMatch(/session\/(load|resume|set_model|set_config_option)/)
+  } finally {
+    await host.stop()
+  }
+}, 60_000)

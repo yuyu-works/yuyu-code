@@ -49,6 +49,8 @@ const HOME_SIGN_INS: readonly string[] = [
   '.augment/session.json',
   '.codebuddy/local_storage',
   '.deepagents/.state',
+  '.profer-cli',
+  '.profer',
   // Some agents read their keys from here.
   '.env',
 ]

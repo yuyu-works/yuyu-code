@@ -65,6 +65,7 @@ const UNNAMED: Readonly<
     >
   >
 > = {
+  profer: ['.profer-cli/.core-owner.json', '.profer/core-connection.json'],
   openclaw: [
     '.openclaw/openclaw.json',
     '.openclaw/state/openclaw.sqlite',
