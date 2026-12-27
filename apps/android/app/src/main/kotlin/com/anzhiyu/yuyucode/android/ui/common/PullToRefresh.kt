@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
@@ -32,6 +33,8 @@ internal fun PullToRefresh(topPadding: Dp, onRefresh: suspend () -> Unit, conten
             scope.launch {
                 isRefreshing = true
                 try {
+                    // Let the indicator observe a refresh even if the callback returns immediately.
+                    withFrameNanos { }
                     onRefresh()
                 } finally {
                     isRefreshing = false
