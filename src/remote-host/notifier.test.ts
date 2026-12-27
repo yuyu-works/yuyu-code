@@ -1321,6 +1321,7 @@ describe('subscription notifications', () => {
     const [old, withdraw, replacement] = jobs
     expect(withdraw).toMatchObject({ type: 'background' })
     expect(replacement).toMatchObject({ subject: old!.subject, type: 'alert' })
+    expect(replacement).not.toHaveProperty('event.route')
     expect(notifier.isJobValid(replacement!)).toBe(true)
     notifier.accepted(old!)
     notifier.notSent(old!)
@@ -1405,6 +1406,28 @@ describe('subscription notifications', () => {
     expect(notifier.isJobValid(jobs[0]!)).toBe(false)
     notifier.notSent(jobs[0]!)
     expect(notifier.isJobValid(jobs[2]!)).toBe(true)
+    notifier.stop()
+  })
+
+  it('does not attach a click fingerprint to an anonymous expiry', async () => {
+    vi.useFakeTimers()
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => [makeDevice()],
+      showing: () => false,
+      mergeMs: 10,
+      send: (job) => jobs.push(job),
+    })
+    const item: ExpiryItem = {
+      group: 'a'.repeat(32),
+      key: 'b'.repeat(32),
+      agentId: 'codex',
+      anonymous: true,
+    }
+    notifier.attention(parseAttention(expiryMessage([item], 'en'))!)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(jobs[0]).toMatchObject({ type: 'alert', event: { agentId: 'codex' } })
+    expect(jobs[0]).not.toHaveProperty('event.route')
     notifier.stop()
   })
 

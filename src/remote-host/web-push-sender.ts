@@ -254,7 +254,6 @@ export class WebPushSender {
     const base = {
       v: 1 as const,
       host: this.options.hostId,
-      ...(job.expiryRoute ? { route: job.expiryRoute } : {}),
       hostName:
         job.event.kind === 'subscription-expiry'
           ? expiryHostName(this.options.hostName())

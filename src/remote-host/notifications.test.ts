@@ -589,10 +589,12 @@ it.each([true, false])(
     )
     const request = await received.promise
     expect(request).not.toContain(key)
+    expect(request).not.toContain(group)
     const { content } = await decodeActivity(request, env.deviceKey)
     expect(content).toMatchObject({
       kind: 'subscription-expiry',
       key,
+      route: group,
       agentId: 'codex',
       level: 'soon',
       hostName: 'Studio',

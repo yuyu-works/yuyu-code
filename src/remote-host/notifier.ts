@@ -154,7 +154,6 @@ export type PushJob = {
   | (NotificationTemplates & {
       type: 'alert'
       event: PushEvent
-      expiryRoute?: string
       title: string
       body: string
       occurredAt?: number
@@ -937,12 +936,12 @@ export class Notifier {
     const { kind, key, level, keys, agentId, title, body, titleTemplate, bodyTemplate } = message
     const subject = 'subscription:' + key
     const expiry: ExpiryEvent = { kind, key, level, ...(keys ? { keys } : { agentId }) }
+    if (agentId && !items[0]!.anonymous) expiry.route = items[0]!.group
     const job: PushJob = {
       deviceId,
       subject,
       type: 'alert',
       event: pushEvent({ ...attention, expiry }),
-      ...(agentId && !items[0]!.anonymous ? { expiryRoute: items[0]!.group } : {}),
       title,
       body,
       titleTemplate,

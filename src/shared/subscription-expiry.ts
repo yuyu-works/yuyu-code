@@ -18,7 +18,7 @@ export interface ExpiryEvent {
   key: string
   keys?: string[]
   agentId?: AgentId
-  /** Opaque account fingerprint for a signed, single-account browser click. */
+  /** Opaque fingerprint to recheck the account before opening a single-account notification. */
   route?: string
 }
 
