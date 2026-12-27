@@ -846,6 +846,7 @@ export struct YuyuRoutineCardPage {
           YuyuRoutineResults({ store: this.store, rt: this.routine()!, palette: this.palette, lang: this.lang,
             hour24: this.hour24, now: this.now, firstRun: this.firstRun(), revision: this.historyRevision,
             onOpenSession: this.onOpenSession, onOpenArtifact: this.onOpenArtifact,
+            onRun: (): void => { if (this.routine()) void this.act('run', this.routine()!); },
             onFix: (run: RoutineRun): void => this.fix(run) })
             .visibility(this.settings ? Visibility.None : Visibility.Visible);
           if (this.settings) {

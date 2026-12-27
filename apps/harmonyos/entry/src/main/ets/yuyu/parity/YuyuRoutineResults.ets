@@ -1,7 +1,14 @@
-import { isRunActive, isRunFailed, yuyuActivityTitle } from '@yuyu/kit';
+import { isDestructivePermission, permissionTarget, isRunActive, isRunFailed, yuyuActivityTitle } from '@yuyu/kit';
 import type { ArtifactSummary, Routine, RoutineRun, RoutineRunPage } from '@yuyu/kit';
 import { readRoutineHistory, resultPreview, routineResults } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineResults';
 import type { RoutineResultPlan, RoutineResultRow } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineResults';
+import { openRequestHeadline } from '../../components/RequestCopy';
+import type { NeedItem, PendingSessionAskState } from '../../state/RequestStore';
+import { requestStrings } from '../../theme/RequestStrings';
+import { answerChoices, choosePermissions } from './YuyuNeedActions';
+import { batchIdentity } from './YuyuNeedModel';
+import { needWords } from './YuyuNeedText';
+import { routineRevision } from './YuyuRoutineActions';
 import { TurnDots } from '../../components/TurnDots';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import type { AppStore } from '../../state/AppStore';
@@ -10,11 +17,22 @@ import type { ThemePalette } from '../../theme/Palette';
 import { routineCopy, routineRunDurationText, routineRunStatusLabel, routineSkippedRunSummary } from '../../theme/RoutineStrings';
 import { stringsFor } from '../../theme/Strings';
 import type { AppLanguage } from '../../theme/Strings';
-import { scaledFont } from '../../theme/Typography';
+import { MONO_FONT_FAMILY, scaledFont } from '../../theme/Typography';
 import { routinePausedRunText } from '../YuyuRoutineText';
 import { RoutineCardSize, routineCardWords } from './YuyuRoutineCards';
-import { routineLargeText } from './YuyuRoutineCardParts';
-import { routineClock, routineDate, routineElapsed, routineUnread } from './YuyuRoutineCardsModel';
+import { RoutineCardButtons, routineLargeText } from './YuyuRoutineCardParts';
+import { routineClock, routineDate, routineElapsed, routineQuickTarget, routineUnread } from './YuyuRoutineCardsModel';
+
+interface RunAsk {
+  items: NeedItem[];
+  stamp: string;
+  target: string;
+  heading: string;
+  why: string;
+  dangerous: boolean;
+  quick: boolean;
+  since?: number;
+}
 
 interface ResultWords {
   older: string;
@@ -66,6 +84,7 @@ export struct YuyuRoutineResults {
   @Prop @Watch('refresh') revision: number = 0;
   onOpenSession: (id: string) => void = () => {};
   onOpenArtifact: (art: ArtifactSummary) => void = () => {};
+  onRun: () => void = () => {};
   onFix: (run: RoutineRun) => void = () => {};
   @State private plan: RoutineResultPlan = routineResults([], undefined, [], 0);
   @State private toggled: string[] = [];
@@ -74,6 +93,8 @@ export struct YuyuRoutineResults {
   @State private error: string = '';
   @State private older: number | undefined = undefined;
   @State private version: number = 0;
+  @State private answering: boolean = false;
+  private stale: PendingSessionAskState | undefined = undefined;
   private history: RoutineRun[] = [];
   private blue: string[] = [];
   private visit: number = 0;
@@ -102,6 +123,12 @@ export struct YuyuRoutineResults {
   }
 
   private refresh(): void {
+    const active = this.rt.activeRun;
+    if (active?.status === 'waiting' && active.sessionId && this.online()) {
+      const sid = runSession(this.rt.hostId, active);
+      this.stale = this.store.pendingAsksBySession[sid];
+      this.store.refreshPendingAsks([sid], true);
+    }
     this.displayRuns();
     void this.read();
   }
@@ -222,6 +249,116 @@ export struct YuyuRoutineResults {
       (art.sessionId === full || art.sessionId === full.substring(this.rt.hostId.length + 1)));
   }
 
+  private ask(run: RoutineRun): RunAsk {
+    const host = this.rt.hostId;
+    const sid = runSession(host, run);
+    const active = this.store.routineFor(host, this.rt.id);
+    const pending = this.store.pendingAsksBySession[sid];
+    const words = routineCardWords(this.lang);
+    const view: RunAsk = {
+      items: [], stamp: '', heading: routineCopy(this.lang).runStatusWaiting, target: '', why: '',
+      dangerous: false, quick: false, since: run.startedAt,
+    };
+    if (!this.online() || !sid || !active || active.activeRun?.id !== run.id || active.activeRun.status !== 'waiting' ||
+      runSession(host, active.activeRun) !== sid || !pending || pending === this.stale ||
+      pending.loading || pending.failure !== undefined || pending.answeredHere) return view;
+    const items = this.store.globalNeedItems().filter(item => item.hostId === host && item.sessionId === sid);
+    const request = items[0]?.request;
+    if (!request) return view;
+    view.items = items;
+    view.since = items[0].askedAt ?? pending.askedAt ?? run.startedAt;
+    const permission = request.entry?.permission;
+    const session = this.store.findSession(sid);
+    const count = Math.max(items.length, pending.requests.length, session?.pendingRequestCount ?? 0);
+    if (count > 1) {
+      view.heading = words.several.replace('{n}', String(count));
+    } else {
+      const headline = openRequestHeadline(request, items[0].folder, items[0].hostName, this.lang);
+      view.heading = request.kind === 'questions' ? words.asks.replace('{question}', headline) : headline || view.heading;
+      if (permission) {
+        view.dangerous = isDestructivePermission(permission);
+        const target = permissionTarget(permission);
+        if (!target.missing && (target.kind === 'command' || target.kind === 'url')) {
+          view.target = target.text;
+          view.heading = target.kind === 'command' ? words.execute : words.visit;
+        }
+        view.why = permission.description || permission.reason || permission.summary;
+        if (view.why === view.target || view.why === view.heading) view.why = '';
+      }
+    }
+    const online = (id: string): () => boolean => (): boolean => this.store.isHostConnected(id);
+    view.quick = !!routineQuickTarget(items, pending) && count === 1 &&
+      (!session?.routine || (session.routine.routineId === active.id && session.routine.runId === run.id)) &&
+      choosePermissions(this.store, items, true, this.lang, online).length === 1 &&
+      choosePermissions(this.store, items, false, this.lang, online).length === 1;
+    view.stamp = JSON.stringify([routineRevision(active), this.store.hostConnectionGeneration(host), run.id, sid,
+      pending.readKey, items.map(batchIdentity), view.quick, view.heading, view.target, view.why, view.dangerous]);
+    return view;
+  }
+
+  private async answer(run: RoutineRun, shown: RunAsk, allow: boolean): Promise<void> {
+    if (!shown.quick || this.answering) return;
+    const ticket = this.visit;
+    const active = (): boolean => ticket === this.visit;
+    const guard = (id: string): () => boolean => (): boolean => active() && id === this.rt.hostId &&
+      this.ask(run).stamp === shown.stamp;
+    const choices = choosePermissions(this.store, shown.items, allow, this.lang, guard);
+    if (choices.length !== 1) {
+      this.store.showToast(needWords(this.lang).skipped, '', undefined, 'alert');
+      return;
+    }
+    this.answering = true;
+    try {
+      await answerChoices(this.store, choices, allow, this.lang, active);
+    } finally {
+      this.answering = false;
+    }
+  }
+
+  @Builder
+  private Waiting(row: RoutineResultRow, view: RunAsk) {
+    Column({ space: 10 }) {
+      Column({ space: 5 }) {
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+          Text(this.time(row)).fontSize(this.font(16)).fontWeight(600).fontColor(this.palette.ink);
+          Text(routineCopy(this.lang).runStatusWaiting).fontSize(this.font(13)).fontColor(this.palette.att).margin({ left: 8 });
+          Blank().width(8).flexGrow(1);
+          if (view.since !== undefined) {
+            Text(routineCardWords(this.lang).waited.replace('{time}', routineElapsed(this.now - view.since, this.lang)))
+              .fontSize(this.font(13)).fontColor(this.palette.att);
+          }
+        }.width('100%');
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+          if (view.dangerous) {
+            Text(requestStrings(this.lang).destructive).fontSize(this.font(12)).fontColor(this.palette.dangerStrong)
+              .backgroundColor(this.palette.dangerTint).padding(4).borderRadius(6).margin({ right: 6 });
+          }
+          Text(view.heading).fontSize(this.font(15.5)).fontColor(this.palette.ink).margin({ right: 5 });
+          if (view.target) {
+            Text(view.target).fontFamily(MONO_FONT_FAMILY).fontSize(this.font(14)).fontColor(this.palette.ink)
+              .backgroundColor(this.palette.attRing).padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .borderRadius(6).wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice);
+          }
+        }.width('100%');
+        if (view.why) {
+          Text(view.why).fontSize(this.font(15.5)).lineHeight(this.font(23)).fontColor(this.palette.ink2);
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start).accessibilityGroup(true)
+      .onClick((): void => this.openRun(row.run));
+      RoutineCardButtons({ palette: this.palette, language: this.lang, textSizeIndex: this.store.textSizeIndex,
+        kind: view.quick ? 'answer' : 'open', busy: this.answering || !this.online(),
+        onReview: (): void => {
+          if (row.run.sessionId) this.openRun(row.run);
+          else this.store.openRequestSheet('', this.rt.hostId);
+        },
+        onAnswer: (allow: boolean): void => { void this.answer(row.run, view, allow); } });
+      Text(resultWords(this.lang).stop).fontSize(this.font(14)).fontColor(this.palette.danger)
+        .constraintSize({ minHeight: 44 }).enabled(this.online() && !this.stopping)
+        .onClick((): void => { void this.stop(row.run); });
+    }.width('100%').backgroundColor(this.palette.attTint).padding({ top: 12, left: 16, right: 16, bottom: 8 })
+    .border({ width: 0.5, color: this.palette.lineSubtle }).borderRadius(20);
+  }
+
   @Builder
   private Header(row: RoutineResultRow) {
     Flex({ alignItems: ItemAlign.Center, wrap: FlexWrap.Wrap }) {
@@ -267,6 +404,11 @@ export struct YuyuRoutineResults {
         Text(this.summary(row)).fontSize(this.font(15.5)).lineHeight(this.font(23)).fontColor(this.palette.ink)
           .fontWeight(row.failures ? 600 : 400).maxLines(this.expanded(row) ? 65536 : 4)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).copyOption(CopyOptions.LocalDevice).width('100%');
+        if ((row.failures || this.expanded(row)) && row.run.error?.detail) {
+          Text(resultPreview(row.run.error!.detail!, this.expanded(row))).fontColor(this.palette.ink2)
+            .fontSize(this.font(15.5)).lineHeight(this.font(23)).maxLines(8)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).copyOption(CopyOptions.LocalDevice);
+        }
       }.width('100%').alignItems(HorizontalAlign.Start).onClick((): void => this.tap(row));
       ForEach(this.artifacts(row.run), (art: ArtifactSummary) => {
         Row({ space: 8 }) {
@@ -279,12 +421,20 @@ export struct YuyuRoutineResults {
       }, (art: ArtifactSummary): string => JSON.stringify([art.id, art.version, art.title]));
       if (isRunActive(row.run.status)) {
         this.Actions(row.run);
-      } else if (this.expanded(row) && row.run.sessionId) {
+      } else if ((this.expanded(row) || row.failures) && row.run.sessionId) {
         Row({ space: 4 }) {
           Text(resultWords(this.lang).open).fontSize(this.font(15)).fontColor(this.palette.control);
           YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.control });
         }.constraintSize({ minHeight: 44 }).margin({ bottom: -10, top: 2 })
         .enabled(this.online()).onClick((): void => this.openRun(row.run));
+      }
+      if (isRunFailed(row.run.status) && (row.failures || this.expanded(row))) {
+        Column() {
+          RoutineCardButtons({ kind: 'failed', language: this.lang, palette: this.palette,
+            agent: this.store.agentDisplayName(this.rt.hostId, this.rt.agentId), textSizeIndex: this.store.textSizeIndex,
+            busy: !this.online(), canRun: !this.rt.activeRun, stacked: this.lang === 'en',
+            onRun: this.onRun, onFix: (): void => this.onFix(row.run) });
+        }.margin({ top: 12 });
       }
     }.alignItems(HorizontalAlign.Start).width('100%').padding({ left: 16, right: 16, top: 12, bottom: 14 })
     .backgroundColor(row.failures ? this.palette.dangerTint : row.run.status === 'waiting' ?
@@ -305,6 +455,10 @@ export struct YuyuRoutineResults {
           Text(this.time(row) + '  ' + (row.run.reason === 'plan_limit' && row.run.pausePercent !== undefined ?
             routinePausedRunText(row.run.count, row.run.pausePercent, this.lang) : routineSkippedRunSummary(row.run, this.lang)))
             .fontSize(this.font(13)).fontColor(this.palette.ink3).padding({ left: 16, right: 16, top: 5, bottom: 5 });
+        } else if (row.run.status === 'waiting') {
+          ForEach([this.ask(row.run)], (view: RunAsk) => {
+            this.Waiting(row, view);
+          }, (view: RunAsk): string => view.stamp);
         } else {
           this.Card(row);
         }

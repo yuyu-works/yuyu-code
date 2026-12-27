@@ -8,17 +8,21 @@ import * as results from '../../../yuyu_kit/src/main/ets/model/RoutineResults.ts
 import * as protocol from '../main/ets/state/RoutineProtocol.ts';
 import * as cards from '../main/ets/yuyu/parity/YuyuRoutineCards.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuRoutineCardsModel.ts';
+import * as need from '../main/ets/yuyu/parity/YuyuNeedModel.ts';
+import * as needText from '../main/ets/yuyu/parity/YuyuNeedText.ts';
 import * as words from '../main/ets/yuyu/YuyuRoutineText.ts';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const scope = {
-  ...kit, ...zone, ...protocol, ...model, ...cards, ...results, ...words,
+  ...kit, ...need, ...needText, securityLock: { lockCount: 0 }, ...zone, ...protocol, ...model, ...cards, ...results, ...words,
   ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
   i18n: { System: { is24HourClock: () => true }, getTimeZone: () => ({ getOffset: () => 0 }) },
   accountSession: { sessionGeneration: 1 }, accountScopeKey: () => 'owner',
   scaledFont: n => n, systemScaleStepIndex: () => 2, MONO_FONT_FAMILY: 'mono',
 };
 for (const path of ['theme/Strings', 'theme/RoutineStrings', 'theme/Palette', 'components/RoutineForm',
+  'theme/OverviewStrings', 'theme/ProjectStrings', 'theme/RequestStrings', 'theme/SessionStrings',
+  'theme/BotStrings', 'components/RequestCopy', 'components/OverviewReviewTypes', 'yuyu/parity/YuyuNeedActions',
   'yuyu/parity/YuyuRoutineActions', 'yuyu/parity/YuyuRoutineCardParts', 'yuyu/parity/YuyuRoutineTimeSheet',
   'yuyu/parity/YuyuRoutineLevelSheet', 'yuyu/parity/YuyuRoutineSettings', 'yuyu/parity/YuyuRoutineResults']) {
   Object.assign(scope, load(path + '.ets', scope));
@@ -262,4 +266,112 @@ test('an unseen tail failure must not mark the whole routine, a complete retry k
   assert.deepEqual(list.plan.rows.map(r => r.unread), [true, true]);
   assert.equal(page.fresh, 2);
   assert.ok(all(page, 'Text').some(c => c.copyOption));
+});
+
+function ask(command) {
+  return kit.waitingOpenRequests([{
+    id: 'entry', kind: 'permission', createdAt: 100, permission: {
+      requestId: 'permission', sessionId: 's', actionKind: 'execute', toolKind: 'execute', title: 'Run', command,
+      summary: '', description: 'Inspect the working tree', risk: 'safe', options: [
+        { optionId: 'yes', label: 'Allow once', kind: 'allow_once' },
+        { optionId: 'no', label: 'Deny', kind: 'reject_once' },
+      ],
+    },
+  }])[0];
+}
+
+async function waiting(t) {
+  const pending = { requests: [ask('git status')], loading: false, readKey: 'current' };
+  const sent = [];
+  const opened = [];
+  const alerts = [];
+  const run = { id: 'run', routineId: 'daily', sessionId: 's', status: 'waiting', startedAt: Date.now() };
+  const { page, store } = await detail(t, { row: { activeRun: run }, props: { onOpenSession: id => opened.push(id) } });
+  store.overviewResolutionScope = () => 'scope';
+  store.isCurrentOverviewResolution = pick => pick.resolutionScope === 'scope';
+  store.globalNeedItems = () => pending.requests.map(request => ({
+    id: 'ask', kind: 'routine_run', hostId: 'h1', hostName: 'Studio', hostOnline: true, request,
+    askedAt: run.startedAt, sessionId: 'h1/s', folder: '',
+  }));
+  store.resolveBatchPermission = async (sid, rid, option, valid) => {
+    assert.ok(valid());
+    sent.push([sid, rid, option]);
+    return { status: 'failed', error: 'Not delivered' };
+  };
+  store.refreshPendingAsks = () => { store.pendingAsksBySession = { 'h1/s': pending }; };
+  store.showToast = message => alerts.push(message);
+  textOn(page);
+  await tick();
+  return { page, pending, store, sent, opened, alerts };
+}
+
+test('tap the waiting card to open its run, only the shared choices can answer', async t => {
+  for (const [label, option] of [['Allow once', 'yes'], ['Deny', 'no']]) {
+    const { page, opened, sent, alerts } = await waiting(t);
+    assert.doesNotMatch(textOn(page), /Run now/);
+    controls(page).find(c => c.label.includes('Inspect the working tree')).press();
+    assert.deepEqual(opened, ['h1/s']);
+    controls(page).find(c => c.label.includes(label)).press();
+    await tick();
+    assert.deepEqual(sent, [['h1/s', 'permission', option]]);
+    assert.deepEqual(alerts, ['Not delivered']);
+  }
+});
+
+test('an unreadable current request or replacement command invalidates both old choices', async t => {
+  for (const change of ['loading', 'failure', 'additional', 'replaced']) {
+    const { page, pending, sent } = await waiting(t);
+    const old = controls(page).find(c => c.label.includes('Allow once'));
+    assert.ok(old);
+    if (change === 'additional') pending.requests.push(ask('git diff'));
+    else if (change === 'replaced') pending.requests = [ask('git diff')];
+    else pending[change] = change === 'failure' ? 'offline' : true;
+    if (change !== 'replaced') {
+      assert.doesNotMatch(textOn(page), /Allow once|Deny/);
+      assert.match(textOn(page), /Review/);
+    } else assert.match(textOn(page), /git diff/);
+    old.press();
+    await tick();
+    assert.deepEqual(sent, []);
+  }
+});
+
+test('a lock or disconnect while verifying invalidates the live answer', async t => {
+  const { page, store } = await waiting(t);
+  let valid;
+  store.resolveBatchPermission = async (sid, rid, option, check) => {
+    valid = check;
+    await tick();
+    return { status: 'already_answered' };
+  };
+  controls(page).find(c => c.label.includes('Allow once')).press();
+  assert.ok(valid());
+  store.isHostConnected = () => false;
+  assert.equal(valid(), false);
+  store.isHostConnected = () => true;
+  scope.securityLock.lockCount++;
+  assert.equal(valid(), false);
+  await tick();
+});
+
+test('an earlier failure can be repaired without rewriting the prompt, whitespace or error', async t => {
+  const error = { message: 'bad  $&  {name}', detail: '  why\n  line two' };
+  const run = { id: 'fail', routineId: 'daily', sessionId: 's', status: 'failed', error, startedAt: 1 };
+  const { page, store } = await detail(t, { row: { prompt: '  $1  {why}\n  keep' }, read: async () => ({
+    runs: [{ ...run, startedAt: 2, id: 'good', status: 'succeeded', error: undefined, output: 'Success' }, run],
+  }) });
+  let draft;
+  store.prepareDraftSend = () => true;
+  store.draftIsUnsure = () => false;
+  store.newSessionDraftHost = () => '';
+  store.draftText = () => '';
+  store.setDraftOptions = () => {};
+  store.setDraft = (_, text) => { draft = text; };
+  textOn(page);
+  await tick();
+  controls(page).find(c => c.label.includes('bad  $&')).press();
+  assert.match(textOn(page), /Open this run/);
+  controls(page).find(c => c.label.includes('to fix it')).press();
+  assert.ok(draft.includes('  $1  {why}\n  keep'));
+  assert.ok(draft.endsWith(error.message + '\n' + error.detail));
 });
