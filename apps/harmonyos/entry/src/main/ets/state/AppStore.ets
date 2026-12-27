@@ -6068,8 +6068,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private botShareQueue(): BotShareQueue {
     if (this.botShares === null) {
       this.botShares = new BotShareQueue({
-        save: (items: ReadonlyArray<QueuedBotShare>): Promise<void> => this.shareReader.current ?
-          writeOfflineShares(items) : Promise.reject(new Error('Share queue was replaced.')),
+        writer: (): OfflineShareReader => this.shareReader,
+        save: (items: ReadonlyArray<QueuedBotShare>): Promise<void> => writeOfflineShares(items),
         changed: (items: QueuedBotShare[]): void => {
           this.queuedBotShares = items;
           this.wakeShareWaiters();

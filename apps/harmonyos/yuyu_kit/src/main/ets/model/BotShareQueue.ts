@@ -74,7 +74,14 @@ export function shareAccountOf(state: AccountViewState): ShareAccount {
   return { known: signedOut || id.length > 0, id };
 }
 
+/** A replacement page stops new writes and waits for the ones already accepted. */
+export interface BotShareWriter {
+  current: boolean;
+  writeTail?: Promise<void>;
+}
+
 export interface BotShareQueueIo {
+  writer?: () => BotShareWriter;
   /** Resolves once the list is on disk, and rejects when it is not. */
   save: (items: ReadonlyArray<QueuedBotShare>) => Promise<void>;
   changed: (items: QueuedBotShare[]) => void;
@@ -161,7 +168,7 @@ export class BotShareQueue {
   private readonly running: Set<string> = new Set();
   private readonly adding: Set<string> = new Set();
   private readonly cancelling: Set<QueuedBotShare> = new Set();
-  private writeTail: Promise<void> = Promise.resolve();
+  private readonly localWriter: BotShareWriter = { current: true };
   private readonly again: Set<string> = new Set();
   private readonly lastAccounts: Map<string, string> = new Map();
 
@@ -203,11 +210,6 @@ export class BotShareQueue {
       await this.save(item);
       return true;
     } catch {
-      // Keep any earlier uncertain receipt. A waiting share now needs an explicit action.
-      if (this.find(id) === item && item.status === 'waiting_host') {
-        this.replace(withStatus(item, 'failed', { kind: 'cancel_failed' }));
-        void this.trySave();
-      }
       return false;
     } finally {
       this.cancelling.delete(item);
@@ -401,16 +403,32 @@ export class BotShareQueue {
 
   /** Exclude later additions and removals confirmed by an earlier write. */
   private save(removing?: QueuedBotShare): Promise<void> {
+    const writer = this.io.writer?.() ?? this.localWriter;
+    if (!writer.current) return Promise.reject(new Error('Share queue was replaced.'));
     const ids = new Set<string>(this.items.map((item: QueuedBotShare): string => item.id));
-    const written = this.writeTail.then(async (): Promise<void> => {
+    const written = (writer.writeTail ?? Promise.resolve()).then(async (): Promise<void> => {
       const next = this.items.filter(item => item !== removing && ids.has(item.id));
-      await this.io.save(next);
+      try {
+        await this.io.save(next);
+      } catch (error) {
+        // Record the stop in this same write slot, before another page can resume delivery.
+        // Keep any earlier uncertain receipt and never include a later, unconfirmed addition.
+        if (removing && this.find(removing.id) === removing && removing.status === 'waiting_host') {
+          this.replace(withStatus(removing, 'failed', { kind: 'cancel_failed' }));
+          await this.io.save(this.items.filter(item => ids.has(item.id)));
+        }
+        throw error as Error;
+      }
       if (removing && this.find(removing.id) === removing) {
         this.remove([removing]);
         this.io.discardFiles(removing.fileUris);
       }
     });
-    this.writeTail = written.catch((): void => {});
+    const tail = written.catch((): void => {});
+    writer.writeTail = tail;
+    void tail.then((): void => {
+      if (writer.writeTail === tail) writer.writeTail = undefined;
+    });
     return written;
   }
 

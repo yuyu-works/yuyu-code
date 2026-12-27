@@ -283,6 +283,94 @@ test('a recreated ability cannot put a cancelled share back in the queue', async
   assert.deepEqual(restart().readOfflineShares().map(entry => entry.promptText), ['Second']);
 });
 
+function recordDeliveries(app) {
+  const sent = [];
+  app.deliverShare = async (item, dispatch) => { dispatch(); sent.push(item.promptText); };
+  app.showToast = () => {};
+  return sent;
+}
+
+test('a recreated page waits for both queued cancellations before reconnecting', async (t) => {
+  const { restart, context, storage } = inbox(t);
+  const disk = restart();
+  const first = offlineApp(disk);
+  await first.handOverToBot(first.bots[0], 'First', '', [], [], [], 'share-one');
+  await first.handOverToBot(first.bots[0], 'Second', '', [], [], [], 'share-two');
+  const [one, two] = first.offlineBotShares;
+  const { started, finish } = pauseFlush(storage);
+  const removingOne = first.cancelOfflineBotShare(one.id);
+  await started;
+  const removingTwo = first.cancelOfflineBotShare(two.id);
+  disk.initializeOfflineShares(context);
+  const next = offlineApp(disk);
+  const sent = recordDeliveries(next);
+  finish.resolve();
+  const results = await Promise.all([removingOne, removingTwo]);
+  await next.shareReader.pending;
+  next.hosts[0].signal = 'connected';
+  await next.flushOfflineBotShares('h1');
+  assert.deepEqual(sent, []);
+  assert.deepEqual(results, [true, true]);
+  assert.deepEqual(next.offlineBotShares, []);
+  assert.deepEqual(restart().readOfflineShares(), []);
+});
+
+test('a recreated page keeps a failed cancellation stopped on reconnect', async (t) => {
+  const { restart, context, deps, storage } = inbox(t);
+  const disk = restart();
+  const first = offlineApp(disk);
+  const { item, path, submit } = fileShare(disk, deps);
+  await submit(first);
+  first.finishBotShare(item.payload.id);
+  const { started, finish } = pauseFlush(storage);
+  const removing = first.cancelOfflineBotShare(first.offlineBotShares[0].id);
+  await started;
+  disk.initializeOfflineShares(context);
+  const next = offlineApp(disk);
+  const sent = recordDeliveries(next);
+  finish.reject(new Error('full'));
+  assert.equal(await removing, false);
+  await next.shareReader.pending;
+  next.hosts[0].signal = 'connected';
+  await next.flushOfflineBotShares('h1');
+  assert.deepEqual(sent, []);
+  for (const queue of [next.offlineBotShares, restart().readOfflineShares()]) {
+    assert.deepEqual(queue.map(row => [row.status, row.failure?.kind]), [['failed', 'cancel_failed']]);
+  }
+  assert.equal(fs.readFileSync(path, 'utf8'), 'copy');
+});
+
+test('a recreated page keeps a failed cancellation even if the failure cannot be saved', async (t) => {
+  const { restart, context, storage } = inbox(t);
+  const disk = restart();
+  const first = offlineApp(disk);
+  await first.handOverToBot(first.bots[0], 'First', '', [], [], [], 'share-one');
+  const { started, finish } = pauseFlush(storage);
+  const removing = first.cancelOfflineBotShare(first.offlineBotShares[0].id);
+  await started;
+  const backup = pauseFlush(storage);
+  disk.initializeOfflineShares(context);
+  const second = offlineApp(disk);
+  const sent = recordDeliveries(second);
+  second.hosts[0].signal = 'connected';
+  finish.reject(new Error('full'));
+  await backup.started;
+  const next = offlineApp(disk);
+  const reconnected = recordDeliveries(next);
+  next.hosts[0].signal = 'connected';
+  backup.finish.reject(new Error('still full'));
+  assert.equal(await removing, false);
+  await next.shareReader.pending;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([...sent, ...reconnected], []);
+  assert.equal(next.offlineBotShares[0].failure.kind, 'cancel_failed');
+  disk.initializeOfflineShares(context);
+  const recovered = offlineApp(disk);
+  await recovered.handOverToBot(recovered.bots[0], 'Second', '', [], [], [], 'share-two');
+  assert.deepEqual(restart().readOfflineShares().map(row => [row.promptText, row.status, row.failure?.kind]),
+    [['First', 'failed', 'cancel_failed'], ['Second', 'waiting_host', undefined]]);
+});
+
 test('a recreated ability and its predecessor dispatch the same handoff only once', async (t) => {
   const { restart, context, deps, storage } = inbox(t);
   const disk = restart();

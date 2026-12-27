@@ -14,7 +14,7 @@ import {
   utf8Encode,
   SHARED_ATTACHMENT_MAX_BYTES,
 } from '@yuyu/kit';
-import type { IncomingShareItem, PendingSystemShare, QueuedBotShare } from '@yuyu/kit';
+import type { BotShareWriter, IncomingShareItem, PendingSystemShare, QueuedBotShare } from '@yuyu/kit';
 import { accountSession } from './AccountState';
 import { currentHostStorageScope } from './LiveHost';
 
@@ -28,8 +28,7 @@ interface ShareSnapshot {
   claims: string;
 }
 
-export interface OfflineShareReader {
-  current: boolean;
+export interface OfflineShareReader extends BotShareWriter {
   pending?: Promise<void>;
 }
 
@@ -44,6 +43,7 @@ let snapshot: ShareSnapshot | undefined;
 let writingClaims: Set<string> | undefined;
 const unverified = new Set<string>();
 const botClaims: Map<string, QueuedBotShare> = new Map();
+const unsavedCancellations = new Set<string>();
 let arrivalSequence: number = 0;
 let persistTail: Promise<void> = Promise.resolve();
 let queueWrites: number = 0;
@@ -204,12 +204,15 @@ export interface StagedShareFileResult {
 
 export function initializeOfflineShares(context: common.Context): void {
   // Recreating the ability during a flush must not reconcile the inbox against tentative claims.
-  if (queueWrites || writingClaims !== undefined) return;
+  if (queueWrites || writingClaims !== undefined || queueReader?.writeTail || queueReader?.pending) return;
   stageDir = `${context.filesDir}/${STAGE_SUBDIR}`;
   ensureStageDir();
   try {
     const dir = context.preferencesDir;
-    if (dir !== prefsDir) expectSnapshot = false;
+    if (dir !== prefsDir) {
+      expectSnapshot = false;
+      unsavedCancellations.clear();
+    }
     prefsDir = dir;
     if (invalidateCache) {
       preferences.removePreferencesFromCacheSync(context, PREFS_NAME);
@@ -451,7 +454,10 @@ async function persistSnapshot(
  * replacement to commit or roll back before reading the queue and its receipts together. */
 export function beginOfflineShareLoad(): OfflineShareReader {
   if (queueReader) queueReader.current = false;
-  queueReader = { current: true, pending: queueWrites ? persistTail : undefined };
+  // A cancellation can still be queued behind a flush, or be saving its failure.
+  // A page replaced before it finished loading passes the same wait to its successor.
+  const pending = queueReader?.writeTail ?? queueReader?.pending ?? (queueWrites ? persistTail : undefined);
+  queueReader = { current: true, pending };
   return queueReader;
 }
 
@@ -459,7 +465,15 @@ export function beginOfflineShareLoad(): OfflineShareReader {
 export function readOfflineShares(): QueuedBotShare[] | undefined {
   // A failed startup read can be retried when the app loads the queue. Never retry on a
   // write: the caller may have built its replacement from an incomplete list.
-  return snapshot === undefined ? restoreShareQueue() : parseStoredBotShares(snapshot.queue);
+  const saved = snapshot === undefined ? restoreShareQueue() : parseStoredBotShares(snapshot.queue);
+  // If both writes failed, the last committed snapshot still says to send on reconnect.
+  for (const item of saved ?? []) {
+    if (item.status === 'waiting_host' && unsavedCancellations.has(item.id)) {
+      item.status = 'failed';
+      item.failure = { kind: 'cancel_failed' };
+    }
+  }
+  return saved;
 }
 
 /** Resolves once the queue is on disk; rejects when it could not be written. */
@@ -467,8 +481,17 @@ export function writeOfflineShares(items: ReadonlyArray<QueuedBotShare>): Promis
   if (snapshot === undefined) return Promise.reject(new Error('Share storage is unavailable.'));
   const encoded = JSON.stringify(items);
   queueWrites++;
-  const next = persistTail.then((): Promise<void> => persistSnapshot(encoded, readOfflineShareClaims(), items))
-    .finally((): void => { queueWrites--; });
+  const next = persistTail.then(async (): Promise<void> => {
+    try {
+      await persistSnapshot(encoded, readOfflineShareClaims(), items);
+      unsavedCancellations.clear();
+    } catch (error) {
+      for (const item of items) {
+        if (item.failure?.kind === 'cancel_failed') unsavedCancellations.add(item.id);
+      }
+      throw error as Error;
+    }
+  }).finally((): void => { queueWrites--; });
   persistTail = next.catch((): void => {});
   return next;
 }
