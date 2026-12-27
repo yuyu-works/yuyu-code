@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
+import { offeredNotificationKinds } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import { SUBSCRIPTION_DATES } from '../main/ets/state/UsageSubscriptions.ts';
+import { tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { openApp } from './app-store.mjs';
 
 // The direct link stays up while the account changes. Deliver replies through the
@@ -107,17 +111,24 @@ test('a mute receipt overtaken by a later read cannot replace its list', async (
   assert.deepEqual(store.hostNotificationsByHost.h1.choices.muted, ['new']);
 });
 
-test('a queued mute does not replace a list refreshed before the first write', async () => {
-  const { store, client, requests, reply } = directLink();
+function holdNotificationWrite(client) {
   const gate = Promise.withResolvers();
   const send = client.send;
   client.send = async (raw, upload, timeout, current) => {
-    if (JSON.parse(raw).method === 'notifications.set') {
-      await gate.promise;
-      if (!current()) throw new Error('cancelled');
-    }
-    return send(raw, upload, timeout, current);
+    const request = JSON.parse(raw);
+    if (request.method !== 'notifications.set') return send(raw, upload, timeout, current);
+    await gate.promise;
+    if (!current()) throw new Error('offline');
+    await send(raw, upload, timeout, current);
+    const choices = { permission: true, ...request.params.choices };
+    client.receive({ type: 'response', id: request.id, result: { choices } });
   };
+  return gate;
+}
+
+test('a queued mute does not replace a list refreshed before the first write', async () => {
+  const { store, client, requests, reply } = directLink();
+  const gate = holdNotificationWrite(client);
   const writing = store.setSessionMuted('h1/work', true);
   const reading = store.refreshHostNotifications('h1');
   reply(requests[0], true, ['other']);
@@ -127,4 +138,52 @@ test('a queued mute does not replace a list refreshed before the first write', a
   assert.deepEqual(requests.map(r => r.method), ['notifications.get']);
   assert.equal(await writing, false);
   assert.deepEqual(store.mutedSessionsByHost.h1, ['other']);
+});
+
+test('unmuting in settings preserves sessions added before the first write', async () => {
+  const { store, client, requests, reply } = directLink();
+  const gate = holdNotificationWrite(client);
+  const failures = [];
+  const { HostNotificationsSettingsPage } = load('pages/HostNotificationsSettingsPage.ets', {
+    tabComputers, offeredNotificationKinds, SUBSCRIPTION_DATES,
+    toastFailure: request => request.catch(error => failures.push(error.message)),
+  });
+  const page = open(HostNotificationsSettingsPage, { store, hostId: 'h1', strings: { language: 'en' } });
+  reply(requests[0], true, ['before']);
+  await tick();
+  page.unmuteSession('before');
+  const refresh = store.refreshHostNotifications('h1');
+  reply(requests[1], true, ['before', 'added']);
+  await refresh;
+  gate.resolve();
+  await tick();
+  assert.deepEqual(requests.map(r => r.method), ['notifications.get', 'notifications.get']);
+  assert.match(failures[0], /not sent/i);
+  assert.deepEqual(store.mutedSessionsByHost.h1, ['before', 'added']);
+
+  page.unmuteSession('before');
+  await tick();
+  assert.deepEqual(requests[2].params.choices.muted, ['added']);
+  assert.equal(failures.length, 1);
+  assert.deepEqual(page.notifState().choices.muted, ['added']);
+  page.aboutToDisappear();
+});
+
+test('a cancelled notification write cannot block the next account after a failed read', async () => {
+  const { store, client, requests, change, reply } = directLink();
+  const old = store.updateHostNotifications('h1', { permission: true })
+    .catch(error => assert.match(error.message, /did not confirm/i));
+  assert.equal(requests[0].method, 'notifications.set');
+  change('b');
+  await tick();
+  for (const request of requests.slice(1)) {
+    client.receive({ type: 'error', id: request.id, error: { code: 'internal', message: 'Try again' } });
+  }
+  await old;
+  assert.equal(store.hostSwitchStatus('h1', 'notifications'), '');
+  assert.deepEqual(requests.map(r => r.method), ['notifications.set', 'notifications.get']);
+  const write = store.updateHostNotifications('h1', { permission: false });
+  assert.equal(requests[2].method, 'notifications.set');
+  reply(requests[2], false, []);
+  assert.equal((await write).choices.permission, false);
 });

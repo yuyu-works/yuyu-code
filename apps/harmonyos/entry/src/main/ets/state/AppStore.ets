@@ -16067,6 +16067,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const key = hostId + '/' + group;
     if (this.pendingHostSwitches[key] !== undefined) return;
     const generation = this.hostGeneration;
+    const account = this.accountConnectionEpoch;
     try {
       const answer = await send();
       if (check.readable(answer)) return;
@@ -16079,6 +16080,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (err instanceof HostCallError) throw err as Error;
       // A lost or unreadable reply, including HostResponseError, cannot tell us whether it was saved.
     }
+    // Account changes cancel notification calls even on a retained direct connection.
+    if (group === 'notifications' && account !== this.accountConnectionEpoch) return;
     if (generation !== this.hostGeneration || this.hostById(hostId) === undefined) return;
     this.pendingHostSwitches = recordSet(this.pendingHostSwitches, key, check);
     // Memory writes only acknowledge the request. The page reads the overview to confirm both switches.
@@ -17077,7 +17080,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       },
     };
     await this.writeHostSwitch(hostId, 'notifications', check, (): Promise<LiveSessionUpdate> =>
-      client.call(client.wire.setNotifications(patch), undefined, valid ?? current));
+      client.call(client.wire.setNotifications(patch), undefined, (): boolean => current() && (!valid || valid())));
     if (this.pendingHostSwitches[key] !== undefined) return undefined;
     const state = this.hostNotificationsByHost[hostId];
     if (state === undefined || !notificationPatchMatches(state.choices, patch)) {
