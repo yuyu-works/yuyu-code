@@ -1215,7 +1215,8 @@ struct BotWorkRequestCard: View {
   }
 
   private func answer(_ permission: PendingPermission, _ option: PendingPermission.Option, _ subject: AskedSubject) {
-    if option.kind.allows, entry.lacksEditChanges || subject.unreadableContext { return }
+    if option.kind.allows, entry.lacksEditChanges { return }
+    if option.kind.allows, subject.unreadableContext { return }
     if option.kind.allows, foldGate.revealIfFolded() { return }
     let send = {
       answered += 1
