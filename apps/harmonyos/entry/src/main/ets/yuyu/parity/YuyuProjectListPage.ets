@@ -369,6 +369,7 @@ export struct YuyuSessionList {
     if (child.running) return words.busy;
     if (child.step?.state === 'not_reached') return words.notReached;
     if (child.done) return words.done;
+    if (child.step?.state === 'waiting') return homeNewSessionStrings(this.language).botPeekQueued;
     return relativeTimeText(child.session?.updatedAt, this.language, this.nowMs);
   }
 
