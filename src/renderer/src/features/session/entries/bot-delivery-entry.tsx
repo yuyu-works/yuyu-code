@@ -27,9 +27,16 @@ import { botDeliveryMerged, botDeliveryStuck, botDeliveryWaits } from '@shared/b
 import { markHidden } from '@shared/hidden-text'
 import type { BotDeliveryEntry as Delivery } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
+import {
+  Popover,
+  PopoverContent,
+  PopoverDescription,
+  PopoverTrigger,
+} from '@renderer/components/ui/popover'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { deliveryBaseName } from '@renderer/features/bots/bot-tasks'
 import { DeliveryMergeButton } from '@renderer/features/bots/delivery-merge-button'
+import { CopyButton } from '@renderer/features/git/copy-button'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -80,6 +87,8 @@ function DeliveryCard({
   const settled = discarded || delivery.cleanedAt !== undefined
   const passed = delivery.passedAt !== undefined && !settled && !merged
   const mergeStep = delivery.steps.find((step) => step.kind === 'merge')
+  const stepTarget = mergeTarget(mergeStep, delivery)
+  const hasRetryTarget = waits && !!stepTarget && !!delivery.base && stepTarget !== delivery.base
   const canHold = !settled && !passed && mergeStep !== undefined && mergeStep.state !== 'done'
   const showNoRule = !empty && waits && !stuck && delivery.rule === null && !delivery.choice
   const showRoute =
@@ -205,7 +214,9 @@ function DeliveryCard({
                   </div>
                 )
               )}
-              {delivery.steps.length > 0 && <Steps delivery={delivery} />}
+              {delivery.steps.length > 0 && (
+                <Steps delivery={delivery} hasRetryTarget={hasRetryTarget} />
+              )}
               {stuck && (
                 <div className="ks-botdl__rule" data-tone="danger">
                   <Glyph icon={AlertCircleIcon} size={13} />
@@ -278,18 +289,27 @@ function DeliveryCard({
                   <Glyph icon={GitPullRequestIcon} size={14} />
                   {t('delivery.pushPr')}
                 </Button>
-                <DeliveryMergeButton
-                  size="dialog"
-                  disabled={kept || busy}
-                  onClick={() => run('merge')}
-                  base={delivery.base}
-                  icon={<Glyph icon={GitMergeIcon} size={14} />}
-                  label={
-                    delivery.base
-                      ? t('delivery.merge', { base: deliveryBaseName(delivery.base) })
-                      : t('delivery.mergeAny')
-                  }
-                />
+                <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+                  {delivery.base !== stepTarget && (
+                    <MergeTargetDetails
+                      target={delivery.base}
+                      source={hasRetryTarget ? 'retry' : undefined}
+                    />
+                  )}
+                  <DeliveryMergeButton
+                    size="dialog"
+                    className="min-w-0 shrink"
+                    disabled={kept || busy}
+                    onClick={() => run('merge')}
+                    base={delivery.base}
+                    icon={<Glyph icon={GitMergeIcon} size={14} />}
+                    label={
+                      delivery.base
+                        ? t('delivery.merge', { base: deliveryBaseName(delivery.base) })
+                        : t('delivery.mergeAny')
+                    }
+                  />
+                </span>
               </>
             ) : passed ? (
               <>
@@ -349,6 +369,51 @@ function ViewChanges({ onClick, disabled }: { onClick: () => void; disabled: boo
   )
 }
 
+function mergeTarget(step: BotDeliveryStep | undefined, delivery: BotDelivery) {
+  return step?.kind === 'merge' ? (step.into ?? delivery.base) : null
+}
+
+function MergeTargetDetails({
+  target,
+  source,
+}: {
+  target: string | null
+  source?: 'original' | 'retry'
+}) {
+  const { t } = useTranslation(['session', 'bots', 'git'])
+  if (!target) return null
+  const short = deliveryBaseName(target)
+  if (short === target) return null
+  const context = source && t(`git:merge.${source}Target`)
+  const expand = t('changes.expandGroup', { name: short })
+  const label = context ? `${context} · ${expand}` : expand
+  const name = context
+    ? `${context} · ${short}`
+    : t('bots:delivery.steps.mergeInto', { base: short })
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={<Button variant="quiet" size="icon-xs" />}
+        aria-label={label}
+        title={label}
+      >
+        <Glyph icon={ViewIcon} size={14} />
+      </PopoverTrigger>
+      <PopoverContent aria-label={name} className="max-w-(--available-width) flex-row items-center">
+        <PopoverDescription className="min-w-0 font-mono text-xs wrap-anywhere select-text">
+          {context && (
+            <span aria-hidden="true" className="font-sans select-none">
+              {context}{' '}
+            </span>
+          )}
+          {target}
+        </PopoverDescription>
+        <CopyButton text={target} label={t('gitEvent.copyCommitId')} />
+      </PopoverContent>
+    </Popover>
+  )
+}
+
 function stepLabel(step: BotDeliveryStep, delivery: BotDelivery, t: TFunction<'bots'>): string {
   switch (step.kind) {
     case 'push':
@@ -362,7 +427,7 @@ function stepLabel(step: BotDeliveryStep, delivery: BotDelivery, t: TFunction<'b
         ? t('delivery.steps.ciRunning', { passed: step.passed ?? 0, total: step.total })
         : t('delivery.steps.ci')
     case 'merge': {
-      const into = step.into ?? delivery.base
+      const into = mergeTarget(step, delivery)
       return into
         ? t('delivery.steps.mergeInto', { base: deliveryBaseName(into) })
         : t('delivery.steps.merge')
@@ -372,11 +437,12 @@ function stepLabel(step: BotDeliveryStep, delivery: BotDelivery, t: TFunction<'b
   }
 }
 
-function Steps({ delivery }: { delivery: BotDelivery }) {
+function Steps({ delivery, hasRetryTarget }: { delivery: BotDelivery; hasRetryTarget: boolean }) {
   const { t } = useTranslation('bots')
   const label = (step: BotDeliveryStep): string => stepLabel(step, delivery, t)
   const parts: ReactNode[] = []
   delivery.steps.forEach((step, index) => {
+    const target = mergeTarget(step, delivery)
     if (index > 0) parts.push(<span key={`line-${step.kind}`} className="ks-botdl__line" />)
     parts.push(
       <span key={step.kind} className="ks-botdl__step" data-s={step.state}>
@@ -389,12 +455,12 @@ function Steps({ delivery }: { delivery: BotDelivery }) {
         ) : (
           <span className="ks-botdl__ring" />
         )}
-        <span
-          className="min-w-0 wrap-anywhere"
-          title={step.kind === 'merge' ? (step.into ?? delivery.base ?? undefined) : undefined}
-        >
+        <span className="min-w-0 wrap-anywhere" title={target ?? undefined}>
           {label(step)}
         </span>
+        {target && (
+          <MergeTargetDetails target={target} source={hasRetryTarget ? 'original' : undefined} />
+        )}
       </span>,
     )
   })

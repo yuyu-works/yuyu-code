@@ -4,6 +4,7 @@ import { openApp } from './app-store.mjs';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import * as protocol from '../main/ets/state/RoutineProtocol.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuRoutinesModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuRoutinesText.ts';
@@ -45,6 +46,7 @@ function mount(t, data = {}, props = {}) {
     workflowOwner: () => 'first', hostConnectionGeneration: id => generation[id],
     isHostConnected: id => store.hosts.some(h => h.id === id && h.online), hostOnline: id => store.isHostConnected(id),
     onHostEvent: watch(events), onHostConnectionChange: watch(connections), globalNeedItems: () => [],
+    refreshRoutines: async host => { calls.push([host, 'routines.list']); store.routinesErrorByHost[host] = 'timeout'; },
     requestHost: async (host, method) => { calls.push([host, method]); throw new Error('timeout'); },
     ...data,
   };
@@ -75,13 +77,15 @@ test('retry reloads the failed list only, without changing the global selection 
   const { page, child, store, calls } = mount(t, {}, { onOpenRoutine: (...args) => actions.push(args) });
   await tick();
   textOn(page);
-  store.requestHost = async (id, method, params) => {
-    calls.push([id, method]);
-    if (method === 'routines.runs') return { runs: [run('Evening run', params.routineId)] };
-    // LiveSessions installs the decoded list before resolving requestHost.
+  store.refreshRoutines = async id => {
+    calls.push([id, 'routines.list']);
     store.routines = store.routines.concat(routine(id, 'Sunset'));
     store.routinesLoadedByHost = { a: true, b: true };
-    return { routines: [routine(id, 'Sunset')] };
+    delete store.routinesErrorByHost[id];
+  };
+  store.requestHost = async (id, method, params) => {
+    calls.push([id, method]);
+    return { runs: [run('Evening run', params.routineId)] };
   };
   refresh(page);
   await tick();
@@ -95,14 +99,91 @@ test('retry reloads the failed list only, without changing the global selection 
   assert.equal(child.view.rows.length, 2);
 });
 
+function openRoutineList(t, ids = ['h1']) {
+  const { store } = openApp();
+  store.globalNeedItems = () => [];
+  store.refreshPendingAsks = () => {};
+  store.hosts = ids.map(id => ({ id, name: id, connection: 'direct', signal: 'connected' }));
+  const requests = new Map();
+  for (const id of ids) {
+    store.routinesLoadedByHost[id] = true;
+    store.routineRunsByKey[id + '/daily'] = [];
+    const client = new HostSessions(id, id, async raw => { requests.set(id, JSON.parse(raw)); },
+      update => store.receiveUpdate(id, update));
+    store.clients.set(id, client);
+    t.after(() => client.close());
+  }
+  const page = open(YuyuRoutinesRoute, { store, palette: LIGHT_PALETTE });
+  t.after(() => page.aboutToDisappear());
+  const reply = (id, name) => {
+    const request = requests.get(id);
+    requests.delete(id);
+    assert.equal(request.method, 'routines.list');
+    store.clients.get(id).receive(name
+      ? { type: 'response', id: request.id, result: {
+        problem: null, routines: [{ id: 'daily', name, prompt: 'Check', enabled: true }],
+      } }
+      : { type: 'error', id: request.id, error: { code: 'timeout', message: 'Timeout' } });
+  };
+  return { page, store, reply };
+}
+
+for (const action of ['refresh', 'retry']) {
+  test(`routine list ${action} displays the decoded reply from an empty list`, async t => {
+    const { page, store, reply } = openRoutineList(t);
+    if (action === 'retry') {
+      refresh(page);
+      reply('h1');
+      await tick();
+      assert.match(textOn(page), /Couldn’t read routines/);
+    }
+    refresh(page);
+    reply('h1', 'Sunrise');
+    await tick();
+    assert.equal(store.routineFor('h1', 'daily')?.name, 'Sunrise');
+    assert.equal(store.routinesLoadedByHost.h1, true);
+    assert.equal(store.routinesErrorByHost.h1, undefined);
+    assert.match(textOn(page), /Sunrise/);
+    assert.doesNotMatch(textOn(page), /Couldn’t read routines/);
+  });
+}
+
+test('routine list refresh discards a reply when the owner changes before installation', async t => {
+  const { page, store, reply } = openRoutineList(t);
+  refresh(page);
+  reply('h1', 'Earlier');
+  store.workflowOwner = () => 'next';
+  store.routines = [routine('h1', 'Current')];
+  await tick();
+  assert.equal(store.routineFor('h1', 'daily').name, 'Current');
+});
+
+test('routine list refresh keeps a late reply on its own computer after switching', async t => {
+  const { page, store, reply } = openRoutineList(t, ['h1', 'h2']);
+  store.routines = [routine('h1', 'First'), routine('h2', 'Second')];
+  const child = mountedComponent(page, YuyuRoutinesPage);
+  for (const id of ['h1', 'h2']) {
+    child.select(id);
+    child.onRefresh(child.view.selected);
+  }
+  reply('h2', 'Current');
+  await tick();
+  reply('h1', 'Earlier');
+  await tick();
+  assert.match(textOn(page), /Current/);
+  assert.doesNotMatch(textOn(page), /Earlier/);
+  assert.equal(child.view.selected, 'h2');
+  assert.equal(store.routineFor('h2', 'daily').name, 'Current');
+});
+
 test('refresh retries only failed history on the selected computer until it arrives', async t => {
   const history = [];
   const rows = [routine('a', 'Sunrise'), routine('a', 'Noon', 'noon'), routine('b', 'Sunset')];
   let attempts = 0;
   const { page, child } = mount(t, {
     routines: rows, routinesLoadedByHost: { a: true, b: true }, routineRunsByKey: {},
+    refreshRoutines: async () => {},
     requestHost: async (host, method, params) => {
-      if (method === 'routines.list') return { routines: rows.filter(r => r.hostId === host) };
       history.push([host, params.routineId]);
       if (host !== 'a' || params.routineId !== 'daily') return { runs: [] };
       if (++attempts < 3) throw new Error('timeout');
@@ -132,8 +213,8 @@ test('history refresh skips removed routines and unsupported computers', async t
   const { page, store } = mount(t, {
     routines: [routine('a', 'Sunrise'), routine('a', 'Noon', 'noon'), routine('b', 'Sunset')],
     routinesLoadedByHost: { a: true, b: true }, routineRunsByKey: {},
+    refreshRoutines: async () => {},
     requestHost: async (host, method, params) => {
-      if (method === 'routines.list') return { routines: store.routines.filter(r => r.hostId === host) };
       history.push([host, params.routineId]);
       if (host === 'b') throw new Error('method_not_found');
       throw new Error('timeout');
@@ -151,12 +232,21 @@ test('history refresh skips removed routines and unsupported computers', async t
 
 test('a late list from a previous connection or owner cannot hide current routines', async t => {
   const pending = [];
-  const { page, reconnect, store } = mount(t, { requestHost: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) });
+  const { page, reconnect, store } = mount(t, {
+    refreshRoutines: (id, onStart, current) => new Promise((resolve, reject) => {
+      const call = { resolve, reject, current };
+      onStart(() => { call.cancelled = true; });
+      pending.push(call);
+    }),
+  });
   reconnect('b');
   store.workflowOwner = () => 'second';
   textOn(page);
   assert.equal(pending.length, 3);
-  pending[2].resolve({ routines: [] });
+  assert.ok(pending[0].cancelled && pending[1].cancelled);
+  assert.deepEqual(pending.map(p => p.current()), [false, false, true]);
+  store.routinesLoadedByHost.b = true;
+  pending[2].resolve();
   await tick();
   pending[1].reject(new Error('unknown_method'));
   pending[0].reject(new Error('timeout'));
@@ -587,6 +677,7 @@ test('an old connection cannot mark an upgraded computer unsupported', async () 
 
 test('a missing list hides its actions and a missing history method leaves the routine usable', async t => {
   const { page, child } = mount(t, { routineRunsByKey: {},
+    async refreshRoutines(id) { this.routinesUnsupportedByHost = { [id]: true }; },
     requestHost: async () => { throw new Error('method_not_found'); } });
   await tick();
   assert.match(textOn(page), /Mac b · This computer does not support routines/);

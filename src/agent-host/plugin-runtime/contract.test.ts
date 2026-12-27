@@ -1,5 +1,7 @@
 // Compares the published plugin API, `packages/plugin-api/contract.json`, with the code. What the
 // list may not lose is checked against the base branch by `tools/yuyu/plugin-contract.mjs`.
+// The v0.2.13 to v0.2.14 manifest diff covers setting types and view kinds. Platform tool
+// inputs ship separately with yuyu.tools@1.
 
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -484,6 +486,29 @@ describe('the plugin API contract', () => {
     check('fields/sh.kettu', contract.fields['sh.kettu'], 'slots background provides requires')
     check('fields/settings', contract.fields['settings'], 'min max step unit showWhen')
     check('fields/botChannels', contract.fields['botChannels'], 'roles replyReview')
+  })
+
+  it('dates the setting types and view kinds first accepted in 0.2.14', () => {
+    expect(contract.values['setting.type']).toMatchObject({
+      text: '0.2.14',
+      number: '0.2.14',
+      multiselect: '0.2.14',
+      folder: '0.2.14',
+      file: '0.2.14',
+      model: '0.2.14',
+      agent: '0.2.14',
+      color: '0.2.14',
+      shortcut: '0.2.14',
+      date: '0.2.14',
+    })
+    expect(contract.values['view.kind']).toMatchObject({ page: '0.2.14', custom: '0.2.14' })
+  })
+
+  it('dates the original platform tool input types with yuyu.tools@1', () => {
+    const since = contract.capabilities['yuyu.tools@1']?.since ?? 'unreleased'
+    for (const type of ['string', 'number', 'integer', 'boolean', 'media[]', 'jobRef']) {
+      expect(contract.values['yuyu.tools.input.type']?.[type], type).toBe(since)
+    }
   })
 
   it('dates every accepted value whose capability has shipped', () => {

@@ -1565,6 +1565,42 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
     }
   })
 
+  it('does not probe for a session when a rejected base contains timeout', async () => {
+    const calls: string[] = []
+    const message = 'Base "origin/fix/timeout" not found'
+    const manager = makeManager({
+      remote: async ({ kind }) => {
+        if (kind === 'list_targets') {
+          const projects = [{ path: '/srv/app', name: 'app' }]
+          const target = { hostId: 'box', name: 'Box', platform: 'linux', online: true }
+          return { ok: true, data: [{ ...target, self: false, projects }] }
+        }
+        if (kind === 'dispatch_session' || kind === 'find_request_session') calls.push(kind)
+        if (kind === 'dispatch_session') {
+          return { ok: false, code: 'failed', remoteCode: 'invalid_params', message }
+        }
+        return { ok: true, data: null }
+      },
+    })
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Test Bot',
+      handle: 'test',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: 'box', path: '/srv/app', level: 'commands' }],
+    })
+    const result = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'box',
+      projectPath: '/srv/app',
+      baseBranch: 'origin/fix/timeout',
+      title: 'Test',
+      prompt: 'Go',
+    })
+    expect(result).toMatchObject({ status: 'failed', error: message, sessionId: null })
+    expect(calls).toEqual(['dispatch_session'])
+  })
+
   it('adopts already-started or already-closed remote sessions when dispatch_session times out or transiently disconnects without creating duplicates (#7705)', async () => {
     const remoteMatches = new Map<string, BotRemoteRequestSessionMatch>()
     const remoteReplies = new Map<string, string>()

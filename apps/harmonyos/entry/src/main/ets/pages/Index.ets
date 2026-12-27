@@ -1535,9 +1535,10 @@ struct Index {
     this.navStack = (shown ? this.navStack.slice(0, this.navStack.length - 1) : this.navStack).concat([route]);
   }
 
-  private reviseArtifact(target: RevisionTarget, prompt: string): void {
+  private reviseArtifact(target: RevisionTarget, prompt: string, fromRequest: boolean = false): void {
     this.store.prependRevision(target.sessionId, prompt);
-    this.popRoute();
+    if (fromRequest) this.store.closeRequestSheet();
+    else this.popRoute();
     if (target.botId && target.chatId) {
       this.openBotChat(target.hostId, target.botId, target.chatId);
     } else {
@@ -4053,7 +4054,7 @@ struct Index {
             onDismiss: (): void => { this.store.closeRequestSheet(); },
             onOpenItem: (item: NeedItem): void => this.openNeedItem(item),
             onOpenSession: (fullSessionId: string): void => this.openSessionWithExternalPlan(fullSessionId),
-            onOpenArtifactLink: (rawUrl: string, hId: string): void => { void this.openArtifactLink(rawUrl, hId); },
+            onRevise: (target: RevisionTarget, prompt: string): void => this.reviseArtifact(target, prompt, true),
           });
         }
 

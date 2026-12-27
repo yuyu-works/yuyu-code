@@ -305,7 +305,7 @@ function showSignOutAlertDialog(
         return;
       }
       settled = true;
-      resolve(confirmed && !securityLock.snapshot().locked);
+      resolve(confirmed);
     };
     try {
       context.showAlertDialog({
@@ -331,12 +331,26 @@ function showSignOutAlertDialog(
   });
 }
 
+let signOutDialogGeneration: number = 0;
+
 export async function confirmAccountSignOut(
   context: UIContext,
   zh: boolean,
   cancelColor: string = SIGN_OUT_CANCEL_COLOR,
   confirmColor: string = SIGN_OUT_CONFIRM_COLOR,
 ): Promise<boolean> {
+  const owner = accountSession.state.reading?.account.id;
+  if (!owner || securityLock.snapshot().locked) return false;
+
+  // Both native dialogs can answer after a lock cycle or after a newer prompt was dismissed.
+  const dialog = ++signOutDialogGeneration;
+  const locks = securityLock.lockCount;
+  const session = accountSession.sessionGeneration;
+  const current = (): boolean => dialog === signOutDialogGeneration &&
+    locks === securityLock.lockCount && !securityLock.snapshot().locked &&
+    session === accountSession.sessionGeneration && accountSession.state.status === 'signedIn' &&
+    owner === accountSession.state.reading?.account.id;
+
   const selfHosted = isActiveAccountSelfHosted();
   const title = selfHosted
     ? (zh ? '退出公司服务器登录？' : 'Sign out of company server?')
@@ -361,9 +375,9 @@ export async function confirmAccountSignOut(
           { text: confirmText, color: resolvedConfirmColor },
         ],
       });
-      return result.index === 1 && !securityLock.snapshot().locked;
+      return result.index === 1;
     } catch (error) {
-      if (isDialogCancelError(error as Object)) {
+      if (isDialogCancelError(error as Object) || !current()) {
         return false;
       }
       hilog.error(
@@ -383,7 +397,7 @@ export async function confirmAccountSignOut(
         resolvedConfirmColor,
       );
     }
-  });
+  }, current);
 }
 
 /** Opens a page of the official account, unless the server in use, or the lack of one, rules that out. */

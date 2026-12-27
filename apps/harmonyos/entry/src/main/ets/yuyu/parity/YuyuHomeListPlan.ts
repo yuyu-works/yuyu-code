@@ -2,6 +2,7 @@ export interface HomeListItem {
   id: string;
   state: 'wait' | 'run' | 'new' | 'read';
   running: number;
+  waitingSessions?: number;
 }
 
 export interface HomeListStack {
@@ -36,7 +37,7 @@ function stackFor(hidden: HomeListItem[]): HomeListStack | null {
   };
   for (const row of hidden) {
     stack.running += row.running;
-    if (row.state === 'wait') stack.waiting++;
+    if (row.state === 'wait') stack.waiting += row.waitingSessions ?? 1;
     if (row.state === 'new') stack.fresh++;
   }
   if (stack.running + stack.waiting + stack.fresh === 0) {

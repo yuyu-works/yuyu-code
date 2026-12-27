@@ -178,6 +178,21 @@ test('attachments, mentions and options are kept with the text and on their own'
   assert.deepEqual(later.load('h/only-mention').refs, [page]);
 });
 
+test('a draft on another computer does not restore options for an empty editor', () => {
+  const phone = device();
+  const drafts = phone.start();
+  drafts.selectHost('new', 'a', false);
+  drafts.change('new', { text: 'keep', options: { hostId: 'a', projectPath: '/a' } });
+  drafts.selectHost('new', 'b', true);
+  drafts.change('new', { options: { hostId: 'b', picks: { mode: 'agent-full-access' } } });
+  drafts.flush('new');
+  const reopened = phone.start();
+  assert.equal(reopened.restoreOptions('new'), undefined);
+  reopened.selectHost('new', 'a', true);
+  assert.equal(reopened.load('new').text, 'keep');
+  assert.equal(reopened.restoreOptions('new').projectPath, '/a');
+});
+
 test('sent or emptied text is gone at once and brings no options back', async () => {
   const phone = device();
   const drafts = phone.start();

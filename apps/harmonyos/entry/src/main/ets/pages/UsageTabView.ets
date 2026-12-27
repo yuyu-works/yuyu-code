@@ -254,7 +254,8 @@ export struct UsageTabView {
       return host.name + ' · ' + words.offline + ' · ' + label + ' · ' + this.t('Not read yet', '尚未读取');
     }
     if (host.readAt === null) return host.name + this.t(' is offline · its usage shows once it is back', ' 已离线，重新连接后可查看用量');
-    return host.name + this.t(' is offline · as read ', ' 已离线 · 读取于 ') + this.readTime(host.readAt);
+    const coverage = host.cachedRange ? ' · ' + UsageFormat.range(host.cachedRange, this.strings.language) : '';
+    return host.name + this.t(' is offline · as read ', ' 已离线 · 读取于 ') + this.readTime(host.readAt) + coverage;
   }
 
   private allHostsValue(state: UsageState): string {
@@ -273,8 +274,11 @@ export struct UsageTabView {
 
   private allAgentsValue(page: UsagePage | null): string {
     if (!page) return '—';
-    const value = page.summary.models.reduce((total: number, row) =>
-      total + (usageValue(row.parts, this.selection.metric, page.scope) ?? 0), 0);
+    let value = 0;
+    for (const row of page.summary.days) {
+      const at = page.starts[row.day];
+      if (at >= page.range.from && at < page.range.to) value += usageValue(row.parts, this.selection.metric, page.scope) ?? 0;
+    }
     return value > 0 ? UsageFormat.value(value, usageKind(this.selection.metric, page.scope), this.strings.language) : '—';
   }
 
@@ -423,7 +427,7 @@ export struct UsageTabView {
       onSaveSubscription: (key: string, change: SubscriptionChange, retry?: UsageLimitsPlace[]) =>
         this.store.saveUsageSubscription(key, change, retry),
       onDisplayModeChange: (mode: PlanLimitDisplayMode): void => this.store.setPlanLimitDisplayMode(mode),
-      today: this.cardToday(), refreshing: this.accountBusy, refreshFailed: this.accountRefreshFailed,
+      now: Date.now(), today: this.cardToday(), refreshing: this.accountBusy, refreshFailed: this.accountRefreshFailed,
       onBack: () => this.closeAccount(), onRefresh: () => { void this.refreshAccount(); },
       onOpenUsage: (host: string, agent: string) => {
         if (!this.fromAgent()) this.selectHost(host);

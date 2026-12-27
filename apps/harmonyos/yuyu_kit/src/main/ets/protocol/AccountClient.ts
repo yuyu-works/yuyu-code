@@ -1758,12 +1758,12 @@ export class AccountSession {
     }
   }
 
-  async confirmSignOut(confirm: () => Promise<boolean>): Promise<boolean> {
+  async confirmSignOut(confirm: () => Promise<boolean>, current: () => boolean = (): boolean => true): Promise<boolean> {
     if (this.state.status !== 'signedIn') {
       return false;
     }
     const generation = this.generation;
-    if (await confirm() && generation === this.generation) {
+    if (await confirm() && generation === this.generation && current()) {
       return this.signOut();
     }
     return false;

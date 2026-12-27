@@ -5,7 +5,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import com.anzhiyu.yuyucode.kit.client.MarketplaceLinkResult
 import com.anzhiyu.yuyucode.kit.client.artifacts
+import com.anzhiyu.yuyucode.kit.client.resolveMarketplaceLink
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import com.anzhiyu.yuyucode.kit.model.ProviderImportLink
 
@@ -33,6 +35,8 @@ internal interface YuyuLinkHostHandle {
 
     /** Returns true when this host currently holds [artifactId] (live or in trash). Throws when it does not answer. */
     suspend fun hasArtifact(artifactId: String): Boolean
+
+    suspend fun lookupListing(link: YuyuLink.Marketplace): MarketplaceLinkResult
 }
 
 internal class HostModelLinkHandle(private val host: HostModel) : YuyuLinkHostHandle {
@@ -46,6 +50,8 @@ internal class HostModelLinkHandle(private val host: HostModel) : YuyuLinkHostHa
     override val sessionsPending: Boolean get() = host.sessionsPending
 
     override fun readSessions() = host.refreshIfIdle()
+
+    override suspend fun lookupListing(link: YuyuLink.Marketplace) = host.client.resolveMarketplaceLink(link)
 
     override suspend fun hasArtifact(artifactId: String): Boolean {
         if (host.client.artifacts(deleted = false).any { it.id == artifactId }) return true
@@ -90,21 +96,23 @@ private const val LINK_POLL_MS = 100L
 /**
  * Waits until [resolveYuyuLink] can tell where [link] leads, or for as long as that is worth it, and calls
  * [onWait] when it starts to. A session link waits for a computer that lists the session, or else for the
- * lists of all that may still have it. A provider link waits for the first computer to connect. An artifact
+ * lists of all that may still have it. Provider and Marketplace links wait for a computer to connect. An artifact
  * link waits as it is resolved, since each computer has to be asked for the artifact.
  */
 internal suspend fun awaitLinkHosts(
     link: YuyuLink?,
     hosts: () -> List<YuyuLinkHostHandle>,
+    hostsInitialized: () -> Boolean = { true },
     onWait: () -> Unit = {},
 ) {
-    if (link !is YuyuLink.Session && link !is YuyuLink.ProviderImport) return
+    if (link !is YuyuLink.Session && link !is YuyuLink.ProviderImport && link !is YuyuLink.Marketplace) return
     // The page of a session says itself how its computer is doing.
     if (link is YuyuLink.Session && link.hostId != null) return
     var waitedMs = 0L
     while (true) {
         val paired = hosts()
         val worthMs = when {
+            link is YuyuLink.Marketplace && !hostsInitialized() -> CONNECTING_HOST_WAIT_MS
             paired.isEmpty() -> 0L
             link is YuyuLink.Session && paired.any { link.sessionId in it.sessionIds } -> 0L
             link is YuyuLink.Session && paired.any { it.sessionsPending } -> CONNECTING_HOST_WAIT_MS
@@ -165,6 +173,7 @@ internal suspend fun resolveYuyuLink(
             hostFilter = hostFilter,
             otherAccountHostCount = otherAccountHostCount,
         )
+        is YuyuLink.Marketplace -> resolveMarketplaceLink(parsed, hosts(), preferredHostId ?: hostFilter, onWait)
         is YuyuLink.ProviderImport -> resolveProviderImportLink(
             link = parsed,
             hosts = hosts(),
@@ -180,10 +189,38 @@ private fun invalidNotice(reason: YuyuLink.InvalidReason): YuyuLinkResolution.No
     -> YuyuLinkResolution.Notice("Invalid artifact link.")
     YuyuLink.InvalidReason.INVALID_SESSION_ID ->
         YuyuLinkResolution.Notice("Invalid session link.")
+    YuyuLink.InvalidReason.INVALID_MARKETPLACE_LINK ->
+        YuyuLinkResolution.Notice("Invalid Marketplace link. Check the author and listing name.")
     YuyuLink.InvalidReason.INVALID_PROVIDER_IMPORT ->
         YuyuLinkResolution.Notice("Invalid provider import link.")
     YuyuLink.InvalidReason.UNKNOWN_ROUTE ->
         YuyuLinkResolution.Notice("Unsupported Kettu link.")
+}
+
+private suspend fun resolveMarketplaceLink(
+    link: YuyuLink.Marketplace,
+    hosts: List<YuyuLinkHostHandle>,
+    preferredId: String?,
+    onWait: () -> Unit,
+): YuyuLinkResolution {
+    val host = hosts.firstOrNull { it.id == preferredId && it.isOnline } ?: hosts.firstOrNull { it.isOnline }
+        ?: return YuyuLinkResolution.Notice("Connect a computer to open this Marketplace listing.", canRetry = true)
+    onWait()
+    val answer = try {
+        host.lookupListing(link)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        return YuyuLinkResolution.Notice("Couldn't read this listing", canRetry = true)
+    }
+    return when (answer) {
+        is MarketplaceLinkResult.Found -> YuyuLinkResolution.OpenRoute(
+            AppRoute.MarketItem(host.id, "community", answer.id),
+        )
+        MarketplaceLinkResult.Gone -> YuyuLinkResolution.Notice("Marketplace listing not found.")
+        MarketplaceLinkResult.TakenDown -> YuyuLinkResolution.Notice("Taken down")
+        MarketplaceLinkResult.Newer -> YuyuLinkResolution.Notice("Update on your computer")
+    }
 }
 
 private fun resolveProviderImportLink(
