@@ -44,7 +44,7 @@ import {
 import { RoutineCardSize, routineCardWords, routineFresh, routineGalleryScene } from './YuyuRoutineCards';
 import {
   routineCardList, routineClock, routineDate, routineElapsed, routineGallery, routineGalleryTime,
-  routineHeading, routineQuickTarget, routineScenes, routineSource,
+  routineHeading, routineQuickTarget, routineScenes, routineSource, routineWallClock,
 } from './YuyuRoutineCardsModel';
 import type { RoutineCardEntry, RoutineCardList, RoutineCardSource, RoutineResult } from './YuyuRoutineCardsModel';
 import { routinesView } from './YuyuRoutinesModel';
@@ -798,6 +798,15 @@ export struct RoutineChecklist {
     }, (index: number): string => String(index));
   }
 
+  private exampleSchedule(example: RoutineExample): string {
+    const schedule = example.schedule;
+    const label = formatRoutineSchedule(schedule, this.language);
+    if (schedule.kind !== 'weekly' || this.hour24) return label;
+    const parts = schedule.time.split(':');
+    const clock = routineWallClock(Number(parts[0]), Number(parts[1]), this.language, this.hour24);
+    return label.replace(/\d{1,2}:\d{2}$/, clock);
+  }
+
   @Builder
   private Example(example: RoutineExample, index: number) {
     Column({ space: 6 }) {
@@ -806,7 +815,7 @@ export struct RoutineChecklist {
           tint: [this.palette.control, this.palette.violet, this.palette.fox, this.palette.ok][index] });
       }.width(40).height(40).borderRadius(12).backgroundColor(this.palette.subtle).margin({ bottom: 6 });
       Text(example.name).fontSize(scaledFont(16, this.textSizeIndex)).fontColor(this.palette.ink).fontWeight(600);
-      Text(formatRoutineSchedule(example.schedule, this.language)).fontSize(scaledFont(13, this.textSizeIndex))
+      Text(this.exampleSchedule(example)).fontSize(scaledFont(13, this.textSizeIndex))
         .fontColor(this.palette.ink2);
       Text(routinePermissionLabel(example.scope, undefined, this.language)).fontSize(scaledFont(12, this.textSizeIndex))
         .fontColor(this.palette.ink3).margin({ top: 12 });
@@ -833,7 +842,7 @@ export struct RoutineChecklist {
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
         ForEach(routineExamples(this.language === 'zh-CN'), (example: RoutineExample, index: number) => {
           this.Example(example, index);
-        }, (example: RoutineExample): string => this.language + example.id);
+        }, (example: RoutineExample): string => this.language + example.id + String(this.hour24));
       }.width('100%');
       Button(routinesWords(this.language).write).width('100%').constraintSize({ minHeight: 52 })
         .backgroundColor(this.palette.control).fontColor(this.palette.onFill)

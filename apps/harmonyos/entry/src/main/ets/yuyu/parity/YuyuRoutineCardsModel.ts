@@ -158,8 +158,12 @@ export function resultLine(text: string): string {
 
 export function routineClock(ms: number, language: string, hour24: boolean): string {
   const date = new Date(ms);
-  const h = date.getHours();
-  const minutes = ':' + String(date.getMinutes()).padStart(2, '0');
+  return routineWallClock(date.getHours(), date.getMinutes(), language, hour24);
+}
+
+// Weekly examples are wall times. A date conversion could shift the hour on a DST boundary.
+export function routineWallClock(h: number, minute: number, language: string, hour24: boolean): string {
+  const minutes = ':' + String(minute).padStart(2, '0');
   if (hour24) return String(h).padStart(2, '0') + minutes;
   const time = String(h % 12 || 12) + minutes;
   return language === 'zh-CN' ? (h < 12 ? '上午' : '下午') + time : time + (h < 12 ? ' AM' : ' PM');

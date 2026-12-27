@@ -613,3 +613,24 @@ test('the plus button follows create support even if another computer failed to 
   page.update();
   assert.equal(buttons().length, 1);
 });
+
+test('empty list examples use the same clock as live rows without changing the schedule', t => {
+  const { page, store } = fixture(t);
+  store.routines = [];
+  page.update();
+  const clock = scope.i18n.System;
+  const defaultHours = clock.is24HourClock;
+  t.after(() => { clock.is24HourClock = defaultHours; });
+  for (const [lang, morning, evening] of [['en', '9:00 AM', '8:00 PM'], ['zh-CN', '上午9:00', '下午8:00']]) {
+    page.language = lang;
+    clock.is24HourClock = () => false;
+    page.update();
+    const words = textOn(page);
+    assert.ok(words.includes(morning) && words.includes(evening), words);
+    assert.doesNotMatch(words, /20:00/);
+    clock.is24HourClock = () => true;
+    page.update();
+    assert.match(textOn(page), /20:00/);
+  }
+  assert.equal(kit.routineExamples(false).find(e => e.id === 'review').schedule.time, '20:00');
+});
