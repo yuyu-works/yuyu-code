@@ -52,8 +52,10 @@ function singleCommand(command: string): boolean {
 
 // permissionNotice includes noticeAllowsOnce and also checks that the preview was not cut.
 // Its current policy rules out URLs. Do not substitute a different option when Allow once is absent.
-export function routineQuickTarget(items: NeedItem[], pending: PendingSessionAskState | undefined): string {
-  if (items.length !== 1 || !pending || pending.failure !== undefined || pending.loading || pending.answeredHere ||
+export function routineQuickTarget(items: NeedItem[], pending: PendingSessionAskState | undefined,
+  showPrevious: boolean = false): string {
+  if (items.length !== 1 || !pending || pending.failure !== undefined ||
+    (pending.loading && !showPrevious) || pending.answeredHere ||
     pending.requests.length !== 1) return '';
   const item = items[0];
   const request = item.request;

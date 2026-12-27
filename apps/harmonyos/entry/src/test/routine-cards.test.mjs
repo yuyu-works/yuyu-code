@@ -466,3 +466,61 @@ test('live routine sessions are addressable by full id without adding them to ex
   assert.equal(live.findRoutineSession('a/s'), undefined);
   assert.equal(live.findRoutineSession('b/s').id, 'b/s');
 });
+
+for (const result of ['same', 'failed', 'changed', 'left', 'locked', 'suggestion']) {
+  test('a tap waits for the current read and rechecks the routine before sending: ' + result, async t => {
+    const { page, pending, store, sent } = fixture(t);
+    const gate = Promise.withResolvers();
+    store.waitForPendingAsks = sid => {
+      assert.equal(sid, 'a/s');
+      return gate.promise;
+    };
+    const old = controls(page).find(c => c.label.includes('Allow once'));
+    const identity = page.list.entries[0].source.identity;
+    pending.loading = true;
+    pending.readKey = 'another round';
+    page.update();
+    assert.match(textOn(page), /Allow once/);
+    assert.equal(page.list.entries[0].source.identity, identity);
+    old.press();
+    old.press();
+    await tick();
+    assert.deepEqual(sent, []);
+    pending.loading = false;
+    pending.requests = [request()];
+    if (result === 'failed') pending.failure = '';
+    if (result === 'changed') pending.requests = [request({ commandInput: '{"sandbox":false}' })];
+    if (result === 'suggestion') store.workflowSuggestionsFor = () => [{ answer: { kind: 'waiting' } }];
+    if (result === 'left') page.aboutToDisappear();
+    if (result === 'locked') scope.securityLock.lockCount++;
+    gate.resolve();
+    await tick();
+    assert.deepEqual(sent, result === 'same' ? [['a/s', 'permission', 'yes']] : []);
+    if (result === 'failed') {
+      page.update();
+      assert.match(textOn(page), /Review/);
+    }
+  });
+}
+
+test('a second pending read supersedes the first without completing the wait early', async () => {
+  const { store } = openApp();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const session = { id: 'h1/s' };
+  store.pendingAsksBySession[session.id] = { loading: true };
+  store.readPendingAsks = (_s, key) => key === 'first' ? first.promise : second.promise;
+  const before = store.loadPendingAskForSession(session, 'first', 'scope');
+  let finished = false;
+  const wait = store.waitForPendingAsks(session.id).then(() => { finished = true; });
+  const after = store.loadPendingAskForSession(session, 'second', 'scope');
+  first.resolve();
+  await before;
+  await tick();
+  assert.equal(finished, false);
+  store.pendingAsksBySession[session.id].loading = false;
+  second.resolve();
+  await Promise.all([wait, after]);
+  assert.equal(finished, true);
+  assert.equal(store.pendingAskReads.size, 0);
+});

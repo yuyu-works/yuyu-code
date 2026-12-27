@@ -1253,6 +1253,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   dismissedExtensionChangesBySession: Record<string, string[]> = {};
   private extensionUndos: Record<string, ExtensionUndoState> = {};
   private pendingAskInFlight: Map<string, number> = new Map();
+  private pendingAskReads: Map<string, Promise<void>> = new Map();
   private pendingAskRound: number = 0;
   private staleAskThreads: WeakSet<SessionThread> = new WeakSet();
   private pendingAskNeedsDrain: boolean = false;
@@ -3008,7 +3009,26 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.scheduleNotificationSync();
   }
 
+  // A forced refresh can replace a read before it finishes. Never let the older one clear its successor.
+  async waitForPendingAsks(sessionId: string): Promise<void> {
+    while (this.pendingAsksBySession[sessionId]?.loading) {
+      const reading = this.pendingAskReads.get(sessionId);
+      if (!reading) return;
+      await reading;
+    }
+  }
+
   private async loadPendingAskForSession(session: SessionSummary, readKey: string, resolutionScope: string): Promise<void> {
+    const reading = this.readPendingAsks(session, readKey, resolutionScope);
+    this.pendingAskReads.set(session.id, reading);
+    try {
+      await reading;
+    } finally {
+      if (this.pendingAskReads.get(session.id) === reading) this.pendingAskReads.delete(session.id);
+    }
+  }
+
+  private async readPendingAsks(session: SessionSummary, readKey: string, resolutionScope: string): Promise<void> {
     const fullId = session.id;
     const client = this.clients.get(session.hostId);
     if (client === undefined || !this.hostOnline(session.hostId)) return;

@@ -16,6 +16,7 @@ import { ACCOUNT_STATE_KEY } from '../../state/AccountState';
 import { parseBotView } from '../../state/BotProtocol';
 import { AppStore } from '../../state/AppStore';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../../state/InstanceStore';
+import { securityLock } from '../../state/SecurityLockStore';
 import { backSteps } from '../../state/BackSteps';
 import type { NeedItem } from '../../state/RequestStore';
 import { answerColors } from '../../theme/AnswerColors';
@@ -169,7 +170,7 @@ export struct RoutineChecklist {
       const runs = card.history ? history?.runs ?? this.store.routineRunsFor(card.host.id, card.routine.id) : [];
       const asks = this.requests(card, needs);
       const quick = this.scene ? !!routineQuickTarget(asks, this.store.pendingAsksBySession[card.sessionId]) :
-        this.canAnswer(card, asks);
+        this.canAnswer(card, asks, true);
       const source = routineSource(card, runs, asks, quick);
       source.identity = this.identity(card, asks);
       sources.push(source);
@@ -193,12 +194,12 @@ export struct RoutineChecklist {
   private identity(card: RoutineCard, asks: NeedItem[]): string {
     const run = card.routine.activeRun;
     return JSON.stringify([this.actionGeneration, routineRevision(card.routine), run?.id, run?.status, card.sessionId,
-      this.store.pendingAsksBySession[card.sessionId]?.readKey, asks.map(batchIdentity),
+      this.store.pendingAsksBySession[card.sessionId]?.resolutionScope, asks.map(batchIdentity),
       asks.map(item => item.request?.entry?.permission?.commandInput)]);
   }
 
-  private canAnswer(card: RoutineCard, items: NeedItem[]): boolean {
-    if (!routineQuickTarget(items, this.store.pendingAsksBySession[card.sessionId])) return false;
+  private canAnswer(card: RoutineCard, items: NeedItem[], showPrevious: boolean = false): boolean {
+    if (!routineQuickTarget(items, this.store.pendingAsksBySession[card.sessionId], showPrevious)) return false;
     if (this.store.workflowSuggestionsFor(card.sessionId).some(isWorkflowSuggestionWaiting)) return false;
     const session = this.store.findRoutineSession(card.sessionId);
     if ((session?.pendingRequestCount ?? 0) > 1) return false;
@@ -224,14 +225,19 @@ export struct RoutineChecklist {
     if (this.scene || this.answering || !source.quick) return;
     const visit = this.visit;
     const active = (): boolean => this.visit === visit;
-    const guard = (id: string): () => boolean => (): boolean => active() && id === source.card.host.id && this.stillWaiting(source);
-    const picks = choosePermissions(this.store, source.needs, allow, this.language, guard);
-    if (picks.length !== 1) {
-      this.store.showToast(needWords(this.language).skipped, '', undefined, 'alert');
-      return;
-    }
+    const lockCount = securityLock.lockCount;
+    const guard = (id: string): () => boolean => (): boolean => active() && lockCount === securityLock.lockCount &&
+      id === source.card.host.id && this.stillWaiting(source);
     this.answering = source.card.key;
     try {
+      const sid = source.card.sessionId;
+      if (this.store.pendingAsksBySession[sid]?.loading) await this.store.waitForPendingAsks(sid);
+      if (!active()) return;
+      const picks = choosePermissions(this.store, source.needs, allow, this.language, guard);
+      if (picks.length !== 1) {
+        this.store.showToast(needWords(this.language).skipped, '', undefined, 'alert');
+        return;
+      }
       await answerChoices(this.store, picks, allow, this.language, active);
     } finally {
       if (active()) this.answering = '';
