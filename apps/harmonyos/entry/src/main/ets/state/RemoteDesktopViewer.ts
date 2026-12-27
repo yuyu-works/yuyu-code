@@ -13,16 +13,12 @@ import { toolbarMacro, toolbarText } from './RemoteDesktopToolbarInput';
 
 // All times come from the same monotonic clock, including replies to earlier heartbeats.
 export class RemoteDesktopLatency {
+  shownMs?: number;
   smoothedMs?: number;
   poor = false;
   private readonly pending = new Map<number, number>();
-  private waited = 0;
   private slow = 0;
   private calmSince?: number;
-
-  get shownMs(): number | undefined {
-    return this.smoothedMs === undefined ? undefined : Math.max(this.smoothedMs, this.waited);
-  }
 
   sent(id: number, now: number): void {
     this.pending.set(id, now);
@@ -34,6 +30,7 @@ export class RemoteDesktopLatency {
     if (sent === undefined) return;
     this.pending.forEach((_, key) => { if (key <= id) this.pending.delete(key); });
     const delay = Math.max(0, now - sent);
+    this.shownMs = delay;
     this.smoothedMs = this.smoothedMs === undefined ? delay : this.smoothedMs * 0.7 + delay * 0.3;
     this.slow = this.smoothedMs > 200 ? this.slow + 1 : 0;
     this.look(now);
@@ -44,10 +41,11 @@ export class RemoteDesktopLatency {
     if (this.smoothedMs === undefined) return;
     let oldest = now;
     this.pending.forEach(sent => { oldest = Math.min(oldest, sent); });
-    this.waited = now - oldest;
-    if ((this.shownMs ?? 0) > 200) {
+    // Silence can trigger a warning, but only a reply measures a round trip.
+    const waited = now - oldest;
+    if (this.smoothedMs > 200 || waited > 200) {
       this.calmSince = undefined;
-      if (this.slow >= 3 || this.waited >= 4000) this.poor = true;
+      if (this.slow >= 3 || waited >= 4000) this.poor = true;
     } else {
       if (this.calmSince === undefined) this.calmSince = now;
       if (now - this.calmSince >= 5000) this.poor = false;
@@ -248,6 +246,9 @@ export class RemoteDesktopViewer {
   private lastRecovery = -Infinity;
   private frames = 0;
   private measuredAt = 0;
+  private localFps = 0;
+  private hostFps = 0;
+  private hostFpsUntil = 0;
 
   constructor(output: DesktopOutput, pluginVersion?: string) {
     this.output = output;
@@ -417,7 +418,8 @@ export class RemoteDesktopViewer {
             this.send(session.ping(this.pingId));
           } else this.latency.look(now);
           sending = !sending;
-          if (this.updateLatency()) this.publish();
+          const fpsChanged = this.updateFps(now);
+          if (this.updateLatency() || fpsChanged) this.publish();
         };
         heartbeat();
         this.ping = setInterval(heartbeat, 1000);
@@ -629,9 +631,15 @@ export class RemoteDesktopViewer {
       }
       return;
     }
+    if ((type === 'session.stats' || type === 'session.pong') &&
+        e.viewerId !== undefined && e.viewerId !== this.id) return;
     if (type === 'session.stats') {
-      this.state.fps = count(e.fps);
-      if (this.latency.smoothedMs === undefined) this.state.rtt = count(e.rttMs) || this.state.rtt;
+      const now = this.output.nowMs();
+      this.hostFps = count(e.fps);
+      // The host normally reports once a second. Allow one missed report.
+      this.hostFpsUntil = now + 2000;
+      this.updateFps(now);
+      if (this.latency.shownMs === undefined) this.state.rtt = count(e.rttMs) || this.state.rtt;
       this.state.bitrate = count(e.bitrateBps);
       this.state.dropped = count(e.droppedFrames);
     } else if (type === 'session.pong' && typeof e.id === 'number') {
@@ -656,6 +664,19 @@ export class RemoteDesktopViewer {
     if (this.state.rtt === rtt && this.state.poor === this.latency.poor) return false;
     this.state.rtt = rtt;
     this.state.poor = this.latency.poor;
+    return true;
+  }
+
+  private updateFps(now: number): boolean {
+    const elapsed = now - this.measuredAt;
+    if (this.streaming() && elapsed >= 500) {
+      this.localFps = Math.round(this.frames * 1000 / elapsed);
+      this.frames = 0;
+      this.measuredAt = now;
+    }
+    const fps = this.hostFps > 0 && now < this.hostFpsUntil ? this.hostFps : this.localFps;
+    if (this.state.fps === fps) return false;
+    this.state.fps = fps;
     return true;
   }
 
@@ -700,7 +721,9 @@ export class RemoteDesktopViewer {
     const change = this.change;
     this.change = undefined;
     change?.save();
-    this.measuredAt = this.output.nowMs();
+    const now = this.output.nowMs();
+    if (this.frames === 0) this.measuredAt = now;
+    this.updateFps(now);
     this.publish();
   }
 
@@ -726,19 +749,15 @@ export class RemoteDesktopViewer {
     const changed = this.state.codec !== codec || this.state.cursorIncluded !== packet.cursorIncluded;
     this.state.codec = codec;
     this.state.cursorIncluded = packet.cursorIncluded;
+    const now = this.output.nowMs();
+    if (!this.streaming() && this.frames === 0) this.measuredAt = now;
     this.frames++;
     if (this.presentation) return;
     if (this.state.phase !== 'live') {
       this.live();
       return;
     }
-    const now = this.output.nowMs();
-    if (now - this.measuredAt >= 1000) {
-      this.state.fps = Math.round(this.frames * 1000 / (now - this.measuredAt));
-      this.frames = 0;
-      this.measuredAt = now;
-      this.publish();
-    } else if (changed) this.publish();
+    if (this.updateFps(now) || changed) this.publish();
   }
 
   drained(): void {
@@ -956,6 +975,10 @@ export class RemoteDesktopViewer {
     this.selecting = undefined;
     this.choices.screen = index;
     this.state.screen = index;
+    this.frames = 0;
+    this.localFps = 0;
+    this.hostFps = 0;
+    this.state.fps = 0;
     this.state.phase = 'opening';
     this.pictureQueued = false;
     this.deadline(15000);
