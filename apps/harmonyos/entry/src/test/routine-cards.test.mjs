@@ -786,3 +786,20 @@ test('an approval finishing during a pending read waits and verifies the refresh
     assert.deepEqual(calls.map(c => c.method), result === 'same' ? ['permissions.respond'] : []);
   }
 });
+
+test('a failed read separates the host heading from the regular reassurance', t => {
+  for (const language of ['en', 'zh-CN']) {
+    const { page, store } = fixture(t);
+    page.language = language;
+    store.routines = [];
+    store.routinesLoadedByHost.a = false;
+    store.routinesErrorByHost.a = 'unavailable';
+    page.update();
+    const nodes = textNodes(page);
+    const title = language === 'en' ? 'Couldn’t read routines on Studio' : '没读到 Studio 上的定时任务';
+    assert.equal(nodes.find(node => node.text === title).set.fontWeight[0], 600);
+    const note = nodes.find(node => node.text === cards.routineCardWords(language).stillScheduled);
+    assert.equal(note.set.fontColor[0], page.palette.ink2);
+    assert.equal(note.set.fontWeight, undefined);
+  }
+});

@@ -856,9 +856,12 @@ export struct RoutineChecklist {
   }
 
   @Builder
-  private Note(label: string, retry: boolean) {
+  private Note(label: string, retry: boolean, explanation?: string) {
     Column({ space: 10 }) {
       Text(label).fontSize(scaledFont(16, this.textSizeIndex)).fontWeight(600).fontColor(this.palette.ink);
+      if (explanation) {
+        Text(explanation).fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink2);
+      }
       if (retry) {
         Button(stringsFor(this.language).retry).width('100%').constraintSize({ minHeight: 44 })
           .backgroundColor(this.palette.control).fontColor(this.palette.onFill)
@@ -912,7 +915,8 @@ export struct RoutineChecklist {
           if (!this.loading()) {
             ForEach(this.remaining(), (note: RoutineNote) => {
               this.Note(note.state === 'failed' ? routineCardWords(this.language).readFailed.replace('{host}', note.host.name) :
-                this.note(note), note.state === 'failed');
+                this.note(note), note.state === 'failed',
+                note.state === 'failed' ? routineCardWords(this.language).stillScheduled : '');
             }, (note: RoutineNote): string => note.host.id + this.note(note));
           }
         }.width('100%').padding({ bottom: this.bottomInset + 24 });
