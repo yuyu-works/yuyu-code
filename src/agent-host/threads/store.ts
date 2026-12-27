@@ -107,7 +107,11 @@ export interface ThreadStoreOptions {
   onRecovered?: () => void
 }
 
-type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void }
+type Pending = {
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
+  strict?: boolean
+}
 
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
 type Request = WithoutId<ThreadRequest>
@@ -294,7 +298,11 @@ export class ThreadStore {
           const pending = this.settle(slot, reply.id)
           if (reply.encoding === 'thread-load') {
             decodeThreadLoad(reply.value as EncodedThreadLoad, this.options.log).then(
-              (thread) => pending?.resolve(thread),
+              (thread) => {
+                if (!thread && pending?.strict) {
+                  pending.reject(new ThreadStoreError('Unreadable thread entries', 'corrupt'))
+                } else pending?.resolve(thread)
+              },
               (error: unknown) => pending?.reject(error as Error),
             )
           } else {
@@ -466,7 +474,11 @@ export class ThreadStore {
     if (this.stopped) return Promise.reject(new ThreadStoreError(this.stopped, 'unavailable'))
     const id = this.nextId++
     const promise = new Promise<T>((resolve, reject) => {
-      slot.pending.set(id, { resolve: resolve as (value: unknown) => void, reject })
+      slot.pending.set(id, {
+        resolve: resolve as (value: unknown) => void,
+        reject,
+        strict: request.op === 'load' && request.strict === true,
+      })
     })
     slot.worker.postMessage({ ...request, id } as ThreadRequest)
     return promise
@@ -649,8 +661,8 @@ export class ThreadStore {
   }
 
   /** The whole thread; null when the session has none, or part of it does not parse. */
-  load(sessionId: string): Promise<StoredThread | null> {
-    return this.request({ op: 'load', sessionId })
+  load(sessionId: string, strict = false): Promise<StoredThread | null> {
+    return this.request({ op: 'load', sessionId, ...(strict ? { strict } : {}) })
   }
 
   /**

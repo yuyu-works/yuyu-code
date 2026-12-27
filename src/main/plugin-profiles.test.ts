@@ -18,6 +18,7 @@ import {
   service,
   type TestDevice,
 } from './sync/test-devices'
+import { marketplacePluginHost } from './sync/test-plugins'
 import { PluginProfiles } from './plugin-profiles'
 import type { IdentityCipher } from './remote-identity'
 
@@ -170,6 +171,7 @@ async function syncedDevices() {
       userDataPath: device.dir,
       settings: device.settings,
       marketKeys: local.keys,
+      agentHost: marketplacePluginHost(pluginId),
     })
     const sync = manager(device, gateway, id, { adapter, enabledDomains: ['secrets'] })
     return {

@@ -20,7 +20,7 @@ import type {
 import type { HostWireEvent } from '../state/LiveSessions';
 import { parseArtifactVersionEvent } from '../state/ArtifactsProtocol';
 import { documentVersionChanged, passageAnchor, postDocumentComment, readDocumentHead, taskDocumentOwner, threadStamp,
-  writeDocumentThread, documentFailure, unmarkedComments } from '../yuyu/YuyuDocumentComments';
+  writeDocumentThreads, documentFailure, unmarkedComments } from '../yuyu/YuyuDocumentComments';
 import type { DocumentAction, DocumentHead, DocumentWrite } from '../yuyu/YuyuDocumentComments';
 import { documentWords } from '../yuyu/YuyuDocumentText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -35,6 +35,10 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { MarkdownText } from '../components/MarkdownText';
 import { TurnDots } from '../components/TurnDots';
 import { BackArrow } from '../components/BackStep';
+
+interface CommentChange {
+  id: string;
+}
 
 @Component
 export struct TaskDocumentScreen {
@@ -76,6 +80,8 @@ export struct TaskDocumentScreen {
   @State private replyText: string = '';
   private replyDrafts: Map<string, string> = new Map();
   @State private markPending: string[] = [];
+  @State private sentAwaitingRefresh: Set<string> = new Set();
+  private commentChanges: number = 0;
   @State private obsolete: boolean = false;
   @State private commentsRevision: number = 0;
   private pageId: number = 0;
@@ -95,6 +101,7 @@ export struct TaskDocumentScreen {
   private closeDocument(): void {
     this.opened = false;
     this.replyDrafts.clear();
+    this.sentAwaitingRefresh.clear();
     this.pageId++;
     this.stopWatching?.();
     this.stopWatching = undefined;
@@ -125,6 +132,7 @@ export struct TaskDocumentScreen {
   private openDocument(): void {
     if (!this.opened) return;
     this.replyDrafts.clear();
+    this.sentAwaitingRefresh.clear();
     this.pageId++;
     this.stopWatching?.();
     this.stopWatching = undefined;
@@ -154,6 +162,8 @@ export struct TaskDocumentScreen {
       if (event.type === 'artifacts.version') {
         const v = parseArtifactVersionEvent(event.raw);
         if (v?.id === id && v.version > this.version) this.obsolete = true;
+      } else if (event.type === 'artifacts.comments' && (event.raw as CommentChange).id === id) {
+        this.commentChanges++;
       }
     });
     void this.store.watchArtifact(host, id).catch((): void => {});
@@ -190,16 +200,29 @@ export struct TaskDocumentScreen {
     if (this.sameDocument(page)) await this.refreshComments();
   }
 
+  private async reloadComments(page: number, host: string, id: string): Promise<void> {
+    // A change can overtake a snapshot. Coalesce changes into one more read without replaying the write.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const changes = this.commentChanges;
+      const rows = await this.store.readArtifactCommentsFull(host, id);
+      if (!this.sameDocument(page)) return;
+      if (changes !== this.commentChanges) continue;
+      this.comments = rows;
+      this.commentsRevision++;
+      this.sentAwaitingRefresh.clear();
+      return;
+    }
+    throw new Error(documentWords(this.lang).changed);
+  }
+
   private async refreshComments(): Promise<void> {
     const page = this.pageId;
     if (!this.sameDocument(page) || this.commentBusy) return;
     this.commentBusy = true;
     this.commentError = '';
     try {
-      const rows = await this.store.readArtifactCommentsFull(this.hostId, this.artifactId);
+      await this.reloadComments(page, this.hostId, this.artifactId);
       if (!this.sameDocument(page)) return;
-      this.comments = rows;
-      this.commentsRevision++;
       const head = await readDocumentHead(this.store, this.hostId, this.artifactId);
       if (!this.sameDocument(page)) return;
       if (!head || head.version !== this.version) this.obsolete = true;
@@ -207,7 +230,7 @@ export struct TaskDocumentScreen {
         this.commentError = documentWords(this.lang).session;
       } else {
         this.head = head;
-        this.markPending = unmarkedComments(this.store, this.hostId, head, rows);
+        this.markPending = unmarkedComments(this.store, head, this.comments, this.lang);
       }
     } catch (err) {
       if (this.sameDocument(page)) this.commentError = rpcFailureWords(err, this.lang);
@@ -246,21 +269,33 @@ export struct TaskDocumentScreen {
     return { hostId: host, head, language: this.lang, current };
   }
 
-  private async threadAction(thread: ArtifactCommentThreadFull, action: DocumentAction): Promise<void> {
-    if (!this.canComment()) return;
-    const stamp = threadStamp(thread);
-    if (!this.comments.some(t => t.id === thread.id && threadStamp(t) === stamp)) return;
+  private pendingThread(thread: ArtifactCommentThreadFull): boolean {
+    return thread.resolvedAt === null && thread.sentAt === null && !this.sentAwaitingRefresh.has(thread.id);
+  }
+
+  private pendingThreads(markOnly: boolean): ArtifactCommentThreadFull[] {
+    const received = new Set<string>(this.markPending);
+    return this.comments.filter(t => this.pendingThread(t) && received.has(t.id) === markOnly);
+  }
+
+  private async threadAction(threads: ArtifactCommentThreadFull[], action: DocumentAction): Promise<void> {
+    if (!this.canComment() || !threads.length) return;
+    const thread = threads[0];
+    if (threads.length === 1 && !this.comments.some(t => t.id === thread.id && threadStamp(t) === threadStamp(thread))) return;
     const sending = action === 'send' || action === 'mark';
-    if (sending && (this.reviewing() || thread.sentAt !== null || this.markPending.includes(thread.id) !== (action === 'mark'))) return;
+    if (sending && this.reviewing()) return;
+    if (sending && threads.length === 1 && (!this.pendingThread(thread) ||
+      this.markPending.includes(thread.id) !== (action === 'mark'))) return;
     const text = this.replyText;
     if (action === 'reply' && (this.replying !== thread.id || !text.trim())) return;
     const page = this.pageId;
     this.commentBusy = true;
     this.commentError = '';
+    let delivered = false;
     try {
       const target = this.writeTarget(page, sending);
-      await writeDocumentThread(this.store, target, thread, action, text.trim(), (): void => {
-        if (this.sameDocument(page)) this.markPending = this.markPending.concat([thread.id]);
+      const warning = await writeDocumentThreads(this.store, target, threads, action, text.trim(), (): void => {
+        if (this.sameDocument(page)) this.markPending = unmarkedComments(this.store, target.head, this.comments, this.lang);
       });
       if (!this.sameDocument(page)) return;
       if (this.replying === thread.id && this.replyText === text && (action === 'reply' || action === 'resolve')) {
@@ -268,14 +303,30 @@ export struct TaskDocumentScreen {
         this.replying = '';
         this.replyText = '';
       }
-      if (sending) this.store.showToast(documentWords(this.lang).sent);
-      const rows = await this.store.readArtifactCommentsFull(target.hostId, target.head.id);
+      this.commentError = warning;
+      delivered = sending && !warning;
+      await this.reloadComments(page, target.hostId, target.head.id);
       if (!this.sameDocument(page)) return;
-      this.comments = rows;
-      this.commentsRevision++;
-      this.markPending = unmarkedComments(this.store, target.hostId, target.head, rows);
+      this.markPending = unmarkedComments(this.store, target.head, this.comments, this.lang);
+      if (delivered) {
+        const selected = new Set<string>(threads.map(t => t.id));
+        const pendingReplies = this.pendingThreads(false).some(t => selected.has(t.id) &&
+          t.comments.some(c => c.authorSession === null && c.sentAt === null));
+        const words = documentWords(this.lang);
+        this.store.showToast(pendingReplies ? words.sentWithPendingReplies : words.sent);
+      }
     } catch (err) {
-      if (this.sameDocument(page)) this.commentError = documentFailure(err as Error, this.lang, sending);
+      if (!this.sameDocument(page)) return;
+      if (delivered) {
+        // The mark succeeded. Keep the old rows out of both send lists until a fresh read.
+        for (const t of threads) this.sentAwaitingRefresh.add(t.id);
+        this.markPending = this.markPending.filter(id => !this.sentAwaitingRefresh.has(id));
+        const words = documentWords(this.lang);
+        this.store.showToast(words.sent);
+        this.commentError = words.changed;
+      } else if (!this.commentError) {
+        this.commentError = documentFailure(err as Error, this.lang, sending);
+      }
     } finally {
       this.checkOwner();
       if (this.sameDocument(page)) this.commentBusy = false;
@@ -306,10 +357,7 @@ export struct TaskDocumentScreen {
       this.passage = null;
       this.commentText = '';
       this.showComments = true;
-      const rows = await this.store.readArtifactCommentsFull(write.hostId, write.head.id);
-      if (!this.sameDocument(page)) return;
-      this.comments = rows;
-      this.commentsRevision++;
+      await this.reloadComments(page, write.hostId, write.head.id);
     } catch (err) {
       if (this.sameDocument(page)) this.commentError = documentFailure(err as Error, this.lang, false);
     } finally {
@@ -641,7 +689,7 @@ export struct TaskDocumentScreen {
               Text(thr.resolvedAt === null ? documentWords(this.lang).resolve : documentWords(this.lang).reopen)
                 .fontSize(13).fontColor(this.palette.ink2).height(36)
                 .enabled(this.canComment())
-                .onClick((): void => { void this.threadAction(thr, thr.resolvedAt === null ? 'resolve' : 'reopen'); });
+                .onClick((): void => { void this.threadAction([thr], thr.resolvedAt === null ? 'resolve' : 'reopen'); });
               if (thr.sentAt !== null && thr.resolvedAt === null) {
                 Text(documentWords(this.lang).sent).fontSize(12).fontColor(this.palette.ok).layoutWeight(1);
               }
@@ -661,19 +709,19 @@ export struct TaskDocumentScreen {
                 Button(documentWords(this.lang).sendReply)
                   .height(36).fontSize(13).fontColor(this.palette.primaryInk).backgroundColor(this.palette.control)
                   .enabled(this.canComment() && this.replyText.trim().length > 0)
-                  .onClick((): void => { void this.threadAction(thr, 'reply'); });
+                  .onClick((): void => { void this.threadAction([thr], 'reply'); });
               }.width('100%');
             }
 
-            if (!this.reviewing() && thr.resolvedAt === null && thr.sentAt === null && this.head?.sessionId) {
+            if (!this.reviewing() && this.pendingThread(thr) && this.head?.sessionId) {
               if (this.markPending.includes(thr.id)) {
                 Button(documentWords(this.lang).retryMark)
                   .height(36).fontSize(13).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
-                  .enabled(this.canComment()).onClick((): void => { void this.threadAction(thr, 'mark'); });
+                  .enabled(this.canComment()).onClick((): void => { void this.threadAction([thr], 'mark'); });
               } else {
                 Button(documentWords(this.lang).forward)
                   .height(36).fontSize(13).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
-                  .enabled(this.canComment()).onClick((): void => { void this.threadAction(thr, 'send'); });
+                  .enabled(this.canComment()).onClick((): void => { void this.threadAction([thr], 'send'); });
               }
             }
           }
@@ -686,6 +734,20 @@ export struct TaskDocumentScreen {
         },
         (thr: ArtifactCommentThreadFull): string => `${thr.id}:${this.commentsRevision}`,
       );
+      if (!this.reviewing() && this.head?.sessionId) {
+        if (this.pendingThreads(true).length > 0) {
+          Button(documentWords(this.lang).retryMarks(this.pendingThreads(true).length))
+            .width('100%').height(44).fontSize(14).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+            .enabled(this.canComment() && this.store.hostOnline(this.hostId))
+            .onClick((): void => { void this.threadAction(this.pendingThreads(true), 'mark'); });
+        }
+        if (this.pendingThreads(false).length > 0) {
+          Button(documentWords(this.lang).sendOpen(this.pendingThreads(false).length))
+            .width('100%').height(44).fontSize(14).fontColor(this.palette.primaryInk).backgroundColor(this.palette.control)
+            .enabled(this.canComment() && this.store.hostOnline(this.hostId))
+            .onClick((): void => { void this.threadAction(this.pendingThreads(false), 'send'); });
+        }
+      }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start);

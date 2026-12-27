@@ -117,6 +117,22 @@ describe('host-admin-cloud', () => {
     expect(events).toEqual([{ event: { type: 'attention', attention }, deviceId: null }])
   })
 
+  it('forwards the observation time of a delayed plan limit notice', async () => {
+    const { admin, events } = createAdmin(await SettingsStore.load(dir))
+    const attention = {
+      kind: 'plan-limit',
+      agentId: 'codex',
+      key: 'codex:a:5h',
+      level: 'reached',
+      usedPercent: 100,
+      observedAt: 19_000,
+      title: '',
+      body: '',
+    } as const
+    admin.attention({ type: 'host:attention', ...attention })
+    expect(events).toEqual([{ event: { type: 'attention', attention }, deviceId: null }])
+  })
+
   describe('HostAdmin cloud.enabled exposure', () => {
     it('exposes cloud.enabled in settings.get for both on and off states', async () => {
       const settings = await SettingsStore.load(dir)

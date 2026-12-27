@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { UsageFeed } from '../main/ets/state/UsageFeed.ts';
 import * as model from '../main/ets/state/UsageLimitsModel.ts';
 import * as format from '../main/ets/state/UsageLimitsFormat.ts';
 
@@ -64,6 +65,38 @@ test('same-key date, login, stop and recovery redraw the row, click target and a
   detail.card = null;
   assert.match(textOn(detail), /暂无套餐限额/);
   assert.doesNotMatch(textOn(detail), /你填的/);
+});
+
+test('across midnight the same account updates expiry and the past-date warning without reopening', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: new Date(2026, 11, 26, 23, 59).getTime() });
+  let picker;
+  const parts = pages({ CalendarPickerDialog: { show: args => { picker = args; } } });
+  const current = () => card({ subscription: plan('2026-12-27') });
+  const store = { usageLimits: { cards: [current()] }, hosts: [host], openUsage() { feed.open([]); },
+    refreshUsageLimit: async () => { store.usageLimits = { cards: [current()] }; } };
+  const feed = new UsageFeed(async () => null, usage => { store.usage = usage; });
+  t.after(() => feed.close());
+  const { UsageTabView } = load('pages/UsageTabView.ets', { ...model, ...parts, SUBSCRIPTION_DATES: true,
+    usageText: format.usageLimitsText, loadUsageFilterSelection: () => ({}) });
+  const tab = open(UsageTabView, { store, strings: { language: 'zh-CN' }, palette: {} });
+  tab.build = tab.Account;
+  tab.accountKey = 'a';
+  const detail = mountedComponent(tab, parts.UsageLimitsAccountPage);
+  assert.match(textOn(tab), /明天到期/);
+  const previous = store.usage;
+  t.mock.timers.tick(120000);
+  assert.notEqual(store.usage, previous);
+  assert.match(textOn(tab), /今天到期/);
+  await tab.refreshAccount();
+  assert.equal(mountedComponent(tab, parts.UsageLimitsAccountPage), detail);
+  controls(tab).find(c => c.label.includes('改日期')).press();
+  picker.onAccept(new Date(2026, 11, 26));
+  const words = textOn(tab);
+  assert.deepEqual([words.includes('今天到期'), words.includes('已经过了')], [true, true]);
+  assert.doesNotMatch(words, /明天到期/);
+  t.mock.timers.setTime(new Date(2026, 11, 28, 9).getTime());
+  feed.tick();
+  assert.match(textOn(tab), /12月27日过了.*选了 2026-12-26.*已经过了/);
 });
 
 test('risk summary counts each account once and orders today, seven days, spent, eight days and past correctly', () => {

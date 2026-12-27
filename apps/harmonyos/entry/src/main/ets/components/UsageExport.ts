@@ -169,7 +169,10 @@ export function usageExport(page: UsagePage, metric: UsageMetric, agent: string 
   if (codes.length === 0) codes.push('USD');
   const from = dateLabel(page.range.from);
   const to = dateLabel(page.range.to - 1);
-  const host = (page.hostNames ?? []).join(', ');
+  const host = (page.hostNames ?? []).map((name: string, index: number): string => {
+    const range = page.hostRanges?.[index];
+    return range ? name + ' (' + dateLabel(range.from) + '..' + dateLabel(range.to - 1) + ')' : name;
+  }).join(', ');
   const name = 'yuyu-usage-' + from + (from === to ? '' : '-to-' + to) + '.' + format;
   if (format === 'csv') {
     const columns = ['section', 'name', 'key', 'agents', 'total_tokens', 'input_tokens', 'output_tokens',

@@ -26,6 +26,7 @@ import { readJson, removeKey, writeRaw } from '@renderer/lib/storage'
 import { forgetHostAgentOptions, readHostAgentOptions } from '@renderer/stores/agent-options'
 import {
   forgetHostAgents,
+  invalidateHostAgents,
   readHostAgents,
   setHostAgentOrder,
   useAgentsStore,
@@ -629,6 +630,7 @@ export function initHostSessions(handlers: HostSessionHandlers): void {
     switch (change.kind) {
       case 'open':
         stopLists(hostId)
+        invalidateHostAgents(hostId)
         openHosts.add(hostId)
         notifyHostListsChanged(hostId)
         handlers.connected(hostId)
@@ -645,6 +647,7 @@ export function initHostSessions(handlers: HostSessionHandlers): void {
         break
       case 'closed':
         stopLists(hostId)
+        invalidateHostAgents(hostId)
         openHosts.delete(hostId)
         notifyHostListsChanged(hostId)
         handlers.closed(hostId)

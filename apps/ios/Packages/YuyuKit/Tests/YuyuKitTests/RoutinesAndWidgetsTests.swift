@@ -63,6 +63,61 @@ import YuyuKit
     return try JSONValue.object(fields).decode(as: Routine.self)
   }
 
+  @Test func createsRoutineCopiesOffWithoutChangingOrdinaryDrafts() async throws {
+    let source = try makeRoutine()
+    let off = try makeRoutine(["id": "copy", "enabled": false, "state": "off"])
+    let channel = CallRecorder(["routines.create": try JSONValue(encoding: off)])
+    let client = HostClient(channel: channel)
+    var saved: [Routine] = []
+    let result = try await client.duplicateRoutine(
+      source, name: "Review copy", isCurrent: { true }, apply: { saved.append($0) })
+
+    #expect(result == .disabled)
+    #expect(saved == [off])
+    #expect(channel.requests.map(\.method) == ["routines.create"])
+    #expect(channel.last?.params["enabled"] == .bool(false))
+    #expect(channel.last?.params["scope"] == desktop["scope"])
+    #expect(channel.last?.params["botFullAccess"] == nil)
+    #expect(try RoutineDraft().json["enabled"] == nil)
+  }
+
+  @Test func disablesOnlyTheCopyOnOlderHosts() async throws {
+    let source = try makeRoutine()
+    let copy = try makeRoutine(["id": "copy"])
+    let off = try makeRoutine(["id": "copy", "enabled": false, "state": "off"])
+    let channel = CallRecorder([
+      "routines.create": try JSONValue(encoding: copy), "routines.update": try JSONValue(encoding: off),
+    ])
+    var saved: [Routine] = []
+    let result = try await HostClient(channel: channel).duplicateRoutine(
+      source, name: "Review copy", isCurrent: { true }, apply: { saved.append($0) })
+
+    #expect(result == .disabled)
+    #expect(saved == [copy, off])
+    #expect(channel.requests.map(\.method) == ["routines.create", "routines.update"])
+    #expect(channel.last?.params == ["routineId": "copy", "changes": ["enabled": false]])
+  }
+
+  @Test func warnsWhenTheCopyMayStillBeOn() async throws {
+    let source = try makeRoutine()
+    let copy = try makeRoutine(["id": "copy"])
+    for scenario in ["offline", "timeout", "still on", "original"] {
+      let created = scenario == "original" ? source : copy
+      let channel = CallRecorder(
+        ["routines.create": try JSONValue(encoding: created), "routines.update": try JSONValue(encoding: copy)],
+        errors: scenario == "timeout" ? ["routines.update": HostRequestError(code: "timeout", message: "Timeout")] : [:]
+      )
+      var saved: [Routine] = []
+      let result = try await HostClient(channel: channel).duplicateRoutine(
+        source, name: "Review copy", isCurrent: { scenario != "offline" }, apply: { saved.append($0) })
+      #expect(result == .mayBeEnabled)
+      let needsUpdate = scenario == "timeout" || scenario == "still on"
+      #expect(
+        channel.requests.map(\.method) == (needsUpdate ? ["routines.create", "routines.update"] : ["routines.create"]))
+      #expect(saved.last == (needsUpdate ? copy : nil))
+    }
+  }
+
   @Test func grantsFullAccessOnlyAfterReloadMatchesConfirmedRoutine() async throws {
     let confirmed = try makeRoutine(["scope": ["level": "commands", "web": true]])
     let features: Set<String> = [Routine.botFullAccessFeature]
