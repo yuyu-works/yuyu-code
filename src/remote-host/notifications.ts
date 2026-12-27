@@ -3,6 +3,9 @@
 // senders between them, the push gateway's for APNs and Web Push's for browsers. Only a host with
 // its Ed25519 key has them, since every push is signed.
 
+import type { Locale } from '@shared/locale'
+import type { ExpiryAttention } from '@shared/subscription-expiry'
+import { readExpiryItems } from '../agent-host/host/subscription-receipts'
 import { BOT_NAME_CHARS, isBotId } from '@shared/bots'
 import { template, type MessageTemplate, type TemplateValue } from '@shared/message-templates'
 import { attentionBackgroundTasks } from '@shared/attention'
@@ -50,6 +53,9 @@ import { isUsableSubscription, openWebPushSecrets, storeWebPush } from './web-pu
 import { WebPushSender } from './web-push-sender'
 
 export interface DeviceNotificationsOptions {
+  userDataPath?: string
+  locale?(): Locale
+  account?(): string | null
   devices: DeviceStore
   key: RelayKey
   hostId: string
@@ -80,6 +86,7 @@ const KINDS: readonly string[] = [
   'routine-ended',
   'routine-paused',
   'plan-limit',
+  'subscription-expiry',
 ] satisfies AttentionKind[]
 
 const MAX_TEXT = 4000
@@ -200,6 +207,11 @@ export function parseAttention(value: unknown): Attention | null {
     body,
     inFront: false,
     devices: [],
+  }
+  if (kind === 'subscription-expiry') {
+    const items = readExpiryItems(value as ExpiryAttention)
+    if (!items) return null
+    return { kind, items, title: '', body: '', devices: [], inFront: false }
   }
   if (kind === 'routine-paused' || kind === 'plan-limit') {
     if (!isId(agentId)) return null
@@ -465,6 +477,7 @@ export class DeviceNotifications {
   private readonly notifier: Notifier
   private readonly sender: PushSender
   private readonly webSender: WebPushSender
+  private readonly registrations = new Map<string, symbol>()
   private readonly publicKey: string
   /**
    * Per browser, the tags of its notifications withdrawn since one of the same subject was sent,
@@ -490,12 +503,23 @@ export class DeviceNotifications {
       },
       unregistered: (deviceId, token, value) => void this.unregistered(deviceId, token, value),
       shouldSend: (job) => this.notifier.isJobValid(job),
+      accepted: (job) => this.notifier.accepted(job),
+      notSent: (job) => {
+        if (!devices.push(job.deviceId)?.web) this.notifier.notSent(job)
+      },
+      locale: options.locale,
       activityStartNotSent: (job) => this.notifier.activityStartNotSent(job),
       log: options.log,
       ...(options.fetch ? { fetch: options.fetch } : {}),
       ...(options.retry ? { retry: options.retry } : {}),
     })
     this.webSender = new WebPushSender({
+      notSent: (job) => {
+        if (!devices.push(job.deviceId)?.target) this.notifier.notSent(job)
+      },
+      shouldSend: (job) => this.notifier.isJobValid(job),
+      accepted: (job) => this.notifier.accepted(job),
+      locale: options.locale,
       key: options.key,
       hostId: options.hostId,
       hostName: options.hostName,
@@ -513,10 +537,16 @@ export class DeviceNotifications {
       ...(options.retry ? { retry: options.retry } : {}),
     })
     this.notifier = new Notifier({
+      userDataPath: options.userDataPath,
+      locale: options.locale,
+      account: options.account,
+      receiptError: () => options.log('warn', 'Could not record subscription notifications'),
       devices: () =>
         devices.list().flatMap((device): NotifierDevice[] => {
           const push = devices.push(device.id)
-          return push ? [{ id: device.id, push }] : []
+          if (!push) return []
+          const { id, account } = device
+          return [{ id, account, push, registration: this.registrations.get(id) }]
         }),
       showing: options.showing,
       // A browser's page in view shows what the host tells it; Web Push is for a page in the
@@ -550,7 +580,7 @@ export class DeviceNotifications {
     const target = push?.target
     const withdrawn = this.withdrawn.get(deviceId)
     return {
-      choices: push?.choices ?? DEFAULT_CHOICES,
+      choices: { ...DEFAULT_CHOICES, ...push?.choices },
       target: {
         apns: Boolean(target),
         activityStart: Boolean(target?.activity?.start),
@@ -595,7 +625,11 @@ export class DeviceNotifications {
     const next: DevicePush = {
       target,
       ...(web ? { web } : {}),
-      choices: { ...(before?.choices ?? DEFAULT_CHOICES), ...update.choices },
+      choices: { ...DEFAULT_CHOICES, ...before?.choices, ...update.choices },
+    }
+    // Re-registering the same token supersedes in-flight expiry jobs before the write flushes.
+    if (update.target || (before?.target && !target) || web !== before?.web) {
+      this.registrations.set(deviceId, Symbol())
     }
     if (!(await devices.setPush(deviceId, next))) return null
     this.notifier.deviceChanged()
@@ -625,6 +659,10 @@ export class DeviceNotifications {
   /** Re-evaluates device Live Activities when a device's foreground or connection state changes. */
   deviceChanged(): void {
     this.notifier.deviceChanged()
+  }
+
+  accountChanged(): void {
+    this.notifier.expiryChanged()
   }
 
   /** A device of the account asks to be added, which the devices hear until it ends. */
@@ -667,6 +705,7 @@ export class DeviceNotifications {
   /** A device was removed, and its notifications with it. */
   forget(deviceId: string): void {
     this.notifier.forget(deviceId)
+    this.registrations.delete(deviceId)
     this.withdrawn.delete(deviceId)
   }
 

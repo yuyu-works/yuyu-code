@@ -462,6 +462,7 @@ export class RemoteHost {
   private paired: PairedDevice[] = []
   /** What waits for the user and whether they are at the computer, for each process to start with. */
   private waiting: Record<string, string[]> = {}
+  private expiry?: Extract<HostToMain, { kind: 'subscription-expiry' }>
   private liveActivity:
     Extract<MainToRemoteHost, { type: 'remote-host:live-activity' }>['activity'] | null = null
   private present: boolean | null = null
@@ -1328,6 +1329,8 @@ export class RemoteHost {
 
   /** What the agent host says needs the user, which devices may be notified of. */
   attention(message: Extract<HostToMain, { type: 'host:attention' }>): void {
+    if (message.kind === 'subscription-expiry')
+      this.expiry = message.items.length ? message : undefined
     const attention = pushedAttention(message)
     if (attention) this.toServer({ type: 'remote-host:attention', attention })
   }
@@ -2601,6 +2604,7 @@ export class RemoteHost {
       case 'remote-host:status':
         if (this.host === host && this.serving && isStatus(message.status)) {
           const prevKey = this.ownKey
+          if (!this.latest && this.expiry) this.attention(this.expiry)
           this.latest = message.status
           this.paired = message.status.devices
           this.ownKey = message.status.publicKey

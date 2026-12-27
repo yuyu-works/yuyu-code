@@ -26,7 +26,9 @@ export function isPluginNoticeKind(value: unknown): value is PluginNoticeKind {
 }
 
 /** The kind a notice of the host counts as. */
-export function noticeKindOf(attention: keyof typeof ATTENTION_SETTING): PluginNoticeKind {
+export function noticeKindOf(
+  attention: Exclude<keyof typeof ATTENTION_SETTING, 'subscription-expiry'>,
+): PluginNoticeKind {
   return ATTENTION_SETTING[attention]
 }
 
