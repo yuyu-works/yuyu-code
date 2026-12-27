@@ -180,6 +180,8 @@ function brandTable(source) {
       '一个 Bot、一个项目在首页列几个，其余的收在最后一叠。等你处理的没列进来时，会多列一个。',
     ],
     ['Account limits', '账号额度'],
+    ['This account is unavailable. Choose another account.', '此账号不可用，请重新选择账号。'],
+    ['Viewing %@', '正在查看 %@'],
     ['New session default', '新会话默认'],
     ['Set as default for new sessions', '设为新会话默认'],
     ['Remove from this computer…', '从这台电脑移除…'],

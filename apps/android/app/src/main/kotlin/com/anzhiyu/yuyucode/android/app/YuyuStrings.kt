@@ -1137,7 +1137,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(23832).apply {
+        HashMap<String, String>(23836).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -11679,6 +11679,7 @@ object YuyuStrings {
         m["This account is already viewing %lld remote desktops. Close one and try again."] = "这个账号已同时观看 %lld 路远程桌面。请先关闭一路再试。"
         m["This account is already viewing one remote desktop. Close it and try again."] = "这个账号已在观看 1 路远程桌面。请先关闭这一路再试。"
         m["This account is disabled. Contact hello@kettu.sh."] = "这个账号已停用，请联系 yu@anzhiyu.com。"
+        m["This account is unavailable. Choose another account."] = "此账号不可用，请重新选择账号。"
         m["This account no longer reports plan limits on %@."] = "这个账号在 %@ 上不再报告套餐限额。"
         m["This action cannot be undone and cannot be batch-allowed. Review the command and target carefully before approving."] = "此操作不可撤回，不能批量允许，请逐项核对命令与目标后再决定。"
         m["This action is no longer available for the current status."] = "当前状态下无法执行该操作。"
@@ -11812,10 +11813,10 @@ object YuyuStrings {
         m["This model's cache lifetime is managed dynamically by the server, with no fixed countdown."] = "该模型的缓存生命周期由服务端动态管理，没有固定倒计时。"
         m["This month"] = "本月"
         m["This moves the item to Trash on %@ when available."] = "可用时会将该项目移至 %@ 的废纸篓。"
-        m["This name can't be used here."] = "这里不能用这个名字。"
     }
 
     private fun fillChunk42(m: MutableMap<String, String>) {
+        m["This name can't be used here."] = "这里不能用这个名字。"
         m["This name is already used above."] = "上面已经用过这个名字。"
         m["This name is already used or needs to be changed."] = "这个名字已在使用或需要更改。"
         m["This network"] = "当前网络"
@@ -12065,10 +12066,10 @@ object YuyuStrings {
         m["Tool groups"] = "工具分组"
         m["Tool result"] = "工具结果"
         m["Tools"] = "工具"
-        m["Tools %@"] = "工具 %@"
     }
 
     private fun fillChunk43(m: MutableMap<String, String>) {
+        m["Tools %@"] = "工具 %@"
         m["Tools accepted"] = "已接受工具变更"
         m["Tools for agents"] = "供智能体使用的工具"
         m["Tools you don't accept stay held back; the rest of %@ keeps working."] = "没接受的工具照旧扣下，%@ 的其余部分照常可用。"
@@ -12318,10 +12319,10 @@ object YuyuStrings {
         m["Unstaged"] = "未暂存"
         m["unsupported"] = "当前平台不支持"
         m["Unsupported block (%@)"] = "暂不支持的区块（%@）"
-        m["Unsupported entry (%@)"] = "暂不支持的记录类型（%@）"
     }
 
     private fun fillChunk44(m: MutableMap<String, String>) {
+        m["Unsupported entry (%@)"] = "暂不支持的记录类型（%@）"
         m["Unsupported field type: %@"] = "不支持的字段类型：%@"
         m["Unsupported file format"] = "不支持的文件格式"
         m["Unsupported image format: %@"] = "不支持的图片格式：%@"
@@ -12571,10 +12572,10 @@ object YuyuStrings {
         m["Using Kettu built-in (Markdown)"] = "当前使用鱼鱼 Code 内置（Markdown）"
         m["Using Kettu's servers"] = "正使用鱼鱼 Code 服务器"
         m["Using the built-in Kettu theme instead. %@"] = "已改用内置鱼鱼 Code 主题。%@"
-        m["Usually reviewed within a day. You'll see the result on your page."] = "通常在一天内完成审核，结果会显示在你的主页上。"
     }
 
     private fun fillChunk45(m: MutableMap<String, String>) {
+        m["Usually reviewed within a day. You'll see the result on your page."] = "通常在一天内完成审核，结果会显示在你的主页上。"
         m["uv"] = "uv"
         m["v%lld of %lld · %@"] = "v%1\$lld / 共 %2\$lld · %3\$@"
         m["Validation issues"] = "校验问题"
@@ -12664,6 +12665,7 @@ object YuyuStrings {
         m["View usage"] = "查看用量"
         m["View work session"] = "查看工作会话"
         m["View workflow file"] = "查看工作流文件"
+        m["Viewing %@"] = "正在查看 %@"
         m["Viewing as others"] = "正在以别人的视角看"
         m["Viewing now"] = "正在查看"
         m["Viewing only"] = "仅可查看"
@@ -12823,11 +12825,11 @@ object YuyuStrings {
         m["Weekly · Opus"] = "每周 · Opus"
         m["Weekly · Sonnet"] = "每周 · Sonnet"
         m["Weekly limit"] = "每周限额"
-        m["Weekly review"] = "每周回顾"
-        m["Welcome back"] = "好久不见"
     }
 
     private fun fillChunk46(m: MutableMap<String, String>) {
+        m["Weekly review"] = "每周回顾"
+        m["Welcome back"] = "好久不见"
         m["Welcome to Kettu"] = "欢迎使用鱼鱼 Code"
         m["Went back from %@ to %@ %@"] = "从 %1\$@ 退回 %2\$@ %3\$@"
         m["Whale"] = "鲸鱼"
@@ -13076,11 +13078,11 @@ object YuyuStrings {
         m["Yesterday"] = "昨天"
         m["yesterday %@"] = "昨天 %@"
         m["Yesterday %@"] = "昨天 %@"
-        m["yesterday, %@"] = "昨天 %@"
-        m["Yesterday, %@"] = "昨天 %@"
     }
 
     private fun fillChunk47(m: MutableMap<String, String>) {
+        m["yesterday, %@"] = "昨天 %@"
+        m["Yesterday, %@"] = "昨天 %@"
         m["you"] = "你"
         m["You"] = "你"
         m["You › App lock, biometrics and approvals"] = "你 › 应用锁、生物识别与审批确认"

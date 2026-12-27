@@ -8,9 +8,12 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.theme.agentColorValue
 import com.anzhiyu.yuyucode.kit.model.AgentAccount
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
+import com.anzhiyu.yuyucode.kit.model.NewSessionDraft
+import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.menuAgents
 import java.util.Calendar
@@ -319,7 +322,7 @@ class NewSessionLogicTest {
                 configuredDefaultAgentId = "antigravity~skauto",
             ),
         )
-        // Explicit caller agent wins when usable, otherwise falls back to host's configured default.
+        // An unavailable explicit target cannot be replaced by a default.
         assertEquals(
             "codex",
             resolveNewSessionAgentId(
@@ -328,8 +331,7 @@ class NewSessionLogicTest {
                 explicitAgentId = "codex",
             ),
         )
-        assertEquals(
-            "antigravity",
+        assertNull(
             resolveNewSessionAgentId(
                 usableAgents = agents,
                 configuredDefaultAgentId = "antigravity",
@@ -396,6 +398,53 @@ class NewSessionLogicTest {
     }
 
     @Test
+    fun unavailableDraftAccountRequiresReselection() {
+        val a = agent("codex", "Work")
+        val b = agent("codex~b", "Work")
+        val draft = NewSessionDraft("draft", NewSessionPlace("host", agentId = b.id), text = "Keep this")
+        val chosen = draft.place?.agentId
+        val host = HostUiState("host", "Computer", agents = listOf(a, b), defaultAgentId = a.id)
+        assertNull(sessionStartAgent(host, chosen))
+        assertNull(sessionStartAgent(host.copy(settingsReadFinished = true, changingAccount = true), chosen))
+        for (agents in listOf(listOf(a, b), listOf(a), emptyList())) {
+            val disabled = if (b in agents) setOf(b.id) else emptySet()
+            val state = host.copy(agents = agents, disabledAgentIds = disabled, settingsReadFinished = true)
+            val restored = reconcileNewSessionAgent(null, false, false, agents, a.id, disabled, chosen)
+            assertEquals(b.id, restored.agentId)
+            assertTrue(restored.agentUserSelected)
+            assertNull(sessionStartAgent(state, restored.agentId))
+            assertEquals(agents.firstOrNull()?.id, sessionStartAgent(state, null))
+            val kept = draft.copy(place = draft.place?.copy(agentId = restored.agentId))
+            assertEquals(draft, kept)
+            val updated = reconcileNewSessionAgent(b.id, false, true, agents, a.id, disabled)
+            assertEquals(b.id, updated.agentId)
+            assertTrue(updated.agentUserSelected)
+            assertNull(sessionStartAgent(state, updated.agentId))
+        }
+    }
+
+    @Test
+    fun unavailableDraftCannotMigrateToAnotherComputersDefault() {
+        val a = agent("codex", "Work")
+        val switched = resolveCrossComputerSwitch(
+            prevNoProject = true,
+            prevProjectPath = null,
+            prevProjectName = null,
+            prevAgentId = "codex~b",
+            prevAgentName = "Work",
+            targetHostName = "Other",
+            targetProjects = emptyList(),
+            targetUsableAgents = listOf(a),
+            targetDefaultAgentId = a.id,
+            requireAccountChoice = true,
+        )
+        assertNull(switched.agentId)
+        assertTrue(switched.agentNeedsChoice)
+        val late = reconcileNewSessionAgent(null, switched.agentNeedsChoice, false, listOf(a), a.id)
+        assertNull(late.agentId)
+    }
+
+    @Test
     fun reconcileNewSessionAgent_appliesLateDefaultAndLiveChangesWithoutOverridingUserChoice() {
         val agents = listOf(
             agent("claude-code", "Claude Code", isDefault = true),
@@ -428,9 +477,7 @@ class NewSessionLogicTest {
         assertTrue(preservedUserPick.agentUserSelected)
         assertFalse(preservedUserPick.agentChanged)
 
-        // If the user's explicitly selected agent becomes disabled/unavailable, safely fall back to
-        // the host's configured default agent and clear agentUserSelected.
-        val fallbackAfterDisable = reconcileNewSessionAgent(
+        val keptAfterDisable = reconcileNewSessionAgent(
             currentAgentId = "codex",
             agentNeedsChoice = false,
             agentUserSelected = true,
@@ -438,9 +485,9 @@ class NewSessionLogicTest {
             configuredDefaultAgentId = "antigravity",
             disabledAgentIds = setOf("codex"),
         )
-        assertEquals("antigravity", fallbackAfterDisable.agentId)
-        assertFalse(fallbackAfterDisable.agentUserSelected)
-        assertTrue(fallbackAfterDisable.agentChanged)
+        assertEquals("codex", keptAfterDisable.agentId)
+        assertTrue(keptAfterDisable.agentUserSelected)
+        assertFalse(keptAfterDisable.agentChanged)
 
         // Pending explicit target.agentId is applied once agents load and marked explicit.
         val pendingTarget = reconcileNewSessionAgent(

@@ -7826,7 +7826,7 @@ fun AgentDetailScreen(
                                 },
                             )
                         }
-                        Text(label, style = YuyuType.facts, color = colors.ink3)
+                        Text(YuyuStrings.tf("Viewing %@", label), style = YuyuType.facts, color = colors.ink3)
                         if (hostUi.reportsDefaultAgent && a.eligibleForDefault(hostUi.disabledAgentIds)) {
                             if (a.id == hostUi.defaultAgentId) {
                                 Text(YuyuStrings.t("New session default"), style = YuyuType.facts, color = colors.primaryInk)

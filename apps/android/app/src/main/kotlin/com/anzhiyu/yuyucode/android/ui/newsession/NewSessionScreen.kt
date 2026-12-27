@@ -255,12 +255,11 @@ private enum class NewSessionSheetKind {
  */
 @Stable
 private class NewSessionFormState(
-    val initialHostId: String?,
+    initialHostId: String?,
     initialProjectPath: String?,
     initialNoProject: Boolean,
     initialAgentId: String?,
     initialAgentUserSelected: Boolean,
-    initialPendingExplicitAgentId: String?,
     initialDraft: String,
     initialPluginMentions: List<PluginMentionRef>,
     /** The computer of the draft the page opened with, kept while it is offline too. */
@@ -277,7 +276,6 @@ private class NewSessionFormState(
     var agentSwitchNote by mutableStateOf<String?>(null)
     var selectedAgentId by mutableStateOf(initialAgentId)
     var agentUserSelected by mutableStateOf(initialAgentUserSelected)
-    var pendingExplicitAgentId by mutableStateOf(initialPendingExplicitAgentId)
     var draftProvider by mutableStateOf<SessionProviderArg?>(null)
 
     var hostRoles by mutableStateOf<List<YuyuRole>>(emptyList())
@@ -349,7 +347,6 @@ private class NewSessionFormState(
             pendingRoleEffort = null
         }
         agentUserSelected = true
-        pendingExplicitAgentId = null
         agentNeedsChoice = false
         agentSwitchNote = null
     }
@@ -357,7 +354,6 @@ private class NewSessionFormState(
     fun markAgentUserSelected() {
         if (!agentNeedsChoice && selectedAgentId != null) {
             agentUserSelected = true
-            pendingExplicitAgentId = null
         }
     }
 
@@ -370,9 +366,6 @@ private class NewSessionFormState(
             pendingRoleEffort = null
         }
         agentUserSelected = reconciled.agentUserSelected
-        if (reconciled.agentUserSelected) {
-            pendingExplicitAgentId = null
-        }
     }
 
     fun selectRole(role: YuyuRole, usableAgents: List<AgentStatus>) {
@@ -386,7 +379,6 @@ private class NewSessionFormState(
             }
             selectedAgentId = suggested.id
             agentUserSelected = true
-            pendingExplicitAgentId = null
             agentNeedsChoice = false
             agentSwitchNote = null
         }
@@ -413,7 +405,6 @@ private class NewSessionFormState(
 
         pendingPluginMentions = emptyList()
         draftProvider = null
-        pendingExplicitAgentId = null
         activeRole = null
         pendingRoleModel = null
         pendingRoleEffort = null
@@ -433,6 +424,8 @@ private class NewSessionFormState(
             prevAgentExplicit = agentUserSelected,
             targetDefaultAgentId = nextHostState.defaultAgentId,
             targetDisabledAgentIds = nextHostState.disabledAgentIds,
+            requireAccountChoice = agentNeedsChoice || (agentUserSelected &&
+                (prevHostState == null || sessionStartAgent(prevHostState, prevAid) == null)),
         )
         selectedHostId = nextHost.id
         selectedProjectPath = resolved.projectPath
@@ -482,7 +475,8 @@ fun NewSessionScreen(
     val form = remember(opened) {
         val draftPlace = opened.draft.place.takeIf { opened.restored }
         val preferred = draftPlace?.hostId ?: target.hostId ?: ui.hostFilter
-        val resolvedHost = ui.hosts.firstOrNull { it.id == draftPlace?.hostId }
+        val pinnedHost = draftPlace?.hostId ?: target.hostId?.takeIf { !target.agentId.isNullOrBlank() }
+        val resolvedHost = ui.hosts.firstOrNull { it.id == pinnedHost }
             ?: onlineHosts.firstOrNull { it.id == preferred }
             ?: onlineHosts.firstOrNull()
             ?: ui.hosts.firstOrNull { it.id == preferred }
@@ -499,22 +493,22 @@ fun NewSessionScreen(
         }
         val initNoProj = (draftPlace?.noProject ?: target.noProject) || (initProjPath == null && initHostState?.loaded == true && initProjects.isEmpty())
         val initAgents = initHostState?.agents?.menuAgents().orEmpty()
-        val explicitTargetAgent = (target.agentId ?: draftPlace?.agentId)?.trim()?.takeIf { it.isNotEmpty() }
-        val initAgent = resolveNewSessionAgentId(
+        val explicitTargetAgent = (draftPlace?.agentId ?: target.agentId)?.trim()?.takeIf { it.isNotEmpty() }
+        val selection = reconcileNewSessionAgent(
+            currentAgentId = null,
+            agentNeedsChoice = false,
+            agentUserSelected = false,
             usableAgents = initAgents,
             configuredDefaultAgentId = initHostState?.defaultAgentId,
-            explicitAgentId = explicitTargetAgent,
             disabledAgentIds = initHostState?.disabledAgentIds.orEmpty(),
+            explicitTargetAgentId = explicitTargetAgent,
         )
-        val explicitMatched = explicitTargetAgent != null && initAgent == explicitTargetAgent
-        val keepPendingExplicit = !explicitMatched && explicitTargetAgent != null && initHostState?.loaded != true
         NewSessionFormState(
-            initialHostId = draftPlace?.hostId ?: resolvedHost?.id,
+            initialHostId = pinnedHost ?: resolvedHost?.id,
             initialProjectPath = initProjPath,
             initialNoProject = initNoProj,
-            initialAgentId = initAgent,
-            initialAgentUserSelected = explicitMatched,
-            initialPendingExplicitAgentId = if (keepPendingExplicit) explicitTargetAgent else null,
+            initialAgentId = selection.agentId,
+            initialAgentUserSelected = selection.agentUserSelected,
             initialDraft = opened.draft.text,
             initialPluginMentions = opened.draft.pluginMentions,
             draftHostId = draftPlace?.hostId,
@@ -528,7 +522,10 @@ fun NewSessionScreen(
         }
     }
 
-    val selectedHost = remember(form.selectedHostId, onlineHosts, ui.hosts) {
+    val selectedHost = remember(form.selectedHostId, form.agentUserSelected, onlineHosts, ui.hosts) {
+        if (form.agentUserSelected && form.selectedHostId != null) {
+            return@remember ui.hosts.firstOrNull { it.id == form.selectedHostId }
+        }
         ui.hosts.firstOrNull { it.id == form.selectedHostId && it.id == form.draftHostId }
             ?: onlineHosts.firstOrNull { it.id == form.selectedHostId }
             ?: onlineHosts.firstOrNull()
@@ -582,7 +579,6 @@ fun NewSessionScreen(
         form.agentNeedsChoice,
     ) {
         if (form.submitting) return@LaunchedEffect
-        val explicitTarget = form.pendingExplicitAgentId.takeIf { selectedHost?.id == form.initialHostId }
         val reconciled = reconcileNewSessionAgent(
             currentAgentId = form.selectedAgentId,
             agentNeedsChoice = form.agentNeedsChoice,
@@ -590,13 +586,9 @@ fun NewSessionScreen(
             usableAgents = usableAgents,
             configuredDefaultAgentId = selectedHostState?.defaultAgentId,
             disabledAgentIds = selectedHostState?.disabledAgentIds.orEmpty(),
-            explicitTargetAgentId = explicitTarget,
         )
         if (reconciled.agentChanged || reconciled.agentUserSelected != form.agentUserSelected) {
             form.applyReconciledAgent(reconciled)
-        }
-        if (selectedHostState?.loaded == true && form.pendingExplicitAgentId != null) {
-            form.pendingExplicitAgentId = null
         }
     }
 
@@ -734,9 +726,11 @@ fun NewSessionScreen(
 
     // Keep the draft with the place it is written for
     val draftText = form.draftFieldValue.text
-    val draftPlace = selectedHost?.takeIf { form.selectedHostId == null || it.id == form.selectedHostId }?.let {
+    val draftPlace = selectedHost?.takeIf {
+        !form.agentNeedsChoice && (form.selectedHostId == null || it.id == form.selectedHostId)
+    }?.let {
         NewSessionPlace(hostId = it.id, projectPath = effectiveProjectPath, noProject = form.noProject,
-            agentId = form.effectiveAgentId?.takeIf { form.agentUserSelected } ?: form.pendingExplicitAgentId)
+            agentId = form.effectiveAgentId?.takeIf { form.agentUserSelected })
     }
     val adding = attachmentsState.isBusy || attachmentsState.isNotEmpty
     LaunchedEffect(opened, draftText, form.pendingPluginMentions, draftPlace, adding) {
@@ -1227,7 +1221,8 @@ private fun submitNewSession(
     val submittingHost = form.selectedHostId
     val epoch = h.state.value.connectionEpoch
     fun stillSelected(): Boolean = h.isOnline && h.state.value.connectionEpoch == epoch &&
-        form.selectedHostId == submittingHost && form.effectiveAgentId == agentId &&
+        form.selectedHostId == submittingHost && (!form.agentUserSelected || submittingHost == h.id) &&
+        form.effectiveAgentId == agentId &&
         sessionStartAgent(h.state.value, agentId.takeIf { form.agentUserSelected }) == agentId
     if (!stillSelected()) return
     val effectiveProjectPath = form.effectiveProjectPath
@@ -1617,6 +1612,17 @@ private fun NewSessionComposerBar(
         surfaceColor = colors.app,
         applyBottomInsets = true,
     ) {
+        if (form.agentUserSelected && selectedHostState?.loaded == true && !selectedHostState.changingAccount &&
+            selectedHostState.settingsReadFinished && sessionStartAgent(selectedHostState, effectiveAgentId) == null
+        ) {
+            Text(
+                text = YuyuStrings.t("This account is unavailable. Choose another account."),
+                style = YuyuType.facts,
+                color = colors.primaryInk,
+                modifier = Modifier.fillMaxWidth().clickable { form.activeSheet = NewSessionSheetKind.Agent }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+        }
         form.errorText?.takeIf { it.isNotBlank() }?.let { err ->
             Row(
                 modifier = Modifier
