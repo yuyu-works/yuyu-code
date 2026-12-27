@@ -67,6 +67,6 @@ export struct ShareGallery {
 
   build() {
     Column().width(0).height(0).bindSheet($$this.visible, this.Example,
-      { height: SheetSize.FIT_CONTENT, showClose: false, dragBar: false, backgroundColor: this.palette.card });
+      { height: SheetSize.FIT_CONTENT, showClose: false, dragBar: false, backgroundColor: Color.Transparent });
   }
 }

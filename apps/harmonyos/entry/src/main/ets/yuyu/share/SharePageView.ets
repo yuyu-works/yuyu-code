@@ -5,6 +5,7 @@ import { YuyuButton } from '../../components/YuyuControls';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import { SYSTEM_FONT_SCALE_KEY, WINDOW_HEIGHT_KEY, WINDOW_WIDTH_KEY } from '../../entryability/EntryAbility';
 import { showAppAlert } from '../../state/AppAlert';
+import { DrawerSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
 import { scaledFont } from '../../theme/Typography';
 import { accessChange, actionLevel, canSend } from './SharePage';
@@ -13,6 +14,7 @@ import { buttonName, explanation, heading, levelHint, levelName, notice, readPro
 import { caption, showPicture } from './ShareLayout';
 import type { Caption } from './ShareLayout';
 import { ShareLevels } from './ShareLevels';
+import { ShareMotion } from './ShareMotion';
 import { SharePicture } from './SharePicture';
 import type { ShareItemKind, ShareSnapshot } from './ShareSession';
 
@@ -20,21 +22,25 @@ import type { ShareItemKind, ShareSnapshot } from './ShareSession';
 export struct SharePageView {
   @Prop palette: ThemePalette;
   @Prop dark: boolean = false;
-  @Prop step: number = 2;
-  @Prop zh: boolean = false;
-  @Prop still: boolean = false;
+  @Prop @Watch('resize') step: number = 2;
+  @Prop @Watch('resize') zh: boolean = false;
+  @Prop @Watch('resize') still: boolean = false;
   @Prop title: string = '';
   @Prop computer: string = '';
   @Prop kind: string = 'page';
   @Prop now: number = 0;
   @Prop @Watch('snapshotChanged') snapshot: ShareSnapshot;
-  @StorageProp(WINDOW_WIDTH_KEY) screen: number = 390;
-  @StorageProp(WINDOW_HEIGHT_KEY) room: number = 800;
-  @StorageProp(SYSTEM_FONT_SCALE_KEY) systemScale: number = 1;
-  @State private widthVp: number = 390;
+  @StorageProp(WINDOW_WIDTH_KEY) @Watch('resize') screen: number = 390;
+  @StorageProp(WINDOW_HEIGHT_KEY) @Watch('resize') room: number = 800;
+  @StorageProp(SYSTEM_FONT_SCALE_KEY) @Watch('resize') systemScale: number = 1;
+  @State @Watch('resize') private widthVp: number = 390;
+  @State private pictureInk: string = '';
+  @State private passwordHeight: number = 0;
   @State private copied: number = -1;
   @State private copiedSensitive: boolean = false;
   @State private problem: string = '';
+  private targetHeight: number = 0;
+  private disclosure: ShareMotion = new ShareMotion();
   private previousSerial: number = -1;
   private pressed: number = -1;
   private timer: number = -1;
@@ -50,15 +56,36 @@ export struct SharePageView {
 
   aboutToAppear(): void {
     this.previousSerial = this.snapshot.serial;
+    this.resize();
   }
 
   private snapshotChanged(): void {
     if (this.previousSerial !== this.snapshot.serial) this.problem = '';
     this.previousSerial = this.snapshot.serial;
+    if (!this.painted()) this.pictureInk = '';
+    const next = this.codeHeight();
+    if (next === this.targetHeight) return;
+    if (this.still || this.snapshot.plan.levels === 'none') {
+      this.resize();
+      return;
+    }
+    this.targetHeight = next;
+    const start = this.passwordHeight;
+    this.disclosure.play(this.getUIContext(), 350, (progress: number): void => {
+      this.passwordHeight = start + (next - start) * progress;
+    });
+  }
+
+  private resize(): void {
+    if (!this.painted()) this.pictureInk = '';
+    this.disclosure.stop();
+    this.targetHeight = this.codeHeight();
+    this.passwordHeight = this.targetHeight;
   }
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.disclosure.stop();
     if (this.timer >= 0) clearTimeout(this.timer);
   }
 
@@ -140,15 +167,7 @@ export struct SharePageView {
   }
 
   private ink(): string {
-    if (!this.painted()) return this.palette.ink;
-    return this.dark || this.snapshot.plan.scene === 'private' || this.snapshot.plan.scene === 'public' ?
-      '#FFFFFF' : '#1c2750';
-  }
-
-  private inkAnimation(): AnimateParam {
-    // Keep the caption opaque and change ink near the midpoint of the 450 ms picture fade.
-    if (this.still || !this.painted()) return { duration: 0 };
-    return { delay: 180, duration: 90, curve: Curve.EaseInOut };
+    return this.painted() && this.pictureInk ? this.pictureInk : this.palette.ink;
   }
 
   private row(index: number): Sub[] {
@@ -176,7 +195,7 @@ export struct SharePageView {
       Row({ space: this.painted() ? 4 : 6 }) {
         if (this.row(index)[0] !== 'watching') {
           Text(subtitle(this.row(index)[0], this.snapshot.data, this.now, this.zh, this.compact(index)))
-            .fontColor(this.painted() ? this.ink() : this.palette.ink2).animation(this.inkAnimation())
+            .fontColor(this.painted() ? this.ink() : this.palette.ink2)
             .fontSize(this.painted() ? this.metrics().small / this.systemScale : scaledFont(15, this.step))
             .minFontSize(this.fitted() ? 8 / this.systemScale : undefined)
             .maxFontSize(this.fitted() ? this.metrics().small / this.systemScale : undefined)
@@ -189,7 +208,7 @@ export struct SharePageView {
         if (this.row(index)[0] === 'watching' || this.row(index).length > 1) {
           Text(subtitle(this.row(index).includes('watching') ? 'watching' : 'auto',
             this.snapshot.data, this.now, this.zh, this.compact(index)))
-            .fontColor(this.painted() ? this.ink() : this.palette.ink2).animation(this.inkAnimation())
+            .fontColor(this.painted() ? this.ink() : this.palette.ink2)
             .fontSize(this.painted() ? this.metrics().small / this.systemScale : scaledFont(15, this.step))
             .minFontSize(this.fitted() ? 8 / this.systemScale : undefined)
             .maxFontSize(this.fitted() ? this.metrics().small / this.systemScale : undefined)
@@ -207,7 +226,7 @@ export struct SharePageView {
   private CaptionBlock() {
     Column() {
       Text(heading(this.snapshot.plan.head, this.snapshot.data, this.zh))
-        .fontColor(this.ink()).animation(this.inkAnimation())
+        .fontColor(this.ink())
         .fontSize(this.painted() ? this.metrics().size / this.systemScale : scaledFont(26, this.step))
         .fontWeight(FontWeight.Bold)
         .lineHeight(this.painted() ? this.metrics().line : undefined)
@@ -231,7 +250,7 @@ export struct SharePageView {
     Stack({ alignContent: Alignment.TopStart }) {
       if (this.painted()) {
         SharePicture({ dark: this.dark, still: this.still, scene: this.snapshot.plan.scene!,
-          sunset: this.snapshot.plan.sub.length > 1 });
+          sunset: this.snapshot.plan.sub.length > 1, onInk: (color: string): void => { this.pictureInk = color; } });
       }
       if (this.snapshot.plan.head) {
         this.CaptionBlock();
@@ -403,7 +422,7 @@ export struct SharePageView {
       }
     }
     .width('100%').justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Start)
-    .clip(true).height(this.codeHeight()).animation({ duration: this.still ? 0 : 350, curve: Curve.EaseInOut });
+    .clip(true).height(this.passwordHeight);
   }
 
   private mainLabel(): string {
@@ -536,18 +555,37 @@ export struct SharePageView {
     }.width('100%').padding({ left: this.inset(), right: this.inset(), bottom: 20 });
   }
 
+  private availableHeight(): number {
+    return Math.max(160, this.room - 80);
+  }
+
+  private bottomSheet(): boolean {
+    // Wider windows use the system's centered or anchored sheet.
+    return this.screen < 600;
+  }
+
   build() {
-    Scroll() {
-      Column() {
-        this.Header();
-        this.Controls();
-      }.width('100%').onTouch((event: TouchEvent): void => {
-        if (event.type === TouchType.Down) this.pressed = this.snapshot.serial;
-        if (event.type === TouchType.Cancel) this.pressed = -1;
-      });
+    // FIT_CONTENT otherwise moves the native bottom sheet on a different clock
+    // from the password row. Keep its bounds fixed and lay out the card from the bottom.
+    Column() {
+      if (this.bottomSheet()) {
+        Row().width('100%').layoutWeight(1).accessibilityLevel('no').onClick((): void => this.onClose());
+      }
+      Scroll() {
+        Column() {
+          this.Header();
+          this.Controls();
+        }.width('100%').onTouch((event: TouchEvent): void => {
+          if (event.type === TouchType.Down) this.pressed = this.snapshot.serial;
+          if (event.type === TouchType.Cancel) this.pressed = -1;
+        });
+      }
+      .width('100%').constraintSize({ maxHeight: this.availableHeight() })
+      .align(Alignment.Top).backgroundColor(this.palette.card)
+      .borderRadius(this.bottomSheet() ? { topLeft: DrawerSize.cardRadius, topRight: DrawerSize.cardRadius } : 0)
+      .clip(true)
+      .onAreaChange((_old: Area, next: Area): void => { this.widthVp = Number(next.width); });
     }
-    .width('100%').constraintSize({ maxHeight: Math.max(160, this.room - 80) })
-    .align(Alignment.Top).backgroundColor(this.palette.card)
-    .onAreaChange((_old: Area, next: Area): void => { this.widthVp = Number(next.width); });
+    .width('100%').height(this.bottomSheet() ? this.availableHeight() : undefined).justifyContent(FlexAlign.End);
   }
 }

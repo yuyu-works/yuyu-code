@@ -348,7 +348,7 @@ test('the caption fits above the scarf and sunset at both phone widths and enlar
   assert.deepEqual([-15, 58, 164, 280, 345].map(x => atLevel(x, 330)), ['private', 'private', 'code', 'public', 'public']);
 });
 
-import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { publishedArtifactShortUrl } from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as layout from '../main/ets/yuyu/share/ShareLayout.ts';
 import * as copy from '../main/ets/yuyu/share/SharePageText.ts';
@@ -357,6 +357,7 @@ import { HostSessions } from '../main/ets/state/HostSessions.ts';
 
 const parts = {
   ...layout, ...copy, ...plans, publishedArtifactShortUrl, ShareSession, countVisitors,
+  $r: key => key, DrawerSize: { cardRadius: 30 },
   scaledFont: (size, step) => size * [0.85, 0.92, 1, 1.08, 1.16, 1.24, 1.32][step],
   TransitionEffect: { OPACITY: { animation: () => ({}) } },
   YuyuType: { button: { size: 16 }, buttonSmall: { size: 14 } },
@@ -365,18 +366,18 @@ const parts = {
 };
 Object.assign(parts, load('components/YuyuControls.ets', parts));
 Object.assign(parts, load('yuyu/share/ShareLevels.ets', parts));
+Object.assign(parts, load('yuyu/share/ShareMotion.ets', parts));
+Object.assign(parts, load('yuyu/share/SharePicture.ets', parts));
 Object.assign(parts, load('yuyu/share/SharePageView.ets', parts));
 
-function animateTo(options, update) {
-  assert.equal(options.duration, 450);
-  update();
-  options.onFinish?.();
+function createAnimator() {
+  return { play() { this.onFinish(); }, cancel() {} };
 }
 
 test('redraw every example on the same ArkUI page across light, dark, large and landscape layouts', () => {
   const view = open(parts.SharePageView, {
     palette: {}, title: 'Report', computer: 'Computer', now: 100000, snapshot: preview(shareExample('loading', 0), 0),
-    getUIContext: () => ({ animateTo })
+    getUIContext: () => ({ createAnimator })
   });
   for (const zh of [false, true]) {
     for (const [widthVp, screen, room, step, dark] of [
@@ -405,7 +406,7 @@ test('real segmented controls handle taps, drag cancellation, crossing and delay
   let dialog;
   const view = open(parts.SharePageView, {
     palette: {}, snapshot: f.now(), zh: true,
-    getUIContext: () => ({ animateTo, showAlertDialog: options => { dialog = options; } }),
+    getUIContext: () => ({ createAnimator, showAlertDialog: options => { dialog = options; } }),
     onAct: (serial, action, confirmed) => f.press(action, confirmed, serial)
   });
   const row = mountedComponent(view, parts.ShareLevels);
@@ -726,27 +727,173 @@ test('only a debug demo launch opens the gallery, where changing access is simul
   assert.equal(sheet.snapshot.plan.code, false);
 });
 
-test('illustrations retain only the current and outgoing images and respect reduced motion', () => {
+function shareTransition(still = false, step = 2, dark = false) {
   const animations = [];
-  const { SharePicture } = load('yuyu/share/SharePicture.ets', { $r: key => key });
-  const view = open(SharePicture, {
-    scene: 'private', getUIContext: () => ({ animateTo(options, update) { animations.push(options); update(); } })
+  const view = open(parts.SharePageView, {
+    palette: { ink: 'plain' }, zh: true, room: 810, screen: 366, widthVp: 366, step, still, dark,
+    snapshot: preview(shareExample('private-auto', 0), 1),
+    getUIContext: () => ({ createAnimator(options) {
+      const animator = { ...options, play() {}, cancel() { this.cancelled = true; } };
+      animations.push(animator);
+      return animator;
+    } })
   });
-  const count = () => all(view, 'Image').length;
-  assert.equal(count(), 1);
-  view.scene = 'code';
-  assert.equal(count(), 2);
-  assert.equal(animations[0].duration, 450);
-  view.scene = 'public';
-  assert.equal(count(), 2);
-  animations[0].onFinish();
-  assert.equal(count(), 2);
-  animations[1].onFinish();
-  assert.equal(count(), 1);
-  view.still = true;
-  view.scene = 'private';
-  assert.equal(count(), 1);
-  assert.equal(animations.length, 2);
+  textOn(view);
+  return {
+    view, animations,
+    images: () => all(view, 'Image'),
+    ink: () => textNodes(view)[0].set.fontColor[0],
+    change(id) {
+      view.snapshot = preview(shareExample(id, 0), view.snapshot.serial + 1);
+      textOn(view);
+    }
+  };
+}
+
+test('reduced motion keeps the painted layer and ink until the replacement decodes', () => {
+  const f = shareTransition(true);
+  const decode = { loadingStatus: 1 };
+  assert.equal(f.ink(), 'plain');
+  f.images()[0].onComplete[0](decode);
+  assert.equal(f.ink(), '#FFFFFF');
+  for (const [id, before, after] of [
+    ['code-watch', '#FFFFFF', '#1c2750'], ['private-auto', '#1c2750', '#FFFFFF']
+  ]) {
+    f.change(id);
+    assert.equal(f.images().length, 2);
+    assert.ok(f.images().every(image => !image.syncLoad[0] && image.scale[0].x === 1));
+    assert.equal(f.ink(), before);
+    const loaded = f.images()[1].onComplete[0];
+    loaded({ loadingStatus: 0 });
+    assert.equal(f.ink(), before);
+    loaded(decode);
+    assert.equal(f.ink(), after);
+    assert.equal(f.images().length, 1);
+  }
+  assert.equal(f.animations.length, 0);
+});
+
+test('only the requested decode and its fade can advance the illustration or caption', () => {
+  const f = shareTransition();
+  const decode = { loadingStatus: 1 };
+  f.images()[0].onComplete[0](decode);
+  const picture = mountedComponent(f.view, parts.SharePicture);
+  const original = picture.layers[0].id;
+  f.change('code-watch');
+  const late = f.images()[1].onComplete[0];
+  f.change('private-auto');
+  assert.equal(f.images().length, 1);
+  f.change('code-watch');
+  late(decode);
+  assert.equal(picture.layers[0].id, original);
+  assert.equal(f.animations.some(a => a.duration === 450), false);
+  const loaded = f.images()[1].onComplete[0];
+  loaded(decode);
+  loaded(decode);
+  const fades = f.animations.filter(a => a.duration === 450);
+  assert.equal(fades.length, 1);
+  assert.equal(f.images()[1].scale[0].x, 1.03);
+  fades[0].onFrame(0.3);
+  assert.equal(f.ink(), '#FFFFFF');
+  fades[0].onFrame(0.7);
+  assert.equal(f.ink(), '#1c2750');
+  const code = picture.layers[1].id;
+  f.change('public');
+  assert.equal(f.images().length, 2);
+  assert.equal(picture.layers[0].id, code);
+  f.images()[1].onComplete[0](decode);
+  fades[0].onFrame(0.1);
+  fades[0].onFinish();
+  assert.equal(f.images().length, 2);
+  assert.equal(f.ink(), '#1c2750');
+  f.animations.at(-1).onFinish();
+  assert.equal(f.images().length, 1);
+  assert.equal(f.ink(), '#FFFFFF');
+});
+
+test('a dark return keeps the decoded base, reverses in place and ignores callbacks after dismissal', () => {
+  const f = shareTransition(false, 2, true);
+  const decode = { loadingStatus: 1 };
+  f.images()[0].onComplete[0](decode);
+  const picture = mountedComponent(f.view, parts.SharePicture);
+  const opacity = () => all(picture, 'Stack').filter(s => s.opacity).map(s => s.opacity[0]);
+  f.change('code-watch');
+  f.images()[1].onComplete[0](decode);
+  f.animations.at(-1).onFinish();
+  const code = picture.layers[0];
+  assert.equal(code.image, 'app.media.share_code_dark');
+  f.change('private-auto');
+  assert.equal(picture.layers[0].id, code.id);
+  assert.deepEqual(opacity(), [1, 0]);
+  f.images()[1].onComplete[0](decode);
+  const returning = f.animations.at(-1);
+  returning.onFrame(0.75);
+  assert.deepEqual(opacity(), [1, 0.75]);
+  f.change('code-watch');
+  returning.onFinish();
+  assert.deepEqual(opacity(), [1, 0.75]);
+  f.animations.at(-1).onFinish();
+  assert.deepEqual(opacity(), [1]);
+  assert.equal(picture.layers[0].id, code.id);
+  assert.equal(f.ink(), '#FFFFFF');
+  f.view.dark = false;
+  const late = f.images()[1].onComplete[0];
+  const count = f.animations.length;
+  f.view.step = 6;
+  assert.equal(f.images().length, 0);
+  late(decode);
+  assert.equal(f.animations.length, count);
+  f.view.step = 2;
+  assert.equal(f.ink(), 'plain');
+});
+
+test('the phone sheet keeps one bottom edge as its scroll content expands and contracts', () => {
+  for (const step of [2, 6]) {
+    for (const still of [false, true]) {
+      const f = shareTransition(still, step);
+      const check = () => {
+        const panel = all(f.view, 'Column')[0];
+        assert.equal(panel.height?.[0], 730);
+        assert.equal(panel.justifyContent[0], 'FlexAlign.End');
+        const scroll = all(f.view, 'Scroll')[0];
+        assert.equal(scroll.constraintSize[0].maxHeight, 730);
+        assert.equal(scroll.align[0], 'Alignment.Top');
+        const password = all(f.view, 'Column').find(c => c.clip && c.justifyContent?.[0] === 'FlexAlign.Center');
+        assert.equal(password.height[0], f.view.passwordHeight);
+        assert.equal(password.animation, undefined);
+        assert.ok(textOn(f.view).includes('取消发布'));
+      };
+      check();
+      f.change('code-watch');
+      assert.ok(textOn(f.view).includes('发给别人'));
+      check();
+      if (!still) {
+        const opening = f.animations[0];
+        assert.equal(opening.duration, 350);
+        opening.onFrame(0.5);
+        check();
+        const halfway = f.view.passwordHeight;
+        assert.ok(halfway > 0 && halfway < f.view.codeHeight());
+        f.change('private-auto');
+        opening.onFinish();
+        assert.equal(f.view.passwordHeight, halfway);
+        f.animations.at(-1).onFinish();
+      } else {
+        assert.equal(f.view.passwordHeight, f.view.codeHeight());
+        f.change('private-auto');
+        assert.equal(f.animations.length, 0);
+      }
+      check();
+      assert.equal(f.view.passwordHeight, 0);
+      f.view.zh = false;
+      f.view.room = 630;
+      f.change('code-watch');
+      assert.equal(all(f.view, 'Scroll')[0].constraintSize[0].maxHeight, 550);
+      assert.ok(textOn(f.view).includes('Unpublish'));
+      f.view.screen = 900;
+      assert.equal(all(f.view, 'Column')[0].height[0], undefined);
+    }
+  }
 });
 
 import { stripTypeScriptTypes } from 'node:module';

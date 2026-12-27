@@ -263,7 +263,7 @@ export struct ShareSheetHost {
   build() {
     Column().width(0).height(0)
       .bindSheet($$this.visible, this.Sheet, {
-        height: SheetSize.FIT_CONTENT, showClose: false, dragBar: false, backgroundColor: this.palette.card,
+        height: SheetSize.FIT_CONTENT, showClose: false, dragBar: false, backgroundColor: Color.Transparent,
         onDisappear: (): void => {
           this.onClosed();
           if (this.settingsHost.length > 0 && this.settingsHost === this.art.hostId) this.settings = true;
