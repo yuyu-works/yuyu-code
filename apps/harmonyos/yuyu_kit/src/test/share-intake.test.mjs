@@ -700,6 +700,62 @@ test('an offline share retry keeps its warning and cannot resume under a replace
   assert.deepEqual(draft.shareSends.map(send => send.requestId), [original]);
 });
 
+for (const reopen of [false, true]) {
+  test(`a share opened before agents load keeps its account on ${reopen ? 'exit and reopen' : 'retry'}`, async () => {
+    const app = computers([photo, { content: 'first' }]);
+    const { store, writes } = app;
+    const agents = Promise.withResolvers();
+    store.hostAgentsByHost = {};
+    store.hostRichAgentsByHost = {};
+    store.availableAgents = () => agents.promise;
+    await choose(app, 'h1');
+    assert.deepEqual(app.routes, [['h1', '/p', 'share-one']]);
+    assert.equal(app.record.agentId, undefined);
+    const openEditor = () => app.editor({
+      onShareAgentChange: agentId => { app.record = { ...app.record, agentId }; return true; },
+    });
+    let page = openEditor();
+    store.hostAgentsByHost.h1 = [{ id: 'pi' }];
+    store.hostRichAgentsByHost.h1 = [{ id: 'pi', account: { id: 'original' } }];
+    agents.resolve(store.hostAgentsByHost.h1);
+    await tick();
+    app.create = () => { throw new Error('host_restarted'); };
+    await page.start();
+    assert.deepEqual(writes.map(([, method]) => method), ['attachments.add', 'sessions.create']);
+    const first = writes[1][2];
+    assert.ok(first.requestId);
+    assert.equal(app.disk.get(page.draftId()).options.accountId, 'original');
+    assert.equal(first.prompt[1].ref.attachment.id, 'up-1');
+    assert.equal(page.shareUnconfirmed, true);
+    page.editPrompt('edited');
+    store.hostRichAgentsByHost.h1 = [{ id: 'pi', account: { id: 'replacement' } }];
+    app.create = undefined;
+    if (reopen) {
+      page.aboutToDisappear();
+      await tick();
+      assert.equal(app.disk.get(page.draftId()).options.accountId, 'original');
+      page = openEditor();
+      await tick();
+    }
+    await page.start();
+    await page.start();
+    assert.deepEqual(writes.map(([, method]) => method), ['attachments.add', 'sessions.create']);
+    assert.equal(page.shareUnconfirmed, true);
+    assert.equal(store.draftOptions(page.draftId()).accountId, 'original');
+    assert.equal(page.chooseAgent('pi'), true);
+    assert.equal(store.draftOptions(page.draftId()).accountId, 'replacement');
+    await page.start();
+    assert.equal(writes.length, 3);
+    const [, method, retry] = writes[2];
+    assert.equal(method, 'sessions.create');
+    assert.ok(retry.requestId);
+    assert.notEqual(retry.requestId, first.requestId);
+    assert.equal(retry.prompt[0].text, 'edited');
+    assert.deepEqual(retry.prompt[1], first.prompt[1]);
+    assert.deepEqual(app.disk.get(page.draftId()).shareSends.map(send => send.requestId), [first.requestId]);
+  });
+}
+
 test('editing keeps the warning but only matching content can reuse a request', async () => {
   const disk = new Map();
   const first = await atDestination(disk, 'h1');

@@ -888,13 +888,14 @@ export struct NewSessionPage {
         }
         const picked = this.store.shareTarget(this.shareId, id, this.initialProjectPath)?.agentId;
         const preferred = this.defaultAgentIdFor(id);
-        if (picked) this.selectAccount(picked);
         this.agentId = picked || agents.find((a: LiveAgent): boolean => a.id === preferred)?.id || agents[0]?.id || '';
         if (picked && !agents.some((a: LiveAgent): boolean => a.id === picked)) {
           this.agentSwitchNote = homeNewSessionStrings(this.lang()).agentNotOnHostNone
             .replace('{prev}', picked).replace('{host}', this.host()?.name ?? id);
         }
         this.restoreOptions(picked);
+        // The sheet can open before agents load. Bind an automatic choice only after restoring the draft.
+        if (this.agentId && !this.explicitAgent) this.selectAccount(this.agentId);
         this.finishHostLoad();
         return;
       }
