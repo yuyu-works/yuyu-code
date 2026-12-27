@@ -971,6 +971,95 @@ test('a prompt receipt after remount advances the base without losing newer inpu
   }
 });
 
+async function checkWhileSaving(t, options = {}) {
+  const receipt = Promise.withResolvers();
+  let first = true;
+  const view = await detail(t, { save: () => {
+    if (!first) return options.save?.();
+    first = false;
+    return receipt.promise;
+  } });
+  view.edit('prompt');
+  view.page.typePrompt('B');
+  view.page.aboutToDisappear();
+  await tick();
+  const next = view.mount();
+  next.edit('prompt', next.grantRevision);
+  next.typePrompt('B2');
+  view.calls.length = 0;
+  const checked = next.closeEditor(true);
+  return { ...view, next, receipt, checked };
+}
+
+test('checking a newer draft before the previous receipt rereads and saves it only once', async t => {
+  const { next, receipt, checked, calls, writes } = await checkWhileSaving(t);
+  const secondTap = next.closeEditor(true);
+  assert.deepEqual(calls, []);
+  receipt.resolve();
+  await Promise.all([checked, secondTap]);
+  assert.deepEqual(calls, ['routines.list', 'routines.update']);
+  assert.deepEqual(writes, [{ prompt: 'B' }, { prompt: 'B2' }]);
+  assert.equal(next.promptBase.prompt, 'B2');
+  assert.equal(next.promptEdited, false);
+  assert.equal(next.editor, '');
+});
+
+test('checking a newer draft cannot authorize later edits, another target or a failed save', async t => {
+  for (const outcome of ['edited', 'closed', 'changed', 'failed']) {
+    const { next, receipt, checked, calls, writes } = await checkWhileSaving(t);
+    if (outcome === 'edited') next.typePrompt('B3');
+    if (outcome === 'closed') await next.closeEditor();
+    if (outcome === 'failed') receipt.reject(Error('offline'));
+    else receipt.resolve(outcome === 'changed' ? { projectPath: '/other' } : undefined);
+    await checked;
+    assert.deepEqual(calls, [], outcome);
+    assert.deepEqual(writes, [{ prompt: 'B' }]);
+    assert.equal(next.editingPrompt, outcome === 'edited' ? 'B3' : 'B2');
+    assert.equal(next.promptEdited, true);
+    assert.equal(next.editor, outcome === 'closed' ? '' : 'prompt');
+    if (outcome === 'failed' || outcome === 'changed') assert.ok(next.promptError, outcome);
+  }
+});
+
+test('checking a newer draft rechecks the editor and original text during the second read', async t => {
+  for (const outcome of ['edit', 'remote']) {
+    const { next, receipt, checked, store, refresh, calls, writes } = await checkWhileSaving(t);
+    const client = store.clients.get('h1');
+    const call = client.call;
+    const gate = Promise.withResolvers();
+    client.call = async (...args) => { await gate.promise; return call(...args); };
+    receipt.resolve();
+    await tick();
+    if (outcome === 'edit') next.typePrompt('B3');
+    else await refresh({ prompt: 'Other' }, false);
+    gate.resolve();
+    await checked;
+    assert.deepEqual(calls, ['routines.list']);
+    assert.deepEqual(writes, [{ prompt: 'B' }]);
+    assert.equal(next.editor, 'prompt');
+    assert.equal(next.draft.prompt, outcome === 'edit' ? 'B3' : 'B2');
+    if (outcome === 'remote') assert.equal(next.promptError, words.yuyuRoutineText('en').promptConflict);
+  }
+});
+
+test('checking a newer draft keeps it on a second write failure and allows an explicit retry', async t => {
+  let fail = true;
+  const { next, receipt, checked, writes } = await checkWhileSaving(t, {
+    save: () => { if (fail) throw Error('Save failed'); },
+  });
+  receipt.resolve();
+  await checked;
+  assert.equal(next.promptError, 'Save failed');
+  assert.equal(next.editor, 'prompt');
+  assert.equal(next.promptBase.prompt, 'B');
+  assert.equal(next.draft.prompt, 'B2');
+  assert.equal(next.draft.saving, undefined);
+  fail = false;
+  await next.closeEditor(true);
+  assert.deepEqual(writes.map(w => w.prompt), ['B', 'B2', 'B2']);
+  assert.equal(next.editor, '');
+});
+
 test('a failed write leaves no pending prompt on the replacement page', async t => {
   const receipt = Promise.withResolvers();
   const { page, mount, edit, refresh } = await detail(t, { save: () => receipt.promise });

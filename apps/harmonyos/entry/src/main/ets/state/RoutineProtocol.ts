@@ -309,7 +309,7 @@ export function shouldShowRoutineFullAccess(
   return hasRoutineFullAccess(rt);
 }
 
-function matchesRoutineScopeContext(target: Routine, current: Routine): boolean {
+export function matchesRoutineScopeContext(target: Routine, current: Routine): boolean {
   return current.id === target.id &&
     current.hostId === target.hostId &&
     current.botId === target.botId &&

@@ -13,7 +13,8 @@ import type { AppStore, HostEventUnsubscribe } from '../../state/AppStore';
 import type { HostWireEvent } from '../../state/LiveSessions';
 import {
   canGrantRoutineAccess, executeRoutineFullAccessGrant, hasRoutineFullAccess, matchesRoutineGrantContext,
-  matchesRoutineGrantTarget, matchesRoutineScopeTarget, shouldShowRoutineFullAccess, supportsRoutineFullAccess,
+  matchesRoutineGrantTarget, matchesRoutineScopeContext, matchesRoutineScopeTarget, shouldShowRoutineFullAccess,
+  supportsRoutineFullAccess,
 } from '../../state/RoutineProtocol';
 import type { RoutineFullAccessGrantOutcome } from '../../state/RoutineProtocol';
 import { securityLock } from '../../state/SecurityLockStore';
@@ -99,6 +100,7 @@ export struct YuyuRoutineCardPage {
   private promptBase: Routine | undefined = undefined;
   @State private promptEdited: boolean = false;
   private promptSave: Promise<boolean> | undefined = undefined;
+  private promptRevision: number = 0;
   private routineRows: Routine[] = [];
   private unsubEvents: HostEventUnsubscribe | null = null;
   private offConnection: (() => void) | undefined = undefined;
@@ -419,7 +421,7 @@ export struct YuyuRoutineCardPage {
       this.promptSave = undefined;
       this.syncPrompt();
       if (!saved && this.promptEdited && !this.promptError) this.promptError = yuyuRoutineText(this.lang).promptNotSaved;
-      return !this.promptEdited;
+      return saved;
     } finally {
       this.draft.saving = undefined;
       this.promptSave = undefined;
@@ -427,9 +429,32 @@ export struct YuyuRoutineCardPage {
     }
   }
 
-  // Match RoutinePage.flushPromptIfNeeded and savePrompt, including the receipt and connection checks.
-  private async flushPromptIfNeeded(): Promise<boolean> {
-    if (this.promptSave) return this.promptSave;
+  // Only an explicit check can follow an earlier write with one more save.
+  private async confirmPrompt(): Promise<boolean> {
+    const saving = this.draft.saving;
+    const pending = this.promptSave;
+    if (!pending || !saving || saving.text === this.editingPrompt) return this.flushPromptIfNeeded();
+    const original = this.promptBase;
+    const revision = this.promptRevision;
+    const prompt = this.editingPrompt;
+    const generation = this.store.hostConnectionGeneration(this.hostId);
+    const current = (): boolean => this.unsubEvents !== null && this.editor === 'prompt' &&
+      this.draftOwner === editOwner && this.promptRevision === revision && this.editingPrompt === prompt &&
+      this.store.hostConnectionGeneration(this.hostId) === generation;
+    if (!await pending || !current() || this.promptError) return false;
+    const base = this.promptBase;
+    if (!original || !base || base.prompt !== saving.text || base.createdAt !== original.createdAt ||
+      !matchesRoutineScopeContext(original, base) || !matchesRoutineScopeTarget(base, this.routine())) {
+      this.promptError = yuyuRoutineText(this.lang).routineChangedReconfirm;
+      this.rememberEdits();
+      return false;
+    }
+    return this.flushPromptIfNeeded(current);
+  }
+
+  // The receipt confirms one text. A caller leaving the editor also needs all later edits saved.
+  private async flushPromptIfNeeded(checked?: () => boolean): Promise<boolean> {
+    if (this.promptSave) return await this.promptSave && !this.promptEdited;
     if (!this.promptEdited) return true;
     // A previous empty list may have evicted the row. The draft can identify it for a retry, never authorize a write.
     const rt = this.routine() ?? this.promptBase;
@@ -446,11 +471,11 @@ export struct YuyuRoutineCardPage {
       return false;
     }
     this.promptError = '';
-    this.promptSave = this.savePrompt(rt, this.editingPrompt);
+    this.promptSave = this.savePrompt(rt, this.editingPrompt, checked);
     this.draft.saving = { text: this.editingPrompt, result: this.promptSave };
     this.rememberEdits();
     try {
-      return await this.promptSave;
+      return await this.promptSave && !this.promptEdited;
     } finally {
       this.draft.saving = undefined;
       this.promptSave = undefined;
@@ -458,11 +483,11 @@ export struct YuyuRoutineCardPage {
     }
   }
 
-  private async savePrompt(base: Routine, prompt: string): Promise<boolean> {
+  private async savePrompt(base: Routine, prompt: string, checked?: () => boolean): Promise<boolean> {
     const generation = this.store.hostConnectionGeneration(base.hostId);
     let target = this.routine();
     const current = (): boolean => {
-      if (this.hostId !== base.hostId || this.routineId !== base.id || !this.hostOnline() ||
+      if ((checked && !checked()) || this.hostId !== base.hostId || this.routineId !== base.id || !this.hostOnline() ||
         this.store.hostConnectionGeneration(base.hostId) !== generation) return false;
       const rt = this.routine();
       if (!target) return !rt;
@@ -482,7 +507,8 @@ export struct YuyuRoutineCardPage {
     }
     target = fresh;
     if (fresh.hostId !== base.hostId || fresh.id !== base.id || fresh.createdAt !== base.createdAt ||
-      !current() || (fresh.prompt !== base.prompt && fresh.prompt !== prompt)) {
+      !current() || (checked && !matchesRoutineScopeContext(base, fresh)) ||
+      (fresh.prompt !== base.prompt && fresh.prompt !== prompt)) {
       this.promptError = yuyuRoutineText(this.lang).promptConflict;
       return false;
     }
@@ -499,7 +525,7 @@ export struct YuyuRoutineCardPage {
       }
       this.setPromptBase(saved);
       this.promptEdited = this.editingPrompt !== prompt;
-      return !this.promptEdited;
+      return true;
     } catch (e) {
       this.promptError = (e as Error).message || yuyuRoutineText(this.lang).promptNotSaved;
       return false;
@@ -627,6 +653,7 @@ export struct YuyuRoutineCardPage {
   }
 
   private typePrompt(value: string): void {
+    this.promptRevision++;
     this.editingPrompt = value;
     this.promptEdited = this.promptSave !== undefined || value !== this.promptBase?.prompt;
     if (this.promptError || !this.promptEdited) {
@@ -639,7 +666,7 @@ export struct YuyuRoutineCardPage {
   private async closeEditor(retry: boolean = false): Promise<void> {
     if (this.editor === 'prompt' && this.promptEdited) {
       if (retry) {
-        if (!await this.flushPromptIfNeeded() || this.promptEdited || this.unsubEvents === null) return;
+        if (!await this.confirmPrompt() || this.promptEdited || this.unsubEvents === null || this.editor !== 'prompt') return;
       } else if (!this.promptError) {
         // Back may leave immediately. Keep the draft until the host confirms this exact text.
         void this.flushPromptIfNeeded();
@@ -681,6 +708,7 @@ export struct YuyuRoutineCardPage {
     else if (key === 'time') this.showTime = true;
     else {
       if (key === 'name') this.name = this.draft.name ?? rt.name;
+      if (key === 'prompt') this.promptRevision++;
       this.editor = key;
     }
   }
