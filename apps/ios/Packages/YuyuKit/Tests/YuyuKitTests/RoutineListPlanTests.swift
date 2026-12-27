@@ -5,6 +5,17 @@ import YuyuKit
 @Suite struct RoutineListPlanTests {
   private typealias Plan = RoutineListPlan
 
+  @Test(arguments: [
+    ("-42", "-42"), ("#2001", "#2001"), (">42", ">42"), ("*value", "*value"),
+    ("C#", "C#"), ("end-", "end-"), ("end>", "end>"), ("end*", "end*"),
+    ("  ## **Change** -42\nNext", "Change -42"), ("> - -42", "-42"),
+    ("<!-- hidden -->\n\n* #2001\nignored", "#2001"), ("  \n\t", ""),
+    ("####### value", "####### value"),
+  ])
+  func preservesResultText(_ input: String, _ expected: String) {
+    #expect(Plan.firstLine(input) == expected)
+  }
+
   private struct Example: Decodable {
     let name: String
     let now: Date

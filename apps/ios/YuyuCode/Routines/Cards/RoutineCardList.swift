@@ -460,23 +460,9 @@ private actor RoutinePreviews {
 
   func line(for id: RoutineListPlan.Row.ID, run: RoutineRun) -> String {
     if let hit = values[id], hit.run == run.id { return hit.line }
-    let line = Self.firstLine(run.output ?? "")
+    let line = RoutineListPlan.firstLine(run.output ?? "")
     values[id] = (run.id, line)
     return line
-  }
-
-  nonisolated private static func firstLine(_ output: String) -> String {
-    let options = AttributedString.MarkdownParsingOptions(
-      interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
-    let markers = CharacterSet(charactersIn: "#>-* ").union(.whitespaces)
-    for line in MarkdownHtmlComments.strip(output).split(whereSeparator: \.isNewline) {
-      let bare = line.trimmingCharacters(in: markers)
-      if bare.isEmpty { continue }
-      let parsed = (try? AttributedString(markdown: bare, options: options)) ?? AttributedString(bare)
-      let words = String(parsed.characters.prefix(512))
-      if !words.isEmpty { return words }
-    }
-    return ""
   }
 }
 

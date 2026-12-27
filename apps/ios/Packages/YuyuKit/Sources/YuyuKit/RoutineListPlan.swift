@@ -118,6 +118,28 @@ public struct RoutineListPlan: Sendable {
   public let next: Date?
   public let sections: [Section]
 
+  /// Only remove block markers followed by whitespace. Signs, issue numbers and
+  /// punctuation at the end of the line belong to the result.
+  public static func firstLine(_ output: String) -> String {
+    let options = AttributedString.MarkdownParsingOptions(
+      interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
+    for line in MarkdownHtmlComments.strip(output).split(whereSeparator: \.isNewline) {
+      var text = line.drop(while: \.isWhitespace)
+      while let marker = text.first, "#>-*".contains(marker) {
+        let length = marker == "#" ? text.prefix(while: { $0 == "#" }).count : 1
+        let tail = text.dropFirst(length)
+        guard length <= 6, tail.first == " " || tail.first == "\t" else { break }
+        text = tail.drop(while: \.isWhitespace)
+      }
+      let bare = text.trimmingCharacters(in: .whitespaces)
+      if bare.isEmpty { continue }
+      let parsed = (try? AttributedString(markdown: bare, options: options)) ?? AttributedString(bare)
+      let words = String(parsed.characters.prefix(512))
+      if !words.isEmpty { return words }
+    }
+    return ""
+  }
+
   public init(hosts: [Host], routines: [Item], now: Date, calendar: Calendar) {
     let online = Set(hosts.filter(\.online).map(\.id))
     on = routines.count { !$0.off }
