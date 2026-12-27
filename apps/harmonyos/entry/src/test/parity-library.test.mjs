@@ -291,6 +291,103 @@ test('a blocked step only retries after the reset and only while online', t => {
   assert.deepEqual(log, [['b', 't8'], ['b', 't8', 'build'], ['b', 't8']]);
 });
 
+function installed(read, ...items) {
+  read.installed = { counts: { all: items.length }, items };
+}
+
+const problem = name => ({ kind: 'plugin', id: name, name, isProblem: true, status: 'needs_setup' });
+
+test('Installed groups all four problems by computer and routes identical items to their owner', t => {
+  const data = input();
+  installed(data.reads[0], problem('Shared'), problem('Second'), problem('Third'));
+  installed(data.reads[1], problem('Shared'));
+  const calls = [];
+  const page = mount(t, data, {
+    onOpenMarket: (host, space) => calls.push([host || data.selectedHostId, space]),
+    onMarketItem: (host, item, answer) => calls.push([host, item.kind, item.id, answer]),
+  });
+  assert.match(textOn(page), /Marketplace\s+4.*Installed\s+4/);
+  press(page, 'Installed');
+  assert.deepEqual(calls, []);
+  assert.match(textOn(page), /Computer a.*Shared.*Second.*Third.*Computer b.*Shared/);
+  press(page, 'Shared');
+  press(page, 'Shared', 1);
+  press(page, 'Set up', 3);
+  press(page, 'Computer b');
+  assert.deepEqual(calls, [
+    ['a', 'plugin', 'Shared', false], ['b', 'plugin', 'Shared', false],
+    ['b', 'plugin', 'Shared', true], ['b', 'installed'],
+  ]);
+  press(page, 'Installed');
+  assert.equal(controls(page).filter(c => c.label === 'Set up').length, 3);
+  assert.equal(page.store.selectedHostId, 'a');
+});
+
+test('Installed also lists ordinary items and updates, and drops a disconnected computer', t => {
+  const data = input();
+  const skill = { kind: 'skill', id: 'notes', name: 'Notes', status: 'ready' };
+  installed(data.reads[0], skill);
+  installed(data.reads[1], skill, problem('Setup'));
+  data.reads[1].updates = [skill];
+  const calls = [];
+  const page = mount(t, data, {
+    onOpenMarket: (host, space) => calls.push([host, space]),
+    onMarketItem: (host, item, answer) => calls.push([host, item.id, answer]),
+  });
+  press(page, 'Installed');
+  const notes = controls(page).filter(c => c.label.includes('Notes'));
+  assert.equal(notes.length, 2);
+  assert.doesNotMatch(notes[0].label, /Update available/);
+  assert.match(notes[1].label, /Update available/);
+  notes[1].press();
+  data.hosts[1].signal = 'offline';
+  notes[1].press();
+  page.refresh();
+  assert.match(textOn(page), /Computer b.*Offline/i);
+  assert.doesNotMatch(textOn(page), /Setup|1 update/);
+  press(page, 'Installed');
+  assert.deepEqual(calls, [['b', 'notes', false], ['a', 'installed']]);
+  data.hosts[0].signal = 'offline';
+  page.refresh();
+  assert.doesNotMatch(textOn(page), /Installed|Notes|Setup/);
+  assert.match(textOn(page), /Shown once a computer is back online/);
+});
+
+test('Installed refreshes a group of the same size and ignores rows from the old connection', t => {
+  const data = input();
+  installed(data.reads[0], problem('First'));
+  installed(data.reads[1], problem('Second'));
+  const calls = [];
+  const page = mount(t, data, {
+    onMarketItem: (host, item, answer) => calls.push([host, item.name, answer]),
+  });
+  press(page, 'Installed');
+  const old = controls(page).filter(c => c.label === 'Set up')[1];
+  page.reads = data.reads.map(r => r.hostId === 'b' ? { ...r, revision: 2,
+    installed: { counts: { all: 1 }, items: [{ ...problem('Second'), name: 'Replacement' }] } } : r);
+  assert.doesNotMatch(textOn(page), /Second/);
+  old.press();
+  press(page, 'Replacement');
+  page.instance = { initialized: true, policy: { allowPublicMarketplace: false } };
+  assert.doesNotMatch(textOn(page), /Installed|Replacement/);
+  assert.deepEqual(calls, [['b', 'Replacement', false]]);
+});
+
+test('Installed opens the only or filtered computer directly, even with a different selected host', t => {
+  const data = input();
+  installed(data.reads[0], problem('First'));
+  installed(data.reads[1], problem('Second'));
+  const calls = [];
+  const page = mount(t, data, { onOpenMarket: (host, space) => calls.push([host, space]) });
+  page.filters().find(item => item.name === 'Computer b' && item.kind === 'row').action();
+  press(page, 'Installed');
+  assert.doesNotMatch(textOn(page), /First/);
+  data.hosts.shift();
+  const single = mount(t, data, { onOpenMarket: (host, space) => calls.push([host, space]) });
+  press(single, 'Installed');
+  assert.deepEqual(calls, [['b', 'installed'], ['b', 'installed']]);
+});
+
 test('market actions respect a policy change even after the row has been drawn', t => {
   const data = input();
   const item = { kind: 'skill', name: 'Notes', id: 'id', isProblem: true, status: 'needs_setup' };
@@ -308,5 +405,5 @@ test('market actions respect a policy change even after the row has been drawn',
   page.instance = { initialized: true, policy: { allowPublicMarketplace: false } };
   update.press();
   assert.doesNotMatch(textOn(page), /Marketplace|Notes|Installed/);
-  assert.deepEqual(log, [['a', 'id', true], ['', 'installed'], ['a']]);
+  assert.deepEqual(log, [['a', 'id', true], ['a', 'installed'], ['a']]);
 });

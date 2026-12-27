@@ -472,6 +472,248 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     mockState.appWindows = []
   })
 
+  describe('local download-only updates', () => {
+    const release = { version: '0.1.29', files: [] }
+
+    it.each(['idle', 'busy'])('waits at ready until explicit install (%s)', async (work) => {
+      const h = createHarness({ sessions: work === 'busy' ? [BUSY_SESSION] : [] })
+      const auto = mockState.autoUpdater!
+      await h.updater.check()
+      auto.emit('update-available', release)
+      let installOnQuit = false
+      auto.downloadUpdate.mockImplementationOnce(async () => {
+        auto.emit('update-downloaded', release)
+        // The Mac updater checks this synchronously before handing the package to Squirrel.
+        installOnQuit = auto.autoInstallOnAppQuit
+        if (installOnQuit) mockState.squirrel!.emit('update-downloaded')
+        return []
+      })
+
+      await h.updater.downloadOnly()
+      await flushMicrotasks()
+      h.setBusySessions([])
+      expect(h.updater.getStatus()).toMatchObject({
+        state: { kind: 'ready', version: release.version },
+        phase: 'ready',
+        confirmation: null,
+        restartWhenIdle: null,
+        initiator: LOCAL_UPDATE_INITIATOR,
+      })
+      expect(installOnQuit).toBe(false)
+      expect(auto.autoInstallOnAppQuit).toBe(false)
+      expect(mockState.showMessageBox).not.toHaveBeenCalled()
+      expect(h.captureUpdateResume).not.toHaveBeenCalled()
+      expect(h.shutDown).not.toHaveBeenCalled()
+      expect(auto.quitAndInstall).not.toHaveBeenCalled()
+
+      h.updater.restartConfirmed()
+      h.updater.restartConfirmed()
+      auto.emit('update-downloaded', release)
+      await vi.waitFor(() => expect(auto.quitAndInstall).toHaveBeenCalledTimes(1))
+      expect(h.shutDown).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['notify', 'download'] as const)(
+      'keeps download-only when a pending automatic check finds the same release (%s)',
+      async (automatic) => {
+        const h = createHarness()
+        const auto = mockState.autoUpdater!
+        await h.updater.check()
+        auto.emit('update-available', release)
+        const check = Promise.withResolvers<void>()
+        auto.checkForUpdates.mockImplementationOnce(async () => {
+          auto.emit('checking-for-update')
+          await check.promise
+          auto.emit('update-available', release)
+          return { isUpdateAvailable: true, updateInfo: release }
+        })
+        const download = Promise.withResolvers<string[]>()
+        auto.downloadUpdate.mockReturnValueOnce(download.promise)
+        vi.useFakeTimers()
+        try {
+          h.settings.updates.automatic = automatic
+          h.updater.start()
+          await vi.advanceTimersByTimeAsync(30_000)
+          expect(auto.checkForUpdates).toHaveBeenCalledTimes(2)
+          const staged = h.updater.downloadOnly()
+          await flushMicrotasks()
+          const requestId = h.updater.getStatus().requestId
+          check.resolve()
+          await vi.advanceTimersByTimeAsync(0)
+          auto.emit('update-downloaded', release)
+          const installOnQuit = auto.autoInstallOnAppQuit
+          download.resolve([])
+          await staged
+          expect(h.updater.getStatus()).toMatchObject({
+            phase: 'ready',
+            initiator: LOCAL_UPDATE_INITIATOR,
+            requestId,
+          })
+          expect(installOnQuit).toBe(false)
+          expect(auto.autoInstallOnAppQuit).toBe(false)
+          expect(auto.downloadUpdate).toHaveBeenCalledTimes(1)
+          expect(h.shutDown).not.toHaveBeenCalled()
+        } finally {
+          vi.useRealTimers()
+        }
+      },
+    )
+
+    it('holds a cached ready update on quit without downloading it again', async () => {
+      const h = createHarness({ platform: 'win32' })
+      const auto = mockState.autoUpdater!
+      await makeUpdateReady(h.updater)
+      expect(auto.autoInstallOnAppQuit).toBe(true)
+
+      await h.updater.downloadOnly()
+      h.updater.settingsChanged(h.settings, new Set(['updates']))
+      await flushMicrotasks()
+      expect(h.updater.getStatus()).toMatchObject({
+        phase: 'ready',
+        initiator: LOCAL_UPDATE_INITIATOR,
+        state: { kind: 'ready', version: release.version },
+      })
+      expect(auto.autoInstallOnAppQuit).toBe(false)
+      expect(auto.downloadUpdate).not.toHaveBeenCalled()
+      expect(h.shutDown).not.toHaveBeenCalled()
+    })
+
+    it('rejects download-only after handing the cached update to Squirrel', async () => {
+      const h = createHarness({ platform: 'darwin', automatic: 'download' })
+      const auto = mockState.autoUpdater!
+      auto.downloadUpdate.mockImplementationOnce(async () => {
+        auto.emit('update-downloaded', release)
+        if (auto.autoInstallOnAppQuit) mockState.squirrel!.emit('update-downloaded')
+        return []
+      })
+      await h.updater.check()
+      await flushMicrotasks()
+      const ready = h.updater.getStatus()
+      expect(ready).toMatchObject({ phase: 'ready', initiator: null, requestId: null })
+      expect(auto.autoInstallOnAppQuit).toBe(true)
+
+      await expect(h.updater.downloadOnly()).rejects.toThrow(/install.*quit/i)
+      expect(h.updater.getStatus()).toEqual(ready)
+      expect(auto.autoInstallOnAppQuit).toBe(true)
+      expect(auto.downloadUpdate).toHaveBeenCalledTimes(1)
+      expect(h.shutDown).not.toHaveBeenCalled()
+    })
+
+    it('keeps a cached download-only update when an old check finds a newer version', async () => {
+      const h = createHarness({ platform: 'win32' })
+      const auto = mockState.autoUpdater!
+      await makeUpdateReady(h.updater, '1.0.1')
+      h.settings.updates.automatic = 'download'
+      const check = Promise.withResolvers<void>()
+      const newer = { version: '1.0.2', files: [] }
+      auto.checkForUpdates.mockImplementationOnce(async () => {
+        auto.emit('checking-for-update')
+        await check.promise
+        auto.emit('update-available', newer)
+        return { isUpdateAvailable: true, updateInfo: newer }
+      })
+      const pending = h.updater.check()
+      await flushMicrotasks()
+      expect(auto.checkForUpdates).toHaveBeenCalledTimes(2)
+      await h.updater.downloadOnly()
+      const { requestId } = h.updater.getStatus()
+      expect(requestId).toBeTruthy()
+      check.resolve()
+      await pending
+      await flushMicrotasks()
+
+      expect(h.updater.getStatus()).toMatchObject({
+        state: { kind: 'ready', version: '1.0.1' },
+        phase: 'ready',
+        initiator: LOCAL_UPDATE_INITIATOR,
+        requestId,
+      })
+      expect(auto.downloadUpdate).not.toHaveBeenCalled()
+      expect(auto.autoInstallOnAppQuit).toBe(false)
+      expect(h.shutDown).not.toHaveBeenCalled()
+    })
+
+    it('takes over a background download and keeps the new owner', async () => {
+      const h = createHarness({ automatic: 'download' })
+      const auto = mockState.autoUpdater!
+      const pending = Promise.withResolvers<string[]>()
+      auto.downloadUpdate.mockReturnValueOnce(pending.promise)
+      await h.updater.check()
+      await flushMicrotasks()
+      expect(h.updater.getStatus().initiator).toBeNull()
+      expect(auto.autoInstallOnAppQuit).toBe(true)
+
+      const staged = h.updater.downloadOnly()
+      const requestId = h.updater.getStatus().requestId
+      expect(requestId).toBeTruthy()
+      expect(h.updater.getStatus().state).toMatchObject({ kind: 'downloading', manual: true })
+      expect(auto.autoInstallOnAppQuit).toBe(false)
+      await h.admin.answer(DEVICE_A, 'updates.download', undefined)
+      auto.emit('update-downloaded', release)
+      pending.resolve([])
+      await staged
+      expect(auto.downloadUpdate).toHaveBeenCalledTimes(1)
+      expect(h.updater.getStatus()).toMatchObject({
+        phase: 'ready',
+        initiator: LOCAL_UPDATE_INITIATOR,
+        requestId,
+      })
+      expect(auto.autoInstallOnAppQuit).toBe(false)
+      expect(h.shutDown).not.toHaveBeenCalled()
+    })
+
+    it('ignores late completion after cancellation and restarts once on Update', async () => {
+      const h = createHarness()
+      const auto = mockState.autoUpdater!
+      await h.updater.check()
+      auto.emit('update-available', release)
+      const pending = Promise.withResolvers<string[]>()
+      auto.downloadUpdate.mockReturnValueOnce(pending.promise)
+      const staged = h.updater.downloadOnly()
+      await flushMicrotasks()
+      h.updater.cancel()
+      pending.resolve([])
+      await staged
+      auto.emit('update-downloaded', release)
+      expect(h.updater.getStatus()).toMatchObject({
+        phase: 'cancelled',
+        state: { kind: 'available' },
+      })
+      expect(h.shutDown).not.toHaveBeenCalled()
+
+      const next = { ...release, version: '0.1.30' }
+      auto.emit('update-available', next)
+      auto.downloadUpdate.mockImplementationOnce(async () => {
+        auto.emit('update-downloaded', release)
+        expect(h.updater.getStatus().phase).toBe('downloading')
+        auto.emit('update-downloaded', next)
+        auto.emit('update-downloaded', next)
+        mockState.squirrel!.emit('update-downloaded')
+        return []
+      })
+      await h.updater.download()
+      await vi.waitFor(() => expect(auto.quitAndInstall).toHaveBeenCalledTimes(1))
+      expect(h.shutDown).toHaveBeenCalledTimes(1)
+      expect(h.updater.getStatus().phase).toBe('restarting')
+      expect(h.updater.targetVersion()).toBe(next.version)
+    })
+
+    it('keeps the install-on-quit policy of an unclaimed background download', async () => {
+      const h = createHarness({ automatic: 'download' })
+      const auto = mockState.autoUpdater!
+      auto.downloadUpdate.mockImplementationOnce(async () => {
+        auto.emit('update-downloaded', release)
+        mockState.squirrel!.emit('update-downloaded')
+        return []
+      })
+      await h.updater.check()
+      await flushMicrotasks()
+      expect(h.updater.getStatus()).toMatchObject({ phase: 'ready', initiator: null })
+      expect(auto.autoInstallOnAppQuit).toBe(true)
+      expect(h.shutDown).not.toHaveBeenCalled()
+    })
+  })
+
   it('returns immediate accepted/downloading status from updates.download without racing updateWaiters, then syncs progress and confirmation', async () => {
     const h = createHarness({ sessions: [BUSY_SESSION] })
     await h.updater.check()

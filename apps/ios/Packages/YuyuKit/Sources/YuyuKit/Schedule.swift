@@ -25,7 +25,7 @@ public enum Schedule: Hashable, Sendable {
 }
 
 extension Schedule: Codable {
-  enum CodingKeys: String, CodingKey { case kind, at, minutes, from, days, time, expression }
+  enum CodingKeys: String, CodingKey { case kind, at, minutes, from, days, time, expression, timeZone }
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -42,7 +42,12 @@ extension Schedule: Codable {
   }
 
   public func encode(to encoder: any Encoder) throws {
+    try encode(to: encoder, timeZone: nil)
+  }
+
+  func encode(to encoder: any Encoder, timeZone: String?) throws {
     var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encodeIfPresent(timeZone, forKey: .timeZone)
     switch self {
     case .once(let at):
       try c.encode("once", forKey: .kind)

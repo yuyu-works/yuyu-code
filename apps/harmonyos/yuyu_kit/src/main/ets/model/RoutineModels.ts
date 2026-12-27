@@ -27,6 +27,7 @@ export interface RoutineRef {
 }
 
 export interface RoutineScheduleOnce {
+  timeZone?: string;
   kind: 'once';
   /** Local date and time "YYYY-MM-DDTHH:mm". */
   at: string;
@@ -39,6 +40,7 @@ export interface RoutineScheduleEvery {
 }
 
 export interface RoutineScheduleWeekly {
+  timeZone?: string;
   kind: 'weekly';
   /** 0 = Sunday .. 6 = Saturday. */
   days: number[];
@@ -47,6 +49,7 @@ export interface RoutineScheduleWeekly {
 }
 
 export interface RoutineScheduleCron {
+  timeZone?: string;
   kind: 'cron';
   expression: string;
 }
@@ -198,6 +201,8 @@ export interface RoutineUnseen {
 }
 
 export interface Routine {
+  hostTimeZone?: string;
+  unknownScope?: boolean;
   id: string;
   hostId: string;
   name: string;

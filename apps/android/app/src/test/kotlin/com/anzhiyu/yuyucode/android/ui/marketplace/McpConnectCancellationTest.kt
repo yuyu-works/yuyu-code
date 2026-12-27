@@ -4,6 +4,7 @@ import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Composition
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,6 +25,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -117,6 +119,105 @@ class McpConnectCancellationTest {
             composition.dispose()
             recomposer.cancel()
             recomposeJob.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun `a recreated device sheet cancels the late start and accepts only its own wire receipt`() = runTest {
+        val late = CompletableDeferred<Unit>()
+        val cancelled = mutableListOf<String>()
+        val results = mutableListOf<McpLoginResult>()
+        val waiting = mutableListOf<String>()
+        val incoming = MutableSharedFlow<HostEvent>(extraBufferCapacity = 8)
+        val saved = buildJsonObject {
+            put("state", "connected")
+            put("account", "saved")
+        }
+        var starts = 0
+        var snapshots = 0
+        val channel = object : HostChannel {
+            override val events = incoming
+            override suspend fun request(method: String, params: JsonObject): JsonElement = when (method) {
+                "market.connections" -> {
+                    snapshots++
+                    buildJsonObject { put("service", saved) }
+                }
+                "market.connect" -> {
+                    val number = ++starts
+                    if (number == 1) late.await()
+                    buildJsonObject {
+                        put("kind", "device")
+                        put("loginId", "login-$number")
+                        put("userCode", "EXAMPLE")
+                        put("verificationUri", "https://example.invalid")
+                        put("expiresAt", 60_000)
+                    }
+                }
+                "market.cancelConnect" -> {
+                    cancelled += params.getValue("loginId").jsonPrimitive.content
+                    JsonNull
+                }
+                else -> JsonNull
+            }
+        }
+        fun receipt(id: String, failure: Boolean) = HostEvent(
+            "event",
+            buildJsonObject {
+                put("type", "market.connectionChanged")
+                put("serverId", "service")
+                put("loginId", id)
+                if (failure) {
+                    put("connection", buildJsonObject {
+                        put("state", "error")
+                        put("message", "cancelled")
+                    })
+                    put("error", "cancelled")
+                } else {
+                    put("connection", saved)
+                }
+            },
+        )
+        val host = testHost(channel, StandardTestDispatcher(testScheduler))
+        var visible by mutableStateOf(true)
+        try {
+            withComposition(
+                content = {
+                    if (visible) {
+                        val logins = rememberMcpLoginReceipts(host, host.state.value.marketRoutes, "service") {
+                            results += it
+                        }
+                        LaunchedEffect(logins) {
+                            logins.begin().start(host.client)?.let { waiting += it.loginId }
+                        }
+                    }
+                },
+            ) { pumpFrame ->
+                try {
+                    assertEquals(1, starts)
+                    visible = false
+                    pumpFrame()
+                    visible = true
+                    pumpFrame()
+                    late.complete(Unit)
+                    pumpFrame()
+                    assertEquals(listOf("login-2"), waiting)
+                    assertEquals(listOf("login-1"), cancelled)
+                    incoming.emit(receipt("login-1", failure = true))
+                    advanceTimeBy(2_501)
+                    pumpFrame()
+                    assertTrue(results.isEmpty())
+                    assertEquals(2, snapshots)
+                    incoming.emit(receipt("login-2", failure = false))
+                    pumpFrame()
+                    assertEquals(listOf(McpLoginResult.Unconfirmed), results)
+                } finally {
+                    late.complete(Unit)
+                }
+            }
+            runCurrent()
+            assertEquals(listOf("login-1"), cancelled)
+        } finally {
+            host.stop()
         }
     }
 

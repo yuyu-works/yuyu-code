@@ -308,6 +308,7 @@ private fun parseSharingFailure(result: JsonObject?): SharingFailureException =
     SharingFailureException(
         reason = result?.str("failed") ?: "failed",
         detailMessage = result?.str("message"),
+        unchanged = result?.bool("unchanged"),
     )
 
 /** Stops what would put content online before the computer hears of it. Taking it offline stays open. */
@@ -321,11 +322,13 @@ private suspend fun HostClient.sharingAction(
     target: SharingTarget = SharingTarget.KETTU,
 ): SharingStatus {
     if (!cloudSharing && target != SharingTarget.CLOUDFLARE) throw SharingFailureException("signed_out")
-    val result = channel.request(method, params) as? JsonObject
+    val answer = channel.requestPlaced(method, params)
+    val result = answer.result as? JsonObject
     val statusEl = result?.get("status")
     if (statusEl != null && statusEl !is JsonNull) {
-        return ModelJson.decodeFromJsonElement(statusEl)
+        return ModelJson.decodeFromJsonElement<SharingStatus>(statusEl).also { it.place = answer.place }
     }
+    if (method == "sharing.publish" && result?.str("failed") == null) throw SharingFailureException("unconfirmed")
     throw parseSharingFailure(result)
 }
 
@@ -334,7 +337,12 @@ suspend fun HostClient.publishes(): Boolean {
     return info?.bool("sharing") == true
 }
 
-suspend fun HostClient.sharingStatus(): SharingStatus = call("sharing.status")
+private suspend fun HostClient.readSharing(method: String): SharingStatus {
+    val answer = channel.requestPlaced(method)
+    return ModelJson.decodeFromJsonElement<SharingStatus>(answer.result ?: JsonNull).also { it.place = answer.place }
+}
+
+suspend fun HostClient.sharingStatus(): SharingStatus = readSharing("sharing.status")
 
 suspend fun HostClient.publish(
     id: String,
@@ -402,7 +410,7 @@ suspend fun HostClient.setAutoPublish(enabled: Boolean): SharingStatus {
 }
 
 suspend fun HostClient.refreshSharing(): SharingStatus =
-    if (cloudSharing) call("sharing.refresh") else sharingStatus()
+    if (cloudSharing) readSharing("sharing.refresh") else sharingStatus()
 
 suspend fun HostClient.connectCloudflare(token: String, accountId: String? = null): CloudflareConnection {
     requirePublicSharing()

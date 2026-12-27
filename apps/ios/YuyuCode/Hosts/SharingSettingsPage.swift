@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Sharing on a host, as the desktop's Settings › Sharing: publishing to Kettu with the host's
 /// Kettu account and its storage, the pages the host published, and the owner's own Cloudflare
@@ -165,8 +165,9 @@ private struct PublishedPageRow: View {
       if !page.takenDown {
         items += [
           .row(String(localized: "Copy link"), icon: .link) {
+            guard let live = host.client.shareWrites.item(for: page, in: status) else { return }
             UIPasteboard.general.string =
-              page.code.map { String(localized: "\(page.url)\nAccess code: \($0)") } ?? page.url
+              live.code.map { String(localized: "\(live.url)\nAccess code: \($0)") } ?? live.url
           },
           .row(String(localized: "Open in Safari"), icon: .browser) {
             Task {
@@ -223,7 +224,7 @@ private struct PublishedPageRow: View {
     busy = true
     Task {
       do {
-        try await host.admin.unpublish(page.id)
+        try await host.admin.unpublish(page, in: status)
       } catch let error as SharingFailure {
         failure = ShareSheet.failureText(error)
       } catch {
