@@ -5,6 +5,10 @@ function displayId(display?: Display): number | undefined {
   return id !== undefined && Number.isSafeInteger(id) && id >= 0 ? id : undefined
 }
 
+function matchesDisplayId(expected?: number, actual?: number): boolean {
+  return expected === undefined || actual === undefined || expected === actual
+}
+
 /** Control and video travel separately. Frames carry an index but no display ID or switch token. */
 export class RemoteDesktopPictureTarget {
   private confirmed?: number
@@ -55,11 +59,24 @@ export class RemoteDesktopPictureTarget {
       do {
         this.queued = false
         if (!current() || !this.pending || this.needsReport) return
-        const { index } = this.pending
+        const { index, id } = this.pending
         const revision = this.revision
         const result = await send(index).catch(() => undefined)
         if (!current()) return
-        if (revision !== this.revision) continue
+        if (revision !== this.revision) {
+          // A receipt-only host has switched even if the user already chose another screen.
+          // Keep the rollback point without admitting frames while the next write is pending.
+          if (
+            this.queued &&
+            !this.reports &&
+            result?.activeDisplayIndex === index &&
+            matchesDisplayId(id, displayId(result.display))
+          ) {
+            this.confirmed = index
+            this.numbered = true
+          }
+          continue
+        }
         if (result?.activeDisplayIndex !== index) return this.reject(revision)
         if (this.written(index, result.display)) return index
       } while (this.queued)
@@ -75,7 +92,7 @@ export class RemoteDesktopPictureTarget {
     if (!target || this.needsReport || target.index !== index) return false
     if (this.overlapping && (this.reports || !this.writing)) return false
     const id = displayId(display)
-    if (target.id !== undefined && id !== undefined && target.id !== id) return false
+    if (!matchesDisplayId(target.id, id)) return false
     target.id ??= id
     this.receipt = target
     this.pending = undefined

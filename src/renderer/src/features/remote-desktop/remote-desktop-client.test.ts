@@ -2088,10 +2088,19 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.snapshot()).toMatchObject({ activeDisplayIndex: 2, hasFirstFrame: true })
   })
 
-  it.each(['failure', 'receipt failure', 'reports', 'receipts', 'sequential', 'independent'])(
-    'keeps host reports separate from rapid RPC switch back (%s)',
+  it.each([
+    'failure',
+    'receipt failure',
+    'queued failure',
+    'reports',
+    'receipts',
+    'sequential',
+    'independent',
+  ])(
+    'keeps host reports separate from RPC receipts during rapid display reversals (%s)',
     async (scenario) => {
-      const failed = scenario === 'failure' || scenario === 'receipt failure'
+      const rollback = scenario === 'receipt failure' || scenario === 'queued failure'
+      const failed = scenario === 'failure' || rollback
       const first = createDeferred<unknown>()
       const back = createDeferred<unknown>()
       const replies = [first, back]
@@ -2149,6 +2158,9 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       const snapshot = () => useRemoteDesktopSessionsStore.getState().byKey.rpc!
       frame(0)
       await flushMicrotasks()
+      const wheel = rollback ? wheelCanvas('darwin', 'darwin', 1, 'rpc') : undefined
+      const inputs = () =>
+        request.mock.calls.filter(([, method]) => method === 'remoteDesktop.input')
       if (scenario === 'independent') report(0)
       const a = selectRemoteDesktopDisplay('rpc', 1)
       if (scenario === 'sequential' || scenario === 'receipt failure') {
@@ -2156,15 +2168,19 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         await a
       }
       const b = selectRemoteDesktopDisplay('rpc', 0)
-      if (scenario === 'receipts' || scenario === 'sequential') {
-        if (scenario === 'receipts') {
-          expect(replies).toHaveLength(1)
-          first.resolve({ activeDisplayIndex: 1, display: screen(1) })
-        }
+      if (scenario === 'receipts' || scenario === 'queued failure') {
+        expect(replies).toHaveLength(1)
+        first.resolve({ activeDisplayIndex: 1, display: screen(1) })
+      }
+      if (scenario === 'receipts' || scenario === 'sequential' || rollback) {
         await flushMicrotasks()
+        expect(replies).toHaveLength(0)
+        frame(0)
         frame(1)
         await flushMicrotasks()
-        expect(snapshot().hasFirstFrame).toBe(false)
+        expect(snapshot()).toMatchObject({ activeDisplayIndex: 0, hasFirstFrame: false })
+      }
+      if (scenario === 'receipts' || scenario === 'sequential') {
         back.resolve({ activeDisplayIndex: 0, display: screen(0) })
         await Promise.all([a, b])
         await flushMicrotasks()
@@ -2183,7 +2199,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         back.reject(new Error('failed'))
       } else back.resolve({ activeDisplayIndex: 0, display: screen(0) })
       await b
-      first.resolve({ activeDisplayIndex: 1, display: screen(1) })
+      if (!rollback) first.resolve({ activeDisplayIndex: 1, display: screen(1) })
       await a
       if (scenario === 'independent') {
         frame(0)
@@ -2198,14 +2214,22 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         expect(snapshot().hasFirstFrame).toBe(false)
         report(0)
       }
-      if (scenario === 'receipt failure') {
+      if (wheel) {
         frame(0)
         await flushMicrotasks()
-        expect(snapshot().hasFirstFrame).toBe(false)
+        expect(snapshot()).toMatchObject({ activeDisplayIndex: 1, hasFirstFrame: false })
+        wheel(10)
+        await vi.advanceTimersByTimeAsync(16)
+        expect(inputs()).toEqual([])
       }
       frame(failed ? 1 : 0)
       await flushMicrotasks()
       expect(snapshot()).toMatchObject({ activeDisplayIndex: failed ? 1 : 0, hasFirstFrame: true })
+      if (wheel) {
+        wheel(20)
+        await vi.advanceTimersByTimeAsync(16)
+        expect(inputs()).toMatchObject([['rpc', 'remoteDesktop.input', { event: { deltaY: 20 } }]])
+      }
       expect(
         request.mock.calls.filter(([, method]) => method === 'remoteDesktop.requestKeyframe'),
       ).toHaveLength(scenario === 'receipt failure' ? 2 : 1)
@@ -2508,14 +2532,19 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     },
   )
 
-  function wheelCanvas(local: Platform = 'darwin', remote: Platform = 'darwin', zoom = 1) {
+  function wheelCanvas(
+    local: Platform = 'darwin',
+    remote: Platform = 'darwin',
+    zoom = 1,
+    hostId = 'pointer',
+  ) {
     vi.stubGlobal('window', new EventTarget())
     const canvas = Object.assign(new EventTarget(), {
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 100 }),
     }) as unknown as HTMLCanvasElement
     vi.stubGlobal('requestAnimationFrame', (fn: () => void) => setTimeout(fn, 16))
     vi.stubGlobal('cancelAnimationFrame', clearTimeout)
-    attachRemoteDesktopWheel('pointer', canvas, { local, remote, zoom: () => zoom })
+    attachRemoteDesktopWheel(hostId, canvas, { local, remote, zoom: () => zoom })
     return (
       deltaY: number,
       flags: Partial<WheelEvent> & { wheelDeltaY?: number; momentum?: boolean } = {},
