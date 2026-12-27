@@ -179,10 +179,8 @@ private struct RoutineResultCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       if waiting {
-        header
-        RoutineWaitingResult(host: host, routine: routine, run: run, open: open)
+        RoutineWaitingResult(host: host, routine: routine, run: run, header: header, open: open)
           .id(run.id)
-          .padding(.top, 4)
           .disabled(!live)
       } else if working {
         header
@@ -413,10 +411,11 @@ private struct RoutineOutput: View {
 
 /// Answer only the request whose full subject is on this card. The shared answerer handles
 /// authentication, a changed request, optimistic hiding and restoration on failure.
-private struct RoutineWaitingResult: View {
+private struct RoutineWaitingResult<Header: View>: View {
   let host: HostModel
   let routine: Routine
   let run: RoutineRun
+  let header: Header
   let open: () -> Void
   @Environment(AppModel.self) private var app
   @State private var loadedKey: String?
@@ -433,7 +432,7 @@ private struct RoutineWaitingResult: View {
       if let item = waiting.first {
         request(item.sessionId, loaded: key == loadedKey)
       } else {
-        Text("Waiting for you", tableName: "Yuyu")
+        details { Text("Waiting for you", tableName: "Yuyu") }
         review
       }
     }
@@ -444,40 +443,58 @@ private struct RoutineWaitingResult: View {
     }
   }
 
+  private func details(@ViewBuilder _ content: () -> some View) -> some View {
+    Button(action: open) {
+      VStack(alignment: .leading, spacing: 4) {
+        header
+        content()
+      }
+      .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityHint(Text("Open this run"))
+    .disabled(run.sessionId == nil)
+  }
+
   @ViewBuilder private func request(_ session: String, loaded: Bool) -> some View {
     let requests = asks.asks(for: host, session)
     let suggestions = asks.suggestions(for: host, session)
     let count = max(requests.count + suggestions.count, host.summary(session)?.permissionCount ?? 0)
     if asks.answeredHere(host, session) {
-      HStack(spacing: 8) {
-        ProgressView().controlSize(.small)
-        Text("Sending…").foregroundStyle(Palette.ink2)
+      details {
+        HStack(spacing: 8) {
+          ProgressView().controlSize(.small)
+          Text("Sending…").foregroundStyle(Palette.ink2)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44)
       }
-      .frame(maxWidth: .infinity, minHeight: 44)
     } else if count > 1 {
-      Text("\(count) requests need your OK", tableName: "Yuyu")
+      details { Text("\(count) requests need your OK", tableName: "Yuyu") }
       review
     } else if let ask = requests.first {
       let quick = loaded ? quickAnswer(ask, session: session) : nil
       VStack(alignment: .leading, spacing: 4) {
         if let quick, let target = quick.subject.text {
-          subjectLine(quick.subject, target: target)
+          details { subjectLine(quick.subject, target: target) }
           RoutineCardButtons(
             first: .init(title: quick.deny.title) { quickAnswer(ask, session: session)?.deny.action() },
             second: .init(title: quick.allow.title) { quickAnswer(ask, session: session)?.allow.action() }, height: 44
           )
           .padding(.top, 8)
         } else {
-          summary(ask)
+          details { summary(ask) }
           review
         }
       }
       .id(ask.scrollKey)
     } else {
-      if let suggestion = suggestions.first {
-        Text("Run \(Text(verbatim: suggestion.title ?? suggestion.task)) as a workflow")
-      } else {
-        Text("Waiting for you", tableName: "Yuyu")
+      details {
+        if let suggestion = suggestions.first {
+          Text("Run \(Text(verbatim: suggestion.title ?? suggestion.task)) as a workflow")
+        } else {
+          Text("Waiting for you", tableName: "Yuyu")
+        }
       }
       review
     }
