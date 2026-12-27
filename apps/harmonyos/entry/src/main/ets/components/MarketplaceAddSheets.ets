@@ -7,10 +7,6 @@
 import { PluginRiskLabel } from './PluginRiskLabel';
 import { marketControls } from '../yuyu/YuyuMarketText';
 import {
-  formatMcpCommandLine,
-  isValidMcpServerName,
-} from '@yuyu/kit';
-import {
   formatMemoryLayerList,
   groupPluginAllowances,
   listPluginPermissions,
@@ -21,7 +17,6 @@ import type {
   InspectedPluginNamedItem,
   InspectedPluginPlan,
   McpDiscoveryRowFull,
-  McpDiscoverySourceFull,
   McpImportChoice,
   ParsedBuiltinSkillInfo,
   ParsedBundlePlan,
@@ -29,7 +24,8 @@ import type {
   PluginAllowanceRow,
   PluginPermission,
 } from '@yuyu/kit';
-import { McpImportSheet } from './McpImportSheet';
+import { McpImportSheet, mcpImportChoices, mcpImportDrafts, mcpImportHint } from './McpImportSheet';
+import type { ImportSourceOption, McpImportDraft } from './McpImportSheet';
 import { HostFolderBrowser } from './HostFolderBrowser';
 import { YuyuIcon } from './YuyuIcon';
 import { MarketItemTile, MarketRadioDot } from './MarketplaceTiles';
@@ -45,7 +41,6 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import {
   customizeMcpImport,
-  chooseMcpKeySource,
   yuyuPluginAllowsFrom,
   yuyuPluginAllowsHeading,
   yuyuPluginAllowsUnknown,
@@ -56,14 +51,6 @@ import {
 
 type AddGitHubKind = 'skill' | 'plugin' | 'workflow';
 type AddFolderKind = 'skill' | 'plugin' | 'bundle';
-
-interface McpImportDraftRow {
-  id: string;
-  selected: boolean;
-  name: string;
-  sourceId: string;
-  another: boolean;
-}
 
 type SkillImportChoice = 'skip' | 'replace' | 'rename';
 
@@ -104,7 +91,7 @@ export struct MarketplaceImportAllSheet {
   @ObjectLink store: AppStore;
   @Prop hostId: string = '';
   @Prop hostName: string = '';
-  @Prop mcpRows: McpDiscoveryRowFull[] = [];
+  @Prop @Watch('refreshMcpRows') mcpRows: McpDiscoveryRowFull[] = [];
   @Prop externalSkills: ParsedExternalSkill[] = [];
   @Prop palette: ThemePalette = DARK_PALETTE;
   @Prop strings: YuyuStrings;
@@ -113,7 +100,7 @@ export struct MarketplaceImportAllSheet {
   onClose: () => void = () => {};
 
   @State private customizeHost: string = '';
-  @State private mcpDrafts: McpImportDraftRow[] = [];
+  @State private mcpDrafts: McpImportDraft[] = [];
   @State private skillDrafts: SkillImportDraftRow[] = [];
   @State private submitting: boolean = false;
   @State private errorText: string = '';
@@ -126,20 +113,7 @@ export struct MarketplaceImportAllSheet {
 
   aboutToAppear(): void {
     this.closed = false;
-    const nextMcp: McpImportDraftRow[] = [];
-    for (let i = 0; i < this.mcpRows.length; i++) {
-      const r = this.mcpRows[i];
-      const needsSource = (r.differentKeys?.length ?? 0) > 0;
-      const src = needsSource ? undefined : r.sources.find((s: McpDiscoverySourceFull): boolean => !s.imported) ?? r.sources[0];
-      nextMcp.push({
-        id: r.id,
-        selected: !needsSource && r.existing.length === 0,
-        name: r.name,
-        sourceId: src?.id ?? '',
-        another: r.nameConflict,
-      });
-    }
-    this.mcpDrafts = nextMcp;
+    this.mcpDrafts = mcpImportDrafts(this.mcpRows);
 
     const nextSkills: SkillImportDraftRow[] = [];
     for (let i = 0; i < this.externalSkills.length; i++) {
@@ -200,29 +174,35 @@ export struct MarketplaceImportAllSheet {
     return n;
   }
 
-  private canSubmit(): boolean {
-    if (this.closed || this.submitting || this.totalSelected() === 0) return false;
-    for (let i = 0; i < this.mcpDrafts.length; i++) {
-      const draft = this.mcpDrafts[i];
-      if (!draft.selected) continue;
-      const row = this.mcpRows[i];
-      if (!row || row.id !== draft.id || row.differentKeys?.length || !isValidMcpServerName(draft.name.trim())) return false;
-    }
-    return true;
+  private refreshMcpRows(): void {
+    this.mcpDrafts = mcpImportDrafts(this.mcpRows, this.mcpDrafts);
   }
 
-  private toggleMcp(index: number): void {
-    if (index < 0 || index >= this.mcpDrafts.length) return;
+  private quickChoices(): McpImportChoice[] | undefined {
+    if (this.closed || this.submitting || this.totalSelected() === 0) return undefined;
+    return mcpImportChoices(this.mcpRows, this.mcpDrafts, true);
+  }
+
+  private canSubmit(): boolean {
+    return this.quickChoices() !== undefined;
+  }
+
+  private toggleMcp(index: number, id: string): void {
     const cur = this.mcpDrafts[index];
+    if (!cur || cur.row.id !== id) return;
     const next = this.mcpDrafts.slice();
     next[index] = {
-      id: cur.id,
+      row: cur.row,
       selected: !cur.selected,
       name: cur.name,
-      sourceId: cur.sourceId,
+      source: cur.source ?? cur.row.preferred,
       another: cur.another,
     };
     this.mcpDrafts = next;
+  }
+
+  private sourceLabels(item: McpImportDraft): string {
+    return item.row.options.map((option: ImportSourceOption): string => option.label).join(' · ');
   }
 
   private toggleSkill(index: number): void {
@@ -241,7 +221,8 @@ export struct MarketplaceImportAllSheet {
   }
 
   private async submitImportAll(): Promise<void> {
-    if (!this.canSubmit()) return;
+    const mcpChoices = this.quickChoices();
+    if (mcpChoices === undefined) return;
     this.submitting = true;
     this.errorText = '';
     let importedCount = 0;
@@ -249,23 +230,14 @@ export struct MarketplaceImportAllSheet {
     try {
       const valid = this.store.hostWriteGuard(hostId);
       const current = (): boolean => !this.closed && hostId === this.hostId && valid();
-      const mcpChoices: McpImportChoice[] = [];
-      for (let i = 0; i < this.mcpDrafts.length; i++) {
-        const d = this.mcpDrafts[i];
-        if (!d.selected) continue;
-        mcpChoices.push({
-          id: d.id,
-          sourceId: d.sourceId.length > 0 ? d.sourceId : undefined,
-          name: d.name.trim(),
-          agents: 'all',
-          another: d.another ? true : undefined,
-        });
-      }
       if (mcpChoices.length > 0 && current()) {
         await this.store.importMcp(hostId, mcpChoices);
         importedCount += mcpChoices.length;
         for (let i = 0; i < this.mcpDrafts.length; i++) {
-          if (this.mcpDrafts[i].selected) this.toggleMcp(i);
+          const draft = this.mcpDrafts[i];
+          if (draft.selected && mcpChoices.some((choice: McpImportChoice): boolean => choice.id === draft.row.id)) {
+            this.toggleMcp(i, draft.row.id);
+          }
         }
       }
       for (let i = 0; i < this.skillDrafts.length && current(); i++) {
@@ -284,15 +256,16 @@ export struct MarketplaceImportAllSheet {
           reply = await this.store.importExternalSkill(hostId, sk.path, 'all', choice) as SkillImportReply | null;
         }
         if (reply?.status !== 'imported') {
-          throw new Error(this.strings.language === 'zh-CN'
+          this.errorText = this.strings.language === 'zh-CN'
             ? '电脑没有确认导入，请先查看已安装的技能。'
-            : 'The computer did not confirm the import. Check your installed skills first.');
+            : 'The computer did not confirm the import. Check your installed skills first.';
+          break;
         }
         importedCount++;
         this.toggleSkill(i);
       }
-    } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+    } catch {
+      this.errorText = yuyuUiCopy(this.strings.language).importFailed;
     } finally {
       this.submitting = false;
       if (importedCount > 0) this.onImported();
@@ -346,8 +319,7 @@ export struct MarketplaceImportAllSheet {
         store: this.store,
         hostId: this.hostId,
         rows: this.mcpRows,
-        initialSelectedIds: this.mcpDrafts.filter((d: McpImportDraftRow): boolean => d.selected)
-          .map((d: McpImportDraftRow): string => d.id),
+        initialDrafts: this.mcpDrafts,
         palette: this.palette,
         lang: this.strings.language,
         textSizeIndex: this.textSizeIndex,
@@ -435,7 +407,7 @@ export struct MarketplaceImportAllSheet {
                   .onClick((): void => { this.customizeHost = this.hostId; });
 
                 Column({ space: 0 }) {
-                  ForEach(this.mcpRows, (row: McpDiscoveryRowFull, idx: number) => {
+                  ForEach(this.mcpDrafts, (item: McpImportDraft, idx: number) => {
                     if (idx > 0) {
                       Column()
                         .width('100%')
@@ -445,34 +417,35 @@ export struct MarketplaceImportAllSheet {
                     }
                     Row({ space: 12 }) {
                       Stack({ alignContent: Alignment.Center }) {
-                        if (this.mcpDrafts[idx]?.selected === true) {
+                        if (item.selected) {
                           YuyuIcon({ icon: 'check', iconSize: 13, tint: '#FFFFFF' });
                         }
                       }
                       .width(20)
                       .height(20)
                       .borderRadius(6)
-                      .backgroundColor(this.mcpDrafts[idx]?.selected === true ? this.palette.switchOn : Color.Transparent)
+                      .backgroundColor(item.selected ? this.palette.switchOn : Color.Transparent)
                       .border({
-                        width: this.mcpDrafts[idx]?.selected === true ? 0 : 1.5,
+                        width: item.selected ? 0 : 1.5,
                         color: this.palette.lineStrong,
                       });
 
                       Column({ space: 2 }) {
-                        Text(row.name)
+                        Text(item.row.name)
                           .fontSize(scaledFont(14.5, this.textSizeIndex))
                           .fontWeight(FontWeight.Medium)
                           .fontColor(this.palette.ink);
-                        Text(row.spec.type === 'stdio'
-                          ? formatMcpCommandLine(row.spec.command ?? '', row.spec.args)
-                          : (row.spec.url ?? ''))
+                        Text(item.row.endpoint)
                           .fontSize(scaledFont(11.5, this.textSizeIndex))
                           .fontFamily(MONO_FONT_FAMILY)
                           .fontColor(this.palette.ink3)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis });
-                        if (row.differentKeys?.length) {
-                          Text(chooseMcpKeySource(this.strings.language))
+                        if (!item.row.preferred) {
+                          Text(this.sourceLabels(item))
+                            .fontSize(scaledFont(12, this.textSizeIndex))
+                            .fontColor(this.palette.ink2);
+                          Text(mcpImportHint(item.row, this.strings.language))
                             .fontSize(scaledFont(12, this.textSizeIndex))
                             .fontColor(this.palette.warning);
                         }
@@ -484,10 +457,11 @@ export struct MarketplaceImportAllSheet {
                     .padding({ left: 16, right: 16, top: 12, bottom: 12 })
                     .enabled(!this.submitting)
                     .onClick((): void => {
-                      if (row.differentKeys?.length) this.customizeHost = this.hostId;
-                      else this.toggleMcp(idx);
+                      if (!item.row.preferred) this.customizeHost = this.hostId;
+                      else this.toggleMcp(idx, item.row.id);
                     });
-                  }, (row: McpDiscoveryRowFull, idx: number): string => row.id + String(this.mcpDrafts[idx]?.selected));
+                  }, (item: McpImportDraft, idx: number): string =>
+                    `${idx}:${item.selected}:${JSON.stringify(item.row)}`);
                 }
                 .width('100%')
                 .borderRadius(20)

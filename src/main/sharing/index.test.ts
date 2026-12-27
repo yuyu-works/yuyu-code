@@ -2740,6 +2740,12 @@ describe('custom access codes', () => {
     }
     expect(seen[0]?.headers['x-share-code']).toBe('demo2026')
 
+    const beforeRetry = seen.length
+    const retry = (code: string) => sharing.publish(ARTIFACT, 1, 'kettu', 'code', code, 'remote')
+    expect(await retry('  Demo2026  ')).toHaveProperty('status')
+    expect(await retry('other2026')).toMatchObject({ failed: 'failed', unchanged: true })
+    expect(seen.length).toBe(beforeRetry)
+
     // 3. Reloading from disk preserves custom 4–16 char codes.
     await sharing.flush()
     const reloaded = await SharingStore.load(dir, cipher)

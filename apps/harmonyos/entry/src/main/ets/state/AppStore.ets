@@ -1245,6 +1245,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private readonly subIndexCache: SubIndexCache = new SubIndexCache();
   tasks: TaskSummary[] = [];
   taskSessions: SessionSummary[] = [];
+  // Live routine summaries are separate from the inbox, home lists and their caches.
+  routineSessions: Map<string, SessionSummary> = new Map();
   taskViews: Record<string, TaskViewSummary> = {};
   homeFolds: Record<string, boolean> = {};
   private homeFoldOrder: string[] = [];
@@ -1267,6 +1269,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   dismissedExtensionChangesBySession: Record<string, string[]> = {};
   private extensionUndos: Record<string, ExtensionUndoState> = {};
   private pendingAskInFlight: Map<string, number> = new Map();
+  private pendingAskReads: Map<string, Promise<void>> = new Map();
+  private stalledAskReads: WeakSet<Promise<void>> = new WeakSet();
   private pendingAskRound: number = 0;
   private staleAskThreads: WeakSet<SessionThread> = new WeakSet();
   private pendingAskNeedsDrain: boolean = false;
@@ -3030,7 +3034,42 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.scheduleNotificationSync();
   }
 
+  // Bound only the answer's wait. Other views share the read, and a retry can request a fresh one.
+  async waitForPendingAsks(sessionId: string): Promise<string | undefined> {
+    if (!this.pendingAsksBySession[sessionId]?.loading) return undefined;
+    let reading = this.pendingAskReads.get(sessionId);
+    if (reading && this.stalledAskReads.has(reading)) this.refreshPendingAsks([sessionId], true);
+    let timer = -1;
+    const deadline = new Promise<void>((_, reject) => {
+      timer = setTimeout((): void => reject(new Error('Request timed out')), 15000);
+    });
+    try {
+      // A forced refresh may replace the read. Keep the same deadline across replacements.
+      while (this.pendingAsksBySession[sessionId]?.loading) {
+        reading = this.pendingAskReads.get(sessionId);
+        if (!reading) throw new Error('Host request failed');
+        await Promise.race([reading, deadline]);
+      }
+      return undefined;
+    } catch (error) {
+      if (reading && reading === this.pendingAskReads.get(sessionId)) this.stalledAskReads.add(reading);
+      return rpcFailureWords(error, this.effectiveAppLanguage());
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async loadPendingAskForSession(session: SessionSummary, readKey: string, resolutionScope: string): Promise<void> {
+    const reading = this.readPendingAsks(session, readKey, resolutionScope);
+    this.pendingAskReads.set(session.id, reading);
+    try {
+      await reading;
+    } finally {
+      if (this.pendingAskReads.get(session.id) === reading) this.pendingAskReads.delete(session.id);
+    }
+  }
+
+  private async readPendingAsks(session: SessionSummary, readKey: string, resolutionScope: string): Promise<void> {
     const fullId = session.id;
     const client = this.clients.get(session.hostId);
     if (client === undefined || !this.hostOnline(session.hostId)) return;
@@ -4041,10 +4080,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  async fetchFreshRoutine(hostId: string, routineId: string, current?: () => boolean): Promise<Routine | undefined> {
+  async fetchFreshRoutine(hostId: string, routineId: string, current?: () => boolean,
+    onStart?: (cancel: () => void) => void): Promise<Routine | undefined> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const fresh = await this.readRoutineList(hostId, client, current);
+    const fresh = await this.readRoutineList(hostId, client, current, onStart);
     return fresh?.find((r: Routine): boolean => r.id === routineId);
   }
 
@@ -4068,8 +4108,22 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async duplicateRoutine(hostId: string, routine: Routine, copySuffix: string, current?: () => boolean): Promise<Routine> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
+    const generation = this.hostConnectionGeneration(hostId);
+    const valid = (): boolean => this.clients.get(hostId) === client && this.hostOnline(hostId) &&
+      this.hostConnectionGeneration(hostId) === generation && (!current || current());
+    const warning = (): Error => {
+      const message = this.effectiveAppLanguage() === 'zh-CN'
+        ? '副本可能仍处于开启状态，请在定时任务列表中查看并手动关闭。'
+        : 'The copy may still be on. Check the routines list and turn it off.';
+      // The route suppresses ordinary errors after a disconnect.
+      if (current && !current()) this.showToast(message, '', undefined, 'alert');
+      return new Error(message);
+    };
     const draft: RoutineDraft = {
       name: `${routine.name} ${copySuffix}`.trim(),
+      enabled: false,
       prompt: routine.prompt,
       agentId: routine.agentId,
       projectPath: routine.projectPath ?? null,
@@ -4078,9 +4132,26 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       scope: { level: routine.scope.level, web: routine.scope.web },
       timeLimitMinutes: routine.timeLimitMinutes,
     };
-    const created = await this.createRoutine(hostId, draft, current);
-    if (current && (!current() || created.hostId !== hostId || created.id === routine.id)) throw new Error('Routine changed');
-    return await this.updateRoutine(hostId, created.id, { enabled: false }, current);
+    const create = client.wire.createRoutine(draft, row => valid() && row.id !== routine.id);
+    const reply = await client.call(create, undefined, valid, 'noReplay');
+    const created = reply.routineChanged;
+    if (!created || created.hostId !== hostId || created.id === routine.id) throw warning();
+    if (valid()) this.upsertRoutineLocal(created);
+    if (created.enabled === false) return created;
+    if (!valid()) throw warning();
+
+    // Older hosts ignore the initial switch. Never repeat the create.
+    let updated: Routine | undefined;
+    try {
+      const change = client.wire.updateRoutine(created.id, { enabled: false }, row => valid() && row.id === created.id);
+      updated = (await client.call(change, undefined, valid, 'noReplay')).routineChanged;
+    } catch {
+      throw warning();
+    }
+    if (!valid() || !updated || updated.hostId !== hostId || updated.id !== created.id) throw warning();
+    this.upsertRoutineLocal(updated);
+    if (updated.enabled !== false) throw warning();
+    return updated;
   }
 
   async deleteRoutine(hostId: string, routineId: string, current?: () => boolean): Promise<void> {
@@ -8201,6 +8272,22 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
+  findRoutineSession(sessionId: string): SessionSummary | undefined {
+    return this.routineSessions.get(sessionId) ?? this.findSession(sessionId);
+  }
+
+  private replaceRoutineSessions(hostId: string, sessions: SessionSummary[]): void {
+    const next = new Map<string, SessionSummary>();
+    this.routineSessions.forEach((session: SessionSummary, id: string): void => {
+      if (session.hostId !== hostId) next.set(id, session);
+    });
+    for (const session of sessions) {
+      const full = this.qualifySession(hostId, session);
+      next.set(full.id, full);
+    }
+    this.routineSessions = next;
+  }
+
   findSession(sessionId: string): SessionSummary | undefined {
     for (let i = 0; i < this.sessions.length; i++) {
       if (this.sessions[i].id === sessionId) {
@@ -8696,7 +8783,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         const copy = yuyuSecurityText(language);
         const prompt = verifyFull ? fullAccessVerifyPrompt(language) : copy.promptAllow;
         verified = this.permissionGuard(sessionId, requestId, optionId, permission);
-        if (!verified(false) || await securityLock.verifySensitiveAction(prompt) !== 'success' || !verified(false)) {
+        if (!verified(false) || await securityLock.verifySensitiveAction(prompt) !== 'success') {
+          return { status: 'failed', error: copy.verificationRequired, verificationFailed: true };
+        }
+        if (batchCurrent) {
+          const error = await this.waitForPendingAsks(sessionId);
+          if (error) return { status: 'failed', error };
+        }
+        if (!verified(false)) {
           return { status: 'failed', error: copy.verificationRequired, verificationFailed: true };
         }
       }
@@ -11411,6 +11505,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.savedHosts.clear();
     this.hosts = [];
     this.sessions = [];
+    this.routineSessions = new Map();
     this.subSessions = [];
     this.archivedSessions = [];
     this.tasks = [];
@@ -11856,6 +11951,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     let selectionDirty = false;
     let listsDirty = false;
+    if (update.routineSessions !== undefined) this.replaceRoutineSessions(hostId, update.routineSessions);
     if (update.botSessions !== undefined) {
       const prevBot = this.botSessions;
       const nextHostBot = update.botSessions.map((s: SessionSummary): SessionSummary => this.qualifySession(hostId, s));
@@ -15544,6 +15640,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.extensionUndos = recordDropPrefix(this.extensionUndos, hostId + '/');
     this.dismissedExtensionChangesBySession = recordDropPrefix(this.dismissedExtensionChangesBySession, hostId + '/');
     this.tasks = this.tasks.filter((t: TaskSummary): boolean => t.hostId !== hostId);
+    this.replaceRoutineSessions(hostId, []);
     this.taskSessions = this.taskSessions.filter((s: SessionSummary): boolean => s.hostId !== hostId);
     const retainedViews: Record<string, TaskViewSummary> = {};
     const viewKeys = Object.keys(this.taskViews);
@@ -15777,6 +15874,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.demoHosts.clear();
     this.hosts = [];
     this.sessions = [];
+    this.routineSessions = new Map();
     this.bots = [];
     this.botChatsOrder.keepOnly(this.bots);
     this.artifacts = [];
