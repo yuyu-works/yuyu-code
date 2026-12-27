@@ -20,6 +20,7 @@ import {
   githubSkillUpdateUrl,
   serverName,
   type CatalogServer,
+  type ConnectStart,
   type ExternalSkillConflictStrategy,
   type ExternalSkillImportResult,
   type MarketConnection,
@@ -842,8 +843,9 @@ async function failConnect(
   const flow = flowOf(scope, serverId)
   if (!flow) return
   if (flow.fresh) await dropFresh(scope, serverId, title)
+  if (flowOf(scope, serverId) !== flow) return
   setConnectFlow(scope.useMarketplaceStore, serverId, {
-    ...flow,
+    serverId,
     fresh: false,
     phase: 'failed',
     start: null,
@@ -883,20 +885,16 @@ export async function connectServer(
   const current = flowOf(scope, serverId)
   if (current && current.phase !== 'failed') return false
   const openOnHost = opensBrowserOnHost(scope, server.spec)
-  setConnectFlow(scope.useMarketplaceStore, serverId, {
+  const kept = keptServers(scope)
+  const starting: ConnectFlow = {
     serverId,
-    fresh: false,
+    fresh: !kept.some((s) => s.id === serverId) && 'publisher' in server,
     phase: 'starting',
     start: null,
     error: null,
-  })
-  const kept = keptServers(scope)
-  if (!kept.some((s) => s.id === serverId) && 'publisher' in server) {
-    // Marked before it is saved, so its Connect button stays while the server turns kept.
-    setConnectFlow(scope.useMarketplaceStore, serverId, {
-      ...flowOf(scope, serverId)!,
-      fresh: true,
-    })
+  }
+  setConnectFlow(scope.useMarketplaceStore, serverId, starting)
+  if (starting.fresh && 'publisher' in server) {
     const others = kept.filter((s) => s.id !== serverId)
     try {
       await editServers(scope, {
@@ -914,6 +912,7 @@ export async function connectServer(
         ],
       })
     } catch (e) {
+      if (flowOf(scope, serverId) !== starting) return false
       setConnectFlow(scope.useMarketplaceStore, serverId, {
         serverId,
         fresh: false,
@@ -924,33 +923,32 @@ export async function connectServer(
       return false
     }
     // Cancelled while it was saved: the cancel found nothing to take out yet.
-    if (!flowOf(scope, serverId)) {
-      await dropFresh(scope, serverId, server.title)
+    if (flowOf(scope, serverId) !== starting) {
+      if (!flowOf(scope, serverId)) await dropFresh(scope, serverId, server.title)
       return false
     }
   }
 
-  let start
+  let start: ConnectStart
   try {
     start = await scope.request(
       'market.connect',
       openOnHost ? { serverId, openOnHost: true } : { serverId },
     )
   } catch (e) {
+    if (flowOf(scope, serverId) !== starting) return false
     await failConnect(scope, serverId, server.title, errorMessage(e))
     return false
   }
   const flow = flowOf(scope, serverId)
-  // Cancelled while the host was asked: the sign-in it began is let go at once.
-  if (!flow || flow.phase !== 'starting') {
+  // A retry can already be starting for this same server when an old reply arrives.
+  if (flow !== starting) {
     cancelLogin(scope, start.loginId)
     return false
   }
-  setConnectFlow(scope.useMarketplaceStore, serverId, { ...flow, phase: 'waiting', start })
-  // 仅本机桌面直连由当前窗口打开授权页；远端主机由宿主机直接打开或降级为复制链接。
-  if (start.kind === 'browser' && !openOnHost) openPage(start.url)
-
-  const end = await waitForLogin(start.loginId, LOGIN_TIMEOUT_MS)
+  const end = await waitForLogin(scope.useMarketplaceStore, flow, start, LOGIN_TIMEOUT_MS, () => {
+    if (start.kind === 'browser' && !openOnHost) openPage(start.url)
+  })
   // Cancelled, or another Connect began meanwhile.
   if (flowOf(scope, serverId)?.start?.loginId !== start.loginId) return false
   if (!end) {
@@ -958,7 +956,7 @@ export async function connectServer(
     await failConnect(scope, serverId, server.title, t('connect.timedOut'))
     return false
   }
-  if (end.connection.state !== 'connected') {
+  if (end.error !== undefined || end.connection.state !== 'connected') {
     const why = end.error ?? connectionProblem(end.connection) ?? t('connect.notConnected')
     await failConnect(scope, serverId, server.title, why)
     return false
@@ -970,9 +968,11 @@ export async function connectServer(
     try {
       await giveToBot(scope, [own])
     } catch (e) {
+      if (flowOf(scope, serverId)?.start?.loginId !== start.loginId) return false
       await failConnect(scope, serverId, server.title, errorMessage(e))
       return false
     }
+    if (flowOf(scope, serverId)?.start?.loginId !== start.loginId) return false
     readyForBot(scope, { ...own, title: serverTitle(scope, saved) }, async () => {
       if (added) await uninstallServer(scope, serverId, { quiet: true })
     })
@@ -1037,6 +1037,7 @@ export async function cancelConnect(
   const flow = flowOf(scope, serverId)
   if (!flow) return
   setConnectFlow(scope.useMarketplaceStore, serverId, null)
+  flow.finish?.(null)
   if (flow.start) cancelLogin(scope, flow.start.loginId)
   if (flow.fresh) await dropFresh(scope, serverId, title)
 }

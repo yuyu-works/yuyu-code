@@ -66,10 +66,16 @@ export interface ConnectionsDeps {
   focusWindow?: () => void
 }
 
-/** 进行中的登录会话记录，仅允许浏览器 OAuth 会话响应宿主机重开请求。 */
-type ActiveLogin =
-  | { serverId: string; kind: 'browser'; url: string; login: BrowserLogin }
-  | { serverId: string; kind: 'device'; login: DeviceLogin }
+interface ActiveLogin {
+  serverId: string
+  /** Until connect returns an ID, cancellation belongs to the pending request. */
+  cancelStart?: () => void
+  login?: BrowserLogin | DeviceLogin
+}
+
+function cancelledStart(): HostError {
+  return new HostError('unavailable', t('marketConnect.landing.headingCancelled'))
+}
 
 /** 仅允许通过系统默认浏览器打开 http/https 协议的授权链接。 */
 function isHttpUrl(url: string): boolean {
@@ -97,7 +103,7 @@ export class MarketConnectionsService {
   /** Sign-ins cleared here that main may not have dropped yet, by when. */
   private readonly cleared = new Map<string, number>()
   private readonly errors = new Map<string, string>()
-  private readonly logins = new Map<string, ActiveLogin | { serverId: string; kind: 'open' }>()
+  private readonly logins = new Map<string, ActiveLogin>()
   private readonly renewing = new Map<string, Promise<void>>()
   /** When a renewal that failed on the way may be tried again, by server id. */
   private readonly retryAt = new Map<string, number>()
@@ -186,58 +192,85 @@ export class MarketConnectionsService {
       if (held.serverId === serverId) this.cancel(loginId)
     }
     const loginId = randomUUID()
-    const allowLocalFetch = allowsLocalMcpFetch(server)
-    const fetcher = this.fetcherFor(allowLocalFetch)
     const { url } = server.spec
+    const cancelled = Promise.withResolvers<never>()
+    const held: ActiveLogin = { serverId, cancelStart: () => cancelled.reject(cancelledStart()) }
+    this.logins.set(loginId, held)
     try {
-      if (server.spec.oauth.flow === 'device') {
-        const login = await deviceLogin({
-          url,
-          fetch: fetcher,
-          now: this.now,
-          allowLocalFetch,
-          ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}),
-        })
-        this.follow(loginId, { serverId, kind: 'device', login })
-        const { userCode, verificationUri, expiresAt } = login
-        return { loginId, kind: 'device', userCode, verificationUri, expiresAt }
-      }
-      const asked = await probe(url, this.deps.headers(server), fetcher, { allowLocalFetch })
-      if (asked.kind === 'open') {
-        const sign: SignIn = { v: 1, url, savedAt: this.stamp(), kind: 'open', account: null }
-        // After the answer, so the window knows the login this closes.
-        this.logins.set(loginId, { serverId, kind: 'open' })
-        setImmediate(() => {
-          if (this.logins.delete(loginId)) this.save(serverId, sign, loginId)
-        })
-        return { loginId, kind: 'open' }
-      }
-      const login = await browserLogin({
-        url,
-        probe: asked,
-        fetch: fetcher,
-        now: this.now,
-        allowLocalFetch,
-        serverTitle: server.title,
-        onCallbackSettled: () => this.deps.focusWindow?.(),
-      })
-      this.follow(loginId, { serverId, kind: 'browser', url: login.url, login })
-      if (options?.openOnHost === true) {
-        const openedOnHost = await this.tryOpenBrowser(login.url)
-        return {
-          loginId,
-          kind: 'browser',
-          url: login.url,
-          expiresAt: login.expiresAt,
-          openedOnHost,
+      const start = await Promise.race([
+        this.startLogin(server, loginId, options?.openOnHost === true),
+        cancelled.promise,
+      ])
+      if (!this.logins.has(loginId)) throw cancelledStart()
+      delete held.cancelStart
+      // A browser callback can settle while the host is still opening the page.
+      // Publish even that result after the reply carrying its ID.
+      setImmediate(() => {
+        if (!this.logins.has(loginId)) return
+        if (held.login) {
+          this.follow(loginId, serverId, held.login)
+        } else {
+          this.logins.delete(loginId)
+          const sign: SignIn = { v: 1, url, savedAt: this.stamp(), kind: 'open', account: null }
+          this.save(serverId, sign, loginId)
         }
-      }
-      return { loginId, kind: 'browser', url: login.url, expiresAt: login.expiresAt }
+      })
+      return start
     } catch (error) {
+      if (!this.logins.delete(loginId)) throw cancelledStart()
       const message = (error as Error).message
       this.errors.set(serverId, message)
       this.deps.changed(serverId, this.connection(server))
       throw new HostError('unavailable', message)
+    }
+  }
+
+  private async startLogin(
+    server: OAuthServer,
+    loginId: string,
+    openOnHost: boolean,
+  ): Promise<ConnectStart> {
+    const allowLocalFetch = allowsLocalMcpFetch(server)
+    const fetcher = this.fetcherFor(allowLocalFetch)
+    const { url } = server.spec
+    const options = { url, fetch: fetcher, now: this.now, allowLocalFetch }
+    let login: BrowserLogin | DeviceLogin
+    if (server.spec.oauth.flow === 'device') {
+      login = await deviceLogin({
+        ...options,
+        ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}),
+      })
+    } else {
+      const asked = await probe(url, this.deps.headers(server), fetcher, { allowLocalFetch })
+      if (!this.logins.has(loginId)) throw cancelledStart()
+      if (asked.kind === 'open') return { loginId, kind: 'open' }
+      login = await browserLogin({
+        ...options,
+        probe: asked,
+        serverTitle: server.title,
+        onCallbackSettled: () => {
+          if (this.logins.has(loginId)) this.deps.focusWindow?.()
+        },
+      })
+    }
+    // Observe early rejection even if cancellation means follow will never run.
+    void login.done.catch(() => {})
+    const held = this.logins.get(loginId)
+    if (!held) {
+      login.cancel()
+      throw cancelledStart()
+    }
+    held.login = login
+    if ('userCode' in login) {
+      const { userCode, verificationUri, expiresAt } = login
+      return { loginId, kind: 'device', userCode, verificationUri, expiresAt }
+    }
+    return {
+      loginId,
+      kind: 'browser',
+      url: login.url,
+      expiresAt: login.expiresAt,
+      ...(openOnHost ? { openedOnHost: await this.tryOpenBrowser(login.url) } : {}),
     }
   }
 
@@ -247,10 +280,10 @@ export class MarketConnectionsService {
    */
   async openConnect(loginId: string): Promise<{ opened: boolean }> {
     const held = this.logins.get(loginId)
-    if (!held || held.kind !== 'browser') {
+    if (!held?.login || held.cancelStart || !('url' in held.login)) {
       throw new HostError('not_found', t('marketConnect.noLogin'))
     }
-    const opened = await this.tryOpenBrowser(held.url)
+    const opened = await this.tryOpenBrowser(held.login.url)
     return { opened }
   }
 
@@ -269,7 +302,8 @@ export class MarketConnectionsService {
     const held = this.logins.get(loginId)
     if (!held) return
     this.logins.delete(loginId)
-    if (held.kind !== 'open') held.login.cancel()
+    held.login?.cancel()
+    if (held.cancelStart) return held.cancelStart()
     // The device poll may still be asleep when the next login finishes.
     this.reportLoginError(held.serverId, loginId)
   }
@@ -364,9 +398,7 @@ export class MarketConnectionsService {
     }
   }
 
-  private follow(loginId: string, entry: ActiveLogin): void {
-    const { serverId, login } = entry
-    this.logins.set(loginId, entry)
+  private follow(loginId: string, serverId: string, login: BrowserLogin | DeviceLogin): void {
     login.done.then(
       (sign) => {
         if (!this.logins.delete(loginId)) return

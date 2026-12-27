@@ -15666,6 +15666,140 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
     })
 
+    async function reconnectFixture() {
+      const market = await import('./marketplace')
+      const actions = await import('@renderer/features/marketplace/actions')
+      const server = makeOAuthCatalogServer()
+      const serverId = server.id
+      const saved = { state: 'connected', account: 'saved' } as const
+      const snapshot = deferred<import('@shared/marketplace').MarketConnections>()
+      const starts: Deferred<import('@shared/marketplace').ConnectStart>[] = []
+      const request = vi.fn((method: string) => {
+        if (method === 'market.connect') {
+          const start = deferred<import('@shared/marketplace').ConnectStart>()
+          starts.push(start)
+          return start.promise
+        }
+        if (method === 'market.connections') return snapshot.promise
+        return Promise.resolve(undefined)
+      })
+      const store = market.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+      const scope = {
+        hostId: 'remote',
+        request,
+        useMarketplaceStore: store,
+        useSettingsStore: { getState: () => ({ settings: { marketplace: { mcp: [server] } } }) },
+      } as unknown as import('./host-scope').HostScope
+      store.getState().putConnection(serverId, saved)
+      const event = { type: 'market.connectionChanged', serverId } as const
+      const connect = () => actions.connectServer(scope, server, 'all', { silentToast: true })
+      const cancel = () => actions.cancelConnect(scope, serverId, server.title)
+      return { market, connect, cancel, serverId, saved, starts, snapshot, request, store, event }
+    }
+
+    it('binds early sign-in results to the right attempt and preserves the saved connection', async () => {
+      const { market, connect, cancel, serverId, saved, starts, snapshot, request, store, event } =
+        await reconnectFixture()
+      snapshot.resolve({ [serverId]: saved })
+      const first = connect()
+      await cancel()
+      const second = connect()
+      starts[0]!.resolve({ loginId: 'old', kind: 'open' })
+      await flushMicrotasks()
+      expect(store.getState().connecting[serverId]?.phase).toBe('starting')
+      expect(request).toHaveBeenCalledWith('market.cancelConnect', { loginId: 'old' })
+      expect(await first).toBe(false)
+
+      market.marketConnectionChanged(
+        {
+          ...event,
+          loginId: 'second',
+          connection: { state: 'error', message: 'Denied' },
+          error: 'Denied',
+        },
+        store,
+      )
+      market.marketConnectionChanged(
+        { ...event, loginId: 'old', connection: { state: 'connected', account: 'old' } },
+        store,
+      )
+      expect(store.getState().connections?.[serverId]).toEqual(saved)
+      starts[1]!.resolve({ loginId: 'second', kind: 'open' })
+      expect(await second).toBe(false)
+      expect(store.getState().connecting[serverId]?.error).toBe('Denied')
+      expect(store.getState().connections?.[serverId]).toEqual(saved)
+
+      const third = connect()
+      starts[2]!.resolve({ loginId: 'third', kind: 'open' })
+      await flushMicrotasks()
+      market.marketConnectionChanged(
+        {
+          ...event,
+          loginId: 'second',
+          connection: { state: 'error', message: 'Late' },
+          error: 'Late',
+        },
+        store,
+      )
+      expect(store.getState().connections?.[serverId]).toEqual(saved)
+      expect(store.getState().connecting[serverId]?.start?.loginId).toBe('third')
+      // An older host can include the saved connection with a failed sign-in.
+      market.marketConnectionChanged(
+        { ...event, loginId: 'third', connection: saved, error: 'Cancelled' },
+        store,
+      )
+      expect(await third).toBe(false)
+      expect(store.getState().connections?.[serverId]).toEqual(saved)
+      expect(request).not.toHaveBeenCalledWith('market.checkMcp', { serverId })
+    })
+
+    it('keeps sign-in cancellation separate from a newer connection or disconnect', async () => {
+      const { market, connect, cancel, serverId, saved, starts, snapshot, request, store, event } =
+        await reconnectFixture()
+      const pending = connect()
+      starts[0]!.resolve({ loginId: 'retry', kind: 'open' })
+      await flushMicrotasks()
+      await cancel()
+      await flushMicrotasks()
+      expect(await Promise.race([pending, Promise.resolve('still waiting')])).toBe(false)
+      market.marketConnectionChanged(
+        {
+          ...event,
+          loginId: 'retry',
+          connection: { state: 'error', message: 'Cancelled' },
+          error: 'Cancelled',
+        },
+        store,
+      )
+      expect(store.getState().connections?.[serverId]).toEqual(saved)
+      expect(request).toHaveBeenCalledWith('market.connections', undefined)
+      market.marketConnectionChanged({ ...event, connection: { state: 'disconnected' } }, store)
+      snapshot.resolve({ [serverId]: saved })
+      await flushMicrotasks()
+      expect(store.getState().connections?.[serverId]).toEqual({ state: 'disconnected' })
+    })
+
+    it('ignores an obsolete start rejection and accepts only the matching early success', async () => {
+      const { market, connect, cancel, serverId, starts, snapshot, store, event } =
+        await reconnectFixture()
+      const first = connect()
+      await cancel()
+      const second = connect()
+      starts[0]!.reject(new Error('Cancelled'))
+      expect(await first).toBe(false)
+      expect(store.getState().connecting[serverId]?.phase).toBe('starting')
+      const connection = { state: 'connected', account: 'new' } as const
+      market.marketConnectionChanged({ ...event, loginId: 'new', connection }, store)
+      snapshot.resolve({ [serverId]: connection })
+      starts[1]!.resolve({ loginId: 'new', kind: 'open' })
+      expect(await second).toBe(true)
+      expect(store.getState().connections?.[serverId]).toEqual(connection)
+      expect(store.getState().connecting[serverId]).toBeUndefined()
+    })
+
     it('advances single-host remote OAuth install from Connecting… to ready when connections starts null and pins submittedHostId', async () => {
       vi.doMock('@renderer/components/ui/toast', () => ({ toast: vi.fn() }))
       try {

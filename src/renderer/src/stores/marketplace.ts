@@ -124,6 +124,7 @@ export interface ConnectFlow {
   phase: 'starting' | 'waiting' | 'failed'
   start: ConnectStart | null
   error: string | null
+  finish?: (event: ConnectionEvent | null) => void
 }
 
 export type ConnectionEvent = Extract<HostEvent, { type: 'market.connectionChanged' }>
@@ -1421,29 +1422,29 @@ export function setConnectFlow(
   })
 }
 
-// The Connects waiting for how their sign-in ends, by login id, and the ends that came before
-// their Connect learned its id. Login ids are random, so every host's share one map.
-const loginWaiters = new Map<string, (event: ConnectionEvent) => void>()
-const earlyEnds = new Map<string, ConnectionEvent>()
+// Only a request still waiting for its ID can consume an early result.
+const earlyEnds = new WeakMap<ConnectFlow, Map<string, ConnectionEvent>>()
 const EARLY_ENDS_KEPT = 20
 
-/** How the sign-in `loginId` ends, or null after `timeoutMs`. */
-export function waitForLogin(loginId: string, timeoutMs: number): Promise<ConnectionEvent | null> {
-  const early = earlyEnds.get(loginId)
-  if (early) {
-    earlyEnds.delete(loginId)
-    return Promise.resolve(early)
-  }
+/** Match an early result before opening the page, or wait for this login alone. */
+export function waitForLogin(
+  store: MarketplaceStoreHook,
+  flow: ConnectFlow,
+  start: ConnectStart,
+  timeoutMs: number,
+  open: () => void,
+): Promise<ConnectionEvent | null> {
+  const early = earlyEnds.get(flow)?.get(start.loginId)
+  earlyEnds.delete(flow)
   return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      loginWaiters.delete(loginId)
-      resolve(null)
-    }, timeoutMs)
-    loginWaiters.set(loginId, (event) => {
+    const timer = setTimeout(() => resolve(null), timeoutMs)
+    const finish = (event: ConnectionEvent | null) => {
       clearTimeout(timer)
-      loginWaiters.delete(loginId)
       resolve(event)
-    })
+    }
+    setConnectFlow(store, flow.serverId, { ...flow, phase: 'waiting', start, finish })
+    if (early) finish(early)
+    else open()
   })
 }
 
@@ -1452,10 +1453,26 @@ export function marketConnectionChanged(
   event: ConnectionEvent,
   store: MarketplaceStoreHook = useMarketplaceStore,
 ): void {
-  store.getState().putConnection(event.serverId, event.connection)
-  if (!event.loginId) return
-  const waiter = loginWaiters.get(event.loginId)
-  if (waiter) return waiter(event)
-  earlyEnds.set(event.loginId, event)
-  if (earlyEnds.size > EARLY_ENDS_KEPT) earlyEnds.delete(earlyEnds.keys().next().value!)
+  const { serverId, loginId, connection } = event
+  const state = store.getState()
+  const flow = state.connecting[serverId]
+  // A failed login carries an error for older clients even if a saved sign-in still works.
+  // A different login's success may also be stale. Keep the last known state until the
+  // host confirms it, without using that snapshot to finish this attempt.
+  const failed = event.error !== undefined || connection.state === 'error'
+  const unmatched = flow ? flow.start?.loginId !== loginId : !!state.connections?.[serverId]
+  if (loginId && ((failed && !flow?.fresh) || unmatched)) {
+    void state.loadConnections()
+  } else {
+    state.putConnection(serverId, connection)
+  }
+  if (!loginId) return
+  if (flow?.phase === 'starting') {
+    const early = earlyEnds.get(flow) ?? new Map<string, ConnectionEvent>()
+    earlyEnds.set(flow, early)
+    if (!early.has(loginId)) early.set(loginId, event)
+    if (early.size > EARLY_ENDS_KEPT) early.delete(early.keys().next().value!)
+  } else if (flow?.start?.loginId === loginId) {
+    flow.finish?.(event)
+  }
 }

@@ -838,7 +838,12 @@ describe('deviceLogin', () => {
     expect(isCancelled(await cancelled.done.catch((error: unknown) => error))).toBe(true)
   })
 
-  function signIns(flow: 'device' | 'browser', fetcher: typeof fetch, sleep?: () => Promise<void>) {
+  function signIns(
+    flow: 'device' | 'browser',
+    fetcher: typeof fetch,
+    sleep?: () => Promise<void>,
+    openBrowser?: () => Promise<boolean>,
+  ) {
     const changed = vi.fn()
     const keep = vi.fn()
     const server: MarketServer = {
@@ -865,6 +870,7 @@ describe('deviceLogin', () => {
       changed,
       fetch: fetcher,
       sleep,
+      openBrowser,
     })
     const saved: SignIn = { v: 1, url: GITHUB_MCP, savedAt: 1, kind: 'open', account: null }
     service.load({ [server.id]: JSON.stringify(saved) })
@@ -938,6 +944,94 @@ describe('deviceLogin', () => {
       [server.id, { state: 'connected', account: null }, next.loginId],
     ])
     expect(keep).toHaveBeenCalledTimes(1)
+  })
+
+  it('supersedes a sign-in still probing before the replacement finishes', async () => {
+    const probe = Promise.withResolvers<Response>()
+    let first = true
+    const { fetcher } = fakeFetch({
+      [`POST ${GITHUB_MCP}`]: () => {
+        if (!first) return json({})
+        first = false
+        return probe.promise
+      },
+    })
+    const { service, server, changed, keep } = signIns('browser', fetcher)
+    const pending = service.connect(server.id).catch((error: unknown) => error)
+    const next = await service.connect(server.id)
+    await new Promise((resolve) => setImmediate(resolve))
+    probe.resolve(json({}))
+    const result = await pending
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(keep).toHaveBeenCalledTimes(1)
+    expect(changed.mock.calls).toEqual([[server.id, service.view()[server.id], next.loginId]])
+    expect(result).toMatchObject({ message: expect.stringMatching(/cancelled/i) })
+  })
+
+  it.each([200, 503])('ignores a late probe (%i) after disconnect', async (status) => {
+    const probe = Promise.withResolvers<Response>()
+    const { fetcher } = fakeFetch({ [`POST ${GITHUB_MCP}`]: () => probe.promise })
+    const { service, server, changed, keep } = signIns('browser', fetcher)
+    const pending = service.connect(server.id).catch((error: unknown) => error)
+    service.disconnect(server.id)
+    probe.resolve(json({}, status))
+    const result = await pending
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(keep.mock.calls).toEqual([[server.id, null]])
+    expect(changed.mock.calls).toEqual([[server.id, { state: 'disconnected' }]])
+    expect(service.view()[server.id]).toEqual({ state: 'disconnected' })
+    expect(result).toMatchObject({ message: expect.stringMatching(/cancelled/i) })
+  })
+
+  it('retires a device login created after disconnect without polling or saving it', async () => {
+    const { fetcher, polls } = github([{ access_token: 'gho_token' }])
+    const code = Promise.withResolvers<void>()
+    const requested = Promise.withResolvers<void>()
+    const fetchCode: typeof fetch = async (input, init) => {
+      if (String(input).endsWith('/device/code')) {
+        requested.resolve()
+        await code.promise
+      }
+      return fetcher(input, init)
+    }
+    const poll = Promise.withResolvers<void>()
+    const { service, server, changed, keep } = signIns('device', fetchCode, () => poll.promise)
+    const pending = service.connect(server.id).catch((error: unknown) => error)
+    await requested.promise
+    service.disconnect(server.id)
+    code.resolve()
+    const result = await pending
+    await new Promise((resolve) => setImmediate(resolve))
+    poll.resolve()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(polls).toHaveLength(0)
+    expect(keep.mock.calls).toEqual([[server.id, null]])
+    expect(changed.mock.calls).toEqual([[server.id, { state: 'disconnected' }]])
+    expect(result).toMatchObject({ message: expect.stringMatching(/cancelled/i) })
+  })
+
+  it('rejects the start when disconnected while the host is opening the browser', async () => {
+    const opening = Promise.withResolvers<void>()
+    const opened = Promise.withResolvers<boolean>()
+    const { fetcher } = authorizationServer()
+    const { service, server, changed, keep } = signIns('browser', fetcher, undefined, () => {
+      opening.resolve()
+      return opened.promise
+    })
+    if (server.spec.type !== 'http') throw new Error('expected HTTP')
+    server.spec.url = MCP
+    const pending = service
+      .connect(server.id, { openOnHost: true })
+      .catch((error: unknown) => error)
+    await opening.promise
+    service.disconnect(server.id)
+    opened.resolve(true)
+    expect(await pending).toMatchObject({ message: expect.stringMatching(/cancelled/i) })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(keep.mock.calls).toEqual([[server.id, null]])
+    expect(changed.mock.calls).toEqual([[server.id, { state: 'disconnected' }]])
   })
 
   it('refuses a service Kettu has no app with', async () => {
