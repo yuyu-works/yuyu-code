@@ -2,9 +2,9 @@ import SwiftUI
 import UIKit
 import YuyuKit
 
-/// Drives `SessionScreen`'s conversation `List` scroll position directly through the backing
-/// `UICollectionView` outside SwiftUI's `UpdateCycle`, guarding every scroll against detached
-/// windows, zero bounds, uncommitted batch updates, and stale out-of-bounds index paths.
+/// Schedules scroll requests on the conversation's backing `UICollectionView` outside
+/// SwiftUI's `UpdateCycle`. Only resize compensation adjusts the offset during layout.
+/// Neither path scrolls a detached list or an uncommitted batch.
 ///
 /// Replacing `ScrollViewReader` + `ScrollViewProxy.scrollTo(_:anchor:)` on `List` avoids
 /// `SwiftUI.UpdateCoalescingCollectionView.updateContent()` passing unvalidated index paths to
@@ -49,7 +49,7 @@ final class ThreadListScroller {
 
   isolated deinit {
     drag.follow(nil)
-    endUpdates?.isEnabled = false
+    stopWatchingEnd()
     pendingTask?.cancel()
     pendingTask = nil
   }
@@ -195,27 +195,52 @@ final class ThreadListScroller {
   }
 
   private var endUpdates: UIUpdateLink?
+  private var endSize: NSKeyValueObservation?
 
-  /// After a manual return a self-sizing reply can push the last row out for a frame
-  /// before SwiftUI reports the new geometry. Check growth on existing UI updates only.
+  private func stopWatchingEnd() {
+    endSize?.invalidate()
+    endSize = nil
+    endUpdates?.isEnabled = false
+    endUpdates = nil
+  }
+
+  /// A self-sizing row can grow after this frame's update link has fired. Preserve the
+  /// returned edge at the size change itself, without issuing a scroll request in layout.
   func watchEndGrowth(while following: @escaping @MainActor () -> Bool) {
+    stopWatchingEnd()
     guard let list = resolveLiveCollectionView() else { return }
     var height = list.contentSize.height
-    endUpdates?.isEnabled = false
-    let updates = UIUpdateLink(view: list) { [weak self, weak list] link, _ in
+    var previousOffset = list.contentOffset.y
+    var adjusting = false
+    let correctGrowth: @MainActor () -> Void = { [weak self, weak list] in
       guard let self, let list, list === self.collectionView, list.window != nil, following() else {
-        link.isEnabled = false
+        self?.stopWatchingEnd()
         return
       }
+      guard !adjusting else { return }
+      defer { previousOffset = list.contentOffset.y }
       guard list.contentSize.height != height, !self.hasActiveTouch(list),
         !list.isScrollAnimating, !list.hasUncommittedUpdates,
-        list.bounds.width > 0, list.bounds.height > 0, list.contentSize.height > 0
+        list.bounds.width > 0, list.bounds.height > 0, list.contentSize.height.isFinite, list.contentSize.height > 0
       else { return }
-      let previous = height
+      let increase = list.contentSize.height - height
       height = list.contentSize.height
-      guard height > previous, self.remainingToBottom(list) > Self.settleTolerance else { return }
-      self.scrollCollectionToBottom(list, animated: false)
+      guard increase > 0 else { return }
+      // Self-sizing can also move the viewport up in the same layout pass.
+      let growth = increase + max(0, previousOffset - list.contentOffset.y)
+      let gap = CGFloat(self.remainingToBottom(list))
+      // UIKit may already have compensated some or all of the growth. Never close
+      // a gap that was there before the resize.
+      guard gap > Self.settleTolerance, gap <= growth + Self.settleTolerance else { return }
+      adjusting = true
+      defer { adjusting = false }
+      list.contentOffset.y += min(growth, gap)
     }
+    endSize = list.observe(\.contentSize, options: [.new]) { _, _ in
+      MainActor.assumeIsolated { correctGrowth() }
+    }
+    // A batch still in progress at notification time must wait for a safe update.
+    let updates = UIUpdateLink(view: list) { _, _ in correctGrowth() }
     endUpdates = updates
     updates.isEnabled = true
   }
@@ -254,8 +279,7 @@ final class ThreadListScroller {
   /// Cancels any pending scroll request, such as when the user begins dragging, the screen leaves
   /// the window, or the displayed session changes.
   func cancel() {
-    endUpdates?.isEnabled = false
-    endUpdates = nil
+    stopWatchingEnd()
     sent = nil
     requestGeneration &+= 1
     pendingRequest = nil

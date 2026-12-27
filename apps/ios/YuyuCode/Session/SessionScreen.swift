@@ -76,7 +76,7 @@ private final class ScrollTracking {
   func watchEndGrowth(_ scroller: ThreadListScroller) {
     let visit = self.visit
     scroller.watchEndGrowth { [weak self] in
-      guard let self, self.visit == visit, !self.hurried else { return false }
+      guard let self, self.visit == visit, !self.hurried, self.motion != .earlier else { return false }
       return self.following || self.motion == .reachedEnd
     }
   }
@@ -868,6 +868,7 @@ struct SessionScreen: View {
           } else {
             // The final run row can resize after the last output event.
             landAtEnd()
+            trimAbove()
           }
         }
       )
@@ -1533,14 +1534,15 @@ struct SessionScreen: View {
     }
   }
 
-  /// Takes the items far above out of the list again once the user is back at the end.
+  /// Removing a page while the reply streams can leave its cell at the old height
+  /// for several edits, drawing new lines over the run status. Check again at run end.
   private func trimAbove() {
     let visit = scrollState.visit
     Task {
       try? await Task.sleep(for: .seconds(1))
       let start = model.rowCount - 2 * Self.firstDrawn
       guard scrollState.visit == visit, scrollState.following, scrollState.phase == .idle, scrollState.underBar,
-        !scrollState.reaching,
+        !scrollState.reaching, model.session?.isActivelyRunning == false,
         !model.finding, !outlineOpen, !outlineHeld, start - drawnStart(model.rowCount) > Self.firstDrawn
       else { return }
       draw(from: start)

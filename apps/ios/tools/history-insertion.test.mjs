@@ -40,7 +40,9 @@ struct Field { var stringValue: String? }
 struct Page { var entries: [[String: Field]] = [] }
 
 final class Model {
-  var session: Int? = 1, older: Int? = 1440, cachedAt: Int?
+  struct Session { var isActivelyRunning = true }
+  var session: Session? = Session(), older: Int? = 1440, cachedAt: Int?
+  var finding = false
   var rowCount = 20
   var thread: Int? = 1
   var items: [ConversationItem] {
@@ -179,7 +181,12 @@ enum ThreadListScrollPlan {
 ${between(read('../Packages/YuyuKit/Sources/YuyuKit/ThreadListScrollPlan'), '  public static func leadingRowCount', '  /// Validates a scroll target')}
 }
 typealias UICollectionView = ThreadListScroller
-// Fire the list's passive update callback after a size change, before SwiftUI reports geometry.
+// A size notification is synchronous. The next passive update can come after display.
+final class NSKeyValueObservation {
+  enum Option { case new }
+  var active = true
+  func invalidate() { active = false }
+}
 final class UIUpdateLink {
   var isEnabled = false
   init(view: UICollectionView, actionHandler: @escaping (UIUpdateLink, Void) -> Void) {
@@ -224,7 +231,18 @@ ${scroller.match(/^  private static let (maxRetries|retryInterval|settleToleranc
   var fitsViewport = false, isScrollAnimating = false
   var collectionView: UICollectionView? { self }
   var contentOffset = CGPoint.zero
-  var contentSize = CGSize(width: 400, height: 9716)
+  var contentSize = CGSize(width: 400, height: 9716) {
+    didSet { resized?() }
+  }
+  private var resized: (() -> Void)?
+  func observe(_ key: KeyPath<UICollectionView, CGSize>, options: [NSKeyValueObservation.Option],
+               changeHandler: @escaping (UICollectionView, Void) -> Void) -> NSKeyValueObservation {
+    let observation = NSKeyValueObservation()
+    resized = { [weak self, weak observation] in
+      if let self, observation?.active == true { changeHandler(self, ()) }
+    }
+    return observation
+  }
   var adjustedContentInset = (top: CGFloat.zero, bottom: CGFloat.zero)
   var bounds = CGRect(x: 0, y: 0, width: 400, height: 800)
   typealias CFTimeInterval = Double
@@ -255,6 +273,7 @@ ${between(read('../Packages/YuyuKit/Sources/YuyuKit/ThreadOutlineTracker'), 'pub
 private final class Replay {
   let model = Model(), listScroller = ThreadListScroller(), scrollState = ScrollTracking()
   var hiddenAbove: Int?, windowGeneration = 0, follows = 0
+  var outlineOpen = false, outlineHeld = false
   func insertingAbove(_ action: () -> Void) { action() }
   func scrollToEnd(animated: Bool) { scrollToEnd(animated, false) }
   func scrollToEnd(_ animated: Bool, _ idle: Bool) {
@@ -272,11 +291,12 @@ ${method('Session/SessionScreen', 'bottomScrollTarget')}
   func stopped() {
     struct Session { var isActivelyRunning = false }
     let session = Session()
+    model.session?.isActivelyRunning = false
 ${between(screen, '        onSessionStatusChange: {\n', '        }\n      )').split('onSessionStatusChange: {')[1]}
   }
 ${method('Session/SessionScreen', 'draw')}
 ${between(screen, '  static let firstDrawn', '  /// When a message of the user')}
-${between(screen, '  private func reachUp()', '  /// Takes the items far above')}
+${between(screen, '  private func reachUp()', '  /// At the top, wait out')}
   var hasStepSentBack = false
 ${method('Session/SessionScreen', 'entryScrollTarget')}
 ${between(screen, '  private var waitingAtTop:', '  /// Whether the user')}
@@ -798,5 +818,126 @@ Replay().tablet()
     'phone true true true true 1 0.0',
     'tablet true true 17',
     'guards false true false false',
+  ])
+})
+
+// Layout time (ms), measured body heights, distance before the next update and
+// any upward offset adjustment made by the list in that same layout.
+// The status and end rows occupy 36 + 6 pt. No frame may borrow the next one's offset.
+const growth = [
+  ['phone coasting', 13158, 198, 283, 54.3],
+  ['tablet coasting', 14124, 276, 436.5, 144],
+  ['phone code', 14728, 582, 730, 148],
+  ['tablet code', 15650, 658.5, 788, 129.5],
+  ['phone prose', 17452, 1047.7, 1113.7, 66],
+  ['tablet prose', 17281, 839, 904, 65],
+  ['phone reflow', 18647, 699, 710, 27, 16],
+  ['phone placeholder', 16672, 0, 33, 33],
+  ['tablet placeholder', 16550, 0, 33, 33],
+  ['phone image', 17961, 33, 163, 130],
+  ['tablet image', 17886, 33, 163, 130],
+  ['phone decoded', 18037, 163, 352.3, 0],
+  ['tablet decoded', 17967, 163, 352, 0],
+]
+
+// Static timing checks can run without the Swift toolchain. The replay below runs the
+// actual callbacks with the same samples, including a display before the next update.
+test('frame contract: measured growth needs a synchronous offset correction', () => {
+  const watch = method('Session/ThreadListScroller', 'watchEndGrowth')
+  const observer = watch.match(/list\.observe\(\\\.contentSize[^\n]+\n([\s\S]*?)^    }/m)?.[1]
+  const synchronous = observer?.includes('correctGrowth()') && !/async|Task|await/.test(observer)
+  const misses = []
+  for (const [label, ms, before, after, gap, shift = 0] of growth) {
+    const delta = after - before + (watch.includes('previousOffset - list.contentOffset.y') ? shift : 0)
+    const remaining = gap - (synchronous && gap <= delta + 2 ? Math.min(delta, gap) : 0)
+    const over = remaining - 42
+    if (over > 6 || remaining >= 6) misses.push([label, ms, over, remaining])
+  }
+  assert.deepEqual(misses, [], 'body overflow or missing sentinel before the next update')
+  assert.match(watch, /contentOffset\.y \+= min\(growth, gap\)/)
+})
+
+test('frame contract: keep the live row in place until output stops', () => {
+  const trim = method('Session/SessionScreen', 'trimAbove')
+  // At 14183 / 15171 ms the list dropped from 130 rows to 43. The body stayed at
+  // 582 / 658.5 pt for another 11 / 9 edits, painting over the following status.
+  const delayed = between(trim, 'Task.sleep', 'draw(from:')
+  assert.match(delayed, /model\.session\?\.isActivelyRunning == false/)
+  const screen = read('Session/SessionScreen')
+  assert.match(between(screen, '        onSessionStatusChange: {', '        }\n      )'), /landAtEnd\(\)\s+trimAbove\(\)/)
+})
+
+test('a manual return keeps every measured resize visible before the next update', () => {
+  const results = replay(`
+extension Replay {
+  func resize(_ before: Double, _ after: Double, _ gap: Double, _ coasting: Bool) {
+    let list = listScroller, state = scrollState
+    state.follow(false)
+    state.panned(-315, began: true)
+    list.visible = true
+    list.distance = nil
+    list.contentOffset.y = list.gap
+    if coasting {
+      state.phase = .decelerating
+      list.isDragging = true
+      list.isDecelerating = true
+      move(to: 38, top: 8878)
+      move(to: 0, top: 8916)
+    } else {
+      finishedScrolling()
+    }
+    list.update()
+    list.contentOffset.y += after - before - gap
+    list.contentSize.height += after - before
+    print("display", abs(list.gap) < 0.1, list.gap - 42 <= 6)
+    list.update()
+    print("next", abs(list.gap) < 0.1)
+  }
+
+  func reading(pan: Bool) {
+    let list = listScroller
+    list.distance = nil
+    list.contentOffset.y = list.gap
+    scrollState.watchEndGrowth(list)
+    list.contentOffset.y -= 80
+    if pan {
+      // A new upward reading gesture in this layout, before SwiftUI reports its phase.
+      scrollState.panned(80, began: true)
+    } else {
+      // The gap existed a frame before the resize.
+      list.update()
+    }
+    let reading = list.contentOffset.y
+    list.contentSize.height += 130
+    list.update()
+    print("reading", list.contentOffset.y == reading)
+  }
+
+  func trim() async {
+    scrollState.underBar = true
+    model.rowCount = 127
+    hiddenAbove = 0
+    trimAbove()
+    await Clock.tick()
+    await Clock.tick(1000)
+    print("live", drawnStart(model.rowCount))
+    stopped()
+    await Clock.tick()
+    await Clock.tick(1000)
+    print("stopped", drawnStart(model.rowCount))
+  }
+}
+${growth.map(([name, , before, after, gap]) =>
+    `Replay().resize(${before}, ${after}, ${gap}, ${name.includes('coasting')})`).join('\n')}
+Replay().reading(pan: false)
+Replay().reading(pan: true)
+await Replay().trim()
+`)
+  assert.deepEqual(results, [
+    ...growth.flatMap(() => ['display true true', 'next true']),
+    'reading true',
+    'reading true',
+    'live 0',
+    'stopped 87',
   ])
 })
