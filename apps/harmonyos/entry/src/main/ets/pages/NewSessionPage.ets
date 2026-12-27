@@ -286,13 +286,24 @@ export struct NewSessionPage {
       return;
     }
     const route = this.currentRoleDraft();
-    const saved = route?.options;
+    let saved = route?.options;
     if (route?.trial) {
       this.prompt = route.trial.text;
     } else {
       this.ownerDraftId = this.store.newSessionDraftId;
       this.ownerRevision = this.store.newDraftRevision;
       this.prompt = this.store.newSessionText(this.tilesChanged);
+      // Resolve a fresh route before applying another computer's project or workflow.
+      const target = saved?.hostId ?? route?.selected?.hostId ?? (this.initialHostId || this.store.selectedHostId);
+      const upload = target && this.ownerDraftId ? this.store.blockingNewDraftUpload(target) : undefined;
+      if (upload) {
+        saved = upload;
+        if (route) {
+          route.options = upload;
+          route.selected = undefined;
+          route.needsProject = false;
+        }
+      }
     }
     if (saved) {
       this.noProject = saved.noProject === true;
@@ -687,6 +698,7 @@ export struct NewSessionPage {
     }
     const previousHost = this.hostId;
     const restored = !!this.ownerDraftId && this.store.selectNewDraftHost(id, userInitiated, !previousHost);
+    if (restored === undefined) return;
     if (restored) this.prompt = this.store.draftText(this.draftId());
     const isRealSwitch = !restored && userInitiated && previousHost.length > 0 && previousHost !== id;
     const prevProjectPath = this.noProject ? null : (this.project()?.path ?? this.projectPath);

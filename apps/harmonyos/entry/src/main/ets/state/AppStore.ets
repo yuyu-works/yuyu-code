@@ -9657,7 +9657,22 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.showToast(this.shareCopy().draftOnOtherComputer.replace('{host}', names.join(', ')));
   }
 
-  selectNewDraftHost(hostId: string, userInitiated: boolean, opening: boolean): boolean {
+  /** Keep the current target until the upload has a record that can move with its draft. */
+  blockingNewDraftUpload(hostId: string): DraftOptions | undefined {
+    const key = this.newSessionDraftId;
+    const box = this.attachmentDrafts.get(key);
+    if (!box || box.hostId === hostId) return undefined;
+    const uploading = box.items.some((tile: DraftTile): boolean =>
+      tile.record === undefined && tile.error === undefined);
+    if (!uploading) return undefined;
+    this.showToast(this.shareCopy().draftUploading);
+    const options = this.loadDraft(key).options;
+    return options?.hostId === box.hostId ? options : { hostId: box.hostId };
+  }
+
+  /** Undefined means the switch was blocked, false means it needed no draft restoration. */
+  selectNewDraftHost(hostId: string, userInitiated: boolean, opening: boolean): boolean | undefined {
+    if (this.blockingNewDraftUpload(hostId)) return undefined;
     const key = this.newSessionDraftId;
     const restored = this.drafts.selectHost(key, hostId, userInitiated);
     if (opening) this.noteOtherDrafts(this.loadDraft(key));

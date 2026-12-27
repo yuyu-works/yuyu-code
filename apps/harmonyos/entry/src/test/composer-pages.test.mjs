@@ -674,6 +674,73 @@ for (const exit of ['leaving a blank draft', 'sending successfully', 'removing t
   });
 }
 
+for (const entry of ['switching computers', 'opening another computer', 'selecting another computer on Home']) {
+  test('new drafts keep a pending photo when ' + entry, async () => {
+    const { store, show, openSecond, openFromHome, key, disk, projects } = twoComputers();
+    projects.reverse(); // The original project is not the default on reopen.
+    const first = await show();
+    const text = entry === 'switching computers' ? 'Keep this photo' : '';
+    first.editPrompt(text);
+    const notices = [];
+    const released = [];
+    const box = store.attachmentDrafts.get(key);
+    const photo = { id: 'photo-A', type: 'image', name: 'Image 1' };
+    const reply = Promise.withResolvers();
+    store.showToast = message => notices.push(message);
+    box.host.releaseLocalUri = uri => released.push(uri);
+    store.clients.get('h1').call = async request => {
+      if (request.method === 'attachments.add') return reply.promise;
+      if (request.method === 'attachments.held') return { heldAttachments: [photo.id] };
+      throw new Error(request.method);
+    };
+    const localUri = 'file:///camera.jpg';
+    const upload = box.add({ key: 'camera', name: photo.name, localUri },
+      async () => ({ bytes: new Uint8Array(1), mimeType: 'image/jpeg', thumb: null }));
+    await tick();
+    assert.deepEqual(box.records(), []);
+    let page = first;
+    if (entry === 'switching computers') {
+      await first.chooseHost('h2', true);
+    } else if (entry === 'opening another computer') {
+      page = await openSecond(first);
+    } else {
+      first.onBack();
+      first.aboutToDisappear();
+      page = await openFromHome('h2');
+    }
+    assert.deepEqual(released, []);
+    assert.equal(page.hostId, 'h1');
+    assert.equal(page.project()?.path, '/a');
+    assert.equal(page.prompt, text);
+    assert.equal(store.attachmentDrafts.get(key), box);
+    assert.match(notices[0], /upload/i);
+
+    page.hosts = page.hosts.map(host => ({ ...host, connection: 'offline' }));
+    page.hostsChanged();
+    assert.equal(page.hostOnline, false);
+    page.hosts = store.hosts;
+    page.hostsChanged();
+    await tick();
+    assert.equal(page.hostOnline, true);
+    assert.equal(notices.length, 1);
+    assert.deepEqual(released, []);
+    reply.resolve({ attachment: photo });
+    await upload;
+    store.flushDraft(key);
+    assert.equal(disk.get(key).attachmentHost, 'h1');
+    assert.deepEqual(disk.get(key).attachments, [photo]);
+    await page.chooseHost('h2', true);
+    assert.equal(page.hostId, 'h2');
+    assert.equal(page.prompt, '');
+    assert.deepEqual(page.tiles(), []);
+    assert.deepEqual(released, [localUri]);
+    await page.chooseHost('h1', true);
+    assert.equal(page.prompt, text);
+    assert.deepEqual(page.tiles().map(tile => tile.record), [photo]);
+    page.aboutToDisappear();
+  });
+}
+
 test('new drafts bind before the agents arrive and survive an immediate exit', async () => {
   const { store, show, disk, key } = twoComputers();
   const agents = Promise.withResolvers();
