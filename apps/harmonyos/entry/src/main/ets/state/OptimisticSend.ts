@@ -11,6 +11,8 @@ export interface SentMark {
   wasEmpty?: boolean;
   /** Queue items already present when Send now was pressed cannot be its target. */
   queueBefore?: string[];
+  /** Earlier copies that can acquire a new entry ID when they leave the queue. */
+  matchingQueueBefore?: string[];
   /** Unix timestamp in milliseconds when the send left this device. */
   at: number;
 }
@@ -238,6 +240,26 @@ export function isOwnEcho(entry: WireEntry, ownDeviceId: string): boolean {
   return entry.kind === 'user' && isOwnUserItem(entry, ownDeviceId);
 }
 
+export function recordQueueBefore(mark: SentMark, queue: WireEntry[], content: WireEntry[], ownDeviceId: string): void {
+  mark.queueBefore = [];
+  mark.matchingQueueBefore = [];
+  for (const item of queue) {
+    const id = asString(item.id);
+    mark.queueBefore.push(id);
+    if (isOwnUserItem(item, ownDeviceId) && sameContent(content, item.content as WireEntry[])) {
+      mark.matchingQueueBefore.push(id);
+    }
+  }
+}
+
+/** Only a fresh snapshot can rule out a prior copy. Live queue and entry patches can arrive separately. */
+export function couldBePriorEcho(mark?: SentMark, queue?: WireEntry[]): boolean {
+  // Older drafts recorded only the IDs, so any departed item could be the echo.
+  const prior = mark?.matchingQueueBefore ?? mark?.queueBefore;
+  return Array.isArray(prior) && prior.some((id: string): boolean =>
+    !queue?.some((item: WireEntry): boolean => item.id === id));
+}
+
 /**
  * Checks whether a message sent at `mark` with `content` has arrived in the host's thread or queue.
  * Matched entry/queue IDs are added to `taken` so duplicate messages each match their own copy.
@@ -256,9 +278,10 @@ export interface DeliveryMatch {
   status: SentDelivery;
   queuedItemId?: string;
   ambiguous?: boolean;
+  priorEcho?: boolean;
 }
 
-/** A thread entry confirms the body, but an identical queued copy may still need Send now. */
+/** Check the thread and queue together before deciding whether Send now still needs an action. */
 export function locateSentDelivery(
   mark: SentMark,
   content: WireEntry[],
@@ -308,15 +331,17 @@ export function locateSentDelivery(
     if (!isOwnUserItem(item, ownDeviceId)) continue;
     if (typeof item.at !== 'number' || item.at < earliest) continue;
     if (!sameContent(content, item.content as WireEntry[])) continue;
-    if (inThread) {
+    if (inThread && !taken.has(id) && queuedDelivery(item).queuedItemId) {
       // An earlier copy may have left the queue during the disconnect. Leave this one for the user.
-      if (!taken.has(id) && queuedDelivery(item).queuedItemId) return { status: 'arrived', ambiguous: true };
-      continue;
+      return { status: 'arrived', ambiguous: true };
     }
     copies++;
     if (!matched && !taken.has(id)) matched = item;
   }
-  if (inThread) return { status: 'arrived' };
+  if (inThread) {
+    if (!matched && couldBePriorEcho(mark, queue)) return { status: 'unknown', priorEcho: true };
+    return { status: 'arrived' };
+  }
   if (matched) {
     taken.add(asString(matched.id));
     if (copies !== 1 || !ownDeviceId) return { status: 'arrived', ambiguous: true };

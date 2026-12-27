@@ -2,7 +2,7 @@ import type { AttachmentRecord, ContentRefItem } from '../../../../../yuyu_kit/s
 import type { HeldMessage, RawSessionThreadState, SessionDraft, SessionSwitchPick } from './DraftTypes';
 import { handoverMessageOf } from './DraftTypes';
 import { HostCallError } from './HostSessions';
-import { createSentMark, locateSentDelivery, messageContent } from './OptimisticSend';
+import { couldBePriorEcho, createSentMark, locateSentDelivery, messageContent, recordQueueBefore } from './OptimisticSend';
 import type { OptimisticReceipt } from './OptimisticSend';
 import { afterFailure, cannotCheck, mayHaveArrived } from './PendingSend';
 import type { PendingSend } from './PendingSend';
@@ -436,7 +436,7 @@ export class SessionSendCoordinator {
         }
         // Receipts can expire or be evicted. A missing one still needs a fresh snapshot.
         const age = next.sent === undefined ? -1 : this.adapter.now() - next.sent.at;
-        const review = next.send?.needsReview === true || (next.send?.unsure === true &&
+        let review = next.send?.needsReview === true || (next.send?.unsure === true &&
           !(status === 'missing' && age >= 0 && age < AUTO_RETRY_MS));
         if (next.sent !== undefined && !needsQueueId) {
           if (this.pendingResync.has(sessionId)) break;
@@ -450,11 +450,15 @@ export class SessionSendCoordinator {
               if (!ok) break;
               continue;
             }
-            if (next.sendNow && (delivery.ambiguous || delivery.status !== 'arrived')) this.adapter.onStillQueued?.();
+            if (next.sendNow && !delivery.priorEcho && (delivery.ambiguous || delivery.status !== 'arrived')) {
+              this.adapter.onStillQueued?.();
+            }
             this.markArrived(sessionId, [next.id], next.switchTo !== undefined, true);
             await this.adapter.persistDraft(sessionId);
             continue;
           }
+          // A departed copy can explain the entire snapshot even when the receipt is missing.
+          if (delivery.priorEcho && next.send?.unsure) review = true;
           if (status !== 'missing' && !review && delivery.status === 'unknown') {
             const latest = this.adapter.loadDraft(sessionId);
             this.adapter.updateDraft(sessionId, {
@@ -524,9 +528,9 @@ export class SessionSendCoordinator {
     const draft = this.adapter.loadDraft(sessionId);
     if (settledBubbleIds.length > 0 && draft.held.length > 0) {
       const settledSet = new Set(settledBubbleIds);
-      const matched = draft.held.filter(
-        (item: HeldMessage): boolean => item.bubbleId !== undefined && settledSet.has(item.bubbleId),
-      );
+      // A live echo can replace the bubble before the queue patch or the request's reply arrives.
+      const matched = draft.held.filter((item: HeldMessage): boolean =>
+        item.bubbleId !== undefined && settledSet.has(item.bubbleId) && !couldBePriorEcho(item.sent));
       if (matched.length > 0) {
         this.markArrived(
           sessionId,
@@ -607,9 +611,6 @@ export class SessionSendCoordinator {
     const now = this.adapter.now();
     // Retrying the same request must not renew its retry window or lose its original anchor.
     const mark = (item.send?.unsure || queuedItemId) && item.sent !== undefined ? item.sent : createSentMark(raw?.entries, now);
-    if (item.sendNow && raw && mark !== item.sent) {
-      mark.queueBefore = raw.queue.map(entry => String(entry.id));
-    }
     const hasOtherSending = currentDraft.held.some(
       (entry: HeldMessage): boolean => entry.id !== item.id && entry.sending === true,
     );
@@ -619,6 +620,9 @@ export class SessionSendCoordinator {
     const bubbleId = showBubble ? `optimistic:${item.id}` : undefined;
     const attachments = item.attachments ?? [];
     const refs = item.refs ?? [];
+    if (steered && raw && raw.queue.length > 0 && mark !== item.sent) {
+      recordQueueBefore(mark, raw.queue, messageContent(item.text, attachments, refs), this.adapter.ownDeviceId(sessionId));
+    }
 
     if (bubbleId !== undefined) {
       const receipt: OptimisticReceipt = { echoed: false };
@@ -734,7 +738,7 @@ export class SessionSendCoordinator {
       const stillHeld = this.adapter.loadDraft(sessionId).held.some(
         (entry: HeldMessage): boolean => entry.id === item.id,
       );
-      if (receipt?.echoed === true || !stillHeld) {
+      if (!stillHeld || (receipt?.echoed === true && !couldBePriorEcho(mark))) {
         onReleaseAttachments?.();
         if (stillHeld) this.markArrived(sessionId, [item.id], item.switchTo !== undefined, false);
         return true;
