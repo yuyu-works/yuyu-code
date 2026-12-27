@@ -1730,29 +1730,38 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     await service.dispose()
   })
 
-  it('bridges a mock Tier 3 plugin over a real 0600 PluginStreamBus socket to DataLaneRouter with raw 24-byte video packets (zero base64)', async () => {
+  async function socketHost() {
     const socketDir = await makeTempDir()
     let socketPathFromHandshake = ''
     let pluginSocket: net.Socket | null = null
-    let pluginVideoStreamId = 0
+    const controls = new Map<string, number>()
+    const videos = new Map<string, number>()
+    const keys: [number, string, string][] = []
+    const send = (
+      type: PluginStreamFrameType,
+      streamId: number,
+      payload: Uint8Array = new Uint8Array(),
+    ) => pluginSocket!.write(encodeBusFrame({ type, streamId, payload }))
 
-    const rawVideoPacket = encodeRemoteDesktopVideoFrame({
-      kind: 'key',
-      displayIndex: 0,
-      cursorIncluded: false,
-      hardwareEncoded: true,
-      seq: 7,
-      timestampUs: 99_999,
-      width: 1920,
-      height: 1080,
-      payload: new Uint8Array([0, 0, 0, 4, 0x65, 0x88, 0x80, 0x01]),
-    })
+    const videoPacket = (seq: number) =>
+      encodeRemoteDesktopVideoFrame({
+        kind: 'key',
+        displayIndex: 0,
+        cursorIncluded: false,
+        hardwareEncoded: true,
+        seq,
+        timestampUs: 99_999,
+        width: 1920,
+        height: 1080,
+        payload: new Uint8Array([0, 0, 0, 4, 0x65, 0x88, 0x80, 0x01]),
+      })
 
     // Mock native plugin process speaking real stdio JSON + real PluginStreamBus v1 socket frames.
     const spawnProcess = async (): Promise<ManagedNativeProcess> => {
       const stdoutListeners: ((chunk: Uint8Array) => void)[] = []
       const exitListeners: ((code: number | null, signal: string | null) => void)[] = []
       const busDecoder = new PluginStreamFrameDecoder()
+      const decoders = new Map<number, RemoteDesktopControlDecoder>()
 
       const emitStdout = (obj: unknown): void => {
         const bytes = Buffer.from(`${JSON.stringify(obj)}\n`, 'utf8')
@@ -1796,8 +1805,26 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
                       payload: encodeAckPayload({ ok: true, initWindow: 262_144 }),
                     }),
                   )
+                  const viewerId = String(open?.meta?.viewerId)
                   if (open?.channel === REMOTE_DESKTOP_VIDEO_CHANNEL) {
-                    pluginVideoStreamId = frame.streamId
+                    videos.set(viewerId, frame.streamId)
+                  } else if (open?.channel === REMOTE_DESKTOP_CONTROL_CHANNEL) {
+                    controls.set(viewerId, frame.streamId)
+                    decoders.set(frame.streamId, new RemoteDesktopControlDecoder())
+                  }
+                } else if (frame.type === PluginStreamFrameType.DATA) {
+                  const result = decoders.get(frame.streamId)?.push(frame.payload)
+                  for (const raw of result?.ok ? result.messages : []) {
+                    const msg = raw as RemoteDesktopHostToPluginControl
+                    if (msg.type === 'input' && msg.event.kind === 'key') {
+                      keys.push([frame.streamId, msg.event.code, msg.event.action])
+                    }
+                  }
+                } else if (frame.type === PluginStreamFrameType.END) {
+                  for (const [viewerId, control] of controls) {
+                    if (control === frame.streamId) {
+                      send(PluginStreamFrameType.END, videos.get(viewerId)!)
+                    }
                   }
                 }
               }
@@ -1832,18 +1859,114 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       bridge: realBridge,
     })
 
+    onTestFinished(async () => {
+      await service.dispose()
+      await realBridge.dispose()
+    })
+    const open = async (deviceId: string) => {
+      const port = createMemoryPortPair()
+      service.connectRemotePort(
+        { deviceId, deviceName: 'Desktop Client', via: 'direct' },
+        port.host,
+      )
+      const { viewerId } = (await port.rpc('remoteDesktop.open', { mode: 'control' })) as {
+        viewerId: string
+      }
+      return {
+        ...port,
+        viewerId,
+        control: controls.get(viewerId)!,
+        video: videos.get(viewerId)!,
+        socketPathFromHandshake,
+      }
+    }
+    return { service, open, send, videoPacket, keys }
+  }
+
+  it.each(['video', 'control'] as const)(
+    'drops only the timed-out controller when the helper ends %s first',
+    async (first) => {
+      const { service, open, send, videoPacket } = await socketHost()
+      const a = await open('1'.repeat(32))
+      const b = await open('2'.repeat(32))
+      expect(service.getStatus()).toMatchObject({
+        viewerCount: 2,
+        activeController: { viewerId: a.viewerId },
+      })
+
+      const frames = () => b.clientEvents.filter((e) => e.type === 'remoteDesktop.frame')
+      // A control timeout ends both streams. One END can wait behind an unfinished write.
+      send(PluginStreamFrameType.END, a[first])
+      send(PluginStreamFrameType.DATA, b.video, videoPacket(1))
+      await vi.waitFor(() => expect(frames()).toHaveLength(1))
+      expect(service.getStatus()).toMatchObject({ viewerCount: 1, activeController: null })
+
+      await expect(
+        b.rpc('remoteDesktop.setMode', { viewerId: b.viewerId, mode: 'control' }),
+      ).resolves.toMatchObject({ mode: 'control' })
+      send(PluginStreamFrameType.END, first === 'video' ? a.control : a.video)
+      await expect(
+        a.rpc('remoteDesktop.releaseAll', { viewerId: a.viewerId }),
+      ).rejects.toMatchObject({ code: 'not_found' })
+      send(PluginStreamFrameType.DATA, b.video, videoPacket(2))
+      await vi.waitFor(() => expect(frames()).toHaveLength(2))
+      expect(a.clientEvents.filter((e) => e.type === 'remoteDesktop.closed')).toEqual([
+        { type: 'remoteDesktop.closed', viewerId: a.viewerId, reason: 'plugin_stopped' },
+      ])
+      a.client.close()
+      expect(service.getStatus()).toMatchObject({
+        viewerCount: 1,
+        activeController: { viewerId: b.viewerId },
+      })
+    },
+  )
+
+  it.each(['END', 'CANCEL'] as const)(
+    'keeps the new key held on a late %s after takeover',
+    async (signal) => {
+      const { service, open, send, keys, videoPacket } = await socketHost()
+      const a = await open('1'.repeat(32))
+      const b = await open('2'.repeat(32))
+      const event = { kind: 'key', code: 'ShiftLeft', action: 'down', modifiers: ['shift'] }
+      await a.rpc('remoteDesktop.input', { viewerId: a.viewerId, event })
+      await b.rpc('remoteDesktop.takeOver', { viewerId: b.viewerId })
+      await b.rpc('remoteDesktop.input', { viewerId: b.viewerId, event })
+      await vi.waitFor(() =>
+        expect(keys).toEqual([
+          [a.control, 'ShiftLeft', 'down'],
+          [a.control, 'ShiftLeft', 'up'],
+          [b.control, 'ShiftLeft', 'down'],
+        ]),
+      )
+
+      send(PluginStreamFrameType[signal], a.control)
+      send(PluginStreamFrameType[signal], a.video)
+      send(PluginStreamFrameType.DATA, b.video, videoPacket(1))
+      await vi.waitFor(() =>
+        expect(b.clientEvents.some((e) => e.type === 'remoteDesktop.frame')).toBe(true),
+      )
+      expect(service.getStatus()).toMatchObject({
+        viewerCount: 1,
+        activeController: { viewerId: b.viewerId },
+      })
+      expect(keys).toHaveLength(3)
+      await b.rpc('remoteDesktop.close', { viewerId: b.viewerId })
+      expect(keys.slice(3)).toEqual([[b.control, 'ShiftLeft', 'up']])
+    },
+  )
+
+  it('bridges a mock Tier 3 plugin over a real 0600 PluginStreamBus socket to DataLaneRouter with raw 24-byte video packets (zero base64)', async () => {
+    const { service, open, send, videoPacket } = await socketHost()
+    const rawVideoPacket = videoPacket(7)
     const router = new DataLaneRouter()
     const offLane = service.registerDataLane(router)
 
-    const p = createMemoryPortPair()
     const deviceId = '55555555555555555555555555555555'
-    service.connectRemotePort({ deviceId, deviceName: 'Desktop Client', via: 'direct' }, p.host)
-
-    const opened = (await p.rpc('remoteDesktop.open', { mode: 'control' })) as { viewerId: string }
+    const p = await open(deviceId)
 
     // Verify the local Unix Domain Socket has strict 0600 permissions.
     if (process.platform !== 'win32') {
-      const sockStat = await stat(socketPathFromHandshake)
+      const sockStat = await stat(p.socketPathFromHandshake)
       expect(sockStat.mode & 0o777).toBe(0o600)
     }
 
@@ -1873,7 +1996,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       via: 'direct',
       target,
       initWindow: 1_048_576,
-      meta: { viewerId: opened.viewerId },
+      meta: { viewerId: p.viewerId },
       accept: () => {
         accepted = true
         const sinkStream: MuxStream = {
@@ -1904,18 +2027,12 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     })
 
     expect(accepted).toBe(true)
-    expect(pluginVideoStreamId).toBeGreaterThan(0)
+    expect(p.video).toBeGreaterThan(0)
     expect(router.hasPlugin(REMOTE_DESKTOP_ID, REMOTE_DESKTOP_CONTROL_CHANNEL)).toBe(true)
     expect(router.hasPlugin(REMOTE_DESKTOP_ID, REMOTE_DESKTOP_VIDEO_CHANNEL)).toBe(true)
 
     // Mock plugin writes a raw 24-byte-header video frame into the local Stream Bus socket.
-    pluginSocket!.write(
-      encodeBusFrame({
-        type: PluginStreamFrameType.DATA,
-        streamId: pluginVideoStreamId,
-        payload: rawVideoPacket,
-      }),
-    )
+    send(PluginStreamFrameType.DATA, p.video, rawVideoPacket)
 
     // Wait briefly for socket -> PluginStreamBus -> RemoteDesktopHostService -> DataLane MuxStream.
     const deadline = Date.now() + 10_000
@@ -1931,8 +2048,6 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     expect(p.clientEvents.filter((e) => e.type === 'remoteDesktop.frame')).toHaveLength(0)
 
     offLane()
-    await service.dispose()
-    await realBridge.dispose()
   })
 
   it.each([

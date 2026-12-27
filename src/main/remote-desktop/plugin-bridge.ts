@@ -594,6 +594,13 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       void controlStream.cancel(error).catch(() => {})
       notifyClose(error)
     })
+    // A helper timeout ends both streams, but each END only half-closes its stream.
+    // Either can arrive first. During a local close, video END acknowledges the key releases below.
+    for (const stream of [controlStream, videoStream]) {
+      stream.onEnd(() => {
+        if (!leaving) void stream.cancel().catch(() => {})
+      })
+    }
 
     return {
       cancelPendingInput: () => macInput?.cancelPendingInput(),
