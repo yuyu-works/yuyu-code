@@ -538,27 +538,20 @@ export function startedSteps(task: TaskSummary): StepRow[] {
   return buildWorkflowStepRows(task)
 }
 
-/** A task and its steps share the expansion state. */
-export function taskShown(
-  main: { kind: string; taskId?: string; sessionId?: string },
-  taskId: string,
-  byId: Record<string, SessionSummary>,
-): boolean {
-  if (main.kind === 'task') return main.taskId === taskId
-  if (main.kind !== 'session' || !main.sessionId) return false
-  return byId[main.sessionId]?.task?.taskId === taskId
-}
-
-/** Whether a task's row shows its steps: as the user left it, else while it is in front. */
+/** Whether a task's row shows its steps: as the user left it, else while the session of one is in front. */
 export function taskExpanded(
   view: {
-    main: { kind: string; taskId?: string; sessionId?: string }
+    main: { kind: string; sessionId?: string }
     expandedParents: Record<string, boolean>
   },
   taskId: string,
   byId: Record<string, SessionSummary>,
 ): boolean {
-  return view.expandedParents[taskId] ?? taskShown(view.main, taskId, byId)
+  const { kind, sessionId } = view.main
+  return (
+    view.expandedParents[taskId] ??
+    (kind === 'session' && !!sessionId && byId[sessionId]?.task?.taskId === taskId)
+  )
 }
 
 /**

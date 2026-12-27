@@ -168,4 +168,12 @@ describe('workflow returns', () => {
     expect(workflowInHistory({ ...done, from: null }, source)).toBe(false)
     expect(workflowInHistory({ ...done, from: undefined, endedAt: undefined }, source)).toBe(false)
   })
+  it('keeps a result that went back in the record when the conversation is archived later', () => {
+    expect(workflowInHistory(done, { ...source, archivedAt: 1600 })).toBe(true)
+    expect(taskFrom({ done }, source.id, 1600)).toBeUndefined()
+    // It ended with the conversation in the archive, so the two still belong together.
+    expect(taskFrom({ done }, source.id, 1)).toBe(done)
+    expect(taskFrom({ done, run }, source.id, 1)).toBe(run)
+    expect(taskFrom({ done }, source.id)).toBeUndefined()
+  })
 })

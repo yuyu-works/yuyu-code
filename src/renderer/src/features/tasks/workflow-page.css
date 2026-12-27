@@ -1,0 +1,388 @@
+/* A workflow's own page, laid out as one routine's is: what it does on the left, what it made and
+   where it came from on the right. Sizes follow the interface's, colors are the thread's. */
+
+.k-wfp {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  container: workflow / inline-size;
+  font-size: var(--text-control);
+  line-height: var(--text-control--line-height);
+  color: var(--thread-ink);
+}
+.k-wfp__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.k-wfp__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) calc(300px * var(--ui-scale));
+  column-gap: 44px;
+  align-items: start;
+  width: min(calc(1020px * var(--ui-scale)), 100% - 72px);
+  margin: 0 auto;
+  padding: 44px 0 32px;
+}
+.k-wfp__grid > .k-wfn {
+  grid-column: 1 / -1;
+  margin-bottom: 28px;
+}
+.k-wfp__grid > .k-wfn + .k-wfn {
+  margin-top: -18px;
+}
+
+/* What it left on disk, and what to do about it. */
+.k-wfp__kept {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  grid-column: 1 / -1;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 28px;
+  padding: 11px 14px 13px;
+  border-radius: calc(var(--radius) * 7 / 3);
+  background: var(--thread-card);
+  box-shadow: var(--thread-card-shadow);
+}
+.k-wfp__flow > .k-wfp__kept {
+  margin: 16px 0 0;
+}
+.k-wfp__kept > h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: var(--weight-medium);
+}
+.k-wfp__kept > ul {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  max-height: calc(192px * var(--ui-scale));
+  overflow-y: auto;
+}
+
+/* What it is and how it stands. */
+.k-wfp__head {
+  display: flex;
+  gap: 14px;
+  min-width: 0;
+  margin-bottom: 26px;
+}
+.k-wfp__head > div {
+  min-width: 0;
+}
+.k-wfp__tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(44px * var(--ui-scale));
+  height: calc(44px * var(--ui-scale));
+  border-radius: var(--radius-card);
+  background: var(--bg-subtle);
+}
+.k-wfp__tile [data-slot='step-ring'] > * {
+  stroke-width: 1.7;
+}
+.k-wfp__head h1 {
+  font-size: var(--text-title);
+  font-weight: var(--weight-semibold);
+  line-height: calc(28px * var(--ui-scale));
+  overflow-wrap: anywhere;
+}
+.k-wfp__head p {
+  margin-top: 4px;
+  line-height: calc(20px * var(--ui-scale));
+  font-variant-numeric: tabular-nums;
+  text-wrap: pretty;
+  color: var(--thread-quiet);
+}
+.k-wfp__link {
+  display: inline;
+  color: var(--control-on);
+  text-align: inherit;
+  cursor: pointer;
+}
+.k-wfp__link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.k-wfp__link:focus-visible {
+  border-radius: var(--radius-sm);
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.k-wfp__asked {
+  display: -webkit-box;
+  margin: -8px 0 22px calc(14px + 44px * var(--ui-scale));
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  line-clamp: 6;
+  line-height: calc(21px * var(--ui-scale));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--thread-text);
+}
+
+.k-wfp__card {
+  overflow: hidden;
+  border-radius: calc(var(--radius) * 7 / 3);
+  background: var(--thread-card);
+  box-shadow: var(--thread-card-shadow);
+}
+.k-wfp__card[data-list] {
+  padding: 6px 0;
+}
+
+/* A step: who does it, what it said or does now, and how long it took. */
+.k-wfs {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  width: 100%;
+  min-width: 0;
+  min-height: calc(70px * var(--ui-scale));
+  padding: 10px 18px 10px 15px;
+  text-align: left;
+}
+.k-wfs:not(:disabled) {
+  cursor: pointer;
+}
+.k-wfs ~ .k-wfs::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: calc(28px + 36px * var(--ui-scale));
+  border-top: var(--border-width) solid var(--thread-line);
+}
+.k-wfs[aria-pressed='true'] {
+  background: var(--bg-selected);
+}
+.k-wfs:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: calc(var(--border-width-focus) * -1);
+}
+.k-wfs__tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(36px * var(--ui-scale));
+  height: calc(36px * var(--ui-scale));
+  border-radius: calc(var(--radius) * 5 / 3);
+  color: var(--thread-quiet);
+  background: var(--bg-subtle);
+}
+.k-wfs__text {
+  flex: 1;
+  min-width: 0;
+}
+.k-wfs__text > b {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: calc(14px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  line-height: calc(20px * var(--ui-scale));
+}
+.k-wfs__text > b > *,
+.k-wfs__text > small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-wfs__text em {
+  flex: none;
+  max-width: 45%;
+  font-size: var(--text-small);
+  font-style: normal;
+  font-weight: 400;
+  color: var(--thread-muted);
+}
+.k-wfs__text > small {
+  display: block;
+  min-height: calc(19px * var(--ui-scale));
+  margin-top: 1px;
+  font-size: inherit;
+  line-height: calc(19px * var(--ui-scale));
+  color: var(--thread-quiet);
+}
+.k-wfs__end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  font-variant-numeric: tabular-nums;
+  color: var(--thread-muted);
+}
+.k-wfs[data-look='wait'] > .k-wfs__end {
+  color: var(--warning);
+}
+.k-wfs[data-look='stuck'] > .k-wfs__end {
+  color: var(--danger);
+}
+.k-wfs[data-look='ahead'] b > span {
+  color: var(--thread-quiet);
+}
+.k-wfs[data-look='ahead'] b {
+  font-weight: var(--weight-medium);
+}
+.k-wfs[data-look='ahead'] > .k-wfs__tile > * {
+  opacity: 0.45;
+  filter: grayscale(1);
+}
+
+/* What the user added for the steps, after them. */
+.k-wfp__note {
+  display: flex;
+  gap: 14px;
+  align-items: baseline;
+  margin: 14px 2px 0;
+  color: var(--thread-text);
+}
+.k-wfp__note > span {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.k-wfp__note > small {
+  flex: none;
+  font-size: var(--text-small);
+  color: var(--thread-muted);
+}
+
+/* What it made and where it came from. */
+.k-wfp__side {
+  min-width: 0;
+}
+.k-wfp__side > h3 {
+  display: flex;
+  gap: 6px;
+  margin: 5px 2px 10px;
+  font-size: calc(14px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  line-height: calc(20px * var(--ui-scale));
+}
+.k-wfp__side > .k-wfp__card + h3 {
+  margin-top: 26px;
+}
+.k-wfp__side em {
+  font-style: normal;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--thread-muted);
+}
+.k-wfp__none {
+  min-height: calc(34px * var(--ui-scale));
+  padding: 8px 14px;
+  color: var(--thread-muted);
+}
+.k-wfp__fact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: calc(34px * var(--ui-scale));
+  padding: 0 14px;
+}
+.k-wfp__fact > dt {
+  flex: none;
+  color: var(--thread-muted);
+}
+.k-wfp__fact > dd {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.k-wfp__fact > dd > em {
+  flex: none;
+}
+.k-wfp__fact code {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  text-overflow: ellipsis;
+}
+.k-wfp__fact .k-wfp__link {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin-right: -3px;
+}
+.k-wfp__fact .k-wfp__link > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A line for the step at work, under the steps it belongs to. */
+.k-wfp__foot {
+  flex: none;
+  width: min(calc(1020px * var(--ui-scale)), 100% - 72px);
+  margin: 0 auto;
+  padding: 0 calc(44px + 300px * var(--ui-scale)) 20px 0;
+}
+
+/* The flowchart takes the whole sheet, with one line over it. */
+.k-wfp__flow {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0 20px 14px;
+}
+.k-wfp__flow > .k-wfn {
+  flex: none;
+  margin-top: 16px;
+}
+.k-wfp__line {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: calc(39px * var(--ui-scale));
+  font-size: var(--text-small);
+  white-space: nowrap;
+  color: var(--thread-muted);
+}
+.k-wfp__line > * {
+  flex: none;
+}
+.k-wfp__line > svg {
+  margin-right: 2px;
+}
+.k-wfp__line > [title] {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-wfp[data-look='flow'] > .k-wfp__foot {
+  width: 100%;
+  padding: 0 20px 20px;
+}
+
+@container workflow (max-width: 860px) {
+  .k-wfp__grid {
+    grid-template-columns: minmax(0, 1fr);
+    width: min(calc(620px * var(--ui-scale)), 100% - 48px);
+    padding-top: 32px;
+  }
+  .k-wfp__side {
+    margin-top: 28px;
+  }
+  .k-wfp__foot {
+    width: min(calc(620px * var(--ui-scale)), 100% - 48px);
+    padding-right: 0;
+  }
+}

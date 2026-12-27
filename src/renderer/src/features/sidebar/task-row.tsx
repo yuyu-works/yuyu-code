@@ -72,7 +72,7 @@ import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
-import { startedSteps, type StepRow } from '@renderer/stores/tasks'
+import { startedSteps, taskExpanded, type StepRow } from '@renderer/stores/tasks'
 import { useTaskDragSource } from '@renderer/features/split/session-drag-model'
 import {
   SIDEBAR_SORT_LAYOUT_TRANSITION,
@@ -91,6 +91,7 @@ import { isReturning, rowVariants } from './row-exit'
 import { SessionCard } from './session-card'
 import { cacheGone, useGoneLabel, useSessionCache, type SessionCache } from './session-cache'
 import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
+import { StepAheadRow } from './step-ahead-row'
 import { DeleteSessionDialog, SessionMenuItems } from './session-menu'
 import { MenuWhat } from './sidebar-menu-parts'
 import { runSessionMenuAccelerator } from './session-menu-model'
@@ -126,9 +127,8 @@ const FRESH_MS = 2_000
 /**
  * A task in its project, as a session's row: the caret, its progress ring in place of an agent's
  * mark, its title, the pull requests of its branch and the session row's one status slot over the
- * task and its steps. Each step has its agent's mark. Folded, the row shows
- * which step it is on where a session counts its sub-sessions. The task in front is expanded and
- * the others folded, until the user folds or unfolds one.
+ * task and its steps. Each step has its agent's mark. A task is folded until the user unfolds it or
+ * the session of one of its steps is in front.
  */
 export const TaskRow = memo(function TaskRow({
   task,
@@ -177,19 +177,22 @@ export const TaskRow = memo(function TaskRow({
   const current = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'task' && s.main.taskId === task.id,
   )
-  const getInFront = useCallback((): boolean => {
-    const view = useViewStore.getState()
-    if (view.settings.open) return false
-    if (view.main.kind === 'task') return view.main.taskId === task.id
-    if (view.main.kind !== 'session') return false
-    const id = view.main.sessionId
-    return useSessionsStore.getState().byId[id]?.task?.taskId === task.id
-  }, [task.id])
-  const inFront = useSyncExternalStore(subscribeViewAndSessions, getInFront, getInFront)
-  const userExpanded = useViewStore((s) => s.expandedParents[task.id])
+  const getExpanded = useCallback(
+    () => taskExpanded(useViewStore.getState(), task.id, useSessionsStore.getState().byId),
+    [task.id],
+  )
+  const unfolded = useSyncExternalStore(subscribeViewAndSessions, getExpanded, getExpanded)
   const steps = useMemo(() => startedSteps(task), [task])
   const hasSteps = steps.length > 0 && !flat
-  const expanded = hasSteps && !selecting && (userExpanded ?? inFront)
+  // What is still to come, while there is something to come.
+  const ahead = useMemo(
+    () =>
+      task.status === 'running'
+        ? task.steps.filter((step) => !steps.some((row) => row.step.id === step.id))
+        : [],
+    [task, steps],
+  )
+  const expanded = hasSteps && !selecting && unfolded
   const setExpanded = (value: boolean) =>
     useViewStore.setState((s) => ({ expandedParents: { ...s.expandedParents, [task.id]: value } }))
 
@@ -236,8 +239,10 @@ export const TaskRow = memo(function TaskRow({
       folded && task.archivedAt == null && allTaskStepSessionIds(task).some((id) => ids.has(id)),
     false,
   )
-  const hasEndContent =
-    hasDraft || Boolean(remoteHostPill) || (!away && hasSessionIndicator(status, null))
+  const signals = !away && hasSessionIndicator(status, null)
+  // Done but not handed back, it says so where a session there says when it was active.
+  const waitsHere = indent && !signals && task.status === 'done'
+  const hasEndContent = hasDraft || Boolean(remoteHostPill) || signals || waitsHere
   const stepCount = steps.length
   const progress =
     folded && task.status === 'running' && task.at !== null
@@ -295,7 +300,7 @@ export const TaskRow = memo(function TaskRow({
       </span>
       <RowHostName hostId={hostId} />
       {pullsMark}
-      {inlineStepsToggle ? (
+      {inlineStepsToggle && (
         <span
           role="button"
           tabIndex={-1}
@@ -319,15 +324,6 @@ export const TaskRow = memo(function TaskRow({
           <span>{progress ? t('progress', progress) : stepCount}</span>
           <Glyph icon={expanded ? ArrowDown01Icon : ArrowRight01Icon} size={11} />
         </span>
-      ) : (
-        progress && (
-          <span
-            aria-label={t('row.stepOf', progress)}
-            className="shrink-0 text-[calc(12px*var(--ui-scale))] font-normal text-(--faint) tabular-nums"
-          >
-            {t('progress', progress)}
-          </span>
-        )
       )}
       <RowEnd empty={!hasEndContent}>
         {hasDraft && (
@@ -343,6 +339,7 @@ export const TaskRow = memo(function TaskRow({
         )}
         {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
         {!away && <SessionIndicator status={status} expiring={null} collapseEmpty />}
+        {waitsHere && <span className="kettu-row-time">{t('return.returned')}</span>}
       </RowEnd>
     </RowBody>
   )
@@ -693,8 +690,19 @@ export const TaskRow = memo(function TaskRow({
                   tabStopDisabled={tabStopDisabled}
                   base={base}
                   indent={indent}
-                  last={i === steps.length - 1}
+                  last={i === steps.length - 1 && ahead.length === 0}
                   away={away}
+                />
+              ))}
+              {ahead.map((step, i) => (
+                <StepAheadRow
+                  key={`${task.id}/${step.id}`}
+                  task={task}
+                  view={view}
+                  step={step}
+                  base={base}
+                  indent={indent}
+                  last={i === ahead.length - 1}
                 />
               ))}
             </AnimatePresence>

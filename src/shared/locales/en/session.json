@@ -1957,7 +1957,7 @@
     "agentTurnedOff": "{{agent}} is turned off",
     "openAgent": "Open agent",
     "botMovedComposer": "This Bot has moved to another computer. The chat stays here and can only be read.",
-    "archivedComposer": "This session is archived and no longer takes messages.",
+    "archivedComposer": "Archived, only here to read",
     "leftBotChatComposer": "“{{bot}}” moved to {{host}}. You can read this chat but not continue it.",
     "archivedProjectComposer": "This session's project ({{project}}) is archived and no longer takes messages.",
     "restore": "Restore",
@@ -2347,7 +2347,8 @@
   "host": {
     "away": "{{name}} is not connected",
     "awayBody": "{{state}}. Its sessions open here again once it is back.",
-    "awayComposer": "{{name}} is not connected: {{state}}. You can send messages again once it is back."
+    "awayComposer": "{{name}} is not connected: {{state}}. You can send messages again once it is back.",
+    "awayComposerPlain": "{{name}} is offline. You can go on once it is back."
   },
   "question": {
     "asksYou": "Waiting for you",
@@ -2682,7 +2683,6 @@
     },
     "card": {
       "label": "Suggested by {{agent}}",
-      "labelWaiting": "Suggested by {{agent}} · Waiting for you",
       "labelSave": "Written by {{agent}} · Waiting for you",
       "title": "I plan to do it like this",
       "saveTitle": "Save a new workflow “{{name}}”",
@@ -2729,6 +2729,7 @@
         "firstSee": "You see it first",
         "see": "You see it",
         "other": "Another agent",
+        "auto": "Agent picked for it",
         "uses": "Uses {{tools}}"
       },
       "tip": {
@@ -2770,6 +2771,8 @@
       "edit": "Edit",
       "editingHint": "Tell {{agent}} what to change in the composer below.",
       "cancelEdit": "Cancel",
+      "settingsChanged_one": "{{count}} setting changed",
+      "settingsChanged_other": "{{count}} settings changed",
       "details": "Details",
       "source": {
         "library": "Your “{{name}}” workflow",
@@ -2902,7 +2905,8 @@
       "save": "Save as my workflow",
       "saved": "In my workflows",
       "publish": "Publish to the Marketplace",
-      "publishAsked": "{{agent}} is making it general first; publishing waits for you in its card."
+      "publishAsked": "{{agent}} is making it general first; publishing waits for you in its card.",
+      "more": "More"
     }
   },
   "marketPublish": {

@@ -7,6 +7,7 @@ import {
   File01Icon,
   LinkSquare02Icon,
   PinIcon,
+  RefreshIcon,
   Shield01Icon,
   SparklesIcon,
   UserIcon,
@@ -18,6 +19,7 @@ import {
   WORKFLOW_PERMISSION_MODES,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
+import { resolveTaskStepSendMode } from '@shared/task-workbench'
 import {
   stepModeOf,
   type AutoModelCandidate,
@@ -60,9 +62,9 @@ import {
   useHandoffNote,
 } from '@renderer/stores/handoff-notes'
 import { useLocalHostLabel } from '@renderer/stores/hosts'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { taskPanel } from '@renderer/stores/view'
+import { openSession, taskPanel } from '@renderer/stores/view'
 import { updateTask } from './actions'
 import { CardRoomContext, useZoneRoom } from './card-room'
 import { DeliverableRows } from './deliverables'
@@ -83,7 +85,9 @@ import { NeedCards, StepNeedCards } from './needs'
 import { PinEditor } from './pin-editor'
 import { StepTitleDisplay } from './step-title'
 import { useStepTitleParts } from './use-step-title'
-import { DocumentChip } from './timeline'
+import type { SourceState } from './use-workflow-source'
+import { withPart } from './with-part'
+import { DocumentChip, RoundCard } from './timeline'
 
 export type TaskInspectorTab = 'step' | 'needs' | 'deliverables' | 'pin'
 
@@ -93,16 +97,23 @@ export type TaskInspectorTab = 'step' | 'needs' | 'deliverables' | 'pin'
  */
 export function TaskInspector({
   view,
+  source,
   selectedStepId,
   tab,
+  redoing,
   onTabChange,
+  onRedo,
   onClose,
   overlay,
 }: {
   view: TaskView
+  source: SourceState
   selectedStepId: string
   tab: TaskInspectorTab
+  /** The page shows the line that runs this step again. */
+  redoing: boolean
   onTabChange: (tab: TaskInspectorTab) => void
+  onRedo: (on: boolean) => void
   onClose: () => void
   /** Whether it lies over the task instead of beside it, and so takes the window's corner. */
   overlay: boolean
@@ -140,6 +151,15 @@ export function TaskInspector({
   const hasEmbeddedSession = Boolean(selectedRound?.sessionId && selectedSession)
   const showEmbeddedConversation =
     tab === 'step' && hasEmbeddedSession && stepPane === 'conversation'
+  const running = view.status === 'running'
+  const live =
+    resolveTaskStepSendMode({
+      taskStatus: view.status,
+      viewStatus: view.status,
+      round: selectedRound,
+    }) === 'queue'
+  // What a step did stays to read; its conversation goes on only in its full view.
+  const over = !running || selectedSummary?.state === 'done'
 
   return (
     <aside aria-label={t('inspector.label')} className="flex h-full min-h-0 flex-col">
@@ -199,6 +219,8 @@ export function TaskInspector({
           hasEmbeddedSession={hasEmbeddedSession}
           stepPane={stepPane}
           onStepPaneChange={setStepPane}
+          redoing={redoing}
+          onRedo={running && !live ? onRedo : undefined}
         />
       )}
 
@@ -210,6 +232,7 @@ export function TaskInspector({
               key={selectedRound.sessionId}
               sessionId={selectedRound.sessionId}
               embedded
+              lockedBar={over ? <StepOverBar source={source} /> : undefined}
             />
           </div>
         </div>
@@ -232,6 +255,31 @@ export function TaskInspector({
   )
 }
 
+/** In place of the composer of a step that is over: the way back to the conversation it served. */
+function StepOverBar({ source }: { source: SourceState }) {
+  const { t } = useTranslation('tasks')
+  const session = source.kind === 'here' ? source.session : undefined
+  return (
+    <div className="ks-bar" data-reading="small">
+      <p>{t('return.stepOver')}</p>
+      {session && (
+        <Button
+          size="sm"
+          variant="outline"
+          className="min-w-0 shrink gap-0 rounded-(--button-radius-sm) whitespace-pre"
+          title={sessionTitle(session)}
+          onClick={() => openSession(session.id, session.projectPath)}
+        >
+          {withPart(
+            (name) => t('return.backTo', { name }),
+            <span className="truncate">{sessionTitle(session)}</span>,
+          )}
+        </Button>
+      )}
+    </div>
+  )
+}
+
 function StepWorkbenchSubbar({
   view,
   step,
@@ -239,6 +287,8 @@ function StepWorkbenchSubbar({
   hasEmbeddedSession,
   stepPane,
   onStepPaneChange,
+  redoing,
+  onRedo,
 }: {
   view: TaskView
   step: WorkflowStep
@@ -246,6 +296,9 @@ function StepWorkbenchSubbar({
   hasEmbeddedSession: boolean
   stepPane: 'conversation' | 'details'
   onStepPaneChange: (pane: 'conversation' | 'details') => void
+  redoing: boolean
+  /** Asks for the line that runs this step again; absent while it is at work or none can run. */
+  onRedo?: (on: boolean) => void
 }) {
   const { t } = useTranslation('tasks')
   const session = useSessionsStore((s) => (round?.sessionId ? s.byId[round.sessionId] : undefined))
@@ -276,6 +329,19 @@ function StepWorkbenchSubbar({
               { value: 'details', label: t('workbench.stepDetails') },
             ]}
           />
+        )}
+        {onRedo && (
+          <Button
+            size="icon-xs"
+            variant="quiet"
+            aria-label={t(round ? 'return.redo' : 'return.doNow')}
+            title={t(round ? 'return.redo' : 'return.doNow')}
+            aria-pressed={redoing}
+            className={cn(redoing && 'bg-hover text-primary')}
+            onClick={() => onRedo(!redoing)}
+          >
+            <Glyph icon={RefreshIcon} size={13} />
+          </Button>
         )}
         {canOpenFull && round?.sessionId && (
           <Button
@@ -464,6 +530,10 @@ function StepDetailBody({
     null
   const models = useModelText(effectiveHostId, pick)
   const homeLabel = useLocalHostLabel(t('pin.thisComputer'))
+  // A step that was sent back or ran again keeps what each time came to.
+  const earlier = view.rounds.filter(
+    (r) => step && r.stepId === step.id && r.id !== round?.id && r.startedAt !== null,
+  )
   const session = useSessionsStore((s) => (round?.sessionId ? s.byId[round.sessionId] : undefined))
 
   if (!step || !summary) return null
@@ -888,6 +958,17 @@ function StepDetailBody({
           <Markdown markdown={round?.note?.trim() ? round.note : step.prompt} />
         </div>
       </div>
+
+      {earlier.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <div className="px-0.5 text-small font-medium text-tertiary">
+            {t('inspector.earlierRounds')}
+          </div>
+          {earlier.map((r) => (
+            <RoundCard key={r.id} view={view} round={r} />
+          ))}
+        </div>
+      )}
 
       {/* Direct action bar */}
       <div className="flex flex-wrap items-center gap-2">

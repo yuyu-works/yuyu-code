@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
 } from 'react'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { lazyPart } from '@renderer/components/lazy-part'
@@ -170,7 +171,7 @@ import {
 import { openComputerSettings } from '@renderer/features/settings/host-sections'
 import { registerSidebarSortGroup } from '@renderer/features/split/sidebar-reorder'
 import { useProjectWorkflows } from './use-project-workflows'
-import { WorkflowHistory, WorkflowHistoryHint } from './workflow-history'
+import { WorkflowRecord } from './workflow-record'
 import { placeWorkflows } from '@shared/workflow-step-rows'
 import { listedTasks, pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
 import { isRunningTerminal, useTerminalsStore } from '@renderer/stores/terminals'
@@ -2134,7 +2135,7 @@ const ProjectGroup = memo(function ProjectGroup({
       [summaries, project, allProjects, hostId, shownBotIds],
     ),
   )
-  const { tasks, history } = useProjectWorkflows(ownedFolders)
+  const { tasks, record } = useProjectWorkflows(ownedFolders)
   const baseRows = useMemo(
     () => sortedSidebarRows(tree, tasks, sortMode, customOrder, 'top', undefined, key),
     [tree, tasks, sortMode, customOrder, key],
@@ -2455,7 +2456,6 @@ const ProjectGroup = memo(function ProjectGroup({
       data-kettu-slot="sidebar-item"
       className={cn(
         'ui-as-side__item ui-as-chat-folder',
-        history.length > 0 && 'pr-24!',
         (project?.missing || away) && 'text-(--faint)!',
       )}
     >
@@ -2642,6 +2642,8 @@ const ProjectGroup = memo(function ProjectGroup({
         data-has-tools=""
         data-sticky={showingAllRows ? '' : undefined}
         data-menu={moreOpen || menuOpen || undefined}
+        data-record={record.length === 0 ? undefined : drawn ? 'beside' : ''}
+        style={{ '--k-rec-digits': String(record.length).length } as CSSProperties}
       >
         <ContextMenu
           onOpenChange={setMenuOpen}
@@ -2652,7 +2654,7 @@ const ProjectGroup = memo(function ProjectGroup({
           <ContextMenuTrigger render={drawn ?? row} />
           {menuMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
         </ContextMenu>
-        {history.length > 0 && <WorkflowHistory history={history} />}
+        {record.length > 0 && <WorkflowRecord tasks={record} />}
         {drawn ? (
           <ThemedRowMenu
             open={moreOpen}
@@ -2702,7 +2704,6 @@ const ProjectGroup = memo(function ProjectGroup({
           </span>
         )}
       </div>
-      {history.length > 0 && <WorkflowHistoryHint history={history} />}
       {project && <ProjectFolderState project={project} away={away} />}
       <SidebarFold open={open}>
         <ul ref={listRef} className="ui-as-chat-folder__chats">

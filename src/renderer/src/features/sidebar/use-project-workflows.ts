@@ -5,12 +5,21 @@ import { workflowInHistory } from '@shared/workflow-step-rows'
 import type { TaskSummary } from '@shared/workflow'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-export function useProjectWorkflows(folders: string[]) {
+
+const endedAt = (task: TaskSummary): number => task.endedAt ?? task.updatedAt
+
+/** A project's workflows, the latest first: those its list shows, and the ended ones in its record. */
+export function useProjectWorkflows(folders: string[]): {
+  tasks: TaskSummary[]
+  record: TaskSummary[]
+} {
   const paths = useMemo(() => new Set(folders.map(normalizeProjectPathKey)), [folders])
   const tasks = useTasksStore(
     useShallow((s) =>
       Object.values(s.summaries)
-        .filter((task) => paths.has(normalizeProjectPathKey(task.projectPath)))
+        .filter(
+          (task) => task.archivedAt == null && paths.has(normalizeProjectPathKey(task.projectPath)),
+        )
         .sort((a, b) => b.updatedAt - a.updatedAt),
     ),
   )
@@ -18,12 +27,13 @@ export function useProjectWorkflows(folders: string[]) {
     useShallow((s) => tasks.map((task) => (task.from ? s.byId[task.from.sessionId] : undefined))),
   )
   return useMemo(() => {
-    const history: TaskSummary[] = []
-    const visible: TaskSummary[] = []
+    const record: TaskSummary[] = []
+    const listed: TaskSummary[] = []
     tasks.forEach((task, index) => {
-      if (workflowInHistory(task, sources[index])) history.push(task)
-      else if (!task.archivedAt && !task.pinnedAt) visible.push(task)
+      if (workflowInHistory(task, sources[index])) record.push(task)
+      else if (!task.pinnedAt) listed.push(task)
     })
-    return { history, tasks: visible }
+    record.sort((a, b) => endedAt(b) - endedAt(a))
+    return { record, tasks: listed }
   }, [sources, tasks])
 }

@@ -39,6 +39,7 @@ import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SHEET_INSIDE_RADIUS } from '@renderer/features/shell/sheet'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { usePane } from '@renderer/features/split/pane-context'
+import { RecordNotice } from '@renderer/features/tasks/record-notice'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { BotWorkRetryActions } from './bot-work-retry-actions'
 import { ProjectConfigSkippedBanner } from './project-config-banner'
@@ -697,6 +698,7 @@ function SessionBody({
                     className="ks-session-stage__body relative flex min-h-0 flex-1 flex-col"
                     data-thread-body={sessionId}
                   >
+                    {!embedded && <RecordNotice sessionId={sessionId} />}
                     {summary.task && <StepSentBack summary={summary} />}
                     {!archived && !away && !sessionIsArchived && !archivedProject && (
                       <ProjectConfigSkippedBanner

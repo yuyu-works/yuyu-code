@@ -1,11 +1,13 @@
 import { useRef, useState, type CSSProperties } from 'react'
 import {
   Archive03Icon,
+  BookmarkAdd01Icon,
   Delete02Icon,
   LinkSquare02Icon,
   PencilEdit02Icon,
   PinIcon,
   PinOffIcon,
+  SidebarRightIcon,
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -33,9 +35,11 @@ import { useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { cn } from '@renderer/lib/utils'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { sessionTitle } from '@renderer/stores/sessions'
-import { useWorkflowSource } from './use-workflow-source'
 import { openSession, openTask, useViewStore } from '@renderer/stores/view'
 import { archiveTask, updateTask } from './actions'
+import { stepTitle } from './model'
+import { currentStep } from './step-lines'
+import { useWorkflowSource } from './use-workflow-source'
 
 /**
  * A task's actions, for its row's context and More menus and its page's More menu: open, pin,
@@ -44,12 +48,18 @@ import { archiveTask, updateTask } from './actions'
 export function TaskMenuItems({
   task,
   place = 'row',
+  details,
+  onSaveWorkflow,
   onRename,
   onCancel,
   onDelete,
 }: {
   task: TaskSummary
   place?: 'row' | 'page'
+  /** On its page: the sheet beside it with a step's details. */
+  details?: { open: boolean; onToggle: () => void }
+  /** On the page of one that followed a workflow no library has: keeps that workflow. */
+  onSaveWorkflow?: () => void
   onRename?: () => void
   onCancel: () => void
   onDelete: () => void
@@ -86,6 +96,23 @@ export function TaskMenuItems({
           </DropdownMenuItem>
         )}
       </DropdownMenuGroup>
+      {(details || onSaveWorkflow) && (
+        <DropdownMenuGroup>
+          <DropdownMenuSeparator />
+          {details && (
+            <DropdownMenuItem onClick={details.onToggle}>
+              <MenuGlyph icon={SidebarRightIcon} />
+              {t(details.open ? 'inspector.hide' : 'inspector.show')}
+            </DropdownMenuItem>
+          )}
+          {onSaveWorkflow && (
+            <DropdownMenuItem onClick={onSaveWorkflow}>
+              <MenuGlyph icon={BookmarkAdd01Icon} />
+              {t('workbench.saveWorkflow')}
+            </DropdownMenuItem>
+          )}
+        </DropdownMenuGroup>
+      )}
       <DropdownMenuGroup>
         <DropdownMenuSeparator />
         {running ? (
@@ -110,7 +137,12 @@ export function TaskMenuItems({
   )
 }
 
-/** Cancels a running task after a confirmation: its steps at work stop, and nothing is removed. */
+const BUTTON = 'rounded-(--button-radius-sm)'
+
+/**
+ * Cancels a running task after a confirmation: its steps at work stop, and nothing is removed. One
+ * that came from a conversation goes back to it, stopped or not.
+ */
 export function CancelTaskDialog({
   task,
   open,
@@ -128,14 +160,9 @@ export function CancelTaskDialog({
 }) {
   const { t } = useTranslation(['tasks', 'common'])
   const source = useWorkflowSource(task)
-  const back = () => {
-    onOpenChange(false)
-    if (source) openSession(source.id, source.projectPath)
-  }
-  const step =
-    source &&
-    (task.steps.find((item) => item.state === 'running' || item.state === 'needs_you') ??
-      task.steps[(task.at ?? 1) - 1])
+  const view = useTasksStore((s) => s.views[task.id])
+  const step = currentStep(task)
+  const name = step ? stepTitle(view?.workflow, step.id, step.name) : task.title
   const inFlightIdsRef = useRef<Set<string>>(new Set())
   const cancel = async () => {
     const target = task
@@ -161,21 +188,48 @@ export function CancelTaskDialog({
   }
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t('return.stopTitle')}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {source
-              ? t('return.stopBody', { step: step?.name ?? task.title, name: sessionTitle(source) })
-              : task.branch
-                ? t('menu.cancelBodyBranch')
-                : t('menu.cancelBody')}
+      <AlertDialogContent className="gap-0 pt-5.5 sm:max-w-110">
+        <AlertDialogHeader className="gap-2">
+          <AlertDialogTitle className="leading-[calc(23px*var(--ui-scale))] font-semibold">
+            {t('return.stopTitle')}
+          </AlertDialogTitle>
+          <AlertDialogDescription className="text-control leading-[calc(21px*var(--ui-scale))] text-secondary">
+            {source ? (
+              <>
+                <span className="block">
+                  {t(view?.deliverables?.length === 0 ? 'return.stopsBare' : 'return.stops', {
+                    step: name,
+                  })}
+                </span>
+                <span className="block">
+                  {t('return.stopsBack', { name: sessionTitle(source) })}
+                </span>
+              </>
+            ) : (
+              t(task.branch ? 'menu.cancelBodyBranch' : 'menu.cancelBody')
+            )}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogFooter>
-          {source && <AlertDialogCancel onClick={back}>{t('return.justBack')}</AlertDialogCancel>}
-          <AlertDialogCancel>{t('menu.keepRunning')}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" onClick={() => void cancel()}>
+        <AlertDialogFooter className="mt-5.5 pt-0">
+          {source && (
+            <AlertDialogCancel
+              variant="ghost"
+              size="sm"
+              className={cn(BUTTON, 'text-secondary sm:mr-auto sm:-ml-2.75')}
+              onClick={() => openSession(source.id, source.projectPath)}
+            >
+              {t('return.justBack')}
+            </AlertDialogCancel>
+          )}
+          <AlertDialogCancel size="sm" className={BUTTON}>
+            {t('menu.keepRunning')}
+          </AlertDialogCancel>
+          <AlertDialogAction
+            variant="destructive"
+            size="sm"
+            className={BUTTON}
+            onClick={() => void cancel()}
+          >
             {t('menu.cancelConfirm')}
           </AlertDialogAction>
         </AlertDialogFooter>

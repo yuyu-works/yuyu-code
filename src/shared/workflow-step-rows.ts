@@ -120,21 +120,38 @@ export function allTaskStepSessionIds(task: TaskSummary): string[] {
   return [...ids]
 }
 
-/** The latest running task started from this session. */
+/** A task that ended while the conversation it came from was in the archive, out of its reach. */
+function waitsToReturn(task: TaskSummary, archivedAt: number | null | undefined): boolean {
+  return task.status === 'done' && archivedAt != null && (task.endedAt ?? 0) > archivedAt
+}
+
+/**
+ * The latest task started from this session that goes with it: one that runs, or, with the session
+ * archived, one whose result waits until the session is taken out.
+ */
 export function taskFrom(
   summaries: Record<string, TaskSummary>,
   sessionId: string,
+  archivedAt?: number | null,
 ): TaskSummary | undefined {
   let found: TaskSummary | undefined
   for (const task of Object.values(summaries)) {
-    if (task.status !== 'running' || task.archivedAt != null || task.from?.sessionId !== sessionId)
-      continue
-    if (!found || task.createdAt > found.createdAt) found = task
+    if (task.archivedAt != null || task.from?.sessionId !== sessionId) continue
+    if (task.status !== 'running' && !waitsToReturn(task, archivedAt)) continue
+    if (
+      !found ||
+      (task.status === found.status ? task.createdAt > found.createdAt : task.status === 'running')
+    )
+      found = task
   }
   return found
 }
 
-/** Recompute from the current host snapshot. Old tasks are never moved or renamed. */
+/**
+ * Whether a task's row has moved into its project's record: it was stopped, or its result went back
+ * to the conversation it came from. Recomputed from what the host says now; old tasks are never
+ * moved or renamed.
+ */
 export function workflowInHistory(
   task: TaskSummary,
   source: { id: string; archivedAt?: number | null } | undefined,
@@ -145,7 +162,7 @@ export function workflowInHistory(
     task.endedAt != null &&
     !!source &&
     task.from?.sessionId === source.id &&
-    source.archivedAt == null
+    !waitsToReturn(task, source.archivedAt)
   )
 }
 

@@ -1,0 +1,165 @@
+/* The steps of a suggested workflow, from left to right on the flowchart's dotted ground. A place
+   holds a step and the arrow to the next one; the row hangs over its end by one arrow, so that every
+   step has the same width. */
+
+.k-sgs {
+  container-type: inline-size;
+  overflow: hidden;
+  border-radius: calc(var(--radius) * 5 / 3);
+  background: radial-gradient(circle, var(--thread-line-strong) 0.7px, transparent 1px) 0 0/14px
+    14px color-mix(in srgb, var(--thread-ink) 2%, var(--thread-card));
+  box-shadow: inset 0 0 0 1px var(--thread-line);
+}
+.k-sgs > div {
+  max-height: calc(368px * var(--ui-scale));
+  padding: 18px 16px;
+  overflow: hidden auto;
+}
+.k-sgs ol {
+  display: grid;
+  grid-template-columns: repeat(var(--k-sgs-cols), minmax(0, calc(244px * var(--ui-scale))));
+  row-gap: 14px;
+  justify-content: center;
+  margin-right: -24px;
+}
+.k-sgs ol[data-cols='1'] {
+  --k-sgs-cols: 1;
+}
+.k-sgs ol[data-cols='2'] {
+  --k-sgs-cols: 2;
+}
+.k-sgs ol[data-cols='3'] {
+  --k-sgs-cols: 3;
+}
+.k-sgs ol[data-cols='4'] {
+  --k-sgs-cols: 4;
+}
+.k-sgs li {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.k-sgs li > div {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.k-sgs li:last-child > div {
+  margin-right: 24px;
+}
+.k-sgs__step {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  height: calc(52px * var(--ui-scale));
+  padding: 0 10px 0 11px;
+  border-radius: calc(var(--radius) * 5 / 3);
+  background: var(--thread-card);
+  box-shadow: var(--thread-card-shadow);
+  cursor: default;
+  outline: none;
+}
+.k-sgs__step:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+}
+.k-sgs__mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
+  border-radius: calc(var(--radius) * 7 / 6);
+  color: var(--thread-muted);
+  background: var(--bg-subtle);
+}
+.k-sgs__text {
+  flex: 1;
+  min-width: 0;
+}
+.k-sgs__text > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-sgs__text > b {
+  font-size: var(--text-control);
+  font-weight: var(--weight-medium);
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--thread-ink);
+}
+.k-sgs__text > small {
+  font-size: calc(11.5px * var(--ui-scale));
+  line-height: calc(15px * var(--ui-scale));
+  color: var(--thread-muted);
+}
+.k-sgs__see {
+  flex: none;
+  margin-right: -1px;
+  color: var(--thread-muted);
+}
+
+/* The arrow to the next place; one that goes on in the next row is cut short by the edge. */
+.k-sgs li > i {
+  position: relative;
+  flex: none;
+  width: 20px;
+  height: 1px;
+  margin-right: 4px;
+  background: var(--thread-line-strong);
+}
+.k-sgs li > i::after {
+  position: absolute;
+  top: -2.5px;
+  right: 0;
+  width: 5px;
+  height: 5px;
+  content: '';
+  border-color: var(--thread-faint);
+  border-style: solid;
+  border-width: 1px 1px 0 0;
+  rotate: 45deg;
+}
+.k-sgs ol[data-cols='4'] > li:nth-child(4n) > i {
+  width: 11px;
+  margin-right: 13px;
+}
+
+/* Half a split pane: two in a row, then one under the other. */
+@container (max-width: 559px) {
+  .k-sgs ol:is([data-cols='3'], [data-cols='4']) {
+    --k-sgs-cols: 2;
+  }
+  .k-sgs ol:not([data-cols='1']) > li:nth-child(2n) > i {
+    width: 11px;
+    margin-right: 13px;
+  }
+}
+@container (max-width: 279px) {
+  .k-sgs ol[data-cols] {
+    --k-sgs-cols: 1;
+    row-gap: 3px;
+    margin-right: 0;
+  }
+  .k-sgs li {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .k-sgs li:last-child > div {
+    margin-right: 0;
+  }
+  .k-sgs ol[data-cols] > li > i {
+    width: 1px;
+    height: 13px;
+    margin: 0 auto;
+  }
+  .k-sgs li > i::after {
+    top: auto;
+    right: -2px;
+    bottom: 0;
+    rotate: 135deg;
+  }
+}
