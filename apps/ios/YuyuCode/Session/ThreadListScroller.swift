@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// Drives `SessionScreen`'s conversation `List` scroll position directly through the backing
 /// `UICollectionView` outside SwiftUI's `UpdateCycle`, guarding every scroll against detached
@@ -89,11 +89,31 @@ final class ThreadListScroller {
     return list.contentSize.height + inset.top + inset.bottom <= list.bounds.height
   }
 
-  /// Estimated heights can briefly put the end at the finger. Check the trailing sentinel too.
-  var isAtEnd: Bool {
-    guard let list = resolveLiveCollectionView(), !list.hasUncommittedUpdates, list.numberOfSections > 0,
-      remainingToBottom(list) <= Self.settleTolerance
-    else { return false }
+  /// A batch or the trailing sentinel can lag behind the last scroll event. Only wait at
+  /// the end itself: a later change in row heights must not turn a short drag into a return.
+  func confirmEnd(_ confirmed: @escaping () -> Void) -> Task<Void, Never>? {
+    guard let list = resolveLiveCollectionView(), remainingToBottom(list) <= Self.settleTolerance else { return nil }
+    if showsEnd(list) {
+      confirmed()
+      return nil
+    }
+    return Task { @MainActor [weak self, weak list] in
+      for _ in 0..<Self.maxRetries {
+        try? await Task.sleep(for: Self.retryInterval)
+        guard !Task.isCancelled, let self, let list, list === self.resolveLiveCollectionView(),
+          !list.isTracking, !list.isDragging, !list.isDecelerating,
+          self.remainingToBottom(list) <= Self.settleTolerance
+        else { return }
+        if self.showsEnd(list) {
+          confirmed()
+          return
+        }
+      }
+    }
+  }
+
+  private func showsEnd(_ list: UICollectionView) -> Bool {
+    guard !list.hasUncommittedUpdates, list.numberOfSections > 0 else { return false }
     let last = list.numberOfItems(inSection: 0) - 1
     return list.indexPathsForVisibleItems.contains { $0.section == 0 && $0.item == last }
   }
@@ -470,6 +490,7 @@ final class ThreadListScroller {
 /// has it. That is the finger's way alone, whatever else moves the thread.
 final class ThreadDrag: NSObject {
   var moved: ((_ y: CGFloat, _ began: Bool) -> Void)?
+  var cancelled: (() -> Void)?
   private weak var pan: UIPanGestureRecognizer?
 
   fileprivate func follow(_ list: UICollectionView?) {
@@ -481,6 +502,10 @@ final class ThreadDrag: NSObject {
   }
 
   @objc private func panned(_ pan: UIPanGestureRecognizer) {
+    if pan.state == .cancelled || pan.state == .failed {
+      cancelled?()
+      return
+    }
     guard pan.state == .began || pan.state == .changed else { return }
     moved?(pan.translation(in: pan.view?.window).y, pan.state == .began)
   }

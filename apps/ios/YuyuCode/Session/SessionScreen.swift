@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// Where the thread is scrolled to. `SessionScreen`'s own body reads none of it, only the small views
 /// that show it do, so the first move of a finger never draws the whole screen again.
@@ -21,6 +21,7 @@ private final class ScrollTracking {
   /// An insertion consumes the motion that asked for it. Layout changes cannot renew it.
   @ObservationIgnored var motion: Motion?
   @ObservationIgnored private var lastPanY: CGFloat = 0
+  @ObservationIgnored private var endCheck: Task<Void, Never>?
   /// The thread that opened has landed at its end. Its list is laid out from the top first, which
   /// is no one scrolling there: earlier items drawn then held up the push for rows no one sees.
   @ObservationIgnored var landed = false
@@ -34,25 +35,47 @@ private final class ScrollTracking {
   /// Counts the sessions shown on this screen, so what was started for one leaves the next alone.
   @ObservationIgnored var visit = 0
 
-  /// Starts over for another session.
-  func reset() {
+  /// Leaving the window ends the gesture, even if the same thread is shown again.
+  func endVisit() {
     visit += 1
-    motion = nil
+    cancelMotion()
     dragging = false
     phase = .idle
-    landed = false
     reaching = false
     hurried = false
+  }
+
+  /// Starts over for another session.
+  func reset() {
+    endVisit()
+    landed = false
     failedAt = nil
     follow(true)
   }
 
   var canAsk: Bool { failedAt.map { ContinuousClock.now - $0 > .seconds(3) } ?? true }
 
+  func cancelMotion() {
+    motion = nil
+    endCheck?.cancel()
+    endCheck = nil
+  }
+
+  func checkReturnToEnd(_ scroller: ThreadListScroller) {
+    cancelMotion()
+    guard !following, !hurried else { return }
+    let visit = self.visit
+    endCheck = scroller.confirmEnd { [weak self] in
+      guard let self, self.visit == visit, self.phase == .idle, !self.dragging, !self.hurried, self.motion == nil
+      else { return }
+      self.follow(true)
+    }
+  }
+
   /// Read the finger independently of corrections to row heights and the list's content offset.
   func panned(_ y: CGFloat, began: Bool) {
     if began {
-      motion = nil
+      cancelMotion()
       lastPanY = 0
     }
     guard abs(y - lastPanY) >= 1 else { return }
@@ -64,7 +87,7 @@ private final class ScrollTracking {
   func follow(_ now: Bool) {
     if following != now {
       following = now
-      if now { motion = nil }
+      if now { cancelMotion() }
     }
     if now, newBelow { newBelow = false }
   }
@@ -567,11 +590,13 @@ struct SessionScreen: View {
         onWindowPresence: { inWindow in
           isActiveScreen = inWindow
           if inWindow {
+            if scrollState.visit > 0, model.session != nil { settleLanding() }
             app.sessionFocused(screen, ref: ref)
             keyboard.scheduleReconcile()
             Task { await model.appear(screen) }
           } else {
             planOpen = false
+            scrollState.endVisit()
             followPace.cancel()
             listScroller.cancel()
             revealTask?.cancel()
@@ -798,6 +823,7 @@ struct SessionScreen: View {
         keyboard: keyboard,
         scrollToEnd: scrollToEnd,
         reachUp: reachUp,
+        finishedScrolling: finishedScrolling,
         rested: trimAbove
       )
     )
@@ -1323,7 +1349,7 @@ struct SessionScreen: View {
     followPace.cancel()
     revealTask?.cancel()
     guard putInList(entryId) else { return }
-    scrollState.motion = nil
+    scrollState.cancelMotion()
     scrollState.follow(false)
     track.setFollowing(false)
     track.anchor(on: entryId)
@@ -1335,7 +1361,7 @@ struct SessionScreen: View {
     followPace.cancel()
     revealTask?.cancel()
     // Stop following before loading earlier pages so prepended items never snap the list back to the end.
-    scrollState.motion = nil
+    scrollState.cancelMotion()
     scrollState.follow(false)
     track.setFollowing(false)
     track.anchor(on: entryId)
@@ -1384,6 +1410,15 @@ struct SessionScreen: View {
     guard let index = model.items.firstIndex(where: { $0.id == entryId }) else { return false }
     if index < drawnStart(model.rowCount) { draw(from: index - Self.firstDrawn) }
     return true
+  }
+
+  private func finishedScrolling() {
+    if scrollState.motion == .later { scrollState.checkReturnToEnd(listScroller) }
+    // A short first drag can finish before the entrance animation lets reachUp start.
+    // Keep only a page the reader could request now. Landing checks it again.
+    if !scrollState.landed, !scrollState.following, scrollState.motion == .earlier, wantsMoreAbove { return }
+    reachUp()
+    if !scrollState.reaching { scrollState.motion = nil }
   }
 
   /// Keeps earlier items ready above the screen while the user reads upwards, so the thread never
@@ -1447,10 +1482,11 @@ struct SessionScreen: View {
     let visit = scrollState.visit
     Task {
       try? await Task.sleep(for: .milliseconds(600))
-      guard scrollState.visit == visit else { return }
+      guard !Task.isCancelled, scrollState.visit == visit, !scrollState.landed else { return }
       scrollState.landed = true
-      // One short enough to show its top has what is above it put there.
+      // Fill a short thread or honor a first drag that ended before landing.
       reachUp()
+      if scrollState.phase == .idle, !scrollState.reaching { scrollState.motion = nil }
     }
   }
 
@@ -2839,21 +2875,15 @@ private struct SessionListScrollModifier: ViewModifier {
   let keyboard: KeyboardInsetObserver
   let scrollToEnd: (Bool, Bool) -> Void
   let reachUp: () -> Void
+  let finishedScrolling: () -> Void
   let rested: () -> Void
 
   @Environment(\.botHeader) private var botHeader
 
-  private func finishedScrolling() {
-    if scrollState.motion == .later, !scrollState.following, !scrollState.hurried, listScroller.isAtEnd {
-      scrollState.follow(true)
-    }
-    reachUp()
-    if !scrollState.reaching { scrollState.motion = nil }
-  }
-
   func body(content: Content) -> some View {
     content
       .onChange(of: botHeader.map(ObjectIdentifier.init), initial: true) {
+        listScroller.drag.cancelled = { [weak scrollState] in scrollState?.cancelMotion() }
         listScroller.drag.moved = { [weak scrollState, botHeader] y, began in
           scrollState?.panned(y, began: began)
           botHeader?.dragged(y, began: began)
