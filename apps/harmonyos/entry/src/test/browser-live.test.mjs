@@ -138,12 +138,17 @@ test('retrying a failed tab refresh only reads the list and restores both picker
     stale();
     assert.equal(page.selectedTabId, notes.id);
     assert.equal(strip('Docs'), undefined);
+    assert.equal(all(page, 'TurnDots').length, retries.length);
+    const notices = all(page, 'Stack').filter(node => node.accessibilityText?.[0] === '正在更新标签页列表…');
+    assert.equal(notices.length, retries.length);
+    assert.ok(notices.every(node => node.margin[0].bottom === 8));
     read.resolve({ tabs: [docs, notes] });
     await settle();
     stale();
     assert.deepEqual(calls.slice(before).map(c => [c.method, c.params]), [['browser.tabs', { sessionId: 's' }]]);
     assert.equal(page.selectedTabId, notes.id);
     assert.equal(page.allTabsOpen, inSheet);
+    assert.equal(all(page, 'TurnDots').length, 0);
     assert.doesNotMatch(textOn(page), /标签页列表更新失败|重试/);
     sheet('Docs')();
     strip('Notes')();

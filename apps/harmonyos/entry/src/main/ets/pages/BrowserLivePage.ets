@@ -533,7 +533,13 @@ export struct BrowserLivePage {
           .onClick((): void => { void this.reloadTabs(true); });
       }.width('100%').padding({ left: 12, right: 12, bottom: 8 });
     } else if (this.tabRefresh === 'retrying') {
-      LoadingProgress().width(24).height(24).color(this.palette.control).margin({ bottom: 8 });
+      Stack() {
+        TurnDots({ phase: 'read', color: this.palette.control, dotGridSize: 24, reduceMotion: this.store.reduceMotion });
+      }
+      .margin({ bottom: 8 })
+      .accessibilityGroup(true)
+      .accessibilityLevel('yes')
+      .accessibilityText(browserTabsText(this.language).refreshing);
     }
   }
 
