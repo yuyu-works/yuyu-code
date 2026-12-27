@@ -43,6 +43,23 @@ class RoutineQuickPermissionTest {
     }
 
     @Test
+    fun eitherMcpIdentityChangesTheRequestAndRulesOutQuickApproval() {
+        val old = YuyuJson.decodeFromString<PendingPermission>("""{"requestId":"request"}""")
+        assertNull(old.mcpTool)
+        assertNull(old.displayMcpTool)
+        for (field in listOf("mcpTool", "displayMcpTool")) {
+            val marked = YuyuJson.decodeFromString<PendingPermission>(
+                """{"requestId":"request","$field":{"server":"server","tool":"exec"}}""",
+            ).copy(options = permission.options)
+            val tool = if (field == "mcpTool") marked.mcpTool else marked.displayMcpTool
+            assertEquals(PendingPermission.McpTool("server", "exec"), tool)
+            assertNotEquals(ThreadRequest.Permission(command, permission), ThreadRequest.Permission(command, marked))
+            assertNull(quick(command, marked))
+            assertNull(quick(fetch, marked))
+        }
+    }
+
+    @Test
     fun onlySingleCommandsOrSingleUrlsAreEligible() {
         for (input in listOf(" \npnpm test\r\n", "pnpm test 2>&1", "pnpm test &>log", "pnpm test &>>log")) {
             assertEquals(input, quick(command.copy(rawInput = input))?.tool?.rawInput)

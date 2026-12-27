@@ -1025,7 +1025,12 @@ data class PendingPermission(
     @Serializable(with = NullablePermissionRiskSerializer::class)
     val risk: PermissionRisk? = null,
     val reason: String? = null,
+    val mcpTool: McpTool? = null,
+    val displayMcpTool: McpTool? = null,
 ) {
+    @Serializable
+    data class McpTool(val server: String, val tool: String)
+
     @Serializable
     data class Option(
         val id: String,

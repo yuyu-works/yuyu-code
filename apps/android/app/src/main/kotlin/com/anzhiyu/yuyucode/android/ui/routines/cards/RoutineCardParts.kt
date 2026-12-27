@@ -246,6 +246,7 @@ internal fun routineQuickPermission(requests: List<ThreadRequest>): ThreadReques
         permission.elicitation != null || permission.asksForAccess || tool.asksForAccess ||
         resolvePermissionRisk(permission, tool.toolKind) == PermissionRisk.DESTRUCTIVE
     ) return null
+    if (permission.mcpTool != null || permission.displayMcpTool != null) return null
     if (!tool.commandInput.isNullOrEmpty() || McpCall.of(tool.title) != null) return null
     val shown = buildPermissionRequestPresentation(request)
     val target = shown.targetText ?: return null
