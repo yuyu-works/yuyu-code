@@ -81,6 +81,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -882,6 +884,40 @@ data class YuyuSegmentIcon(val icon: YuyuIcon, val description: String, val wrap
 
 private val SegmentedStretchEasing = CubicBezierEasing(0.25f, 0.9f, 0.3f, 1.0f)
 
+private suspend fun AwaitPointerEventScope.releasedSegment(count: Int, onDragStart: () -> Unit): Int? {
+    fun cell(point: Offset): Int? =
+        if (point.x >= 0f && point.x < size.width && point.y >= 0f && point.y < size.height) {
+            (point.x * count / size.width).toInt()
+        } else null
+
+    val down = awaitFirstDown(requireUnconsumed = false)
+    var axis: Orientation? = null
+    while (true) {
+        // Up can carry a new position. Let the child's clickable handle only same-cell taps.
+        val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: return null
+        if (change.id != down.id || change.isConsumed) return null
+        if (!change.pressed) {
+            val hit = cell(change.position)
+            if (axis == null && hit != null && hit == cell(down.position)) return null
+            change.consume()
+            return hit.takeIf { axis == Orientation.Horizontal }
+        }
+
+        if (axis == null) {
+            val delta = change.position - down.position
+            if (maxOf(abs(delta.x), abs(delta.y)) >= viewConfiguration.touchSlop) {
+                axis = if (abs(delta.x) > abs(delta.y)) Orientation.Horizontal else Orientation.Vertical
+                if (axis == Orientation.Horizontal) onDragStart()
+            }
+        }
+        if (axis == Orientation.Horizontal) {
+            change.consume()
+        } else if (awaitPointerEvent(PointerEventPass.Final).changes.any { it.isConsumed }) {
+            return null
+        }
+    }
+}
+
 /**
  * 柔和中性分段滑块控件：
  * - 独立指示胶囊采用前缘领先拉伸（前缘 155ms / 后缘 225ms），支持按下微缩与水平拖拽切换；
@@ -942,29 +978,17 @@ fun <T> YuyuSegmentedControl(
                     if (!enabled || count <= 1) return@pointerInput
                     // An icon picker may change a live page. Crossing a cell is never a commit.
                     if (icons != null || gestureKey != null) {
-                        var hit = -1
-                        fun track(x: Float, y: Float) {
-                            hit = if (x >= 0f && x < size.width && y >= 0f && y < size.height) {
-                                (x * count / size.width).toInt()
-                            } else -1
-                        }
-                        try {
-                            detectHorizontalDragGestures(
-                                onDragStart = { dragging = true; track(it.x, it.y) },
-                                onHorizontalDrag = { change, _ -> track(change.position.x, change.position.y) },
-                                onDragCancel = { dragging = false; hit = -1 },
-                                onDragEnd = {
-                                    dragging = false
-                                    val next = latestOptions.getOrNull(hit)?.first
-                                    if (next != null && next != latestSelected) {
-                                        haptics.segmentTick()
-                                        latestOnSelect(next)
-                                    }
-                                    hit = -1
-                                },
-                            )
-                        } finally {
-                            dragging = false
+                        awaitEachGesture {
+                            val hit = try {
+                                releasedSegment(count) { dragging = true }
+                            } finally {
+                                dragging = false
+                            } ?: return@awaitEachGesture
+                            val next = latestOptions.getOrNull(hit)?.first
+                            if (next != null && next != latestSelected) {
+                                haptics.segmentTick()
+                                latestOnSelect(next)
+                            }
                         }
                         return@pointerInput
                     }
