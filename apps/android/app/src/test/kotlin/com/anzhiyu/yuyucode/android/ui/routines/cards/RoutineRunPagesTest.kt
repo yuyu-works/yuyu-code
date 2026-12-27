@@ -179,6 +179,44 @@ class RoutineRunPagesTest {
     }
 
     @Test
+    fun refreshAfterSessionRemovalDoesNotRestoreThePrefetchedSession() = runTest {
+        val head = RunPage(rows(51, 2), 2.0)
+        val original = run("1").copy(sessionId = "removed")
+        val updated = original.copy(sessionId = null)
+        val reads = mutableListOf<Double?>()
+        val pages = RoutineRunPages { before ->
+            reads += before
+            if (before == null) head else RunPage(listOf(original))
+        }
+        pages.prefetch(2.0)
+        pages.accept(updated)
+        val visible = listOf(updated) + head.runs
+        val refreshed = mergeRoutineRunPage(
+            RunPage(visible, head.older), head.runs.map { it.id }, pages.read(null, visible),
+            live = emptyList(), earlier = false,
+        )
+        assertFalse(refreshed.reset)
+        assertEquals(head.runs, refreshed.runs)
+
+        val more = pages.read(refreshed.older, refreshed.runs)
+        val all = mergeRoutineRunPage(
+            RunPage(refreshed.runs, refreshed.older), refreshed.pagedIds, more, emptyList(), earlier = true,
+        )
+        assertEquals(updated, all.runs.single { it.id == "1" })
+        assertEquals(listOf(2.0, null), reads)
+    }
+
+    @Test
+    fun eventsOnlyReplaceMatchingPrefetchedRowsInPlace() = runTest {
+        val pages = RoutineRunPages { RunPage(rows(4, 2), 2.0) }
+        pages.prefetch(5.0)
+        val updated = run("3").copy(output = "new")
+        pages.accept(updated)
+        pages.accept(run("6"))
+        assertEquals(RunPage(listOf(run("4"), updated, run("2")), 2.0), pages.read(5.0, emptyList()))
+    }
+
+    @Test
     fun prefetchedRowsDoNotOverwriteLiveUpdatesOrSurviveAPaginationRestart() = runTest {
         var reads = 0
         val pages = RoutineRunPages {

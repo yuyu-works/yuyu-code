@@ -115,6 +115,15 @@ internal class RoutineRunPages(private val load: suspend (Double?) -> RunPage) {
         return cached.copy(runs = cached.runs.map { current[it.id] ?: it })
     }
 
+    fun accept(run: RoutineRun) {
+        // A refresh can remove the event from the visible list before this page is opened.
+        for (entry in pending.entries) {
+            val page = entry.value
+            if (page.runs.none { it.id == run.id }) continue
+            entry.setValue(page.copy(runs = page.runs.map { if (it.id == run.id) run else it }))
+        }
+    }
+
     fun reset() = pending.clear()
 }
 
@@ -209,6 +218,7 @@ internal class RoutineResults(val app: AppModel, val host: HostModel, private va
 
     fun accept(run: RoutineRun) {
         if (run.routineId != id) return
+        pages.accept(run)
         revision++
         if (run.isUnseenResult()) blue += run.id
         runs = listOf(run) + runs.filterNot { it.id == run.id }
