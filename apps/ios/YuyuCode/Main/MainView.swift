@@ -497,7 +497,13 @@ struct RouteView: View {
     case .routineRun(let ref):
       if let host = app.host(ref.hostId) { RoutineRunScreen(ref: ref, host: host) }
     case .routine(let hostId, let routineId):
-      if let host = app.host(hostId) { RoutinePage(host: host, routineId: routineId) }
+      if let host = app.host(hostId) {
+        if RoutineCards.isOn {
+          RoutineCardPage(host: host, routineId: routineId)
+        } else {
+          RoutinePage(host: host, routineId: routineId)
+        }
+      }
     case .usage(let hostId, let agent): UsageView(hostId: hostId, agent: agent)
     case .marketplace(let hostId, let tab): MarketplaceView(hostId: hostId, tab: tab)
     case .plugin(let hostId, let pluginId):
