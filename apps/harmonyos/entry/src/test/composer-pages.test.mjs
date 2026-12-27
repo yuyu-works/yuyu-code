@@ -775,9 +775,9 @@ function offerPermissionModes(store) {
   const choices = ['read-only', 'agent-full-access'].map(value => ({ value, name: value }));
   store.hostAgentsByHost.h1 = [{ id: 'codex' }];
   store.hostRichAgentsByHost.h1 = [{ id: 'codex', account: { id: 'login' } }];
-  store.agentOptionsByHost.h1 = [{ agentId: 'codex', config: [
+  store.receiveUpdate('h1', { agentOptionChanged: { agentId: 'codex', config: [
     { id: 'mode', category: 'mode', value: 'agent-full-access', choices },
-  ] }];
+  ] } });
 }
 
 function readOnlyDraft(accountId, attachments = []) {
@@ -805,7 +805,8 @@ for (const [state, options] of [
     const { store, show, disk, key, calls } = readOnlyDraft('login', [file]);
     const agent = store.agentOptionsByHost.h1[0];
     const config = options(agent.config[0]);
-    store.agentOptionsByHost.h1 = config ? [{ ...agent, config }] : [];
+    if (config) store.receiveUpdate('h1', { agentOptionChanged: { ...agent, config } });
+    else store.agentOptionsByHost.h1 = [];
     const page = await show();
     delete page.prepare;
     const writes = () => calls.filter(c => ['sessions.prepare', 'sessions.create', 'tasks.start'].includes(c.method));
@@ -844,11 +845,138 @@ for (const method of ['sessions.create', 'tasks.start']) {
     await page.start();
     assert.deepEqual(calls.map(c => c.method), ['sessions.prepare']);
     assert.equal(store.draftText(key), 'Review');
-    store.preparedConfigsByKey['h1/held'] = [mode];
+    store.preparedConfigsByKey['h1/held'] = [{ ...mode, value: 'read-only' }];
     await page.start();
     assert.deepEqual(calls.map(c => [c.method, c.params.options?.mode]), [
       ['sessions.prepare', 'read-only'], [method, 'read-only'],
     ]);
+  });
+}
+
+function attachedReadOnlyDraft() {
+  const file = { id: 'note', name: 'note.txt', type: 'text/plain' };
+  const app = readOnlyDraft('login', [file]);
+  const { store, disk, key, calls } = app;
+  const [offered] = store.agentOptionsByHost.h1[0].config;
+  const mode = { ...offered, value: 'read-only',
+    choices: [...offered.choices, { name: 'Write', value: 'workspace-write' }] };
+  const writes = () => calls.filter(c => ['sessions.prepare', 'sessions.create'].includes(c.method));
+  const retained = (page, accountId = 'login') => {
+    store.flushDraft(key);
+    const saved = disk.get(key);
+    assert.equal(saved.text, 'Review');
+    assert.deepEqual(saved.attachments, [file]);
+    assert.equal(saved.options.accountId, accountId);
+    assert.equal(saved.options.picks.mode, 'read-only');
+    assert.equal(page.prompt, 'Review');
+    assert.deepEqual(page.tiles().map(t => t.record), [file]);
+  };
+  return { ...app, file, mode, writes, retained };
+}
+
+for (const [state, config] of [
+  ['writable', mode => [{ ...mode, value: 'workspace-write' }]],
+  ['empty', () => []],
+  ['missing', () => undefined],
+  ['pending write access', mode => [{ ...mode, pending: { value: 'workspace-write', wait: 'restarting' } }]],
+]) {
+  test('a read-only draft waits for the actual prepared mode when ' + state, async () => {
+    const { store, show, answers, file, mode, writes, retained } = attachedReadOnlyDraft();
+    const page = await show();
+    delete page.prepare;
+    answers['sessions.prepare'] = { preparedSessionId: 'held', preparedConfig: config(mode) };
+    await page.prepare();
+    store.receiveUpdate('h1', answers['sessions.prepare']);
+    assert.equal(page.effectiveConfig()[0].value, 'read-only');
+    await page.start();
+    assert.deepEqual(writes().map(c => c.method), ['sessions.prepare']);
+    assert.equal(page.canStartSession(), false);
+    retained(page);
+
+    store.receiveUpdate('h1', { preparedSessionId: 'held', preparedConfig: [mode] });
+    await page.start();
+    const sent = writes()[1].params;
+    assert.equal(sent.preparedId, 'held');
+    assert.equal(sent.options.mode, 'read-only');
+    assert.deepEqual(sent.prompt[1].ref.attachment, file);
+  });
+}
+
+for (const change of ['writable', 'empty', 'replaced']) {
+  test('a read-only draft rechecks the prepared session at dispatch: ' + change, async () => {
+    const { store, show, answers, mode, writes, retained } = attachedReadOnlyDraft();
+    const page = await show();
+    delete page.prepare;
+    answers['sessions.prepare'] = { preparedSessionId: 'held', preparedConfig: [mode] };
+    await page.prepare();
+    store.receiveUpdate('h1', answers['sessions.prepare']);
+    const client = store.clients.get('h1');
+    const call = client.call.bind(client);
+    const checks = [];
+    client.call = async (request, timeout, current) => {
+      if (request.method === 'sessions.create') {
+        checks.push([request.params.preparedId, current()]);
+        if (change === 'replaced') {
+          store.receiveUpdate('h1', { preparedSessionId: 'other', preparedConfig: [mode] });
+          page.preparedId = 'other';
+        } else {
+          store.receiveUpdate('h1', { preparedSessionId: 'held',
+            preparedConfig: change === 'empty' ? [] : [{ ...mode, value: 'workspace-write' }] });
+        }
+        if (!current()) throw new Error('stale');
+      }
+      return call(request);
+    };
+    await page.start();
+    assert.deepEqual(checks, [['held', true]]);
+    assert.deepEqual(writes().map(c => c.method), ['sessions.prepare']);
+    retained(page);
+  });
+}
+
+for (const source of ['event', 'list', 'late list', 'event during refresh']) {
+  test('reselecting the same agent isolates the previous login permissions: ' + source, async () => {
+    const { store, show, answers, calls, mode, writes, retained, file } = attachedReadOnlyDraft();
+    const page = await show();
+    delete page.prepare;
+    delete page.discardCurrentPrepared;
+    delete store.refreshAgentOptions;
+    const options = { agentStartOptions: [{ agentId: 'codex', config: [mode] }] };
+    answers['agents.options'] = options;
+    if (source === 'list') await store.refreshAgentOptions('h1');
+    const first = source === 'late list' ? store.refreshAgentOptions('h1') : undefined;
+    store.receiveUpdate('h1', { richAgentChanged: { id: 'codex', account: { id: 'new' } } });
+    await first;
+    const next = Promise.withResolvers();
+    answers['agents.options'] = next.promise;
+    const previous = calls.length;
+    assert.equal(page.accountUnavailable(), true);
+    assert.equal(page.chooseAgent('codex'), true);
+    await tick();
+    if (source === 'event during refresh') {
+      store.receiveUpdate('h1', { agentOptionChanged: { agentId: 'codex', config: [mode] } });
+    }
+    await page.start();
+    assert.deepEqual(writes(), []);
+    assert.deepEqual(calls.slice(previous).map(c => c.method), ['agents.options']);
+    retained(page, 'new');
+    assert.equal(page.canStartSession(), false);
+    next.resolve({ agentStartOptions: [] });
+    await tick();
+    assert.equal(page.canStartSession(), false);
+    await page.prepare();
+    await page.start();
+    assert.deepEqual(writes(), []);
+    retained(page, 'new');
+
+    answers['agents.options'] = options;
+    await store.refreshAgentOptions('h1');
+    await page.prepare();
+    await page.start();
+    assert.deepEqual(writes().map(c => [c.method, c.params.options.mode]), [
+      ['sessions.prepare', 'read-only'], ['sessions.create', 'read-only'],
+    ]);
+    assert.deepEqual(writes()[1].params.prompt[1].ref.attachment, file);
   });
 }
 
@@ -891,7 +1019,7 @@ test('a restored read-only draft keeps its restriction across account and model 
   store.hostRichAgentsByHost.h1.push({ id: other, account: { id: 'second' } });
   const [mode] = store.agentOptionsByHost.h1[0].config;
   const model = { id: 'model', category: 'model', value: 'one', choices: [{ value: 'one' }, { value: 'two' }] };
-  store.agentOptionsByHost.h1.push({ agentId: other, config: [model] });
+  store.receiveUpdate('h1', { agentOptionChanged: { agentId: other, config: [model] } });
   disk.get(key).options.picks.model = 'old';
   const page = await show();
   delete page.prepare;

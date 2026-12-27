@@ -1339,6 +1339,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   botWorkRestrictedSessions: Record<string, boolean> = {};
   agentOptionsByHost: Record<string, AgentStartOptions[]> = {};
   private optionUpdates: Map<string, Map<string, AgentStartOptions>> = new Map();
+  private optionOwners: WeakMap<AgentStartOptions, RichAgentStatus> = new WeakMap();
   commandsByHost: Record<string, FileCommand[]> = {};
   commandLoadsByHost: Record<string, CommandLoad> = {};
   private commandReads: Map<string, CommandRead> = new Map();
@@ -6809,18 +6810,28 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
+  draftOptionsCurrent(hostId: string, option: AgentStartOptions): boolean {
+    return sameHostAccount(this.optionOwners.get(option), this.hostRichAgent(hostId, option.agentId));
+  }
+
   async refreshAgentOptions(hostId: string): Promise<boolean> {
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) return false;
     const generation = this.hostConnectionGeneration(hostId);
+    // The same agent id can sign in again while its options are in flight.
+    const owners = this.hostRichAgentsByHost[hostId] ?? [];
     const changes = new Map<string, AgentStartOptions>();
     this.optionUpdates.set(hostId, changes);
     try {
       const res = await client.call(client.wire.listAgentOptions());
       if (this.clients.get(hostId) !== client || generation !== this.hostConnectionGeneration(hostId) ||
         this.optionUpdates.get(hostId) !== changes || res.agentStartOptions === undefined) return false;
-      const rows = res.agentStartOptions.map((option: AgentStartOptions): AgentStartOptions =>
-        changes.get(option.agentId) ?? option);
+      const rows = res.agentStartOptions.map((option: AgentStartOptions): AgentStartOptions => {
+        const row = changes.get(option.agentId) ?? option;
+        const owner = owners.find((agent: RichAgentStatus): boolean => agent.id === option.agentId);
+        if (owner !== undefined) this.optionOwners.set(row, owner);
+        return row;
+      });
       changes.forEach((option: AgentStartOptions): void => {
         if (!rows.some((row: AgentStartOptions): boolean => row.agentId === option.agentId)) rows.push(option);
       });
@@ -12047,9 +12058,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     if (update.agentOptionChanged !== undefined) {
       const option = update.agentOptionChanged;
-      this.optionUpdates.get(hostId)?.set(option.agentId, option);
+      const changes = this.optionUpdates.get(hostId);
+      changes?.set(option.agentId, option);
       const rows = (this.agentOptionsByHost[hostId] ?? []).slice();
       const index = rows.findIndex((row: AgentStartOptions): boolean => row.agentId === option.agentId);
+      // Events only name the agent. After a login change, wait for its own list to confirm the row.
+      const owner = this.hostRichAgent(hostId, option.agentId);
+      if (owner && (index < 0 ? changes === undefined : this.draftOptionsCurrent(hostId, rows[index]))) {
+        this.optionOwners.set(option, owner);
+      }
       if (index < 0) rows.push(option);
       else rows[index] = option;
       this.agentOptionsByHost = recordSet(this.agentOptionsByHost, hostId, rows);

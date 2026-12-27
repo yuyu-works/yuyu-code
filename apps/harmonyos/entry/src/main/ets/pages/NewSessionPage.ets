@@ -887,13 +887,13 @@ export struct NewSessionPage {
     }
     void this.loadRoles();
     void this.store.refreshWorkflows(id);
-    void this.store.refreshAgentOptions(id);
     void this.store.refreshPluginRefs(id);
     const providersLoad = this.store.refreshHostModelProviders(id);
     try {
       const settings = !this.shareId && this.store.hostSettingsByHost[id] === undefined
         ? this.store.refreshHostSettings(id) : undefined;
       const agents = await this.store.availableAgents(id);
+      void this.store.refreshAgentOptions(id);
       let projects: LiveProject[] = [];
       try {
         projects = await this.store.listProjects(id);
@@ -1046,7 +1046,11 @@ export struct NewSessionPage {
 
   private knownAgentOptions(): AgentStartOptions | undefined {
     const list = this.store.agentOptionsByHost[this.hostId] ?? [];
-    return list.find((o: AgentStartOptions): boolean => o.agentId === this.agentId);
+    const option = list.find((o: AgentStartOptions): boolean => o.agentId === this.agentId);
+    if (option && this.picks.get('mode') === 'read-only' && !this.store.draftOptionsCurrent(this.hostId, option)) {
+      return undefined;
+    }
+    return option;
   }
 
   private async loadRoles(): Promise<void> {
@@ -1106,13 +1110,24 @@ export struct NewSessionPage {
     this.picks = next;
   }
 
+  private readOnlyMode(config: SessionConfig[]): SessionConfig | undefined {
+    const modes = config.filter((item: SessionConfig): boolean =>
+      item.category === 'mode' || item.id === 'mode');
+    return modes.length === 1 && modes[0].category === 'mode' && modes[0].id === 'mode' &&
+      optionTakes(modes[0], 'read-only') ? modes[0] : undefined;
+  }
+
   // A missing mode would let the computer start this draft with its own, possibly broader, default.
   private draftModeReady(config?: SessionConfig[]): boolean {
-    const pick = this.picks.get('mode');
-    if (pick !== 'read-only') return true;
-    const modes = (config ?? this.effectiveConfig()).filter((item: SessionConfig): boolean =>
-      item.category === 'mode' || item.id === 'mode');
-    return modes.length === 1 && modes[0].category === 'mode' && modes[0].id === 'mode' && optionTakes(modes[0], pick);
+    return this.picks.get('mode') !== 'read-only' || this.readOnlyMode(config ?? this.effectiveConfig()) !== undefined;
+  }
+
+  // An explicit preparation keeps its live mode. The menu overlays picks, even before they take effect.
+  private preparedReadOnly(id: string): boolean {
+    if (this.preparedId !== id) return false;
+    if (!id) return true;
+    const mode = this.readOnlyMode(this.currentPreparedConfig() ?? []);
+    return mode?.value === 'read-only' && (mode.pending === undefined || mode.pending.value === 'read-only');
   }
 
   private draftWriteCurrent(options: Record<string, string | boolean>): boolean {
@@ -1208,6 +1223,9 @@ export struct NewSessionPage {
     this.draftProviderSet = false;
     this.draftProvider = null;
     this.keepOptions();
+    if (this.picks.get('mode') === 'read-only' && !this.knownAgentOptions()) {
+      void this.store.refreshAgentOptions(this.hostId);
+    }
     void this.prepare();
     return true;
   }
@@ -1408,7 +1426,8 @@ export struct NewSessionPage {
 
   private canStartSession(): boolean {
     return !this.projectMissingOnSwitch && (this.selectedRole === null || !this.rolePending) &&
-      !this.hasNoModelSources() && this.draftModeReady();
+      !this.hasNoModelSources() && this.draftModeReady() &&
+      (this.picks.get('mode') !== 'read-only' || this.preparedReadOnly(this.preparedId));
   }
 
   private canStartWorkflow(): boolean {
@@ -1467,10 +1486,12 @@ export struct NewSessionPage {
     const projectPath = this.noProject || this.projectMissingOnSwitch ? null : (this.project()?.path ?? null);
     const worktree = this.canPickWorktree() ? resolveNewWorktree(this.worktreeChoice) : undefined;
     const wf = this.modeTab === 'workflow' ? this.selectedWorkflow() : undefined;
+    const readOnlySession = wf === undefined && this.picks.get('mode') === 'read-only';
     const revision = this.removalRevision();
     // Automatic choices follow the default between attempts, but each queued write owns one login.
     const current = this.store.hostAccountGuard(host.id, agent, (): boolean =>
-      revision === this.removalRevision() && this.selectionCurrent(host.id, agent) && this.draftWriteCurrent(options));
+      revision === this.removalRevision() && this.selectionCurrent(host.id, agent) && this.draftWriteCurrent(options) &&
+      (!readOnlySession || this.preparedReadOnly(preparedId)));
     try {
       if (wf !== undefined && text.length > 0) {
         // Keep the first attempt's login for retries and draft saves, even for an automatic choice.
