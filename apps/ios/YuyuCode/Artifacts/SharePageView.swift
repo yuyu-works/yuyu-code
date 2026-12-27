@@ -53,7 +53,7 @@ struct SharePageView<Thumbnail: View>: View {
             .foregroundStyle(Palette.ink)
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
-          if data.availability != .unsupported && data.availability != .forbidden {
+          if data.availability.canRefresh {
             Button("Refresh", action: refresh).buttonStyle(.ink(.large, fill: true))
           }
         }

@@ -47,6 +47,14 @@ public final class ShareSession {
 
   public enum Availability: Equatable, Sendable {
     case loading, ready, unsupported, forbidden, failed, unreached, pending
+    case checkFailed(SharingFailure)
+
+    public var canRefresh: Bool {
+      switch self {
+      case .failed, .checkFailed, .unreached, .pending: true
+      case .loading, .ready, .unsupported, .forbidden: false
+      }
+    }
   }
 
   private var read: Availability = .loading
@@ -59,7 +67,7 @@ public final class ShareSession {
   public private(set) var doing: SharePage.Action?
   public private(set) var choice = ShareAccess.private
   private var target: SharingTarget?
-  private var failure: (selection: Selection, detail: SharePage.Failure)?
+  private var failure: (selection: Selection, detail: SharePage.Failure, refusalConnection: Int?)?
   private var checkFailed = false
   private var serial = 0
   private var revision = 0
@@ -74,6 +82,8 @@ public final class ShareSession {
 
   public func receive(_ value: SharingStatus) {
     revision += 1
+    // An unreachable service during the retry is itself a failed check.
+    if doing != .publish || !value.kettu.serviceUnavailable { failure?.refusalConnection = nil }
     let wasUnmatched = unmatched
     let wasPending = pending
     let wasUncertain = page?.unconfirmed != nil
@@ -116,6 +126,11 @@ public final class ShareSession {
   public func availability(_ input: Input) -> Availability {
     guard input.allowed else { return .forbidden }
     guard input.connection != nil else { return .failed }
+    if case .checkFailed(let refusal) = read {
+      guard failure?.refusalConnection == input.connection, snapshot(input).failed?.error == refusal else {
+        return .failed
+      }
+    }
     guard read == .ready, let status else { return read }
     if page == nil {
       if pending, snapshot(input).failed == nil { return .pending }
@@ -137,13 +152,18 @@ public final class ShareSession {
     serial += 1
     requestNumber += 1
     read = .loading
+    var problem = Availability.failed
     do {
       let available = try await client.publishes()
       guard turn == opening, !Task.isCancelled else { return }
       supported = available
       guard available else {
+        failure?.refusalConnection = nil
         read = .unsupported
         return
+      }
+      if checkFailed, let failure, failure.refusalConnection != nil, !pending {
+        problem = .checkFailed(failure.detail.error)
       }
       let before = revision
       let loaded = try await load()
@@ -157,7 +177,12 @@ public final class ShareSession {
       read = loaded || before != revision ? .ready : .failed
     } catch {
       guard turn == opening, !Task.isCancelled else { return }
-      read = (error as? HostRequestError)?.code == "forbidden" ? .forbidden : .failed
+      if (error as? HostRequestError)?.code == "forbidden" {
+        failure?.refusalConnection = nil
+        read = .forbidden
+      } else {
+        read = problem
+      }
     }
   }
 
@@ -206,6 +231,7 @@ public final class ShareSession {
   }
 
   public func discardStaleFailure(_ input: Input) {
+    if !input.allowed || input.connection != failure?.refusalConnection { failure?.refusalConnection = nil }
     if failure != nil, snapshot(input).failed == nil { resetFailure() }
   }
 
@@ -332,7 +358,10 @@ public final class ShareSession {
         status?.published[index] = page
         return
       }
-      failure = (selection, .init(what: action, error: reason))
+      let rejected =
+        action == .publish && error is SharingFailure
+        && !["network", "unavailable", "failed", "unconfirmed"].contains(reason.reason)
+      failure = (selection, .init(what: action, error: reason), rejected ? button.id.connection : nil)
     }
   }
 

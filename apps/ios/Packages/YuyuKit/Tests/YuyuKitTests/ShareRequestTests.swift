@@ -381,6 +381,8 @@ private final class ShareComputer: HostChannel {
     computer.refused = nil
     await session.open()
     #expect(session.availability(input) == .failed)
+    #expect(session.availability(input).canRefresh)
+    #expect(session.status == nil)
     computer.reply = ["kettu": ["account": ["email": "a@example.com"], "offered": .null, "unreached": true]]
     await session.open()
     #expect(session.availability(input) == .unreached)
@@ -635,9 +637,21 @@ private final class ShareComputer: HostChannel {
     #expect(checked.plan.selected == .code && checked.destination == .kettu)
     #expect(computer.requests.map(\.method) == ["sharing.publish", "sharing.refresh"])
 
+    let refusal = SharingFailure(reason: "storage_full", message: nil)
+    for timedOut in [true, false, true] {
+      computer.timedOut = timedOut ? "sharing.refresh" : nil
+      computer.reply = .null
+      await session.open()
+      let problem = session.availability(input)
+      #expect(problem == .checkFailed(refusal))
+      #expect(problem.canRefresh)
+      await session.perform(.publish, from: session.snapshot(input)) { input }
+    }
+
     computer.timedOut = nil
     computer.reply = initial
     await session.open()
+    #expect(session.availability(input) == .ready)
     let refreshed = session.snapshot(input)
     #expect(refreshed.failed == nil && refreshed.plan.refreshProblem == nil)
     #expect(refreshed.plan.notice == (republish ? .unmatched : nil))
@@ -646,7 +660,79 @@ private final class ShareComputer: HostChannel {
     for old in [retry, checked] {
       await session.perform(.publish, from: old) { input }
     }
-    #expect(computer.requests.map(\.method) == ["sharing.publish", "sharing.refresh", "host.info", "sharing.refresh"])
+    let reads = Array(repeating: ["host.info", "sharing.refresh"], count: 4).flatMap { $0 }
+    #expect(computer.requests.map(\.method) == ["sharing.publish", "sharing.refresh"] + reads)
+  }
+
+  private func failedRefresh(lostReceipt: Bool = false) async -> ShareSession {
+    let session = await session()
+    computer.write = ["failed": "storage_full"]
+    if lostReceipt { computer.timedOut = "sharing.publish" }
+    await session.perform(.publish, from: session.snapshot(input)) { input }
+    computer.timedOut = "sharing.refresh"
+    await session.perform(.publish, from: session.snapshot(input)) { input }
+    await session.open()
+    return session
+  }
+
+  @Test(arguments: [false, true])
+  func readOnlyRefreshUsesTheActualPublishResult(lostReceipt: Bool) async {
+    let session = await failedRefresh(lostReceipt: lostReceipt)
+    if lostReceipt {
+      #expect(session.availability(input) == .failed)
+    } else {
+      #expect(session.availability(input) == .checkFailed(.init(reason: "storage_full", message: nil)))
+    }
+    computer.timedOut = nil
+    computer.reply = status(pending: "a")
+    await session.open()
+    #expect(session.availability(input) == .pending)
+    computer.reply = status(page: 11)
+    await session.open()
+    #expect(session.availability(input) == .ready)
+    #expect(session.snapshot(input).plan.link)
+    #expect(computer.requests.filter { $0.method == "sharing.publish" }.count == 1)
+  }
+
+  @Test func readOnlyRefusalRequiresTheSameSelectionAndPermission() async {
+    let session = await failedRefresh()
+    var changed = input
+    changed.connection = 2
+    #expect(session.availability(changed) == .failed)
+    changed = input
+    changed.shown = 10
+    #expect(session.availability(changed) == .failed)
+    changed = input
+    changed.allowed = false
+    #expect(session.availability(changed) == .forbidden)
+    #expect(!session.availability(changed).canRefresh)
+
+    computer.timedOut = "host.info"
+    await session.open()
+    #expect(session.availability(input) == .failed)
+    computer.timedOut = nil
+    computer.refused = "sharing.refresh"
+    await session.open()
+    #expect(session.availability(input) == .forbidden)
+    #expect(!session.availability(input).canRefresh)
+    computer.info = ["sharing": false]
+    await session.open()
+    #expect(session.availability(input) == .unsupported)
+    #expect(!session.availability(input).canRefresh)
+    #expect(computer.requests.filter { $0.method == "sharing.publish" }.count == 1)
+  }
+
+  @Test(arguments: [false, true])
+  func newerStatusDisplacesTheRefusalEvenWhenTheRefreshThrows(accountChanged: Bool) async throws {
+    let session = await failedRefresh()
+    let changed: SharingStatus = try status(accountChanged ? "b@example.com" : "a@example.com").decode()
+    computer.duringRequest = { method in
+      if method == "sharing.refresh" { session.receive(changed) }
+    }
+    await session.open()
+    computer.duringRequest = nil
+    #expect(session.availability(input) == .failed)
+    #expect(computer.requests.filter { $0.method == "sharing.publish" }.count == 1)
   }
 
   @Test(arguments: [false, true])

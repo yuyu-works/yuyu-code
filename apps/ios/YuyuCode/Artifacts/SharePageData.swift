@@ -44,6 +44,8 @@ struct SharePageData {
     case .unsupported: yuyuText("This computer doesn’t support page sharing.")
     case .forbidden: yuyuText("You don’t have permission to share this page.")
     case .failed: yuyuText("Couldn’t read sharing settings from this computer.")
+    case .checkFailed(let refusal):
+      [ShareSheet.failureText(refusal), primaryNotice(.checkFailed).title].joined(separator: "\n")
     case .unreached:
       [
         unmatched ? unmatchedMessage : nil, destinationChanged ? destinationMessage : nil,
