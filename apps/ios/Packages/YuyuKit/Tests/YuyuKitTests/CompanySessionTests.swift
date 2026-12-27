@@ -1514,15 +1514,16 @@ private final class Screen: Sendable {
       try await sleep(until)
     }
     let api = TeamServer(base: TeamWorld.url, fetch: { try await s.world.fetch($0) }) { refused in
-      if stage == .finalAccess && s.world.now.asked.count == 11 { await pause() }
+      if stage == .finalAccess && s.world.now.asked.count == 1 { await pause() }
       guard case .token = await login.teamAccess(of: s.me.id, refused: refused) else { return .unavailable }
       return .token(s.me.id)
     }
     let following = s.following(time: time)
     let old = try await s.follow(following, login, api: api)
     await old.load()
-    _ = s.listProjects(stage == .waiting ? 38 : 2)
+    s.resetRequests()
     let review = try await old.reviewLeave(s.world.id)
+    if stage == .waiting { try await s.fillWindow(old) }
     let leaving = Task {
       defer { reached.continuation.finish() }
       if stage == .prepared { await pause() }
@@ -1530,7 +1531,7 @@ private final class Screen: Sendable {
     }
     for await _ in reached.stream { break }
     let reads = s.world.now.asked.count
-    #expect(reads == (stage == .prepared ? 4 : stage == .waiting ? 80 : 11))
+    #expect(reads == 1)
     if renamed { phone.company.state.withLock { $0.name = "River" } }
     let second = await login.signIn { phone.company.approve($0) }
     try #require(second.account?.profile.id == s.me.id)
@@ -1547,7 +1548,7 @@ private final class Screen: Sendable {
     await old.end()
     #expect(next.requests.window === old.requests.window)
     #expect(await next.team?.id == s.world.id)
-    _ = s.listProjects(2)
+    s.resetRequests()
     let fresh = try await next.reviewLeave(s.world.id)
     #expect(try await next.leave(fresh) == .cleared)
     #expect(s.posts.count == 1)

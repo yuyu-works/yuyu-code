@@ -6,11 +6,20 @@ final class TeamRequestWindow: Sendable {
   private struct State {
     var sent: [ContinuousClock.Instant] = []
     var reserved: [UUID: Int] = [:]
+    var leaveAfter: ContinuousClock.Instant?
   }
 
   private let state = Mutex(State())
 
-  /// Keep the usual headroom unless the last pass alone needs more. Never split that pass across waits.
+  func canLeave(at now: ContinuousClock.Instant) -> Bool {
+    state.withLock { $0.leaveAfter.map { now >= $0 } ?? true }
+  }
+
+  func deferLeave(until date: ContinuousClock.Instant) {
+    state.withLock { $0.leaveAfter = max($0.leaveAfter ?? date, date) }
+  }
+
+  /// Never split the final checks of a project leave across waits.
   static let maximum = 120
 
   func reserve(_ id: UUID, count: Int, limit: Int, time: SessionTime) -> ContinuousClock.Instant? {
@@ -51,6 +60,7 @@ final class TeamRequestBudget: Sendable {
   }
 
   let window: TeamRequestWindow
+  let leaveScope = TeamLeaveScope()
   private let time: SessionTime
   private let owner: PairingAccount?
   private let observer = UUID()
@@ -84,17 +94,41 @@ final class TeamRequestBudget: Sendable {
       defer { waits = nil }
       return waits
     }
+    leaveScope.discard()
     pending?.values.forEach { $0.cancel() }
   }
 
-  func reserve(_ count: Int, forSync: Bool = false) async -> Batch? {
+  var canLeave: Bool { window.canLeave(at: time.now()) }
+
+  /// A rate limit can outlast the sign-in. Keep it with the account's rolling request window.
+  func deferLeave(retryAfter value: String?) {
+    guard let value else { return }
+    let delay: TimeInterval
+    if let seconds = TimeInterval(value) {
+      delay = seconds
+    } else {
+      let format = DateFormatter()
+      format.locale = Locale(identifier: "en_US_POSIX")
+      format.timeZone = TimeZone(secondsFromGMT: 0)
+      format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+      guard let date = format.date(from: value) else { return }
+      delay = date.timeIntervalSince(time.date())
+    }
+    guard delay.isFinite, delay > 0 else { return }
+    window.deferLeave(until: time.now() + .seconds(min(delay, Double(Int32.max))))
+  }
+
+  func reserve(_ count: Int, forSync: Bool = false, before deadline: ContinuousClock.Instant? = nil) async -> Batch? {
     guard count <= TeamRequestWindow.maximum else { return nil }
     let limit = count == 1 && !forSync ? TeamServer.requestsPerSync - 1 : max(TeamServer.requestsPerSync, count)
     let id = UUID()
     while isCurrent && !Task.isCancelled {
+      if let deadline, time.now() >= deadline { return nil }
       guard let until = window.reserve(id, count: count, limit: limit, time: time) else {
-        return Batch(id: id, until: time.now() + .seconds(60))
+        let end = time.now() + .seconds(60)
+        return Batch(id: id, until: min(end, deadline ?? end))
       }
+      if let deadline, until >= deadline { return nil }
       let wait = Task { [time] in try await time.sleep(until) }
       let started = waits.withLock { waits in
         guard waits != nil else { return false }

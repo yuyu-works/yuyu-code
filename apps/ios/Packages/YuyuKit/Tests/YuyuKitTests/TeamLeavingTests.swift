@@ -32,7 +32,15 @@ struct TeamLeavingTests {
         $0.instead["\(project)/members"] = .json(200, ["members": alone ? [mine] : [mine, theirs]])
         $0.instead["\(other)/members"] = .json(
           200, ["members": [mine, ["accountId": .string(otherPerson), "role": "lead"]]])
-        $0.instead["/\(team)/leave"] = .json(200, ["accountId": .string(me.id), "status": "removed"])
+        $0.instead["/\(team)/leave/preview"] = .json(
+          200,
+          [
+            "scopeToken": "sample",
+            "projects": [
+              Self.row(project, "ATLAS", alone: alone), Self.row(other, "MAPS"),
+            ],
+          ])
+        $0.instead["/\(team)/leave/confirm"] = .json(200, ["accountId": .string(me.id), "status": "removed"])
         $0.instead["/\(project)/leave"] = .json(200, ["accountId": .string(me.id)])
       }
     }
@@ -43,16 +51,26 @@ struct TeamLeavingTests {
       return sync
     }
 
-    /// Change just the live grants, after the phone has loaded its saved team.
-    func listProjects(_ count: Int) -> [String] {
-      let ids = (0..<count).map { TeamWorld.id(1000 + $0) }
-      world.change { state in
-        state.asked = []
-        state.instead["/projects"] = .json(200, ["projects": .array(ids.map { ["id": .string($0)] })])
-        let grants = state.instead["\(project)/members"]
-        for id in ids { state.instead["\(id)/members"] = grants }
+    static func row(_ id: String, _ code: String, alone: Bool = false) -> JSONValue {
+      [
+        "id": .string(id), "code": .string(code), "role": alone ? "lead" : "member",
+        "memberCount": alone ? 1 : 2, "willEmpty": .bool(alone),
+      ]
+    }
+
+    func resetRequests() {
+      world.change {
+        $0.asked = []
+        $0.sent = []
       }
-      return ids
+    }
+
+    /// Fill the same rolling window as normal reads without waiting on a real clock.
+    func fillWindow(_ sync: TeamSync) async throws {
+      let remaining = TeamServer.requestsPerSync - 2
+      let batch = try #require(await sync.requests.reserve(remaining))
+      defer { sync.requests.window.release(batch.id) }
+      for _ in 0..<remaining { try #require(sync.requests.send(batch)) }
     }
 
     @MainActor func following(time: SessionTime? = nil) -> TeamFollowing {
@@ -82,87 +100,30 @@ struct TeamLeavingTests {
       return try #require(next)
     }
 
-    var posts: [String] { world.now.asked.filter { $0.hasSuffix("/leave") } }
+    var posts: [String] { world.now.asked.filter { $0.hasSuffix("/leave") || $0.hasSuffix("/leave/confirm") } }
   }
 
-  @Test(arguments: [2, 38, 39, 48, 49, 65, 99, 118], [0, 60])
-  func previewAndConfirmationShareTheMinute(count: Int, delay: Int) async throws {
-    let s = try Setting()
-    try await s.open().end()
-    let requests = Mutex<[TimeInterval]>([])
-    let api = TeamServer(base: TeamWorld.url) { request in
-      let now = s.world.now.elapsed
-      let limited = requests.withLock { times in
-        times.removeAll { now - $0 >= 60 }
-        times.append(now)
-        return times.count > 120
-      }
-      if limited { s.world.change { $0.front = .refusal(429, "rate_limited") } }
-      return try await s.world.fetch(request)
-    } access: { _ in
-      .token(s.me.id)
-    }
-    let sync = s.phone.start(api)
-    await sync.load()
-    let team = s.world.id
-    let ids = s.listProjects(count)
-    let members = ids.map { "GET /\(team)/projects/\($0)/members" }
-    let list = "GET /\(team)/projects"
-    let forward = ["GET ", list] + members
-    let start = s.world.now.elapsed
-    let review = try await sync.reviewLeave(team)
-    #expect(s.world.now.asked == forward)
-    s.world.pass(TimeInterval(delay))
-    #expect(try await sync.leave(review) == .cleared)
-    let reverse = [list] + members.reversed()
-    #expect(s.world.now.asked == forward + forward + reverse + ["POST /\(team)/leave"])
-    // Even at 65 projects (200 reads), the final member check and POST belong to the same minute.
-    #expect(requests.withLock { $0.count } >= 2)
-    if count == 2 || (delay == 60 && count <= 48) {
-      #expect(s.world.now.elapsed == start + TimeInterval(delay))
-    }
-  }
-
-  @Test(.timeLimit(.minutes(1)), arguments: [38, 65, 99])
-  func theLastProjectChangesWhileTheConfirmationWaits(_ count: Int) async throws {
-    let s = try Setting()
-    try await s.open().end()
-    let keys = try s.phone.keys
-    let ids = s.listProjects(count)
-    let last = try #require(ids.last)
-    var time = s.world.time
-    time.sleep = { [sleep = time.sleep] until in
-      try await sleep(until)
-      // At 38 projects the old pass had already read the last project before stopping at request 99.
-      // Larger teams also wait earlier, before the forward pass completes.
-      s.world.change { state in
-        if state.asked.count >= 2 * (count + 2) {
-          state.instead["\(last)/members"] = .json(
-            200, ["members": [["accountId": .string(s.me.id), "role": "lead"]]])
-        }
-      }
-    }
-    let sync = s.phone.start(time: time)
-    await sync.load()
-    let review = try await sync.reviewLeave(s.world.id)
-    #expect(review.emptyProjects.isEmpty)
-    await #expect(throws: TeamLeaveError.changed) { try await sync.leave(review) }
-    #expect(s.posts.isEmpty)
-    #expect(try s.phone.keys == keys)
-    let next = try await sync.reviewLeave(s.world.id)
-    #expect(next.emptyProjects == [last])
-    #expect(try await sync.leave(next) == .cleared)
-    #expect(s.posts.count == 1)
-  }
-
-  @Test func aPassThatCannotFitDoesNotLoopOrSubmit() async throws {
+  @Test(arguments: [0, 119])
+  func onePreviewAndOneExplicitConfirmation(_ count: Int) async throws {
     let s = try Setting()
     let sync = try await s.open()
-    let keys = try s.phone.keys
-    _ = s.listProjects(119)
-    await #expect(throws: TeamLeaveError.unavailable) { try await sync.reviewLeave(s.world.id) }
-    #expect(s.world.now.asked.count == 2 && s.posts.isEmpty)
-    #expect(try s.phone.keys == keys)
+    let team = s.world.id
+    let ids = (0..<count).map { TeamWorld.id(1000 + $0) }
+    let rows = ids.enumerated().map { Setting.row($1, "P-\($0)", alone: $0 == 118) }
+    s.resetRequests()
+    s.world.change {
+      $0.once["/leave/preview"] = .json(200, ["projects": .array(rows), "scopeToken": "sample+/= "])
+    }
+    let review = try await sync.reviewLeave(team)
+    let preview = "POST /\(team)/leave/preview"
+    try #require(s.world.now.asked == [preview])
+    #expect(s.world.now.sent == [.object([:])])
+    #expect(review.projects.map(\.id) == ids)
+    #expect(review.projects.filter(\.willEmpty).map(\.code) == (count == 119 ? ["P-118"] : []))
+    #expect(!String(reflecting: review).contains("sample+/="))
+    #expect(try await sync.leave(review) == .cleared)
+    #expect(s.world.now.asked == [preview, "POST /\(team)/leave/confirm"])
+    #expect(s.world.now.sent.last == ["scopeToken": "sample+/= "])
   }
 
   @Test(arguments: [false, true])
@@ -170,131 +131,237 @@ struct TeamLeavingTests {
     let s = try Setting()
     try await s.open().end()
     let keys = try s.phone.keys
-    _ = s.listProjects(2)
+    s.resetRequests()
     let api = TeamServer(base: TeamWorld.url, fetch: { try await s.world.fetch($0) }) { _ in
-      if s.world.now.asked.count == 11 {
+      if s.world.now.asked.count == 1 {
         if !expires { return .unavailable }
-        s.world.pass(60)
+        s.world.pass(1)
       }
       return .token(s.me.id)
     }
     let sync = s.phone.start(api)
     await sync.load()
     let review = try await sync.reviewLeave(s.world.id)
+    s.world.pass(299)
     await #expect(throws: expires ? TeamLeaveError.changed : .unavailable) { try await sync.leave(review) }
-    #expect(s.posts.isEmpty && s.world.now.asked.count == 11)
+    #expect(s.posts.isEmpty && s.world.now.asked.count == 1)
     #expect(try s.phone.keys == keys)
     #expect(await s.phone.start().team?.id == s.world.id)
   }
 
-  @Test(.timeLimit(.minutes(1)), arguments: [38, 39, 48, 49])
-  func refreshAndRepeatedPreviewsShareActualSends(_ count: Int) async throws {
+  @Test func expiryCancellationAndReplacementRequireNewConsent() async throws {
     let s = try Setting()
-    let times = Mutex<[TimeInterval]>([])
-    let api = TeamServer(base: TeamWorld.url) { request in
-      let limited = times.withLock { times in
-        let now = s.world.now.elapsed
-        times.append(now)
-        return times.count > 120 && now - times[times.count - 121] < 60
-      }
-      if limited { s.world.change { $0.front = .refusal(429, "rate_limited") } }
-      return try await s.world.fetch(request)
-    } access: { _ in
-      .token(s.me.id)
-    }
-    let sync = s.phone.start(api)
-    _ = try await s.phone.look(sync)
+    let sync = try await s.open()
     let team = s.world.id
-    _ = s.listProjects(count)
-    let first = try await sync.reviewLeave(team)
-    // A regular full refresh between two previews uses the same account, including its parallel reads.
-    s.world.change { $0.instead["/projects"] = nil }
+    let keys = try s.phone.keys
+    let expired = try await sync.reviewLeave(team)
+    s.world.pass(300)
+    await #expect(throws: TeamLeaveError.changed) { try await sync.leave(expired) }
+    let cancelled = try await sync.reviewLeave(team)
+    sync.discardLeave(cancelled)
+    await #expect(throws: TeamLeaveError.changed) { try await sync.leave(cancelled) }
+    let old = try await sync.reviewLeave(team)
     #expect(await sync.refresh(open: team) == .read)
-    #expect(s.world.now.asked.contains("GET /\(team)/devices"))
-    _ = s.listProjects(count)
-    let second = try await sync.reviewLeave(team)
-    await #expect(throws: TeamLeaveError.changed) { try await sync.leave(first) }
-    #expect(try await sync.leave(second) == .cleared)
+    let current = try await sync.reviewLeave(team)
+    sync.discardLeave(old)
+    await #expect(throws: TeamLeaveError.changed) { try await sync.leave(old) }
+    #expect(s.posts.isEmpty)
+    #expect(try s.phone.keys == keys)
+    #expect(try await sync.leave(current) == .cleared)
+    await #expect(throws: TeamLeaveError.changed) { try await sync.leave(current) }
     #expect(s.posts.count == 1)
-    let sent = times.withLock { $0 }
-    #expect(sent.count > 120 && sent.last != sent.first)
-    #expect(sent.suffix(count + 2).allSatisfy { $0 == sent.last })
+  }
+
+  @Test func anUnapprovedDeviceCannotPreview() async throws {
+    let s = try Setting()
+    let phone = try TestPhone(s.world, s.me, isApproved: false)
+    let sync = phone.start()
+    _ = try await phone.look(sync)
+    s.resetRequests()
+    await #expect(throws: TeamLeaveError.signIn) { try await sync.reviewLeave(s.world.id) }
+    #expect(s.world.now.asked.isEmpty)
   }
 
   @Test(.timeLimit(.minutes(1)), arguments: [false, true])
-  func refreshCannotSpendTheLastSlotDuringConfirmation(_ cancel: Bool) async throws {
+  func switchingTeamsDiscardsEvenALatePreview(_ late: Bool) async throws {
     let s = try Setting()
-    try await s.open().end()
-    let keys = try s.phone.keys
-    let checking = AsyncStream.makeStream(of: Void.self)
+    let sent = AsyncStream.makeStream(of: Void.self)
     let resume = AsyncStream.makeStream(of: Void.self)
-    let refreshed = AsyncStream.makeStream(of: Void.self)
-    let quota = AsyncStream.makeStream(of: Void.self)
-    defer {
-      resume.continuation.finish()
-      quota.continuation.finish()
-    }
-    var time = s.world.time
-    time.sleep = { _ in
-      refreshed.continuation.finish()
-      for await _ in quota.stream { break }
-      try Task.checkCancellation()
-    }
+    defer { resume.continuation.finish() }
     let api = TeamServer(base: TeamWorld.url) { request in
       let answer = try await s.world.fetch(request)
-      if s.world.now.asked.count == 149 {
-        checking.continuation.finish()
+      if late && request.url?.lastPathComponent == "preview" {
+        sent.continuation.finish()
         for await _ in resume.stream { break }
-      } else if request.url?.lastPathComponent == "teams", s.world.now.asked.count > 149 {
-        refreshed.continuation.finish()
       }
       return answer
     } access: { _ in
       .token(s.me.id)
     }
-    let sync = s.phone.start(api, time: time)
-    await sync.load()
-    _ = s.listProjects(48)
-    let review = try await sync.reviewLeave(s.world.id)
-    s.world.pass(60)
-    // The preview spent 50 in the previous minute. The two passes now take 99 and reserve one POST.
-    let leave = Task {
-      defer { checking.continuation.finish() }
-      return try await sync.leave(review)
+    let sync = s.phone.start(api)
+    _ = try await s.phone.look(sync)
+    let preview = Task {
+      defer { sent.continuation.finish() }
+      return try await sync.reviewLeave(s.world.id)
     }
-    for await _ in checking.stream { break }
-    try #require(s.world.now.asked.count == 149)
-    let refresh = Task {
-      defer { refreshed.continuation.finish() }
-      await sync.refresh(open: s.world.id)
-    }
-    for await _ in refreshed.stream { break }
-    #expect(s.world.now.asked.count == 149)
-    if cancel { leave.cancel() }
+    for await _ in sent.stream { break }
+    sync.discardLeave()
     resume.continuation.finish()
-    if cancel {
-      await #expect(throws: TeamLeaveError.changed) { try await leave.value }
-      #expect(s.posts.isEmpty)
-      #expect(try s.phone.keys == keys)
-      #expect(await s.phone.start().team?.id == s.world.id)
+    if late {
+      await #expect(throws: TeamLeaveError.changed) { try await preview.value }
     } else {
-      #expect(try await leave.value == .cleared)
-      #expect(s.posts.count == 1)
+      let review = try await preview.value
+      await #expect(throws: TeamLeaveError.changed) { try await sync.leave(review) }
     }
-    await sync.end()
-    await refresh.value
+    #expect(s.posts.isEmpty)
   }
 
-  @Test func aRefusedLeaveIsNeverSentTwice() async throws {
+  @Test func concurrentConfirmationsSpendThePreviewOnce() async throws {
+    let s = try Setting()
+    let sync = try await s.open()
+    let review = try await sync.reviewLeave(s.world.id)
+    s.world.change { $0.once["/leave/confirm"] = .refusal(409, "leave_scope_changed") }
+    let first = Task { try await sync.leave(review) }
+    let second = Task { try await sync.leave(review) }
+    await #expect(throws: TeamLeaveError.changed) { try await first.value }
+    await #expect(throws: TeamLeaveError.changed) { try await second.value }
+    #expect(s.posts.count == 1)
+  }
+
+  @Test func aMembershipChangeRequiresAnotherPreviewAndExplicitConsent() async throws {
+    let s = try Setting()
+    let sync = try await s.open()
+    let team = s.world.id
+    let keys = try s.phone.keys
+    s.resetRequests()
+    let first = try await sync.reviewLeave(team)
+    #expect(first.projects.allSatisfy { !$0.willEmpty })
+    s.world.change {
+      $0.once["/leave/confirm"] = .refusal(409, "leave_scope_changed")
+      $0.instead["/\(team)/leave/preview"] = .json(
+        200,
+        [
+          "scopeToken": "new",
+          "projects": [Setting.row(s.project, "ATLAS", alone: true), Setting.row(s.other, "MAPS")],
+        ])
+    }
+    await #expect(throws: TeamLeaveError.changed) { try await sync.leave(first) }
+    await #expect(throws: TeamLeaveError.changed) { try await sync.leave(first) }
+    #expect(s.world.now.asked.count == 2)
+    #expect(try s.phone.keys == keys)
+    #expect(await s.phone.start().team?.projects.count == 2)
+    let next = try await sync.reviewLeave(team)
+    let project = next.projects.first(where: \.willEmpty)
+    let emptied = try #require(project)
+    #expect(emptied.code == "ATLAS" && emptied.memberCount == 1 && emptied.role == .lead)
+    #expect(s.posts.count == 1)
+    #expect(try await sync.leave(next) == .cleared)
+    #expect(s.world.now.sent == [.object([:]), ["scopeToken": "sample"], .object([:]), ["scopeToken": "new"]])
+  }
+
+  @Test(arguments: [false, true])
+  func unsupportedOrUnreachableLeaveOnlyRechecksMembership(_ confirming: Bool) async throws {
+    let s = try Setting()
+    let sync = try await s.open()
+    let team = s.world.id
+    let keys = try s.phone.keys
+    let replies: [TeamWorld.Answer] = [.refusal(404, "not_found"), .page(404), .nothing, .refusal(503, "unavailable")]
+    for reply in replies {
+      s.resetRequests()
+      let route = confirming ? "/leave/confirm" : "/leave/preview"
+      s.world.change { $0.once[route] = reply }
+      if confirming {
+        let review = try await sync.reviewLeave(team)
+        await #expect(throws: TeamLeaveError.unavailable) { try await sync.leave(review) }
+        await #expect(throws: TeamLeaveError.changed) { try await sync.leave(review) }
+      } else {
+        await #expect(throws: TeamLeaveError.unavailable) { try await sync.reviewLeave(team) }
+      }
+      let sent = ["POST /\(team)/leave/preview"] + (confirming ? ["POST /\(team)/leave/confirm"] : [])
+      #expect(s.world.now.asked == sent + ["GET "])
+      #expect(try s.phone.keys == keys)
+      #expect(await s.phone.start().team?.projects.count == 2)
+    }
+  }
+
+  @Test func aMissingTeamOnOneListCannotAuthorizeCleanup() async throws {
     let s = try Setting()
     let sync = try await s.open()
     let keys = try s.phone.keys
     let review = try await sync.reviewLeave(s.world.id)
-    s.world.change { $0.once["/leave"] = .refusal(401, "unauthorized") }
-    await #expect(throws: TeamLeaveError.signIn) { try await sync.leave(review) }
-    #expect(s.posts.count == 1)
+    s.world.change {
+      $0.once["/leave/confirm"] = .refusal(404, "not_found")
+      $0.once["teams"] = .json(200, ["teams": []])
+    }
+    await #expect(throws: TeamLeaveError.unconfirmed) { try await sync.leave(review) }
     #expect(try s.phone.keys == keys)
-    #expect(await s.phone.start().team?.id == s.world.id)
+    let restarted = s.phone.start()
+    #expect(await restarted.team == nil)
+    #expect(try await s.phone.look(restarted).projects.count == 2)
+    #expect(s.posts.count == 1)
+  }
+
+  @Test(arguments: [false, true])
+  func aRateLimitBlocksFurtherAttemptsWithoutReplaying(_ confirming: Bool) async throws {
+    let s = try Setting()
+    let sync = try await s.open()
+    s.resetRequests()
+    let route = confirming ? "/leave/confirm" : "/leave/preview"
+    s.world.change { $0.once[route] = .busy }
+    if confirming {
+      let review = try await sync.reviewLeave(s.world.id)
+      await #expect(throws: TeamLeaveError.rateLimited) { try await sync.leave(review) }
+      await #expect(throws: TeamLeaveError.changed) { try await sync.leave(review) }
+    }
+    await #expect(throws: TeamLeaveError.rateLimited) { try await sync.reviewLeave(s.world.id) }
+    await #expect(throws: TeamLeaveError.rateLimited) { try await sync.reviewLeave(s.world.id) }
+    #expect(s.world.now.asked.count == (confirming ? 2 : 1))
+    s.world.pass(1)
+    let fresh = try await sync.reviewLeave(s.world.id)
+    #expect(s.posts.count == (confirming ? 1 : 0))
+    #expect(try await sync.leave(fresh) == .cleared)
+  }
+
+  @Test func retryAfterDateSurvivesRenewingTheSameAccount() {
+    let world = TeamWorld()
+    var time = world.time
+    time.date = { Date(timeIntervalSince1970: 0) }
+    let window = TeamRequestWindow()
+    let first = TeamRequestBudget(window: window, time: time, owner: nil)
+    first.deferLeave(retryAfter: "Thu, 01 Jan 1970 00:00:30 GMT")
+    first.stop()
+    let next = TeamRequestBudget(window: window, time: time, owner: nil)
+    world.pass(29)
+    #expect(!next.canLeave)
+    world.pass(1)
+    #expect(next.canLeave)
+  }
+
+  @Test(arguments: [false, true])
+  func refusalsStopWithoutRetryingOrLosingData(_ confirming: Bool) async throws {
+    let s = try Setting()
+    let sync = try await s.open()
+    let keys = try s.phone.keys
+    let refusals: [(Int, String, TeamLeaveError)] = [
+      (401, "unauthorized", .signIn), (403, "device_not_allowed", .signIn), (403, "forbidden", .signIn),
+      (409, "leave_scope_unavailable", .scopeUnavailable), (409, "team_owner", .owner),
+      (409, "last_lead", .lastLead([])), (409, "restore_replay_mode", .restoring),
+    ]
+    for (status, code, error) in refusals {
+      s.resetRequests()
+      let route = confirming ? "/leave/confirm" : "/leave/preview"
+      s.world.change { $0.once[route] = .refusal(status, code) }
+      if confirming {
+        let review = try await sync.reviewLeave(s.world.id)
+        await #expect(throws: error) { try await sync.leave(review) }
+        await #expect(throws: TeamLeaveError.changed) { try await sync.leave(review) }
+      } else {
+        await #expect(throws: error) { try await sync.reviewLeave(s.world.id) }
+      }
+      #expect(s.world.now.asked.count == (confirming ? 2 : 1))
+      #expect(try s.phone.keys == keys)
+      #expect(await s.phone.start().team?.id == s.world.id)
+    }
   }
 
   @Test(.timeLimit(.minutes(1)), arguments: [false, true])
@@ -313,17 +380,18 @@ struct TeamLeavingTests {
     }
     let sync = s.phone.start(time: time)
     await sync.load()
-    _ = s.listProjects(49)
+    s.resetRequests()
     let review = try await sync.reviewLeave(s.world.id)
+    try await s.fillWindow(sync)
     let leaving = Task {
       defer { waiting.continuation.finish() }
       return try await sync.leave(review)
     }
     for await _ in waiting.stream { break }
-    #expect(s.world.now.asked.count == 99)
+    #expect(s.world.now.asked.count == 1)
     if signOut { await sync.end() } else { leaving.cancel() }
     await #expect(throws: TeamLeaveError.self) { try await leaving.value }
-    #expect(s.world.now.asked.count == 99 && s.posts.isEmpty)
+    #expect(s.world.now.asked.count == 1 && s.posts.isEmpty)
     #expect(try s.phone.keys == keys)
     #expect(await s.phone.start().team?.id == s.world.id)
   }
@@ -333,24 +401,18 @@ struct TeamLeavingTests {
     let sync = try await s.open()
     await #expect(throws: TeamLeaveError.owner) { try await sync.reviewLeave(s.world.id) }
     let review = try await sync.reviewLeave(s.world.id, project: s.project)
-    #expect(review.emptyProjects.isEmpty)
+    #expect(review.projects.isEmpty)
     #expect(s.posts.isEmpty)
   }
 
-  @Test func checkCurrentGrantsTwiceAndNeverEmptyAProjectWithoutConsent() async throws {
+  @Test func singleProjectLeaveStillRechecksMembers() async throws {
     let s = try Setting()
     let sync = try await s.open()
+    let review = try await sync.reviewLeave(s.world.id, project: s.project)
     s.grants(lead: true)
-    await #expect(throws: TeamLeaveError.lastLead(["Atlas"])) { try await sync.reviewLeave(s.world.id) }
+    await #expect(throws: TeamLeaveError.lastLead(["Atlas"])) { try await sync.leave(review) }
     s.grants(lead: true, alone: true)
     await #expect(throws: TeamLeaveError.lastMember) { try await sync.reviewLeave(s.world.id, project: s.project) }
-    let review = try await sync.reviewLeave(s.world.id)
-    #expect(review.emptyProjects == ["Atlas"])
-    s.grants()
-    await #expect(throws: TeamLeaveError.changed) { try await sync.leave(review) }
-    let again = try await sync.reviewLeave(s.world.id)
-    s.grants(lead: true, alone: true)
-    await #expect(throws: TeamLeaveError.changed) { try await sync.leave(again) }
     #expect(s.posts.isEmpty)
   }
 
@@ -488,8 +550,8 @@ struct TeamLeavingTests {
     await #expect(throws: TeamLeaveError.changed) { try await restarted.leave(review) }
     #expect(s.posts.isEmpty)
     #expect(try await sync.leave(review) == .cleared)
-    #expect(s.posts == ["POST /\(s.world.id)/leave"])
-    #expect(s.world.now.sent.last == .object([:]))
+    #expect(s.posts == ["POST /\(s.world.id)/leave/confirm"])
+    #expect(s.world.now.sent.last == ["scopeToken": "sample"])
     #expect(await sync.load().isEmpty)
     #expect(await s.phone.start().load().isEmpty)
     #expect(try s.phone.files.names(of: s.phone.place).isEmpty)
@@ -502,17 +564,14 @@ struct TeamLeavingTests {
     let s = try Setting()
     let sync = try await s.open()
     let keys = try s.phone.keys
-    s.world.change { $0.isRestoring = true }
-    await #expect(throws: TeamLeaveError.restoring) { try await sync.reviewLeave(s.world.id) }
-    s.world.change { $0.isRestoring = false }
     let answers: [TeamWorld.Answer] = [
-      .refusal(409, "last_lead"), .refusal(404, "not_found"), .nothing, .page(200),
+      .page(200), .json(201, ["accountId": .string(s.me.id), "status": "removed"]),
       .json(200, ["accountId": .string(s.me.id)]),
       .json(200, ["accountId": .string(s.world.owner.id), "status": "removed"]),
     ]
     for answer in answers {
       let review = try await sync.reviewLeave(s.world.id)
-      s.world.change { $0.once["/leave"] = answer }
+      s.world.change { $0.once["/leave/confirm"] = answer }
       await #expect(throws: TeamLeaveError.self) { try await sync.leave(review) }
       #expect(try s.phone.keys == keys)
       #expect(await s.phone.start().team?.projects.count == 2)
@@ -558,7 +617,7 @@ struct TeamLeavingTests {
     let s = try Setting()
     let api = TeamServer(base: TeamWorld.url) { request in
       let answer = try await s.world.fetch(request)
-      if request.url?.lastPathComponent == "leave" {
+      if request.url?.lastPathComponent == (wholeTeam ? "confirm" : "leave") {
         s.world.change { $0.isAway = true }
         throw URLError(.networkConnectionLost)
       }
@@ -604,23 +663,34 @@ struct TeamLeavingTests {
     #expect(s.posts.count == 1)
   }
 
-  @Test func aChangeWhileCheckingOtherProjectsRequiresAnotherReview() async throws {
+  @Test func malformedPreviewsNeverOfferPartialConsent() async throws {
     let s = try Setting()
-    let api = TeamServer(base: TeamWorld.url) { request in
-      let answer = try await s.world.fetch(request)
-      if request.url!.path().hasSuffix("\(s.other)/members"),
-        s.world.now.asked.count(where: { $0.hasSuffix("\(s.other)/members") }) == 2
-      {
-        s.grants(lead: true)
-      }
-      return answer
-    } access: { _ in
-      .token(s.me.id)
+    let sync = try await s.open()
+    let valid = Setting.row(s.project, "ATLAS")
+    let invalid: [JSONValue] = [
+      ["projects": [valid], "scopeToken": ""], ["scopeToken": "sample"],
+      ["projects": [valid, valid], "scopeToken": "sample"],
+      ["projects": [valid, Setting.row("bad", "MAPS")], "scopeToken": "sample"],
+      ["projects": [valid, Setting.row(s.other, " ")], "scopeToken": "sample"],
+      [
+        "projects": [
+          [
+            "id": .string(s.project), "code": "ATLAS", "role": "lead", "memberCount": 1, "willEmpty": false,
+          ]
+        ], "scopeToken": "sample",
+      ],
+      [
+        "projects": [
+          [
+            "id": .string(s.project), "code": "ATLAS", "role": "owner", "memberCount": 2, "willEmpty": false,
+          ]
+        ], "scopeToken": "sample",
+      ],
+    ]
+    for body in invalid {
+      s.world.change { $0.once["/leave/preview"] = .json(200, body) }
+      await #expect(throws: TeamLeaveError.self) { try await sync.reviewLeave(s.world.id) }
     }
-    let sync = s.phone.start(api)
-    _ = try await s.phone.look(sync)
-    let review = try await sync.reviewLeave(s.world.id)
-    await #expect(throws: TeamLeaveError.lastLead(["Atlas"])) { try await sync.leave(review) }
     #expect(s.posts.isEmpty)
   }
 
@@ -647,7 +717,7 @@ struct TeamLeavingTests {
     let resume = AsyncStream.makeStream(of: Void.self)
     let api = TeamServer(base: TeamWorld.url) { request in
       let answer = try await s.world.fetch(request)
-      if request.url?.lastPathComponent == "teams", s.world.now.asked.count(where: { $0 == "GET " }) == 3 {
+      if request.url?.lastPathComponent == "teams", s.world.now.asked.count(where: { $0 == "GET " }) == 2 {
         fetched.continuation.finish()
         for await _ in resume.stream { break }
       }
@@ -724,8 +794,9 @@ struct TeamLeavingTests {
     let following = s.following(time: time)
     let sync = try await s.follow(following, login)
     await sync.load()
-    _ = s.listProjects(49)
+    s.resetRequests()
     let review = try await sync.reviewLeave(s.world.id)
+    try await s.fillWindow(sync)
     let work = Task {
       defer { waiting.continuation.finish() }
       if confirming {
@@ -735,11 +806,11 @@ struct TeamLeavingTests {
       }
     }
     for await _ in waiting.stream { break }
-    #expect(s.world.now.asked.count == 99)
+    #expect(s.world.now.asked.count == 1)
     await login.signOut()
     let offline = try await s.follow(following, login)
     await #expect(throws: TeamLeaveError.self) { try await work.value }
-    #expect(s.world.now.asked.count == 99 && s.posts.isEmpty)
+    #expect(s.world.now.asked.count == 1 && s.posts.isEmpty)
     #expect(try s.phone.keys == keys)
     await sync.end()
     #expect(await offline.team?.id == s.world.id)
@@ -752,7 +823,7 @@ struct TeamLeavingTests {
     let resume = AsyncStream.makeStream(of: Void.self)
     let api = TeamServer(base: TeamWorld.url) { request in
       let answer = try await s.world.fetch(request)
-      if request.url?.lastPathComponent == "leave" {
+      if request.url?.lastPathComponent == "confirm" {
         sent.continuation.finish()
         for await _ in resume.stream { break }
       }

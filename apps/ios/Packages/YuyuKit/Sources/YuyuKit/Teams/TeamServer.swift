@@ -111,10 +111,12 @@ public struct TeamServer: Sendable {
     try await send("POST", path, body: body)
   }
 
+  enum TeamLeave: Sendable { case preview(UUID), confirm(UUID) }
+
   /// - Parameter body: goes out as it is given, so a repeated request says the same.
   func send<Answer: Decodable>(
     _ method: String, _ path: String, body: JSONValue? = nil, headers: [String: String] = [:],
-    retryUnauthorized: Bool = true
+    retryUnauthorized: Bool = true, teamLeave: TeamLeave? = nil
   ) async throws(TeamServerError) -> Answer {
     let bytes = try body.map(Self.encoded)
     var refused: String?
@@ -145,7 +147,25 @@ public struct TeamServer: Sendable {
       request.cachePolicy = .reloadIgnoringLocalCacheData
       request.setValue("application/json", forHTTPHeaderField: "Accept")
       request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-      if let bytes {
+      if teamLeave != nil {
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        guard budget?.canLeave == true else { throw .refused(TeamRefusal(status: 429, code: "rate_limited")) }
+      }
+      var payload = bytes
+      switch teamLeave {
+      case .preview(let id):
+        guard budget?.leaveScope.contains(id) == true else {
+          throw .refused(TeamRefusal(status: 409, code: "leave_scope_changed"))
+        }
+      case .confirm(let id):
+        // Do not put the scope in a request until access is ready. Dismissal and sign-out can still cancel it.
+        guard let token = budget?.leaveScope.take(id) else {
+          throw .refused(TeamRefusal(status: 409, code: "leave_scope_changed"))
+        }
+        payload = try Self.encoded(["scopeToken": .string(token)])
+      case nil: break
+      }
+      if let bytes = payload {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = bytes
       }
@@ -160,6 +180,17 @@ public struct TeamServer: Sendable {
       } catch {
         patience?.wentUnanswered()
         throw .unreached
+      }
+      if teamLeave != nil {
+        switch response.statusCode {
+        case 401: throw .signInNeeded
+        case 403: throw .refused(Self.refusal(data, response) ?? TeamRefusal(status: 403, code: "forbidden"))
+        case 429:
+          budget?.deferLeave(retryAfter: response.value(forHTTPHeaderField: "Retry-After"))
+          throw .refused(TeamRefusal(status: 429, code: "rate_limited"))
+        case 201..<300: throw .unreached
+        default: break
+        }
       }
       if (200..<300).contains(response.statusCode) {
         // A page put in front of the server answers 200 as well, but not with this.

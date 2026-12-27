@@ -1,28 +1,96 @@
 import Foundation
+import Synchronization
 
 /// Only a review issued by the current team on this sign-in can be confirmed, and only once.
 public struct TeamLeaveReview: Sendable {
-  fileprivate let id = UUID()
+  public struct Project: Decodable, Sendable {
+    public enum Role: String, Decodable, Sendable { case lead, member }
+    public let id: String
+    public let code: String
+    public let role: Role
+    public let memberCount: Int
+    public let willEmpty: Bool
+  }
+
+  fileprivate let id: UUID
   fileprivate let team: String
   fileprivate let project: String?
-  fileprivate let projects: Set<String>
-  fileprivate let empty: Set<String>
-  public let emptyProjects: [String]
+  fileprivate let expires: ContinuousClock.Instant?
+  public let projects: [Project]
+}
+
+/// One pending team leave per sign-in. A copy of the question never carries the server token.
+final class TeamLeaveScope: Sendable {
+  private struct Pending {
+    let id: UUID
+    var token: String?
+    var expiry: Task<Void, Never>?
+  }
+
+  private let pending = Mutex<Pending?>(nil)
+
+  func begin(_ id: UUID) {
+    pending.withLock {
+      $0?.expiry?.cancel()
+      $0 = Pending(id: id)
+    }
+  }
+
+  func contains(_ id: UUID) -> Bool { pending.withLock { $0?.id == id } }
+
+  func store(_ token: String, for id: UUID, until deadline: ContinuousClock.Instant) -> Bool {
+    pending.withLock {
+      guard $0?.id == id else { return false }
+      $0?.token = token
+      $0?.expiry = Task { [weak self] in
+        do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+        self?.discard(id)
+      }
+      return true
+    }
+  }
+
+  func discard(_ id: UUID? = nil) {
+    pending.withLock {
+      guard id == nil || $0?.id == id else { return }
+      $0?.expiry?.cancel()
+      $0 = nil
+    }
+  }
+
+  func take(_ id: UUID) -> String? {
+    pending.withLock { current in
+      guard current?.id == id else { return nil }
+      defer { current = nil }
+      current?.expiry?.cancel()
+      return current?.token
+    }
+  }
+}
+
+private struct LeavePreview: Decodable, Sendable, CustomStringConvertible {
+  let projects: [TeamLeaveReview.Project]
+  let scopeToken: String
+
+  var description: String { "LeavePreview(\(projects.count) projects)" }
 }
 
 public enum TeamLeaveError: Error, Equatable, Sendable {
   case owner, lastLead([String]), lastMember
-  case changed, restoring, paused, signIn, unavailable, storage
+  case changed, restoring, paused, signIn, unavailable, storage, scopeUnavailable, rateLimited
   /// The request may have reached the server. Only a fresh membership check can lift the hold.
   case unconfirmed
 
-  fileprivate init(_ error: TeamServerError) {
+  fileprivate init(_ error: TeamServerError, wholeTeam: Bool = false) {
     switch error {
     case .signInNeeded: self = .signIn
     case .unreached: self = .unavailable
     case .refused(let refusal):
       self =
         switch refusal.code {
+        case "leave_scope_changed" where wholeTeam: .changed
+        case "leave_scope_unavailable" where wholeTeam: .scopeUnavailable
+        case _ where wholeTeam && refusal.status == 429: .rateLimited
         case "team_owner": .owner
         case "last_lead": .lastLead([])
         case "last_member": .lastMember
@@ -30,8 +98,19 @@ public enum TeamLeaveError: Error, Equatable, Sendable {
         case "device_not_allowed", "reauth_required": .signIn
         // A frozen team gives the same response as a missing one.
         case "not_found": .unavailable
+        case _ where wholeTeam && refusal.status == 403: .signIn
         default: .unavailable
         }
+    }
+  }
+}
+
+private extension TeamServerError {
+  var needsMembershipCheck: Bool {
+    switch self {
+    case .unreached: true
+    case .signInNeeded: false
+    case .refused(let refusal): refusal.status == 404 || refusal.status >= 500
     }
   }
 }
@@ -54,46 +133,87 @@ private struct LeaveReceipt: Decodable, Sendable {
 }
 
 extension TeamSync {
-  /// Reads the current grants, not the signed history, which may still include people who left.
+  /// Discard a dismissed question, or any outstanding team leave when changing teams.
+  public nonisolated func discardLeave(_ review: TeamLeaveReview? = nil) {
+    requests.leaveScope.discard(review?.id)
+  }
+
   public func reviewLeave(_ team: String, project: String? = nil) async throws(TeamLeaveError) -> TeamLeaveReview {
     let result = await inTurn(team) { () async -> Result<TeamLeaveReview, TeamLeaveError> in
       do throws(TeamLeaveError) {
         let held = try canLeave(team, project)
         held.leaveReview = nil
-        let review = try await review(held, project, account.api)
-        guard canSendLeave else { return .failure(.changed) }
-        held.leaveReview = review.id
+        let id = UUID()
+        let review: TeamLeaveReview
+        if let project {
+          try await checkProject(held, project, account.api)
+          review = TeamLeaveReview(id: id, team: team, project: project, expires: nil, projects: [])
+        } else {
+          review = try await previewLeave(team, id)
+        }
+        guard canSendLeave else {
+          discardLeave(review)
+          return .failure(.changed)
+        }
+        held.leaveReview = id
         return .success(review)
       } catch { return .failure(error) }
     }
     return try result.get()
   }
 
-  /// Rechecks the consequences after confirmation. No background work ever repeats the POST.
+  private func previewLeave(_ team: String, _ id: UUID) async throws(TeamLeaveError) -> TeamLeaveReview {
+    requests.leaveScope.begin(id)
+    do throws(TeamLeaveError) {
+      guard requests.canLeave else { throw .rateLimited }
+      let preview: LeavePreview
+      do {
+        preview = try await account.api.send(
+          "POST", "/api/v1/teams/\(team)/leave/preview", body: .object([:]), teamLeave: .preview(id))
+      } catch {
+        guard canSendLeave else { throw .changed }
+        if error.needsMembershipCheck { _ = await stillIn(team, nil) }
+        throw TeamLeaveError(error, wholeTeam: true)
+      }
+      let expires = time.now() + .seconds(300)
+      guard !preview.scopeToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        Set(preview.projects.map(\.id)).count == preview.projects.count,
+        preview.projects.allSatisfy({
+          TeamIDs.bytes($0.id) != nil && !$0.code.isEmpty && AccountReading.withoutControls($0.code) == $0.code
+            && $0.memberCount > 0 && $0.willEmpty == ($0.memberCount == 1)
+        })
+      else { throw .scopeUnavailable }
+      guard canSendLeave, requests.leaveScope.store(preview.scopeToken, for: id, until: expires) else { throw .changed }
+      return TeamLeaveReview(id: id, team: team, project: nil, expires: expires, projects: preview.projects)
+    } catch {
+      requests.leaveScope.discard(id)
+      throw error
+    }
+  }
+
+  /// Recheck a single project as before. A team leave is conditional on the exact preview the user saw.
   public func leave(_ review: TeamLeaveReview) async throws(TeamLeaveError) -> TeamLeaveResult {
     let result = await inTurn(review.team) { () async -> Result<TeamLeaveResult, TeamLeaveError> in
+      defer { discardLeave(review) }
       do throws(TeamLeaveError) {
-        let held = try canLeave(review.team, review.project)
-        guard held.leaveReview == review.id else { return .failure(.changed) }
+        guard let held = teams[review.team], held.leaveReview == review.id else { throw .changed }
         held.leaveReview = nil
+        _ = try canLeave(review.team, review.project)
         if review.project == nil {
-          _ = try await self.review(held, nil, account.api, confirming: review)
+          guard requests.leaveScope.contains(review.id) else { throw .changed }
+          guard requests.canLeave else { throw .rateLimited }
         }
-        // Wait before the entire reverse pass, never between its grants or before the POST.
-        // For a single project the final pass also includes the team list.
-        let count = review.project == nil ? review.projects.count + 2 : 4
-        guard let batch = await requests.reserve(count) else { return .failure(.changed) }
+        // The deadline applies through quota waits and the final account access check.
+        guard let batch = await requests.reserve(review.project == nil ? 1 : 4, before: review.expires) else {
+          throw .changed
+        }
         defer { requests.window.release(batch.id) }
-        guard canSendLeave else { return .failure(.changed) }
+        guard canSendLeave else { throw .changed }
         var api = account.api
         api.finalPass = batch
-        if let project = review.project {
-          _ = try await self.review(held, project, api, confirming: review)
-        } else {
-          _ = try await grants(held, nil, api, confirming: review, reverse: true)
-        }
-        guard canSendLeave, time.now() < batch.until else { return .failure(.changed) }
-        return .success(try await submitLeave(held, review.project, api, batch))
+        if let project = review.project { try await checkProject(held, project, api) }
+        guard canSendLeave, time.now() < batch.until else { throw .changed }
+        return .success(try await submitLeave(held, review, api, batch))
       } catch { return .failure(error) }
     }
     return try result.get()
@@ -110,66 +230,46 @@ extension TeamSync {
     }
     guard !held.saved.detail.isRestoring else { throw .restoring }
     guard !held.isPaused(project) else { throw .paused }
+    if project == nil {
+      guard held.saved.detail.role != .owner else { throw .owner }
+      guard held.saved.detail.phone == .approved else { throw .signIn }
+    }
     return held
   }
 
-  private func review(
-    _ held: Held, _ project: String?, _ api: TeamServer, confirming: TeamLeaveReview? = nil
-  ) async throws(TeamLeaveError) -> TeamLeaveReview {
+  private func checkProject(
+    _ held: Held, _ project: String, _ api: TeamServer
+  ) async throws(TeamLeaveError) {
     let team = held.place.team
     let rows: [TeamWire.Team]
     do { rows = try await api.teams() } catch { throw TeamLeaveError(error) }
     guard let row = rows.first(where: { $0.id == team }) else { throw .changed }
     guard !rows.contains(where: { $0.restoreReplayMode == true }) else { throw .restoring }
-    if project == nil, row.role == "owner" { throw .owner }
     guard TeamRole(rawValue: row.role) != nil else { throw .changed }
-    return try await grants(held, project, api, confirming: confirming)
-  }
-
-  private func grants(
-    _ held: Held, _ project: String?, _ api: TeamServer, confirming: TeamLeaveReview?, reverse: Bool = false
-  ) async throws(TeamLeaveError) -> TeamLeaveReview {
-    let team = held.place.team
-    var projects: [TeamWire.Project]
-    do { projects = try await api.projects(team) } catch { throw TeamLeaveError(error) }
-    if let project { projects.removeAll { $0.id != project } }
-    let ids = Set(projects.map(\.id))
-    guard ids.count == projects.count, project == nil || !ids.isEmpty else { throw .changed }
-    // A larger set needs a conditional leave on the server. Repeating partial passes cannot prove consent.
-    guard ids.count + 2 <= TeamRequestWindow.maximum else { throw .unavailable }
-    if let confirming, confirming.projects != ids { throw .changed }
-    if reverse { projects.reverse() }
-    var empty: Set<String> = []
-    var names: [String] = []
-    var needsLead: [String] = []
-    for item in projects {
-      guard canSendLeave, TeamIDs.bytes(item.id) != nil else { throw .changed }
-      let grants: ProjectGrants
-      do { grants = try await api.get("/api/v1/teams/\(team)/projects/\(item.id)/members") } catch {
-        throw TeamLeaveError(error)
-      }
-      let members = grants.members
-      guard Set(members.map(\.accountId)).count == members.count,
-        members.allSatisfy({ TeamIDs.bytes($0.accountId) != nil && ["member", "lead"].contains($0.role) }),
-        let me = members.first(where: { $0.accountId == account.id })
-      else { throw .changed }
-      let name = held.saved.detail.projects.first { $0.id == item.id }?.name ?? Self.name(item.code) ?? item.id
-      if members.count == 1 {
-        guard project == nil else { throw .lastMember }
-        empty.insert(item.id)
-        names.append(name)
-      } else if me.role == "lead", !members.contains(where: { $0.accountId != account.id && $0.role == "lead" }) {
-        needsLead.append(name)
-      }
+    let projects: [TeamWire.Project]
+    do { projects = try await api.projects(team).filter { $0.id == project } } catch { throw TeamLeaveError(error) }
+    guard projects.count == 1, let item = projects.first, canSendLeave else { throw .changed }
+    let grants: ProjectGrants
+    do { grants = try await api.get("/api/v1/teams/\(team)/projects/\(project)/members") } catch {
+      throw TeamLeaveError(error)
     }
-    guard needsLead.isEmpty else { throw .lastLead(needsLead) }
-    if let confirming, confirming.empty != empty { throw .changed }
-    return TeamLeaveReview(team: team, project: project, projects: ids, empty: empty, emptyProjects: names)
+    let members = grants.members
+    guard Set(members.map(\.accountId)).count == members.count,
+      members.allSatisfy({ TeamIDs.bytes($0.accountId) != nil && ["member", "lead"].contains($0.role) }),
+      let me = members.first(where: { $0.accountId == account.id })
+    else { throw .changed }
+    guard members.count > 1 else { throw .lastMember }
+    if me.role == "lead", !members.contains(where: { $0.accountId != account.id && $0.role == "lead" }) {
+      let name = held.saved.detail.projects.first { $0.id == project }?.name ?? Self.name(item.code) ?? project
+      throw .lastLead([name])
+    }
   }
 
   private func submitLeave(
-    _ held: Held, _ project: String?, _ api: TeamServer, _ batch: TeamRequestBudget.Batch
+    _ held: Held, _ review: TeamLeaveReview, _ api: TeamServer, _ batch: TeamRequestBudget.Batch
   ) async throws(TeamLeaveError) -> TeamLeaveResult {
+    let project = review.project
+    if project == nil, !requests.leaveScope.contains(review.id) { throw .changed }
     // Keep the intent with the encrypted state before dispatch, including across an offline restart.
     held.saved[project].departure = .pending
     do { try persist(held) } catch {
@@ -181,11 +281,16 @@ extension TeamSync {
       held.sendingLeave = nil
       publish()
     }
-    let path = "/api/v1/teams/\(held.place.team)" + (project.map { "/projects/\($0)" } ?? "")
+    let path = "/api/v1/teams/\(held.place.team)"
     let failure: TeamLeaveError
     do throws(TeamServerError) {
-      let receipt: LeaveReceipt = try await api.send(
-        "POST", "\(path)/leave", body: .object([:]), retryUnauthorized: false)
+      let receipt: LeaveReceipt
+      if let project {
+        receipt = try await api.send(
+          "POST", "\(path)/projects/\(project)/leave", body: .object([:]), retryUnauthorized: false)
+      } else {
+        receipt = try await api.send("POST", "\(path)/leave/confirm", teamLeave: .confirm(review.id))
+      }
       if !canSendLeave { throw TeamServerError.unreached }
       if receipt.accountId == account.id, project == nil ? receipt.status == "removed" : receipt.status == nil {
         var result = TeamLeaveResult.cleanupPending
@@ -199,18 +304,14 @@ extension TeamSync {
       }
       failure = .unavailable
     } catch {
-      failure = TeamLeaveError(error)
+      failure = TeamLeaveError(error, wholeTeam: project == nil)
       // An unused last slot proves no POST was dispatched, even if access or the pass expired.
       if !requests.window.finished(batch.id) {
         cancelDeparture(held, project)
         throw canSendLeave && time.now() < batch.until ? failure : .changed
       }
       guard canSendLeave else { throw .unconfirmed }
-      if case .refused(let refusal) = error, refusal.status < 500, refusal.status != 404 {
-        cancelDeparture(held, project)
-        throw failure
-      }
-      if error == .signInNeeded {
+      if !error.needsMembershipCheck {
         cancelDeparture(held, project)
         throw failure
       }

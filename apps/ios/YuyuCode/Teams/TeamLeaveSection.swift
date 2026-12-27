@@ -11,6 +11,7 @@ struct TeamLeaveSection: View {
     if let sync = app.teams.leaveSync {
       LeaveRow(team: team, project: project, sync: sync)
         .id(ObjectIdentifier(sync))
+        .id(team.id)
     }
   }
 }
@@ -21,6 +22,7 @@ private struct LeaveRow: View {
   let sync: TeamSync
   @Environment(AppModel.self) private var app
   @State private var question: TeamQuestion?
+  @State private var pending: TeamLeaveReview?
   @State private var checking: Task<Void, Never>?
   @State private var leaving = false
   @State private var failure: TeamLeaveError?
@@ -32,6 +34,17 @@ private struct LeaveRow: View {
       DestructiveRow(title: Text(verbatim: action)) { ask() }
         .disabled(checking != nil || leaving || team.holdup != nil || project?.pause != nil)
         .teamQuestion($question)
+        .onChange(of: question == nil) {
+          if question == nil, let pending {
+            sync.discardLeave(pending)
+            self.pending = nil
+          }
+        }
+        .onChange(of: app.teams.shown?.id) {
+          guard project == nil else { return }
+          checking?.cancel()
+          question = nil
+        }
         .onDisappear { checking?.cancel() }
     } footer: {
       FormFootnoteMark {
@@ -59,7 +72,11 @@ private struct LeaveRow: View {
       defer { checking = nil }
       do throws(TeamLeaveError) {
         let review = try await sync.reviewLeave(team.id, project: project?.id)
-        guard !Task.isCancelled, canAct else { return }
+        guard !Task.isCancelled, canAct else {
+          sync.discardLeave(review)
+          return
+        }
+        if project == nil { pending = review }
         question = TeamQuestion(
           title: project.map { yuyuText("Leave project “\($0.title)”?") } ?? yuyuText("Leave team “\(team.title)”?"),
           text: consequences(review), action: yuyuText("Leave and keep code")
@@ -72,6 +89,7 @@ private struct LeaveRow: View {
 
   private func confirm(_ review: TeamLeaveReview) {
     guard canAct, !leaving else { return }
+    pending = nil
     leaving = true
     Task {
       defer { leaving = false }
@@ -107,14 +125,32 @@ private struct LeaveRow: View {
       "Your running tasks here will stop. Code on your computers, including undelivered changes, will stay there. Cancel to review or deliver your work on a computer first."
     )
     var lines = [scope, work]
-    if !review.emptyProjects.isEmpty {
-      lines.append(
-        yuyuText(
-          "You’re the only member of these projects. After you leave, only a project recovery code or company recovery key can reopen them."
-        ))
-      lines.append(review.emptyProjects.joined(separator: "\n"))
+    if project == nil {
+      let empty = review.projects.filter(\.willEmpty)
+      let others = review.projects.filter { !$0.willEmpty }
+      if review.projects.isEmpty {
+        lines.append(yuyuText("You’re not in any projects in this team."))
+      }
+      if !empty.isEmpty {
+        lines.append(
+          yuyuText(
+            "You’re the only member of these projects. After you leave, only a project recovery code or company recovery key can reopen them."
+          ))
+        lines.append(projectLines(empty))
+      }
+      if !others.isEmpty {
+        lines.append(yuyuText("These projects will still have members. Counts include you."))
+        lines.append(projectLines(others))
+      }
     }
     return lines.joined(separator: "\n\n")
+  }
+
+  private func projectLines(_ projects: [TeamLeaveReview.Project]) -> String {
+    projects.map { item in
+      let role = item.role == .lead ? yuyuText("Lead") : yuyuText("Member")
+      return [item.code, role, yuyuText("\(item.memberCount) people")].joined(separator: " · ")
+    }.joined(separator: "\n")
   }
 
   private func explanation(_ failure: TeamLeaveError) -> String {
@@ -126,7 +162,13 @@ private struct LeaveRow: View {
     case .lastLead(let names):
       ([yuyuText("You’re the only lead. Make another member a lead before leaving.")] + names).joined(separator: "\n")
     case .changed:
-      yuyuText("Membership changed. Refresh and check who will be affected before leaving.")
+      project == nil
+        ? yuyuText("Membership changed or the preview expired. Tap Leave team to review the projects again.")
+        : yuyuText("Membership changed. Refresh and check who will be affected before leaving.")
+    case .scopeUnavailable:
+      yuyuText("The server can’t verify which projects you’d leave. You’re still in the team.")
+    case .rateLimited:
+      yuyuText("Too many requests. Wait before reviewing the projects again.")
     case .paused: TeamObstacle.paused.trouble(in: team.title).title
     case .restoring: TeamObstacle.restoring.trouble(in: team.title).title
     case .signIn:

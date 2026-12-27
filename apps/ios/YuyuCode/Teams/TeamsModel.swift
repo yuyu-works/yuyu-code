@@ -132,7 +132,10 @@ final class TeamsModel {
   }
 
   private func choose(_ team: String?) {
-    if chosen != team { chosen = team }
+    if chosen != team {
+      sync?.discardLeave()
+      chosen = team
+    }
     guard let key = app?.activeInstance.storageScope.openTeamDefaultsKey else { return }
     defaults.set(team, forKey: key)
   }
