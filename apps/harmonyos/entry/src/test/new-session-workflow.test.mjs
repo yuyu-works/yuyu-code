@@ -19,7 +19,7 @@ const { NewSessionPage } = load('pages/NewSessionPage.ets', {
 });
 
 function workflowPage() {
-  const { store } = openApp(new Map(), { writeAppearancePref() {} });
+  const { store, disk } = openApp(new Map(), { writeAppearancePref() {} });
   const reply = Promise.withResolvers();
   const requests = [];
   store.clients.get('h1').call = (request) => { requests.push(request); return reply.promise; };
@@ -39,7 +39,7 @@ function workflowPage() {
   const key = page.draftId();
   store.setDraft(key, page.prompt);
   const finish = () => reply.resolve({ taskView: { summary: { id: 'task' } } });
-  return { page, store, key, requests, finish };
+  return { page, store, disk, key, requests, finish };
 }
 
 for (const [name, Sheet] of Object.entries({ WorktreeSheet, NewSessionWorktreeBlockSheet })) {
@@ -95,36 +95,70 @@ test('task creation keeps a valid worktree branch and leaves automatic naming to
   }
 });
 
+async function startQueuedWorkflow(change) {
+  const fixture = workflowPage();
+  const { page, store, requests } = fixture;
+  const queue = Promise.withResolvers();
+  let queued;
+  const client = new HostSessions('h1', 'Mac', async (raw, upload, response, canSend) => {
+    const request = JSON.parse(raw);
+    if (!canSend(false, false)) throw new Error('stale before queuing');
+    queued = request.method;
+    await queue.promise;
+    if (!canSend(false, true)) throw new Error('stale');
+    requests.push(request);
+    client.receive({ id: request.id, type: 'response', result: { id: 'task', rounds: [] } });
+  }, () => {});
+  store.clients.set('h1', client);
+  if (change !== 'automatic login replaced') page.chooseAgent('pi');
+  page.keepOptions();
+  const start = page.start();
+  assert.equal(queued, 'tasks.start');
+  if (change === 'registration removed and restored') store.removalRevision.h1 = 1;
+  else if (change !== 'unchanged') store.hostRichAgentsByHost.h1 = [{ id: 'pi', account: { id: 'replacement' } }];
+  queue.resolve();
+  await start;
+  return fixture;
+}
+
 for (const change of ['explicit login replaced', 'automatic login replaced', 'registration removed and restored', 'unchanged']) {
   test('a queued workflow rechecks its account at write time: ' + change, async () => {
-    const { page, store, key, requests } = workflowPage();
-    const queue = Promise.withResolvers();
-    let queued;
-    const client = new HostSessions('h1', 'Mac', async (raw, upload, response, canSend) => {
-      const request = JSON.parse(raw);
-      if (!canSend(false, false)) throw new Error('stale before queuing');
-      queued = request.method;
-      await queue.promise;
-      if (!canSend(false, true)) throw new Error('stale');
-      requests.push(request);
-      client.receive({ id: request.id, type: 'response', result: { id: 'task', rounds: [] } });
-    }, () => {});
-    store.clients.set('h1', client);
-    if (change !== 'automatic login replaced') page.chooseAgent('pi');
-    page.keepOptions();
-    const start = page.start();
-    assert.equal(queued, 'tasks.start');
+    const { page, store, key, requests } = await startQueuedWorkflow(change);
     const changed = change !== 'unchanged';
-    if (change === 'registration removed and restored') store.removalRevision.h1 = 1;
-    else if (changed) store.hostRichAgentsByHost.h1 = [{ id: 'pi', account: { id: 'replacement' } }];
-    queue.resolve();
-    await start;
     assert.deepEqual(requests.map(r => r.method), changed ? [] : ['tasks.start']);
     assert.equal(page.failed, changed);
     assert.equal(store.draftText(key), changed ? 'first' : '');
     if (changed) assert.equal(store.draftOptions(key).accountId, 'original');
   });
 }
+
+test('retrying a blocked workflow waits for confirmation of the replacement login', async () => {
+  const { page, store, key, requests } = await startQueuedWorkflow('automatic login replaced');
+  assert.equal(page.failed, true);
+  await page.start();
+  assert.deepEqual(requests, []);
+  assert.equal(page.accountUnavailable(), true);
+  assert.equal(store.draftText(key), 'first');
+  assert.equal(store.draftOptions(key).accountId, 'original');
+
+  page.prepare = () => {};
+  assert.equal(page.chooseAgent('pi'), true);
+  assert.equal(store.draftOptions(key).accountId, 'replacement');
+  await page.start();
+  assert.deepEqual(requests.map(r => [r.method, r.params.text]), [['tasks.start', 'first']]);
+  assert.equal(store.draftText(key), '');
+});
+
+test('leaving a blocked workflow saves the original login with its draft', async () => {
+  const { page, store, disk, key, requests } = await startQueuedWorkflow('automatic login replaced');
+  assert.equal(page.failed, true);
+  page.aboutToDisappear();
+  assert.deepEqual(requests, []);
+  assert.equal(await store.persistDraft(key), true);
+  const { store: reopened } = openApp(disk);
+  assert.equal(reopened.draftText(key), 'first');
+  assert.equal(reopened.draftOptions(key).accountId, 'original');
+});
 
 test('a workflow receipt only clears its own version of the draft', async () => {
   for (const edit of ['unchanged', 'same page', 'another page', 'typed again']) {

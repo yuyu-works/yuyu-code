@@ -1390,6 +1390,16 @@ export struct NewSessionPage {
       this.modeTab !== 'session' || this.hostId !== this.initialHostId || this.projectPath !== this.initialProjectPath)) return;
     if (!this.optionsReady || !attachmentsReady(this.tiles()) ||
       (!this.prompt.trim() && this.tiles().length === 0)) return;
+    if (this.shareId) {
+      // A disconnect also invalidates the account guard. Explain this attempt without clearing an earlier warning.
+      try {
+        this.store.requireHostClient(this.hostId);
+      } catch (error) {
+        this.failed = true;
+        this.shareFailure = this.shareFailureText(error as Error);
+        return;
+      }
+    }
     this.syncAgentsFromStore();
     const host = this.host();
     const agent = this.agentId;
@@ -1409,6 +1419,11 @@ export struct NewSessionPage {
     const current = (): boolean => revision === this.removalRevision() && this.selectionCurrent(host.id, agent);
     try {
       if (wf !== undefined && text.length > 0) {
+        // Keep the first attempt's login for retries and draft saves, even for an automatic choice.
+        if (!this.explicitAgent) {
+          this.selectAccount(agent);
+          this.keepOptions();
+        }
         const mergedPins: Record<string, StepPick> = {};
         const wfKeys = Object.keys(wf.pins);
         for (let i = 0; i < wfKeys.length; i++) mergedPins[wfKeys[i]] = wf.pins[wfKeys[i]];

@@ -9,6 +9,7 @@ import { load, open, textOn } from './ets-page.mjs';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
 import { ATTACHMENT_COUNT, attachmentsReady } from '../../../entry/src/main/ets/state/AttachmentDraft.ts';
 import { HostCallError } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { yuyuAgentText } from '../../../entry/src/main/ets/yuyu/YuyuAgentText.ts';
 import { personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { rpcFailureWords } from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
 
@@ -150,7 +151,7 @@ const parts = { ...kit, personalAgentCopy, attachmentsReady, NEW_SESSION_DRAFT: 
   ...load('theme/HomeNewSessionStrings.ets') };
 const { SystemShareSheet } = load('components/SystemShareSheet.ets', parts);
 const { NewSessionPage } = load('pages/NewSessionPage.ets', {
-  ...parts, ATTACHMENT_COUNT, HostCallError, rpcFailureWords, scaledFont: size => size,
+  ...parts, ATTACHMENT_COUNT, HostCallError, rpcFailureWords, yuyuAgentText, scaledFont: size => size,
 });
 const tick = () => new Promise(setImmediate);
 const photo = { uri: 'file:///staged/a.jpg', title: 'a.jpg' };
@@ -188,6 +189,10 @@ function computers(records = [photo], disk = new Map(), previousUploads = 0) {
   }
   Object.assign(store, {
     hostAgentsByHost: { h1: [{ id: 'pi' }], h2: [{ id: 'pi' }] },
+    hostRichAgentsByHost: {
+      h1: [{ id: 'pi', account: { id: 'pi-1' } }],
+      h2: [{ id: 'pi', account: { id: 'pi-2' } }, { id: 'codex', account: { id: 'codex-2' } }],
+    },
     availableAgents: async hostId => store.hostAgentsByHost[hostId], refreshWorkflows() {}, refreshHostModelProviders() {},
     refreshAgentOptions() {}, refreshPluginRefs() {}, projectWorkflow: () => 'wrong',
     resolveProviderForStart() {},
@@ -671,6 +676,28 @@ test('an unsent edit shows its reason alongside the earlier unanswered share', a
     assert.ok(!editing.includes(expected));
     assert.equal(page.failed, false);
   }
+});
+
+test('an offline share retry keeps its warning and cannot resume under a replacement login', async () => {
+  const { app, page, send } = await atDestination(new Map(), 'h1');
+  const original = await send();
+  const host = app.store.hosts.find(item => item.id === 'h1');
+  host.signal = 'offline';
+  await page.start();
+  const copy = personalAgentCopy('en');
+  assert.equal(page.shareFailure, copy.shareNotSent.replace('{reason}', copy.shareHostOffline));
+  assert.equal(page.shareUnconfirmed, true);
+  assert.equal(app.writes.length, 1);
+
+  host.signal = 'connected';
+  app.store.hostRichAgentsByHost.h1 = [{ id: 'pi', account: { id: 'replacement' } }];
+  await page.start();
+  assert.equal(page.accountUnavailable(), true);
+  assert.equal(app.writes.length, 1);
+  const draft = app.store.loadDraft(page.draftId());
+  assert.equal(draft.text, 'first');
+  assert.equal(draft.options.accountId, 'pi-1');
+  assert.deepEqual(draft.shareSends.map(send => send.requestId), [original]);
 });
 
 test('editing keeps the warning but only matching content can reuse a request', async () => {
