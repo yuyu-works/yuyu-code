@@ -497,8 +497,7 @@ private struct TaskViewSwitch: View {
   }
 }
 
-/// The task's composer: it adds a note for the step at work and every step after it, so it has
-/// no mode or model; the tray names the task's branch and says that adding moves nothing.
+/// A linked workflow addresses the step session. Standalone tasks retain the shared note composer.
 private struct TaskComposer: View {
   let model: TaskPageModel
   let view: TaskView
@@ -507,7 +506,7 @@ private struct TaskComposer: View {
     guard let step, step.state == .running, let id = step.sessionId, id != view.from?.sessionId else { return nil }
     return id
   }
-  private var key: String { view.id + "/" + (step?.id ?? "") }
+  private var key: String { view.id + "/" + (target ?? step?.id ?? "") }
   private var draft: Binding<String> {
     Binding(get: { model.host.workflowDrafts[key] ?? "" }, set: { model.host.workflowDrafts[key] = $0 })
   }
@@ -578,7 +577,14 @@ private struct TaskComposer: View {
       defer { sending = false }
       if view.from != nil {
         guard let destination, model.summary?.currentWorkflowStep?.sessionId == destination else { return }
-        do { _ = try await model.host.client.queue(destination, content: [.text(note)]) } catch {
+        do {
+          let current = try await model.host.client.task(view.id)
+          guard current.status == .running, current.from?.sessionId == view.from?.sessionId,
+            current.summary.currentWorkflowStep?.state == .running,
+            current.summary.currentWorkflowStep?.sessionId == destination
+          else { return }
+          _ = try await model.host.client.queue(destination, content: [.text(note)])
+        } catch {
           model.actionError = model.host.words(for: error); return
         }
       } else if !(await model.addNote(note)) {

@@ -58,7 +58,20 @@ struct WorkflowReturnCard: View {
           Spacer()
           let immediate = task.canStopImmediately(outputs: view?.updatedAt == task.updatedAt ? view?.deliverables : nil)
           Button {
-            if immediate { perform { _ = try await host.client.cancelTask(task.id) } } else { confirming = true }
+            if immediate {
+              perform {
+                let current = try await host.client.task(task.id)
+                guard current.status == .running else { return }
+                view = current
+                guard current.summary.canStopImmediately(outputs: current.deliverables) else {
+                  confirming = true
+                  return
+                }
+                _ = try await host.client.cancelTask(task.id)
+              }
+            } else {
+              confirming = true
+            }
           } label: {
             if immediate {
               Text("Started by mistake? Stop", tableName: "Yuyu")
@@ -111,6 +124,9 @@ struct WorkflowReturnCard: View {
               Text("Start again", tableName: "Yuyu")
             }.disabled(blocked)
           }
+        }
+        if let delivery, let written = delivery.written {
+          TaskDeliveryWritten(entry: delivery, written: written, model: model)
         }
         if delivery?.heldForUser == true && task.status == .done {
           Text("Nothing started automatically. Waiting for you.", tableName: "Yuyu").font(.caption).foregroundStyle(

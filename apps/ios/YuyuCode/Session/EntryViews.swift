@@ -255,7 +255,7 @@ struct ConversationItemView: View, Equatable {
     case .elicitation(let tool, let asked): ElicitationLine(tool: tool, asked: asked, model: model)
     case .stepCheck(let tool, let kind): StepCheckCard(tool: tool, kind: kind, model: model)
     case .taskDelivery(let entry):
-      if entry.written != nil || !model.displaysWorkflowCard(entry.taskId) {
+      if !model.displaysWorkflowCard(entry.taskId) {
         TaskDeliveryBlock(entry: entry, model: model)
       }
     case .pluginDenial(let entry): PluginDenialLine(entry: entry)

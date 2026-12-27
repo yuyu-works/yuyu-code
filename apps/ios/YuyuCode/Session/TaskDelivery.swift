@@ -14,18 +14,16 @@ struct TaskDeliveryBlock: View {
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
     VStack(alignment: .leading, spacing: 0) {
-      if !model.displaysWorkflowCard(entry.taskId) {
-        head
-        if let line = entry.conclusion { Text(verbatim: line).lineLimit(3) }
-        TaskDeliverableRows(
-          deliverables: entry.deliverables, branch: host.tasks[entry.taskId]?.branch, host: host, block: true
-        ) { artifactId, _ in
-          app.open(.artifact(hostId: host.id, id: artifactId, sheet: nil))
-        }
-        .padding(.top, 8)
-        if entry.heldForUser == true && entry.status == .done {
-          Text("Nothing started automatically. Waiting for you.", tableName: "Yuyu").font(.caption)
-        }
+      head
+      if let line = entry.conclusion { Text(verbatim: line).lineLimit(3) }
+      TaskDeliverableRows(
+        deliverables: entry.deliverables, branch: host.tasks[entry.taskId]?.branch, host: host, block: true
+      ) { artifactId, _ in
+        app.open(.artifact(hostId: host.id, id: artifactId, sheet: nil))
+      }
+      .padding(.top, 8)
+      if entry.heldForUser == true && entry.status == .done {
+        Text("Nothing started automatically. Waiting for you.", tableName: "Yuyu").font(.caption)
       }
       if let written = entry.written {
         TaskDeliveryWritten(entry: entry, written: written, model: model)
@@ -91,7 +89,7 @@ struct TaskDeliveryBlock: View {
 /// The workflow the agent wrote for the task, which worked: its steps, Save as my workflow until
 /// the library has it, and Publish to the Marketplace, which the agent prepares in a card of its
 /// own.
-private struct TaskDeliveryWritten: View {
+struct TaskDeliveryWritten: View {
   let entry: TaskDeliveryEntry
   let written: TaskDeliveryEntry.Written
   let model: SessionModel
