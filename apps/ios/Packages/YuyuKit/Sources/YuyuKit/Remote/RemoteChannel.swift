@@ -303,6 +303,7 @@ public actor RemoteChannel: HostChannel {
     let method: String
     let params: JSONValue
     let pending: Pending
+    let shareGate: ShareRequestGate?
     let asked = ContinuousClock.now
     /// The connection it went out on; nil while it waits for one.
     var connection: Int?
@@ -477,6 +478,8 @@ public actor RemoteChannel: HostChannel {
   private var calls: [Int: Call] = [:]
   private var nextCall = 1
   private var queued: [Int] = []
+  /// Unlike new calls, these still belong to the kept session and expire with it.
+  private var pausedResends: Set<Int> = []
   /// How many calls of each batch of `requests(_:)` have come so far, by the batch's first id.
   private var holding: [Int: Int] = [:]
   /// The calls on the connection, by their requests' ids there.
@@ -679,7 +682,8 @@ public actor RemoteChannel: HostChannel {
     defer { deadline?.cancel() }
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { pending in
-        calls[id] = Call(method: method, params: params, pending: pending)
+        calls[id] = Call(
+          method: method, params: params, pending: pending, shareGate: ShareRequestGate.forRequest(method))
         if session != nil && !holdsRequests { send(id) } else { queued.append(id) }
       }
     } onCancel: {
@@ -720,7 +724,9 @@ public actor RemoteChannel: HostChannel {
     defer { deadline?.cancel() }
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { pending in
-        calls[id] = Call(method: call.method, params: call.params, pending: pending)
+        calls[id] = Call(
+          method: call.method, params: call.params, pending: pending,
+          shareGate: ShareRequestGate.forRequest(call.method))
         holding[batch, default: 0] += 1
         guard holding[batch] == count else { return }
         holding[batch] = nil
@@ -2685,9 +2691,10 @@ public actor RemoteChannel: HostChannel {
 
   private func flushQueued() {
     tellRDEnded()
-    guard session != nil, !holdsRequests, !queued.isEmpty else { return }
-    let waiting = queued
+    guard session != nil, !holdsRequests, !queued.isEmpty || !pausedResends.isEmpty else { return }
+    let waiting = pausedResends.isEmpty ? queued : (queued + pausedResends).sorted()
     queued = []
+    pausedResends.removeAll()
     for id in waiting { send(id) }
   }
 
@@ -3435,6 +3442,8 @@ public actor RemoteChannel: HostChannel {
   /// The calls of the resumed session to send again: those whose requests the host did not read,
   /// with their uploads, which went with the connection. One given up meanwhile settles instead.
   private func resending(after read: Int) -> [Int] {
+    // The calls still have a connection, so this welcome will reconsider them exactly once.
+    pausedResends.removeAll()
     uploads = [:]
     var again: [Int] = []
     for (id, call) in calls where call.connection != nil {
@@ -3468,6 +3477,7 @@ public actor RemoteChannel: HostChannel {
 
   /// The device session is over: what went on it fails, and the next welcome starts a new one.
   private func endSession() {
+    pausedResends.removeAll()
     resumeToken = nil
     endPictures()
     rdEnded = []
@@ -3489,10 +3499,30 @@ public actor RemoteChannel: HostChannel {
 
   // MARK: Requests and streams
 
+  /// Check only before writing. A request the host already read still waits for its receipt.
+  private func maySend(_ id: Int, _ call: Call) -> Bool {
+    guard let gate = call.shareGate else { return true }
+    let decision = gate.decision(for: ObjectIdentifier(self)) { [weak self] in
+      Task { await self?.flushQueued() }
+    }
+    if call.cancelled || decision == .invalidated {
+      finish(id, .failure(CancellationError()))
+      return false
+    }
+    guard decision == .paused else { return true }
+    // An idle upload expires on the host. Discard the partial streams and start fresh on unlock.
+    if !call.uploads.isEmpty {
+      releaseUploads(call)
+      calls[id]?.uploads = []
+    }
+    if call.connection == nil { queued.append(id) } else { pausedResends.insert(id) }
+    return false
+  }
+
   /// Sends a call on the connection: its binary values first, each opened as an upload in its
   /// place, then the bytes, then the request that names them.
   private func send(_ id: Int) {
-    guard session != nil, var call = calls[id] else { return }
+    guard session != nil, var call = calls[id], maySend(id, call) else { return }
     if Self.binaryValues(in: call.params).contains(where: { $0.count > ByteStreams.maxUpload }) {
       return finish(id, .failure(HostRequestError(code: "invalid_params", message: Self.tooLarge)))
     }
@@ -3553,9 +3583,9 @@ public actor RemoteChannel: HostChannel {
     post(id, params)
   }
 
-  /// The transport while the call and the connection last.
+  /// App Lock can change at each drain, including the one just before the request.
   private func transport(for id: Int, on connection: Int) -> (any Transport)? {
-    guard self.connection == connection, calls[id] != nil else { return nil }
+    guard self.connection == connection, let call = calls[id], maySend(id, call) else { return nil }
     return session?.transport
   }
 
@@ -3714,7 +3744,7 @@ public actor RemoteChannel: HostChannel {
   private func cancel(_ id: Int) {
     guard let call = calls[id] else { return }
     if call.method == "account.attach" || sessionLimit(call.method) != nil
-      || (!call.uploads.isEmpty && !call.posted) || !call.waiting.isEmpty
+      || (!call.posted && (call.shareGate != nil || !call.uploads.isEmpty)) || !call.waiting.isEmpty
     {
       return finish(id, .failure(CancellationError()))
     }
@@ -3725,18 +3755,23 @@ public actor RemoteChannel: HostChannel {
   /// in, and its uploads when its request never went out.
   private func finish(_ id: Int, _ result: Result<JSONValue, any Error>, gaveUp: UInt32? = nil) {
     guard let call = calls.removeValue(forKey: id) else { return }
+    if call.shareGate != nil { pausedResends.remove(id) }
     if let wire = call.wire, inFlight[wire] == id { inFlight[wire] = nil }
     if call.connection == nil { queued.removeAll { $0 == id } }
     for stream in call.waiting {
       downloads[stream] = nil
       sendJSON(Self.cancelling(stream))
     }
+    releaseUploads(call, gaveUp: gaveUp)
+    if !awaitsAnswer { waitingSince = nil }
+    settle(call, result)
+  }
+
+  private func releaseUploads(_ call: Call, gaveUp: UInt32? = nil) {
     for stream in call.uploads {
       uploads[stream] = nil
       if !call.posted && stream != gaveUp { sendJSON(Self.cancelling(stream)) }
     }
-    if !awaitsAnswer { waitingSince = nil }
-    settle(call, result)
   }
 
   /// Gives a call its result, with a line in the log for one that failed.

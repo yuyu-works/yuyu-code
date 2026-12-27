@@ -31,10 +31,12 @@ public struct BotNewChatTarget: Equatable, Hashable, Sendable {
 public struct BotFirstMessageToken: Equatable, Hashable, Sendable {
   public let generation: Int
   public let target: BotFirstMessageTarget
+  public let shareGate: ShareRequestGate?
 
-  public init(generation: Int, target: BotFirstMessageTarget) {
+  public init(generation: Int, target: BotFirstMessageTarget, shareGate: ShareRequestGate? = nil) {
     self.generation = generation
     self.target = target
+    self.shareGate = shareGate
   }
 }
 
@@ -143,14 +145,22 @@ public struct BotFirstMessageState: Equatable, Sendable {
   }
 
   /// Starts a first-message send for `target`, returning its monotonic token.
-  /// Returns `nil` if a send is already in flight for the same `target`.
-  public mutating func beginSend(for target: BotFirstMessageTarget) -> BotFirstMessageToken? {
+  /// Bind uploaded shares to this sign-in before the draft is flushed or the request can suspend.
+  public mutating func beginSend(
+    for target: BotFirstMessageTarget, items: [SessionDraft.Item] = [],
+    shareGate: @autoclosure () -> ShareRequestGate? = nil
+  ) -> BotFirstMessageToken? {
     if inFlightSend?.target == target {
       return nil
     }
+    let files = items.compactMap(\.sharedFile)
+    let gate = files.isEmpty ? nil : shareGate()
+    if !files.isEmpty {
+      guard let gate, gate.isValid, files.allSatisfy({ $0.belongs(to: gate.owner?.id) }) else { return nil }
+    }
     currentTarget = target
     sendGeneration += 1
-    let token = BotFirstMessageToken(generation: sendGeneration, target: target)
+    let token = BotFirstMessageToken(generation: sendGeneration, target: target, shareGate: gate)
     inFlightSend = token
     // Sending in this chat supersedes any earlier pending new-chat jump.
     if inFlightNewChat != nil {
@@ -171,6 +181,7 @@ public struct BotFirstMessageState: Equatable, Sendable {
     }
     inFlightSend = nil
     lastError = nil
+    guard token.shareGate?.isValid != false else { return false }
     activeSession = sessionId.isEmpty ? nil : ScopedValue(target: token.target, value: sessionId)
     return true
   }
@@ -183,6 +194,7 @@ public struct BotFirstMessageState: Equatable, Sendable {
       return false
     }
     inFlightSend = nil
+    guard token.shareGate?.isValid != false else { return false }
     if let message, !message.isEmpty {
       lastError = ScopedValue(target: token.target, value: message)
     } else {

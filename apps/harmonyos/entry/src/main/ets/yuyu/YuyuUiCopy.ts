@@ -29,6 +29,9 @@ export interface YuyuUiCopy {
   gitLoadFailed: string;
   gitEmptyCommit: string;
   gitRefresh: string;
+  gitRefreshRequired: string;
+  gitCommitted: string;
+  gitPushed: string;
   gitIncomingOne: string;
   gitIncoming: string;
   gitMoreLocalOne: string;
@@ -133,6 +136,9 @@ const EN: YuyuUiCopy = {
   gitLoadFailed: 'Could not load changes.',
   gitEmptyCommit: 'This commit changes no files.',
   gitRefresh: 'Refresh',
+  gitRefreshRequired: 'Refresh the changes before continuing.',
+  gitCommitted: 'Changes committed.',
+  gitPushed: 'Branch pushed.',
   gitIncomingOne: '1 new commit on {remote}',
   gitIncoming: '{n} new commits on {remote}',
   gitMoreLocalOne: '1 more local commit',
@@ -244,6 +250,9 @@ const ZH: YuyuUiCopy = {
   gitLoadFailed: '未能载入改动。',
   gitEmptyCommit: '这次提交没有改动文件。',
   gitRefresh: '刷新',
+  gitRefreshRequired: '请刷新改动后再继续。',
+  gitCommitted: '已提交更改。',
+  gitPushed: '已推送分支。',
   gitIncomingOne: '{remote} 上有 1 个新提交',
   gitIncoming: '{remote} 上有 {n} 个新提交',
   gitMoreLocalOne: '还有 1 个本地提交',
