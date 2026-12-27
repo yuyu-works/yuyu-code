@@ -76,9 +76,29 @@ public struct RoutineTrigger: Codable, Hashable, Sendable {
   public var kind: String
   public var schedule: Schedule
 
-  public init(schedule: Schedule) {
+  /// Nested in the wire schedule, independent of the existing Schedule cases.
+  public var timeZone: String?
+
+  public init(schedule: Schedule, timeZone: String? = nil) {
     kind = "schedule"
     self.schedule = schedule
+    if case .every = schedule { self.timeZone = nil } else { self.timeZone = timeZone }
+  }
+
+  private enum CodingKeys: String, CodingKey { case kind, schedule }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    kind = try c.decode(String.self, forKey: .kind)
+    schedule = try c.decode(Schedule.self, forKey: .schedule)
+    let fields = try c.nestedContainer(keyedBy: Schedule.CodingKeys.self, forKey: .schedule)
+    timeZone = try fields.decodeIfPresent(String.self, forKey: .timeZone)
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(kind, forKey: .kind)
+    try schedule.encode(to: c.superEncoder(forKey: .schedule), timeZone: timeZone)
   }
 }
 
@@ -464,8 +484,10 @@ public struct RoutineList: Codable, Hashable, Sendable {
 
   public var routines: [Routine]
   public var problem: Problem?
+  public var timeZone: String?
 
-  public init(routines: [Routine], problem: Problem?) {
+  public init(routines: [Routine], problem: Problem?, timeZone: String? = nil) {
+    self.timeZone = timeZone
     self.routines = routines
     self.problem = problem
   }
@@ -529,6 +551,7 @@ public enum RoutineChange: Hashable, Sendable {
   case projectPath(String?)
   case options([RoutineOption])
   case schedule(Schedule)
+  case trigger(RoutineTrigger)
   case scope(PermissionScope, botFullAccess: Bool? = nil)
   case timeLimitMinutes(Int)
   case enabled(Bool)
@@ -541,6 +564,7 @@ public enum RoutineChange: Hashable, Sendable {
       case .agent(let agentId, let options): ["agentId": .string(agentId), "options": try JSONValue(encoding: options)]
       case .projectPath(let path): ["projectPath": path.map(JSONValue.string) ?? .null]
       case .options(let options): ["options": try JSONValue(encoding: options)]
+      case .trigger(let trigger): ["trigger": try JSONValue(encoding: trigger)]
       case .schedule(let schedule): ["trigger": try JSONValue(encoding: RoutineTrigger(schedule: schedule))]
       case .scope(let scope, let full):
         if let full {

@@ -355,6 +355,7 @@ final class RoutinesStore {
   struct HostRoutines {
     var routines: [Routine]?
     var problem: RoutineList.Problem?
+    var timeZone: String?
     var readAt: Date?
     var error: String?
   }
@@ -399,7 +400,7 @@ final class RoutinesStore {
   }
 
   func apply(_ hostId: String, list: RoutineList) {
-    lists[hostId] = HostRoutines(routines: list.routines, problem: list.problem, readAt: .now)
+    lists[hostId] = HostRoutines(routines: list.routines, problem: list.problem, timeZone: list.timeZone, readAt: .now)
   }
 
   func load(_ host: HostModel) async {
@@ -468,7 +469,13 @@ final class RoutinesStore {
   func update(_ host: HostModel, _ id: String, _ changes: [RoutineChange]) {
     Task {
       do {
-        put(host.id, try await host.client.updateRoutine(id, changes))
+        let preserved = changes.map { change -> RoutineChange in
+          guard case .schedule(let schedule) = change, let zone = routine(host.id, id)?.trigger.timeZone else {
+            return change
+          }
+          return .trigger(RoutineTrigger(schedule: schedule, timeZone: zone))
+        }
+        put(host.id, try await host.client.updateRoutine(id, preserved))
       } catch {
         actionError = host.words(for: error)
       }

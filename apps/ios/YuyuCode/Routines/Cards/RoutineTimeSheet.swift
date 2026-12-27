@@ -40,7 +40,8 @@ struct RoutineTimeSheet: View {
   let store: RoutinesStore
   let host: HostModel
   let routine: Routine
-  @State private var original: Schedule
+  @State private var original: RoutineTrigger
+  @State private var hostZone: String?
   @State private var saving = false
   @State private var failure: String?
   @State private var draft: Schedule
@@ -52,7 +53,8 @@ struct RoutineTimeSheet: View {
     self.store = store
     self.host = host
     self.routine = routine
-    _original = State(initialValue: routine.schedule)
+    _original = State(initialValue: routine.trigger)
+    _hostZone = State(initialValue: store.lists[host.id]?.timeZone)
     _draft = State(initialValue: routine.schedule)
     switch routine.schedule {
     case .once: _kind = State(initialValue: .once)
@@ -62,10 +64,22 @@ struct RoutineTimeSheet: View {
     }
   }
 
+  private var trigger: RoutineTrigger {
+    RoutineTrigger(schedule: draft, timeZone: original.timeZone)
+  }
+
+  private var clock: RoutineScheduleClock {
+    RoutineScheduleClock(trigger, host: hostZone)
+  }
+
+  private var zoneLabel: String {
+    clock.overrideName ?? (clock.usesHost ? host.displayName : clock.zone.identifier)
+  }
+
   var body: some View {
     TimelineView(.everyMinute) { context in
       let now = context.date.timeIntervalSince1970 * 1000
-      let problem = draft.problem(now: now)
+      let problem = clock.problem(draft, now: now)
       let live = host.state.isConnected
       FittedSheet(desk: true) {
         RoutineEditHeader(title: Text("Time"), enabled: live && problem == nil, busy: saving, save: save)
@@ -78,12 +92,13 @@ struct RoutineTimeSheet: View {
           } else if let problem {
             Text(verbatim: RoutineFormat.problem(problem)).foregroundStyle(Palette.danger)
           } else {
-            preview(draft.nextRuns(after: now, count: 3), now: context.date)
+            preview(clock.preview(draft, now: now), now: context.date)
           }
-          Text("In \(host.displayName)’s time zone.")
+          Text("In \(zoneLabel)’s time zone.")
             .font(Typography.scaled(13, relativeTo: .footnote))
             .foregroundStyle(Palette.ink3)
         }
+        .environment(\.timeZone, clock.zone)
         .disabled(!live || saving)
         .font(Typography.scaled(16, relativeTo: .callout))
         .foregroundStyle(Palette.ink)
@@ -110,15 +125,19 @@ struct RoutineTimeSheet: View {
           failure = modified
           return
         }
-        switch RoutineFieldEdit.compare(original: original, draft: draft, saved: saved.schedule) {
-        case .unchanged: break
-        case .confirm:
-          original = saved.schedule
+        let currentZone = store.lists[host.id]?.timeZone
+        let currentClock = RoutineScheduleClock(trigger, host: currentZone)
+        let decision = RoutineFieldEdit.compare(original: original, draft: trigger, saved: saved.trigger)
+        if decision == .confirm || (decision == .save && currentClock != clock) {
+          original = saved.trigger
+          hostZone = currentZone
           failure = modified
           return
-        case .save:
-          guard host.state.isConnected, draft.problem(now: Date.now.timeIntervalSince1970 * 1000) == nil else { return }
-          store.put(host.id, try await host.client.updateRoutine(routine.id, [.schedule(draft)]))
+        }
+        if decision == .save {
+          guard host.state.isConnected, currentClock.problem(draft, now: Date.now.timeIntervalSince1970 * 1000) == nil
+          else { return }
+          store.put(host.id, try await host.client.updateRoutine(routine.id, [.trigger(trigger)]))
         }
         dismiss()
       } catch {
@@ -132,7 +151,14 @@ struct RoutineTimeSheet: View {
       get: { kind },
       set: { next in
         guard kind != next || draft.isUnknownKind else { return }
-        draft = ScheduleEditor.convert(draft, to: next)
+        let nextHour =
+          clock.calendar.nextDate(
+            after: .now, matching: DateComponents(minute: 0), matchingPolicy: .nextTime) ?? .now
+        switch next {
+        case .once: draft = .once(at: clock.once(nextHour))
+        case .every: draft = .every(minutes: 60, from: (nextHour.timeIntervalSince1970 * 1000).rounded())
+        default: draft = ScheduleEditor.convert(draft, to: next)
+        }
         kind = next
       })
     if type.isAccessibilitySize {
@@ -154,8 +180,8 @@ struct RoutineTimeSheet: View {
     switch draft {
     case .once(let at):
       let date = Binding<Date>(
-        get: { ScheduleEditor.date(fromOnce: at) },
-        set: { draft = .once(at: ScheduleEditor.once($0)) })
+        get: { clock.date(once: at) },
+        set: { draft = .once(at: clock.once($0)) })
       DatePicker(selection: date, displayedComponents: .date) {
         Text("Which day (routine)", tableName: "Yuyu")
       }
@@ -166,8 +192,8 @@ struct RoutineTimeSheet: View {
     case .weekly(let days, let time):
       wheel(
         Binding(
-          get: { ScheduleEditor.date(fromClock: time) },
-          set: { draft = .weekly(days: days, time: ScheduleEditor.clock($0)) }))
+          get: { clock.date(clock: time) },
+          set: { draft = .weekly(days: days, time: clock.clock($0)) }))
       if kind == .weekly { weekdays(days, time: time) }
     case .every(let minutes, let from):
       interval(minutes, from: from)
@@ -319,7 +345,7 @@ struct RoutineTimeSheet: View {
       .padding(.leading, 8)
       layout {
         ForEach(runs, id: \.at) { run in
-          Text(verbatim: RoutineFormat.when(run.at, now: now))
+          Text(verbatim: clock.when(run.at, now: now))
             .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
             .monospacedDigit()
             .multilineTextAlignment(.center)
@@ -336,5 +362,23 @@ private extension Schedule {
   var isUnknownKind: Bool {
     if case .unknown = self { return true }
     return false
+  }
+}
+
+extension RoutineScheduleClock {
+  func day(_ date: Date, now: Date) -> String {
+    calendar.isDate(date, equalTo: now, toGranularity: .year)
+      ? format(date, .dateTime.month(.abbreviated).day().weekday(.abbreviated))
+      : format(date, .dateTime.year().month(.abbreviated).day().weekday(.abbreviated))
+  }
+
+  func when(_ at: Double, now: Date) -> String {
+    let date = RoutineFormat.date(at)
+    let time = format(date, .dateTime.hour().minute())
+    switch dayDelta(date, now: now) {
+    case 0: return String(localized: "Today \(time)")
+    case 1: return String(localized: "Tomorrow \(time)")
+    default: return "\(day(date, now: now)) \(time)"
+    }
   }
 }

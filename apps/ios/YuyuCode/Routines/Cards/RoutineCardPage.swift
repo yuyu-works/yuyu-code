@@ -288,11 +288,14 @@ struct RoutineCardPage: View {
 }
 
 enum RoutineCardSchedule {
-  static func words(_ schedule: Schedule) -> String {
+  static func words(_ schedule: Schedule, clock: RoutineScheduleClock) -> String {
     switch schedule {
-    case .every(let minutes, _) where minutes == 60: RoutineFormat.cadence(schedule)
-    case .once: RoutineFormat.words(schedule)
-    default: RoutineFormat.words(schedule, short: true)
+    case .every(let minutes, _) where minutes == 60: return RoutineFormat.cadence(schedule)
+    case .once(let at):
+      let date = clock.date(once: at)
+      let time = clock.format(date, .dateTime.hour().minute())
+      return String(localized: "\(clock.day(date, now: .now)) at \(time), once")
+    default: return RoutineFormat.words(schedule, short: true)
     }
   }
 }
@@ -332,12 +335,16 @@ private struct RoutineNextCard: View {
     .modifier(RoutineCardSurface(radius: 24))
   }
 
+  private var clock: RoutineScheduleClock {
+    RoutineScheduleClock(routine.trigger, host: store.lists[host.id]?.timeZone)
+  }
+
   private func spent(_ now: Date) -> Bool {
-    routine.state == .done && routine.schedule.nextRuns(after: now.timeIntervalSince1970 * 1000).isEmpty
+    clock.spent(routine.trigger, state: routine.state, now: now.timeIntervalSince1970 * 1000)
   }
 
   @ViewBuilder private func next(_ now: Date) -> some View {
-    let words = RoutineCardSchedule.words(routine.schedule)
+    let words = RoutineCardSchedule.words(routine.schedule, clock: clock)
     switch routine.state {
     case .off:
       Text("Off (routine)", tableName: "Yuyu")

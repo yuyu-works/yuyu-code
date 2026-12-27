@@ -23,7 +23,11 @@ struct RoutineCardSettings: View {
       Button {
         time = routine
       } label: {
-        row(Text("Time"), value: RoutineCardSchedule.words(routine.schedule), icon: .clock)
+        row(
+          Text("Time"),
+          value: RoutineCardSchedule.words(
+            routine.schedule, clock: RoutineScheduleClock(routine.trigger, host: store.lists[host.id]?.timeZone)),
+          icon: .clock)
       }
       .modifier(RoutineCardSurface(radius: 22))
       heading(Text("Runs as"))
