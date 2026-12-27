@@ -11,18 +11,19 @@ import kotlinx.serialization.json.jsonObject
 /** Only the full approval may show these fields. Never echo a clipped JSON tail. */
 data class CommandContext(val detail: String, val complete: Boolean)
 
-fun ToolEntry.commandContext(): CommandContext? {
+fun ToolEntry.commandContext(targetText: String? = null): CommandContext? {
     val input = commandInput ?: return null
     val cut = input.endsWith("\n…")
     val incomplete = CommandContext("", false)
     return try {
         val fields = Json.parseToJsonElement(if (cut) input.substringBefore('\n') else input).jsonObject
         val command = expandedCommand(fields["command"], rawInput) ?: return incomplete
+        val commandShown = targetText != null && targetText == rawInput && command == JsonPrimitive(targetText)
         // Without rawInput the command and cwd must both survive masking in the full review.
         val cwd = fields["cwd"] as? JsonPrimitive
         var standalone = rawInput == null && !isDigested && cwd?.isString == true && cwd.content.isNotBlank()
         val detail = fields.mapNotNull { (key, value) ->
-            if (key == "command" && command == JsonPrimitive(rawInput)) return@mapNotNull null
+            if (key == "command" && commandShown) return@mapNotNull null
             val shown = if (key == "command") command else value
             val masked = maskedArgument(key, shown)
             if ((key == "command" || key == "cwd") && masked != shown) standalone = false

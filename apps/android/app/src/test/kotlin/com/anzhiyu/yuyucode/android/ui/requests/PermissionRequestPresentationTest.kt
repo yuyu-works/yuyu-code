@@ -148,6 +148,28 @@ class PermissionRequestPresentationTest {
     }
 
     @Test
+    fun commandReviewKeepsTheCommandWhenPathsReplaceIt() {
+        for ((kind, paths, target) in listOf(
+            Triple(ToolEntry.Kind.READ, listOf("/demo/file"), "/demo/file"),
+            Triple(ToolEntry.Kind.READ, emptyList(), "cat file"),
+            Triple(ToolEntry.Kind.SEARCH, listOf("/demo/file"), "cat file"),
+        )) {
+            val tool = request(input = "cat file", kind = kind, paths = paths).tool.copy(
+                commandInput = """{"command":"cat file","cwd":"/demo/sub","env":{"DEMO_TOKEN":"sample"}}""",
+            )
+            val shown = buildPermissionRequestPresentation(tool)
+            assertEquals(target, shown.targetText)
+            val detail = requireNotNull(shown.inputText)
+            assertEquals(target != "cat file", detail.contains("cat file"))
+            assertTrue(detail.contains("/demo/sub"))
+            assertFalse(detail.contains("sample"))
+            assertFalse(shown.offersAllowOnce)
+            assertEquals(AllowStep.SHOW, allowStep(shown, inOwnSession = true, folded = true))
+            assertEquals(AllowStep.ANSWER, allowStep(shown, inOwnSession = true))
+        }
+    }
+
+    @Test
     fun selfContainedCommandsStillRequireFullReview() {
         for ((kind, command, paths) in listOf(
             Triple(ToolEntry.Kind.READ, "\"cat file\"", listOf("/demo/file")),

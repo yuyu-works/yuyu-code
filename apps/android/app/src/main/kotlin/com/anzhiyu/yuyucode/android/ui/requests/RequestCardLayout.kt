@@ -244,7 +244,6 @@ internal fun buildPermissionRequestPresentation(
     tool: ToolEntry,
     permissionReason: String? = null,
 ): PermissionRequestPresentation {
-    val context = tool.commandContext()
     val rawInput = tool.rawInput?.takeIf { it.isNotBlank() }
     val paths = (tool.locations.map { it.path } + tool.content.filterIsInstance<ToolContent.Diff>().map { it.path })
         .filter { it.isNotBlank() }
@@ -256,6 +255,7 @@ internal fun buildPermissionRequestPresentation(
         else -> false
     }
     val targetText = if (touchesFiles) paths ?: rawInput else rawInput
+    val context = tool.commandContext(targetText)
     val title = tool.displayTitle.trim().takeIf { it.isNotEmpty() }
     val toolName = title.takeIf {
         when (tool.toolKind) {

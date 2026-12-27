@@ -5,7 +5,7 @@ struct CommandContext {
   let detail: String
   let complete: Bool
 
-  init(_ input: String, raw: String?) {
+  init(_ input: String, raw: String?, primaryText: String? = nil) {
     let cut = input.hasSuffix("\n…")
     let header = cut ? String(input.prefix { $0 != "\n" }) : input
     guard var fields = try? JSONDecoder().decode(JSONObject.self, from: Data(header.utf8)),
@@ -15,7 +15,7 @@ struct CommandContext {
       complete = false
       return
     }
-    if command.stringValue == raw, raw != nil {
+    if let raw, primaryText == raw, command.stringValue == raw {
       fields.removeValue(forKey: "command")
     } else {
       fields["command"] = command

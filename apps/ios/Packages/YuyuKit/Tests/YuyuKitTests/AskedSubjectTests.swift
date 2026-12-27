@@ -68,6 +68,32 @@ struct AskedSubjectTests {
     }
   }
 
+  @Test func commandReviewKeepsTheCommandWhenPathsReplaceIt() throws {
+    for (kind, paths, target) in [
+      ("read", ["/demo/file"], "file"), ("read", [], "cat file"), ("search", ["/demo/file"], "cat file"),
+    ] {
+      var entry = json(kind: kind, raw: "cat file", paths: paths)
+      entry["commandInput"] = #"{"command":"cat file","cwd":"/demo/sub","env":{"DEMO_TOKEN":"sample"}}"#
+      let subject = AskedSubject(try tool(entry), folder: "/demo")
+      let review = try #require(subject.reviewText)
+      #expect(subject.text == target)
+      #expect(review.hasPrefix(target + "\n"))
+      #expect(review.ranges(of: "cat file").count == 1)
+      #expect(review.contains("/demo/sub"))
+      #expect(!review.contains("sample"))
+      #expect(!subject.isIncomplete)
+      #expect(!subject.allowsInOneStep(lineFits: true, cardShown: true))
+    }
+  }
+
+  @Test func aSingleLineSearchSummaryDoesNotReplaceTheFullCommand() throws {
+    var entry = json(kind: "search", raw: "rg one\nrg two")
+    entry["commandInput"] = #"{"command":"rg one\nrg two","cwd":"/demo"}"#
+    let subject = AskedSubject(try tool(entry))
+    #expect(subject.text == "rg one rg two")
+    #expect(subject.reviewText?.contains(#"rg one\nrg two"#) == true)
+  }
+
   @Test func selfContainedCommandsStillRequireFullReview() throws {
     for (kind, command, paths) in [
       ("read", #""cat file""#, ["/demo/file"]), ("search", #""rg word""#, []), ("read", #"["ls","a b"]"#, []),

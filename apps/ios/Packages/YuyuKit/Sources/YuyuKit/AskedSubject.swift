@@ -117,7 +117,7 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
       kind = .input
       text = sent
     }
-    let context = tool.commandInput.map { CommandContext($0, raw: tool.rawInput) }
+    let context = tool.commandInput.map { [text] in CommandContext($0, raw: tool.rawInput, primaryText: text) }
     contextKey = context == nil ? nil : tool.permissionReviewKey
     contextDetail = context?.detail
     isCut =
