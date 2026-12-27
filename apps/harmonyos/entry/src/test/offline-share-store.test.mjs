@@ -12,8 +12,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { personalAgentCopy, shareFailureText } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { personalAgentCopy, shareFailureReason, shareFailureText, shareFailureTitle } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { openApp } from './app-store.mjs';
 
 const SOURCE = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/OfflineShareStore.ets', import.meta.url), 'utf8'))
@@ -419,6 +419,66 @@ for (const failure of ['a failed pre-send save', 'an empty startup read']) {
     assert.deepEqual(restart().readOfflineShares(), []);
     assert.equal(fs.existsSync(path), false);
   });
+}
+
+for (const initial of ['not_saved', 'waiting_host']) {
+  for (const lang of ['zh', 'en']) {
+    test(`the open share card warns when removal fails from ${initial} (${lang})`, async (t) => {
+      const { restart, deps, storage } = inbox(t);
+      const disk = restart();
+      const { store, calls } = offlinePhone(disk);
+      const { item, path, submit } = fileShare(disk, deps);
+      await submit(store);
+      store.finishBotShare(item.payload.id);
+      const { flush } = storage;
+      storage.flush = async () => { throw new Error('full'); };
+      if (initial === 'not_saved') {
+        store.hosts[0].signal = 'connected';
+        await store.flushOfflineBotShares('h1');
+      }
+      const { BotShareQueueCard } = load('components/BotShareQueueCard.ets', {
+        personalAgentCopy, shareFailureReason, shareFailureTitle, scaledFont: size => size,
+      });
+      const card = open(BotShareQueueCard, { store, palette: {}, lang, shares: store.offlineBotShares });
+      const words = personalAgentCopy(lang);
+      const press = label => {
+        const button = controls(card).find(control => control.label === label);
+        assert.ok(button, label);
+        button.press();
+      };
+      const cancel = t.mock.method(store, 'cancelOfflineBotShare');
+      const retry = t.mock.method(store, 'retryOfflineBotShare', async () => {});
+      const [share] = card.shares;
+      assert.equal(share.failure?.kind ?? share.status, initial);
+      if (initial === 'not_saved') assert.ok(textOn(card).includes(words.shareNotStored));
+
+      deps.fileIo.renameSync = () => { throw new Error('full'); };
+      press(initial === 'not_saved' ? words.shareQueueRemove : words.shareQueueCancel);
+      assert.equal(await cancel.mock.calls[0].result, false);
+      card.shares = store.offlineBotShares;
+      assert.equal(card.shares[0].failure.kind, 'cancel_failed');
+      const shown = textOn(card);
+      assert.ok(!shown.includes(words.shareNotStored));
+      assert.ok(shown.includes(words.shareCancelFailed));
+      assert.match(words.shareCancelFailed, lang === 'zh' ? /取消.*未保存.*重启.*可能.*自动发送.*再次.*移除/ :
+        /cancellation wasn’t saved.*may be sent automatically.*app restarts.*Tap Remove again/i);
+      assert.equal(fs.existsSync(path), true);
+      assert.equal(retry.mock.callCount(), 0);
+      press(lang === 'zh' ? '再发一次' : 'Send again');
+      assert.deepEqual(retry.mock.calls[0].arguments, [share.id]);
+      assert.equal(cancel.mock.callCount(), 1);
+
+      storage.flush = flush;
+      deps.fileIo.renameSync = fs.renameSync;
+      press(lang === 'zh' ? '移除' : 'Remove');
+      assert.equal(await cancel.mock.calls[1].result, true);
+      assert.equal(retry.mock.callCount(), 1);
+      card.shares = store.offlineBotShares;
+      assert.equal(textOn(card), '');
+      assert.deepEqual(restart().readOfflineShares(), []);
+      assert.deepEqual(calls, []);
+    });
+  }
 }
 
 test('a failed removal survives restart when only the inbox file writer still works', async (t) => {
