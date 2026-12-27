@@ -13,6 +13,7 @@ import {
 } from '@shared/attention'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { IslandState } from '@shared/island'
+import type { PendingRequest } from '@shared/pending-requests'
 import { shownPercent, type LimitView } from '@shared/plan-limits'
 import { limitReaders } from '@shared/session-groups'
 import type { IslandStyle, ReduceMotion } from '@shared/settings'
@@ -60,6 +61,7 @@ import {
   mayStillAnswer,
   nextCollapsedStuckSyncAt,
   type BuiltView,
+  type HostAnswer,
   type HostState,
 } from './view'
 import { limitPhrase } from './windows'
@@ -176,6 +178,36 @@ interface Host {
   request: HostRequest
 }
 
+interface PendingAnswer {
+  id: string
+  host: Host
+  /** Only a grant still waiting for a fresh read can be replaced. */
+  refreshing: HostAnswer | null
+}
+
+/** An entry can be reused for a new permission, and a question choice is not a denial. */
+function deniesGrant(grant: HostAnswer, answer: HostAnswer, current: PendingRequest): boolean {
+  if (answer.params.sessionId !== grant.params.sessionId) return false
+  if (grant.method === 'permissions.respond') {
+    if (
+      answer.method !== grant.method ||
+      current.kind !== 'tool' ||
+      current.permission.requestId !== grant.params.requestId ||
+      answer.params.requestId !== grant.params.requestId
+    ) {
+      return false
+    }
+    const option = current.permission.options.find((o) => o.id === answer.params.optionId)
+    return option?.kind === 'reject_once' || option?.kind === 'reject_always'
+  }
+  return (
+    answer.method === grant.method &&
+    current.entryId === grant.params.entryId &&
+    answer.params.decision === 'deny' &&
+    (answer.method === 'browser.answerOrigin' ? current.kind === 'origin' : current.kind === 'app')
+  )
+}
+
 const LOCAL = 'local'
 
 const EMPTY_VIEW: IslandView = {
@@ -254,7 +286,7 @@ export class IslandBridge {
   private expanded = false
   /** True when expanded-only changes were deferred while collapsed and must flush on open or pop. */
   private dirtyWhileCollapsed = false
-  private readonly answering = new Set<string>()
+  private readonly answering = new Map<string, PendingAnswer>()
   private readonly popActions = new Map<string, PopAction>()
   private popSeq = 0
   private limitsReadAt = -Infinity
@@ -989,15 +1021,26 @@ export class IslandBridge {
       reply({ result: 'elsewhere' })
       return
     }
-    if (this.answering.has(requestKey) || this.answering.size >= MAX_ANSWERS) {
+    const active = this.answering.get(requestKey)
+    const granting = sent.granting.has(optionId)
+    if (
+      active
+        ? !active.refreshing ||
+          active.host !== host ||
+          granting ||
+          !deniesGrant(active.refreshing, call, cached)
+        : this.answering.size >= MAX_ANSWERS
+    ) {
       reply({ result: 'failed', message: t('island.answerPending') })
       return
     }
-    this.answering.add(requestKey)
+    const attempt: PendingAnswer = { id, host, refreshing: granting ? call : null }
     try {
       let current = cached
-      if (sent.granting.has(optionId)) {
+      if (granting) {
+        this.answering.set(requestKey, attempt)
         const freshList = await host.feed.refreshRequests(sent.sessionId, 3_000)
+        if (this.answering.get(requestKey) !== attempt) return
         if (freshList === null) {
           this.deps.log.warn('Could not refresh the island request before allowing')
           reply({ result: 'failed', message: t('island.openToAllow') })
@@ -1015,6 +1058,9 @@ export class IslandBridge {
         reply({ result: 'failed', message: t('island.openToAllow') })
         return
       }
+      attempt.refreshing = null
+      this.answering.set(requestKey, attempt)
+      if (active) this.send({ type: 'answered', id: active.id, result: 'elsewhere' })
       await host.request(call.method, call.params as never)
       reply({ result: 'answered' })
     } catch (error) {
@@ -1027,7 +1073,7 @@ export class IslandBridge {
         reply({ result: 'failed', message: errorText(error) })
       }
     } finally {
-      this.answering.delete(requestKey)
+      if (this.answering.get(requestKey) === attempt) this.answering.delete(requestKey)
     }
   }
 
