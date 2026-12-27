@@ -8,6 +8,10 @@ import YuyuKit
       id: id, routineId: "routine", trigger: .schedule, scheduledFor: at, count: count, status: status, seen: false)
   }
 
+  private func page(_ numbers: ClosedRange<Int>, older: Double?) -> RunPage {
+    RunPage(runs: numbers.reversed().map { run(String($0), .succeeded, Double($0)) }, older: older)
+  }
+
   @Test func resultHeadingsUseDayDistanceAcrossWeekBoundaries() {
     typealias Heading = RoutineHistory.DayHeading
     #expect(Heading(dayDelta: 0) == .today)
@@ -243,6 +247,140 @@ import YuyuKit
     #expect(complete)
     let joined = RunPage(runs: first.runs + next.runs + [tail], older: cached.older)
     #expect(shown == [first, joined])
+  }
+
+  @Test(arguments: [true, false], [true, false])
+  func returningFromAllRunsKeepsBothPages(earlierFirst: Bool, atEnd: Bool) {
+    var reads = RoutineHistory.Reads()
+    let first = page(51...100, older: 51)
+    let earlier = atEnd ? page(1...50, older: nil) : page(11...50, older: 11)
+    let initial = reads.begin(keeping: nil)
+    var shown = reads.publish(first, for: initial)
+    reads.end(initial)
+
+    let refresh = reads.begin(keeping: shown)
+    var fresh = first
+    fresh.runs[0].seen = true
+    if earlierFirst {
+      shown = reads.appendEarlier(earlier, before: 51, to: shown)
+      #expect(shown == RunPage(runs: first.runs + earlier.runs, older: earlier.older))
+    }
+    let waiting = run("101", .waiting, 101)
+    reads.record(waiting)
+    shown = reads.publish(fresh, for: refresh)
+    reads.end(refresh)
+    if !earlierFirst {
+      shown = reads.appendEarlier(earlier, before: 51, to: shown)
+    }
+    #expect(shown == RunPage(runs: [waiting] + fresh.runs + earlier.runs, older: earlier.older))
+  }
+
+  @Test func secondPageCanStillJoinASnapshotWithTheOriginalCursor() {
+    var reads = RoutineHistory.Reads()
+    let initial = reads.begin(keeping: nil)
+    let cached = reads.publish(page(51...100, older: 51), for: initial)
+    reads.end(initial)
+
+    let refresh = reads.begin(keeping: cached)
+    let first = page(131...180, older: 131)
+    let shown = reads.publish(first, for: refresh)
+    #expect(shown == first)
+    let other = reads.begin(keeping: shown)
+    // The old cursor still matches the first refresh's snapshot, but neither
+    // the visible page nor the snapshot taken by the second refresh.
+    let replacement = reads.appendEarlier(page(1...50, older: nil), before: 51, to: shown)
+    #expect(replacement == nil)
+    let joined = reads.publish(page(81...180, older: 81), for: refresh)
+    #expect(joined == page(1...180, older: nil))
+    let unchanged = reads.publish(first, for: other)
+    #expect(unchanged == first)
+  }
+
+  @Test(arguments: [true, false])
+  func latestPublishedRefreshWinsEvenAfterItEnds(newerFirst: Bool) async throws {
+    var reads = RoutineHistory.Reads()
+    let a = reads.begin(keeping: nil)
+    let b = reads.begin(keeping: nil)
+    let old = page(51...100, older: 51)
+    let new = page(52...101, older: 52)
+    var shown: RunPage?
+    var remembered: [RoutineRun] = []
+    if newerFirst {
+      shown = reads.publish(new, for: b)
+      reads.end(b)
+    }
+    let complete = try await RoutineHistory.readUnseen(.init(failed: 0, ended: 50)) { _ in
+      old
+    } publish: { page in
+      guard let accepted = reads.publish(page, for: a) else { return false }
+      shown = accepted
+      remembered = page.runs
+      return true
+    }
+    reads.end(a)
+    #expect(complete == !newerFirst)
+    #expect(remembered == (newerFirst ? [] : old.runs))
+    if !newerFirst {
+      #expect(shown == old)
+      shown = reads.publish(new, for: b)
+      reads.end(b)
+    }
+    #expect(shown == new)
+    // A stale reply must not change the newest paged ID used for the next join.
+    let next = reads.begin(keeping: shown)
+    let joined = reads.publish(page(101...102, older: 101), for: next)
+    #expect(joined == page(52...102, older: 52))
+  }
+
+  @Test func supersededSecondPageCannotAuthorizeAMark() async throws {
+    var reads = RoutineHistory.Reads()
+    let a = reads.begin(keeping: nil)
+    let first = page(51...100, older: 51)
+    let new = page(52...101, older: 52)
+    var shown: RunPage?
+    var remembered: [RunPage] = []
+    let complete = try await RoutineHistory.readUnseen(.init(failed: 0, ended: 100)) { cursor in
+      if cursor == nil { return first }
+      let b = reads.begin(keeping: shown)
+      shown = reads.publish(new, for: b)
+      reads.end(b)
+      return page(1...50, older: nil)
+    } publish: { page in
+      guard let accepted = reads.publish(page, for: a) else { return false }
+      shown = accepted
+      remembered.append(page)
+      return true
+    }
+    #expect(!complete)
+    #expect(remembered == [first])
+    #expect(shown == page(51...101, older: 51))
+  }
+
+  @Test(arguments: [true, false])
+  func unpublishedRefreshDoesNotBlockAnEarlierRead(cancelled: Bool) async throws {
+    struct Offline: Error {}
+    var reads = RoutineHistory.Reads()
+    let a = reads.begin(keeping: nil)
+    let b = reads.begin(keeping: nil)
+    let failed = try? await RoutineHistory.readUnseen(.init(failed: 0, ended: 1)) { _ in
+      if cancelled { throw CancellationError() }
+      throw Offline()
+    } publish: { page in
+      reads.publish(page, for: b) != nil
+    }
+    reads.end(b)
+    #expect(failed == nil)
+    #expect(!reads.isSuperseded(a))
+    let first = page(51...100, older: 51)
+    var shown: RunPage?
+    let complete = try await RoutineHistory.readUnseen(.init(failed: 0, ended: 50)) { _ in
+      first
+    } publish: { page in
+      shown = reads.publish(page, for: a)
+      return shown != nil
+    }
+    #expect(complete)
+    #expect(shown == first)
   }
 
   @Test func missingOrRepeatedUnseenIDsDoNotAuthorizeAMark() async throws {
