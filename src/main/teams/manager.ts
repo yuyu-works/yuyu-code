@@ -200,6 +200,7 @@ import {
   type StoredTeamDeviceKey,
   type StoredTeamSecrets,
   type StoredTeamState,
+  type StoredWithdrawal,
 } from './storage'
 
 export interface TeamLogger {
@@ -959,19 +960,20 @@ function withdrawalsIn(contents: Contents): WithdrawalEntry[] {
   return decodeWithdrawalList(encode(fields(merged), true)).entries
 }
 
-/**
- * A withdrawal list as read, or null for a scope without one. Where the user went on with an older
- * one, what this computer knows to be withdrawn stays so: a restore must not bring it back.
- */
+/** An accepted older list cannot undo withdrawals already known to this computer. */
 function withKnown(
   read: Published<WithdrawalEntry[]> | null,
   scope: PublishedRecords,
-  saved: StoredList<WithdrawalEntry> | undefined,
+  saved: StoredList<StoredWithdrawal> | undefined,
   objectId: string,
 ): Published<WithdrawalEntry[]> | null {
-  if (!read?.value || !scope.accepted.has(objectKey(5, uuidToBytes(objectId)))) return read
+  if (!scope.accepted.has(objectKey(5, uuidToBytes(objectId)))) return read
+  // Older clients kept number-only withdrawals without marking them after confirmation.
+  const carried = saved?.entries ?? []
+  for (const entry of carried) entry.digestHex ??= null
+  if (!read?.value) return read
   const known = new Map<string, WithdrawalEntry>()
-  for (const entry of [...(saved?.entries ?? []), ...read.value]) {
+  for (const entry of [...carried, ...read.value]) {
     const key = resourceKey(entry)
     if (!known.has(key) || entry.mode === 'security-stop') known.set(key, entry)
   }
@@ -992,10 +994,7 @@ function keepList<T>(
   return store[key]?.source === read.source
 }
 
-/**
- * Notes in the lists which content each entry withdraws, as far as it was read here. A newer version
- * takes its place soon, and after a restore even its number, so what was noted once stays.
- */
+/** Remember the original digest before a later version displaces the content from the cache. */
 function noteDigests(
   lists: StoredOfflineTeamCache['withdrawals'],
   before: StoredOfflineTeamCache | undefined,
@@ -1044,17 +1043,13 @@ function addWithdrawn(
 /** Whether a record that went back pauses its scope. A skill that is only gone does not. */
 const pausesFor = ({ kind, found }: TeamRolledBackItem) => kind !== 'resource' || found > 0
 
-/** Whether a version of a skill or prompt is not one of those that went back or are gone. */
-const isLeft =
-  (items: readonly TeamRolledBackItem[]) =>
-  (r: { scope: TeamResourceScope; resourceId: string; version: number }): boolean =>
-    !items.some(
-      ({ kind, id, projectId, found }) =>
-        kind === 'resource' &&
-        id === r.resourceId &&
-        (projectId ? 'project' : 'team') === r.scope &&
-        r.version > found,
-    )
+function resourceRollback(
+  items: readonly TeamRolledBackItem[],
+  id: string,
+  projectId: string | null,
+) {
+  return items.find((i) => i.kind === 'resource' && i.id === id && i.projectId === projectId)
+}
 
 /** Notes what the user agreed to go on with, for the checks that follow. */
 function goOnWith(items: readonly TeamRolledBackItem[], { secrets, localState }: LocalTeam): void {
@@ -1068,15 +1063,14 @@ function goOnWith(items: readonly TeamRolledBackItem[], { secrets, localState }:
     if (kind === 'activations') delete lists?.activations[id]
   }
   if (!secrets || !lists) return
-  // A withdrawn version that is gone must not count against the one that gets its number next, but
-  // it stays withdrawn should it come back. Without its digest nothing can tell the two apart.
+  // Another computer may already have reused a number, even the one just accepted.
+  // Only content read before the restore can identify the original.
   noteDigests(lists.withdrawals, lists)
-  const staysListed = isLeft(items)
   const gone = (secrets.withdrawnContent ??= {})
   for (const [from, list] of Object.entries(lists.withdrawals)) {
     list.entries = list.entries.filter((entry) => {
-      const { reason, mode, digestHex } = entry
-      if (staysListed(entry)) return true
+      const { reason, mode, digestHex, scope, resourceId } = entry
+      if (!resourceRollback(items, resourceId, scope === 'team' ? null : from)) return true
       if (!digestHex) {
         entry.digestHex = null
         return true
@@ -2493,9 +2487,14 @@ export class TeamManager {
     let { replay } = read
     const meta = teams?.find((t) => t.id === teamId)
     let last = this.lastDetail(ctx, teamId, secrets)
-    if (last && recheck?.accepted) {
+    const accepted = recheck?.accepted
+    if (last && accepted) {
       // The older version may be one that does not open here. The newer one is no copy of it.
-      last = { ...last, resources: last.resources.filter(isLeft(recheck.accepted)) }
+      const resources = last.resources.filter((r) => {
+        const rollback = resourceRollback(accepted, r.resourceId, r.projectId)
+        return !rollback || r.version <= rollback.found
+      })
+      last = { ...last, resources }
     }
     const missing: TeamHttpError[] = []
     const restoring = teams

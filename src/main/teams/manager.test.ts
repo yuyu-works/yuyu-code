@@ -5637,15 +5637,22 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       expect(await loaded()).toMatchObject([{ entry: { version: 3 }, withdrawn: null }])
     })
 
-    it.each(['seen', 'unseen'])(
-      '1 keeps a stopped version withdrawn across restores (%s on this computer)',
-      async (which) => {
+    it.each([
+      { seen: false, published: 'before confirmation' },
+      { seen: true, published: 'before confirmation' },
+      { seen: false, published: 'after confirmation' },
+      { seen: true, published: 'after confirmation' },
+      { seen: false, published: 'after upgrade' },
+    ])(
+      '1 keeps a stopped version withdrawn across restores (seen: $seen, replacement $published)',
+      async ({ seen, published }) => {
         const owner = makeManager(ownerDir, ownerId)
         const content = await teamWithContent(owner)
         const { teamId, projectId, resourceId } = content
-        const computer = which === 'seen' ? owner : earlierCopy()
+        const away = seen ? null : earlierCopy()
         await useNewVersion(owner, content, 'original', projectId)
         await stopVersion(owner, content, 2)
+        const computer = away ?? earlierCopy()
         await useNewVersion(owner, content, 'current', projectId)
         await computer.syncAllTeams()
 
@@ -5653,15 +5660,38 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         const table = `proj:${projectId}:4:${projectId}`
         const stops = `team:5:${teamId}`
         const [, stoppedOne, , itsTable] = lose(teamId, skill, skill, table, table, stops)
+        const replaced = published === 'before confirmation'
+        if (replaced) {
+          await syncAndAccept(owner, teamId)
+          await useNewVersion(owner, content, 'replacement')
+        }
         await computer.syncAllTeams()
+        expect(rolledBackItems(computer.snapshot().byTeamId[teamId]!)).toContainEqual({
+          kind: 'resource',
+          id: resourceId,
+          projectId: null,
+          known: 3,
+          found: replaced ? 2 : 1,
+        })
         expect(summaryOf(computer, teamId)?.lockState.reasonCode).toBe('content_rolled_back')
         expect((await goOn(computer, teamId)).ok).toBe(true)
         expect(summaryOf(computer, teamId)?.lockState.level).toBe('none')
 
+        if (published === 'after upgrade') {
+          // An older app accepted version 1 without marking the missing digest.
+          const saved = (await secretsOf(secondDevDir, ownerId, teamId))!
+          const entries = saved.offlineCache!.withdrawals.team!.entries
+          delete entries.find((e) => e.resourceId === resourceId)!.digestHex
+          await writeTeamSecrets(secondDevDir, STORAGE_KEY, ownerId, teamId, fakeCipher(), saved)
+        }
+        if (!replaced) await useNewVersion(computer, content, 'replacement')
         // Only a computer that read the original can tell the replacement apart.
-        await useNewVersion(computer, content, 'replacement')
-        const withdrawn = which === 'seen' ? null : 'security-stop'
-        expect(contentOf(computer, teamId).resources?.[1]).toMatchObject({ version: 2, withdrawn })
+        const { resources } = computer.snapshot().byTeamId[teamId]!
+        expect(resources.find((r) => r.resourceId === resourceId)).toMatchObject({
+          version: 2,
+          body: 'replacement',
+          withdrawn: seen ? null : { mode: 'security-stop' },
+        })
 
         lose(teamId, skill)
         await syncAndAccept(computer, teamId)
