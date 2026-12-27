@@ -104,9 +104,9 @@ export async function spendConfirmedReset(store: AppStore, feed: UsageLimitsFeed
 }
 
 export async function checkUsageRecord(store: AppStore, feed: UsageFeed, target: UsageTarget, identity: string,
-  valid: () => boolean): Promise<boolean> {
+  valid: () => boolean, onStart?: (cancel: () => void) => void): Promise<boolean> {
   if (!valid()) return false;
-  const status = parseUsageStatus(await usageRequest(store, target.hostId, 'usage.status', null, valid));
+  const status = parseUsageStatus(await usageRequest(store, target.hostId, 'usage.status', null, valid, onStart));
   if (!valid()) return false;
   if (target.kind === 'logs' && !status.fromComputer) feed.statusChanged(target.hostId, status);
   return recordAvailable(target, status, identity);
@@ -144,8 +144,9 @@ export struct UsageRecordsSheet {
   @Prop palette: ThemePalette;
   @Prop textSizeIndex: number;
   @Prop busy: boolean;
+  @Prop logRevision: number = 0;
   @State private choice: UsageLogChoice | null = null;
-  onConfirm: (choice: UsageLogChoice | null) => void = () => {};
+  onConfirm: (choice: UsageLogChoice | null, revision: number) => void = () => {};
   onClose: () => void = () => {};
 
   private words(): UsageWords { return usageWords(this.language); }
@@ -171,12 +172,13 @@ export struct UsageRecordsSheet {
   }
 
   private confirmationTap(confirm: boolean): () => void {
-    // A queued tap belongs to the choice that rendered the button, even after Cancel and reselect.
+    // A queued tap belongs to the choice and the reading that rendered the button.
     const choice = this.choice;
+    const revision = this.logRevision;
     return (): void => {
       if (this.busy || this.choice !== choice) return;
       if (confirm) {
-        if (this.canConfirm()) this.onConfirm(choice);
+        if (this.canConfirm()) this.onConfirm(choice, revision);
       } else if (this.clear) this.onClose();
       else this.choice = null;
     };

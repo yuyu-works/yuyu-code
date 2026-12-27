@@ -650,6 +650,109 @@ function logReading(f, host, status, fromComputer) {
   for (const event of f.events) event(host, { raw: { type: 'usage.status', status: { ...status, fromComputer } } });
 }
 
+async function refreshSummary(f, fail = false) {
+  const summary = Promise.withResolvers();
+  f.gates.set('a', summary);
+  for (const event of f.events) event('a', { raw: { type: 'usage.changed' } });
+  await settle();
+  if (fail) summary.reject(new Error('summary failed'));
+  else summary.resolve(32);
+  await settle();
+  f.gates.delete('a');
+  assert.equal(f.page.input.usage.hosts[0].error, fail ? 'summary failed' : null);
+}
+
+test('re-import requires a fresh tap after summary recovery despite a late status reply', async t => {
+  const f = route(t, 'a');
+  await settle();
+  const status = await f.store.requestHost('a', 'usage.status');
+  const gate = Promise.withResolvers();
+  let reads = 0;
+  intercept(f, 'usage.status', () => ++reads === 1 ? gate.promise : status);
+  const old = confirmRecords(f, 'logs');
+  assert.equal(reads, 1);
+  await refreshSummary(f, true);
+  const available = controls(f.page).map(item => item.label);
+  await refreshSummary(f);
+  gate.resolve(status);
+  await settle();
+  assert.deepEqual(writes(f), []);
+  assert.ok(available.includes('Cancel') && !available.includes('Re-import'));
+  assert.match(textOn(f.page), /Re-import codex/);
+  old.press();
+  await settle();
+  assert.equal(reads, 1);
+  assert.deepEqual(writes(f), []);
+  press(f.page, 'Re-import');
+  await settle();
+  assert.deepEqual(writes(f), [['a', 'usage.reimport', { agentId: 'codex' }]]);
+});
+
+test('re-import accepts a late status reply once when the summary refresh succeeds', async t => {
+  const f = route(t, 'a');
+  await settle();
+  const status = await f.store.requestHost('a', 'usage.status');
+  const gate = Promise.withResolvers();
+  intercept(f, 'usage.status', () => gate.promise);
+  confirmRecords(f, 'logs');
+  await refreshSummary(f);
+  assert.deepEqual(writes(f), []);
+  gate.resolve(status);
+  await settle();
+  assert.deepEqual(writes(f), [['a', 'usage.reimport', { agentId: 'codex' }]]);
+  assert.match(f.toast.at(-1), /Re-importing/);
+});
+
+test('re-import queued before a failed summary stays invalid after recovery', async t => {
+  const f = route(t, 'a');
+  await settle();
+  const gate = Promise.withResolvers();
+  let canSend;
+  intercept(f, 'usage.reimport', valid => {
+    canSend = valid;
+    return gate.promise;
+  });
+  confirmRecords(f, 'logs');
+  await settle();
+  assert.equal(canSend(false, false), true);
+  await refreshSummary(f, true);
+  await refreshSummary(f);
+  assert.equal(canSend(false, true), false);
+  gate.reject(new HostRequestNotStarted('offline'));
+  await settle();
+  assert.match(textOn(f.page), /Re-import codex/);
+  press(f.page, 'Cancel');
+  assert.doesNotMatch(textOn(f.page), /Re-import codex/);
+});
+
+test('a failed summary cancels the final status read but preserves an in-flight re-import receipt', async t => {
+  for (const method of ['usage.status', 'usage.reimport']) {
+    const f = route(t, 'a');
+    await settle();
+    const { sent, canceled, reply } = delayReceipt(t, f, method);
+    confirmRecords(f, 'logs');
+    await settle();
+    assert.equal(sent.length, 1);
+    await refreshSummary(f, true);
+    if (method === 'usage.status') {
+      assert.deepEqual(canceled, [sent[0].request.id]);
+      assert.equal(f.timers.size, 0);
+      press(f.page, 'Cancel');
+      reply();
+      await settle();
+      assert.deepEqual(writes(f), []);
+      assert.deepEqual(f.toast, []);
+    } else {
+      assert.deepEqual(canceled, []);
+      assert.equal(f.page.busy, true);
+      reply();
+      await settle();
+      assert.match(f.toast.at(-1), /Re-importing/);
+      assert.equal(sent.length, 1);
+    }
+  }
+});
+
 test('re-import keeps the selected log through a failed summary refresh and reordered rows', async t => {
   const f = route(t, 'a');
   await settle();
