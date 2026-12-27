@@ -1206,6 +1206,57 @@ describe('main host-bridge', () => {
     })
   })
 
+  describe('remote parameter errors', () => {
+    const hostId = 'peer'
+    const from = { sessionId: 's0', title: 'Origin' }
+    const bot = {
+      id: 'bot-1',
+      name: 'Dev',
+      avatar: { kind: 'preset' as const, preset: 'fox' as const, palette: 'fox' as const },
+      level: 'commands' as const,
+    }
+    const send = { kind: 'send_session' as const, hostId, sessionId: 's1', text: 'hi' }
+    const cases: [HostBridgeCall, string, string][] = [
+      [
+        {
+          kind: 'create_session',
+          hostId,
+          params: { agentId: 'codex', projectPath: '/srv/app', role: 'from', from },
+        },
+        'sessions.create',
+        'Role "from" is not supported',
+      ],
+      [send, 'sessions.toolSend', 'Delivery option is not supported'],
+      [send, 'sessions.toolSend', 'Unknown method "sessions.other"'],
+      [{ ...send, from }, 'sessions.toolSend', 'Unknown method in message text'],
+      [{ ...send, from: { ...from, bot } }, 'sessions.botSend', 'Role is not supported'],
+      [{ ...send, from: { ...from, bot }, now: true }, 'sessions.botSend', 'Invalid text'],
+      [
+        { kind: 'switch_session_agent', hostId, sessionId: 's1', agentId: 'codex', mode: 'x' },
+        'sessions.toolSwitchAgent',
+        'Mode "x" is not supported',
+      ],
+    ]
+    it.each(cases)('keeps the original method and error in case %#', async (call, method, message) => {
+      const data = { reason: 'invalid_option' }
+      const callHost = vi.fn().mockRejectedValue({ code: 'invalid_params', message, data })
+      const answer = await handleHostBridgeCall({
+        call,
+        hosts: [makeHost({ id: hostId })],
+        openHostIds: new Set([hostId]),
+        callHost,
+      })
+      expect(callHost.mock.calls.map(([, name]) => name), message).toEqual([method])
+      expect(answer, message).toEqual({
+        ok: false,
+        code: 'invalid',
+        remoteCode: 'invalid_params',
+        message,
+        data,
+      })
+    })
+  })
+
   it('tries one message or start under one id, and another under its own', async () => {
     const tried: Array<{ method: string; requestId: unknown }> = []
     const refuse =
@@ -1243,7 +1294,7 @@ describe('main host-bridge', () => {
     const plain = await run(send, refuse('unknown_method'), ok)
     expect(plain.methods).toEqual(['sessions.toolSend', 'sessions.queue'])
     const byBot = { ...send, from: { ...from, bot }, now: true }
-    const asBot = await run(byBot, refuse('invalid_params'), ok)
+    const asBot = await run(byBot, refuse('invalid_params', 'unknown field now'), ok)
     expect(asBot.methods).toEqual(['sessions.botSend', 'sessions.botSend'])
     const params = { agentId: 'pi' as const, projectPath: null, from }
     const create = { kind: 'create_session' as const, hostId: 'box', params }
@@ -1540,6 +1591,23 @@ describe('main host-bridge', () => {
       const missing = { code: 'not_found' as const, message: 'Session s1 not found' }
       const { answer } = await run({ ...send, ...more }, missing)
       expect(answer).toMatchObject({ ok: false, code: 'not_found' })
+    })
+
+    it.each([
+      ['invalid_params', 'Unknown method "sessions.toolSend"'],
+      ['invalid_params', 'Method sessions.toolSend is not supported'],
+      ['not_found', 'Method not found: sessions.toolSend'],
+    ] as const)('recognizes a legacy %s naming the missing method', async (code, message) => {
+      const { answer, methods } = await run({ ...send, from: origin }, { code, message })
+      expect(answer).toMatchObject({ ok: false, message: expect.stringContaining('too old') })
+      expect(methods).toEqual(['sessions.toolSend'])
+    })
+
+    it('preserves a missing session named after a method error', async () => {
+      const message = 'Session "unknown method" not found'
+      const { answer, methods } = await run(send, { code: 'not_found', message })
+      expect(answer).toMatchObject({ ok: false, code: 'not_found', message })
+      expect(methods).toEqual(['sessions.toolSend'])
     })
 
     it.each([

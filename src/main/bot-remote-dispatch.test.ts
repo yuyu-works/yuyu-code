@@ -177,6 +177,118 @@ describe('dispatchRemoteBotSession', () => {
     }
   })
 
+  describe.each(['full-access', 'auto'] as const)('creating work with %s', (permissionMode) => {
+    const cases: [string, Partial<BotDispatchRemoteCall>][] = [
+      ['找不到起点 "origin/fix/example"', { baseBranch: 'origin/fix/example' }],
+      ['Base "origin/fix/example" not found', { baseBranch: 'origin/fix/example' }],
+      ['No se encuentra el punto de partida', {}],
+      ['Invalid input', {}],
+      ['scope is invalid', {}],
+      ['authorizedRoots requires a projectPath', { authorizedRoots: ['/srv'] }],
+      [
+        'authorizedRoots[0] must not contain ".." traversal segments',
+        { authorizedRoots: ['/srv/..'] },
+      ],
+      [
+        'Base "origin/from-scope/authorizedRoots" not found',
+        { baseBranch: 'origin/from-scope/authorizedRoots' },
+      ],
+      [
+        'Repository "/srv/api/authorizedRoots" is not supported',
+        { repositories: ['authorizedRoots'], authorizedRoots: ['/srv'] },
+      ],
+      ['Role "from" is not supported', { role: 'from' }],
+      ['Role "scope" is not supported', { role: 'scope' }],
+      ['Cannot read session origin from "/srv/api"', {}],
+    ]
+    it.each(cases)('preserves remote create errors: %s', async (message, options) => {
+      const host = makeHost([SESSION_SCOPE_FEATURE, SESSION_AUTHORIZED_ROOT_FEATURE])
+      const data = { reason: 'bad_input', details: { index: 0 } }
+      const error = { code: 'invalid_params' as const, message, data }
+      const call = makeCall({
+        scope: { level: 'commands', web: true },
+        permissionMode,
+        from: { sessionId: 's1', title: 'Origin' },
+        ...options,
+      })
+      const callHost = vi
+        .fn()
+        .mockRejectedValue(permissionMode === 'full-access' ? error : new PortRequestError(error))
+      const answer = await dispatchRemoteBotSession({ call, host, callHost })
+      expect(callHost).toHaveBeenCalledTimes(1)
+      expect(callHost).toHaveBeenCalledWith(
+        call.hostId,
+        'sessions.create',
+        expect.objectContaining({ permissionMode, scope: call.scope, from: call.from }),
+      )
+      expect(answer).toEqual({ ok: false, code: 'failed', remoteCode: error.code, message, data })
+    })
+  })
+
+  it.each([
+    ['unknown field "scope"', 'Bot scope'],
+    ['unsupported parameter: authorizedRoots', 'Bot authorized root'],
+  ])('reports an explicit field rejection without retrying: %s', async (message, field) => {
+    const callHost = vi.fn().mockRejectedValue({ code: 'invalid_params', message })
+    const answer = await dispatchRemoteBotSession({
+      call: makeCall({ authorizedRoots: ['/srv/api'], from: { sessionId: 's1', title: 'Origin' } }),
+      host: makeHost([SESSION_SCOPE_FEATURE, SESSION_AUTHORIZED_ROOT_FEATURE]),
+      callHost,
+    })
+    expect(callHost).toHaveBeenCalledTimes(1)
+    expect(answer).toMatchObject({
+      ok: false,
+      code: 'failed',
+      message: expect.stringContaining(`${field} parameters (${message}). Upgrade`),
+    })
+  })
+
+  it('keeps outside origins even when the peer explicitly rejects from', async () => {
+    const origin = { sessionId: 's1', title: 'Origin' }
+    const { bot } = makeCall()
+    const message = 'unknown field from'
+    for (const call of [
+      makeCall({ from: { ...origin, outside: true } }),
+      makeCall({ from: { ...origin, turnOrigin: 'outside' } }),
+      makeCall({ from: origin, bot: { ...bot, sourceKind: 'webhook' } }),
+      makeCall({ from: origin, bot: { ...bot, sourceKind: 'channel' } }),
+    ]) {
+      const callHost = vi.fn().mockRejectedValue({ code: 'invalid_params', message })
+      const host = makeHost([SESSION_SCOPE_FEATURE])
+      const answer = await dispatchRemoteBotSession({ call, host, callHost })
+      expect(callHost).toHaveBeenCalledTimes(1)
+      expect(answer).toMatchObject({ ok: false, code: 'failed', message })
+    }
+  })
+
+  it('only omits from once and returns the second create error intact', async () => {
+    const call = makeCall({
+      scope: { level: 'commands', web: true },
+      permissionMode: 'auto',
+      authorizedRoots: ['/srv/api'],
+      from: { sessionId: 's1', title: 'Origin' },
+    })
+    const message = '找不到起点 "origin/from-scope/authorizedRoots"'
+    const data = { reason: 'missing_base' }
+    const callHost = vi
+      .fn()
+      .mockRejectedValueOnce({ code: 'invalid_params', message: 'unknown field "from"' })
+      .mockRejectedValueOnce({ code: 'invalid_params', message, data })
+    const host = makeHost([SESSION_SCOPE_FEATURE, SESSION_AUTHORIZED_ROOT_FEATURE])
+    const answer = await dispatchRemoteBotSession({ call, host, callHost })
+    expect(callHost).toHaveBeenCalledTimes(2)
+    const { from, ...rest } = callHost.mock.calls[0]![2] as Record<string, unknown>
+    expect(from).toEqual(call.from)
+    expect(callHost.mock.calls[1]).toEqual([call.hostId, 'sessions.create', rest])
+    expect(answer).toEqual({
+      ok: false,
+      code: 'failed',
+      remoteCode: 'invalid_params',
+      message,
+      data,
+    })
+  })
+
   it('forwards owner permissionMode, explicit mode, and serviceTier only for main-origin dispatches and strips them for external channels', async () => {
     const callHost = vi.fn<
       (
@@ -1754,6 +1866,29 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
   })
 
   it.each([
+    ['invalid_params', 'Invalid text: "unknown method"'],
+    ['forbidden', 'Unknown method sessions.toolSend'],
+    ['not_found', 'Session "unknown method" not found'],
+  ] as const)('preserves %s from the Bot send method', async (code, message) => {
+    const data = { reason: 'rejected' }
+    const callHost = vi.fn().mockRejectedValue(new PortRequestError({ code, message, data }))
+    const answer = await handleBotRemoteCall({
+      hosts: [makeHost([SESSION_SCOPE_FEATURE])],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+      call: { kind: 'send_session', hostId: HOST_ID, sessionId: 's1', text: 'hi' },
+    })
+    expect(callHost.mock.calls.map(([, method]) => method)).toEqual(['sessions.toolSend'])
+    expect(answer).toMatchObject({
+      ok: false,
+      code: code === 'invalid_params' ? 'failed' : code,
+      message,
+      data,
+    })
+  })
+
+  it.each([
     ['from a Bot', { from: { sessionId: 'main-1', title: 'Bot' } }],
     ['from the owner', {}],
   ])('sends nothing %s to a computer without the method, and names it', async (_who, from) => {
@@ -2223,6 +2358,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     ).toEqual({
       ok: false,
       code: 'failed',
+      remoteCode: 'invalid_params',
       message: 'Target repository unavailable or closed',
     })
   })
