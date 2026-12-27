@@ -220,7 +220,7 @@ import { parseScreenHandover, screenHostId } from '@shared/screen-window'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
 import type { ScreenWindows } from './remote-desktop/screen-windows'
 import { launchSystemKeys, SystemKeyCapture } from './remote-desktop/system-keys'
-import { registerDeviceKeyIpc } from './device-key-approval'
+import { createLocalOwnerGuard, registerDeviceKeyIpc } from './device-key-approval'
 import type { HostPairingListener, RemoteHost } from './remote-host'
 import { listenChoices } from '../remote-host/addresses'
 import type { RemoteOffers } from './remote-offer'
@@ -1728,18 +1728,7 @@ export function registerIpcHandlers({
   )
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())
-  const localOwner = ({ event, window, deferred }: Caller, message: string) => {
-    const active = () =>
-      !deferred &&
-      !!window &&
-      !window.isDestroyed() &&
-      window.isFocused() &&
-      !hasPendingFrame(event.sender) &&
-      isTrusted(event) &&
-      canReloadWindow(event)
-    if (!active()) throw new Error(message)
-    return active
-  }
+  const localOwner = createLocalOwnerGuard(isTrusted, canReloadWindow)
   const profileOwner = (caller: Caller) => localOwner(caller, 'Profiles unavailable')
   handle('plugin-profiles:acknowledge', 2, (caller, id, opened) => {
     if (typeof id !== 'string' || typeof opened !== 'boolean') throw new Error('Invalid response')

@@ -9,6 +9,7 @@ import { readJsonFile } from './json-file'
 import { isDecision, pairingPage } from './pairing-approvals'
 import type { RemoteHost } from './remote-host'
 import { DeviceKeyDecryptionError } from './remote-identity'
+import { hasPendingFrame } from './subframes'
 
 // Without a device key the client never starts. Read its file without opening
 // a second writable store or assuming a missing report means there are no hosts.
@@ -90,9 +91,26 @@ class DeviceKeyApprovals {
   }
 }
 
+type CallerCheck = (event: Caller['event']) => boolean
+
+export function createLocalOwnerGuard(isTrusted: CallerCheck, canReloadWindow: CallerCheck) {
+  return ({ event, window, deferred }: Caller, message: string) => {
+    const active = () =>
+      !deferred &&
+      !!window &&
+      !window.isDestroyed() &&
+      window.isFocused() &&
+      !hasPendingFrame(event.sender) &&
+      isTrusted(event) &&
+      canReloadWindow(event)
+    if (!active()) throw new Error(message)
+    return active
+  }
+}
+
 export function registerDeviceKeyIpc(
   handle: IpcHandle,
-  localOwner: (caller: Caller, message: string) => () => boolean,
+  localOwner: ReturnType<typeof createLocalOwnerGuard>,
   { remoteHost, settings, account }: Pick<IpcDeps, 'remoteHost' | 'settings' | 'account'>,
 ): void {
   const keyApprovals = new DeviceKeyApprovals(

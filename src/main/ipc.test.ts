@@ -1879,6 +1879,12 @@ describe('outbound device key recovery', () => {
       await decide(next.approvalId, true)
       account = 'alice'
       const last = await prepare()
+      const frame = contents.addFrame()
+      const heldRetry = retry(event, true)
+      const heldApproval = decide(last.approvalId, true)
+      contents.commit(frame, ARTIFACT)
+      await expect(heldRetry).rejects.toThrow('Recovery unavailable')
+      await expect(heldApproval).rejects.toThrow('Recovery unavailable')
       expect(writes).toBe(0)
       await Promise.all([decide(last.approvalId, true), decide(last.approvalId, true)])
       expect(writes).toBe(1)
