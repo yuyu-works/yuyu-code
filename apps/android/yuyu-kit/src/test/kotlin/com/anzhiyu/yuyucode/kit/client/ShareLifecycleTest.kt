@@ -14,6 +14,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.DynamicTest.dynamicTest
@@ -27,11 +28,11 @@ class ShareLifecycleTest {
 
     private fun status(
         page: String = "", account: String = "one", offline: Boolean = false, unanswered: String = "",
-        cloud: String = "cf", extra: String = "", code: String = "abcd",
+        cloud: String = "cf", extra: String = "", code: String? = "abcd", version: Int = 11,
     ): JsonObject {
         val record = if (page.isEmpty()) "" else """
-            {"id":"art","version":11,"url":"https://example.invalid","publishedAt":1,
-             "access":"$page","code":"$code"$extra}
+            {"id":"art","version":$version,"url":"https://example.invalid","publishedAt":1,
+             "access":"$page","code":${JsonPrimitive(code)}$extra}
         """
         return json("""{"kettu":{"account":{"email":"$account@example.invalid"},"offered":true,"unreached":$offline},
             "cloudflare":{"accountId":"$cloud","subdomain":"demo"},"published":[$record],"unanswered":[$unanswered]}""")
@@ -183,6 +184,95 @@ class ShareLifecycleTest {
         Action.Access(ShareAccess.PUBLIC) to "sharing.setAccess",
         Action.NewCode to "sharing.newCode", Action.Unpublish to "sharing.unpublish",
     )
+
+    @TestFactory
+    fun unchangedRefreshAfterLostWrite() = changes.map { (action, method) ->
+        dynamicTest("busy computer returns the original code after $action") {
+            runTest {
+                with(Computer(backgroundScope)) {
+                    open(status("code"))
+                    channel.fail(method, "timeout")
+                    press(action)
+                    onlyAddress()
+                    open(status("code"), newViewer = true)
+                    assertEquals("sharing.refresh", channel.lastRequest?.method)
+                    assertEquals(Availability.Ready, view.availability)
+                    onlyAddress()
+                    // An upload ahead of the change can finish without changing access.
+                    open(status("code", version = 12))
+                    onlyAddress()
+                    open(status("code", code = "past", version = 11))
+                    onlyAddress()
+                    press(action)
+                    assertEquals(listOf(method), writes.map { it.method })
+
+                    when (action) {
+                        is Action.Access -> {
+                            open(status(action.level.rawValue, code = null, version = 12))
+                            assertEquals(action.level, viewer.page?.openTo)
+                        }
+                        Action.NewCode -> {
+                            open(status("code", code = "new1", version = 12))
+                            assertEquals("new1", viewer.item(view, input)?.code)
+                            assertTrue(view.plan.canSend)
+                        }
+                        Action.Unpublish -> {
+                            open(status())
+                            assertNull(viewer.page)
+                            assertEquals(Availability.Ready, view.availability)
+                        }
+                        else -> error("Unexpected change")
+                    }
+                }
+            }
+        }
+    }
+
+    @TestFactory
+    fun confirmedAfterHostWithholdsCode() = changes.map { (action, method) ->
+        dynamicTest("computer clears its pending marker after $action") {
+            runTest {
+                with(Computer(backgroundScope)) {
+                    open(status("code"))
+                    channel.fail(method, "timeout")
+                    press(action)
+                    val widest = if (action == Action.Access(ShareAccess.PUBLIC)) "public" else "code"
+                    open(status("code", code = null, extra = ""","unconfirmed":"$widest""""), newViewer = true)
+                    onlyAddress()
+                    open(status("code", offline = true))
+                    onlyAddress()
+                    // The computer finished checking and the change did not take effect.
+                    open(status("code"))
+                    assertEquals("abcd", viewer.item(view, input)?.code)
+                    assertTrue(view.plan.canSend)
+                    assertEquals(listOf(method), writes.map { it.method })
+                }
+            }
+        }
+    }
+
+    @Test
+    fun unrelatedChecksCannotSettleALostCodeChange() = runTest {
+        with(Computer(backgroundScope)) {
+            open(status("code"))
+            channel.fail("sharing.newCode", "timeout")
+            press(Action.NewCode)
+            val waiting = ""","unconfirmed":"code""""
+            open(status("code", account = "two", code = null, extra = waiting))
+            open(status("code", account = "two", code = "two2"))
+            onlyAddress()
+            channel.respond("sharing.refresh", status("code", code = "new1"))
+            ShareSession("other", client).open(input)
+            onlyAddress()
+            place = 3
+            open(status("code", version = 10, code = "past"))
+            onlyAddress()
+            push(status("code", code = null, extra = waiting), 2)
+            open(status("code"))
+            onlyAddress()
+            assertEquals(1, writes.size)
+        }
+    }
 
     @TestFactory
     fun staleCacheAfterLostWrite() = changes.map { (action, method) ->

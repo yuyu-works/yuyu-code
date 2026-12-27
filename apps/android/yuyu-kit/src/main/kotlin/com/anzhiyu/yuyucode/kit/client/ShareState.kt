@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.client
 
+import com.anzhiyu.yuyucode.kit.model.PublishedArtifact
 import com.anzhiyu.yuyucode.kit.model.ShareAccess
 import com.anzhiyu.yuyucode.kit.model.SharePage.Action
 import com.anzhiyu.yuyucode.kit.model.SharingStatus
@@ -21,9 +22,28 @@ internal class ShareState {
         val account: String?,
         val exposure: ShareAccess?,
         val replacingUnmatched: Boolean,
+        private val previous: PublishedArtifact? = null,
     ) {
         var sending = action != null
         var seenPending = false
+        private var version = previous?.version ?: 0
+
+        fun settledByRefresh(page: PublishedArtifact?): Boolean {
+            if (previous == null || target != SharingTarget.KETTU) return page?.unconfirmed == null
+            if (page == null) return action == Action.Unpublish
+            if (page.url != previous.url || page.version < version || page.publishedAt < previous.publishedAt) {
+                return false
+            }
+            version = page.version
+            if (page.unconfirmed != null) {
+                seenPending = true
+                return false
+            }
+            // Older computers skip busy pages. Even a newer upload can still carry the old code.
+            // Once the computer itself marked the change pending, clearing it also confirms a refusal.
+            return seenPending || page.access != previous.access ||
+                !page.code.isNullOrBlank() && page.code != previous.code
+        }
     }
 
     private val writes = mutableMapOf<String, Write>()
@@ -33,7 +53,7 @@ internal class ShareState {
         val next = (action as? Action.Access)?.level
         val widest = if (next == ShareAccess.PUBLIC || selected.access == ShareAccess.PRIVATE) next else null
         writes[id] = Write(action, requireNotNull(selected.target), selected.account,
-            if (action == Action.Publish) null else widest ?: selected.access, unmatched)
+            if (action == Action.Publish) null else widest ?: selected.access, unmatched, selected.page)
     }
 
     fun finish(id: String, uncertain: Boolean) {
@@ -86,7 +106,7 @@ internal class ShareState {
                         iterator.remove()
                     entry == null && checked == id && write.seenPending -> iterator.remove()
                 }
-            } else if (!write.sending && checked == id && page?.unconfirmed == null) {
+            } else if (!write.sending && checked == id && write.settledByRefresh(page)) {
                 iterator.remove()
             }
         }
