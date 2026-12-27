@@ -1057,6 +1057,11 @@ interface CommandRead {
   changed: boolean;
 }
 
+interface AgentLogin {
+  agent: RichAgentStatus;
+  listedOptions?: AgentStartOptions;
+}
+
 interface SessionActionResult {
   ok: boolean;
 }
@@ -1339,7 +1344,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   botWorkRestrictedSessions: Record<string, boolean> = {};
   agentOptionsByHost: Record<string, AgentStartOptions[]> = {};
   private optionUpdates: Map<string, Map<string, AgentStartOptions>> = new Map();
-  private optionOwners: WeakMap<AgentStartOptions, RichAgentStatus> = new WeakMap();
+  private agentLogins: Map<string, Map<string, AgentLogin>> = new Map();
   commandsByHost: Record<string, FileCommand[]> = {};
   commandLoadsByHost: Record<string, CommandLoad> = {};
   private commandReads: Map<string, CommandRead> = new Map();
@@ -6762,6 +6767,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.commandsByHost = recordDropKey(this.commandsByHost, hostId);
     this.commandLoadsByHost = recordDropKey(this.commandLoadsByHost, hostId);
     this.optionUpdates.delete(hostId);
+    this.agentLogins.get(hostId)?.forEach((login: AgentLogin): void => { login.listedOptions = undefined; });
   }
 
   async refreshCommands(hostId: string, changed: boolean = false): Promise<void> {
@@ -6810,30 +6816,48 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  draftOptionsCurrent(hostId: string, option: AgentStartOptions): boolean {
-    return sameHostAccount(this.optionOwners.get(option), this.hostRichAgent(hostId, option.agentId));
+  private setHostRichAgents(hostId: string, agents: RichAgentStatus[]): void {
+    const previous = this.agentLogins.get(hostId);
+    const next = new Map<string, AgentLogin>();
+    for (const agent of agents) {
+      if (agent.registered === false) continue;
+      const prior = previous?.get(agent.id);
+      // Keep identity across status updates, but never across a sign-out, even for the same account.
+      const login: AgentLogin = prior && sameHostAccount(prior.agent, agent) ? prior : { agent };
+      next.set(agent.id, login);
+    }
+    this.agentLogins.set(hostId, next);
+    this.hostRichAgentsByHost = recordSet(this.hostRichAgentsByHost, hostId, agents);
+    this.hostAdminRevision++;
+  }
+
+  listedAgentOptions(hostId: string, agentId: string): AgentStartOptions | undefined {
+    return this.agentLogins.get(hostId)?.get(agentId)?.listedOptions;
   }
 
   async refreshAgentOptions(hostId: string): Promise<boolean> {
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) return false;
     const generation = this.hostConnectionGeneration(hostId);
-    // The same agent id can sign in again while its options are in flight.
-    const owners = this.hostRichAgentsByHost[hostId] ?? [];
+    const requestedLogins = this.agentLogins.get(hostId);
     const changes = new Map<string, AgentStartOptions>();
     this.optionUpdates.set(hostId, changes);
     try {
       const res = await client.call(client.wire.listAgentOptions());
       if (this.clients.get(hostId) !== client || generation !== this.hostConnectionGeneration(hostId) ||
         this.optionUpdates.get(hostId) !== changes || res.agentStartOptions === undefined) return false;
+      // Events only name an agent. Only the unmerged reply can confirm permissions for this login.
+      const listed = new Map<string, AgentStartOptions | undefined>();
       const rows = res.agentStartOptions.map((option: AgentStartOptions): AgentStartOptions => {
-        const row = changes.get(option.agentId) ?? option;
-        const owner = owners.find((agent: RichAgentStatus): boolean => agent.id === option.agentId);
-        if (owner !== undefined) this.optionOwners.set(row, owner);
-        return row;
+        const id = option.agentId;
+        listed.set(id, listed.has(id) ? undefined : option);
+        return changes.get(id) ?? option;
+      });
+      this.agentLogins.get(hostId)?.forEach((login: AgentLogin, id: string): void => {
+        if (login === requestedLogins?.get(id)) login.listedOptions = listed.get(id);
       });
       changes.forEach((option: AgentStartOptions): void => {
-        if (!rows.some((row: AgentStartOptions): boolean => row.agentId === option.agentId)) rows.push(option);
+        if (!listed.has(option.agentId)) rows.push(option);
       });
       this.agentOptionsByHost = recordSet(this.agentOptionsByHost, hostId, rows);
       return true;
@@ -11563,6 +11587,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.sshLeasesInFlight.clear();
     this.agentOptionsByHost = {};
     this.optionUpdates.clear();
+    this.agentLogins.clear();
     this.commandsByHost = {};
     this.commandLoadsByHost = {};
     this.commandReads.clear();
@@ -11911,10 +11936,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const rich = this.hostRichAgentsByHost[hostId] ?? [];
       const all = this.allAgentsByHost[hostId] ?? [];
       this.hostAgentsByHost = recordSet(this.hostAgentsByHost, hostId, live.filter((a: LiveAgent): boolean => a.id !== removed));
-      this.hostRichAgentsByHost = recordSet(this.hostRichAgentsByHost, hostId, rich.filter((a: RichAgentStatus): boolean => a.id !== removed));
+      this.setHostRichAgents(hostId, rich.filter((a: RichAgentStatus): boolean => a.id !== removed));
       this.allAgentsByHost = recordSet(this.allAgentsByHost, hostId, all.filter((a: LiveAgentStatus): boolean => a.id !== removed));
       this.removalRevision = recordSet(this.removalRevision, hostId, (this.removalRevision[hostId] ?? 0) + 1);
-      this.hostAdminRevision++;
     }
     if (update.agents !== undefined) {
       this.hostAgentsByHost = recordSet(this.hostAgentsByHost, hostId, update.agents);
@@ -12058,15 +12082,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     if (update.agentOptionChanged !== undefined) {
       const option = update.agentOptionChanged;
-      const changes = this.optionUpdates.get(hostId);
-      changes?.set(option.agentId, option);
+      this.optionUpdates.get(hostId)?.set(option.agentId, option);
       const rows = (this.agentOptionsByHost[hostId] ?? []).slice();
       const index = rows.findIndex((row: AgentStartOptions): boolean => row.agentId === option.agentId);
-      // Events only name the agent. After a login change, wait for its own list to confirm the row.
-      const owner = this.hostRichAgent(hostId, option.agentId);
-      if (owner && (index < 0 ? changes === undefined : this.draftOptionsCurrent(hostId, rows[index]))) {
-        this.optionOwners.set(option, owner);
-      }
       if (index < 0) rows.push(option);
       else rows[index] = option;
       this.agentOptionsByHost = recordSet(this.agentOptionsByHost, hostId, rows);
@@ -12084,8 +12102,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       }
     }
     if (update.richAgents !== undefined) {
-      this.hostRichAgentsByHost = recordSet(this.hostRichAgentsByHost, hostId, update.richAgents);
-      this.hostAdminRevision++;
+      this.setHostRichAgents(hostId, update.richAgents);
     }
     if (update.richAgentChanged !== undefined) {
       const current = this.hostRichAgentsByHost[hostId] ?? [];
@@ -12100,8 +12117,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         }
       }
       if (!replaced) next.push(update.richAgentChanged);
-      this.hostRichAgentsByHost = recordSet(this.hostRichAgentsByHost, hostId, next);
-      this.hostAdminRevision++;
+      this.setHostRichAgents(hostId, next);
     }
     if (update.hostDetails !== undefined) {
       this.hostDetailsByHost = recordSet(this.hostDetailsByHost, hostId, update.hostDetails);
@@ -15733,6 +15749,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.hostNotificationsByHost = recordDropKey(this.hostNotificationsByHost, hostId);
     this.pendingHostSwitches = recordDropPrefix(this.pendingHostSwitches, hostId + '/');
     this.hostRichAgentsByHost = recordDropKey(this.hostRichAgentsByHost, hostId);
+    this.agentLogins.delete(hostId);
     this.hostAgentsByHost = recordDropKey(this.hostAgentsByHost, hostId);
     this.removalRevision = recordDropKey(this.removalRevision, hostId);
     this.hostEnvironmentByHost = recordDropKey(this.hostEnvironmentByHost, hostId);
@@ -17161,8 +17178,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!this.hostOnline(hostId) || !this.clients.has(hostId)) return (): boolean => false;
     const connected = this.hostWriteGuard(hostId);
     const target = this.hostRichAgent(hostId, agentId);
+    const login = this.agentLogins.get(hostId)?.get(agentId);
     return (): boolean => open() && connected() &&
-      (!agentId || sameHostAccount(target, this.hostRichAgent(hostId, agentId)));
+      (!agentId || (login === this.agentLogins.get(hostId)?.get(agentId) &&
+        sameHostAccount(target, this.hostRichAgent(hostId, agentId))));
   }
 
   async setHostDefaultAgent(hostId: string, agentId: string, current?: () => boolean): Promise<void> {

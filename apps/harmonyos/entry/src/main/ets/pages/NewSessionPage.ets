@@ -1044,13 +1044,14 @@ export struct NewSessionPage {
     return this.preparedId.length > 0 ? this.store.preparedConfigsByKey[this.hostId + '/' + this.preparedId] : undefined;
   }
 
-  private knownAgentOptions(): AgentStartOptions | undefined {
+  private liveAgentOptions(): AgentStartOptions | undefined {
     const list = this.store.agentOptionsByHost[this.hostId] ?? [];
-    const option = list.find((o: AgentStartOptions): boolean => o.agentId === this.agentId);
-    if (option && this.picks.get('mode') === 'read-only' && !this.store.draftOptionsCurrent(this.hostId, option)) {
-      return undefined;
-    }
-    return option;
+    return list.find((o: AgentStartOptions): boolean => o.agentId === this.agentId);
+  }
+
+  private knownAgentOptions(): AgentStartOptions | undefined {
+    return this.picks.get('mode') === 'read-only'
+      ? this.store.listedAgentOptions(this.hostId, this.agentId) : this.liveAgentOptions();
   }
 
   private async loadRoles(): Promise<void> {
@@ -1119,7 +1120,11 @@ export struct NewSessionPage {
 
   // A missing mode would let the computer start this draft with its own, possibly broader, default.
   private draftModeReady(config?: SessionConfig[]): boolean {
-    return this.picks.get('mode') !== 'read-only' || this.readOnlyMode(config ?? this.effectiveConfig()) !== undefined;
+    if (this.picks.get('mode') !== 'read-only') return true;
+    // A live update can withdraw a choice. Neither it nor a preparation can grant one missing from the list.
+    return this.readOnlyMode(this.knownAgentOptions()?.config ?? []) !== undefined &&
+      this.readOnlyMode(this.liveAgentOptions()?.config ?? []) !== undefined &&
+      this.readOnlyMode(config ?? this.effectiveConfig()) !== undefined;
   }
 
   // An explicit preparation keeps its live mode. The menu overlays picks, even before they take effect.
@@ -1201,6 +1206,7 @@ export struct NewSessionPage {
     if (sameAgent && !this.accountUnavailable()) {
       this.selectAccount(agentId);
       this.keepOptions();
+      if (!this.draftModeReady()) void this.store.refreshAgentOptions(this.hostId);
       return true;
     }
     if (this.shareId) {
