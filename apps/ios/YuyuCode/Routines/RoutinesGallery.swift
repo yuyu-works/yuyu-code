@@ -12,6 +12,9 @@
   enum RoutinesGallery {
     static var page: String? {
       let name = UserDefaults.standard.string(forKey: "KettuGallery")
+      if RoutineCards.isOn, ["routines-asks", "routines-two", "routines-nohost", "routines-broken"].contains(name) {
+        return name
+      }
       return ["routines", "routines-all", "routines-empty"].contains(name) ? name : nil
     }
 
@@ -20,6 +23,7 @@
     static func hosts() -> [HostModel] {
       let now = Date.now.timeIntervalSince1970 * 1000
       let base = ComputersGallery.answers()
+      if RoutineCards.isOn, page != "routines-empty" { return cardHosts(now, base: base) }
       let empty = page == "routines-empty"
       let mac = HostModel(
         info: HostInfo(id: "gallery-macbook", name: "MacBook Pro", kind: .laptop, system: "macOS", version: "0.2.4"),
@@ -248,6 +252,185 @@
         "r-triage": ["runs": [], "older": nil], "r-notes": ["runs": [once], "older": nil],
       ]
       return out
+    }
+
+    // MARK: Draft list examples
+
+    private static func cardHosts(_ now: Double, base: [String: JSONValue]) -> [HostModel] {
+      if page == "routines-nohost" { return [] }
+      if page == "routines-broken" {
+        var answers = base
+        answers.removeValue(forKey: "routines.list")
+        let info = HostInfo(
+          id: "gallery-macbook", name: "MacBook Pro", kind: .laptop, system: "macOS", version: "0.2.4")
+        return [HostModel(info: info, channel: FixtureChannel(answers: answers, offline: false))]
+      }
+      let bot = BotView(
+        id: "release", name: "发版协调", handle: "release", avatar: .preset(preset: .fox, palette: .fox),
+        createdAt: now - 7 * day, updatedAt: now)
+      var answers = base
+      answers["bots.list"] = ["bots": (try? JSONValue(encoding: [bot])) ?? [], "requests": [], "channels": []]
+      var fixtures = macFixtures(now)
+      addCardExamples(&fixtures, now: now)
+      if page == "routines-asks" || page == "routines-all" { addWaitingExamples(&fixtures, now: now) }
+      let mac = HostModel(
+        info: HostInfo(id: "gallery-macbook", name: "MacBook Pro", kind: .laptop, system: "macOS", version: "0.2.4"),
+        channel: Channel(base: answers, fixtures: fixtures, offline: false))
+      guard page == "routines-all" || page == "routines-two" else { return [mac] }
+
+      var box = boxFixtures(now)
+      let failures = history(
+        "r-sync", times: [now - 15 * minute, now - day, now - 2 * day],
+        failed: [0: "The docs site returned 502 Bad Gateway.", 1: "Timed out.", 2: "Timed out."],
+        outputs: ["Checks passed."], took: minute)
+      box.routines[0] = routine(
+        "r-sync", "文档链接检查", prompt: "Check the documentation links.", agent: "codex", model: "gpt-5.5",
+        schedule: schedule(daily: "03:00"), next: next(3, now: now), last: failures[0], failed: 3)
+      box.runs["r-sync"] = ["runs": .array(failures), "older": nil]
+      let second = HostModel(
+        info: HostInfo(id: "gallery-box", name: "build-box", kind: .server, system: "Linux", version: "0.2.4"),
+        channel: Channel(base: base, fixtures: box, offline: false))
+      if page == "routines-two" { return [mac, second] }
+
+      let cached = [
+        routine(
+          "r-backup", "夜间测试", prompt: "Check the nightly test results.", schedule: schedule(daily: "02:00"),
+          next: at(2, days: 1),
+          last: run(
+            "backup-last", routine: "r-backup", status: "succeeded", scheduledFor: at(2, days: -1),
+            startedAt: at(2, days: -1), workingMs: 31 * minute, output: "1284 条全过，没有新毛病，用了 31 分钟。")),
+        routine(
+          "r-mail", "客服问题归类", prompt: "Sort the support inbox.", schedule: schedule(daily: "17:00"),
+          state: "paused", pause: ["agentId": "claude-code", "window": "five_hour", "usedPercent": 92]),
+      ]
+      // FixtureChannel delivers the initial list before going offline.
+      var studio = base
+      studio["routines.list"] = ["routines": .array(cached), "problem": nil]
+      let offline = HostModel(
+        info: HostInfo(id: "gallery-studio", name: "工作室", kind: .desktop, system: "Windows", version: "0.2.4"),
+        channel: FixtureChannel(answers: studio, offline: true))
+      return [mac, second, offline]
+    }
+
+    private static func addCardExamples(_ fixtures: inout Fixtures, now: Double) {
+      let releaseRuns = history(
+        "r-release", times: (1...4).map { now + 2 * minute - Double($0) * 30 * minute },
+        outputs: ["**测试版**装了 41 台，没有新的崩溃。\n\n详情见报告。"], took: minute)
+      var unseen: [JSONValue] = []
+      for run in releaseRuns {
+        var fields = run.objectValue ?? [:]
+        fields["seen"] = false
+        unseen.append(.object(fields))
+      }
+      let release = routine(
+        "r-release", "发版", prompt: "Summarize the beta rollout.",
+        schedule: ["kind": "every", "minutes": 30, "from": .double(at(0))],
+        botId: "release", next: now + 2 * minute, last: unseen[0])
+      var fields = release.objectValue ?? [:]
+      fields["unseen"] = ["failed": 0, "ended": 4]
+      fields["pausePercent"] = 90
+      fixtures.routines.append(.object(fields))
+      fixtures.runs["r-release"] = ["runs": .array(unseen), "older": nil]
+
+      let weekday = Calendar.current.component(.weekday, from: RoutineFormat.date(at(18, days: 1))) - 1
+      let upcoming = routine(
+        "r-first", "每周回顾 · 整理这一周的反馈和下周要优先处理的问题", prompt: "Summarize the week.",
+        schedule: weekly([weekday], "18:00"), botId: "release", next: at(18, days: 1))
+      fixtures.routines.append(upcoming)
+      let draft = run(
+        "draft-last", routine: "r-draft", status: "succeeded", scheduledFor: at(18, days: -3),
+        startedAt: at(18, days: -3), workingMs: minute, output: "草稿写好了：新增 6 条，修复 3 条。")
+      fixtures.routines.append(
+        routine(
+          "r-draft", "更新日志草稿", prompt: "Draft the release notes.", schedule: schedule(daily: "18:00"),
+          enabled: false, state: "off", last: draft))
+      fixtures.runs["r-draft"] = ["runs": [draft], "older": nil]
+
+      var active = session("s-run-links", title: "Docs link check", now: now).objectValue ?? [:]
+      active["status"] = "running"
+      active["attention"] = "none"
+      active["permissionCount"] = 0
+      active["activity"] = [
+        "entryId": "read-links", "toolKind": "read", "title": "Checking links",
+        "detail": "正在看 #1866 的检查结果", "startedAt": .double(now - 2 * minute),
+      ]
+      fixtures.sessions.append(.object(active))
+      let future = routine(
+        "r-later", "整理下周的发布计划", prompt: "Prepare the release plan.", agent: "codex", model: "gpt-5.5",
+        schedule: weekly([1], "10:00"), next: coming([1], 10, now: now + day))
+      fixtures.routines.append(future)
+    }
+
+    private static func addWaitingExamples(_ fixtures: inout Fixtures, now: Double) {
+      func tool(_ id: String, _ input: String, kind: String = "execute", destructive: Bool = false) -> JSONValue {
+        [
+          "kind": "tool", "id": .string(id), "title": .string(input), "toolKind": .string(kind),
+          "status": "pending", "content": [], "locations": [], "rawInput": .string(input),
+          "permission": [
+            "requestId": .string("req-\(id)"), "risk": destructive ? "destructive" : "safe",
+            "options": [
+              ["id": "allow-once", "name": "Allow once", "kind": "allow_once"],
+              ["id": "reject-once", "name": "Deny", "kind": "reject_once"],
+            ],
+          ],
+        ]
+      }
+
+      func add(_ id: String, _ name: String, age: Double, entries: [JSONValue]) {
+        let since = now - age
+        let sessionId = "s-\(id)"
+        let waiting = run(
+          "run-\(id)", routine: id, status: "waiting", scheduledFor: since - minute,
+          startedAt: since - minute, workingMs: minute, ended: false, session: sessionId)
+        fixtures.routines.append(
+          routine(
+            id, name, prompt: "Check the project and report the result.", schedule: schedule(daily: "17:00"),
+            next: next(17, now: now), active: waiting))
+        fixtures.runs[id] = ["runs": [waiting], "older": nil]
+        var summary = session(sessionId, title: name, now: now).objectValue ?? [:]
+        summary["permissionCount"] = .int(entries.count)
+        summary["updatedAt"] = .double(since)
+        fixtures.sessions.append(.object(summary))
+        var times: JSONObject = [:]
+        for entry in entries {
+          if let key = entry["id"]?.stringValue { times[key] = .double(since) }
+        }
+        fixtures.requests[sessionId] = [
+          "entries": .array(entries), "askedAt": .object(times), "suggestions": [],
+        ]
+      }
+
+      let question: JSONValue = [
+        "kind": "tool", "id": "q-api", "title": "Ask", "toolKind": "other", "status": "pending",
+        "locations": [], "content": [],
+        "permission": [
+          "requestId": "ask-api", "options": [],
+          "questions": [
+            [
+              "header": "API", "question": "3 个旧接口没人用了，要不要一起删掉？",
+              "multiSelect": false, "allowsText": true, "secret": false,
+              "options": [["label": "保留"], ["label": "一起删掉"]],
+            ]
+          ],
+        ],
+      ]
+      add("r-api", "接口文档整理", age: 12 * minute, entries: [question])
+      add(
+        "r-clean", "清理旧分支", age: hour,
+        entries: [
+          tool("t-clean", "git push origin --delete old/checkout", destructive: true)
+        ])
+      add(
+        "r-site", "官网巡检", age: 2 * hour,
+        entries: [
+          tool("t-www", "https://example.org", kind: "fetch"),
+          tool("t-check", "pnpm check"), tool("t-test", "pnpm test"),
+        ])
+      add(
+        "r-web", "查看发布页", age: 3 * hour,
+        entries: [
+          tool("t-web", "https://example.org/releases", kind: "fetch")
+        ])
     }
 
     // MARK: The whole app's demo
