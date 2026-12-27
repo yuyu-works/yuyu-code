@@ -55,6 +55,7 @@ import { WebPushSender } from './web-push-sender'
 export interface DeviceNotificationsOptions {
   userDataPath?: string
   locale?(): Locale
+  account?(): string | null
   devices: DeviceStore
   key: RelayKey
   hostId: string
@@ -537,11 +538,12 @@ export class DeviceNotifications {
     this.notifier = new Notifier({
       userDataPath: options.userDataPath,
       locale: options.locale,
+      account: options.account,
       receiptError: () => options.log('warn', 'Could not record subscription notifications'),
       devices: () =>
         devices.list().flatMap((device): NotifierDevice[] => {
           const push = devices.push(device.id)
-          return push ? [{ id: device.id, push }] : []
+          return push ? [{ id: device.id, account: device.account, push }] : []
         }),
       showing: options.showing,
       // A browser's page in view shows what the host tells it; Web Push is for a page in the
@@ -650,6 +652,10 @@ export class DeviceNotifications {
   /** Re-evaluates device Live Activities when a device's foreground or connection state changes. */
   deviceChanged(): void {
     this.notifier.deviceChanged()
+  }
+
+  accountChanged(): void {
+    this.notifier.expiryChanged()
   }
 
   /** A device of the account asks to be added, which the devices hear until it ends. */

@@ -76,7 +76,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-async function setup(fetchImpl: typeof fetch, hostName = 'Studio') {
+async function setup(fetchImpl: typeof fetch, hostName = 'Studio', account?: () => string | null) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kettu-notif-'))
   cleanups.push(() => fs.rm(dir, { recursive: true, force: true }))
   const devices = await DeviceStore.load(dir, () => {})
@@ -93,6 +93,7 @@ async function setup(fetchImpl: typeof fetch, hostName = 'Studio') {
   }))!
   const notifications = new DeviceNotifications({
     devices,
+    account,
     locale: () => 'zh-CN',
     key: hostKey,
     hostId,
@@ -456,6 +457,51 @@ it('advertises expiry for new and legacy records and retains an explicit opt-out
     subscriptionExpiry: false,
     planLimits: true,
   })
+})
+
+it('recomputes expiry recipients after sign-out and rejects a late result for the old account', async () => {
+  let account: string | null = 'one'
+  const first = Promise.withResolvers<Response>()
+  const calls: string[] = []
+  const { devices, notifications, paired } = await setup(
+    async (_input, init) => {
+      calls.push(parsePushRequest(init!.body as string)!.token)
+      return calls.length === 1 ? first.promise : Response.json({})
+    },
+    'Studio',
+    () => account,
+  )
+  devices.noteAccount(paired.id, 'one')
+  const other = (await devices.add({
+    publicKey: Buffer.from((await currentPrimitives().generateKeyPair(false)).publicKey).toString(
+      'base64',
+    ),
+    name: 'Other phone',
+    kind: 'ios',
+    platform: 'ios',
+    model: '',
+    account: 'two',
+  }))!
+  const register = (id: string, token: string) =>
+    notifications.update(id, {
+      target: { apns: { token, environment: 'sandbox' } },
+      choices: { onlyAway: false },
+    })
+  await register(paired.id, APNS_TOKEN)
+  await register(other.id, NEW_UPDATE_TOKEN)
+  const item = { group: expiryKey('profile'), key: expiryKey('stop'), agentId: 'codex' as const }
+  notifications.attention(parseAttention(expiryMessage([item], 'en'))!)
+  await expect.poll(() => calls.length).toBeGreaterThan(0)
+  expect(calls).toEqual([APNS_TOKEN])
+  account = null
+  notifications.accountChanged()
+  first.resolve(Response.json({}))
+  account = 'two'
+  notifications.accountChanged()
+  await expect.poll(() => calls).toEqual([APNS_TOKEN, NEW_UPDATE_TOKEN])
+  account = 'one'
+  notifications.accountChanged()
+  await expect.poll(() => calls).toEqual([APNS_TOKEN, NEW_UPDATE_TOKEN, APNS_TOKEN])
 })
 
 it.each([true, false])(

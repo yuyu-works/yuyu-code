@@ -16,6 +16,7 @@ import { expiryMessage } from '../agent-host/subscription-notices'
 import type { AttentionParts } from '@shared/attention-parts'
 import type { NotificationTemplates } from '@shared/message-templates'
 import type { HostActivityBackground, HostActivitySnapshot } from '@shared/host-control'
+import { otherAccount } from '@shared/remote/device'
 import {
   supportsBackgroundActivity,
   supportsRichLiveActivity,
@@ -168,20 +169,28 @@ export type PushJob = {
     }
 )
 
+interface ExpiryRecipient {
+  host: string | null
+  account: string | null
+}
+
 interface ExpiryDelivery {
   job: PushJob
+  recipient: ExpiryRecipient
   items: ExpiryItem[]
   accepted?: boolean
 }
 
 export interface NotifierDevice {
   id: string
+  account?: string | null
   push: DevicePush
 }
 
 export interface NotifierOptions {
   userDataPath?: string
   locale?(): Locale
+  account?(): string | null
   receiptError?(): void
   /** The paired devices that set notifications. */
   devices(): NotifierDevice[]
@@ -609,7 +618,7 @@ export class Notifier {
         return (
           choices.subscriptionExpiry !== false &&
           !this.options.notifiesItself?.(device.id) &&
-          this.expiryDelivery(job) !== undefined
+          this.expiryDelivery(job, device) !== undefined
         )
       }
       if (event.kind === 'permission') {
@@ -837,8 +846,16 @@ export class Notifier {
     this.queued.set(key, { attention, occurredAt, timer })
   }
 
+  /** A paired device can outlive its account's connection. Wait for a matching sign-in. */
+  private expiryRecipient(device: NotifierDevice): ExpiryRecipient | null {
+    const host = this.options.account?.() ?? null
+    const account = device.account ?? null
+    if (otherAccount({ account }, host) || (account !== null && host === null)) return null
+    return { host, account }
+  }
+
   /** A new snapshot invalidates delayed deliveries before any replacement is considered. */
-  private expiryChanged(): void {
+  expiryChanged(): void {
     const attention = this.expiry
     if (!attention) return
     const active = new Map(attention.items!.map((item) => [item.key, item]))
@@ -847,9 +864,16 @@ export class Notifier {
       const queued = device.id + '\n' + subject
       clearTimeout(this.queued.get(queued)?.timer)
       this.queued.delete(queued)
+      const recipient = this.expiryRecipient(device)
       const jobs = this.expiryJobs.get(device.id)
       if (jobs) {
-        for (const [tag, { items, accepted }] of jobs) {
+        for (const [tag, delivery] of jobs) {
+          if (!isDeepStrictEqual(recipient, delivery.recipient)) {
+            jobs.delete(tag)
+            this.options.cancel?.(device.id, `tag:${tag}`)
+            continue
+          }
+          const { items, accepted } = delivery
           if (
             wants(device.push.choices, attention) &&
             items.every((item) => {
@@ -867,7 +891,7 @@ export class Notifier {
           })
         }
       }
-      if (active.size) this.consider(device, subject, attention, this.now())
+      if (recipient && active.size) this.consider(device, subject, attention, this.now())
     }
   }
 
@@ -886,6 +910,8 @@ export class Notifier {
       this.options.notifiesItself?.(deviceId)
     )
       return
+    const recipient = this.expiryRecipient(device)
+    if (!recipient) return
     const jobs = this.expiryJobs.get(deviceId) ?? new Map<string, ExpiryDelivery>()
     const pending = new Set(
       [...jobs.values()].flatMap(({ items }) => items.map((item) => item.key)),
@@ -910,17 +936,20 @@ export class Notifier {
       bodyTemplate,
       occurredAt,
     }
-    jobs.set(subject, { job, items })
+    jobs.set(subject, { job, items, recipient })
     this.expiryJobs.set(deviceId, jobs)
     this.options.send(job)
   }
 
   // A replacement profile can inherit the same event key. A late result for the old
   // route must neither remove nor acknowledge its replacement.
-  private expiryDelivery(job: PushJob): ExpiryDelivery | undefined {
+  private expiryDelivery(job: PushJob, device?: NotifierDevice): ExpiryDelivery | undefined {
     if (job.type !== 'alert' || job.event.kind !== 'subscription-expiry') return
     const delivery = this.expiryJobs.get(job.deviceId)?.get(job.subject)
-    return delivery?.job === job ? delivery : undefined
+    if (delivery?.job !== job) return
+    const current = device ?? this.options.devices().find((entry) => entry.id === job.deviceId)
+    if (current && isDeepStrictEqual(this.expiryRecipient(current), delivery.recipient))
+      return delivery
   }
 
   /** Release an unsent batch so a later change of presence or preferences can retry it. */

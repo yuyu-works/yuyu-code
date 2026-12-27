@@ -1344,6 +1344,7 @@ export function startRemoteHost(
             userDataPath,
             locale: () => (rdLocale === 'zh-CN' ? 'zh-CN' : 'en'),
             devices,
+            account: () => account,
             key: relayKey,
             hostId: relayId,
             url: pushUrl,
@@ -2323,6 +2324,7 @@ export function startRemoteHost(
           if (Boolean(had) !== Boolean(now)) notifyRelayNodes()
         })
         withServing((current) => {
+          if (!had && now) current.notifications?.accountChanged()
           const credential = relayCredential()
           const officialActive = officialPoolActive()
           const communityActive = communityPoolActive()
@@ -2360,7 +2362,10 @@ export function startRemoteHost(
         finishNodeRefresh?.()
         regions?.update()
         rdRelay?.changed()
-        withServing(({ server: s }) => s.accountChanged())
+        withServing(({ server: s, notifications }) => {
+          s.accountChanged()
+          notifications?.accountChanged()
+        })
         withRunning(() => client?.accountChanged())
         break
       }
