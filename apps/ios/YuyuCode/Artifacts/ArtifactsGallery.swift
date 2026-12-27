@@ -254,7 +254,7 @@
           }
           try await Task.sleep(for: .seconds(3600))
           return .null
-        case "sharing.status": return status()
+        case "sharing.status", "sharing.refresh": return status()
         case "sharing.visitors": return 3
         case "sharing.setAccess":
           let id = params["id"]?.stringValue ?? ""

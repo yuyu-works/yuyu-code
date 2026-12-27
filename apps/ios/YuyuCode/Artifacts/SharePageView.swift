@@ -70,8 +70,6 @@ struct SharePageView<Thumbnail: View>: View {
     }
     .drawerHeight(.fit, fill: Palette.card)
     .environment(\.drawerHandleColor, picture ? Color.white.opacity(0.85) : nil)
-    .animation(still ? nil : .spring(duration: 0.36, bounce: 0.1), value: plan.code)
-    .animation(still ? nil : .spring(duration: 0.36, bounce: 0.1), value: plan.notice)
     .confirmationDialog(
       Text("Let anyone with the link open this page?", tableName: "Yuyu"), isPresented: $makingPublic,
       titleVisibility: .visible
@@ -126,6 +124,7 @@ struct SharePageView<Thumbnail: View>: View {
         .overlay { SharePicture(scene: scene) }
         .overlay {
           if scheme == .dark, scene == .code, plan.sub.count > 1 { sunsetShade }
+          if scheme == .light, scene == .public { skyShade }
         }
         .overlay(alignment: .topLeading) {
           caption(head, ink: white ? Color.white : Color(red: 28.0 / 255, green: 39.0 / 255, blue: 80.0 / 255))
@@ -137,12 +136,32 @@ struct SharePageView<Thumbnail: View>: View {
         }
         .animation(still ? nil : .easeInOut(duration: 0.45), value: head)
     } else {
-      caption(head, ink: Palette.ink)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, inset)
-        .padding(.top, 74)
-        .padding(.bottom, 18)
+      ShareSection {
+        caption(head, ink: Palette.ink)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, inset)
+          .padding(.top, 74)
+          .padding(.bottom, 18)
+      }
     }
+  }
+
+  // The last words can reach the brighter sky just above the scarf and left of the fin.
+  private var skyShade: some View {
+    LinearGradient(
+      stops: [
+        .init(color: .clear, location: 0.30), .init(color: .black.opacity(0.08), location: 0.47),
+        .init(color: .black.opacity(0.08), location: 0.56), .init(color: .clear, location: 0.58),
+      ], startPoint: .leading, endPoint: .trailing
+    )
+    .mask {
+      LinearGradient(
+        stops: [
+          .init(color: .clear, location: 0.26), .init(color: .black, location: 0.34),
+          .init(color: .black, location: 0.42), .init(color: .clear, location: 0.44),
+        ], startPoint: .top, endPoint: .bottom)
+    }
+    .allowsHitTesting(false)
   }
 
   // The sun is under the third line. Fade out before reaching the scarf and the lantern.
@@ -243,24 +262,30 @@ struct SharePageView<Thumbnail: View>: View {
   @ViewBuilder private func controls(_ plan: SharePage) -> some View {
     VStack(alignment: .leading, spacing: 0) {
       if plan.link, let page = data.page { address(page) }
-      if let notice = plan.notice {
-        message(notice).padding(.top, 16)
+      ShareSection {
+        if let notice = plan.notice {
+          message(notice).id(notice).padding(.top, 16)
+        }
       }
       if plan.publishTo, let destination = data.destination { targets(destination).padding(.top, 4) }
-      if let selected = plan.selected {
-        levels(selected).padding(.top, 22)
+      ShareSection {
+        if let selected = plan.selected {
+          levels(selected).padding(.top, 22)
+        }
       }
-      if plan.code, let code = data.page?.code { password(code).padding(.top, 6) }
-      if let note = plan.note, note != .cdn {
-        data.explanation(note)
-          .font(Typography.scaled(plan.link || plan.publishTo ? 15 : 16, relativeTo: .callout))
-          .foregroundStyle(Palette.ink2)
-          .lineSpacing(4)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(.top, plan.link || plan.publishTo ? 18 : 0)
+      ShareSection(bottom: plan.buttons.isEmpty ? 0 : plan.code ? 18 : 22) {
+        if plan.code, let code = data.page?.code { password(code).id(code).padding(.top, 6) }
+        if let note = plan.note, note != .cdn {
+          data.explanation(note)
+            .font(Typography.scaled(plan.link || plan.publishTo ? 15 : 16, relativeTo: .callout))
+            .foregroundStyle(Palette.ink2)
+            .lineSpacing(4)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, plan.link || plan.publishTo ? 18 : 0)
+        }
       }
-      if let first = plan.buttons.first {
-        actions(first).padding(.top, plan.code ? 18 : 22)
+      ShareSection {
+        if let first = plan.buttons.first { actions(first) }
       }
       if plan.note == .cdn || plan.note == .cloudflarePublic {
         data.explanation(.cdn)
@@ -380,13 +405,17 @@ struct SharePageView<Thumbnail: View>: View {
 
   private func targets(_ selected: SharingTarget) -> some View {
     let options: [SharingTarget] = [.kettu, .cloudflare]
+    func name(_ target: SharingTarget) -> String { target == .kettu ? YuyuBrand.shownName : "Cloudflare" }
+    let font = Typography.system(13, .medium, like: .subheadline)
+    let widest = options.map { (name($0) as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+    // Two equal slots, six points on each side of the words and two around the track.
+    let needed = 2 * (ceil(widest) + 12) + 4
     let picker = Segmented(
       selection: Binding(get: { selected }, set: { selectTarget($0) }), options: options, small: true,
-      height: 34
+      height: max(34, ceil(font.lineHeight) + 8)
     ) { target in
-      Text(verbatim: target == .kettu ? YuyuBrand.shownName : "Cloudflare")
+      Text(verbatim: name(target))
     }
-    .disabled(data.doing != nil)
     let label = Text("Publish to")
       .font(Typography.scaled(15, relativeTo: .subheadline))
       .foregroundStyle(Palette.ink2)
@@ -394,13 +423,35 @@ struct SharePageView<Thumbnail: View>: View {
       HStack {
         label.fixedSize()
         Spacer()
-        picker.frame(width: max(184, Typography.iconSpace(184)))
+        picker.frame(width: max(184, Typography.iconSpace(184), needed))
       }
       VStack(alignment: .leading) {
         label
-        picker
+        if needed <= width - 2 * inset {
+          picker
+        } else {
+          ForEach(options, id: \.self) { target in
+            Button {
+              selectTarget(target)
+            } label: {
+              HStack {
+                Text(verbatim: name(target))
+                  .font(Font(font))
+                  .lineLimit(nil)
+                  .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if selected == target { Image(icon: .check).font(Typography.icon(17)) }
+              }
+              .foregroundStyle(Palette.ink)
+            }
+            .buttonStyle(OptionStyle(selected: selected == target))
+            .accessibilityLabel(Text(verbatim: name(target)))
+            .accessibilityAddTraits(selected == target ? .isSelected : [])
+          }
+        }
       }
     }
+    .disabled(data.doing != nil)
   }
 
   private func levels(_ selected: ShareAccess) -> some View {
@@ -412,14 +463,16 @@ struct SharePageView<Thumbnail: View>: View {
     let drag: ((ShareAccess, Bool) -> Void)? = plan.link ? choose : nil
     let font = Typography.system(15, .medium, like: .subheadline)
     let textWidth = (ArtifactViewer.level(.code) as NSString).size(withAttributes: [.font: font]).width
+    let available = (width - 2 * inset - 4) / 3 - 12
     let icons =
       !type.isAccessibilitySize && font.pointSize < 18
-      && textWidth + Typography.iconSpace(17) + 18 <= (width - 2 * inset - 4) / 3
+      && textWidth + Typography.iconSpace(17) + 6 <= available
+    let labelFont = levelFont(font, available: available)
     let picker = Segmented(
       selection: selection, options: ShareAccess.allCases, large: true, height: max(44, font.pointSize * 2.7),
       dragSelection: drag
     ) { level in
-      levelLabel(level, icons: icons)
+      levelLabel(level, icons: icons, font: labelFont)
     }
     return VStack(alignment: .leading, spacing: 9) {
       Text("Who can open it", tableName: "Yuyu")
@@ -432,20 +485,48 @@ struct SharePageView<Thumbnail: View>: View {
     }
   }
 
-  private func levelLabel(_ level: ShareAccess, icons: Bool) -> some View {
-    HStack(spacing: 6) {
-      if plan.spinner == level {
-        ProgressView().controlSize(.small).frame(width: 17, height: 17)
-      } else if icons {
-        Image(icon: ArtifactViewer.symbol(level)).font(Typography.icon(17))
+  // Keep whole English words together where possible. Longer labels can still wrap freely.
+  private func levelFont(_ font: UIFont, available: CGFloat) -> Font {
+    guard english, type.isAccessibilitySize else { return Font(font) }
+    let words = ShareAccess.allCases.flatMap { ArtifactViewer.level($0).components(separatedBy: " ") }
+    func longest(_ face: UIFont) -> CGFloat {
+      words.map { ($0 as NSString).size(withAttributes: [.font: face]).width }.max() ?? 0
+    }
+    guard longest(font) > available else { return Font(font) }
+    let condensed = UIFont.systemFont(ofSize: font.pointSize, weight: .medium, width: .condensed)
+    let scale = min(1, max(0.8, (available - 1) / max(1, longest(condensed))))
+    return Font(condensed.withSize(font.pointSize * scale))
+  }
+
+  private func levelLabel(_ level: ShareAccess, icons: Bool, font: Font) -> some View {
+    let waiting = plan.spinner == level
+    let name = ArtifactViewer.level(level)
+    let words = Text(verbatim: name)
+      .font(font)
+      .lineLimit(nil)
+      .multilineTextAlignment(.center)
+      .fixedSize(horizontal: false, vertical: true)
+    return Group {
+      if icons {
+        HStack(spacing: 6) {
+          if waiting {
+            ProgressView().controlSize(.small).frame(width: Typography.iconSpace(17))
+          } else {
+            Image(icon: ArtifactViewer.symbol(level)).font(Typography.icon(17))
+          }
+          words
+        }
+      } else {
+        VStack(spacing: 4) {
+          if waiting { ProgressView().controlSize(.small) }
+          words
+        }
+        .padding(.vertical, 2)
       }
-      Text(verbatim: ArtifactViewer.level(level))
-        .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
-        .lineLimit(type.isAccessibilitySize ? 2 : 1)
-        .multilineTextAlignment(.center)
     }
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text(verbatim: ArtifactViewer.level(level)))
+    .accessibilityLabel(Text(verbatim: name))
+    .accessibilityValue(waiting ? Text("Loading") : Text(verbatim: ""))
     .accessibilityHint(levelNote(level))
   }
 
@@ -535,7 +616,10 @@ struct SharePageView<Thumbnail: View>: View {
       }
       .buttonStyle(.ink(.large, fill: true))
     case .copyLink, .copyLinkAndCode:
-      if let page = data.page { sharing(page, withCode: first == .copyLinkAndCode) }
+      if let page = data.page {
+        // Cancel a press on an obsolete link or code as soon as the new snapshot arrives.
+        sharing(page, withCode: first == .copyLinkAndCode).id(page)
+      }
     case .send: EmptyView()
     }
   }
@@ -609,5 +693,44 @@ struct SharePageView<Thumbnail: View>: View {
       UIPasteboard.general.string = text
     }
     UINotificationFeedbackGenerator().notificationOccurred(.success)
+  }
+}
+
+/// Replace controls immediately and animate only the space they occupy.
+private struct ShareSection<Content: View>: View {
+  var bottom: CGFloat = 0
+  @ViewBuilder let content: () -> Content
+  @Environment(\.accessibilityReduceMotion) private var still
+  @State private var height: CGFloat?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0, content: content)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.bottom, bottom)
+      .fixedSize(horizontal: false, vertical: true)
+      .onGeometryChange(for: CGFloat.self) {
+        $0.size.height
+      } action: { next in
+        let animate = height != nil && !still
+        withAnimation(animate ? .spring(duration: 0.36, bounce: 0.1) : nil) { height = next }
+      }
+      .modifier(ShareSectionHeight(height: height))
+  }
+}
+
+/// The fit drawer measures layout, so give it each intermediate height instead of the endpoint.
+private struct ShareSectionHeight: ViewModifier, Animatable {
+  var height: CGFloat?
+
+  var animatableData: CGFloat {
+    get { height ?? 0 }
+    set { height = max(0, newValue) }
+  }
+
+  func body(content: Content) -> some View {
+    content
+      .frame(height: height, alignment: .top)
+      .clipped()
+      .contentShape(Rectangle())
   }
 }
