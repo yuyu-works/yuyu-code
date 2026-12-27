@@ -4,6 +4,8 @@ import { asTeamRequestError, isTeamUuid } from './TeamHttp';
 import type { TeamApi, TeamListing, TeamProjectGrant, TeamProjectRow, TeamRequestError } from './TeamHttp';
 import type { TeamSecret } from './TeamKeys';
 import { TeamObstacle, teamObstacleOf } from './TeamObstacle';
+import { markTeamMissed } from './TeamPass';
+import { isTeamAwaited } from './TeamStore';
 import type { TeamWork } from './TeamWork';
 
 export interface LeaveCheck {
@@ -42,11 +44,7 @@ export function leaveFailure(error: TeamRequestError, content: TeamContent): Tea
   }
 }
 
-/** Check again in reverse order before a team leave, since an early project may have changed during the read. */
-export async function checkLeave(
-  api: TeamApi, teamId: string, projectId: string | null, accountId: string, content: TeamContent,
-  confirmed: string[] | null
-): Promise<LeaveCheck> {
+async function checkTeamRole(api: TeamApi, teamId: string, projectId: string | null): Promise<void> {
   const teams = await api.teams();
   const team = teams.find((row: TeamListing): boolean => row.id === teamId);
   if (teams.some((row: TeamListing): boolean => row.isRestoring)) {
@@ -61,7 +59,14 @@ export async function checkLeave(
   if (!['owner', 'admin', 'member'].includes(team.role)) {
     throw new TeamObstacle('changed');
   }
+}
 
+/** Check again in reverse order before a team leave, since an early project may have changed during the read. */
+export async function checkLeave(
+  api: TeamApi, teamId: string, projectId: string | null, accountId: string, content: TeamContent,
+  confirmed: string[] | null, rest: () => Promise<void>
+): Promise<LeaveCheck> {
+  await checkTeamRole(api, teamId, projectId);
   const read = async (reverse: boolean): Promise<LeaveCheck> => {
     const listed = await api.projects(teamId);
     const projects = listed.filter((p: TeamProjectRow): boolean => projectId === null || p.id === projectId);
@@ -103,32 +108,50 @@ export async function checkLeave(
       empty.some((id: string): boolean => !confirmed.includes(id)))) {
       throw new TeamObstacle('changed');
     }
+    // Leave room for the second project list, every grant check and the POST. Recheck the team after a break.
+    if (!reverse && confirmed !== null && projectId === null && await api.restBefore(projects.length + 2, rest)) {
+      await checkTeamRole(api, teamId, projectId);
+    }
     return { empty, names };
   };
   const check = await read(false);
   return confirmed !== null && projectId === null ? read(true) : check;
 }
 
-/** Only fresh evidence can settle a missing receipt. A frozen team can also answer 404. */
-export async function hasLeft(api: TeamApi, teamId: string, projectId: string | null): Promise<boolean> {
-  const teams = await api.teams();
-  if (teams.some((row: TeamListing): boolean => row.isRestoring)) {
-    throw new TeamObstacle('restoring');
+/** Only fresh evidence can settle a missing receipt. Null while a restore could explain the absence. */
+export async function hasLeft(
+  api: TeamApi, work: TeamWork, projectId: string | null, now: number, listings?: TeamListing[]
+): Promise<boolean | null> {
+  const { teamId } = work;
+  const restoring = (row: TeamListing): boolean => row.isRestoring;
+  const teams = listings?.some(restoring) ? listings : await api.teams();
+  const listed = teams.some((row: TeamListing): boolean => row.id === teamId);
+  if (teams.some(restoring)) {
+    if (!listed) {
+      markTeamMissed(work, now);
+    }
+    return null;
   }
-  if (teams.some((row: TeamListing): boolean => row.id === teamId)) {
+  if (listed) {
+    markTeamMissed(work, 0);
     if (projectId === null) {
       return false;
     }
     const projects = await api.projects(teamId);
     return !projects.some((p: TeamProjectRow): boolean => p.id === projectId);
   }
-  if (projectId === null) {
-    try {
-      await api.chain(teamId, '', 0);
-    } catch (error) {
-      if (asTeamRequestError(error).isDenial && !await api.isRestoring()) {
-        return true;
-      }
+  try {
+    await api.chain(teamId, '', 0);
+  } catch (error) {
+    if (!asTeamRequestError(error).isDenial) {
+      throw new TeamObstacle('unreached');
+    }
+    if (await api.isRestoring()) {
+      markTeamMissed(work, now);
+      return null;
+    }
+    if (projectId === null) {
+      return isTeamAwaited(work.saved.rows, now) ? null : true;
     }
   }
   throw new TeamObstacle('unreached');

@@ -527,6 +527,15 @@ export class TeamApi {
     return this.rest === null && this.isTooMuch;
   }
 
+  /** Take the usual break before a group of requests so its last checks stay together. */
+  async restBefore(count: number, rest: () => Promise<void>): Promise<boolean> {
+    if (!this.givesUp || this.asked + count <= MOST_ASKED) {
+      return false;
+    }
+    await this.takeRest(rest);
+    return true;
+  }
+
   async teams(): Promise<TeamListing[]> {
     return readList(await this.get('/api/v1/teams'), 'teams', (row: TeamJson): TeamListing => ({
       id: id(row, 'id'), name: cleanTeamName(text(row, 'name')), role: text(row, 'role'),
@@ -841,11 +850,11 @@ export class TeamApi {
   }
 
   /** Waits once for everybody who still wants to ask something. */
-  private takeRest(): Promise<void> {
-    if (this.rest === null) {
+  private takeRest(rest: (() => Promise<void>) | null = this.rest): Promise<void> {
+    if (rest === null) {
       throw new TeamRequestError('later', 'enough');
     }
-    this.resting = this.resting ?? this.rest().then((): void => {
+    this.resting = this.resting ?? rest().then((): void => {
       this.asked = 0;
     }, (error: Error): void => {
       throw asTeamRequestError(error);

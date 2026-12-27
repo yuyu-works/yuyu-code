@@ -2,8 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TEAM_INSTANCES, TeamStore, teamInUse } from '../../../yuyu_kit/src/main/ets/index.ts';
-import { reply } from '../../../yuyu_kit/src/test/company-server.mjs';
-import { OFFICIAL, SHANQUE, until } from '../../../yuyu_kit/src/test/team-app.mjs';
+import { DAY, HOUR, MINUTE, reply } from '../../../yuyu_kit/src/test/company-server.mjs';
+import { OFFICIAL, SHANQUE, soon, until } from '../../../yuyu_kit/src/test/team-app.mjs';
 import { has, hasNot, labels, look, openTeam, press } from './team-pages.mjs';
 
 async function example(name = 'chen') {
@@ -51,6 +51,87 @@ test('leaving a team checks for an owner, a last lead and projects that would be
   assert.equal((await prepare(id)).reason, 'last-member');
   assert.deepEqual((await prepare(null)).empty, ['收银台']);
   assert.equal(posts.length, 0);
+});
+
+async function manyProjects(count) {
+  const team = await example();
+  const { world, grants, checkout, app, prepare } = team;
+  await app.desk.setInFront(false);
+  const projects = Array.from({ length: count }, (_, i) => ({
+    id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, code: `P-${i}`,
+  }));
+  for (const { id } of projects) grants.set(id, grants.get(checkout.project));
+  const answer = world.answer;
+  world.answer = (request) => request.path.endsWith('/projects') ? reply(200, { projects }) : answer(request);
+  world.seen.length = 0;
+  const question = await prepare(null);
+  assert.equal(world.seen.length, count + 2);
+  world.seen.length = 0;
+  return { ...team, question, projects };
+}
+
+test('48 and 49 projects both get two full membership checks within the request limit', async () => {
+  for (const count of [48, 49]) {
+    const { app, world, posts, question, projects, store, teamId } = await manyProjects(count);
+    const leaving = question.confirm();
+    if (count === 49) {
+      await soon();
+      const first = world.seen.length;
+      assert.equal(first, 51);
+      assert.equal(await store.departure(teamId), null);
+      await app.pass(MINUTE - 1);
+      assert.equal(world.seen.length, first);
+      await app.pass(1);
+      assert.equal(await leaving, null);
+      assert.equal(world.seen.length - first, 52);
+      assert.equal(world.seen[first].path, '/api/v1/teams');
+    } else {
+      assert.equal(await leaving, null);
+      assert.equal(world.seen.length, 100);
+    }
+    const ids = projects.map(({ id }) => id);
+    const reads = world.seen.filter(({ path }) => path.endsWith('/members'));
+    assert.deepEqual(reads.map(({ path }) => path.split('/').at(-2)), [...ids, ...ids.toReversed()]);
+    assert.equal(world.seen.filter(({ path }) => path.endsWith('/projects')).length, 2);
+    assert.equal(posts.length, 1);
+    assert.equal(world.seen.at(-1), posts[0]);
+  }
+});
+
+test('a changed grant during the request break blocks a team leave', async () => {
+  const { app, grants, question, projects, who, posts, world } = await manyProjects(49);
+  const leaving = question.confirm();
+  await soon();
+  assert.equal(world.seen.length, 51);
+  grants.set(projects.at(-1).id, [{ accountId: who.id, role: 'lead' }]);
+  await app.pass(MINUTE);
+  assert.equal((await leaving).reason, 'changed');
+  assert.equal(posts.length, 0);
+});
+
+test('a team that starts restoring during the request break cannot be left', async () => {
+  const { app, world, question, posts } = await manyProjects(49);
+  const leaving = question.confirm();
+  await soon();
+  world.isRestoring = true;
+  await app.pass(MINUTE);
+  assert.equal((await leaving).reason, 'restoring');
+  assert.equal(posts.length, 0);
+});
+
+test('a 49th project added on the second read leaves no pending request at the limit', async () => {
+  const { app, grants, projects, question, store, teamId, world, posts } = await manyProjects(48);
+  app.delay = ({ path }) => {
+    if (path.endsWith('/projects') && projects.length === 48) {
+      const id = '33333333-3333-4333-8333-333333333333';
+      grants.set(id, grants.get(projects[0].id));
+      projects.push({ id, code: 'P-49' });
+    }
+  };
+  assert.equal((await question.confirm()).reason, 'too-often');
+  assert.equal(world.seen.length, 100);
+  assert.equal(posts.length, 0);
+  assert.equal(await store.departure(teamId), null);
 });
 
 test('only an explicit choice after reading the consequences sends a leave', async () => {
@@ -192,7 +273,73 @@ test('an unreadable receipt or 404 cannot remove a membership that is still list
   assert.equal(posts.length, 3);
 });
 
-test('a lost reply followed by a restore keeps the team hidden until it can be checked without replay', async () => {
+async function disconnectBeforeLeave(team, projectId) {
+  const { app, prepare, posts, store, teamId } = team;
+  const question = await prepare(projectId);
+  app.files.waits = (step) => {
+    if (step.startsWith('write ') && step.endsWith('/leave.json')) {
+      app.broken = () => new Error('offline');
+    }
+  };
+  assert.equal((await question.confirm()).reason, 'unreached');
+  assert.equal(app.asked.filter((path) => path.endsWith('/leave')).length, 1);
+  assert.equal(posts.length, 0);
+  assert.deepEqual(await store.departure(teamId), { projectId, confirmed: false });
+  app.files.waits = () => null;
+  app.broken = null;
+}
+
+test('an undelivered team leave keeps local data through a restore and restart', async () => {
+  const team = await example();
+  const { app, who, world, posts, current, teamId, store, checkout, settlement } = team;
+  const before = await store.read(teamId);
+  await disconnectBeforeLeave(team, null);
+  world.isMember = () => false;
+  world.isRestoring = true;
+  await app.desk.refresh();
+  world.isRestoring = false;
+  app.now += HOUR;
+  app.start();
+  await app.use(SHANQUE, who);
+  await app.desk.setInFront(true);
+  const held = await store.read(teamId);
+  assert.equal(held.keys.device?.id, before.keys.device.id);
+  assert.equal(held.content, before.content);
+  for (const scope of ['', checkout.project, settlement.project]) {
+    assert.deepEqual(held.rows.scopes.get(scope), before.rows.scopes.get(scope));
+    assert.deepEqual([...held.keys.scopes.get(scope).keys.values()].map((key) => key.bytes()),
+      [...before.keys.scopes.get(scope).keys.values()].map((key) => key.bytes()));
+  }
+  assert.equal(current().team.content, null);
+  delete world.isMember;
+  await app.desk.refresh();
+  assert.equal(current().team.content.projects.length, 2);
+  assert.equal(await store.departure(teamId), null);
+  assert.equal((await store.read(teamId)).rows.missedAt, 0);
+  assert.equal(posts.length, 0);
+});
+
+test('another team can report the restore during a pending team or project leave', async () => {
+  for (const project of [false, true]) {
+    const team = await example();
+    const { app, world, who, checkout, store, teamId, posts } = team;
+    await disconnectBeforeLeave(team, project ? checkout.project : null);
+    world.isMember = () => false;
+    app.others = [{
+      id: '33333333-3333-4333-8333-333333333333', name: 'Other', role: 'member', restoreReplayMode: true,
+    }];
+    await app.desk.refresh();
+    app.others = [];
+    app.now += HOUR;
+    app.start();
+    await app.use(SHANQUE, who);
+    await app.desk.setInFront(true);
+    assert.ok((await store.read(teamId)).keys.device);
+    assert.equal(posts.length, 0);
+  }
+});
+
+test('a lost reply followed by a restore keeps the team hidden for a week without replay', async () => {
   const { app, who, world, posts, current, server, prepare, teamId, store, pages } = await example();
   const accepted = server.leave;
   server.leave = () => {
@@ -208,7 +355,13 @@ test('a lost reply followed by a restore keeps the team hidden until it can be c
   await app.use(SHANQUE, who);
   assert.equal(current().team.content, null);
   world.isRestoring = false;
+  app.now += 7 * DAY - 1;
   await app.desk.setInFront(true);
+  assert.ok(current());
+  assert.equal(current().team.content, null);
+  assert.ok((await store.read(teamId)).keys.device);
+  app.now++;
+  await app.desk.refresh();
   assert.equal(current(), null);
   assert.deepEqual(await store.teams(), []);
   assert.equal(posts.length, 1);

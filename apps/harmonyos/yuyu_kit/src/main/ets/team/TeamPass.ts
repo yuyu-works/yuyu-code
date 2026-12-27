@@ -113,6 +113,15 @@ const LEAD = 1;
 const SUSPENSIONS = [2, 3];
 const HOUR_MS = 60 * 60 * 1000;
 
+/** Remembers when a restoring server lacked this team, to the hour. Zero when it is back. */
+export function markTeamMissed(work: TeamWork, time: number): void {
+  const { rows } = work.saved;
+  if (Math.abs(time - rows.missedAt) >= HOUR_MS) {
+    rows.missedAt = time;
+    work.hasNewRows = true;
+  }
+}
+
 function resourceKey(projectId: string, resourceId: string, version: number): string {
   return `${projectId}/${resourceId}/${version}`;
 }
@@ -192,7 +201,7 @@ export class TeamPass {
     }
     this.instance = teamIdBytes(signer.instanceId);
     if (this.options.listing !== null) {
-      this.missAt(0);
+      markTeamMissed(this.work, 0);
     }
     const team = await this.readRecord('', null);
     if (team === null) {
@@ -224,7 +233,7 @@ export class TeamPass {
     const name = this.options.listing?.name ?? this.before?.name ?? invite?.teamName ?? '';
     await this.followRequest(asker, team);
     if (!this.isMissed) {
-      this.missAt(0);
+      markTeamMissed(this.work, 0);
     }
     if (isTeamGuest(this.work, this.options.listing)) {
       return this.lookAsGuest(team, asker, name);
@@ -449,7 +458,7 @@ export class TeamPass {
     }
     if (this.asker().loseInvite()) {
       // Nobody can bring that back.
-      this.missAt(0);
+      markTeamMissed(this.work, 0);
       return false;
     }
     const { keys, rows } = this.work.saved;
@@ -460,7 +469,7 @@ export class TeamPass {
     }
     // Nobody can remove an owner. The team is gone, or the server went back to before it, and then the keys here may
     // be the last ones.
-    this.missAt(0);
+    markTeamMissed(this.work, 0);
     this.pause('', TEAM_MISSING);
     return false;
   }
@@ -470,18 +479,9 @@ export class TeamPass {
     const isIt = this.options.isServerRestoring || await this.api.isRestoring();
     if (isIt && this.options.listing === null) {
       this.isMissed = true;
-      this.missAt(this.options.now);
+      markTeamMissed(this.work, this.options.now);
     }
     return isIt;
-  }
-
-  /** Remembers when the server did not know the account in the team, to the hour. 0 is for one that does again. */
-  private missAt(time: number): void {
-    const { rows } = this.work.saved;
-    if (Math.abs(time - rows.missedAt) >= HOUR_MS) {
-      rows.missedAt = time;
-      this.work.hasNewRows = true;
-    }
   }
 
   /** The record as this device checked it before, or null when it has none that it could go on from. */

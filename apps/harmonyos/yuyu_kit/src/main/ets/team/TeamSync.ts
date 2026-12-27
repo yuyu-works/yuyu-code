@@ -358,9 +358,14 @@ export class TeamSync {
         throw new TeamObstacle('restoring');
       }
       const accountId = this.place.accountId;
-      const checked = await checkLeave(api, teamId, projectId, accountId, view, confirmed);
+      const checked = await checkLeave(api, teamId, projectId, accountId, view, confirmed,
+        (): Promise<void> => this.wait(REST_MS));
       if (confirmed === null) {
         return checked;
+      }
+      if (api.hasAskedEnough) {
+        // A longer second list can use up the last request. Nothing has been sent yet.
+        throw new TeamObstacle('too-often');
       }
       const pending: TeamDeparture = { projectId, confirmed: false };
       await this.inFiles(entry, (): Promise<void> => this.store.recordDeparture(teamId, pending));
@@ -369,8 +374,12 @@ export class TeamSync {
         await api.leaveMembership(teamId, projectId, accountId);
       } catch (error) {
         const failure = asTeamRequestError(error);
-        if ((failure.isRefusal && failure.status !== 404) || failure.status === 401 ||
-          !await hasLeft(new TeamApi(this.sender), teamId, projectId)) {
+        const refused = (failure.isRefusal && failure.status !== 404) || failure.status === 401;
+        const left = refused ? false : await hasLeft(new TeamApi(this.sender), entry.work, projectId, this.now());
+        if (left === null) {
+          throw new TeamObstacle('restoring');
+        }
+        if (!left) {
           await this.cancelDeparture(entry);
           throw leaveFailure(failure, view);
         }
@@ -1287,8 +1296,12 @@ export class TeamSync {
     if (pending !== null && (listing !== null || pending.projectId === null || pending.confirmed)) {
       try {
         const { confirmed, projectId } = pending;
-        if (!confirmed && !await hasLeft(api, teamId, projectId)) {
-          await this.cancelDeparture(entry);
+        const left = confirmed || await hasLeft(api, entry.work, projectId, this.now(), listings);
+        if (left !== true) {
+          if (left === false) {
+            await this.cancelDeparture(entry);
+          }
+          await this.save(entry);
         } else if (!confirmed && projectId !== null) {
           await this.hideMissingProject(entry, projectId);
         } else {
@@ -1406,7 +1419,14 @@ export class TeamSync {
   private async write(entry: Entry, clearing: boolean = false): Promise<void> {
     const { work } = entry;
     const { content, saved, teamId } = work;
-    if (entry.isForgotten || (!clearing && (this.isClosed || entry.departure !== null))) {
+    if (entry.isForgotten || (!clearing && this.isClosed)) {
+      return;
+    }
+    // An unresolved leave hides the old view, but the restore window must survive a restart.
+    if (!clearing && entry.departure !== null) {
+      if (!entry.departure.confirmed && work.hasNewRows && saved.rows.missedAt > 0) {
+        await this.writePart(work, 'hasNewRows', (): Promise<void> => this.store.writeRows(teamId, saved.rows));
+      }
       return;
     }
     while (work.hasNewMarks || work.hasNewRows) {
