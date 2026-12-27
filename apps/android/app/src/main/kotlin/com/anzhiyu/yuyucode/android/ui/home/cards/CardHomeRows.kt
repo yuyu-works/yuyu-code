@@ -72,7 +72,9 @@ private val HomeChild.cardRunning: Boolean
     get() = when {
         !running -> false
         step?.state == StepState.RUNNING && !waits && session?.blockedOnApproval != true -> true
-        session != null && session.isWorking && !session.blockedOnApproval -> true
+        // A non-blocking decision leaves an ordinary sub-session running with a pending request.
+        session != null && session.isWorking &&
+            (!session.blockedOnApproval || (step == null && session.status == SessionStatus.RUNNING)) -> true
         else -> activeAgent(session, subagents)
     }
 

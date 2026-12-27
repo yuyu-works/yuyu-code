@@ -155,11 +155,14 @@ class CardWorkIndexTest {
     @Test fun projectWorkOwnsItsOrdinaryChildAfterTheParentFinishes() = runBlocking {
         val parent = work("parent").copy(status = SessionStatus.READY)
         val child = work("child").copy(origin = SessionOrigin.USER, bot = null, parentId = parent.id)
+        val nonBlockingDecision = child.copy(permissionCount = 1, attention = SessionAttention.PERMISSION)
+        val blocked = nonBlockingDecision.copy(status = SessionStatus.AWAITING_PERMISSION)
+        val done = child.copy(status = SessionStatus.READY)
         val store = RequestStore(this)
-        for (status in listOf(SessionStatus.RUNNING, SessionStatus.AWAITING_PERMISSION, SessionStatus.READY)) {
-            val waiting = if (status == SessionStatus.AWAITING_PERMISSION) 1 else 0
-            val running = if (status == SessionStatus.RUNNING) 1 else 0
-            val snapshot = snapshot(listOf(parent, child.copy(status = status, permissionCount = waiting)))
+        for (session in listOf(child, nonBlockingDecision, blocked, done)) {
+            val waiting = session.permissionCount
+            val running = if (session.status == SessionStatus.RUNNING) 1 else 0
+            val snapshot = snapshot(listOf(parent, session))
             val project = snapshot.allFlatEditableItems.single()
             val state = project.hostState
             val states = mapOf(host.id to state)
@@ -179,6 +182,8 @@ class CardWorkIndexTest {
             )
             assertEquals(1, index.homeSessionCount(project))
             val work = index.projectRows(project).single()
+            assertEquals(waiting, work.waiting)
+            assertEquals(running, work.running)
             assertEquals(entries, questions.forNode(work.node))
             assertEquals(waiting > 0, RowFilter.Waiting.matches(work.node, questions))
             assertEquals(running > 0, RowFilter.Running.matches(work.node, questions))
@@ -190,7 +195,7 @@ class CardWorkIndexTest {
     @Test fun workCombinesParentAndChildRequestsWithoutHidingARunningSibling() = runBlocking {
         val parent = work("parent").copy(permissionCount = 1)
         val child = work("child").copy(origin = SessionOrigin.USER, bot = null, parentId = parent.id)
-        val asking = child.copy(id = "asking", permissionCount = 1)
+        val asking = child.copy(id = "asking", status = SessionStatus.AWAITING_PERMISSION, permissionCount = 1)
         val snapshot = snapshot(listOf(parent, child, asking))
         val state = snapshot.allFlatEditableItems.single().hostState
         val entries = RequestStore(this).collectEntries(listOf(host), mapOf(host.id to state), emptyMap())
