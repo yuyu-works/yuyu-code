@@ -25,12 +25,20 @@ struct RoutineQuickAnswer {
       ask.isWholeInHeadline(folder: folder), let permission = tool.permission, !permission.requestId.isEmpty,
       let once = permission.options.first(where: { $0.kind == .allowOnce }),
       !once.choosesFullAccess, once.id != kettuAllowBotMcpOptionId, !once.id.lowercased().contains("session"),
-      once.id != "allow_permissions_turn", once.note != true, !once.id.isEmpty,
+      once.id != "allow_permissions_turn", !once.id.lowercased().contains("always"),
+      once.note != true, once.ruleMeta == nil, !once.id.isEmpty,
       let reject = permission.options.first(where: { $0.kind == .rejectOnce }), !reject.id.isEmpty,
       Set(permission.options.map(\.id)).count == permission.options.count
     else { return nil }
     let subject = AskedSubject(tool, folder: folder)
-    guard let text = subject.text, VisibleText.marked(text) == text else { return nil }
+    guard let text = subject.text, VisibleText.marked(text, strict: true) == text else { return nil }
+    if subject.kind == .address {
+      // A semantic URL extracted from a larger fetch payload would leave its other fields unseen.
+      guard text == tool.rawInput, let url = URL(string: text),
+        let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+        let host = url.host(), !host.isEmpty
+      else { return nil }
+    }
     let answers = ask.answers(answerer)
     guard let deny = answers.first(where: { $0.role == .decline && $0.id == reject.id }),
       let allow = answers.first(where: { $0.role == .main && $0.id == once.id && $0.missing == nil })
@@ -90,20 +98,26 @@ struct RoutineCardButtons: View {
 
   var body: some View {
     if let second {
-      ViewThatFits(in: .horizontal) {
-        if !type.isAccessibilitySize {
+      if type.isAccessibilitySize {
+        stacked(second)
+      } else {
+        ViewThatFits(in: .horizontal) {
           HStack(spacing: 10) {
             button(first, filled: false, single: true)
             button(second, filled: primary, single: true)
           }
-        }
-        VStack(spacing: 6) {
-          button(first, filled: false)
-          button(second, filled: primary)
+          stacked(second)
         }
       }
     } else {
       button(first, filled: false)
+    }
+  }
+
+  private func stacked(_ second: Action) -> some View {
+    VStack(spacing: 6) {
+      button(first, filled: false)
+      button(second, filled: primary)
     }
   }
 
