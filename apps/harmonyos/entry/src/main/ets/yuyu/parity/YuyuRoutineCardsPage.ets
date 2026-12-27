@@ -243,7 +243,7 @@ export struct RoutineChecklist {
         this.store.showToast(needWords(this.language).skipped, '', undefined, 'alert');
         return;
       }
-      await answerChoices(this.store, picks, allow, this.language, active);
+      await answerChoices(this.store, picks, allow, this.language, active, false, 'routine');
     } finally {
       if (active()) this.answering = '';
     }

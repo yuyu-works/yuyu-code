@@ -347,7 +347,7 @@ export struct YuyuRoutineResults {
         this.store.showToast(needWords(this.lang).skipped, '', undefined, 'alert');
         return;
       }
-      await answerChoices(this.store, choices, allow, this.lang, active);
+      await answerChoices(this.store, choices, allow, this.lang, active, false, 'routine');
     } finally {
       if (active()) this.answering = false;
     }

@@ -32,7 +32,7 @@ for (const path of ['theme/AnswerColors', 'theme/PullColors', 'theme/Strings', '
 }
 
 async function detail(t, options = {}) {
-  const { store } = openApp();
+  const { store } = openApp(new Map(), options.system);
   store.refreshPendingAsks = () => {};
   store.refreshArtifacts = async () => {};
   store.showToast = () => {};
@@ -287,20 +287,20 @@ function ask(command) {
   }])[0];
 }
 
-async function waiting(t) {
+async function waiting(t, system) {
   const pending = { requests: [ask('git status')], loading: false, readKey: 'current' };
   const sent = [];
   const opened = [];
   const alerts = [];
   const run = { id: 'run', routineId: 'daily', sessionId: 's', status: 'waiting', startedAt: Date.now() };
-  const { page, store } = await detail(t, { row: { activeRun: run }, props: { onOpenSession: id => opened.push(id) } });
+  const { page, store } = await detail(t, { system, row: { activeRun: run }, props: { onOpenSession: id => opened.push(id) } });
   store.overviewResolutionScope = () => 'scope';
   store.isCurrentOverviewResolution = pick => pick.resolutionScope === 'scope';
   store.globalNeedItems = () => pending.requests.map(request => ({
     id: 'ask', kind: 'routine_run', hostId: 'h1', hostName: 'Studio', hostOnline: true, request,
     askedAt: run.startedAt, sessionId: 'h1/s', folder: '',
   }));
-  store.resolveBatchPermission = async (sid, rid, option, valid) => {
+  if (!system) store.resolveBatchPermission = async (sid, rid, option, valid) => {
     assert.ok(valid());
     sent.push([sid, rid, option]);
     return { status: 'failed', error: 'Not delivered' };
@@ -1071,4 +1071,41 @@ test('a prompt can be checked again after an empty host list removed the cached 
   await page.closeEditor(true);
   assert.deepEqual(writes, [{ prompt: 'B' }]);
   assert.equal(page.editor, '');
+});
+
+test('the result card verifies a single permission before waiting for a concurrent reread', async t => {
+  const auth = Promise.withResolvers();
+  const read = Promise.withResolvers();
+  let attempts = 0;
+  const { page, pending, store } = await waiting(t, {
+    securityLock: { lockCount: 0, isLocked: false, verifySensitiveAction: () => { attempts++; return auth.promise; } },
+    notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: true } }) },
+  });
+  const sent = [];
+  store.clients.get('h1').call = async req => {
+    sent.push([req.method, req.params.optionId]);
+    return {};
+  };
+  store.botWorkApprovalRouteFor = () => undefined;
+  const list = mountedComponent(page, scope.YuyuRoutineResults);
+  const run = list.rt.activeRun;
+  const pick = () => list.answer(run, list.ask(run), true);
+  const permission = store.permissionForAnswer.bind(store);
+  store.permissionForAnswer = () => undefined;
+  await pick();
+  assert.equal(attempts, 0);
+  store.permissionForAnswer = permission;
+  const answer = pick();
+  assert.equal(attempts, 1);
+  pending.loading = true;
+  store.pendingAskReads.set('h1/s', read.promise);
+  auth.resolve('success');
+  await tick();
+  assert.deepEqual(sent, []);
+  pending.requests = [ask('git status')];
+  pending.loading = false;
+  read.resolve();
+  await answer;
+  assert.deepEqual(sent, [['permissions.respond', 'yes']]);
+  assert.equal(attempts, 1);
 });

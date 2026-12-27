@@ -81,6 +81,7 @@ function fixture(t) {
       id: 'ask', kind: 'routine_run', hostId: 'a', hostName: 'Studio', hostOnline: true, request: req,
       askedAt: Date.now() - 60000, sessionId: 'a/s', folder: '',
     })),
+    requiresApprovalVerification: () => false,
     resolveBatchPermission: async (sid, rid, option, valid) => {
       assert.ok(valid());
       sent.push([sid, rid, option]);
@@ -319,10 +320,9 @@ test('the old route stays selected in release and in a normal debug launch', () 
 test('a live routine request goes through the app lock and identity check before permissions.respond', async t => {
   const alerts = [];
   let attempts = 0;
-  let verified = false;
   const lock = {
     lockCount: 0, isLocked: true,
-    verifySensitiveAction: async () => { attempts++; return verified ? 'success' : 'canceled'; },
+    verifySensitiveAction: async () => { attempts++; return 'canceled'; },
   };
   const { store, calls } = openApp(new Map(), {
     buildGlobalNeedItems, securityLock: lock,
@@ -355,10 +355,21 @@ test('a live routine request goes through the app lock and identity check before
   assert.equal(attempts, 1);
   assert.equal(calls.length, 0);
   assert.match(alerts.at(-1), /verif/i);
-  verified = true;
+  const auth = Promise.withResolvers();
+  const read = Promise.withResolvers();
+  lock.verifySensitiveAction = () => { attempts++; return auth.promise; };
   tap();
+  const pending = store.pendingAsksBySession['h1/s'];
+  pending.loading = true;
+  store.pendingAskReads.set('h1/s', read.promise);
+  auth.resolve('success');
   await tick();
   assert.equal(attempts, 2);
+  assert.deepEqual(calls, []);
+  pending.requests = [request()];
+  pending.loading = false;
+  read.resolve();
+  await tick();
   assert.deepEqual(calls.map(c => [c.method, c.params.optionId]), [['permissions.respond', 'yes']]);
 });
 
