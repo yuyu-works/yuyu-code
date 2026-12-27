@@ -66,7 +66,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 
 internal fun Routine.sameSettings(other: Routine): Boolean =
     id == other.id && updatedAt == other.updatedAt && botId == other.botId && agentId == other.agentId &&
-        name == other.name && prompt == other.prompt && schedule == other.schedule && options == other.options &&
+        name == other.name && prompt == other.prompt && trigger == other.trigger && options == other.options &&
         projectPath == other.projectPath && enabled == other.enabled && scope == other.scope &&
         botFullAccess == other.botFullAccess && timeLimitMinutes == other.timeLimitMinutes
 
@@ -76,6 +76,8 @@ internal class RoutinePageState(
     val coordinator = RoutineDetailAutoSaveCoordinator(host, id, scope)
     val results = RoutineResults(app, host, id)
     val drafts = RoutineTextDrafts()
+    var hostTimeZone by mutableStateOf<String?>(null)
+        private set
     var routine by mutableStateOf(app.requests.state.value.routinesByHost[host.id]?.firstOrNull { it.id == id })
         private set
     var editing by mutableStateOf<Pair<Editor, Routine>?>(null)
@@ -131,6 +133,7 @@ internal class RoutinePageState(
                 loadError = list.problem?.reason ?: t("Failed to load")
                 return
             }
+            hostTimeZone = list.timeZone
             val item = list.routines.firstOrNull { it.id == id }
             if (revision == version) {
                 if (item == null) {
@@ -162,7 +165,7 @@ internal class RoutinePageState(
 
     // Snapshot the field's target when its editor opens. Re-read before sending a single
     // delta, keeping both an outstanding write and its failure notice tied to this host.
-    fun save(base: Routine, change: RoutineChange) {
+    fun save(base: Routine, change: RoutineChange, previewZone: ZoneId? = null) {
         if (busy) return
         val text = change is RoutineChange.Prompt || change is RoutineChange.Name
         if (!text) editing = null
@@ -184,8 +187,14 @@ internal class RoutinePageState(
                     failed(t("The change wasn’t saved."))
                     return@launch
                 }
+                hostTimeZone = list.timeZone
                 if (fresh == null || !base.sameSettings(fresh) || routine?.sameSettings(base) != true) {
                     if (fresh != null && routine?.sameSettings(base) == true) accept(fresh)
+                    failed(changedRoutineMessage())
+                    return@launch
+                }
+                val zone = fresh.trigger.scheduleZone(list.timeZone, ZoneId.systemDefault()).id
+                if (change is RoutineChange.ScheduleChange && previewZone != zone) {
                     failed(changedRoutineMessage())
                     return@launch
                 }
@@ -193,7 +202,7 @@ internal class RoutinePageState(
                 // can expire between the preview and the host re-read.
                 val once = (change as? RoutineChange.ScheduleChange)?.schedule as? Schedule.Once
                 if (once != null) {
-                    val problem = once.problem(System.currentTimeMillis().toDouble())
+                    val problem = once.problem(System.currentTimeMillis().toDouble(), zone)
                     if (problem != null) {
                         failed(describeScheduleProblem(problem, YuyuStrings.isChinese()))
                         return@launch

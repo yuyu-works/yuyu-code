@@ -1,6 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.routines.cards
 
-import android.text.format.DateFormat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,7 +21,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -112,11 +110,11 @@ private enum class Frequency(val label: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RoutineTimeSheet(
-    initial: Schedule, clock: RoutineClock, hostName: String, online: Boolean,
+    initial: Schedule, clock: RoutineClock, zoneLabel: String, online: Boolean,
     onDismiss: () -> Unit, onSave: (Schedule) -> Unit,
 ) {
     val colors = Palette.colors
-    val start = remember { Instant.ofEpochMilli(clock.now).atZone(clock.zone) }
+    val start = remember(clock.zone) { Instant.ofEpochMilli(clock.now).atZone(clock.zone) }
     val weekly = initial as? Schedule.Weekly
     val once = initial as? Schedule.Once
     val every = initial as? Schedule.Every
@@ -126,7 +124,7 @@ internal fun RoutineTimeSheet(
         is Schedule.Weekly -> if (initial.days.distinct().size == 7) Frequency.DAILY else Frequency.WEEKLY
         else -> Frequency.CRON
     }) }
-    var date by remember { mutableStateOf(
+    var date by remember(clock.zone) { mutableStateOf(
         once?.let { runCatching { LocalDate.parse(it.at.substringBefore('T')) }.getOrNull() }
             ?: start.toLocalDate().plusDays(1),
     ) }
@@ -165,7 +163,7 @@ internal fun RoutineTimeSheet(
     }
     val error = preview?.first
     val next = preview?.second.orEmpty()
-    val use24 = DateFormat.is24HourFormat(LocalContext.current)
+    val use24 = clock.use24
     var movingHour by remember(mode, pickingFrom) { mutableStateOf(false) }
     var movingMinute by remember(mode, pickingFrom) { mutableStateOf(false) }
     RoutineEditSheet(t("Time"), online, onDismiss, { onSave(draft) },
@@ -261,8 +259,8 @@ internal fun RoutineTimeSheet(
                 }
             }
         }
-        Text(tf("In %@’s time zone.", hostName), Modifier.padding(top = 16.dp), color = colors.ink3, style = YuyuType.facts)
-        Text(t("Preview uses this phone’s time zone.") + " " + t("A run missed while the computer sleeps starts when it wakes."),
+        Text(zoneLabel, Modifier.padding(top = 16.dp), color = colors.ink3, style = YuyuType.facts)
+        Text(t("A run missed while the computer sleeps starts when it wakes."),
             style = YuyuType.facts, color = colors.ink3, textAlign = TextAlign.Center)
     }
     if (pickingDate) {

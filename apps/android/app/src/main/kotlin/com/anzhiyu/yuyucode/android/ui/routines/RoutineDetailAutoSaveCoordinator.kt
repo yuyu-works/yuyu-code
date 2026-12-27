@@ -179,7 +179,8 @@ internal class RoutineDetailAutoSaveCoordinator(
         val hasPendingSchedule = TrackedField.SCHEDULE in inFlightFieldTokens
         val changed = schedule != prevSaved || (hasPendingSchedule && schedule != prevEdit)
         if (schedule.problem(nowMs) == null && changed) {
-            commitChanges(listOf(RoutineChange.ScheduleChange(schedule)))
+            val change = prevState.routine?.trigger?.changeSchedule(schedule) ?: RoutineChange.ScheduleChange(schedule)
+            commitChanges(listOf(change))
         }
     }
 

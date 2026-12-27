@@ -61,7 +61,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal class RoutineClock(val now: Long, val zone: ZoneId, val zh: Boolean, use24: Boolean) {
+internal data class RoutineClock(val now: Long, val zone: ZoneId, val zh: Boolean, val use24: Boolean) {
     val locale = if (zh) Locale.SIMPLIFIED_CHINESE else Locale.US
     val timeFormat: DateTimeFormatter = DateTimeFormatter.ofPattern(
         if (use24) "HH:mm" else if (zh) "ah:mm" else "h:mm a", locale,

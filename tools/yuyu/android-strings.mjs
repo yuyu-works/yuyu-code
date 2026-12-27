@@ -1228,7 +1228,6 @@ function brandTable(source) {
     ['Increase interval', '增加间隔'],
     ['Decrease interval', '缩短间隔'],
     ['Select at least one day', '至少保留一天'],
-    ['Preview uses this phone’s time zone.', '预览按手机的时区显示。'],
     ['This computer is offline. Changes can’t be saved.', '电脑离线，无法保存修改。'],
     ['This routine changed. Review it and confirm again.', '任务已被修改，请重新确认'],
     ['Failed to save routine', '保存修改失败'],
@@ -1278,6 +1277,7 @@ function brandTable(source) {
     }
   }
   for (const key of [
+    'Preview uses this phone’s time zone.',
     'If direct and P2P connections fail, two signed-in devices can send end-to-end encrypted video through a sponsored node marked for Remote Desktop. The node sees connection addresses, timing and traffic volume. It cannot see the video. Turn on “Official nodes only” to disable this.',
     'View only. On the Mac, allow Yuyu Code in System Settings → Privacy & Security → Accessibility to take over.',
     'Check Screen Recording and Accessibility permissions on the computer, then try again.',

@@ -272,8 +272,17 @@ internal fun RoutineEditors(page: RoutinePageState, state: HostUiState, clock: R
     val close = { page.editing = null }
     val save = { change: RoutineChange -> page.save(base, change) }
     when (edit.first) {
-        Editor.TIME -> RoutineTimeSheet(base.schedule, clock, state.name, online, close) {
-            if (it == base.schedule) close() else save(RoutineChange.ScheduleChange(it))
+        Editor.TIME -> {
+            val zone = base.trigger.scheduleZone(page.hostTimeZone, clock.zone)
+            val zoneLabel = when (zone.source) {
+                RoutineScheduleZone.Source.TASK -> tf("In %@’s time zone.", base.trigger.timeZone.orEmpty())
+                RoutineScheduleZone.Source.HOST -> tf("In %@’s time zone.", state.name)
+                RoutineScheduleZone.Source.PHONE -> t("In local time.")
+            }
+            val scheduleClock = remember(clock, zone.id) { clock.copy(zone = zone.id) }
+            RoutineTimeSheet(base.schedule, scheduleClock, zoneLabel, online, close) {
+                if (it == base.schedule) close() else page.save(base, base.trigger.changeSchedule(it), zone.id)
+            }
         }
         Editor.LEVEL -> RoutineLevelSheet(base, page.coordinator, clock.zh, online, close, save, page::grant)
         Editor.PROJECT -> ProjectPickerSheet(state.projects, base.projectPath, clock.zh, {

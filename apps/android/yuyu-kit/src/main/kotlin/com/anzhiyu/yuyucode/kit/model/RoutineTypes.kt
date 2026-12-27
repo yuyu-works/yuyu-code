@@ -730,11 +730,51 @@ data class RoutineRef(
     val scheduledFor: Double? = null,
 )
 
-@Serializable
+@Serializable(with = RoutineTriggerSerializer::class)
 data class RoutineTrigger(
     val kind: String = "schedule",
     val schedule: Schedule,
-)
+    // On the wire this belongs to schedule. Keep the existing Schedule variants intact.
+    val timeZone: String? = null,
+) {
+    fun scheduleZone(hostTimeZone: String?, phoneZone: ZoneId): RoutineScheduleZone {
+        fun parse(id: String?): ZoneId? = id?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+        parse(timeZone)?.let { return RoutineScheduleZone(it, RoutineScheduleZone.Source.TASK) }
+        parse(hostTimeZone)?.let { return RoutineScheduleZone(it, RoutineScheduleZone.Source.HOST) }
+        return RoutineScheduleZone(phoneZone, RoutineScheduleZone.Source.PHONE)
+    }
+
+    // Fixed intervals have an absolute start. The host rejects a timeZone on "every".
+    fun changeSchedule(next: Schedule) = RoutineChange.ScheduleChange(
+        next, timeZone.takeUnless { next is Schedule.Every },
+    )
+}
+
+data class RoutineScheduleZone(val id: ZoneId, val source: Source) {
+    enum class Source { TASK, HOST, PHONE }
+}
+
+@Serializable
+private data class RoutineTriggerWire(val kind: String = "schedule", val schedule: JsonObject)
+
+private object RoutineTriggerSerializer : KSerializer<RoutineTrigger> {
+    override val descriptor = RoutineTriggerWire.serializer().descriptor
+
+    override fun deserialize(decoder: Decoder): RoutineTrigger {
+        val wire = decoder.decodeSerializableValue(RoutineTriggerWire.serializer())
+        val schedule = ModelJson.decodeFromJsonElement<Schedule>(wire.schedule)
+        return RoutineTrigger(wire.kind, schedule, wire.schedule.str("timeZone"))
+    }
+
+    override fun serialize(encoder: Encoder, value: RoutineTrigger) {
+        val fields = ModelJson.encodeToJsonElement(value.schedule) as JsonObject
+        val schedule = buildJsonObject {
+            fields.forEach { (key, field) -> put(key, field) }
+            value.timeZone?.let { put("timeZone", it) }
+        }
+        encoder.encodeSerializableValue(RoutineTriggerWire.serializer(), RoutineTriggerWire(value.kind, schedule))
+    }
+}
 
 @Serializable(with = RunStatusSerializer::class)
 sealed class RunStatus {
@@ -998,6 +1038,7 @@ private object RoutineStateSerializer : KSerializer<Routine.State> {
 data class RoutineList(
     val routines: List<Routine> = emptyList(),
     val problem: Problem? = null,
+    val timeZone: String? = null,
 ) {
     @Serializable
     data class Problem(
@@ -1042,7 +1083,7 @@ sealed class RoutineChange {
     data class Agent(val agentId: String, val options: List<RoutineOption>) : RoutineChange()
     data class ProjectPath(val path: String?) : RoutineChange()
     data class Options(val options: List<RoutineOption>) : RoutineChange()
-    data class ScheduleChange(val schedule: Schedule) : RoutineChange()
+    data class ScheduleChange(val schedule: Schedule, val timeZone: String? = null) : RoutineChange()
     data class Scope(val scope: PermissionScope, val botFullAccess: Boolean? = null) : RoutineChange()
     data class TimeLimitMinutes(val minutes: Int) : RoutineChange()
     data class Enabled(val enabled: Boolean) : RoutineChange()
@@ -1053,7 +1094,9 @@ sealed class RoutineChange {
         is Agent -> mapOf("agentId" to JsonPrimitive(agentId), "options" to ModelJson.encodeToJsonElement(options))
         is ProjectPath -> mapOf("projectPath" to (path?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull))
         is Options -> mapOf("options" to ModelJson.encodeToJsonElement(options))
-        is ScheduleChange -> mapOf("trigger" to ModelJson.encodeToJsonElement(RoutineTrigger(schedule = schedule)))
+        is ScheduleChange -> mapOf(
+            "trigger" to ModelJson.encodeToJsonElement(RoutineTrigger(schedule = schedule, timeZone = timeZone)),
+        )
         is Scope -> buildJsonObject {
             put("scope", ModelJson.encodeToJsonElement(scope))
             botFullAccess?.let { put("botFullAccess", it && scope.level == PermissionScope.Level.COMMANDS) }
