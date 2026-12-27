@@ -410,43 +410,49 @@ struct SharePageView<Thumbnail: View>: View {
   }
 
   private func levels(_ selected: ShareAccess) -> some View {
-    func choose(_ level: ShareAccess, ended: Bool) {
+    let choose: (ShareAccess, Bool) -> Void = { level, ended in
       guard !makingPublic, let action = plan.accessChange(to: level, ended: ended) else { return }
       if plan.link, level == .public { ask(action) } else { act(action, false) }
     }
-    let selection = Binding<ShareAccess>(get: { selected }, set: { choose($0, ended: true) })
+    let selection = Binding<ShareAccess>(get: { selected }, set: { choose($0, true) })
+    let drag: ((ShareAccess, Bool) -> Void)? = plan.link ? choose : nil
     let font = Typography.system(15, .medium, like: .subheadline)
     let textWidth = (ArtifactViewer.level(.code) as NSString).size(withAttributes: [.font: font]).width
     let icons =
       !type.isAccessibilitySize && font.pointSize < 18
       && textWidth + Typography.iconSpace(17) + 18 <= (width - 2 * inset - 4) / 3
+    let picker = Segmented(
+      selection: selection, options: ShareAccess.allCases, large: true, height: max(44, font.pointSize * 2.7),
+      dragSelection: drag
+    ) { level in
+      levelLabel(level, icons: icons)
+    }
     return VStack(alignment: .leading, spacing: 9) {
       Text("Who can open it", tableName: "Yuyu")
         .font(Typography.scaled(14, relativeTo: .subheadline))
         .foregroundStyle(Palette.ink3)
         .accessibilityAddTraits(.isHeader)
-      Segmented(
-        selection: selection, options: ShareAccess.allCases, large: true, height: max(44, font.pointSize * 2.7),
-        dragSelection: plan.link ? choose : nil
-      ) { level in
-        HStack(spacing: 6) {
-          if plan.spinner == level {
-            ProgressView().controlSize(.small).frame(width: 17, height: 17)
-          } else if icons {
-            Image(icon: ArtifactViewer.symbol(level)).font(Typography.icon(17))
-          }
-          Text(verbatim: ArtifactViewer.level(level))
-            .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
-            .lineLimit(type.isAccessibilitySize ? 2 : 1)
-            .multilineTextAlignment(.center)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: ArtifactViewer.level(level)))
-        .accessibilityHint(levelNote(level))
-      }
-      .disabled(plan.levels != .on)
-      .opacity(plan.levels == .on || plan.spinner != nil ? 1 : 0.42)
+      picker
+        .disabled(plan.levels != .on)
+        .opacity(plan.levels == .on || plan.spinner != nil ? 1 : 0.42)
     }
+  }
+
+  private func levelLabel(_ level: ShareAccess, icons: Bool) -> some View {
+    HStack(spacing: 6) {
+      if plan.spinner == level {
+        ProgressView().controlSize(.small).frame(width: 17, height: 17)
+      } else if icons {
+        Image(icon: ArtifactViewer.symbol(level)).font(Typography.icon(17))
+      }
+      Text(verbatim: ArtifactViewer.level(level))
+        .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
+        .lineLimit(type.isAccessibilitySize ? 2 : 1)
+        .multilineTextAlignment(.center)
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(Text(verbatim: ArtifactViewer.level(level)))
+    .accessibilityHint(levelNote(level))
   }
 
   private func levelNote(_ level: ShareAccess) -> Text {
