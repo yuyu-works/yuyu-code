@@ -6,6 +6,7 @@ import type { HostSyncSnapshot } from '@shared/config-sync-bridge'
 import { MemoryService } from '../../agent-host/memory/service'
 import { AgentHostSyncBridge } from '../../agent-host/sync-bridge'
 import { SettingsStore } from '../settings'
+import { SyncBackendError } from './cloud-backend'
 import { decryptSyncJson, InMemorySyncKeyStore } from './crypto'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import { ConfigSyncManager } from './manager'
@@ -91,15 +92,16 @@ async function computer(
     now: shared.now,
   } satisfies ConstructorParameters<typeof ConfigSyncManager>[0]
   const scope = () => ({ layer: 'project' as const, project: project.path })
+  const file = join(options.dataDir, 'state.json')
+  const readState = async (): Promise<{ items: Record<string, { revision: number }> }> =>
+    JSON.parse(await readFile(file, 'utf8'))
   return {
     manager: new ConfigSyncManager(options),
+    readState,
     async restart(edit?: (items: Record<string, { revision: number }>) => void) {
       await this.manager.dispose()
       if (edit) {
-        const file = join(options.dataDir, 'state.json')
-        const state: { items: Record<string, { revision: number }> } = JSON.parse(
-          await readFile(file, 'utf8'),
-        )
+        const state = await readState()
         edit(state.items)
         await writeFile(file, JSON.stringify(state))
       }
@@ -213,6 +215,71 @@ describe.each([null, 'github.com/x/app'])(
       await settle()
       expect(await b.titles()).toEqual(BOTH)
     })
+  },
+)
+
+it.each(['write', 'deletion'])(
+  'postpones an older memory %s while the new revision is pending',
+  async (retry) => {
+    const { a, b, vault, settle } = await pair()
+    if (retry === 'write') {
+      await a.edit('Note', 'withdrawn')
+      expect((await a.manager.sync()).pushed).toBe(1)
+      const write = b.memory.syncUpsert
+      b.memory.syncUpsert = async () => {
+        throw new Error('EBUSY')
+      }
+      expect((await b.manager.sync()).status).toBe('ok')
+      b.memory.syncUpsert = write
+    } else {
+      b.projects.splice(0)
+      await a.remove('Note')
+      await settle()
+      b.projects.push(b.project)
+      await a.add('Note')
+    }
+    const saved = Object.values((await b.readState()).items).find(
+      (entry) => entry.revision === vault.revision,
+    )
+    expect(saved).toMatchObject(
+      retry === 'write' ? { pendingApply: 'failed' } : { pendingMemoryDelete: true },
+    )
+    const latest = retry === 'write' ? 'Note.' : 'recreated'
+    await a.edit('Note', latest)
+    expect((await a.manager.sync()).pushed).toBe(1)
+    const pending = vault.revision
+    await a.edit('Other', 'ready')
+    expect((await a.manager.sync()).pushed).toBe(1)
+    const get = vault.get.bind(vault)
+    vault.get = async (domain, itemId) => {
+      if (vault.store.get(itemId)?.revision === pending) {
+        throw new SyncBackendError('blob_pending', 'waiting')
+      }
+      return get(domain, itemId)
+    }
+
+    expect(await b.manager.sync()).toMatchObject({ status: 'ok', pulled: 1, pushed: 0 })
+    expect(await b.text('Other')).toBe('ready')
+    expect(await b.text('Note')).toBe('Note.')
+    expect(Object.values((await b.readState()).items)).toContainEqual(saved)
+    expect((await b.manager.getStatus()).cursor).toBe(pending - 1)
+
+    await b.restart()
+    vault.get = get
+    expect(await b.manager.sync({ automatic: true })).toMatchObject({
+      status: 'ok',
+      pulled: 1,
+      pushed: 0,
+      conflicts: [],
+    })
+    expect(await b.text('Note')).toBe(latest)
+    expect((await b.manager.getStatus()).cursor).toBe(vault.revision)
+    const applied = Object.values((await b.readState()).items).find(
+      (entry) => entry.revision === pending,
+    )
+    expect(applied).toMatchObject({ record: { deleted: false, value: { body: latest } } })
+    expect(applied).not.toHaveProperty('pendingApply')
+    expect(applied).not.toHaveProperty('pendingMemoryDelete')
   },
 )
 

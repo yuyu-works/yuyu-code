@@ -308,30 +308,79 @@ function createSandboxDispatcher(
   return { manager, dispatcher, decls }
 }
 
+function commandPlugin() {
+  const pluginId = 'p112233445566'
+  const { manager, dispatcher } = createSandboxDispatcher({
+    [pluginId]: {
+      decl: { id: 'webdav', title: { en: 'WebDAV Vault' } },
+      source: MOCK_WEBDAV_PLUGIN_SCRIPT,
+    },
+  })
+  const open = (from: TestDevice, deviceId: string) =>
+    new ConfigSyncManager({
+      accountId: 'acc',
+      deviceId,
+      dataDir: join(from.dir, 'sync'),
+      keyStore: from.keys,
+      adapter: from.adapter,
+      backend: new PluginSyncStorageBackend({
+        backendId: pluginSyncBackendId(pluginId, 'webdav'),
+        invoke: (call) => dispatcher.invoke(call),
+      }),
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+    })
+  const delay = (revision: number) => manager.call(pluginId, 'delayRevision', [revision], 'call')
+  return { manager, open, delay }
+}
+
+it('keeps a deletion across a restart while the first plugin upload is pending', async () => {
+  const { manager, open, delay } = commandPlugin()
+  const a = await device()
+  const b = await device()
+  let writer = open(a, 'writer')
+  const reader = open(b, 'reader')
+  try {
+    await writer.initializeNewKey()
+    await b.keys.saveKey('acc', (await a.keys.loadKey('acc'))!.masterKey)
+    expect((await writer.sync()).status).toBe('ok')
+    await delay(1)
+    await a.write('ship', 'v1')
+    expect(await writer.sync()).toMatchObject({ status: 'ok', pushed: 0 })
+    await a.remove('ship')
+    expect(await writer.sync()).toMatchObject({ status: 'ok', deleted: 0 })
+    expect(await writer.getStatus()).toMatchObject({ cursor: 0, issues: [] })
+    await writer.dispose()
+    expect(JSON.parse(await readFile(join(a.dir, 'sync', 'state.json'), 'utf8'))).toMatchObject({
+      items: {
+        'commands-roles\0command:ship': {
+          record: { deleted: true },
+          etag: null,
+          pendingUpload: true,
+          unanswered: [expect.any(String)],
+        },
+      },
+    })
+
+    writer = open(a, 'writer')
+    await delay(0)
+    expect((await reader.sync()).pulled).toBe(1)
+    expect(await b.read('ship')).toBe('v1')
+    expect(await writer.sync({ automatic: true })).toMatchObject({ status: 'ok', deleted: 1 })
+    expect((await reader.sync()).status).toBe('ok')
+    expect([await a.read('ship'), await b.read('ship')]).toEqual([null, null])
+    expect(await reader.getStatus()).toMatchObject({ cursor: 2, issues: [] })
+  } finally {
+    await writer.dispose()
+    await reader.dispose()
+    manager.clear()
+  }
+})
+
 it.each([false, true])(
   'retries only the pending plugin item (has previous copy: %s)',
   async (known) => {
-    const pluginId = 'p112233445566'
-    const { manager, dispatcher } = createSandboxDispatcher({
-      [pluginId]: {
-        decl: { id: 'webdav', title: { en: 'WebDAV Vault' } },
-        source: MOCK_WEBDAV_PLUGIN_SCRIPT,
-      },
-    })
-    const open = (from: TestDevice, deviceId: string) =>
-      new ConfigSyncManager({
-        accountId: 'acc',
-        deviceId,
-        dataDir: join(from.dir, 'sync'),
-        keyStore: from.keys,
-        adapter: from.adapter,
-        backend: new PluginSyncStorageBackend({
-          backendId: pluginSyncBackendId(pluginId, 'webdav'),
-          invoke: (call) => dispatcher.invoke(call),
-        }),
-        enabledDomains: ['commands-roles'],
-        requireExecutableGate: false,
-      })
+    const { manager, open, delay } = commandPlugin()
     const a = await device()
     const b = await device()
     const writer = open(a, 'writer')
@@ -349,7 +398,7 @@ it.each([false, true])(
       expect((await writer.sync()).pushed).toBe(1)
       await a.write('second', 'ready')
       expect((await writer.sync()).pushed).toBe(1)
-      await manager.call(pluginId, 'delayRevision', [cursor + 1], 'call')
+      await delay(cursor + 1)
 
       expect(await reader.sync()).toMatchObject({ status: 'ok', pulled: 1, pushed: 0, deleted: 0 })
       expect(await b.read('first')).toBe(known ? 'old' : null)
@@ -358,7 +407,7 @@ it.each([false, true])(
 
       await reader.dispose()
       reader = open(b, 'reader')
-      await manager.call(pluginId, 'delayRevision', [0], 'call')
+      await delay(0)
       expect(await reader.sync({ automatic: true })).toMatchObject({
         status: 'ok',
         pulled: 1,

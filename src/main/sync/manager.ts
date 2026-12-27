@@ -4287,7 +4287,7 @@ export class ConfigSyncManager {
     )
     const retries: SyncUpsert[] = []
     for (const [key, entry] of Object.entries(round.state.items)) {
-      if (!entry.pendingApply) continue
+      if (!entry.pendingApply || round.reads.isItemPending(entry)) continue
       const { domain, itemId, value } = entry.record
       if (entry.record.deleted || entry.gated || value === null || domain === 'settings') {
         clearPendingApply(entry)
@@ -4367,7 +4367,7 @@ export class ConfigSyncManager {
   ): Promise<LocalRead> {
     const { state } = round
     const { batch } = incoming
-    if (this.enabledDomains.has('memory')) projectDeletes.retry(state, first, incoming)
+    if (this.enabledDomains.has('memory')) projectDeletes.retry(state, first, incoming, round.reads)
     const retries = this.pendingRetries(round, first, batch)
     this.dropUnknownValues(state, first, batch, retries)
     await this.holdProviderPairs(round, first, incoming, retries)
@@ -6187,8 +6187,9 @@ export class ConfigSyncManager {
     for (const [key, entry] of Object.entries(state.items)) {
       if (!this.isDue(state, local, entry)) continue
       const { deleted } = entry.record
-      if (deleted && entry.etag === null) delete state.items[key]
-      else if (!this.isLeftOut(round, key)) (deleted ? deletions : uploads).push(entry)
+      if (deleted && entry.etag === null) {
+        if (!round.reads.isItemPending(entry)) delete state.items[key]
+      } else if (!this.isLeftOut(round, key)) (deleted ? deletions : uploads).push(entry)
     }
 
     // A key goes after the addresses it was given for, and only if they were taken.

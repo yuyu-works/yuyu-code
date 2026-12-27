@@ -1,5 +1,11 @@
-import type { ConfigSyncDomain, SyncRemoteGetResult, SyncStorageBackend } from '@shared/config-sync'
+import {
+  encodeSyncItemId,
+  type ConfigSyncDomain,
+  type SyncRemoteGetResult,
+  type SyncStorageBackend,
+} from '@shared/config-sync'
 import { SyncBackendError } from './cloud-backend'
+import type { CollectionItemRecord } from './merge'
 
 /** Reads and cursor limits for one round. A new round asks the backend again. */
 export class RemoteReads {
@@ -20,6 +26,16 @@ export class RemoteReads {
 
   isPending(domain: ConfigSyncDomain, wireItemId: string): boolean {
     return this.pending.has(`${domain}\0${wireItemId}`)
+  }
+
+  /** A retry can refer to a legacy plugin key or a first upload with no receipt yet. */
+  isItemPending(entry: { record: CollectionItemRecord; remoteItemId?: string }): boolean {
+    if (this.pending.size === 0) return false
+    const { domain, itemId } = entry.record
+    return (
+      this.isPending(domain, entry.remoteItemId ?? itemId) ||
+      this.isPending(domain, encodeSyncItemId(itemId))
+    )
   }
 
   async get(
