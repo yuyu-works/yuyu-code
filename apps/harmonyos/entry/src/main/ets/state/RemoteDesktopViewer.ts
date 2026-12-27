@@ -249,6 +249,7 @@ export class RemoteDesktopViewer {
   private localFps = 0;
   private hostFps = 0;
   private hostFpsUntil = 0;
+  private fpsRefresh?: ReturnType<typeof setTimeout>;
 
   constructor(output: DesktopOutput, pluginVersion?: string) {
     this.output = output;
@@ -674,7 +675,16 @@ export class RemoteDesktopViewer {
       this.frames = 0;
       this.measuredAt = now;
     }
-    const fps = this.hostFps > 0 && now < this.hostFpsUntil ? this.hostFps : this.localFps;
+    const hostCurrent = this.hostFps > 0 && now < this.hostFpsUntil;
+    const fps = hostCurrent ? this.hostFps : this.localFps;
+    // Legacy sessions have no binary heartbeat to sample idle video or expire a host report.
+    if (this.legacy && this.fpsRefresh === undefined && (fps > 0 || this.frames > 0)) {
+      const delay = hostCurrent ? Math.min(1000, this.hostFpsUntil - now) : 1000;
+      this.fpsRefresh = setTimeout(() => {
+        this.fpsRefresh = undefined;
+        if (!this.closed && this.updateFps(this.output.nowMs())) this.publish();
+      }, delay);
+    }
     if (this.state.fps === fps) return false;
     this.state.fps = fps;
     return true;
@@ -1038,6 +1048,8 @@ export class RemoteDesktopViewer {
     clearTimeout(this.timeout);
     this.clearStartupRecovery();
     clearInterval(this.ping);
+    clearTimeout(this.fpsRefresh);
+    this.fpsRefresh = undefined;
     this.early = [];
     this.earlyVideo = [];
     this.acks.reset();

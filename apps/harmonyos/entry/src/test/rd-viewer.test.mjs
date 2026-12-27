@@ -1485,6 +1485,63 @@ test('desktop stats fall back to local FPS when the host stops reporting', async
   assert.equal(f.state.fps, 1);
 });
 
+for (const route of ['direct', 'ownRelay']) {
+  test(`legacy desktop stats expire during silence on ${route}`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const f = fixture(t, route);
+    const advance = ms => {
+      f.now += ms;
+      t.mock.timers.tick(ms);
+    };
+    await f.start();
+    f.frame(1);
+    f.presented();
+    for (let seq = 2; seq <= 6; seq++) {
+      advance(100);
+      f.frame(seq);
+    }
+    assert.equal(f.state.fps, 12);
+    f.emit('stats', { stats: { fps: 25, rttMs: 40, bitrateBps: 100000, droppedFrames: 1 } });
+    assert.equal(f.state.fps, 25);
+    const calls = f.calls.length;
+    const updates = f.states.length;
+    advance(500);
+    advance(1000);
+    advance(499);
+    const before = f.state.fps;
+    advance(1);
+    const atExpiry = f.state.fps;
+    advance(3000);
+    assert.deepEqual([before, atExpiry, f.state.fps], [25, 0, 0]);
+    assert.deepEqual([f.state.rtt, f.state.poor, f.state.bitrate, f.state.dropped], [40, false, 100000, 1]);
+    assert.equal(f.states.length, updates + 1);
+    assert.equal(f.calls.length, calls);
+  });
+}
+
+test('closing a legacy viewer cancels the pending desktop stats refresh', async t => {
+  const pending = new Set();
+  t.mock.method(globalThis, 'setTimeout', run => {
+    pending.add(run);
+    return run;
+  });
+  t.mock.method(globalThis, 'clearTimeout', timer => pending.delete(timer));
+  const f = fixture(t);
+  await f.start();
+  f.frame(1);
+  f.presented();
+  f.emit('stats', { stats: { fps: 25 } });
+  assert.equal(pending.size, 1);
+  const [refresh] = pending;
+  f.viewer.close('paused');
+  assert.equal(pending.size, 0);
+  const updates = f.states.length;
+  f.now += 5000;
+  refresh();
+  assert.equal(f.states.length, updates);
+  assert.equal(pending.size, 0);
+});
+
 test('desktop stats expire on a silent video lane without inventing a first RTT', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const f = await binary(t);
