@@ -40,7 +40,11 @@ export function routineApprovalContext(
     return null
   }
   const full = routine.botId ? routine.botFullAccess : routine.permissionMode === 'full-access'
-  if (!full) return routine.scope?.level ?? null
+  if (!full) {
+    // A standalone preset replaces the saved scope even when the agent still asks.
+    if (!routine.botId && routine.permissionMode != null) return null
+    return routine.scope?.level ?? null
+  }
   if (permission.risk === 'destructive' || permission.risk === 'risky' || permission.risky)
     return null
 
@@ -61,8 +65,11 @@ export function routineApprovalContext(
   ) {
     return null
   }
+  // The host also recognizes "bypass" on unranked agents (isUnrankedFullAccessMode).
   const offered = mode.choices?.some(
-    ({ value }) => requestedModeGrantLevel(agentId, value) === 'full',
+    ({ value }) =>
+      requestedModeGrantLevel(agentId, value) === 'full' ||
+      (typeof value === 'string' && value.trim().toLowerCase() === 'bypass'),
   )
   return offered === false ? 'no-full-access-mode' : null
 }

@@ -287,11 +287,14 @@ it('distinguishes a missing Full access mode from a narrower or unknown one', as
   const permission = entry.permission!
   const mode = session.config.find((option) => option.category === 'mode')!
   const offered = { ...mode, choices: [...mode.choices!, { value: 'yolo', name: 'Full access' }] }
+  const alias = { ...mode, choices: [...mode.choices!, { value: ' ByPass ', name: 'Custom' }] }
 
   expect(routineApprovalContext(routine, session, permission)).toBe('no-full-access-mode')
   for (const config of [
     [offered],
     [{ ...offered, value: 'yolo' }],
+    [alias],
+    [{ ...alias, value: ' ByPass ' }],
     [{ ...mode, value: 'plan' }],
     [{ ...mode, choices: [] }],
     [],
@@ -329,20 +332,24 @@ it('asks only in the session of a run whose routine has no Bot', async () => {
   const started = await waitingRun(window, { bot: false })
   const [request] = window.entries(started.runSession).filter(asked)
   const [routine] = (await window.request('routines.list', undefined)).routines
-  expect(
-    routineApprovalContext(
-      routine,
-      window.thread(started.runSession).session,
-      request!.permission!,
-    ),
-  ).toBe('read')
+  const session = window.thread(started.runSession).session
+  const permission = request!.permission!
+  expect(routineApprovalContext(routine, session, permission)).toBe('read')
+  for (const permissionMode of ['ask', 'accept-edits', 'auto'] as const) {
+    const preset = { ...routine!, permissionMode }
+    expect.soft(routineApprovalContext(preset, session, permission), permissionMode).toBeNull()
+  }
   expect(attentions(host)).toHaveLength(1)
   expect(badge(host)).toMatchObject({ count: 1 })
   await window.request('permissions.respond', {
     sessionId: started.runSession,
-    requestId: request!.permission!.requestId,
+    requestId: permission.requestId,
     optionId: 'allow-once',
   })
   await window.until(() => started.run().status === 'succeeded')
+  expect(window.thread(started.runSession).byId[request!.id]).toMatchObject({
+    permission: null,
+    permissionResult: { optionId: 'allow-once' },
+  })
   expect(last(window, 'bot.request')).toBeUndefined()
 })
