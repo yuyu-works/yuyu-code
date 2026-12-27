@@ -10309,9 +10309,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const pending = item.send === undefined ? undefined : afterFailure(item.send, error);
     if (pending === undefined) return false;
     const draft = this.loadDraft(id);
-    if (boxIsEmpty(draft)) {
+    const first = id.startsWith(`${id.split('/')[0]}/bot-chat/`);
+    if (boxIsEmpty(draft) || first) {
+      // A first message has start options and cannot go in a session's outbox.
+      // Keep its request even when the user has started writing the next message.
+      if (first && text.length > 0 && draft.text.length > 0) {
+        pending.firstFollowUp = draft.text;
+        text = `${text}\n\n${draft.text}`;
+      }
       box?.putBack(tiles);
-      this.changeDraft(id, { text, refs: item.refs ?? [], pending });
+      this.changeDraft(id, { text: text || draft.text, refs: item.refs ?? [], pending });
       void this.persistDraft(id);
       this.checkPendingSend(id);
       return true;
@@ -10341,16 +10348,31 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (send?.unsure !== true) return;
     const turn = (this.sendChecks.get(id) ?? 0) + 1;
     this.sendChecks.set(id, turn);
-    void confirmSend(send, (scope: string, requestId: string): Promise<boolean> => this.checkSend(id.split('/')[0], scope, requestId),
-      (): boolean => this.sendChecks.get(id) === turn && this.loadDraft(id).pending?.requestId === send.requestId)
-      .then((arrived: boolean): void => { if (arrived) this.sendArrived(id); });
+    const pending = (): boolean => this.loadDraft(id).pending?.requestId === send.requestId;
+    const current = (): boolean => this.sendChecks.get(id) === turn && pending();
+    const hostId = id.split('/')[0];
+    const accept = id.startsWith(`${hostId}/bot-chat/`) ? pending : current;
+    void confirmSend(send, (scope: string, requestId: string): Promise<boolean> => this.checkSend(hostId, scope, requestId),
+      current, undefined, accept)
+      .then((arrived: boolean): void => { if (arrived && accept()) this.sendArrived(id); });
+  }
+
+  /** The original call can still succeed after the button timed out and restored its draft. */
+  firstSendAnswered(id: string, item: HeldMessage): void {
+    this.endSend(id, item);
+    if (item.send && this.loadDraft(id).pending?.requestId === item.send.requestId) this.sendArrived(id);
   }
 
   /** What was written since is another message, and stays. */
   private sendArrived(id: string): void {
-    if (boxIsUnedited(this.loadDraft(id))) {
+    const draft = this.loadDraft(id);
+    const later = draft.pending?.firstFollowUp ?? '';
+    const suffix = '\n\n' + later;
+    const joined = later.length > 0 && draft.text.endsWith(suffix) &&
+      sentMessage(draft.text.slice(0, -suffix.length), draft.attachments, draft.refs) === draft.pending?.message;
+    if (boxIsUnedited(draft) || joined) {
       this.attachmentDrafts.get(id)?.take();
-      this.changeDraft(id, { text: '', attachments: [], refs: [], options: undefined });
+      this.changeDraft(id, { text: joined ? later : '', attachments: [], refs: [], options: undefined, pending: undefined });
     } else this.changeDraft(id, { pending: undefined });
     void this.persistDraft(id);
     this.tileWatchers.get(id)?.();

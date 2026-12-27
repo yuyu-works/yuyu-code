@@ -303,6 +303,160 @@ test('first Bot receipt: a button timeout does not turn an in-flight message int
   assert.equal(phone.asked.filter(call => call.method === 'bots.sendChat').length, 1);
 });
 
+const mainDraft = firstMessageDraftId('h1', 'bot-busy', 'main');
+const botDraft = 'h1/bot:bot-busy';
+
+test('first Bot receipt: typing during the timeout cannot bypass confirmation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const phone = await onPage([EMPTY_MAIN]);
+  const alerts = [];
+  phone.page.getUIContext = () => ({ showAlertDialog: options => alerts.push(options) });
+  phone.type('One');
+  await phone.send();
+  phone.type('Two');
+  t.mock.timers.tick(30000);
+  await settled();
+  assert.equal(phone.view().typed, 'One\n\nTwo');
+  await phone.send();
+  const sends = phone.asked.filter(call => call.method === 'bots.sendChat');
+  assert.equal(sends.length, 1);
+  assert.equal(phone.disk.get(mainDraft).pending.requestId, sends[0].params.requestId);
+  assert.equal(alerts.length, 1);
+  phone.answer('bots.sendChat', { sessionId: 'sess-main', bot: botAt(6000, [MAIN]) });
+  await settled();
+  alerts[0].secondaryButton.action();
+  await settled();
+  assert.equal(phone.asked.some(call => call.method === 'bots.sendChat'), false);
+  assert.equal(phone.store.draftIsUnsure(mainDraft), false);
+  assert.equal(phone.store.draftText('h1/sess-main'), 'Two');
+});
+
+async function unansweredShare(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const receipt = Promise.withResolvers();
+  const phone = await onPage([EMPTY_MAIN, BLANK], store => {
+    store.setBotFirstDraft('h1', 'bot-busy', 'Shared', []);
+    store.checkSend = () => receipt.promise;
+    store.sendBotChat = async () => { throw new Error('host_restarted'); };
+  });
+  await phone.send();
+  assert.equal(phone.page.firstUnsure, true);
+  return { ...phone, receipt };
+}
+
+test('first Bot receipt: confirmation off screen retires the shared copy too', async t => {
+  const phone = await unansweredShare(t);
+  phone.show('blank');
+  phone.type('Other');
+  phone.receipt.resolve(true);
+  await settled();
+  assert.equal(phone.view().typed, 'Other');
+  phone.show('main');
+  assert.equal(phone.view().typed, '');
+  assert.equal(phone.disk.has(botDraft), false);
+  assert.equal(phone.disk.has(mainDraft), false);
+});
+
+test('first Bot receipt: a different default chat cannot send the unanswered share', async t => {
+  const phone = await unansweredShare(t);
+  phone.push(botAt(6000, [EMPTY_MAIN, BLANK], { defaultChatId: 'blank' }));
+  phone.show('blank');
+  assert.equal(phone.store.botDefaultChatId('h1', 'bot-busy'), 'blank');
+  assert.equal(phone.view().typed, '');
+  phone.show('main');
+  assert.equal(phone.view().typed, 'Shared');
+  assert.equal(phone.page.firstUnsure, true);
+});
+
+test('first Bot receipt: an edited share survives restoration, switching away and a late reply', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const phone = await onPage([EMPTY_MAIN, BLANK], store => {
+    store.setBotFirstDraft('h1', 'bot-busy', 'Shared', []);
+    store.checkSend = async () => false;
+  });
+  await phone.send();
+  t.mock.timers.tick(30000);
+  await settled();
+  assert.equal(phone.view().typed, 'Shared');
+  phone.type('Edited');
+  phone.show('blank');
+  phone.answer('bots.sendChat', { sessionId: 'sess-main', bot: botAt(6000, [MAIN, BLANK]) });
+  await settled();
+  phone.show('main');
+  await settled();
+  assert.equal(phone.store.draftText('h1/sess-main'), 'Edited');
+  assert.equal(phone.store.draftIsUnsure(mainDraft), false);
+  assert.equal(phone.store.draftText(mainDraft), '');
+});
+
+test('first Bot receipt: edits on a reopened draft reach the session after an off-screen check', async t => {
+  const phone = await unansweredShare(t);
+  phone.page.aboutToDisappear();
+  await settled();
+  const receipt = Promise.withResolvers();
+  const back = await onPage([EMPTY_MAIN, BLANK], (store, disk) => {
+    for (const id of [mainDraft, botDraft]) {
+      if (phone.disk.has(id)) disk.set(id, structuredClone(phone.disk.get(id)));
+    }
+    store.checkSend = () => receipt.promise;
+  });
+  assert.equal(back.view().typed, 'Shared');
+  assert.equal(back.page.firstUnsure, true);
+  back.type('Saved edit');
+  back.show('blank');
+  receipt.resolve(true);
+  await settled();
+  back.push(botAt(6000, [MAIN, BLANK]));
+  back.show('main');
+  await settled();
+  assert.equal(back.store.draftText('h1/sess-main'), 'Saved edit');
+  assert.equal(back.disk.has(mainDraft), false);
+});
+
+for (const when of ['before', 'after']) {
+  test('first Bot receipt: keep a share appended ' + when + ' the tap', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const phone = await onPage([EMPTY_MAIN], store => {
+      store.setBotFirstDraft('h1', 'bot-busy', 'Shared', []);
+    });
+    const file = { id: 'second', name: 'second.txt', type: 'text/plain' };
+    if (when === 'after') await phone.send();
+    await phone.store.addToBotDraft('h1', 'bot-busy', 'Later', [file]);
+    if (when === 'before') await phone.send();
+    phone.answer('bots.sendChat', { sessionId: 'sess-main', bot: botAt(6000, [MAIN]) });
+    await settled();
+    phone.page.syncSessionAndVisibility();
+    await settled();
+    const saved = phone.disk.get('h1/sess-main');
+    assert.equal(saved?.text, 'Later');
+    assert.deepEqual(saved.attachments, [file]);
+  });
+}
+
+test('first Bot receipt: a late positive reconnect check beats a newer expired receipt', async t => {
+  const phone = await lostFirstReply(t, 1, 2000);
+  const online = phone.store.hosts;
+  phone.store.hosts = [{ ...online[0], signal: 'offline' }];
+  phone.page.onStoreChanged();
+  const receipt = Promise.withResolvers();
+  const requests = [];
+  phone.store.checkSend = async (host, scope, id) => {
+    requests.push(id);
+    return requests.length === 1 ? receipt.promise : false;
+  };
+  phone.store.hosts = online;
+  phone.page.onStoreChanged();
+  await phone.send();
+  assert.deepEqual(requests, [phone.runs[0].requestId, phone.runs[0].requestId]);
+  receipt.resolve(true);
+  await settled();
+  phone.alerts[0].secondaryButton.action();
+  await settled();
+  assert.equal(phone.runs.length, 1);
+  assert.equal(phone.view().typed, '');
+  assert.equal(phone.page.firstUnsure, false);
+});
+
 test('a dictated first message uses the open chat and keeps its mode', async () => {
   const phone = await onPage();
   await phone.newChat();

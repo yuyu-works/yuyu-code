@@ -23,6 +23,8 @@ export interface PendingSend {
   queuedItemId?: string;
   /** An older computer could not confirm this send. Only the user can put it back in the composer. */
   needsReview?: boolean;
+  /** Text typed while the first Bot message was on its way, before the timeout joined them. */
+  firstFollowUp?: string;
 }
 
 /** A failed call's `code` is the computer's own, or the link's as the message. */
@@ -90,6 +92,7 @@ export function savedSend(value: unknown): PendingSend | undefined {
   if (typeof send.queuedItemId === 'string' && send.queuedItemId.length > 0) saved.queuedItemId = send.queuedItemId;
   if (saved.unsure && send.replyStarted === true) saved.replyStarted = true;
   if (saved.unsure && send.needsReview === true) saved.needsReview = true;
+  if (saved.unsure && typeof send.firstFollowUp === 'string') saved.firstFollowUp = send.firstFollowUp;
   return saved;
 }
 
@@ -113,12 +116,13 @@ export function cannotCheck(error: Error): boolean {
  * message is asked again, since it can still be on its way.
  */
 export async function confirmSend(send: PendingSend, check: SendCheck, isCurrent: () => boolean,
-  wait: Pause = pause): Promise<boolean> {
+  wait: Pause = pause, stillPending: () => boolean = isCurrent): Promise<boolean> {
   for (const millis of SEND_CHECK_WAITS_MS) {
     if (millis > 0) await wait(millis);
     if (!isCurrent()) return false;
     try {
-      if (await check(send.scope, send.requestId)) return isCurrent();
+      // A newer poll can stop this loop without invalidating proof for the same request.
+      if (await check(send.scope, send.requestId)) return stillPending();
     } catch (error) {
       if (cannotCheck(error as Error)) return false;
       // Not reached now; asked again.
