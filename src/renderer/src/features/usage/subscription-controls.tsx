@@ -1,4 +1,11 @@
-import { useId, useState, type ReactNode } from 'react'
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from 'react'
 import { ArrowUpRight01Icon, MoreHorizontalIcon } from '@hugeicons/core-free-icons'
 import { enUS, zhCN } from 'react-day-picker/locale'
 import { useTranslation } from 'react-i18next'
@@ -8,7 +15,7 @@ import { localDay } from '@shared/remote/relay-report'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { GlideList } from '@renderer/components/glide-list'
 import { Button } from '@renderer/components/ui/button'
-import { Calendar } from '@renderer/components/ui/calendar'
+import { Calendar, CalendarDayButton } from '@renderer/components/ui/calendar'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { calendarDate, monthDay, monthDayTime } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -122,6 +129,20 @@ function DateCell({ plan, today }: { plan: AccountPlan; today: string }) {
   )
 }
 
+function calendarLocale() {
+  return currentLocale() === 'zh-CN' ? zhCN : enUS
+}
+
+function SubscriptionDayButton(props: ComponentProps<typeof CalendarDayButton>) {
+  // DayPicker moves its focus marker. The shared button leaves DOM focus to us.
+  const ref = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    if (props.modifiers.focused) ref.current?.focus()
+  }, [props.modifiers.focused])
+  const button = { ...props, locale: calendarLocale(), ref }
+  return <CalendarDayButton {...button} />
+}
+
 export function SubscriptionCalendar({
   today,
   initial,
@@ -146,7 +167,8 @@ export function SubscriptionCalendar({
         mode="single"
         required
         autoFocus
-        locale={currentLocale() === 'zh-CN' ? zhCN : enUS}
+        locale={calendarLocale()}
+        components={{ DayButton: SubscriptionDayButton }}
         weekStartsOn={1}
         selected={selected}
         defaultMonth={selected}
@@ -257,6 +279,18 @@ export function SubscriptionControls({
   const hostName = useHostName()
   const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState(false)
+  const wasEditing = useRef(false)
+  const editButton = useRef<HTMLButtonElement>(null)
+  const popup = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (open && wasEditing.current && !editing) {
+      // Saving temporarily disables the edit button. Keep focus inside the open menu.
+      const button = editButton.current
+      if (button && !button.disabled) button.focus()
+      else popup.current?.focus()
+    }
+    wasEditing.current = editing
+  }, [open, editing])
   const dateId = useId()
   const menuId = useId()
   const edit = useSubscriptionEdit(plan)
@@ -299,7 +333,7 @@ export function SubscriptionControls({
           <Icon icon={MoreHorizontalIcon} size={16} />
         </PopoverTrigger>
       </div>
-      <PopoverContent align="end" className="k-sub-pop" aria-label={name}>
+      <PopoverContent ref={popup} align="end" className="k-sub-pop" aria-label={name}>
         {editing && canEdit ? (
           <SubscriptionCalendar
             today={today}
@@ -331,6 +365,7 @@ export function SubscriptionControls({
                       onChange={(renews) => edit.change({ renews })}
                     />
                     <button
+                      ref={editButton}
                       type="button"
                       className="k-sub-item"
                       disabled={disabled}
