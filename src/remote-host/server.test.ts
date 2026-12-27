@@ -440,6 +440,40 @@ describe('a paired device', () => {
     )
   })
 
+  it('forwards a phone tab selection for the session host to validate', async () => {
+    const t = await setup()
+    const device = await t.connect()
+    await device.first
+    const params = { sessionId: 'missing', tabId: 't2' }
+    await expect(device.port.request('browser.selectTab', params)).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    expect(t.forwarded).toContainEqual(
+      expect.objectContaining({ method: 'browser.selectTab', params }),
+    )
+  })
+
+  it.each(['desktop', 'web'])('refuses tab selection from a paired %s', async (kind) => {
+    const t = await setup()
+    const key = await generateKeyPair()
+    await t.devices.add({
+      publicKey: base64(key.publicKey),
+      name: 'Other client',
+      kind,
+      platform: 'macOS',
+      model: '',
+    })
+    const device = await t.connect(key)
+    expect(await device.first).toMatchObject({
+      type: 'welcome',
+      features: expect.not.arrayContaining(['browser-select-tab']),
+    })
+    await expect(
+      device.port.request('browser.selectTab', { sessionId: 's', tabId: 't2' }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+    expect(t.forwarded).toEqual([])
+  })
+
   it('is refused what needs main before the request reaches the agent host', async () => {
     const t = await setup({ withAgent: true })
     const device = await t.connect()

@@ -27,7 +27,6 @@ import { loggedPortError, t } from '@shared/hosts-text'
 import type { PortChannel } from '@shared/port-channel'
 import { isPortError, type PortError } from '@shared/port-rpc'
 import type { ActivityActor, NewActivity } from '@shared/remote/activity'
-import { forbiddenToDevices } from '@shared/remote/allow-list'
 import { Channel, MAX_MESSAGE, type ChannelMessage } from '@shared/remote/channel'
 import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
 import {
@@ -203,6 +202,7 @@ import {
 } from './device-remote-desktop'
 import { RdRelayPreparations, type RdOffer } from './rd-relay-preparations'
 import type { DiscoveryRequests, DiscoverySlot } from './discovery'
+import { forbiddenDeviceRequest } from './device-requests'
 import { DeviceTerminal, isTerminalMethod, notAllowed } from './device-terminal'
 import type { DeviceStore, RemovedDevice } from './devices'
 import { bytesSource, chunkStreamSource, Downloads, fileSource } from './downloads'
@@ -268,13 +268,6 @@ type NotedKind = (typeof NOTED)[keyof typeof NOTED]
 type Summary = { id?: unknown; title?: unknown }
 
 const MAX_HOST_NAME = 256
-
-/** Methods only the remote host calls on a device's port, whose answers the device never sees. */
-const REMOTE_HOST_ONLY: ReadonlySet<string> = new Set<HostMethod>([
-  'media.authorize',
-  'artifacts.content',
-  'artifacts.runtime',
-])
 
 /** The longest name a device may give a frame's stream. */
 const STREAM_CHARS = 128
@@ -2966,12 +2959,7 @@ class DeviceSession {
       }
       return
     }
-    const refused =
-      typeof method === 'string' &&
-      (forbiddenToDevices(method, params) ||
-        REMOTE_HOST_ONLY.has(method) ||
-        (method === 'browser.selectTab' && !isMobileApprovalDevice(this.device)))
-    if (refused) {
+    if (typeof method === 'string' && forbiddenDeviceRequest(this.device, method, params)) {
       this.server.options.log(
         'warn',
         `Device ${this.device.id} asked for ${method}, which devices may not call`,

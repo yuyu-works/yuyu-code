@@ -8,6 +8,7 @@ import {
   type BrowserTabSelection,
   type SessionBrowserTab,
 } from '@shared/browser'
+import type { AgentHostDeps } from '../agent-host'
 
 /** Default coalescing delay for non-empty tab updates during page navigation bursts. */
 export const BROWSER_TABS_DEBOUNCE_MS = 80
@@ -47,6 +48,13 @@ export class BrowserTabsReporter {
   private readonly selections = new Map<string, BrowserTabSelection>()
 
   constructor(private readonly deps: BrowserTabsReporterDeps) {}
+
+  localHostHandlers(): Required<Pick<AgentHostDeps, 'browserTabs' | 'selectBrowserTab'>> {
+    return {
+      browserTabs: () => this.takeLocalSnapshot(),
+      selectBrowserTab: (event) => this.selectTab(null, event),
+    }
+  }
 
   /** Only the host we reported this page to may select an existing tab on it. */
   selectTab(hostId: string | null, value: unknown): void {

@@ -1828,8 +1828,7 @@ async function start(): Promise<void> {
     onSshProbeResults: (results) => void sshVault.applyProbeResults(results),
     onSyncedDataChanged: () => configSyncRef?.localChanged(),
     onBattery: () => (process.platform === 'win32' ? powerMonitor.isOnBatteryPower() : null),
-    browserTabs: () => browserTabsReporter.takeLocalSnapshot(),
-    selectBrowserTab: (event) => browserTabsReporter.selectTab(null, event),
+    ...browserTabsReporter.localHostHandlers(),
     browserBoundSessions: () =>
       externalBrowser
         .boundSessionIds()

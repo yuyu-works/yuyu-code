@@ -490,6 +490,12 @@ export interface SessionBrowserTab {
   allowed: boolean
 }
 
+export type BrowserTabReport =
+  // The host's own desktop window's browser tabs for one session; empty clears what main reported.
+  | { type: 'host:browser-tabs'; sessionId: string; tabs: SessionBrowserTab[] }
+  // Replaces every session's browser tabs reported by main (on host start/restart or window close).
+  | { type: 'host:browser-tabs-sync'; sessions: Record<string, SessionBrowserTab[]> }
+
 /** A selection for one desktop report, ordered by the session host. */
 export interface BrowserTabSelection {
   sessionId: string

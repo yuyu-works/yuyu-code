@@ -97,12 +97,19 @@ it('orders local tab picks from one snapshot and forgets them when the window cl
     )
   }
   update('a')
-  const revision = reporter.takeLocalSnapshot().s![0]!.selectionRevision
+  const { browserTabs, selectBrowserTab } = reporter.localHostHandlers()
+  const revision = browserTabs().s![0]!.selectionRevision
   const first = { sessionId: 's', tabId: 'b', revision, order: 1 }
-  reporter.selectTab(null, first)
-  reporter.selectTab(null, { ...first, tabId: 'c', order: 2 })
-  reporter.selectTab(null, first)
-  reporter.windowDetached()
-  reporter.selectTab(null, { ...first, order: 3 })
+  selectBrowserTab(first)
+  selectBrowserTab({ ...first, tabId: 'c', order: 2 })
+  selectBrowserTab(first)
   expect(picks).toEqual(['b', 'c'])
+
+  const restarted = browserTabs().s![2]!.selectionRevision
+  selectBrowserTab({ ...first, order: 3 })
+  expect(picks).toEqual(['b', 'c'])
+  selectBrowserTab({ ...first, revision: restarted })
+  reporter.windowDetached()
+  selectBrowserTab({ ...first, revision: restarted, order: 2 })
+  expect(picks).toEqual(['b', 'c', 'b'])
 })
