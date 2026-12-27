@@ -17022,6 +17022,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   // =====================================================================  // HM-7 Pillar 2: Git & Files Write Actions (`git.*` & `files.*`)
   // =====================================================================
+  gitDraftOwner(hostId: string): string {
+    // Like pending attachments, text can survive a connection change but not a new pairing or account.
+    const account = accountSession.state;
+    if (account.status === 'loading' || (account.status === 'signedIn' && !account.reading?.account.id)) return '';
+    return JSON.stringify([currentHostStorageScope(), this.attachmentOwner(hostId)]);
+  }
+
   async gitFullStatus(hostId: string, projectPath: string): Promise<GitRepoStatus> {
     const raw = await this.requestHost(hostId, 'git.status', buildGitProjectPathParams(projectPath));
     const parsed = parseGitRepoStatus(raw);

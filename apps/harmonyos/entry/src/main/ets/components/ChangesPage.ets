@@ -34,6 +34,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { gitFilesCopy } from '../theme/GitFilesStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { DiffBlock, GitDiffRows } from './DiffBlock';
+import type { GitSheetText } from './GitSheets';
 import {
   BranchSheet,
   CommitSheet,
@@ -55,6 +56,12 @@ interface BranchRow {
   last?: boolean;
 }
 
+interface GitDraft {
+  kind: 'commit' | 'pr';
+  target: string;
+  messages: Map<string, GitSheetText>;
+}
+
 const INITIAL_LOCAL = 3;
 const INITIAL_PUSHED = 1;
 const COMMIT_BATCH = 5;
@@ -67,6 +74,8 @@ export struct ChangesPage {
   @State private version: number = 0;
   private target: string = '';
   private connection?: () => boolean;
+  private editing?: GitDraft;
+  private interrupted?: GitDraft;
   private discardVersion: number = -1;
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
@@ -109,12 +118,15 @@ export struct ChangesPage {
   aboutToDisappear(): void {
     this.target = '';
     this.connection = undefined;
+    this.editing = undefined;
+    this.interrupted = undefined;
   }
 
   private targetChanged(): void {
     const target = JSON.stringify([this.hostId, this.projectPath]);
     if (this.target === target) return;
     this.target = target;
+    this.interrupted = undefined;
     this.clearTarget();
     void this.reloadAll();
   }
@@ -142,7 +154,40 @@ export struct ChangesPage {
     this.commitPreferPush = false;
   }
 
+  private draftTarget(status: GitRepoStatus): string {
+    const repo = status.repo;
+    const head = status.head;
+    const owner = this.store.gitDraftOwner(this.hostId);
+    if (!owner || !repo?.root || !repo.gitDir || status.stale || !this.tools ||
+      (this.tools.ghState === 'ready' && !this.tools.ghAccount) || !(head.detached ? head.oid : head.branch)) return '';
+    const remote = status.remote;
+    const push = status.push;
+    return JSON.stringify([this.target, owner, repo.root, repo.gitDir,
+      head.detached, head.detached ? head.oid : head.branch,
+      remote?.name, remote?.url, remote?.github?.owner, remote?.github?.repo,
+      push?.remote, push?.branch, push?.github?.owner, push?.github?.repo,
+      this.tools.ghState, this.tools.ghAccount]);
+  }
+
+  private beginDraft(kind: 'commit' | 'pr'): Map<string, GitSheetText> {
+    const target = this.status ? this.draftTarget(this.status) : '';
+    const saved = this.interrupted;
+    const messages = new Map<string, GitSheetText>();
+    if (saved && saved.kind === kind && saved.target === target && target.length > 0) {
+      // Give the new sheet its own map. A late receipt can still clear the old one.
+      saved.messages.forEach((text: GitSheetText, key: string): void => { messages.set(key, text); });
+      this.interrupted = undefined;
+    }
+    this.editing = { kind, target, messages };
+    return messages;
+  }
+
   private requireRefresh(completed: string = ''): void {
+    const draft = this.editing;
+    if (draft && draft.target && draft.messages.size > 0 &&
+      (draft.kind === 'commit' ? this.commitSheetOpen : this.prSheetOpen)) {
+      this.interrupted = draft;
+    }
     this.clearTarget();
     this.closeSheets();
     this.loading = false;
@@ -219,6 +264,7 @@ export struct ChangesPage {
   }
 
   private closeSheets(): void {
+    this.editing = undefined;
     this.commitSheetOpen = false;
     this.prSheetOpen = false;
     this.prInspectOpen = false;
@@ -268,6 +314,10 @@ export struct ChangesPage {
         (status.repo !== null && results[2] === null)) {
         this.loadFailed();
         return;
+      }
+      if (this.interrupted && !status.stale) {
+        const target = this.draftTarget(status);
+        if (!status.repo || (target && target !== this.interrupted.target)) this.interrupted = undefined;
       }
       this.status = status;
       this.files = results[2] ?? [];
@@ -465,6 +515,7 @@ export struct ChangesPage {
   private CommitSheetBuilder() {
     if (this.status !== null) {
       CommitSheet({
+        beginDraft: (): Map<string, GitSheetText> => this.beginDraft('commit'),
         current: this.listGuard(yuyuUiCopy(this.language).gitCommitted),
         store: this.store,
         hostId: this.hostId,
@@ -489,6 +540,7 @@ export struct ChangesPage {
   private CreatePrSheetBuilder() {
     if (this.status !== null) {
       CreatePullRequestSheet({
+        beginDraft: (): Map<string, GitSheetText> => this.beginDraft('pr'),
         current: this.listGuard(yuyuUiCopy(this.language).gitPushed),
         store: this.store,
         hostId: this.hostId,

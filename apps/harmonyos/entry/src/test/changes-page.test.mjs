@@ -23,7 +23,7 @@ function changes(Page = ChangesPage) {
   const env = { issue: '', online: true, writes: 0, reads: 0 };
   const store = {
     hostOnline: () => env.online, textSizeIndex: 2,
-    hostWriteGuard: () => () => env.online, hostPairingKey: host => host,
+    hostWriteGuard: () => () => env.online, hostPairingKey: host => host, gitDraftOwner: host => host,
     gitFullStatus: async () => {
       env.reads++;
       if (!env.online || env.issue === 'status') throw new Error('private path');
@@ -65,8 +65,9 @@ function connectedChanges(receipt = repo) {
   const { page, sheets } = changingProject();
   const accountSession = { state: { status: 'signedOut' }, sessionGeneration: 1 };
   let pairing = 1;
+  let scope = 'first';
   const { store } = openApp(new Map(), {
-    ...protocol, accountSession, LiveHost: { pairingKey: id => id + pairing },
+    ...protocol, accountSession, LiveHost: { pairingKey: id => id + pairing }, currentHostStorageScope: () => scope,
   });
   store.hosts = [{ id: 'mac', signal: 'connected', connection: 'direct' }];
   store.clients.set('mac', {});
@@ -87,6 +88,7 @@ function connectedChanges(receipt = repo) {
     reconnect: () => link.connectionGeneration++,
     client: () => store.clients.set('mac', {}),
     account: () => accountSession.sessionGeneration++,
+    scope: () => { scope = 'second'; },
     pairing: () => pairing++,
   };
   return { page, sheets, calls, change };
@@ -161,6 +163,196 @@ test('disconnect closes a visible discard prompt even before the user taps it', 
   assert.deepEqual(calls, []);
 });
 
+function disconnectChanges(page) {
+  page.store.hosts = [{ id: 'mac', signal: 'reconnecting', connection: 'offline' }];
+  assert.match(textOn(page), /Retry/);
+  assert.equal(page.commitSheetOpen || page.prSheetOpen, false);
+}
+
+async function retryChanges(page, change) {
+  change.reconnect();
+  page.store.hosts = [{ id: 'mac', signal: 'connected', connection: 'direct' }];
+  controls(page).find(c => c.label === 'Retry').press();
+  await tick();
+}
+
+test('reconnecting restores typed commit text without old selections, AI replies or write permission', async () => {
+  const { page, sheets, calls, change } = connectedChanges();
+  const ai = Promise.withResolvers();
+  page.store.gitDraftCommitMessage = () => ai.promise;
+  await page.reloadAll();
+  const openCommit = () => {
+    controls(page).find(c => c.label === parts.gitFilesCopy('en').commitEllipsis).press();
+    return mountedComponent(page, sheets.CommitSheet);
+  };
+  page.toggleFileTick('common.txt');
+  const old = openCommit();
+  const edit = all(page, 'TextInput')[0].onChange[0];
+  edit('Typed title');
+  all(page, 'TextArea')[0].onChange[0]('Body\nwith details');
+  old.togglePath('mac/p');
+  old.togglePath('common.txt');
+  assert.deepEqual(old.selectedPaths, ['common.txt']);
+  disconnectChanges(page);
+  edit('late edit before retry');
+  const read = page.store.gitFullStatus;
+  page.store.gitFullStatus = async () => { throw new Error('offline'); };
+  await retryChanges(page, change);
+  page.store.gitFullStatus = read;
+  await retryChanges(page, change);
+  assert.deepEqual(page.unticked, []);
+  const next = openCommit();
+  edit('late edit');
+  ai.resolve('Generated\n\nLate answer');
+  await tick();
+  await old.submit(true);
+  assert.deepEqual(calls, []);
+  assert.deepEqual([next.summary, next.description], ['Typed title', 'Body\nwith details']);
+  assert.deepEqual(next.selectedPaths, ['mac/p', 'common.txt']);
+  next.onClose();
+  textOn(page);
+  assert.equal(openCommit().summary, '');
+});
+
+test('typed commit details and intentional clears survive automatic drafts and repeated disconnects', async () => {
+  const { page, sheets, change } = connectedChanges();
+  const ai = Promise.withResolvers();
+  page.store.gitDraftCommitMessage = () => ai.promise;
+  await page.reloadAll();
+  page.commitSheetOpen = true;
+  const first = mountedComponent(page, sheets.CommitSheet);
+  all(page, 'TextArea')[0].onChange[0]('Details only');
+  ai.resolve('Generated\n\nNot mine');
+  await tick();
+  assert.equal(first.description, 'Details only');
+  for (const title of ['Subject', '']) {
+    all(page, 'TextInput')[0].onChange[0](title);
+    disconnectChanges(page);
+    await retryChanges(page, change);
+    page.commitSheetOpen = true;
+    const reopened = mountedComponent(page, sheets.CommitSheet);
+    await tick();
+    assert.deepEqual([reopened.summary, reopened.description], [title, 'Details only']);
+  }
+});
+
+test('reconnecting never promotes a programmatic field update to a handwritten draft', async () => {
+  const { page, sheets, change } = connectedChanges();
+  page.store.gitDraftCommitMessage = async () => 'First suggestion\n\nOld details';
+  await page.reloadAll();
+  page.commitSheetOpen = true;
+  const first = mountedComponent(page, sheets.CommitSheet);
+  await tick();
+  all(page, 'TextInput')[0].onChange[0](first.summary);
+  all(page, 'TextArea')[0].onChange[0](first.description);
+  disconnectChanges(page);
+  page.store.gitDraftCommitMessage = async () => 'Fresh suggestion\n\nNew details';
+  await retryChanges(page, change);
+  page.commitSheetOpen = true;
+  const reopened = mountedComponent(page, sheets.CommitSheet);
+  await tick();
+  assert.deepEqual([reopened.summary, reopened.description], ['Fresh suggestion', 'New details']);
+});
+
+test('reconnecting restores only typed PR fields and requires a fresh decision', async () => {
+  const { page, sheets, calls, change } = connectedChanges();
+  const github = { owner: 'org', repo: 'sample' };
+  page.store.gitTools = async () => ({ gitFound: true, ghState: 'ready', ghAccount: 'one' });
+  page.store.gitFullStatus = async () => ({
+    ...repo, remote: { name: 'origin', github }, push: { kind: 'remote', remote: 'origin', github },
+  });
+  page.store.gitChangesDetailed = async () => [];
+  const ai = Promise.withResolvers();
+  page.store.gitPullRequestDraft = () => ai.promise;
+  await page.reloadAll();
+  const openPr = () => {
+    controls(page).find(c => c.label === parts.gitFilesCopy('en').createPrEllipsis).press();
+    return mountedComponent(page, sheets.CreatePullRequestSheet);
+  };
+  const old = openPr();
+  await tick();
+  all(page, 'TextInput')[0].onChange[0]('Typed PR');
+  all(page, 'TextArea')[0].onChange[0]('PR notes');
+  old.draft = true;
+  disconnectChanges(page);
+  await retryChanges(page, change);
+  const next = openPr();
+  ai.resolve({ title: 'Generated', body: 'Late' });
+  await tick();
+  await old.submit();
+  assert.deepEqual(calls, []);
+  assert.deepEqual([next.title, next.body, next.draft], ['Typed PR', 'PR notes', false]);
+});
+
+test('typed PR text is recovered only for its original base branch', async () => {
+  const { page, sheets, change } = connectedChanges();
+  page.store.listGitBranches = async () => ({ branches: [{ name: 'main' }, { name: 'release' }] });
+  await page.reloadAll();
+  const select = name => controls(page).find(c => c.label === name).press();
+  page.prSheetOpen = true;
+  textOn(page);
+  await tick();
+  select('release');
+  all(page, 'TextArea')[0].onChange[0]('Release notes');
+  disconnectChanges(page);
+  await retryChanges(page, change);
+  page.prSheetOpen = true;
+  const next = mountedComponent(page, sheets.CreatePullRequestSheet);
+  await tick();
+  assert.equal(next.baseBranch, 'main');
+  assert.notEqual(next.body, 'Release notes');
+  select('release');
+  assert.equal(next.body, 'Release notes');
+  select('main');
+  assert.notEqual(next.body, 'Release notes');
+});
+
+test('reconnecting never transfers typed text to a different Git target or account', async () => {
+  for (const event of ['account', 'scope', 'pairing', 'host', 'project', 'root', 'gitDir', 'branch', 'remote', 'github',
+    'unknown account', 'stale', 'detached']) {
+    const { page, sheets, change } = connectedChanges();
+    page.store.gitTools = async () => ({ gitFound: true, ghState: 'ready', ghAccount: 'one' });
+    if (event === 'detached') {
+      const read = page.store.gitFullStatus;
+      page.store.gitFullStatus = async (...args) => ({
+        ...await read(...args), head: { branch: null, detached: true, oid: 'abc' },
+      });
+    }
+    await page.reloadAll();
+    page.commitSheetOpen = true;
+    all(page, 'TextInput')[0].onChange[0]('Private note');
+    disconnectChanges(page);
+    const status = await page.store.gitFullStatus('mac', '/p');
+    if (event === 'account' || event === 'pairing' || event === 'scope') change[event]();
+    if (event === 'host') {
+      page.store.clients.set('other', {});
+      page.store.connections.set('other', { connectionGeneration: 1 });
+      page.hostId = 'other';
+    }
+    if (event === 'project') {
+      page.projectPath = '/other';
+      status.projectPath = '/other';
+    }
+    if (event === 'root' || event === 'gitDir') status.repo = { ...status.repo, [event]: '/other' };
+    if (event === 'branch') status.head = { ...status.head, branch: 'other' };
+    if (event === 'detached') status.head = { ...status.head, oid: 'def' };
+    if (event === 'stale') status.stale = true;
+    if (event === 'remote') status.remote = { name: 'origin', url: 'other' };
+    if (event === 'github') page.store.gitTools = async () => ({ ghState: 'ready', ghAccount: 'other' });
+    if (event === 'unknown account') page.store.gitTools = async () => ({ ghState: 'ready', ghAccount: null });
+    page.store.gitFullStatus = async () => status;
+    if (event === 'host' || event === 'project') {
+      page.store.hosts = [{ id: page.hostId, signal: 'connected', connection: 'direct' }];
+      textOn(page);
+      await tick();
+    } else {
+      await retryChanges(page, change);
+    }
+    page.commitSheetOpen = true;
+    assert.equal(mountedComponent(page, sheets.CommitSheet).summary, '', event);
+  }
+});
+
 test('a direct push needs a fresh action after reconnecting to the same project', async () => {
   const { page, change, calls } = connectedChanges();
   page.store.gitFullStatus = async () => ({
@@ -222,7 +414,7 @@ test('a reconnect while the push is queued preserves the commit receipt without 
   };
   page.commitSheetOpen = true;
   const sheet = mountedComponent(page, sheets.CommitSheet);
-  sheet.summary = 'Subject';
+  all(page, 'TextInput')[0].onChange[0]('Subject');
   const pending = sheet.submit(true);
   await tick();
   assert.deepEqual(calls.map(c => c.method), ['git.commitChanges', 'git.publishBranch']);
@@ -233,6 +425,9 @@ test('a reconnect while the push is queued preserves the commit receipt without 
   assert.match(textOn(page), /[Cc]ommitted.*Retry/);
   await sheet.submit(true);
   assert.equal(calls.length, 2);
+  await retryChanges(page, change);
+  page.commitSheetOpen = true;
+  assert.equal(mountedComponent(page, sheets.CommitSheet).summary, '');
 });
 
 test('the commit receipt must match the displayed worktree before pushing, including on older hosts', async () => {
