@@ -67,14 +67,16 @@ export class LegacyMcpInstalls {
     for (const [id, install] of this.fresh) {
       if (install.login?.phase !== 'superseded') continue
       if (install.cleanupLists) {
-        // iOS filters its cached list. Reject the exact stale write as a whole:
-        // splicing the server back could still undo other edits.
+        // Both iOS subscriptions can undo the same install. Reject every matching
+        // snapshot in full to preserve sibling edits. Explicit uninstall uses mcpEdit.
         if (!market.mcp) continue
         key ??= listKey(market.mcp)
         if (!install.cleanupLists.includes(key)) continue
-      } else if (!install.reread || removed !== id) continue
-      // A manual removal indistinguishable from cleanup can proceed on the next try.
-      this.fresh.delete(id)
+      } else {
+        if (!install.reread || removed !== id) continue
+        // A manual removal by ID is indistinguishable from this cleanup on the first try.
+        this.fresh.delete(id)
+      }
       return { error: { code: 'conflict', message: install.login.message } }
     }
   }

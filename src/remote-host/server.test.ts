@@ -3217,6 +3217,7 @@ describe("an owner's calls beyond its sessions", () => {
     on: true,
     agents: 'all',
   }
+  const uninstall = { marketplace: { mcpEdit: { remove: [server.id] } } }
 
   it.each([
     // First sign-in receipt, cleanup read or cached list, replacement claim.
@@ -3253,7 +3254,7 @@ describe("an owner's calls beyond its sessions", () => {
     // Older iPhones append to the list and undo from their cache without another read.
     const whole = read === 'cached list'
     const put = { marketplace: whole ? { mcp: [server] } : { mcpEdit: { put: [server] } } }
-    const remove = { marketplace: whole ? { mcp: [] } : { mcpEdit: { remove: [server.id] } } }
+    const remove = whole ? { marketplace: { mcp: [] } } : uninstall
     if (phase === 'existing') settings.update(put)
     settings.onChange((file) =>
       t.server.adminEvent({ type: 'settings.changed', settings: hostSettingsPart(file) }, null),
@@ -3386,8 +3387,10 @@ describe("an owner's calls beyond its sessions", () => {
       expect(servers().map((item) => item.id)).toEqual([server.id])
     }
     const patch = phase === 'mixed edit' ? { ...remove, git: { backgroundFetch: true } } : remove
-    const discard = admin('settings.update', { patch })
-    const outcome = await discard.catch((error: unknown) => error)
+    const writes = [admin('settings.update', { patch })]
+    // Both iOS subscriptions can start cleanup before either write gets a reply.
+    if (whole && protectedInstall) writes.push(admin('settings.update', { patch }))
+    const outcomes = await Promise.allSettled(writes)
     await settings.flush()
     const saved = (await SettingsStore.load(t.dir)).get().marketplace.mcp
     claim.resolve()
@@ -3395,11 +3398,15 @@ describe("an owner's calls beyond its sessions", () => {
     await new Promise((resolve) => setImmediate(resolve))
     expect(saved.map((item) => item.id)).toEqual(protectedInstall ? [server.id] : [])
     if (protectedInstall) {
-      expect(outcome).toMatchObject({ code: 'conflict' })
+      for (const outcome of outcomes) {
+        expect(outcome).toMatchObject({ status: 'rejected', reason: { code: 'conflict' } })
+      }
       expect(next).not.toBeNull()
       expect(service.view()[server.id]?.state).toBe('connected')
-      await admin('settings.update', { patch: remove })
+      await admin('settings.update', { patch: uninstall })
       expect(servers()).toEqual([])
+    } else {
+      expect(outcomes).toMatchObject([{ status: 'fulfilled' }])
     }
     await admin('settings.update', { patch: put })
     await admin('settings.get')
@@ -3454,14 +3461,17 @@ describe("an owner's calls beyond its sessions", () => {
     if (['install reply', 'at takeover', 'intervening change', 'settings event'].includes(action)) {
       const cached = action === 'settings event' ? list(changed, added) : list(changed)
       const patch = action === 'install reply' ? list(other) : cached
-      await expect(update(patch)).rejects.toMatchObject({ code: 'conflict', message: 'Replaced' })
+      const conflict = { code: 'conflict', message: 'Replaced' }
+      await expect(update(patch)).rejects.toMatchObject(conflict)
+      // The second cleanup may already have seen the latest settings event.
+      await expect(update(list(changed, added))).rejects.toMatchObject(conflict)
       await settings.flush()
       const saved = (await SettingsStore.load(t.dir)).get().marketplace.mcp
       expect(saved).toEqual([changed, server, added])
-      await update(list(changed, added))
+      await update(uninstall)
     } else if (action === 'explicit uninstall') {
       await admin('settings.get')
-      await update({ marketplace: { mcpEdit: { remove: [server.id] } } })
+      await update(uninstall)
     } else if (action === 'other device') {
       const key = await generateKeyPair()
       await t.devices.add({
