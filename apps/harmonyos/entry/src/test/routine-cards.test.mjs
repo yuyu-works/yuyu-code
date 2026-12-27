@@ -27,6 +27,7 @@ class GalleryStore {
   routineRunsFor(host, id) { return this.routineRunsByKey[host + '/' + id] ?? []; }
   botById(host, id) { return this.bots.find(bot => bot.hostId === host && bot.id === id); }
   botAvatarUrl() { return ''; }
+  agentDisplayName(_host, id) { return id === 'codex' ? 'Codex' : 'Claude Code'; }
   globalNeedItems() { throw new Error('Gallery requests must be local'); }
 }
 
@@ -74,7 +75,7 @@ function fixture(t) {
     hosts: [{ id: 'a', name: 'Studio' }], unreadableHostIds: [], routines: [routine],
     routinesLoadedByHost: { a: true }, routinesErrorByHost: {}, routineRunsFor: () => [],
     pendingAsksBySession: { 'a/s': pending }, overviewResolvedRecords: [], findRoutineSession() {}, workflowSuggestionsFor: () => [],
-    agentNameForHost: () => 'Codex', overviewResolutionScope: () => 'scope',
+    agentDisplayName: () => 'Codex', overviewResolutionScope: () => 'scope',
     isCurrentOverviewResolution: choice => choice.resolutionScope === 'scope',
     isHostConnected: () => true, globalNeedItems: () => pending.requests.map(req => ({
       id: 'ask', kind: 'routine_run', hostId: 'a', hostName: 'Studio', hostOnline: true, request: req,
@@ -330,7 +331,6 @@ test('a live routine request goes through the app lock and identity check before
   store.workflowOwner = () => 'owner';
   store.hostPairingKey = id => JSON.stringify([id, 1]);
   store.botWorkApprovalRouteFor = () => undefined;
-  store.agentNameForHost = () => 'Codex';
   store.showToast = message => alerts.push(message);
   store.refreshPendingAsks = () => {};
   store.routines = [{
@@ -591,4 +591,66 @@ test('the whole group contributes to the visual and spoken destructive warning',
   page.update();
   assert.doesNotMatch(textOn(page), /Destructive/);
   assert.equal(warning(), false);
+});
+
+test('the plus button follows create support even if another computer failed to load', t => {
+  const { page, store } = fixture(t);
+  const opened = [];
+  page.onNewRoutine = host => opened.push(host);
+  store.routines = [];
+  store.routinesLoadedByHost.a = false;
+  store.routinesErrorByHost.a = 'unavailable';
+  page.update();
+  const buttons = () => all(page, 'GlassGroupIcon');
+  assert.equal(buttons().length, 2);
+  store.hosts.push({ id: 'b', name: 'Laptop' });
+  store.routinesLoadedByHost.b = true;
+  page.support = [{ hostId: 'a', missing: ['routines.create'] }];
+  page.update();
+  buttons()[1].onClick[0]();
+  assert.deepEqual(opened, ['']);
+  store.isHostConnected = () => false;
+  page.update();
+  assert.equal(buttons().length, 1);
+});
+
+test('empty list examples use the same clock as live rows without changing the schedule', t => {
+  const { page, store } = fixture(t);
+  store.routines = [];
+  page.update();
+  const clock = scope.i18n.System;
+  const defaultHours = clock.is24HourClock;
+  t.after(() => { clock.is24HourClock = defaultHours; });
+  for (const [lang, morning, evening] of [['en', '9:00 AM', '8:00 PM'], ['zh-CN', '上午9:00', '下午8:00']]) {
+    page.language = lang;
+    clock.is24HourClock = () => false;
+    page.update();
+    const words = textOn(page);
+    assert.ok(words.includes(morning) && words.includes(evening), words);
+    assert.doesNotMatch(words, /20:00/);
+    clock.is24HourClock = () => true;
+    page.update();
+    assert.match(textOn(page), /20:00/);
+  }
+  assert.equal(kit.routineExamples(false).find(e => e.id === 'review').schedule.time, '20:00');
+});
+
+test('repair uses the host agent name, built-in names or a generic label before the roster arrives', t => {
+  const { page, store, routine } = fixture(t);
+  const { store: live } = openApp();
+  store.agentDisplayName = live.agentDisplayName.bind(live);
+  delete routine.activeRun;
+  routine.lastRun.status = 'failed';
+  for (const [id, name] of [['claude-code', 'Claude Code'], ['codex', 'Codex'], ['custom-xyz', 'the agent']]) {
+    routine.agentId = id;
+    page.update();
+    assert.ok(textOn(page).includes('Ask ' + name + ' to fix it'));
+    assert.ok(!textOn(page).includes(id));
+  }
+  page.language = 'zh-CN';
+  page.update();
+  assert.match(textOn(page), /让 智能体 修复/);
+  live.hostAgentsByHost.a = [{ id: 'custom-xyz', name: 'Local Assistant' }];
+  page.update();
+  assert.match(textOn(page), /让 Local Assistant 修复/);
 });

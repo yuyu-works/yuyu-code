@@ -44,7 +44,7 @@ import {
 import { RoutineCardSize, routineCardWords, routineFresh, routineGalleryScene } from './YuyuRoutineCards';
 import {
   routineCardList, routineClock, routineDate, routineElapsed, routineGallery, routineGalleryTime,
-  routineHeading, routineQuickTarget, routineScenes, routineSource,
+  routineHeading, routineQuickTarget, routineScenes, routineSource, routineWallClock,
 } from './YuyuRoutineCardsModel';
 import type { RoutineCardEntry, RoutineCardList, RoutineCardSource, RoutineResult } from './YuyuRoutineCardsModel';
 import { routinesView } from './YuyuRoutinesModel';
@@ -507,8 +507,9 @@ export struct RoutineChecklist {
 
   private agent(entry: RoutineCardEntry): string {
     const r = entry.source.card.routine;
-    if (this.scene) return r.agentId === 'codex' ? 'Codex' : 'Claude Code';
-    return this.store.agentNameForHost(r.hostId, r.agentId) || r.agentId;
+    const name = this.store.agentDisplayName(r.hostId, r.agentId).trim();
+    if (name && name !== r.agentId) return name;
+    return this.language === 'zh-CN' ? stringsFor(this.language).agent : 'the agent';
   }
 
   private spoken(entry: RoutineCardEntry): string {
@@ -679,10 +680,6 @@ export struct RoutineChecklist {
     this.back = backSteps.open((): void => this.search());
   }
 
-  private canCreate(): boolean {
-    return this.view.canCreate && (this.view.rows.length > 0 || !this.view.notes.some(note => note.state === 'failed'));
-  }
-
   private hostName(): string {
     return this.store.hosts.find(h => h.id === this.scope())?.name ?? stringsFor(this.language).allComputers;
   }
@@ -731,12 +728,12 @@ export struct RoutineChecklist {
           GlassGroup({ palette: this.palette, isDark: this.isDark }) {
             GlassGroupIcon({ icon: 'search', label: stringsFor(this.language).navSearch, palette: this.palette })
               .onClick((): void => this.search());
-            if (this.canCreate()) {
+            if (this.view.canCreate) {
               GlassGroupIcon({ icon: 'plus', label: routineCopy(this.language).newRoutine, palette: this.palette })
                 .onClick((): void => this.onNewRoutine(this.scope()));
             }
           }
-        } else if (this.canCreate()) {
+        } else if (this.view.canCreate) {
           GlassButton({ icon: 'plus', label: routineCopy(this.language).newRoutine, buttonSize: 44,
             palette: this.palette, isDark: this.isDark, onTap: (): void => this.onNewRoutine(this.scope()) });
         }
@@ -802,6 +799,15 @@ export struct RoutineChecklist {
     }, (index: number): string => String(index));
   }
 
+  private exampleSchedule(example: RoutineExample): string {
+    const schedule = example.schedule;
+    const label = formatRoutineSchedule(schedule, this.language);
+    if (schedule.kind !== 'weekly' || this.hour24) return label;
+    const parts = schedule.time.split(':');
+    const clock = routineWallClock(Number(parts[0]), Number(parts[1]), this.language, this.hour24);
+    return label.replace(/\d{1,2}:\d{2}$/, clock);
+  }
+
   @Builder
   private Example(example: RoutineExample, index: number) {
     Column({ space: 6 }) {
@@ -810,7 +816,7 @@ export struct RoutineChecklist {
           tint: [this.palette.control, this.palette.violet, this.palette.fox, this.palette.ok][index] });
       }.width(40).height(40).borderRadius(12).backgroundColor(this.palette.subtle).margin({ bottom: 6 });
       Text(example.name).fontSize(scaledFont(16, this.textSizeIndex)).fontColor(this.palette.ink).fontWeight(600);
-      Text(formatRoutineSchedule(example.schedule, this.language)).fontSize(scaledFont(13, this.textSizeIndex))
+      Text(this.exampleSchedule(example)).fontSize(scaledFont(13, this.textSizeIndex))
         .fontColor(this.palette.ink2);
       Text(routinePermissionLabel(example.scope, undefined, this.language)).fontSize(scaledFont(12, this.textSizeIndex))
         .fontColor(this.palette.ink3).margin({ top: 12 });
@@ -832,12 +838,12 @@ export struct RoutineChecklist {
         Button(projectStrings(this.language).addComputer).width('100%').constraintSize({ minHeight: 44 })
           .backgroundColor(this.palette.control).fontColor(this.palette.onFill).onClick(this.onAddComputer);
       }.padding(24).margin({ top: 24 }).borderRadius(24).backgroundColor(this.palette.card).width('100%');
-    } else if (this.view.empty && this.canCreate()) {
+    } else if (this.view.empty && this.view.canCreate) {
       this.Section(routinesWords(this.language).start);
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
         ForEach(routineExamples(this.language === 'zh-CN'), (example: RoutineExample, index: number) => {
           this.Example(example, index);
-        }, (example: RoutineExample): string => this.language + example.id);
+        }, (example: RoutineExample): string => this.language + example.id + String(this.hour24));
       }.width('100%');
       Button(routinesWords(this.language).write).width('100%').constraintSize({ minHeight: 52 })
         .backgroundColor(this.palette.control).fontColor(this.palette.onFill)
