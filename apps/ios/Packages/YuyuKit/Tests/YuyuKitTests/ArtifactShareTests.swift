@@ -6,6 +6,11 @@ import UniformTypeIdentifiers
 
 @testable import YuyuKit
 
+#if canImport(UIKit)
+  import LinkPresentation
+  import UIKit
+#endif
+
 @Suite struct ArtifactPrintPlans {
   private func canvas(_ files: [String]) -> ArtifactContent {
     let listed = files.map { ArtifactFileInfo(path: $0, size: 30, type: ArtifactPaths.contentType($0)) }
@@ -162,6 +167,52 @@ import UniformTypeIdentifiers
     }
   }
 
+  #if canImport(UIKit)
+    @Test @MainActor func readsFilesAndPreviewsOffTheMainActor() async throws {
+      let bytes = try artifactSample("cover")
+      let pdf = try await ArtifactPDFDocument.check(bytes)
+      let card = try await pdf.card(title: "Cover", caption: "3 pages")
+      let document = try await ArtifactShareFile.write(bytes, title: "Cover", ext: "pdf", thumbnail: pdf.thumbnail)
+      let image = try await ArtifactShareFile.write(card, title: "Preview", ext: "png", thumbnail: card)
+      let items = [ArtifactActivityItem(document), ArtifactActivityItem(image)]
+      let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
+
+      try await Task.detached {
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        for (item, type, title, expected) in [
+          (items[0], UTType.pdf, "Cover", bytes), (items[1], .png, "Preview", card),
+        ] {
+          // Go through the Objective-C protocol just like a provider requesting the actual file.
+          let source: any UIActivityItemSource = item
+          let url = try #require(source.activityViewController(sheet, itemForActivityType: nil) as? URL)
+          #expect(source.activityViewControllerPlaceholderItem(sheet) as? URL == url)
+          #expect(source.activityViewController?(sheet, dataTypeIdentifierForActivityType: nil) == type.identifier)
+          #expect(source.activityViewController?(sheet, subjectForActivityType: nil) == title)
+          #expect(url.isFileURL)
+          #expect(url.lastPathComponent == title + "." + (type.preferredFilenameExtension ?? ""))
+          #expect(try await Self.readRepresentation(url, type: type) == expected)
+          let thumbnail = source.activityViewController?(
+            sheet, thumbnailImageForActivityType: nil, suggestedSize: CGSize(width: 100, height: 100))
+          #expect(thumbnail != nil)
+          let metadata = try #require(source.activityViewControllerLinkMetadata?(sheet))
+          #expect(metadata.title == title)
+          #expect(metadata.imageProvider != nil && metadata.iconProvider != nil)
+          #expect(metadata.originalURL == nil && metadata.url == nil)
+        }
+      }.value
+    }
+  #endif
+
+  private static func readRepresentation(_ url: URL, type: UTType) async throws -> Data {
+    let provider = try #require(NSItemProvider(contentsOf: url))
+    return try await withCheckedThrowingContinuation { continuation in
+      _ = provider.loadFileRepresentation(for: type, openInPlace: false) { copy, _, error in
+        guard let copy else { return continuation.resume(throwing: error ?? CocoaError(.fileReadUnknown)) }
+        continuation.resume(with: Result { try Data(contentsOf: copy) })
+      }
+    }
+  }
+
   @Test func delayedReceiverReadsTheSamePDFAndASeparateImage() async throws {
     let bytes = try artifactSample("cover")
     let pdf = try await ArtifactPDFDocument.check(bytes)
@@ -189,9 +240,9 @@ import UniformTypeIdentifiers
     }
     // Only URLs survive the sender's scope. The receiver opens both after the callback returns.
     let (file, card, retained) = try await handoff()
-    let received = try Data(contentsOf: file)
+    let received = try await Self.readRepresentation(file, type: .pdf)
     #expect(received == bytes)
-    #expect(try Data(contentsOf: card) == image)
+    #expect(try await Self.readRepresentation(card, type: .png) == image)
     let reopened = try await ArtifactPDFDocument.check(received)
     #expect(reopened.pageCount == 3)
     #expect(reopened.previewPage == 2)
