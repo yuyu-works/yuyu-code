@@ -17,6 +17,8 @@ export interface ExpiryEvent {
   key: string
   keys?: string[]
   agentId?: AgentId
+  /** Opaque account fingerprint for a signed, single-account browser click. */
+  route?: string
 }
 
 /** One host's candidate, before a recipient filters and groups the items it has yet to hear. */
@@ -57,11 +59,9 @@ export function matchesExpiryAgent(
 ): boolean {
   const agents = statuses.filter(eligibleForExpiry)
   const agent = agents.find((candidate) => candidate.id === id)
-  if (!agent) return false
-  // Web Push carries only the event key and agent id.
-  if (group === undefined) return true
+  if (!agent || !isExpiryKey(group)) return false
   const key = planAccountKeys(agents).of(agent)
-  return key ? group === expiryKey('profile', key) : group === null
+  return key !== null && group === expiryKey('profile', key)
 }
 
 export function isExpiryKey(value: unknown): value is string {
@@ -70,6 +70,8 @@ export function isExpiryKey(value: unknown): value is string {
 
 export function validExpiryEvent(event: ExpiryEvent): boolean {
   if (!isExpiryKey(event.key) || !['soon', 'stopped'].includes(event.level)) return false
+  if (event.route !== undefined && (event.keys !== undefined || !isExpiryKey(event.route)))
+    return false
   return event.keys === undefined
     ? isAgentId(event.agentId)
     : event.agentId === undefined &&

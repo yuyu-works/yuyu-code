@@ -76,10 +76,11 @@ import { layerOpen, popupOpen } from './shortcuts'
 
 async function openSubscription(
   command: Extract<AppCommand, { kind: 'open-subscription' }>,
+  current: () => boolean,
 ): Promise<void> {
   const { hostId, agentId, group } = command
   const host = hostId ?? null
-  if (agentId) {
+  if (agentId && group) {
     // Settings falls back to this computer if a remote host disconnects. Never pass it a
     // stale agent id: another computer can have an unrelated profile with the same id.
     const online = () =>
@@ -88,12 +89,14 @@ async function openSubscription(
     if (!online()) return openComputerSettings(host)
     try {
       const agents = await hostAt(host, 'agents.list', undefined)
+      if (!current()) return
       if (!online()) return openComputerSettings(host)
       if (matchesExpiryAgent(agents, agentId, group)) {
         return openHostSettingsItem(host, 'agents', agentId)
       }
     } catch {
-      if (host !== null) return openComputerSettings(host)
+      if (!current()) return
+      if (host !== null && !online()) return openComputerSettings(host)
     }
   }
   setUsageHostFilter(hostId === undefined ? null : (hostId ?? THIS_COMPUTER))
@@ -254,7 +257,10 @@ export function useAppCommands(): void {
       },
     })
 
+    let subscriptionClick = 0
     const stopCommands = window.kettu.app.onCommand((command) => {
+      if (command.kind.startsWith('open-') && command.kind !== 'open-subscription')
+        subscriptionClick++
       recordAction(`command.${command.kind}`)
       switch (command.kind) {
         case 'open-project':
@@ -312,7 +318,13 @@ export function useAppCommands(): void {
         case 'open-subscription': {
           const open = () => {
             coordinator.cancel()
-            void openSubscription(command)
+            const click = ++subscriptionClick
+            const place = viewNavigationKey(useViewStore.getState())
+            void openSubscription(
+              command,
+              () =>
+                click === subscriptionClick && place === viewNavigationKey(useViewStore.getState()),
+            )
           }
           if (command.notice) {
             eventToast(
@@ -435,6 +447,7 @@ export function useAppCommands(): void {
     })
 
     return () => {
+      subscriptionClick++
       stopCommands()
       coordinator.dispose()
       detachWatchers()

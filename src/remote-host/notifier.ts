@@ -152,6 +152,7 @@ export type PushJob = {
   | (NotificationTemplates & {
       type: 'alert'
       event: PushEvent
+      expiryRoute?: string
       title: string
       body: string
       occurredAt?: number
@@ -902,6 +903,7 @@ export class Notifier {
       subject,
       type: 'alert',
       event: pushEvent({ ...attention, expiry }),
+      ...(agentId && !items[0]!.anonymous ? { expiryRoute: items[0]!.group } : {}),
       title,
       body,
       titleTemplate,

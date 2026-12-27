@@ -38,7 +38,7 @@ export interface PushWorkerScope {
 function commandOf(content: WebPushContent): AppCommand {
   switch (content.kind) {
     case 'subscription-expiry':
-      return { kind: 'open-subscription', agentId: content.agentId }
+      return { kind: 'open-subscription', agentId: content.agentId, group: content.route }
     case 'routine-paused':
       return { kind: 'open-routines' }
     // A request's card shows once the page is connected; Remote access lists the devices.

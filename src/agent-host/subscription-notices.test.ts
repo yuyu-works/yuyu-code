@@ -186,7 +186,7 @@ describe('subscription reminders on the host calendar', () => {
     expect(f.alerts()[1]).toMatchObject({ key: first.key, agentId: b.id })
     a.account = null
     expect(matchesExpiryAgent([a], command.agentId, command.group)).toBe(false)
-    expect(matchesExpiryAgent([a], a.id, null)).toBe(true)
+    expect(matchesExpiryAgent([a], a.id, null)).toBe(false)
     expect(matchesExpiryAgent([b], b.id, null)).toBe(false)
   })
 
@@ -238,3 +238,8 @@ it.each([true, false])(
     expect(f.messages).toHaveLength(2)
   },
 )
+
+it('does not follow an old Web Push without an account proof after sign-in changes', () => {
+  const changed = profile('codex', 'replacement')
+  expect(matchesExpiryAgent([changed], changed.id)).toBe(false)
+})
