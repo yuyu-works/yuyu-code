@@ -198,22 +198,8 @@ private data class ListEntry(val computer: Computer, val routine: Routine, val w
             return waiting?.since ?: run.startedAt?.let { (it + run.workingMs).toLong() }
         }
 
-    fun item() = RoutineListItem(
-        host = host.id,
-        id = routine.id,
-        name = routine.name,
-        state = when (routine.state) {
-            Routine.State.Off -> RoutineListItem.State.OFF
-            Routine.State.Done -> RoutineListItem.State.DONE
-            Routine.State.Paused -> RoutineListItem.State.PAUSED
-            else -> if (routine.enabled) RoutineListItem.State.ON else RoutineListItem.State.OFF
-        },
-        active = active?.status,
-        last = last?.status,
-        next = routine.nextRunAt?.toLong(),
-        since = since,
-        resumes = routine.pause?.resetsAt?.toLong(),
-        unseen = routine.unseen.ended + routine.unseen.failed,
+    fun item() = routine.toRoutineListItem(
+        host.id, since,
         asks = when {
             waiting?.quick != null -> listOf(RoutineListItem.Ask.QUICK)
             waiting != null && waiting.count > 0 -> listOf(RoutineListItem.Ask.LOOK)
@@ -225,6 +211,25 @@ private data class ListEntry(val computer: Computer, val routine: Routine, val w
         AppRoute.RoutineRun(RoutineRunRef(host.id, routine.id, it, routine.name, active?.time, routine.scope.level))
     } ?: AppRoute.RoutineDetail(host.id, routine.id)
 }
+
+internal fun Routine.toRoutineListItem(host: String, since: Long?, asks: List<RoutineListItem.Ask>) = RoutineListItem(
+    host = host,
+    id = id,
+    name = name,
+    state = when (state) {
+        Routine.State.Off -> RoutineListItem.State.OFF
+        Routine.State.Done -> RoutineListItem.State.DONE
+        Routine.State.Paused -> RoutineListItem.State.PAUSED
+        else -> if (enabled) RoutineListItem.State.ON else RoutineListItem.State.OFF
+    },
+    active = activeRun?.status?.takeIf { it.isActive },
+    last = lastRun?.status,
+    next = nextRunAt?.toLong(),
+    since = since,
+    resumes = pause?.resetsAt?.toLong(),
+    unseen = unseen.ended, // Failed and timed-out runs are already included.
+    asks = asks,
+)
 
 @Composable
 private fun rememberEntry(app: AppModel, computer: Computer, routine: Routine, requests: RequestStore.Snapshot): ListEntry {
