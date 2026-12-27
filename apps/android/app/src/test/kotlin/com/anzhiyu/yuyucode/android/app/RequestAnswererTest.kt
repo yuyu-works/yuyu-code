@@ -1153,7 +1153,7 @@ class RequestAnswererTest {
     }
 
     @Test
-    fun `notification quick answers only dismiss after acceptance and notify on in-flight conflicts`() = runBlocking {
+    fun `notification quick answers only dismiss after acceptance and notify on in-flight conflicts`(): Unit = runBlocking {
         val inFlight = CompletableDeferred<Unit>()
         val channel = FixtureChannel().handle("permissions.respond") {
             inFlight.await()
@@ -1220,7 +1220,7 @@ class RequestAnswererTest {
     }
 
     @Test
-    fun `notification acceptance runs before synchronous failure notice and handles Deny race after fetch`() = runBlocking {
+    fun `notification acceptance runs before synchronous failure notice and handles Deny race after fetch`(): Unit = runBlocking {
         // 1. Synchronous offline failure must run onAccepted BEFORE onNotSent so dismissal cannot clobber the error notice.
         val offlineChannel = FixtureChannel().fail("permissions.respond", "offline", "Computer offline")
         val offlineHost = HostModel(
