@@ -2,13 +2,8 @@ import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import type { WebContents } from 'electron'
 import { PAIRING_CONFIRM_TIMEOUT_MS } from '@shared/host-control'
-import {
-  foldedHost,
-  HOSTS_FILE,
-  hostDisplayName,
-  parseKnownHost,
-  type DeviceKeyPrompt,
-} from '@shared/remote/hosts'
+import { foldedHost, HOSTS_FILE, hostDisplayName, type DeviceKeyPrompt } from '@shared/remote/hosts'
+import { HOSTS_VERSION, parseHostsFile } from '../remote-host/hosts'
 import type { Caller, IpcDeps, IpcHandle } from './ipc'
 import { readJsonFile } from './json-file'
 import { isDecision, pairingPage } from './pairing-approvals'
@@ -19,20 +14,21 @@ import { DeviceKeyDecryptionError } from './remote-identity'
 // a second writable store or assuming a missing report means there are no hosts.
 async function affectedHosts(dir: string, account: string | null) {
   const read = await readJsonFile(join(dir, ...HOSTS_FILE))
-  const data =
-    read.kind === 'ok' ? (read.value as { version?: unknown; hosts?: unknown } | null) : null
+  const data = read.kind === 'ok' ? (read.value as Record<string, unknown> | null) : null
   const names: string[] = []
-  if (data?.version !== 1 || !Array.isArray(data.hosts)) return { names, incomplete: true }
+  if (data?.version !== HOSTS_VERSION) return { names, incomplete: true }
   let incomplete = false
-  for (const item of data.hosts) {
-    const host = parseKnownHost(item)
-    if (!host) incomplete = true
-    else if (
-      !host.removed &&
-      !foldedHost(host, account) &&
-      (!host.account || host.account === account)
-    )
-      names.push(hostDisplayName(host))
+  const parsed = await parseHostsFile(data, () => {
+    incomplete = true
+  }).catch(() => null)
+  if (!parsed || typeof parsed === 'string') return { names, incomplete: true }
+
+  // Match HostStore: the last valid row for an id determines its name and visibility.
+  const byId = new Map(parsed.hosts.map((host) => [host.id, host]))
+  for (const host of byId.values()) {
+    if (host.removed) continue
+    if (foldedHost(host, account)) incomplete = true
+    else names.push(hostDisplayName(host))
   }
   return { names, incomplete }
 }

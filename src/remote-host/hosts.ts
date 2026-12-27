@@ -29,7 +29,7 @@ interface HostsFile {
   revoking?: string[]
 }
 
-async function parseHostsFile(
+export async function parseHostsFile(
   data: Record<string, unknown>,
   damaged: (record: unknown) => void,
 ): Promise<HostsFile | string> {

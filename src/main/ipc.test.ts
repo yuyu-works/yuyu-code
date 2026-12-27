@@ -3,6 +3,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AccountApi, isDaemonRequestId } from '@shared/account-api'
+import { deviceId } from '@shared/remote/device'
+import { tempFolder } from '../agent-host/testing/temp'
 import { DeviceKeyDecryptionError } from './remote-identity'
 import { grantDaemon } from './account/daemon-grant'
 import { rememberRedemption, takeDaemonRetry, type DaemonRetry } from './daemon-retry'
@@ -1745,6 +1747,74 @@ describe('chooseProgramDialogOptions (#7495)', () => {
 })
 
 describe('outbound device key recovery', () => {
+  async function savedHost(n: number, name: string) {
+    const bytes = Buffer.alloc(32, n)
+    return {
+      id: await deviceId(bytes),
+      publicKey: bytes.toString('base64'),
+      name,
+      platform: 'linux',
+      version: '1',
+      deviceName: 'Test',
+      addresses: [],
+      addedAt: 1,
+      lastOnlineAt: null,
+    }
+  }
+
+  async function previewFor(hosts: unknown[]) {
+    const dir = await tempFolder('key-preview-')
+    await mkdir(join(dir, 'remote'))
+    await writeFile(join(dir, 'remote', 'hosts.json'), JSON.stringify({ version: 1, hosts }))
+    const page = new FakeContents()
+    watch(page)
+    windows.set(page, { webContents: page, isDestroyed: () => false, isFocused: () => true })
+    let account: string | null = null
+    registerIpcHandlers({
+      account: { signedIn: () => (account === null ? null : { id: account }) },
+      settings: { dataPath: dir },
+      remoteHost: { recoverDeviceKey: async () => new DeviceKeyDecryptionError('sealed') },
+    } as unknown as Parameters<typeof registerIpcHandlers>[0])
+    const retry = ipcHandlers.get('hosts:retry-device-key')!
+    return async (current: string | null) => {
+      account = current
+      return retry(eventFrom(page), true)
+    }
+  }
+
+  it('lists a previously signed-in host by its local name while signed out', async () => {
+    const preview = await previewFor([
+      { ...(await savedHost(1, 'Desktop')), displayName: 'Studio', account: 'alice' },
+    ])
+    expect(await preview(null)).toMatchObject({ names: ['Studio'], incomplete: false })
+  })
+
+  it('warns without naming folded hosts and refreshes the list after account switches', async () => {
+    const preview = await previewFor([
+      { ...(await savedHost(1, 'Office')), account: 'alice' },
+      { ...(await savedHost(2, 'Lab')), otherAccount: 'bob' },
+      { ...(await savedHost(3, 'Retired')), removed: true, account: 'bob' },
+    ])
+    expect(await preview('alice')).toMatchObject({ names: ['Office', 'Lab'], incomplete: false })
+    expect(await preview('carol')).toMatchObject({ names: ['Lab'], incomplete: true })
+    expect(await preview('bob')).toMatchObject({ names: [], incomplete: true })
+    expect(await preview(null)).toMatchObject({ names: ['Office', 'Lab'], incomplete: false })
+  })
+
+  it('keeps only visible names when saved rows are damaged or superseded', async () => {
+    const old = await savedHost(1, 'Former name')
+    const preview = await previewFor([
+      old,
+      { ...old, name: 'Private', account: 'bob' },
+      { ...(await savedHost(2, 'Gone')), removed: true },
+      { ...(await savedHost(3, 'Damaged')), id: '0'.repeat(32) },
+      { name: 'Partial' },
+      await savedHost(4, 'Shared'),
+    ])
+    expect(await preview('alice')).toMatchObject({ names: ['Shared'], incomplete: true })
+    expect(await preview(null)).toMatchObject({ names: ['Private', 'Shared'], incomplete: true })
+  })
+
   it('requires the current local window and consumes only its own approval once', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'key-confirm-'))
     try {
@@ -1789,25 +1859,14 @@ describe('outbound device key recovery', () => {
       expect(first.incomplete).toBe(true)
       await decide(first.approvalId, false)
       await decide(first.approvalId, true)
-      const host = {
-        id: 'a'.repeat(32),
-        publicKey: Buffer.alloc(32).toString('base64'),
-        name: 'Office',
-        platform: 'linux',
-        version: '1',
-        deviceName: 'Test',
-        addresses: [],
-        addedAt: 1,
-        lastOnlineAt: null,
-      }
       await writeFile(
         path,
         JSON.stringify({
           version: 1,
           hosts: [
-            { ...host, account: 'alice' },
-            { ...host, name: 'Private', account: 'bob' },
-            { ...host, name: 'Hidden', otherAccount: 'alice' },
+            { ...(await savedHost(1, 'Office')), account: 'alice' },
+            { ...(await savedHost(2, 'Private')), account: 'bob' },
+            { ...(await savedHost(3, 'Hidden')), otherAccount: 'alice' },
             {},
           ],
         }),
