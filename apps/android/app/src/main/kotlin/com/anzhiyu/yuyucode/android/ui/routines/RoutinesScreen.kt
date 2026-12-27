@@ -3724,19 +3724,19 @@ internal fun TimeOfDayPicker(
     }
 }
 
-private fun fullAccessDetail(isZh: Boolean) = tr(
+internal fun fullAccessDetail(isZh: Boolean) = tr(
     isZh,
     "Allow edits, commands and reads outside the project without asking where the Bot has Full access.",
     "在 Bot 获得完全访问授权的目标上，不再逐次询问即可编辑文件、运行命令和读取项目外的文件。",
 )
 
-private fun fullAccessWarning(isZh: Boolean) = tr(
+internal fun fullAccessWarning(isZh: Boolean) = tr(
     isZh,
     "Scheduled runs and Run now can use Full access. Requests that require your approval still wait for you.",
     "定时运行和「现在跑」均可使用完全访问。需要你本人确认的请求仍会等待你审批。",
 )
 
-private fun fullAccessConfirmMessage(isZh: Boolean) = tr(
+internal fun fullAccessConfirmMessage(isZh: Boolean) = tr(
     isZh,
     "Once turned on, this Bot’s scheduled runs and Run now can edit files, run commands, and read outside the project without asking where the Bot has Full access. Requests that require your approval still wait for you.",
     "打开后，在 Bot 获得完全访问授权的目标上，这个 Bot 的定时运行和「现在跑」不再询问即可编辑文件、运行命令和读取项目外的文件。需要你本人确认的请求仍会等待你审批。",
