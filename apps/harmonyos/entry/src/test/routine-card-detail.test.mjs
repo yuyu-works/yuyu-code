@@ -323,7 +323,7 @@ test('tap the waiting card to open its run, only the shared choices can answer',
 });
 
 test('an unreadable current request or replacement command invalidates both old choices', async t => {
-  for (const change of ['loading', 'failure', 'additional', 'replaced']) {
+  for (const change of ['failure', 'additional', 'replaced']) {
     const { page, pending, sent } = await waiting(t);
     const old = controls(page).find(c => c.label.includes('Allow once'));
     assert.ok(old);
@@ -583,4 +583,54 @@ test('a cold push waits for creation time before binding and restoring both draf
   cold.edit('name', cold.grantRevision);
   assert.equal(cold.name, 'Half written');
   assert.deepEqual(writes, []);
+});
+
+test('results retain the last question but wait and recheck before answering', async t => {
+  for (const outcome of ['same', 'changed', 'failed', 'left', 'locked', 'hidden']) {
+    const { page, store, pending, sent } = await waiting(t);
+    const results = mountedComponent(page, scope.YuyuRoutineResults);
+    const gate = Promise.withResolvers();
+    store.waitForPendingAsks = () => gate.promise;
+    store.refreshPendingAsks = () => { pending.loading = true; pending.readKey = 'next'; };
+    results.refresh();
+    assert.match(textOn(page), /Inspect the working tree/);
+    const button = controls(page).find(c => c.label.includes('Allow once'));
+    button.press();
+    button.press();
+    await tick();
+    assert.deepEqual(sent, []);
+    pending.loading = false;
+    pending.requests = [ask(outcome === 'changed' ? 'git diff' : 'git status')];
+    if (outcome === 'failed') pending.failure = '';
+    if (outcome === 'hidden') pending.requests[0].entry.permission.hasOtherContent = true;
+    if (outcome === 'left') results.aboutToDisappear();
+    if (outcome === 'locked') scope.securityLock.lockCount++;
+    gate.resolve();
+    await tick();
+    assert.equal(sent.length, outcome === 'same' ? 1 : 0, outcome);
+    if (outcome === 'failed') assert.doesNotMatch(textOn(page), /Allow once/);
+  }
+});
+
+test('history pagination and a successful reread leave an in-flight confirmation valid', async t => {
+  const { page, store, pending } = await waiting(t);
+  const results = mountedComponent(page, scope.YuyuRoutineResults);
+  const gate = Promise.withResolvers();
+  let valid;
+  store.resolveBatchPermission = async (_, __, ___, check) => {
+    valid = check;
+    await gate.promise;
+    return { status: 'already_answered' };
+  };
+  controls(page).find(c => c.label.includes('Allow once')).press();
+  await results.read(1);
+  assert.ok(valid());
+  store.refreshPendingAsks = () => { store.pendingAsksBySession = { 'h1/s': { ...pending, readKey: 'new' } }; };
+  results.refresh();
+  await tick();
+  assert.ok(valid());
+  results.aboutToDisappear();
+  assert.equal(valid(), false);
+  gate.resolve();
+  await tick();
 });

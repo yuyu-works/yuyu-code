@@ -12,6 +12,7 @@ import { routineRevision } from './YuyuRoutineActions';
 import { TurnDots } from '../../components/TurnDots';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import { DEMO_LINUX_HOST_ID, DEMO_MAC_HOST_ID } from '../../state/DemoHostResponder';
+import { securityLock } from '../../state/SecurityLockStore';
 import type { AppStore } from '../../state/AppStore';
 import { buildRoutineRunsParams, parseRoutineRunPage } from '../../state/RoutineProtocol';
 import type { ThemePalette } from '../../theme/Palette';
@@ -103,6 +104,7 @@ export struct YuyuRoutineResults {
   private history: RoutineRun[] = [];
   private blue: string[] = [];
   private visit: number = 0;
+  private historyRead: number = 0;
 
   aboutToAppear(): void {
     this.history = this.store.routineRunsFor(this.rt.hostId, this.rt.id).slice();
@@ -112,6 +114,7 @@ export struct YuyuRoutineResults {
 
   aboutToDisappear(): void {
     this.visit++;
+    this.historyRead++;
   }
 
   private online(): boolean {
@@ -133,6 +136,7 @@ export struct YuyuRoutineResults {
       const sid = runSession(this.rt.hostId, active);
       this.stale = this.store.pendingAsksBySession[sid];
       this.store.refreshPendingAsks([sid], true);
+      if (this.store.pendingAsksBySession[sid]?.loading) this.stale = undefined;
     }
     this.displayRuns();
     void this.read();
@@ -157,13 +161,13 @@ export struct YuyuRoutineResults {
   }
 
   private async read(before?: number): Promise<void> {
-    const ticket = ++this.visit;
+    const ticket = ++this.historyRead;
     this.loading = false;
     if (!this.online()) return;
     const host = this.rt.hostId;
     const id = this.rt.id;
     const generation = this.store.hostConnectionGeneration(host);
-    const current = (): boolean => ticket === this.visit && this.online() &&
+    const current = (): boolean => ticket === this.historyRead && this.online() &&
       this.store.hostConnectionGeneration(host) === generation && this.rt.id === id && this.rt.hostId === host;
     this.loading = true;
     this.error = '';
@@ -194,7 +198,7 @@ export struct YuyuRoutineResults {
     } catch (e) {
       if (current()) this.error = (e as Error).message || resultWords(this.lang).incomplete;
     } finally {
-      if (ticket === this.visit) this.loading = false;
+      if (ticket === this.historyRead) this.loading = false;
     }
   }
 
@@ -267,7 +271,7 @@ export struct YuyuRoutineResults {
       (art.sessionId === full || art.sessionId === full.substring(this.rt.hostId.length + 1)));
   }
 
-  private ask(run: RoutineRun): RunAsk {
+  private ask(run: RoutineRun, showPrevious: boolean = true): RunAsk {
     const host = this.rt.hostId;
     const sid = runSession(host, run);
     const active = this.store.routineFor(host, this.rt.id);
@@ -279,7 +283,7 @@ export struct YuyuRoutineResults {
     };
     if (!this.online() || !sid || !active || active.activeRun?.id !== run.id || active.activeRun.status !== 'waiting' ||
       runSession(host, active.activeRun) !== sid || !pending || pending === this.stale ||
-      pending.loading || pending.failure !== undefined || pending.answeredHere) return view;
+      (!showPrevious && pending.loading) || pending.failure !== undefined || pending.answeredHere) return view;
     const items = this.store.globalNeedItems().filter(item => item.hostId === host && item.sessionId === sid);
     const request = items[0]?.request;
     if (!request) return view;
@@ -309,7 +313,7 @@ export struct YuyuRoutineResults {
       }
     }
     const online = (id: string): () => boolean => (): boolean => this.store.isHostConnected(id);
-    const quickTarget = routineQuickTarget(items, pending);
+    const quickTarget = routineQuickTarget(items, pending, showPrevious);
     if (quickTarget) view.target = quickTarget;
     view.quick = !!quickTarget && count === 1 &&
       !this.store.workflowSuggestionsFor(sid).some(isWorkflowSuggestionWaiting) &&
@@ -317,7 +321,7 @@ export struct YuyuRoutineResults {
       choosePermissions(this.store, items, true, this.lang, online).length === 1 &&
       choosePermissions(this.store, items, false, this.lang, online).length === 1;
     view.stamp = JSON.stringify([routineRevision(active), this.store.hostConnectionGeneration(host), run.id, sid,
-      pending.readKey, pending.resolutionScope, items.map(batchIdentity), view.quick, view.heading, view.target, view.why, view.dangerous]);
+      pending.resolutionScope, items.map(batchIdentity), view.quick, view.heading, view.target, view.why, view.dangerous]);
     return view;
   }
 
@@ -325,18 +329,22 @@ export struct YuyuRoutineResults {
     if (!shown.quick || this.answering) return;
     const ticket = this.visit;
     const active = (): boolean => ticket === this.visit;
-    const guard = (id: string): () => boolean => (): boolean => active() && id === this.rt.hostId &&
-      this.ask(run).stamp === shown.stamp;
-    const choices = choosePermissions(this.store, shown.items, allow, this.lang, guard);
-    if (choices.length !== 1) {
-      this.store.showToast(needWords(this.lang).skipped, '', undefined, 'alert');
-      return;
-    }
+    const locks = securityLock.lockCount;
+    const guard = (id: string): () => boolean => (): boolean => active() && locks === securityLock.lockCount &&
+      id === this.rt.hostId && this.ask(run, false).stamp === shown.stamp;
     this.answering = true;
     try {
+      const sid = runSession(this.rt.hostId, run);
+      if (this.store.pendingAsksBySession[sid]?.loading) await this.store.waitForPendingAsks(sid);
+      if (!active()) return;
+      const choices = choosePermissions(this.store, shown.items, allow, this.lang, guard);
+      if (choices.length !== 1) {
+        this.store.showToast(needWords(this.lang).skipped, '', undefined, 'alert');
+        return;
+      }
       await answerChoices(this.store, choices, allow, this.lang, active);
     } finally {
-      this.answering = false;
+      if (active()) this.answering = false;
     }
   }
 
