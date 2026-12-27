@@ -257,15 +257,16 @@ struct RoutineCardPage: View {
     guard !Task.isCancelled, let target = routine else { return }
     let readList = store.lists[host.id]?.error == nil
     do {
-      let complete = try await store.readRuns(host, routineId, unseen: target.unseen) { runs in
+      let result = try await store.readRuns(host, routineId, unseen: target.unseen) { runs in
         remember(target, runs: runs)
       }
       guard !Task.isCancelled, live, let current = routine else { return }
-      if current.unseen != target.unseen {
+      // The list can publish first in split view without changing the unread count.
+      if result == .superseded || current.unseen != target.unseen {
         refresh += 1
         return
       }
-      if readList, complete, current.unseen.ended > 0 || current.unseen.failed > 0 {
+      if readList, result == .complete, current.unseen.ended > 0 || current.unseen.failed > 0 {
         try await host.client.markSeen(routineId)
       }
     } catch {

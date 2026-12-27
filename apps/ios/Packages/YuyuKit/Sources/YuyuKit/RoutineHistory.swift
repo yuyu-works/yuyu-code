@@ -162,13 +162,16 @@ public struct RoutineHistory: Sendable {
     return RunPage(runs: fresh.runs + earlier, older: cached.older)
   }
 
+  public enum ReadResult: Equatable, Sendable {
+    case complete, incomplete, superseded
+  }
+
   /// Only pages read during this pass can authorize the host's all-or-nothing mark.
   /// Publish each page immediately, including when the following read fails.
-  /// A rejected page ends this read without authorizing a mark.
   public static func readUnseen(
     isolation: isolated (any Actor)? = #isolation,
     _ unseen: Routine.Unseen, read: (Double?) async throws -> RunPage, publish: (RunPage) -> Bool
-  ) async throws -> Bool {
+  ) async throws -> ReadResult {
     var before: Double?
     var ids = Set<String>()
     var runs: [RoutineRun] = []
@@ -178,9 +181,9 @@ public struct RoutineHistory: Sendable {
       try Task.checkCancellation()
       let added = page.runs.filter { ids.insert($0.id).inserted }
       runs.append(contentsOf: added)
-      guard publish(RunPage(runs: runs, older: page.older)) else { return false }
-      if !hasMoreUnseen(runs, unseen: unseen) { return true }
-      guard let cursor = page.older, !added.isEmpty, before.map({ cursor < $0 }) ?? true else { return false }
+      guard publish(RunPage(runs: runs, older: page.older)) else { return .superseded }
+      if !hasMoreUnseen(runs, unseen: unseen) { return .complete }
+      guard let cursor = page.older, !added.isEmpty, before.map({ cursor < $0 }) ?? true else { return .incomplete }
       before = cursor
     } while true
   }

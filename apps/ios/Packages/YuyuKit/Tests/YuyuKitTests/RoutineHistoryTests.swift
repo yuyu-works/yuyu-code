@@ -89,7 +89,7 @@ import YuyuKit
     let first = (1...50).map { run(String($0), .succeeded, Double(100 - $0)) }
     let last = run("last", .failed, 1)
     var shown: [RoutineRun] = []
-    let complete = try? await RoutineHistory.readUnseen(.init(failed: 1, ended: 51)) { cursor in
+    let result = try? await RoutineHistory.readUnseen(.init(failed: 1, ended: 51)) { cursor in
       if cursor == nil && successfulPages > 0 { return RunPage(runs: first, older: 50) }
       if cursor == 50 && successfulPages > 1 { return RunPage(runs: [last], older: nil) }
       throw Offline()
@@ -97,7 +97,7 @@ import YuyuKit
       shown = $0.runs
       return true
     }
-    #expect((complete == true) == (successfulPages == 2))
+    #expect((result == .complete) == (successfulPages == 2))
     #expect(shown.count == [0, 50, 51][successfulPages])
   }
 
@@ -109,7 +109,7 @@ import YuyuKit
     var shown = RunPage(runs: [run("first", .running, 5), older, oldest], older: 2)
     var cursors: [Double?] = []
     var read: [RoutineRun] = []
-    let complete = try? await RoutineHistory.readUnseen(.init(failed: 1, ended: 2)) { cursor in
+    let result = try? await RoutineHistory.readUnseen(.init(failed: 1, ended: 2)) { cursor in
       cursors.append(cursor)
       if cursor != nil { throw Offline() }
       return RunPage(runs: [first], older: 5)
@@ -118,7 +118,7 @@ import YuyuKit
       shown = RoutineHistory.pageForDisplay(page, keeping: shown, newestReadID: first.id)
       return true
     }
-    #expect(complete == nil)
+    #expect(result == nil)
     #expect(cursors == [nil, 5])
     #expect(read == [first])
     #expect(shown.runs == [first, older, oldest])
@@ -131,7 +131,7 @@ import YuyuKit
     let waiting = run("121", .waiting, 121)
     var events: [String: RoutineRun] = [:]
     var shown: [RunPage] = []
-    let complete = try await RoutineHistory.readUnseen(.init(failed: 0, ended: 51)) { cursor in
+    let result = try await RoutineHistory.readUnseen(.init(failed: 0, ended: 51)) { cursor in
       if cursor == nil { return RunPage(runs: first, older: 71) }
       events[waiting.id] = waiting
       return RunPage(runs: [last], older: nil)
@@ -139,7 +139,7 @@ import YuyuKit
       shown.append(RoutineHistory.pageForDisplay(page, keeping: nil, newestReadID: nil, events: events))
       return true
     }
-    #expect(complete)
+    #expect(result == .complete)
     #expect(shown.first?.runs == first)
     #expect(shown.last?.runs == [waiting] + first + [last])
   }
@@ -168,14 +168,14 @@ import YuyuKit
     let first = run("120", .succeeded, 120)
     let newer = run("121", .failed, 121)
     var shown: [RoutineRun] = []
-    let complete = try await RoutineHistory.readUnseen(.init(failed: 1, ended: 2)) { _ in
+    let result = try await RoutineHistory.readUnseen(.init(failed: 1, ended: 2)) { _ in
       RunPage(runs: [first], older: nil)
     } publish: { page in
       shown = RoutineHistory.pageForDisplay(page, keeping: nil, newestReadID: nil, events: [newer.id: newer]).runs
       return true
     }
     #expect(shown == [newer, first])
-    #expect(!complete)
+    #expect(result == .incomplete)
   }
 
   @Test func refreshedPagesReplaceDuplicatesAndAdvancePastTheCachedTail() {
@@ -238,13 +238,13 @@ import YuyuKit
       runs: [newest, run("superseded", .failed, 25), run("20", .running, 20), tail],
       older: allLoaded ? nil : 19)
     var shown: [RunPage] = []
-    let complete = try await RoutineHistory.readUnseen(.init(failed: 1, ended: 4)) { cursor in
+    let result = try await RoutineHistory.readUnseen(.init(failed: 1, ended: 4)) { cursor in
       cursor == nil ? first : next
     } publish: { page in
       shown.append(RoutineHistory.pageForDisplay(page, keeping: cached, newestReadID: boundary.id))
       return true
     }
-    #expect(complete)
+    #expect(result == .complete)
     let joined = RunPage(runs: first.runs + next.runs + [tail], older: cached.older)
     #expect(shown == [first, joined])
   }
@@ -335,7 +335,7 @@ import YuyuKit
       shown = reads.publish(new, for: b)
       reads.end(b)
     }
-    let complete = try await RoutineHistory.readUnseen(.init(failed: 0, ended: 50)) { _ in
+    let result = try await RoutineHistory.readUnseen(.init(failed: 0, ended: 50)) { _ in
       old
     } publish: { page in
       guard let accepted = reads.publish(page, for: a) else { return false }
@@ -344,7 +344,7 @@ import YuyuKit
       return true
     }
     reads.end(a)
-    #expect(complete == !newerFirst)
+    #expect(result == (newerFirst ? .superseded : .complete))
     #expect(remembered == (newerFirst ? [] : old.runs))
     if !newerFirst {
       #expect(shown == old)
@@ -358,14 +358,15 @@ import YuyuKit
     #expect(joined == page(52...102, older: 52))
   }
 
-  @Test func supersededSecondPageCannotAuthorizeAMark() async throws {
+  @Test func supersededSecondPageNeedsAFreshReadEvenWithTheSameUnseenCount() async throws {
     var reads = RoutineHistory.Reads()
     let a = reads.begin(keeping: nil)
     let first = page(51...100, older: 51)
     let new = page(52...101, older: 52)
     var shown: RunPage?
     var remembered: [RunPage] = []
-    let complete = try await RoutineHistory.readUnseen(.init(failed: 0, ended: 100)) { cursor in
+    let unseen = Routine.Unseen(failed: 0, ended: 100)
+    let result = try await RoutineHistory.readUnseen(unseen) { cursor in
       if cursor == nil { return first }
       let b = reads.begin(keeping: shown)
       shown = reads.publish(new, for: b)
@@ -377,9 +378,21 @@ import YuyuKit
       remembered.append(page)
       return true
     }
-    #expect(!complete)
+    reads.end(a)
+    #expect(result == .superseded)
     #expect(remembered == [first])
     #expect(shown == page(51...101, older: 51))
+
+    let retry = reads.begin(keeping: shown)
+    let retried = try await RoutineHistory.readUnseen(unseen) { cursor in
+      cursor == nil ? new : page(2...51, older: 2)
+    } publish: { page in
+      guard let accepted = reads.publish(page, for: retry) else { return false }
+      shown = accepted
+      return true
+    }
+    #expect(retried == .complete)
+    #expect(shown == page(2...101, older: 2))
   }
 
   @Test(arguments: [true, false])
@@ -399,30 +412,30 @@ import YuyuKit
     #expect(!reads.isSuperseded(a))
     let first = page(51...100, older: 51)
     var shown: RunPage?
-    let complete = try await RoutineHistory.readUnseen(.init(failed: 0, ended: 50)) { _ in
+    let result = try await RoutineHistory.readUnseen(.init(failed: 0, ended: 50)) { _ in
       first
     } publish: { page in
       shown = reads.publish(page, for: a)
       return shown != nil
     }
-    #expect(complete)
+    #expect(result == .complete)
     #expect(shown == first)
   }
 
   @Test func missingOrRepeatedUnseenIDsDoNotAuthorizeAMark() async throws {
     let first = run("first", .failed, 1)
-    let complete = try await RoutineHistory.readUnseen(.init(failed: 2, ended: 2)) { cursor in
+    let result = try await RoutineHistory.readUnseen(.init(failed: 2, ended: 2)) { cursor in
       RunPage(runs: [first], older: 1)
     } publish: { _ in
       true
     }
-    #expect(!complete)
+    #expect(result == .incomplete)
     let missing = try await RoutineHistory.readUnseen(.init(failed: 2, ended: 2)) { _ in
       RunPage(runs: [first], older: nil)
     } publish: { _ in
       true
     }
-    #expect(!missing)
+    #expect(missing == .incomplete)
   }
 
   @Test func skipsNeitherBreakNorExtendAFailureStreak() {

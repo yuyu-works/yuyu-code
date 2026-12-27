@@ -380,7 +380,7 @@ final class RoutinesStore {
 
   func readRuns(
     _ host: HostModel, _ routineId: String, unseen: Routine.Unseen, remember: ([RoutineRun]) -> Void
-  ) async throws -> Bool {
+  ) async throws -> RoutineHistory.ReadResult {
     let key = "\(host.id)/\(routineId)"
     let read = runReads[key, default: .init()].begin(keeping: runs[key])
     defer { runReads[key]?.end(read) }
@@ -394,7 +394,7 @@ final class RoutinesStore {
         return true
       }
     } catch {
-      if runReads[key]?.isSuperseded(read) == true { return false }
+      if runReads[key]?.isSuperseded(read) == true { return .superseded }
       throw error
     }
   }
