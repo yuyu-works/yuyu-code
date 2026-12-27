@@ -9,7 +9,7 @@ import { all, controls, open, load, textOn } from '../../../yuyu_kit/src/test/et
 const scope = {
   ...kit, ...model, ...cards, ...zone, ...load('theme/RoutineStrings.ets', kit),
   i18n: { getTimeZone: name => ({ getOffset: () => name === 'Asia/Tokyo' ? 32400000 : 0 }) },
-  scaledFont: n => n, routineLargeText: () => false, MONO_FONT_FAMILY: 'mono',
+  scaledFont: n => n, routineLargeText: index => index >= 5, MONO_FONT_FAMILY: 'mono',
 };
 const { YuyuRoutineTimeSheet } = load('yuyu/parity/YuyuRoutineTimeSheet.ets', scope);
 
@@ -72,4 +72,27 @@ test('a zone change updates the preview without resetting draft fields or an exi
   textOn(sheet);
   assert.equal(sheet.time, '18:25');
   assert.deepEqual(sheet.days, [4]);
+});
+
+test('times stack at 320vp, large text or when the longest label cannot fit with 8vp either side', t => {
+  let width = 82;
+  const sheet = open(YuyuRoutineTimeSheet, {
+    initial: { kind: 'every', minutes: 30, from: 0 }, hostZone: 'UTC', palette: {},
+    getUIContext: () => ({ px2vp: n => n, getMeasureUtils: () => ({ measureTextSize: () => ({ width }) }) }),
+  });
+  t.after(() => sheet.aboutToDisappear());
+  const resize = all(sheet, 'Column').find(c => c.onSizeChange).onSizeChange[0];
+  resize({}, { width: 320 - 24 });
+  assert.ok(sheet.stackPreview());
+  resize({}, { width: 440 - 24 });
+  assert.equal(sheet.stackPreview(), false);
+  assert.equal(all(sheet, 'Column').filter(c => c.layoutWeight?.[0] === 1).length, 3);
+  width = 120;
+  assert.ok(sheet.stackPreview());
+  width = 82;
+  sheet.sizeIndex = 5;
+  assert.ok(sheet.stackPreview());
+  const cells = all(sheet, 'Text').filter(text => text.constraintSize?.[0].minHeight === 44);
+  assert.equal(cells.length, 3);
+  assert.ok(cells.every(c => c.width[0] === '100%' && c.padding[0].left === 8 && c.padding[0].right === 8));
 });

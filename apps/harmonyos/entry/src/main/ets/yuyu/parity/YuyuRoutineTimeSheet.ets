@@ -98,6 +98,7 @@ export struct YuyuRoutineTimeSheet {
   @State private cron: string = '0 9 * * 1-5';
   @State private problem: string = '';
   @State private preview: string[] = [];
+  @State private previewWidth: number = 0;
   @State private dayWarning: string = '';
   private explicit: string = '';
   private pickedStart: number | undefined = undefined;
@@ -276,6 +277,28 @@ export struct YuyuRoutineTimeSheet {
     }
   }
 
+  private stackPreview(): boolean {
+    if (routineLargeText(this.sizeIndex)) return true;
+    if (this.preview.length < 2 || this.previewWidth <= 0) return false;
+    const cell = (this.previewWidth - 6 * (this.preview.length - 1)) / this.preview.length;
+    if (cell < 100) return true;
+    const ui = this.getUIContext();
+    for (const value of this.preview) {
+      const size = ui.getMeasureUtils().measureTextSize({
+        textContent: value, fontSize: String(this.font(14)) + 'fp', maxLines: 1,
+      });
+      if (Math.ceil(ui.px2vp(Number(size.width))) + 16 > cell) return true;
+    }
+    return false;
+  }
+
+  @Builder
+  private PreviewTime(value: string) {
+    Text(value).fontSize(this.font(14)).fontColor(this.palette.ink).textAlign(TextAlign.Center)
+      .width('100%').constraintSize({ minHeight: 44 }).padding({ left: 8, right: 8, top: 6, bottom: 6 })
+      .backgroundColor(this.palette.card).borderRadius(14);
+  }
+
   @Builder
   private Every() {
     Row({ space: 8 }) {
@@ -329,12 +352,21 @@ export struct YuyuRoutineTimeSheet {
           if (this.preview.length) {
             Text(this.mode === 'once' ? routineCopy(this.lang).schedRunsOnce : routineCopy(this.lang).schedNextThreeRuns)
               .fontSize(this.font(15)).fontColor(this.palette.ink2).fontWeight(600).width('100%').padding({ left: 8, top: 8 });
-            Flex({ direction: routineLargeText(this.sizeIndex) ? FlexDirection.Column : FlexDirection.Row }) {
-              ForEach(this.preview, (value: string) => {
-                Text(value).fontSize(this.font(14)).fontColor(this.palette.ink).textAlign(TextAlign.Center)
-                  .flexGrow(1).constraintSize({ minHeight: 44 }).margin(3).backgroundColor(this.palette.card).borderRadius(14);
-              }, (value: string): string => value);
-            }.width('100%');
+            Column({ space: 6 }) {
+              if (this.stackPreview()) {
+                ForEach(this.preview, (value: string) => {
+                  this.PreviewTime(value);
+                }, (value: string): string => value);
+              } else {
+                Row({ space: 6 }) {
+                  ForEach(this.preview, (value: string) => {
+                    Column() {
+                      this.PreviewTime(value);
+                    }.layoutWeight(1);
+                  }, (value: string): string => value);
+                }.width('100%');
+              }
+            }.width('100%').onSizeChange((_, size): void => { this.previewWidth = size.width ?? 0; });
           }
           Text(this.zoneNote()).fontColor(this.palette.ink3).fontSize(this.font(13)).padding({ top: 8, bottom: 32 });
         }.width('100%');
