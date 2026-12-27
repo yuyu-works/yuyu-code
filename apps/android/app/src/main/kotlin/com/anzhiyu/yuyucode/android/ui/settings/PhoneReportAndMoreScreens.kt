@@ -1098,7 +1098,7 @@ fun PhoneReportScreen(
     val ui by app.state.collectAsState()
     val account = app.account
     val accountStatus by account.status.collectAsState()
-    val reportSession by account.sessions.collectAsState()
+    val reportOwner = account.reportOwners.collectAsState().value
     val colors = Palette.colors
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -1146,10 +1146,10 @@ fun PhoneReportScreen(
     var submittedHostReportId by remember { mutableStateOf<String?>(null) }
 
     val canSubmit = signedIn && ui.instancePolicy.allowProblemReportUpload
-    var assistantAvailable by remember(reportSession, canSubmit, includeCrash) { mutableStateOf(false) }
-    var assistantConsent by remember(reportSession, canSubmit, includeCrash) { mutableStateOf(false) }
-    LaunchedEffect(reportSession, canSubmit, includeCrash) {
-        if (canSubmit) assistantAvailable = account.supportsReportAssistant(reportSession)
+    var assistantAvailable by remember(reportOwner, canSubmit, includeCrash) { mutableStateOf(false) }
+    var assistantConsent by remember(reportOwner, canSubmit, includeCrash) { mutableStateOf(false) }
+    LaunchedEffect(reportOwner, canSubmit, includeCrash) {
+        if (canSubmit) assistantAvailable = account.supportsReportAssistant(reportOwner)
     }
 
     val screenshotPicker = rememberReportScreenshotPicker(
@@ -1313,7 +1313,6 @@ fun PhoneReportScreen(
         sending = true
         errorMessage = null
         submittedHostReportId = null
-        val owner = reportSession
         val allowAssistant = canSubmit && assistantAvailable && assistantConsent
         val hostVersions = hostPairs.mapNotNull { it.second.version }
         val hostTarget = if (useHost) chosenOnlineHost else null
@@ -1352,7 +1351,7 @@ fun PhoneReportScreen(
                         description = fullDesc,
                         version = app.clientInfo.version,
                         platform = app.clientInfo.platform,
-                        owner = owner,
+                        owner = reportOwner,
                         assistantConsent = allowAssistant,
                     )
                     submittedReportId = phoneId

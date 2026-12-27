@@ -285,6 +285,11 @@ class YuyuAccount(
     private val activeSession = MutableStateFlow(Session(0L))
     val sessions = activeSession.asStateFlow()
 
+    // A profile refresh can replace the account without a new sign-in.
+    class ReportOwner internal constructor(internal val session: Session)
+    private val activeReportOwner = MutableStateFlow(ReportOwner(sessions.value))
+    val reportOwners = activeReportOwner.asStateFlow()
+
     private val generation get() = activeSession.value.generation
 
     private fun advanceSession(signingOut: Boolean = false) {
@@ -1100,11 +1105,13 @@ class YuyuAccount(
         }
     }
 
-    suspend fun supportsReportAssistant(owner: Session): Boolean {
-        if (!isOfficial || !service.canAskReportAssistant || owner !== sessions.value) return false
+    private fun ReportOwner.isCurrent(): Boolean = session.isCurrent && this === reportOwners.value
+
+    suspend fun supportsReportAssistant(owner: ReportOwner): Boolean {
+        if (!isOfficial || !service.canAskReportAssistant || !owner.isCurrent()) return false
         return try {
             authorized { token ->
-                owner === sessions.value && service.supportsReportAssistant(token) && owner.isCurrent
+                owner.isCurrent() && service.supportsReportAssistant(token) && owner.isCurrent()
             }
         } catch (e: CancellationException) {
             throw e
@@ -1119,10 +1126,10 @@ class YuyuAccount(
         description: String,
         version: String,
         platform: String,
-        owner: Session = sessions.value,
+        owner: ReportOwner = reportOwners.value,
         assistantConsent: Boolean = false,
     ): String = authorized { token ->
-        if (owner !== sessions.value || !owner.isCurrent) throw AccountNotSignedInException()
+        if (!owner.isCurrent()) throw AccountNotSignedInException()
         service.submitReport(
             token, bundle, description, version, platform, language = language(),
             assistantConsent = assistantConsent && isOfficial,
@@ -1522,6 +1529,11 @@ class YuyuAccount(
     }
 
     private fun setStatusLocked(next: AccountStatus): AccountStatus {
+        if (activeReportOwner.value.session !== sessions.value ||
+            _status.value.accountOrNull?.profile?.id != next.accountOrNull?.profile?.id
+        ) {
+            activeReportOwner.value = ReportOwner(sessions.value)
+        }
         if (_status.value != next) {
             _status.value = next
         }

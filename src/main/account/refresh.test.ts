@@ -277,6 +277,54 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     expect(forms).toHaveLength(4)
   })
 
+  it('drops both a selected report offer and a late probe when the profile changes', async () => {
+    const forms: FormData[] = []
+    let profileId = 'acct-2'
+    let probes = 0
+    const fetch: AccountFetch = async (url, init) => {
+      switch (new URL(url).pathname) {
+        case '/api/oauth/token':
+          return json({ access_token: 'access', refresh_token: 'next', expires_in: 3600 })
+        case '/api/v1/reports/capabilities':
+          if (++probes === 2) {
+            // Ordinary submission and a profile refresh both finish before the probe returns.
+            await account.submitReport(upload)
+            await account.check()
+          }
+          return json({ assistantConsent: 'v1' })
+        case '/api/v1/me':
+          return json({
+            account: { id: profileId, email: 'other@example.com', name: null, avatarUrl: null },
+            subscription: { status: 'active' },
+          })
+        case '/api/v1/reports':
+          forms.push(init.body as FormData)
+          return json({ id: 'KR-7F3K2Q' })
+        default:
+          throw new Error('Unexpected request')
+      }
+    }
+    const account = await loadAccount(fetch, { api: new AccountApi(ACCOUNT_URL, fetch, () => now) })
+    const selected = await account.reportAssistantOffer('acct-1')
+    expect(selected).toBeTruthy()
+    const late = await account.reportAssistantOffer('acct-1')
+    expect(account.status()).toMatchObject({ account: { id: 'acct-2' } })
+    const result = await account.submitReport(upload, selected)
+    expect(forms.map((form) => form.get('assistantConsent'))).toEqual([null])
+    expect(result).toEqual({ ok: false, reason: 'signed_out' })
+    expect(late).toBeNull()
+    const fresh = await account.reportAssistantOffer('acct-2')
+    expect(fresh).toBeTruthy()
+    expect(fresh).not.toBe(selected)
+    profileId = 'acct-1'
+    await account.check()
+    expect(account.status()).toMatchObject({ account: { id: 'acct-1' } })
+    const back = await account.submitReport(upload, selected)
+    expect(back).toEqual({ ok: false, reason: 'signed_out' })
+    expect((await account.submitReport(upload)).ok).toBe(true)
+    expect(forms.map((form) => form.get('assistantConsent'))).toEqual([null, null])
+  })
+
   it('hides report assistance on older, unavailable and non-official services', async () => {
     const fetch = vi.fn<AccountFetch>()
     const api = new AccountApi(ACCOUNT_URL, fetch)

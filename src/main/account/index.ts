@@ -1226,6 +1226,8 @@ export class Account {
       }
       return
     }
+    // A profile refresh can change the owner without replacing the stored sign-in.
+    if (profile.id !== me.account.id) this.reportOffer = null
     if (profile.id !== me.account.id || profile.avatarUrl !== me.account.avatarUrl) {
       this.clearAvatar()
     }
@@ -1295,7 +1297,7 @@ export class Account {
   }
 
   // The offer identifies the sign-in that saw support. Only the form knows whether it was selected.
-  private reportOffer: { generation: number; id: string } | null = null
+  private reportOffer: { generation: number; id: string | null } | null = null
 
   async reportAssistantOffer(accountId: string): Promise<string | null> {
     if (
@@ -1305,16 +1307,19 @@ export class Account {
       !this.options.cloud()
     )
       return null
-    const generation = this.generation
+    if (this.reportOffer?.generation !== this.generation) {
+      this.reportOffer = { generation: this.generation, id: null }
+    }
+    const owner = this.reportOffer
+    const current = () =>
+      owner === this.reportOffer && owner.generation === this.generation && this.options.cloud()
     try {
       const token = await this.accessToken(null)
-      if (generation !== this.generation || !this.options.cloud()) return null
+      if (!current()) return null
       const supported = await this.options.api.supportsReportAssistant(token)
-      if (!supported || generation !== this.generation || !this.options.cloud()) return null
-      if (this.reportOffer?.generation !== generation) {
-        this.reportOffer = { generation, id: newState() }
-      }
-      return this.reportOffer.id
+      if (!supported || !current()) return null
+      owner.id ??= newState()
+      return owner.id
     } catch {
       return null
     }
@@ -1328,7 +1333,7 @@ export class Account {
     if (!this.stored || !this.options.cloud()) return { ok: false, reason: 'signed_out' }
     const generation = this.generation
     const submit = (token: string): Promise<string> => {
-      if (generation !== this.generation) throw new SignedOut()
+      if (generation !== this.generation || !this.options.cloud()) throw new SignedOut()
       if (
         offer !== null &&
         (this.reportOffer?.id !== offer || this.reportOffer.generation !== generation)

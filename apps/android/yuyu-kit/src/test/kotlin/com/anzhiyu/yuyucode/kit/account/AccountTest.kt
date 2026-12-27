@@ -65,6 +65,7 @@ class AccountTest {
         val reportTimeouts = mutableListOf<Long?>()
         val reportAcceptLanguages = mutableListOf<String?>()
         var onReportResponse: (suspend () -> Unit)? = null
+        var onCapabilityResponse: (suspend () -> Unit)? = null
         var rejectReportsWithUnauthorized: Boolean = false
         var useInvalidTokenForReports = false
         var ownClientName: String = "Pixel 9"
@@ -98,6 +99,7 @@ class AccountTest {
                         if (dropNet) throw java.io.IOException("simulated offline")
                     }
                     val response = handle(req)
+                    if (path == "/api/v1/reports/capabilities") onCapabilityResponse?.invoke()
                     if (path == "/api/v1/reports") onReportResponse?.invoke()
                     response
                 },
@@ -755,7 +757,7 @@ class AccountTest {
         val server = FakeAccountServer().apply { baseUrl = AccountService.PRODUCTION_URL }
         val account = account(server, MemorySecretStore())
         assertTrue(account.signIn { server.approve(it) } is AccountStatus.SignedIn)
-        val session = account.sessions.value
+        val session = account.reportOwners.value
         assertTrue(account.supportsReportAssistant(session))
         val bundle = byteArrayOf(0x50, 0x4b, 0x03, 0x04)
         assertThrows(AccountServiceException::class.java) {
@@ -775,6 +777,33 @@ class AccountTest {
             runBlocking { account.submitReport(bundle, "sample", "1", "android", session, true) }
         }
         assertEquals(3, server.reports.size)
+    }
+
+    @Test
+    fun reportAssistantIgnoresAChangedProfileDuringLookup() = runBlocking {
+        val server = FakeAccountServer().apply { baseUrl = AccountService.PRODUCTION_URL }
+        val account = account(server, MemorySecretStore())
+        assertTrue(account.signIn { server.approve(it) } is AccountStatus.SignedIn)
+        val owner = account.reportOwners.value
+        assertTrue(account.supportsReportAssistant(owner))
+        server.onCapabilityResponse = {
+            server.accountId = "account-b"
+            account.check()
+        }
+        val late = account.supportsReportAssistant(owner)
+        assertEquals("account-b", account.status.value.accountOrNull?.profile?.id)
+        val result = runCatching {
+            account.submitReport(byteArrayOf(0x50, 0x4b, 0x03, 0x04), "sample", "1", "android", owner, true)
+        }
+        assertTrue(server.reportTimeouts.isEmpty())
+        assertTrue(result.exceptionOrNull() is AccountNotSignedInException)
+        assertFalse(late)
+        server.onCapabilityResponse = null
+        server.accountId = "account-a"
+        account.check()
+        assertEquals("account-a", account.status.value.accountOrNull?.profile?.id)
+        assertFalse(account.supportsReportAssistant(owner))
+        assertTrue(account.supportsReportAssistant(account.reportOwners.value))
     }
 
     @Test
