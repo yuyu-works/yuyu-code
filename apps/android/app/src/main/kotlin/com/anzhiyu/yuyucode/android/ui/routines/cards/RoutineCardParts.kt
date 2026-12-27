@@ -37,6 +37,7 @@ import com.anzhiyu.yuyucode.android.ui.common.rememberAskingPress
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.saysRequestWhole
 import com.anzhiyu.yuyucode.android.ui.requests.visualTextUnits
+import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
@@ -44,7 +45,9 @@ import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
+import com.anzhiyu.yuyucode.kit.model.unwrapFencedOutput
 import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
+import kotlinx.serialization.json.Json
 
 @Composable
 internal fun RoutineAvatar(
@@ -191,6 +194,34 @@ internal fun RoutineCardActions(
     }
 }
 
+// Only a complete terminal output block may accompany a command. A fence followed
+// by a note (even another fenced note) must not hide that note from the user.
+private fun ToolContent.isRoutineOutput(command: String): Boolean {
+    if (this !is ToolContent.Markdown || permissionLines != null) return false
+    val text = markdown.trim()
+    if (text.isEmpty() || text == command || text == "$ $command") return true
+    val fence = text.takeWhile { it == '`' }
+    if (fence.length < 3) return false
+    val block = if (text.startsWith("${fence}console\n")) "$fence\n" + text.substringAfter('\n') else text
+    val output = unwrapFencedOutput(block)
+    return output != block && output.lineSequence().none { it.trimStart().startsWith(fence) }
+}
+
+private fun singleRoutineCommand(text: String): Boolean {
+    if ((text.startsWith('{') && text.endsWith('}') || text.startsWith('[') && text.endsWith(']')) &&
+        runCatching { Json.parseToJsonElement(text) }.isSuccess
+    ) return false
+    // fitsOneLine already excludes &&, pipes, semicolons and line breaks.
+    // A lone & starts another job, except in redirections like 2>&1 and &>log.
+    for ((i, ch) in text.withIndex()) {
+        if (ch != '&' || text.getOrNull(i + 1) == '>') continue
+        val before = text.getOrNull(i - 1)
+        if ((before == '>' || before == '<') && text.getOrNull(i - 2) != '\\') continue
+        return false
+    }
+    return true
+}
+
 // Use the notification's completeness check, with the in-app list's narrower set of actions.
 // Never substitute an always/session choice for either of the two one-time choices.
 internal fun routineQuickPermission(requests: List<ThreadRequest>): ThreadRequest.Permission? {
@@ -202,12 +233,16 @@ internal fun routineQuickPermission(requests: List<ThreadRequest>): ThreadReques
         permission.elicitation != null || permission.asksForAccess || tool.asksForAccess ||
         resolvePermissionRisk(permission, tool.toolKind) == PermissionRisk.DESTRUCTIVE
     ) return null
-    if (tool.content.any { it is ToolContent.Diff || (it is ToolContent.Markdown && it.permissionLines != null) }) return null
+    if (!tool.commandInput.isNullOrEmpty() || McpCall.of(tool.title) != null) return null
     val shown = buildPermissionRequestPresentation(request)
-    if (shown.targetText.isNullOrBlank() || shown.contentDigested || !shown.fitsOneLine ||
-        shown.targetText != shown.line || !saysRequestWhole(shown.headline)
-    ) return null
-    if (tool.toolKind == ToolEntry.Kind.FETCH && SiteIconRegistry.extractFirstHttpUrl(shown.line) != shown.line) return null
+    val target = shown.targetText ?: return null
+    if (target.isBlank() || shown.contentDigested || !shown.fitsOneLine || !saysRequestWhole(shown.headline)) return null
+    val line = shown.line
+    if (tool.toolKind == ToolEntry.Kind.EXECUTE) {
+        if (target.trim() != line || !singleRoutineCommand(line) || tool.content.any { !it.isRoutineOutput(line) }) return null
+    } else if (target != line || SiteIconRegistry.extractFirstHttpUrl(line) != line || tool.content.isNotEmpty()) {
+        return null
+    }
     for (kind in listOf(PermissionKind.ALLOW_ONCE, PermissionKind.REJECT_ONCE)) {
         val option = permission.options.singleOrNull { it.kind == kind } ?: return null
         if (option.id.isBlank() || permission.options.count { it.id == option.id } != 1 ||
