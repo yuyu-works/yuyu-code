@@ -264,11 +264,13 @@ struct SharePageView<Thumbnail: View>: View {
     return Group {
       if type.isAccessibilitySize {
         VStack(alignment: .leading, spacing: 10) {
-          content; noticeButton(notice)
+          content
+          noticeButton(notice)
         }
       } else {
         HStack(spacing: 12) {
-          content; noticeButton(notice)
+          content
+          noticeButton(notice)
         }
       }
     }
@@ -300,7 +302,7 @@ struct SharePageView<Thumbnail: View>: View {
   private func targets(_ selected: SharingTarget) -> some View {
     let options: [SharingTarget] = [.kettu, .cloudflare]
     let picker = Segmented(
-      selection: Binding(get: { selected }, set: selectTarget), options: options, small: true,
+      selection: Binding(get: { selected }, set: { selectTarget($0) }), options: options, small: true,
       height: 34
     ) { target in
       Text(verbatim: target == .kettu ? YuyuBrand.shownName : "Cloudflare")
@@ -316,7 +318,8 @@ struct SharePageView<Thumbnail: View>: View {
         picker.frame(width: max(184, Typography.iconSpace(184)))
       }
       VStack(alignment: .leading) {
-        label; picker
+        label
+        picker
       }
     }
   }
@@ -405,7 +408,9 @@ struct SharePageView<Thumbnail: View>: View {
         change.fixedSize()
       }
       VStack(alignment: .leading, spacing: 6) {
-        label; value; change
+        label
+        value
+        change
       }
     }
     .buttonStyle(.plain)
@@ -420,7 +425,8 @@ struct SharePageView<Thumbnail: View>: View {
       } label: {
         if first == .publishing {
           HStack {
-            ProgressView().controlSize(.small); Text("Publishing", tableName: "Yuyu")
+            ProgressView().controlSize(.small)
+            Text("Publishing", tableName: "Yuyu")
           }
         } else if first == .retry {
           Text("Try again", tableName: "Yuyu")
@@ -472,11 +478,13 @@ struct SharePageView<Thumbnail: View>: View {
       let needed = (label as NSString).size(withAttributes: [.font: font]).width + 12
       if type.isAccessibilitySize || font.pointSize >= 20 || needed > primaryWidth {
         VStack(spacing: 10) {
-          primary; send
+          primary
+          send
         }
       } else {
         HStack(spacing: 10) {
-          primary.frame(width: primaryWidth); send
+          primary.frame(width: primaryWidth)
+          send
         }
       }
     } else {
