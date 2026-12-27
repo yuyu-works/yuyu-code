@@ -431,6 +431,16 @@ export class UsageFeed {
     const summary = parseUsageSummary(await this.call(hostId, 'usage.summary', {
       dayStarts: query.starts, from: query.range.from, to: query.range.to, scope: query.scope, clock,
     }));
+    if (summary.days.length === 0) {
+      // An unavailable database also returns no rows. Calendar changes can
+      // reuse yesterday's status, so confirm this host before caching zeros.
+      if (this.epochs.get(hostId) !== epoch || !this.online(hostId)) return;
+      const version = this.statusVersions.get(hostId);
+      await this.readStatus(hostId);
+      if (this.statusVersions.get(hostId) === version || this.statuses.get(hostId)?.unavailable !== false) {
+        throw new Error('Could not confirm empty usage');
+      }
+    }
     if (this.epochs.get(hostId) !== epoch || !this.hosts.some((host: UsageHost): boolean => host.id === hostId)) return;
     const firstKey = hostId + '/' + query.scope;
     if (summary.first === null) this.first.delete(firstKey);
@@ -492,7 +502,7 @@ export class UsageFeed {
       if (this.hosts.some((host: UsageHost): boolean => host.id === hostId) && this.statusVersions.get(hostId) === version) {
         this.statusChanged(hostId, status);
       }
-    } catch { /* A status failure leaves the summary usable. */ }
+    } catch { /* Keep the last status and its version. */ }
   }
 
   private sync(hostId: string): Promise<void> {
