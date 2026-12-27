@@ -755,6 +755,7 @@ import type { BotHandoffTasks, PendingBotAsk, WaitingBotWorkItem } from './BotHe
 import type { ImportCopies } from './HostImportState';
 import { HostCallError, HostRequestNotStarted, HostSessions, isUnsentHostRequest } from './HostSessions';
 import type { ApprovalCheck } from './HostSessions';
+import { transferQueuedShare } from './QueuedShareTransfer';
 import type { ConfirmDrafts, FileDrafts, HostFilesView } from './FileDrafts';
 import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -6552,8 +6553,19 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const client = this.requireBotClient(item.hostId);
     let result: BotSendMainResult | undefined;
     try {
-      const records = await this.uploadSharedFiles(item.hostId, item.fileUris, item.fileNames, item.fileKinds,
-        undefined, gate);
+      const records = await transferQueuedShare(item, this.botShareQueue(), {
+        gate,
+        wait: (): Promise<void> => this.waitForShareAccess(gate.current),
+        canUpload: this.canUpload(item.hostId),
+        held: async (ids: string[]): Promise<string[] | undefined> =>
+          (await this.shareCall(client, (): LiveSessionRequest => client.wire.heldAttachments(ids), gate)).heldAttachments,
+        upload: async (index: number): Promise<AttachmentRecord> => {
+          const uri = item.fileUris[index];
+          const data = await prepareSharedFile(uri, item.fileKinds[index] === 'image' ? 'photos' : 'files');
+          return this.uploadShareAttachment(client, item.fileNames[index] || attachmentName(uri), data,
+            gate, undefined, 'share_upload_unconfirmed');
+        },
+      });
       const bot = this.botById(item.hostId, item.botId);
       const chat = bot && bot.chats?.length ? defaultBotChat(bot) : undefined;
       const message = (): LiveSessionRequest => chat ?
