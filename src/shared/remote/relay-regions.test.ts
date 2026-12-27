@@ -1129,6 +1129,54 @@ describe('DeviceRegions relay preference', () => {
     }
   })
 
+  it.each([
+    [HK, SH],
+    [SH, HK],
+  ])('keeps both rest deadlines after an outage when %s fails first', async (first, second) => {
+    let now = 0
+    const options = { pinned: true, now: () => now }
+    const devices = await setupDeviceRegions(options)
+    let saved = ''
+    devices.options.saveHistory = (history) => {
+      saved = JSON.stringify(history)
+    }
+    for (const url of [HK, SH]) {
+      for (let i = 0; i < 3; i++) devices.recordFailure(url, 'unreachable')
+      now += 31_000
+    }
+
+    now = 16 * 60_000
+    const retries = new Map([HK, SH].map((url) => [url, Promise.withResolvers<void>()]))
+    devices.options.times.options.ping = (region) => retries.get(region.url)!.promise
+    const fail = async (url: string) => {
+      const retry = retries.get(url)!
+      retry.reject(new Error('offline'))
+      await retry.promise.catch(() => {})
+    }
+    devices.resumeRetries(true)
+    try {
+      await fail(first)
+      expect(parseRelayHistory(JSON.parse(saved), now)[first]).toMatchObject({
+        rests: 2,
+        until: now + 4 * 3_600_000,
+      })
+      now++
+      await fail(second)
+    } finally {
+      devices.pauseRetries()
+    }
+
+    const history = parseRelayHistory(JSON.parse(saved), now)
+    const reopened = await setupDeviceRegions({ ...options, history })
+    const healthy = 'https://healthy.relay.kettu.sh'
+    const candidates = [MAIN, HK, SH, healthy]
+    expect.soft(reopened.available(candidates, (url) => url, null)).toEqual([MAIN, healthy])
+    expect(history).toMatchObject({
+      [HK]: { rests: 1, until: 3_600_000, failures: [0, 0, 0] },
+      [SH]: { rests: 1, until: 3_631_000, failures: [31_000, 31_000, 31_000] },
+    })
+  })
+
   it('keeps a paused network retry out of automatic routes but allows a manual pick', async () => {
     let now = 0
     const devices = await setupDeviceRegions({ pinned: true, now: () => now })
