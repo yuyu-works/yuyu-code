@@ -1,56 +1,33 @@
 name: Android
 
-# Tests and builds the Android app when a pull request changes it. The debug build needs no keys,
-# so this has no secrets and can run on any pull request's code. Releases are built and signed in
-# sign-release.yml.
+# Photographs the new Routines pages with made-up computers. Only on an exp/ branch, never merged. push.sh fills in the commit.
 on:
-  workflow_call:
-  pull_request:
-    branches: [dev, main]
-    paths:
-      - apps/android/**
-      - apps/ios/Packages/YuyuKit/Sources/YuyuKit/Resources/HostMessages.json
-      - LICENSE-EXCEPTION
-      - .github/workflows/android.yml
-  # Only the same PR can reuse its own cache, so a push seeds a shared one when it is missing. A
-  # release PR reads only what main saved, never what dev did.
   push:
-    branches: [dev, main]
-    paths:
-      - apps/android/**
-      - apps/ios/Packages/YuyuKit/Sources/YuyuKit/Resources/HostMessages.json
-      - LICENSE-EXCEPTION
-      - .github/workflows/android.yml
-  # Runs on main. GitHub drops the caches used longest ago when space runs out, and releases can be
-  # days apart; reading main's cache each day keeps it, and a missing one is made again.
-  schedule:
-    - cron: '41 19 * * *'
+    branches: ['exp/2002-**']
 
 permissions:
   contents: read
 
-concurrency:
-  group: android-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
-  cancel-in-progress: true
+env:
+  CODE: d3f79ca965085c4e2d5c6ca1ec977714fd2e54bd
 
 jobs:
-  check:
-    name: Android
+  # The usual check of a pull request only compiles the tests. This runs them, on the code alone.
+  tests:
+    name: Tests
+    if: true
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
       run:
         shell: bash
-        working-directory: apps/android
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ env.CODE }}
           persist-credentials: false
-      - name: Use Java 17
-        run: echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
-      - name: Cache Gradle dependencies
-        id: gradle
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - name: Restore Gradle dependencies
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.gradle/caches/modules-2/files-*
@@ -58,39 +35,147 @@ jobs:
           key: android-gradle-${{ runner.os }}-${{ hashFiles('apps/android/gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('apps/android/**/*.gradle.kts', 'apps/android/gradle.properties', 'apps/android/gradle/libs.versions.toml') }}
           restore-keys: |
             android-gradle-${{ runner.os }}-${{ hashFiles('apps/android/gradle/wrapper/gradle-wrapper.properties') }}-
-      # Temporarily ease the dev PR queue until the given Unix time. PRs to main always run in full.
-      - name: Select checks
-        id: checks
-        env:
-          LIGHT_CHECKS_UNTIL: ${{ vars.LIGHT_CHECKS_UNTIL }}
+      - name: Test and lint the app
         run: |
-          light=false
-          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_BASE_REF" == dev ]] &&
-             [[ "$LIGHT_CHECKS_UNTIL" =~ ^[0-9]+$ ]] && [ "$LIGHT_CHECKS_UNTIL" -gt "$(date +%s)" ]; then
-            light=true
-          fi
-          echo "light=$light" >> "$GITHUB_OUTPUT"
-      - name: Build the debug app and compile unit tests without running them
-        if: steps.checks.outputs.light == 'true'
-        run: >-
-          ./gradlew-retry --continue -Pkotlin.daemon.jvmargs=-Xmx6g
-          :app:assembleDebug :app:compileDebugUnitTestKotlin :app:compileDebugUnitTestJavaWithJavac
-          :yuyu-kit:testClasses
-      # On their own, since the protocol tests time out when Kotlin compiles beside them.
-      - name: Test the protocol
-        id: protocol
-        if: >-
-          steps.checks.outputs.light != 'true' &&
-          (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' ||
-          steps.gradle.outputs.cache-hit != 'true')
-        run: ./gradlew-retry --no-parallel --continue :yuyu-kit:test
-      - name: Test, build and lint the app
-        if: ${{ !cancelled() && steps.protocol.outcome != 'skipped' }}
-        # The app has grown past the 4 GB Kotlin takes over from Gradle; the runner has 16.
-        run: ./gradlew-retry --continue -Pkotlin.daemon.jvmargs=-Xmx6g :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+          export JAVA_HOME=$JAVA_HOME_17_X64
+          cd apps/android
+          code=0; ./gradlew --console=plain --continue -Pkotlin.daemon.jvmargs=-Xmx6g :yuyu-kit:test :app:testDebugUnitTest :app:lintDebug >/tmp/tests.log 2>&1 || code=$?
+          grep -vE '^(w: |> Task .*(UP-TO-DATE|NO-SOURCE))' /tmp/tests.log | tail -80
+          python3 -I - <<'PY'
+          import glob, re
+          for name, where in dict(app="app/build/test-results/testDebugUnitTest", kit="yuyu-kit/build/test-results/test").items():
+              n = bad = 0
+              for f in glob.glob(where + "/*.xml"):
+                  head = open(f, encoding="utf8").read(2000)
+                  m = re.search(r'<testsuite [^>]*tests="(\d+)"[^>]*failures="(\d+)" errors="(\d+)"', head)
+                  if m: n += int(m[1]); bad += int(m[2]) + int(m[3])
+                  if "Routine" in f: print("SUITE", name, f.split("/")[-1], m and m.groups())
+              print("TESTS", name, n, "bad", bad)
+          PY
+          exit $code
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
         with:
-          name: android-reports
-          path: apps/android/*/build/reports
+          name: tests
+          path: |
+            /tmp/tests.log
+            apps/android/app/build/reports/lint-results-debug.txt
+            apps/android/app/build/test-results/testDebugUnitTest/*Routine*.xml
+            apps/android/yuyu-kit/build/test-results/test/*Routine*.xml
+          retention-days: 1
+
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # A build is kept by its commit, so a second try at the pictures need not build again.
+      - name: Look for the app
+        id: app
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /tmp/apk
+          key: pictures-2002-apk-${{ env.CODE }}
+          lookup-only: true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: steps.app.outputs.cache-hit != 'true'
+        with:
+          path: scripts
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: steps.app.outputs.cache-hit != 'true'
+        with:
+          path: code
+          ref: ${{ env.CODE }}
+          persist-credentials: false
+      - name: Restore Gradle dependencies
+        if: steps.app.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2/files-*
+            ~/.gradle/caches/modules-2/metadata-*
+          key: android-gradle-${{ runner.os }}-${{ hashFiles('code/apps/android/gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('code/apps/android/**/*.gradle.kts', 'code/apps/android/gradle.properties', 'code/apps/android/gradle/libs.versions.toml') }}
+          restore-keys: |
+            android-gradle-${{ runner.os }}-${{ hashFiles('code/apps/android/gradle/wrapper/gradle-wrapper.properties') }}-
+      - name: Build the app
+        if: steps.app.outputs.cache-hit != 'true'
+        run: |
+          export JAVA_HOME=$JAVA_HOME_17_X64
+          python3 -I scripts/.github/pictures/answers.py code
+          # The app has grown past the 4 GB Kotlin takes over from Gradle.
+          (cd code/apps/android && ./gradlew --console=plain -Pkotlin.daemon.jvmargs=-Xmx6g :app:assembleDebug 2>&1 | grep -vE '^(w: |> Task .*(UP-TO-DATE|NO-SOURCE))' | tail -60; exit "${PIPESTATUS[0]}")
+          mkdir -p /tmp/apk
+          cp "$(ls code/apps/android/app/build/outputs/apk/debug/*.apk | head -1)" /tmp/apk/app.apk
+      - name: Keep the app
+        if: steps.app.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /tmp/apk
+          key: pictures-2002-apk-${{ env.CODE }}
+
+  pictures:
+    name: Pictures ${{ matrix.part }} ${{ matrix.gpu }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [list, open]
+        gpu: [guest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      SHOTS: /tmp/shots
+      GPU: ${{ matrix.gpu }}
+      # The tools would follow the runner's XDG_CONFIG_HOME otherwise.
+      ANDROID_AVD_HOME: /home/runner/.android/avd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Restore the app
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /tmp/apk
+          key: pictures-2002-apk-${{ env.CODE }}
+          fail-on-cache-miss: true
+      - name: Fetch the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo chown "$USER" "$ANDROID_HOME"
+          for d in platform-tools emulator licenses system-images; do
+            if [ -e "$ANDROID_HOME/$d" ]; then sudo chown -R "$USER" "$ANDROID_HOME/$d"; fi
+          done
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          mkdir -p "$ANDROID_AVD_HOME"
+          image='system-images;android-35;google_apis;x86_64'
+          # The download can hang for good.
+          for try in 1 2 3 4; do
+            (yes 2>/dev/null || true) | timeout -k 5 240 sdkmanager --install platform-tools emulator "$image" >/tmp/sdk.log 2>&1 && break
+            echo "try $try failed"; tail -c 300 /tmp/sdk.log
+            [ "$try" = 4 ] && exit 1
+          done
+          echo no | avdmanager create avd --force -n shots -k "$image" -d pixel_7
+          ini=$ANDROID_AVD_HOME/shots.avd/config.ini
+          sed -i -E '/^(hw\.ramSize|hw\.cpu\.ncore|hw\.lcd\.(width|height|density)|hw\.keyboard)=/d' "$ini"
+          printf '%s\n' hw.ramSize=4096 hw.cpu.ncore=4 hw.lcd.width=1080 hw.lcd.height=2400 hw.lcd.density=420 hw.keyboard=yes >>"$ini"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+      - name: Take the pictures
+        run: .github/pictures/run.sh /tmp/apk/app.apk ${{ matrix.part }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: pictures-${{ matrix.part }}-${{ matrix.gpu }}
+          path: |
+            /tmp/shots/png
+            /tmp/shots/*.log
           retention-days: 1
