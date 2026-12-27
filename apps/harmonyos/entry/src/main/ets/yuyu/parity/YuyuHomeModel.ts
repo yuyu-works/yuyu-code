@@ -1,6 +1,6 @@
 import {
   allBotChats, hasOpenTurn, isBotDefaultChat, isBotChatDefaultCandidate, resumeCommandOf, buildHomeGroups, buildHomeProjectsSnapshot, homeHostFoldKey, homeNodeTitle,
-  homeNodeUnseen, homeProjectFoldKey, homeTreeProjectMeta, isSubSessionWaiting, orderBotsWithPersonalFirst, orderHomeBots,
+  homeNodeParentId, homeNodeUnseen, homeProjectFoldKey, homeTreeProjectMeta, isSubSessionWaiting, orderBotsWithPersonalFirst, orderHomeBots,
   orderProjectTreeNodes, resolveHomeTreeOpenStates,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type {
@@ -613,12 +613,12 @@ function childRow(child: HomeChild): HomeNested {
 
 function stepRow(step: TaskStepSummary, hostId: string, child?: HomeChild): HomeNested {
   const id = step.sessionId;
+  const waiting = step.state === 'needs_you' || (!!child?.session && isSubSessionWaiting(child.session));
   return {
     key: 'step:' + step.id, step, title: step.name, level: 1, session: child?.session,
     agentId: child?.agentId ?? step.agentId ?? '',
     sessionId: child?.sessionId ?? (id && !id.startsWith(hostId + '/') ? hostId + '/' + id : id),
-    waiting: step.state === 'needs_you' || !!child?.waits,
-    running: step.state === 'running' || !!child?.running, done: step.state === 'done',
+    waiting, running: !waiting && step.state === 'running', done: step.state === 'done',
   };
 }
 
@@ -634,11 +634,13 @@ export function homeNested(line: HomeLine): HomeNested[] {
   for (const member of line.members ?? []) {
     if (member.sessionId) seen.add(member.sessionId);
   }
-  const addAgents = (rows: HomeNested[], agents: SessionSummary[], level: number): void => {
+  const rootId = node.session ? homeNodeParentId(node) : undefined;
+  const addAgents = (rows: HomeNested[], agents: SessionSummary[]): void => {
     for (const agent of agents) {
       if (seen.has(agent.id)) continue;
       seen.add(agent.id);
       const waiting = isSubSessionWaiting(agent);
+      const level = rootId && (agent.parentId === node.id || agent.parentId === rootId) ? 1 : 2;
       rows.push({ key: 'agent:' + agent.id, title: agent.title, level,
         session: agent, sessionId: agent.id, agentId: agent.agentId, waiting,
         running: !waiting && agent.phase === 'running', done: !waiting && agent.phase === 'idle' });
@@ -646,7 +648,7 @@ export function homeNested(line: HomeLine): HomeNested[] {
   };
   const addChild = (rows: HomeNested[], child: HomeChild): void => {
     rows.push(childRow(child));
-    addAgents(rows, child.subagents, 2);
+    addAgents(rows, child.subagents);
   };
   if (node.task) {
     const children = new Map<string, HomeChild>();
@@ -663,12 +665,14 @@ export function homeNested(line: HomeLine): HomeNested[] {
       } else addChild(result, child);
     }
     for (const step of node.task.steps) {
-      result.push(stepRow(step, node.hostId, children.get(step.id)));
+      const child = children.get(step.id);
+      result.push(stepRow(step, node.hostId, child));
+      if (child) addAgents(result, child.subagents);
       for (const row of nested.get(step.id) ?? []) result.push(row);
     }
   } else {
     for (const child of node.children) addChild(result, child);
-    addAgents(result, node.subagents, 1);
+    addAgents(result, node.subagents);
     (line.members ?? []).forEach((member: SwarmSidebarMember, index: number): void => {
       result.push(memberRow(member, index));
     });

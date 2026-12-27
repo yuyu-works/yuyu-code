@@ -5,6 +5,8 @@ import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-pag
 import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 import * as home from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuHomeText.ts';
+import * as listWords from '../main/ets/yuyu/parity/YuyuHomeListText.ts';
+import * as project from '../main/ets/yuyu/parity/YuyuProjectListModel.ts';
 
 const session = (id, extra = {}) => ({
   id: 'a/' + id, hostId: 'a', hostName: 'One', title: id, projectName: 'Site', projectPath: '/site',
@@ -18,16 +20,21 @@ const snapshot = (subSessions) => ({
   projectsByHost: { a: [{ name: 'Site', path: '/site' }] }, bots: [], sessions: [parent], subSessions,
 });
 
+const parts = {
+  ...home, ...words, ...project, ...listWords, partsWords,
+  scaledFont: size => size, agentMarkMedia: () => null, relativeTimeText: () => 'now', ListScroller: class {},
+  LazyForEach(rows, draw) {
+    for (let i = 0; i < rows.totalCount(); i++) draw(rows.getData(i), i);
+    return { onMove() {} };
+  },
+};
+for (const path of ['theme/ProjectStrings', 'theme/HomeNewSessionStrings', 'yuyu/parity/YuyuHomeCards']) {
+  Object.assign(parts, load(path + '.ets', parts));
+}
+const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', parts);
+const { YuyuProjectListPage } = load('yuyu/parity/YuyuProjectListPage.ets', parts);
+
 test('expanded Home opens a running subagent dispatched by a child session', () => {
-  const parts = { scaledFont: size => size, agentMarkMedia: () => null };
-  const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', {
-    ...parts, ...home, ...words, ...load('yuyu/parity/YuyuHomeCards.ets', parts), partsWords,
-    relativeTimeText: () => 'now', ListScroller: class {},
-    LazyForEach(rows, draw) {
-      for (let i = 0; i < rows.totalCount(); i++) draw(rows.getData(i));
-      return { onMove() {} };
-    },
-  });
   const opened = [];
   const page = open(YuyuHomePage, { input: snapshot([child]), palette: {}, reduceMotion: true,
     onOpenSession: (...args) => opened.push(args) });
@@ -69,16 +76,105 @@ test('a subagent already shown as a swarm member keeps its member action', () =>
   assert.deepEqual(rows.map(row => row.member), [member]);
 });
 
+const task = { id: 'flow', hostId: 'a', title: 'Flow', projectPath: '/site', status: 'running',
+  createdAt: 1, updatedAt: 2, agents: ['codex'], at: 1, steps: [
+    { id: 'work', name: 'Work', sessionId: 'Work', state: 'running', rounds: 1, startedAt: 1 },
+    { id: 'human', name: 'Human', state: 'not_reached', rounds: 0 },
+  ] };
+
 test('a child and its agent stay under their workflow step before the next human step', () => {
-  const task = { id: 'flow', hostId: 'a', title: 'Flow', projectPath: '/site', status: 'running',
-    createdAt: 1, updatedAt: 2, agents: ['codex'], steps: [
-      { id: 'work', name: 'Work', sessionId: 'Work', state: 'running', rounds: 1, startedAt: 1 },
-      { id: 'human', name: 'Human', state: 'not_reached', rounds: 0 },
-    ] };
   const view = home.homeView({ ...snapshot([{ ...child, parentId: 'Work' }, delegate]),
     sessions: [], tasks: [task] });
   const rows = home.homeNested(view.sections[0].blocks[0].lines[0]);
   assert.deepEqual(rows.map(row => [row.title, row.sessionId]), [
     ['Work', 'a/Work'], ['Child', child.id], ['Delegate', delegate.id], ['Human', undefined],
   ]);
+});
+
+const projectInput = home => ({ home, hostId: 'a', hostName: 'One', name: 'Site', path: '/site', phase: 'ready' });
+const assistant = session('Assistant', { origin: 'subagent', parentId: 'Parent' });
+const leaf = session('Leaf', { origin: 'subagent', parentId: assistant.id, phase: 'running' });
+
+for (const [name, Page] of [['Home', YuyuHomePage], ['Project', YuyuProjectListPage]]) {
+  function expand(data, tag, opened) {
+    const input = Page === YuyuHomePage ? data : projectInput(data);
+    const page = open(Page, { input, palette: {}, nowMs: 3, reduceMotion: true,
+      onOpenSession: (...args) => opened.push(args) });
+    const button = controls(page).find(c => c.label.startsWith(tag));
+    assert.ok(button, textOn(page));
+    button.press();
+    return page;
+  }
+
+  test(name + ' opens a direct step agent between its step and the next human step', () => {
+    const data = { ...snapshot([{ ...delegate, parentId: 'a/Work' }]), sessions: [],
+      taskSessions: [session('Work', { origin: 'task' })], tasks: [task] };
+    const opened = [];
+    const page = expand(data, 'Step 1 of 2', opened);
+    assert.match(textOn(page), /Work.*Delegate.*Human/);
+    const buttons = controls(page);
+    buttons.findLast(c => c.label.includes('Work')).press();
+    buttons.find(c => c.label.includes('Delegate')).press();
+    assert.ok(!buttons.some(c => c.label.includes('Human')));
+    assert.deepEqual(opened, [['a', 'a/Work'], ['a', delegate.id]]);
+  });
+
+  test(name + ' counts the running leaf once and opens both agents by their own IDs', () => {
+    const data = snapshot([leaf, assistant, leaf]);
+    const opened = [];
+    const page = expand(data, '2 subagents', opened);
+    assert.match(textOn(page), /1 subagent running.*Assistant.*Leaf/);
+    const buttons = controls(page);
+    buttons.find(c => c.label.includes('Assistant')).press();
+    buttons.find(c => c.label.includes('Leaf')).press();
+    assert.deepEqual(opened, [['a', assistant.id], ['a', leaf.id]]);
+  });
+}
+
+test('a running grandchild stays with its agent ahead of the next sibling on its own computer', () => {
+  const sibling = session('Other', { origin: 'subagent', parentId: parent.id, updatedAt: 2 });
+  const data = snapshot([sibling, leaf, assistant, { ...assistant, id: 'b/Assistant', hostId: 'b' },
+    { ...leaf, id: 'b/Leaf', hostId: 'b', parentId: 'Assistant', phase: 'needs_you', pendingRequestCount: 1 }]);
+  data.hosts.push({ id: 'b', name: 'Two', connection: 'direct' });
+  data.readings.push({ hostId: 'b', phase: 'ready' });
+  data.projectsByHost.b = data.projectsByHost.a;
+  data.sessions.push({ ...parent, id: 'b/Parent', hostId: 'b' });
+  const [section, other] = home.homeView(data).sections;
+  assert.deepEqual([other.running, other.waiting], [0, 1]);
+  assert.deepEqual(home.homeNested(other.blocks[0].lines[0]).map(r => [r.sessionId, r.waiting]),
+    [['b/Assistant', false], ['b/Leaf', true]]);
+  const group = project.projectListView(projectInput(data), '', 3).groups[0];
+  assert.deepEqual([section.running, section.waiting, group.kind, group.count], [1, 0, 'running', 1]);
+  for (const line of [section.blocks[0].lines[0], group.rows[0]]) {
+    assert.deepEqual(home.homeNested(line).map(r => [r.sessionId, r.level, r.running]), [
+      [assistant.id, 1, false], [leaf.id, 2, true], [sibling.id, 1, false],
+    ]);
+  }
+});
+
+test('a repeated step session and a link back to it do not repeat agents or requests', () => {
+  const again = { ...task.steps[0], id: 'again', name: 'Again', sessionId: 'a/Work', startedAt: 2 };
+  const data = { ...snapshot([{ ...assistant, parentId: 'Work' }, { ...leaf, pendingRequestCount: 1 },
+    session('Work', { origin: 'subagent', parentId: leaf.id })]), sessions: [],
+    tasks: [{ ...task, steps: [task.steps[0], again] }] };
+  const line = home.homeView(data).sections[0].blocks[0].lines[0];
+  assert.deepEqual([line.waiting, line.running], [1, 0]);
+  assert.deepEqual(home.homeNested(line).map(r => [r.title, r.waiting]), [
+    ['Work', false], ['Assistant', false], ['Leaf', true], ['Again', false],
+  ]);
+});
+
+test('a completed step stays done when its agent delegates to a running leaf', () => {
+  const work = { ...task.steps[0], state: 'done', sessionId: 'a/Work' };
+  const data = { ...snapshot([{ ...assistant, parentId: 'Work' }, leaf]), sessions: [],
+    tasks: [{ ...task, running: false, steps: [work, task.steps[1]] }],
+    taskSessions: [session('Work', { origin: 'task' })] };
+  const section = home.homeView(data).sections[0];
+  const group = project.projectListView(projectInput(data), '', 3).groups[0];
+  assert.deepEqual([section.running, section.waiting, group.kind, group.count], [1, 0, 'running', 1]);
+  for (const line of [section.blocks[0].lines[0], group.rows[0]]) {
+    assert.deepEqual(home.homeNested(line).map(r => [r.sessionId, r.level, r.running]), [
+      ['a/Work', 1, false], [assistant.id, 2, false], [leaf.id, 2, true], [undefined, 1, false],
+    ]);
+  }
 });
