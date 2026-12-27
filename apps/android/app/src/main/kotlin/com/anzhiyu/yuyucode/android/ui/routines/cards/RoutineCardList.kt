@@ -999,9 +999,6 @@ private fun fixRoute(entry: ListEntry, last: RoutineRun, zh: Boolean): AppRoute 
     )
 }
 
-// The existing new-routine form consumes this file-private, package-local JVM object.
-// Keep a single handoff for both lists until the old screen is retired.
-@Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
 private fun openDraft(hostId: String, draft: RoutineDraft, navigate: (AppRoute) -> Unit) {
     RoutineDraftTransfer.stage(draft, hostId)
     navigate(AppRoute.NewRoutine(hostId))

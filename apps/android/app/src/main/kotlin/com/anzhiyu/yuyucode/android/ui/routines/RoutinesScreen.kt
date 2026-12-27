@@ -157,7 +157,7 @@ import kotlin.math.roundToLong
 // 跨页面草稿暂存（用于空态模板套用与任务复制跳转新建页）
 // ============================================================================
 
-private object RoutineDraftTransfer {
+internal object RoutineDraftTransfer {
     var pendingDraft: RoutineDraft? = null
     var pendingHostId: String? = null
 

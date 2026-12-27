@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.routines
 
 import com.anzhiyu.yuyucode.kit.model.Routine
+import com.anzhiyu.yuyucode.kit.model.RoutineDraft
 import com.anzhiyu.yuyucode.kit.model.RoutineListHost
 import com.anzhiyu.yuyucode.kit.model.RoutineRun
 import com.anzhiyu.yuyucode.kit.model.RoutineTrigger
@@ -17,6 +18,14 @@ class RoutineCardListTest {
         id = "r", name = "Daily", prompt = "Check", agentId = "codex",
         trigger = RoutineTrigger(schedule = Schedule.STANDARD),
     )
+
+    @Test
+    fun draftAndTargetComputerReachTheFormOnlyOnce() {
+        val draft = RoutineDraft(name = "Copy", prompt = "Check")
+        RoutineDraftTransfer.stage(draft, "host")
+        assertEquals(draft to "host", RoutineDraftTransfer.consume())
+        assertEquals(null to null, RoutineDraftTransfer.consume())
+    }
 
     @Test
     fun endedAlreadyIncludesUnseenFailures() {
