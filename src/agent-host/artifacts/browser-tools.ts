@@ -3,6 +3,7 @@
 import { homedir } from 'node:os'
 import path from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import type { HostAppIssue } from '@shared/agent-host'
 import type {
   BrowserCallAnswer,
   BrowserCallRequest,
@@ -36,7 +37,9 @@ import {
   isControlStep,
   type SurfaceAccessAnswer,
 } from '@shared/control'
+import { tYuyu } from '../i18n'
 import { imageType } from '../media'
+import { heldSinceCall } from '../permission-gates'
 import type { Caller } from './tools'
 
 /** A navigation and everything that waits on one. */
@@ -54,6 +57,8 @@ const MAX_REASON_CHARS = 500
 export type BrowserToolDeps = {
   /** Runs a call on main, which drives the session's page; `caller` is the calling session. */
   call(request: BrowserCallRequest, caller: string): Promise<BrowserCallAnswer>
+  /** Only calls still waiting on this computer's main process can have this problem. */
+  mainBrowser?: { pending: ReadonlyMap<number, unknown>; issue(): HostAppIssue | undefined }
   /** The session whose page a call drives: a subagent's calls use the session it runs under. */
   pageOf(sessionId: string): string | null
   /** The project of the session whose page a call drives; '' when it has none to name. */
@@ -70,6 +75,7 @@ export type BrowserToolDeps = {
 export interface BrowserAccessDeps {
   /** Full access uses a tab of the user's without asking (also true for relaxed surface access). */
   fullAccess(sessionId: string): boolean
+  tabScope?(sessionId: string): 'once' | 'session' | 'ask'
   /** Whether Kettu's shared gate lets the session upload local files without a card (Full access). */
   uploadDirect?(sessionId: string): boolean
   /** Asks the user in the thread whether the agent may use their tab. */
@@ -1254,6 +1260,7 @@ export class BrowserTools {
         message: 'This session no longer exists, so it has no browser.',
       })
     }
+    const direct = heldSinceCall(() => this.deps.access?.fullAccess(page) === true)
     const isolated = this.deps.isolated?.(page) === true
     const projectPath = this.deps.projectOf(page)
     const callArgs =
@@ -1273,20 +1280,24 @@ export class BrowserTools {
       'error' in answer && answer.error.code === 'needs_allow' ? answer.error.tab : null
     if (theirs && typeof theirs.id === 'string' && typeof theirs.title === 'string') {
       const tab = { id: theirs.id, title: theirs.title.slice(0, MAX_TAB_TITLE) }
-      const decision = await this.allowed(page, tab)
+      const decision = await this.allowed(page, tab, direct)
       if (decision === 'waiting') {
         return failure({
           code: 'needs_allow',
           message: `The user has not answered yet whether you may use their tab "${tab.title}". Call again to keep waiting.`,
         })
       }
-      if (decision !== 'allow') {
+      if (decision !== 'allow' && decision !== 'once') {
         return failure({
           code: 'not_allowed',
           message: `The user did not allow this session to use their tab "${tab.title}". Leave it alone unless they bring it up; open a tab of your own with browser_tabs if you need one.`,
         })
       }
-      currentRequest = { ...currentRequest, callId: this.nextId++, allowTab: tab.id }
+      currentRequest = {
+        ...currentRequest,
+        callId: this.nextId++,
+        ...(decision === 'once' ? { allowTabOnce: tab.id } : { allowTab: tab.id }),
+      }
       answer = await this.forward(currentRequest, timeoutFor(tool, callArgs), caller.sessionId)
     }
     const targetNeed =
@@ -1451,13 +1462,15 @@ export class BrowserTools {
   private async allowed(
     sessionId: string,
     tab: { id: string; title: string },
-  ): Promise<SurfaceAccessAnswer | 'waiting'> {
+    direct: () => boolean,
+  ): Promise<SurfaceAccessAnswer | 'waiting' | 'once'> {
     const access = this.deps.access
     if (!access) return 'deny'
     if (access.shared(sessionId, tab.id)) return 'allow'
-    if (access.fullAccess(sessionId)) {
+    const scope = access.tabScope?.(sessionId) ?? 'once'
+    if (scope !== 'ask' && direct()) {
       access.used(sessionId, tab.title)
-      return 'allow'
+      return scope === 'once' ? 'once' : 'allow'
     }
     const key = `${sessionId}\n${tab.id}`
     if (this.granted.delete(key)) return 'allow'
@@ -1499,20 +1512,25 @@ export class BrowserTools {
     ms: number,
     caller: string,
   ): Promise<BrowserCallAnswer> {
+    if (request.allowTabOnce && !this.deps.access?.fullAccess(request.sessionId)) {
+      return Promise.resolve({ error: { code: 'not_allowed', message: 'Tab access expired.' } })
+    }
     let timer: ReturnType<typeof setTimeout> | undefined
     let limit = ms
     const settle = (): void => {
       if (timer) clearTimeout(timer)
-      timer = setTimeout(
-        () =>
-          resolve({
-            error: {
-              code: 'timeout',
-              message: `The browser did not answer within ${Math.round(limit / 1000)} s. Check the page and try again.`,
-            },
-          }),
-        limit,
-      )
+      timer = setTimeout(() => {
+        const main = this.deps.mainBrowser
+        const issue = main?.pending.has(request.callId) ? main.issue() : undefined
+        resolve({
+          error: {
+            code: 'timeout',
+            message: issue
+              ? tYuyu(`shortage.browser.${issue}`)
+              : `The browser did not answer within ${Math.round(limit / 1000)} s. Check the page and try again.`,
+          },
+        })
+      }, limit)
       timer.unref?.()
     }
     let resolve!: (answer: BrowserCallAnswer) => void

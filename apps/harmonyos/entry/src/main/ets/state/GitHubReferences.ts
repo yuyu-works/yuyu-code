@@ -1,8 +1,10 @@
 import type { GitHubReference, GitHubRepoSlug } from '../../../../../yuyu_kit/src/main/ets/index';
 import { parseGitHubChange, readGitHubAvatar, readGitHubReference, watchGitHubReferences } from './GitFilesProtocol';
 import type { GitHubDetail, GitHubRequest } from './GitFilesProtocol';
+import { HostCallError } from './HostSessions';
 
 type Listener = () => void;
+export type ReferenceStatus = 'offline' | 'unsupported' | 'loading' | 'failed' | 'ready';
 
 /** The host replaces the whole list per port. Keep even a pending unsubscribe beyond page disposal. */
 export class GitHubReferenceWatch {
@@ -87,6 +89,7 @@ class ReferenceEntry {
   detail?: GitHubDetail;
   loading = false;
   failedAt = 0;
+  unsupported = false;
 
   constructor(ref: GitHubReference) {
     this.ref = ref;
@@ -137,6 +140,9 @@ export class GitHubReferences {
       });
       this.pump();
     }
+    this.entries.forEach(entry => {
+      if (!entry.detail) entry.listeners.forEach(listener => listener());
+    });
     this.flush();
   }
 
@@ -174,6 +180,25 @@ export class GitHubReferences {
     return this.entries.get(ref.key)?.detail;
   }
 
+  status(ref: GitHubReference): ReferenceStatus {
+    const entry = this.entries.get(ref.key);
+    if (entry?.detail) return 'ready';
+    if (!this.active) return 'offline';
+    if (!entry || this.disposed) return 'unsupported';
+    if (entry.loading || this.queued.has(entry)) return 'loading';
+    return entry.unsupported ? 'unsupported' : 'failed';
+  }
+
+  retry(ref: GitHubReference): void {
+    const entry = this.entries.get(ref.key);
+    if (!entry || !entry.listeners.size || this.status(ref) !== 'failed') return;
+    entry.failedAt = 0;
+    this.queued.add(entry);
+    this.pump();
+    entry.listeners.forEach(listener => listener());
+    this.schedule();
+  }
+
   link(ref: GitHubReference): string | undefined {
     return this.lookup(ref) ? undefined : ref.href;
   }
@@ -194,13 +219,18 @@ export class GitHubReferences {
       if (this.running >= 4) break;
       this.queued.delete(entry);
       entry.loading = true;
+      entry.unsupported = false;
       this.running++;
       void this.load(entry);
     }
   }
 
   private async load(entry: ReferenceEntry): Promise<void> {
-    const detail = await readGitHubReference(this.request, entry.ref).catch(() => undefined);
+    const detail = await readGitHubReference(this.request, entry.ref).catch((error: Error) => {
+      entry.unsupported = error instanceof HostCallError &&
+        (error.code === 'unknown_method' || error.code === 'method_not_found');
+      return undefined;
+    });
     this.running--;
     entry.loading = false;
     // A watch event can beat the initial read.

@@ -1152,6 +1152,8 @@ export interface BrowserCallRequest {
   projectPath: string
   /** A tab of the user's they just allowed the agent, which the call may then act on. */
   allowTab?: string
+  /** Local desktop only. Authorizes the matching tab for this call without sharing it. */
+  allowTabOnce?: string
   /** 用户刚刚批准本会话切换到的外部浏览器目标 ID（扩展 instanceId 或 'autoconnect'）。 */
   allowTarget?: string
   /** 用户刚刚批准的单次本地文件上传审批令牌（仅匹配同一审批请求，不跨调用复用）。 */

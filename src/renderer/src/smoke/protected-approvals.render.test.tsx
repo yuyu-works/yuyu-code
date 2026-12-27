@@ -373,7 +373,21 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
   it('wraps SyncConflictSnapshotDialog and its snapshot restore confirmation in protected overlays', async () => {
     useConfigSyncStore.setState({
       state: {
-        conflicts: [],
+        conflicts: [
+          {
+            id: 'mode',
+            domain: 'settings',
+            itemId: 'startModes',
+            entry: ['codex'],
+            detectedAt: Date.now(),
+            localUpdatedAt: Date.now(),
+            remoteUpdatedAt: Date.now(),
+            localDeviceName: 'Here',
+            remoteDeviceName: 'There',
+            localPreview: 'read-only',
+            remotePreview: '',
+          },
+        ],
         snapshots: [
           {
             id: 'snap-1',
@@ -397,6 +411,9 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
     )
     await settle()
 
+    const choices = queryInProtected('.ks-diff-col')
+    expect(choices[0]?.textContent).toContain('read-only')
+    expect(choices[1]?.textContent).toContain('Follow the agent')
     const restoreBtn = queryInProtected<HTMLButtonElement>('.ks-snap-row button')[0]
     expect(restoreBtn).toBeTruthy()
     fireEvent.click(restoreBtn!)

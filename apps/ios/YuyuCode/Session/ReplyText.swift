@@ -195,6 +195,7 @@ struct ReplyAttributes {
   let traits: UITraitCollection
   /// Notes what the text read that is drawn or read later, for a text kept for reuse.
   var lookups: ReplyLookups?
+  var animatesReferences = false
 
   func make(_ text: AttributedString) -> NSAttributedString {
     let out = NSMutableAttributedString()
@@ -610,6 +611,7 @@ final class ReplyTextView: UIView {
   /// Draws every paragraph again at the next placing, as colors resolve anew for a new appearance.
   private var redrawsAll = false
   private var overlay: UITextView?
+  private var runningMarks: ReplyRunningMarks?
   private static weak var overlaid: ReplyTextView?
   /// The touch that laid the text view over this one.
   private var laidOverAt: TimeInterval = -1
@@ -627,6 +629,7 @@ final class ReplyTextView: UIView {
         with: newValue.attributedSubstring(from: NSRange(location: same, length: newValue.length - same)))
     }
     text = newValue
+    runningMarks = ReplyRunningMarks.updating(runningMarks, for: newValue)
     sizes = [:]
     lines = [:]
     startsLeft = nil
@@ -868,6 +871,7 @@ final class ReplyTextView: UIView {
       return true
     }
     for extra in layers.dropFirst(used) { extra.removeFromSuperlayer() }
+    runningMarks?.place(in: self, content: content, layout: layout)
     CATransaction.commit()
   }
 
@@ -943,7 +947,7 @@ final class ReplyTextView: UIView {
     view.isAccessibilityElement = false
     view.attributedText = text
     view.frame = bounds
-    addSubview(view)
+    insertSubview(view, at: 0)
     // This view is created during hit testing. Its links must be laid out for this very touch.
     view.layoutIfNeeded()
     overlay = view

@@ -17,7 +17,13 @@ import enTasks from './locales/en/tasks.json'
 import zhSession from './locales/zh-CN/session.json'
 import zhSettings from './locales/zh-CN/settings.json'
 import zhTasks from './locales/zh-CN/tasks.json'
-import type { ConfigOption } from './thread'
+import {
+  failedTurnRetryContent,
+  isLatestLimitContinueNotice,
+  latestErrorNotice,
+  type ConfigOption,
+  type ThreadState,
+} from './thread'
 
 const NOW = Date.UTC(2026, 11, 9, 10, 0, 0)
 const HOUR = 60 * 60_000
@@ -77,6 +83,47 @@ function baseSwitchInput(
 }
 
 describe('offersRetryWithAgent', () => {
+  it.each(['user', 'bot_work'] as const)(
+    'allows only the latest retryable limit notice on a retained %s worktree',
+    (origin) => {
+      const lastTurn: LastTurn = {
+        reason: 'limit',
+        endedAt: NOW,
+        continuePaused: { reason: 'cold_cache', contextTokens: 180000 },
+      }
+      const summary = { origin, lastTurn, canRetryBotWorkWithAgent: origin === 'bot_work' }
+      const notice = {
+        kind: 'notice',
+        title: 'Limit',
+        severity: 'error',
+        cause: 'turn_failed',
+      } as const
+      const state: ThreadState = {
+        session: { origin, status: 'closed' } as ThreadState['session'],
+        order: ['old', 'current'],
+        byId: { old: { ...notice, id: 'old' }, current: { ...notice, id: 'current' } },
+      }
+      const worktree = {
+        state: 'ready',
+        branch: 'work',
+        path: '/work',
+        kept: [{ repo: 'app', path: '/work/app', reason: 'uncommitted changes' }],
+      } as const
+      const replica = { state, older: 500 }
+      expect(failedTurnRetryContent(replica, 'current', worktree)).toEqual([])
+      expect(failedTurnRetryContent(replica, 'old', worktree)).toBeNull()
+      expect(isLatestLimitContinueNotice(state, 'current')).toBe(true)
+      const latest = latestErrorNotice(state)?.id
+      expect(offersRetryWithAgent(summary, 'current', latest)).toBe(true)
+      expect(offersRetryWithAgent(summary, 'old', latest)).toBe(false)
+      expect(offersRetryWithAgent({ origin: 'bot_work', lastTurn }, 'current', latest)).toBe(false)
+      expect(offersRetryWithAgent({ origin: 'subagent', lastTurn }, 'current', latest)).toBe(false)
+      expect(
+        failedTurnRetryContent(replica, 'current', { state: 'gone', path: '', branch: '' }),
+      ).toBeNull()
+    },
+  )
+
   it('only offers a switch for the current account or model failure', () => {
     const lastTurn: LastTurn = { reason: 'failed', endedAt: NOW, switchAgentNoticeId: 'n2' }
     const session = { origin: 'user', lastTurn } as const
@@ -625,6 +672,37 @@ describe('formatLimitResetTime', () => {
 })
 
 describe('evaluateSwitchAgentAvailability', () => {
+  it.each(['user', 'bot_work'] as const)(
+    'waits for the session host list and stops offering stale %s candidates on disconnect',
+    (origin) => {
+      const input = baseSwitchInput({
+        origin,
+        canRetryBotWorkWithAgent: origin === 'bot_work',
+        retryableFailure: true,
+        lastTurnReason: 'limit',
+      })
+      if (origin === 'bot_work') {
+        expect(
+          evaluateSwitchAgentAvailability({ ...input, canRetryBotWorkWithAgent: undefined }),
+        ).toMatchObject({ available: false, reason: 'unconfirmed' })
+      }
+      expect(evaluateSwitchAgentAvailability({ ...input, agentsLoaded: false })).toMatchObject({
+        available: false,
+        reason: 'loading_agents',
+      })
+      expect(evaluateSwitchAgentAvailability({ ...input, candidates: [] })).toMatchObject({
+        available: false,
+        reason: 'no_other_agent',
+      })
+      expect(evaluateSwitchAgentAvailability(input)).toEqual({
+        available: true,
+        alternativeCount: 1,
+      })
+      expect(evaluateSwitchAgentAvailability({ ...input, away: true }).available).toBe(false)
+      expect(evaluateSwitchAgentAvailability({ ...input, archived: true }).available).toBe(false)
+    },
+  )
+
   it('allows switching when another startable, enabled, visible agent is registered', () => {
     const candidates: SwitchAgentCandidate[] = [
       { id: 'claude-code', startable: true },

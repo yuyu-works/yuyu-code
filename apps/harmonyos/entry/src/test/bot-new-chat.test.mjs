@@ -35,6 +35,7 @@ const botAt = (at, chats, more = {}) => ({
 // What the page hands to the views it opens, as it was last drawn.
 let switcher;
 let session;
+let recording;
 // What comes in between a tap and what it starts.
 let meanwhile;
 const parts = {
@@ -43,6 +44,7 @@ const parts = {
   firstMessageDraftId,
   BotChatSwitcherSheet: (props) => { switcher = props; },
   SessionDetailPage: (props) => { session = props.sessionId; },
+  VoiceRecordingBar: props => { recording = props; },
   PendingActionTracker: class extends PendingActionTracker {
     run(key, start, options) {
       return super.run(key, async () => {
@@ -56,9 +58,9 @@ for (const path of ['theme/BotStrings.ets', 'theme/BotV2Strings.ets']) Object.as
 const { BotChatPage } = load('pages/BotChatPage.ets', parts);
 
 /** The page of a Bot with these chats. */
-async function onPage(chats = [MAIN, SIDE]) {
+async function onPage(chats = [MAIN, SIDE], prepare = () => {}) {
   meanwhile = undefined;
-  const { store } = openApp(new Map(), {
+  const { store, disk } = openApp(new Map(), {
     ...botHelpers, writeAppearancePref: () => {}, writeStoredStringListPref: () => {},
     APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT: 'unsent', APPEARANCE_KEY_STAR_RECORD: 'stars',
     relayRegions: { officialPinOf: () => null },
@@ -102,6 +104,7 @@ async function onPage(chats = [MAIN, SIDE]) {
   phone.list(botAt(3000, chats));
   await listed;
 
+  prepare(store, disk);
   const page = open(BotChatPage, {
     store, hostId: 'h1', botId: 'bot-busy', chatId: 'main', palette: {}, strings: { language: 'en' },
   });
@@ -112,7 +115,7 @@ async function onPage(chats = [MAIN, SIDE]) {
     page.switcherOpen = false;
   };
   return Object.assign(phone, {
-    page,
+    page, asked, disk,
     /** The chat in view, its session once it has one, and what is typed there while it has none. */
     view: () => {
       session = '';
@@ -133,6 +136,23 @@ async function onPage(chats = [MAIN, SIDE]) {
     },
   });
 }
+
+test('a dictated first message uses the open chat and keeps its mode', async () => {
+  const phone = await onPage();
+  await phone.newChat();
+  phone.page.pickedMode = 'plan';
+  phone.page.voice = phone.page.voiceDraft();
+  phone.view();
+  assert.equal(recording.canSendDirectly, true);
+  recording.insert('Hello', 5);
+  assert.equal(phone.view().typed, 'Hello');
+  assert.equal(phone.asked.some(call => call.method === 'bots.sendChat'), false);
+  recording.onDirectSend('Hello');
+  await settled();
+  const sent = phone.answer('bots.sendChat', { sessionId: 'sess-blank', bot: botAt(6000, [MAIN, SIDE, SENT]) });
+  assert.deepEqual([sent.chatId, sent.text, sent.start.mode], ['blank', 'Hello', 'plan']);
+  await settled();
+});
 
 test('a new chat stays in view and gets what is sent through a hundred older states', async () => {
   const phone = await onPage();
@@ -264,4 +284,37 @@ test('the answer to a message opens nothing over the page the user went on to', 
   phone.answer('bots.sendChat', { sessionId: 'sess-blank', bot: botAt(6000, [MAIN, SIDE, SENT]) });
   await settled();
   assert.equal(phone.store.activeSessionId, 'h1/sess-side');
+});
+
+test('draft recovery: the first Bot send waits for the user to see recovered text and files', async () => {
+  const key = firstMessageDraftId('h1', 'bot-busy', 'main');
+  const file = { id: 'old-file', name: 'old.png', type: 'image' };
+  for (const attachments of [[file], []]) {
+    const phone = await onPage([EMPTY_MAIN, SIDE], (store, disk) => {
+      disk.set(key, { text: 'yesterday', held: [], attachments, attachmentHost: 'h1' });
+      const read = store.draftStorage.read.bind(store.draftStorage);
+      let first = true;
+      store.draftStorage.read = id => {
+        if (id === key && first) { first = false; throw new Error('unavailable'); }
+        return read(id);
+      };
+    });
+    phone.type('today');
+    assert.equal(phone.page.firstTiles.length, 0);
+    await phone.send();
+    const sent = phone.asked.filter(call => call.method === 'bots.sendChat');
+    if (sent.length) phone.answer('bots.sendChat', new Error('Busy'));
+    await settled();
+    assert.equal(sent.length, 0);
+    assert.equal(phone.page.firstDraft, 'today\n\nyesterday');
+    assert.deepEqual(phone.page.firstTiles.map(tile => tile.record), attachments);
+    phone.store.flushDraft(key);
+    assert.equal(phone.disk.get(key).text, phone.page.firstDraft);
+    if (!attachments.length) {
+      await phone.send();
+      assert.equal(phone.asked.filter(call => call.method === 'bots.sendChat').length, 1);
+      phone.answer('bots.sendChat', new Error('Busy'));
+      await settled();
+    }
+  }
 });

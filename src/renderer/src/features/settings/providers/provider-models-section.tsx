@@ -143,7 +143,13 @@ export function ProviderModelsSection({
   const change = (transform: (models: readonly ProviderModel[]) => ProviderModel[]) =>
     actions.updateProviderModels(provider.id, transform, provider)
   const readAgain = async () => {
-    const { failedIds } = await actions.refreshModels({ providerIds: [provider.id], force: true })
+    const { failedIds, regionBlockedIds } = await actions.refreshModels({
+      providerIds: [provider.id],
+      force: true,
+    })
+    if (regionBlockedIds?.includes(provider.id)) {
+      throw new Error(t('providers.errors.regionBlockedDetail'))
+    }
     if (failedIds?.includes(provider.id)) throw new Error(t('providers.models.refreshFailed'))
   }
   const openDialog = (next: ModelDialogTarget) => {

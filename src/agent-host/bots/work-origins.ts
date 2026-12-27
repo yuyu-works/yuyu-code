@@ -5,6 +5,7 @@ import {
   type BotChat,
   type BotGrantLevel,
   type BotRequest,
+  type BotRemoteEvent,
   type BotRequestSource,
   type BotSessionRef,
 } from '@shared/bots'
@@ -75,7 +76,34 @@ export interface BotWorkOriginsHost {
 }
 
 export class BotWorkOrigins {
+  private readonly answered = new WeakMap<BotRequest, Set<string>>()
+
   constructor(private readonly host: BotWorkOriginsHost) {}
+
+  /** A summary can repeat while an answer is in flight. Claim the check before any await. */
+  async answerGrantCheck(
+    event: Extract<BotRemoteEvent, { kind: 'session_update' }>,
+    request: BotRequest,
+    allowed: () => boolean,
+    answer: (holds: boolean) => void,
+  ): Promise<void> {
+    const id = event.grantCheck
+    if (
+      !id ||
+      event.botId !== request.botId ||
+      event.botRequestId !== request.id ||
+      event.hostId !== request.targetHostId ||
+      (request.sessionId !== null && event.sessionId !== request.sessionId)
+    ) {
+      return
+    }
+    const answered = this.answered.get(request) ?? new Set<string>()
+    if (answered.has(id)) return
+    answered.add(id)
+    this.answered.set(request, answered)
+    if (this.joinRemoteOrigin(request, event.received)) await this.host.persistRequests()
+    answer(allowed())
+  }
 
   /** `from` for what goes to `request` on another computer, with what the work is known to be. */
   withRequestOrigin(from: FromSession, request: BotRequest): FromSession {

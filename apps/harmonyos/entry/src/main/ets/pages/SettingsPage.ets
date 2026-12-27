@@ -2,8 +2,11 @@
 // Computers, This device, Connection and About & Support groups, plus the Appearance, Language and
 // About sub pages. Rows that lead to features the HarmonyOS app does not have yet show a toast.
 
+import { VOLCENGINE_SELECTED } from '../state/VoiceVault';
+import { VoiceSettings } from './VoiceSettings';
+import { voiceText } from '../yuyu/YuyuVoiceText';
 import { common } from '@kit.AbilityKit';
-import { display, PathShape } from '@kit.ArkUI';
+import { display, LengthMetrics, PathShape } from '@kit.ArkUI';
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import type {
   HostSummary,
@@ -45,11 +48,15 @@ import {
 } from '@yuyu/kit';
 import { AccountAvatar, AccountLimitBar, AccountPill } from '../components/AccountParts';
 import { HostIcon } from '../components/HostIcon';
+import { HostSwitch } from '../components/HostSwitch';
+import { HostNotificationSources } from '../components/HostNotificationSources';
 import { NotificationSoundRows } from '../components/NotificationSoundRows';
 import { soundSectionNote, soundSectionTitle } from '../yuyu/YuyuSoundText';
 import { AccountPage, companyAccountView } from './AccountPage';
 import { HostNotificationsSettingsPage } from './HostNotificationsSettingsPage';
+import { CrashReportCard } from '../components/CrashReportCard';
 import { HostReportPage } from './HostReportPage';
+import type { ReportRoute } from './HostReportPage';
 import { ThemeLibraryPage } from './ThemeLibraryPage';
 import { accountAvatarStore } from '../state/AccountAvatarStore';
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
@@ -78,6 +85,7 @@ import {
 import { ConnectionSettings } from './ConnectionSettings';
 import { InstanceServerPage } from './InstanceServerPage';
 import { InstanceCertVerifyPage, InstanceFlowEnd } from './InstanceServerVerifyPage';
+import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 import { SecuritySettings } from './SecuritySettings';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import {
@@ -129,10 +137,11 @@ import { showAppToast } from '../components/ToastOverlay';
 import type { PlanLimitDisplayMode } from '../state/UsageLimitsModel';
 import { ThirdPartyNotices } from '../yuyu/ThirdPartyNotices';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { DeviceNameDialog } from '../components/DeviceNameDialog';
 import { Scrim } from '../components/Scrim';
 
 export type YouSubPage =
-  'none' | 'account' | 'server' | 'certVerify' | 'appearance' | 'language' | 'about' | 'storage' | 'help' | 'connection' | 'security' | 'input' | 'whatsNew'
+  'none' | 'account' | 'server' | 'certVerify' | 'appearance' | 'language' | 'about' | 'storage' | 'help' | 'connection' | 'security' | 'input' | 'voice' | 'whatsNew'
   | 'notifications' | 'hostNotifications' | 'themeLibrary' | 'appIcon' | 'report';
 
 type AppIconGroup = 'classic' | 'origami';
@@ -408,6 +417,7 @@ const STORAGE_COLORS: StorageColors = {
 
 @Component
 export struct SettingsPage {
+  @StorageProp(VOLCENGINE_SELECTED) cloudVoice: boolean = false;
   @StorageLink(ACCOUNT_STATE_KEY) account: AccountViewState = initialAccountState();
   @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   @StorageLink(SYSTEM_FONT_SCALE_KEY) systemFontScale: number = 1;
@@ -425,6 +435,7 @@ export struct SettingsPage {
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
   onBack: () => void = () => {};
+  reportRoute: () => ReportRoute | undefined = () => undefined;
   onOpenHosts: () => void = () => {};
   onOpenHost: (hostId: string) => void = () => {};
   onAddComputer: () => void = () => {};
@@ -441,7 +452,6 @@ export struct SettingsPage {
   scroll: SettingsScroll<YouSubPage> = new SettingsScroll<YouSubPage>();
   @Prop splitRole: 'full' | 'sidebar' | 'detail' = 'full';
   @State editingDeviceName: boolean = false;
-  @State deviceNameDraft: string = '';
   @State showingLicenses: boolean = false;
   @State showingNotices: boolean = false;
   @State starred: boolean = false;
@@ -491,7 +501,7 @@ export struct SettingsPage {
   }
 
   private isProtectedSubPage(): boolean {
-    return this.subPage === 'account' || this.subPage === 'security' ||
+    return this.subPage === 'account' || this.subPage === 'security' || this.subPage === 'voice' ||
       this.subPage === 'server' || this.subPage === 'certVerify';
   }
 
@@ -571,6 +581,7 @@ export struct SettingsPage {
     if (active === 'security') {
       return this.strings.youSecurity;
     }
+    if (active === 'voice') return voiceText(this.strings.language).title;
     if (active === 'input') {
       return this.strings.youInput;
     }
@@ -650,10 +661,6 @@ export struct SettingsPage {
   // The factory model name, the fallback shown in the field and to paired computers.
   private defaultDeviceName(): string {
     return this.store.defaultDeviceName();
-  }
-
-  private effectiveDeviceName(): string {
-    return resolveEffectiveDeviceName(this.store.chosenDeviceName, this.defaultDeviceName());
   }
 
   private async triggerManualUpdateCheck(): Promise<void> {
@@ -858,6 +865,7 @@ export struct SettingsPage {
       });
     } else if (this.splitRole !== 'sidebar' && this.effectiveSubPage() === 'report') {
       HostReportPage({
+        reportRoute: this.reportRoute,
         store: this.store,
         hostId: '',
         palette: this.livePalette(),
@@ -963,6 +971,13 @@ export struct SettingsPage {
                   this.HelpContent();
                 } else if (page === 'security') {
                   this.SecurityContent();
+                } else if (page === 'voice') {
+                  if (!this.security.locked) {
+                    VoiceSettings({
+                      isDark: this.isDark,
+                      palette: this.surfacePalette(), language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
+                    });
+                  }
                 } else if (page === 'input') {
                   this.InputContent();
                 } else if (page === 'whatsNew') {
@@ -992,7 +1007,9 @@ export struct SettingsPage {
       .height('100%');
 
       if (this.editingDeviceName) {
-        this.DeviceNameDialog();
+        DeviceNameDialog({ store: this.store, palette: this.palette, strings: this.strings,
+          onClose: (): void => { this.editingDeviceName = false; },
+          onSaved: (): void => this.toast(this.strings.deviceNameUpdated) });
       }
       if (this.showingLicenses) {
         this.LicensesDialog();
@@ -1287,7 +1304,6 @@ export struct SettingsPage {
       palette: this.livePalette(),
       textSizeIndex: this.store.textSizeIndex,
       onTap: (): void => {
-        this.deviceNameDraft = this.effectiveDeviceName();
         this.editingDeviceName = true;
       },
     });
@@ -1325,6 +1341,15 @@ export struct SettingsPage {
       },
     });
     this.RowDivider();
+    SettingsCardRow({
+      icon: 'mic',
+      title: voiceText(this.strings.language).title,
+      value: this.cloudVoice ? voiceText(this.strings.language).cloud : voiceText(this.strings.language).system,
+      onTap: (): void => this.openSub('voice'),
+      palette: this.livePalette(),
+      textSizeIndex: this.store.textSizeIndex,
+    });
+    this.RowDivider();
     this.AppIconRow();
     this.RowDivider();
     SettingsCardRow({
@@ -1341,7 +1366,8 @@ export struct SettingsPage {
     SettingsCardRow({
       icon: 'lock',
       title: this.strings.youSecurity,
-      value: this.security.enabled ? this.strings.youOn : this.strings.youOff,
+      value: this.security.readFailed ? yuyuSecurityText(this.strings.language).statusUnknown :
+        this.security.enabled ? this.strings.youOn : this.strings.youOff,
       palette: this.livePalette(),
       textSizeIndex: this.store.textSizeIndex,
       onTap: (): void => {
@@ -1587,13 +1613,15 @@ export struct SettingsPage {
   }
 
   // ============================================================================
-  // Help sub page (Kettu for iOS HelpView): Documentation / What's new group,
-  // Report / GitHub star group, and a note footer. Reporting and starring have
-  // no account or host CLI transport on HarmonyOS, so they open GitHub instead.
+  // Help keeps local exit reports separate from the manual report form.
   // ============================================================================
 
   @Builder
   private HelpContent() {
+    if (!this.security.locked) {
+      CrashReportCard({ store: this.store, palette: this.livePalette(), language: this.strings.language });
+    }
+
     // 5-item collapsible FAQ
     Column() {
       SettingsGroupHeader({
@@ -2117,76 +2145,6 @@ export struct SettingsPage {
   // ============================================================================
   // Dialogs
   // ============================================================================
-
-  // Android EditDeviceNameDialog: title, hint, rounded text field, Cancel / Save.
-  @Builder
-  private DeviceNameDialog() {
-    Stack() {
-      Scrim({ tint: this.palette.scrim, onBack: () => {
-          this.editingDeviceName = false;
-        } });
-      Column({ space: 10 }) {
-        Text(this.strings.deviceNameDialogTitle)
-          .fontSize(scaledFont(18, this.store.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.ink)
-          .width('100%');
-        Text(this.strings.deviceNameDialogHint)
-          .fontSize(scaledFont(YuyuType.facts.size, this.store.textSizeIndex))
-          .lineHeight(scaledFont(YuyuType.facts.lineHeight, this.store.textSizeIndex))
-          .fontColor(this.palette.ink3)
-          .width('100%');
-        TextInput({ placeholder: this.defaultDeviceName(), text: this.deviceNameDraft })
-          .width('100%')
-          .height(44)
-          .fontSize(scaledFont(16, this.store.textSizeIndex))
-          .fontColor(this.palette.ink)
-          .placeholderColor(this.palette.faint)
-          .backgroundColor(this.palette.subtle)
-          .borderRadius(10)
-          .border({ width: 0.5, color: this.palette.line })
-          .padding({ left: 12, right: 12 })
-          .maxLength(64)
-          .margin({ top: 4 })
-          .onChange((val: string) => {
-            this.deviceNameDraft = val;
-          });
-        Row() {
-          Blank();
-          Text(this.strings.actionCancel)
-            .fontSize(scaledFont(15, this.store.textSizeIndex))
-            .fontColor(this.palette.ink2)
-            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
-            .onClick(() => {
-              this.editingDeviceName = false;
-            });
-          Text(this.strings.actionSave)
-            .fontSize(scaledFont(15, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.control)
-            .padding({ left: 16, right: 4, top: 10, bottom: 10 })
-            .onClick(() => {
-              this.store.setChosenDeviceName(this.deviceNameDraft);
-              this.editingDeviceName = false;
-              this.toast(this.strings.deviceNameUpdated);
-            });
-        }
-        .width('100%')
-        .margin({ top: 8 });
-      }
-      .width('86%')
-      .constraintSize({ maxWidth: 340 })
-      .padding({ left: 20, right: 20, top: 20, bottom: 12 })
-      .borderRadius(24)
-      .backgroundColor(this.palette.card)
-      .shadow({ radius: 24, color: '#33000000', offsetY: 8 })
-      .onClick(() => {
-        // Swallow taps so they never reach the scrim dismiss layer.
-      });
-    }
-    .width('100%')
-    .height('100%');
-  }
 
   // Android licenses AlertDialog: library / license rows plus the trademark note.
   @Builder
@@ -2870,45 +2828,13 @@ export struct SettingsPage {
         textSizeIndex: this.store.textSizeIndex,
       });
       Column() {
-        if (this.store.hosts.length === 0) {
-          Text(this.isZh() ? '还没有已配对的电脑' : 'No paired computers yet')
-            .fontSize(scaledFont(14, this.store.textSizeIndex))
-            .fontColor(this.livePalette().ink3)
-            .padding(14)
-            .width('100%');
-        } else {
-          ForEach(this.store.hosts, (host: HostSummary, idx: number) => {
-            if (idx > 0) {
-              this.RowDivider();
-            }
-            Row({ space: 12 }) {
-              Stack() {
-                HostIcon({
-                  platform: host.platform,
-                  iconSize: 20,
-                  tint: host.connection === 'offline' ? this.livePalette().ink3 : this.livePalette().ink,
-                });
-              }
-              .width(24);
-              Text(host.name)
-                .fontSize(scaledFont(16, this.store.textSizeIndex))
-                .fontColor(this.livePalette().ink)
-                .layoutWeight(1)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis });
-              Text(host.connection === 'offline' ? this.strings.connectionOffline : this.strings.youOn)
-                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                .fontColor(this.livePalette().ink3);
-              YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.livePalette().faint });
-            }
-            .width('100%')
-            .padding({ left: 14, right: 14, top: 13, bottom: 13 })
-            .onClick((): void => {
-              this.notifHostId = host.id;
-              this.openSub('hostNotifications');
-            });
-          }, (host: HostSummary): string => `notif-${host.id}`);
-        }
+        HostNotificationSources({
+          store: this.store, palette: this.livePalette(), strings: this.strings,
+          openDetails: (hostId: string): void => {
+            this.notifHostId = hostId;
+            this.openSub('hostNotifications');
+          },
+        });
       }
       .groupCard();
 
@@ -3061,6 +2987,28 @@ export struct SettingsPage {
   // ============================================================================
 
   @Builder
+  private CacheNoticeRow(expiry: boolean) {
+    Row({ space: 12 }) {
+      Column({ space: 2 }) {
+        Text(expiry ? (this.isZh() ? '到期提醒' : 'Expiration reminder') :
+          (this.isZh() ? '命中率下降提醒' : 'Hit rate drop notice'))
+          .fontSize(scaledFont(16, this.store.textSizeIndex)).fontColor(this.livePalette().ink);
+        Text(expiry ?
+          (this.isZh() ? '写消息时，提醒你缓存即将到期或已过期。' : 'While typing, see when the cache is about to expire or has expired.') :
+          (this.isZh() ? '本轮使用的缓存比例明显下降时提醒你。' : 'Show a notice when a turn reads much less from the cache.'))
+          .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontColor(this.livePalette().ink3);
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+      HostSwitch({
+        palette: this.livePalette(), language: this.strings.language,
+        usable: expiry ? !this.store.savingCacheExpiry : !this.store.savingCacheDrop,
+        on: expiry ? this.store.cacheExpiryNotice : this.store.cacheDropNotice,
+        current: (): boolean => expiry ? this.store.cacheExpiryNotice : this.store.cacheDropNotice,
+        change: (on: boolean): Promise<void> => this.store.setCacheNotice(expiry ? 'expiry' : 'drop', on),
+      });
+    }.width('100%').padding({ left: 14, right: 14, top: 13, bottom: 13 });
+  }
+
+  @Builder
   private InputContent() {
     Column() {
       Column() {
@@ -3088,6 +3036,23 @@ export struct SettingsPage {
       .groupCard();
     }
     .width('100%');
+
+    Column() {
+      SettingsGroupHeader({
+        text: this.isZh() ? '提示词缓存' : 'Prompt cache',
+        palette: this.livePalette(), textSizeIndex: this.store.textSizeIndex,
+      });
+      Column() {
+        this.CacheNoticeRow(true);
+        this.RowDivider(14);
+        this.CacheNoticeRow(false);
+      }.groupCard();
+      SettingsGroupFooter({
+        text: this.isZh() ? '提醒仅在本机显示。你随时可以在会话信息里查看缓存状态。' :
+          'Reminders appear only on this device. Cache details are always available in session info.',
+        palette: this.livePalette(), textSizeIndex: this.store.textSizeIndex,
+      });
+    }.width('100%');
 
     Column() {
       SettingsGroupHeader({
@@ -3666,40 +3631,44 @@ struct SettingsCardRow {
   build() {
     Row({ space: 12 }) {
       Stack() {
-        YuyuIcon({
-          icon: this.icon,
-          iconSize: 20,
-          tint: this.iconTint.length > 0 ? this.iconTint : this.palette.iconInk,
-        });
-      }
-      .width(24);
-      Column({ space: 2 }) {
-        Text(this.title)
-          .fontSize(scaledFont(16, this.textSizeIndex))
-          .fontColor(this.palette.ink)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis });
-        if (this.subtitle.length > 0) {
-          Text(this.subtitle)
-            .fontSize(scaledFont(12.5, this.textSizeIndex))
-            .lineHeight(scaledFont(17, this.textSizeIndex))
-            .fontColor(this.palette.ink3)
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis });
+        if (this.icon === 'mic') {
+          SymbolGlyph($r('sys.symbol.mic')).fontSize(20).fontColor([this.palette.iconInk]);
+        } else {
+          YuyuIcon({
+            icon: this.icon,
+            iconSize: 20,
+            tint: this.iconTint.length > 0 ? this.iconTint : this.palette.iconInk,
+          });
         }
       }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(this.expandValue ? 0 : 1);
-      if (this.value.length > 0) {
-        Text(this.value)
-          .fontSize(scaledFont(14, this.textSizeIndex))
-          .fontColor(this.palette.ink2)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .textAlign(TextAlign.End)
-          .layoutWeight(this.expandValue ? 1 : 0)
-          .constraintSize({ maxWidth: this.expandValue ? '100%' : '40%' });
+      .width(24);
+      Flex({
+        wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center,
+        space: { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(4) },
+      }) {
+        Column({ space: 2 }) {
+          Text(this.title)
+            .fontSize(scaledFont(16, this.textSizeIndex))
+            .fontColor(this.palette.ink);
+          if (this.subtitle.length > 0) {
+            Text(this.subtitle)
+              .fontSize(scaledFont(12.5, this.textSizeIndex))
+              .lineHeight(scaledFont(17, this.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
+        }
+        .alignItems(HorizontalAlign.Start);
+        if (this.value.length > 0) {
+          Text(this.value)
+            .fontSize(scaledFont(14, this.textSizeIndex))
+            .fontColor(this.palette.ink2)
+            .textAlign(TextAlign.End)
+            .flexGrow(this.expandValue ? 1 : 0);
+        }
       }
+      .layoutWeight(1);
       if (this.tail === 'chevron') {
         YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.faint });
       } else if (this.tail === 'external') {

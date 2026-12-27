@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -105,9 +106,9 @@ export function useAnswering(sessionId: string, respondSessionId?: string) {
         const host = respondHostId !== null ? (respondOther?.name ?? null) : served
         toast(
           by
-            ? t('permission.answeredOn', { device: by.name })
+            ? t('permission.answeredOn', { device: markHidden(by.name) })
             : host
-              ? t('permission.answeredOn', { device: host })
+              ? t('permission.answeredOn', { device: markHidden(host) })
               : t('permission.answeredInWindow'),
         )
       } else {

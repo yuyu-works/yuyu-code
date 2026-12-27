@@ -31,6 +31,7 @@ export interface OfferInput {
   def: AgentDefinition
   platform: Platform
   home: string
+  localAppData?: string
   /** `~/.kettu/harnesses`, where Kettu keeps the harnesses it installs. */
   root: string
   /**
@@ -170,6 +171,7 @@ function planRoute(input: OfferInput, plan: InstallPlan | ReinstallPlan): Instal
   const folder = routeFolder(plan, installs, {
     platform,
     home: input.home,
+    localAppData: input.localAppData,
     npmPrefix: input.npm?.get('prefix') ?? null,
   })
   const { launch } = def

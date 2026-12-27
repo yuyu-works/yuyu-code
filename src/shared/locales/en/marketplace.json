@@ -967,6 +967,10 @@
       "connects": "Where it connects",
       "server": "MCP server {{name}}",
       "connectsTo": "Connects to {{host}}",
+      "sendsVariables": "Sends the values of these environment variables to {{host}}: {{variables}}.",
+      "localVariables": "Passes the values of these environment variables to the local program: {{variables}}.",
+      "sendsSecrets": "Sends the plugin’s saved secrets to {{host}}.",
+      "localSecrets": "Passes the plugin’s saved secrets to the local program.",
       "runs": "Runs {{command}}"
     },
     "script": {

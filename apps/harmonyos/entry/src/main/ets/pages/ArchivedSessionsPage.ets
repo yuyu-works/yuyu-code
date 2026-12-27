@@ -759,7 +759,7 @@ export struct ArchivedSessionsPage {
                       this.onOpenSession(session.id);
                     }
                   })
-                  .bindContextMenu((): void => { this.RowContextMenu(session); }, ResponseType.LongPress);
+                  .bindContextMenu(this.RowContextMenu(session), ResponseType.LongPress);
                 }
                 .swipeAction({
                   end: !this.selecting ? { builder: (): void => this.RowSwipeEnd(session) } : undefined,

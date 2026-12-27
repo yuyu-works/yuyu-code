@@ -15,6 +15,7 @@ import {
 } from 'react'
 import { RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
 import {
   groupCodeOf,
@@ -143,11 +144,11 @@ export function DiscoveryRequestDialog() {
 
   /** The host may add the device although this window's answer was to be taken back. */
   const mayAdd = ({ hostId, request }: DiscoveryEntry): void => {
-    const { name } = request.device
+    const name = markHidden(request.device.name)
     const host = hostId === null ? null : hostNamed(hostId)
     toast(
       host
-        ? t('remote.discovery.mayAddOn', { name, host })
+        ? t('remote.discovery.mayAddOn', { name, host: markHidden(host) })
         : t('remote.discovery.mayAdd', { name }),
       undefined,
       { tone: 'warning' },
@@ -155,7 +156,7 @@ export function DiscoveryRequestDialog() {
   }
 
   const answeredElsewhere = (entry: DiscoveryEntry): void => {
-    toast(t('remote.discovery.gone', { name: entry.request.device.name }), undefined, {
+    toast(t('remote.discovery.gone', { name: markHidden(entry.request.device.name) }), undefined, {
       tone: 'info',
     })
   }
@@ -197,7 +198,9 @@ export function DiscoveryRequestDialog() {
       drop(over)
       for (const entry of over) handle(entry, { closed: 'expired' })
       for (const name of new Set(over.map((entry) => entry.request.device.name))) {
-        toast(t('remote.discovery.ended.expired', { name }), undefined, { tone: 'info' })
+        toast(t('remote.discovery.ended.expired', { name: markHidden(name) }), undefined, {
+          tone: 'info',
+        })
       }
     }, graceLeft(soonest))
     return () => clearTimeout(timer)
@@ -233,7 +236,7 @@ export function DiscoveryRequestDialog() {
       const mine = gone ? handle(gone, { ended: true }) : handled.current.get(key)
       if (!mine) return
       mine.ended = true
-      const { name } = mine
+      const name = markHidden(mine.name)
       const { reason, answeredOn } = request
       const place = answeredOn ?? (hostId === null ? null : hostNamed(hostId))
       if (reason === 'added' && mine.add) {
@@ -244,9 +247,11 @@ export function DiscoveryRequestDialog() {
       } else if (mine.closed && reason !== 'added') {
         // Turned down here, or told as over already.
       } else if ((reason === 'added' || reason === 'rejected') && place) {
-        toast(t(`remote.discovery.answeredOn.${reason}`, { name, place }), undefined, {
-          tone: 'info',
-        })
+        toast(
+          t(`remote.discovery.answeredOn.${reason}`, { name, place: markHidden(place) }),
+          undefined,
+          { tone: 'info' },
+        )
       } else if (reason !== 'added' && reason !== 'rejected') {
         quietEnd(reason, name)
       }
@@ -260,7 +265,11 @@ export function DiscoveryRequestDialog() {
         !isWeb && hostId === null
           ? { label: t('remote.joined.remove'), onClick: () => askRemoveDevice(null, device.id) }
           : undefined
-      toast(t('remote.joined.toast', { name: device.name, host }), action, { duration: 10_000 })
+      toast(
+        t('remote.joined.toast', { name: markHidden(device.name), host: markHidden(host) }),
+        action,
+        { duration: 10_000 },
+      )
     }
     // Web clients never approve discovery requests; native desktop windows approve both local and remote hosts.
     const offTwoWay = isWeb ? () => {} : window.kettu.hosts.onTwoWay(setTwoWay)
@@ -312,10 +321,10 @@ export function DiscoveryRequestDialog() {
           closed: (hostId) => {
             const lost = held.current.filter((entry) => entry.hostId === hostId)
             drop(lost)
-            const host = hostNamed(hostId) ?? ''
+            const host = markHidden(hostNamed(hostId) ?? '')
             for (const { key, request } of lost) {
               if (!handled.current.get(key)?.add) continue
-              const { name } = request.device
+              const name = markHidden(request.device.name)
               toast(t('remote.discovery.lost', { name, host }), undefined, { tone: 'warning' })
             }
           },
@@ -410,6 +419,7 @@ function TwoWayConfirm({
 }) {
   const { t } = useTranslation('settings')
   const self = useComputerName()
+  const target = markHidden(prompt.name)
   const ready = useRemoteStore((s) => s.status?.state === 'on')
   // Which answer is on its way, so only Allow shows that it is working.
   const [answering, setAnswering] = useState<'allow' | 'decline' | null>(null)
@@ -430,10 +440,10 @@ function TwoWayConfirm({
   })
   return (
     <>
-      <SettingsDialogHeader title={t('hosts.twoWay.confirm', { name: prompt.name })}>
+      <SettingsDialogHeader title={t('hosts.twoWay.confirm', { name: target })}>
         {t(prompt.kind === 'host' ? 'hosts.twoWay.since' : 'hosts.twoWay.sinceDevice', {
           self,
-          target: prompt.name,
+          target,
           date: new Intl.DateTimeFormat(currentLocale(), { dateStyle: 'medium' }).format(
             prompt.addedAt,
           ),
@@ -444,7 +454,7 @@ function TwoWayConfirm({
         {!ready && <EnableRemote />}
         {failed && (
           <p role="alert" className="kettu-sd__error">
-            {t('hosts.twoWay.result.failed', { name: prompt.name })}
+            {t('hosts.twoWay.result.failed', { name: target })}
           </p>
         )}
       </SettingsDialogBody>
@@ -535,15 +545,16 @@ function DiscoveryConfirm({
     }
     approve()
   }
-  const named = hosts.filter((host): host is string => host !== null)
+  const shownName = markHidden(device.name)
+  const named = hosts.filter((host): host is string => host !== null).map(markHidden)
   const body = group
     ? t('remote.discovery.groupBody', {
-        name: device.name,
+        name: shownName,
         hosts: new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(named),
       })
     : named[0]
-      ? t('remote.discovery.bodyOn', { name: device.name, host: named[0] })
-      : t('remote.discovery.body', { name: device.name })
+      ? t('remote.discovery.bodyOn', { name: shownName, host: named[0] })
+      : t('remote.discovery.body', { name: shownName })
   return (
     <form className="contents" onSubmit={submit}>
       <SettingsDialogHeader
@@ -559,7 +570,7 @@ function DiscoveryConfirm({
         <div className="k-inset kettu-sd__row kettu-sd__device">
           <DeviceTile large icon={<DeviceIcon device={device} />} />
           <span className="ui-sg-label">
-            <b className="k-name">{device.name}</b>
+            <b className="k-name">{shownName}</b>
             <small>
               {device.known
                 ? `${deviceLine(t, device)} · ${t('remote.discovery.known')}`
@@ -571,8 +582,8 @@ function DiscoveryConfirm({
           <PairCode code={code} />
           <p className="kettu-sd__hint">
             {group
-              ? t('remote.discovery.groupCheck', { name: device.name })
-              : t('remote.discovery.check', { name: device.name })}
+              ? t('remote.discovery.groupCheck', { name: shownName })
+              : t('remote.discovery.check', { name: shownName })}
           </p>
         </div>
         <SettingsField
@@ -607,7 +618,7 @@ function DiscoveryConfirm({
             <span role="status" className="kettu-sd__status">
               <LoadingDots decorative className="size-3" />
               {t(confirmed ? 'remote.discovery.adding' : 'remote.discovery.waiting', {
-                name: device.name,
+                name: shownName,
               })}
             </span>
           ) : (

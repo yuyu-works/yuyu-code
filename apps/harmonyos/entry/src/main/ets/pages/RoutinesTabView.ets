@@ -25,6 +25,7 @@ import {
 } from '../theme/RoutineStrings';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { RoutineRow, RoutinesEmptyState } from '../components/RoutineRows';
+import { routinesWords } from '../yuyu/parity/YuyuRoutinesText';
 import { Scrim } from '../components/Scrim';
 
 @Component
@@ -46,8 +47,18 @@ export struct RoutinesTabView {
 
   private scopedRoutines(): Routine[] {
     const scope = this.store.selectedHostId;
-    if (scope === null || scope.length === 0) return this.store.routines;
-    return this.store.routines.filter((r: Routine): boolean => r.hostId === scope);
+    return this.store.routines.filter((r: Routine): boolean =>
+      (!scope || r.hostId === scope) && !this.store.routinesUnsupportedByHost[r.hostId]);
+  }
+
+  private unsupportedText(): string {
+    const scope = this.store.selectedHostId;
+    const names = this.store.hosts.filter((h: HostSummary): boolean =>
+      (!scope || scope === h.id) && this.store.routinesUnsupportedByHost[h.id] === true)
+      .map((h: HostSummary): string => h.name);
+    if (!names.length) return '';
+    const message = routinesWords(this.lang).unsupported;
+    return this.showHostBadge() ? names.join(', ') + ' · ' + message : message;
   }
 
   private onList(): Routine[] {
@@ -61,9 +72,10 @@ export struct RoutinesTabView {
   private hasOnlineHost(): boolean {
     const scope = this.store.selectedHostId;
     if (scope !== null && scope.length > 0) {
-      return this.store.isHostConnected(scope);
+      return this.store.isHostConnected(scope) && !this.store.routinesUnsupportedByHost[scope];
     }
-    return this.store.hosts.some((h: HostSummary): boolean => h.signal === 'connected');
+    return this.store.hosts.some((h: HostSummary): boolean =>
+      this.store.isHostConnected(h.id) && !this.store.routinesUnsupportedByHost[h.id]);
   }
 
   private showHostBadge(): boolean {
@@ -247,7 +259,14 @@ export struct RoutinesTabView {
             .border({ width: 0.75, color: this.palette.dangerBorder });
           }
 
-          if (this.scopedRoutines().length === 0) {
+          if (this.unsupportedText().length > 0) {
+            Text(this.unsupportedText())
+              .fontSize(14)
+              .fontColor(this.palette.ink2)
+              .width('100%');
+          }
+
+          if (this.scopedRoutines().length === 0 && (!this.unsupportedText() || this.hasOnlineHost())) {
             RoutinesEmptyState({
               hasOnlineHost: this.hasOnlineHost(),
               palette: this.palette,

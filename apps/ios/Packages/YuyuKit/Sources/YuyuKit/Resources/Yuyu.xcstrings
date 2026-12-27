@@ -1,6 +1,138 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Subscription expiry": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "订阅到期"
+          }
+        }
+      }
+    },
+    "A subscription needs your attention": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有个订阅要你处理"
+          }
+        }
+      }
+    },
+    "The previous activity may have been interrupted.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次操作可能中断。"
+          }
+        }
+      }
+    },
+    "The app was in the foreground at %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@，应用在前台运行。"
+          }
+        }
+      }
+    },
+    "An artifact was open at %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@，当时正在查看制品。"
+          }
+        }
+      }
+    },
+    "Web content stopped while viewing an artifact at %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@，查看制品时网页内容进程已停止。"
+          }
+        }
+      }
+    },
+    "iOS recorded a crash in the reporting period ending %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS 在截至 %@ 的报告时段内记录到应用崩溃。"
+          }
+        }
+      }
+    },
+    "Reporting device: %@, %@, app %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "反馈设备为 %1$@，系统为 %2$@，应用版本为 %3$@。"
+          }
+        }
+      }
+    },
+    "No matching iOS crash report or stack trace is available.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前没有对应的 iOS 崩溃报告，也没有堆栈信息。"
+          }
+        }
+      }
+    },
+    "The iOS crash report for this period is attached.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已附上这一时段的 iOS 崩溃报告。"
+          }
+        }
+      }
+    },
+    "An iOS crash report is available. No stack trace is attached.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有可选的 iOS 崩溃报告，当前未附堆栈信息。"
+          }
+        }
+      }
+    },
+    "Remove %lld projects from the sidebar?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从侧边栏移除 %lld 个项目？"
+          }
+        }
+      }
+    },
     "Remove projects from the sidebar?": {
       "extractionState": "manual",
       "localizations": {

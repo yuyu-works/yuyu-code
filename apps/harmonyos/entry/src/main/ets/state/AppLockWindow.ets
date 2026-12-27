@@ -12,6 +12,9 @@ export class AppLockWindow {
   private child?: window.Window;
   private locked: boolean = false;
   private opening: boolean = false;
+  private inactive: boolean = false;
+  private fallback: boolean = false;
+  private inputRevision: number = 0;
   private retry: number = -1;
   private retryDelay: number = 250;
   private generation: number = 0;
@@ -25,13 +28,17 @@ export class AppLockWindow {
   }
 
   update(locked: boolean, inactive: boolean): void {
+    const wasInteractive = this.interactiveBackdrop();
+    this.inactive = inactive;
     this.cover(locked || inactive);
     if (locked !== this.locked) {
       this.locked = locked;
       this.generation++;
+      this.fallback = false;
       if (locked) this.prepareMainWindow();
-      void this.setInput(true);
-      void this.setInput(false);
+      this.syncInput();
+    } else if (wasInteractive !== this.interactiveBackdrop()) {
+      this.syncInput();
     }
     if (locked) {
       void this.open();
@@ -82,19 +89,34 @@ export class AppLockWindow {
     }
   }
 
-  private async setInput(touch: boolean): Promise<void> {
-    const generation = this.generation;
+  private interactiveBackdrop(): boolean {
+    return this.locked && this.fallback && !this.inactive && this.backdrop !== undefined;
+  }
+
+  private syncInput(): void {
+    this.inputRevision++;
+    void this.setInput(true);
+    void this.setInput(false);
+  }
+
+  private async setInput(touch: boolean, attempt: number = 0): Promise<void> {
+    const revision = this.inputRevision;
     try {
       if (touch) {
-        await this.main.setWindowTouchable(!this.locked && this.touchable);
+        await this.main.setWindowTouchable(this.interactiveBackdrop() || (!this.locked && this.touchable));
       } else {
         await this.main.setWindowFocusable(!this.locked && this.focusable);
       }
     } catch {
       hilog.warn(0, 'YuyuSecurity', 'Could not change main window input');
+      if (revision === this.inputRevision && attempt < 5) {
+        setTimeout((): void => {
+          if (revision === this.inputRevision) void this.setInput(touch, attempt + 1);
+        }, 250 * (1 << attempt));
+      }
     }
     // The window service may finish a previous transition last.
-    if (generation !== this.generation) void this.setInput(touch);
+    if (revision !== this.inputRevision) void this.setInput(touch);
   }
 
   private async open(): Promise<void> {
@@ -132,14 +154,22 @@ export class AppLockWindow {
       await child.showWindow();
       if (destroyed || generation !== this.generation) return;
       this.child = child;
+      if (this.fallback) {
+        this.fallback = false;
+        this.syncInput();
+      }
       this.retryDelay = 250;
     } catch {
-      // Keep the main window covered and its input disabled during recovery.
+      // The opaque backdrop stays above dialogs and menus during recovery.
       hilog.warn(0, 'YuyuSecurity', 'Retrying app lock window');
     } finally {
       if (child !== undefined && child !== this.child) await this.close(child);
       this.opening = false;
       if (this.locked && this.child === undefined) {
+        const wasInteractive = this.interactiveBackdrop();
+        this.cover(true);
+        this.fallback = true;
+        if (wasInteractive !== this.interactiveBackdrop()) this.syncInput();
         this.retry = setTimeout((): void => {
           this.retry = -1;
           if (this.locked) void this.open();
@@ -149,11 +179,14 @@ export class AppLockWindow {
     }
   }
 
-  private async close(child: window.Window): Promise<void> {
+  private async close(child: window.Window, attempt: number = 0): Promise<void> {
     try {
       await child.destroyWindow();
     } catch {
-      // The stage may already have disposed of its children.
+      // Retry only this window. A later lock may already have a new modal.
+      if (attempt < 5) {
+        setTimeout((): void => { void this.close(child, attempt + 1); }, 250 * (1 << attempt));
+      }
     }
   }
 }

@@ -2,6 +2,7 @@ import {
   none,
   fields,
   string,
+  time,
   ID_CHARS,
   optionalFlag,
   optionalShown,
@@ -106,7 +107,7 @@ import {
   isValidAvatarPackAvatarId,
   isAvatarPackImageMime,
 } from '@shared/avatar-packs'
-import { PLUGIN_SECRET_BYTES } from '@shared/plugins'
+import { PLUGIN_SECRET_BYTES, pluginItem } from '@shared/plugins'
 import { PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import type { ValidatorsOf } from './types'
 import type { Platform } from '@shared/platform'
@@ -159,6 +160,19 @@ export function marketValidators(
     },
     'market.keys': none,
     'market.heldKeys': none,
+    'market.confirmPluginKeys': (params) => {
+      const o = fields(params)
+      const serverId = libraryServerId(o)
+      if (
+        !pluginItem(serverId) ||
+        !Array.isArray(o.now) ||
+        !o.now.length ||
+        !o.now.every((line) => typeof line === 'string')
+      ) {
+        throw invalidParams('Expected a plugin server and its displayed destination')
+      }
+      return { serverId, now: o.now }
+    },
     'market.discoverMcp': none,
     'market.mcpTerminal': none,
     'market.mcpTerminalPlan': (params) => ({ target: terminalTarget(fields(params)) }),
@@ -251,7 +265,11 @@ export function marketValidators(
       const o = fields(params)
       const instance = string(o, 'instance', 32)
       if (!/^i\d+$/.test(instance)) throw invalidParams('instance is not an instance id')
-      return { serverId: libraryServerId(o), instance }
+      return {
+        serverId: libraryServerId(o),
+        instance,
+        ...(o.startedAt === undefined ? {} : { startedAt: time(o, 'startedAt') }),
+      }
     },
     'market.ownPlugins': (params) => {
       const refresh = optionalFlag(
@@ -832,7 +850,11 @@ export function marketValidators(
         ...optionalShown(o),
       }
     },
-    'plugins.install': (params) => ({ ...pluginInstall(params), ...acceptedRecall(params) }),
+    'plugins.install': (params) => ({
+      ...pluginInstall(params),
+      ...acceptedRecall(params),
+      ...optionalShown(fields(params)),
+    }),
     'plugins.discard': pluginToken,
     'plugins.uninstall': (params) => {
       const { pluginId } = installedPlugin(params)

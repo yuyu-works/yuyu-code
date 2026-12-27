@@ -1,10 +1,32 @@
 import type { ConfigChoice, RoleSuggests, SessionConfig, YuyuRole } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { AttachmentDraft } from './AttachmentDraft';
+import type { DraftOptions } from './ComposerDrafts';
 import { harnessIdOf, isBooleanOption } from '../../../../../yuyu_kit/src/main/ets/index';
 
 export interface SessionRole {
   hostId: string;
   role: YuyuRole;
   hints: RoleSuggests;
+}
+
+// A starter from the marketplace lives only as long as its navigation entry.
+export interface SessionTrial {
+  id: number;
+  text: string;
+  box?: AttachmentDraft;
+  changed?: () => void;
+  closed?: boolean;
+  starting?: boolean;
+}
+
+// Route choices survive a pane rebuild even if an empty composer has no saved options.
+export interface SessionRoleDraft {
+  owner: string;
+  revision?: number;
+  selected?: SessionRole;
+  options?: DraftOptions;
+  needsProject?: boolean;
+  trial?: SessionTrial;
 }
 
 export function chooseSessionRole(hostId: string, role: YuyuRole): SessionRole {

@@ -572,7 +572,7 @@ export interface BotChanges {
   targets?: BotTargetRef[];
   scope?: PermissionScope;
   ownerPermissionMode?: string;
-  limits?: BotLimits;
+  limits?: Partial<BotLimits>;
   channels?: BotChannelsConfig;
   roleMarkdown?: string;
   paused?: boolean;
@@ -608,6 +608,7 @@ export interface BotHostTarget {
   online: boolean;
   isSelf: boolean;
   projects: BotHostProject[];
+  projectsUnavailable?: boolean;
   extraFolders?: BotAuthorizedFolder[];
   agents: BotHostAgent[];
   load?: BotHostLoad;

@@ -5,6 +5,9 @@ import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { InstalledYuyuPlugin, PluginContents, PluginPlan } from '@shared/plugins'
 import { parseTemplate } from '@shared/theme-components/template'
+import { McpHeldKeys } from '@renderer/features/marketplace/mcp-held-keys'
+import { HostScopeContext, LOCAL_SCOPE } from '@renderer/stores/host-scope'
+import { NativeInstallDialog } from '@renderer/features/marketplace/native-install-dialog'
 import { PluginConsent, PluginUpdateDialog } from '@renderer/features/marketplace/plugin-install'
 import { useThemeComponentsStore } from '@renderer/features/theme-components/active'
 import { ComponentView } from '@renderer/features/theme-components/view'
@@ -100,6 +103,151 @@ afterEach(() => {
 })
 
 describe('plugin consent high-risk warnings and protected surface', () => {
+  it('marks local MCP programs as high risk on the first install', () => {
+    const plan: PluginPlan = {
+      token: 'tok-local',
+      source: { kind: 'kettu', id: 'demo-plugin' },
+      replaces: null,
+      blocked: null,
+      contents: baseContents({
+        script: null,
+        servers: [{ name: 'tracker', type: 'stdio', runs: 'node server.js' }],
+      }),
+    }
+    render(<PluginConsent plan={plan} meta={{}} onClose={() => {}} />)
+    const root = protectedRoot()
+    const row = lineFor(root, 'tracker')
+    expect(row.dataset.risk).toBe('high')
+    expect(row.querySelector('.mx-sheet-li__s')?.getAttribute('data-alarming')).toBe('true')
+    expect(root.querySelector('.mx-sheet-foot__note')?.textContent).toContain('outside')
+  })
+
+  it('confirms the displayed plugin destination on the connected host', async () => {
+    useThemeComponentsStore.setState({ active: {} })
+    const request = vi.fn().mockResolvedValue(undefined)
+    const id = 'plugin:p0123456789ab:notes'
+    const now = ['https://notes.example.com', '${TEAM}']
+    const card = (supported: boolean) => (
+      <HostScopeContext value={{ ...LOCAL_SCOPE, hostId: 'remote', request }}>
+        <McpHeldKeys
+          server={{
+            id,
+            name: 'notes',
+            title: 'Notes',
+            source: 'plugin',
+            version: null,
+            spec: {
+              type: 'http',
+              transport: 'sse',
+              url: now[0]!,
+              headers: [{ name: 'Team', value: '${TEAM}' }],
+            },
+            agents: 'all',
+            on: true,
+          }}
+          held={{
+            names: ['${TEAM}'],
+            now,
+            given: [],
+            ...(supported ? { confirmOnHost: true } : {}),
+          }}
+          editInputs={vi.fn()}
+          editServer={vi.fn()}
+        />
+      </HostScopeContext>
+    )
+    const view = render(card(false))
+    expect(view.queryByText('Use saved keys')).toBeNull()
+    view.rerender(card(true))
+    await act(async () => view.getByText('Use saved keys').click())
+    expect(request).toHaveBeenCalledWith('market.confirmPluginKeys', { serverId: id, now })
+  })
+
+  it('shows the risk and domain for native plugin permissions', () => {
+    render(
+      <NativeInstallDialog
+        plugin={{
+          id: 'demo',
+          manifest: {
+            id: 'demo',
+            name: 'Demo',
+            version: '1.0.0',
+            publisher: 'Example',
+            official: false,
+            runtimeTier: 3,
+            category: 'desktop',
+            platforms: ['darwin'],
+            binaryName: 'demo',
+            sizeBytes: 1234,
+            sha256: '0'.repeat(64),
+            urls: {},
+            minProtocolVersion: 1,
+            maxProtocolVersion: 1,
+            permissions: ['process.run', 'network:api.example.com'],
+          },
+          compatible: true,
+          platformLabel: 'macOS',
+          installState: 'not-installed',
+          installProgress: null,
+          installError: null,
+          installedVersion: null,
+          previousVersion: null,
+          installedPath: null,
+          diskBytes: null,
+          enabled: false,
+          runState: { state: 'off' },
+          runDetail: null,
+          where: [],
+          settings: [],
+          permissions: {
+            transport: 'stdio-json',
+            tccPermissions: [],
+            notarized: false,
+            sha256Verified: true,
+            signingIdentity: null,
+            summary: 'Desktop integration',
+          },
+        }}
+        host="Desktop"
+        onCancel={() => {}}
+        onInstall={() => {}}
+      />,
+    )
+    const root = protectedRoot()
+    const row = lineFor(root, 'Run programs')
+    expect(row.dataset.risk).toBe('high')
+    expect(row.querySelector('.mx-sheet-li__s')?.getAttribute('data-alarming')).toBe('true')
+    expect(root.textContent).toContain('api.example.com')
+    expect(root.textContent).not.toContain('{{domain}}')
+  })
+
+  it('shows the destination, variables and saved secrets as high risk', () => {
+    const plan: PluginPlan = {
+      token: 'tok-mcp',
+      source: { kind: 'kettu', id: 'demo-plugin' },
+      replaces: null,
+      blocked: null,
+      contents: baseContents({
+        servers: [
+          {
+            name: 'tracker',
+            type: 'sse',
+            runs: 'https://api.example.com/mcp',
+            variables: ['API_TOKEN', 'TEAM'],
+            usesSecrets: true,
+          },
+        ],
+      }),
+    }
+    render(<PluginConsent plan={plan} meta={{}} onClose={() => {}} />)
+    const row = lineFor(protectedRoot(), 'tracker')
+    expect(row.dataset.risk).toBe('high')
+    expect(row.querySelector('.mx-sheet-li__s')?.getAttribute('data-alarming')).toBe('true')
+    for (const text of ['api.example.com', 'API_TOKEN', 'TEAM', 'saved secrets']) {
+      expect(row.textContent).toContain(text)
+    }
+  })
+
   it('marks every high-risk permission with alarming text on install inside a protected surface', () => {
     const plan: PluginPlan = {
       token: 'tok-1',
@@ -503,6 +651,41 @@ describe('plugin consent and update dialogs held Enter guard', () => {
       rpc.restore()
     }
   })
+  it('shows both complete server addresses with the saved key notice', () => {
+    const previousUrl = 'https://api.example.com/v1/mcp?workspace=one'
+    const runs = 'https://api.example.com/v2/mcp?workspace=two'
+    const plugin: InstalledYuyuPlugin = {
+      id: 'demo-plugin',
+      source: { kind: 'kettu', id: 'demo-plugin' },
+      development: false,
+      enabled: true,
+      installedAt: 1,
+      updatedAt: 1,
+      revision: '1.0.0',
+      origin: '@demo/demo-plugin',
+      contents: baseContents(),
+      kept: { skills: [], servers: [], workflows: [] },
+      previous: null,
+      updateError: null,
+      held: {
+        version: '2.0.0',
+        revision: '2.0.0',
+        script: false,
+        permissions: [],
+        declared: [],
+        servers: [
+          { name: 'tracker', type: 'sse', change: 'changed', runs, previousUrl, usesSecrets: true },
+        ],
+        foundAt: 2,
+      },
+    }
+    render(<PluginUpdateDialog open plugin={plugin} onOpenChange={() => {}} />)
+    const row = lineFor(protectedRoot(), 'tracker')
+    expect(row.textContent).toContain(`${previousUrl} → ${runs}`)
+    expect(row.dataset.risk).toBe('high')
+    expect(row.textContent).toContain('saved secrets')
+  })
+
   it('marks hidden characters in stdio MCP server commands on install and update dialogs', () => {
     const sneakyCmd = 'npx mcp-server ‮--evil'
     const plan: PluginPlan = {

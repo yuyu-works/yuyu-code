@@ -61,6 +61,8 @@ export function candidateNames(command: string, env: Env, platform: Platform): s
 export interface FindCommandOptions {
   platform: Platform
   env: Env
+  /** Searched after PATH for this lookup only, never added to the child environment. */
+  fallbackDirs?: readonly string[]
   /** Whether a file exists and can be executed; injected so tests run on any OS. */
   isExecutable(file: string): Promise<boolean>
 }
@@ -101,6 +103,7 @@ export async function* findCommands(
   if (command.includes('/') || (platform === 'win32' && command.includes('\\'))) return
   const seen = new Set<string>()
   const dirs = pathEntries(env, platform)
+  if (options.fallbackDirs) dirs.push(...options.fallbackDirs)
   // yuyu: Where Windows keeps WinGet, for a user whose PATH lacks the folder.
   if (platform === 'win32' && command === 'winget') {
     dirs.push(p.join(getEnv(env, 'LOCALAPPDATA', platform) ?? '', 'Microsoft', 'WindowsApps'))

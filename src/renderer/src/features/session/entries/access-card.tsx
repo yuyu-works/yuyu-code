@@ -139,7 +139,9 @@ export function AccessCard({
         // The card takes the first answer as its patch lands, so the note goes in a toast.
         const where = by?.name ?? (hostId !== null ? (other?.name ?? null) : served)
         toast(
-          where ? t('permission.answeredOn', { device: where }) : t('permission.answeredInWindow'),
+          where
+            ? t('permission.answeredOn', { device: markHidden(where) })
+            : t('permission.answeredInWindow'),
         )
       } else {
         setError(errorMessage(caught))
@@ -288,7 +290,7 @@ export function AccessCard({
                   note: device
                     ? t('permission.answer.onDevice', {
                         answer: displayTarget,
-                        device: device.name,
+                        device: markHidden(device.name),
                       })
                     : displayTarget,
                 }

@@ -66,6 +66,11 @@ const PRIVACY_PANES: Record<ComputerPermissionKind | 'full-disk-access', string>
     'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
 }
 
+/** A viewer can offer a link without requesting access or triggering a system prompt. */
+export async function openAccessibilitySettings(): Promise<void> {
+  if (process.platform === 'darwin') await shell.openExternal(PRIVACY_PANES.accessibility)
+}
+
 /** The `cua-driver` program: in the app's resources, or where the fetch script puts it. */
 export function computerDriverPath(): string {
   const file = process.platform === 'win32' ? 'cua-driver.exe' : 'cua-driver'

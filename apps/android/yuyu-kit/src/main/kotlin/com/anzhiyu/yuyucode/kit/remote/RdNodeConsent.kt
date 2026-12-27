@@ -1,5 +1,13 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import kotlinx.coroutines.flow.StateFlow
+
+/** The picture can stay live across a control reconnect, including a quiet handoff. */
+class RdNodeSwitch(private val sessions: StateFlow<Int?>) {
+    private val connection = sessions.value
+    fun isCurrent(): Boolean = connection != null && sessions.value == connection
+}
+
 /** One local approval shared by desktop and window viewers. Never persist a grant or a token. */
 class RdNodeConsent(
     private val service: String,

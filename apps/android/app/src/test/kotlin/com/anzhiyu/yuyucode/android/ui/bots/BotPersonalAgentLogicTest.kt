@@ -14,6 +14,7 @@ import com.anzhiyu.yuyucode.kit.model.BotCollab
 import com.anzhiyu.yuyucode.kit.model.BotDeliverable
 import com.anzhiyu.yuyucode.kit.model.BotDelivery
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryEntry
+import com.anzhiyu.yuyucode.kit.model.BotExampleSpec
 import com.anzhiyu.yuyucode.kit.model.BotHandoffEntry
 import com.anzhiyu.yuyucode.kit.model.BotHandoffStatus
 import com.anzhiyu.yuyucode.kit.model.BotHandoffView
@@ -56,6 +57,20 @@ class BotPersonalAgentLogicTest {
         collab = collab,
         handoffs = handoffs,
     )
+
+    @Test
+    fun reviewDispatch_keepsNoEditInThePromptAcrossBothCreationPaths() {
+        val shortcut = BotStarterTemplates.presets().single { it.id == "pr-reviewer" }
+        val example = BotExampleSpec.ALL.single { it.id == "pr-reviewer" }
+        val roles = listOf(shortcut.roleMarkdown, BotV2Labels.exampleRoleMarkdown(example))
+
+        for (role in roles) {
+            assertTrue(role.contains("without editing files"))
+            assertTrue(role.contains("review prompts"))
+            assertTrue(role.contains("omit mode unless the user specifies one"))
+            assertFalse(role.contains("read-only", ignoreCase = true))
+        }
+    }
 
     @Test
     fun resolveReassignCandidates_excludesPersonalBotPrivateAndNonAcceptingBots() {

@@ -8,7 +8,6 @@ enum UsagePart: Hashable { case stats, quota }
 /// signed in to one account.
 struct UsageFocus: Hashable {
   var agentId: String
-  var name: String
   var tier: String?
   /// The plan account's card, when the agents share one.
   var card: String?
@@ -659,17 +658,57 @@ struct UsageNames {
   /// Every agent, in the computers' own order.
   let order: [String]
 
-  init(hosts: [HostModel]) {
+  let aliases: [String: String]?
+  private let focus: UsageFocus?
+  private let keys: AccountKeys?
+  var hidden: Bool { aliases != nil }
+
+  init(hosts: [HostModel], aliases: [String: String]? = nil, keys: AccountKeys? = nil, focus: UsageFocus? = nil) {
+    self.keys = keys
+    self.aliases = aliases
+    self.focus = focus
     self.hosts = hosts
     var seen: Set<String> = []
     order = hosts.flatMap { $0.agents.map(\.id) }.filter { seen.insert($0).inserted }
   }
 
   func agentName(_ id: String) -> String {
-    (hosts.first { host in host.agents.contains { $0.id == id } } ?? hosts.first)?.agentName(id) ?? id
+    if let aliases {
+      if let focus, let key = focus.card, focus.places.values.contains(where: { $0.contains(id) }),
+        let label = aliases[key]
+      {
+        return label
+      }
+      for host in hosts {
+        if let agent = host.agents.first(where: { $0.id == id }) {
+          let key = keys?.key(of: agent.accountIdentity).map { PlanCard.accountPrefix + $0 }
+          if let label = aliases[key ?? PlanCard.readKey(host.id, id)] { return label }
+        }
+      }
+      return aliases["history/" + id] ?? String(localized: "Agent")
+    }
+    return (hosts.first { host in host.agents.contains { $0.id == id } } ?? hosts.first)?.agentName(id) ?? id
+  }
+
+  func exportId(_ id: String) -> String { hidden ? agentName(id) : id }
+
+  /// Host errors can repeat a sign-in verbatim. Only show the app's own text in private mode.
+  func failure(_ detail: String) -> String { hidden ? String(localized: "Couldn’t read usage") : detail }
+
+  /// A project path can include the same email or nickname as a sign-in.
+  func safe(_ value: String) -> String {
+    guard hidden else { return value }
+    if value.contains("@") { return "…" }
+    let components = value.split(separator: "/")
+    for host in hosts {
+      for agent in host.agents where agent.name != agent.harnessName && !agent.name.isEmpty {
+        if components.contains(where: { $0 == agent.name }) { return "…" }
+      }
+    }
+    return value
   }
 
   func projectName(_ path: String) -> String {
-    (hosts.first { host in host.projects.contains { $0.path == path } } ?? hosts.first)?.projectName(path) ?? path
+    safe((hosts.first { host in host.projects.contains { $0.path == path } } ?? hosts.first)?.projectName(path) ?? path)
   }
 }
