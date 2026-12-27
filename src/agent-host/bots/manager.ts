@@ -551,6 +551,7 @@ import { RoutineResults } from './routine-results'
 import { BotRoutineRuns, routineRunKey } from './routine-runs'
 import { DeliveryActions } from './delivery-actions'
 import {
+  handoffDeletions,
   handoffRequestIds,
   historyOrigin,
   historyView,
@@ -563,7 +564,7 @@ import { WorkStall } from './work-stall'
 import { BotGroups } from './bot-groups'
 import { BotMoves } from './bot-moves'
 import { isOpenBotRequest } from './bot-records'
-import type { BotRequestStart } from './records/calls'
+import type { BotRequestStart, HandoffDeletion } from './records/calls'
 import { BotPages } from './bot-pages'
 import { BotChatViews } from './chat-view'
 import { RequestLedger } from './request-ledger'
@@ -1267,6 +1268,12 @@ export class BotManager {
     for (const [reqId, outcomes] of Object.entries(handoffLedger.requestChildHandoffs)) {
       if (outcomes.length > 0) this.requestChildHandoffs.set(reqId, outcomes)
     }
+    const deletions = await this.storage.records.pendingHandoffDeletions()
+    await this.recordHandoffDeletions(deletions, (id) => !this.requests.has(id)).catch(
+      (error: unknown) =>
+        this.deps.log('warn', `Could not save recovered hand-off deletions: ${String(error)}`),
+    )
+    if (this.disposed) return
     this.restoreRuntime(runtime, webhookCalls)
     this.loadedAt = this.now()
     this.loaded = true
@@ -5039,14 +5046,28 @@ export class BotManager {
 
   private async writeRequestsToStorage(): Promise<void> {
     const { removed } = this.requests
-    if (!(await this.storage.saveRequests([...this.requests.values()], removed))) return
+    const deletions = handoffDeletions(this.handoffs.values(), this.requests.pendingRemovals)
+    if (!(await this.storage.saveRequests([...this.requests.values()], removed, deletions))) return
     if (removed.length) {
       const confirmed = this.requests.removalsSaved(removed)
-      if (markDeletedHandoffWork(this.handoffs.values(), confirmed)) await this.persistHandoffs()
+      await this.recordHandoffDeletions(deletions, (id) => confirmed.has(id))
     }
     const canGo = (request: BotRequest) =>
       this.storage.records.isRequestSaved(request) && !this.goesOn(request)
     this.requests.evict(this.now(), this.pinnedRequests(), canGo)
+  }
+
+  /** The database keeps the links until the file has caught up, including across a restart. */
+  private async recordHandoffDeletions(
+    deletions: readonly HandoffDeletion[],
+    missing: (id: string) => boolean,
+  ): Promise<void> {
+    if (!deletions.length || this.disposed) return
+    if (markDeletedHandoffWork(this.handoffs, deletions, missing)) await this.persistHandoffs()
+    if (this.disposed || this.storage.handoffsUnread) return
+    for (const id of new Set(deletions.map((link) => link.requestId))) {
+      await this.storage.records.removeList('handoff_deletion', id)
+    }
   }
 
   private writeHandoffsToStorage(): Promise<void> {

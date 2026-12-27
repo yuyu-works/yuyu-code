@@ -3,7 +3,7 @@
 // and goes on once the record reads again or its copy is gone. Every `start` is the host starting
 // over the same files.
 
-import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RECORD_DAMAGED, type AgentStatus } from '@shared/agent-host'
@@ -651,6 +651,76 @@ describe('deleted work of a hand-off', () => {
         ? (await manager.deleteRequests(['a'])).deletedRequestIds
         : manager.removeEndedRequestsForSession(null, 's-a')
 
+    async function interruptDeletion(): Promise<void> {
+      await pair()
+      const { storage } = manager as unknown as { storage: BotStorage }
+      const save = vi.spyOn(storage, 'saveHandoffs').mockRejectedValueOnce(new Error('Disk full'))
+      try {
+        await expect(remove()).rejects.toThrow('Disk full')
+        expect(await storage.records.requests(['a'])).toHaveLength(0)
+        // Restart from the files before shutdown can write anything else.
+        const snapshot = await tempFolder('kettu-handoff-restart-')
+        await cp(dir, snapshot, { recursive: true })
+        dir = snapshot
+        expect(await openHandoff()).not.toHaveProperty('deletedRequestIds')
+      } finally {
+        save.mockRestore()
+      }
+    }
+
+    it('recovers a deletion after the first hand-off write fails', async () => {
+      await interruptDeletion()
+      await start()
+      expect(manager.unreadable[0].mayHold('a')).toBe(true)
+      expect(await work('a')).toBeUndefined()
+      expect(await openHandoff()).toMatchObject({
+        requestIds: ['a', 'b'],
+        deletedRequestIds: ['a'],
+      })
+      const { storage } = manager as unknown as { storage: BotStorage }
+      expect(await storage.records.pendingHandoffDeletions()).toEqual([])
+      expect(reports).toEqual([])
+      await endTurn('b')
+      await becomes('b', { status: 'delivered' })
+      await vi.waitFor(() => expect(reports).toHaveLength(1), PATIENT)
+      expect(reports).toMatchObject([{ handoff: { status: 'completed', result: 'Done in s-b.' } }])
+      expect(reports[0]!.turnOrigin).toBeUndefined()
+      expect(reports[0]!.ceiling).toBeUndefined()
+      await start()
+      expect(await openHandoff()).toBeUndefined()
+      expect((await reassignToSelf()).turnOrigin).toBeUndefined()
+      expect(reports).toHaveLength(1)
+    })
+
+    it.each(['createdAt', 'entryId', 'request'])(
+      'does not reuse a deletion after the same ids return with a new %s',
+      async (changed) => {
+        await interruptDeletion()
+        if (changed === 'request') {
+          const storage = new BotStorage(dir, log)
+          try {
+            // A new request of the same name was saved, then lost without a confirmed link.
+            await storage.saveRequests([done('a', { createdAt: clock + 1 })])
+            await storage.saveRequests([], ['a'])
+          } finally {
+            await storage.close()
+          }
+        } else {
+          const replacement = (await openHandoff())!
+          if (changed === 'createdAt') replacement.createdAt++
+          else replacement.entryId = 'new-entry'
+          await writeFile(handoffsFile(), JSON.stringify({ version: 1, handoffs: [replacement] }))
+        }
+        await start()
+        await endTurn('b')
+        await becomes('b', { status: 'delivered' })
+        await start()
+        expect(await openHandoff()).toMatchObject({ phase: 'waiting_requests' })
+        expect(await openHandoff()).not.toHaveProperty('deletedRequestIds')
+        expect(reports).toEqual([])
+      },
+    )
+
     it.each([false, true])(
       'settles once with the remaining result (restart: %s)',
       async (restart) => {
@@ -742,7 +812,11 @@ describe('deleted work of a hand-off', () => {
         const save = vi.spyOn(storage.records, 'saveRequests').mockResolvedValueOnce(false)
         try {
           expect(await remove()).toEqual(['a'])
-          expect(save).toHaveBeenCalledWith(expect.anything(), ['a'])
+          expect(save).toHaveBeenCalledWith(
+            expect.anything(),
+            ['a'],
+            [expect.objectContaining({ id: 'h', requestId: 'a' })],
+          )
           expect(await storage.records.requests(['a'])).toHaveLength(0)
         } finally {
           save.mockRestore()

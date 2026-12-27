@@ -3,6 +3,7 @@
 import type { BotHandoffView } from '@shared/bots'
 import { fullAccessHolds, isTurnOrigin, leastTrusted, type TurnOrigin } from '../turn-origin'
 import type { UnreadableEntries, UnreadableEntry } from '../unreadable'
+import type { HandoffDeletion } from './records/calls'
 import type { BotChildHandoffOutcome, BotHandoffRecord } from './storage'
 
 export interface HandoffHistoryEntry extends BotHandoffView {
@@ -44,16 +45,62 @@ export function handoffRequestIds(
   return requestId && !requestIds.includes(requestId) ? [requestId, ...requestIds] : requestIds
 }
 
-/** Keep the links for origin checks and final settlement, even after the work itself goes. */
-export function markDeletedHandoffWork(
+/** Only immutable identifiers, never the prompt, result or permissions of the work. */
+function deletionIdentity(handoff: BotHandoffRecord, requestId: string): string {
+  return JSON.stringify([
+    requestId,
+    handoff.botId,
+    handoff.id,
+    handoff.createdAt,
+    handoff.entryId,
+    handoff.sourceSessionId,
+    handoff.fromBotId,
+    handoff.sourceRequestId,
+    handoff.parentHandoffId,
+  ])
+}
+
+export function handoffDeletions(
   handoffs: Iterable<BotHandoffRecord>,
   removed: ReadonlyMap<string, string>,
+): HandoffDeletion[] {
+  const links: HandoffDeletion[] = []
+  if (!removed.size) return links
+  for (const handoff of handoffs) {
+    for (const requestId of handoffRequestIds(handoff)) {
+      if (removed.get(requestId) !== handoff.botId) continue
+      links.push({
+        requestId,
+        id: handoff.id,
+        at: handoff.createdAt,
+        json: deletionIdentity(handoff, requestId),
+      })
+    }
+  }
+  return links
+}
+
+/** Keep the links for origin checks, even after the work itself goes. */
+export function markDeletedHandoffWork(
+  handoffs: ReadonlyMap<string, BotHandoffRecord>,
+  deletions: readonly HandoffDeletion[],
+  missing: (id: string) => boolean,
 ): boolean {
   let changed = false
-  for (const handoff of handoffs) {
-    const ids = handoffRequestIds(handoff).filter((id) => removed.get(id) === handoff.botId)
-    if (!ids.length) continue
-    handoff.deletedRequestIds = [...new Set([...(handoff.deletedRequestIds ?? []), ...ids])]
+  for (const { requestId, id, at, json } of deletions) {
+    const handoff = handoffs.get(id)
+    if (
+      !handoff ||
+      handoff.createdAt !== at ||
+      deletionIdentity(handoff, requestId) !== json ||
+      !handoffRequestIds(handoff).includes(requestId) ||
+      !missing(requestId) ||
+      handoff.deletedRequestIds?.includes(requestId)
+    ) {
+      continue
+    }
+    handoff.deletedRequestIds ??= []
+    handoff.deletedRequestIds.push(requestId)
     changed = true
   }
   return changed

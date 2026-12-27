@@ -302,10 +302,17 @@ export class BotRecordsDb {
       case 'requestWindow':
         return this.requestWindow(sql, call.params.perBot, call.params.since)
       case 'saveRequests': {
-        const { put, remove } = call.params
+        const { put, remove, deletions } = call.params
         transaction(db, () => {
           for (const id of remove) sql.removeRequest.run(id)
-          for (const row of put) sql.putRequest.run(...requestValues(row))
+          for (const row of deletions ?? []) {
+            sql.putListRow.run('handoff_deletion', row.requestId, row.id, row.at, row.json)
+          }
+          for (const row of put) {
+            // Work brought back under the same id supersedes any unacknowledged deletion.
+            sql.removeList.run('handoff_deletion', row.id)
+            sql.putRequest.run(...requestValues(row))
+          }
         })
         return null
       }

@@ -8,7 +8,7 @@ import { writeFileAtomic, type LogFn } from '../storage'
 import type { UnreadableEntries, UnreadableEntry } from '../unreadable'
 import type { UnreadableRows } from '../unreadable-rows'
 import type { BotRecords } from './bot-records'
-import type { BotRequestStart } from './records/calls'
+import type { BotRequestStart, HandoffDeletion } from './records/calls'
 import { BOT_RECORDS_FILE } from './records/db'
 import type { RequestSource } from './request-ledger'
 
@@ -175,8 +175,12 @@ export class RequestStore implements RequestSource {
    * Saves the requests that changed and removes those deleted. While the database takes none, the
    * file holds every request in memory; false then.
    */
-  async save(requests: readonly BotRequest[], removed: readonly string[] = []): Promise<boolean> {
-    const saved = await this.records.saveRequests(requests, removed)
+  async save(
+    requests: readonly BotRequest[],
+    removed: readonly string[] = [],
+    deletions?: readonly HandoffDeletion[],
+  ): Promise<boolean> {
+    const saved = await this.records.saveRequests(requests, removed, deletions)
     if (!saved) await this.writeFile(requests)
     else if (this.inFile) await this.dropFile()
     this.inFile = !saved

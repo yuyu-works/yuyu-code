@@ -155,6 +155,10 @@ export class RequestLedger extends Map<string, BotRequest> {
     return this.deleted.has(id)
   }
 
+  get pendingRemovals(): ReadonlyMap<string, string> {
+    return this.deleted
+  }
+
   /** The requests deleted since the last save, which takes them from the database. */
   get removed(): readonly string[] {
     return [...this.deleted.keys()]

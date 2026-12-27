@@ -2930,8 +2930,8 @@ export class BotStorage {
     return (await this.requests.load()).requests
   }
 
-  saveRequests(requests: readonly BotRequest[], removed?: readonly string[]): Promise<boolean> {
-    return this.requests.save(requests, removed)
+  saveRequests(...args: Parameters<RequestStore['save']>): Promise<boolean> {
+    return this.requests.save(...args)
   }
 
   /**

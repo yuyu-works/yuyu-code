@@ -21,6 +21,7 @@ import type {
   BotRequestPage,
   BotRequestRow,
   BotRequestStart,
+  HandoffDeletion,
   StoredRequest,
 } from './records/calls'
 import { BOT_RECORDS_FILE, BotRecordsDb } from './records/db'
@@ -326,6 +327,7 @@ export class BotRecords {
   async saveRequests(
     requests: Iterable<BotRequest>,
     removed: readonly string[] = [],
+    deletions?: readonly HandoffDeletion[],
   ): Promise<boolean> {
     const put: BotRequestRow[] = []
     const snapshots: [string, SavedRequest][] = []
@@ -335,10 +337,18 @@ export class BotRecords {
       snapshots.push([request.id, snapshotOf(request)])
     }
     if (put.length === 0 && removed.length === 0) return true
-    if (!(await this.call('saveRequests', { put, remove: [...removed] }))) return false
+    if (!(await this.call('saveRequests', { put, remove: [...removed], deletions }))) return false
     for (const id of removed) this.savedRequests.delete(id)
     for (const [id, snapshot] of snapshots) this.savedRequests.set(id, snapshot)
     return true
+  }
+
+  async pendingHandoffDeletions(): Promise<HandoffDeletion[]> {
+    const answer = await this.call('lists', { kind: 'handoff_deletion' })
+    if (!answer) return []
+    return answer.result.flatMap(({ owner, rows }) =>
+      rows.map((row) => ({ ...row, requestId: owner })),
+    )
   }
 
   isRequestSaved(request: BotRequest): boolean {
