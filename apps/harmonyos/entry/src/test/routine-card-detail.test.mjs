@@ -23,7 +23,7 @@ const scope = {
   accountSession: { sessionGeneration: 1 }, accountScopeKey: () => 'owner',
   scaledFont: n => n, systemScaleStepIndex: () => 2, MONO_FONT_FAMILY: 'mono',
 };
-for (const path of ['theme/Strings', 'theme/RoutineStrings', 'theme/Palette', 'components/RoutineForm',
+for (const path of ['theme/PullColors', 'theme/Strings', 'theme/RoutineStrings', 'theme/Palette', 'components/RoutineForm',
   'theme/OverviewStrings', 'theme/ProjectStrings', 'theme/RequestStrings', 'theme/SessionStrings',
   'theme/BotStrings', 'components/RequestCopy', 'components/OverviewReviewTypes', 'yuyu/parity/YuyuNeedActions',
   'yuyu/parity/YuyuRoutineActions', 'yuyu/parity/YuyuRoutineCardParts', 'yuyu/parity/YuyuRoutineTimeSheet',
@@ -796,4 +796,13 @@ test('a second one-time option invalidates an existing result button', async t =
   old.press();
   await tick();
   assert.deepEqual(sent, []);
+});
+
+test('the run button fades from the same desk RGB, replacing any existing alpha', async t => {
+  const { page } = await detail(t);
+  for (const desk of ['#F6F6F7', '#A0112233']) {
+    page.palette = { ...page.palette, desk };
+    const fade = all(page, 'Column').find(row => row.linearGradient);
+    assert.deepEqual(fade.linearGradient[0].colors, [['#00' + desk.slice(-6), 0], [desk, 1]]);
+  }
 });

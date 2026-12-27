@@ -17,6 +17,7 @@ import {
 } from '../../state/RoutineProtocol';
 import type { RoutineFullAccessGrantOutcome } from '../../state/RoutineProtocol';
 import { securityLock } from '../../state/SecurityLockStore';
+import { withAlpha } from '../../theme/PullColors';
 import type { ThemePalette } from '../../theme/Palette';
 import { routineCopy, routineDeleteSessionsNote, routineDeleteTitle } from '../../theme/RoutineStrings';
 import { stringsFor } from '../../theme/Strings';
@@ -921,7 +922,7 @@ export struct YuyuRoutineCardPage {
   private RunButton() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column().height(110 + this.bottomInset).width('100%')
-        .linearGradient({ angle: 180, colors: [[Color.Transparent, 0], [this.palette.desk, 1]] })
+        .linearGradient({ angle: 180, colors: [[withAlpha(this.palette.desk, 0), 0], [this.palette.desk, 1]] })
         .hitTestBehavior(HitTestMode.None);
       Button({ type: ButtonType.Capsule }) {
         Row({ space: 8 }) {
