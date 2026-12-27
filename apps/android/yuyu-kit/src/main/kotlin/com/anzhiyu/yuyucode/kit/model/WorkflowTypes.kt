@@ -870,6 +870,7 @@ data class TaskView(
     val deliverables: List<TaskDeliveryEntry.Deliverable>? = null,
     /** Worktrees of its parallel branches that stayed on disk when it ended; null from an older host. */
     val keptWorktrees: List<TaskKeptWorktree>? = null,
+    val hasSourceRecord: Boolean = true,
 ) {
     val id: String get() = summary.id
     val title: String get() = summary.title
@@ -896,7 +897,8 @@ private object TaskViewSerializer : KSerializer<TaskView> {
         merged["rounds"] = ModelJson.encodeToJsonElement(value.rounds)
         merged["waiting"] = ModelJson.encodeToJsonElement(value.waiting)
         merged["arrows"] = ModelJson.encodeToJsonElement(value.arrows)
-        value.from?.let { merged["from"] = ModelJson.encodeToJsonElement(it) }
+        if (value.hasSourceRecord) merged["from"] = value.from?.let { ModelJson.encodeToJsonElement(it) } ?: JsonNull
+        else merged.remove("from")
         jsonEncoder.encodeJsonElement(JsonObject(merged))
     }
 
@@ -932,6 +934,7 @@ private object TaskViewSerializer : KSerializer<TaskView> {
             from = obj["from"]?.takeIf { it !is JsonNull }
                 ?.let { ModelJson.decodeFromJsonElement<TaskFrom>(it) },
             deliverables = deliverables,
+            hasSourceRecord = "from" in obj,
             keptWorktrees = (obj["keptWorktrees"] as? JsonArray)?.mapNotNull {
                 runCatching { ModelJson.decodeFromJsonElement<TaskKeptWorktree>(it) }.getOrNull()
             },
@@ -1276,6 +1279,8 @@ data class TaskDeliveryEntry(
     val deliverables: List<Deliverable> = emptyList(),
     val written: Written? = null,
     val publishAsked: Double? = null,
+    val heldForUser: Boolean? = null,
+    val conclusion: String? = null,
 ) {
     @Serializable
     enum class Status {

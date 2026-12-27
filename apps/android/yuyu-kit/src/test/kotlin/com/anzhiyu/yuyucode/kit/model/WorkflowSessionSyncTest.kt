@@ -291,6 +291,19 @@ class WorkflowSessionSyncTest {
         )
 
         assertEquals(listOf(runningCard), active)
+
+        val returned = WorkflowSessionSync.activeSessionSuggestions(
+            suggestions = listOf(cancelledCard, doneCard, deliveredCard),
+            entries = entries,
+            tasksById = tasksById + mapOf(
+                "task-cancelled" to tasksById.getValue("task-cancelled").copy(from = TaskFrom(cancelledCard.sessionId)),
+                "task-done" to tasksById.getValue("task-done").copy(from = TaskFrom("unrelated")),
+                "task-delivered" to sampleTask("task-delivered", status = TaskStatus.DONE, end = TaskEnd.DONE)
+                    .copy(from = TaskFrom(deliveredCard.sessionId)),
+            ),
+            tasksAuthoritative = true,
+        )
+        assertEquals(listOf(cancelledCard, deliveredCard), returned)
     }
 
     @Test

@@ -142,8 +142,12 @@ object WorkflowSessionSync {
                 is WorkflowSuggestion.Answer.Started -> {
                     val taskId = answer.taskId
                     if (taskId.isBlank()) return@filter false
-                    if (taskId in deliveredTaskIds || taskId in removedTaskIds) return@filter false
+                    if (taskId in removedTaskIds) return@filter false
                     val task = tasksById[taskId]
+                    if (task?.from?.sessionId == suggestion.sessionId &&
+                        task.status in setOf(TaskStatus.CANCELLED, TaskStatus.DROPPED, TaskStatus.DONE)
+                    ) return@filter true
+                    if (taskId in deliveredTaskIds) return@filter false
                     if (task != null) {
                         task.isActiveWorkflowTask
                     } else {
