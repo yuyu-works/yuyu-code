@@ -40,23 +40,31 @@ function pairedDevice() {
   const old = JSON.stringify({ text: 'old', held: [{ id: 'held', text: 'waiting' }], attachments: [file], refs: [page] });
   const disk = new Map([['h1/s', old], ['h1/unopened', old], ['h1/s.unreadable', 'old backup'],
     ['h10/s', old], ['h10/s.unreadable', 'other backup']]);
-  const device = { blocked: true, disk, start, forgotten: [], pairing: 1 };
+  const recovery = new Map();
+  const device = { blocked: true, disk, recovery, start, forgotten: [], pairing: 1 };
   function start() {
-    const saved = new Map(disk);
-    const prefs = {
-      hasSync: key => saved.has(key), getSync: (key, fallback) => saved.get(key) ?? fallback,
-      getAllSync: () => Object.fromEntries(saved), putSync: (key, value) => saved.set(key, value),
-      deleteSync(key) {
-        if (device.blocked) throw new Error('cannot delete');
-        saved.delete(key);
-      },
-      async flush() {
-        await device.beforeFlush?.();
-        disk.clear();
-        for (const [key, value] of saved) disk.set(key, value);
-      },
-    };
-    const storage = load('state/DraftStore.ets', { ...kit, preferences: { getPreferencesSync: () => prefs } });
+    function preferencesFor(records) {
+      const saved = new Map(records);
+      return {
+        hasSync: key => saved.has(key), getSync: (key, fallback) => saved.get(key) ?? fallback,
+        getAllSync: () => Object.fromEntries(saved), putSync: (key, value) => saved.set(key, value),
+        deleteSync(key) {
+          if (records === disk && device.blocked) throw new Error('cannot delete');
+          saved.delete(key);
+        },
+        async flush() {
+          if (records === disk) await device.beforeFlush?.();
+          else await device.beforeRecoveryFlush?.();
+          records.clear();
+          for (const [key, value] of saved) records.set(key, value);
+        },
+      };
+    }
+    const prefs = preferencesFor(disk);
+    const journal = preferencesFor(recovery);
+    const storage = load('state/DraftStore.ets', { ...kit, preferences: {
+      getPreferencesSync: (_, options) => options.name === 'kettu-session-drafts' ? prefs : journal,
+    } });
     storage.initializeDrafts({}, 'official', { status: 'signedOut' });
     class LiveHost {
       constructor(options, callbacks) { this.callbacks = callbacks; }
@@ -145,6 +153,56 @@ for (const action of ['forget', 'damaged']) {
     await remove(store);
     assert.deepEqual(phone.forgotten, ['h1']);
     assert.equal(phone.start().drafts.load('h1/s').text, '');
+  });
+
+  test('pairing recovery: ' + action + ' keeps originals after a lock and a failed rollback', async () => {
+    const phone = pairedDevice();
+    phone.blocked = false;
+    const original = phone.disk.get('h1/s');
+    const store = phone.start();
+    if (action === 'forget') store.savedHosts.set('h1', { id: 'h1', hostKey: 'h1' });
+    phone.beforeFlush = () => {
+      store.desktopLocked = true;
+      phone.beforeFlush = () => { throw new Error('rollback unavailable'); };
+    };
+    await remove(store);
+    assert.deepEqual(phone.forgotten, []);
+    assert.equal(store.loadDraft('h1/s').text, 'old');
+    phone.beforeFlush = undefined;
+    const cold = phone.start();
+    const restored = cold.loadDraft('h1/s');
+    cold.setForeground(false);
+    await tick();
+    assert.equal(phone.disk.get('h1/s'), original);
+    assert.equal(phone.disk.get('h1/unopened'), original);
+    assert.equal(phone.disk.get('h1/s.unreadable'), 'old backup');
+    assert.equal(restored.text, 'old');
+    assert.deepEqual(restored.held.map(item => item.id), ['held']);
+    assert.equal(phone.start().draftStorage.read('h1/s.unreadable'), 'old backup');
+    await remove(cold);
+    assert.deepEqual(phone.forgotten, ['h1']);
+    assert.equal(phone.start().loadDraft('h1/s').text, '');
+  });
+
+  test('pairing recovery: ' + action + ' preparation alone cannot authorize cleanup', async () => {
+    const phone = pairedDevice();
+    phone.blocked = false;
+    const original = phone.disk.get('h1/s');
+    const store = phone.start();
+    const fail = () => { throw new Error('storage full'); };
+    phone.beforeFlush = () => {
+      store.desktopLocked = true;
+      phone.beforeFlush = phone.beforeRecoveryFlush = fail;
+    };
+    await remove(store);
+    assert.deepEqual(phone.forgotten, []);
+    phone.beforeFlush = phone.beforeRecoveryFlush = undefined;
+    const cold = phone.start();
+    cold.loadDraft('h1/s');
+    cold.setForeground(false);
+    await tick();
+    assert.equal(phone.disk.get('h1/s'), original);
+    assert.equal(phone.disk.get('h1/s.unreadable'), 'old backup');
   });
 
   test('pairing again after ' + action + ' saves a fresh draft while deletion keeps failing', async () => {
@@ -250,9 +308,7 @@ test('pairing boundary: only a live removal retires drafts, even if the first fl
 });
 
 for (const event of ['removed', 'link re-pair', 'account re-pair']) {
-  test('pairing boundary: ' + event + ' retires open and unopened drafts', async () => {
-    const phone = pairedDevice();
-    const store = phone.start();
+  async function transition(store) {
     store.savedHosts.set('h1', { id: 'h1', hostKey: 'h1', name: 'Desk' });
     assert.equal(store.loadDraft('h1/s').text, 'old');
     if (event === 'removed') {
@@ -273,11 +329,72 @@ for (const event of ['removed', 'link re-pair', 'account re-pair']) {
       await store.finishAccountPairing({ id: 'h1', hostKey: 'h1' }, new Uint8Array(), round.generation, round, member);
       assert.equal(member.phase, 'added');
     }
+  }
+
+  test('pairing boundary: ' + event + ' retires open and unopened drafts', async () => {
+    const phone = pairedDevice();
+    const store = phone.start();
+    await transition(store);
     assert.deepEqual(store.loadDraft('h1/s'), { text: '', held: [] });
     assert.equal(phone.start().drafts.load('h1/unopened').text, '');
     store.drafts.replace('h1/s', { text: 'fresh', held: [] });
     assert.equal(await store.drafts.save('h1/s'), true);
     assert.equal(phone.start().drafts.load('h1/s').text, 'fresh');
+  });
+
+  test('pairing recovery: ' + event + ' survives persistent draft flush failures and restart', async () => {
+    const phone = pairedDevice();
+    phone.blocked = false;
+    const store = phone.start();
+    phone.beforeFlush = () => { throw new Error('draft file unavailable'); };
+    await transition(store);
+    assert.deepEqual(store.loadDraft('h1/s'), { text: '', held: [] });
+    phone.beforeFlush = undefined;
+    const cold = phone.start();
+    const id = 'h1/s';
+    if (event !== 'removed') {
+      assert.equal(phone.pairing, 2);
+      cold.savedHosts.set('h1', store.savedHosts.get('h1'));
+      cold.sessions = [{ id, hostId: 'h1', origin: 'user' }];
+      cold.activeSessionId = cold.readySession = id;
+      cold.foreground = true;
+      const candidates = [];
+      cold.sendCoordinator.deliverItem = async (_, item) => { candidates.push(item.id); return false; };
+      assert.ok(cold.isLive(id) && cold.canSend(id));
+      await cold.flushHeld(id);
+      assert.deepEqual(candidates, []);
+    }
+    assert.deepEqual(cold.loadDraft(id), { text: '', held: [] });
+    assert.equal(cold.loadDraft('h1/unopened').text, '');
+    assert.equal(cold.draftStorage.read(id + '.unreadable'), '');
+    cold.drafts.replace(id, { text: 'new draft', held: [] });
+    assert.equal(await cold.drafts.save(id), true);
+    await cold.draftStorage.write(id + '.unreadable', 'new backup');
+    cold.setForeground(false);
+    await tick();
+    const recovered = phone.start();
+    assert.equal(recovered.loadDraft(id).text, 'new draft');
+    assert.equal(recovered.draftStorage.read(id + '.unreadable'), 'new backup');
+    assert.equal(recovered.loadDraft('h10/s').text, 'old');
+    assert.equal(recovered.draftStorage.read('h10/s.unreadable'), 'other backup');
+    assert.equal(phone.disk.has('h1/unopened'), false);
+    assert.equal(phone.recovery.size, 0);
+  });
+
+  test('pairing recovery: ' + event + ' tolerates two consecutive failed writes', async () => {
+    const phone = pairedDevice();
+    let failures = 0;
+    phone.beforeFlush = phone.beforeRecoveryFlush = () => {
+      if (failures < 2) {
+        failures++;
+        throw new Error('busy');
+      }
+    };
+    await transition(phone.start());
+    assert.equal(failures, 2);
+    const cold = phone.start();
+    assert.deepEqual(cold.loadDraft('h1/s'), { text: '', held: [] });
+    assert.equal(cold.draftStorage.read('h1/s.unreadable'), '');
   });
 }
 
