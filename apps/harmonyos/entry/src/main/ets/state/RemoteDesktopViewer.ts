@@ -137,6 +137,13 @@ export interface DesktopPaste {
 export type DesktopPasteReader = (active: () => boolean) => Promise<DesktopPaste | undefined>;
 export type DesktopClipboardNotice = 'tooLong' | 'writeFailed' | 'readFailed';
 
+interface DisplaySleep {
+  receivedUs: number;
+  captureUs?: number;
+  queuedBeforeSleep: number;
+  awaitingDraw: boolean;
+}
+
 export interface DesktopOutput {
   writeClipboard(text: string): Promise<void>;
   clipboardNotice(notice: DesktopClipboardNotice): void;
@@ -146,7 +153,7 @@ export interface DesktopOutput {
   update(state: DesktopViewState): void;
   cursor(x: number, y: number, visible: boolean): void;
   video(packet: RemoteDesktopVideoPacket): void;
-  resetDisplay(presented: () => void): void;
+  resetDisplay(presented: () => void, waking?: boolean): void;
   depth(): number;
   nowMs(): number;
 }
@@ -240,6 +247,8 @@ export class RemoteDesktopViewer {
   private readonly displayIds = new Map<number, number>();
   private readonly widths = new Map<number, number>();
   private presentation?: () => void;
+  private sleep?: DisplaySleep;
+  private captureOffsetUs?: number;
   private pictureQueued = false;
   private early: DesktopEvent[] = [];
   private earlyVideo: RemoteDesktopVideoPacket[] = [];
@@ -644,7 +653,8 @@ export class RemoteDesktopViewer {
         this.ready = true;
         const pending = this.earlyVideo;
         this.earlyVideo = [];
-        for (const packet of pending) this.video(packet);
+        const beforeSleep = this.sleep?.queuedBeforeSleep ?? 0;
+        pending.forEach((packet, index) => this.video(packet, index >= beforeSleep));
         if (this.closed) return;
       }
     }
@@ -717,9 +727,19 @@ export class RemoteDesktopViewer {
       case 'uipi_cleared':
         if (shown === 'uipi_blocked') this.state.notice = '';
         break;
-      case 'screen_locked': case 'permission_lost': case 'display_asleep': case 'no_active_display':
+      case 'display_asleep': {
+        const receivedUs = this.output.nowMs() * 1000;
+        this.sleep = {
+          receivedUs, queuedBeforeSleep: this.earlyVideo.length, awaitingDraw: false,
+          captureUs: this.captureOffsetUs === undefined ? undefined : receivedUs - this.captureOffsetUs,
+        };
+        this.state.notice = code;
+        break;
+      }
+      case 'screen_locked': case 'permission_lost': case 'no_active_display':
       case 'screen_saver_protected': case 'screen_saver_view_only': case 'screen_saver_active':
       case 'uipi_blocked':
+        this.sleep = undefined;
         this.state.notice = code;
         break;
     }
@@ -780,7 +800,22 @@ export class RemoteDesktopViewer {
     this.publish();
   }
 
-  private video(packet: RemoteDesktopVideoPacket): void {
+  // Notice and video have separate queues. Estimate the notice time on the capture clock
+  // using the shortest observed delay, as on desktop. A restarted clock can lag briefly.
+  private watchWake(captureUs: number): void {
+    const receivedUs = this.output.nowMs() * 1000;
+    if (captureUs > 0) {
+      const offset = receivedUs - captureUs;
+      this.captureOffsetUs = Math.min(this.captureOffsetUs ?? offset, offset);
+    }
+    const sleep = this.sleep;
+    if (!sleep || sleep.awaitingDraw || this.state.notice !== 'display_asleep') return;
+    if (sleep.captureUs !== undefined && captureUs <= sleep.captureUs &&
+      receivedUs - sleep.receivedUs <= 3000000) return;
+    this.awaitPicture(sleep);
+  }
+
+  private video(packet: RemoteDesktopVideoPacket, canWake: boolean = true): void {
     if (this.closed) return;
     // Control and video travel on independent streams. Wait for the selected display.
     if (!this.ready) {
@@ -790,6 +825,7 @@ export class RemoteDesktopViewer {
       return;
     }
     if (this.selecting !== undefined || !this.display.accepts(packet.displayIndex)) return;
+    if (canWake && packet.kind !== 'config') this.watchWake(packet.timestampUs);
     this.output.video(packet);
     if (this.closed || packet.kind === 'config') return;
     if (packet.kind === 'key' || packet.kind === 'jpeg') {
@@ -1084,19 +1120,26 @@ export class RemoteDesktopViewer {
     this.scheduleStartupRecovery();
   }
 
-  private awaitPicture(): void {
+  private awaitPicture(wake?: DisplaySleep): void {
     this.clearDecodeRetry();
+    if (this.sleep) this.sleep.awaitingDraw = wake !== undefined;
     const presented = (): void => {
       if (this.closed || this.selecting !== undefined || this.presentation !== presented) return;
+      if (this.state.notice === 'display_asleep') {
+        if (!wake || this.sleep !== wake) return;
+        this.sleep = undefined;
+        this.state.notice = '';
+      }
       this.clearDecodeRetry();
       this.presentation = undefined;
+      if (this.streaming()) { this.publish(); return; }
       this.selectedId = undefined;
       this.reportedScreen = this.state.screen;
       this.updateNotice('display_ready');
       this.live();
     };
     this.presentation = presented;
-    this.output.resetDisplay(presented);
+    this.output.resetDisplay(presented, wake !== undefined);
   }
 
   selectDisplay(index: number): void {

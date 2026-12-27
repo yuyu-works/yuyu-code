@@ -26,6 +26,8 @@ export class RemoteDesktopPictureTarget {
   select(index: number, displays: readonly Display[] = []): number {
     this.overlapping = this.selecting || this.receipt !== undefined
     this.needsReport = false
+    // On older hosts the last successful write is the only rollback point until a frame draws.
+    if (this.receipt && !this.reports) this.confirmed = this.receipt.index
     this.receipt = undefined
     this.pending = { index, id: displayId(displays.find((d) => d.index === index)) }
     return ++this.revision

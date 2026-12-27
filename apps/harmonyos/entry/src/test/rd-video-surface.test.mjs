@@ -163,6 +163,61 @@ test('display changes wait for a rendered frame and discard old native and JPEG 
   video.close();
 });
 
+test('wake waits past queued AVC output and keeps the decoder for a delta', () => {
+  const { video, status, events, tick } = harness();
+  video.onSurfaceCreated('1');
+  video.submit(packet('config'));
+  video.submit(packet('key'));
+  status.completed = 1;
+  tick();
+  video.submit(packet('delta', 2));
+  let visible = 0;
+  video.resetDisplay(() => visible++, true);
+  video.submit(packet('delta', 3));
+  status.rendered = status.completed = 2;
+  tick();
+  assert.equal(visible, 0);
+  status.rendered = status.completed = 3;
+  tick();
+  tick();
+  assert.equal(visible, 1);
+  assert.ok(!events.includes('close 1'));
+  video.close();
+});
+
+test('a wake key can render even when earlier AVC packets never completed', () => {
+  const { video, status, events, tick } = harness();
+  video.onSurfaceCreated('1');
+  video.submit(packet('config'));
+  video.submit(packet('key'));
+  video.submit(packet('delta', 2));
+  video.resetDisplay(() => events.push('awake'), true);
+  status.completed = status.rendered = 0;
+  video.submit(packet('key', 3));
+  assert.deepEqual(events.slice(-2), ['submit 1', 'submit 2']);
+  tick();
+  assert.ok(!events.includes('awake'));
+  status.completed = status.rendered = 1;
+  tick();
+  assert.equal(events.at(-1), 'awake');
+  video.close();
+});
+
+test('wake invalidates a decoding JPEG without erasing the last picture', async () => {
+  const { video, events } = harness();
+  video.onSurfaceCreated('1');
+  video.submit(packet('jpeg', 1));
+  await setImmediate();
+  video.submit(packet('jpeg', 2));
+  video.resetDisplay(() => events.push('awake'), true);
+  await setImmediate();
+  assert.ok(!events.includes('release 1') && !events.includes('awake'));
+  video.submit(packet('jpeg', 3));
+  await setImmediate();
+  assert.ok(events.includes('frame 3') && events.includes('awake'));
+  video.close();
+});
+
 test('switching while holding a picture discards JPEG work for the previous display', async () => {
   const { video, events } = harness();
   video.onSurfaceCreated('7');

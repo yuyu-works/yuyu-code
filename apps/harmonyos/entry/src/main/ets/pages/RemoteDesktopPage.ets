@@ -305,7 +305,7 @@ struct DesktopStage {
         this.cursorVisible = visible;
       },
       video: (packet: RemoteDesktopVideoPacket): void => this.video.submit(packet),
-      resetDisplay: (presented: () => void): void => this.video.resetDisplay(presented),
+      resetDisplay: (presented: () => void, waking?: boolean): void => this.video.resetDisplay(presented, waking),
       depth: (): number => this.video.decoderQueueDepth(),
       nowMs: (): number => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
     };

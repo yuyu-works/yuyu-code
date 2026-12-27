@@ -216,6 +216,20 @@ describe('remote-desktop protocol codecs & validators', () => {
     expect(target.accepts(0)).toBe(true)
   })
 
+  it('rolls back to the last successful receipt before its first picture', async () => {
+    const target = new RemoteDesktopPictureTarget()
+    const displays = [{ index: 0 }, { index: 1 }]
+    target.report(0, displays)
+    target.select(1, displays)
+    const current = () => true
+    await target.writeSelection(async () => ({ activeDisplayIndex: 1 }), current)
+    target.select(0, displays)
+    expect(target.accepts(1)).toBe(false)
+    expect(await target.writeSelection(async () => undefined, current)).toBe(1)
+    expect(target.accepts(0)).toBe(false)
+    expect(target.accepts(1)).toBe(true)
+  })
+
   it('distinguishes a moved ID from removal and an unnumbered host', () => {
     const target = new RemoteDesktopPictureTarget()
     const a = { index: 0, id: 10 }

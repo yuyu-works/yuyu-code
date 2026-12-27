@@ -491,6 +491,72 @@ test('display_ready clears only a pending display wait on the legacy viewer', as
   assert.equal(f.state.issue, 'permission');
 });
 
+test('a sleeping display wakes only on presentation of a fresh picture', async t => {
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  const beforeSleep = f.presented;
+  f.now += 100;
+  f.control('notice', { code: 'display_asleep' });
+  beforeSleep();
+  f.control('notice', { code: 'display_ready' });
+  f.video(50); // Captured before the notice, delivered after it.
+  f.presented();
+  f.video(150, 1);
+  f.video(151, 0, 'config');
+  assert.equal(f.state.notice, 'display_asleep');
+  f.now += 100;
+  f.video(201, 0, 'key');
+  const firstWake = f.presented;
+  assert.equal(f.state.notice, 'display_asleep');
+  f.control('notice', { code: 'display_asleep' });
+  firstWake();
+  f.now += 100;
+  f.video(301, 0, 'delta');
+  beforeSleep();
+  firstWake();
+  assert.equal(f.state.notice, 'display_asleep');
+  f.presented();
+  assert.equal(f.state.notice, '');
+  assert.equal(f.state.phase, 'live');
+  f.viewer.selectDisplay(1);
+  await setImmediate();
+  f.control('displays.changed', { activeDisplayIndex: 1, displays });
+  assert.equal(f.messages.filter(m => m.type === 'video.requestKeyframe').length, 1);
+});
+
+test('a picture queued before sleep cannot wake the display when ready arrives', async t => {
+  const f = await binary(t);
+  f.video(1);
+  f.control('notice', { code: 'display_asleep' });
+  f.ready();
+  f.presented();
+  assert.equal(f.state.notice, 'display_asleep');
+  f.video(2);
+  f.presented();
+  assert.equal(f.state.notice, '');
+});
+
+test('a first JPEG after sleep must be presented and cannot clear a newer notice', async t => {
+  const f = fixture(t);
+  await f.start();
+  f.emit('notice', { code: 'display_asleep' });
+  f.frame(1);
+  assert.equal(f.state.notice, 'display_asleep');
+  f.presented();
+  assert.equal(f.state.notice, '');
+  f.emit('notice', { code: 'display_asleep' });
+  f.frame(2);
+  assert.equal(f.state.notice, 'display_asleep');
+  f.presented();
+  assert.equal(f.state.notice, '');
+  f.emit('notice', { code: 'display_asleep' });
+  f.frame(3);
+  f.emit('notice', { code: 'no_active_display' });
+  f.presented();
+  assert.equal(f.state.notice, 'no_active_display');
+});
+
 test('only presentation on the selected display ends its wait without display_ready', async t => {
   const f = await binary(t);
   f.ready();

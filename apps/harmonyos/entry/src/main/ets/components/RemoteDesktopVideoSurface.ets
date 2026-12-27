@@ -25,6 +25,8 @@ export class RemoteDesktopVideoController extends XComponentController {
   private firstFrame?: () => void;
   private surfaceId: string = '';
   private decoder?: VideoDecoder;
+  private submittedPictures: number = 0;
+  private beforeWake: number = 0;
   private config?: RemoteDesktopVideoPacket;
   private timer: number = -1;
   private depth: number = 0;
@@ -82,17 +84,23 @@ export class RemoteDesktopVideoController extends XComponentController {
     this.stopDecoder();
   }
 
-  resetDisplay(presented: () => void): void {
+  resetDisplay(presented: () => void, waking: boolean = false): void {
     if (this.closed) return;
-    this.stopDecoder();
-    this.config = undefined;
-    this.clearJpeg(this.holding);
+    if (waking) {
+      // The first new picture can be a delta. Keep its references but exclude queued output.
+      this.beforeWake = this.submittedPictures;
+    } else {
+      this.stopDecoder();
+      this.config = undefined;
+    }
+    this.clearJpeg(this.holding || waking);
     this.jpegSizeFailures = 0;
     this.firstFrame = presented;
   }
 
   private didPresent(): void {
     this.holding = false;
+    this.beforeWake = 0;
     const callback = this.firstFrame;
     this.firstFrame = undefined;
     callback?.();
@@ -143,6 +151,11 @@ export class RemoteDesktopVideoController extends XComponentController {
         this.submitAvc(this.config);
       }
     }
+    // A key can start a clean decoder even if earlier packets were dropped without output.
+    if (this.beforeWake > 0 && (packet.kind === 'config' || packet.kind === 'key')) {
+      this.stopDecoder();
+      if (packet.kind === 'key' && this.surfaceId && this.config) this.submitAvc(this.config);
+    }
     if (packet.kind === 'config') this.config = packet;
     if (this.surfaceId && !this.unavailable) this.submitAvc(packet);
   }
@@ -170,6 +183,7 @@ export class RemoteDesktopVideoController extends XComponentController {
     try {
       if (this.decoder.submit(kind, packet.width, packet.height, packet.timestampUs, packet.payload)) {
         this.depth++;
+        if (packet.kind !== 'config') this.submittedPictures++;
         if (packet.kind === 'key') this.needsKeyframe = false;
       } else {
         this.needsKeyframe = true;
@@ -197,7 +211,7 @@ export class RemoteDesktopVideoController extends XComponentController {
     if (validSize(status.width, status.height) && (status.width !== this.width || status.height !== this.height)) {
       this.show(status.width, status.height);
     }
-    if (status.rendered > 0 && this.firstFrame) {
+    if (status.rendered > 0 && this.firstFrame && (this.beforeWake === 0 || status.completed > this.beforeWake)) {
       if (this.holding) this.clearJpeg();
       this.didPresent();
     }
@@ -213,6 +227,8 @@ export class RemoteDesktopVideoController extends XComponentController {
     this.timer = -1;
     this.needsKeyframe = false;
     this.depth = 0;
+    this.submittedPictures = 0;
+    this.beforeWake = 0;
     const decoder = this.decoder;
     this.decoder = undefined;
     decoder?.close();

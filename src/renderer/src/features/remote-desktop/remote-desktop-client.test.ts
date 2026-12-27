@@ -1864,6 +1864,49 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.inputs()).toEqual([enter])
   })
 
+  it('binds the wheel while asleep and scrolls only after the first draw', async () => {
+    const t = cursorSession()
+    t.control({ type: 'notice', code: 'display_asleep', message: '' })
+    const wheel = wheelCanvas()
+    wheel(10)
+    await vi.advanceTimersByTimeAsync(16)
+    expect(t.inputs()).toEqual([])
+    t.frame(1)
+    await flushMicrotasks()
+    expect(t.snapshot().notice).toBeNull()
+    wheel(20)
+    await vi.advanceTimersByTimeAsync(16)
+    expect(t.inputs()).toMatchObject([{ kind: 'wheel', deltaY: 20 }])
+  })
+
+  it.each(['draw', 'timeout'])(
+    'requests one keyframe on an automatic switch during the initial wait (%s)',
+    async (end) => {
+      const t = cursorSession()
+      const report = (activeDisplayIndex: number) =>
+        t.control({ type: 'displays.changed', activeDisplayIndex, displays: screens })
+      report(0)
+      fakeNow += 1500
+      await vi.advanceTimersByTimeAsync(1500)
+      fakeNow += 2500
+      await vi.advanceTimersByTimeAsync(2500)
+      const requests = () => t.fake.sent.filter((m) => m.type === 'video.requestKeyframe')
+      expect(requests()).toHaveLength(2)
+      t.frame(1, false, 1)
+      await flushMicrotasks()
+      expect(t.snapshot().hasFirstFrame).toBe(false)
+      report(1)
+      report(1)
+      expect(requests()).toHaveLength(3)
+      if (end === 'draw') t.frame(2, false, 1)
+      fakeNow += 11000
+      await vi.advanceTimersByTimeAsync(11000)
+      expect(requests()).toHaveLength(3)
+      if (end === 'draw') expect(t.snapshot()).toMatchObject({ phase: 'live', hasFirstFrame: true })
+      else expect(t.snapshot().viewerError?.code).toBe('frame_timeout')
+    },
+  )
+
   it('keeps the original timeout when a selection is confirmed with one second left', async () => {
     const t = await paintedSession()
     await selectRemoteDesktopDisplay('pointer', 1)
@@ -2045,10 +2088,10 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.snapshot()).toMatchObject({ activeDisplayIndex: 2, hasFirstFrame: true })
   })
 
-  it.each(['failure', 'reports', 'receipts', 'sequential', 'independent'])(
+  it.each(['failure', 'receipt failure', 'reports', 'receipts', 'sequential', 'independent'])(
     'keeps host reports separate from rapid RPC switch back (%s)',
     async (scenario) => {
-      const failed = scenario === 'failure'
+      const failed = scenario === 'failure' || scenario === 'receipt failure'
       const first = createDeferred<unknown>()
       const back = createDeferred<unknown>()
       const replies = [first, back]
@@ -2108,7 +2151,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       await flushMicrotasks()
       if (scenario === 'independent') report(0)
       const a = selectRemoteDesktopDisplay('rpc', 1)
-      if (scenario === 'sequential') {
+      if (scenario === 'sequential' || scenario === 'receipt failure') {
         first.resolve({ activeDisplayIndex: 1, display: screen(1) })
         await a
       }
@@ -2136,7 +2179,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         return
       }
       if (failed) {
-        report(1)
+        if (scenario === 'failure') report(1)
         back.reject(new Error('failed'))
       } else back.resolve({ activeDisplayIndex: 0, display: screen(0) })
       await b
@@ -2155,12 +2198,17 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         expect(snapshot().hasFirstFrame).toBe(false)
         report(0)
       }
+      if (scenario === 'receipt failure') {
+        frame(0)
+        await flushMicrotasks()
+        expect(snapshot().hasFirstFrame).toBe(false)
+      }
       frame(failed ? 1 : 0)
       await flushMicrotasks()
       expect(snapshot()).toMatchObject({ activeDisplayIndex: failed ? 1 : 0, hasFirstFrame: true })
       expect(
         request.mock.calls.filter(([, method]) => method === 'remoteDesktop.requestKeyframe'),
-      ).toHaveLength(1)
+      ).toHaveLength(scenario === 'receipt failure' ? 2 : 1)
     },
   )
 

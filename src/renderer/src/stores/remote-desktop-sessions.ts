@@ -282,7 +282,7 @@ function showWatchedCursor(entry: ManagedSession): void {
 function commitSnapshot(
   entry: ManagedSession,
   patch: Partial<RemoteDesktopSessionSnapshot>,
-  options?: { setLastActive?: boolean },
+  options?: { setLastActive?: boolean; confirmingSelection?: boolean },
 ): void {
   const index = patch.activeDisplayIndex ?? entry.snapshot.activeDisplayIndex
   const switched = index !== entry.snapshot.activeDisplayIndex
@@ -291,6 +291,8 @@ function commitSnapshot(
     patch.displays && patch.notice === null && entry.snapshot.notice?.code === 'no_active_display'
   const wasPainted = entry.snapshot.hasFirstFrame
   const reset = switched || replaced || restored
+  // A static screen's only frame can beat the change report, even during the first wait.
+  const changedDisplay = entry.snapshot.viewerId !== null && (patch.displays || patch.viewerId)
   if (reset) {
     clearPictureRetry(entry)
     entry.lastKeyframeReqAt = -Infinity
@@ -315,7 +317,8 @@ function commitSnapshot(
     patch.cursor = cursor ?? { x: 0.5, y: 0.5, visible: false, shape: 'arrow' }
   }
   entry.snapshot = { ...entry.snapshot, ...patch }
-  if (wasPainted && reset) recoverDisplay(entry)
+  if (reset && (wasPainted || restored || changedDisplay)) recoverDisplay(entry)
+  else if (options?.confirmingSelection) recoverDisplay(entry, false)
   syncNativeCursor(entry)
   useRemoteDesktopSessionsStore.setState((state) => ({
     byKey: { ...state.byKey, [entry.key]: entry.snapshot },
@@ -1009,14 +1012,16 @@ function applyDisplays(
   const restored =
     entry.snapshot.notice?.code === 'no_active_display' &&
     displays.some((display) => display.index === activeDisplayIndex)
-  const painted = entry.snapshot.hasFirstFrame
-  commitSnapshot(entry, {
-    ...ready,
-    ...(!ready || displays.length ? { displays } : {}),
-    activeDisplayIndex: index,
-    ...(restored ? { notice: null } : {}),
-  })
-  if (!painted && (selecting || restored)) recoverDisplay(entry, restored)
+  commitSnapshot(
+    entry,
+    {
+      ...ready,
+      ...(!ready || displays.length ? { displays } : {}),
+      activeDisplayIndex: index,
+      ...(restored ? { notice: null } : {}),
+    },
+    { confirmingSelection: selecting },
+  )
 }
 
 function recoverDisplay(entry: ManagedSession, force = true): void {
@@ -1722,7 +1727,8 @@ export function attachRemoteDesktopWheel(
   canvas: HTMLCanvasElement,
   platforms: WheelPlatforms,
 ): (() => void) | undefined {
-  const entry = controlled(hostId)
+  // The pointer stays mounted across wake. Only registration can precede the first draw.
+  const entry = controlled(hostId, true)
   if (!entry) return
   entry.wheel?.detach()
   const wheel = attachRemoteWheel(canvas, {
