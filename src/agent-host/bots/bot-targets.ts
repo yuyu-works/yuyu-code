@@ -38,7 +38,6 @@ import {
   botTargetAccessRegisterOutcome,
   grantLevelForTarget,
   grantLevelRank,
-  highestGrantLevel,
   normalizeBotGrants,
 } from '@shared/bot-grants'
 import { resolveToolAgentStatus, toHostTargetProject } from '@shared/host-dispatch'
@@ -1829,23 +1828,34 @@ export class BotTargets {
       } catch (error) {
         if (!grantSaved) throw error
         this.host.deps.log('warn', 'Could not complete sidebar registration after saving access.')
-        const latest = this.host.bots.get(bot.id)
-        if (!latest) throw notFound(`Bot ${bot.id} not found`)
-        const projects = this.host.deps.projects()
+        const accessLevel = async (record: Bot, local: BotHostTarget) => {
+          const verdict = await this.authorizeTarget(record, null, project.path, [local])
+          if (!verdict.ok) return null
+          const target = { ...verdict, hostId: null, path: verdict.project.path }
+          return grantLevelForTarget(record.grants, [], target, host.platform)
+        }
+        // A new child grant can mask a parent project or raise inherited folder access.
+        const previousLevel =
+          change && error instanceof ProjectRegistrationWriteError
+            ? (plan.snapshot.existingFolderGrantLevel ?? (await accessLevel(current, host)))
+            : null
         const key = normalizeBotProjectPath(project.path, host.platform)
+        const projects = this.host.deps.projects()
         const existing = projects.find(
           (p) => normalizeBotProjectPath(p.path, host.platform) === key,
         )
         // A scan or notification can also fail after publication. Never undo a live project.
-        if (!existing && error instanceof ProjectRegistrationWriteError) {
-          const grants = change?.restore(latest.grants)
+        if (!existing && previousLevel && change) {
+          const latest = this.host.bots.get(bot.id)
+          if (!latest) throw notFound(`Bot ${bot.id} not found`)
+          const grants = change.restore(latest.grants)
           if (grants) {
             try {
               const draft = { ...latest, grants, updatedAt: this.host.now() }
               await requireBotPatch(this.host.bots, this.host.storage, latest, draft)
-              effectiveLevel = highestGrantLevel(plan.oldFolders) ?? effectiveLevel
+              effectiveLevel = previousLevel
             } catch {
-              this.host.deps.log('warn', 'Could not restore the original folder grant.')
+              this.host.deps.log('warn', 'Could not restore the original access.')
             }
           }
         }
@@ -1858,16 +1868,7 @@ export class BotTargets {
             .filter((p) => !p.missing)
             .map((p) => toHostTargetProject(p, host.platform)),
         }
-        const verdict = await this.authorizeTarget(live, null, project.path, [local])
-        const availableLevel = verdict.ok
-          ? grantLevelForTarget(
-              live.grants,
-              [],
-              { ...verdict, hostId: null, path: verdict.project.path },
-              host.platform,
-            )
-          : null
-        registrationStatus = { availableLevel }
+        registrationStatus = { availableLevel: await accessLevel(live, local) }
         if (existing?.archivedAt != null) registrationStatus.archived = true
       }
     })

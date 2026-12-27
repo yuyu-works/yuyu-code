@@ -16,10 +16,11 @@ import {
   BOT_MAX_GRANTS,
   DEFAULT_BOT_LIMITS,
   type Bot,
+  type BotGrantLevel,
   type BotRemoteAnswer,
   type BotView,
 } from '@shared/bots'
-import { botWorktreeForLevel, removeBotMcpToolGrant } from '@shared/bot-grants'
+import { botWorktreeForLevel, grantLevelForTarget, removeBotMcpToolGrant } from '@shared/bot-grants'
 import { KETTU_ALLOW_BOT_MCP_OPTION_ID } from '@shared/permission-modes'
 import type { Routine } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
@@ -1183,6 +1184,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     options: {
       now?: () => number
       viaLink?: boolean
+      level?: BotGrantLevel
       grants?: (path: string) => Bot['grants']
     } = {},
   ) {
@@ -1218,6 +1220,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       botId: bot.id,
       path: requested,
       reason: 'Read docs',
+      level: options.level,
     })
     if (inspected.kind !== 'ask') throw new Error('expected a registration card')
     const { entryId, answer } = sessions.botTargetAccessAsked(sessionId, inspected.card, 60_000)!
@@ -1229,7 +1232,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         'selected_projects',
         [dir],
         undefined,
-        'read',
+        options.level ?? 'read',
         true,
       )
     const decline = () => sessions.answerBotTargetAccess(sessionId, entryId, 'decline')
@@ -1395,6 +1398,101 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       await h.file.flush()
     },
   )
+
+  it.each(['folder', 'project', 'computer'] as const)(
+    'restores inherited %s access after a failed registration, declined retry and reload',
+    async (kind) => {
+      const level = kind === 'project' ? 'write' : 'read'
+      const h = await registrationCard({
+        level: 'write',
+        grants: (dir) =>
+          kind === 'computer'
+            ? [{ kind, hostId: null, level }]
+            : [{ kind, hostId: null, path: path.dirname(dir), level }],
+      })
+      const child = await realpath(h.dir)
+      const parent = path.dirname(child)
+      if (kind !== 'folder') await h.projects.add(parent)
+      await h.file.flush()
+      const original = await h.grants()
+      const paths = kind === 'folder' ? [] : [parent]
+      const checkTarget = async (manager: BotManager, projectPath: string) => {
+        const { bot, verdict } = await manager.checkDispatchTarget({
+          botId: h.botId,
+          targetHostId: null,
+          projectPath,
+        })
+        if (!verdict.ok) throw new Error(verdict.reason)
+        const target = { ...verdict, hostId: null, path: verdict.project.path }
+        const granted = grantLevelForTarget(bot.grants, [], target, verdict.host.platform)
+        expect(granted).toBe(level)
+        expect(bot.grants).toEqual(original)
+        return {
+          ...verdict,
+          worktree: botWorktreeForLevel(granted ?? 'read', {
+            extraFolder: verdict.source === 'extra_folder',
+          }),
+        }
+      }
+      const checkAccess = async (manager: BotManager) => {
+        const verdict = await checkTarget(manager, child)
+        expect(verdict.source).toBe('extra_folder')
+        expect(verdict.inheritedProjectPath).toBe(kind === 'folder' ? undefined : parent)
+        if (verdict.inheritedProjectPath) {
+          const root = await checkTarget(manager, verdict.inheritedProjectPath)
+          expect(root).toMatchObject({ source: 'project', worktree: level === 'write' })
+        }
+      }
+      await checkAccess(h.manager)
+      vi.spyOn(h.file, 'flushWritten').mockResolvedValueOnce(false)
+      await h.confirm()
+      await checkAccess(h.manager)
+      expect(await h.answer).toMatchObject({
+        registrationIncomplete: true,
+        level,
+        registrationStatus: { availableLevel: level },
+        applied: { unlockedProjects: [] },
+      })
+      const retry = await h.manager.inspectRegisterProject({
+        botId: h.botId,
+        path: child,
+        reason: 'Retry registration',
+        level: 'write',
+      })
+      if (retry.kind !== 'ask') throw new Error('expected a registration retry')
+      const card = h.sessions.botTargetAccessAsked(h.sessionId, retry.card, 60_000)!
+      await h.sessions.answerBotTargetAccess(h.sessionId, card.entryId, 'decline')
+      expect(await card.answer).toEqual({ decision: 'decline' })
+      await checkAccess(h.manager)
+      expect(h.projects.list().map((p) => p.path)).toEqual(paths)
+      await h.file.flush()
+      const projects = new Projects({ file: projectsFile(tmpDir, () => {}), platform: 'darwin' })
+      await projects.load()
+      expect(projects.list().map((p) => p.path)).toEqual(paths)
+      const reloaded = await createBotManager({ projects: projects.list() })
+      await checkAccess(reloaded.manager)
+    },
+  )
+
+  it('restores a same-path project grant replaced during a failed registration', async () => {
+    const h = await registrationCard({
+      level: 'write',
+      grants: (dir) => [
+        { kind: 'folder', hostId: null, path: path.dirname(dir), level: 'read' },
+        { kind: 'project', hostId: null, path: dir, name: 'Previous', level: 'read' },
+      ],
+    })
+    const original = await h.grants()
+    h.file.readOnly = true
+    await h.confirm()
+    expect(await h.grants()).toEqual(original)
+    expect(await h.answer).toMatchObject({
+      registrationIncomplete: true,
+      level: 'read',
+      registrationStatus: { availableLevel: 'read' },
+    })
+    await h.file.flush()
+  })
 
   it('reports unavailable access if restoring the original folder grant also fails', async () => {
     const h = await registrationCard({

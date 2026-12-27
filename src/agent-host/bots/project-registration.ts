@@ -12,7 +12,7 @@ export interface ResolvedProjectGrant extends ProjectGrantPlan {
   oldProjects: PathGrant[]
 }
 
-/** Keep the exact replacement so a failed registration can undo just this migration. */
+/** Keep the exact replacement so a failed registration can undo just this change. */
 export function projectGrantChange(
   current: BotGrant[],
   host: BotHostTarget,
@@ -58,8 +58,8 @@ export function projectGrantChange(
   return {
     grants,
     restore(latest: BotGrant[]) {
-      if (!plan.oldFolders.length || (replacement && !latest.includes(replacement))) return
-      // A folder and a project cannot coexist at the same path. Remove our project first.
+      if (replacement && !latest.includes(replacement)) return
+      // Inherited access has no entry at this path. Removing our project restores it.
       const restored = latest.filter((g) => g !== replacement)
       for (const [index, grant] of current.entries()) {
         if (removed.has(grant)) restored.splice(index, 0, grant)
