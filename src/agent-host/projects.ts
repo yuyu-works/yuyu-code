@@ -77,7 +77,7 @@ import type { CommitWrite, JsonFile, ProjectRecord, ProjectsFile } from './stora
 export const PROJECT_NAME_MAX = 200
 export const MAX_PROJECT_FOLDERS = 50
 
-/** Stage the grant and pass its final replacement to the project list writer. */
+/** After approval, write the list before replacing the staged grant. */
 export type BeforeProjectAdd = (
   project: Pick<Project, 'path' | 'name'>,
   writeRegistration: CommitWrite,
@@ -1103,7 +1103,19 @@ export class Projects {
     reopen?: (item: ProjectRecord) => void,
   ): Promise<ProjectRecord> {
     return this.adding.run(REGISTRATION_WRITE, async () => {
-      await beforeAdd(record, (publish) => this.persistRegistration(record, publish, reopen))
+      // Drain earlier writes with the live list only. Even a temporary project on disk
+      // changes inherited access if the request expires and recovery cannot be saved.
+      const { file } = this.deps
+      if (file.readOnly || !(await file.flushWritten().catch(() => false))) {
+        throw new ProjectRegistrationWriteError()
+      }
+      try {
+        await beforeAdd(record, (publish) => this.persistRegistration(record, publish, reopen))
+      } catch (error) {
+        // Flush any queued recovery or independent edits without masking the refusal.
+        await file.flushWritten().catch(() => false)
+        throw error
+      }
       return record
     })
   }
@@ -1126,10 +1138,9 @@ export class Projects {
     )
     const writing = { changed: false }
     this.registrationWrite = writing
-    let written = false
     let registered = false
     try {
-      written = await this.deps.file.flushWritten().catch(() => false)
+      const written = await this.deps.file.flushWritten().catch(() => false)
       if (!written) throw new ProjectRegistrationWriteError()
       if (reopen && !this.records.includes(record)) {
         throw new HostError('unavailable', 'The project was removed during registration.')
@@ -1143,9 +1154,6 @@ export class Projects {
       this.registrationWrite = undefined
       // Supersede the file's automatic retry with the live list, including any other edits.
       if (!registered || writing.changed) this.save()
-      // Try to restore the live list immediately without masking the original refusal.
-      // JsonFile retries failed writes with the latest snapshot.
-      if (written && !registered) await this.deps.file.flushWritten().catch(() => false)
     }
   }
 

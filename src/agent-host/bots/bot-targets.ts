@@ -1812,14 +1812,14 @@ export class BotTargets {
         project = target
         effectiveLevel = plan.effectiveLevel
         const grants = projectGrantChange(current.grants, host, project, plan, register)
-        // Leave the config in its temporary file until the project list is durable.
-        // The final review still runs after both file queues, immediately before publication.
-        const commit = (publish?: () => Promise<void>) => {
+        // The list itself affects access. Commit both writes under the final review,
+        // keeping the config staged until the list is durable.
+        const commit = async (publish?: () => Promise<void>) => {
           review?.check(plan)
-          return writeRegistration(async () => {
-            if (review) await review.commit(result(), publish)
-            else await publish?.()
-          })
+          if (review && publish) return review.commit(result(), () => writeRegistration(publish))
+          // Sidebar-only changes must not request permission to replace the Bot config.
+          if (review) await review.commit(result())
+          await writeRegistration(async () => publish?.())
         }
         if (grants) {
           const draft: Bot = { ...current, grants, updatedAt: this.host.now() }
