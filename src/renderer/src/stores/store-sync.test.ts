@@ -3952,6 +3952,19 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         { sessionId: 'prep-1', optionId: 'model', value: 'native/reasoner' },
         { sessionId: 'prep-1', optionId: 'thought_level', value: 'high' },
       ])
+
+      // On a role's suggested model, only an exact effort pick carries over.
+      const rolePick = { sendToPrepared: false, roleModel: true }
+      for (const level of ['max', 'high']) {
+        preparedMod.setOption(null, 'pi', 'thought_level', level, rolePick)
+        preparedMod.setOption(null, 'pi', 'model', 'native/reasoner')
+        await preparedMod.settleOptions(null, 'pi')
+      }
+      expect(setOptionCalls.slice(3)).toEqual([
+        { sessionId: 'prep-1', optionId: 'model', value: 'native/reasoner' },
+        { sessionId: 'prep-1', optionId: 'model', value: 'native/reasoner' },
+        { sessionId: 'prep-1', optionId: 'thought_level', value: 'high' },
+      ])
     })
 
     it('preserves draft-only effort picks across an in-flight native sessions.prepare and ignores stale thought_level refusals', async () => {

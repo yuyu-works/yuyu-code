@@ -1998,6 +1998,7 @@ function DraftComposer({
     }
     setOption(hostId, targetId, optionId, value, {
       sendToPrepared: !(level && (onProvider || localModel)),
+      roleModel: localModel && !onProvider,
     })
   }
   const pick = (optionId: string, value: string | boolean) => {

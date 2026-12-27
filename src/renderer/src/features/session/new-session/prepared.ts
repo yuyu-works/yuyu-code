@@ -67,7 +67,7 @@ const queuedValues = new Map<
   { sessionId: string; gen: number; seq: number; value: string | boolean }
 >()
 // Draft-only option values (such as custom-provider thinking levels) kept out of native prepared RPCs.
-const draftOnlyOptions = new Map<string, string | boolean>()
+const draftOnlyOptions = new Map<string, { value: string | boolean; roleModel: boolean }>()
 // Option ids explicitly set by the user on the current draft per agentKey, so discarding or
 // recreating a prepared session keeps user choices without turning untouched defaults into picks.
 const touchedDraftOptions = new Map<string, Set<string>>()
@@ -175,7 +175,7 @@ function isDraftOnlyPick(
   optionId: string,
   value: string | boolean,
 ): boolean {
-  return draftOnlyOptions.get(setKey(hostId, agentId, optionId)) === value
+  return draftOnlyOptions.get(setKey(hostId, agentId, optionId))?.value === value
 }
 
 function filterPreparedPicks(
@@ -481,6 +481,8 @@ export interface SetOptionOptions {
    * dispatching `sessions.setConfigOption` to the native prepared session. Defaults to true.
    */
   sendToPrepared?: boolean
+  /** The effort was picked on a role's suggested model, which requires an exact match. */
+  roleModel?: boolean
 }
 
 export interface SettleOptionsParams {
@@ -523,7 +525,10 @@ export function setOption(
   options?: SetOptionOptions,
 ): void {
   if (options?.sendToPrepared === false) {
-    draftOnlyOptions.set(setKey(hostId, agentId, optionId), value)
+    draftOnlyOptions.set(setKey(hostId, agentId, optionId), {
+      value,
+      roleModel: options.roleModel ?? false,
+    })
     markTouchedOption(hostId, agentId, optionId)
     cancelQueuedOption(hostId, agentId, optionId)
     pickOption(hostId, agentId, optionId, value)
@@ -549,11 +554,12 @@ export function setOption(
   const keys = new Set([...Object.keys(before), ...Object.keys(after)])
   for (const id of keys) {
     const prev = before[id]
-    const wasDraftOnly = draftOnlyOptions.delete(setKey(hostId, agentId, id))
-    // A draft effort is a pick only when the new model accepts that exact level.
-    const carried = wasDraftOnly && after[id] !== prev ? undefined : after[id]
+    const key = setKey(hostId, agentId, id)
+    const draft = draftOnlyOptions.get(key)
+    draftOnlyOptions.delete(key)
+    const carried = draft?.roleModel && after[id] !== prev ? undefined : after[id]
     if (carried === prev) {
-      if (wasDraftOnly && carried !== undefined) {
+      if (draft && carried !== undefined) {
         sendOption(hostId, agentId, id, carried)
       }
       continue
