@@ -1,5 +1,6 @@
 import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { SessionSummary } from '@shared/agent-host'
 import type { TaskSummary } from '@shared/workflow'
 import {
   AlertDialog,
@@ -23,6 +24,22 @@ import { useWorkflowSource } from './use-workflow-source'
 
 const BUTTON = 'rounded-(--button-radius-sm)'
 
+/** The step that stops, what it leaves, and the conversation to go back to. */
+function StopsAt({ task, source }: { task: TaskSummary; source: SessionSummary }) {
+  const { t } = useTranslation('tasks')
+  const view = useTasksStore((s) => s.views[task.id])
+  const step = currentStep(task)
+  const name = step ? stepTitle(view?.workflow, step.id, step.name) : task.title
+  return (
+    <>
+      <span className="block">
+        {t(view?.deliverables?.length === 0 ? 'return.stopsBare' : 'return.stops', { step: name })}
+      </span>
+      <span className="block">{t('return.stopsBack', { name: sessionTitle(source) })}</span>
+    </>
+  )
+}
+
 /**
  * Cancels a running task after a confirmation: its steps at work stop, and nothing is removed. One
  * that came from a conversation goes back to it, stopped or not.
@@ -44,9 +61,6 @@ export function CancelTaskDialog({
 }) {
   const { t } = useTranslation(['tasks', 'common'])
   const source = useWorkflowSource(task)
-  const view = useTasksStore((s) => s.views[task.id])
-  const step = currentStep(task)
-  const name = step ? stepTitle(view?.workflow, step.id, step.name) : task.title
   const inFlightIdsRef = useRef<Set<string>>(new Set())
   const cancel = async () => {
     const target = task
@@ -79,16 +93,7 @@ export function CancelTaskDialog({
           </AlertDialogTitle>
           <AlertDialogDescription className="text-control leading-[calc(21px*var(--ui-scale))] text-secondary">
             {source ? (
-              <>
-                <span className="block">
-                  {t(view?.deliverables?.length === 0 ? 'return.stopsBare' : 'return.stops', {
-                    step: name,
-                  })}
-                </span>
-                <span className="block">
-                  {t('return.stopsBack', { name: sessionTitle(source) })}
-                </span>
-              </>
+              <StopsAt task={task} source={source} />
             ) : (
               t(task.branch ? 'menu.cancelBodyBranch' : 'menu.cancelBody')
             )}
