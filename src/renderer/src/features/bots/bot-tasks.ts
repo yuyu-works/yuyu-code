@@ -32,7 +32,7 @@ import {
   hasQuotaExhaustion,
   isLocalTurnError,
   isQuotaRefusal,
-  isTransientRateLimit,
+  rateLimitHint,
 } from '@shared/plan-limits'
 import { hostWords } from '@renderer/lib/host-words'
 import { i18n } from '@renderer/lib/i18n'
@@ -249,7 +249,7 @@ export function botQuotaReason(error: string | null): string | null {
   // A 429 can wrap insufficient_quota. Otherwise keep the status and any short retry hint.
   const { reason, codes } = refusal
   const quotaCode = QUOTA_CODE.test(reason)
-  if (isTransientRateLimit(quotaCode ? reply : text)) return null
+  if (rateLimitHint(quotaCode ? reply : text) === 'throttle') return null
   if (ACCOUNT_OR_SERVICE_ERROR.test(reply)) {
     // A status wrapper must not turn an ambiguous message into an explicit refusal.
     const detail = ACCOUNT_OR_SERVICE_ERROR.test(reason) ? reason : text
