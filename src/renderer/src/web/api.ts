@@ -3,7 +3,7 @@
 // what a browser can do itself. What needs the desktop app's own window is never offered: the
 // page hides it, and a call that comes anyway is refused.
 
-import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
+import { expiryHostName, SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { DEFAULT_INBOX_DIR_NAME } from '@shared/settings'
 import { TEAM_INSTANCES } from '@shared/yuyu/features'
@@ -583,8 +583,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     // Named, as main names another computer's.
     void import('@renderer/lib/i18n').then(({ i18n }) => {
       const attention = inPageLanguage(sent)
+      const name = pool.nameOf(hostId)
       const title = i18n.t('web:notifications.onHost', {
-        host: pool.nameOf(hostId),
+        host: attention.kind === 'subscription-expiry' ? expiryHostName(name) : name,
         title: attention.title,
       })
       tell(typeof attention.title === 'string' ? { ...attention, title } : attention, hostId)

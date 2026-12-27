@@ -6,6 +6,8 @@ import type { HostLink, LinkState } from '@shared/remote/link'
 import type { Welcome } from '@shared/remote/protocol'
 import type { WebDataLane } from '@shared/remote/web-data-lane'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import type { HostPool } from './host-pool'
 import type { WebSettings } from './settings'
 
 const rewatchAll = vi.fn()
@@ -208,6 +210,42 @@ describe('webApi avatars and resync recovery', () => {
       { ...ended, title: 'Fix login · 已完成' },
       { ...ended, title },
     ])
+  })
+
+  it('keeps the computer email out of direct web expiry titles', async () => {
+    stubBrowserGlobals()
+    const t = vi.fn<(key: string, values: { host: string; title: string }) => string>(() => 'Title')
+    vi.doMock('@renderer/lib/i18n', () => ({ i18n: { t } }))
+    try {
+      const { webApi } = await import('./api')
+      const onAttention = vi.fn<HostPool['onAttention']>()
+      const pool = { onAttention, nameOf: () => 'test@example.invalid' } as unknown as HostPool
+      webApi(createFakeLink(async () => null).link, fakeSettings, {
+        id: 'host-1',
+        address: null,
+        known: { name: 'Mac', deviceName: 'Chrome' },
+        forget: async () => {},
+        storage: null,
+        pool,
+      })
+      const item = { group: 'a'.repeat(32), key: 'b'.repeat(32), agentId: 'codex' as const }
+      onAttention.mock.calls[0]![0]('host-2', {
+        kind: 'subscription-expiry',
+        level: 'stopped',
+        key: item.key,
+        agentId: item.agentId,
+        items: [item],
+        title: 'Subscription expiry',
+        body: 'Check your subscription.',
+      })
+      await vi.waitFor(() => expect(t).toHaveBeenCalled())
+      expect(t).toHaveBeenCalledWith('web:notifications.onHost', {
+        host: PRODUCT_NAME,
+        title: 'Subscription expiry',
+      })
+    } finally {
+      vi.doUnmock('@renderer/lib/i18n')
+    }
   })
 
   it('rejects two-way pairing locally in the web client', async () => {
