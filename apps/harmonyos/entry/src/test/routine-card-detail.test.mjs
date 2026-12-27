@@ -23,7 +23,7 @@ const scope = {
   accountSession: { sessionGeneration: 1 }, accountScopeKey: () => 'owner',
   scaledFont: n => n, systemScaleStepIndex: () => 2, MONO_FONT_FAMILY: 'mono',
 };
-for (const path of ['theme/PullColors', 'theme/Strings', 'theme/RoutineStrings', 'theme/Palette', 'components/RoutineForm',
+for (const path of ['theme/AnswerColors', 'theme/PullColors', 'theme/Strings', 'theme/RoutineStrings', 'theme/Palette', 'components/RoutineForm',
   'theme/OverviewStrings', 'theme/ProjectStrings', 'theme/RequestStrings', 'theme/SessionStrings',
   'theme/BotStrings', 'components/RequestCopy', 'components/OverviewReviewTypes', 'yuyu/parity/YuyuNeedActions',
   'yuyu/parity/YuyuRoutineActions', 'yuyu/parity/YuyuRoutineCardParts', 'yuyu/parity/YuyuRoutineTimeSheet',
@@ -1028,5 +1028,17 @@ test('the selected tab and schedule mode add a second translucent layer only in 
     const sheet = mountedComponent(page, scope.YuyuRoutineTimeSheet);
     t.after(() => sheet.aboutToDisappear());
     assert.equal(all(sheet, 'Text').find(selected).backgroundColor[0], color);
+  }
+});
+
+test('the destructive label uses the same answer colors and insets as the list in both themes', async t => {
+  const { page, pending } = await waiting(t);
+  pending.requests[0].entry.permission.risk = 'destructive';
+  for (const dark of [false, true]) {
+    page.isDark = dark;
+    const tag = textNodes(page).find(node => node.text === 'Destructive').set;
+    assert.equal(tag.fontColor[0], scope.answerColors(dark).denyInk);
+    assert.equal(tag.backgroundColor[0], scope.answerColors(dark).destroyTag);
+    assert.deepEqual(tag.padding[0], { left: 5, right: 5, top: 2, bottom: 2 });
   }
 });

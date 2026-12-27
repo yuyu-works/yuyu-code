@@ -17,6 +17,7 @@ import { securityLock } from '../../state/SecurityLockStore';
 import type { AppStore, HostEventUnsubscribe } from '../../state/AppStore';
 import type { HostWireEvent } from '../../state/LiveSessions';
 import { buildRoutineRunsParams, parseRoutineRun, parseRoutineRunPage } from '../../state/RoutineProtocol';
+import { answerColors } from '../../theme/AnswerColors';
 import { withAlpha } from '../../theme/PullColors';
 import type { ThemePalette } from '../../theme/Palette';
 import { routineCopy, routineRunDurationText, routineRunStatusLabel, routineSkippedRunSummary } from '../../theme/RoutineStrings';
@@ -87,6 +88,7 @@ export struct YuyuRoutineResults {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop hour24: boolean = true;
+  @Prop isDark: boolean = false;
   @Prop now: number = 0;
   @Prop firstRun: string = '';
   @Prop @Watch('refresh') revision: number = 0;
@@ -358,8 +360,9 @@ export struct YuyuRoutineResults {
         this.Header(row, view.since);
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
           if (view.dangerous) {
-            Text(requestStrings(this.lang).destructive).fontSize(this.font(12)).fontColor(this.palette.dangerStrong)
-              .backgroundColor(this.palette.dangerTint).padding(4).borderRadius(6).margin({ right: 6 });
+            Text(requestStrings(this.lang).destructive).fontSize(this.font(12))
+              .fontColor(answerColors(this.isDark).denyInk).backgroundColor(answerColors(this.isDark).destroyTag)
+              .borderRadius(6).padding({ left: 5, right: 5, top: 2, bottom: 2 }).margin({ right: 6 });
           }
           if (view.heading !== overviewStrings(this.lang).liveStatusWaiting || view.target) {
             Text(view.heading).fontSize(this.font(15.5)).fontColor(this.palette.ink).margin({ right: 5 });

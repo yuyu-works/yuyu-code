@@ -962,7 +962,7 @@ export struct YuyuRoutineCardPage {
         }
         if (this.routine()) {
           this.Head();
-          YuyuRoutineResults({ store: this.store, rt: this.routine()!, palette: this.palette, lang: this.lang,
+          YuyuRoutineResults({ store: this.store, rt: this.routine()!, palette: this.palette, lang: this.lang, isDark: this.isDark,
             hour24: this.hour24, now: this.now, firstRun: this.firstRun(), revision: this.historyRevision,
             onOpenSession: this.onOpenSession, onOpenArtifact: this.onOpenArtifact,
             onRunChanged: (): void => { this.historyRevision++; },
