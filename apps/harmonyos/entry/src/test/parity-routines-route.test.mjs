@@ -234,12 +234,12 @@ test('routine consent stays bound to the displayed connection and target until d
       fetchFreshRoutine: async () => row, updateRoutine: async (_, id, patch, current) => checks.push(current),
     },
   });
-  page.requestFullAccess();
+  page.requestFullAccess(page.grantRevision);
   generation++;
   confirm();
   await tick();
   assert.equal(checks.length, 0);
-  page.requestFullAccess();
+  page.requestFullAccess(page.grantRevision);
   confirm();
   await tick();
   assert.equal(checks.length, 1);
@@ -248,7 +248,7 @@ test('routine consent stays bound to the displayed connection and target until d
   assert.equal(checks[0](), false);
 });
 
-async function openDetail(t, save = async () => {}, verify = async () => true) {
+async function openDetail(t, save = async () => {}, verify = async () => true, parts = {}) {
   const { store } = openApp();
   store.refreshPendingAsks = () => {};
   store.connections.get('h1').welcomeFeatures = ['bot-routine-full-access'];
@@ -272,6 +272,7 @@ async function openDetail(t, save = async () => {}, verify = async () => true) {
     RoutineScopeRows: props => { displayed.ask = props.onRequestFullAccess; },
     securityLock: { confirmRoutineFullAccess: verify },
     showAppAlert: (_, options) => dialogs.push({ shown: page.editingPrompt, confirm: options.secondaryButton.action }),
+    ...parts,
   });
   const page = open(RoutinePage, {
     store, hostId: 'h1', routineId: row.id, palette: LIGHT_PALETTE,
@@ -280,11 +281,44 @@ async function openDetail(t, save = async () => {}, verify = async () => true) {
   t.after(() => page.aboutToDisappear());
   const field = () => all(page, 'TextArea')[0];
   field();
-  const refresh = async (changes = { prompt: 'Second' }) => {
+  const refresh = async (changes = { prompt: 'Second' }, reload = () => store.refreshRoutines('h1')) => {
     row = { ...row, ...changes, updatedAt: row.updatedAt + 1 };
-    await store.refreshRoutines('h1');
+    await reload();
   };
   return { page, field, refresh, writes, dialogs, displayed };
+}
+
+for (const source of ['automatic', 'pull']) {
+  test(`routine consent rejects the old button after ${source} refresh before redraw`, async t => {
+    let drawn;
+    const input = new Proxy({}, { get: () => () => input });
+    const verify = t.mock.fn(async () => true);
+    const { page, refresh, writes, dialogs, displayed } = await openDetail(t, undefined, verify, {
+      TextArea: ({ text }) => { drawn = text; return input; },
+      RoutineScopeRows: load('components/RoutineForm.ets', { ...scope, yuyuRoutineText }).RoutineScopeRows,
+    });
+    const button = () => controls(page).find(c => c.label.startsWith('Full access ')).press;
+    const pull = all(page, 'Refresh')[0].onRefreshing[0];
+    const old = button();
+    await refresh({ prompt: 'Second', projectPath: '/next' }, source === 'pull' ? pull : undefined);
+    // ArkUI notifies the watcher on assignment. The test renderer normally waits until the next draw.
+    if (source === 'automatic') page.routineListChanged();
+    await tick();
+    assert.equal(page.editingPrompt, 'Second');
+    assert.deepEqual([drawn, displayed.project], ['First', null]);
+    old();
+    const next = button();
+    dialogs[0]?.confirm();
+    await tick();
+    assert.deepEqual([dialogs.length, verify.mock.callCount(), writes.length], [0, 0, 0]);
+    assert.equal(page.errorText, yuyuRoutineText('en').routineChangedReconfirm);
+    assert.deepEqual([drawn, displayed.project], ['Second', '/next']);
+    next();
+    dialogs[0].confirm();
+    await tick();
+    assert.deepEqual([dialogs.length, verify.mock.callCount(), writes.length], [1, 1, 1]);
+    assert.equal(writes[0].botFullAccess, true);
+  });
 }
 
 test('routine consent shows the refreshed prompt before asking on the same page', async t => {
@@ -301,8 +335,8 @@ test('routine consent shows the refreshed prompt before asking on the same page'
 });
 
 test('routine consent interrupted by a list refresh never writes the old prompt on exit', async t => {
-  const { page, refresh, writes, dialogs } = await openDetail(t);
-  page.requestFullAccess();
+  const { page, refresh, writes, dialogs, displayed } = await openDetail(t);
+  displayed.ask();
   await refresh();
   dialogs[0].confirm();
   await tick();
@@ -315,14 +349,14 @@ test('routine consent interrupted by a list refresh never writes the old prompt 
 
 test('routine consent keeps the input and error after an unsuccessful prompt save', async t => {
   let fail = true;
-  const { page, field, writes, dialogs } = await openDetail(t, async () => {
+  const { page, field, writes, dialogs, displayed } = await openDetail(t, async () => {
     if (fail) throw new Error('Save failed');
   });
   field().onChange[0]('Editing');
   field().onBlur[0]();
   await tick();
   assert.match(textOn(page), /Save failed/);
-  page.requestFullAccess();
+  displayed.ask();
   dialogs[0]?.confirm();
   await tick();
   assert.equal(page.editingPrompt, 'Editing');
@@ -335,7 +369,7 @@ test('routine consent keeps the input and error after an unsuccessful prompt sav
   controls(page).find(c => c.label === 'Save').press();
   await tick();
   assert.doesNotMatch(textOn(page), /Save failed/);
-  await page.requestFullAccess();
+  displayed.ask();
   assert.equal(dialogs[0].shown, 'Editing');
   dialogs[0].confirm();
   await tick();
@@ -344,14 +378,14 @@ test('routine consent keeps the input and error after an unsuccessful prompt sav
 
 test('routine consent asks for review if the list changed before the page could redraw', async t => {
   for (const change of [{ prompt: 'Second' }, { projectPath: '/other' }, {}]) {
-    const { page, refresh, dialogs, writes } = await openDetail(t);
+    const { page, refresh, dialogs, writes, displayed } = await openDetail(t);
     await refresh(change);
-    await page.requestFullAccess();
+    displayed.ask();
     assert.equal(dialogs.length, 0);
     assert.equal(page.editingPrompt, change.prompt ?? 'First');
     assert.match(textOn(page), /Review it and confirm again/);
     assert.deepEqual(writes, []);
-    await page.requestFullAccess();
+    displayed.ask();
     assert.equal(dialogs[0].shown, page.editingPrompt);
   }
 });
@@ -362,7 +396,7 @@ test('routine consent waits for the pending prompt receipt and respects later ty
     const { page, field, dialogs, writes } = await openDetail(t, () => gate.promise);
     field().onChange[0]('Editing');
     field().onBlur[0]();
-    const asking = page.requestFullAccess();
+    const asking = page.requestFullAccess(page.grantRevision);
     await tick();
     assert.equal(dialogs.length, 0);
     if (result === 'edited') field().onChange[0]('Later');
@@ -398,14 +432,14 @@ test('returning during a prompt save waits for one receipt and stays on failure'
 });
 
 test('routine consent leaves a conflicting edit for explicit discard without overwriting the computer', async t => {
-  const { page, field, dialogs, writes, refresh } = await openDetail(t);
+  const { page, field, dialogs, writes, refresh, displayed } = await openDetail(t);
   let exits = 0;
   page.onBack = () => exits++;
   field().onChange[0]('Editing');
   await refresh();
   assert.match(textOn(page), /prompt changed on the computer/);
   field().onBlur[0]();
-  await page.requestFullAccess();
+  displayed.ask();
   await page.goBack();
   assert.equal(exits, 0);
   assert.equal(dialogs.length, 0);
@@ -420,8 +454,8 @@ test('routine consent leaves a conflicting edit for explicit discard without ove
 test('routine consent stops on cancellation or a connection change during verification', async t => {
   for (const result of ['cancel', 'offline', 'refreshed']) {
     const gate = Promise.withResolvers();
-    const { page, dialogs, writes, refresh } = await openDetail(t, undefined, () => gate.promise);
-    await page.requestFullAccess();
+    const { page, dialogs, writes, refresh, displayed } = await openDetail(t, undefined, () => gate.promise);
+    displayed.ask();
     dialogs[0].confirm();
     if (result === 'offline') page.store.hosts = [];
     if (result === 'refreshed') await refresh();

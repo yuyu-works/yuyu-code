@@ -138,6 +138,7 @@ export struct RoutinePage {
 
   @State editingPrompt: string = '';
   @State private promptError: string = '';
+  @State private grantRevision: number = 0;
   // Keep the row the user saw while a local edit is waiting for its receipt.
   private promptBase: Routine | undefined = undefined;
   private promptEdited: boolean = false;
@@ -202,6 +203,13 @@ export struct RoutinePage {
     if (this.routineRows !== this.store.routines) this.syncPrompt();
   }
 
+  private setPromptBase(rt: Routine | undefined): void {
+    if (this.promptBase !== rt && (!this.promptBase || !matchesRoutineGrantTarget(this.promptBase, rt))) {
+      this.grantRevision++;
+    }
+    this.promptBase = rt;
+  }
+
   private syncPrompt(): void {
     this.routineRows = this.store.routines;
     const rt = this.routine();
@@ -211,7 +219,7 @@ export struct RoutinePage {
       }
       return;
     }
-    this.promptBase = rt;
+    this.setPromptBase(rt);
     this.editingPrompt = rt?.prompt ?? '';
   }
 
@@ -304,9 +312,14 @@ export struct RoutinePage {
     this.store.showToast(message, '', undefined, 'alert');
   }
 
-  private async requestFullAccess(): Promise<void> {
+  private async requestFullAccess(revision: number): Promise<void> {
+    if (this.unsubEvents === null || this.savingScope) return;
+    if (revision !== this.grantRevision) {
+      this.reviewChanges();
+      return;
+    }
     const shown = this.promptBase;
-    if (this.unsubEvents === null || this.savingScope || !shown || shown.botFullAccess === true ||
+    if (!shown || shown.botFullAccess === true ||
       shown.scope.level !== 'commands' || !this.supportsFullAccess(shown)) return;
     const hostId = this.hostId;
     const generation = this.store.hostConnectionGeneration(hostId);
@@ -339,6 +352,7 @@ export struct RoutinePage {
     }
     const copy = routineCopy(this.lang);
     const fullCopy = yuyuRoutineText(this.lang);
+    const confirmedRevision = this.grantRevision;
     showAppAlert(this.getUIContext(), {
       title: fullCopy.fullAccessQuestion,
       message: fullCopy.fullAccessConfirmMessage,
@@ -349,7 +363,7 @@ export struct RoutinePage {
         action: (): void => { void this.saveScope(rt, rt.scope, true, generation); },
       },
     }, (): boolean => this.unsubEvents !== null && this.hostId === hostId && this.routine()?.id === rt.id,
-      (): void => { void this.requestFullAccess(); });
+      (): void => { void this.requestFullAccess(confirmedRevision); });
   }
 
   private async saveScope(target: Routine, scope: PermissionScope, full?: boolean, generation?: number): Promise<void> {
@@ -439,7 +453,7 @@ export struct RoutinePage {
         this.promptError = yuyuRoutineText(this.lang).promptConflict;
         return false;
       }
-      this.promptBase = saved;
+      this.setPromptBase(saved);
       this.promptEdited = this.editingPrompt !== prompt;
       return !this.promptEdited;
     } catch (e) {
@@ -982,21 +996,24 @@ export struct RoutinePage {
               .fontColor(this.palette.ink3)
               .padding({ left: 4 });
 
-            RoutineScopeRows({
-              scope: $$.rt.scope,
-              disabled: !this.hostOnline() || this.savingScope,
-              showFullAccess: this.showFullAccess($$.rt),
-              fullAccess: this.showFullAccess($$.rt) && hasRoutineFullAccess($$.rt),
-              onRequestFullAccess: (): void => { void this.requestFullAccess(); },
-              palette: this.palette,
-              lang: this.lang,
-              onChange: (nextScope: PermissionScope, revoke?: boolean): void => {
-                const current = this.routine();
-                if (current !== undefined) {
-                  void this.saveScope(current, nextScope, revoke ? false : undefined);
-                }
-              },
-            });
+            // A refresh can notify the page before ArkUI replaces the visible button.
+            ForEach([this.grantRevision], (revision: number) => {
+              RoutineScopeRows({
+                scope: $$.rt.scope,
+                disabled: !this.hostOnline() || this.savingScope,
+                showFullAccess: this.showFullAccess($$.rt),
+                fullAccess: this.showFullAccess($$.rt) && hasRoutineFullAccess($$.rt),
+                onRequestFullAccess: (): void => { void this.requestFullAccess(revision); },
+                palette: this.palette,
+                lang: this.lang,
+                onChange: (nextScope: PermissionScope, revoke?: boolean): void => {
+                  const current = this.routine();
+                  if (current !== undefined) {
+                    void this.saveScope(current, nextScope, revoke ? false : undefined);
+                  }
+                },
+              });
+            }, (revision: number): string => revision.toString());
             if (this.showFullAccess($$.rt)) {
               Text(yuyuRoutineText(this.lang).fullAccessLimits)
                 .fontSize(12)
