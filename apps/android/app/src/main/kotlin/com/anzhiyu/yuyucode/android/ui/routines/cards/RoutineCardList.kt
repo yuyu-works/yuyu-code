@@ -370,6 +370,7 @@ internal fun RoutineCardList(
     val inputs = entries.values.map { it.item() }
     val plan = remember(now, zone, sources, inputs) { routineListPlan(now, zone, sources, inputs) }
     val anyReading = shown.any { it.reading }
+    val showSkeleton = entries.isEmpty() && anyReading
     val preferred = shown.firstOrNull { it.online && !it.needsNotice }
     val empty = entries.isEmpty() && !anyReading && preferred != null
     val summary = when {
@@ -428,7 +429,7 @@ internal fun RoutineCardList(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(colors.app), contentAlignment = Alignment.TopCenter) {
+    Box(Modifier.fillMaxSize().background(colors.desk), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
             if (onBack != null) {
                 Row(
@@ -462,7 +463,7 @@ internal fun RoutineCardList(
                         hosts.isEmpty() -> item(key = "add") {
                             AddComputerCard(zh) { onNavigate(AppRoute.AddComputer) }
                         }
-                        entries.isEmpty() && anyReading -> item(key = "skeleton") { LoadingRows() }
+                        showSkeleton -> item(key = "skeleton") { LoadingRows() }
                         empty && preferred != null -> item(key = "examples") {
                             RoutineExamples(clock, preferred, onNavigate)
                         }
@@ -499,7 +500,7 @@ internal fun RoutineCardList(
                     if (entries.isNotEmpty()) {
                         item("limits") { LimitNote(entries.values.map { it.routine.pausePercent }, zh) }
                     }
-                    shown.filter { it.needsNotice }.forEach { computer ->
+                    shown.filter { it.needsNotice && !(showSkeleton && it.reading) }.forEach { computer ->
                         item("notice:${computer.host.id}") {
                             ComputerNotice(computer, zh) { scope.launch { loadHost(computer.host) } }
                         }
