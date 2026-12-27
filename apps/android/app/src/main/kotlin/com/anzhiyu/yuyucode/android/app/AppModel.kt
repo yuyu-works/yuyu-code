@@ -1608,18 +1608,17 @@ class AppModel(val context: Context) {
         activeScope.relayAccess { !_state.value.localMode && _state.value.relayEnabled }
 
     /** 根据当前默认网络能力判断是否处于仅蜂窝移动网络（无 Wi-Fi / 以太网 / VPN）。 */
-    private fun isCellularOnlyCapabilities(caps: NetworkCapabilities?): Boolean {
-        if (caps == null) return false
+    private fun isCellularOnlyCapabilities(caps: NetworkCapabilities?): Boolean? {
+        if (caps == null) return null
         val hasCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
         val hasLocalOrVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
             caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-        return hasCellular && !hasLocalOrVpn
-    }
-
-    private fun isCellularOnlyNetwork(cm: ConnectivityManager): Boolean {
-        val active = cm.activeNetwork ?: return false
-        return isCellularOnlyCapabilities(cm.getNetworkCapabilities(active))
+        return when {
+            hasLocalOrVpn -> false
+            hasCellular -> true
+            else -> null
+        }
     }
 
     private fun linkPropertiesFingerprint(lp: LinkProperties): String {
@@ -1660,15 +1659,10 @@ class AppModel(val context: Context) {
     private fun handleNetworkTransition(
         decision: NetworkTransitionFilter.Decision,
         nextReadAheadNetwork: ThreadReadAhead.Network?,
-        capabilitiesKnown: Boolean = true,
     ) {
+        if (decision.stale) return
         val previous = lastCellularOnly
-        lastCellularOnly = when {
-            decision.transition == NetworkTransitionFilter.Transition.LOST -> null
-            capabilitiesKnown -> decision.cellularOnly
-            decision.transition == NetworkTransitionFilter.Transition.NONE -> previous
-            else -> null
-        }
+        lastCellularOnly = decision.cellularOnly
         if (previous != lastCellularOnly) scope.launch {
             val cellular = lastCellularOnly
             pairingOwners.values.forEach { it.setCellularOnly(cellular) }
@@ -1715,10 +1709,8 @@ class AppModel(val context: Context) {
         val initialCapabilities = runCatching {
             initialNetwork?.let { cm.getNetworkCapabilities(it) }
         }.getOrNull()
-        val initialCellular = runCatching {
-            initialCapabilities?.let { isCellularOnlyCapabilities(it) } ?: false
-        }.getOrDefault(false)
-        lastCellularOnly = initialCellular.takeIf { initialCapabilities != null }
+        val initialCellular = isCellularOnlyCapabilities(initialCapabilities)
+        lastCellularOnly = initialCellular
         readAheadNetworkTracker.onNetworkTransition(
             next = snapshotReadAheadNetwork(cm, initialNetwork, initialCapabilities),
             transition = NetworkTransitionFilter.Transition.NONE,
@@ -1749,40 +1741,20 @@ class AppModel(val context: Context) {
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
                         val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
-                        val cellular = runCatching {
-                            isCellularOnlyCapabilities(caps)
-                        }.getOrDefault(runCatching { isCellularOnlyNetwork(cm) }.getOrDefault(false))
                         val decision = filter.onAvailable(
                             networkHandle = network.networkHandle,
-                            cellularOnly = cellular,
+                            cellularOnly = isCellularOnlyCapabilities(caps),
                             nowMs = SystemClock.elapsedRealtime(),
                         )
-                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, caps), caps != null)
+                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, caps))
                     }
 
                     override fun onLost(network: Network) {
-                        val cellular = runCatching { isCellularOnlyNetwork(cm) }.getOrDefault(false)
                         val decision = filter.onLost(
                             networkHandle = network.networkHandle,
-                            cellularOnly = cellular,
                             nowMs = SystemClock.elapsedRealtime(),
                         )
-                        val nextReadAhead = if (decision.transition == NetworkTransitionFilter.Transition.LOST) {
-                            null
-                        } else {
-                            val active = runCatching { cm.activeNetwork }.getOrNull()
-                                ?.takeUnless { it.networkHandle == network.networkHandle }
-                            if (active != null) {
-                                snapshotReadAheadNetwork(
-                                    cm,
-                                    active,
-                                    runCatching { cm.getNetworkCapabilities(active) }.getOrNull(),
-                                )
-                            } else {
-                                readAheadNetworkTracker.current
-                            }
-                        }
-                        handleNetworkTransition(decision, nextReadAhead, capabilitiesKnown = false)
+                        handleNetworkTransition(decision, null)
                     }
 
                     override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -1798,17 +1770,14 @@ class AppModel(val context: Context) {
 
                     override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
                         val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
-                        val cellular = runCatching {
-                            isCellularOnlyCapabilities(caps)
-                        }.getOrDefault(runCatching { isCellularOnlyNetwork(cm) }.getOrDefault(false))
                         val fingerprint = runCatching { linkPropertiesFingerprint(linkProperties) }.getOrNull()
                         val decision = filter.onLinkPropertiesChanged(
                             networkHandle = network.networkHandle,
                             linkFingerprint = fingerprint,
-                            cellularOnly = cellular,
+                            cellularOnly = isCellularOnlyCapabilities(caps),
                             nowMs = SystemClock.elapsedRealtime(),
                         )
-                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, caps), caps != null)
+                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, caps))
                     }
                 },
             )

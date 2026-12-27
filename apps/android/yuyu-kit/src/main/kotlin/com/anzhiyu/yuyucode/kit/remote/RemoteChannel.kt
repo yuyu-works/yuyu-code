@@ -555,6 +555,8 @@ class RemoteChannel private constructor(
 
     private val times = PathTimes(nowMs = nowMonotonicMs)
     private var comparison: PathTrial? = null
+    /** An automatic comparison had candidates but lacked the network type for padded pings. */
+    private var missedPathTrial = false
     private var comparisonRevision = 0L
     /** Somebody picked a relay, and no comparison has looked at it yet. */
     private var asked: Boolean = false
@@ -1146,13 +1148,23 @@ class RemoteChannel private constructor(
     private fun maySendPaddedPingsLocked(active: ActiveSession): Boolean =
         cellularOnly == false && PATH_TRIAL_FEATURE in active.features
 
-    /** Update network capabilities without triggering a new comparison. */
+    /** Fill in the current network's capabilities without treating it as another handoff. */
     fun setCellularOnly(cellularOnly: Boolean?) {
         synchronized(lock) {
+            if (this.cellularOnly == cellularOnly) return
             // A provisional pairing can lose its network before it gets networkChanged callbacks.
             if (cellularOnly != false && comparison?.allowPaddedPings == true) giveUpComparisonLocked()
             this.cellularOnly = cellularOnly
+            if (cellularOnly == true) missedPathTrial = false
+            resumeMissedTrialLocked()
         }
+    }
+
+    private fun resumeMissedTrialLocked() {
+        // A timer would be consumed without comparing while the first handshake is in flight.
+        if (!missedPathTrial || cellularOnly != false || comparison != null) return
+        missedPathTrial = false
+        compareSoonLocked(0L)
     }
 
     /**
@@ -3284,6 +3296,7 @@ class RemoteChannel private constructor(
 
     private fun cancelComparisonLocked() {
         comparisonRevision++
+        missedPathTrial = false
         comparison?.cancel()
         comparison = null
         compareAgainJob?.cancel()
@@ -3629,6 +3642,7 @@ class RemoteChannel private constructor(
             } else null
             keptStandby?.let { trial.track(it.transport, it.reach) }
             comparison = trial
+            missedPathTrial = automatic && cellularOnly == null && PATH_TRIAL_FEATURE in active.features
             val dialedMs = nowMonotonicMs()
             for (reason in wanted) lastComparison[reason] = dialedMs
             wanted.clear()
@@ -3649,6 +3663,8 @@ class RemoteChannel private constructor(
             synchronized(lock) {
                 if (comparison === prep.trial) {
                     comparison = null
+                    if (prep.trial.skipped) missedPathTrial = false
+                    resumeMissedTrialLocked()
                     if (asked || (wanted.isNotEmpty() && compareTimerJob == null)) compareSoonLocked(0L)
                     if (times.awayFrom(prep.currentReach.pathKey)) compareSoonLocked(PathTimes.AWAY_COMPARE_MS)
                 }
