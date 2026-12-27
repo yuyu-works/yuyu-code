@@ -34,9 +34,7 @@ export struct SharePageView {
   @State private widthVp: number = 390;
   @State private copied: number = -1;
   @State private copiedSensitive: boolean = false;
-  @State private captionOpacity: number = 1;
   @State private problem: string = '';
-  private previousHead: string = '';
   private previousSerial: number = -1;
   private pressed: number = -1;
   private timer: number = -1;
@@ -51,20 +49,12 @@ export struct SharePageView {
   onItem: (serial: number, kind: ShareItemKind) => Promise<boolean> = async (): Promise<boolean> => false;
 
   aboutToAppear(): void {
-    this.previousHead = this.snapshot.plan.head ?? '';
     this.previousSerial = this.snapshot.serial;
   }
 
   private snapshotChanged(): void {
     if (this.previousSerial !== this.snapshot.serial) this.problem = '';
     this.previousSerial = this.snapshot.serial;
-    const head = this.snapshot.plan.head ?? '';
-    const fade = this.previousHead !== head && this.previousHead !== '' && head !== '';
-    this.previousHead = head;
-    if (fade && !this.still && this.painted()) {
-      this.captionOpacity = 0;
-      this.getUIContext().animateTo({ duration: 450, curve: Curve.EaseInOut }, (): void => { this.captionOpacity = 1; });
-    }
   }
 
   aboutToDisappear(): void {
@@ -155,6 +145,12 @@ export struct SharePageView {
       '#FFFFFF' : '#1c2750';
   }
 
+  private inkAnimation(): AnimateParam {
+    // Keep the caption opaque and change ink near the midpoint of the 450 ms picture fade.
+    if (this.still || !this.painted()) return { duration: 0 };
+    return { delay: 180, duration: 90, curve: Curve.EaseInOut };
+  }
+
   private row(index: number): Sub[] {
     return this.snapshot.plan.sub[index] ?? [];
   }
@@ -180,8 +176,8 @@ export struct SharePageView {
       Row({ space: this.painted() ? 4 : 6 }) {
         if (this.row(index)[0] !== 'watching') {
           Text(subtitle(this.row(index)[0], this.snapshot.data, this.now, this.zh, this.compact(index)))
+            .fontColor(this.painted() ? this.ink() : this.palette.ink2).animation(this.inkAnimation())
             .fontSize(this.painted() ? this.metrics().small / this.systemScale : scaledFont(15, this.step))
-            .fontColor(this.painted() ? this.ink() : this.palette.ink2)
             .minFontSize(this.fitted() ? 8 / this.systemScale : undefined)
             .maxFontSize(this.fitted() ? this.metrics().small / this.systemScale : undefined)
             .maxLines(this.fitted() ? 1 : undefined).flexShrink(1);
@@ -193,8 +189,8 @@ export struct SharePageView {
         if (this.row(index)[0] === 'watching' || this.row(index).length > 1) {
           Text(subtitle(this.row(index).includes('watching') ? 'watching' : 'auto',
             this.snapshot.data, this.now, this.zh, this.compact(index)))
+            .fontColor(this.painted() ? this.ink() : this.palette.ink2).animation(this.inkAnimation())
             .fontSize(this.painted() ? this.metrics().small / this.systemScale : scaledFont(15, this.step))
-            .fontColor(this.painted() ? this.ink() : this.palette.ink2)
             .minFontSize(this.fitted() ? 8 / this.systemScale : undefined)
             .maxFontSize(this.fitted() ? this.metrics().small / this.systemScale : undefined)
             .maxLines(this.fitted() ? 1 : undefined).flexShrink(1);
@@ -211,8 +207,9 @@ export struct SharePageView {
   private CaptionBlock() {
     Column() {
       Text(heading(this.snapshot.plan.head, this.snapshot.data, this.zh))
+        .fontColor(this.ink()).animation(this.inkAnimation())
         .fontSize(this.painted() ? this.metrics().size / this.systemScale : scaledFont(26, this.step))
-        .fontWeight(FontWeight.Bold).fontColor(this.ink())
+        .fontWeight(FontWeight.Bold)
         .lineHeight(this.painted() ? this.metrics().line : undefined)
         .minFontSize(this.painted() ? this.metrics().size * 0.65 / this.systemScale : undefined)
         .maxFontSize(this.painted() ? this.metrics().size / this.systemScale : undefined)
@@ -224,7 +221,7 @@ export struct SharePageView {
       this.Subtitle(1);
       this.Subtitle(2);
     }
-    .alignItems(HorizontalAlign.Start).opacity(this.captionOpacity)
+    .alignItems(HorizontalAlign.Start)
     .padding(this.painted() ? { left: this.metrics().left, top: this.metrics().top } :
       { left: this.inset(), right: this.inset(), top: 74, bottom: 18 });
   }
@@ -459,22 +456,7 @@ export struct SharePageView {
   }
 
   @Builder
-  private Actions() {
-    if (this.snapshot.plan.buttons.length > 0) {
-      if (this.snapshot.plan.buttons.includes('send') && !this.stacked()) {
-        Row({ space: 10 }) {
-          Column() { this.Primary(); }.layoutWeight(5);
-          Column() { this.Send(); }.layoutWeight(4);
-        }.width('100%').margin({ top: 22 });
-      } else {
-        Column({ space: 10 }) {
-          this.Primary();
-          if (this.snapshot.plan.buttons.includes('send')) {
-            this.Send();
-          }
-        }.width('100%').margin({ top: 22 });
-      }
-    }
+  private Unpublish() {
     if (this.snapshot.plan.unpublish !== 'none') {
       Text(this.zh ? '取消发布' : 'Unpublish').fontSize(scaledFont(15, this.step))
         .fontColor(this.palette.dangerStrong).textAlign(TextAlign.Center).width('100%')
@@ -483,6 +465,33 @@ export struct SharePageView {
         .accessibilityRole(AccessibilityRoleType.BUTTON)
         .onClick((): void => this.act('unpublish', this.token()));
     }
+  }
+
+  @Builder
+  private Actions() {
+    // Only the outer column moves as the password row resizes. Replace Unpublish with
+    // its buttons so it never interpolates from the previous layout's local offset.
+    Column() {
+      if (this.snapshot.plan.buttons.includes('send')) {
+        if (this.stacked()) {
+          Column({ space: 10 }) {
+            this.Primary();
+            this.Send();
+          }.width('100%');
+        } else {
+          Row({ space: 10 }) {
+            Column() { this.Primary(); }.layoutWeight(5);
+            Column() { this.Send(); }.layoutWeight(4);
+          }.width('100%');
+        }
+        this.Unpublish();
+      } else {
+        if (this.snapshot.plan.buttons.length > 0) {
+          this.Primary();
+        }
+        this.Unpublish();
+      }
+    }.width('100%').margin({ top: this.snapshot.plan.buttons.length > 0 ? 22 : 0 });
     if (this.snapshot.plan.note === 'cdn' || this.snapshot.plan.note === 'cloudflarePublic') {
       Text(explanation('cdn', this.computer, this.zh)).fontSize(scaledFont(13, this.step))
         .fontColor(this.palette.ink3).textAlign(TextAlign.Center).width('100%').margin({ top: 12 });
