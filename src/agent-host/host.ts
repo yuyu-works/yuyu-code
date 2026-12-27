@@ -1957,6 +1957,7 @@ export class AgentHost {
     this.teamIsolation = new TeamIsolationExecutor({
       platform: options.platform,
       isolationRoot: path.join(options.userDataPath, 'team-isolation'),
+      trash: (paths) => this.trash(paths),
       markRequests, // yuyu: ours
       hostHomeDir,
       forbiddenHostPaths: [options.userDataPath, path.join(hostHomeDir, YUYU_HOME_FOLDER)],
@@ -14849,14 +14850,14 @@ export class AgentHost {
           throw new HostError('unavailable', 'The folder could not be opened.')
         }
       },
-      'teamIsolation.cleanupWorktree': ({ runId, confirmed }, { device }) => {
+      'teamIsolation.cleanupWorktree': ({ runId, confirmed, expectedDigest }, { device }) => {
         if (device) {
           throw new HostError(
             'forbidden',
             'Team isolated execution controls are only available on the local desktop.',
           )
         }
-        return this.teamIsolation.cleanupWorktree(runId, confirmed)
+        return this.teamIsolation.cleanupWorktree(runId, confirmed, expectedDigest)
       },
       'teamIsolation.lockWorktree': ({ runId }, { device }) => {
         if (device) {

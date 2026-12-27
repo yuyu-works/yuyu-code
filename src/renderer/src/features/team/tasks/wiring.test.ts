@@ -47,6 +47,7 @@ import { ProtectedPortalContext } from '@renderer/components/ui/protected-surfac
 import { useTeamsStore } from '@renderer/stores/teams'
 import { TaskBoard } from './board'
 import { ConfirmCard } from './confirm-card'
+import { findLeft, leaveWithCopies } from './left'
 import { codeNow, commandText, type ResultCode } from './model'
 import {
   command,
@@ -583,6 +584,175 @@ describe('a run on this computer', () => {
     putRun(run as TeamTaskRun)
     runChange({ ...run, phase: 'running' } as TeamTaskRun)
     expect(useTaskStore.getState().runs).toEqual([{ ...run, phase: 'running' }])
+  })
+})
+
+describe('permission to delete worktrees on leaving', () => {
+  const scope = { ...ids, instanceId: 'server', myAccountId: 'me' }
+
+  function setup() {
+    const calls: string[] = []
+    const run = { ...ids, taskId: 'task', attemptId: 'a', runId: 'a', endedAt: 1 } as TeamTaskRun
+    const runs = [run]
+    const found = {
+      runId: 'a',
+      branch: 'topic',
+      baseCommit: 'base',
+      headCommit: 'base',
+      exists: true,
+      dirtyFiles: [] as string[],
+      contentDigest: 'a'.repeat(64) as string | undefined,
+      aheadCommits: 0,
+    }
+    tasks.api.runsForLeave = async (input) => {
+      expect(input).toEqual(scope)
+      return { ok: true, data: runs }
+    }
+    tasks.api.inspectWorktree = async ({ runId }) => ({
+      ok: true,
+      data: { ...found, runId, dirtyFiles: [...found.dirtyFiles] },
+    })
+    tasks.api.removeWorktree = async ({ runId, expectedDigest }) => {
+      expect(expectedDigest).toBe(found.contentDigest)
+      calls.push('delete ' + runId)
+      return { ok: true, data: undefined }
+    }
+    tasks.api.stop = async () => {
+      calls.push('stop')
+      run.endedAt = 2
+      return { ok: true, data: undefined }
+    }
+    const leave = async () => {
+      calls.push('leave')
+      return true
+    }
+    return { run, runs, found, calls, leave }
+  }
+
+  it('stops even when keeping files, and never deletes on refusal', async () => {
+    const { run, calls, leave } = setup()
+    run.endedAt = null
+    const shown = await findLeft([ids.teamId], scope)
+    await leaveWithCopies(scope, shown, false, false, leave)
+    expect(calls).toEqual(['stop', 'leave'])
+    await leaveWithCopies(scope, shown, true, true, async () => false)
+    expect(calls).toEqual(['stop', 'leave'])
+    await leaveWithCopies(scope, shown, true, true, leave)
+    expect(calls).toEqual(['stop', 'leave', 'leave', 'delete a'])
+  })
+
+  it.each(['before', 'during', 'unreadable'] as const)(
+    'limits an acknowledgement when a second copy changes %s departure',
+    async (when) => {
+      const { run, runs, calls, found, leave } = setup()
+      runs.push({ ...run, attemptId: 'b', runId: 'b' })
+      let changed = false
+      tasks.api.inspectWorktree = async ({ runId }) => {
+        if (runId === 'b' && changed && when === 'unreadable') return { ok: false, code: 'service' }
+        const dirtyFiles = runId === 'a' ? ['old.txt'] : changed ? ['draft.txt'] : []
+        return { ok: true, data: { ...found, runId, dirtyFiles } }
+      }
+      const shown = await findLeft([ids.teamId], scope)
+      changed = when === 'before'
+      const result = await leaveWithCopies(scope, shown, true, true, async () => {
+        changed = true
+        return leave()
+      })
+      expect(calls).toEqual(when === 'before' ? [] : ['leave', 'delete a'])
+      if (when === 'before') expect(result).toBe('changed')
+      else expect(result).toMatchObject({ deleted: 1, kept: 1 })
+    },
+  )
+
+  it('rejects a same-path edit during stop, even with permission to discard changes', async () => {
+    const { run, calls, found, leave } = setup()
+    run.endedAt = null
+    found.dirtyFiles = ['code.ts']
+    const shown = await findLeft([ids.teamId], scope)
+    const stop = tasks.api.stop
+    tasks.api.stop = async (input) => {
+      found.contentDigest = 'b'.repeat(64)
+      return stop(input)
+    }
+    expect(await leaveWithCopies(scope, shown, true, true, leave)).toBe('changed')
+    expect(calls).toEqual(['stop'])
+  })
+
+  it('keeps a copy if its contents change or cannot be read after leaving', async () => {
+    const { calls, found, leave } = setup()
+    found.dirtyFiles = ['code.ts']
+    const shown = await findLeft([ids.teamId], scope)
+    for (const digest of ['b'.repeat(64), undefined]) {
+      found.contentDigest = 'a'.repeat(64)
+      const result = await leaveWithCopies(scope, shown, true, true, async () => {
+        found.contentDigest = digest
+        return leave()
+      })
+      expect(result).toMatchObject({ kept: 1 })
+    }
+    expect(calls).toEqual(['leave', 'leave'])
+  })
+
+  it('does not leave when the runs could not be read', async () => {
+    const { calls, leave } = setup()
+    tasks.api.runsForLeave = async () => ({ ok: false, code: 'service' })
+    const shown = await findLeft([ids.teamId], scope)
+    expect(shown).toBeNull()
+    expect(await leaveWithCopies(scope, shown, false, false, leave)).toBe('changed')
+    expect(calls).toEqual([])
+  })
+
+  it('keeps even an acknowledged copy if the changed files or commit are different', async () => {
+    const { calls, found, leave } = setup()
+    found.dirtyFiles = ['before']
+    const shown = await findLeft([ids.teamId], scope)
+    found.dirtyFiles = ['after']
+    expect(await leaveWithCopies(scope, shown, true, true, leave)).toBe('changed')
+    found.dirtyFiles = ['before']
+    const changeCommit = async () => {
+      found.headCommit = 'replacement'
+      return leave()
+    }
+    expect(await leaveWithCopies(scope, shown, true, true, changeCommit)).toMatchObject({ kept: 1 })
+    expect(calls).toEqual(['leave'])
+  })
+
+  it('counts confirmed deletions separately from unknown results and stale records', async () => {
+    const { run, runs, calls, leave } = setup()
+    for (const id of ['b', 'c']) runs.push({ ...run, runId: id, attemptId: id })
+    const shown = await findLeft([ids.teamId], scope)
+    tasks.api.removeWorktree = async ({ runId }) => {
+      calls.push('delete ' + runId)
+      if (runId === 'b') return { ok: false, code: 'not_found' }
+      return { ok: true, data: runId === 'c' ? { recordPending: true } : undefined }
+    }
+    expect(await leaveWithCopies(scope, shown, true, false, leave)).toEqual({
+      deleted: 2,
+      kept: 0,
+      unknown: 1,
+      records: 1,
+    })
+    expect(calls).toEqual(['leave', 'delete a', 'delete b', 'delete c'])
+  })
+
+  it('asks again about new attempts or changes, even if deletion was selected', async () => {
+    const { run, runs, calls, found, leave } = setup()
+    const shown = await findLeft([ids.teamId], scope)
+    runs.push({ ...run, attemptId: 'b', runId: 'b' })
+    expect(await leaveWithCopies(scope, shown, true, true, leave)).toBe('changed')
+    runs.pop()
+    found.aheadCommits = 1
+    expect(await leaveWithCopies(scope, shown, true, false, leave)).toBe('changed')
+    expect(calls).toEqual([])
+    found.aheadCommits = 0
+    const editMeanwhile = async () => {
+      found.dirtyFiles.push('work')
+      return leave()
+    }
+    expect(await leaveWithCopies(scope, shown, true, false, editMeanwhile)).toMatchObject({
+      kept: 1,
+    })
+    expect(calls).toEqual(['leave'])
   })
 })
 

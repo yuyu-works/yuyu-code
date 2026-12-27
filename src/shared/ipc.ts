@@ -915,6 +915,10 @@ export interface IpcInvokeContract
     args: [teamId: string]
     result: Awaited<ReturnType<TeamsApi['replayRestoreHistory']>>
   }
+  'teams:leave': {
+    args: [input: Parameters<NonNullable<TeamsApi['leave']>>[0]]
+    result: Awaited<ReturnType<NonNullable<TeamsApi['leave']>>>
+  }
   'teams:project-create': {
     args: [input: Parameters<TeamsApi['createProject']>[0]]
     result: Awaited<ReturnType<TeamsApi['createProject']>>
