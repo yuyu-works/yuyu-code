@@ -82,7 +82,8 @@ test('times stack at 320vp, large text or when the longest label cannot fit with
   });
   t.after(() => sheet.aboutToDisappear());
   const resize = all(sheet, 'Column').find(c => c.onSizeChange).onSizeChange[0];
-  resize({}, { width: 320 - 24 });
+  resize({}, { width: String(320 - 24) });
+  assert.equal(sheet.previewWidth, 296);
   assert.ok(sheet.stackPreview());
   resize({}, { width: 440 - 24 });
   assert.equal(sheet.stackPreview(), false);

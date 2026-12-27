@@ -366,7 +366,7 @@ export struct YuyuRoutineTimeSheet {
                   }, (value: string): string => value);
                 }.width('100%');
               }
-            }.width('100%').onSizeChange((_, size): void => { this.previewWidth = size.width ?? 0; });
+            }.width('100%').onSizeChange((_, size): void => { this.previewWidth = Number(size.width) || 0; });
           }
           Text(this.zoneNote()).fontColor(this.palette.ink3).fontSize(this.font(13)).padding({ top: 8, bottom: 32 });
         }.width('100%');
