@@ -2547,6 +2547,16 @@ function wireEvent(event: WireObject): HostWireEvent {
   return { type: text(event.type), raw: event as Object };
 }
 
+function attentionUpdate(event: WireObject): LiveSessionUpdate | null {
+  const nested = event.type === 'attention';
+  const notice = nested ? optionalObject(event.attention) : event;
+  if (!notice || (nested && notice.kind !== 'subscription-expiry')) return null;
+  // An empty snapshot withdraws pending alerts. Older flat events can omit the snapshot.
+  if (notice.kind === 'subscription-expiry' && notice.items !== undefined &&
+    (!Array.isArray(notice.items) || notice.items.length === 0)) return null;
+  return { hostEvent: { type: 'host:attention', raw: notice } };
+}
+
 export class LiveSessions {
   private readonly hostId: string;
   private hostName: string;
@@ -5266,11 +5276,11 @@ export class LiveSessions {
         return this.publishThread(sessionId, next);
       }
       const eventType = text(event.type);
+      if (eventType === 'attention' || eventType === 'host:attention') return attentionUpdate(event);
       if (eventType === 'session.patch' || eventType === 'swarm.changed' || eventType === 'swarm.snapshot' ||
         eventType === 'git.pr' || eventType === 'git.reference' ||
         eventType === 'themes.changed' ||
         eventType === 'host:sound' ||
-        eventType === 'host:attention' ||
         eventType === 'terminal' ||
         eventType === 'terminals.restarted' ||
         eventType.startsWith('terminal.') ||

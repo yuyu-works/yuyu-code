@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../main/ets/index.ts';
+import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { SessionCardFeed } from '../../../entry/src/main/ets/form/SessionCardFeed.ts';
 import { launch } from '../../../entry/src/test/external-arrival.mjs';
@@ -16,6 +17,7 @@ import { notificationPermissionOption } from '../../../entry/src/main/ets/state/
 import * as noticeAnswers from '../../../entry/src/main/ets/state/NotificationAnswers.ts';
 import { isNotificationSoundScenario } from '../../../../../src/shared/notification-sounds.ts';
 import { all, controls, load, open, textOn } from './ets-page.mjs';
+import { hostModule } from './host-source.mjs';
 
 const rawfile = new URL('../../../entry/src/main/resources/rawfile/', import.meta.url);
 
@@ -270,15 +272,19 @@ test('subscription alerts keep account identifiers and routes out of labels and 
   assert.deepEqual(phone.notices[0].wantAgent.wants[0].parameters, { homeCard: 'usage/one' });
 });
 
-function subscriptionPhone() {
+function subscriptionPhone(notificationController = {}) {
   const sessionCardFeed = new SessionCardFeed({ save: () => true, async refresh() {} });
   sessionCardFeed.observe('local', { status: 'signedOut' });
   const { page, ability, messages } = launch({
-    sessionCardFeed, SUBSCRIPTION_DATES: true, showComputers() {},
+    sessionCardFeed, SUBSCRIPTION_DATES: true, showComputers() {}, notificationController,
+    themeStore: { attachUIContext() {}, initialize() {}, handleHostWireEvent() {} },
   }, { sessionCardFeed });
-  const { store } = openApp(new Map(), { APPEARANCE_KEY_HOST_FILTER: 'filter', writeAppearancePref() {} });
+  const { store } = openApp(new Map(), {
+    SUBSCRIPTION_DATES: true, APPEARANCE_KEY_HOST_FILTER: 'filter', writeAppearancePref() {},
+  });
   const agent = { id: 'codex', name: 'Studio', account: { id: 'first' } };
   Object.assign(store, page.store, {
+    onHostEvent: store.onHostEvent,
     hosts: [{ id: 'one' }, { id: 'other' }], selectedHostId: 'other', sessions: [],
     hostRichAgents: () => [agent], closeSession() {}, showArtifactLibrary() {},
   });
@@ -289,6 +295,59 @@ function subscriptionPhone() {
   page.account.status = 'signedOut';
   return { sessionCardFeed, agent, page, ability, messages, store };
 }
+
+test('host subscription snapshots reach the paired usage card once and withdrawals stay silent', async () => {
+  const { HostAdmin } = await hostModule('main/host-admin.ts');
+  const { DEFAULT_SETTINGS } = await hostModule('shared/settings.ts');
+  const { expiryMessage } = await hostModule('agent-host/subscription-notices.ts');
+  const phone = controller({ dates: true });
+  const { agent, page, ability, store } = subscriptionPhone(phone.start());
+  page.aboutToAppear();
+  const client = new HostSessions('one', 'Studio', async () => {}, update => store.receiveUpdate('one', update));
+  const receive = event => client.receive(JSON.stringify({ type: 'event', event }));
+  const admin = new HostAdmin({ settings: { get: () => DEFAULT_SETTINGS }, send: receive });
+  const item = { agentId: agent.id, group: 'a'.repeat(32), key: 'b'.repeat(32) };
+  const event = { type: 'host:attention', ...expiryMessage([item], 'en') };
+  const withdrawal = { type: 'host:attention', kind: 'subscription-expiry', level: 'soon',
+    key: 'c'.repeat(32), items: [], title: '', body: '' };
+  store.hostNotificationsByHost = { one: { choices: { subscriptionExpiry: false } } };
+  admin.attention(event);
+  store.hostNotificationsByHost.one.choices.subscriptionExpiry = true;
+  admin.attention(withdrawal);
+  receive(withdrawal);
+  await new Promise(setImmediate);
+  assert.deepEqual(phone.notices, []);
+
+  admin.attention(event);
+  await new Promise(setImmediate);
+  assert.equal(phone.notices.length, 1);
+  admin.attention(withdrawal);
+  admin.attention(event);
+  receive({ type: 'host:attention', kind: event.kind, key: item.key, level: event.level, agentId: agent.id });
+  await new Promise(setImmediate);
+  assert.equal(phone.notices.length, 1);
+  const want = phone.notices[0].wantAgent.wants[0];
+  assert.deepEqual(want.parameters, { homeCard: 'usage/one' });
+  agent.account = { id: 'second' };
+  ability.onNewWant(want);
+  page.consumeDeepLink();
+  assert.deepEqual(store.usageHosts().map(host => host.id), ['one']);
+  assert.equal(page.currentTab, 3);
+});
+
+test('nested attention accepts only subscription alerts and never borrows outer fields', () => {
+  const wire = new LiveSessions('one', 'Studio');
+  const event = { type: 'attention', kind: 'subscription-expiry', level: 'soon', key: 'outer' };
+  const alert = { kind: 'subscription-expiry', level: 'stopped', key: 'inner', agentId: 'codex',
+    items: [{ key: 'inner', agentId: 'codex' }] };
+  assert.deepEqual(wire.receive({ ...event, attention: alert }), { hostEvent: { type: 'host:attention', raw: alert } });
+  for (const attention of [undefined, null, [], 'bad', { kind: 'permission' }, { kind: 'plan-limit' },
+    { kind: 'subscription-expiry', items: [] }, { kind: 'subscription-expiry', items: 'bad' }]) {
+    assert.equal(wire.receive({ type: 'event', event: { ...event, attention } }), null);
+  }
+  const flat = { type: 'host:attention', kind: 'permission' };
+  assert.deepEqual(wire.receive(flat).hostEvent, { type: 'host:attention', raw: flat });
+});
 
 test('a subscription tap after the profile changes opens only its paired computer', async () => {
   const phone = controller({ dates: true });
