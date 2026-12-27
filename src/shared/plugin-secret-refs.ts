@@ -42,7 +42,7 @@ export function fillPluginSecrets(
   )
 }
 
-/** Environment names only, in the order the server refers to them. */
+/** Only headers and environment values expand variables. Arguments pass through literally. */
 export function pluginVariables(spec: McpSpec): string[] {
   const names = new Set<string>()
   const read = (text: string): void => {
@@ -50,7 +50,6 @@ export function pluginVariables(spec: McpSpec): string[] {
       if (match[2]) names.add(match[2])
     }
   }
-  if (spec.type === 'stdio') spec.args.forEach(read)
   for (const item of spec.type === 'http' ? spec.headers : spec.env) {
     if (!('input' in item)) read(item.value)
   }

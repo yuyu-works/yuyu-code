@@ -1450,6 +1450,9 @@ export class AgentHost {
 
   private receive(message: HostToMain): void {
     switch (message.type) {
+      case 'host:main-ping':
+        this.host.postSilent({ type: 'host:main-pong' })
+        break
       case 'host:browser-call': {
         this.browserCall(message)
         break
@@ -2270,6 +2273,7 @@ export class AgentHost {
       args,
       projectPath,
       allowTab,
+      allowTabOnce,
       allowTarget,
       allowUpload,
       isolated,
@@ -2293,6 +2297,7 @@ export class AgentHost {
           args,
           projectPath: typeof projectPath === 'string' ? projectPath : '',
           ...(typeof allowTab === 'string' ? { allowTab } : {}),
+          ...(typeof allowTabOnce === 'string' ? { allowTabOnce } : {}),
           ...(typeof allowTarget === 'string' ? { allowTarget } : {}),
           ...(typeof allowUpload === 'string' ? { allowUpload } : {}),
           ...(isolated === true ? { isolated: true } : {}),

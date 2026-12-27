@@ -11,6 +11,7 @@ import {
   type HostSyncInstalledPlugin,
   type HostSyncPluginItem,
 } from '@shared/config-sync-bridge'
+import type { PluginDeferral } from '@shared/config-sync'
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
 import { canonicalPluginId, stablePluginSyncId } from '@shared/plugin-sync-id'
 import { settingTravels } from '@shared/plugin-settings'
@@ -23,14 +24,14 @@ import {
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { logText } from '../localized-error'
-import { computePackageAccessDigests, isNativeBinaryPackagePath } from './access'
+import { computePackageAccessDigests, installedAccess, isNativeBinaryPackagePath } from './access'
 import { agreedAccessOf } from './agreed-access'
 import type { PluginPackage } from './package'
 import { ProgramNeeded } from './program-shelf'
 import { GithubDownloadError } from './published-package'
 import type { PluginsDeps } from './service'
 import { keepValue } from './setting-targets'
-import type { PluginAccessDigests, PluginRecord, PluginsFile } from './store'
+import type { PluginRecord, PluginsFile } from './store'
 
 /** 递归检测插件解包目录是否包含原生二进制文件（跳过符号链接）。 */
 async function packageDirHasNativeBinary(dir: string, depth = 0): Promise<boolean> {
@@ -61,6 +62,7 @@ export interface PluginSyncResult {
   warning?: string
   /** It is not what the user agreed to elsewhere, so only the user can install it here. */
   byHand?: true
+  reason?: PluginDeferral
   downloadFailed?: true
 }
 
@@ -74,7 +76,6 @@ export interface PluginSyncHost<Fetched extends FetchedPlugin> {
   load(): Promise<PluginsFile>
   installed(record: PluginRecord): InstalledYuyuPlugin
   packageDir(record: PluginRecord): string
-  accessDigests(record: PluginRecord): Promise<PluginAccessDigests | null>
   /** The id a source's plugin has on this computer. */
   idOf(source: PluginSource, file: PluginsFile): string
   fetch(source: PluginSource, revision: string | null): Promise<Fetched>
@@ -90,7 +91,7 @@ export interface PluginSyncHost<Fetched extends FetchedPlugin> {
 
 export class PluginSync<Fetched extends FetchedPlugin> {
   constructor(
-    private readonly deps: Pick<PluginsDeps, 'log' | 'count' | 'file'>,
+    private readonly deps: Pick<PluginsDeps, 'log' | 'count' | 'file' | 'appVersion'>,
     private readonly host: PluginSyncHost<Fetched>,
   ) {}
 
@@ -105,6 +106,7 @@ export class PluginSync<Fetched extends FetchedPlugin> {
       a.contents.title.localeCompare(b.contents.title),
     )
     const out: HostSyncInstalledPlugin[] = []
+    let changed = false
     for (const record of records) {
       // A recall is this host's own to act on, so what syncs is what the user chose.
       const enabled = record.recall?.wasEnabled ?? record.enabled
@@ -120,14 +122,21 @@ export class PluginSync<Fetched extends FetchedPlugin> {
       const hasNativeBinary =
         hasNative || hasStdio || (await packageDirHasNativeBinary(this.host.packageDir(record)))
       const hasMore = hasNativeBinary || record.contents.servers.length > 0
-      const digests = hasMore ? await this.host.accessDigests(record) : null
-      const agreedAccess = agreedAccessOf(record.contents, digests)
+      const access = await installedAccess(
+        record,
+        this.host.packageDir(record),
+        this.deps.appVersion,
+        hasMore,
+      )
+      if (access.changed) changed = true
+      const agreedAccess = agreedAccessOf(access.contents, hasMore ? access.digests : null)
       out.push({
         ...base,
         ...(hasNativeBinary ? { hasNativeBinary: true } : {}),
         ...(agreedAccess.length > 0 ? { agreedAccess } : {}),
       })
     }
+    if (changed) this.deps.file.save(file)
     return out
   }
 
@@ -164,6 +173,13 @@ export class PluginSync<Fetched extends FetchedPlugin> {
     const refused = (error: unknown): PluginSyncResult => {
       const warning = `Refused to install synced plugin ${item.id}: ${logText(error)}`
       this.deps.log('warn', warning)
+      const code = error instanceof HostError && (error.data as { refused?: unknown })?.refused
+      if (code === 'app_too_old') {
+        return { status: 'skipped', warning, byHand: true, reason: 'plugin_app_too_old' }
+      }
+      if (code === 'review_failed') {
+        return { status: 'skipped', warning, byHand: true, reason: 'plugin_review_failed' }
+      }
       return { status: 'skipped', warning, byHand: true }
     }
     let fetched: Fetched

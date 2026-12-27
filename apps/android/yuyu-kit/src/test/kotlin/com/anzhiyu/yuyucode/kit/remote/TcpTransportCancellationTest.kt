@@ -605,7 +605,7 @@ class TcpTransportCancellationTest {
             RelayDial.dial(
                 relays = listOf(RelayEndpoint(origin = Relay.MAIN)),
                 id = Relay.hostId(ByteArray(32) { 0x77 }),
-                token = "tok",
+                token = { "tok" },
                 timeoutMs = 60_000L,
                 open = { _, _ -> InstantJoinedRelaySocket(client) },
                 attempted = { _, attempt -> joined = attempt == RelayAttempt.JOINED },

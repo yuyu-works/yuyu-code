@@ -48,6 +48,15 @@ import {
 import { workDir } from './worktree-records'
 import { buildProjectConfigSkipped, hookItem, MAX_SKIPPED_PREVIEW_FILES } from './project-config'
 
+/** Only the displayed label varies by harness. Consent stays keyed by the original digest. */
+function shownServer(live: Live, server: FolderServer) {
+  const name =
+    harnessOf(live.record.agentId) === 'kiro' && server.kiroNames
+      ? server.kiroNames.join(', ')
+      : server.name
+  return { name, target: server.target }
+}
+
 /** What it needs of the session manager. */
 export interface ProjectGateHost {
   readonly deps: SessionManagerDeps
@@ -306,7 +315,7 @@ export class ProjectGate {
     const entry: ProjectMcpEntry = {
       kind: 'project_mcp',
       id: this.host.nextId(live),
-      servers: ask.servers.map(({ name, target }) => ({ name, target })),
+      servers: ask.servers.map((server) => shownServer(live, server)),
       items: ask.settings?.items ?? [],
       files: [...new Set(ask.files)],
       ...(ask.selfRun && ask.selfRun.length > 0 ? { selfRun: ask.selfRun } : {}),
@@ -343,7 +352,7 @@ export class ProjectGate {
       })
       const selfRun = [...new Set([...(open.selfRun ?? []), ...(ask.selfRun ?? [])])]
       const changes = {
-        servers: [...open.servers, ...added.map(({ name, target }) => ({ name, target }))],
+        servers: [...open.servers, ...added.map((server) => shownServer(live, server))],
         items: settings ? settings.items : (open.items ?? []),
         files: [...new Set([...(open.files ?? []), ...ask.files])],
         ...(selfRun.length > 0 ? { selfRun } : {}),
@@ -363,7 +372,7 @@ export class ProjectGate {
     const entry: ProjectMcpEntry = {
       kind: 'project_mcp',
       id: this.host.nextId(live),
-      servers: ask.servers.map(({ name, target }) => ({ name, target })),
+      servers: ask.servers.map((server) => shownServer(live, server)),
       items: ask.settings?.items ?? [],
       files: [...new Set(ask.files)],
       ...(ask.selfRun && ask.selfRun.length > 0 ? { selfRun: ask.selfRun } : {}),

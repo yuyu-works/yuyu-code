@@ -1425,7 +1425,7 @@ export class HostLink {
     }
     if ('welcome' in answer) return this.welcomed(opened, answer.welcome, answer.later, true, route)
     this.times.failed(route.key)
-    this.options.onRouteFailed?.(route)
+    if (answer.closing === null) this.options.onRouteFailed?.(route)
     this.fallBack(answer.closing)
   }
 

@@ -479,7 +479,7 @@ export struct SwarmLanesView {
   }
 
   private titleRepeatsAsk(task: SwarmLaneTask): boolean {
-    const ask = task.ask ?? '';
+    const ask = task.approval?.shownAsk ?? task.ask ?? '';
     return ask.length > 0 && (ask === task.title || ask.startsWith(`${task.title}\n`));
   }
 
@@ -531,6 +531,7 @@ export struct SwarmLanesView {
           Scroll() {
             ExpandableCode({
               content: task.ask,
+              displayContent: task.approval?.shownAsk ?? '',
               open: this.openedAsk === this.askKey(task),
               palette: this.approvalPalette(),
               lang: this.language,

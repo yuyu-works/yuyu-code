@@ -1,8 +1,8 @@
-import YuyuKit
 import Observation
 import SwiftUI
 import UIKit
 import WebKit
+import YuyuKit
 
 /// 画布外层控制栏展示的状态与下发给画布的指令。
 @Observable
@@ -22,6 +22,7 @@ final class CanvasControls {
   var selected = 0
   var focused: Int?
   var count = 0
+  var pageStopped = false
   /// The page an agent is drawing now, which the viewer marks; its place on the screen follows.
   @ObservationIgnored var drawing: Int? {
     didSet { if drawing != oldValue { view?.redraw() } }
@@ -84,6 +85,12 @@ final class CanvasControls {
 struct CanvasFrame {
   let view: WKWebView
   let guardian: ArtifactWebGuard
+  let onVisibleStop: () -> Void
+
+  func retire() {
+    guardian.retire(view)
+    view.removeFromSuperview()
+  }
 }
 
 /// An artifact's pages on a surface that pans and zooms: one transform on the layer that holds
@@ -114,6 +121,10 @@ struct CanvasRepresentable: UIViewRepresentable {
     return view
   }
 
+  static func dismantleUIView(_ view: CanvasUIView, coordinator: ()) {
+    view.dismantle()
+  }
+
   func updateUIView(_ view: CanvasUIView, context: Context) {
     view.update(layout: layout, version: version, author: author, frame: frame)
     view.setInsets(safe: safe, topBar: topBar, bottomBar: bottomBar)
@@ -124,8 +135,6 @@ struct CanvasRepresentable: UIViewRepresentable {
 final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
   private static let labelHeight: CGFloat = 20
   private static let titleAbove: CGFloat = 40
-  /// Pages kept live at once; each is a web view of its own.
-  private static let liveLimit = 8
   private static let glideSeconds = 0.35
 
   private let controls: CanvasControls
@@ -147,6 +156,9 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
   /// The selected page's size, at the end of its name's line.
   private let sizeLabel = UILabel()
   private var live: [Int: CanvasFrame] = [:]
+  private var stopped: Set<Int> = []
+  /// Evicted scripts may have side effects. Run them again only on explicit selection.
+  private var opened: Set<Int> = []
   private var camera = Camera(x: 0, y: 0, z: 1)
   private var fitted = false
   private var atFit = false
@@ -220,17 +232,30 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
 
   override func willMove(toWindow newWindow: UIWindow?) {
     super.willMove(toWindow: newWindow)
-    if newWindow == nil {
-      // 离开视图树时立即停止 CADisplayLink（解除强引用环）并回收常驻 WKWebView。
-      stopGlide()
-      for (index, frame) in live {
-        frame.view.removeFromSuperview()
-        if pageViews.indices.contains(index) { pageViews[index].showName() }
-      }
-      live = [:]
-    } else if !layout.pages.isEmpty {
-      scheduleSync()
-    }
+    if newWindow == nil { releasePages() }
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil { scheduleSync() }
+  }
+
+  func dismantle() {
+    makeFrame = nil
+    releasePages()
+    if controls.view === self { controls.view = nil }
+  }
+
+  private func releasePages() {
+    stopGlide()
+    focusView?.removeFromSuperview()
+    focusView = nil
+    for index in Array(live.keys) { release(index) }
+  }
+
+  private func release(_ index: Int) {
+    live.removeValue(forKey: index)?.retire()
+    if pageViews.indices.contains(index) { pageViews[index].showName(stopped: stopped.contains(index)) }
   }
 
   // MARK: Updates from SwiftUI
@@ -249,14 +274,18 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     }
     guard layout != self.layout || version != self.version else { return }
     let reshaped = layout != self.layout
+    for index in stopped { pageViews[index].showName(stopped: false) }
+    stopped.removeAll()
+    opened.removeAll()
+    releasePages()
     self.layout = layout
     self.version = version
-    // A new version may hold other pages: every live page loads it, and a fitted camera fits again.
-    live.values.forEach { $0.view.removeFromSuperview() }
-    live = [:]
     if reshaped { build() }
-    selected = min(selected, max(0, layout.pages.count - 1))
-    if let focused = controls.focused { showFocus(min(focused, layout.pages.count - 1)) }
+    selected = min(controls.focused ?? selected, max(0, layout.pages.count - 1))
+    if controls.focused != nil {
+      controls.focused = layout.pages.isEmpty ? nil : selected
+      controls.chromeHidden = false
+    }
     if fitted, atFit { fit(animated: false) } else { draw() }
   }
 
@@ -398,6 +427,8 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
   }
 
   private func draw() {
+    guard controls.view === self else { return }
+    if controls.pageStopped != stopped.contains(selected) { controls.pageStopped = stopped.contains(selected) }
     let z = camera.z
     stage.transform = CGAffineTransform(a: z, b: 0, c: 0, d: z, tx: camera.x, ty: camera.y)
     let style = traitCollection.userInterfaceStyle
@@ -494,9 +525,9 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     if !interacting { scheduleSync() }
   }
 
-  /// Live pages follow the camera, nearest first, a few more each frame.
+  /// A pending sync must not remount a view that left the window.
   private func scheduleSync() {
-    guard !syncScheduled else { return }
+    guard !syncScheduled, window != nil else { return }
     syncScheduled = true
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
@@ -506,26 +537,47 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
   }
 
   private func syncLive() {
-    guard let makeFrame, bounds.width > 0 else { return }
-    let wanted = camera.livePages(
-      layout.pages, width: bounds.width, height: bounds.height, max: Self.liveLimit)
-    for (index, frame) in live where !wanted.contains(index) {
-      frame.view.removeFromSuperview()
-      live[index] = nil
-      pageViews[index].showName()
+    guard window != nil, controls.view === self, makeFrame != nil, bounds.width > 0 else { return }
+    if let focused = controls.focused {
+      if focusView == nil { showFocus(focused) }
+      return
     }
-    var added = 0
-    for index in wanted where live[index] == nil && !layout.pages[index].page.blank {
-      guard added < 2 else {
-        scheduleSync()
-        break
+    let near = camera.livePages(
+      layout.pages, width: bounds.width, height: bounds.height, max: ArtifactWeb.previewLimit)
+    let wanted = ArtifactWeb.previewIndices(layout.pages, selected: selected, near: near)
+    for index in live.keys.filter({ !wanted.contains($0) }) { release(index) }
+    for index in wanted where live[index] == nil && !stopped.contains(index) {
+      guard index == selected || !opened.contains(index), let frame = mount(index) else { continue }
+      showOnCanvas(frame, at: index)
+      scheduleSync()
+      break
+    }
+  }
+
+  private func showOnCanvas(_ frame: CanvasFrame, at index: Int) {
+    frame.view.isUserInteractionEnabled = false
+    pageViews[index].show(frame.view)
+  }
+
+  private func mount(_ index: Int) -> CanvasFrame? {
+    guard let frame = makeFrame?(layout.pages[index].page), let url = frame.guardian.home else { return nil }
+    let guardian = frame.guardian
+    guardian.onStopped = { [weak self, weak guardian] in
+      guard let self, let guardian, controls.view === self, let current = live[index],
+        current.guardian === guardian, stopped.insert(index).inserted
+      else { return }
+      let visible = (controls.focused ?? selected) == index && current.view.visibleInArtifactViewer
+      release(index)
+      if controls.focused == index { focus(nil) }
+      if selected == index {
+        controls.pageStopped = true
+        if visible { current.onVisibleStop() }
       }
-      guard let frame = makeFrame(layout.pages[index].page) else { continue }
-      frame.view.isUserInteractionEnabled = false
-      pageViews[index].show(frame.view)
-      live[index] = frame
-      added += 1
     }
+    opened.insert(index)
+    live[index] = frame
+    frame.view.load(URLRequest(url: url))
+    return live[index]
   }
 
   // MARK: Selection and focus
@@ -549,13 +601,17 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     guard let index, layout.pages.indices.contains(index) else {
       focusView?.removeFromSuperview()
       focusView = nil
+      if let frame = live[selected] { showOnCanvas(frame, at: selected) }
       controls.focused = nil
       controls.chromeHidden = false
       controls.canFillHeight = false
+      scheduleSync()
       UIAccessibility.post(
         notification: .screenChanged, argument: pageViews.indices.contains(selected) ? pageViews[selected] : nil)
       return
     }
+    if controls.focused == index, focusView != nil { return }
+    stopped.remove(index)
     selected = index
     controls.selected = index
     controls.focused = index
@@ -563,14 +619,19 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     draw()
   }
 
-  /// 为当前聚焦页创建独立的全屏可缩放交互视图。
+  /// Move the selected web view into focus without executing its document again.
   private func showFocus(_ index: Int) {
-    guard let makeFrame else { return }
+    guard window != nil, controls.view === self, makeFrame != nil, layout.pages.indices.contains(index) else { return }
     focusView?.removeFromSuperview()
+    focusView = nil
+    for other in live.keys.filter({ $0 != index }) { release(other) }
     controls.chromeHidden = false
     let page = layout.pages[index].page
+    let frame = page.blank ? nil : (live[index] ?? mount(index))
+    guard page.blank || frame != nil else { return }
+    frame?.view.isUserInteractionEnabled = true
     let view = FocusedPageView(
-      page: page, frame: page.blank ? nil : makeFrame(page), name: name(page),
+      page: page, frame: frame, name: name(page),
       safe: safeInsets, bars: barInsets,
       onZoomChange: { [weak self] zoom, atFit, canFillHeight in
         guard let controls = self?.controls else { return }
@@ -720,7 +781,14 @@ final class CanvasPageView: UIView {
     content.addSubview(web)
   }
 
-  func showName() { placeholder.isHidden = false }
+  func showName(stopped: Bool) {
+    placeholder.isHidden = false
+    if stopped {
+      placeholder.text = String(localized: "The page stopped")
+    } else {
+      refreshLocalizedText()
+    }
+  }
 
   func draw(zoom z: CGFloat, ring: CGColor?, edge: CGColor) {
     content.layer.cornerRadius = Self.radius / z

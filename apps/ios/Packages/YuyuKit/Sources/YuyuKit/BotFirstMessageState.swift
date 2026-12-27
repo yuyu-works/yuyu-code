@@ -6,6 +6,9 @@ public struct BotFirstMessageTarget: Equatable, Hashable, Sendable {
   public let botId: String
   public let chatId: String
 
+  /// The local composer key before the host assigns this chat a session.
+  public var draftKey: String { "bot-chat/\(botId)/\(chatId)" }
+
   public init(hostId: String, botId: String, chatId: String) {
     self.hostId = hostId
     self.botId = botId

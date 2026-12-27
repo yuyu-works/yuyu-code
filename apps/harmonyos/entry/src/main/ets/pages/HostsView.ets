@@ -11,7 +11,7 @@ import type {
   HostRemoteDesktopPath,
   HostSignal,
   HostSummary,
-  PendingPairingCard,
+  DeviceJoinNotice, PendingPairingCard,
   SessionSummary,
 } from '@yuyu/kit';
 import {
@@ -46,9 +46,10 @@ import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
 import { connectionSponsorStrings } from '../yuyu/ConnectionStrings';
 import { showAppToast } from '../components/ToastOverlay';
 import { hostRenamedText } from '../yuyu/YuyuHostText';
-import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { isUnknownMethodError, rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { accountUnreachableText } from '../yuyu/YuyuRemoteText';
+import { computerWaitingCount } from '../yuyu/YuyuWaitingText';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { YuyuType, MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -58,6 +59,7 @@ import { FleetUpdateBanner, FleetUpdateSheet } from '../components/FleetUpdateSh
 import { HostMarkTile, platformDisplayName } from '../components/HostIcon';
 import { HostLoadLine } from '../components/HostLoadParts';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { pairingText } from '../yuyu/YuyuPairingText';
 import { DamagedPairingsCard } from '../components/DamagedPairingsCard';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { RemoteAccessPage } from './RemoteAccessPage';
@@ -498,7 +500,7 @@ struct ComputerRowItem {
               if (this.runningCount > 0) {
                 Span(' · ').fontColor(this.palette.ink3);
               }
-              Span(`${this.needsYouCount}${this.strings.hostsNeedsYouSuffix}`)
+              Span(computerWaitingCount(this.strings.language, this.needsYouCount))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.att);
             }
@@ -1509,6 +1511,23 @@ export struct HostsView {
 
         Scroll() {
           Column({ space: 20 }) {
+            ForEach(this.store.deviceJoins, (notice: DeviceJoinNotice) => {
+              Column({ space: 6 }) {
+                Text(pairingText(this.strings.language).joined.replace('%t', new Date(notice.receivedAt).toLocaleTimeString())
+                  .replace('%d', () => notice.name).replace('%h', () => notice.hosts.join(this.strings.language === 'zh-CN' ? '、' : ', ')))
+                  .fontSize(scaledFont(15, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink);
+                Text(pairingText(this.strings.language).manage)
+                  .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink2);
+              }
+              .alignItems(HorizontalAlign.Start)
+              .width('100%')
+              .padding(14)
+              .backgroundColor(this.palette.subtle)
+              .borderRadius(16);
+            }, (notice: DeviceJoinNotice) => JSON.stringify(notice) + this.strings.language);
+
             // Top pending pairing approval banner (reopens PairingRequestSheet when tapped)
             if (this.store.frontPairingRequest !== null) {
               Row({ space: 12 }) {
@@ -1803,6 +1822,14 @@ export struct HostAddedSetupSheet {
 
   aboutToAppear(): void {
     this.nameDraft = this.store.hostById(this.hostId)?.name ?? '';
+    this.restoreNotifications();
+  }
+
+  private restoreNotifications(): void {
+    const choices = this.store.hostNotificationsByHost[this.hostId]?.choices;
+    this.notifyPermission = choices?.permission ?? true;
+    this.notifyTurnEnded = choices?.turnEnded ?? true;
+    this.notifyErrors = choices?.errors ?? true;
   }
 
   private async finish(): Promise<void> {
@@ -1820,11 +1847,18 @@ export struct HostAddedSetupSheet {
           this.nameError = rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed);
         }
       }
-      await this.store.updateHostNotifications(this.hostId, {
+      const canFinish = await this.store.updateHostNotifications(this.hostId, {
         permission: this.notifyPermission,
         turnEnded: this.notifyTurnEnded,
         errors: this.notifyErrors,
-      }).catch((): void => {});
+      }, undefined, 'pairing').then((state): boolean => state !== undefined, (err: Error): boolean => isUnknownMethodError(err));
+      if (!canFinish) {
+        this.restoreNotifications();
+        showAppToast(this.strings.language === 'zh-CN' ?
+          '无法确认通知设置已保存，请重试。' : 'Could not confirm notification settings. Try again.',
+          '', undefined, 'alert');
+        return;
+      }
       if (this.nameError.length === 0) this.onDismiss();
     } finally {
       this.saving = false;
@@ -1853,13 +1887,15 @@ export struct HostAddedSetupSheet {
         text: this.nameDraft,
         placeholder: providersThemesStrings(this.strings.language).hostAddedNamePlaceholder,
       })
+        .placeholderColor(this.palette.faint)
         .height(44)
         .borderRadius(12)
         .backgroundColor(this.palette.card)
         .border({ width: 0.75, color: this.palette.line })
         .fontSize(scaledFont(15, this.store.textSizeIndex))
         .fontColor(this.palette.ink)
-        .onChange((val: string): void => { this.nameDraft = val; });
+        .enabled(!this.saving)
+        .onChange((val: string): void => { if (!this.saving) this.nameDraft = val; });
 
       if (this.nameError.length > 0) {
         Text(this.nameError)
@@ -1882,6 +1918,7 @@ export struct HostAddedSetupSheet {
               .fontColor(this.palette.ink)
               .layoutWeight(1);
             Toggle({ type: ToggleType.Switch, isOn: this.notifyPermission })
+              .enabled(!this.saving)
               .selectedColor(this.palette.switchOn)
               .onChange((v: boolean): void => { this.notifyPermission = v; });
           }
@@ -1895,6 +1932,7 @@ export struct HostAddedSetupSheet {
               .fontColor(this.palette.ink)
               .layoutWeight(1);
             Toggle({ type: ToggleType.Switch, isOn: this.notifyTurnEnded })
+              .enabled(!this.saving)
               .selectedColor(this.palette.switchOn)
               .onChange((v: boolean): void => { this.notifyTurnEnded = v; });
           }
@@ -1908,6 +1946,7 @@ export struct HostAddedSetupSheet {
               .fontColor(this.palette.ink)
               .layoutWeight(1);
             Toggle({ type: ToggleType.Switch, isOn: this.notifyErrors })
+              .enabled(!this.saving)
               .selectedColor(this.palette.switchOn)
               .onChange((v: boolean): void => { this.notifyErrors = v; });
           }

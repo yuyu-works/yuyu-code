@@ -1,6 +1,6 @@
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// What Home's list shows, kept apart from the summaries it is made of. Sessions at work send
 /// theirs many times a second, and a list made again for each took the frames of a scroll, a tap
@@ -21,6 +21,7 @@ final class HomeBoard {
     let showEmpty: Bool
     let projectOrder: [String]
     let botOrder: String
+    let botFolds: [String: Bool]
 
     init(_ app: AppModel, hosts: [HostModel], botOrder: String) {
       self.hosts = hosts.map(ObjectIdentifier.init)
@@ -30,6 +31,7 @@ final class HomeBoard {
       showEmpty = app.homeShowEmptyProjects
       projectOrder = app.homeFlatProjectOrder
       self.botOrder = botOrder
+      botFolds = app.folds.savedStates.filter { $0.key.hasPrefix("bot:") || $0.key.hasPrefix("host:") }
     }
   }
 

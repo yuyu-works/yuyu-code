@@ -31,6 +31,8 @@ export interface DraftOptions {
   model?: string;
   effort?: string;
   mode?: string;
+  /** Server and sign-in that chose the workflow, pace and step overrides. */
+  workflowOwner?: string;
   workflowId?: string;
   pace?: WorkflowPace;
   /** The workflow's steps that run with another agent than it says. */
@@ -39,11 +41,37 @@ export interface DraftOptions {
   summarize?: boolean;
 }
 
+export interface DraftShare {
+  id: string;
+  fileIds: string[];
+}
+
+export interface SharedSessionSend {
+  hostId: string;
+  projectPath: string;
+  // Older drafts can have a warning without a request ID.
+  message?: string;
+  requestId?: string;
+}
+
 export interface SessionDraft {
+  /** Independent new-session drafts when recovery finds files on another computer. */
+  otherDrafts?: SessionDraft[];
+  /** Identify a Bot draft across retries, even if the destination write outlives its flush. */
+  botDraftVersion?: string;
+  movedBotVersion?: string;
+  /** A write may succeed even when its flush fails. Match retries by inbox item. */
+  importedShares?: DraftShare[];
   text: string;
   held: HeldMessage[];
   attachments?: AttachmentRecord[];
   attachmentHost?: string;
+  /** Index in the private share, even after a tile is removed. Empty entries stay removed on a move. */
+  sharedFileIds?: string[];
+  /** Still in the draft, but the host no longer holds these attachments. */
+  expiredFileIds?: string[];
+  /** Unanswered starts for this inbox item, including destinations the user left. */
+  shareSends?: SharedSessionSend[];
   refs?: ContentRefItem[];
   options?: DraftOptions;
   /** The send of what is in the box, when no answer came to it. Dropped once the box is empty. */
@@ -55,14 +83,16 @@ export interface SessionDraft {
 }
 
 export interface DraftStorage {
-  /** The saved draft, or '' without one. */
+  /** The saved draft, or '' without one. Throws if the record cannot be read. */
   read(id: string): string;
   /** Null removes the saved draft. */
   write(id: string, encoded: string | null): Promise<void>;
+  /** Enumerate inside the same queue as writes, including records never loaded here. */
+  removePrefix(prefix: string): Promise<void>;
 }
 
-/** `draft`: it could not be read or saved. `delivery`: a held message may or may not have arrived. */
-export type DraftProblem = 'draft' | 'delivery';
+/** A storage failure, a draft moved aside after decoding failed, or an uncertain delivery. */
+export type DraftProblem = 'draft' | 'invalid' | 'delivery';
 
 export function firstMessageDraftId(hostId: string, botId: string, chatId: string): string {
   return `${hostId}/bot-chat/${botId}/${chatId}`;
@@ -79,7 +109,8 @@ export function withRefs(current: ContentRefItem[], added: ContentRefItem[]): Co
 
 /** Options alone are not a draft: nothing was written that could be lost. */
 export function draftHasContent(draft: SessionDraft): boolean {
-  return !boxIsEmpty(draft) || draft.held.length > 0 || (draft.outgoing?.length ?? 0) > 0 || draft.switchTo !== undefined;
+  return !!draft.otherDrafts?.length || draft.sharedFileIds !== undefined || !boxIsEmpty(draft) ||
+    draft.held.length > 0 || (draft.outgoing?.length ?? 0) > 0 || draft.switchTo !== undefined;
 }
 
 export function boxIsEmpty(draft: SessionDraft): boolean {
@@ -104,7 +135,8 @@ function withUnanswered(draft: SessionDraft): SessionDraft {
   const outgoing = (draft.outgoing ?? []).map(unsure);
   const next = withSessionChanges(draft, { outgoing: undefined,
     held: draft.held.map((item: HeldMessage): HeldMessage =>
-      item.sending === true && item.send !== undefined ? unsure(item) : item) });
+      item.sending === true && (item.denyRequestId !== undefined || item.send !== undefined || item.sent !== undefined)
+        ? unsure(item) : item) });
   if (outgoing.length === 0) return next;
   const first = outgoing[0];
   if (outgoing.length === 1 && boxIsEmpty(next)) {
@@ -145,6 +177,7 @@ function savedOptions(value: unknown): DraftOptions | undefined {
     model: savedString(value.model),
     effort: savedString(value.effort),
     mode: savedString(value.mode),
+    workflowOwner: savedString(value.workflowOwner),
     workflowId: savedString(value.workflowId),
   };
   if (value.pace === 'quick' || value.pace === 'balanced' || value.pace === 'thorough') options.pace = value.pace;
@@ -186,11 +219,65 @@ function savedOptions(value: unknown): DraftOptions | undefined {
   return options;
 }
 
+// Upload IDs change when returning to a computer. Original files keep their position in the share,
+// while files added in the editor are identified by the computer's own attachment ID.
+export function sharedMessage(text: string, ids: string[], originals: string[]): string {
+  return JSON.stringify([text.trim(), ids.map((id: string): number | string => {
+    const index = originals.indexOf(id);
+    return index >= 0 ? index : id;
+  })]);
+}
+
+interface StoredDraft extends SessionDraft {
+  shareUnconfirmed?: boolean;
+  shareSend?: PendingSend;
+}
+
+function savedShareSends(draft: StoredDraft): SharedSessionSend[] | undefined {
+  if (Array.isArray(draft.shareSends)) {
+    return draft.shareSends.filter((row: SharedSessionSend): boolean => isObject(row) &&
+      !!savedString(row.hostId) && !!savedString(row.projectPath) &&
+      ((row.message === undefined && row.requestId === undefined) || (!!savedString(row.message) && !!savedString(row.requestId))));
+  }
+  if (draft.shareUnconfirmed !== true) return undefined;
+  const send = savedSend(draft.shareSend);
+  const hostId = send?.scope ?? savedString(draft.attachmentHost);
+  const projectPath = send?.options ?? savedString(draft.options?.projectPath);
+  if (!hostId || !projectPath) return undefined;
+  const row: SharedSessionSend = { hostId, projectPath };
+  if (send) {
+    // Read the original sentMessage, even if the editor now contains different text.
+    try {
+      const parts = JSON.parse(send.message) as Object[];
+      if (Array.isArray(parts) && typeof parts[0] === 'string' && Array.isArray(parts[1]) &&
+        parts[1].every((id: Object): boolean => typeof id === 'string')) {
+        row.message = sharedMessage(parts[0], parts[1] as string[], draft.sharedFileIds ?? []);
+        row.requestId = send.requestId;
+      }
+    } catch { /* A missing message can still show the warning. */ }
+  }
+  return [row];
+}
+
 export function decodeDraft(encoded: string): SessionDraft {
   if (encoded.length === 0) return { text: '', held: [] };
-  const value = JSON.parse(encoded) as SessionDraft;
+  return decodeStoredDraft(JSON.parse(encoded) as StoredDraft);
+}
+
+function decodeStoredDraft(value: StoredDraft): SessionDraft {
   if (!isObject(value) || typeof value.text !== 'string' || !Array.isArray(value.held) ||
     !validRecords(value.attachments) ||
+    (value.otherDrafts !== undefined && (!Array.isArray(value.otherDrafts) ||
+      value.otherDrafts.some((other: SessionDraft): boolean => !isObject(other) ||
+        !savedString(other.attachmentHost) || other.otherDrafts !== undefined))) ||
+    (value.importedShares !== undefined && (!Array.isArray(value.importedShares) ||
+      value.importedShares.some((share: DraftShare): boolean => !isObject(share) || typeof share.id !== 'string' ||
+        !Array.isArray(share.fileIds) || share.fileIds.some((id: string): boolean => typeof id !== 'string')))) ||
+    (value.expiredFileIds !== undefined && (!Array.isArray(value.expiredFileIds) ||
+      value.expiredFileIds.some((id: string): boolean => typeof id !== 'string' ||
+        !value.attachments?.some((record: AttachmentRecord): boolean => record.id === id)))) ||
+    (value.sharedFileIds !== undefined && (!Array.isArray(value.sharedFileIds) ||
+      value.sharedFileIds.some((id: string): boolean => typeof id !== 'string'))) ||
     (value.attachmentHost !== undefined && typeof value.attachmentHost !== 'string') ||
     (value.outgoing !== undefined && !Array.isArray(value.outgoing)) ||
     value.held.concat(value.outgoing ?? []).some((message: HeldMessage): boolean => !isObject(message) ||
@@ -200,12 +287,52 @@ export function decodeDraft(encoded: string): SessionDraft {
   }
   const saved = (message: HeldMessage): HeldMessage => withSessionChanges(message, {
     refs: message.refs === undefined ? undefined : savedRefs(message.refs), send: savedSend(message.send) });
-  return withSessionChanges(value as SessionDraft, {
+  return withSessionChanges(value as StoredDraft, {
     refs: savedRefs(value.refs),
     options: savedOptions(value.options),
+    otherDrafts: value.otherDrafts?.map((other: SessionDraft): SessionDraft => decodeStoredDraft(other)),
+    botDraftVersion: savedString(value.botDraftVersion),
+    movedBotVersion: savedString(value.movedBotVersion),
     held: value.held.map(saved),
     pending: savedSend(value.pending),
+    shareSends: savedShareSends(value as StoredDraft), shareUnconfirmed: undefined, shareSend: undefined,
     outgoing: value.outgoing?.map(saved),
+  });
+}
+
+// Keep the two drafts in one atomic storage update. Only the selected computer owns the visible box.
+function selectHostDraft(draft: SessionDraft, hostId: string): SessionDraft {
+  const others = draft.otherDrafts ?? [];
+  const selected: SessionDraft = others.find((other: SessionDraft): boolean => other.attachmentHost === hostId) ??
+    { text: '', held: [], attachmentHost: hostId };
+  const kept = others.filter((other: SessionDraft): boolean => other.attachmentHost !== hostId);
+  const current = withSessionChanges(draft, { otherDrafts: undefined });
+  if (draftHasContent(current)) kept.push(current);
+  return withSessionChanges(selected, { otherDrafts: kept.length ? kept : undefined });
+}
+
+/** Only edits made before the first successful read are in memory here. */
+function recoverDraft(saved: SessionDraft, edits: SessionDraft): SessionDraft {
+  if (edits.attachmentHost && saved.attachmentHost && edits.attachmentHost !== saved.attachmentHost &&
+    (saved.attachments?.length || saved.otherDrafts?.length)) {
+    saved = selectHostDraft(saved, edits.attachmentHost);
+  }
+  const files = edits.attachments ?? [];
+  const original = saved.attachments ?? [];
+  const restoreHost = original.length > 0 && !!saved.attachmentHost && !!edits.options?.hostId &&
+    saved.attachmentHost !== edits.options.hostId;
+  return withSessionChanges(saved, {
+    text: [edits.text, saved.text].filter(Boolean).join('\n\n'),
+    attachments: files.concat(original.filter((file: AttachmentRecord): boolean =>
+      !files.some((item: AttachmentRecord): boolean => item.id === file.id))),
+    attachmentHost: files.length ? edits.attachmentHost ?? saved.attachmentHost : saved.attachmentHost ?? edits.attachmentHost,
+    refs: withRefs(edits.refs ?? [], saved.refs ?? []),
+    held: saved.held.concat(edits.held),
+    outgoing: edits.outgoing,
+    pending: edits.pending ?? saved.pending,
+    switchTo: edits.switchTo ?? saved.switchTo,
+    options: restoreHost ? withSessionChanges(saved.options ?? {}, { hostId: saved.attachmentHost }) :
+      edits.options ?? saved.options,
   });
 }
 
@@ -214,20 +341,34 @@ export class ComposerDrafts {
   private readonly problem: (id: string, problem: DraftProblem) => void;
   private readonly delay: number;
   private readonly drafts: Map<string, SessionDraft> = new Map();
+  private readonly unread: Set<string> = new Set();
+  private readonly dirty: Set<string> = new Set();
+  private readonly deleting: Set<string> = new Set();
+  private readonly deletingHosts: Set<string> = new Set();
+  private readonly moves: Map<string, Promise<boolean>> = new Map();
+  private readonly recovered?: (id: string, draft: SessionDraft) => void;
   private readonly timers: Map<string, number> = new Map();
   private openId: string | null = null;
 
-  constructor(storage: DraftStorage, problem: (id: string, problem: DraftProblem) => void, delay: number = 1000) {
+  constructor(storage: DraftStorage, problem: (id: string, problem: DraftProblem) => void, delay: number = 1000,
+    recovered?: (id: string, draft: SessionDraft) => void) {
     this.storage = storage;
     this.problem = problem;
     this.delay = delay;
+    this.recovered = recovered;
   }
 
-  load(id: string): SessionDraft {
-    const cached = this.drafts.get(id);
-    if (cached !== undefined) return cached;
-    let draft: SessionDraft = { text: '', held: [] };
-    try { draft = withUnanswered(decodeDraft(this.storage.read(id))); } catch { this.problem(id, 'draft'); }
+  private read(id: string): SessionDraft | undefined {
+    const encoded = this.storage.read(id);
+    if (encoded === '') return undefined;
+    let draft: SessionDraft;
+    try {
+      draft = decodeDraft(encoded);
+    } catch {
+      this.moveInvalid(id, encoded);
+      return undefined;
+    }
+    draft = withUnanswered(draft);
     const uncertain = draft.held.filter((item: HeldMessage): boolean => item.sending === true);
     if (uncertain.length > 0) {
       draft = withSessionChanges(draft, {
@@ -239,12 +380,98 @@ export class ComposerDrafts {
       });
       this.problem(id, 'delivery');
     }
+    return draft;
+  }
+
+  /** Keep the first original. New saves wait for the move, and explicit removal cancels it. */
+  private moveInvalid(id: string, encoded: string): void {
+    const key = id + '.unreadable';
+    const copy = this.storage.read(key) === '' ? this.storage.write(key, encoded) : Promise.resolve();
+    const move: Promise<boolean> = copy.then(async (): Promise<boolean> => {
+      if (this.moves.get(id) !== move) return false;
+      await this.storage.write(id, null);
+      return this.moves.get(id) === move;
+    }).catch((): boolean => false);
+    this.moves.set(id, move);
+    void move.then((ok: boolean): void => {
+      if (this.moves.get(id) !== move) return;
+      this.moves.delete(id);
+      if (!ok) this.unread.add(id);
+      this.problem(id, ok ? 'invalid' : 'draft');
+    });
+  }
+
+  load(id: string): SessionDraft {
+    const cached = this.drafts.get(id);
+    if (cached !== undefined) return cached;
+    if (this.removing(id)) return { text: '', held: [] };
+    let draft: SessionDraft = { text: '', held: [] };
+    try {
+      draft = this.read(id) ?? draft;
+    } catch {
+      this.unread.add(id);
+      this.problem(id, 'draft');
+    }
     this.drafts.set(id, draft);
     return draft;
   }
 
-  replace(id: string, draft: SessionDraft): void {
+  isUnread(id: string): boolean { return this.unread.has(id); }
+
+  needsDiscardConfirmation(id: string): boolean {
+    if (this.unread.has(id) || this.moves.has(id)) return true;
+    try {
+      return this.storage.read(id + '.unreadable') !== '';
+    } catch {
+      return true;
+    }
+  }
+
+  private removing(id: string): boolean {
+    return this.deleting.has(id) || this.deletingHosts.has(id.slice(0, id.indexOf('/') + 1));
+  }
+
+  /** Retry only on a write or an explicit action, never on a render or an options refresh. */
+  retryRead(id: string): boolean {
+    if (this.removing(id)) return false;
+    if (!this.drafts.has(id)) {
+      this.load(id);
+      return !this.unread.has(id);
+    }
+    if (!this.unread.has(id)) return true;
+    const edits = this.load(id);
+    let draft: SessionDraft;
+    try {
+      const saved = this.read(id);
+      draft = saved === undefined ? edits : recoverDraft(saved, edits);
+    } catch {
+      this.problem(id, 'draft');
+      return false;
+    }
+    this.unread.delete(id);
     this.drafts.set(id, draft);
+    this.recovered?.(id, draft);
+    return true;
+  }
+
+  replace(id: string, draft: SessionDraft): void {
+    if (this.removing(id)) return;
+    this.load(id);
+    this.drafts.set(id, draft);
+  }
+
+  selectHost(id: string, hostId: string, userInitiated: boolean): boolean {
+    const draft = this.load(id);
+    if (this.unread.has(id)) {
+      if (!userInitiated) return false;
+      // An explicit choice, unlike the page's automatic default, counts before any files are added.
+      this.replace(id, withSessionChanges(draft, { attachmentHost: hostId }));
+      return false;
+    }
+    if (!draft.otherDrafts?.length || draft.attachmentHost === hostId) return false;
+    this.replace(id, selectHostDraft(draft, hostId));
+    void this.save(id);
+    return true;
   }
 
   /** The session whose draft the shared composer state now shows. */
@@ -271,13 +498,15 @@ export class ComposerDrafts {
   }
 
   change(id: string, changes: Partial<SessionDraft>): SessionDraft {
+    if (this.removing(id)) return this.load(id);
     let next = withSessionChanges(this.load(id), changes);
     if (next.pending !== undefined && boxIsEmpty(next)) next = withSessionChanges(next, { pending: undefined });
     this.drafts.set(id, next);
+    if (this.unread.has(id) && Object.keys(changes).every((key: string): boolean => key === 'options')) return next;
     // Emptied or sent: gone at once, so that it does not come back when the app is stopped now.
     if (draftHasContent(next)) this.schedule(id);
     else void this.save(id);
-    return next;
+    return this.load(id);
   }
 
   /** The options to show again with a draft. Those of a message sent or emptied since are dropped. */
@@ -289,19 +518,70 @@ export class ComposerDrafts {
   }
 
   flush(id: string): void {
-    if (this.timers.has(id)) void this.save(id);
+    if (this.deleting.has(id)) void this.discard(id);
+    else if (this.dirty.has(id) || this.timers.has(id) ||
+      (this.unread.has(id) && draftHasContent(this.load(id)))) void this.save(id);
   }
 
   flushAll(): void {
-    for (const id of Array.from(this.timers.keys())) this.flush(id);
+    const pending = new Set(this.timers.keys());
+    this.unread.forEach((id: string): void => { pending.add(id); });
+    for (const id of this.dirty) pending.add(id);
+    for (const id of this.deleting) pending.add(id);
+    for (const id of pending) this.flush(id);
+    for (const prefix of this.deletingHosts) void this.discardPrefix(prefix);
+  }
+
+  private cancelTimer(id: string): void {
+    clearTimeout(this.timers.get(id));
+    this.timers.delete(id);
+  }
+
+  private clear(id: string): void {
+    this.cancelTimer(id);
+    this.dirty.delete(id);
+    this.unread.delete(id);
+    this.moves.delete(id);
+    if (this.openId === id) this.openId = null;
+    this.drafts.set(id, { text: '', held: [] });
+  }
+
+  /** The owner is gone or the user confirmed removal. Never restore the draft on this path. */
+  async discard(id: string): Promise<void> {
+    this.clear(id);
+    this.deleting.add(id);
+    try {
+      await Promise.all([this.storage.write(id, null), this.storage.write(id + '.unreadable', null)]);
+      this.deleting.delete(id);
+    } catch {
+      this.problem(id, 'draft');
+    }
+  }
+
+  async discardPrefix(prefix: string): Promise<void> {
+    this.deletingHosts.add(prefix);
+    for (const id of this.drafts.keys()) {
+      if (id.startsWith(prefix)) this.clear(id);
+    }
+    try {
+      await this.storage.removePrefix(prefix);
+      this.deletingHosts.delete(prefix);
+    } catch {
+      this.problem(prefix, 'draft');
+    }
   }
 
   async save(id: string): Promise<boolean> {
-    clearTimeout(this.timers.get(id));
-    this.timers.delete(id);
+    this.cancelTimer(id);
+    if (this.removing(id)) return false;
+    this.dirty.add(id);
     try {
+      if (!this.retryRead(id)) return false;
+      const move = this.moves.get(id);
+      if (move !== undefined && (!await move || this.removing(id))) return false;
       const draft = this.load(id);
       await this.storage.write(id, draftHasContent(draft) ? JSON.stringify(draft) : null);
+      if (this.drafts.get(id) === draft) this.dirty.delete(id);
       return true;
     } catch {
       this.problem(id, 'draft');

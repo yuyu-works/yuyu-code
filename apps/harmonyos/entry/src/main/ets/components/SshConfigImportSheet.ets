@@ -17,9 +17,9 @@ export struct SshConfigImportSheet {
   @Prop lang: AppLanguage;
   @Prop textScaleIndex: number;
   @State query: string = '';
-  rpc: SshVaultRpcCaller;
-  onVault: (snapshot: SshVaultFullSnapshot) => void;
-  onClose: () => void;
+  rpc: SshVaultRpcCaller = async () => { throw new Error('offline'); };
+  onVault: (snapshot: SshVaultFullSnapshot) => void = () => {};
+  onClose: () => void = () => {};
 
   private async run(retry: boolean): Promise<void> {
     const done = retry ? await this.model.retry(this.rpc, this.onVault) :

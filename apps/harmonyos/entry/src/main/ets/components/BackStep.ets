@@ -8,15 +8,42 @@ import { YuyuIcon } from './YuyuIcon';
 export struct BackStep {
   /** Whether it lies over the pages, not inside one. */
   over: boolean = true;
+  covers: boolean = true;
   onBack: () => void = () => {};
   private step: number = 0;
 
   aboutToAppear(): void {
-    this.step = backSteps.open((): void => this.onBack(), this.over);
+    this.step = backSteps.open((): void => this.onBack(), this.over, this.covers);
   }
 
   aboutToDisappear(): void {
     backSteps.close(this.step);
+  }
+
+  build() {
+    Column().width(0).height(0);
+  }
+}
+
+/** For native sheets and shell overlays that handle back themselves. Read the owner directly
+ * as well as watching the rendered value, since completion can arrive before the next render. */
+@Component
+export struct PanelCover {
+  @Prop @Watch('changed') covered: boolean = false;
+  current: () => boolean = (): boolean => this.covered;
+  private remove?: () => void;
+
+  aboutToAppear(): void {
+    this.remove = backSteps.registerPanel(this.current);
+    this.changed();
+  }
+
+  changed(): void {
+    if (this.covered) backSteps.notifyCover();
+  }
+
+  aboutToDisappear(): void {
+    this.remove?.();
   }
 
   build() {

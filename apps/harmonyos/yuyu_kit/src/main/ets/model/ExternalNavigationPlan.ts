@@ -2,10 +2,12 @@
 // ported 1:1 from Kettu for iOS ExternalNavigationPlan.swift.
 
 import { ARTIFACT_LINK_PREFIX, formatArtifactPlace, parseArtifactLink } from './ArtifactLink';
+import { isMarketplaceUri, parseMarketplaceLink } from './MarketplaceLink';
 import type { SessionOrigin } from './DomainModels';
 import { homeProjectFoldKey } from './HomeDisplay';
 import type { HomeProjectStyle } from './HomeDisplay';
-import { YUYU_BUNDLE_NAME, YUYU_URL_SCHEME } from '../yuyu/YuyuBrand';
+import { normalizeShortPairingCode } from '../protocol/Pairing';
+import { YUYU_BUNDLE_NAME, YUYU_PAIRING_URL, YUYU_URL_SCHEME } from '../yuyu/YuyuBrand';
 
 export type ExternalNavTab = 'sessions' | 'artifacts' | 'routines' | 'usage';
 
@@ -377,6 +379,7 @@ export type TeamUnsupportedTarget = 'team' | 'invite' | 'project';
 
 export type ExternalDeepLinkKind =
   | 'pairing_link'
+  | 'marketplace'
   | 'pairing_requests'
   | 'artifact'
   | 'session'
@@ -386,12 +389,16 @@ export type ExternalDeepLinkKind =
   | 'usage'
   | 'overview'
   | 'new_session'
+  | 'scan_pair'
   | 'notification_action'
   | 'team_unsupported';
 
 export interface ExternalDeepLink {
+  fromShortcut?: boolean;
+  agentId?: string;
   kind: ExternalDeepLinkKind;
   rawUri?: string;
+  marketplaceAddress?: string;
   hostId?: string;
   artifactId?: string;
   artifactPlace?: string;
@@ -413,8 +420,22 @@ export interface ExternalDeepLink {
   teamTarget?: TeamUnsupportedTarget;
 }
 
+/** Launcher parameters are public. Never forward other fields or turn a value into a URI. */
+export function parseIconShortcut(value: string): ExternalDeepLink | null {
+  switch (value) {
+    case 'new_session':
+    case 'overview':
+    case 'usage':
+    case 'scan_pair':
+      return { kind: value, fromShortcut: true };
+    default:
+      return null;
+  }
+}
+
 export interface NotificationDeepLinkParams {
-  kind: Exclude<ExternalDeepLinkKind, 'pairing_link' | 'team_unsupported'>;
+  agentId?: string;
+  kind: Exclude<ExternalDeepLinkKind, 'pairing_link' | 'scan_pair' | 'team_unsupported' | 'marketplace'>;
   hostId?: string;
   sessionId?: string;
   entryId?: string;
@@ -507,6 +528,7 @@ export function buildNotificationDeepLinkUri(params: NotificationDeepLinkParams)
   }
   const queryParts: string[] = [];
   appendQueryPart(queryParts, 'hostId', params.hostId);
+  if (params.kind === 'usage') appendQueryPart(queryParts, 'agentId', params.agentId);
   appendQueryPart(queryParts, 'sessionId', params.sessionId);
   appendQueryPart(queryParts, 'entryId', params.entryId);
   appendQueryPart(queryParts, 'taskId', params.taskId);
@@ -596,12 +618,32 @@ function artifactPageLink(uri: string): string {
   return uri;
 }
 
+function hasPairingFragment(uri: string): boolean {
+  const hash = uri.indexOf('#');
+  if (hash < 0) return false;
+  const base = uri.slice(0, hash).split('?')[0];
+  return base === YUYU_PAIRING_URL || base === ALT_SCHEME_PREFIX + 'pairing';
+}
+
+/** Scans, pasted text and opened links use only the fragment of a recognized pairing URL. */
+export function pairingInputText(raw: string): string {
+  const uri = raw.trim();
+  if (!hasPairingFragment(uri)) return uri;
+  const fragment = uri.slice(uri.indexOf('#') + 1);
+  return normalizeShortPairingCode(fragment) ?? YUYU_PAIRING_URL + '#' + fragment;
+}
+
 // A URI can restore a destination, including for old notification links. Only
 // the app's notification button registry can supply an action.
 export function parseExternalDeepLink(
   rawUri: string | undefined,
   _extraParams?: Record<string, string>,
 ): ExternalDeepLink | null {
+  if (rawUri !== undefined && isMarketplaceUri(rawUri)) {
+    const address = parseMarketplaceLink(rawUri);
+    if (address.length === 0) return { kind: 'marketplace' };
+    return { kind: 'marketplace', marketplaceAddress: address };
+  }
   const uri = (rawUri ?? '').trim();
 
   const httpTeamTarget = classifyHttpTeamInvite(uri);
@@ -650,7 +692,7 @@ export function parseExternalDeepLink(
     return { kind: 'team_unsupported', teamTarget };
   }
 
-  if (uri.includes('/pair#')) {
+  if (uri.includes('/pair#') || hasPairingFragment(uri)) {
     return { kind: 'pairing_link', rawUri: uri };
   }
 
@@ -729,6 +771,7 @@ export function parseExternalDeepLink(
   }
   if (routeHost === 'usage') {
     const link: ExternalDeepLink = { kind: 'usage' };
+    if (hostId && query['agentId']) link.agentId = query['agentId'];
     if (hostId !== undefined) link.hostId = hostId;
     if (uri.length > 0) link.rawUri = uri;
     return link;

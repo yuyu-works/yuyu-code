@@ -27,6 +27,8 @@ import {
   type SessionOptions,
   type SessionTarget,
 } from '../connection'
+import { CodexConnection } from '../codex/connection'
+import { FAKE_MODELS, FakeAppServer, turn } from '../testing/fake-app-server'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import { AgentProviderManager } from '../providers/manager'
@@ -117,6 +119,7 @@ interface ThreadStateOnDisk {
 }
 
 async function createCodexHarness(params?: {
+  connection?: AgentConnection
   providers?: ModelProvider[]
   agentProvidersConfig?: AgentProvidersConfig
   codexConfig?: Partial<SimulatedCodexConfig>
@@ -428,7 +431,7 @@ async function createCodexHarness(params?: {
         prompt: { image: false, audio: false, embeddedContext: false },
       },
     },
-    connection: fakeConnection,
+    connection: params?.connection ?? fakeConnection,
   }
 
   const sessions = new SessionManager({
@@ -774,6 +777,111 @@ describe('Codex resume provider injection (#5518) and provider switch isolation 
       inlineProviders: ['kettu_op844'],
     })
   })
+
+  it.each(['automatic', 'explicit', 'off', 'moved', 'closed', 'command'])(
+    'keeps %s speed scoped on a relay switch',
+    async (pick) => {
+      const server = new FakeAppServer()
+      const connection = new CodexConnection(server.transport, {
+        log: () => {},
+        traffic: () => {},
+        ignored: () => {},
+        account: () => {},
+      })
+      server.on('thread/inject_items', () => ({}))
+      server.on('model/list', () => ({
+        data: ['gpt-5-a', 'gpt-5-b'].map((id) => ({ ...FAKE_MODELS[0], id, displayName: id })),
+        nextCursor: null,
+      }))
+      await connection.initialize('1.0.0')
+      const h = await createCodexHarness({ connection })
+      let address = h.providerA.endpoints.responses
+      server.on('config/read', () => ({
+        config: {
+          service_tier: 'fast',
+          model_provider: 'current',
+          model_providers: { current: { base_url: address } },
+        },
+      }))
+      const create = () =>
+        h.sessions.create(
+          {
+            agentId: 'codex',
+            projectPath: h.repoDir,
+            provider: { providerId: h.providerA.id, model: 'gpt-5-a', protocol: 'responses' },
+          },
+          'win-1',
+        )
+      const { id } = await create()
+      const prompt = async (sessionId: string, index: number) => {
+        await h.sessions.prompt(sessionId, [{ type: 'text', text: 'go' }])
+        await vi.waitFor(() => expect(server.sent('turn/start').length).toBe(index))
+        const request = server.sent('turn/start').at(-1)
+        server.notify('turn/completed', {
+          threadId: request?.threadId,
+          turn: turn(`turn-${index}`, 'completed'),
+        })
+        await vi.waitFor(async () =>
+          expect((await h.sessions.open(sessionId)).session.status).toBe('ready'),
+        )
+        return request?.serviceTier
+      }
+      expect(await prompt(id, 1)).toBe('priority')
+      if (pick === 'explicit' || pick === 'off') {
+        await h.sessions.setConfigOption(id, 'fast-mode', false)
+      }
+      if (pick === 'explicit') await h.sessions.setConfigOption(id, 'fast-mode', true)
+      if (pick === 'command') {
+        await h.sessions.prompt(id, [{ type: 'text', text: '/fast off' }])
+        await vi.waitFor(async () => {
+          const { session } = await h.sessions.open(id)
+          expect(session.status).toBe('ready')
+          expect(session.config.find((o) => o.id === 'fast-mode')?.value).toBe(false)
+        })
+      }
+      await h.sessions.close(id)
+      if (pick === 'closed') {
+        await h.sessions.setConfigOption(id, 'fast-mode', false)
+        // With no stored thread, setting the option itself replays the session.
+        expect(server.sent('thread/resume')[0]).toMatchObject({
+          serviceTier: 'default',
+          config: { service_tier: 'default' },
+        })
+      }
+      if (pick === 'moved') address = 'https://other.example/v1'
+      const disabled = pick === 'off' || pick === 'closed' || pick === 'command'
+      expect(await prompt(id, 2)).toBe(disabled || pick === 'moved' ? 'default' : 'priority')
+      if (disabled) {
+        expect(server.sent('thread/resume').at(-1)?.serviceTier).toBe('default')
+        address = h.providerB.endpoints.responses
+      }
+      await h.sessions.setProvider(
+        id,
+        { providerId: h.providerB.id, model: 'gpt-5-b', protocol: 'responses' },
+        true,
+      )
+      expect(await prompt(id, 3)).toBe(pick === 'explicit' ? 'priority' : 'default')
+      if (disabled) expect(server.sent('thread/start').at(-1)?.serviceTier).toBe('default')
+      await h.sessions.close(id)
+      expect(await prompt(id, 4)).toBe(pick === 'explicit' ? 'priority' : 'default')
+      if (disabled) {
+        address = h.providerA.endpoints.responses
+        const fresh = await create()
+        const expected = pick === 'command' ? 'priority' : 'default'
+        expect(server.sent('thread/start').at(-1)?.serviceTier).toBe(expected)
+        expect(await prompt(fresh.id, 5)).toBe(expected)
+        if (pick === 'closed') {
+          await h.sessions.close(fresh.id)
+          await h.sessions.setConfigOption(fresh.id, 'fast-mode', true)
+          expect(server.sent('thread/resume').at(-1)).toMatchObject({
+            serviceTier: 'priority',
+            config: { service_tier: 'priority' },
+          })
+          expect(await prompt(fresh.id, 6)).toBe('priority')
+        }
+      }
+    },
+  )
 
   it('A -> B: switching Codex session across different kettu_<id> providers starts a fresh thread with carried context instead of mismatched thread/resume (#5523)', async () => {
     const h = await createCodexHarness({

@@ -1,4 +1,7 @@
 export interface DevicePreviewText {
+  listFailed: string;
+  textNotSent: string;
+  textUnconfirmed: string;
   previewRestricted: string;
   movieEmpty: string;
   movieFailed: string;
@@ -9,6 +12,12 @@ export interface DevicePreviewText {
   devices: string;
   inUse: string;
   free: string;
+  simulator: string;
+  emulator: string;
+  physical: string;
+  usb: string;
+  network: string;
+  usedBy: string;
   chooseSession: string;
   noSessions: string;
   noDevices: string;
@@ -21,6 +30,9 @@ export interface DevicePreviewText {
 }
 
 const EN: DevicePreviewText = {
+  listFailed: 'Could not load devices.',
+  textNotSent: 'Unsent text is still in the input box. Check the device preview and try again.',
+  textUnconfirmed: 'Could not confirm text input. Check the device before typing it again.',
   previewRestricted: 'Device preview is unavailable on the primary relay.',
   movieEmpty: 'No video frames were recorded.',
   movieFailed: 'Could not save the recording.',
@@ -31,6 +43,12 @@ const EN: DevicePreviewText = {
   devices: 'Devices',
   inUse: 'In use',
   free: 'Free',
+  simulator: 'Simulator',
+  emulator: 'Emulator',
+  physical: 'Physical device',
+  usb: 'Connected by USB',
+  network: 'On the same Wi-Fi',
+  usedBy: 'Used by {session}',
   chooseSession: 'Choose a session on this computer',
   noSessions: 'Create a session on this computer first.',
   noDevices: 'No devices found. Connect a phone or start a simulator.',
@@ -43,6 +61,9 @@ const EN: DevicePreviewText = {
 };
 
 const ZH: DevicePreviewText = {
+  listFailed: '读取设备列表失败。',
+  textNotSent: '未发送的文字已保留在输入框中，请检查设备预览后重试。',
+  textUnconfirmed: '无法确认文字是否已输入，请先查看设备再决定是否重输。',
   previewRestricted: '主中继不支持设备预览。',
   movieEmpty: '没有录到可用画面。',
   movieFailed: '无法保存录屏。',
@@ -53,6 +74,12 @@ const ZH: DevicePreviewText = {
   devices: '设备',
   inUse: '使用中',
   free: '空闲',
+  simulator: '模拟器',
+  emulator: '仿真器',
+  physical: '真机',
+  usb: '通过 USB 连接',
+  network: '在同一 Wi-Fi 下',
+  usedBy: '会话“{session}”使用中',
   chooseSession: '选择这台电脑上的会话',
   noSessions: '请先在这台电脑上创建会话。',
   noDevices: '未发现设备。请连接手机或启动模拟器。',

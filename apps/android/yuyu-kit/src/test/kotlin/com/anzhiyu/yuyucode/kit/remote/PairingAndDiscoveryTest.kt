@@ -499,6 +499,38 @@ class PairingAndDiscoveryTest {
     }
 
     @Test
+    fun `missing discovery credentials use the current sign-in and never query own relays`() = runBlocking {
+        val calls = AtomicInteger()
+        val main = RelayEndpoint(Relay.MAIN)
+        val own = RelayEndpoint("https://own.example.com", sendsToken = false)
+        for (signedIn in listOf(true, false)) {
+            val result = Discovery.accountHosts(
+                relays = listOf(main.origin), token = null, pairedPublicKeys = emptySet(), signedIn = signedIn,
+            ) { _, _ ->
+                calls.incrementAndGet()
+                401 to ByteArray(0)
+            }
+            assertEquals(if (signedIn) AccountHosts.Unavailable else AccountHosts.SignedOut, result)
+        }
+        val skipped = Discovery.accountHosts(
+            endpoints = listOf(own), token = "account", pairedPublicKeys = emptySet(), signedIn = true,
+        ) { _, _, _ ->
+            calls.incrementAndGet()
+            401 to ByteArray(0)
+        }
+        assertEquals(AccountHosts.Unavailable, skipped)
+        assertEquals(0, calls.get())
+        val refused = Discovery.accountHosts(
+            endpoints = listOf(own, main), token = "account", pairedPublicKeys = emptySet(), signedIn = true,
+        ) { _, _, _ ->
+            calls.incrementAndGet()
+            401 to ByteArray(0)
+        }
+        assertEquals(AccountHosts.SignedOut, refused)
+        assertEquals(1, calls.get())
+    }
+
+    @Test
     fun `Discovery accountHosts preserves non-null clientId when merging across relays`() = runBlocking {
         val keyA = ByteArray(32) { 0x1a }
         val keyB = ByteArray(32) { 0x2b }

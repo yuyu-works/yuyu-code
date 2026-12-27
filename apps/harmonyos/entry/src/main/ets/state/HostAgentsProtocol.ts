@@ -71,6 +71,7 @@ function parseAccount(v: unknown): AgentAccountInfo | undefined {
   const o = obj(v);
   if (o === undefined) return undefined;
   return {
+    id: optStr(o.id),
     signedIn: bool(o.signedIn, optStr(o.email) !== undefined || optStr(o.label) !== undefined),
     email: optStr(o.email),
     plan: optStr(o.tier),
@@ -78,7 +79,7 @@ function parseAccount(v: unknown): AgentAccountInfo | undefined {
   };
 }
 
-function parseSubscription(v: unknown): AgentSubscriptionInfo | undefined {
+export function parseSubscription(v: unknown): AgentSubscriptionInfo | undefined {
   const o = obj(v);
   if (o === undefined) return undefined;
   const date = obj(o.date);
@@ -337,14 +338,9 @@ export function parseLightAgents(raw: unknown): LightAgentChoice[] {
   for (let i = 0; i < list.length; i++) {
     const item = obj(list[i]);
     if (item === undefined) continue;
-    const id = optStr(item.id);
-    if (id === undefined) continue;
-    out.push({
-      id,
-      name: str(item.name) || id,
-      available: bool(item.available, true),
-      models: strArray(item.models),
-    });
+    const agentId = optStr(item.agentId);
+    if (!agentId) continue;
+    out.push({ agentId, name: str(item.name) || agentId });
   }
   return out;
 }

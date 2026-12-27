@@ -323,6 +323,7 @@ describe('DeviceTools screenshot MIME emission', () => {
   })
 
   it('allows physical devices directly in Full access, while relaxed surface access still prompts', async () => {
+    let direct = true
     const askFull = vi.fn(async (): Promise<DeviceAccessAnswer> => 'deny')
     const usedFull = vi.fn()
     const fullTools = new DeviceTools({
@@ -338,7 +339,7 @@ describe('DeviceTools screenshot MIME emission', () => {
       alwaysAllowed: () => false,
       allowAlways: () => {},
       fullAccess: () => true,
-      physicalDirect: () => gatePasses('full', 'device.physical'),
+      physicalDirect: () => direct && gatePasses('full', 'device.physical'),
       used: usedFull,
     })
 
@@ -350,6 +351,14 @@ describe('DeviceTools screenshot MIME emission', () => {
     expect(fullRes.isError).toBeUndefined()
     expect(askFull).not.toHaveBeenCalled()
     expect(usedFull).toHaveBeenCalledWith('sess-full', PHYSICAL_PHONE.name)
+    direct = false
+    const revoked = await fullTools.call(
+      { sessionId: 'sess-full', project: '/repo/app' },
+      'device_snapshot',
+      { deviceId: 'phone-1' },
+    )
+    expect(revoked.isError).toBe(true)
+    expect(askFull).toHaveBeenCalledOnce()
 
     const askRelaxed = vi.fn(async (): Promise<DeviceAccessAnswer> => 'deny')
     const relaxedTools = new DeviceTools({

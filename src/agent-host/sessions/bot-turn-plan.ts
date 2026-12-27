@@ -12,6 +12,7 @@ import { t } from '../i18n'
 import { canSend } from './agent-tasks'
 import { nextModeOf, ownModeOf } from './bot-levels'
 import type { Live } from './live'
+import { interSessionBatch } from './prompt-queue'
 
 /** As the session is, or in `mode` with Kettu answering inside `scope`. */
 export type BotTurnPlan =
@@ -75,6 +76,14 @@ export function matchesBotMode(live: Live, plan: BotTurnPlan, changing: boolean)
   )
 }
 
+export function queuedNextTurnNotice() {
+  return {
+    severity: 'info' as const,
+    title: t('notice.queuedNextTurn.title'),
+    titleTemplate: template('notice.queuedNextTurn.title'),
+  }
+}
+
 /** What the owner is told of dropped messages; null when only webhook calls were, which say so. */
 export function droppedNotice(batch: readonly { from?: FromSession }[], agent: string) {
   if (batch.every((item) => item.from?.webhookCall)) return null
@@ -89,19 +98,19 @@ export function droppedNotice(batch: readonly { from?: FromSession }[], agent: s
 }
 
 /** Another delivery request must not bring the same message forward during its delay. */
-export function waitingForBotMode(live: Live): boolean {
+function hasPendingRetry(live: Live): boolean {
   const retry = live.botModeRetry
-  return (
-    !!retry &&
-    live.interSessionTimer !== null &&
-    live.pendingInterSession.some((item) => item.id === retry.id)
-  )
+  return !!retry && live.pendingInterSession.some((item) => item.id === retry.id)
+}
+
+export function waitingForBotMode(live: Live): boolean {
+  return live.interSessionTimer !== null && hasPendingRetry(live)
 }
 
 export function clearBatchTimer(live: Live): void {
-  if (live.interSessionTimer && !waitingForBotMode(live)) {
-    clearTimeout(live.interSessionTimer)
-    live.interSessionTimer = null
+  if (live.interSessionBatchTimer) {
+    clearTimeout(live.interSessionBatchTimer)
+    delete live.interSessionBatchTimer
   }
 }
 
@@ -117,10 +126,11 @@ export function batchDuringBotRetry(
   canRun: (item: QueuedPrompt) => boolean,
 ): QueuedPrompt[] {
   const waiting = new Set<string>()
-  for (const item of pending) {
+  const eligible = (item: QueuedPrompt) =>
+    !waiting.has(senderKey(item)) && item.id !== live.botModeRetry?.id && canRun(item)
+  for (const [index, item] of pending.entries()) {
     const sender = senderKey(item)
-    if (waiting.has(sender)) continue
-    if (item.id !== live.botModeRetry?.id && canRun(item)) return [item]
+    if (eligible(item)) return interSessionBatch(live.record, pending.slice(index), eligible)
     waiting.add(sender)
   }
   return []
@@ -129,7 +139,7 @@ export function batchDuringBotRetry(
 /** Even an urgent message must wait behind its sender's earlier work. */
 export function mayGoFirst(live: Live, item: QueuedPrompt, canRun: () => boolean): boolean {
   if (!item.now) return false
-  if (!waitingForBotMode(live)) return true
+  if (!live.preparingBotMode && !hasPendingRetry(live)) return true
   const sender = senderKey(item)
   return !live.pendingInterSession.some((pending) => senderKey(pending) === sender) && canRun()
 }
@@ -158,6 +168,7 @@ export function retryBotMode(live: Live, id: string, firstMs: number, retry: () 
 }
 
 export function cancelInterSessionTimer(live: Live): void {
+  clearBatchTimer(live)
   delete live.botModeRetry
   if (live.interSessionTimer) {
     clearTimeout(live.interSessionTimer)
@@ -167,9 +178,7 @@ export function cancelInterSessionTimer(live: Live): void {
 
 /** A Bot retry can reattach on demand. Its delay alone need not keep the agent alive. */
 export function holdsForInterSession(live: Live): boolean {
-  return (
-    live.deliveringInterSession || (live.interSessionTimer !== null && !waitingForBotMode(live))
-  )
+  return live.deliveringInterSession || !!live.interSessionBatchTimer
 }
 
 export function resetBotModeRetry(live: Live, optionId?: string): boolean {
@@ -225,7 +234,7 @@ export async function prepareBotTurn(
   const lowered =
     ok && current?.value === plan.mode && (nextModeOf(live) ?? plan.mode) === plan.mode
   if (lowered) {
-    delete live.botModeRetry
+    if (live.botModeRetry?.id === item.id) delete live.botModeRetry
     if (userValue !== null && userValue !== plan.mode) {
       live.record.botTurnRestore = {
         optionId: plan.optionId,

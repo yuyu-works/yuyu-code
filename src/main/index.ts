@@ -2030,11 +2030,13 @@ async function start(): Promise<void> {
             undefined,
             request.allowTab,
             request.allowTarget ||
+              request.allowTabOnce ||
               request.allowUpload ||
               request.isolated ||
               request.strictOrigins !== undefined
               ? {
                   allowTarget: request.allowTarget,
+                  allowTabOnce: request.allowTabOnce,
                   allowUpload: request.allowUpload,
                   isolated: request.isolated,
                   ...(request.strictOrigins !== undefined

@@ -262,13 +262,17 @@ export class PairingRequestQueue {
    * Builds a compact notification summary for the front pending pairing card so the local
    * notification controller can alert the user about an incoming device pairing request.
    */
-  summaryForNotification(nowMs: number = Date.now()): PairingQueueNotificationSummary | null {
+  summaryForNotification(
+    nowMs: number = Date.now(),
+    allowed: (hostId: string) => boolean = (): boolean => true,
+  ): PairingQueueNotificationSummary | null {
     this.pruneExpired(nowMs);
-    const current = this.front();
-    if (current === null) {
-      return null;
-    }
-    const primaryHostName = current.targets.length > 0 ? current.targets[0].hostName : '';
+    const cards = this.orderedCards().filter((card: InternalCard): boolean =>
+      card.targets.some((target: PairingRequestTarget): boolean => allowed(target.hostId)));
+    if (cards.length === 0) return null;
+    // A group is still approved as a whole. Keep its full target count and verification code.
+    const current = cards[0];
+    const primaryHostName = current.targets.find((target: PairingRequestTarget): boolean => allowed(target.hostId))?.hostName ?? '';
     return {
       cardKey: current.key,
       deviceName: current.device.name,
@@ -277,7 +281,7 @@ export class PairingRequestQueue {
       ready: current.ready,
       hostCount: current.targets.length,
       primaryHostName,
-      totalPendingCards: this.cards.size,
+      totalPendingCards: cards.length,
       expiresAt: current.expiresAt,
     };
   }
@@ -704,5 +708,116 @@ export class PairingRequestQueue {
       return a.key.localeCompare(b.key);
     });
     return list;
+  }
+}
+
+export interface DeviceJoin {
+  id: string;
+  name: string;
+  platform?: string;
+  via: 'code' | 'account' | 'ssh' | 'reverse';
+}
+
+interface JoinEvent {
+  type?: string;
+  device?: DeviceJoin;
+  via?: string;
+}
+
+export function parseDeviceJoin(raw: Object): DeviceJoin | undefined {
+  const event = raw as JoinEvent;
+  const device = event.device;
+  const via = event.via;
+  if (event.type !== 'remote.deviceJoined' || !device || typeof device.id !== 'string' ||
+    !/^[0-9a-f]{32}$/.test(device.id) || typeof device.name !== 'string' ||
+    device.name.length === 0 || device.name.length > 200 ||
+    (via !== 'account' && via !== 'code' && via !== 'ssh' && via !== 'reverse')) return undefined;
+  const join: DeviceJoin = { id: device.id, name: device.name, via };
+  if (typeof device.platform === 'string' && device.platform.length > 0 && device.platform.length <= 64) {
+    join.platform = device.platform;
+  }
+  return join;
+}
+
+export interface DeviceJoinNotice {
+  id: string;
+  name: string;
+  hosts: string[];
+  receivedAt: number;
+}
+
+interface LocalApproval {
+  hostId: string;
+  name: string;
+  at: number;
+  matched: boolean;
+}
+
+interface ReceivedJoin {
+  host: PairingHostMeta;
+  device: DeviceJoin;
+  at: number;
+  approval?: LocalApproval;
+}
+
+export class DeviceJoins {
+  private joins: ReceivedJoin[] = [];
+  private approvals: LocalApproval[] = [];
+
+  clear(): void {
+    this.joins = [];
+    this.approvals = [];
+  }
+
+  private expire(now: number): void {
+    this.joins = this.joins.filter(item => now - item.at < 30000);
+    this.approvals = this.approvals.filter(item => now - item.at < 30000);
+  }
+
+  // Discovery exposes a name, not the new device id. Reserve at most one event while
+  // the answer is in flight, releasing it again if another approver won the race.
+  approving(hostId: string, name: string, now: number = Date.now()): (counted: boolean, at?: number) => void {
+    this.expire(now);
+    const approval: LocalApproval = { hostId, name, at: now, matched: false };
+    this.approvals.push(approval);
+    return (counted: boolean, at: number = Date.now()): void => {
+      if (!this.approvals.includes(approval)) return;
+      if (counted) {
+        approval.at = at;
+      } else {
+        this.approvals = this.approvals.filter(item => item !== approval);
+        this.joins.forEach(item => {
+          if (item.approval === approval) item.approval = undefined;
+        });
+      }
+    };
+  }
+
+  receive(host: PairingHostMeta, device: DeviceJoin, now: number = Date.now()): void {
+    this.expire(now);
+    if (this.joins.some(item => item.host.hostId === host.hostId && item.device.id === device.id)) return;
+    const approval = device.via === 'account' ? this.approvals.find(item =>
+      !item.matched && item.hostId === host.hostId && item.name === device.name) : undefined;
+    if (approval) approval.matched = true;
+    this.joins.push({ host, device, at: now, approval });
+  }
+
+  nextExpiry(): number | undefined {
+    return this.joins.length > 0 ? this.joins[0].at + 30000 : undefined;
+  }
+
+  recent(now: number = Date.now()): DeviceJoinNotice[] {
+    this.expire(now);
+    const notices = new Map<string, DeviceJoinNotice>();
+    for (const item of this.joins) {
+      if (item.approval) continue;
+      const device = item.device;
+      const notice: DeviceJoinNotice = notices.get(device.id) ??
+        { id: device.id, name: device.name, hosts: [], receivedAt: item.at };
+      notice.hosts.push(item.host.hostName);
+      notice.receivedAt = item.at;
+      notices.set(device.id, notice);
+    }
+    return Array.from(notices.values()).sort((a, b) => b.receivedAt - a.receivedAt);
   }
 }

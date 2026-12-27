@@ -96,6 +96,19 @@ export interface BotWorkApprovalRoute {
   fallbackSessionId?: string;
 }
 
+export interface BotWorkApprovalRecipients {
+  primary: string;
+  fallback?: string;
+}
+
+/** A banner points to another chat, but does not itself redirect the answer. */
+export function botWorkApprovalRecipients(sessionId: string, route?: BotWorkApprovalRoute): BotWorkApprovalRecipients {
+  const primary = route?.kind === 'direct' ? `${route.targetHostId}/${route.targetSessionId}` : sessionId;
+  const fallback = route?.fallbackHostId !== undefined && route.fallbackSessionId
+    ? `${route.fallbackHostId}/${route.fallbackSessionId}` : undefined;
+  return { primary, fallback };
+}
+
 export interface BotWorkApprovalRouteInput {
   isBotWorkSession: boolean;
   requestKind: OpenRequestKind;

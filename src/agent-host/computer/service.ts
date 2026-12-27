@@ -893,6 +893,7 @@ export class ComputerUse {
     if (refusal) throw new ComputerToolError('unavailable', refusal)
     if (!this.deps.settings().enabled) throw disabledError()
     if (this.stopped.has(sessionId)) throw stoppedError()
+    const direct = this.deps.allowAppsDirectly?.(sessionId) === true
     await this.setUp(sessionId)
     if (!this.deps.settings().enabled) throw disabledError()
     if (this.stopped.has(sessionId)) throw stoppedError()
@@ -928,7 +929,7 @@ export class ComputerUse {
     if (call.acts && this.appCrashCount(sessionId, app.id) >= APP_ACT_CRASH_LIMIT) {
       throw new ComputerToolError('failed', this.appCrashPausedMessage(app.name))
     }
-    await this.approve(sessionId, app)
+    await this.approve(sessionId, app, direct)
     // The user may have pressed Stop, or another session taken over, while the card waited.
     if (this.stopped.has(sessionId) || hold !== this.hold) throw stoppedError()
     // While the user holds the app, the call waits in segments under the harnesses' time limits.
@@ -949,7 +950,7 @@ export class ComputerUse {
       if (hold.control === 'you') return stillTheirs(hold.app ?? app.name)
       if (!this.deps.settings().enabled) throw disabledError()
       if (this.deps.turnRefusal(sessionId)) throw stoppedError()
-      if (!this.allowed(sessionId, app.id) && !this.persisting(hold, app.id)) {
+      if (!this.allowed(sessionId, app.id, direct) && !this.persisting(hold, app.id)) {
         throw notAllowed(app, 'deny')
       }
       if (call.acts && this.appCrashCount(sessionId, app.id) >= APP_ACT_CRASH_LIMIT) {
@@ -1543,23 +1544,20 @@ export class ComputerUse {
     return (hold.pendingAlways?.get(appId) ?? 0) > Date.now()
   }
 
-  private allowed(sessionId: string, appId: string): boolean {
+  private allowed(sessionId: string, appId: string, direct = true): boolean {
     return (
       this.deps.settings().allowedApps.some((allowed) => allowed.id === appId) ||
-      this.granted.get(sessionId)?.has(appId) === true
+      this.granted.get(sessionId)?.has(appId) === true ||
+      (direct &&
+        !this.denied.get(sessionId)?.has(appId) &&
+        this.deps.allowAppsDirectly?.(sessionId) === true)
     )
   }
 
   /** The user's leave to use the app in the session, asking them on its first use. */
-  private async approve(sessionId: string, app: ComputerApp): Promise<void> {
-    if (this.allowed(sessionId, app.id)) return
+  private async approve(sessionId: string, app: ComputerApp, direct: boolean): Promise<void> {
+    if (this.allowed(sessionId, app.id, direct)) return
     if (this.denied.get(sessionId)?.has(app.id)) throw notAllowed(app, 'deny')
-    if (this.deps.allowAppsDirectly?.(sessionId)) {
-      const apps = this.granted.get(sessionId) ?? new Set<string>()
-      apps.add(app.id)
-      this.granted.set(sessionId, apps)
-      return
-    }
     const key = `${sessionId}\n${app.id}`
     let asking = this.asking.get(key)
     if (!asking) {

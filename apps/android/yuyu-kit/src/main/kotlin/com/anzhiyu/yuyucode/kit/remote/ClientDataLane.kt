@@ -812,80 +812,33 @@ class ClientDataLane(
 
             var relaySelection: DataLaneRelaySelection? = null
             suspend fun ordinary(ended: (() -> Unit)?): ClientDataLane? {
-                // Fetch/refresh the relay token BEFORE resolving endpoints so RelayRegionService does not
-                // filter out official/regional nodes when the cached relay token is cold or expired.
                 if (hostRelay != null && relayAccess != null) {
                     val tokenTimeoutMs = if (timeoutMs == DEFAULT_DIAL_TIMEOUT_MS) DEFAULT_TOKEN_TIMEOUT_MS else timeoutMs
-                    val prefetchCloudToken = shouldPrefetchCloudToken(
-                        ctx = ctx,
-                        policy = ordinaryPolicy,
-                    )
-                    var currentToken: String? = if (prefetchCloudToken) {
-                        fetchRelayToken(relayAccess = relayAccess, refused = null, timeoutMs = tokenTimeoutMs)
-                    } else {
-                        null
-                    }
-                    var selection = resolveRelays()
-                    if (!prefetchCloudToken && currentToken == null && selection.endpoints.any { it.sendsToken }) {
-                        currentToken = fetchRelayToken(relayAccess = relayAccess, refused = null, timeoutMs = tokenTimeoutMs)
-                        if (currentToken != null) {
-                            selection = resolveRelays()
-                        }
-                    }
+                    val selection = resolveRelays()
                     relaySelection = selection
-
-                    var dialList = if (currentToken != null) {
-                        selection.endpoints
-                    } else {
-                        selection.endpoints.filter { !it.sendsToken }
-                    }
-                    if (dialList.isNotEmpty()) {
+                    if (selection.endpoints.isNotEmpty()) {
                         relayStage.set(DataLaneAttempts.Relay.FAILED)
                         onStage?.invoke(DialStage.DIALING_RELAY)
-
-                        suspend fun dialRelays(
-                            relays: List<RelayEndpoint>,
-                            tok: String?,
-                            mode: RelayRoutingMode,
-                        ): RelayDialResult = try {
-                            RelayDial.dial(
-                                relays = relays,
+                        var first = true
+                        val outcome = try {
+                            relayAccess.dial(
                                 id = hostRelay.id,
-                                token = tok,
                                 timeoutMs = timeoutMs,
-                                staggerMs = relayAccess.staggerMs,
-                                mode = mode,
-                                open = relayAccess.open,
+                                tokenTimeoutMs = tokenTimeoutMs,
+                                plan = {
+                                    val current = if (first) selection else resolveRelays()
+                                    first = false
+                                    relaySelection = current
+                                    current.endpoints to current.mode
+                                },
                             )
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Throwable) {
-                            RelayDialResult.Unreachable
+                            return null
                         }
-
-                        var dialRes: RelayDialResult? = dialRelays(dialList, currentToken, selection.mode)
-                        val authRejected = dialRes is RelayDialResult.Forbidden ||
-                            (dialRes is RelayDialResult.Refused && dialRes.refusal == RelayRefusal.UNAUTHORIZED)
-                        if (dialList.any { it.sendsToken } && currentToken != null && authRejected) {
-                            val fresh = fetchRelayToken(
-                                relayAccess = relayAccess,
-                                refused = currentToken,
-                                timeoutMs = tokenTimeoutMs,
-                            )
-                            if (fresh != null && fresh != currentToken) {
-                                currentToken = fresh
-                                selection = resolveRelays()
-                                relaySelection = selection
-                                dialList = selection.endpoints
-                                dialRes = if (dialList.isNotEmpty()) {
-                                    dialRelays(dialList, currentToken, selection.mode)
-                                } else {
-                                    null
-                                }
-                            }
-                        }
-
-                        when (val settled = dialRes) {
+                        val dialList = outcome.endpoints
+                        when (val settled = outcome.result) {
                             is RelayDialResult.Joined -> {
                                 val joinedEp = dialList.firstOrNull { it.origin == settled.relay }
                                 val routeKind = classifyJoinedRelayRoute(
@@ -1052,7 +1005,7 @@ class ClientDataLane(
             val relayAccess = ctx.relay ?: return false
             val regions = relayAccess.regions
             if (regions != null) {
-                val includeOfficial = relayAccess.allowed() && relayAccess.isSignedIn()
+                val includeOfficial = relayAccess.canUseOfficial
                 return regions.hasPotentialDataLaneRelays(
                     hostId = ctx.host.id,
                     hostRelay = hostRelay,
@@ -1064,39 +1017,6 @@ class ClientDataLane(
             return ctx.ownRelays.any { !it.sendsToken }
         }
 
-        private suspend fun shouldPrefetchCloudToken(
-            ctx: RemoteChannel.DataLaneContext,
-            policy: DataLaneRelayPolicy,
-        ): Boolean {
-            val hostRelay = ctx.host.relay ?: return false
-            val relayAccess = ctx.relay ?: return false
-            val regions = relayAccess.regions ?: return false
-            if (policy == DataLaneRelayPolicy.NO_OFFICIAL) return false
-            if (!relayAccess.allowed() || !relayAccess.isSignedIn()) return false
-            return regions.mayHaveCloudDataLaneRelays(
-                hostId = ctx.host.id,
-                hostRelay = hostRelay,
-                includeOfficial = true,
-                policy = policy,
-            )
-        }
-
-        private suspend fun fetchRelayToken(
-            relayAccess: RemoteChannel.RelayAccess,
-            refused: String?,
-            timeoutMs: Long,
-        ): String? = try {
-            if (timeoutMs > 0L) {
-                withTimeoutOrNull(timeoutMs) { relayAccess.token(refused) }
-            } else {
-                relayAccess.token(refused)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            null
-        }
-
         private suspend fun resolveDataLaneRelays(
             ctx: RemoteChannel.DataLaneContext,
             policy: DataLaneRelayPolicy,
@@ -1106,13 +1026,14 @@ class ClientDataLane(
             val relayAccess = ctx.relay ?: return DataLaneRelaySelection(emptyList(), RelayRoutingMode.AUTO, false)
             val regions = relayAccess.regions
             if (regions != null) {
-                val includeOfficial = relayAccess.allowed() && relayAccess.isSignedIn()
+                val includeOfficial = relayAccess.canUseOfficial
                 val sel = regions.rankedDataLaneEndpoints(
                     hostId = ctx.host.id,
                     hostRelay = hostRelay,
                     includeOfficial = includeOfficial,
                     policy = policy,
                     routePreference = ctx.routePreference,
+                    awaitingToken = true,
                 )
                 // Defense-in-depth filter on returned endpoints.
                 val safe = sel.endpoints.filter { ep ->

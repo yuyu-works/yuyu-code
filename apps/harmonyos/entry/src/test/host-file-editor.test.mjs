@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
 import * as protocol from '../main/ets/state/GitFilesProtocol.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
@@ -11,20 +11,22 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const path = '/home/sub/notes.txt';
 
 async function editFile() {
+  const copied = [];
   const parts = {
+    pasteboard: { createData: (_, text) => text, getSystemPasteboard: () => ({ setData: async text => copied.push(text) }) },
     ...kit, ...protocol, hostFilesCopy, HostFilesState, ...load('theme/GitFilesStrings.ets'),
     ...load('theme/HostAdminStrings.ets'), scaledFont: size => size, LazyForEach() {}, MONO_FONT_FAMILY: 'mono',
   };
-  const { FileEditorPage } = load('pages/FileEditorPage.ets', parts);
+  const { FileEditorPage, FileDraftReview, confirmFileDrafts } = load('pages/FileEditorPage.ets', parts);
   let editorProps;
   const { HostFilesPage } = load('pages/HostFilesPage.ets', {
-    ...parts, FileEditorPage: props => { editorProps = props; },
+    ...parts, FileDraftReview, confirmFileDrafts, FileEditorPage: props => { editorProps = props; },
   });
   let listener;
   let online = true;
   let generation = 1;
   const f = {
-    writes: [], reads: 0, listing: 'normal', conflict: false, rejectSend: false,
+    copied, writes: [], reads: 0, listing: 'normal', conflict: false, rejectSend: false,
     async connect(value) {
       online = value;
       generation++;
@@ -33,6 +35,7 @@ async function editFile() {
     },
     async mount(hostId = 'mac') {
       f.page?.aboutToDisappear();
+      f.hostId = hostId;
       f.page = open(HostFilesPage, { hostId, store, palette: {}, strings: { language: 'zh-CN' } });
       await settle();
     },
@@ -53,12 +56,19 @@ async function editFile() {
       const truncated = f.listing === 'truncated';
       const entries = truncated ? Array.from({ length: 5000 }, (_, i) => ({
         path: params.path + '/a' + i, name: 'a' + i, kind: 'file', readable: true,
-      })) : params.path === '/home/sub' ? [{ name: 'notes.txt', path, kind: 'file', readable: true, writable: true }] : [];
+      })) : params.path === '/home' ? ['sub', 'sub2'].map(name => ({
+        name, path: '/home/' + name, kind: 'dir', readable: true, writable: true,
+      })) : [{ name: 'notes.txt', path: params.path + '/notes.txt', kind: 'file', readable: true, writable: true }];
       return reply({ path: params.path, entries, truncated });
     }
     if (method === 'fs.read') {
       f.reads++;
-      return reply({ kind: 'text', path, text: 'old', version: 'v1', editable: true });
+      if (f.denyRead) return error('forbidden');
+      return reply({ kind: 'text', path: params.path, text: 'old', version: f.hostId === 'other' ? 'v9' : 'v1', editable: true });
+    }
+    if (method === 'fs.stat') return error('not_found');
+    if (['fs.rename', 'fs.delete', 'fs.mkdir'].includes(method)) {
+      return f.rejectChange ? error('forbidden') : reply(null);
     }
     if (method === 'fs.write') {
       if (f.rejectSend) throw new Error('offline');
@@ -77,6 +87,11 @@ async function editFile() {
     onHostConnectionChange(fn) { listener = fn; return () => { listener = undefined; }; },
     projectsForHost: () => [], hostById: () => ({ name: 'Mac', platform: 'darwin' }), showToast() {},
   };
+  f.livePage = () => {
+    const { HostFilesPage } = load('pages/HostFilesPage.ets', { ...parts, FileEditorPage });
+    return open(HostFilesPage, { hostId: 'mac', store, palette: {}, strings: { language: 'zh-CN' } });
+  };
+  f.liveEditor = page => mountedComponent(page, FileEditorPage);
   await f.mount();
   await f.page.files.list('/home/sub', true);
   await f.page.edit(f.page.files.entries[0]);
@@ -168,7 +183,7 @@ test('a saved draft stays cleared when the folder is rebuilt', async () => {
   assert.equal(f.reads, 1);
 });
 
-test('discarding, undoing and switching computers cannot bring back old edits', async () => {
+test('undo and discard clear edits while switching computers keeps separate drafts', async () => {
   const f = await editFile();
   f.active.performUndo();
   await f.mount();
@@ -176,7 +191,8 @@ test('discarding, undoing and switching computers cannot bring back old edits', 
   await f.page.edit(f.page.files.entries[0]);
   const editor = f.editor();
   editor.applyTextChange('discard', true);
-  editor.onClose();
+  editor.handleCancelTap();
+  controls(editor).find(button => button.label === editor.copy().dontSave).press();
   await f.mount();
   assert.equal(f.page.editing, false);
   await f.page.edit(f.page.files.entries[0]);
@@ -184,9 +200,56 @@ test('discarding, undoing and switching computers cannot bring back old edits', 
   await f.mount('other');
   assert.equal(f.page.editing, false);
   assert.equal(f.page.files.path, '/home');
+  await f.page.files.list('/home/sub');
+  await f.page.edit(f.page.files.entries[0]);
+  const other = f.editor();
+  assert.equal(other.text, 'old');
+  other.applyTextChange('other draft', true);
   await f.mount();
-  assert.equal(f.page.editing, false);
+  const first = f.editor();
+  assert.deepEqual([first.text, first.currentVersion, f.page.files.hidden], ['private', 'v1', true]);
+  await f.mount('other');
+  const second = f.editor();
+  assert.deepEqual([second.text, second.currentVersion, f.page.files.hidden], ['other draft', 'v9', false]);
 });
+
+for (const change of ['rename', 'delete']) {
+  test('whole-computer ' + change + ' clears only the old subtree on success', async () => {
+    const f = await editFile();
+    const files = f.page.files;
+    await files.list('/home/sub2');
+    await f.page.edit(files.entries[0]);
+    const second = f.editor();
+    assert.equal(second.text, 'old');
+    second.applyTextChange('', true);
+    await files.list('/home/sub');
+    await f.page.edit(files.entries[0]);
+    const first = f.editor();
+    assert.equal(first.text, 'mine');
+    await files.list('/home');
+    const apply = () => change === 'rename' ? files.name(files.entries[0], 'moved', async () => true) :
+      files.remove(files.entries[0], async () => true);
+    await files.remove(files.entries[0], async () => false);
+    await files.name(null, 'folder');
+    f.rejectChange = true;
+    await apply();
+    assert.equal(files.error, 'forbidden');
+    await files.list('/home/sub');
+    await f.page.edit(files.entries[0]);
+    assert.equal(f.editor().text, 'mine');
+    await files.list('/home');
+    f.rejectChange = false;
+    await apply();
+    assert.equal(files.error, '');
+    await files.list('/home/sub');
+    first.applyTextChange('late', true);
+    await f.page.edit(files.entries[0]);
+    assert.equal(f.editor().text, 'old');
+    await files.list('/home/sub2');
+    await f.page.edit(files.entries[0]);
+    assert.equal(f.editor().text, '');
+  });
+}
 
 test('a draft edited during a save restores against the returned version', async () => {
   const f = await editFile();
@@ -345,4 +408,80 @@ test('undo during a write keeps the draft across a rebuild until explicitly disc
   await saving;
   await f.mount();
   assert.equal(f.page.editing, false);
+});
+
+test('changing computers in the same browser replaces the mounted editor', async () => {
+  const f = await editFile();
+  await f.mount('other');
+  await f.page.files.list('/home/sub');
+  await f.page.edit(f.page.files.entries[0]);
+  f.editor().applyTextChange('theirs', true);
+  f.page.aboutToDisappear();
+  const page = f.livePage();
+  const first = f.liveEditor(page);
+  assert.equal(first.text, 'mine');
+  page.hostId = 'other';
+  const second = f.liveEditor(page);
+  assert.equal(second.text, 'theirs');
+  assert.equal(second.currentVersion, 'v9');
+  await first.saveFile(false);
+  assert.deepEqual(f.writes, []);
+});
+
+for (const method of ['name', 'remove']) {
+  test('whole-computer ' + method + ' needs explicit discard before changing a draft subtree', async () => {
+    const f = await editFile();
+    const files = f.page.files;
+    await files.list('/home');
+    const prompts = [];
+    const confirm = async (kind, target) => {
+      prompts.push([kind, target]);
+      return kind !== 'draft';
+    };
+    if (method === 'name') await files.name(files.entries[0], 'new', confirm);
+    else await files.remove(files.entries[0], confirm);
+    assert.ok(prompts.some(([kind]) => kind === 'draft'));
+    await files.list('/home/sub');
+    await f.page.edit(files.entries[0]);
+    assert.equal(f.editor().text, 'mine');
+  });
+}
+
+test('a failed whole-computer read keeps a copyable draft read-only across a rebuild', async () => {
+  const f = await editFile();
+  f.page.editing = false;
+  await f.page.files.list('/home');
+  await f.page.files.list('/home/sub');
+  f.denyRead = true;
+  await f.page.edit(f.page.files.entries[0]);
+  assert.match(textOn(f.page), /mine/);
+  assert.equal(f.page.editing, false);
+  await f.mount();
+  assert.equal(f.page.editing, false);
+  controls(f.page).find(b => b.label === '复制草稿').press();
+  assert.deepEqual(f.copied, ['mine']);
+  assert.deepEqual(f.writes, []);
+  controls(f.page).find(b => b.label === '完成').press();
+  f.denyRead = false;
+  await f.page.edit(f.page.files.entries[0]);
+  assert.equal(f.editor().text, 'mine');
+});
+
+test('the whole-computer rename sheet can show drafts before sending a change', async () => {
+  const f = await editFile();
+  f.page.editing = false;
+  await f.page.files.list('/home');
+  const dialogs = [];
+  f.page.getUIContext = () => ({ getPromptAction: () => ({
+    showDialog: async options => { dialogs.push(options); return { index: 0 }; },
+  }) });
+  f.page.openName(f.page.files.entries[0]);
+  f.page.draft = 'new';
+  controls(f.page).find(b => b.label === f.page.copy().rename).press();
+  await settle();
+  assert.equal(dialogs.length, 1);
+  assert.ok(dialogs[0].message.includes(path));
+  assert.match(textOn(f.page), /mine/);
+  controls(f.page).find(b => b.label === '复制草稿').press();
+  assert.deepEqual(f.copied, ['mine']);
 });

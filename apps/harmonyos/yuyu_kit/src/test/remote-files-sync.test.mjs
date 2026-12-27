@@ -31,7 +31,7 @@ test('HostDownloads reassembles unknown-length $stream responses for live file.a
     (stream) => cancelled.push(stream),
   );
 
-  const result = { filename: 'docs.zip', bytes: { $stream: 4 } };
+  const result = { kind: 'granted', archiveName: 'docs.zip', bytes: { $stream: 4 } };
   const placeholders = findStreamPlaceholders(result);
   assert.equal(placeholders.length, 1);
   assert.equal(placeholders[0].stream, 4);
@@ -49,7 +49,33 @@ test('HostDownloads reassembles unknown-length $stream responses for live file.a
   const parsed = parseFileArchiveResult(delivered[0].result);
   assert.ok(parsed);
   assert.equal(parsed.filename, 'docs.zip');
+  assert.equal(parseFileArchiveResult({ filename: 'old.zip', bytes: 'UEs' }).filename, 'old.zip');
   assert.deepEqual(Array.from(decodeBase64Url(parsed.bytesBase64)), [0x50, 0x4b, 0x03, 0x04, 0x00]);
+});
+
+test('a bad archive field, short stream or failed write never delivers a successful ZIP', async () => {
+  const failures = [];
+  const cancelled = [];
+  const written = [];
+  const downloads = new HostDownloads(
+    () => assert.fail('incomplete ZIP'), stream => cancelled.push(stream), undefined,
+    (request, reason) => failures.push([request, reason]),
+  );
+  for (const request of [1, 2, 3]) {
+    downloads.expectArchive(request, async bytes => {
+      written.push([...bytes]);
+      if (request === 3) throw new Error('disk full');
+    });
+    const stream = request * 2;
+    const field = { $stream: stream, size: 2 };
+    const result = request === 1 ? { kind: 'granted', cover: field } : { kind: 'granted', bytes: field };
+    downloads.beginPlaceholders(request, result, findStreamPlaceholders(result));
+    await downloads.append(stream, Uint8Array.of(request));
+    await downloads.end(stream, true);
+  }
+  assert.deepEqual(failures, [[1, 'invalid_message'], [2, 'invalid_message'], [3, 'invalid_message']]);
+  assert.deepEqual(cancelled, [2, 6]);
+  assert.deepEqual(written, [[2], [3]]);
 });
 
 test('MediaProtocol recognizes document kind and isDocumentFilePath matches PDF/Office', () => {
@@ -131,7 +157,9 @@ test('HostAdminProtocol & RemoteFilesSyncProtocol parse and encode unlocked remo
 test('LiveSessions builds exact wire requests for file.read, file.archive, fs.*, forwards.*, and inbox.status', () => {
   const live = new LiveSessions();
   assert.equal(live.readRawFile('a.pdf', '/proj').method, 'file.read');
-  assert.equal(live.archiveFiles(['docs'], '/proj', 'docs.zip').method, 'file.archive');
+  const archive = live.archiveFiles(['docs'], '/proj', 'docs.zip');
+  assert.equal(archive.method, 'file.archive');
+  assert.deepEqual(archive.params, { paths: ['docs'], projectPath: '/proj', archiveName: 'docs.zip' });
   assert.equal(live.fsRoots().method, 'fs.roots');
   assert.equal(live.fsListDir('/Users/a', true).method, 'fs.listDir');
   assert.equal(live.forwardsStatus().method, 'forwards.status');
@@ -437,3 +465,40 @@ for (const [method, build, params] of [
     assert.deepEqual(request.params, params);
   });
 }
+
+test('files.list keeps empty folders and distinguishes ignored entries from an older host', () => {
+  const live = new LiveSessions();
+  function list(extra) {
+    const { id } = live.listFiles('/p');
+    return live.receive({ type: 'response', id, result: { paths: ['main.ts'], ...extra } }).fileList;
+  }
+  assert.equal(list({}).ignored, undefined);
+  assert.equal(list({}).ignoredFolders, undefined);
+  assert.deepEqual(list({ ignored: [], ignoredFolders: [] }).ignoredFolders, []);
+  assert.deepEqual(list({ folders: ['empty'], ignored: ['.env', null], ignoredFolders: ['out'] }), {
+    paths: ['main.ts'], folders: ['empty'], ignored: ['.env'], ignoredFolders: ['out'], truncated: false,
+  });
+});
+
+test('files.listFolder uses a project-relative path and leaves path completion alone', () => {
+  const live = new LiveSessions();
+  assert.equal(live.listFolder('/p').method, 'paths.complete');
+  const request = live.listProjectFolder('/p', 'out/lib');
+  assert.equal(request.method, 'files.listFolder');
+  assert.deepEqual(request.params, { projectPath: '/p', path: 'out/lib' });
+  const result = { folders: ['out/lib/sub'], files: ['out/lib/a.js'], truncated: true };
+  assert.deepEqual(live.receive({ type: 'response', id: request.id, result }).projectFolder, result);
+  const { id } = live.listProjectFolder('/p', 'out');
+  assert.ok(live.receive({ type: 'response', id, result: {} }).error);
+});
+
+test('fs.roots uses explicit home, falls back to the home entry and accepts missing home', () => {
+  const live = new LiveSessions();
+  function home(roots, home) {
+    const { id } = live.fsRoots();
+    return live.receive({ type: 'response', id, result: { roots, home } }).homeFolder;
+  }
+  assert.equal(home([{ kind: 'root', path: '/' }, { kind: 'home', path: '/me' }]), '/me');
+  assert.equal(home([{ kind: 'root', path: '/' }]), undefined);
+  assert.equal(home([{ kind: 'drive', path: 'D:/' }], 'D:/me'), 'D:/me');
+});

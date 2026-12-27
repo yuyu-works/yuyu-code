@@ -446,7 +446,13 @@ export function pairDevice(
       const formattedCode = formatVerificationCode(code)
       try {
         let name: string
-        if (yes) {
+        if (yes && device.requiresConfirmation && !canConfirm(terminal)) {
+          return finish(
+            1,
+            'The device list could not be read in full. Confirm the request in person.',
+          )
+        }
+        if (yes && !device.requiresConfirmation) {
           // 显式指定 -y / --yes 时跳过终端询问，采用规范化默认名称自动批准同账号发现请求。
           name = defaultName
           terminal.write(
