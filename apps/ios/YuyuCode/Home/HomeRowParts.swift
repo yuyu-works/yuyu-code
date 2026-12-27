@@ -1,23 +1,13 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
-/// The measures of Home's list. Nothing a finger can tap is under 44, a Bot stands clearly above a
-/// session, and the names line up in two columns: 50 for computers and projects, 76 for Bots and
-/// sessions.
+/// Shared sizes for Home headers, notices and the session picker.
 enum HomeSize {
-  static let bot: CGFloat = 68
-  static let face: CGFloat = 48
   static let row: CGFloat = 44
   static let part: CGFloat = 36
   static let edge: CGFloat = 16
   /// A project's or a computer's mark, 24 wide.
   static let mark: CGFloat = 24
-  /// Where the sessions of a project start.
-  static let session: CGFloat = 50
-  /// Where the work sessions under a Bot's row in a project start: at the Bot's name.
-  static let work: CGFloat = 77
-  /// Where a Bot's chats start.
-  static let chat: CGFloat = 66
 }
 
 /// The one mark at a row's end.
@@ -25,6 +15,7 @@ enum HomeRowEnd: Equatable {
   case none
   case waits
   case runs(live: Bool, step: String?)
+  case counts(waiting: Bool, running: Int, live: Bool)
   case failed(Bool)
   case unread
   case time(String)
@@ -33,7 +24,10 @@ enum HomeRowEnd: Equatable {
   static func of(_ node: HomeNode, run: RunLine?) -> HomeRowEnd {
     if node.needsYou { return .waits }
     if let task = node.task, task.status == .running {
-      return task.error ? .failed(false) : .time(task.at.map { "\($0)/\(task.steps.count)" } ?? "")
+      if task.error { return .failed(false) }
+      let step = task.at.map { "\($0)/\(task.steps.count)" }
+      if node.overviewRunning == true { return .runs(live: node.host.state.isConnected, step: step) }
+      return .time(step ?? "")
     }
     if HomeGroup(node) == .running {
       return .runs(live: node.host.state.isConnected, step: run?.plan.map { "\($0.number)/\($0.total)" })
@@ -66,6 +60,15 @@ struct HomeRowEndView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Running")
+      case .counts(let waiting, let running, let live):
+        HStack(spacing: 5) {
+          if waiting { WaitDot(size: 9, still: true).frame(width: 18).accessibilityLabel("Needs you") }
+          if running > 0 {
+            DotMatrix(size: 14, tint: Palette.attDot, live: live)
+            Text(running, format: .number).fontWeight(.medium).foregroundStyle(Palette.ink2)
+              .accessibilityLabel(Text("\(running) running"))
+          }
+        }
       case .failed(let limited):
         Text(limited ? "Limit" : "Failed").fontWeight(.medium).foregroundStyle(Palette.danger)
       case .unread: unread
@@ -121,6 +124,7 @@ extension RelativeTime {
 struct HomeRowFrame: ViewModifier {
   var height = HomeSize.row
   var leading = HomeSize.edge
+  var trailing = HomeSize.edge
   var dim = false
   var selected = false
 
@@ -129,23 +133,28 @@ struct HomeRowFrame: ViewModifier {
       .frame(maxWidth: .infinity, alignment: .leading)
       .frame(minHeight: height)
       .padding(.leading, leading)
-      .padding(.trailing, HomeSize.edge)
+      .padding(.trailing, trailing)
       .grayscale(dim ? 1 : 0)
       .opacity(dim ? 0.62 : 1)
-      .background {
-        if selected {
-          RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.selected).padding(.horizontal, 6)
-        }
-      }
+      .homeRowSelection(selected)
       .contentShape(Rectangle())
   }
 }
 
 extension View {
+  func homeRowSelection(_ selected: Bool) -> some View {
+    background {
+      if selected {
+        RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.selected).padding(.horizontal, 6)
+      }
+    }
+  }
+
   func homeRow(
-    _ height: CGFloat = HomeSize.row, leading: CGFloat = HomeSize.edge, dim: Bool = false, selected: Bool = false
+    _ height: CGFloat = HomeSize.row, leading: CGFloat = HomeSize.edge, trailing: CGFloat = HomeSize.edge,
+    dim: Bool = false, selected: Bool = false
   ) -> some View {
-    modifier(HomeRowFrame(height: height, leading: leading, dim: dim, selected: selected))
+    modifier(HomeRowFrame(height: height, leading: leading, trailing: trailing, dim: dim, selected: selected))
   }
 }
 
@@ -165,37 +174,30 @@ struct HomeComputerHeader: View {
   var body: some View {
     HStack(spacing: 0) {
       Button(action: toggle) {
-        HStack(spacing: 10) {
-          HostIcon(host.info, size: 18, relativeTo: .callout).frame(width: HomeSize.mark)
-          Text(verbatim: host.displayName).font(Typography.scaled(16, .semibold, relativeTo: .callout)).lineLimit(1)
-          Spacer(minLength: 8)
-          if folded {
-            counts
-            Image(icon: .chevronRight).font(Typography.icon(13)).foregroundStyle(Palette.faint).frame(width: 18)
-          } else if !stateBelow {
-            way
-          }
-        }
-        .foregroundStyle(host.isOffline ? Palette.ink3 : Palette.ink)
-        .frame(minHeight: HomeSize.row)
-        .contentShape(Rectangle())
+        HomeDeviceTitle(
+          name: host.displayName, connection: connection, open: !folded,
+          counts: HomeTitleCounts(waiting: waiting, running: running, live: host.state.isConnected)
+        )
+        .padding(.trailing, 6)
       }
-      .buttonStyle(.plain)
+      .buttonStyle(HomeTitlePressStyle())
       .accessibilityElement(children: .combine)
       .accessibilityAddTraits(.isHeader)
       .accessibilityHint(
         stateBelow
           ? Text(verbatim: "") : folded ? Text("Double-tap to expand") : Text("Double-tap to collapse"))
-      if !folded, host.state.isConnected {
+      if !host.isOffline {
         PopButton(items: { HomeAdd.items(on: host, app: app, named: true) }) {
           PlusLabel.home(height: HomeSize.row)
         }
         .buttonStyle(.plain)
-        .padding(.trailing, -13)
+        .padding(.trailing, 4)
+        .disabled(!host.state.isConnected)
         .accessibilityLabel("Add to \(host.displayName)")
       }
     }
-    .padding(.horizontal, HomeSize.edge)
+    .padding(.leading, 24).padding(.trailing, host.isOffline ? 24 : 12)
+    .grayscale(host.isOffline ? 1 : 0).opacity(host.isOffline ? 0.62 : 1)
     .contextMenu {
       Button {
         app.pickComputer(host.id)
@@ -208,30 +210,16 @@ struct HomeComputerHeader: View {
         Label("Open \(host.displayName)", image: .laptop)
       }
     }
-    .overlay(alignment: .top) {
-      if !first { Palette.line.frame(height: 0.5).padding(.horizontal, HomeSize.edge) }
-    }
-    .padding(.top, first ? 0 : 6)
+    .padding(.top, first ? 0 : 14)
   }
 
-  private var counts: some View {
-    HStack(spacing: 5) {
-      if waiting > 0 {
-        WaitDot(size: 9, still: true).frame(width: 18)
-        Text(waiting, format: .number)
-      }
-      if running > 0 {
-        DotMatrix(phase: .chase, size: 14, tint: Palette.attDot, live: host.state.isConnected).frame(width: 18)
-          .padding(.leading, waiting > 0 ? 6 : 0)
-        Text(running, format: .number)
-      }
+  private var connection: Text {
+    if stateBelow || host.signal == .failed { return Text(verbatim: "") }
+    if case .hostOffline(let since?) = host.state {
+      return HomeCardStatus.joined([Text("Offline"), HomeCardStatus.time(since.timeIntervalSince1970 * 1000)])
     }
-    .font(Typography.scaled(15, relativeTo: .subheadline)).monospacedDigit().foregroundStyle(Palette.ink2)
-    .padding(.trailing, 6)
-  }
-
-  private var way: some View {
-    Pill(Text(verbatim: host.compactHeaderConnection()), tone: host.statusTone, fixed: false)
+    return Text(verbatim: host.compactHeaderConnection())
+      .foregroundStyle(host.state == .reconnecting ? Palette.warning : Palette.ink3)
   }
 }
 
@@ -239,14 +227,16 @@ struct HomeComputerHeader: View {
 /// to it on the computer shown, or on one of several.
 struct HomePartHeader: View {
   let title: Text
+  var counts: HomeTitleCounts?
   var hosts: [HostModel] = []
   var add: (HostModel) -> Void = { _ in }
 
   var body: some View {
     HStack(spacing: 8) {
-      title.font(Typography.scaled(15, .medium, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
+      title.font(Typography.scaled(22, .bold, relativeTo: .title2)).foregroundStyle(Palette.ink)
         .accessibilityAddTraits(.isHeader)
       Spacer(minLength: 8)
+      counts
       if !hosts.isEmpty {
         PopButton(
           items: {
@@ -259,12 +249,12 @@ struct HomePartHeader: View {
           PlusLabel.home(height: HomeSize.part)
         }
         .buttonStyle(.plain)
-        .padding(.trailing, -13)
+        .padding(.trailing, 4)
         .accessibilityLabel(Text("Add"))
       }
     }
-    .frame(minHeight: HomeSize.part)
-    .padding(.horizontal, HomeSize.edge)
+    .frame(minHeight: 50)
+    .padding(.leading, 24).padding(.trailing, 12)
   }
 }
 
@@ -296,7 +286,7 @@ struct HomeNotice: View {
   var button: (title: Text, action: () -> Void)?
   /// What the button asked for is under way.
   var busy = false
-  var lines = 1
+  var lines: Int? = 1
 
   var body: some View {
     HStack(spacing: 10) {
@@ -325,12 +315,14 @@ struct HomeMissedComputer: View {
 
   var body: some View {
     HomeComputerHeader(host: host, folded: false, first: first, waiting: 0, running: 0, stateBelow: true) {}
-      .plainRow()
+      .homeListRow()
     HomeNotice(
-      icon: .wifiOff, text: Text(verbatim: host.pickerConnection()), button: (Text("Retry"), { host.retry() }),
+      icon: .wifiOff, text: Text("Can't connect to this computer", tableName: "Yuyu"),
+      note: Text(verbatim: host.pickerConnection()), button: (Text("Retry"), { host.retry() }),
       lines: 4
     )
-    .plainRow()
+    .homeCardSurface().homeCardInsets()
+    .homeListRow()
   }
 }
 
@@ -340,20 +332,22 @@ struct ListGapNotice: View {
   let missing: String
   /// Says which computer it is, where the place does not.
   var named = false
+  let lines: Int?
 
   /// Nil when nothing is missing, or nothing of the `lists` asked about.
-  init?(_ host: HostModel, of lists: Set<HostList> = Set(HostList.allCases), named: Bool = false) {
+  init?(_ host: HostModel, of lists: Set<HostList> = Set(HostList.allCases), named: Bool = false, lines: Int? = 4) {
     guard let missing = host.missing(of: lists) else { return nil }
     self.host = host
     self.missing = missing
     self.named = named
+    self.lines = lines
   }
 
   var body: some View {
     HomeNotice(
       icon: .alert,
       text: named ? Text("Couldn't load \(missing) from \(host.displayName)") : Text("Couldn't load \(missing)"),
-      button: (Text("Retry"), { host.retry() }), busy: host.readingLists, lines: 4)
+      button: (Text("Retry"), { host.retry() }), busy: host.readingLists, lines: lines)
   }
 }
 
