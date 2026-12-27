@@ -803,16 +803,22 @@ test('pairing review belongs to the current account, server and foreground', asy
   }
 });
 
+function openPairingSheet(f, overrides) {
+  const parts = { ...kit, ...pairingCopy, ...load('theme/SystemTabletStrings.ets'), ...load('theme/Typography.ets') };
+  const { PairingSheet } = load('pages/PairingSheet.ets', {
+    ...parts, ...load('components/YuyuControls.ets', parts),
+    accountSession: f.account, securityLock: { get isLocked() { return f.appLocked === true; } }, ...overrides,
+  });
+  return open(PairingSheet, {
+    store: f.store, palette: {}, strings: load('theme/Strings.ets').stringsFor('en'),
+    getUIContext: () => ({ getHostContext: () => ({}) }),
+  });
+}
+
 test('pairing sheet reviews the exact addresses and fingerprint and ignores taps carried over from input', async () => {
   const f = daemonFixture();
   let now = 1000;
-  const parts = { ...kit, ...pairingCopy, ...load('theme/SystemTabletStrings.ets'), ...load('theme/Typography.ets') };
-  const { PairingSheet } = load('pages/PairingSheet.ets', {
-    ...parts, ...load('components/YuyuControls.ets', parts), Date: { now: () => now },
-  });
-  const sheet = open(PairingSheet, {
-    store: f.store, palette: {}, strings: load('theme/Strings.ets').stringsFor('en'),
-  });
+  const sheet = openPairingSheet(f, { Date: { now: () => now } });
   const link = kit.pairingLink({
     ...kit.parsePairingLink(f.raw),
     hostKey: Uint8Array.from({ length: 32 }, (_, i) => i),
@@ -847,6 +853,66 @@ test('pairing sheet reviews the exact addresses and fingerprint and ignores taps
   f.link.pairingDaemon = null;
   button('Pair')();
   assert.equal(await second, true);
+});
+
+function pairingScanner(startScanForResult) {
+  return load('state/PairingScanner.ets', {
+    ...kit, canIUse: () => true, scanCore: { ScanType: { QR_CODE: 1 } }, scanBarcode: { startScanForResult },
+  });
+}
+
+function scanButton(sheet) {
+  return controls(sheet).find(c => c.label.endsWith(sheet.strings.pairScanQr)).press;
+}
+
+for (const source of ['link', 'scan']) {
+  test(`scan again after an expired short code from a ${source} and review the new target`, async () => {
+    const f = daemonFixture();
+    f.lookup = async () => ({ status: 404 });
+    const uri = 'yuyu://pairing#K7M9-P4X2';
+    let scans = 0;
+    const scanner = pairingScanner(async () => {
+      scans++;
+      return { originalValue: source === 'scan' && scans === 1 ? uri : f.raw };
+    });
+    f.store.openPairingSheet();
+    const sheet = openPairingSheet(f, scanner);
+    if (source === 'link') void f.store.submitPairingLink(kit.parseExternalDeepLink(uri).rawUri);
+    else scanButton(sheet)();
+    await new Promise(resolve => setImmediate(resolve));
+    const code = await pairingPreview(f.store);
+    assert.equal(code.code, 'K7M9-P4X2');
+    f.store.answerPairingReview(code.id, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.store.pairing.errorMessage, 'code_not_found');
+
+    scanButton(sheet)();
+    assert.equal(scans, source === 'scan' ? 2 : 1);
+    await new Promise(resolve => setImmediate(resolve));
+    const target = await pairingPreview(f.store);
+    assert.deepEqual(target.addresses, ['127.0.0.1:4831']);
+    assert.deepEqual(f.events(), []);
+    f.store.answerPairingReview(target.id, false);
+  });
+}
+
+test('scan respects camera denial and a stale button cannot replace a separate failure screen', async () => {
+  const f = daemonFixture();
+  let scans = 0;
+  const sheet = openPairingSheet(f, pairingScanner(async () => {
+    scans++;
+    throw Object.assign(new Error('Permission denied'), { code: 1000500001 });
+  }));
+  f.store.openPairingSheet();
+  const scan = scanButton(sheet);
+  scan();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sheet.scanError, load('theme/SystemTabletStrings.ets').systemTabletStrings('en').pairScanCameraDenied);
+  for (const [kind, failure] of [['link', 'unconfirmed'], ['account', '']]) {
+    f.store.pairing = { ...f.store.pairing, kind, step: 'error', failure };
+    scan();
+    assert.equal(scans, 1);
+  }
 });
 
 test('a link with no routes and failed short code lookups never offer a connection', async () => {

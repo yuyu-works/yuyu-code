@@ -67,7 +67,9 @@ export struct PairingSheet {
 
   private async launchQrScanner(): Promise<void> {
     const sheet = this.store.pairing;
-    if (this.scanning || securityLock.isLocked || !sheet.active || sheet.step !== 'input') return;
+    if (this.scanning || securityLock.isLocked || !sheet.active) return;
+    const linkError = sheet.kind === 'link' && sheet.step === 'error' && sheet.failure === '';
+    if (sheet.step !== 'input' && !linkError) return;
     const session = accountSession.sessionGeneration;
     this.scanning = true;
     this.scanError = '';
