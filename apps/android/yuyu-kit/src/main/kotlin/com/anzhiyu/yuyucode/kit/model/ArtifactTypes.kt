@@ -1671,13 +1671,16 @@ data class PublishedArtifact(
     val otherAccount: Boolean = false,
     val accountEmail: String? = null,
     val access: ShareAccess = ShareAccess.PUBLIC,
-    val code: String? = null,
+    @SerialName("code") private val reportedCode: String? = null,
     val codeLocked: Boolean = false,
     /** The service took the page down: nobody can open it, and it can only be unpublished. */
     val takenDown: Boolean = false,
+    val unconfirmed: ShareAccess? = null,
 ) {
-    /** Who can open it now; null for a page that was taken down. */
-    val openTo: ShareAccess? get() = access.takeUnless { takenDown }
+    val openTo: ShareAccess? get() = access.takeUnless { takenDown || unconfirmed != null }
+    val code: String? get() = reportedCode.takeIf { openTo == ShareAccess.CODE }
+
+    override fun toString() = "PublishedArtifact(id=$id, version=$version, target=$target, openTo=$openTo)"
 
     val shortUrl: String
         get() = url.removePrefix("https://").removePrefix("http://").removeSuffix("/")
@@ -1693,16 +1696,22 @@ data class SharingStatus(
     val cloudflare: Cloudflare? = null,
     val published: List<PublishedArtifact> = emptyList(),
     val auto: Auto? = null,
+    val unanswered: List<Unanswered>? = null,
 ) {
+    @Serializable
+    data class Unanswered(val id: String, val unmatched: Boolean? = null)
+
     @Serializable
     data class Yuyu(
         val account: Account? = null,
         val storage: Storage? = null,
         /** Whether the sharing service takes the account's pages; null until it said, and from older hosts. */
         val offered: Boolean? = null,
+        val unreached: Boolean? = null,
     ) {
         /** Whether publishing to it is offered at all: signed in, with a service that is open. */
         val canShare: Boolean get() = account != null && offered == true
+        val serviceUnavailable: Boolean get() = account != null && unreached == true
 
         @Serializable
         data class Account(val email: String)
@@ -1748,6 +1757,7 @@ data class SharingStatus(
 class SharingFailureException(
     val reason: String,
     val detailMessage: String? = null,
+    val unchanged: Boolean? = null,
 ) : Exception(detailMessage ?: reason) {
     companion object {
         /** A policy on this phone, not the computer, refused to put content online. */

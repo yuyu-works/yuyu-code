@@ -2197,8 +2197,9 @@ private fun ArtifactGalleryCard(
             }
             when (item.access) {
                 ShareAccess.PUBLIC -> YuyuIconView(icon = YuyuIcon.Globe, size = 12.dp, tint = colors.ink3)
-                ShareAccess.CODE -> YuyuIconView(icon = YuyuIcon.Lock, size = 12.dp, tint = colors.ink3)
-                ShareAccess.PRIVATE, null -> if (item.published?.takenDown == true) {
+                ShareAccess.CODE -> YuyuIconView(icon = YuyuIcon.Key, size = 12.dp, tint = colors.ink3)
+                ShareAccess.PRIVATE -> YuyuIconView(icon = YuyuIcon.Lock, size = 12.dp, tint = colors.ink3)
+                null -> if (item.published?.takenDown == true) {
                     YuyuIconView(
                         icon = YuyuIcon.Alert,
                         size = 12.dp,

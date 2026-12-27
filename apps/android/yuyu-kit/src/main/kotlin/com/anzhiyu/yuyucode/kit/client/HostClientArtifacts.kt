@@ -308,6 +308,7 @@ private fun parseSharingFailure(result: JsonObject?): SharingFailureException =
     SharingFailureException(
         reason = result?.str("failed") ?: "failed",
         detailMessage = result?.str("message"),
+        unchanged = result?.bool("unchanged"),
     )
 
 /** Stops what would put content online before the computer hears of it. Taking it offline stays open. */

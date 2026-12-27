@@ -91,9 +91,11 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -870,6 +872,8 @@ fun YuyuButton(
     }
 }
 
+data class YuyuSegmentIcon(val icon: YuyuIcon, val description: String)
+
 private val SegmentedStretchEasing = CubicBezierEasing(0.25f, 0.9f, 0.3f, 1.0f)
 
 /**
@@ -883,6 +887,9 @@ fun <T> YuyuSegmentedControl(
     selected: T,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
+    icons: Map<T, YuyuSegmentIcon>? = null,
+    spinner: T? = null,
+    enabled: Boolean = true,
 ) {
     val colors = Palette.colors
     val haptics = rememberYuyuHaptics()
@@ -891,7 +898,11 @@ fun <T> YuyuSegmentedControl(
     val animationsEnabled = remember(context) { isSystemAnimationEnabled(context) }
     val count = options.size.coerceAtLeast(1)
     val selectedIndex = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
-    val itemHorizontalPadding = if (options.size >= 5) 4.dp else 8.dp
+    val itemHorizontalPadding = if (icons != null || options.size >= 5) 4.dp else 8.dp
+    val labelSize = if (icons != null) 15.sp else YuyuType.buttonSmall.fontSize
+    val labelHeight = with(density) { (labelSize * 1.3f).toDp() }
+    val trackHeight = if (icons == null) 32.dp else maxOf(44.dp, labelHeight * 2 + 4.dp)
+    val measurer = if (icons != null) rememberTextMeasurer() else null
     val thumbShape = RoundedCornerShape(9.dp)
 
     val latestOptions by rememberUpdatedState(options)
@@ -919,9 +930,37 @@ fun <T> YuyuSegmentedControl(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(32.dp)
-                .pointerInput(count) {
-                    if (count <= 1) return@pointerInput
+                .height(trackHeight)
+                .pointerInput(count, enabled, if (icons == null) null else selected) {
+                    if (!enabled || count <= 1) return@pointerInput
+                    // An icon picker may change a live page. Crossing a cell is never a commit.
+                    if (icons != null) {
+                        var hit = -1
+                        fun track(x: Float, y: Float) {
+                            hit = if (x >= 0f && x < size.width && y >= 0f && y < size.height) {
+                                (x * count / size.width).toInt()
+                            } else -1
+                        }
+                        try {
+                            detectHorizontalDragGestures(
+                                onDragStart = { dragging = true; track(it.x, it.y) },
+                                onHorizontalDrag = { change, _ -> track(change.position.x, change.position.y) },
+                                onDragCancel = { dragging = false; hit = -1 },
+                                onDragEnd = {
+                                    dragging = false
+                                    val next = latestOptions.getOrNull(hit)?.first
+                                    if (next != null && next != latestSelected) {
+                                        haptics.segmentTick()
+                                        latestOnSelect(next)
+                                    }
+                                    hit = -1
+                                },
+                            )
+                        } finally {
+                            dragging = false
+                        }
+                        return@pointerInput
+                    }
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
                             dragging = true
@@ -953,6 +992,19 @@ fun <T> YuyuSegmentedControl(
         ) {
             val trackWidthPx = with(density) { maxWidth.toPx() }
             val segmentWidthPx = if (count > 0) trackWidthPx / count else 0f
+            val labelStyle = YuyuType.buttonSmall.copy(fontSize = labelSize, fontWeight = FontWeight.SemiBold)
+            val cell = maxWidth / count - itemHorizontalPadding * 2
+            val widest = remember(measurer, options, labelStyle, density) {
+                options.maxOfOrNull { measurer?.measure(it.second, style = labelStyle)?.size?.width ?: 0 } ?: 0
+            }
+            val showIcons = icons != null && with(density) { widest.toDp() } + 23.dp <= cell
+            val wordWidth = remember(measurer, options, labelStyle, density) {
+                if (measurer == null) 0 else options.flatMap { it.second.split(' ') }.maxOfOrNull {
+                    val word = if (it.all { c -> c.code > 255 }) it.take(2) else it
+                    measurer.measure(word, style = labelStyle).size.width
+                } ?: 0
+            }
+            val fit = if (wordWidth == 0) 1f else (with(density) { cell.toPx() } / wordWidth).coerceIn(0.5f, 1f)
             val targetLeftPx = segmentWidthPx * selectedIndex
             val targetRightPx = segmentWidthPx * (selectedIndex + 1)
 
@@ -1049,8 +1101,12 @@ fun <T> YuyuSegmentedControl(
                             .semantics {
                                 role = Role.Tab
                                 this.selected = isSelected
+                                icons?.get(value)?.let {
+                                    stateDescription = if (spinner == value) YuyuStrings.t("Loading") else it.description
+                                }
                             }
                             .clickable(
+                                enabled = enabled,
                                 interactionSource = interactionSource,
                                 indication = null,
                             ) {
@@ -1062,15 +1118,38 @@ fun <T> YuyuSegmentedControl(
                             .padding(horizontal = itemHorizontalPadding),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = label,
-                            style = YuyuType.buttonSmall.copy(
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = textColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        val style = labelStyle.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         )
+                        if (icons == null) {
+                            Text(label, style = style, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        } else {
+                            val ink = textColor.copy(alpha = if (enabled || spinner != null) 1f else 0.5f)
+                            val loading = spinner == value
+                            val icon = icons[value]?.icon
+                            val line = with(density) {
+                                val room = if (loading && !showIcons) (trackHeight - 13.dp) / 2 else labelHeight
+                                minOf(labelHeight, room).toSp()
+                            }
+                            val text: @Composable () -> Unit = {
+                                Text(
+                                    label, style = style.copy(fontSize = labelSize * fit, lineHeight = line), color = ink,
+                                    textAlign = TextAlign.Center, maxLines = 2,
+                                )
+                            }
+                            if (showIcons && icon != null) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (loading) DotMatrix(size = 17.dp, color = ink)
+                                    else YuyuIconView(icon = icon, size = 17.dp, tint = ink)
+                                    text()
+                                }
+                            } else {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    if (loading) DotMatrix(size = 13.dp, color = ink)
+                                    text()
+                                }
+                            }
+                        }
                     }
                 }
             }

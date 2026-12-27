@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -50,8 +49,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenuItem
@@ -103,9 +100,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -117,17 +111,14 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.HostManagePage
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -148,11 +139,9 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuDialogTextField
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
-import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
-import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.kit.client.answerConsent
 import com.anzhiyu.yuyucode.kit.client.artifactComments
 import com.anzhiyu.yuyucode.kit.client.artifactFile
@@ -163,25 +152,17 @@ import com.anzhiyu.yuyucode.kit.client.comment
 import com.anzhiyu.yuyucode.kit.client.deleteArtifact
 import com.anzhiyu.yuyucode.kit.client.frameRuntime
 import com.anzhiyu.yuyucode.kit.client.markSent
-import com.anzhiyu.yuyucode.kit.client.newShareCode
 import com.anzhiyu.yuyucode.kit.client.openFrame
 import com.anzhiyu.yuyucode.kit.client.openSharedLink
-import com.anzhiyu.yuyucode.kit.client.publish
 import com.anzhiyu.yuyucode.kit.client.publishes
 import com.anzhiyu.yuyucode.kit.client.readArtifact
 import com.anzhiyu.yuyucode.kit.client.renameArtifact
 import com.anzhiyu.yuyucode.kit.client.reply
 import com.anzhiyu.yuyucode.kit.client.resolve
 import com.anzhiyu.yuyucode.kit.client.restoreArtifactVersion
-import com.anzhiyu.yuyucode.kit.client.refreshSharing
-import com.anzhiyu.yuyucode.kit.client.setShareAccess
-import com.anzhiyu.yuyucode.kit.client.setShareCode
-import com.anzhiyu.yuyucode.kit.client.shareVisitors
-import com.anzhiyu.yuyucode.kit.client.sharingStatus
+import com.anzhiyu.yuyucode.kit.client.ShareSession
 import com.anzhiyu.yuyucode.kit.client.undeleteArtifact
-import com.anzhiyu.yuyucode.kit.client.unpublish
 import com.anzhiyu.yuyucode.kit.client.unwatchArtifact
-import com.anzhiyu.yuyucode.kit.client.updatePublished
 import com.anzhiyu.yuyucode.kit.client.watchArtifact
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
@@ -210,8 +191,6 @@ import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import com.anzhiyu.yuyucode.kit.model.LocalFileLink
 import com.anzhiyu.yuyucode.kit.model.PublishedArtifact
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
-import com.anzhiyu.yuyucode.kit.model.ShareAccess
-import com.anzhiyu.yuyucode.kit.model.ShareAccessCode
 import com.anzhiyu.yuyucode.kit.model.SharingFailureException
 import com.anzhiyu.yuyucode.kit.model.SharingStatus
 import com.anzhiyu.yuyucode.kit.model.SharingTarget
@@ -315,7 +294,9 @@ fun ArtifactViewerScreen(
     var versions by remember { mutableStateOf<List<VersionSummary>>(emptyList()) }
     var threads by remember { mutableStateOf<List<CommentThread>>(emptyList()) }
     var activeSessions by remember { mutableStateOf<List<ArtifactSession>>(emptyList()) }
-    var sharing by remember { mutableStateOf<SharingStatus?>(null) }
+    val shareSession = remember(host, artifactId) { ShareSession(artifactId, host.client) }
+    val shareRevision by shareSession.revision.collectAsState()
+    val sharing = remember(shareSession, shareRevision) { shareSession.status }
     var supportsSharing by remember { mutableStateOf(false) }
 
     var pickedVersion by remember { mutableStateOf<Int?>(null) }
@@ -383,15 +364,17 @@ fun ArtifactViewerScreen(
         }.getOrNull().orEmpty()
     }
 
-    val headVersion = max(summary?.version ?: 0, versions.maxOfOrNull { it.version } ?: 0).takeIf { it > 0 }
-    val shownVersion = when (val p = payload) {
+    fun currentHead() = max(summary?.version ?: 0, versions.maxOfOrNull { it.version } ?: 0).takeIf { it > 0 }
+    fun currentVersion() = when (val p = payload) {
         is ViewerPayload.Page -> p.content.version
         is ViewerPayload.Document -> p.content.version
         is ViewerPayload.Slides -> p.content.version
         is ViewerPayload.Sheet -> p.content.version
         is ViewerPayload.Board -> p.content.version
-        else -> pickedVersion ?: headVersion ?: 1
+        else -> pickedVersion ?: currentHead() ?: 1
     }
+    val headVersion = currentHead()
+    val shownVersion = currentVersion()
     val viewingEarlier = pickedVersion != null && headVersion != null && pickedVersion!! < headVersion
     val titleText = summary?.title?.takeIf { it.isNotBlank() }
         ?: when (val p = payload) {
@@ -568,7 +551,7 @@ fun ArtifactViewerScreen(
             threads = cmts as List<CommentThread>
             supportsSharing = pub as Boolean
             if (supportsSharing) {
-                sharing = runCatching { host.client.sharingStatus() }.getOrNull() ?: sharing
+                shareSession.prefetch()
             }
         }
     }
@@ -601,7 +584,7 @@ fun ArtifactViewerScreen(
                 val statusEl = (raw.payload as? JsonObject)?.get("status")
                 statusEl?.let {
                     runCatching { YuyuJson.decodeFromJsonElement(SharingStatus.serializer(), it) }.getOrNull()
-                }?.let { sharing = it }
+                }?.let(shareSession::receive)
                 return@collect
             }
             val ask = ArtifactConsentAsk.fromEvent(raw.payload)
@@ -1046,7 +1029,16 @@ fun ArtifactViewerScreen(
         headVersion = headVersion,
         threads = threads,
         activeSessions = activeSessions,
-        sharing = sharing,
+        shareSession = shareSession,
+        shareInput = {
+            val ui = host.state.value
+            ShareSession.Input(
+                currentHead(), currentVersion().takeIf { currentHead() != null },
+                YuyuBrand.CLOUD_SHARING && ui.cloudEnabled, ui.onlineEpoch,
+                !isReadOnlyProxy && summary?.deletedAt == null && shareSession.status?.canShare(artifactId) != false,
+                !app.currentInstancePolicy().allowPublicSharing,
+            )
+        },
         currentCanvasPage = currentCanvasPage,
         activeSheet = activeSheet,
         renameDialogOpen = renameDialogOpen,
@@ -1081,7 +1073,7 @@ fun ArtifactViewerScreen(
             activeSheet = null
             onNavigate(AppRoute.Session(SessionRef(host.id, sid)))
         },
-        onSharingUpdated = { sharing = it },
+        onSharingSettings = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Sharing)) },
         onRequestOpenExternal = { url -> pendingExternalLink = url },
         onDismissRename = { renameDialogOpen = false },
         onRenameDraftChange = { renameDraft = it },
@@ -1295,7 +1287,7 @@ private fun ArtifactViewerTopBar(
 
                 if (supportsSharing) {
                     ViewerBarButton(
-                        icon = if (publishedAccess == ShareAccess.PUBLIC) YuyuIcon.Globe else YuyuIcon.Share,
+                        icon = publishedAccess?.shareIcon() ?: YuyuIcon.Share,
                         active = isPublished,
                         contentDescription = YuyuStrings.t("Share"),
                         onClick = onOpenShare,
@@ -1648,7 +1640,8 @@ private fun ArtifactViewerSheetsAndDialogs(
     headVersion: Int?,
     threads: List<CommentThread>,
     activeSessions: List<ArtifactSession>,
-    sharing: SharingStatus?,
+    shareSession: ShareSession,
+    shareInput: () -> ShareSession.Input,
     currentCanvasPage: Pair<CommentAnchor.Page, String>?,
     activeSheet: ViewerSheetKind?,
     renameDialogOpen: Boolean,
@@ -1663,7 +1656,7 @@ private fun ArtifactViewerSheetsAndDialogs(
     onRestoreVersion: (Int) -> Unit,
     onRefreshComments: suspend () -> Unit,
     onOpenSession: (String) -> Unit,
-    onSharingUpdated: (SharingStatus) -> Unit,
+    onSharingSettings: () -> Unit,
     onRequestOpenExternal: (String) -> Unit,
     onDismissRename: () -> Unit,
     onRenameDraftChange: (String) -> Unit,
@@ -1706,20 +1699,17 @@ private fun ArtifactViewerSheetsAndDialogs(
                 onDismiss = onDismissSheet,
             )
         }
-        ViewerSheetKind.SHARE -> if (sharing?.canShare(artifactId) != false) {
-            ShareBottomSheet(
-                app = app,
-                host = host,
-                artifactId = artifactId,
-                title = titleText,
-                shownVersion = shownVersion,
-                headVersion = headVersion,
-                sharing = sharing,
-                onSharingUpdated = onSharingUpdated,
-                onRequestOpenExternal = onRequestOpenExternal,
-                onDismiss = onDismissSheet,
-            )
-        }
+        ViewerSheetKind.SHARE -> ShareSheet(
+            app = app,
+            host = host,
+            session = shareSession,
+            input = shareInput,
+            title = titleText,
+            kind = summary?.kind ?: ArtifactKind.WEB,
+            onSettings = onSharingSettings,
+            onRequestOpenExternal = onRequestOpenExternal,
+            onDismiss = onDismissSheet,
+        )
         ViewerSheetKind.FORWARD,
         null -> Unit
     }
@@ -4642,606 +4632,6 @@ private fun CommentPinBadge(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ShareBottomSheet(
-    app: AppModel,
-    host: HostModel,
-    artifactId: String,
-    title: String,
-    shownVersion: Int,
-    headVersion: Int?,
-    sharing: SharingStatus?,
-    onSharingUpdated: (SharingStatus) -> Unit,
-    onRequestOpenExternal: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = Palette.colors
-    val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
-    val hostUi by host.state.collectAsState()
-    val cloudEnabled = YuyuBrand.CLOUD_SHARING && hostUi.cloudEnabled
-    val mayPublish by app.state.collectSliceAsState { it.instancePolicy.allowPublicSharing }
-
-    LaunchedEffect(host.id, host.isOnline) {
-        if (YuyuBrand.CLOUD_SHARING && host.isOnline) {
-            host.refreshCloudEnabled()
-            // Asks the service again, so the sheet follows it opening, closing or taking a page down.
-            runCatching { host.client.refreshSharing() }.onSuccess(onSharingUpdated)
-        }
-    }
-
-    val closed = sharing?.kettu?.offered == false
-    val page: PublishedArtifact? = sharing?.page(artifactId)
-    val availableTargets = buildList {
-        if (cloudEnabled && sharing?.kettu?.canShare == true) add(SharingTarget.KETTU)
-        if (sharing?.cloudflare != null) add(SharingTarget.CLOUDFLARE)
-    }
-    var chosenTarget by remember(availableTargets) { mutableStateOf(availableTargets.firstOrNull() ?: SharingTarget.KETTU) }
-    var chosenAccess by remember { mutableStateOf(ShareAccess.PRIVATE) }
-    var publishCode by remember(artifactId) { mutableStateOf("") }
-    var editCode by remember(page?.id, page?.code) { mutableStateOf(page?.code.orEmpty()) }
-    var busy by remember { mutableStateOf(false) }
-    var copied by remember { mutableStateOf(false) }
-    var codeCopied by remember { mutableStateOf(false) }
-    var visitors by remember { mutableStateOf<Int?>(null) }
-    var confirmUnpublish by remember { mutableStateOf(false) }
-    var confirmPublic by remember { mutableStateOf(false) }
-
-    LaunchedEffect(page?.id, page?.access, cloudEnabled) {
-        if (YuyuBrand.CLOUD_SHARING && page != null && !page.takenDown && page.access != ShareAccess.PRIVATE &&
-            (page.target != SharingTarget.KETTU || cloudEnabled)
-        ) {
-            visitors = runCatching { host.client.shareVisitors(page.id) }.getOrNull()
-        } else {
-            visitors = null
-        }
-    }
-
-    fun runShare(block: suspend () -> SharingStatus) {
-        busy = true
-        scope.launch {
-            runCatching { block() }
-                .onSuccess { onSharingUpdated(it) }
-                .onFailure { err ->
-                    app.showToast(sharingFailureText(err))
-                }
-            busy = false
-        }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.card,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(text = YuyuStrings.t("Share"), style = YuyuType.navTitle, color = colors.ink)
-            Text(text = title, style = YuyuType.facts, color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
-
-            if (page != null && page.takenDown) {
-                Text(text = YuyuStrings.t("Taken down"), style = YuyuType.section, color = colors.ink3)
-                Text(text = YuyuStrings.t(TAKEN_DOWN_NOTE), style = YuyuType.body, color = colors.ink2)
-                Text(text = page.shortUrl, style = YuyuType.facts, color = colors.ink3)
-                YuyuButton(
-                    text = YuyuStrings.t("Unpublish…"),
-                    style = YuyuButtonStyle.Danger,
-                    enabled = !busy && !page.otherAccount && cloudEnabled && !closed,
-                    onClick = { confirmUnpublish = true },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            } else if (page != null) {
-                val cloudLocked = page.target == SharingTarget.KETTU && (!cloudEnabled || closed)
-                val locked = busy || page.otherAccount || cloudLocked
-                if (cloudLocked && cloudEnabled) {
-                    Text(text = YuyuStrings.t(SHARING_CLOSED_NOTE), style = YuyuType.facts, color = colors.ink3)
-                } else if (cloudLocked) {
-                    Text(
-                        text = YuyuStrings.tf(
-                            "Kettu cloud is off on %@, so pages on Kettu cannot be changed here.",
-                            hostUi.name,
-                        ),
-                        style = YuyuType.facts,
-                        color = colors.ink3,
-                    )
-                }
-                if (page.target == SharingTarget.KETTU) {
-                    Text(text = YuyuStrings.t("Who can open"), style = YuyuType.section, color = colors.ink3)
-                    ShareAccessCards(
-                        selected = page.access,
-                        enabled = !locked,
-                        onSelect = { level ->
-                            if (level == ShareAccess.PUBLIC) {
-                                confirmPublic = true
-                            } else {
-                                runShare { host.client.setShareAccess(artifactId, level) }
-                            }
-                        },
-                    )
-                }
-
-                Text(text = YuyuStrings.t("Published URL"), style = YuyuType.section, color = colors.ink3)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.subtle)
-                        .border(0.5.dp, colors.line, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    YuyuIconView(icon = YuyuIcon.Link, size = 16.dp, tint = colors.ink3)
-                    Text(
-                        text = page.shortUrl,
-                        style = YuyuType.code,
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = if (copied) YuyuStrings.t("Copied") else YuyuStrings.t("Copy"),
-                        style = YuyuType.buttonSmall,
-                        color = if (copied) colors.success else colors.control,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable {
-                                val text = if (page.access == ShareAccess.CODE && !page.code.isNullOrBlank()) {
-                                    "${page.url}\n${YuyuStrings.t("Access code")}: ${page.code}"
-                                } else {
-                                    page.url
-                                }
-                                clipboard.setText(AnnotatedString(text))
-                                copied = true
-                                scope.launch {
-                                    delay(2000L)
-                                    copied = false
-                                }
-                            }
-                            .padding(horizontal = 6.dp, vertical = 3.dp),
-                    )
-                    YuyuIconView(
-                        icon = YuyuIcon.External,
-                        size = 18.dp,
-                        tint = colors.iconInk,
-                        modifier = Modifier
-                            .clickable {
-                                scope.launch {
-                                    val targetUrl = if (!cloudLocked && page.target == SharingTarget.KETTU) {
-                                        runCatching { host.client.openSharedLink(artifactId) }.getOrNull() ?: page.url
-                                    } else {
-                                        page.url
-                                    }
-                                    onRequestOpenExternal(targetUrl)
-                                }
-                            }
-                            .padding(4.dp),
-                    )
-                }
-
-                // Editable custom access code & one-click regenerate
-                if (YuyuBrand.CUSTOM_SHARE_CODES && page.access == ShareAccess.CODE && !page.code.isNullOrBlank()) {
-                    val activeCode = page.code!!
-                    val normalizedEdit = ShareAccessCode.normalize(editCode)
-                    val parsedEdit = ShareAccessCode.parse(editCode)
-                    val editDirty = normalizedEdit != activeCode
-                    val editInvalid = editDirty && parsedEdit == null
-
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(text = YuyuStrings.t("Access code"), style = YuyuType.section, color = colors.ink3)
-                            if (!locked) {
-                                YuyuButton(
-                                    text = YuyuStrings.t("Regenerate"),
-                                    style = YuyuButtonStyle.Ghost,
-                                    compact = true,
-                                    enabled = !busy,
-                                    onClick = { runShare { host.client.newShareCode(artifactId) } },
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(colors.subtle)
-                                .border(
-                                    width = if (editInvalid) 1.dp else 0.5.dp,
-                                    color = if (editInvalid) colors.dangerStrong else colors.line,
-                                    shape = RoundedCornerShape(12.dp),
-                                )
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            YuyuIconView(icon = YuyuIcon.Key, size = 16.dp, tint = colors.ink3)
-                            if (locked) {
-                                Text(
-                                    text = activeCode,
-                                    style = YuyuType.code,
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            } else {
-                                Box(modifier = Modifier.weight(1f)) {
-                                    if (editCode.isEmpty()) {
-                                        Text(
-                                            text = YuyuStrings.t("4–16 letters or numbers"),
-                                            style = YuyuType.facts,
-                                            color = colors.ink3,
-                                        )
-                                    }
-                                    BasicTextField(
-                                        value = editCode,
-                                        onValueChange = { next ->
-                                            if (next.length <= ShareAccessCode.MAX_LENGTH) editCode = next
-                                        },
-                                        singleLine = true,
-                                        enabled = !busy,
-                                        textStyle = YuyuType.code.copy(color = colors.ink),
-                                        cursorBrush = SolidColor(colors.control),
-                                        keyboardOptions = KeyboardOptions(
-                                            capitalization = KeyboardCapitalization.None,
-                                            autoCorrectEnabled = false,
-                                            keyboardType = KeyboardType.Ascii,
-                                            imeAction = ImeAction.Done,
-                                        ),
-                                        keyboardActions = KeyboardActions(
-                                            onDone = {
-                                                if (editDirty && parsedEdit != null && !busy) {
-                                                    runShare { host.client.setShareCode(artifactId, parsedEdit) }
-                                                }
-                                            },
-                                        ),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                            }
-                            if (!locked && editDirty) {
-                                YuyuButton(
-                                    text = YuyuStrings.t("Save"),
-                                    style = YuyuButtonStyle.Subtle,
-                                    compact = true,
-                                    enabled = !busy && parsedEdit != null,
-                                    onClick = {
-                                        val valid = parsedEdit ?: return@YuyuButton
-                                        runShare { host.client.setShareCode(artifactId, valid) }
-                                    },
-                                )
-                            } else {
-                                Text(
-                                    text = if (codeCopied) YuyuStrings.t("Copied") else YuyuStrings.t("Copy"),
-                                    style = YuyuType.buttonSmall,
-                                    color = if (codeCopied) colors.success else colors.control,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable {
-                                            clipboard.setText(AnnotatedString(activeCode))
-                                            codeCopied = true
-                                            scope.launch {
-                                                delay(2000L)
-                                                codeCopied = false
-                                            }
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
-                        if (editInvalid) {
-                            Text(
-                                text = YuyuStrings.t("Use 4–16 letters (A–Z) and numbers (0–9)."),
-                                style = YuyuType.facts,
-                                color = colors.dangerStrong,
-                            )
-                        } else if (!locked) {
-                            Text(
-                                text = YuyuStrings.t("4–16 letters or numbers, case-insensitive."),
-                                style = YuyuType.facts,
-                                color = colors.ink3,
-                            )
-                        }
-                        if (page.codeLocked) {
-                            Text(
-                                text = YuyuStrings.t(
-                                    "Too many wrong codes were entered, so the page takes none for now. A new code lets people in again.",
-                                ),
-                                style = YuyuType.facts,
-                                color = colors.warning,
-                            )
-                        }
-                    }
-                } else if (page.access == ShareAccess.CODE && !page.code.isNullOrBlank()) {
-                    // The service makes the codes, so the sheet shows this one and offers another.
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(text = YuyuStrings.t("Access code"), style = YuyuType.rowTitle, color = colors.ink)
-                        Spacer(Modifier.weight(1f))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.clickable {
-                                clipboard.setText(AnnotatedString(page.code!!))
-                                app.showToast(YuyuStrings.t("Copied"))
-                            },
-                        ) {
-                            page.code!!.forEach { ch ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(width = 26.dp, height = 30.dp)
-                                        .clip(RoundedCornerShape(7.dp))
-                                        .background(colors.subtle),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(text = ch.toString(), style = YuyuType.mono, color = colors.ink)
-                                }
-                            }
-                        }
-                        YuyuButton(
-                            text = YuyuStrings.t("New code"),
-                            style = YuyuButtonStyle.Subtle,
-                            compact = true,
-                            enabled = !locked,
-                            onClick = { runShare { host.client.newShareCode(artifactId) } },
-                        )
-                    }
-                }
-
-                if (YuyuBrand.CLOUD_SHARING && page.access != ShareAccess.PRIVATE) {
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(text = YuyuStrings.t("Viewing now"), style = YuyuType.rowTitle, color = colors.ink, modifier = Modifier.weight(1f))
-                        Text(
-                            text = "${visitors ?: 0} ${YuyuStrings.t("· counted, not named")}",
-                            style = YuyuType.facts,
-                            color = colors.ink2,
-                        )
-                    }
-                }
-
-                if (headVersion != null && page.version < headVersion && (!YuyuBrand.CLOUD_SHARING || sharing?.auto?.enabled != true)) {
-                    YuyuButton(
-                        text = YuyuStrings.tf("Update to version %lld", headVersion),
-                        style = YuyuButtonStyle.Subtle,
-                        enabled = !locked,
-                        onClick = { runShare { host.client.updatePublished(artifactId, headVersion, page.target) } },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                // 云端存储占用条
-                sharing?.kettu?.storage?.takeIf { it.limit > 0 && page.target == SharingTarget.KETTU }?.let { st ->
-                    val ratio = (st.used / st.limit).coerceIn(0.0, 1.0).toFloat()
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(CircleShape)
-                                .background(colors.ringTrack),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(ratio.coerceAtLeast(0.02f))
-                                    .fillMaxHeight()
-                                    .clip(CircleShape)
-                                    .background(colors.limitOk),
-                            )
-                        }
-                        Text(
-                            text = YuyuStrings.tf("%@ of %@ cloud storage used", formatBytesShort(st.used), formatBytesShort(st.limit)),
-                            style = YuyuType.facts,
-                            color = colors.ink3,
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(4.dp))
-                YuyuButton(
-                    text = YuyuStrings.t("Unpublish…"),
-                    style = YuyuButtonStyle.Danger,
-                    enabled = !locked,
-                    onClick = { confirmUnpublish = true },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            } else if (!mayPublish) {
-                Text(
-                    text = YuyuInstanceStrings.t("Your company doesn’t allow publishing pages online."),
-                    style = YuyuType.body,
-                    color = colors.ink3,
-                )
-            } else if (availableTargets.isEmpty()) {
-                Text(
-                    text = YuyuStrings.t("Connect a Cloudflare account in Settings › Sharing."),
-                    style = YuyuType.body,
-                    color = colors.ink3,
-                )
-            } else {
-                val trimmedPublishCode = publishCode.trim()
-                val parsedPublishCode = if (trimmedPublishCode.isEmpty()) null else ShareAccessCode.parse(trimmedPublishCode)
-                val publishCodeInvalid =
-                    chosenTarget == SharingTarget.KETTU &&
-                        chosenAccess == ShareAccess.CODE &&
-                        trimmedPublishCode.isNotEmpty() &&
-                        parsedPublishCode == null
-
-                if (availableTargets.size > 1) {
-                    YuyuSegmentedControl(
-                        options = availableTargets.map {
-                            it to if (it == SharingTarget.CLOUDFLARE) "Cloudflare" else YuyuBrand.shownName(YuyuStrings.isChinese())
-                        },
-                        selected = chosenTarget,
-                        onSelect = { chosenTarget = it },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                if (chosenTarget == SharingTarget.KETTU) {
-                    Text(text = YuyuStrings.t("Who can open"), style = YuyuType.section, color = colors.ink3)
-                    ShareAccessCards(
-                        selected = chosenAccess,
-                        enabled = !busy,
-                        onSelect = { next ->
-                            chosenAccess = next
-                            if (next != ShareAccess.CODE) publishCode = ""
-                        },
-                    )
-                    if (YuyuBrand.CUSTOM_SHARE_CODES && chosenAccess == ShareAccess.CODE) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(text = YuyuStrings.t("Access code"), style = YuyuType.section, color = colors.ink3)
-                                YuyuButton(
-                                    text = YuyuStrings.t("Random"),
-                                    style = YuyuButtonStyle.Ghost,
-                                    compact = true,
-                                    enabled = !busy,
-                                    onClick = { publishCode = ShareAccessCode.random() },
-                                )
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(colors.subtle)
-                                    .border(
-                                        width = if (publishCodeInvalid) 1.dp else 0.5.dp,
-                                        color = if (publishCodeInvalid) colors.dangerStrong else colors.line,
-                                        shape = RoundedCornerShape(12.dp),
-                                    )
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                YuyuIconView(icon = YuyuIcon.Key, size = 16.dp, tint = colors.ink3)
-                                Box(modifier = Modifier.weight(1f)) {
-                                    if (publishCode.isEmpty()) {
-                                        Text(
-                                            text = YuyuStrings.t("Leave blank for random"),
-                                            style = YuyuType.facts,
-                                            color = colors.ink3,
-                                        )
-                                    }
-                                    BasicTextField(
-                                        value = publishCode,
-                                        onValueChange = { next ->
-                                            if (next.length <= ShareAccessCode.MAX_LENGTH) publishCode = next
-                                        },
-                                        singleLine = true,
-                                        enabled = !busy,
-                                        textStyle = YuyuType.code.copy(color = colors.ink),
-                                        cursorBrush = SolidColor(colors.control),
-                                        keyboardOptions = KeyboardOptions(
-                                            capitalization = KeyboardCapitalization.None,
-                                            autoCorrectEnabled = false,
-                                            keyboardType = KeyboardType.Ascii,
-                                            imeAction = ImeAction.Done,
-                                        ),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                            }
-                            Text(
-                                text = when {
-                                    publishCodeInvalid -> YuyuStrings.t("Use 4–16 letters (A–Z) and numbers (0–9).")
-                                    trimmedPublishCode.isEmpty() ->
-                                        YuyuStrings.t("Leave blank for a random 4-character code, or enter 4–16 letters or numbers.")
-                                    else -> YuyuStrings.t("4–16 letters or numbers, case-insensitive.")
-                                },
-                                style = YuyuType.facts,
-                                color = if (publishCodeInvalid) colors.dangerStrong else colors.ink3,
-                            )
-                        }
-                    }
-                } else {
-                    Text(
-                        text = YuyuStrings.t("Pages on Cloudflare are public: anyone with the link can open them."),
-                        style = YuyuType.facts,
-                        color = colors.ink3,
-                    )
-                }
-                YuyuButton(
-                    text = if (busy) YuyuStrings.t("Publishing…") else YuyuStrings.t("Publish"),
-                    enabled = !busy && !publishCodeInvalid,
-                    onClick = {
-                        if (publishCodeInvalid) return@YuyuButton
-                        runShare {
-                            host.client.publish(
-                                id = artifactId,
-                                version = headVersion ?: shownVersion,
-                                access = chosenAccess,
-                                target = chosenTarget,
-                                code = if (chosenTarget == SharingTarget.KETTU && chosenAccess == ShareAccess.CODE) {
-                                    parsedPublishCode
-                                } else {
-                                    null
-                                },
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-    }
-
-    if (confirmPublic) {
-        MakePublicDialog(
-            onConfirm = {
-                confirmPublic = false
-                runShare { host.client.setShareAccess(artifactId, ShareAccess.PUBLIC) }
-            },
-            onDismiss = { confirmPublic = false },
-        )
-    }
-
-    if (confirmUnpublish && page != null) {
-        AlertDialog(
-            onDismissRequest = { confirmUnpublish = false },
-            containerColor = colors.card,
-            title = { Text(YuyuStrings.tf("Unpublish “%@”?", title), style = YuyuType.navTitle, color = colors.ink) },
-            text = {
-                Text(
-                    text = YuyuStrings.t("Its link stops working for everyone who has it. The artifact stays here."),
-                    style = YuyuType.body,
-                    color = colors.ink2,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmUnpublish = false
-                        runShare { host.client.unpublish(artifactId, page.target) }
-                    },
-                ) {
-                    Text(YuyuStrings.t("Unpublish"), color = colors.dangerStrong)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmUnpublish = false }) {
-                    Text(YuyuStrings.t("Cancel"), color = colors.ink2)
-                }
-            },
-        )
-    }
-}
-
 /** Asks before a page already online opens to everyone with its link. */
 @Composable
 fun MakePublicDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
@@ -5312,46 +4702,6 @@ fun sharingFailureText(error: Throwable): String {
 const val TAKEN_DOWN_NOTE =
     "This page was taken down for breaking the rules, so nobody can open it. If this is a mistake, write to yu@anzhiyu.com before you unpublish it, which deletes the page."
 const val SHARING_CLOSED_NOTE = "Page sharing is closed for now, so this page cannot be opened or changed."
-
-@Composable
-private fun ShareAccessCards(
-    selected: ShareAccess,
-    enabled: Boolean,
-    onSelect: (ShareAccess) -> Unit,
-) {
-    val colors = Palette.colors
-    val choices = listOf(
-        Triple(ShareAccess.PRIVATE, YuyuIcon.Lock, YuyuStrings.t("Private") to YuyuStrings.t("Only you can open it, signed in to your Kettu account.")),
-        Triple(ShareAccess.CODE, YuyuIcon.Key, YuyuStrings.t("Access code") to YuyuStrings.t("Anyone with the link and its access code can open it.")),
-        Triple(ShareAccess.PUBLIC, YuyuIcon.Globe, YuyuStrings.t("Public") to YuyuStrings.t("Anyone with the link can open it.")),
-    )
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        choices.forEach { (level, icon, texts) ->
-            val on = level == selected
-            val shape = RoundedCornerShape(13.dp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(shape)
-                    .background(if (on) colors.controlTint else colors.subtle.copy(alpha = 0.6f))
-                    .border(if (on) 1.5.dp else 0.5.dp, if (on) colors.control else colors.line, shape)
-                    .clickable(enabled = enabled && !on) { onSelect(level) }
-                    .padding(horizontal = 12.dp, vertical = 11.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.Top,
-            ) {
-                YuyuIconView(icon = icon, size = 19.dp, tint = if (on) colors.control else colors.iconInk)
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(text = texts.first, style = YuyuType.rowTitle.copy(fontSize = 15.sp), color = colors.ink)
-                    Text(text = texts.second, style = YuyuType.facts, color = colors.ink3)
-                }
-                if (on) {
-                    YuyuIconView(icon = YuyuIcon.Check, size = 18.dp, tint = colors.control)
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun ViewerBarButton(
