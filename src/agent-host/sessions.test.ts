@@ -57288,6 +57288,10 @@ describe('role start options', () => {
     ['preferred instance', { ...both, agent: 'codex' }, suggested, defaults],
     ['second instance', { ...both, agent: 'codex' }, suggested, suggested],
     ['prepared only value', both, suggested, defaults],
+    ['model only', { model: 'b' }, suggested, defaults],
+    ['switch role', { model: 'c' }, values('c', 'low'), defaults],
+    ['reload role', { model: 'a', effort: 'low' }, defaults, defaults],
+    ['removed role with request id', null, values('a', 'medium'), values('a', 'medium')],
     ['target only effort', both, values('b', 'medium'), values('a', 'medium')],
     ['empty cache', both, suggested, {}],
     ['provider', { effort: 'high' }, suggested, defaults],
@@ -57309,7 +57313,7 @@ describe('role start options', () => {
         type: 'select',
         value: depth,
         choices: [
-          { value: 'low', name: 'Low' },
+          ...(scenario === 'model only' && engine === 'b' ? [] : [{ value: 'low', name: 'Low' }]),
           ...(scenario === 'target only effort' && engine === 'a'
             ? []
             : [{ value: 'medium', name: 'Medium' }]),
@@ -57350,6 +57354,7 @@ describe('role start options', () => {
         },
         setConfigOption: async (id: string, key: string, value: string | boolean) => {
           const next = { ...states.get(id)!, [key]: value }
+          if (scenario === 'model only' && key === 'engine' && value === 'b') next.depth = 'high'
           states.set(id, next)
           return config(next)
         },
@@ -57393,26 +57398,41 @@ describe('role start options', () => {
     )
     await sessions.load()
     const borrow = scenario === 'prepared only value'
+    const identified = scenario === 'removed role with request id'
     const prepared =
-      scenario === 'prepared' || borrow || scenario === 'target only effort' || provider
+      scenario === 'prepared' ||
+      identified ||
+      borrow ||
+      scenario === 'target only effort' ||
+      provider ||
+      scenario === 'model only' ||
+      scenario === 'switch role' ||
+      scenario === 'reload role'
         ? await sessions.prepare({ ...base, ...(borrow && { options: { extra: true } }) }, 'win')
         : null
     if (prepared && scenario === 'target only effort') {
       await expect(sessions.setConfigOption(prepared.id, 'depth', 'medium')).rejects.toThrow()
     }
+    // An unpicked level on a role model is left to the live agent.
+    const submitted = scenario === 'model only' ? { engine: 'b' } : picks
     const first = await sessions.create(
       {
         ...base,
         ...(prepared && { preparedId: prepared.id }),
+        ...(identified && { requestId: 'manual-after-role' }),
         ...(suggests && { role: 'writer' }),
         ...(provider && { provider }),
-        options: provider ? { ...picks, engine: 'c' } : picks,
+        options: provider ? { ...picks, engine: 'c' } : submitted,
       },
       'win',
     )
     const actual = async (id: string) =>
       Object.fromEntries((await sessions.snapshot(id)).session.config.map((o) => [o.id, o.value]))
     expect(await actual(first.id)).toMatchObject(picks)
+    if (identified) {
+      expect(first.id).not.toBe(prepared?.id)
+      expect(await actual(prepared!.id)).toMatchObject(defaults)
+    }
     if (borrow) expect(await actual(first.id)).toMatchObject({ extra: true })
     if (provider) expect(first.provider).toMatchObject(provider)
     expect(options.rememberedOf(agentId)).toEqual(expected)
