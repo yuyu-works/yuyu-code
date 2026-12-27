@@ -110,8 +110,9 @@ export function routineHistoryForDisplay(fresh: RoutineRunPage, previous: Displa
     const boundary = previous.runs.findIndex(run => run.id === oldest.id);
     if (boundary >= 0) {
       const seen = new Set<string>(fresh.runs.map(run => run.id));
-      const tail = previous.runs.slice(boundary + 1).filter(run => !seen.has(run.id) && !isRunActive(run.status));
-      if (tail.length) {
+      const tail = previous.runs.slice(boundary + 1).filter(run => !seen.has(run.id));
+      // A run may have ended offline. Reusing the old cursor would skip its result.
+      if (tail.length && !tail.some(run => isRunActive(run.status))) {
         return { runs: fresh.runs.concat(tail), older: previous.older, reachedEnd: previous.reachedEnd };
       }
     }

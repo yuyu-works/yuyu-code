@@ -95,3 +95,41 @@ test('the oldest run connects only the rows after it, including on the second un
     assert.deepEqual(routineHistoryForDisplay(second, cached), { ...cached, runs: [...second.runs, last] });
   }
 });
+
+test('a run ending offline keeps the next page reachable even with an older cached result', async () => {
+  const first = { runs: Array.from({ length: 50 }, (_, i) => run('skipped', 51 - i)), older: 2 };
+  const last = run('succeeded', 0);
+  const cached = { runs: [run('skipped', 2), run('running', 1), last], reachedEnd: true };
+  const finished = run('succeeded', 1);
+  const shown = [];
+  await readRoutineHistory('r', 2, async before => {
+    if (before === undefined) return first;
+    assert.equal(before, 2);
+    assert.equal(shown[0].older, before);
+    return { runs: [finished, last] };
+  }, () => true, page => shown.push(routineHistoryForDisplay(page, cached)));
+  assert.deepEqual(shown[0], { ...first, reachedEnd: false });
+  assert.deepEqual(shown[1], { runs: [...first.runs, finished, last], older: undefined, reachedEnd: true });
+});
+
+test('a lone active run can rejoin the history once an event replaces it with its result', () => {
+  const boundary = run('skipped', 2);
+  const fresh = { runs: [run('skipped', 3), boundary], older: 2 };
+  const cached = { runs: [boundary, run('running', 1)], reachedEnd: true };
+  assert.deepEqual(routineHistoryForDisplay(fresh, cached), { ...fresh, reachedEnd: false });
+  const finished = run('succeeded', 1);
+  cached.runs[1] = finished;
+  assert.deepEqual(routineHistoryForDisplay(fresh, cached),
+    { runs: [...fresh.runs, finished], older: undefined, reachedEnd: true });
+});
+
+test('only active runs missing from the fresh page block the cached tail', () => {
+  const boundary = run('skipped', 3);
+  const fresh = { runs: [run('succeeded', 4), boundary], older: 3 };
+  const last = run('failed', 1);
+  const cached = { runs: [boundary, run('running', 4), run('skipped', 2), last], older: 1, reachedEnd: false };
+  assert.deepEqual(routineHistoryForDisplay(fresh, cached),
+    { ...cached, runs: [...fresh.runs, run('skipped', 2), last] });
+  cached.runs[3] = run('waiting', 1);
+  assert.deepEqual(routineHistoryForDisplay(fresh, cached), { ...fresh, reachedEnd: false });
+});
