@@ -27,3 +27,14 @@ test('full access stays a draft until confirmed and disappears without host supp
   assert.deepEqual(writes, ['full']);
   assert.equal(initial.botFullAccess, undefined);
 });
+
+test('an unknown access level cannot silently turn into the fallback permission', () => {
+  const writes = [];
+  const initial = { scope: { level: 'read', web: false }, unknownScope: true };
+  const sheet = open(YuyuRoutineLevelSheet, { palette: {}, initial, onSave: value => writes.push(value) });
+  sheet.save();
+  assert.deepEqual(writes, []);
+  controls(sheet).find(c => c.label.startsWith('Read only')).press();
+  sheet.save();
+  assert.deepEqual(writes, ['read']);
+});

@@ -10,7 +10,7 @@ import type { AppLanguage } from '../../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../../theme/Typography';
 import { RoutineCardSize, routineCardWords } from './YuyuRoutineCards';
 import { routineLargeText } from './YuyuRoutineCardParts';
-import { routineClock, routineDate } from './YuyuRoutineCardsModel';
+import { routineDate, routineWallClock } from './YuyuRoutineCardsModel';
 
 export function zoneOffset(zone: string): ZoneOffset {
   if (!zone) return (at: number): number => -new Date(at).getTimezoneOffset() * 60000;
@@ -19,12 +19,12 @@ export function zoneOffset(zone: string): ZoneOffset {
 }
 
 function clockText(time: string, lang: AppLanguage, hour24: boolean): string {
-  return routineClock(new Date(2026, 0, 1, Number(time.slice(0, 2)), Number(time.slice(3))).getTime(), lang, hour24);
+  return routineWallClock(Number(time.slice(0, 2)), Number(time.slice(3)), lang, hour24);
 }
 
 export function zoneClock(wall: number, lang: AppLanguage, hour24: boolean): string {
   const date = new Date(wall);
-  return clockText(pad2(date.getUTCHours()) + ':' + pad2(date.getUTCMinutes()), lang, hour24);
+  return routineWallClock(date.getUTCHours(), date.getUTCMinutes(), lang, hour24);
 }
 
 export function zoneDay(wall: number, today: number, lang: AppLanguage, showToday: boolean): string {

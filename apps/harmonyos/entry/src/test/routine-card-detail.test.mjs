@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { openApp } from './app-store.mjs';
+import { DEMO_MAC_HOST_ID, DEMO_LINUX_HOST_ID, DemoHostResponder } from '../main/ets/state/DemoHostResponder.ts';
+import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { all, controls, load, open, textOn, mountedComponent } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as zone from '../../../yuyu_kit/src/main/ets/model/RoutineZone.ts';
@@ -14,6 +16,7 @@ import * as words from '../main/ets/yuyu/YuyuRoutineText.ts';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const scope = {
+  DEMO_MAC_HOST_ID, DEMO_LINUX_HOST_ID,
   ...kit, ...need, ...needText, securityLock: { lockCount: 0 }, ...zone, ...protocol, ...model, ...cards, ...results, ...words,
   ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
   i18n: { System: { is24HourClock: () => true }, getTimeZone: () => ({ getOffset: () => 0 }) },
@@ -374,4 +377,116 @@ test('an earlier failure can be repaired without rewriting the prompt, whitespac
   controls(page).find(c => c.label.includes('to fix it')).press();
   assert.ok(draft.includes('  $1  {why}\n  keep'));
   assert.ok(draft.endsWith(error.message + '\n' + error.detail));
+});
+
+test('rename follows a remote update until typing, then protects the draft across a conflict', async t => {
+  const { page, edit, refresh, writes, mount } = await detail(t);
+  edit('name');
+  await refresh({ name: 'Remote' });
+  page.routineListChanged();
+  assert.equal(page.name, 'Remote');
+  all(page, 'TextInput')[0].onChange[0]('In progress');
+  await refresh({ name: 'Another edit' });
+  page.routineListChanged();
+  await page.saveName();
+  assert.deepEqual(writes, []);
+  assert.ok(page.errorText);
+  page.aboutToDisappear();
+  const again = mount();
+  again.edit('name', again.grantRevision);
+  assert.equal(again.name, 'In progress');
+  again.discardName();
+  again.edit('name', again.grantRevision);
+  assert.equal(again.name, 'Another edit');
+});
+
+test('both named switches have a 48vp target and ignore changes offline', async t => {
+  const { page, store, writes } = await detail(t);
+  page.settings = true;
+  const switches = all(page, 'Toggle');
+  assert.deepEqual(switches.map(toggle => toggle.accessibilityText[0]), ['Daily', 'Web access']);
+  assert.ok(all(page, 'Row').filter(row => row.height?.[0] >= 48 && row.width?.[0] >= 48).length >= 2);
+  store.isHostConnected = () => false;
+  for (const toggle of all(page, 'Toggle')) {
+    assert.equal(toggle.enabled[0], false);
+    toggle.onChange[0](toggle.accessibilityText[0] === 'Web access');
+  }
+  await tick();
+  assert.deepEqual(writes, []);
+});
+
+test('a compound command, an empty failure or a retained request cannot use a quick answer', async t => {
+  const { page, pending, store, sent } = await waiting(t);
+  const old = controls(page).find(c => c.label.includes('Allow once'));
+  pending.requests = [ask('git status && git diff')];
+  assert.doesNotMatch(textOn(page), /Allow once|Deny/);
+  pending.requests = [ask('git status')];
+  pending.failure = '';
+  assert.doesNotMatch(textOn(page), /Allow once|Deny/);
+  delete pending.failure;
+  store.refreshPendingAsks = () => {};
+  mountedComponent(page, scope.YuyuRoutineResults).refresh();
+  assert.doesNotMatch(textOn(page), /Allow once|Deny/);
+  old.press();
+  await tick();
+  assert.deepEqual(sent, []);
+});
+
+test('a waiting suggestion outside the visible request entries also blocks a retained answer', async t => {
+  const { page, store, sent } = await waiting(t);
+  const old = controls(page).find(c => c.label.includes('Allow once'));
+  store.workflowSuggestionsFor = sid => sid === 'h1/s' ? [{ purpose: 'create', answer: { kind: 'waiting' } }] : [];
+  assert.match(textOn(page), /Review/);
+  assert.doesNotMatch(textOn(page), /Allow once|Deny/);
+  old.press();
+  await tick();
+  assert.deepEqual(sent, []);
+});
+
+test('a separate live routine session can veto a quick answer after its request count changes', async t => {
+  const { page, store, sent } = await waiting(t);
+  const old = controls(page).find(c => c.label.includes('Allow once'));
+  store.routineSessions.set('h1/s', {
+    id: 'h1/s', routine: { routineId: 'daily', runId: 'run' }, pendingRequestCount: 2,
+  });
+  assert.doesNotMatch(textOn(page), /Allow once|Deny/);
+  old.press();
+  await tick();
+  assert.deepEqual(sent, []);
+});
+
+test('a host returning unchanged settings is not a successful project, agent or model save', async t => {
+  for (const key of ['project', 'agent', 'model']) {
+    const { page, edit } = await detail(t, {
+      row: { botId: undefined },
+      save: () => ({ projectPath: undefined, agentId: 'codex', options: [] }),
+    });
+    edit(key);
+    await page.chooseWhere({ hostId: 'h1', projectPath: key === 'project' ? '/new' : null,
+      agentId: key === 'agent' ? 'other' : 'codex', options: key === 'model' ? [{ id: 'model', value: 'large' }] : [] });
+    assert.equal(page.editor, key);
+    assert.ok(page.errorText);
+  }
+});
+
+test('the debug demo routine displays both summaries through the real host protocol', async t => {
+  const host = new DemoHostResponder(DEMO_MAC_HOST_ID);
+  const wire = new LiveSessions(DEMO_MAC_HOST_ID, 'Mac');
+  const reply = request => wire.receive(host.handle(JSON.stringify(request)));
+  const rt = reply(wire.listRoutines()).fullRoutines.find(r => r.id === 'rt-daily-pr');
+  assert.equal(rt.name, 'Morning PR & CI Digest');
+  const { store } = openApp();
+  store.routines = [rt];
+  store.isHostConnected = () => true;
+  store.requestHost = async (id, method, params) => {
+    assert.equal(id, DEMO_MAC_HOST_ID);
+    return reply(wire.request(method, params)).result;
+  };
+  const page = open(scope.YuyuRoutineResults, { store, rt, lang: 'zh-CN', palette: scope.LIGHT_PALETTE, now: Date.now() });
+  t.after(() => page.aboutToDisappear());
+  await tick();
+  assert.equal(page.error, '');
+  assert.equal(page.plan.succeeded, 2);
+  assert.match(textOn(page), /Reviewed 6 PRs/);
+  assert.match(textOn(page), /Reviewed 4 PRs/);
 });

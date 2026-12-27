@@ -1,4 +1,4 @@
-import { isDestructivePermission, permissionTarget, isRunActive, isRunFailed, yuyuActivityTitle } from '@yuyu/kit';
+import { isDestructivePermission, permissionTarget, isRunActive, isRunFailed, isWorkflowSuggestionWaiting, yuyuActivityTitle } from '@yuyu/kit';
 import type { ArtifactSummary, Routine, RoutineRun, RoutineRunPage } from '@yuyu/kit';
 import { readRoutineHistory, resultPreview, routineResults } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineResults';
 import type { RoutineResultPlan, RoutineResultRow } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineResults';
@@ -11,6 +11,7 @@ import { needWords } from './YuyuNeedText';
 import { routineRevision } from './YuyuRoutineActions';
 import { TurnDots } from '../../components/TurnDots';
 import { YuyuIcon } from '../../components/YuyuIcon';
+import { DEMO_LINUX_HOST_ID, DEMO_MAC_HOST_ID } from '../../state/DemoHostResponder';
 import type { AppStore } from '../../state/AppStore';
 import { buildRoutineRunsParams, parseRoutineRunPage } from '../../state/RoutineProtocol';
 import type { ThemePalette } from '../../theme/Palette';
@@ -22,6 +23,10 @@ import { routinePausedRunText } from '../YuyuRoutineText';
 import { RoutineCardSize, routineCardWords } from './YuyuRoutineCards';
 import { RoutineCardButtons, routineLargeText } from './YuyuRoutineCardParts';
 import { routineClock, routineDate, routineElapsed, routineQuickTarget, routineUnread } from './YuyuRoutineCardsModel';
+
+interface DemoRunSummary {
+  summary?: string;
+}
 
 interface RunAsk {
   items: NeedItem[];
@@ -101,7 +106,7 @@ export struct YuyuRoutineResults {
 
   aboutToAppear(): void {
     this.history = this.store.routineRunsFor(this.rt.hostId, this.rt.id).slice();
-    if (!this.history.length && this.rt.lastRun) this.history.push(this.rt.lastRun);
+    if (!this.history.length && this.rt.lastRun && !this.online()) this.history.push(this.rt.lastRun);
     this.refresh();
   }
 
@@ -138,6 +143,16 @@ export struct YuyuRoutineResults {
     const page = parseRoutineRunPage(raw);
     if (!Array.isArray((raw as RoutineRunPage)?.runs) || page.runs.length !== (raw as RoutineRunPage).runs.length ||
       page.runs.some(run => run.routineId !== this.rt.id)) throw new Error(resultWords(this.lang).incomplete);
+    // The offline demo still sends completed/summary instead of succeeded/output.
+    if (this.rt.hostId === DEMO_MAC_HOST_ID || this.rt.hostId === DEMO_LINUX_HOST_ID) {
+      for (let i = 0; i < page.runs.length; i++) {
+        const demo = (raw as RoutineRunPage).runs[i] as DemoRunSummary;
+        if (page.runs[i].status === 'completed' && typeof demo.summary === 'string') {
+          page.runs[i].status = 'succeeded';
+          page.runs[i].output = demo.summary;
+        }
+      }
+    }
     return page;
   }
 
@@ -218,12 +233,15 @@ export struct YuyuRoutineResults {
     const run = row.run;
     const c = routineCopy(this.lang);
     if (run.status === 'running') {
-      return yuyuActivityTitle(this.store.findSession(runSession(this.rt.hostId, run))?.activity,
+      return yuyuActivityTitle(this.store.findRoutineSession(runSession(this.rt.hostId, run))?.activity,
         this.lang === 'zh-CN') || c.runStatusRunning;
     }
     if (isRunFailed(run.status)) return resultPreview(run.error?.message || run.output ||
       (run.status === 'timed_out' ? c.runTimedOutReason : c.runStatusFailed), this.expanded(row));
-    if (run.status === 'succeeded') return resultPreview(run.output || routineCardWords(this.lang).noOutput, this.expanded(row));
+    if (run.status === 'succeeded') {
+      const output = resultPreview(run.output ?? '', this.expanded(row));
+      return output.trim() ? output : routineCardWords(this.lang).noOutput;
+    }
     const label = routineRunStatusLabel(run.status, this.lang);
     return label === run.status ? resultWords(this.lang).unknown : label;
   }
@@ -267,8 +285,12 @@ export struct YuyuRoutineResults {
     if (!request) return view;
     view.items = items;
     view.since = items[0].askedAt ?? pending.askedAt ?? run.startedAt;
-    const permission = request.entry?.permission;
-    const session = this.store.findSession(sid);
+    view.dangerous = items.some((item: NeedItem): boolean => {
+      const permission = (item.request?.asks ?? item.request)?.entry?.permission;
+      return !!permission && isDestructivePermission(permission);
+    });
+    const permission = (request.asks ?? request).entry?.permission;
+    const session = this.store.findRoutineSession(sid);
     const count = Math.max(items.length, pending.requests.length, session?.pendingRequestCount ?? 0);
     if (count > 1) {
       view.heading = words.several.replace('{n}', String(count));
@@ -276,7 +298,6 @@ export struct YuyuRoutineResults {
       const headline = openRequestHeadline(request, items[0].folder, items[0].hostName, this.lang);
       view.heading = request.kind === 'questions' ? words.asks.replace('{question}', headline) : headline || view.heading;
       if (permission) {
-        view.dangerous = isDestructivePermission(permission);
         const target = permissionTarget(permission);
         if (!target.missing && (target.kind === 'command' || target.kind === 'url')) {
           view.target = target.text;
@@ -287,12 +308,15 @@ export struct YuyuRoutineResults {
       }
     }
     const online = (id: string): () => boolean => (): boolean => this.store.isHostConnected(id);
-    view.quick = !!routineQuickTarget(items, pending) && count === 1 &&
+    const quickTarget = routineQuickTarget(items, pending);
+    if (quickTarget) view.target = quickTarget;
+    view.quick = !!quickTarget && count === 1 &&
+      !this.store.workflowSuggestionsFor(sid).some(isWorkflowSuggestionWaiting) &&
       (!session?.routine || (session.routine.routineId === active.id && session.routine.runId === run.id)) &&
       choosePermissions(this.store, items, true, this.lang, online).length === 1 &&
       choosePermissions(this.store, items, false, this.lang, online).length === 1;
     view.stamp = JSON.stringify([routineRevision(active), this.store.hostConnectionGeneration(host), run.id, sid,
-      pending.readKey, items.map(batchIdentity), view.quick, view.heading, view.target, view.why, view.dangerous]);
+      pending.readKey, pending.resolutionScope, items.map(batchIdentity), view.quick, view.heading, view.target, view.why, view.dangerous]);
     return view;
   }
 
@@ -388,6 +412,8 @@ export struct YuyuRoutineResults {
       if (run.sessionId) {
         Button(resultWords(this.lang).open).fontSize(this.font(15)).fontWeight(600).fontColor(this.palette.ink)
           .backgroundColor(this.palette.subtle).constraintSize({ minHeight: 44 }).flexGrow(1)
+          .margin({ right: routineLargeText(this.store.textSizeIndex) ? 0 : 10,
+            bottom: routineLargeText(this.store.textSizeIndex) ? 10 : 0 })
           .enabled(this.online()).onClick((): void => this.openRun(run));
       }
       Button(resultWords(this.lang).stop).fontSize(this.font(15)).fontWeight(600).fontColor(this.palette.danger)
@@ -469,8 +495,10 @@ export struct YuyuRoutineResults {
       if (this.loading) {
         TurnDots({ color: this.palette.control, dotGridSize: 16, reduceMotion: this.store.reduceMotion });
       } else if (this.older !== undefined) {
-        Text(resultWords(this.lang).older + ' ﹀').fontSize(this.font(15)).fontColor(this.palette.ink2)
-          .constraintSize({ minHeight: 48 }).width('100%').textAlign(TextAlign.Center)
+        Row({ space: 6 }) {
+          Text(resultWords(this.lang).older).fontSize(this.font(15)).fontColor(this.palette.ink2);
+          YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.ink2 });
+        }.constraintSize({ minHeight: 48 }).width('100%').justifyContent(FlexAlign.Center)
           .enabled(this.online()).onClick((): void => { void this.read(this.older); });
       } else if (!this.plan.rows.length && !this.error) {
         Text(this.firstRun || routineCopy(this.lang).runsEmptyHint).fontSize(this.font(15))

@@ -81,6 +81,7 @@ export struct YuyuRoutineCardPage {
   @State private showTime: boolean = false;
   @State private showLevel: boolean = false;
   @State private sheetTarget: Routine | undefined = undefined;
+  @State private sheetZone: string = '';
   @State private sheetRevision: number = 0;
   @State private repair: Routine | undefined = undefined;
   private promptBase: Routine | undefined = undefined;
@@ -182,7 +183,10 @@ export struct YuyuRoutineCardPage {
         this.captured = true;
         this.fresh = routineUnread(rt);
       }
-      if (this.editor === 'name' && this.draft.name === undefined) this.name = rt.name;
+      if (this.editor === 'name' && this.draft.name === undefined) {
+        this.name = rt.name;
+        this.sheetTarget = rt;
+      }
     }
     if (this.promptEdited) {
       if (!this.promptSave && rt && rt.prompt !== this.promptBase?.prompt) {
@@ -205,6 +209,7 @@ export struct YuyuRoutineCardPage {
       await this.store.refreshRoutines(this.hostId);
       this.syncPrompt();
       this.errorText = this.store.routinesErrorByHost[this.hostId] ?? '';
+      if (!this.errorText && this.routine()) this.hostZone = this.routine()!.hostTimeZone ?? '';
       this.historyRevision++;
     } finally {
       this.refreshing = false;
@@ -310,19 +315,26 @@ export struct YuyuRoutineCardPage {
         const fullCopy = yuyuRoutineText(this.lang);
         const current = (): boolean => ready() && this.editingPrompt === target.prompt &&
           canGrantRoutineAccess(target, this.routine(), this.store.hostWelcomeFeatures(this.hostId));
+        let cancelled = false;
         const outcome: RoutineFullAccessGrantOutcome = await executeRoutineFullAccessGrant(target, {
           isReady: ready,
           currentRoutine: (): Routine | undefined => this.routine(),
           features: (): string[] => this.store.hostWelcomeFeatures(this.hostId),
-          verify: async (): Promise<boolean> => await securityLock.confirmRoutineFullAccess(fullCopy.allowFullAccess),
+          verify: async (): Promise<boolean> => {
+            const confirmed = await securityLock.confirmRoutineFullAccess(fullCopy.allowFullAccess);
+            cancelled = !confirmed;
+            return confirmed;
+          },
           fetchFresh: (): Promise<Routine | undefined> => this.store.fetchFreshRoutine(target.hostId, target.id, ready),
           submit: async (patch: RoutineUpdatePatch): Promise<void> => {
             this.errorText = '';
-            await this.store.updateRoutine(target.hostId, target.id, patch, current);
+            const saved = await this.store.updateRoutine(target.hostId, target.id, patch, current);
+            if (saved.hostId !== target.hostId || saved.id !== target.id || !hasRoutineFullAccess(saved) ||
+              !matchesRoutineScopeTarget(saved, this.routine())) this.reviewChanges();
           },
         });
         if (outcome === 'target_changed') this.reviewChanges();
-        if (outcome === 'aborted') this.fail(fullCopy.routineChangedReconfirm);
+        if (outcome === 'aborted' && !cancelled && this.unsubEvents !== null) this.fail(fullCopy.routineChangedReconfirm);
         return;
       }
       const fresh = scopeCurrent() ? await this.store.fetchFreshRoutine(target.hostId, target.id, scopeCurrent) : undefined;
@@ -466,7 +478,7 @@ export struct YuyuRoutineCardPage {
       }
       const fresh = await this.store.fetchFreshRoutine(target.hostId, target.id, current);
       if (!current() || !matchesRoutineScopeTarget(target, fresh) || !fresh || fresh.name !== target.name ||
-        (patch.schedule && (fresh.hostTimeZone ?? '') !== this.hostZone)) {
+        (patch.schedule && (fresh.hostTimeZone ?? '') !== this.sheetZone)) {
         this.reviewChanges();
         return false;
       }
@@ -474,6 +486,10 @@ export struct YuyuRoutineCardPage {
       if (saved.id !== target.id || saved.hostId !== target.hostId ||
         generation !== this.store.hostConnectionGeneration(target.hostId) || saved.updatedAt !== this.routine()?.updatedAt ||
         (patch.name !== undefined && saved.name !== patch.name) ||
+        (patch.agentId !== undefined && saved.agentId !== patch.agentId) ||
+        (patch.projectPathSet && (saved.projectPath ?? null) !== patch.projectPath) ||
+        (patch.options && (patch.options.length !== saved.options.length ||
+          patch.options.some(wanted => !saved.options.some(got => got.id === wanted.id && got.value === wanted.value)))) ||
         (patch.schedule && (!schedulesEqual(saved.trigger.schedule, patch.schedule) ||
           (routineZone(patch.schedule) && routineZone(patch.schedule) !== routineZone(saved.trigger.schedule)))) ||
         (patch.timeLimitMinutes !== undefined && saved.timeLimitMinutes !== patch.timeLimitMinutes)) {
@@ -494,7 +510,7 @@ export struct YuyuRoutineCardPage {
   private async applyTime(schedule: RoutineSchedule): Promise<void> {
     const target = this.sheetTarget;
     if (!this.showTime || !target || this.writing) return;
-    const result = previewSchedule(schedule, Date.now(), zoneOffset(routineZone(schedule, this.hostZone)));
+    const result = previewSchedule(schedule, Date.now(), zoneOffset(routineZone(schedule, this.sheetZone)));
     if (result.problem) return;
     if (schedulesEqual(target.trigger.schedule, schedule) || await this.patch(target, { schedule })) {
       this.showTime = false;
@@ -574,6 +590,7 @@ export struct YuyuRoutineCardPage {
       this.onOpenBot(this.hostId, rt.botId);
       return;
     }
+    this.sheetZone = this.hostZone;
     this.sheetTarget = rt;
     this.sheetRevision = revision;
     if (key === 'level') this.showLevel = true;
@@ -817,7 +834,7 @@ export struct YuyuRoutineCardPage {
 
   @Builder
   private Time() {
-    YuyuRoutineTimeSheet({ initial: this.sheetTarget!.trigger.schedule, hostName: this.hostName(), hostZone: this.hostZone,
+    YuyuRoutineTimeSheet({ initial: this.sheetTarget!.trigger.schedule, hostName: this.hostName(), hostZone: this.sheetZone,
       palette: this.palette, lang: this.lang, sizeIndex: this.store.textSizeIndex, hour24: this.hour24,
       usable: this.hostOnline() && !this.writing, error: this.hostOnline() ? this.errorText : routineCopy(this.lang).offlineNote,
       onCancel: (): void => { this.showTime = false; },
@@ -862,7 +879,7 @@ export struct YuyuRoutineCardPage {
                 } });
             }, (revision: number): string => String(revision));
           }
-        } else if (!this.refreshing) {
+        } else if (!this.refreshing && !this.errorText && this.hostOnline()) {
           Text(routineCopy(this.lang).rcSettledDeleted).fontSize(this.font(17)).fontColor(this.palette.ink2).padding(24);
           Button(routineCopy(this.lang).reload).enabled(this.hostOnline()).onClick((): void => { void this.reloadAll(); });
         }

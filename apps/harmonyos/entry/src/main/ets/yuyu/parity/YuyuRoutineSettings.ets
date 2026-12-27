@@ -97,11 +97,12 @@ export struct YuyuRoutineSettings {
     const r = this.rt;
     const start = this.store.agentOptionsByHost[r.hostId]?.find(opt => opt.agentId === r.agentId);
     const key = start?.config.find(option => option.category === 'model')?.id ?? 'model';
-    const value = optionValue(r.options, key);
+    const bot = r.botId ? this.store.botById(r.hostId, r.botId) : undefined;
+    const value = bot?.model || optionValue(r.options, key);
     const title = value ? this.store.formatModelChoiceLabel(r.hostId, r.agentId, value) || value :
       routineCopy(this.lang).fieldDefault;
     const effort = this.store.selectableEffortOption(r.hostId, r.agentId, value || undefined);
-    const picked = effort ? optionValue(r.options, effort.id) : '';
+    const picked = bot?.effort || (effort ? optionValue(r.options, effort.id) : '');
     if (!picked) return title;
     return title + ' · ' + (this.store.formatEffortChoiceLabel(r.hostId, r.agentId, value, picked) || picked);
   }

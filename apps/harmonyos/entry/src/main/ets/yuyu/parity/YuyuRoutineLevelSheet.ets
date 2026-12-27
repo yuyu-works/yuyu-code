@@ -31,10 +31,10 @@ export struct YuyuRoutineLevelSheet {
   @Prop error: string = '';
   onCancel: () => void = () => {};
   onSave: (value: RoutineLevel) => void = () => {};
-  @State private selected: RoutineLevel = 'read';
+  @State private selected: RoutineLevel | undefined = undefined;
 
   aboutToAppear(): void {
-    this.selected = hasRoutineFullAccess(this.initial) ? 'full' : this.initial.scope.level;
+    if (!this.initial.unknownScope) this.selected = hasRoutineFullAccess(this.initial) ? 'full' : this.initial.scope.level;
   }
 
   private levels(): RoutineLevel[] {
@@ -46,13 +46,13 @@ export struct YuyuRoutineLevelSheet {
   }
 
   private save(): void {
-    if (this.usable && this.levels().includes(this.selected)) this.onSave(this.selected);
+    if (this.usable && this.selected !== undefined && this.levels().includes(this.selected)) this.onSave(this.selected);
   }
 
   build() {
     Column() {
       RoutineSheetHeader({ palette: this.palette, lang: this.lang, title: routineCopy(this.lang).sectionPermissions,
-        sizeIndex: this.sizeIndex, usable: this.usable && this.levels().includes(this.selected),
+        sizeIndex: this.sizeIndex, usable: this.usable && this.selected !== undefined && this.levels().includes(this.selected),
         onCancel: this.onCancel, onSave: (): void => this.save() });
       Scroll() {
         Column({ space: 10 }) {

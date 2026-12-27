@@ -239,6 +239,9 @@ import { PairingSheet } from './PairingSheet';
 import { ProjectPage } from './ProjectPage';
 import { RemoteAccessPage } from './RemoteAccessPage';
 import { RoutinePage } from './RoutinePage';
+import BuildProfile from 'BuildProfile';
+import { routineCardsEnabled } from '../yuyu/parity/YuyuRoutineCards';
+import { YuyuRoutineCardPage } from '../yuyu/parity/YuyuRoutineCardPage';
 import { RoutinesTabView } from './RoutinesTabView';
 import { SessionDetailPage } from './SessionDetailPage';
 import { SettingsPage, YouSubPage } from './SettingsPage';
@@ -3525,19 +3528,38 @@ struct Index {
       .height('100%')
       .backgroundColor(this.palette().app);
     } else if (route.kind === 'routine_detail') {
-      RoutinePage({
-        store: this.store,
-        hostId: route.hostId ?? '',
-        routineId: route.routineId ?? '',
-        topInset: 0,
-        bottomInset: this.bottomInset,
-        palette: this.palette(),
-        lang: this.strings().language,
-        isDark: this.isDark(),
-        onBack: (): void => { this.popRoute(); },
-        onOpenSession: (sid: string): void => this.openSessionInStack(sid),
-        onDuplicate: (rt: Routine): void => this.openNewRoutine(undefined, rt),
-      });
+      if (BuildProfile.DEBUG === true &&
+        routineCardsEnabled(AppStorage.get<string>('kettu_demo_launch'))) {
+        YuyuRoutineCardPage({
+          store: this.store,
+          hostId: route.hostId ?? '',
+          routineId: route.routineId ?? '',
+          topInset: 0,
+          bottomInset: this.bottomInset,
+          palette: this.palette(),
+          lang: this.strings().language,
+          isDark: this.isDark(),
+          onBack: (): void => { this.popRoute(); },
+          onOpenSession: (sid: string): void => this.openSessionInStack(sid),
+          onDuplicate: (rt: Routine): void => this.openNewRoutine(undefined, rt),
+          onOpenArtifact: (art: ArtifactSummary): void => this.openArtifactViewer(art),
+          onOpenBot: (host: string, bot: string): void => this.openBot(host, bot),
+        });
+      } else {
+        RoutinePage({
+          store: this.store,
+          hostId: route.hostId ?? '',
+          routineId: route.routineId ?? '',
+          topInset: 0,
+          bottomInset: this.bottomInset,
+          palette: this.palette(),
+          lang: this.strings().language,
+          isDark: this.isDark(),
+          onBack: (): void => { this.popRoute(); },
+          onOpenSession: (sid: string): void => this.openSessionInStack(sid),
+          onDuplicate: (rt: Routine): void => this.openNewRoutine(undefined, rt),
+        });
+      }
     } else if (route.kind === 'new_routine') {
       NewRoutinePage({
         store: this.store,
