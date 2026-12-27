@@ -431,7 +431,8 @@ export struct YuyuRoutineCardPage {
   private async flushPromptIfNeeded(): Promise<boolean> {
     if (this.promptSave) return this.promptSave;
     if (!this.promptEdited) return true;
-    const rt = this.routine();
+    // A previous empty list may have evicted the row. The draft can identify it for a retry, never authorize a write.
+    const rt = this.routine() ?? this.promptBase;
     if (!rt || !this.hostOnline()) {
       this.promptError = routineCopy(this.lang).offlineNote;
       return false;
@@ -459,12 +460,13 @@ export struct YuyuRoutineCardPage {
 
   private async savePrompt(base: Routine, prompt: string): Promise<boolean> {
     const generation = this.store.hostConnectionGeneration(base.hostId);
-    let target = base;
+    let target = this.routine();
     const current = (): boolean => {
+      if (this.hostId !== base.hostId || this.routineId !== base.id || !this.hostOnline() ||
+        this.store.hostConnectionGeneration(base.hostId) !== generation) return false;
       const rt = this.routine();
-      return this.hostId === base.hostId && this.routineId === base.id && this.hostOnline() &&
-        this.store.hostConnectionGeneration(base.hostId) === generation &&
-        !!rt && rt.createdAt === base.createdAt && rt.prompt === target.prompt && rt.updatedAt === target.updatedAt;
+      if (!target) return !rt;
+      return !!rt && rt.createdAt === base.createdAt && rt.prompt === target.prompt && rt.updatedAt === target.updatedAt;
     };
     // Reconnecting can leave a cached list in place. Only the host can confirm the draft's original text.
     let fresh: Routine | undefined = undefined;

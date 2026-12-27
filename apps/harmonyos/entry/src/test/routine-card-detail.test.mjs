@@ -1054,3 +1054,21 @@ test('running actions share the row equally or fill each line when stacked or al
     assert.deepEqual(buttons.map(b => b.width[0]), weights.map(w => w ? '50%' : '100%'));
   }
 });
+
+test('a prompt can be checked again after an empty host list removed the cached row', async t => {
+  const { page, store, edit, writes } = await detail(t);
+  edit('prompt');
+  page.typePrompt('B');
+  const client = store.clients.get('h1');
+  const call = client.call;
+  client.call = async () => ({ fullRoutines: [] });
+  await page.closeEditor(true);
+  assert.equal(page.promptError, words.yuyuRoutineText('en').promptNotSaved);
+  assert.equal(page.routine(), undefined);
+  assert.equal(page.editingPrompt, 'B');
+  assert.deepEqual(writes, []);
+  client.call = call;
+  await page.closeEditor(true);
+  assert.deepEqual(writes, [{ prompt: 'B' }]);
+  assert.equal(page.editor, '');
+});
