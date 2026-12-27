@@ -278,7 +278,9 @@ final class MarketplaceModel {
       if let attempt = activeLogin, attempt.serverId == change.serverId {
         if let result = attempt.receive(change, from: host.id) {
           await finishConnect(result, for: attempt)
-        } else if attempt.needsConfirmation, change.signedIn, (change.loginId ?? "").isEmpty {
+        } else if attempt.needsConfirmation, change.signedIn, case .waiting(let start)? = connecting?.phase,
+          start.loginId == (change.loginId ?? "")
+        {
           await checkSignIn(serverId: change.serverId)
         }
       } else if logins.acceptsUpdate(change) {

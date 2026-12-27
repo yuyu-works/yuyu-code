@@ -50,6 +50,72 @@ import Testing
     }
   }
 
+  @Test func numberedCancellationCanEchoAnotherSignIn() async throws {
+    let other = try receipt("other")
+    let echo = try receipt("current")
+    for beforeStart in 0...2 {
+      let host = LoginHost()
+      let client = HostClient(channel: host)
+      let logins = MarketLogins(hostId: "A")
+      let notes = server("notes")
+      let login = logins.makeAttempt(serverId: notes.id)
+      _ = try await logins.prepare(login, on: client) { _ in notes }
+      await login.begin(on: client)
+      let events = [other, echo]
+      for event in events.prefix(beforeStart) { #expect(login.receive(event, from: "A") == nil) }
+      #expect(login.started(.open(loginId: "current")) == nil)
+      for event in events.dropFirst(beforeStart) { #expect(login.receive(event, from: "A") == nil) }
+      #expect(login.needsConfirmation)
+      await host.setConnection(other.connection)
+      let result = await login.confirm(on: client)
+      #expect(result == nil)
+      #expect(login.needsConfirmation)
+      login.cancel()
+      _ = await logins.discard(login, on: client)
+      let saved = try await client.marketplace()
+      #expect(saved.mcp == [notes])
+    }
+  }
+
+  @Test func anotherSignInKeepsTheInstallationEvenBeforeOurReceipt() async throws {
+    for early in [true, false] {
+      let host = LoginHost()
+      let client = HostClient(channel: host)
+      let logins = MarketLogins(hostId: "A")
+      let notes = server("notes")
+      let login = logins.makeAttempt(serverId: notes.id)
+      _ = try await logins.prepare(login, on: client) { _ in notes }
+      login.begin()
+      if !early { _ = login.started(.open(loginId: "current")) }
+      #expect(login.receive(try receipt("other"), from: "A") == nil)
+      if !early {
+        let denied = try receipt("current", error: "denied")
+        #expect(login.receive(denied, from: "A") == denied)
+      }
+      login.cancel()
+      _ = await logins.discard(login, on: client)
+      let saved = try await client.marketplace()
+      #expect(saved.mcp == [notes])
+    }
+  }
+
+  @Test func onlyAPrecedingSuccessForTheSameConnectionIsAmbiguous() throws {
+    let current = try receipt("current")
+    var different = try receipt("other")
+    different.connection = .connected(account: "another")
+    for early in [true, false] {
+      let login = MarketLogin(hostId: "A", serverId: "notes")
+      login.begin()
+      if !early { _ = login.started(.open(loginId: "current")) }
+      #expect(login.receive(different, from: "A") == nil)
+      #expect(login.receive(try receipt("elsewhere"), from: "B") == nil)
+      #expect(login.receive(try receipt("mail", server: "mail"), from: "A") == nil)
+      let result = login.receive(current, from: "A")
+      #expect(login.receive(try receipt("later"), from: "A") == nil)
+      #expect((early ? login.started(.open(loginId: "current")) : result) == current)
+    }
+  }
+
   @Test func ignoresEventsBeforeTheRequestAndAfterTheFirstResult() throws {
     let login = MarketLogin(hostId: "A", serverId: "notes")
     let event = try receipt("same")

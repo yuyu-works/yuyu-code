@@ -799,6 +799,7 @@ public final class MarketLogin {
   public var fresh: Bool { server.installation != nil }
   fileprivate private(set) var succeeded = false
   private var before: MarketConnection?
+  private var otherConnection: MarketConnection?
   private var unconfirmed: MarketConnectionChange?
   public var needsConfirmation: Bool { unconfirmed != nil }
 
@@ -853,6 +854,8 @@ public final class MarketLogin {
         guard ambiguous else { return nil }
         early.remove(at: index).expiry.cancel()
       }
+      // The sheet can close before we learn whose sign-in took over this installation.
+      if !id.isEmpty, change.signedIn { server.installation = nil }
       if early.count == 8 { early.removeFirst().expiry.cancel() }
       let lifetime = Duration.seconds(15)
       let expiry = Task { [weak self] in
@@ -863,8 +866,7 @@ public final class MarketLogin {
       early.append(Early(change: change, deadline: now + lifetime, expiry: expiry))
       return nil
     case .waiting(let loginId):
-      guard loginId == id else { return nil }
-      return match(change)
+      return match(change, for: loginId)
     }
   }
 
@@ -872,15 +874,24 @@ public final class MarketLogin {
     guard case .starting = phase else { return nil }
     phase = .waiting(start.loginId)
     defer { clearEarly() }
-    guard let result = early.first(where: { ($0.change.loginId ?? "") == start.loginId }),
-      now < result.deadline
-    else { return nil }
-    return match(result.change)
+    for item in early where now < item.deadline {
+      if let result = match(item.change, for: start.loginId) { return result }
+    }
+    return nil
   }
 
-  private func match(_ change: MarketConnectionChange) -> MarketConnectionChange? {
-    if server.interruptedLegacy, (change.loginId ?? "").isEmpty {
-      // Either attempt may have succeeded. Never undo that installation on a timeout or dismissal.
+  private func match(_ change: MarketConnectionChange, for loginId: String) -> MarketConnectionChange? {
+    let id = change.loginId ?? ""
+    guard id == loginId else {
+      if !loginId.isEmpty, !id.isEmpty, change.signedIn {
+        otherConnection = change.connection
+        server.installation = nil
+      }
+      return nil
+    }
+    // Older hosts report a cancellation with our ID but the other sign-in's current connection.
+    let echoed = !id.isEmpty && change.signedIn && change.connection == otherConnection
+    if echoed || (id.isEmpty && server.interruptedLegacy) {
       server.installation = nil
       unconfirmed = change
       return nil
@@ -890,7 +901,8 @@ public final class MarketLogin {
 
   /// A stale event or an already saved connection alone cannot confirm the retry.
   public func confirm(on client: HostClient) async -> MarketConnectionChange? {
-    guard let candidate = unconfirmed, let current = try? await client.marketConnections()[serverId],
+    guard case .waiting("") = phase, let candidate = unconfirmed,
+      let current = try? await client.marketConnections()[serverId],
       unconfirmed == candidate
     else { return nil }
     return confirm(using: current)
@@ -923,6 +935,7 @@ public final class MarketLogin {
     }
     phase = .ended
     before = nil
+    otherConnection = nil
     unconfirmed = nil
     clearEarly()
   }
