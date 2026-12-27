@@ -1,0 +1,102 @@
+// The outer shell has its own rollout. Only a debug demo launch may opt in here.
+export const ROUTINE_CARDS = false;
+
+interface RoutineLaunch {
+  enabled: boolean;
+  route?: string;
+}
+
+export function routineCardsEnabled(launch: string = ''): boolean {
+  if (ROUTINE_CARDS) return true;
+  if (!launch) return false;
+  try {
+    const demo = JSON.parse(launch) as RoutineLaunch;
+    return demo.enabled === true && (demo.route === 'routines' || demo.route === 'routine-cards');
+  } catch {
+    return false;
+  }
+}
+
+export class RoutineCardSize {
+  static readonly width: number = 760;
+  static readonly edge: number = 12;
+  static readonly inset: number = 20;
+  static readonly row: number = 74;
+  static readonly radius: number = 20;
+  static readonly needRadius: number = 24;
+  static readonly face: number = 44;
+  static readonly title: number = 17;
+  static readonly line: number = 14;
+  static readonly clock: number = 19;
+  static readonly detail: number = 12.5;
+}
+
+export interface RoutineCardWords {
+  needs: string;
+  today: string;
+  tomorrow: string;
+  later: string;
+  off: string;
+  noneOn: string;
+  on: string;
+  next: string;
+  nextDay: string;
+  offline: string;
+  fresh: string;
+  waited: string;
+  failed: string;
+  failures: string;
+  execute: string;
+  visit: string;
+  asks: string;
+  several: string;
+  review: string;
+  again: string;
+  fix: string;
+  resumes: string;
+  once: string;
+  last: string;
+  paused: string;
+  nearLimit: string;
+  owed: string;
+  never: string;
+  noOutput: string;
+  limit: string;
+  allRoutines: string;
+  botNote: string;
+  botScope: string;
+}
+
+const zh: RoutineCardWords = {
+  needs: '要你处理', today: '今天', tomorrow: '明天', later: '以后', off: '关着',
+  noneOn: '都关着，到点也不会跑', on: '{n} 个开着', next: '，下一次 {time}', nextDay: '，下一次{day} {time}',
+  offline: '{host}离线了，这是上次看到的', fresh: '{n} 条新', waited: '等了 {time}',
+  failed: '没跑成', failures: '连着 {n} 次没跑成', execute: '想运行', visit: '想打开',
+  asks: '问你：{question}', several: '有 {n} 件事等你点头', review: '去处理', again: '再跑一次',
+  fix: '让 {agent} 修复', resumes: '恢复', once: '只一次', last: '上次 {day}：',
+  paused: '额度用了 {percent}，先停着', nearLimit: '额度快用完了，先停着', owed: '等待套餐额度',
+  never: '还没跑过', noOutput: '已完成，没有留下内容。', limit: '套餐额度用到 {limit} 时先停着，恢复后接着跑。',
+  allRoutines: '所有定时任务', botNote: '它们也在「定时任务」标签页里。', botScope: '{bot} 运行的定时任务不会超出你给它的授权。',
+};
+
+const en: RoutineCardWords = {
+  needs: 'Needs you', today: 'Today', tomorrow: 'Tomorrow', later: 'Later', off: 'Off',
+  noneOn: 'All off. Nothing will run.', on: '{n} on', next: ', next at {time}', nextDay: ', next {day} at {time}',
+  offline: '{host} is offline. This is what was last seen.', fresh: '{n} new', waited: 'Waiting {time}',
+  failed: 'Failed', failures: 'Failed {n} times in a row', execute: 'Wants to run', visit: 'Wants to open',
+  asks: 'Asks: {question}', several: '{n} requests need your OK', review: 'Review', again: 'Run again',
+  fix: 'Ask {agent} to fix it', resumes: 'resumes', once: 'once', last: 'Last run {day}: ',
+  paused: '{percent} used, on hold', nearLimit: 'Near the plan limit, on hold', owed: 'Waiting for plan usage to reset',
+  never: 'Hasn’t run yet', noOutput: 'Completed without leaving a message.',
+  limit: 'Routines pause at {limit} of the plan limit and resume when it resets.',
+  allRoutines: 'All routines', botNote: 'These also appear in the Routines tab. ',
+  botScope: 'Routines run by {bot} stay within the access you granted it.',
+};
+
+export function routineCardWords(language: string): RoutineCardWords {
+  return language === 'zh-CN' ? zh : en;
+}
+
+export function routineFresh(count: number, language: string): string {
+  return count > 0 ? routineCardWords(language).fresh.replace('{n}', String(count)) : '';
+}
