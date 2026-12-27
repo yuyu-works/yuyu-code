@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import YuyuKit
@@ -61,8 +62,77 @@ struct ShareLockTests {
     _ = try await pending.value
   }
 
-  @Test("App Lock covers sharing on resume")
-  func keepsShareReceipt() async throws {
+  @Test func signOutDiscardsUnreadAndQueuedSharesOnTheKeptConnection() async throws {
+    let setup = await Setup()
+    defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+    let host = setup.host
+    let device = setup.device
+    let account = Mutex<String?>("first")
+    await host.speak(2)
+    await host.advertise(setup.known.addresses)
+    await host.onRequest { _, params, _ in .success(params) }
+    let channel = RemoteChannel(
+      host: setup.known, client: ClientInfo(version: "1.2.3", platform: "ios"), deviceKey: { device },
+      store: setup.store, account: { account.withLock { $0 } }, timing: fastTiming,
+      connect: { _ in await host.connect() })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    let gate = ShareRequestGate()
+    gate.setReady(true)
+    await host.deafen(true)
+    let completed = Mutex(0)
+    let unread = Task {
+      defer { completed.withLock { $0 += 1 } }
+      return try await ShareRequestGate.$current.withValue(gate) {
+        try await channel.request("bots.sendMain", "old")
+      }
+    }
+    try await waitFor { await host.unheard.contains { $0["method"] == "bots.sendMain" } }
+    gate.setReady(false)
+    await host.deafen(false)
+    await host.drop()
+    try await recorder.until { $0.resumes == 1 }
+    let queued = Task {
+      defer { completed.withLock { $0 += 1 } }
+      return await ShareRequestGate.$current.withValue(gate) {
+        await channel.requests([
+          ("bots.sendChat", "old"), ("attachments.add", ["source": ["bytes": .bytes(Data([7]))]]), ("echo", "live"),
+        ])
+      }
+    }
+    try await waitFor { await host.requests.contains { $0["method"] == "echo" } }
+    account.withLock { $0 = nil }
+    gate.invalidate()
+    await channel.accountChanged()
+    try await waitFor { completed.withLock { $0 == 2 } }
+    gate.setReady(true)
+    // A delayed attachment read can reach the channel only after the next unlock.
+    await #expect(throws: CancellationError.self) {
+      try await ShareRequestGate.$current.withValue(gate) {
+        try await channel.request("attachments.add", ["source": ["bytes": .bytes(Data([8]))]])
+      }
+    }
+    let fresh = ShareRequestGate()
+    fresh.setReady(true)
+    let result = try await ShareRequestGate.$current.withValue(fresh) {
+      try await channel.request("bots.sendMain", "new")
+    }
+    #expect(result == "new")
+    #expect(await host.connections == 2)
+    await channel.stop()
+    await #expect(throws: CancellationError.self) { try await unread.value }
+    let replies = await queued.value
+    for reply in replies.prefix(2) {
+      #expect(throws: CancellationError.self) { try reply.get() }
+    }
+    #expect(try replies.last?.get() == "live")
+    #expect(await host.requests.map { $0["params"] } == ["live", "new"])
+    #expect(await host.uploads.isEmpty)
+    #expect(await host.uploaded.isEmpty)
+  }
+
+  @Test("App Lock covers sharing on resume", arguments: [false, true])
+  func keepsShareReceipt(signOut: Bool) async throws {
     let setup = await Setup()
     defer { try? FileManager.default.removeItem(at: setup.storeFile) }
     let (channel, recorder) = try await connect(setup)
@@ -76,6 +146,7 @@ struct ShareLockTests {
     }
     try await waitFor { await setup.host.requests.count == 1 }
     gate.setReady(false)
+    if signOut { gate.invalidate() }
     await setup.host.mute(false)
     await setup.host.drop()
     try await recorder.until { $0.resumes == 1 }
@@ -84,6 +155,67 @@ struct ShareLockTests {
     #expect(try await channel.request("echo", "live") == "live")
     #expect(await setup.host.requests.map { $0["method"] } == ["bots.sendMain", "echo"])
     await channel.stop()
+  }
+
+  @Test(arguments: [1, RemoteChannel.bytesPerFrame + 1], [false, true])
+  func relockDuringResumedUpload(size: Int, cancel: Bool) async throws {
+    let setup = await Setup()
+    defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+    let link = Mutex<MemoryTransport?>(nil)
+    await setup.host.speak(2)
+    await setup.host.advertise(setup.known.addresses)
+    let channel = setup.channel { _ in
+      let transport = await setup.host.connect()
+      link.withLock { $0 = transport as? MemoryTransport }
+      return transport
+    }
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    let gate = ShareRequestGate()
+    gate.setReady(true)
+    let bytes = Data(repeating: 7, count: size)
+    await setup.host.deafen(true)
+    let pending = Task {
+      try await ShareRequestGate.$current.withValue(gate) {
+        try await channel.request("attachments.add", ["source": ["bytes": .bytes(bytes), "name": "a.txt"]])
+      }
+    }
+    try await waitFor { await setup.host.unheard.contains { $0["method"] == "attachments.add" } }
+    gate.setReady(false)
+    await setup.host.deafen(false)
+    await setup.host.drop()
+    try await recorder.until { $0.resumes == 1 }
+    let current = link.withLock { $0 }
+    let transport = try #require(current)
+    transport.pause()
+    defer { transport.resume() }
+    gate.setReady(true)
+    try await waitFor { await setup.host.uploads.values.contains { !$0.data.isEmpty } }
+    let stream = try #require(await setup.host.uploads.keys.first)
+    gate.setReady(false)
+    transport.resume()
+    try await waitFor {
+      if await setup.host.cancelled.contains(stream) { return true }
+      return await setup.host.uploaded[stream] != nil
+    }
+    #expect(await setup.host.cancelledUploadSizes[stream] == min(size, RemoteChannel.bytesPerFrame))
+    #expect(try await channel.request("echo", "locked") == "locked")
+    #expect(await setup.host.requests.map { $0["method"] } == ["echo"])
+    #expect(await setup.host.uploaded.isEmpty)
+    if cancel {
+      pending.cancel()
+      await #expect(throws: CancellationError.self) { try await pending.value }
+    }
+    gate.setReady(true)
+    gate.setReady(true)
+    if !cancel { try await waitFor { await setup.host.requests.count >= 2 } }
+    #expect(try await channel.request("echo", "done") == "done")
+    #expect(await setup.host.cancelled == [stream])
+    let methods = await setup.host.requests.compactMap { $0["method"]?.stringValue }
+    #expect(methods == (cancel ? ["echo", "echo"] : ["echo", "attachments.add", "echo"]))
+    #expect(await Array(setup.host.uploaded.values) == (cancel ? [] : [bytes]))
+    await channel.stop()
+    if !cancel { _ = try await pending.value }
   }
 
   @Test("App Lock covers sharing on resume", arguments: [true, false])

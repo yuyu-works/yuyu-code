@@ -18,7 +18,7 @@ final class AppLock {
 
   typealias Cover = AppLockState.Cover
 
-  let shareRequests = ShareRequestGate()
+  @ObservationIgnored private(set) var shareRequests = ShareRequestGate()
   private var state: AppLockState {
     didSet { shareRequests.setReady(canProcessShares) }
   }
@@ -41,6 +41,12 @@ final class AppLock {
 
   var locked: Bool { state.locked }
   var canProcessShares: Bool { state.canProcessShares && !unlocking }
+
+  func resetShareRequests() {
+    shareRequests.invalidate()
+    shareRequests = ShareRequestGate()
+    shareRequests.setReady(canProcessShares)
+  }
 
   static func publishShareLock(_ enabled: Bool) {
     guard let container = AppGroup.container else { return }

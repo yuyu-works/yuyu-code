@@ -4,8 +4,10 @@ import Synchronization
 public final class ShareRequestGate: Sendable {
   @TaskLocal public static var current: ShareRequestGate?
 
+  enum Decision { case ready, paused, invalidated }
+
   private struct State {
-    var ready = false
+    var decision = Decision.paused
     var waiting: [ObjectIdentifier: @Sendable () -> Void] = [:]
   }
 
@@ -22,9 +24,19 @@ public final class ShareRequestGate: Sendable {
   }
 
   public func setReady(_ ready: Bool) {
+    update(ready ? .ready : .paused)
+  }
+
+  /// An unlock after the inbox was cleared must never release the previous account's requests.
+  public func invalidate() {
+    update(.invalidated)
+  }
+
+  private func update(_ decision: Decision) {
     let wake = state.withLock { state -> [@Sendable () -> Void] in
-      state.ready = ready
-      guard ready else { return [] }
+      guard state.decision != .invalidated else { return [] }
+      state.decision = decision
+      guard decision != .paused else { return [] }
       defer { state.waiting.removeAll() }
       return Array(state.waiting.values)
     }
@@ -32,11 +44,10 @@ public final class ShareRequestGate: Sendable {
   }
 
   /// Register once per channel under the same lock as the check, so an unlock cannot be missed.
-  func allowsSend(for channel: ObjectIdentifier, onReady: @escaping @Sendable () -> Void) -> Bool {
+  func decision(for channel: ObjectIdentifier, onChange: @escaping @Sendable () -> Void) -> Decision {
     state.withLock { state in
-      if state.ready { return true }
-      state.waiting[channel] = onReady
-      return false
+      if state.decision == .paused { state.waiting[channel] = onChange }
+      return state.decision
     }
   }
 }

@@ -3465,23 +3465,30 @@ public actor RemoteChannel: HostChannel {
 
   // MARK: Requests and streams
 
+  /// Check only before writing. A request the host already read still waits for its receipt.
+  private func maySend(_ id: Int, _ call: Call) -> Bool {
+    guard let gate = call.shareGate else { return true }
+    let decision = gate.decision(for: ObjectIdentifier(self)) { [weak self] in
+      Task { await self?.flushQueued() }
+    }
+    if call.cancelled || decision == .invalidated {
+      finish(id, .failure(CancellationError()))
+      return false
+    }
+    guard decision == .paused else { return true }
+    // An idle upload expires on the host. Discard the partial streams and start fresh on unlock.
+    if !call.uploads.isEmpty {
+      releaseUploads(call)
+      calls[id]?.uploads = []
+    }
+    if call.connection == nil { queued.append(id) } else { pausedResends.insert(id) }
+    return false
+  }
+
   /// Sends a call on the connection: its binary values first, each opened as an upload in its
   /// place, then the bytes, then the request that names them.
   private func send(_ id: Int) {
-    guard session != nil, var call = calls[id] else { return }
-    if let gate = call.shareGate {
-      if call.cancelled { return finish(id, .failure(CancellationError())) }
-      guard
-        gate.allowsSend(
-          for: ObjectIdentifier(self),
-          onReady: { [weak self] in
-            Task { await self?.flushQueued() }
-          })
-      else {
-        if call.connection == nil { queued.append(id) } else { pausedResends.insert(id) }
-        return
-      }
-    }
+    guard session != nil, var call = calls[id], maySend(id, call) else { return }
     if Self.binaryValues(in: call.params).contains(where: { $0.count > ByteStreams.maxUpload }) {
       return finish(id, .failure(HostRequestError(code: "invalid_params", message: Self.tooLarge)))
     }
@@ -3542,9 +3549,9 @@ public actor RemoteChannel: HostChannel {
     post(id, params)
   }
 
-  /// The transport while the call and the connection last.
+  /// App Lock can change at each drain, including the one just before the request.
   private func transport(for id: Int, on connection: Int) -> (any Transport)? {
-    guard self.connection == connection, calls[id] != nil else { return nil }
+    guard self.connection == connection, let call = calls[id], maySend(id, call) else { return nil }
     return session?.transport
   }
 
@@ -3721,12 +3728,16 @@ public actor RemoteChannel: HostChannel {
       downloads[stream] = nil
       sendJSON(Self.cancelling(stream))
     }
+    releaseUploads(call, gaveUp: gaveUp)
+    if !awaitsAnswer { waitingSince = nil }
+    settle(call, result)
+  }
+
+  private func releaseUploads(_ call: Call, gaveUp: UInt32? = nil) {
     for stream in call.uploads {
       uploads[stream] = nil
       if !call.posted && stream != gaveUp { sendJSON(Self.cancelling(stream)) }
     }
-    if !awaitsAnswer { waitingSince = nil }
-    settle(call, result)
   }
 
   /// Gives a call its result, with a line in the log for one that failed.

@@ -284,6 +284,8 @@ extension AppModel {
 
   /// Prunes pending shares and staged Bot drafts on sign-out or account switch.
   func prunePendingSharesForAccountChange(activeAccountId: String?) {
+    // Direct connections can outlive the account, including calls already waiting for unlock.
+    lock.resetShareRequests()
     if let store = PendingShareStore.appGroup {
       let removed = store.pruneForAccountChange(activeAccountId: activeAccountId)
       for item in removed { cancelledBotShareIds.insert(item.id) }

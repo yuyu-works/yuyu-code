@@ -487,15 +487,18 @@ final class DraftAttachments {
     for tile in added { resumeShared(tile.id) }
   }
 
-  private func resumeShared(_ id: UUID) {
+  private func resumeShared(_ id: UUID, gate previous: ShareRequestGate? = nil) {
     guard let host, let app = host.app, !host.wasRemoved,
       let tile = items.first(where: { $0.id == id }), let ref = tile.sharedFile, tile.failure == nil, !tile.isReady
     else { return }
+    // Automatic retries still belong to the share that started waiting, even before its first request.
+    let gate = app.lock.shareRequests
+    if let previous, previous !== gate { return fail(id, CocoaError(.userCancelled)) }
     guard host.state.isConnected && app.lock.canProcessShares else {
       withObservationTracking {
         _ = host.state.isConnected && app.lock.canProcessShares
       } onChange: { [weak self] in
-        Task { @MainActor [weak self] in self?.resumeShared(id) }
+        Task { @MainActor [weak self] in self?.resumeShared(id, gate: gate) }
       }
       return
     }
@@ -507,11 +510,11 @@ final class DraftAttachments {
       defer {
         self.uploadingShares.remove(id)
         if self.items.contains(where: { $0.id == id && $0.sharedFile != nil && $0.failure == nil && !$0.isReady }) {
-          self.resumeShared(id)
+          self.resumeShared(id, gate: gate)
         }
       }
-      guard self.mayUpload(id) else { return }
-      await ShareRequestGate.$current.withValue(app.lock.shareRequests) {
+      guard gate === app.lock.shareRequests, self.mayUpload(id) else { return }
+      await ShareRequestGate.$current.withValue(gate) {
         await self.uploadFile(
           tileId: id, url: drafts.sharedURL(ref, on: host.id), name: tile.name, picture: tile.kind == .image,
           video: tile.kind == .video, cleanupDirectory: nil)
