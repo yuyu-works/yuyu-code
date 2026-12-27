@@ -1,0 +1,179 @@
+/// The controls and messages for one snapshot of the host's sharing state.
+public struct SharePage: Equatable, Decodable, Sendable {
+  public enum Action: Equatable, Sendable {
+    case publish, update, access(ShareAccess), newCode, unpublish
+  }
+
+  public struct Failure: Equatable, Sendable {
+    public let what: Action
+    public let error: SharingFailure
+
+    public init(what: Action, error: SharingFailure) {
+      self.what = what
+      self.error = error
+    }
+  }
+
+  public enum Scene: String, Decodable, Sendable {
+    case `private`, code, `public`, new, busy, fail, none
+  }
+
+  public enum Head: String, Decodable, Sendable {
+    case `private`, code, `public`, new, publishing, publishFailed, updateFailed, takenDown, nowhere
+  }
+
+  public enum Sub: String, Decodable, Sendable {
+    case version, auto, watching, onCloudflare, newHint, willBePrivate, willBeCode, willBePublic, reason, stillOld
+  }
+
+  public enum Notice: String, Decodable, Sendable {
+    case failed, closed, cloudOff, otherAccount, codeLocked, newer, nearlyFull, reason
+  }
+
+  public enum Note: String, Decodable, Sendable {
+    case cdn, cloudflarePublic, takenDown, signInOrCloudflare, cloudOffOrCloudflare, closedOrCloudflare
+  }
+
+  public enum Button: String, Decodable, Sendable {
+    case copyLink, copyLinkAndCode, send, publish, publishing, retry, openSharingSettings
+  }
+
+  public enum Control: String, Decodable, Sendable {
+    case on, off, none
+  }
+
+  public private(set) var scene: Scene?
+  public private(set) var head: Head?
+  public private(set) var sub: [[Sub]] = []
+  public private(set) var notice: Notice?
+  public private(set) var link = false
+  public private(set) var open = false
+  public private(set) var publishTo = false
+  public private(set) var levels: Control = .none
+  public private(set) var selected: ShareAccess?
+  public private(set) var spinner: ShareAccess?
+  public private(set) var code = false
+  public private(set) var note: Note?
+  public private(set) var buttons: [Button] = []
+  public private(set) var unpublish: Control = .none
+
+  public static func targets(_ status: SharingStatus?, cloudEnabled: Bool) -> [SharingTarget] {
+    guard let status else { return [] }
+    var targets: [SharingTarget] = []
+    if YuyuBrand.CLOUD_SHARING && cloudEnabled && status.kettu.canShare { targets.append(.kettu) }
+    if status.cloudflare != nil { targets.append(.cloudflare) }
+    return targets
+  }
+
+  public init(
+    page: PublishedArtifact?, status: SharingStatus?, head: Int?, cloudEnabled: Bool, visitors: Int?,
+    doing: Action?, failed: Failure?, target: SharingTarget?, choice: ShareAccess
+  ) {
+    guard let status else { return }
+    let closed = status.kettu.offered == false
+    guard let page else {
+      let targets = Self.targets(status, cloudEnabled: cloudEnabled)
+      guard let destination = target.flatMap({ targets.contains($0) ? $0 : nil }) ?? targets.first else {
+        scene = Scene.none
+        self.head = .nowhere
+        note = closed ? .closedOrCloudflare : cloudEnabled ? .signInOrCloudflare : .cloudOffOrCloudflare
+        buttons = [.openSharingSettings]
+        return
+      }
+      publishTo = targets.count > 1
+      note = destination == .cloudflare ? .cloudflarePublic : .cdn
+      if destination == .kettu {
+        levels = doing == nil ? .on : .off
+        selected = choice
+      }
+      if doing == .publish {
+        scene = .busy
+        self.head = .publishing
+        switch destination == .cloudflare ? ShareAccess.public : choice {
+        case .private: sub = [[.willBePrivate]]
+        case .code: sub = [[.willBeCode]]
+        case .public: sub = [[.willBePublic]]
+        }
+        buttons = [.publishing]
+      } else if let failed, failed.what == .publish {
+        showFailure(failed.error, updating: false)
+      } else {
+        scene = .new
+        self.head = .new
+        sub = [[.newHint]]
+        buttons = [.publish]
+      }
+      return
+    }
+
+    link = true
+    let hosted = page.target == .kettu
+    let locked = page.otherAccount || (hosted && (!cloudEnabled || closed))
+    unpublish = locked || doing != nil ? .off : .on
+    if page.takenDown {
+      scene = .fail
+      self.head = .takenDown
+      note = .takenDown
+      if failed?.what == .unpublish { notice = .failed }
+      return
+    }
+
+    open = true
+    if let failed, failed.what == .update, !locked {
+      showFailure(failed.error, updating: true)
+      return
+    }
+
+    let follows = hosted && status.auto?.enabled == true
+    let access = hosted ? page.access : .public
+    scene = Scene(rawValue: access.rawValue)
+    self.head = Head(rawValue: access.rawValue)
+    if hosted {
+      levels = unpublish
+      selected = access
+      if case .access(let next) = doing { spinner = next }
+      code = access == .code && page.code != nil
+      sub = [[.version]]
+      let watching = access != .private && (visitors ?? 0) > 0
+      if access == .public {
+        // Keep the sky below this line clear.
+        if watching { sub[0].append(.watching) } else if follows { sub[0].append(.auto) }
+      } else {
+        if follows { sub.append([.auto]) }
+        if watching { sub.append([.watching]) }
+      }
+    } else {
+      sub = [[.onCloudflare]]
+    }
+    buttons = [code ? .copyLinkAndCode : .copyLink]
+    if access != .private { buttons.append(.send) }
+
+    if let failed, failed.what != .publish, failed.what != .update {
+      notice = .failed
+    } else if hosted && closed {
+      notice = .closed
+    } else if hosted && !cloudEnabled {
+      notice = .cloudOff
+    } else if page.otherAccount {
+      notice = .otherAccount
+    } else if access == .code && page.codeLocked {
+      notice = .codeLocked
+    } else if !follows, let head, head > page.version {
+      notice = .newer
+    } else if hosted, let storage = status.kettu.storage, storage.limit > 0, storage.used / storage.limit >= 0.9 {
+      notice = .nearlyFull
+    }
+  }
+
+  private mutating func showFailure(_ failure: SharingFailure, updating: Bool) {
+    scene = .fail
+    head = updating ? .updateFailed : .publishFailed
+    if ["network", "rate_limited", "unavailable"].contains(failure.reason) {
+      sub = [[.reason]]
+    } else {
+      notice = .reason
+    }
+    if updating { sub.append([.stillOld]) }
+    buttons = [.retry]
+  }
+}
