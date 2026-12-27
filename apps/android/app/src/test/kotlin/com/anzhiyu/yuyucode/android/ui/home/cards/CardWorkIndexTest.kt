@@ -3,6 +3,8 @@ package com.anzhiyu.yuyucode.android.ui.home.cards
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.NeedItem
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.system.BackgroundWords
 import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
 import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
@@ -11,14 +13,17 @@ import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.BotWorkVisibility
 import com.anzhiyu.yuyucode.kit.model.HomeProjectLayout
 import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
+import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.StillRunning
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import kotlinx.coroutines.Dispatchers
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -47,6 +52,26 @@ class CardWorkIndexTest {
         )
     }
 
+    @Test fun repliedSessionFollowsBackgroundWorkUntilItEnds() {
+        val reply = work("reply").copy(
+            origin = SessionOrigin.USER, bot = null, status = SessionStatus.READY,
+            updatedAt = 1000.0, lastTurn = LastTurn(LastTurn.Reason.END_TURN, 1000.0),
+        )
+        fun row(still: StillRunning): CardHomeRow =
+            cardHomeRows(snapshot(listOf(reply.copy(stillRunning = still))), emptyList(), emptyList())
+                .projects.single().rows.single()
+
+        val active = row(StillRunning(commands = 1, subagents = 1))
+        assertTrue(active.node.waitsOnBackground)
+        assertEquals(0, active.running)
+        assertEquals(BackgroundWords.replied(2), active.subtitle(1000L))
+        assertEquals(BackgroundWords.replied(1), row(StillRunning(commands = 1)).subtitle(1000L))
+        val done = row(StillRunning())
+        assertEquals(active.key, done.key)
+        assertFalse(done.node.waitsOnBackground)
+        assertTrue(done.subtitle(1000L).startsWith(YuyuStrings.t("Done")))
+    }
+
     @Test fun waitingDispatchIsNotCountedAsRunningOnEitherPage() {
         val waiting = work("waiting").copy(permissionCount = 1)
         val snapshot = snapshot(listOf(waiting, work("running")))
@@ -64,9 +89,45 @@ class CardWorkIndexTest {
         val pending = batch.batch.single { it.node.parentId == waiting.id }
         assertTrue(pending.node.running)
         assertEquals(0, pending.running)
+        assertFalse(RowFilter.Running.matches(pending.node, questions))
+        assertTrue(RowFilter.Waiting.matches(pending.node, questions))
+        val running = batch.batch.filter { RowFilter.Running.matches(it.node, questions) }
+        assertEquals(listOf("running"), running.map { it.node.parentId })
         assertEquals(1, batch.waiting)
         assertEquals(1, batch.running)
         assertEquals(home.subtitle(0L), batch.subtitle(0L))
+    }
+
+    @Test fun dispatchCountsOnlyAnIndependentlyRunningAgent() {
+        val parent = work("parent").copy(permissionCount = 1)
+        val agent = work("agent").copy(origin = SessionOrigin.SUBAGENT, bot = null, parentId = parent.id)
+        for (asking in listOf(true, false)) {
+            val snapshot = snapshot(listOf(parent, agent.copy(permissionCount = if (asking) 1 else 0)))
+            val state = snapshot.allFlatEditableItems.single().hostState
+            val need = NeedItem(host, state, null, NeedItem.Kind.Session(parent), null, 0.0)
+            val entries = listOf(WaitingRequestEntry("ask", need, askedAt = 0.0))
+            val bots = listOf(HomeBotItem(host, state, bot))
+            val home = cardHomeRows(snapshot, bots, entries).projects.single()
+            assertEquals(1, home.waiting)
+            assertEquals(if (asking) 0 else 1, home.running)
+            assertEquals(!asking, RowFilter.Running.matches(home.rows.single().node, Questions(entries)))
+        }
+    }
+
+    @Test fun runningChildStillMatchesWhileItsParentNeedsApproval() {
+        val parent = work("parent").copy(
+            origin = SessionOrigin.USER, bot = null, status = SessionStatus.AWAITING_PERMISSION, permissionCount = 1,
+        )
+        val child = parent.copy(id = "child", parentId = parent.id, status = SessionStatus.RUNNING, permissionCount = 0)
+        val snapshot = snapshot(listOf(parent, child))
+        val project = snapshot.allFlatEditableItems.single()
+        val node = project.nodes.single()
+        val need = NeedItem(host, project.hostState, node, NeedItem.Kind.Session(parent), null, 0.0)
+        val entries = listOf(WaitingRequestEntry("ask", need, askedAt = 0.0))
+        val home = cardHomeRows(snapshot, emptyList(), entries).projects.single()
+        assertTrue(RowFilter.Running.matches(node, Questions(entries)))
+        assertEquals(1, home.waiting)
+        assertEquals(1, home.running)
     }
 
     @Test fun searchKeepsTheHomeTotalWhenPrivateWorkIsActiveInTheProject() {

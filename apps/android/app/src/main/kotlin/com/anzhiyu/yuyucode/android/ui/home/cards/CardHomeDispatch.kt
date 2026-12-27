@@ -7,6 +7,7 @@ import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
 import com.anzhiyu.yuyucode.android.ui.home.HomeProject
 import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
+import com.anzhiyu.yuyucode.kit.model.BotSessionChildren
 import com.anzhiyu.yuyucode.kit.model.isBotWorkListedInProject
 import com.anzhiyu.yuyucode.kit.model.resolveBotHomeHost
 
@@ -18,6 +19,12 @@ internal class CardHomeDispatch(
 ) {
     val byBot = mutableMapOf<String, MutableList<CardHomeRow>>()
     val byProject = mutableMapOf<String, MutableList<CardHomeRow>>()
+    private val children = mutableMapOf<String, BotSessionChildren>()
+
+    fun withChildren(node: HomeNode): HomeNode {
+        if (node.session == null) return node
+        return node.withBotChildren(children.getOrPut(node.host.id) { node.hostState.botChildren() })
+    }
 
     init {
         val hosts = buildBotHomeHostSnapshots(snapshot.groups.associate { it.id to it.hostState })
@@ -32,7 +39,7 @@ internal class CardHomeDispatch(
                 val project = if (session.isBotWorkListedInProject(owner?.bot)) {
                     projects["${group.id}/${session.projectPath}"]
                 } else null
-                val node = HomeNode(group.host, state, session)
+                val node = withChildren(HomeNode(group.host, state, session))
                 val asks = questions.forNode(node)
                 val row = CardHomeRow(
                     key = node.stableListKey, title = node.title, agent = session.agentId.ifBlank { owner?.bot?.agentId.orEmpty() },

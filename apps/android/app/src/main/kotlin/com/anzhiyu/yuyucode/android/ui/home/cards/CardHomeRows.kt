@@ -7,6 +7,7 @@ import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.system.BackgroundWords
 import com.anzhiyu.yuyucode.android.ui.bots.chatDisplayTitle
 import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
@@ -15,6 +16,8 @@ import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
 import com.anzhiyu.yuyucode.android.ui.home.activeRunPlan
 import com.anzhiyu.yuyucode.android.ui.home.formatAbnormalTurnLine
 import com.anzhiyu.yuyucode.android.ui.home.formatShortAgo
+import com.anzhiyu.yuyucode.android.ui.home.isWaitingUser
+import com.anzhiyu.yuyucode.android.ui.home.isWorking
 import com.anzhiyu.yuyucode.android.ui.home.runningSession
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.session.McpCall
@@ -26,6 +29,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.homeProjectFoldKey
+import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -55,6 +59,24 @@ internal fun SessionSummary.currentWorkText(): String? =
         ?: activity?.title?.trim()?.takeIf { it.isNotEmpty() }?.let { McpCall.displayTitle(it) }
         ?: plan?.current?.text?.takeIf { it.isNotBlank() }
 
+/** An open turn includes time spent waiting for approval. Other branches can still be working. */
+internal fun HomeNode.cardRunning(waiting: Boolean): Boolean {
+    if (!waiting || !running) return running
+    fun activeAgent(parent: SessionSummary?, agents: List<SessionSummary>) =
+        parent?.waitsForTasks != true && agents.any { it.isWorking && !it.isWaitingUser }
+
+    if (ownRuns && !ownWaits && (askingSubagent != null || children.any { it.waits })) return true
+    if (activeAgent(session, subagents)) return true
+    return children.any { child ->
+        when {
+            !child.running -> false
+            !child.waits -> true
+            child.session?.let { it.isWorking && !it.isWaitingUser } == true -> true
+            else -> activeAgent(child.session, child.subagents)
+        }
+    }
+}
+
 internal data class CardHomeRow(
     val key: String,
     val title: String,
@@ -69,7 +91,7 @@ internal data class CardHomeRow(
     val batch: List<CardHomeRow> = emptyList(),
     val waiting: Int = 0,
     val request: String? = null,
-    val running: Int = if (waiting == 0 && node.running) 1 else 0,
+    val running: Int = if (node.cardRunning(waiting > 0)) 1 else 0,
     val fresh: Boolean = node.isUnread || chat?.unread == true,
 ) : ProjectOrderItem by node {
     override val sortTitle: String get() = title
@@ -104,6 +126,7 @@ internal data class CardHomeRow(
                     ?: node.task?.steps?.firstOrNull { it.state == StepState.RUNNING }?.name,
                 session?.activeRunPlan()?.let { "${it.number}/${it.total}" },
             ).joinToString(" · ")
+            node.waitsOnBackground && session != null -> BackgroundWords.of(session).orEmpty()
             node.stoppedReason != null -> listOfNotNull(
                 YuyuStrings.t("Failed (Home)"), formatAbnormalTurnLine(session?.lastTurn, nowMs)?.first
                     ?: node.task?.steps?.firstOrNull { it.state == StepState.ERROR }?.name,
@@ -208,7 +231,7 @@ internal fun cardHomeRows(
             val channel = channelKey?.let { key -> item.hostState.botChannels.firstOrNull { it.channelKey == key } }
             CardHomeRow(
                 key = "chat:${item.key}/${chat.id}", chat = chat, bot = item,
-                node = HomeNode(item.host, item.hostState, session = session),
+                node = dispatch.withChildren(HomeNode(item.host, item.hostState, session = session)),
                 title = if (chat.id == main) YuyuStrings.t("Main chat") else chatDisplayTitle(chat, bot, byId),
                 agent = session?.agentId?.takeIf { it.isNotBlank() } ?: bot.agentId,
                 channel = channel?.displayShortLabel ?: channelKey?.substringAfterLast(':'),

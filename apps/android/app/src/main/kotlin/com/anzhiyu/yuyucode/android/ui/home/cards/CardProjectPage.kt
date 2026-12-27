@@ -86,8 +86,16 @@ internal fun ProjectListRoute(
 }
 
 private enum class ProjectMenu { More, Sort, Filter, Bots, Switch, Import, Edit, Archive, Remove, BatchArchive }
-private enum class RowFilter(val label: String) {
-    All("All"), Waiting("Needs you"), Running("Running"), Unread("Unread"), Worktrees("Worktrees"),
+internal enum class RowFilter(val label: String) {
+    All("All"), Waiting("Needs you"), Running("Running"), Unread("Unread"), Worktrees("Worktrees");
+
+    fun matches(node: HomeNode, questions: Questions): Boolean = when (this) {
+        All -> true
+        Waiting -> questions.forNode(node).isNotEmpty()
+        Running -> node.cardRunning(questions.forNode(node).isNotEmpty())
+        Unread -> node.isUnread
+        Worktrees -> node.session?.worktree?.isLive == true
+    }
 }
 
 @Composable
@@ -148,7 +156,7 @@ private fun CardProjectPage(
     val swipe = remember { mutableStateOf<String?>(null) }
     val work = dispatch.byProject[item.id].orEmpty()
     val activeBots = remember(work) {
-        work.filter { it.bot != null && (it.waiting > 0 || it.node.running) }
+        work.filter { it.bot != null && (it.waiting > 0 || it.running > 0) }
             .sortedByDescending { it.node.updatedAt }.groupBy { it.bot?.key }
     }
     val grouped = !selecting && query.isBlank() && filter == RowFilter.All
@@ -158,13 +166,7 @@ private fun CardProjectPage(
     val rows = remember(item.nodes, workRows) { item.nodes + workRows.values.map { it.node } }
     val sections = remember(rows, workRows, questions, item.currentSessionSort, project, state.noProject, query, filter, now) {
         val visible = rows.filter { node ->
-            node.matches(query) && when (filter) {
-                RowFilter.All -> true
-                RowFilter.Waiting -> questions.forNode(node).isNotEmpty()
-                RowFilter.Running -> node.running
-                RowFilter.Unread -> node.isUnread
-                RowFilter.Worktrees -> node.session?.worktree?.isLive == true
-            }
+            node.matches(query) && filter.matches(node, questions)
         }.distinctBy { it.stableListKey }
         val groups = ProjectSessionOrder.groups(
             visible, item.currentSessionSort,
@@ -174,11 +176,10 @@ private fun CardProjectPage(
         )
         sessionListSections(groups.flatMap { group ->
             group.items.map { node ->
-                val batch = workRows[node.stableListKey]?.batch.orEmpty()
-                SessionListEntry(
-                    node, group.kind, questions.forNode(node).isNotEmpty() || batch.any { it.waiting > 0 },
-                    node.running || batch.any { it.node.running },
-                )
+                val row = workRows[node.stableListKey]
+                val waiting = row?.let { it.waiting > 0 } ?: questions.forNode(node).isNotEmpty()
+                val running = row?.let { it.running > 0 } ?: node.cardRunning(waiting)
+                SessionListEntry(node, group.kind, waiting, running)
             }
         })
     }
