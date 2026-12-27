@@ -12,6 +12,8 @@ import type {
   StopReason,
   ThreadEntry,
 } from '@shared/thread'
+import type { TaskView } from '@shared/workflow'
+import { AgentHost } from '../host'
 import type { AgentManager } from '../agents'
 import { CLAUDE_CODE } from '../catalog'
 import { claudeSdkDriver } from '../claude/driver'
@@ -345,6 +347,64 @@ describe('independent inter-session communication channel', () => {
     title: 'Child',
     ended: { agent: 'Codex', stopReason: 'end_turn' as const, completedAt: 1 },
   }
+
+  it('holds a completed workflow for the next user message without starting a turn', async () => {
+    const { sessions, fake, diagnostics } = setup(true)
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    await sessions.prompt(id, [{ type: 'text', text: 'Check the sample' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () => expect((await sessions.open(id)).session.status).toBe('ready'))
+
+    const host = {
+      sessions,
+      diagnostics,
+      bots: { botIdOfMainSession: () => null, botIdOfChat: () => null },
+      tasks: { fromOutside: () => false, startOf: () => ({ channel: false, from: [id] }) },
+    } as unknown as AgentHost
+    const task = {
+      id: 'sample-audit',
+      title: 'Review',
+      workflowName: 'Review',
+      createdAt: 1,
+      status: 'done',
+      workflow: { steps: [] },
+      steps: [],
+      rounds: [],
+      from: { sessionId: id },
+      deliverables: [{ kind: 'file', path: 'summary.md', title: 'Findings', detail: null }],
+    } as unknown as TaskView
+    await AgentHost.prototype['taskEnded'].call(host, task, false)
+    if (sessions.pendingInterSessionOf(id).length) {
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    }
+    expect(fake.prompts.map((item) => item.text)).toHaveLength(1)
+    expect(fake.steers).toHaveLength(0)
+    const snapshot = await sessions.open(id)
+    expect(snapshot.entries.filter((entry) => entry.kind === 'task_delivery')).toHaveLength(1)
+    await sessions.prompt(id, [{ type: 'text', text: 'What changed?' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    expect(fake.prompts[1]!.text).toContain('summary.md')
+    expect(fake.prompts[1]!.text).toContain('What changed?')
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () => expect((await sessions.open(id)).session.status).toBe('ready'))
+    await sessions.prompt(id, [{ type: 'text', text: 'Thanks' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+    expect(fake.prompts[2]!.text).not.toContain('summary.md')
+    fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('keeps display-only bot reports out of the next prompt', async () => {
+    const { sessions, fake } = setup(true)
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    await sessions.showBotReport(id, 'Display only', report)
+    await sessions.prompt(id, [{ type: 'text', text: 'Hi' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    expect(fake.prompts[0]!.text).not.toContain('Display only')
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+  })
 
   it('requires confirmation when a background report wakes a waiting caller', async () => {
     const { sessions, fake } = setup(true, undefined, undefined, 'antigravity')
