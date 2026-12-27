@@ -58,6 +58,7 @@ struct ArtifactPDF {
     let guardian = ArtifactWebGuard(origin: handler.origin)
     guardian.home = url
     guardian.printing = true
+    configuration.userContentController.addUserScript(ArtifactPrintPlan.printTimers)
     let view = ArtifactWeb.webView(configuration, guard: guardian)
     view.frame = CGRect(x: 0, y: 0, width: page?.width ?? 820, height: page?.height ?? 1160)
     handler.desktopWidth = Int(view.bounds.width)

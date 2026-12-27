@@ -1,4 +1,43 @@
+import WebKit
+
 extension ArtifactPrintPlan {
+  /// Only the page world can see one-shot work scheduled before the load event. It may ask the
+  /// isolated probe to wait, but cannot supply a result, crop or message to the app.
+  @MainActor public static var printTimers: WKUserScript {
+    let source = #"""
+      (() => {
+        const schedule = window.setTimeout
+        const timers = new Map()
+        window.setTimeout = function(callback, delay, ...args) {
+          if (typeof callback !== 'function') return schedule(callback, delay, ...args)
+          const id = schedule(function(...values) {
+            timers.delete(id)
+            return Reflect.apply(callback, this, values)
+          }, delay, ...args)
+          timers.set(id, document.currentScript?.closest('[data-page]'))
+          return id
+        }
+        // Both clear methods share the timer ID space. Intervals themselves can run forever.
+        for (const name of ['clearTimeout', 'clearInterval']) {
+          const clear = window[name]
+          window[name] = function(id) {
+            timers.delete(Number(id))
+            clear(id)
+          }
+        }
+        window.addEventListener('yuyu-print-pending', event => {
+          for (const board of timers.values()) {
+            if (!board || event.target === document.body || event.target === board) {
+              event.preventDefault()
+              break
+            }
+          }
+        }, true)
+      })()
+      """#
+    return WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page)
+  }
+
   /// Run in the isolated client world after main-frame load. An empty array keeps the planned
   /// viewport. Only an unsized legacy board supplies a document-space crop. False means failure.
   public static let readyScript = #"""
@@ -45,8 +84,7 @@ extension ArtifactPrintPlan {
     const ctx = probe.getContext('2d', { willReadFrequently:true })
     const decoded = new WeakMap()
     const start = performance.now()
-    // Scripted pages can initially paint just their heading. Observe a longer quiet interval
-    // before accepting that first layout and restart settling on resource or drawing changes.
+    // Keep the startup grace for scripts driven by other events, without slowing static pages.
     const initialQuiet = document.scripts.length ? 1600 : 0
     let changed = true, previous = '', stable = 0, lastChange = start
     const observer = new MutationObserver(() => { changed = true })
@@ -79,7 +117,10 @@ extension ArtifactPrintPlan {
           lastChange = performance.now()
           await loadFonts()
         }
-        const busy = root.matches('[aria-busy="true"]') ||
+        // Keep loading lazy images while deferred scripts are pending. A heading alone can stay
+        // unchanged for seconds. Require fresh stable samples once the last callback has run.
+        const busy = !root.dispatchEvent(new Event('yuyu-print-pending', {cancelable:true})) ||
+          root.matches('[aria-busy="true"]') ||
           [...root.querySelectorAll('[aria-busy="true"]')].some(visible) ||
           root.getAnimations({subtree:true}).some(animation =>
             animation.playState === 'running' && Number.isFinite(animation.effect?.getComputedTiming().endTime) &&

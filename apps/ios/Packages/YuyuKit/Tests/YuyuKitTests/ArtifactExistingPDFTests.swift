@@ -183,6 +183,51 @@ import UniformTypeIdentifiers
     }
   }
 
+  @Test(arguments: ["Project.code-workspace", ".gitignore", String(repeating: "项目", count: 40) + ".md"])
+  func preservesWorkspaceTextFilenamesWithoutADownload(_ name: String) async throws {
+    let channel = CallRecorder()
+    let file = BotWorkspaceFileContent(path: name, content: "QA")
+    let shared = try await HostClient(channel: channel).artifactShareFile(
+      file, path: name, name: name, mimeType: "text/plain")
+    let saved = shared.url.lastPathComponent
+    if name.utf8.count > 160 {
+      #expect(saved.utf8.count <= 160)
+      #expect(saved.hasSuffix(".md"))
+      #expect(!saved.dropLast(3).isEmpty && name.hasPrefix(saved.dropLast(3)))
+    } else {
+      #expect(saved == name)
+    }
+    #expect(channel.requests.isEmpty)
+    #expect(try Data(contentsOf: shared.url) == Data(file.content.utf8))
+    withExtendedLifetime(shared) {}
+  }
+
+  @Test func confinesTextFallbackToItsOwnFile() async throws {
+    let host = HostClient(channel: CallRecorder())
+    let file = BotWorkspaceFileContent(path: "note", content: "QA")
+    for name in [".", "..", "../note.md", "a\\b:c\n.md"] {
+      let shared = try await host.artifactShareFile(file, path: "note", name: name, mimeType: nil)
+      let url = shared.url.standardizedFileURL
+      let folder = url.deletingLastPathComponent()
+      #expect(folder.lastPathComponent.hasPrefix("artifact-"))
+      #expect(
+        folder.deletingLastPathComponent().path == FileManager.default.temporaryDirectory.standardizedFileURL.path)
+      #expect(!url.lastPathComponent.contains(where: { "/\\:\n".contains($0) }))
+      #expect(try Data(contentsOf: url) == Data(file.content.utf8))
+      withExtendedLifetime(shared) {}
+    }
+    await #expect(throws: HostRequestError.self) {
+      _ = try await ArtifactShareFile.write(Data(), title: "note", ext: "../txt")
+    }
+    await #expect(throws: HostRequestError.self) {
+      _ = try await host.artifactShareFile(file, path: "note", name: "bad.pdf ", mimeType: nil)
+    }
+    let partial = BotWorkspaceFileContent(path: "note", content: "QA", size: 3)
+    await #expect(throws: HostRequestError.self) {
+      _ = try await host.artifactShareFile(partial, path: "note", name: "note.txt", mimeType: nil)
+    }
+  }
+
   @Test func deniedDownloadCannotFallBackToPreviewText() async throws {
     let channel = CallRecorder(["file.read": ["kind": "forbidden"]])
     let file = BotWorkspaceFileContent(path: "QA.txt", content: "preview", workspacePath: "/qa")

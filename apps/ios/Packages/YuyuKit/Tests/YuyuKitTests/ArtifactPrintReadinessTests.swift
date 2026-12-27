@@ -1,5 +1,6 @@
 #if os(macOS)
   import Foundation
+  import PDFKit
   import Testing
   import WebKit
 
@@ -24,16 +25,9 @@
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
       let script = """
         if (noFrames) window.requestAnimationFrame = () => 0
-        const result = await (async () => {
-          \(ArtifactPrintPlan.readyScript)
-        })()
-        if (requireLateImage && !(document.body.innerText.includes('LATE') && document.images[0]?.naturalWidth))
-          return [-1]
-        return result
+        \(ArtifactPrintPlan.readyScript)
         """
-      let arguments: [String: Any] = [
-        "group": group, "index": index, "noFrames": noFrames, "requireLateImage": requireLateImage,
-      ]
+      let arguments: [String: Any] = ["group": group, "index": index, "noFrames": noFrames]
       webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .defaultClient) { [events] result in
         switch result {
         case .success(let value):
@@ -52,6 +46,7 @@
     func run(_ html: String) async throws -> [Double] {
       let config = WKWebViewConfiguration()
       config.websiteDataStore = .nonPersistent()
+      config.userContentController.addUserScript(ArtifactPrintPlan.printTimers)
       let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)
       view.navigationDelegate = self
       let deadline = Task {
@@ -67,7 +62,27 @@
       view.loadHTMLString(source, baseURL: nil)
       var iterator = events.stream.makeAsyncIterator()
       guard let rect = try await iterator.next() else { throw CancellationError() }
+      if requireLateImage { try checkLateContent(await view.pdf()) }
       return rect
+    }
+
+    // A decoded image in the DOM may still be absent from the captured PDF.
+    private func checkLateContent(_ data: Data) throws {
+      let pdf = try #require(PDFDocument(data: data))
+      #expect(pdf.string?.contains("LATE") == true)
+      let page = try #require(ArtifactPDFDocument.open(data).page(at: 1))
+      let context = try #require(
+        CGContext(
+          data: nil, width: 320, height: 200, bitsPerComponent: 8, bytesPerRow: 1280,
+          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+      context.scaleBy(x: 0.25, y: 0.25)
+      context.drawPDFPage(page)
+      let pixels = UnsafeRawBufferPointer(start: try #require(context.data), count: 1280 * 200)
+      let blue = stride(from: 0, to: pixels.count, by: 4).contains {
+        pixels[$0 + 2] > 200 && pixels[$0] < 50
+      }
+      #expect(blue)
+      withExtendedLifetime(context) {}
     }
   }
 
@@ -78,21 +93,31 @@
       try await PrintProbe(group: group, index: index, noFrames: noFrames, requireLateImage: late).run(html)
     }
 
-    @Test func waitsForLateImageWithOrWithoutInitialTitle() async throws {
-      for title in ["", "<h1>Loading</h1>"] {
-        let result = try await probe(
-          """
-          <body>\(title)<script>
-          setTimeout(() => {
-            const image = new Image()
-            image.onload = () => document.body.append(image, 'LATE')
-            image.src = 'data:image/svg+xml,' + encodeURIComponent(
-              '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><rect width="30" height="30"/></svg>')
-          }, 1300)
-          </script></body>
-          """, noFrames: title.isEmpty, late: true)
-        #expect(result == [])
-      }
+    @Test(arguments: ["", "<h1>Loading</h1>"])
+    func waitsForLateImageWithOrWithoutInitialTitle(_ title: String) async throws {
+      let result = try await probe(
+        """
+        <body>\(title)<script>
+        setTimeout(text => {
+          const image = new Image()
+          image.onload = () => document.body.append(image, text)
+          image.src = 'data:image/svg+xml,' + encodeURIComponent(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40">' +
+            '<rect fill="blue" width="30" height="30"/></svg>')
+        }, \(title.isEmpty ? 1300 : 3500), 'LATE')
+        </script></body>
+        """, noFrames: title.isEmpty, late: true)
+      #expect(result == [])
+    }
+
+    @Test func cancelledTimersDoNotBlockExport() async throws {
+      let html = """
+        <body>Ready<script>
+        clearTimeout(setTimeout(() => {}, 60000))
+        clearInterval(setTimeout(() => {}, 60000))
+        </script></body>
+        """
+      #expect(try await probe(html) == [])
     }
 
     @Test func measuresOnlyTheSelectedBoardIncludingItsFooter() async throws {
@@ -103,6 +128,7 @@
           <script>
           const hidden = document.querySelector('canvas')
           hidden.animate([{opacity:0},{opacity:1}], 60000)
+          setTimeout(() => hidden.remove(), 60000)
           setInterval(() => hidden.title = Date.now(), 30)
           const font = new FontFace('Hidden', 'url(data:font/woff2,broken)')
           document.fonts.add(font)
