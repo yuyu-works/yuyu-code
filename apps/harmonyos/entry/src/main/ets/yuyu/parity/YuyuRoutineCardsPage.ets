@@ -428,8 +428,11 @@ export struct RoutineChecklist {
   }
 
   private dangerous(entry: RoutineCardEntry): boolean {
-    const permission = entry.source.needs[0]?.request?.entry?.permission;
-    return !!permission && isDestructivePermission(permission);
+    return entry.source.needs.some((need: NeedItem): boolean => {
+      const request = need.request?.asks ?? need.request;
+      const permission = request?.entry?.permission;
+      return !!permission && isDestructivePermission(permission);
+    });
   }
 
   private requestLine(entry: RoutineCardEntry): string {

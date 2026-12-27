@@ -578,3 +578,17 @@ test('skipped runs neither extend nor break a failure streak', t => {
   page.update();
   assert.equal(page.list.entries[0].source.failures, 1);
 });
+
+test('the whole group contributes to the visual and spoken destructive warning', t => {
+  const { page, pending } = fixture(t);
+  const warning = () => all(page, 'Row').some(row => row.accessibilityText?.[0]?.includes('Destructive'));
+  pending.requests.push(request({ requestId: 'second', risk: 'destructive' }));
+  page.update();
+  assert.match(textOn(page), /Destructive/);
+  assert.ok(warning());
+  assert.doesNotMatch(textOn(page), /Allow once/);
+  pending.requests[1] = request({ requestId: 'second' });
+  page.update();
+  assert.doesNotMatch(textOn(page), /Destructive/);
+  assert.equal(warning(), false);
+});
