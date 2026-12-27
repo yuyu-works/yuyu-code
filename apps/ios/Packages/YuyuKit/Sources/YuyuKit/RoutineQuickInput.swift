@@ -7,17 +7,14 @@ public enum RoutineQuickInput {
     guard !isMcp, tool.titleTemplate?.key != "codex.approval.mcpToolTitle",
       tool.commandInput?.isEmpty != false, let input = tool.rawInput
     else { return false }
+    let command = input.trimmingCharacters(in: .whitespacesAndNewlines)
     for part in tool.content {
-      guard case .markdown(let text, _, let access) = part, access?.isEmpty != false else { return false }
-      if text.isEmpty { continue }
-      // Accept only the exact fences used for streamed terminal output. Multiple blocks
-      // separated by an explanation must not pass as a single output block.
-      guard tool.toolKind == .execute, fenceToolOutput(unwrapFencedOutput(text) + "\n") == text else {
-        return false
-      }
+      guard case .markdown(let text, _, nil) = part else { return false }
+      let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+      if body.isEmpty { continue }
+      guard tool.toolKind == .execute, echoes(body, command: command) else { return false }
     }
     guard tool.toolKind == .execute else { return tool.toolKind == .fetch }
-    let command = input.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !command.isEmpty else { return false }
     if command.first == "{" || command.first == "[",
       (try? JSONSerialization.jsonObject(with: Data(command.utf8))) != nil
@@ -36,5 +33,17 @@ public enum RoutineQuickInput {
       return false
     }
     return true
+  }
+
+  /// A pending command has no terminal output yet. Even fenced text can be an
+  /// explanation, so compare the entire block after removing at most one wrapper.
+  private static func echoes(_ text: String, command: String) -> Bool {
+    func matches(_ body: String) -> Bool {
+      body.utf8.elementsEqual(command.utf8) || body.utf8.elementsEqual("$ \(command)".utf8)
+    }
+    if matches(text) { return true }
+    guard text.hasPrefix("`"), text.hasSuffix("`") else { return false }
+    let body = text.hasPrefix("```") ? unwrapFencedOutput(text) : String(text.dropFirst().dropLast())
+    return matches(body.trimmingCharacters(in: .whitespacesAndNewlines))
   }
 }

@@ -34,6 +34,7 @@ struct RoutineQuickInputTests {
 
   @Test(arguments: [
     "{}", "  []\n", #"{"command":"ls"}"#, #"["echo","hi"]"#, "echo A & echo B", "server &", "a&b", "a && b",
+    "echo 'A&B'",
     #"echo \>& b"#,
   ])
   func requiresReview(_ input: String) throws {
@@ -48,16 +49,37 @@ struct RoutineQuickInputTests {
     #expect(RoutineQuickInput.permits(call, isMcp: false))
   }
 
-  @Test func onlyTerminalOutputMayAccompanyACommand() throws {
+  @Test(arguments: [
+    "pnpm test", " \n$ pnpm test\t", "`pnpm test`", "`$ pnpm test`",
+    "```\npnpm test\n```", " ```\n$ pnpm test\n```\n",
+  ])
+  func allowsOnlyTheExactCommandEcho(_ echo: String) throws {
+    var call = try tool(" \tpnpm test\n")
+    call.content = [.markdown(echo)]
+    #expect(RoutineQuickInput.permits(call, isMcp: false))
+  }
+
+  @Test(arguments: [
+    "Also modifies files", "$ pnpm test --extra", "pnpm  test", "pnpm test\nmore", "`pnpm test` and more",
+    "```\nAlso modifies files\n```", "```\npnpm test\nmore\n```", "```\n`pnpm test`\n```",
+    "```\npnpm test\n```\n```\npnpm test\n```", "``pnpm test``",
+  ])
+  func explanationsAndNestedWrappersRequireReview(_ text: String) throws {
+    var call = try tool("pnpm test")
+    call.content = [.markdown(text)]
+    #expect(!RoutineQuickInput.permits(call, isMcp: false))
+  }
+
+  @Test func extraAccessOrAnyNonEchoBlockRequiresReview() throws {
     var call = try tool("pnpm test")
     let output = fenceToolOutput("done\n")
     call.content = [.markdown(output)]
-    #expect(RoutineQuickInput.permits(call, isMcp: false))
-    call.content = [.markdown(output, permissionLines: [HostMessage("permission")])]
     #expect(!RoutineQuickInput.permits(call, isMcp: false))
-    call.content = [.markdown(output + "\nAdditional access\n" + output)]
+    call.content = [.markdown("pnpm test"), .markdown(output)]
     #expect(!RoutineQuickInput.permits(call, isMcp: false))
-    call.content = [.markdown("Also modifies files")]
+    call.content = [.markdown("pnpm test", permissionLines: [HostMessage("permission")])]
+    #expect(!RoutineQuickInput.permits(call, isMcp: false))
+    call.content = [.markdown("", permissionLines: [])]
     #expect(!RoutineQuickInput.permits(call, isMcp: false))
     call.content = [.diff(path: "test", oldText: "a", newText: "b")]
     #expect(!RoutineQuickInput.permits(call, isMcp: false))
@@ -65,7 +87,7 @@ struct RoutineQuickInputTests {
     call.rawInput = "https://example.org/?a=1&b=2"
     call.content = []
     #expect(RoutineQuickInput.permits(call, isMcp: false))
-    call.content = [.markdown(output)]
+    call.content = [.markdown("https://example.org/?a=1&b=2")]
     #expect(!RoutineQuickInput.permits(call, isMcp: false))
   }
 }
