@@ -79,10 +79,8 @@ enum BackgroundResponder {
     guard let signingHostId = answer.known.signingId, app == nil || app?.account === answer.account,
       answer.scope.isCurrent(signedIn: answer.account.signedInId.value)
     else { throw CancellationError() }
-    try await NotificationAnswerScope.$current.withValue(answer.scope) {
-      try await withHostClient(
-        signingHostId: signingHostId, app: app, timeout: timeout, answer: answer, operation: operation)
-    }
+    try await withHostClient(
+      signingHostId: signingHostId, app: app, timeout: timeout, answer: answer, operation: operation)
   }
 
   /// Runs `operation` against the host identified by `signingHostId`, preferring an already
@@ -103,7 +101,7 @@ enum BackgroundResponder {
       let client = liveHost.client
       let remote = liveHost.remote
       if let answer, remote == nil || liveHost.id != answer.known.id { throw ConnectionError.unknownHost }
-      return try await withTimeout(timeout) {
+      return try await withTimeout(timeout, answer: answer?.scope) {
         try await operation(client, remote)
       }
     }
@@ -132,7 +130,7 @@ enum BackgroundResponder {
       Task { await channel.stop() }
     }
     let client = HostClient(channel: channel)
-    return try await withTimeout(timeout) {
+    return try await withTimeout(timeout, answer: answer?.scope) {
       try await operation(client, channel)
     }
   }

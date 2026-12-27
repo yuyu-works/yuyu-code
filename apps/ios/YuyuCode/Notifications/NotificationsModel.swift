@@ -911,11 +911,22 @@ extension HostModel {
 struct TimedOut: Error {}
 
 /// The work's result, or `TimedOut` once `limit` passes first.
-func withTimeout<T: Sendable>(_ limit: Duration, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
-  try await withThrowingTaskGroup(of: T.self) { group in
-    group.addTask { try await work() }
+func withTimeout<T: Sendable>(
+  _ limit: Duration, answer: NotificationAnswerScope? = nil, _ work: @escaping @Sendable () async throws -> T
+) async throws -> T {
+  // The timer and the queued answer need the same cutoff even if either child starts late.
+  let pending = answer.map { (scope: $0, deadline: ContinuousClock.now + limit) }
+  return try await withThrowingTaskGroup(of: T.self) { group in
     group.addTask {
-      try await Task.sleep(for: limit)
+      guard let pending else { return try await work() }
+      return try await NotificationAnswerScope.$current.withValue(pending) { try await work() }
+    }
+    group.addTask {
+      if let pending {
+        try await Task.sleep(until: pending.deadline, clock: .continuous)
+      } else {
+        try await Task.sleep(for: limit)
+      }
       throw TimedOut()
     }
     defer { group.cancelAll() }

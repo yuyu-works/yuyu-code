@@ -3,7 +3,9 @@ import Synchronization
 
 /// The sign-in and paired computer at the tap, before feedback or a request refresh can suspend.
 public final class NotificationAnswerScope: Sendable {
-  @TaskLocal public static var current: NotificationAnswerScope?
+  /// The timeout starts when the host operation begins, after the tap's feedback.
+  public typealias Pending = (scope: NotificationAnswerScope, deadline: ContinuousClock.Instant)
+  @TaskLocal public static var current: Pending?
 
   public enum Action: Sendable {
     case permission(allow: Bool)
@@ -45,7 +47,7 @@ public final class NotificationAnswerScope: Sendable {
     self.locks = locks
   }
 
-  static func forRequest(_ method: String) -> NotificationAnswerScope? {
+  static func forRequest(_ method: String) -> Pending? {
     method == "permissions.respond" ? current : nil
   }
 
@@ -69,8 +71,9 @@ public final class NotificationAnswerScope: Sendable {
     cancelled.withLock { $0 = true }
   }
 
+  var isCancelled: Bool { cancelled.withLock { $0 } }
+
   func permits(host: KnownHost, signedIn: String?, connectionAccount: String?) -> Bool {
-    connectionAccount == signedIn && matches(host) && isCurrent(signedIn: signedIn)
-      && !cancelled.withLock { $0 }
+    connectionAccount == signedIn && matches(host) && isCurrent(signedIn: signedIn) && !isCancelled
   }
 }
