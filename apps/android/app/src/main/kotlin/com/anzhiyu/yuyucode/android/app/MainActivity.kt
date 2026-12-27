@@ -362,5 +362,7 @@ internal fun AppLockGate(
  */
 @Composable
 internal fun YuyuRootEntry(app: AppModel, activity: AppCompatActivity) {
-    com.anzhiyu.yuyucode.android.ui.main.YuyuAppRoot(app = app, activity = activity)
+    com.anzhiyu.yuyucode.android.ui.artifacts.ShareGalleryOrApp {
+        com.anzhiyu.yuyucode.android.ui.main.YuyuAppRoot(app = app, activity = activity)
+    }
 }
