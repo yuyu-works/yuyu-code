@@ -104,8 +104,13 @@ fun routineListPlan(
         }
     }
     val time = compareBy<RoutineListItem> { it.at ?: Long.MAX_VALUE }.thenBy { it.name }
-    val bySchedule = compareBy<RoutineListItem> { it.active == null }
-        .thenBy { it.state != RoutineListItem.State.OWED }.then(time)
+    val bySchedule = compareBy<RoutineListItem> {
+        when {
+            it.active != null -> 0
+            it.state == RoutineListItem.State.OWED -> 1
+            else -> 2
+        }
+    }.then(time)
     val sections = buildList {
         for (group in RoutineListPlan.Group.entries) {
             val items = groups[group] ?: continue

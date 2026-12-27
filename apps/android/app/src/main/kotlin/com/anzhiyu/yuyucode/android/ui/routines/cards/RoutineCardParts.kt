@@ -29,6 +29,8 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
+import com.anzhiyu.yuyucode.android.ui.common.LocalAppLocked
+import com.anzhiyu.yuyucode.android.ui.common.SiteIconRegistry
 import com.anzhiyu.yuyucode.android.ui.common.answersPaused
 import com.anzhiyu.yuyucode.android.ui.common.dropsPausedTaps
 import com.anzhiyu.yuyucode.android.ui.common.rememberAskingPress
@@ -113,12 +115,15 @@ internal fun RoutineTimeSlot(
         if (working) DotMatrix(size = 15.dp)
         if (time != null) {
             Text(
-                time, color = Palette.colors.ink,
+                time, color = Palette.colors.ink, textAlign = if (inline) TextAlign.Start else TextAlign.End,
                 style = YuyuType.navTitle.copy(fontSize = 19.sp, lineHeight = 23.sp, fontFeatureSettings = "tnum"),
             )
         }
         if (!caption.isNullOrEmpty()) {
-            Text(caption, color = captionColor, style = YuyuType.pill.copy(fontWeight = FontWeight.Normal))
+            Text(
+                caption, color = captionColor, style = YuyuType.pill.copy(fontWeight = FontWeight.Normal),
+                textAlign = if (inline) TextAlign.Start else TextAlign.End,
+            )
         }
     }
     if (inline) {
@@ -152,14 +157,14 @@ internal fun RoutineCardActions(
         ) {
             Box(
                 Modifier.fillMaxWidth().heightIn(min = buttonHeight)
-                    .background(if (primary) colors.primaryBg else colors.card, shape)
+                    .background(if (primary) colors.control else colors.card, shape)
                     .then(if (primary) Modifier else Modifier.border(0.5.dp, colors.line, shape))
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     label, style = YuyuType.button.copy(fontWeight = FontWeight.SemiBold),
-                    textAlign = TextAlign.Center, color = if (primary) colors.primaryInk else colors.ink,
+                    textAlign = TextAlign.Center, color = if (primary) colors.onFill else colors.ink,
                 )
             }
         }
@@ -200,8 +205,9 @@ internal fun routineQuickPermission(requests: List<ThreadRequest>): ThreadReques
     if (tool.content.any { it is ToolContent.Diff || (it is ToolContent.Markdown && it.permissionLines != null) }) return null
     val shown = buildPermissionRequestPresentation(request)
     if (shown.targetText.isNullOrBlank() || shown.contentDigested || !shown.fitsOneLine ||
-        !saysRequestWhole(shown.headline)
+        shown.targetText != shown.line || !saysRequestWhole(shown.headline)
     ) return null
+    if (tool.toolKind == ToolEntry.Kind.FETCH && SiteIconRegistry.extractFirstHttpUrl(shown.line) != shown.line) return null
     for (kind in listOf(PermissionKind.ALLOW_ONCE, PermissionKind.REJECT_ONCE)) {
         val option = permission.options.singleOrNull { it.kind == kind } ?: return null
         if (option.id.isBlank() || permission.options.count { it.id == option.id } != 1 ||
@@ -220,18 +226,24 @@ internal fun RoutineAnswerButtons(
     enabled: Boolean = true,
     buttonHeight: Dp = 38.dp,
 ) {
+    val locked = LocalAppLocked.current
     val answers by host.answers.state.collectAsState()
     val state = answers[sessionId]
     var sending by remember(host, sessionId, request) { mutableStateOf<PermissionKind?>(null) }
 
     fun send(kind: PermissionKind) {
-        if (sending != null || !host.isOnline || host.answers.of(sessionId).hides(request)) return
+        if (sending != null || !enabled || locked || app.lock.locked.value || !host.isOnline ||
+            host.answers.of(sessionId).hides(request)
+        ) return
         val snapshot = app.requests.state.value
         val open = snapshot.asksByKey["${host.id}/$sessionId"]
         val current = snapshot.waitingRequestsFor(host.id, sessionId, botRequests = host.state.value.botRequests)
-        if (open?.entries?.size != 1 || !open.suggestions.isNullOrEmpty() || routineQuickPermission(current) != request) {
+        if (open == null || open.entries.size != 1 || !open.suggestions.isNullOrEmpty() ||
+            (host.state.value.session(sessionId)?.permissionCount ?: 0) > 1 ||
+            routineQuickPermission(current) != request
+        ) {
             app.showToast(YuyuStrings.t("Couldn't send your answer"))
-            app.requests.invalidateSession(host.id, sessionId)
+            app.requests.rereadSession(host, sessionId)
             return
         }
         val option = request.permission.options.single { it.kind == kind }
@@ -257,7 +269,7 @@ internal fun RoutineAnswerButtons(
         onFirst = { send(PermissionKind.REJECT_ONCE) },
         secondLabel = YuyuStrings.t(if (sending == PermissionKind.ALLOW_ONCE) "Sending…" else "Allow once"),
         onSecond = { send(PermissionKind.ALLOW_ONCE) },
-        enabled = enabled && host.isOnline && !busy,
+        enabled = enabled && host.isOnline && !busy && !locked,
         buttonHeight = buttonHeight,
     )
     state?.failure(request)?.takeUnless { busy }?.let {
