@@ -1,3 +1,6 @@
+import BuildProfile from 'BuildProfile';
+import { routineCardsEnabled } from './YuyuRoutineCards';
+import { YuyuRoutineCardsPage } from './YuyuRoutineCardsPage';
 import { AccountViewState, initialAccountState, SECOND_TAP_MS } from '@yuyu/kit';
 import type { RoutineExample, RoutineRun } from '@yuyu/kit';
 import { Scrim } from '../../components/Scrim';
@@ -306,18 +309,34 @@ export struct YuyuRoutinesRoute {
 
   build() {
     Stack() {
-      YuyuRoutinesPage({
-        store: this.store, support: this.support, palette: this.palette, language: this.language, isDark: this.isDark,
-        textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion, topInset: this.topInset, bottomInset: this.bottomInset,
-        onRefresh: (id: string) => this.refresh(id), onScopeChange: (id: string) => this.select(id),
-        onReadHistory: (id: string, routineId: string) => { void this.read(id, routineId); },
-        actionGeneration: this.actionGeneration, onLeave: this.onLeave, onAddComputer: () => this.open(), onNewRoutine: this.onNewRoutine,
-        onOpenRoutine: this.onOpenRoutine, onOpenSession: this.onOpenSession, onOpenRequest: (id, key) => this.open(id, key),
-        onRunNow: (host, id) => { void this.act('run', host, id); },
-        onToggle: (host, id, enabled) => { void this.act('toggle', host, id, enabled); },
-        onDuplicate: (host, id) => { void this.act('duplicate', host, id); },
-        onConfirmDelete: (host, id) => { void this.act('delete', host, id); },
-      });
+      if (BuildProfile.DEBUG === true &&
+        routineCardsEnabled(AppStorage.get<string>('kettu_demo_launch'))) {
+        YuyuRoutineCardsPage({
+          store: this.store, support: this.support, palette: this.palette, language: this.language, isDark: this.isDark,
+          textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion, topInset: this.topInset, bottomInset: this.bottomInset,
+          onRefresh: (id: string) => this.refresh(id), onScopeChange: (id: string) => this.select(id),
+          onReadHistory: (id: string, routineId: string) => { void this.read(id, routineId); },
+          actionGeneration: this.actionGeneration, onLeave: this.onLeave, onAddComputer: () => this.open(), onNewRoutine: this.onNewRoutine,
+          onOpenRoutine: this.onOpenRoutine, onOpenSession: this.onOpenSession, onOpenRequest: (id, key) => this.open(id, key),
+          onRunNow: (host, id) => { void this.act('run', host, id); },
+          onToggle: (host, id, enabled) => { void this.act('toggle', host, id, enabled); },
+          onDuplicate: (host, id) => { void this.act('duplicate', host, id); },
+          onConfirmDelete: (host, id) => { void this.act('delete', host, id); },
+        });
+      } else {
+        YuyuRoutinesPage({
+          store: this.store, support: this.support, palette: this.palette, language: this.language, isDark: this.isDark,
+          textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion, topInset: this.topInset, bottomInset: this.bottomInset,
+          onRefresh: (id: string) => this.refresh(id), onScopeChange: (id: string) => this.select(id),
+          onReadHistory: (id: string, routineId: string) => { void this.read(id, routineId); },
+          actionGeneration: this.actionGeneration, onLeave: this.onLeave, onAddComputer: () => this.open(), onNewRoutine: this.onNewRoutine,
+          onOpenRoutine: this.onOpenRoutine, onOpenSession: this.onOpenSession, onOpenRequest: (id, key) => this.open(id, key),
+          onRunNow: (host, id) => { void this.act('run', host, id); },
+          onToggle: (host, id, enabled) => { void this.act('toggle', host, id, enabled); },
+          onDuplicate: (host, id) => { void this.act('duplicate', host, id); },
+          onConfirmDelete: (host, id) => { void this.act('delete', host, id); },
+        });
+      }
       if (this.pendingDelete !== null) {
         this.DeleteConfirmModal(this.pendingDelete);
       }
