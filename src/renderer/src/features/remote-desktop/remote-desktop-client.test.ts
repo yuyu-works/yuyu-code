@@ -2092,6 +2092,9 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     'failure',
     'receipt failure',
     'queued failure',
+    'removed',
+    'only remaining',
+    'reused',
     'reports',
     'receipts',
     'sequential',
@@ -2099,7 +2102,9 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
   ])(
     'keeps host reports separate from RPC receipts during rapid display reversals (%s)',
     async (scenario) => {
-      const rollback = scenario === 'receipt failure' || scenario === 'queued failure'
+      const lostDisplay = ['removed', 'only remaining', 'reused'].includes(scenario)
+      const queuedFailure = scenario === 'queued failure' || lostDisplay
+      const rollback = scenario === 'receipt failure' || queuedFailure
       const failed = scenario === 'failure' || rollback
       const first = createDeferred<unknown>()
       const back = createDeferred<unknown>()
@@ -2168,13 +2173,17 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         await a
       }
       const b = selectRemoteDesktopDisplay('rpc', 0)
-      if (scenario === 'receipts' || scenario === 'queued failure') {
+      if (scenario === 'receipts' || queuedFailure) {
         expect(replies).toHaveLength(1)
         first.resolve({ activeDisplayIndex: 1, display: screen(1) })
       }
       if (scenario === 'receipts' || scenario === 'sequential' || rollback) {
         await flushMicrotasks()
         expect(replies).toHaveLength(0)
+        if (lostDisplay) {
+          const displays = scenario === 'reused' ? [screen(0), screen(1, 2)] : [screen(0)]
+          emit({ type: 'remoteDesktop.status', status: makeStatus({ displays }) })
+        }
         frame(0)
         frame(1)
         await flushMicrotasks()
@@ -2214,17 +2223,22 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         expect(snapshot().hasFirstFrame).toBe(false)
         report(0)
       }
-      if (wheel) {
-        frame(0)
+      const activeDisplayIndex = failed && !lostDisplay ? 1 : 0
+      if (wheel && scenario !== 'only remaining') {
+        frame(lostDisplay ? 1 : 0)
         await flushMicrotasks()
-        expect(snapshot()).toMatchObject({ activeDisplayIndex: 1, hasFirstFrame: false })
         wheel(10)
         await vi.advanceTimersByTimeAsync(16)
         expect(inputs()).toEqual([])
+        expect(snapshot()).toMatchObject({ activeDisplayIndex, hasFirstFrame: false })
       }
-      frame(failed ? 1 : 0)
+      frame(activeDisplayIndex)
       await flushMicrotasks()
-      expect(snapshot()).toMatchObject({ activeDisplayIndex: failed ? 1 : 0, hasFirstFrame: true })
+      if (scenario === 'only remaining') {
+        await vi.advanceTimersByTimeAsync(15000)
+        expect(snapshot().phase).toBe('live')
+      }
+      expect(snapshot()).toMatchObject({ activeDisplayIndex, hasFirstFrame: true })
       if (wheel) {
         wheel(20)
         await vi.advanceTimersByTimeAsync(16)

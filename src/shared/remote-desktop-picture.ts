@@ -9,11 +9,17 @@ function matchesDisplayId(expected?: number, actual?: number): boolean {
   return expected === undefined || actual === undefined || expected === actual
 }
 
+function findDisplay(target: Display, displays: readonly Display[]): Display | undefined {
+  const byId = target.id !== undefined && displays.some((d) => displayId(d) !== undefined)
+  return displays.find((d) => (byId ? displayId(d) === target.id : d.index === target.index))
+}
+
 /** Control and video travel separately. Frames carry an index but no display ID or switch token. */
 export class RemoteDesktopPictureTarget {
-  private confirmed?: number
+  private confirmed?: Display
   private pending?: Display
   private receipt?: Display
+  private displays: readonly Display[] = []
   private overlapping = false
   private reports = false
   private writing = false
@@ -30,18 +36,35 @@ export class RemoteDesktopPictureTarget {
   select(index: number, displays: readonly Display[] = []): number {
     this.overlapping = this.selecting || this.receipt !== undefined
     this.needsReport = false
-    // On older hosts the last successful write is the only rollback point until a frame draws.
-    if (this.receipt && !this.reports) this.confirmed = this.receipt.index
-    this.receipt = undefined
+    // Keep the last successful receipt separate from the last picture until the next write settles.
+    if (this.reports) this.receipt = undefined
+    if (displays.length) this.displays = displays
     this.pending = { index, id: displayId(displays.find((d) => d.index === index)) }
     return ++this.revision
   }
 
+  private locate(target?: Display): Display | undefined {
+    if (!target || !this.displays.length) return target
+    const found = findDisplay(target, this.displays)
+    return found && { index: found.index, id: target.id ?? displayId(found) }
+  }
+
   reject(revision: number): number | undefined {
     if (revision !== this.revision || !this.pending) return
+    if (!this.reports) {
+      // A list can arrive before or after the receipt. If the last picture was on the
+      // unplugged screen too, only the sole remaining destination is unambiguous.
+      const active =
+        this.locate(this.receipt) ??
+        this.locate(this.confirmed) ??
+        (this.displays.length === 1 ? this.locate(this.pending) : undefined)
+      if (!active) return
+      this.confirmed = active
+    }
     this.revision++
+    this.receipt = undefined
     this.pending = undefined
-    return this.confirmed
+    return this.confirmed?.index
   }
 
   // Serialize RPC writes and coalesce further choices while one is outstanding. The opening
@@ -72,7 +95,7 @@ export class RemoteDesktopPictureTarget {
             result?.activeDisplayIndex === index &&
             matchesDisplayId(id, displayId(result.display))
           ) {
-            this.confirmed = index
+            this.receipt = { index, id: id ?? displayId(result.display) }
             this.numbered = true
           }
           continue
@@ -103,18 +126,20 @@ export class RemoteDesktopPictureTarget {
 
   presented(): void {
     if (!this.receipt) return
-    this.confirmed = this.receipt.index
+    this.confirmed = this.receipt
     this.receipt = undefined
   }
 
   // A list without an active screen may move the destination, but cannot confirm it.
   status(displays: readonly Display[]): number | undefined {
+    if (!displays.length) return
+    this.displays = displays
     const target = this.pending ?? this.receipt
-    if (target?.id === undefined || !displays.length) return
+    if (target?.id === undefined) return
     const moved = displays.find((d) => displayId(d) === target.id)
     if (moved?.index === target.index) return
     if (!moved && displayId(displays.find((d) => d.index === target.index)) === undefined) return
-    this.receipt = undefined
+    if (target === this.receipt) this.receipt = undefined
     this.pending = target
     this.needsReport = !this.queued || !moved
     if (moved) target.index = moved.index
@@ -125,15 +150,12 @@ export class RemoteDesktopPictureTarget {
     const pending = this.pending ?? this.receipt
     this.receipt = undefined
     if (this.confirmed !== undefined) this.reports = true
-    const switched = this.confirmed !== undefined && this.confirmed !== index
+    const switched = this.confirmed !== undefined && this.confirmed.index !== index
     if (displays.length || pending || switched) this.numbered = true
-    this.confirmed = index
+    this.confirmed = { index, id: displayId(displays.find((d) => d.index === index)) }
     if (pending) {
       // Remember the actual screen for rollback even when a later request is still pending.
-      const byId = pending.id !== undefined && displays.some((d) => displayId(d) !== undefined)
-      const wanted = displays.find((d) =>
-        byId ? displayId(d) === pending.id : d.index === pending.index,
-      )
+      const wanted = findDisplay(pending, displays)
       if (wanted) {
         pending.index = wanted.index
         pending.id ??= displayId(wanted)
@@ -154,7 +176,9 @@ export class RemoteDesktopPictureTarget {
     if (this.receipt) return this.receipt.index === index
     // Some single-stream hosts advertise a nonzero index but send video on zero.
     return (
-      this.confirmed === undefined || index === this.confirmed || (!this.numbered && index === 0)
+      this.confirmed === undefined ||
+      index === this.confirmed.index ||
+      (!this.numbered && index === 0)
     )
   }
 

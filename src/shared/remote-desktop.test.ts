@@ -249,6 +249,75 @@ describe('remote-desktop protocol codecs & validators', () => {
     expect(target.accepts(1)).toBe(true)
   })
 
+  it.each([
+    ['removed', 0],
+    ['removed after drawing', 0],
+    ['reused', 0],
+    ['moved', 2],
+    ['unchanged', 1],
+  ] as const)(
+    'checks a receipt against the display list before rolling back (%s)',
+    (change, active) => {
+      const a = { index: 0, id: 10 }
+      const b = { index: 1, id: 11 }
+      const replacement = { index: 1, id: 12 }
+      const displays = [a, b]
+      const target = new RemoteDesktopPictureTarget()
+      target.report(0, displays)
+      target.select(1, displays)
+      expect(target.written(1, b)).toBe(true)
+      if (change === 'removed after drawing') target.presented()
+      const back = target.select(0, displays)
+      const updated = [a]
+      if (change === 'unchanged') updated.push(b)
+      if (change === 'reused' || change === 'moved') updated.push(replacement)
+      if (change === 'moved') updated.push({ ...b, index: 2 })
+      target.status(updated)
+      expect(target.accepts(0)).toBe(false)
+      expect(target.accepts(1)).toBe(false)
+      expect(target.reject(back)).toBe(active)
+      expect([0, 1, 2].filter((index) => target.accepts(index))).toEqual([active])
+    },
+  )
+
+  it('checks a late queued receipt against a status received during the write', async () => {
+    const target = new RemoteDesktopPictureTarget()
+    const a = { index: 0, id: 10 }
+    const b = { index: 1, id: 11 }
+    const current = () => true
+    target.report(0, [a, b])
+    target.select(1, [a, b])
+    const send = async (index: number) =>
+      index === 1 ? { activeDisplayIndex: 1, display: b } : undefined
+    const writing = target.writeSelection(send, current)
+    target.select(0, [a, b])
+    const back = target.writeSelection(send, current)
+    target.status([a, { index: 1, id: 12 }])
+    await back
+    expect(await writing).toBe(0)
+    expect(target.accepts(1)).toBe(false)
+    expect(target.accepts(0)).toBe(true)
+  })
+
+  it('waits for a host report if both rollback indices were reused', () => {
+    const target = new RemoteDesktopPictureTarget()
+    const displays = [
+      { index: 0, id: 10 },
+      { index: 1, id: 11 },
+    ]
+    target.report(0, displays)
+    target.select(1, displays)
+    expect(target.written(1, displays[1])).toBe(true)
+    const back = target.select(0, displays)
+    const replaced = displays.map((d) => ({ ...d, id: d.id + 2 }))
+    target.status(replaced)
+    expect(target.reject(back)).toBeUndefined()
+    expect(target.accepts(0)).toBe(false)
+    expect(target.accepts(1)).toBe(false)
+    target.report(0, replaced)
+    expect(target.accepts(0)).toBe(true)
+  })
+
   it('distinguishes a moved ID from removal and an unnumbered host', () => {
     const target = new RemoteDesktopPictureTarget()
     const a = { index: 0, id: 10 }
