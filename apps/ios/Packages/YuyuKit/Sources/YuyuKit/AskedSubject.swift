@@ -40,6 +40,10 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   /// Why it is asked at all, when that says more than the agent's note.
   public let reason: String?
 
+  // The host's tool kind is lost when several kinds become .input. Keep the display
+  // hint out of both the encoded subject and the equality checks before answering.
+  private var builtinName: String?
+
   private enum CodingKeys: String, CodingKey {
     case kind, text, isCut, hasDiff, digest, agentTitle, agentNote, reason
   }
@@ -122,6 +126,7 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     agentNote = Self.filled(tool.description)?.trimmingCharacters(in: .whitespacesAndNewlines)
     let why = Self.filled(tool.permission?.reason)?.trimmingCharacters(in: .whitespacesAndNewlines)
     reason = why == agentNote ? nil : why
+    if agentTitle != nil { builtinName = tool.builtinApprovalTool }
   }
 
   /// A command that is no tool call, such as one over SSH.
@@ -134,6 +139,23 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     agentTitle = nil
     agentNote = nil
     reason = nil
+  }
+
+  public static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.kind == rhs.kind && lhs.text == rhs.text && lhs.isCut == rhs.isCut && lhs.hasDiff == rhs.hasDiff
+      && lhs.digest == rhs.digest && lhs.agentTitle == rhs.agentTitle && lhs.agentNote == rhs.agentNote
+      && lhs.reason == rhs.reason
+  }
+
+  public func hash(into hasher: inout Hasher) {
+    hasher.combine(kind)
+    hasher.combine(text)
+    hasher.combine(isCut)
+    hasher.combine(hasDiff)
+    hasher.combine(digest)
+    hasher.combine(agentTitle)
+    hasher.combine(agentNote)
+    hasher.combine(reason)
   }
 
   public var id: Self { self }
@@ -301,8 +323,17 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     t("Content exceeds 64 KiB and was cut off by the computer. Confirm the full text on the computer before allowing.")
   }
 
+  /// Keep the original title in `told` for the single-line approval limit.
+  public var shownAgentTitle: String? { builtinName.map { "yuyu: \($0)" } ?? agentTitle }
+
   /// One line for a list: the preview, a tool's name, or that there is nothing to preview.
-  public var line: String { preview ?? told ?? missingWords }
+  public var line: String { preview ?? text ?? (kind == .input ? shownAgentTitle : nil) ?? missingWords }
+
+  /// A title can contain the entire input. Only a tool with no input is named just once.
+  public func batchLine(title: String) -> String {
+    guard !title.isEmpty else { return line }
+    return text == nil ? title : "\(title): \(line)"
+  }
 
   /// Why the request is asked, preferring the host's `reason` and falling back to `agentNote`
   /// when `reason` is absent or blank.
@@ -311,7 +342,7 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   /// What the agent says, never in the subject's place. Its title is among it when the computer
   /// sent nothing else to tell the request by.
   public var agentWords: [String] {
-    var words = [isMissing ? agentTitle : nil, agentNote].compactMap { $0 }
+    var words = [isMissing ? shownAgentTitle : nil, agentNote].compactMap { $0 }
     if words.count == 2, words[0] == words[1] { words.removeLast() }
     return words
   }
@@ -641,6 +672,35 @@ public struct OpenedSubject: Hashable, Sendable, Identifiable {
 }
 
 extension ToolEntry {
+  /// Flat names can belong to other servers, and an agent's task title is its description.
+  fileprivate var builtinApprovalTool: String? {
+    guard toolKind == .other || toolKind == .execute else { return nil }
+    if let template = titleTemplate {
+      guard template.key == "codex.approval.mcpToolTitle", template.params["server"]?.stringValue == "kettu" else {
+        return nil
+      }
+      return template.params["tool"]?.stringValue
+    }
+    let name = title.trimmingCharacters(in: .whitespaces)
+    guard name.hasPrefix("kettu:") || name.hasPrefix("kettu：") || name.hasPrefix("mcp__kettu__"),
+      !name.contains(where: \.isNewline),
+      let call = SafeTextParsers.parseMcpToolTitle(name), call.server == "kettu",
+      call.tool.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") })
+    else { return nil }
+    return call.tool
+  }
+
+  public var approvalTitle: String {
+    builtinApprovalTool.map { "yuyu: \($0)" } ?? titleTemplate?.text ?? title
+  }
+
+  /// A plain request still shows its subject when the user has to open it to answer.
+  public var showsApprovalSubject: Bool {
+    guard let permission else { return false }
+    return !asksForAccess && question == nil && permission.questions?.isEmpty != false && permission.plan == nil
+      && permission.elicitation == nil
+  }
+
   /// Bind review to what the user can approve. Status and streamed output may change while waiting.
   public var permissionReviewKey: String {
     struct Review: Hashable {
@@ -712,6 +772,15 @@ extension SwarmPendingApproval {
     func option(_ first: PermissionKind, _ second: PermissionKind) -> String? {
       (permission.options.first { $0.kind == first } ?? permission.options.first { $0.kind == second })?.id
     }
+    func heading(_ title: String) -> String {
+      if let name = tool.builtinApprovalTool { return builtinName(name) ?? tool.approvalTitle }
+      if tool.toolKind == .other, title.hasPrefix("mcp__"), let call = SafeTextParsers.parseMcpToolTitle(title),
+        call.server != "kettu"
+      {
+        return "\(call.server): \(call.tool)"
+      }
+      return title
+    }
     let subject = AskedSubject(tool, folder: folder)
     let canApprove =
       !lacksEditChanges
@@ -724,8 +793,7 @@ extension SwarmPendingApproval {
       memberName: memberName, sessionId: sessionId, entryId: tool.id, requestId: permission.requestId,
       title: tool.toolKind == .execute
         ? subject.line
-        : subject.agentTitle.map { SessionActivity.displayTitle($0, builtinName: builtinName) }
-          ?? subject.preview ?? fallbackTitle,
+        : subject.agentTitle.map { heading($0) } ?? subject.preview ?? fallbackTitle,
       requestedAt: requestedAt,
       approveOptionId: canApprove ? permission.options.first(where: { $0.kind == .allowOnce })?.id : nil,
       rejectOptionId: option(.rejectOnce, .rejectAlways), subject: subject)

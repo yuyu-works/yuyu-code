@@ -927,6 +927,26 @@ describe("the bridge of a session its agent's process keeps open", () => {
     return { ...made, hand, servers, start, token }
   }
 
+  it('stops only the requested start of a retained MCP instance', async () => {
+    const { router, start } = await open()
+    const line = await start('echo')
+    line.send(call(1))
+    expect(await line.answer(1)).not.toMatchObject(FAILED)
+    const first = router.instancesOf(echo.id)[0]!
+    expect(first.running).toBe(true)
+    expect(await router.stopInstance(echo.id, first.id)).toBe(true)
+
+    line.send(call(2))
+    expect(await line.answer(2)).not.toMatchObject(FAILED)
+    const next = router.instancesOf(echo.id)[0]!
+    expect(next.id).toBe(first.id)
+    expect(next.startedAt).not.toBe(first.startedAt)
+    expect(await router.stopInstance(echo.id, next.id, first.startedAt!)).toBe(false)
+    expect(router.instancesOf(echo.id)[0]!.running).toBe(true)
+    expect(await router.stopInstance(echo.id, next.id, next.startedAt!)).toBe(true)
+    expect(router.instancesOf(echo.id)[0]!.running).toBe(false)
+  })
+
   it('refuses all while the session is let go, stops its server, and serves it again after', async () => {
     const { access, calls, hand, router, service, start, token } = await open()
     const line = await start('echo')

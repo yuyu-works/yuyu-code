@@ -672,12 +672,18 @@ async function holdDeviceClosing() {
 }
 
 it('stops native video as soon as the owner disconnects a device, before closing can go out', async () => {
-  const { video, picture, frames, events, lane, disconnect, release } = await holdDeviceClosing()
+  const { video, picture, frames, events, lane, writes, disconnect, release } =
+    await holdDeviceClosing()
   const done = disconnect()
   video.send(picture('delta', 5))
-  await new Promise((resolve) => setTimeout(resolve, 300))
+  await vi.waitFor(() => {
+    expect(writes.mock.calls.map(([message]) => message)).toContainEqual({
+      kind: 'json',
+      value: expect.objectContaining({ type: 'closing' }),
+    })
+    expect(events).toContainEqual(expect.objectContaining({ type: 'lane.close' }))
+  })
   expect(frames()).toEqual([1, 2, 3, 1, 4])
-  expect(events).toContainEqual(expect.objectContaining({ type: 'lane.close' }))
   expect(lane.closed).toBe(false)
   release()
   expect(await done).toBe(true)

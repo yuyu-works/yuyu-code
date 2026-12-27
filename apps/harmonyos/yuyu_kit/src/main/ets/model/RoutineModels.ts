@@ -255,6 +255,7 @@ export interface RoutineRunPage {
 
 export interface RoutineDraft {
   name: string;
+  enabled?: boolean;
   prompt: string;
   agentId: string;
   projectPath: string | null;

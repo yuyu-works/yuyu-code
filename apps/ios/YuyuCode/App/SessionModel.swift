@@ -332,8 +332,11 @@ final class SessionModel {
     mirrorSummary()
     // Here rather than when the screen appears, so its first frame is the saved thread.
     drawCached()
-    if let saved = host.savedDraft(id) {
-      attachments.restore(saved)
+    if let stored = host.savedDraft(id) {
+      // Text and held messages both trigger saves. Never persist a partially restored composer.
+      movingDraftContent = true
+      defer { movingDraftContent = false }
+      let saved = attachments.restore(stored)
       draft = saved.text
       let options = runsWith
       held = saved.held.map { HeldMessage(saved: $0, in: id, options: options) }
@@ -348,11 +351,33 @@ final class SessionModel {
   private func currentSessionDraft() -> SessionDraft {
     let (items, surfaces) = attachments.saved
     return SessionDraft(
-      text: draft, items: items, surfaces: surfaces, held: held.map(\.saved), pending: pendingSend)
+      text: draft, items: items, surfaces: surfaces, held: held.map(\.saved), pending: pendingSend,
+      sharedFiles: attachments.sharedFiles)
+  }
+
+  var canAdoptFirstDraft: Bool {
+    draft.isEmpty && attachments.isEmpty && attachments.surfaces.isEmpty && comments.isEmpty
+      && held.isEmpty && pendingSend == nil && !rewinding && !puttingBack && !queueEdit.isEditing
+  }
+
+  @ObservationIgnored private var movingDraftContent = false
+
+  /// The store has already moved the complete draft. Do not save intermediate changes while
+  /// restoring its tiles and text into the live composer.
+  func adoptFirstDraft(from target: BotFirstMessageTarget, store: DraftStore) -> Bool {
+    guard canAdoptFirstDraft, target.hostId == host.id, host.app?.draftStore === store,
+      let saved = store.adoptFirstDraft(from: target, into: id)
+    else { return false }
+    movingDraftContent = true
+    defer { movingDraftContent = false }
+    attachments.restore(saved)
+    draft = saved.text
+    return true
   }
 
   /// Keeps what the box holds and the messages held on disk, so they outlive the app.
   private func keepDraft(immediate: Bool = false) {
+    guard !movingDraftContent else { return }
     if !hasDraftContent { pendingSend = nil }
     host.keepDraft(currentSessionDraft(), for: id, immediate: immediate)
   }
@@ -979,7 +1004,8 @@ final class SessionModel {
     if cachedAt == nil { sendHeld() }
   }
 
-  private func read(startedAt: Int? = nil, _ snapshot: @escaping (SessionModel) async throws -> SessionSnapshot?) async {
+  private func read(startedAt: Int? = nil, _ snapshot: @escaping (SessionModel) async throws -> SessionSnapshot?) async
+  {
     cancelSnapshotRetry()
     let start = startedAt ?? gap.generation
     readGeneration += 1
@@ -1459,7 +1485,10 @@ final class SessionModel {
     textOverride: String? = nil,
     options: String? = nil
   ) -> HeldMessage {
-    // Emptying the box drops it.
+    // The caller immediately puts this message into held. Saving the empty box before then
+    // would remove a shared original that the message still owns.
+    movingDraftContent = true
+    defer { movingDraftContent = false }
     let before = pendingSend
     let raw = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     let taking = attachments.take(disposition: attachmentDisposition)
@@ -1482,6 +1511,8 @@ final class SessionModel {
 
   /// Puts messages back into the box, ahead of anything written since.
   private func putBack(_ messages: [HeldMessage], because error: (any Error)? = nil) {
+    movingDraftContent = true
+    held.removeAll { gone in messages.contains { $0.id == gone.id } }
     for message in messages.reversed() {
       let restored = message.restoreText ?? message.text
       if !restored.isEmpty {
@@ -1491,7 +1522,11 @@ final class SessionModel {
       comments = message.comments + comments
       if let switchTo = message.switchTo, switchingTo == nil { pick(switchTo) }
     }
-    guard let error else { return }
+    movingDraftContent = false
+    guard let error else {
+      keepDraft(immediate: true)
+      return
+    }
     if let primary = messages.first, messages.count == 1 {
       pendingSend = primary.send.failed(with: error)
       pendingSwitch = primary.switchTo?.agentId
@@ -1789,6 +1824,7 @@ final class SessionModel {
     then follow: Follow,
     afterEntryId: String?
   ) async throws -> Bool {
+    guard message.taken.belongs(to: host.app?.account.signedInId.value) else { throw CancellationError() }
     let content = message.content(on: host)
     let requestId = message.send.requestId
     let skipOptimistic = message.again || message.restored
@@ -1904,7 +1940,6 @@ final class SessionModel {
     default:
       // What waits behind it was written to follow it.
       let back = held.filter { $0.id == message.id || $0.isWaiting }
-      held.removeAll { gone in back.contains { $0.id == gone.id } }
       putBack(back, because: error)
     }
     return false
@@ -1959,7 +1994,6 @@ final class SessionModel {
         try await host.client.respondToPermission(
           id, requestId: plan.requestId, optionId: plan.option.id, note: plan.note)
       } catch {
-        held.removeAll { $0.id == message.id }
         putBack([message])
         fail(error, notSent: true)
         return
@@ -1980,6 +2014,11 @@ final class SessionModel {
     host.removeAttachments(message.taken.records)
   }
 
+  func isolateHeldShares(for accountId: String?) {
+    guard held.contains(where: { !$0.taken.belongs(to: accountId) }) else { return }
+    held.removeAll { !$0.taken.belongs(to: accountId) }
+  }
+
   /// Sends what waits for the computer, oldest first. One whose answer was lost is looked for in
   /// the thread first, once that is read again, and goes only when it is not there.
   func sendHeld() {
@@ -1989,6 +2028,7 @@ final class SessionModel {
       defer { drainHeldTask = nil }
       var taken: Set<String> = []
       while !Task.isCancelled, host.state.isConnected, let thread, let next = held.first(where: \.isWaiting) {
+        guard next.taken.belongs(to: host.app?.account.signedInId.value) else { return }
         if let sent = next.sent {
           guard cachedAt == nil, !awaitingSnapshot, !needsRead else { return }
           switch sent.delivery(
@@ -2000,7 +2040,6 @@ final class SessionModel {
             await persistDraftNow()
             continue
           case .unknown:
-            held.removeAll { $0.id == next.id }
             putBack([next], because: HostRequestError(code: "host_restarted", message: ""))
             await persistDraftNow()
             continue
@@ -2839,13 +2878,15 @@ final class SessionModel {
   ) -> QueueMovePlan? {
     let merged = optimisticQueue.merged(with: session?.queue ?? [])
     let displayed = optimisticQueueReorder.applying(to: merged, sessionId: id)
-    guard let plan = QueueReorder.plan(
-      action,
-      for: itemId,
-      in: displayed,
-      features: host.features,
-      lockedItemIds: lockedQueueItemIds
-    ) else {
+    guard
+      let plan = QueueReorder.plan(
+        action,
+        for: itemId,
+        in: displayed,
+        features: host.features,
+        lockedItemIds: lockedQueueItemIds
+      )
+    else {
       return nil
     }
     return commitMoveQueued(plan, merged: merged, displayed: displayed, onRevert: onRevert)
@@ -2860,11 +2901,13 @@ final class SessionModel {
   ) -> QueueMovePlan? {
     let merged = optimisticQueue.merged(with: session?.queue ?? [])
     let displayed = optimisticQueueReorder.applying(to: merged, sessionId: id)
-    guard let plan = dragSession.commitPlan(
-      in: displayed.map(\.id),
-      features: host.features,
-      lockedItemIds: lockedQueueItemIds
-    ) else {
+    guard
+      let plan = dragSession.commitPlan(
+        in: displayed.map(\.id),
+        features: host.features,
+        lockedItemIds: lockedQueueItemIds
+      )
+    else {
       return nil
     }
     return commitMoveQueued(plan, merged: merged, displayed: displayed, onRevert: onRevert)

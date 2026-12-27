@@ -51,7 +51,11 @@ struct DesktopTile {
 
   build() {
     Column({ space: 7 }) {
-      YuyuIcon({ icon: this.icon, iconSize: 26, tint: this.ink() });
+      if (this.icon === 'mic') {
+        SymbolGlyph($r('sys.symbol.mic')).fontSize(26).fontColor([this.ink()]);
+      } else {
+        YuyuIcon({ icon: this.icon, iconSize: 26, tint: this.ink() });
+      }
       Text(this.label).fontSize(12).maxFontScale(1.3).maxLines(2).textAlign(TextAlign.Center).fontColor(this.ink());
     }
     .width(this.wide).height(80).padding({ left: 3, right: 3 }).justifyContent(FlexAlign.Center)
@@ -122,6 +126,8 @@ export struct RemoteDesktopPanel {
   @Prop zoomed: boolean;
   @Prop canRotate: boolean;
   @Prop canSwitch: boolean;
+  @Prop canSpeak: boolean = false;
+  onVoice: () => void = () => {};
   @Prop nodes: DesktopNodeRow[] = [];
   @Prop automatic: boolean = false;
   onNode: (node?: RdNode) => void = () => {};
@@ -166,6 +172,7 @@ export struct RemoteDesktopPanel {
     let count = 1;
     if (this.canRotate) count++;
     if (this.live) count += this.canSwitch ? 2 : 1;
+    if (this.live && this.control && this.canSpeak) count++;
     if (this.live && this.nodes.length > 0) count++;
     if (this.zoomed) count++;
     return desktopTileWidth(this.room, count, this.textScale);
@@ -260,6 +267,12 @@ export struct RemoteDesktopPanel {
           DesktopTile({
             palette: this.palette, wide: this.tileWidth(), icon: 'eye', label: this.copy().viewOnly,
             active: !this.control, onTap: (): void => this.onControl(),
+          });
+        }
+        if (this.live && this.control && this.canSpeak) {
+          DesktopTile({
+            palette: this.palette, wide: this.tileWidth(), icon: 'mic', label: this.copy().voice,
+            onTap: (): void => this.onVoice(),
           });
         }
         if (this.live && this.canSwitch) {

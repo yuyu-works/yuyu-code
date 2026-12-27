@@ -513,6 +513,7 @@ export struct BotAvatarPickerSheet {
                 text: this.monogramText,
                 placeholder: botV2Strings(this.lang).monogramPlaceholder,
               })
+                .placeholderColor(this.palette.faint)
                 .fontSize(scaledFont(16, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink)

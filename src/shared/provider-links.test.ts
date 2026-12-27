@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ProviderPreset } from './providers'
+import { copyProviderLink } from './provider-link-export'
 import {
   PROVIDER_IMPORT_LINK_MAX_CHARS,
   buildProviderImportLink,
@@ -33,6 +34,205 @@ const SAMPLE_PRESET: ProviderPreset = {
     },
   ],
 }
+
+describe('copyProviderLink', () => {
+  const custom = {
+    kind: 'custom',
+    presetId: null,
+    name: 'Example Relay 2',
+    endpoints: {
+      chat: 'https://api.relay.example/v1',
+      anthropic: 'https://api.relay.example/anthropic',
+    },
+    authKind: 'bearer',
+    models: [{ id: 'example/chat-2.1', name: 'Private label' }, { id: 'example:small' }],
+    key: { set: true, last4: '9876' },
+    apiKey: 'sk-synthetic-9876',
+    headers: {
+      Authorization: 'Bearer synthetic',
+      'X-Api-Key': '<REDACTED>',
+      'X-Route': 'private',
+      Accept: 'application/json',
+    },
+    balanceSpec: {
+      reader: 'custom',
+      url: 'https://billing.example/balance',
+      jsonPath: 'data.value',
+    },
+    quotaSpec: { url: 'https://billing.example/quota' },
+    currency: 'USD',
+    account: { id: 'private-account' },
+    credentialOrigins: ['https://private.example'],
+    bindings: ['private-agent'],
+  } as const
+  const route = { id: 'west', name: 'West', endpoints: { chat: 'https://west.example/v1' } }
+  const preset: ProviderPreset = {
+    ...SAMPLE_PRESET,
+    id: 'sample',
+    endpoints: { chat: 'https://east.example/v1' },
+    routes: [{ id: 'east', name: 'East', endpoints: { chat: 'https://east.example/v1' } }, route],
+  }
+  const signed = {
+    ...custom,
+    kind: 'preset',
+    presetId: preset.id,
+    routeId: route.id,
+    endpoints: route.endpoints,
+    models: preset.models,
+  } as const
+
+  async function copy(
+    source: Parameters<typeof copyProviderLink>[0],
+    catalog: ProviderPreset[] = [preset],
+  ) {
+    const writes: string[] = []
+    const result = await copyProviderLink(source, catalog, async (link) => {
+      writes.push(link)
+      return true
+    })
+    return { result, writes }
+  }
+
+  it('copies only a signed preset and its exact route, never a stored address or credentials', async () => {
+    const { result, writes } = await copy(signed)
+    expect(result).toBe('copied')
+    expect(writes).toEqual(['yuyu://provider/import?preset=sample&route=west'])
+    const parsed = parseProviderImportLink(writes[0]!)
+    expect(parsed.ok && resolveProviderImportTarget(parsed.draft, [preset])).toEqual({
+      kind: 'preset',
+      preset,
+      route,
+    })
+    expect(await copy({ ...signed, routeId: null })).toEqual({ result, writes })
+  })
+
+  it('keeps a local preset local and rejects a different port instead of copying a fallback', async () => {
+    const local: ProviderPreset = {
+      ...SAMPLE_PRESET,
+      id: 'local-demo',
+      category: 'local',
+      authKind: 'none',
+      endpoints: { chat: 'http://127.0.0.1:1234/v1' },
+      models: [],
+    }
+    const source = {
+      ...custom,
+      kind: 'local' as const,
+      presetId: local.id,
+      endpoints: local.endpoints,
+      authKind: local.authKind,
+      models: [],
+    }
+    const { writes } = await copy(source, [local])
+    expect(writes).toEqual(['yuyu://provider/import?preset=local-demo'])
+    const parsed = parseProviderImportLink(writes[0]!)
+    expect(parsed.ok && resolveProviderImportTarget(parsed.draft, [local])).toEqual({
+      kind: 'preset',
+      preset: local,
+    })
+    const changed = { ...source, endpoints: { chat: 'http://127.0.0.1:5678/v1' } }
+    expect((await copy(changed, [local])).writes).toEqual([])
+  })
+
+  it('round-trips only a custom name, protocol addresses and model IDs', async () => {
+    const { result, writes } = await copy(custom)
+    expect(result).toBe('copied')
+    expect(writes).toHaveLength(1)
+    const link = writes[0]!
+    expect([...new URL(link).searchParams.keys()]).toEqual(['name', 'anthropic', 'chat', 'models'])
+    expect(new URL(link).hash).toBe('')
+    expect(extractDeepLinkSecrets(link)).toEqual([])
+    const parsed = parseProviderImportLink(link)
+    expect(parsed.ok && resolveProviderImportTarget(parsed.draft, [preset])).toEqual({
+      kind: 'custom',
+      name: custom.name,
+      endpoints: custom.endpoints,
+      authKind: 'bearer',
+      models: ['example/chat-2.1', 'example:small'],
+    })
+  })
+
+  it('does not let a preset match change addresses, protocols or authentication', async () => {
+    for (const source of [
+      { ...signed, presetId: 'unknown' },
+      { ...signed, routeId: 'unknown' },
+      { ...signed, routeId: 'east' },
+      { ...signed, endpointsModified: true },
+      { ...signed, endpoints: { chat: 'https://west.example/v1?sig=sample' } },
+      { ...signed, endpoints: { ...route.endpoints, responses: custom.endpoints.chat } },
+      { ...signed, endpoints: { chat: 'https://west.example/api/v1' } },
+      { ...custom, endpoints: { chat: 'https://west.example/api/v1' } },
+      { ...custom, endpoints: { chat: custom.endpoints.chat, other: 'https://other.example' } },
+      { ...custom, authKind: 'x-api-key' as const },
+      { ...custom, kind: 'plugin' as const },
+    ]) {
+      expect((await copy(source)).writes).toEqual([])
+    }
+  })
+
+  it.each([
+    'file:///v1',
+    'http://relay.example/v1',
+    'https://user:pass@relay.example/v1',
+    'https://relay.example/v1?signature=fake',
+    'https://relay.example/v1?region=west',
+    'https://relay.example/v1#fake',
+    'https://relay.example/v1?',
+    'https://relay.example/v1#',
+    'https://relay.example/sk-synthetic/v1',
+    'https://relay.example/tenant/v1',
+    'https://relay.example/%73ecret/../v1',
+    'https://relay.example/../v1',
+    'https://sk-synthetic.relay.example/v1',
+    'https://localhost/v1',
+    'https://127.1/v1',
+    'https://192.168.1.1/v1',
+    'https://[::1]/v1',
+    'https://relay.internal/v1',
+  ])('rejects the entire export if one address is unsafe (%s)', async (chat) => {
+    expect(await copy({ ...custom, endpoints: { ...custom.endpoints, chat } })).toEqual({
+      result: 'unsafeAddress',
+      writes: [],
+    })
+  })
+
+  it('refuses masked or key-like text and never truncates a name, model or whole link', async () => {
+    for (const text of [
+      'sk-synthetic',
+      '••••9876',
+      '****9876',
+      '<REDACTED>',
+      'Bearer fake',
+      'sk-proj-abc123',
+      'abc-xxxx9876',
+      'relay.token.value',
+      'x'.repeat(257),
+    ]) {
+      expect((await copy({ ...custom, name: text })).writes).toEqual([])
+      expect((await copy({ ...custom, models: [{ id: text }] })).writes).toEqual([])
+    }
+    for (const ids of [['one,two'], ['same', 'same'], ['a', 'b\nc'], ['https://relay.example']]) {
+      expect((await copy({ ...custom, models: ids.map((id) => ({ id })) })).writes).toEqual([])
+    }
+    const models = Array.from({ length: 500 }, (_, i) => ({
+      id: `example/language-model-version-2.0-${i}`,
+    }))
+    expect(await copy({ ...custom, models })).toEqual({ result: 'tooLong', writes: [] })
+  })
+
+  it('reports a failed clipboard write without exposing the error or retrying with the provider', async () => {
+    const writes: string[] = []
+    for (const reject of [true, false]) {
+      const result = await copyProviderLink(signed, [preset], async (link) => {
+        writes.push(link)
+        if (reject) throw new Error('private clipboard details')
+        return false
+      })
+      expect(result).toBe('clipboard')
+    }
+    expect(writes).toEqual(Array(2).fill('yuyu://provider/import?preset=sample&route=west'))
+  })
+})
 
 describe('parseProviderImportLink', () => {
   it('accepts legacy kettu://provider/import links pasted directly', () => {

@@ -493,11 +493,12 @@ public struct RoutineDraft: Hashable, Sendable {
   public var schedule: Schedule
   public var scope: PermissionScope
   public var timeLimitMinutes: Int
+  public var enabled: Bool?
 
   public init(
     name: String = "", prompt: String = "", agentId: String = "claude-code", projectPath: String? = nil,
     options: [RoutineOption] = [], schedule: Schedule = .standard, scope: PermissionScope = .standard,
-    timeLimitMinutes: Int = 60
+    timeLimitMinutes: Int = 60, enabled: Bool? = nil
   ) {
     self.name = name
     self.prompt = prompt
@@ -507,16 +508,19 @@ public struct RoutineDraft: Hashable, Sendable {
     self.schedule = schedule
     self.scope = scope
     self.timeLimitMinutes = timeLimitMinutes
+    self.enabled = enabled
   }
 
   public var json: JSONValue {
     get throws {
-      [
+      var draft: JSONObject = [
         "name": .string(name), "prompt": .string(prompt), "agentId": .string(agentId),
         "projectPath": projectPath.map(JSONValue.string) ?? .null, "options": try JSONValue(encoding: options),
         "trigger": try JSONValue(encoding: RoutineTrigger(schedule: schedule)),
         "scope": try JSONValue(encoding: scope), "timeLimitMinutes": .int(timeLimitMinutes),
       ]
+      if let enabled { draft["enabled"] = .bool(enabled) }
+      return .object(draft)
     }
   }
 }

@@ -12,7 +12,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { artifactCopy, artifactDeletePermanentTitle } from '../theme/ArtifactStrings';
 import { scaledFont } from '../theme/Typography';
 import { YuyuIcon } from '../components/YuyuIcon';
-import { ArtifactViewerPage } from './ArtifactViewerPage';
+import { EmbeddedArtifactViewer } from '../components/ArtifactLinkHosts';
 import { BackArrow } from '../components/BackStep';
 import { Scrim } from '../components/Scrim';
 
@@ -141,7 +141,7 @@ export struct RecentlyDeletedArtifactsPage {
   @Builder
   private ViewerSheetBuilder() {
     if (this.selected !== null) {
-      ArtifactViewerPage({
+      EmbeddedArtifactViewer({
         store: this.store,
         art: this.selected,
         inTrash: true,
@@ -215,7 +215,7 @@ export struct RecentlyDeletedArtifactsPage {
                 this.selected = art;
                 this.viewerOpen = true;
               })
-              .bindContextMenu((): void => { this.RowMenu(art); }, ResponseType.LongPress);
+              .bindContextMenu(this.RowMenu(art), ResponseType.LongPress);
             }, (a: ArtifactSummary): string => `${a.hostId}/${a.id}:${a.version}`);
 
             Text(this.copy().trashFooter)

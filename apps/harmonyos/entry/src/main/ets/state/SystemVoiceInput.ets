@@ -37,7 +37,9 @@ class SystemVoiceEngine implements VoiceEngine {
       },
       onEvent: (): void => {},
       onResult: (session: string, result: speechRecognizer.SpeechRecognitionResult): void => {
-        if (session === id && result.isFinal) listener.result(result.result);
+        if (session !== id) return;
+        if (result.isFinal) listener.result(result.result);
+        else listener.preview?.(result.result);
       },
       onComplete: (session: string): void => {
         if (session === id) listener.complete();

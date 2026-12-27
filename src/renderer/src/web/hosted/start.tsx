@@ -484,6 +484,7 @@ async function showApp(
           endpoints: (hostId, named) =>
             relays.endpoints(hostId, named).filter((endpoint) => endpoint.url === url),
           dialed: (dialed, outcome) => relays.dialed(dialed, outcome),
+          track: (url, transport) => relays.track(url, transport),
           drained: (drained, leave) =>
             relays.drained(drained, () => {
               const link = end.link()

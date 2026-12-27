@@ -4,7 +4,7 @@
 import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { agent, methods, type SessionUpdate } from '@agentclientprotocol/sdk/unstable'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { PlanLimit, ProviderBalance } from '@shared/agent-host'
 import {
@@ -2219,7 +2219,7 @@ describe('Antigravity model catalog refresh on upgrade, manual refresh, and degr
       env: new EnvironmentService({
         platform,
         nodeRuntime,
-        baseEnv: { HOME: root, PATH: process.env.PATH ?? '' },
+        baseEnv: { HOME: root, USERPROFILE: root, PATH: process.env.PATH ?? '' },
         resolve: async ({ baseEnv }) => ({
           env: baseEnv,
           source: 'inherited',
@@ -2327,6 +2327,7 @@ describe('Antigravity model catalog refresh on upgrade, manual refresh, and degr
 
     await agents.ensureReady('antigravity')
     return {
+      root,
       agents,
       optionsStore,
       optionBroadcasts,
@@ -2421,14 +2422,21 @@ describe('Antigravity model catalog refresh on upgrade, manual refresh, and degr
       ],
     }))
 
+    const logEmail = 'upgraded@example.com'
     const ctx = await createUpgradeAgyHarness({
       liveRef,
       activeTurnRef,
       readLiveLimits,
+      logEmail,
+      restoredAccount: { label: 'Antigravity Starter Quota', email: null },
       onHiddenNewSession: (hooks, attempt) => {
         hooks.account({ kind: 'account', label: 'Google AI Pro', email: null })
         return { sessionId: `hidden-deferred-${attempt}`, config: FULL_PAID_CONFIG() }
       },
+    })
+    onTestFinished(async () => {
+      await ctx.agents.stopAll()
+      await ctx.optionsStore.flush()
     })
 
     // Background ACP /usage detects the new Claude/GPT quota group during an active turn:
@@ -2438,31 +2446,44 @@ describe('Antigravity model catalog refresh on upgrade, manual refresh, and degr
     expect(ctx.newSessionCalls).toHaveLength(0)
     expect(ctx.stopCount()).toBe(0)
 
-    // Turn finishes while session remains open & idle: deferred probe flushes automatically.
-    activeTurnRef.count = 0
-    ctx.agents.sessionActivityChanged('antigravity')
-    await vi.waitFor(() => expect(ctx.newSessionCalls).toHaveLength(1))
+    // Hold only the idle probe's log lookup, after the live usage read has finished.
+    const agy = await import('../antigravity-token')
+    const readIdentity = agy.readDefaultAgyObservedIdentity
+    const release = Promise.withResolvers<void>()
+    const lookup = vi
+      .spyOn(agy, 'readDefaultAgyObservedIdentity')
+      .mockImplementation(async (home, platform) => {
+        if (home === ctx.root) await release.promise
+        return readIdentity(home, platform)
+      })
+    const models = () =>
+      ctx.optionsStore.get('antigravity')?.config.find((o) => o.category === 'model')?.choices
+    try {
+      activeTurnRef.count = 0
+      ctx.agents.sessionActivityChanged('antigravity')
+      await vi.waitFor(() => expect(lookup).toHaveBeenCalledWith(ctx.root, process.platform))
+      expect(models()).toHaveLength(8)
+      expect(ctx.agents.status('antigravity').account?.email).toBeNull()
 
-    // The probe stores the models, then reads the account's email back from the CLI's log.
-    await vi.waitFor(
-      () => {
-        const cachedChoices = ctx.optionsStore
-          .get('antigravity')
-          ?.config.find((o) => o.category === 'model')?.choices
-        expect(cachedChoices).toHaveLength(8)
-        expect(ctx.agents.status('antigravity').account).toEqual({
-          kind: 'account',
-          label: 'Google AI Pro',
-          email: 'same@example.com',
-        })
-      },
-      { timeout: 10_000 },
-    )
-    expect(ctx.newSessionCalls).toHaveLength(1)
-    expect(ctx.stopCount()).toBe(0)
-    expect(ctx.agents.status('antigravity').limits).toHaveLength(2)
-
-    await ctx.agents.stopAll()
+      release.resolve()
+      await vi.waitFor(
+        () => {
+          expect(models()).toHaveLength(8)
+          expect(ctx.agents.status('antigravity').account).toEqual({
+            kind: 'account',
+            label: 'Google AI Pro',
+            email: logEmail,
+          })
+        },
+        { timeout: 10_000 },
+      )
+      expect(ctx.newSessionCalls).toHaveLength(1)
+      expect(ctx.stopCount()).toBe(0)
+      expect(ctx.agents.status('antigravity').limits).toHaveLength(2)
+    } finally {
+      release.resolve()
+      lookup.mockRestore()
+    }
   })
 
   it('auto-reprobes models on non-forced refreshLimits when quota groups expand from Gemini-only to Gemini + Claude/GPT', async () => {

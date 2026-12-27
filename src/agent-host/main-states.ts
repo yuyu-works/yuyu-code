@@ -10,6 +10,7 @@ const STATES: ReadonlySet<string> = new Set<HostToMain['type']>([
   'host:busy-changed',
   'host:computer-hold',
   'host:live-activity',
+  'host:main-ping',
   'host:projects',
   'host:sync-local-changed',
   'host:waiting',

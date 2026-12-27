@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { botWorkAskedInChats } from '../main/ets/state/RequestStore.ts';
+import { batchIdentity } from '../main/ets/yuyu/parity/YuyuNeedModel.ts';
 import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { CLEAN, PUSH, QUESTION, run, SHIP, waiting } from '../../../yuyu_kit/src/test/asking-store.mjs';
@@ -32,7 +33,7 @@ async function overview({ isAsking = true, before = () => {}, ...props } = {}) {
   pages.store = store;
   const seen = { menu: [], panorama: null };
   Object.assign(pages.parts, serverCopy, {
-    yuyuUiCopy, botWorkAskedInChats, showsAskedAccess: () => false, stringsFor: () => ({}),
+    batchIdentity, yuyuUiCopy, botWorkAskedInChats, showsAskedAccess: () => false, stringsFor: () => ({}),
     setTimeout: (fn) => { fn(); return 1; }, clearTimeout: () => {},
     wrapBuilder: (build) => build,
     ComponentContent: class { constructor(_, __, { items }) { seen.menu = items; } },

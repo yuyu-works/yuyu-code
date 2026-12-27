@@ -131,6 +131,7 @@ internal class PathTrial(
     private val nowMs: () -> Long,
     urgent: Boolean,
     val picked: Boolean,
+    val allowPaddedPings: Boolean,
 ) {
     var skipped = urgent
         private set
@@ -138,6 +139,8 @@ internal class PathTrial(
         private set
     var cancelled = false
         private set
+    /** An eligible pick that became visible only after the comparison dial renewed its grants. */
+    var renewedPick: String? = null
     var opening: Job? = null
     var beside: Job? = null
     private var asking: Job? = null

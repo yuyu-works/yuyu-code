@@ -2,7 +2,7 @@
   "string": [
     {
       "name": "microphone_permission_reason",
-      "value": "Turn spoken Mandarin into draft text offline. Audio stays on this device."
+      "value": "Turns speech into text. System recognition runs on this device. If you enable Volcengine in Settings, your audio is sent to Volcengine for transcription."
     }
   ]
 }

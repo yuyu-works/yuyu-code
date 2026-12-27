@@ -702,6 +702,7 @@ export class HostAdmin {
         level,
         key,
         usedPercent,
+        observedAt: message.observedAt,
         title,
         body,
         ...(sessionId ? { sessionId } : {}),

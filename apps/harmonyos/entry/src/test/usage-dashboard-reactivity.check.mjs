@@ -52,6 +52,8 @@ class Property {
 }
 
 class CanvasContext {
+  measureText(text) { return { width: text.length * 6 }; }
+
   constructor() {
     this.width = 330;
     this.height = 146;

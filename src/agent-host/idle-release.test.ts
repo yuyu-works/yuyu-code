@@ -39,6 +39,16 @@ function setup(release: IdleReleaseMode) {
   return { h, change }
 }
 
+it('only attributes a stall to recent signs of memory pressure', () => {
+  setup('never')
+  expect(idle?.underPressure(Date.now())).toBe(false)
+  idle?.heard(TIGHT)
+  expect(idle?.underPressure(Date.now())).toBe(true)
+  expect(idle?.underPressure(Date.now() + 300_000)).toBe(false)
+  idle?.heard({ ...TIGHT, pressure: 1 })
+  expect(idle?.underPressure(Date.now())).toBe(false)
+})
+
 describe('a switch to Auto while no agent runs (#9755)', () => {
   it.each(['never', 'custom'] as const)(
     'reads the memory before it answers, from %s',

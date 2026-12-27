@@ -65,11 +65,14 @@ export interface MarkdownBlock {
   mediaOnly?: boolean;
   mediaRefs?: MediaReference[];
   renderKey?: string;
+  /** Start of this block in the original Markdown, when requested for document comments. */
+  sourceOffset?: number;
 }
 
 export interface ParseMarkdownOptions {
   streaming?: boolean;
   formulasBefore?: number;
+  trackSource?: boolean;
 }
 
 const FENCE_RE = /^(\s*)(`{3,}|~{3,})\s*(.*)$/;
@@ -940,7 +943,7 @@ function tableCells(line: string, allowTrailingIncomplete: boolean, refs: Map<st
   return splitTableRow(cleaned).map((cell: string): MarkdownSpan[] => parseSpans(cell, refs));
 }
 
-function extractLinkDefinitions(lines: string[]): { lines: string[]; refs: Map<string, string> } {
+function extractLinkDefinitions(lines: string[], offsets?: number[]): { lines: string[]; refs: Map<string, string> } {
   const refs = new Map<string, string>();
   const kept: string[] = [];
   let fenceChar = '';
@@ -948,6 +951,7 @@ function extractLinkDefinitions(lines: string[]): { lines: string[]; refs: Map<s
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (offsets !== undefined) offsets[kept.length] = offsets[i];
     if (fenceLength > 0) {
       kept.push(line);
       const close = FENCE_RE.exec(line);
@@ -1069,17 +1073,44 @@ interface ActiveListContext {
   task?: boolean;
 }
 
+// The host uses UTF-16 offsets in document.md, including the CR in CRLF. A transformation
+// that changes the number of lines cannot safely supply positions for this document.
+function markdownOffsets(source: string, lineCount: number): number[] | undefined {
+  const offsets: number[] = [];
+  const breaks = /\r\n?|\n/g;
+  let at = 0;
+  let next = breaks.exec(source);
+  while (next !== null) {
+    offsets.push(at);
+    at = breaks.lastIndex;
+    next = breaks.exec(source);
+  }
+  offsets.push(at);
+  return offsets.length === lineCount ? offsets : undefined;
+}
+
 export function parseMarkdown(value: string, options?: ParseMarkdownOptions): MarkdownBlock[] {
   const streaming = options?.streaming === true;
   const withSvg = prepareInlineSvgMarkup(value.replace(/\r\n?/g, '\n'), streaming);
   const withMath = prepareMathMarkup(withSvg, streaming);
   const normalized = prepareSpacedMarkdownLinks(withMath);
-  const extracted = extractLinkDefinitions(normalized.split('\n'));
+  const prepared = normalized.split('\n');
+  const offsets = options?.trackSource ? markdownOffsets(value, prepared.length) : undefined;
+  const extracted = extractLinkDefinitions(prepared, offsets);
   const lines = extracted.lines;
   const refs = extracted.refs;
 
   const blocks: MarkdownBlock[] = [];
   const paragraph: string[] = [];
+  let paragraphLine = 0;
+  const append = (block: MarkdownBlock, first: number): void => {
+    if (offsets !== undefined) {
+      const start = offsets[first];
+      const indent = /^[ \t]*/.exec(lines[first])?.[0].length ?? 0;
+      block.sourceOffset = start + indent;
+    }
+    blocks.push(block);
+  };
   const listStack: ActiveListContext[] = [];
   let activeList: ActiveListContext | undefined;
   let formulaCounter = options?.formulasBefore ?? 0;
@@ -1113,10 +1144,11 @@ export function parseMarkdown(value: string, options?: ParseMarkdownOptions): Ma
     }
     const paraBlock: MarkdownBlock = { kind: 'paragraph', spans };
     if (hasLocalImage && onlyLocalImages) paraBlock.mediaOnly = true;
-    blocks.push(paraBlock);
+    append(paraBlock, paragraphLine);
   };
 
   for (let index = 0; index < lines.length; index++) {
+    const first = index;
     const line = lines[index];
     const indent = leadingSpaces(line);
     const trimmed = line.trim();
@@ -1167,7 +1199,7 @@ export function parseMarkdown(value: string, options?: ParseMarkdownOptions): Ma
       }
       if (fenceInfo.title !== undefined) codeBlock.title = fenceInfo.title;
       if (fenceInList && activeList !== undefined) codeBlock.listDepth = activeList.level + 1;
-      blocks.push(codeBlock);
+      append(codeBlock, first);
       continue;
     }
 
@@ -1178,7 +1210,7 @@ export function parseMarkdown(value: string, options?: ParseMarkdownOptions): Ma
       const rawHeading = (heading[2] ?? '').replace(/[ \t]+#+[ \t]*$/, '');
       const cleaned = sanitizeLineForMarkdown(rawHeading, index === lines.length - 1);
       if (!(rawHeading.includes('\uE200') && rawHeading.trim().length > 0 && cleaned.trim().length === 0)) {
-        blocks.push({ kind: 'heading', level: heading[1].length, spans: parseSpans(cleaned, refs) });
+        append({ kind: 'heading', level: heading[1].length, spans: parseSpans(cleaned, refs) }, first);
       }
       continue;
     }
@@ -1186,7 +1218,7 @@ export function parseMarkdown(value: string, options?: ParseMarkdownOptions): Ma
     if (isScopedRule) {
       flush(false);
       syncActiveListForIndent(indent);
-      blocks.push({ kind: 'rule', spans: [] });
+      append({ kind: 'rule', spans: [] }, first);
       continue;
     }
 
@@ -1227,7 +1259,7 @@ export function parseMarkdown(value: string, options?: ParseMarkdownOptions): Ma
         spans: parseSpans(cleanedLines.join('\n'), refs),
       };
       if (taskDone !== undefined) listBlock.task = taskDone;
-      blocks.push(listBlock);
+      append(listBlock, first);
       continue;
     }
 
@@ -1256,7 +1288,7 @@ export function parseMarkdown(value: string, options?: ParseMarkdownOptions): Ma
           spans: parseSpans(cleanedCont.join('\n'), refs),
         };
         if (activeList.task !== undefined) contBlock.task = activeList.task;
-        blocks.push(contBlock);
+        append(contBlock, first);
       }
       continue;
     }
@@ -1275,15 +1307,15 @@ export function parseMarkdown(value: string, options?: ParseMarkdownOptions): Ma
           bodyStart++;
         }
         const alertLines = sanitizeBlockLines(quote.slice(bodyStart), index === lines.length - 1);
-        blocks.push({
+        append({
           kind: 'quote',
           alertKind,
           spans: alertLines.length > 0 ? parseSpans(alertLines.join('\n'), refs) : [],
-        });
+        }, first);
       } else {
         const cleaned = sanitizeBlockLines(quote, index === lines.length - 1);
         if (cleaned.length > 0) {
-          blocks.push({ kind: 'quote', spans: parseSpans(cleaned.join('\n'), refs) });
+          append({ kind: 'quote', spans: parseSpans(cleaned.join('\n'), refs) }, first);
         }
       }
       continue;
@@ -1306,11 +1338,12 @@ export function parseMarkdown(value: string, options?: ParseMarkdownOptions): Ma
         index++;
         rows.push(padRow(tableCells(lines[index], index === lines.length - 1, refs)));
       }
-      blocks.push({ kind: 'table', spans: [], rows, alignments });
+      append({ kind: 'table', spans: [], rows, alignments }, first);
       continue;
     }
 
     clearActiveLists();
+    if (paragraph.length === 0) paragraphLine = first;
     paragraph.push(line);
   }
 

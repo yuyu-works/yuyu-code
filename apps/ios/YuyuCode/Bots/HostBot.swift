@@ -131,3 +131,14 @@ enum HomeBotOrder {
     return move(from: from, to: to, shown: shown, saved: saved)
   }
 }
+
+extension HostBot {
+  /// Opens a new chat with it, or its main chat where the computer cannot start one.
+  @MainActor func startNewChat(in app: AppModel) async {
+    if let chat = try? await host.newBotChat(bot.id) {
+      app.open(.botChat(BotChatRoute(hostId: host.id, botId: bot.id, chatId: chat.chatId)))
+    } else {
+      app.open(BotRef(hostId: host.id, botId: bot.id))
+    }
+  }
+}

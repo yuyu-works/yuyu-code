@@ -670,11 +670,12 @@ test('signing out or switching accounts clears offline draft originals and rejec
   for (const next of [undefined, 'second']) {
     const attachments = ['kept', 'pending'].map(id => ({ id, name: id, type: 'image', mimeType: 'image/png' }));
     const draft = { text: 'still here', held: [], attachmentHost: 'h1', attachments };
-    const disk = new Map([['new-session', draft]]);
+    const key = kit.newSessionDraftKey('official', 'first');
+    const disk = new Map([[key, draft]]);
     const root = await place(t);
     const { store, pictures, accountSession } = coldStart(root, 'first', { disk });
-    store.attachmentBox('new-session', 'h1');
-    const read = id => store.readDraftImage('new-session', 'h1', id, () => true);
+    store.attachmentBox(key, 'h1');
+    const read = id => store.readDraftImage(key, 'h1', id, () => true);
     const reply = seed => ({ draftImage: { bytes: picture(seed), dataUrl: urlOf(picture(seed)), mimeType: 'image/png' } });
     const pending = Promise.withResolvers();
     const started = Promise.withResolvers();
@@ -696,8 +697,11 @@ test('signing out or switching accounts clears offline draft originals and rejec
     assert.equal(await read('kept'), undefined, 'previous original is still available offline');
     assert.equal(await read('pending'), undefined);
     assert.equal(await pictures.size(), 0);
-    assert.equal(store.newSessionText(), draft.text);
-    assert.deepEqual(store.loadDraft('new-session').attachments, attachments);
+    assert.equal(store.newSessionText(), '');
+    assert.equal(store.newSessionDraftHost(), undefined);
+    assert.deepEqual(store.newTiles, []);
+    assert.equal(store.loadDraft(key).text, draft.text);
+    assert.deepEqual(store.loadDraft(key).attachments, attachments);
     const cache = pictures.of('h1');
     cache.keepAttached(picture(3), 'image/png', 'next', cache.clearingRevision);
     assert.equal(await coldStart(root, next).pictures.of('h1').attached('next'), urlOf(picture(3)));

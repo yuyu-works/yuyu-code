@@ -4,6 +4,7 @@ import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -16,6 +17,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -27,11 +29,14 @@ import org.junit.jupiter.api.Test
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.CoroutineContext
 import kotlin.random.Random
 
 /**
  * When a session leaves the path it is on for another one. A handshake or a ping may only have been
- * held up, so one alone makes no path slow. All of it runs on the clock of the test.
+ * held up, so one alone makes no path slow. Only optional padded pings require a known noncellular
+ * network. Pairing, handshakes and session traffic still work while Android identifies the network.
+ * All of it runs on the clock of the test.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PathMovesTest {
@@ -210,20 +215,46 @@ class PathMovesTest {
     }
 
     @Test
-    fun `a freshly paired channel on cellular compares without padded pings`() = onTestClock {
+    fun `losing network capabilities stops padded pings until noncellular service returns`() = onTestClock {
         trials = true
-        lan.ms = 250
-        val faster = Line("forwarded", 30)
+        here.ms = 250
+        there.ms = 40
+        connect()
+        until { there.pads.isNotEmpty() }
+        channel.setCellularOnly(null)
+        val sent = there.pads.size
+        delay(1_000)
+        assertEquals(sent, there.pads.size)
+        assertEquals(jsonObj(), channel.request("sessions.list", jsonObj()))
+
+        channel.setCellularOnly(false)
+        channel.comparePaths()
+        until { path() == there.name }
+        assertTrue(there.pads.size > sent)
+    }
+
+    @Test
+    fun `a freshly paired channel on cellular compares without padded pings`() =
+        compareAfterPairing(ADDRESS, cellularOnly = true)
+
+    @Test
+    fun `a freshly paired channel can use the LAN but waits for a known network to send padded pings`() =
+        compareAfterPairing(DirectAddress("192.168.1.8", 4545), cellularOnly = null)
+
+    private fun compareAfterPairing(first: DirectAddress, cellularOnly: Boolean?) = onTestClock {
+        trials = true
+        lan.ms = 400
+        val faster = Line("forwarded", 180)
         val other = DirectAddress("192.0.2.9", 4545)
-        val addresses = listOf(ADDRESS, other)
+        val addresses = listOf(first, other)
         val secret = ByteArray(32) { 9 }
         val dispatcher = StandardTestDispatcher(testScheduler)
         val regions = RelayRegionService(
             accessToken = { null }, exchangeRelayToken = { error("No account") }, dispatcher = dispatcher,
         )
-        regions.cellularOnly = true
+        regions.cellularOnly = cellularOnly
         channel = RemoteChannel(
-            pairingCode = PairingCode.create(hostKey.publicKey, secret, listOf(ADDRESS)),
+            pairingCode = PairingCode.create(hostKey.publicKey, secret, listOf(first)),
             device = PairingDevice("Phone", "Test"),
             clientProvider = { peer.testClient },
             deviceKey = { deviceKey },
@@ -231,7 +262,8 @@ class PathMovesTest {
             nowMonotonicMs = { testScheduler.currentTime },
             dispatcher = dispatcher,
             connect = { address ->
-                if (address == ADDRESS) serve(lan, null, addresses, secret) else serve(faster, null, addresses)
+                if (address == first) serve(lan, null, addresses, secret.takeIf { lan.dials == 0 })
+                else serve(faster, null, addresses)
             },
         )
         val dir = Files.createTempDirectory("paired-channel").toFile()
@@ -242,6 +274,14 @@ class PathMovesTest {
             until { channel.reachState.value == HostReach.Direct(other) }
             assertTrue(faster.pads.isEmpty())
             assertTrue(lan.pads.isEmpty())
+            assertEquals(jsonObj(), channel.request("sessions.list", jsonObj()))
+
+            // On Wi-Fi the same channel can time the now faster LAN path before moving back.
+            lan.ms = 5
+            regions.cellularOnly = false
+            channel.networkChanged(cellularOnly = false)
+            until { channel.reachState.value == HostReach.Direct(first) }
+            assertTrue(lan.pads.isNotEmpty())
         } finally {
             channel.stop()
             regions.close()
@@ -739,6 +779,214 @@ class PathMovesTest {
         assertEquals(here.name, path())
     }
 
+    @Test
+    fun `priority checks the pick again when the comparison dial renews expired grants`() = compareAfterRenewal(true)
+
+    @Test
+    fun `a pending pick without a renewed grant cannot block its sibling`() = compareAfterRenewal(false)
+
+    private fun compareAfterRenewal(grantPick: Boolean) = onTestClock {
+        var now = 1_797_500_100_000L
+        val catalog = RdTestCatalog("reader", nowMs = { now }, dispatcher = StandardTestDispatcher(testScheduler)).apply {
+            official = JsonArray(listOf(jsonObj("id" to "main", "name" to "Main", "url" to main, "state" to "active")))
+            secondLoad = 0
+            marked = false
+            firstRouting = jsonObj("pool" to "premium", "pro" to true)
+            secondRouting = jsonObj("pool" to "sponsor", "pro" to true)
+        }
+        val service = catalog.service
+        val main = Line(catalog.main, 300)
+        val premium = Line(catalog.ordinary, 120)
+        val ordinary = Line(catalog.secondOrdinary, 20)
+        relays = listOf(main, premium, ordinary)
+        val policy = RelayPolicy(mode = RelayRoutingMode.PRIORITY, order = listOf("community"))
+        val relay = HostRelay(id = relayId, urls = listOf(main.name), policy = policy)
+        val hostId = peer.testHost(hostKey, emptyList(), relay).id
+        try {
+            service.setActive(true)
+            service.setForeground(true)
+            runCurrent()
+            YuyuNodesTest().tellDistances(catalog, hostId)
+            service.setPreference(RelayPreference.Official(catalog.id))
+            var tokenCalls = 0
+            connect(
+                by = premium, relay = relay,
+                access = RemoteChannel.RelayAccess(
+                    main = main.name, regions = service,
+                    token = {
+                        tokenCalls++
+                        service.token(it)
+                    },
+                ),
+            )
+            service.setForeground(false)
+            assertEquals(0, ordinary.dials)
+            // Keep main in the race without letting it win before the sponsor can start.
+            main.joinMs = NEVER
+            val before = tokenCalls
+            val exchanges = catalog.exchanges.get()
+            catalog.grantFirst = grantPick
+            now += 3_600_001
+            assertNull(service.preferredOrigin(hostId, relay, true, comparing = premium.name))
+            val pending = service.rankedEndpoints(
+                hostId, relay, includeOfficial = true, excluding = premium.name,
+                lastRelay = premium.name, awaitingToken = true,
+            ).single { it.origin == ordinary.name }
+            assertEquals(0, pending.tier)
+            assertFalse(pending.isPicked)
+            assertTrue(pending.startsLate)
+            assertNull(pending.token)
+
+            // The comparison waits for the handshake check before the sponsor delay even starts.
+            channel.comparePaths()
+            runCurrent()
+            assertEquals(before + 1, tokenCalls)
+            assertEquals(exchanges + 1, catalog.exchanges.get())
+            assertEquals(catalog.secondToken, service.authorizedForDial(pending)?.token)
+            if (!grantPick) {
+                assertNull(service.preferredOrigin(hostId, relay, true, comparing = premium.name))
+                assertTrue(ordinary.dials > 0)
+                assertEquals(ordinary.name, path())
+                return@onTestClock
+            }
+            assertEquals(premium.name, service.preferredOrigin(hostId, relay, true, comparing = premium.name))
+            assertEquals(0, ordinary.dials)
+            assertEquals(0, main.dials)
+            assertEquals(premium.name, path())
+
+            service.setPreference(RelayPreference.Official(catalog.secondId))
+            until { path() == ordinary.name }
+            now += 3_600_001
+            service.setPreference(RelayPreference.Official(catalog.id))
+            until { path() == premium.name }
+
+            // The last connection is no longer a pick once the computer stops listing it.
+            service.hostSponsors(hostId, jsonObj(
+                "type" to "relay.sponsors", "list" to catalog.sponsors().toJson(),
+                "regions" to JsonArray(listOf(jsonObj("id" to catalog.secondId, "rtt" to 10))),
+            ))
+            now += 3_600_001
+            val tries = ordinary.dials
+            channel.comparePaths()
+            assertTrue(ordinary.dials > tries)
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    fun `priority keeps a picked premium relay until the pick changes or fails`() {
+        val nodes = YuyuNodesTest()
+        nodes.withProNodes(ordinaryMs = 10) { catalog, _ ->
+            val main = Line(catalog.main, 300)
+            val premium = Line(catalog.ordinary, 120)
+            val ordinary = Line(catalog.secondOrdinary, 20)
+            relays = listOf(main, premium, ordinary)
+            val policy = RelayPolicy(mode = RelayRoutingMode.PRIORITY, order = listOf("community"))
+            val relay = HostRelay(id = relayId, urls = listOf(main.name), policy = policy)
+            val hostId = peer.testHost(hostKey, emptyList(), relay).id
+            nodes.tellDistances(catalog, hostId)
+            val service = catalog.service
+            service.setPreference(RelayPreference.Official(catalog.id))
+            onTestClock {
+                connect(
+                    by = premium, relay = relay,
+                    access = RemoteChannel.RelayAccess(main = main.name, token = { service.token(it) }, regions = service),
+                )
+                channel.comparePaths()
+                assertEquals(0, ordinary.dials)
+                assertEquals(0, main.dials)
+                assertEquals(premium.name, path())
+
+                service.setPreference(RelayPreference.Official(catalog.secondId))
+                until { path() == ordinary.name }
+                service.setPreference(RelayPreference.Official(catalog.id))
+                until { path() == premium.name }
+                assertEquals(0, main.dials)
+                main.joinMs = 5_000
+                premium.end.close()
+                until { path() == ordinary.name }
+            }
+        }
+    }
+
+    @Test
+    fun `an immediate drop counts the join first even when its report runs late`() {
+        val nodes = YuyuNodesTest()
+        nodes.withProNodes { catalog, _ ->
+            val main = Line(catalog.main, 300)
+            val premium = Line(catalog.ordinary, 40)
+            val ordinary = Line(catalog.secondOrdinary, 200)
+            relays = listOf(main, premium, ordinary)
+            val relay = HostRelay(id = relayId, urls = listOf(main.name))
+            val hostId = peer.testHost(hostKey, emptyList(), relay).id
+            nodes.tellDistances(catalog, hostId)
+            val service = catalog.service
+            repeat(7) { service.dialed(premium.name, RelayAttempt.JOINED) }
+            repeat(2) { service.failed(premium.name) }
+            service.clearTransientCooldowns()
+            onTestClock {
+                val testScope = this
+                val clock = StandardTestDispatcher(testScheduler)
+                var holdReport = false
+                var released = false
+                val dispatcher = object : CoroutineDispatcher() {
+                    override fun dispatch(context: CoroutineContext, block: Runnable) {
+                        if (!holdReport) return clock.dispatch(context, block)
+                        holdReport = false
+                        testScope.launch {
+                            delay(1_000)
+                            released = true
+                            clock.dispatch(context, block)
+                        }
+                    }
+                }
+                connect(
+                    by = premium, relay = relay, dispatcher = dispatcher,
+                    onJoined = { if (it == premium) holdReport = true },
+                    access = RemoteChannel.RelayAccess(main = main.name, token = { service.token(it) }, regions = service),
+                )
+                premium.end.close()
+                runCurrent()
+                delay(1_001)
+                assertTrue(released)
+                assertTrue(service.isCoolingDown(premium.name))
+                service.clearTransientCooldowns()
+                // The eighth join makes this three failures among eleven outcomes.
+                assertTrue(checkNotNull(service.ranked(hostId)).any { it.origin == premium.name })
+            }
+        }
+    }
+
+    @Test
+    fun `only an unexpected drop before ten stable minutes rests the session relay`() {
+        val nodes = YuyuNodesTest()
+        for (stable in listOf(false, true)) nodes.withProNodes { catalog, _ ->
+            val main = Line(catalog.main, 300)
+            val premium = Line(catalog.ordinary, 40)
+            val ordinary = Line(catalog.secondOrdinary, 200)
+            relays = listOf(main, premium, ordinary)
+            val relay = HostRelay(id = relayId, urls = listOf(main.name))
+            val hostId = peer.testHost(hostKey, emptyList(), relay).id
+            nodes.tellDistances(catalog, hostId)
+            val service = catalog.service
+            onTestClock {
+                connect(
+                    by = premium, relay = relay,
+                    access = RemoteChannel.RelayAccess(main = main.name, token = { service.token(it) }, regions = service),
+                )
+                repeat(2) { service.failed(premium.name) }
+                service.clearTransientCooldowns()
+                if (stable) delay(600_000)
+                premium.end.close()
+                until { path() == ordinary.name || path() == main.name }
+                service.clearTransientCooldowns()
+                val available = checkNotNull(service.ranked(hostId)).map { it.origin }
+                assertEquals(stable, premium.name in available)
+            }
+        }
+    }
+
     /**
      * For Pro the premium node ranks first, though it would save too little to move for. The ordinary
      * one would save enough, so it is tried first, as the desktop does.
@@ -965,6 +1213,8 @@ class PathMovesTest {
         relay: HostRelay = HostRelay(id = relayId, urls = listOf(there.name, here.name)),
         access: RemoteChannel.RelayAccess = RemoteChannel.RelayAccess(token = { "token" }),
         staggerMs: Long = 60_000,
+        dispatcher: CoroutineDispatcher = StandardTestDispatcher(testScheduler),
+        onJoined: (Line) -> Unit = {},
     ) {
         for (line in relays) line.dials = 0
         channel = RemoteChannel(
@@ -979,7 +1229,10 @@ class PathMovesTest {
                     object : RelaySocket by socket {
                         override suspend fun receive(): RelaySocketMessage {
                             val message = socket.receive()
-                            if (message is RelaySocketMessage.Text && Relay.isJoined(message.text)) delay(line.joinMs)
+                            if (message is RelaySocketMessage.Text && Relay.isJoined(message.text)) {
+                                delay(line.joinMs)
+                                onJoined(line)
+                            }
                             val isNotice = (message as? RelaySocketMessage.Data)?.data?.isEmpty() == true
                             return if (isNotice) RelaySocketMessage.Text("""{"type":"drain"}""") else message
                         }
@@ -987,9 +1240,10 @@ class PathMovesTest {
                 },
             ),
             nowMonotonicMs = { testScheduler.currentTime },
-            dispatcher = StandardTestDispatcher(testScheduler),
+            dispatcher = dispatcher,
             connect = { serve(lan, relay, addresses.toList()) },
         )
+        channel.setCellularOnly(false)
         channel.start()
         channel.connectionState.first { it is ConnectionState.Online }
         assertEquals(by.name, path())

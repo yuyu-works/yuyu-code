@@ -253,7 +253,11 @@ sealed interface AppRoute {
     @SerialName(LEGACY_ROUTE_PREFIX + "NewRoutine")
     @Serializable data class NewRoutine(val hostId: String? = null) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "Usage")
-    @Serializable data class Usage(val hostId: String? = null) : AppRoute
+    @Serializable data class Usage(
+        val hostId: String? = null,
+        val agentId: String? = null,
+        val planKey: String? = null,
+    ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "PlanLimits")
     @Serializable data class PlanLimits(val hostId: String, val cardKey: String) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "Marketplace")
@@ -325,7 +329,7 @@ sealed interface AppRoute {
         val section: BotPanelSection = BotPanelSection.Tasks,
     ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "BotWorkRecord")
-    @Serializable data class BotWorkRecord(val hostId: String, val botId: String) : AppRoute
+    @Serializable data class BotWorkRecord(val hostId: String, val botId: String, val projectId: String? = null) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "BotDoneIssues")
     @Serializable data class BotDoneIssues(val hostId: String, val botId: String) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "BotTaskDetail")

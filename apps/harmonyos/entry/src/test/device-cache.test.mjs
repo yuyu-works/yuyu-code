@@ -169,6 +169,50 @@ async function readAhead(cache, host, id, opts = {}) {
 
 const HOST = 'mac';
 
+test('project listings restore by owner and path and disappear with the paired computer', t => {
+  const folder = makeFolder(t);
+  const cache = new DeviceCache(folder, diskFiles());
+  const list = { paths: ['src/main.ts'], ignoredFolders: ['out'], truncated: false };
+  const reads = new Map([['out', { files: ['out/file'], folders: [], truncated: true }]]);
+  cache.saveProjectTree(HOST, 'alice', '/demo', list, reads);
+  reads.clear();
+  assert.equal(cache.projectTree(HOST, 'alice', '/demo').reads.length, 1);
+  cache.flush();
+  const next = new DeviceCache(folder, diskFiles());
+  assert.deepEqual(next.projectTree(HOST, 'alice', '/demo').list, list);
+  assert.equal(next.projectTree(HOST, 'bob', '/demo'), undefined);
+  assert.equal(next.projectTree(HOST, 'alice', '/other'), undefined);
+  const revision = next.projectTreeRevision(HOST);
+  next.saveProjectTree(HOST, 'alice', '/other', list, reads);
+  next.remove(HOST);
+  next.flush();
+  assert.notEqual(next.projectTreeRevision(HOST), revision);
+  assert.equal(next.projectTree(HOST, 'alice', '/demo'), undefined);
+  assert.equal(next.projectTree(HOST, 'alice', '/other'), undefined);
+});
+
+test('project listing storage is bounded and malformed or misaddressed snapshots stay hidden', t => {
+  const folder = makeFolder(t);
+  const cache = new DeviceCache(folder, diskFiles());
+  for (let n = 0; n < 10; n++) {
+    cache.saveProjectTree(HOST, 'alice', '/p' + n, { paths: ['a'], truncated: false }, new Map());
+  }
+  cache.flush();
+  const files = jsonFilesUnder(folder);
+  assert.equal(files.length, 8);
+  assert.ok(cache.projectTree(HOST, 'alice', '/p9'));
+  for (const relative of files) {
+    const path = join(folder, relative);
+    const saved = JSON.parse(readFileSync(path, 'utf8'));
+    saved.content.identity = 'other';
+    writeFileSync(path, JSON.stringify(saved));
+  }
+  assert.equal(cache.projectTree(HOST, 'alice', '/p9'), undefined);
+  cache.saveProjectTree(HOST, 'alice', '/p9', { paths: [null] }, new Map());
+  cache.flush();
+  assert.equal(cache.projectTree(HOST, 'alice', '/p9'), undefined);
+});
+
 // 1. iOS: neitherOpenedThreadsNorThoseReadAheadPushOutTheOthers
 test('neither opened threads nor those read ahead push out the others', async (t) => {
   const folder = makeFolder(t);

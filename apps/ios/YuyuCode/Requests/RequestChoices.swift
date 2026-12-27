@@ -437,7 +437,7 @@ extension OpenRequest {
       let request = AskedSubject(tool, folder: folder)
       guard let preview = request.preview else {
         // A tool with no input is told by its name; anything else says that nothing was sent.
-        return Text(verbatim: request.kind == .input ? tool.displayTitle : request.missingWords)
+        return Text(verbatim: request.kind == .input ? tool.approvalTitle : request.missingWords)
       }
       let subject = mono(preview)
       switch tool.toolKind {
@@ -448,7 +448,7 @@ extension OpenRequest {
       case .read: return Text("Read file \(subject)")
       case .fetch: return Text("Fetch \(subject)")
       case .search: return Text("\(Text(tool.permissionTitle)) \(subject)")
-      default: return Text("\(Text(verbatim: tool.displayTitle)) \(subject)")
+      default: return Text("\(Text(verbatim: tool.approvalTitle)) \(subject)")
       }
     case .botWorkUnshownEdit(let e):
       let request = AskedSubject(e.syntheticToolEntry, folder: folder)
@@ -496,7 +496,9 @@ extension OpenRequest {
       case .roleEdit: return Text("Update role for \(bold(name))")
       }
     case .botTargetAccess(let e):
-      if e.unregisterProjectOnly { return Text(verbatim: BotTargetAccessCopy.removalTitle) }
+      if e.unregisterProjectOnly {
+        return Text(verbatim: BotTargetAccessCopy.removalTitle(count: e.availableProjects.count))
+      }
       if let handoff = e.handoff {
         return Text("Hand this job to \(bold(BotTargetAccessCopy.handoffBotLabel(handoff)))", tableName: "Yuyu")
       }
