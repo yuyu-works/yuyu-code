@@ -1,5 +1,5 @@
 import { memo, useMemo, useRef, useState, type MouseEvent } from 'react'
-import { ArrowLeft01Icon, ArrowRight01Icon, BubbleChatIcon } from '@hugeicons/core-free-icons'
+import { ArrowLeft01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import { countSwarmActivity } from '@shared/swarm'
@@ -20,7 +20,7 @@ import { HeaderTools, SessionMoreMenu } from '@renderer/features/shell/header-to
 import { SwarmHeaderChip } from '@renderer/features/swarm/swarm-header-chip'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { useSwarmApprovals } from '@renderer/features/swarm/use-swarm-approvals'
-import { StepRoundBadge, TaskCrumb, TaskCrumbLink } from '@renderer/features/tasks/step-crumb'
+import { StepRoundBadge, TaskCrumb } from '@renderer/features/tasks/step-crumb'
 import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
 import { HeaderChips } from './header-chip'
 import { BranchNavigator } from './branch-navigator'
@@ -60,6 +60,7 @@ import { useGitStore } from '@renderer/stores/git'
 import { isAway, useLocalHostLabel, useOtherHost } from '@renderer/stores/hosts'
 import { isSessionInArchivedProject, useProjectsStore } from '@renderer/stores/projects'
 import { useRoutinesStore } from '@renderer/stores/routines'
+import { WorkflowTabs } from '@renderer/features/tasks/workflow-return'
 import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
 import {
   hostOfSession,
@@ -174,7 +175,6 @@ export const SessionHeader = memo(function SessionHeader({
   session: SessionView | undefined
 }) {
   const { t: ts } = useTranslation('session')
-  const { t: tt } = useTranslation('tasks')
   const keptPage = useKeptPage(summary.id)
   const sessionHostId = hostOfSession(summary)
   const activeWorkspace = useActiveHostWorkspace()
@@ -227,7 +227,6 @@ export const SessionHeader = memo(function SessionHeader({
     density: 'tree',
     summary: summary.task ? summary : null,
   })
-  // The conversation a task started from, which the task's row holds as Started here.
   const originTask = useTasksStore((s) =>
     summary.task ? undefined : taskFrom(s.summaries, summary.id),
   )
@@ -238,11 +237,9 @@ export const SessionHeader = memo(function SessionHeader({
     )
     return Boolean(round && round.n >= 2)
   })
-  const title = originTask
-    ? tt('row.startedHere')
-    : summary.task
-      ? stepTitleParts.suffix || stepTitleParts.prefix
-      : sessionTitle(summary)
+  const title = summary.task
+    ? stepTitleParts.suffix || stepTitleParts.prefix
+    : sessionTitle(summary)
   const pane = usePane()
   const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[summary.id]))
   const sessionIsArchived = useSessionsStore((s) => sessionArchived(s.byId, summary.id))
@@ -449,54 +446,57 @@ export const SessionHeader = memo(function SessionHeader({
         {summary.bot?.role === 'work' && <BotCrumb summary={summary} />}
         {family?.parent && <SessionFamilyMenu family={family} variant="crumb" />}
         {summary.task && <TaskCrumb summary={summary} />}
-        {originTask && <TaskCrumbLink task={originTask} />}
-        <span className="grid w-4 shrink-0 place-items-center">
-          {originTask ? (
-            <Icon icon={BubbleChatIcon} size={16} />
-          ) : summary.origin === 'subagent' ? (
-            <AgentDotWrap color={subagentDot} size={16}>
-              <Icon icon={SUBAGENT_ICON} size={16} />
-            </AgentDotWrap>
-          ) : (
-            <AgentMark agent={summary.agentId} size={16} hostId={sessionHostId} />
-          )}
-        </span>
-        {summary.task && stepTitleParts.prefix && (
-          <span
-            data-step-prefix=""
-            title={stepTitleParts.full}
-            className="inline-flex h-5 shrink-0 items-center rounded bg-(--shell-chip) px-1.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--shell-muted) tabular-nums"
-          >
-            {stepTitleParts.prefix}
-          </span>
-        )}
-        {rename.renaming && !botWork && !keptPage ? (
-          <SessionTitleField
-            summary={summary}
-            caretAt={rename.caretAt}
-            onDone={rename.finish}
-            style={{ minWidth: titleWidth }}
-            className={TITLE_FIELD}
-          />
+        {originTask && !rename.renaming ? (
+          <WorkflowTabs task={originTask} selected="source" />
         ) : (
-          <TitleButton
-            buttonRef={titleButtonRef}
-            paneId={pane?.paneId ?? null}
-            sessionId={summary.id}
-            title={title}
-            regenerating={regeneratingTitle}
-            description={titleDescription}
-            focused={pane?.focused ?? true}
-            onRename={
-              botWork
-                ? undefined
-                : (press) => {
-                    if (pageIsKept(summary.id)) return
-                    measureTitle()
-                    rename.start(press)
-                  }
-            }
-          />
+          <>
+            <span className="grid w-4 shrink-0 place-items-center">
+              {summary.origin === 'subagent' ? (
+                <AgentDotWrap color={subagentDot} size={16}>
+                  <Icon icon={SUBAGENT_ICON} size={16} />
+                </AgentDotWrap>
+              ) : (
+                <AgentMark agent={summary.agentId} size={16} hostId={sessionHostId} />
+              )}
+            </span>
+            {summary.task && stepTitleParts.prefix && (
+              <span
+                data-step-prefix=""
+                title={stepTitleParts.full}
+                className="inline-flex h-5 shrink-0 items-center rounded bg-(--shell-chip) px-1.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--shell-muted) tabular-nums"
+              >
+                {stepTitleParts.prefix}
+              </span>
+            )}
+            {rename.renaming && !botWork && !keptPage ? (
+              <SessionTitleField
+                summary={summary}
+                caretAt={rename.caretAt}
+                onDone={rename.finish}
+                style={{ minWidth: titleWidth }}
+                className={TITLE_FIELD}
+              />
+            ) : (
+              <TitleButton
+                buttonRef={titleButtonRef}
+                paneId={pane?.paneId ?? null}
+                sessionId={summary.id}
+                title={title}
+                regenerating={regeneratingTitle}
+                description={titleDescription}
+                focused={pane?.focused ?? true}
+                onRename={
+                  botWork
+                    ? undefined
+                    : (press) => {
+                        if (pageIsKept(summary.id)) return
+                        measureTitle()
+                        rename.start(press)
+                      }
+                }
+              />
+            )}
+          </>
         )}
         {summary.task && <StepRoundBadge summary={summary} />}
         <SessionMoreMenu

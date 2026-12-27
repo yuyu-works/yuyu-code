@@ -29,6 +29,8 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { useEntry, useEntryAnimation } from '../use-thread'
+import { useHasWorkflowCard } from './use-workflow-card'
+import { WorkflowReturnCard } from './workflow-return-card'
 import type { EntryProps } from './basic'
 
 const ENDED = {
@@ -50,8 +52,36 @@ export const TaskDeliveryEntry = memo(function TaskDeliveryEntry({
   const entry = useEntry(sessionId, entryId, 'task_delivery')
   const animation = useEntryAnimation(sessionId, entryId)
   const summary = useSessionsStore((s) => s.byId[sessionId])
+  const inPlace = useHasWorkflowCard(sessionId, entry?.taskId)
   if (!entry || !summary) return null
   const hostId = hostOfSession(summary)
+  if (inPlace)
+    return entry.written ? (
+      <Written
+        sessionId={sessionId}
+        entry={entry}
+        hostId={hostId}
+        agent={agentName(entry.written.agentId, hostId)}
+      />
+    ) : null
+  if (entry.heldForUser)
+    return (
+      <WorkflowReturnCard
+        sessionId={sessionId}
+        taskId={entry.taskId}
+        hostId={hostId}
+        delivery={entry}
+      >
+        {entry.written && (
+          <Written
+            sessionId={sessionId}
+            entry={entry}
+            hostId={hostId}
+            agent={agentName(entry.written.agentId, hostId)}
+          />
+        )}
+      </WorkflowReturnCard>
+    )
   const ended = ENDED[entry.status]
   return (
     <section

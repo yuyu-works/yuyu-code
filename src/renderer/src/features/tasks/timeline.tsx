@@ -1,3 +1,4 @@
+import { ReturnLink } from './workflow-return'
 import type { ReactNode } from 'react'
 import {
   ArrowTurnBackwardIcon,
@@ -53,13 +54,20 @@ const SHOWN = new Set(['starting', 'working', 'picking', 'done', 'stopped', 'stu
  * added; then the cards that wait for you and the steps still to come. Once it ended, what it
  * delivered and a row per step instead.
  */
-export function Timeline({ view }: { view: TaskView }) {
+export function Timeline({
+  view,
+  onSelectStep,
+}: {
+  view: TaskView
+  onSelectStep?: (id: string) => void
+}) {
   if (view.status !== 'running') {
     return (
       <ProjectPathContext value={view.worktreePath ?? view.projectPath}>
         <div className="flex flex-col gap-5">
           <Asked view={view} />
           <StepsSummary view={view} />
+          <ReturnLink task={view} />
         </div>
       </ProjectPathContext>
     )
@@ -76,12 +84,18 @@ export function Timeline({ view }: { view: TaskView }) {
         <Asked view={view} />
         {items.map((item) =>
           item.kind === 'round' ? (
-            <RoundCard key={item.round.id} view={view} round={item.round} />
+            <RoundCard
+              key={item.round.id}
+              view={view}
+              round={item.round}
+              onSelectStep={onSelectStep}
+            />
           ) : (
             <NoteBubble key={`note:${item.at}`} text={item.text} at={item.at} />
           ),
         )}
         <Upcoming view={view} />
+        <ReturnLink task={view} />
       </div>
     </ProjectPathContext>
   )
@@ -163,7 +177,15 @@ function reviewedBack(view: TaskView, round: RoundView) {
 }
 
 /** A round of a step as a card: its head opens the round's session. */
-function RoundCard({ view, round }: { view: TaskView; round: RoundView }) {
+function RoundCard({
+  view,
+  round,
+  onSelectStep,
+}: {
+  view: TaskView
+  round: RoundView
+  onSelectStep?: (id: string) => void
+}) {
   const { t } = useTranslation('tasks')
   const now = useNow()
   const hostId = round.hostId ?? hostOfPath(view.projectPath)
@@ -198,12 +220,19 @@ function RoundCard({ view, round }: { view: TaskView; round: RoundView }) {
           )}
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
-          {canOpen && round.sessionId ? (
+          {onSelectStep || (canOpen && round.sessionId) ? (
             <button
               type="button"
               className="w-fit max-w-full truncate text-left text-label font-medium text-(--thread-ink) hover:underline"
               onClick={() =>
-                openStepSession(round.sessionId!, view.projectPath, round.hostId, round.projectPath)
+                onSelectStep
+                  ? onSelectStep(round.stepId)
+                  : openStepSession(
+                      round.sessionId!,
+                      view.projectPath,
+                      round.hostId,
+                      round.projectPath,
+                    )
               }
             >
               {title}

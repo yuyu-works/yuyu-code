@@ -117,6 +117,7 @@ import { DeleteTasksDialog } from './delete-task-dialog'
 import { CancelTaskDialog, TaskMenuItems, TaskTitleField } from './task-menu'
 import { updateTask } from './actions'
 import { TaskInspector, type TaskInspectorTab } from './task-inspector'
+import { ReturnLink, WorkflowSourceNotice, WorkflowTabs } from './workflow-return'
 import { TaskRing } from './task-ring'
 import { StartedFrom, Timeline } from './timeline'
 import { useTaskSessions, useTaskView } from './use-task'
@@ -248,8 +249,8 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   // Shown, it counts as read, but for the user's own mark, which opening it took back already.
   const unread = task?.unread === true && !task.manualUnread
   useEffect(() => {
-    if (unread) void updateTask(taskId, { unread: false }).catch(() => {})
-  }, [unread, taskId])
+    if (unread && !away) void updateTask(taskId, { unread: false }).catch(() => {})
+  }, [unread, taskId, away])
 
   if (!task) {
     return (
@@ -264,7 +265,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
     body = flow ? (
       <Flowchart view={view} selectedStepId={effectiveStepId} onSelectStep={handleSelectStep} />
     ) : (
-      <Timeline view={view} />
+      <Timeline view={view} onSelectStep={handleSelectStep} />
     )
   } else if (error || away) {
     body = (
@@ -293,8 +294,9 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
         inspectorOpen={inspectorOpen}
         onToggleInspector={toggleInspector}
       />
+      <WorkflowSourceNotice key={task.id} task={task} view={view} />
       {/* Single pinned top guidance bar whenever any step needs attention (zero duplicate NeedCards) */}
-      {view && hasNeeds && <PinnedNeedsBar view={view} onFocusNeed={handleFocusNeed} />}
+      {view && !away && hasNeeds && <PinnedNeedsBar view={view} onFocusNeed={handleFocusNeed} />}
       {/* Top Deliverables Card visible across both Flowchart & Timeline once the task ends */}
       {view && view.status !== 'running' && <TopDeliverablesCard view={view} />}
       {view && <KeptWorktreesCard view={view} />}
@@ -307,6 +309,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
             </div>
           )}
           {body}
+          <ReturnLink task={task} />
         </div>
       ) : (
         <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
@@ -319,20 +322,22 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
           className="mx-auto flex w-full max-w-(--thread-column) flex-col gap-2"
         >
           {task.status !== 'running' && <EndedLine task={task} view={view} />}
-          <StepActionComposer
-            key={task.id}
-            task={task}
-            view={view}
-            selectedStepId={effectiveStepId}
-            disabled={away}
-          />
+          {task.status === 'running' && (
+            <StepActionComposer
+              key={task.id}
+              task={task}
+              view={view}
+              selectedStepId={effectiveStepId}
+              disabled={away}
+            />
+          )}
         </div>
       </div>
     </div>
   )
 
   const rightSheet =
-    workbenchLayout.showInspector && view ? (
+    workbenchLayout.showInspector && view && !away ? (
       <div className={cn(SHEET, 'flex h-full min-h-0 min-w-0 flex-1 flex-col')}>
         <TaskInspector
           overlay={workbenchLayout.showNarrowInspector}
@@ -488,12 +493,17 @@ function TaskBar({
   const [cancelling, setCancelling] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const progress = progressText(task)
+  const away = isAway(useOtherHost(hostOfPath(task.projectPath))?.connection ?? null)
   return (
     <TopBar>
       <BarGroup className={cn('gap-2 overflow-x-clip', BAR_TITLE)}>
-        <span className="grid w-4 shrink-0 place-items-center">
-          <TaskRing task={task} size={16} />
-        </span>
+        {task.from !== null && !rename.renaming ? (
+          <WorkflowTabs task={task} selected="workflow" />
+        ) : (
+          <span className="grid w-4 shrink-0 place-items-center">
+            <TaskRing task={task} size={16} />
+          </span>
+        )}
         {rename.renaming ? (
           <TaskTitleField
             task={task}
@@ -516,48 +526,57 @@ function TaskBar({
             <span className="truncate">{task.title}</span>
           </Button>
         )}
-        <DropdownMenu
-          open={moreOpen}
-          onOpenChange={setMoreOpen}
-          onOpenChangeComplete={rename.menu.onOpenChangeComplete}
-        >
-          <DropdownMenuTrigger
-            render={
-              <Button
-                variant="quiet"
-                size="icon-sm"
-                aria-label={t('page.more')}
-                title={t('page.more')}
-                className="shrink-0"
-              />
-            }
+        {!away && (
+          <DropdownMenu
+            open={moreOpen}
+            onOpenChange={setMoreOpen}
+            onOpenChangeComplete={rename.menu.onOpenChangeComplete}
           >
-            <Icon icon={MoreHorizontalIcon} size={16} />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" finalFocus={rename.menu.finalFocus}>
-            <TaskMenuItems
-              task={task}
-              place="page"
-              onRename={() => {
-                measure()
-                rename.menu.onRename()
-              }}
-              onCancel={() => setCancelling(true)}
-              onDelete={() => setDeleting(true)}
-            />
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <span className="ks-chip shrink-1000" title={workflowTitle(task, view)}>
-          <Glyph icon={FlowIcon} size={13} />
-          <span className="ks-chip__text truncate @max-[44rem]/top-bar:hidden">
-            {workflowTitle(task, view)}
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="quiet"
+                  size="icon-sm"
+                  aria-label={t('page.more')}
+                  title={t('page.more')}
+                  className="shrink-0"
+                />
+              }
+            >
+              <Icon icon={MoreHorizontalIcon} size={16} />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" finalFocus={rename.menu.finalFocus}>
+              <TaskMenuItems
+                task={task}
+                place="page"
+                onRename={() => {
+                  measure()
+                  rename.menu.onRename()
+                }}
+                onCancel={() => setCancelling(true)}
+                onDelete={() => setDeleting(true)}
+              />
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+        {!task.from && (
+          <span className="ks-chip shrink-1000" title={workflowTitle(task, view)}>
+            <Glyph icon={FlowIcon} size={13} />
+            <span className="ks-chip__text truncate @max-[44rem]/top-bar:hidden">
+              {workflowTitle(task, view)}
+            </span>
+            {progress && <span className="ks-chip__dim tabular-nums">{progress}</span>}
           </span>
-          {progress && <span className="ks-chip__dim tabular-nums">{progress}</span>}
-        </span>
+        )}
         <TaskState task={task} />
       </BarGroup>
       <BarRoom />
       <BarGroup className="flex shrink-0 items-center gap-1.5">
+        {task.status === 'running' && !away && (
+          <Button size="xs" variant="destructive-tint" onClick={() => setCancelling(true)}>
+            {t('menu.cancelConfirm')}
+          </Button>
+        )}
         <SegmentedControl
           aria-label={t('page.view')}
           variant="tray"
@@ -572,6 +591,7 @@ function TaskBar({
         <Button
           variant="quiet"
           size="icon-sm"
+          disabled={away}
           aria-label={t('inspector.toggle')}
           title={t('inspector.toggle')}
           aria-pressed={inspectorOpen}
@@ -587,12 +607,7 @@ function TaskBar({
           )}
         </Button>
       </BarGroup>
-      <CancelTaskDialog
-        task={task}
-        archive="if-no-output"
-        open={cancelling}
-        onOpenChange={setCancelling}
-      />
+      <CancelTaskDialog task={task} open={cancelling} onOpenChange={setCancelling} />
       <DeleteTasksDialog
         tasks={[task]}
         open={deleting}
@@ -1181,7 +1196,7 @@ function StepActionComposer({
               <span className="kettu-tray__group ml-auto">
                 <span className="truncate px-1.5 text-hint text-(--shell-faint)">
                   {isSelectedRunningLocal
-                    ? t('workbench.sendToStepHint', { step: stepLabel })
+                    ? t('return.stepOnly', { step: stepLabel })
                     : t('workbench.retriggerHint', { step: stepLabel })}
                 </span>
               </span>

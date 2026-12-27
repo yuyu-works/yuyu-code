@@ -2115,7 +2115,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ).toEqual({ kind: 'group', key: 'no-project' })
     })
 
-    it('keeps the tab stop on a task or step row that matches the filter through its origin (#8467)', async () => {
+    it('filters a workflow independently of its running source (#8467)', async () => {
       const { sidebarTabStop, visibleOrder } = await import('./sessions')
       const project: Project = {
         path: '/repo/alpha',
@@ -2190,7 +2190,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const byId = { origin: session('origin', { status: 'running', phase: 'working', ...pins }) }
         const tasks = {
           newer: task('newer', { pinnedAt }),
-          // Started from the same session earlier, so it did not take the session's row.
           older: task('older', { pinnedAt, createdAt: 150 }),
         }
         const view = (id: string, filter: 'running' | 'unread') => ({
@@ -2205,13 +2204,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const stop = (id: string, filter: 'running' | 'unread' = 'running') =>
           sidebarTabStop(view(id, filter), byId, [project], tasks)
 
-        expect(visibleOrder(view('newer', 'running'), byId, [project], tasks)).toEqual([
-          'newer',
-          'origin',
-          'newer-step',
-        ])
-        expect(stop('newer')).toEqual({ kind: 'session', id: 'newer' })
-        expect(stop('newer-step')).toEqual({ kind: 'session', id: 'newer-step' })
+        expect(visibleOrder(view('newer', 'running'), byId, [project], tasks)).toEqual(['origin'])
+        expect(stop('newer')).not.toEqual({ kind: 'session', id: 'newer' })
+        expect(stop('newer-step')).not.toEqual({ kind: 'session', id: 'newer-step' })
         expect(stop('older')).not.toEqual({ kind: 'session', id: 'older' })
         expect(stop('older-step')).not.toEqual({ kind: 'session', id: 'older-step' })
         expect(stop('newer', 'unread')).toBeNull()

@@ -1,5 +1,5 @@
 import type { AgentId } from './thread'
-import type { StepRoundSessionRef, TaskStepSummary, TaskSummary } from './workflow'
+import type { StepRoundSessionRef, TaskDeliverable, TaskStepSummary, TaskSummary } from './workflow'
 
 /** A sidebar step row under a workflow task, preserving earlier round sessions after retries/reviews. */
 export interface WorkflowStepRow {
@@ -120,15 +120,64 @@ export function allTaskStepSessionIds(task: TaskSummary): string[] {
   return [...ids]
 }
 
-/** The latest unarchived task started from this session. */
+/** The latest running task started from this session. */
 export function taskFrom(
   summaries: Record<string, TaskSummary>,
   sessionId: string,
 ): TaskSummary | undefined {
   let found: TaskSummary | undefined
   for (const task of Object.values(summaries)) {
-    if (task.archivedAt != null || task.from?.sessionId !== sessionId) continue
+    if (task.status !== 'running' || task.archivedAt != null || task.from?.sessionId !== sessionId)
+      continue
     if (!found || task.createdAt > found.createdAt) found = task
   }
   return found
+}
+
+/** Recompute from the current host snapshot. Old tasks are never moved or renamed. */
+export function workflowInHistory(
+  task: TaskSummary,
+  source: { id: string; archivedAt?: number | null } | undefined,
+): boolean {
+  if (task.status === 'cancelled' || task.status === 'dropped') return true
+  return (
+    task.status === 'done' &&
+    task.endedAt != null &&
+    !!source &&
+    task.from?.sessionId === source.id &&
+    source.archivedAt == null
+  )
+}
+
+export function quickStop(task: TaskSummary, outputs: readonly TaskDeliverable[] | undefined) {
+  return (
+    task.status === 'running' &&
+    (task.at ?? 1) === 1 &&
+    outputs?.length === 0 &&
+    !task.steps.some((step) => step.state === 'done' || step.rounds > 1) &&
+    !task.needKinds?.includes('review')
+  )
+}
+
+/** Preserve the base order of conversations. Runs without a visible source stay where sorted. */
+export function placeWorkflows<T extends { id: string }>(
+  rows: T[],
+  tasks: readonly TaskSummary[],
+): T[] {
+  if (!tasks.length) return rows
+  const byId = new Map(rows.map((row) => [row.id, row]))
+  const after = new Map<string, T[]>()
+  const moved = new Set<string>()
+  for (const task of tasks) {
+    const id = task.from?.sessionId
+    const row = byId.get(task.id)
+    if (!id || id === task.id || !row || !byId.has(id) || task.status !== 'running') continue
+    const group = after.get(id) ?? []
+    group.push(row)
+    after.set(id, group)
+    moved.add(task.id)
+  }
+  return moved.size
+    ? rows.flatMap((row) => (moved.has(row.id) ? [] : [row, ...(after.get(row.id) ?? [])]))
+    : rows
 }

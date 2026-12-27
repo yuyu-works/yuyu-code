@@ -9,7 +9,6 @@ import {
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { HostParams } from '@shared/agent-host'
 import type { TaskSummary } from '@shared/workflow'
 import {
   AlertDialog,
@@ -33,7 +32,9 @@ import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { cn } from '@renderer/lib/utils'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { openTask, useViewStore } from '@renderer/stores/view'
+import { sessionTitle } from '@renderer/stores/sessions'
+import { useWorkflowSource } from './use-workflow-source'
+import { openSession, openTask, useViewStore } from '@renderer/stores/view'
 import { archiveTask, updateTask } from './actions'
 
 /**
@@ -112,7 +113,6 @@ export function TaskMenuItems({
 /** Cancels a running task after a confirmation: its steps at work stop, and nothing is removed. */
 export function CancelTaskDialog({
   task,
-  archive,
   open,
   onOpenChange,
   onCancelStart,
@@ -120,7 +120,6 @@ export function CancelTaskDialog({
   onCancelSettled,
 }: {
   task: TaskSummary
-  archive?: HostParams<'tasks.cancel'>['archive']
   open: boolean
   onOpenChange: (open: boolean) => void
   onCancelStart?: (task: TaskSummary) => boolean | void
@@ -128,10 +127,14 @@ export function CancelTaskDialog({
   onCancelSettled?: (task: TaskSummary) => void
 }) {
   const { t } = useTranslation(['tasks', 'common'])
-  const mayArchive =
-    archive === 'if-no-output' &&
-    !task.steps.some((step) => step.state === 'done') &&
-    !task.needKinds?.includes('review')
+  const source = useWorkflowSource(task)
+  const back = () => {
+    onOpenChange(false)
+    if (source) openSession(source.id, source.projectPath)
+  }
+  const step =
+    task.steps.find((item) => item.state === 'running' || item.state === 'needs_you') ??
+    task.steps[(task.at ?? 1) - 1]
   const inFlightIdsRef = useRef<Set<string>>(new Set())
   const cancel = async () => {
     const target = task
@@ -143,13 +146,11 @@ export function CancelTaskDialog({
     inFlightIdsRef.current.add(target.id)
     onOpenChange(false)
     try {
-      await useTasksStore.getState().request(taskHost(target.id), () =>
-        host('tasks.cancel', {
-          taskId: target.id,
-          ...(archive ? { archive } : {}),
-        }),
-      )
+      await useTasksStore
+        .getState()
+        .request(taskHost(target.id), () => host('tasks.cancel', { taskId: target.id }))
       onCancelled?.(target)
+      if (source) openSession(source.id, source.projectPath)
     } catch (error) {
       toast(errorMessage(error))
     } finally {
@@ -161,18 +162,17 @@ export function CancelTaskDialog({
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{t('menu.cancelTitle', { title: task.title })}</AlertDialogTitle>
+          <AlertDialogTitle>{t('return.stopTitle')}</AlertDialogTitle>
           <AlertDialogDescription>
-            {mayArchive
-              ? task.branch
-                ? t('menu.cancelArchiveBodyBranch')
-                : t('menu.cancelArchiveBody')
+            {source
+              ? t('return.stopBody', { step: step?.name ?? task.title, name: sessionTitle(source) })
               : task.branch
                 ? t('menu.cancelBodyBranch')
                 : t('menu.cancelBody')}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
+          {source && <AlertDialogCancel onClick={back}>{t('return.justBack')}</AlertDialogCancel>}
           <AlertDialogCancel>{t('menu.keepRunning')}</AlertDialogCancel>
           <AlertDialogAction variant="destructive" onClick={() => void cancel()}>
             {t('menu.cancelConfirm')}

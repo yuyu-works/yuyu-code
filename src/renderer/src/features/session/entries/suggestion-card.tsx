@@ -85,7 +85,7 @@ import { pinOf, pinValues } from '@renderer/features/marketplace/workflow-model'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { TurnDots } from '../turn-dots'
 import { usePane } from '@renderer/features/split/pane-context'
-import { chartShown, chartToTask, holdChart } from '@renderer/features/tasks/chart-morph'
+import { chartShown } from '@renderer/features/tasks/chart-morph'
 import { WorkflowChart } from '@renderer/features/tasks/workflow-chart'
 import { count, runningFor } from '@renderer/lib/format'
 import { errorMessage, hostAt, sessionHost } from '@renderer/lib/host'
@@ -105,7 +105,7 @@ import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { needsRepositorySummaries, sameRepoPath } from '@renderer/stores/project-repos'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
-import { openTaskOn } from '@renderer/stores/task-absence'
+import { WorkflowReturnCard } from './workflow-return-card'
 import { useSuggestion, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { useHostWorkflows } from '@renderer/stores/workflows'
 import {
@@ -248,24 +248,17 @@ interface SuggestionCardProps {
 
 function Card({ card, agent, confirmKey }: SuggestionCardProps) {
   const answer = card.answer
-  const pressed = useSuggestionsStore((s) => s.pressed[card.id] === true)
-  const taskId = answer.kind === 'started' ? answer.taskId : null
   const { hostId } = useHostScope()
-  // The window that pressed Start opens the task once it started.
-  useEffect(() => {
-    if (!taskId || !pressed) return
-    useSuggestionsStore.setState((s) => {
-      const rest = { ...s.pressed }
-      delete rest[card.id]
-      return { pressed: rest }
-    })
-    chartToTask(card.id, taskId)
-    openTaskOn(taskId, hostId)
-  }, [taskId, pressed, card.id, hostId])
-
   switch (answer.kind) {
     case 'started':
-      return <StartedLine card={card} taskId={answer.taskId} agent={agent} />
+      return (
+        <WorkflowReturnCard
+          sessionId={card.sessionId}
+          taskId={answer.taskId}
+          hostId={hostId}
+          suggestionId={card.id}
+        />
+      )
     case 'declined':
       return <DeclinedLine card={card} />
     case 'superseded':
@@ -469,7 +462,7 @@ function initialStepModelSelection(
 // The card while it waits, starts or stopped on a failure.
 
 function Pending({ card, agent, confirmKey }: SuggestionCardProps) {
-  const { t, i18n } = useTranslation('session')
+  const { t, i18n } = useTranslation(['session', 'tasks'])
   const root = useRef<HTMLDivElement>(null)
   const overviewAnswer = useOverviewAnswerObserver()
   const scope = useHostScope()
@@ -646,10 +639,6 @@ function Pending({ card, agent, confirmKey }: SuggestionCardProps) {
               .map((o) => [o.id, o.value]),
           )
         : undefined
-    if (kind === 'start') {
-      holdChart(card.id)
-      useSuggestionsStore.setState((s) => ({ pressed: { ...s.pressed, [card.id]: true } }))
-    }
     if (kind === 'revoke') setRevoking(true)
     try {
       const language = kind === 'start' ? i18n.language || undefined : undefined
@@ -834,6 +823,7 @@ function Pending({ card, agent, confirmKey }: SuggestionCardProps) {
                   ) : (
                     <Fact icon={Folder01Icon}>{t('workflow.card.projectFolder')}</Fact>
                   )}
+                  <Fact icon={SparklesIcon}>{t('tasks:return.retained')}</Fact>
                   <PermissionPicker
                     sourceAgentId={sourceAgentId}
                     sourceConfig={config}
@@ -1000,7 +990,7 @@ function Facts({
   }) => void
   disabled: boolean
 }) {
-  const { t } = useTranslation('session')
+  const { t } = useTranslation(['session', 'tasks'])
   const { pastMs } = card.facts
   const customCount =
     (stepModel.touched || stepModel.poolOverride !== undefined ? 1 : 0) +
@@ -1029,6 +1019,7 @@ function Facts({
           <Fact icon={Folder01Icon}>{t('workflow.card.projectFolder')}</Fact>
         )
       )}
+      <Fact icon={WORKFLOW_ICON}>{t('tasks:return.retained')}</Fact>
       <Popover>
         <PopoverTrigger
           render={
@@ -2065,47 +2056,6 @@ function AnsweredLine({
           {action.label}
         </button>
       )}
-    </div>
-  )
-}
-
-/** The card once its task started: folded into one row that opens the task. */
-function StartedLine({
-  card,
-  taskId,
-  agent,
-}: {
-  card: WorkflowSuggestion
-  taskId: string
-  agent: string
-}) {
-  const { hostId } = useHostScope()
-  const { t, i18n } = useTranslation('session')
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <span className="px-0.5 text-hint text-(--thread-faint)">
-        {t('workflow.card.label', { agent })}
-      </span>
-      <div className="flex min-w-0 items-center gap-2 rounded-xl border border-(--thread-line) px-3 py-2 text-small">
-        <Glyph icon={CheckmarkCircle02Icon} size={15} className="shrink-0 text-success" />
-        <span className="min-w-0 flex-1 truncate">
-          <span className="font-medium text-(--thread-ink)">{t('workflow.card.title')}</span>
-          <span className="text-(--thread-muted)">
-            {' · '}
-            {card.source.kind === 'draft'
-              ? t('workflow.card.startedWritten', { agent })
-              : t('workflow.card.startedAs', { workflow: nameOf(card.workflow, i18n.language) })}
-          </span>
-        </span>
-        <button
-          type="button"
-          onClick={() => openTaskOn(taskId, hostId)}
-          className="inline-flex shrink-0 items-center gap-0.5 text-link hover:underline"
-        >
-          {t('workflow.delivery.openTask')}
-          <Glyph icon={ArrowRight01Icon} size={13} />
-        </button>
-      </div>
     </div>
   )
 }

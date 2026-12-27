@@ -169,6 +169,9 @@ import {
 } from '@renderer/stores/sessions'
 import { openComputerSettings } from '@renderer/features/settings/host-sections'
 import { registerSidebarSortGroup } from '@renderer/features/split/sidebar-reorder'
+import { useProjectWorkflows } from './use-project-workflows'
+import { WorkflowHistory, WorkflowHistoryHint } from './workflow-history'
+import { placeWorkflows } from '@shared/workflow-step-rows'
 import { listedTasks, pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
 import { isRunningTerminal, useTerminalsStore } from '@renderer/stores/terminals'
 import { visibleBotsForHost } from '@shared/bot-sidebar-dedupe'
@@ -2131,9 +2134,7 @@ const ProjectGroup = memo(function ProjectGroup({
       [summaries, project, allProjects, hostId, shownBotIds],
     ),
   )
-  const tasks = useTasksStore(
-    useShallow((s) => (project ? listedTasks(s.summaries, ownedFolders) : [])),
-  )
+  const { tasks, history } = useProjectWorkflows(ownedFolders)
   const baseRows = useMemo(
     () => sortedSidebarRows(tree, tasks, sortMode, customOrder, 'top', undefined, key),
     [tree, tasks, sortMode, customOrder, key],
@@ -2160,12 +2161,16 @@ const ProjectGroup = memo(function ProjectGroup({
     () => prioritizeDraftRows(baseRows, projectDraftedIds, { sortMode }),
     [baseRows, projectDraftedIds, sortMode],
   )
-  const activeOrderedRows = useStableActiveRows(
+  const stableRows = useStableActiveRows(
     prioritizedRows,
     activeSessionsFirst,
     sortMode,
     customOrder,
     away,
+  )
+  const activeOrderedRows = useMemo(
+    () => (sortMode === 'custom' ? stableRows : placeWorkflows(stableRows, tasks)),
+    [sortMode, stableRows, tasks],
   )
   const rows = useMemo(
     () =>
@@ -2450,6 +2455,7 @@ const ProjectGroup = memo(function ProjectGroup({
       data-kettu-slot="sidebar-item"
       className={cn(
         'ui-as-side__item ui-as-chat-folder',
+        history.length > 0 && 'pr-24!',
         (project?.missing || away) && 'text-(--faint)!',
       )}
     >
@@ -2646,6 +2652,7 @@ const ProjectGroup = memo(function ProjectGroup({
           <ContextMenuTrigger render={drawn ?? row} />
           {menuMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
         </ContextMenu>
+        {history.length > 0 && <WorkflowHistory history={history} />}
         {drawn ? (
           <ThemedRowMenu
             open={moreOpen}
@@ -2695,6 +2702,7 @@ const ProjectGroup = memo(function ProjectGroup({
           </span>
         )}
       </div>
+      {history.length > 0 && <WorkflowHistoryHint history={history} />}
       {project && <ProjectFolderState project={project} away={away} />}
       <SidebarFold open={open}>
         <ul ref={listRef} className="ui-as-chat-folder__chats">
@@ -2770,7 +2778,6 @@ const GroupRow = memo(function GroupRow({
   return (
     <TaskRow
       task={row.task}
-      origin={row.origin}
       indent={indent}
       tabStopDisabled={tabStopDisabled}
       showHost={showHost}
