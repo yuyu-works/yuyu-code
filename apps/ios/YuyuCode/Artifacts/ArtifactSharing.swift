@@ -88,7 +88,7 @@ struct ArtifactExportRequest {
   private(set) var failure: String?
   @ObservationIgnored fileprivate weak var anchor: UIViewController?
   @ObservationIgnored private var retry: (() -> Void)?
-  private var activity: (sheet: UIActivityViewController, files: [ArtifactShareFile])?
+  private var activity: (sheet: UIActivityViewController, files: [ArtifactShareFile], timeout: Task<Void, Never>)?
 
   var busy: Bool { phase != nil || activity != nil }
 
@@ -167,7 +167,18 @@ struct ArtifactExportRequest {
       popover.sourceView = owner.view
       popover.sourceRect = CGRect(x: bounds.midX, y: bounds.maxY - 44, width: 1, height: 1)
     }
+    // UIKit can defer attaching the sheet while it loads activities. A rejected presentation
+    // has no completion callback, so only time out a sheet that is still unattached.
+    let timeout = Task { @MainActor [weak self, weak sheet, weak owner] in
+      do { try await Task.sleep(for: .seconds(10)) } catch { return }
+      guard !Task.isCancelled, let self, let sheet, self.activity?.sheet === sheet,
+        sheet.presentingViewController == nil, owner?.presentedViewController !== sheet
+      else { return }
+      activity = nil
+      fail()
+    }
     sheet.completionWithItemsHandler = { @Sendable [weak self, weak sheet] _, completed, _, error in
+      timeout.cancel()
       ArtifactShareFile.retainAfterHandoff(files)
       let failed = error != nil
       Task { @MainActor [weak self, weak sheet] in
@@ -181,11 +192,11 @@ struct ArtifactExportRequest {
         }
       }
     }
-    activity = (sheet, files)
-    owner.present(sheet, animated: !UIAccessibility.isReduceMotionEnabled)
-    if sheet.presentingViewController == nil && owner.presentedViewController !== sheet {
-      activity = nil
-      fail()
+    activity = (sheet, files, timeout)
+    owner.present(sheet, animated: !UIAccessibility.isReduceMotionEnabled) { [weak self, weak sheet] in
+      timeout.cancel()
+      // A cancelled or expired request can still finish presenting after a retry.
+      if let self, let sheet, self.activity?.sheet !== sheet { sheet.dismiss(animated: false) }
     }
   }
 
@@ -202,6 +213,7 @@ struct ArtifactExportRequest {
     failure = nil
     if let activity {
       self.activity = nil
+      activity.timeout.cancel()
       ArtifactShareFile.retainAfterHandoff(activity.files)
       activity.sheet.dismiss(animated: false)
     }
