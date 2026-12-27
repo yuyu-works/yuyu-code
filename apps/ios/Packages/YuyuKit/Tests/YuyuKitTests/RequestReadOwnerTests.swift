@@ -15,6 +15,31 @@ import YuyuKit
     }
   }
 
+  @MainActor @Test func emptyDetailCannotEvictFirstRootReadInFlight() async {
+    typealias Reader = RequestReader<String, [String]>
+    let reader = Reader()
+    let source = Reader.Source(place: "left", key: "first", connected: true)
+    var shown: [String] = []
+    await reader.refresh(
+      [source],
+      read: { _ in
+        // The right column opens a routine with no requests before the left column gets its reply.
+        let owner = RequestReadOwner(active: true, root: true, overview: false, drawer: false)
+        if owner.readsPage(hasSources: false) {
+          await reader.refresh([], read: { _ in nil }, take: { _, _ in })
+        }
+        return ["first", "second"]
+      },
+      take: { _, outcome in
+        if case .read(let items) = outcome { shown = items }
+      })
+    #expect(shown == ["first", "second"])
+    #expect(reader.isCurrent("left", key: "first"))
+    let covered = RequestReadOwner(active: true, root: false, overview: false, drawer: false)
+    #expect(!covered.readsPage(hasSources: false))
+    #expect(covered.readsPage(hasSources: true))
+  }
+
   @MainActor @Test func pushedPageYieldsToRootAndTakesOverWhenCovered() async {
     typealias Reader = RequestReader<String, String>
     let reader = Reader()
@@ -24,7 +49,7 @@ import YuyuKit
     await reader.refresh([other, run], read: { $0 }, take: { _, _ in })
     func showPage(root: Bool) async {
       let owner = RequestReadOwner(active: true, root: root, overview: false, drawer: false)
-      if owner == .page {
+      if owner.readsPage(hasSources: true) {
         await reader.refresh([next], read: { $0 }, take: { _, _ in })
       }
     }

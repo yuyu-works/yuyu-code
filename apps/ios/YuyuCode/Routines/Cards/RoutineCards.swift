@@ -220,7 +220,7 @@ struct RoutineRequestReads: ViewModifier {
   @Environment(\.scenePhase) private var phase
 
   func body(content: Content) -> some View {
-    let reading = !sources.isEmpty && app.requestReadOwner(phase) == .page
+    let reading = app.requestReadOwner(phase).readsPage(hasSources: !sources.isEmpty)
     content.task(id: reading ? app.requests.asks.key(sources) : nil) {
       guard reading, !Task.isCancelled, app.requestReadOwner(phase) == .page else { return }
       await app.requests.asks.refresh(sources)

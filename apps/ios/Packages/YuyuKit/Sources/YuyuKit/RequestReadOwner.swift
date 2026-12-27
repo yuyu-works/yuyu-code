@@ -10,4 +10,9 @@ public enum RequestReadOwner: Equatable, Sendable {
       self = root || overview || drawer ? .app : .page
     }
   }
+
+  /// An empty page must not evict even the requests still in flight in another column.
+  public func readsPage(hasSources: Bool) -> Bool {
+    self == .page && hasSources
+  }
 }

@@ -88,9 +88,7 @@ struct RoutinePage: View {
       markSeen()
       made = (try? await host.client.artifacts()) ?? []
     }
-    .task(id: asks.key(RoutineNeeds.sources(waiting))) {
-      await asks.refresh(RoutineNeeds.sources(waiting))
-    }
+    .modifier(RoutineRequestReads(sources: RoutineNeeds.sources(waiting)))
     .onChange(of: routine?.unseen) { markSeen() }
     .onChange(of: routine?.activeRun?.id) { picked = nil }
     .deleteRoutineAlert($deleting, store: store) { dismiss() }
