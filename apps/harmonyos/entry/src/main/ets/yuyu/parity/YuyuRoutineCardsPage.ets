@@ -507,8 +507,9 @@ export struct RoutineChecklist {
 
   private agent(entry: RoutineCardEntry): string {
     const r = entry.source.card.routine;
-    if (this.scene) return r.agentId === 'codex' ? 'Codex' : 'Claude Code';
-    return this.store.agentNameForHost(r.hostId, r.agentId) || r.agentId;
+    const name = this.store.agentDisplayName(r.hostId, r.agentId).trim();
+    if (name && name !== r.agentId) return name;
+    return this.language === 'zh-CN' ? stringsFor(this.language).agent : 'the agent';
   }
 
   private spoken(entry: RoutineCardEntry): string {
