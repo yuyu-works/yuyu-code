@@ -154,6 +154,7 @@ test('a restored role draft still syncs manual effort before adoption after clea
     roleDraft: draft, selectedRole: draft.selected, agents: [{ id: 'codex' }],
     prepare() {}, refreshGitSummary() {},
   });
+  page.restoreOptions();
   page.finishHostLoad();
   assert.deepEqual(page.effectiveConfig().map(o => o.value), ['b', 'medium']);
   assert.deepEqual(page.preparedPicks(), {});
@@ -187,3 +188,88 @@ test('an effort only the role model takes never goes to the prepared model', asy
       ? { engine: 'b', depth: 'medium' } : { engine: 'a', depth: 'low' });
   }
 });
+
+for (const timing of ['before send', 'during send', 'late preparation']) {
+  test('a role never replays a refused mode: ' + timing, async () => {
+    const { app, page } = roleStart();
+    const config = app.store.preparedConfigsByKey['h1/warm'];
+    config.push({
+      id: 'permissions', category: 'mode', value: 'read-only', type: 'select',
+      choices: ['read-only', 'workspace-write'].map(value => ({ name: value, value })),
+    });
+    page.chooseRole({ ...user, suggests: { model: 'b', effort: 'high' } });
+    const gate = Promise.withResolvers();
+    app.answers['sessions.setConfigOption'] = gate.promise;
+    const opening = Promise.withResolvers();
+    if (timing === 'late preparation') {
+      page.preparedId = '';
+      app.answers['sessions.prepare'] = opening.promise;
+    }
+    const preparing = timing === 'late preparation' ? page.prepare() : undefined;
+    await page.pick('permissions', 'workspace-write');
+    const sending = timing === 'before send' ? undefined : page.start();
+    if (preparing) {
+      opening.resolve({ preparedSessionId: 'warm', preparedConfig: config });
+      await preparing;
+    }
+    assert.equal(app.calls.at(-1).method, 'sessions.setConfigOption');
+    await new Promise(setImmediate);
+    const premature = app.calls.some(c => c.method === 'sessions.create');
+    gate.reject(new Error('denied'));
+    await new Promise(setImmediate);
+    await (sending ?? page.start());
+    const created = app.calls.find(c => c.method === 'sessions.create');
+    assert.deepEqual(created?.params.options, { engine: 'b', depth: 'high', permissions: 'read-only' });
+    assert.equal(premature, false);
+    assert.equal(page.picks.has('permissions'), false);
+    assert.equal(page.effectiveConfig().find(o => o.category === 'mode').value, 'read-only');
+  });
+}
+
+for (const offersLow of [true, false]) {
+  test('a role model never submits a cached level when low is ' + (offersLow ? 'offered' : 'missing'), async () => {
+    const { app, page } = roleStart();
+    const entry = app.store.agentOptionsByHost.h1[0];
+    entry.config[0].choices.push({ name: 'c', value: 'c' });
+    entry.levels.c = {
+      ...entry.levels.b,
+      choices: entry.levels.b.choices.filter(c => c.value === 'high' || (offersLow && c.value === 'low')),
+    };
+    if (offersLow) {
+      page.chooseRole({ ...user, suggests: { model: 'b', effort: 'high' } });
+      await page.pick('depth', 'medium');
+    }
+    page.chooseRole({ ...user, ref: 'another', suggests: { model: 'c' } });
+    const shown = page.effectiveConfig().map(o => o.value);
+    await page.start();
+    assert.deepEqual(app.calls[0].params.options, offersLow ? { engine: 'c', depth: 'low' } : { engine: 'c' });
+    assert.deepEqual(shown, ['c', offersLow ? 'low' : 'high']);
+  });
+}
+
+for (const restore of [false, true]) {
+  test('refreshing a role replaces only its suggestions on a ' + (restore ? 'restored' : 'live') + ' draft', async () => {
+    let { app, page } = roleStart();
+    const draft = { owner: app.store.workflowOwner() };
+    Object.assign(page, { roleDraft: draft, optionsReady: true });
+    page.chooseRole({ ...user, suggests: { model: 'b', effort: 'high' } });
+    if (restore) {
+      await page.pick('depth', 'medium');
+      page.keepOptions();
+      ({ app, page } = roleStart());
+      Object.assign(page, {
+        roleDraft: draft, selectedRole: draft.selected, agents: [{ id: 'codex' }],
+        prepare() {}, refreshGitSummary() {},
+      });
+      page.restoreOptions();
+      page.finishHostLoad();
+    }
+    app.answers['roles.list'] = { result: { roles: [{ ...user, suggests: { model: 'a', effort: 'low' } }] } };
+    await page.loadRoles();
+    const shown = page.effectiveConfig().map(o => o.value);
+    await page.start();
+    const depth = restore ? 'medium' : 'low';
+    assert.deepEqual(app.calls.find(c => c.method === 'sessions.create').params.options, { engine: 'a', depth });
+    assert.deepEqual(shown, ['a', depth]);
+  });
+}

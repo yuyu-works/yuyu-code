@@ -39,7 +39,8 @@ export function currentSessionRole(selected: SessionRole | null, hostId: string,
   const previous = selected.role;
   const role = roles.find((r: YuyuRole): boolean => r.ref === previous.ref &&
     r.origin.kind === previous.origin.kind && r.origin.id === previous.origin.id);
-  return role === undefined ? null : { hostId, role, hints: selected.hints };
+  // Re-read the suggestions even when the reference is unchanged. Manual picks live in the draft.
+  return role === undefined ? null : chooseSessionRole(hostId, role);
 }
 
 export function roleAgent(wanted: string | undefined, agents: string[]): string | undefined {
@@ -64,7 +65,9 @@ function suggest(options: SessionConfig[], picks: Picks, category: string, wante
   const key = wanted?.trim().toLowerCase();
   if (!key) return false;
   const option = options.find((o: SessionConfig): boolean => o.category === category && !isBooleanOption(o));
-  if (option === undefined || picks.has(option.id)) return false;
+  if (option === undefined) return false;
+  const manual = picks.get(option.id);
+  if (manual !== undefined && optionTakes(option, manual)) return false;
   const choice = option.choices.find((c: ConfigChoice): boolean => c.value.toLowerCase() === key) ??
     option.choices.find((c: ConfigChoice): boolean => c.name.toLowerCase() === key);
   if (choice === undefined) return false;
@@ -75,18 +78,26 @@ function suggest(options: SessionConfig[], picks: Picks, category: string, wante
 // Resolve hints against the latest options without persisting them as the user's own picks.
 // The model may change the available efforts, so resolve it first.
 export function roleConfig(selected: SessionRole, picks: Picks, resolve: (picks: Picks) => SessionConfig[],
-  allowModel: boolean): SessionConfig[] {
+  allowModel: boolean, cachedLevels?: Set<string>): SessionConfig[] {
   const effective = new Map<string, string | boolean>(picks);
   let options = resolve(effective);
-  const original = options.find((o: SessionConfig): boolean => o.category === 'thought_level');
   const switched = allowModel && suggest(options, effective, 'model', selected.hints.model);
   if (switched) options = resolve(effective);
-  if (suggest(options, effective, 'thought_level', selected.hints.effort)) return resolve(effective);
-  // A cached level describes the last observation of this model, not a new choice.
   const level = options.find((o: SessionConfig): boolean => o.category === 'thought_level');
-  if (switched && original && level && !effective.has(level.id) && optionTakes(level, original.value)) {
+  if (level === undefined) return options;
+  const manual = effective.get(level.id);
+  if (manual !== undefined && optionTakes(level, manual)) return options;
+  if (suggest(options, effective, 'thought_level', selected.hints.effort)) return resolve(effective);
+  if (!switched) return options;
+
+  // An incompatible pick must not hide the prepared level or turn a cached default into a pick.
+  const base = new Map<string, string | boolean>(picks);
+  base.delete(level.id);
+  const original = resolve(base).find((o: SessionConfig): boolean => o.category === 'thought_level');
+  if (original && optionTakes(level, original.value)) {
     effective.set(level.id, original.value);
     return resolve(effective);
   }
+  cachedLevels?.add(level.id);
   return options;
 }
