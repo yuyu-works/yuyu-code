@@ -266,7 +266,7 @@ extension AppModel {
       // Reuse fetched PendingAsks to update the global Live Activity with zero extra RPCs. What is
       // followed goes first, as the global one leaves it out.
       Following.shared.refresh(waitingRows)
-      NotificationsModel.shared.syncLiveActivities(asks: asks)
+      NotificationsModel.shared.syncLiveActivities(asks: asks, overview: written)
       lastNeedsCount = needsCount
       lastLanguageRevision = languageRevision
       // Requests that changed while the above was read and written would go unnoticed below.
