@@ -244,6 +244,12 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
   }
   useLayoutEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 })
+    const nav = scrollRef.current?.querySelector('.kbs-toc__nav')
+    if (nav && nav.scrollWidth > nav.clientWidth) {
+      nav
+        .querySelector('[aria-current="page"]')
+        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
   }, [activePage])
 
   const backToList = useCallback(() => {
@@ -343,6 +349,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
   }
 
   const name = bot.name
+  const showManage = activePage === 'agent' || activePage === 'role'
   const pageBody: Record<BotSettingsPageId, () => ReactNode> = {
     role: () => (
       <RoleSection bot={bot} home={home} homeName={homeName} homePlatform={homePlatform} />
@@ -457,12 +464,19 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
               className="kbs-sec"
             >
               <header
-                className={activePage === 'tools' ? 'k-page-head kbs-head--act' : 'k-page-head'}
+                className={
+                  activePage === 'tools' || showManage ? 'k-page-head kbs-head--act' : 'k-page-head'
+                }
               >
                 <h1 id={`bot-settings-heading-${activePage}`} className="ui-as-page-title">
                   {t(`manage.pages.${activePage}`)}
                 </h1>
                 {activePage === 'tools' && <BotToolsAdd bot={bot} home={home} />}
+                {showManage && (
+                  <SetButton onClick={() => openBotManage(botId, 'lifecycle')}>
+                    {t('manage.manageBot')}
+                  </SetButton>
+                )}
                 <p className="ui-as-page-sub k-page-sub">
                   {t(`manage.pageSubs.${activePage}`, { name })}
                 </p>

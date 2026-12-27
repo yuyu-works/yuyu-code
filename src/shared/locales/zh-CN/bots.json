@@ -1112,6 +1112,8 @@
     "moveConfirm": "搬过去",
     "movedToast": "{{name}} 现在住在 {{host}}。",
     "backToChat": "回到对话",
+    "botSettings": "Bot 设置",
+    "manageBot": "管理 Bot",
     "agentAndModel": "智能体和模型",
     "chatsGroup": "对话",
     "chatAgentHint": "新对话和入口没另选的渠道对话用它；每个对话能在托盘里单独换",
@@ -1359,6 +1361,7 @@
     "keepAsking": "还是先问我"
   },
   "state": {
+    "agentUnavailable": "当前智能体或模型不可用",
     "pausedTitle": "{{name}} 暂停了",
     "pausedBody": "不再收新活，继续以后才能交代。",
     "pausedBodyActive_other": "不再收新活；手上的 {{count}} 件照常做完。",

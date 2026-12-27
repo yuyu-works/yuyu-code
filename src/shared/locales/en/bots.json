@@ -1152,6 +1152,8 @@
     "moveConfirm": "Move",
     "movedToast": "{{name}} now lives on {{host}}.",
     "backToChat": "Back to chat",
+    "botSettings": "Bot settings",
+    "manageBot": "Manage Bot",
     "agentAndModel": "Agent and model",
     "chatsGroup": "Chats",
     "chatAgentHint": "New chats, and channel chats whose entry picks none, start on it; each chat can switch in its tray",
@@ -1408,6 +1410,7 @@
     "keepAsking": "Keep asking me"
   },
   "state": {
+    "agentUnavailable": "The current agent or model is unavailable",
     "pausedTitle": "{{name}} is paused",
     "pausedBody": "It takes no new work until you resume it.",
     "pausedBodyActive_one": "It takes no new work; the {{count}} job in hand finishes as usual.",
