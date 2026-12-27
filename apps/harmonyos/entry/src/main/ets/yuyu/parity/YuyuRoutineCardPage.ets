@@ -33,6 +33,10 @@ import { YuyuRoutineResults } from './YuyuRoutineResults';
 import { DetailSwitch, projectTitle, YuyuRoutineSettings } from './YuyuRoutineSettings';
 import { RoutineSheetHeader, scheduleLine, YuyuRoutineTimeSheet, zoneClock, zoneDay, zoneOffset } from './YuyuRoutineTimeSheet';
 
+function sameSchedule(a: RoutineSchedule, b: RoutineSchedule): boolean {
+  return schedulesEqual(a, b) && routineZone(a) === routineZone(b);
+}
+
 interface RoutineEdits {
   base?: Routine;
   prompt?: string;
@@ -186,12 +190,17 @@ export struct YuyuRoutineCardPage {
     this.promptBase = rt;
   }
 
+  private setHostZone(zone: string): void {
+    this.hostZone = zone;
+    if (this.showTime) this.sheetZone = zone;
+  }
+
   private syncPrompt(): void {
     this.routineRows = this.store.routines;
     const rt = this.routine();
     if (rt) {
       this.bindDraft(rt);
-      if (rt.hostTimeZone) this.hostZone = rt.hostTimeZone;
+      if (rt.hostTimeZone) this.setHostZone(rt.hostTimeZone);
       // The run event can arrive before its unread count. A mark-seen update must not trigger another read.
       const unread = routineUnread(rt);
       if (this.lastUnread === undefined) this.fresh = unread;
@@ -223,7 +232,7 @@ export struct YuyuRoutineCardPage {
       await this.store.refreshRoutines(this.hostId);
       this.syncPrompt();
       this.errorText = this.store.routinesErrorByHost[this.hostId] ?? '';
-      if (!this.errorText && this.routine()) this.hostZone = this.routine()!.hostTimeZone ?? '';
+      if (!this.errorText && this.routine()) this.setHostZone(this.routine()!.hostTimeZone ?? '');
       this.historyRevision++;
     } finally {
       this.refreshing = false;
@@ -482,8 +491,14 @@ export struct YuyuRoutineCardPage {
       return false;
     }
     const generation = this.store.hostConnectionGeneration(target.hostId);
-    const current = (): boolean => this.unsubEvents !== null && this.hostOnline() &&
-      generation === this.store.hostConnectionGeneration(target.hostId) && matchesRoutineScopeTarget(target, this.routine());
+    const checkedZone = this.sheetZone;
+    const current = (): boolean => {
+      const rt = this.routine();
+      return this.unsubEvents !== null && this.hostOnline() &&
+        generation === this.store.hostConnectionGeneration(target.hostId) && matchesRoutineScopeTarget(target, rt) &&
+        (!patch.schedule || (!!rt && sameSchedule(target.trigger.schedule, rt.trigger.schedule) &&
+          routineZone(patch.schedule, checkedZone) === routineZone(patch.schedule, this.sheetZone)));
+    };
     this.writing = true;
     this.errorText = '';
     try {
@@ -492,8 +507,9 @@ export struct YuyuRoutineCardPage {
         return false;
       }
       const fresh = await this.store.fetchFreshRoutine(target.hostId, target.id, current);
+      if (patch.schedule && fresh && matchesRoutineScopeTarget(target, fresh)) this.setHostZone(fresh.hostTimeZone ?? '');
       if (!current() || !matchesRoutineScopeTarget(target, fresh) || !fresh || fresh.name !== target.name ||
-        (patch.schedule && (fresh.hostTimeZone ?? '') !== this.sheetZone)) {
+        (patch.schedule && !sameSchedule(target.trigger.schedule, fresh.trigger.schedule))) {
         this.reviewChanges();
         return false;
       }
@@ -505,8 +521,7 @@ export struct YuyuRoutineCardPage {
         (patch.projectPathSet && (saved.projectPath ?? null) !== patch.projectPath) ||
         (patch.options && (patch.options.length !== saved.options.length ||
           patch.options.some(wanted => !saved.options.some(got => got.id === wanted.id && got.value === wanted.value)))) ||
-        (patch.schedule && (!schedulesEqual(saved.trigger.schedule, patch.schedule) ||
-          (routineZone(patch.schedule) && routineZone(patch.schedule) !== routineZone(saved.trigger.schedule)))) ||
+        (patch.schedule && !sameSchedule(saved.trigger.schedule, patch.schedule)) ||
         (patch.timeLimitMinutes !== undefined && saved.timeLimitMinutes !== patch.timeLimitMinutes)) {
         this.reviewChanges();
         return false;
@@ -527,7 +542,7 @@ export struct YuyuRoutineCardPage {
     if (!this.showTime || !target || this.writing) return;
     const result = previewSchedule(schedule, Date.now(), zoneOffset(routineZone(schedule, this.sheetZone)));
     if (result.problem) return;
-    if (schedulesEqual(target.trigger.schedule, schedule) || await this.patch(target, { schedule })) {
+    if (sameSchedule(target.trigger.schedule, schedule) || await this.patch(target, { schedule })) {
       this.showTime = false;
     }
   }

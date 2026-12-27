@@ -51,3 +51,25 @@ test('back or dismissal after changing any mode has no write path', () => {
     }
   }
 });
+
+test('a zone change updates the preview without resetting draft fields or an existing absolute start', t => {
+  const sheet = open(YuyuRoutineTimeSheet, { initial: { kind: 'every', minutes: 30, from: 0 },
+    hostZone: 'UTC', hostName: 'Office', palette: {} });
+  t.after(() => sheet.aboutToDisappear());
+  textOn(sheet);
+  sheet.minutes = 73;
+  sheet.update();
+  const before = sheet.preview;
+  sheet.hostZone = 'Asia/Tokyo';
+  textOn(sheet);
+  assert.notDeepEqual(sheet.preview, before);
+  assert.equal(sheet.from, 0);
+  assert.equal(sheet.minutes, 73);
+  sheet.mode = 'weekly';
+  sheet.days = [4];
+  sheet.time = '18:25';
+  sheet.hostZone = 'UTC';
+  textOn(sheet);
+  assert.equal(sheet.time, '18:25');
+  assert.deepEqual(sheet.days, [4]);
+});

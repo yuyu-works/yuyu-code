@@ -74,7 +74,7 @@ export struct RoutineSheetHeader {
 @Component
 export struct YuyuRoutineTimeSheet {
   @Prop initial: RoutineSchedule;
-  @Prop hostZone: string = '';
+  @Prop @Watch('zoneChanged') hostZone: string = '';
   @Prop hostName: string = '';
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -95,6 +95,7 @@ export struct YuyuRoutineTimeSheet {
   @State private preview: string[] = [];
   @State private dayWarning: string = '';
   private explicit: string = '';
+  private pickedStart: number | undefined = undefined;
   private timer: number = -1;
 
   aboutToAppear(): void {
@@ -130,6 +131,12 @@ export struct YuyuRoutineTimeSheet {
     if (this.mode === 'once') return { kind: 'once', at: this.date + 'T' + this.time, timeZone };
     if (this.mode === 'cron') return { kind: 'cron', expression: this.cron.trim(), timeZone };
     return { kind: 'weekly', days: this.mode === 'daily' ? [0, 1, 2, 3, 4, 5, 6] : this.days.slice(), time: this.time, timeZone };
+  }
+
+  private zoneChanged(): void {
+    // An existing interval has an absolute start. Only reinterpret a time picked in this sheet.
+    if (this.pickedStart !== undefined) this.from = routineInstant(this.pickedStart, zoneOffset(this.hostZone));
+    this.update();
   }
 
   private update(): void {
@@ -199,7 +206,8 @@ export struct YuyuRoutineTimeSheet {
       selected: new Date(2026, 0, 1, wall.getUTCHours(), wall.getUTCMinutes()), useMilitaryTime: this.hour24,
       onAccept: (value: TimePickerResult): void => {
         wall.setUTCHours(value.hour ?? 0, value.minute ?? 0, 0, 0);
-        this.from = routineInstant(wall.getTime(), zoneOffset(this.hostZone));
+        this.pickedStart = wall.getTime();
+        this.from = routineInstant(this.pickedStart, zoneOffset(this.hostZone));
         this.update();
       },
     });

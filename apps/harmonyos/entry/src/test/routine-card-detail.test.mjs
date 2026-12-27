@@ -696,3 +696,36 @@ test('a collapsed latest result stays collapsed after a newer success arrives', 
   await list.read();
   assert.match(textOn(page), /updated output/);
 });
+
+test('a late host zone updates the open sheet and a second check accepts the same local edit', async t => {
+  const { page, store, edit, writes } = await detail(t);
+  edit('time');
+  textOn(page);
+  const sheet = mountedComponent(page, scope.YuyuRoutineTimeSheet);
+  t.after(() => sheet.aboutToDisappear());
+  sheet.time = '10:02';
+  const client = store.clients.get('h1');
+  const call = client.call;
+  client.call = async (...args) => {
+    const result = await call(...args);
+    if (result.fullRoutines) result.fullRoutines[0] = { ...result.fullRoutines[0], hostTimeZone: 'Asia/Tokyo' };
+    return result;
+  };
+  await page.applyTime(sheet.draft());
+  assert.equal(page.showTime, true);
+  assert.equal(page.sheetZone, 'Asia/Tokyo');
+  assert.deepEqual(writes, []);
+  textOn(page);
+  assert.equal(sheet.time, '10:02');
+  await page.applyTime(sheet.draft());
+  assert.equal(page.showTime, false);
+  assert.equal(writes[0].trigger.schedule.time, '10:02');
+  assert.equal(writes[0].trigger.schedule.timeZone, undefined);
+});
+
+test('detail checks explicit time zones even if the legacy schedule comparator ignores them', async t => {
+  const { page, edit, writes } = await detail(t);
+  edit('time');
+  await page.applyTime({ ...kit.standardRoutineSchedule(), timeZone: 'Asia/Tokyo' });
+  assert.equal(writes[0].trigger.schedule.timeZone, 'Asia/Tokyo');
+});
