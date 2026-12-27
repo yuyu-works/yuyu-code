@@ -75,6 +75,7 @@ internal class RoutinePageState(
 ) {
     val coordinator = RoutineDetailAutoSaveCoordinator(host, id, scope)
     val results = RoutineResults(app, host, id)
+    val drafts = RoutineTextDrafts()
     var routine by mutableStateOf(app.requests.state.value.routinesByHost[host.id]?.firstOrNull { it.id == id })
         private set
     var editing by mutableStateOf<Pair<Editor, Routine>?>(null)
@@ -151,7 +152,7 @@ internal class RoutinePageState(
     fun edit(editor: Editor) {
         if (busy || !host.isOnline || deleted) return
         saveError = null
-        routine?.let { editing = editor to it }
+        routine?.let { editing = editor to drafts.base(editor, it) }
     }
 
     private fun failed(message: String) {
@@ -203,7 +204,9 @@ internal class RoutinePageState(
                 pending.invokeOnCompletion { cause ->
                     if (cause != null) app.showToast(t("The change wasn’t saved."))
                 }
-                pending.await().onSuccess { saved ->
+                val outcome = pending.await()
+                drafts.finish(change, outcome.isSuccess)
+                outcome.onSuccess { saved ->
                     accept(saved)
                     editing = null
                 }.onFailure { err ->

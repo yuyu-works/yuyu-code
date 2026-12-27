@@ -42,6 +42,38 @@ import java.time.format.DateTimeFormatter
 
 internal enum class Editor { TIME, AGENT, MODEL, PROJECT, LEVEL, PROMPT, NAME, DELETE }
 
+// One instance per (host, routine) page. The lock-aware window may disappear at any
+// time, so its dismissal is neither a submission nor permission to forget the text.
+internal class RoutineTextDrafts {
+    class Draft(val base: Routine, val text: String)
+    private val fields = mutableStateMapOf<Editor, Draft>()
+
+    operator fun get(field: Editor): Draft? = fields[field]
+    fun base(field: Editor, current: Routine): Routine = fields[field]?.base ?: current
+
+    fun write(field: Editor, base: Routine, text: String) {
+        fields[field] = Draft(base, text)
+    }
+
+    fun keepMine(field: Editor, current: Routine) {
+        fields[field]?.let { write(field, current, it.text) }
+    }
+
+    fun discard(field: Editor) {
+        fields.remove(field)
+    }
+
+    fun finish(change: RoutineChange, saved: Boolean) {
+        if (!saved) return
+        val (field, value) = when (change) {
+            is RoutineChange.Name -> Editor.NAME to change.name
+            is RoutineChange.Prompt -> Editor.PROMPT to change.prompt
+            else -> return
+        }
+        if (fields[field]?.text?.trim() == value) discard(field)
+    }
+}
+
 internal fun Routine.projectLabel(state: HostUiState): String? = projectPath?.let { path ->
     state.projects.firstOrNull { it.path == path }?.name
         ?: path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { path }
@@ -273,11 +305,16 @@ internal fun RoutineEditors(page: RoutinePageState, state: HostUiState, clock: R
         Editor.NAME, Editor.PROMPT -> {
             val name = edit.first == Editor.NAME
             val label = t(if (name) "Name" else "Prompt")
-            var text by remember(edit.first) { mutableStateOf(if (name) base.name else base.prompt) }
+            val original = if (name) base.name else base.prompt
+            val text = page.drafts[edit.first]?.text ?: original
+            val discard = {
+                page.drafts.discard(edit.first)
+                close()
+            }
             val latest = page.routine
             val changed = latest != null && !base.sameSettings(latest)
             val dismissText = {
-                if (!page.busy && text != (if (name) base.name else base.prompt)) {
+                if (!page.busy && text != original) {
                     page.app.showToast(t("The change wasn’t saved."))
                 }
                 close()
@@ -285,7 +322,7 @@ internal fun RoutineEditors(page: RoutinePageState, state: HostUiState, clock: R
             RoutineEditSheet(label, online, dismissText, {
                 val trimmed = text.trim()
                 when {
-                    name && trimmed == base.name || !name && trimmed == base.prompt -> close()
+                    trimmed == original -> discard()
                     else -> save(if (name) RoutineChange.Name(trimmed) else RoutineChange.Prompt(trimmed))
                 }
             }, valid = enabled && text.isNotBlank() && !changed) {
@@ -293,13 +330,22 @@ internal fun RoutineEditors(page: RoutinePageState, state: HostUiState, clock: R
                     Text(text, style = YuyuType.body, color = Palette.colors.ink)
                     Text(t("Saving…"), color = Palette.colors.ink2)
                 } else {
-                    LabeledTextField(label, text, { text = it }, label, singleLine = name, minHeightDp = if (name) 52 else 160)
+                    LabeledTextField(label, text, { page.drafts.write(edit.first, base, it) }, label,
+                        singleLine = name, minHeightDp = if (name) 52 else 160)
+                    if (page.drafts[edit.first] != null) {
+                        androidx.compose.material3.TextButton(onClick = discard) {
+                            Text(t("Discard"), color = Palette.colors.danger)
+                        }
+                    }
                 }
                 if (changed && latest != null && !page.busy) {
                     Text(changedRoutineMessage(), color = Palette.colors.danger)
                     Text(t("Current value on the computer"), style = YuyuType.facts, color = Palette.colors.ink2)
                     Text(if (name) latest.name else latest.prompt, color = Palette.colors.ink)
-                    androidx.compose.material3.TextButton(onClick = { page.edit(edit.first) }) { Text(t("Keep mine")) }
+                    androidx.compose.material3.TextButton(enabled = enabled, onClick = {
+                        page.drafts.keepMine(edit.first, latest)
+                        page.edit(edit.first)
+                    }) { Text(t("Keep mine")) }
                 }
                 page.saveError?.let { Text(it, style = YuyuType.facts, color = Palette.colors.danger) }
             }
