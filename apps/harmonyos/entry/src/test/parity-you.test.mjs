@@ -137,6 +137,8 @@ test('the page stays disabled, then renders signed out and full at large sizes i
     }
     assert.ok(all(page, 'Text').some(row => row.fontSize?.[0] > 40));
     assert.equal(page.setting('security').detail, s.youOn);
+    page.security = { loaded: true, enabled: true, readFailed: true };
+    assert.equal(page.setting('security').detail, language === 'zh-CN' ? '没读到' : 'Couldn’t read');
     assert.equal(page.setting('notifications').detail, s.youOn);
     const order = ['account', ...model.youDeviceRows(false), ...model.youHelpRows()];
     for (const target of order) press(page, page.setting(target).title);
@@ -195,4 +197,34 @@ test('loading and failure do not offer an empty account or a disallowed sign-in'
   page.instance.policy = { ...policy, allowOfficialAccount: false };
   assert.ok(!textOn(page).includes(page.strings.retry));
   assert.ok(!textOn(page).includes(words.signIn));
+});
+
+test('sign-in progress opens Account and binding errors offer device management only on the official instance', () => {
+  for (const language of ['en', 'zh-CN']) {
+    const page = mount(language, { ...signedOut, status: 'signingIn', busy: true });
+    const events = [];
+    page.onOpen = key => events.push(key);
+    page.onManageDevices = () => events.push('devices');
+    press(page, page.strings.navAccount);
+    for (const error of ['device_limit', 'revocation']) {
+      page.account = { ...signedOut, error };
+      press(page, kit.YUYU_HOST);
+    }
+    assert.deepEqual(events, ['account', 'devices', 'devices']);
+    page.instance.policy.isPrivateInstance = true;
+    assert.ok(!textOn(page).includes(kit.YUYU_HOST));
+  }
+});
+
+test('old star buttons cannot act for a replacement GitHub account', () => {
+  const page = mount('en');
+  page.store.hosts = [host('a')];
+  page.store.shouldShowStarPrompt = () => true;
+  page.store.starStateByHost = { a: { ghInstalled: true, ghAccount: 'before' } };
+  const events = [];
+  page.onStar = id => events.push(id);
+  const star = controls(page).find(c => c.label.includes(page.strings.youStarButton));
+  page.store.starStateByHost.a.ghAccount = 'after';
+  star.press();
+  assert.deepEqual(events, []);
 });

@@ -66,7 +66,7 @@ export struct YuyuSearchPage {
   onOpenBot: (hostId: string, id: string) => void = () => {};
   onOpenBotChat: (hostId: string, botId: string, chatId: string, hit: SearchHit) => void = () => {};
   onOpenProject: (hostId: string, path: string) => void = () => {};
-  onOpenArtifact: (hostId: string, id: string) => void = () => {};
+  onOpenArtifact: (row: SearchRow) => boolean = () => false;
   onOpenRoutine: (hostId: string, id: string) => void = () => {};
   onRetry: (notice: SearchNotice) => void = () => {};
 
@@ -208,7 +208,8 @@ export struct YuyuSearchPage {
         }
       }
       if (read?.botRows && !bots.some(bot => bot.hostId === h.id)) bots = bots.concat(read.botRows);
-      reads.push({ hostId: h.id, sessions: read?.sessions ?? (store.failedListHosts.includes(h.id) ? 'failed' : 'ready'),
+      reads.push({ hostId: h.id, revision: read?.revision,
+        sessions: read?.sessions ?? (store.failedListHosts.includes(h.id) ? 'failed' : 'ready'),
         projects: read?.projects, bots: read?.bots, artifacts: artifacts === 'ready' ? read?.artifacts : artifacts,
         routines: read?.routines });
       for (const p of store.projectsForHost(h.id)) projects.push({ hostId: h.id, path: p.path, name: p.name });
@@ -305,7 +306,7 @@ export struct YuyuSearchPage {
   private change(text: string): void {
     this.query = text;
     this.limit = 24;
-    if (!text.trim()) this.scope = 'all';
+    if (!text.trim()) this.scope = this.project ? 'sessions' : 'all';
     this.search();
   }
 
@@ -322,6 +323,7 @@ export struct YuyuSearchPage {
   }
 
   private choose(item: SearchRow): void {
+    if (item.kind === 'artifact' && (!this.active || !this.onOpenArtifact(item))) return;
     this.remember();
     const host = item.hostId;
     if (item.kind === 'project') {
@@ -335,11 +337,11 @@ export struct YuyuSearchPage {
     if (item.kind === 'session' || item.kind === 'artifact' || item.kind === 'routine') {
       this.opened = rememberRecent(openKey(item), recentStrings(this.opened, 12), 12);
     }
+    if (item.kind === 'artifact') return;
     if (item.kind === 'session') {
       const pos = item.hit?.pos ?? -1;
       this.onOpenSession(item.id, item.hit?.entryId ?? '', pos < 0 ? undefined : pos);
-    } else if (item.kind === 'artifact') this.onOpenArtifact(host, item.id);
-    else if (item.kind === 'routine') this.onOpenRoutine(host, item.id);
+    } else if (item.kind === 'routine') this.onOpenRoutine(host, item.id);
     else if (item.kind === 'bot') {
       if (item.hit && item.chatId) this.onOpenBotChat(host, item.id, item.chatId, item.hit);
       else this.onOpenBot(host, item.id);

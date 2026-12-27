@@ -166,3 +166,50 @@ const ZH_REPORT: PhoneReportWords = {
 export function phoneReportWords(language: string): PhoneReportWords {
   return language.toLowerCase().startsWith('zh') ? ZH_REPORT : EN_REPORT;
 }
+
+export interface ExitReportWords {
+  title: string;
+  unread: string;
+  about: string;
+  crash: string;
+  script: string;
+  freeze: string;
+  exit: string;
+  reopened: string;
+  version: string;
+  back: string;
+  remove: string;
+  confirm: string;
+  cancel: string;
+  storage: string;
+  sending: string;
+  failed: string;
+}
+
+const EXIT_EN: ExitReportWords = {
+  title: 'Unsent reports',
+  unread: 'New',
+  about: 'Drafts stay on this phone for 7 days. Nothing is uploaded automatically.',
+  crash: 'App crash', script: 'Script error', freeze: 'App freeze',
+  exit: 'Time of exit', reopened: 'Detected on reopening', version: 'App version on reopening',
+  back: 'Back to drafts', remove: 'Delete draft', confirm: 'Confirm deletion', cancel: 'Cancel',
+  storage: 'Could not update this draft. Reopen Help and try again.',
+  sending: 'Sending report…',
+  failed: 'Could not send this report.',
+};
+
+const EXIT_ZH: ExitReportWords = {
+  title: '尚未提交的报告',
+  unread: '未读',
+  about: '草稿在这台手机上保留 7 天，不会自动上传。',
+  crash: '应用崩溃', script: '脚本出错', freeze: '应用卡死',
+  exit: '退出时间', reopened: '重新打开时发现', version: '重新打开时的应用版本',
+  back: '返回草稿列表', remove: '删除草稿', confirm: '确认删除', cancel: '取消',
+  storage: '无法更新这份草稿，请重新打开帮助后再试。',
+  sending: '正在发送报告…',
+  failed: '未能发送报告。',
+};
+
+export function exitReportWords(language: string): ExitReportWords {
+  return language.toLowerCase().startsWith('zh') ? EXIT_ZH : EXIT_EN;
+}

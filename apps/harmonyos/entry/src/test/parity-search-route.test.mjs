@@ -20,7 +20,11 @@ const labels = Object.assign({}, ...[
   'BotV2', 'Project', 'ProvidersThemes', 'HostAdmin', 'Session', 'Marketplace', 'TerminalDevices', 'WorkbenchSwarm',
 ].map(name => load('theme/' + name + 'Strings.ets', kit)));
 const instance = { activeId: 'local', initialized: true, policy: { allowPublicMarketplace: true } };
+const previews = load('components/ArtifactPreview.ets', {
+  ...kit, webview: { WebviewController: class {} }, util: { generateRandomUUID: () => 'test' },
+});
 const parts = {
+  cachedArtifactPreview: previews.cachedArtifactPreview,
   ...kit, ...catalog, ...model, ...labels, ...load('theme/WorkflowStrings.ets', load('theme/RoutineStrings.ets')),
   ...ui, ...load('components/GlassParts.ets', ui), ConversationLookup, rawSessionId, voiceText, searchWords,
   backSteps: new BackSteps(), TEAM_INSTANCES: false, PersistentStorage: { persistProp() {} },
@@ -31,6 +35,7 @@ const parts = {
 const { YuyuSearchPage } = load('yuyu/parity/YuyuSearchPage.ets', parts, { instance });
 const { YuyuSearchRoute } = load('yuyu/parity/YuyuSearchRoute.ets', {
   ...parts, YuyuSearchPage, ...load('yuyu/parity/YuyuCatalogHost.ets', parts),
+  ...load('yuyu/parity/YuyuSearchActions.ets', parts),
 });
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -179,4 +184,148 @@ test('a reconnect only searches that computer again, ignoring its previous hit',
   answer(0, 'other');
   await tick();
   assert.deepEqual(child.replies.flatMap(r => r.hits.map(h => h.entryId)), ['other', 'new']);
+});
+
+const note = (hostId, id) => ({ hostId, id, title: 'Needle', project: '/app', updatedAt: 1 });
+async function artifactResult(t) {
+  const opened = [];
+  const alerts = [];
+  const state = show(t, { artifacts: [note('a', 'doc')], showToast: msg => alerts.push(msg) },
+    { onOpenArtifact: (...args) => opened.push(args) });
+  await tick();
+  type(state.page, 'Needle');
+  await tick();
+  const showNote = controls(state.page).find(c => c.label.includes('Needle'));
+  assert.ok(showNote, textOn(state.page));
+  return { ...state, press: showNote.press, opened, alerts };
+}
+
+test('search opens the latest artifact by computer and ID once even after a rename', async t => {
+  const { store, press, opened, alerts } = await artifactResult(t);
+  const current = { ...note('a', 'doc'), title: 'Renamed' };
+  store.artifacts = [note('b', 'doc'), note('a', 'another'), current];
+  press();
+  press();
+  assert.deepEqual(opened, [[current]]);
+  assert.deepEqual(alerts, []);
+});
+
+test('a deleted artifact cannot be replaced by the same title or an ID on another computer', async t => {
+  const { store, press, opened, alerts, child } = await artifactResult(t);
+  store.artifacts = [note('b', 'doc'), note('a', 'another'), { ...note('a', 'doc'), deletedAt: 4 }];
+  press();
+  press();
+  assert.deepEqual(opened, []);
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0], /no longer available/);
+  assert.equal(child.opened, '[]');
+});
+
+test('an artifact tap belongs to the displayed account and connection', async t => {
+  for (const change of ['offline', 'reconnect', 'account']) {
+    const { store, press, opened, reconnect, page } = await artifactResult(t);
+    if (change === 'offline') store.hosts[0].signal = 'offline';
+    if (change === 'reconnect') reconnect('a');
+    if (change === 'account') store.workflowOwner = () => 'new';
+    textOn(page);
+    press();
+    assert.deepEqual(opened, []);
+  }
+});
+
+async function savePreview(art, picture, dark = false) {
+  const preview = open(previews.ArtifactPreview, {
+    art, dark, palette: LIGHT_PALETTE, store: { readArtifact: async () => ({ html: 'saved', files: [] }) },
+    controller: { webPageSnapshot: (_, done) => done(null, { imagePixelMap: picture }) },
+  });
+  all(preview, 'Stack').find(stack => stack.onVisibleAreaChange).onVisibleAreaChange[1](true);
+  await tick();
+  all(preview, 'Web')[0].onPageEnd[0]({ url: preview.home });
+  preview.aboutToDisappear();
+}
+
+test('catalog reads: offline search shows the current local picture before adding it to recent items', async t => {
+  const art = { ...note('c', 'saved'), version: 4 };
+  const picture = { width: 360 };
+  await savePreview(art, picture);
+  const opened = [];
+  const alerts = [];
+  const { page, child, store } = show(t, { artifacts: [art], showToast: msg => alerts.push(msg) },
+    { onOpenArtifact: target => opened.push(target) });
+  await tick();
+  type(page, 'Needle');
+  const hit = controls(page).find(c => c.label.includes('Needle'));
+  store.artifacts = [{ ...art, title: 'Renamed while searching' }];
+  hit.press();
+  assert.equal(all(page, 'Image').length, 1);
+  assert.equal(page.preview.picture, picture);
+  assert.match(textOn(page), /Renamed while searching/);
+  assert.deepEqual(opened, []);
+  assert.deepEqual(alerts, []);
+  assert.deepEqual(JSON.parse(child.opened), [JSON.stringify(['artifact', 'c', 'saved'])]);
+  store.workflowOwner = () => 'other account';
+  assert.equal(all(page, 'Image').length, 0);
+});
+
+test('catalog reads: a different version, computer or artifact cannot supply an offline preview', async t => {
+  const art = { ...note('c', 'uncached'), version: 5 };
+  for (const change of [{ hostId: 'b' }, { version: 4 }, { id: 'other' }]) await savePreview({ ...art, ...change }, {});
+  const alerts = [];
+  const { page, child, store } = show(t, { artifacts: [{ ...art, version: 4 }], showToast: msg => alerts.push(msg) });
+  await tick();
+  type(page, 'Needle');
+  const hit = controls(page).find(c => c.label.includes('Needle'));
+  store.artifacts = [art];
+  hit.press();
+  assert.equal(all(page, 'Image').length, 0);
+  assert.equal(child.opened, '[]');
+  assert.match(alerts[0], /preview.*offline|offline.*preview/i);
+});
+
+for (const timing of ['after', 'during']) {
+  test('catalog reads: an empty public routine list takes over ' + timing + ' the search read', async t => {
+    const pending = Promise.withResolvers();
+    const { page, store, child } = show(t, { searchRoutines: () => pending.promise });
+    const finish = async () => {
+      pending.resolve([routine('b', 'Lost alarm')]);
+      await tick();
+    };
+    type(page, 'alarm');
+    if (timing === 'after') {
+      await finish();
+      assert.match(textOn(page), /Lost\s+alarm/);
+    }
+    store.routinesLoadedByHost = { a: true, b: true };
+    store.routines = [routine('a', 'Ocean alarm')];
+    textOn(page);
+    if (timing === 'during') await finish();
+    assert.doesNotMatch(textOn(page), /Lost\s+alarm/);
+    assert.match(textOn(page), /Ocean\s+alarm/);
+    assert.equal(child.reads.find(row => row.hostId === 'b').routineRows, undefined);
+    store.routines = store.routines.concat(routine('b', 'New alarm'));
+    assert.match(textOn(page), /New\s+alarm/);
+    store.routines = store.routines.filter(row => row.hostId !== 'b');
+    assert.doesNotMatch(textOn(page), /(Lost|New)\s+alarm/);
+  });
+}
+
+test('catalog reads: the first expansion inside a project reveals the next page of sessions', async t => {
+  const sessions = Array.from({ length: 51 }, (_, i) => ({
+    hostId: 'a', id: 'a/' + i, title: 'Work ' + i, projectPath: '/plum', projectName: 'Plum', updatedAt: i + 1,
+  }));
+  const { page, child } = show(t, { sessions: sessions.concat({ ...sessions[0], hostId: 'b', id: 'b/1' }) });
+  await tick();
+  type(page, 'Plum');
+  const project = controls(page).find(c => c.label.replaceAll(' ', '').includes('/plum'));
+  assert.ok(project, textOn(page));
+  project.press();
+  const count = () => child.display.groups.find(g => g.scope === 'sessions').rows.length;
+  assert.equal(count(), 24);
+  const more = () => controls(page).find(c => / 51$/.test(c.label)).press();
+  more();
+  assert.equal(count(), 48);
+  more();
+  assert.equal(count(), 51);
+  assert.equal(parts.backSteps.back(), true);
+  assert.equal(child.query, 'Plum');
 });

@@ -28,6 +28,7 @@ import type { AppStore } from '../state/AppStore';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import type { SwarmSidebarMember } from '../state/SwarmProtocol';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
+import { sessionReasonText } from './RequestCopy';
 import { BackgroundWait } from './BackgroundWait';
 import type { ThemePalette } from '../theme/Palette';
 import { projectStrings } from '../theme/ProjectStrings';
@@ -972,7 +973,7 @@ export struct HomeSessionNodeCard {
             .alignItems(VerticalAlign.Center);
 
             if (this.session().needsYouReason !== undefined && this.session().needsYouReason!.length > 0) {
-              Text(this.session().needsYouReason!)
+              Text(sessionReasonText(this.session().needsYouReason!, this.strings.language))
                 .fontSize(scaledFont(YuyuType.facts.size + 0.5, this.store.textSizeIndex))
                 .fontColor(this.palette.att)
                 .maxLines(1)

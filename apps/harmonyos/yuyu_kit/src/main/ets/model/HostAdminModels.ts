@@ -345,6 +345,7 @@ export interface HostSettingsIdleSessions {
 
 export interface HostSettingsWorkflow {
   enabled: boolean;
+  maxWorkingSteps?: number;
 }
 
 export interface HostSettingsCloud {
@@ -457,6 +458,7 @@ export interface HostSettingsIdleSessionsPatch {
 
 export interface HostSettingsWorkflowPatch {
   enabled?: boolean;
+  maxWorkingSteps?: number;
 }
 
 export interface HostSettingsCloudPatch {

@@ -27,6 +27,7 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { chooseMcpKeySource } from '../yuyu/YuyuMarketText';
 
 function copyClipboardText(text: string): void {
   try {
@@ -52,6 +53,7 @@ export struct McpImportSheet {
   @ObjectLink store: AppStore;
   @Prop hostId: string = '';
   @Prop rows: McpDiscoveryRowFull[] = [];
+  @Prop initialSelectedIds: string[] = [];
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
@@ -65,10 +67,11 @@ export struct McpImportSheet {
     const next: EditableImportDraft[] = [];
     for (let i = 0; i < this.rows.length; i++) {
       const row = this.rows[i];
-      const defaultSource = row.sources.find((s: McpDiscoverySourceFull): boolean => !s.imported) ?? row.sources[0];
+      const defaultSource = row.differentKeys?.length ? undefined :
+        row.sources.find((s: McpDiscoverySourceFull): boolean => !s.imported) ?? row.sources[0];
       next.push({
         id: row.id,
-        selected: row.existing.length === 0,
+        selected: this.initialSelectedIds.includes(row.id),
         name: row.name,
         sourceId: defaultSource?.id ?? '',
         another: row.nameConflict,
@@ -102,9 +105,12 @@ export struct McpImportSheet {
   private canSubmit(): boolean {
     if (this.submitting || this.selectedCount() === 0) return false;
     for (let i = 0; i < this.drafts.length; i++) {
-      if (this.drafts[i].selected && !isValidMcpServerName(this.drafts[i].name.trim())) {
-        return false;
-      }
+      const draft = this.drafts[i];
+      if (!draft.selected) continue;
+      const row = this.rows[i];
+      if (!row || row.id !== draft.id || !isValidMcpServerName(draft.name.trim())) return false;
+      if (row.differentKeys?.length && (!draft.sourceId ||
+        !row.sources.some((source: McpDiscoverySourceFull): boolean => source.id === draft.sourceId))) return false;
     }
     return true;
   }
@@ -209,6 +215,11 @@ export struct McpImportSheet {
               .width('100%')
               .alignItems(VerticalAlign.Top);
 
+              if (row.differentKeys?.length && !this.draftAt(idx)?.sourceId) {
+                Text(chooseMcpKeySource(this.lang))
+                  .fontSize(scaledFont(12, this.textSizeIndex))
+                  .fontColor(this.palette.warning);
+              }
               if (row.sources.length > 0) {
                 Flex({ wrap: FlexWrap.Wrap }) {
                   ForEach(row.sources, (src: McpDiscoverySourceFull) => {
@@ -225,7 +236,7 @@ export struct McpImportSheet {
                         if (cur === undefined) return;
                         this.updateDraft(idx, {
                           id: cur.id,
-                          selected: cur.selected,
+                          selected: cur.selected || (row.differentKeys?.length ?? 0) > 0,
                           name: cur.name,
                           sourceId: src.id,
                           another: cur.another,
@@ -238,6 +249,7 @@ export struct McpImportSheet {
 
               if (this.draftAt(idx)?.selected === true) {
                 TextInput({ text: this.draftAt(idx)?.name ?? row.name, placeholder: 'server-name' })
+                  .placeholderColor(this.palette.faint)
                   .fontSize(scaledFont(13, this.textSizeIndex))
                   .fontFamily(MONO_FONT_FAMILY)
                   .fontColor(this.palette.ink)
@@ -473,6 +485,7 @@ export struct McpAddSheet {
           ForEach(this.previewRows, (row: McpDiscoveryRowFull, idx: number) => {
             Column({ space: 6 }) {
               TextInput({ text: this.customNames[idx] ?? row.name, placeholder: 'server-name' })
+                .placeholderColor(this.palette.faint)
                 .fontSize(scaledFont(13.5, this.textSizeIndex))
                 .fontFamily(MONO_FONT_FAMILY)
                 .fontColor(this.palette.ink)
@@ -707,6 +720,7 @@ export struct McpKeysSheet {
                 text: field.value,
                 placeholder: field.isSet ? '••••••••••••' : 'Paste secret value',
               })
+                .placeholderColor(this.palette.faint)
                 .type(InputType.Password)
                 .fontSize(scaledFont(13, this.textSizeIndex))
                 .fontFamily(MONO_FONT_FAMILY)

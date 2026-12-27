@@ -1,14 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as kit from '@yuyu/kit';
-import { controls, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
+import { buildGitProjectPathParams } from '../main/ets/state/GitFilesProtocol.ts';
 import { appStoreFallbackError } from '../main/ets/state/LanguagePreferenceSync.ts';
 import * as copy from '../main/ets/yuyu/YuyuSessionText.ts';
 import { openApp } from './app-store.mjs';
 
+const sheetParts = {
+  ...kit, ...load('theme/WorkflowStrings.ets'), ...load('theme/ProjectStrings.ets'), scaledFont: n => n,
+};
+const { WorktreeSheet, resolveNewWorktree } = load('components/WorktreeSheet.ets', sheetParts);
+const { NewSessionWorktreeBlockSheet } = load('components/NewSessionBlocks.ets', sheetParts);
 const { NewSessionPage } = load('pages/NewSessionPage.ets', {
-  ...kit, attachmentsReady, ATTACHMENT_COUNT: 10,
+  ...kit, attachmentsReady, ATTACHMENT_COUNT: 10, buildGitProjectPathParams, resolveNewWorktree,
 });
 
 function workflowPage() {
@@ -31,6 +37,59 @@ function workflowPage() {
   const finish = () => reply.resolve({ taskView: { summary: { id: 'task' } } });
   return { page, store, key, requests, finish };
 }
+
+for (const [name, Sheet] of Object.entries({ WorktreeSheet, NewSessionWorktreeBlockSheet })) {
+  test(name + ' accepts custom and automatic branch names and blocks invalid names', () => {
+    const choices = [];
+    const sheet = open(Sheet, {
+      palette: {}, initialChoice: { mode: 'worktree', base: 'dev', branch: '' },
+      onConfirm: choice => choices.push(choice),
+    });
+    for (const branch of ['a..b', 'two words', 'demo-review', 'feat/a-b', '']) {
+      all(sheet, 'TextInput')[0].onChange[0](branch);
+      const invalid = branch === 'a..b' || branch === 'two words';
+      assert.equal(textOn(sheet).includes('Not a valid Git branch name.'), invalid, branch);
+      controls(sheet).find(c => c.label === 'Done').press();
+      assert.deepEqual(choices.splice(0), invalid ? [] : [{ mode: 'worktree', base: 'dev', branch }]);
+    }
+  });
+}
+
+test('new sessions read the branch from git.status head and clear it on a detached project', async () => {
+  const { store, calls, answers } = openApp();
+  const page = Object.assign(new NewSessionPage.struct(), {
+    store, hosts: store.hosts, visible: true, hostId: 'h1', projectPath: '/one',
+    projects: [{ path: '/one', isRepository: true }, { path: '/two', isRepository: true }],
+  });
+  answers['git.status'] = { result: { head: { branch: 'feat/demo', detached: false } } };
+  await page.refreshGitSummary();
+  assert.equal(page.gitBranch, 'feat/demo');
+
+  page.projectPath = '/two';
+  answers['git.status'] = { result: { head: { branch: null, detached: true } } };
+  const refresh = page.refreshGitSummary();
+  assert.equal(page.gitBranch, '');
+  await refresh;
+  assert.equal(page.gitBranch, '');
+  assert.deepEqual(calls.map(c => [c.method, c.params.projectPath]), [
+    ['git.status', '/one'], ['git.status', '/two'],
+  ]);
+});
+
+test('task creation keeps a valid worktree branch and leaves automatic naming to the host', async () => {
+  for (const branch of ['demo-review', 'feat/a-b', '']) {
+    const { page, requests, finish } = workflowPage();
+    page.canPickWorktree = () => true;
+    page.worktreeChoice = { mode: 'worktree', base: 'dev', branch };
+    const start = page.start();
+    finish();
+    await start;
+    assert.deepEqual(requests[0].params.worktree, branch ? { base: 'dev', branch } : { base: 'dev' });
+  }
+  for (const branch of ['a..b', 'two words']) {
+    assert.equal(resolveNewWorktree({ mode: 'worktree', base: 'dev', branch }), undefined);
+  }
+});
 
 test('a workflow receipt only clears its own version of the draft', async () => {
   for (const edit of ['unchanged', 'same page', 'another page', 'typed again']) {
@@ -142,4 +201,19 @@ test('the workflow picker hides old entries until retry succeeds and closes only
   assert.ok(controls(sheet).some(c => c.label.includes('Retry')));
   store.hostOnline = () => false;
   assert.ok(textOn(sheet).includes('offline'));
+});
+
+test('an unreadable row does not erase the saved workflow for this project', () => {
+  const { page, store } = workflowPage();
+  store.workflows = [];
+  store.unreadableWorkflows = [{ hostId: 'h1', id: 'one', name: 'First', index: 0 }];
+  const changes = [];
+  store.projectWorkflow = (host, path, choice) => {
+    if (choice !== undefined) changes.push(choice);
+    return 'one';
+  };
+  page.reconcileWorkflowChoice();
+  assert.deepEqual(changes, []);
+  assert.equal(page.selectedWorkflowId, 'one');
+  assert.equal(page.canStartWorkflow(), false);
 });

@@ -2,6 +2,7 @@
 // Covers servers, SHA256 host-key fingerprint verification & mismatch replacement guard,
 // credentials (key/password/agent), active leases, active SSH port forwards, and searchable audit log.
 
+import { LengthMetrics } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import type {
   HostSummary,
@@ -1150,8 +1151,8 @@ export struct SshServersPage {
                 .border({ width: 0.5, color: this.palette.dangerBorder })
               }
 
-              // Tier filter pills
-              Row({ space: 8 }) {
+              // Allow a whole filter to wrap when the labels no longer fit side by side.
+              Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
                 ForEach(SSH_TIER_FILTERS,
                   (f: SshTierFilter) => {
                     Button(f === 'all'
@@ -1159,8 +1160,8 @@ export struct SshServersPage {
                       : f === 'standard'
                         ? providersThemesStrings(this.lang).sshTierStandard
                         : providersThemesStrings(this.lang).sshTierProduction)
-                      .layoutWeight(1)
-                      .height(32)
+                      .constraintSize({ minHeight: 32 })
+                      .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                       .fontSize(scaledFont(13, this.textScaleIndex))
                       .fontColor(this.tierFilter === f ? '#FFFFFF' : this.palette.ink2)
                       .backgroundColor(this.tierFilter === f ? this.palette.control : this.palette.card)
@@ -1461,6 +1462,7 @@ export struct SshServersPage {
             .fontColor(this.palette.ink3)
             .width('100%')
           TextInput({ text: this.srvAlias, placeholder: 'prod-api-1' })
+            .placeholderColor(this.palette.faint)
             .height(40)
             .fontSize(scaledFont(14, this.textScaleIndex))
             .fontColor(this.palette.ink)
@@ -1475,6 +1477,7 @@ export struct SshServersPage {
                 .fontSize(scaledFont(12, this.textScaleIndex))
                 .fontColor(this.palette.ink3)
               TextInput({ text: this.srvHost, placeholder: '10.0.1.20' })
+                .placeholderColor(this.palette.faint)
                 .height(40)
                 .fontSize(scaledFont(14, this.textScaleIndex))
                 .fontFamily(MONO_FONT_FAMILY)
@@ -1492,6 +1495,7 @@ export struct SshServersPage {
                 .fontSize(scaledFont(12, this.textScaleIndex))
                 .fontColor(this.palette.ink3)
               TextInput({ text: this.srvPort, placeholder: '22' })
+                .placeholderColor(this.palette.faint)
                 .type(InputType.Number)
                 .height(40)
                 .fontSize(scaledFont(14, this.textScaleIndex))
@@ -1512,6 +1516,7 @@ export struct SshServersPage {
             .fontColor(this.palette.ink3)
             .width('100%')
           TextInput({ text: this.srvUsername, placeholder: 'ubuntu' })
+            .placeholderColor(this.palette.faint)
             .height(40)
             .fontSize(scaledFont(14, this.textScaleIndex))
             .fontFamily(MONO_FONT_FAMILY)
@@ -1522,11 +1527,13 @@ export struct SshServersPage {
             .onChange((v: string) => { if (!this.savingServer) this.srvUsername = v; })
 
           TextInput({ text: this.srvGroup, placeholder: providersThemesStrings(this.lang).sshGroupLabel })
+            .placeholderColor(this.palette.faint)
             .height(40).fontSize(scaledFont(14, this.textScaleIndex)).fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle).borderRadius(10)
             .enabled(!this.savingServer)
             .onChange((v: string) => { if (!this.savingServer) this.srvGroup = v; })
           TextInput({ text: this.srvNote, placeholder: providersThemesStrings(this.lang).sshNoteLabel })
+            .placeholderColor(this.palette.faint)
             .height(40).fontSize(scaledFont(14, this.textScaleIndex)).fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle).borderRadius(10)
             .enabled(!this.savingServer)

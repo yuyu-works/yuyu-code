@@ -725,7 +725,7 @@ export struct ComposerQueue {
       .accessibilityText(sessionStrings(this.language).more)
       .enabled(this.online && !this.isItemPending(item.id))
       .opacity(this.online && (!this.isItemPending(item.id) || this.isActionPending(`edit:${item.id}`) || this.isActionPending(`remove:${item.id}`)) ? 1 : 0.45)
-      .bindMenu((): void => { this.QueuedRowMenu(item); });
+      .bindMenu(this.QueuedRowMenu(item));
     }
     .width('100%')
     .constraintSize({ minHeight: 44 })
@@ -811,7 +811,7 @@ export struct ComposerQueue {
           .fontSize(scaledFont(13, this.textSizeIndex))
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
-        if (item.send?.needsReview === true) {
+        if (item.denyRequestId !== undefined || item.send?.needsReview === true) {
           Text(yuyuQueueStrings(this.language).reviewSend)
             .fontColor(this.palette.warning)
             .fontSize(scaledFont(12, this.textSizeIndex));

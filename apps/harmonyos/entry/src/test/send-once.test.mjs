@@ -19,8 +19,8 @@ const strings = () => ({ maybeArrived: '{host} didn’t answer, so the message m
 
 const deps = { ...kit, ...drafts, ...sends, ...langSync, i18n: { System: { getSystemLanguage: () => 'en' } }, normalizeLoadedDraft, SessionSendCoordinator, HostSessions, HostCallError,
   AttachmentDraft, restoredTile, withSessionChanges, withThread,
-  currentHostStorageScope: () => 'official',
-  sessionStrings: strings, util: { generateRandomUUID: randomUUID } };
+  currentHostStorageScope: () => 'official', LiveHost: { pairingKey: id => id },
+  accountSession: { state: { status: 'signedOut' } }, sessionStrings: strings, util: { generateRandomUUID: randomUUID } };
 const source = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
   .replace(/^@Observed\r?\n/gm, '')).replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
 const load = new Function(...Object.keys(deps), 'PreferencesDraftStorage', source + '\nreturn AppStore;');
@@ -66,6 +66,7 @@ function phone(t, host) {
   const start = () => {
     const Store = load(...Object.values(deps), class {
       read(id) { return saved.get(id) ?? ''; }
+      async removePrefix(prefix) { for (const id of saved.keys()) if (id.startsWith(prefix)) saved.delete(id); }
       async write(id, encoded) { if (encoded === null) saved.delete(id); else saved.set(id, encoded); }
     });
     const store = new Store();
@@ -85,6 +86,88 @@ function phone(t, host) {
 }
 
 const text = (store) => store.loadDraft('h1/s1').text;
+
+test('unread draft: coordinator updates and returned messages wait for the original draft', async t => {
+  const app = phone(t, studio());
+  const id = 'h1/s1';
+  const file = { id: 'old', name: 'notes.png', type: 'image' };
+  const ref = { kind: 'page', id: 'page', name: 'Docs' };
+  const saved = JSON.stringify({ text: 'saved', attachments: [file], attachmentHost: 'h1', refs: [ref],
+    held: [{ id: 'waiting', text: 'check', send: { requestId: 'r1', scope: 'prompt', options: '',
+      message: 'check', unsure: true, needsReview: true } }] });
+  app.saved.set(id, saved);
+  const store = app.start();
+  const adapter = store.sendCoordinator.adapter;
+  const read = store.draftStorage.read.bind(store.draftStorage);
+  failFirstRead(store, id);
+  adapter.updateDraft(id, { text: '', held: [] });
+  store.draftStorage.read = () => { throw new Error('unavailable'); };
+  assert.equal(await adapter.persistDraft(id), false);
+  const added = { ...file, id: 'new' };
+  adapter.putBackDraft(id, 'returned', [added], []);
+  assert.equal(app.saved.get(id), saved);
+  assert.equal(text(store), 'returned');
+  assert.equal(store.sessionIssue, 'draft');
+  store.draftStorage.read = read;
+  assert.equal(await adapter.persistDraft(id), true);
+  assert.equal(store.activeDraft.text, 'returned\n\nsaved');
+  assert.deepEqual(store.activeDraft.refs, [ref]);
+  assert.deepEqual(store.attachmentBox(id, 'h1').records(), [added, file]);
+  store.restoreHeld(id, 'waiting');
+  const recovered = app.start().loadDraft(id);
+  assert.equal(recovered.text, 'check\n\nreturned\n\nsaved');
+  assert.deepEqual(recovered.held, []);
+  assert.deepEqual(recovered.attachments, [added, file]);
+  assert.deepEqual(recovered.refs, [ref]);
+});
+
+test('unread draft: restoring a held message keeps it editable and reports a pending save', async t => {
+  const app = phone(t, studio());
+  const id = 'h1/s1';
+  const saved = JSON.stringify({ text: 'saved', held: [] });
+  app.saved.set(id, saved);
+  const store = app.start();
+  const read = store.draftStorage.read.bind(store.draftStorage);
+  failFirstRead(store, id);
+  store.sendCoordinator.adapter.updateDraft(id, { text: 'typed', held: [
+    { id: 'held', text: 'check', send: { unsure: true, needsReview: true } },
+  ] });
+  store.draftStorage.read = () => { throw new Error('unavailable'); };
+  store.restoreHeld(id, 'held');
+  assert.equal(store.activeDraft.text, 'check\n\ntyped');
+  assert.equal(app.saved.get(id), saved);
+  assert.equal(store.sessionIssue, 'draft');
+  store.draftStorage.read = read;
+  store.flushDraft(id);
+  assert.equal(app.start().loadDraft(id).text, 'check\n\ntyped\n\nsaved');
+});
+
+test('unread draft: removing a session or computer clears drafts and backups without retrying', async t => {
+  const app = phone(t, studio());
+  const id = 'h1/s1';
+  for (const removeHost of [false, true]) {
+    const store = app.start();
+    app.saved.set(id, JSON.stringify({ text: 'original', held: [] }));
+    app.saved.set(id + '.unreadable', 'previous');
+    const read = store.draftStorage.read.bind(store.draftStorage);
+    let reads = 0;
+    store.draftStorage.read = key => {
+      if (++reads === 1) throw new Error('unavailable');
+      return read(key);
+    };
+    store.setDraft(id, 'typing');
+    if (removeHost) store.discardHostDrafts('h1');
+    else store.discardSessionDraft(id);
+    t.mock.timers.tick(2000);
+    await settle();
+    assert.equal(reads, 1);
+    assert.equal(store.drafts.isUnread(id), false);
+    assert.equal(store.draftText(id), '');
+    assert.equal(app.saved.has(id), false);
+    assert.equal(app.saved.has(id + '.unreadable'), false);
+  }
+});
+
 async function send(store, message, action = 'send') {
   store.setDraft('h1/s1', message);
   const ok = await store.sendMessage('h1/s1', message, action);
@@ -677,6 +760,35 @@ test('returning refused held messages merges each set of refs, including refs wi
   assert.deepEqual(store.loadDraft(id).refs, [a, b, c]);
 });
 
+for (const waiting of [false, true]) {
+  test('Send actions: send now survives reopening ' + (waiting ? 'behind an earlier message' : 'while offline'), async t => {
+    const host = studio();
+    const app = phone(t, host);
+    const before = app.start();
+    const id = 'h1/s1';
+    const immediate = [];
+    const handle = host.handle.bind(host);
+    host.handle = request => {
+      if (request.method === 'sessions.sendNow') immediate.push(request.params.itemId);
+      return handle(request);
+    };
+    before.hosts[0].signal = 'reconnecting';
+    if (waiting) {
+      assert.equal(await send(before, 'First'), true);
+      before.hosts[0].signal = 'connected';
+      // The drain is already busy when the user presses Send now.
+      before.sendCoordinator.flushing.add(id);
+    }
+    assert.equal(await send(before, 'Now', 'now'), true);
+    assert.deepEqual(host.ran, []);
+    const store = app.start();
+    await store.flushHeld(id);
+    assert.deepEqual(host.ran, waiting ? ['First', 'Now'] : ['Now']);
+    assert.deepEqual(immediate, [waiting ? 'q2' : 'q1']);
+    assert.deepEqual(store.loadDraft(id).held, []);
+  });
+}
+
 test('a queued summary survives reopening and runs only before the first body attempt', async t => {
   const host = studio();
   const app = phone(t, host);
@@ -725,4 +837,101 @@ test('a failed optional summary gives notice before sending the queued body', as
   assert.match(notices[0][0], /summary/);
   assert.equal(notices[0][1], 1);
   assert.deepEqual(host.ran, ['Body']);
+});
+
+function failFirstRead(store, id) {
+  const read = store.draftStorage.read.bind(store.draftStorage);
+  store.draftStorage.read = key => {
+    if (key !== id) return read(key);
+    store.draftStorage.read = read;
+    throw new Error('unavailable');
+  };
+}
+
+function recoverQueue(t, host, held, text = '') {
+  const app = phone(t, host);
+  const store = app.start();
+  const id = 'h1/s1';
+  app.saved.set(id, JSON.stringify({ text, held }));
+  const read = store.draftStorage.read.bind(store.draftStorage);
+  failFirstRead(store, id);
+  store.setDraft(id, 'today');
+  store.draftStorage.read = () => { throw new Error('unavailable'); };
+  return { store, id, resume() { store.draftStorage.read = read; } };
+}
+
+for (const trigger of ['send', 'save', 'schedule']) {
+  test('draft recovery: waiting messages keep their place on ' + trigger, async t => {
+    const host = studio();
+    const { store, id, resume } = recoverQueue(t, host, [{ id: 'first', text: 'first', sending: false }]);
+    resume();
+    if (trigger === 'send') {
+      const ok = await store.sendMessage(id, 'today', 'send', [], true);
+      await settle();
+      assert.deepEqual(host.ran, []);
+      assert.equal(ok, false);
+    } else if (trigger === 'save') {
+      t.mock.timers.tick(1000);
+    } else {
+      store.scheduleHeld(id);
+    }
+    await settle();
+    assert.deepEqual(store.activeDraft.held.map(item => item.text), ['first']);
+    assert.equal(store.activeDraft.text, 'today');
+    t.mock.timers.tick(1000);
+    await settle();
+    assert.deepEqual(host.ran, ['first']);
+    assert.equal(await send(store, 'today'), true);
+    assert.deepEqual(host.ran, ['first', 'today']);
+  });
+}
+
+test('draft recovery: offline sends stop on an unread or changed draft before taking the box', async t => {
+  const host = studio();
+  const { store, id, resume } = recoverQueue(t, host, [], 'yesterday');
+  store.readySession = null;
+  store.hosts[0].signal = 'reconnecting';
+  assert.equal(await store.sendMessage(id, 'today', 'send', [], true), false);
+  assert.equal(store.activeDraft.text, 'today');
+  resume();
+  assert.equal(await store.sendMessage(id, 'today', 'send', [], true), false);
+  assert.equal(store.activeDraft.text, 'today\n\nyesterday');
+  assert.equal(store.activeDraft.held.length, 0);
+  assert.deepEqual(host.ran, []);
+});
+
+test('draft recovery: an unchanged message can still go on the first tap', async t => {
+  const host = studio();
+  const { store, id, resume } = recoverQueue(t, host, []);
+  resume();
+  assert.equal(await store.sendMessage(id, 'today', 'send', [], true), true);
+  assert.deepEqual(host.ran, ['today']);
+});
+
+test('draft recovery: deleting a closed session retries without showing or rewriting the old draft', async t => {
+  const { saved, start } = phone(t, studio());
+  const id = 'h1/closed';
+  const content = JSON.stringify({ text: 'yesterday', held: [] });
+  saved.set(id, content);
+  saved.set(id + '.unreadable', 'backup');
+  saved.set(id + '-other', content);
+  const store = start();
+  const write = store.draftStorage.write.bind(store.draftStorage);
+  let blocked = true;
+  const written = [];
+  store.draftStorage.write = async (key, value) => {
+    written.push(value);
+    if (blocked && key === id) throw new Error('disk');
+    return write(key, value);
+  };
+  store.discardSessionDraft(id);
+  await settle();
+  assert.equal(saved.get(id), content);
+  store.setDraft(id, 'late');
+  blocked = false;
+  store.drafts.flushAll();
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.deepEqual([...saved.keys()], [id + '-other']);
+  assert.ok(written.every(value => value === null));
 });

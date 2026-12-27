@@ -20,6 +20,8 @@ export interface BotAboutRead {
   botId?: string;
   bot?: BotView | null;
   routines?: Routine[];
+  reviews?: number;
+  reviewsFailed?: boolean;
   phase: 'reading' | 'failed' | 'unsupported' | 'ready';
   missing?: string[];
   space?: BotSpaceList;

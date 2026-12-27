@@ -42,6 +42,7 @@ import type { YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY } from '../theme/Typography';
 import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import type { WorkbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
+import { projectWaitingCount } from '../yuyu/YuyuWaitingText';
 import { BrowserLivePage } from '../pages/BrowserLivePage';
 import { ComputerLiveView } from '../pages/ComputerUsePage';
 import { AddPluginPanelSheet, PluginPanelPage } from '../pages/PluginPanelPage';
@@ -442,20 +443,20 @@ export struct SessionWorkbenchGrid {
     // 9. Sub-sessions (session-scoped)
     if (hasSession) {
       const subs = this.subSessions();
-      const needsYou = subs.some((s: SessionSummary): boolean => sessionNeedsAnswer(s));
+      const waiting = subs.filter((s: SessionSummary): boolean => sessionNeedsAnswer(s)).length;
       const runningSubs = subs.some((s: SessionSummary): boolean => isSessionAtWork(s));
       out.push({
         id: 'tile:subSessions',
         kind: 'subSessions',
         icon: 'subsession',
         title: c.tileSubSessions,
-        subtitle: needsYou
-          ? c.subNeedsYou
+        subtitle: waiting > 0
+          ? projectWaitingCount(this.strings.language, waiting)
           : (subs.length > 0 ? `${subs.length}` : c.subNone),
         agentRunning: runningSubs,
         highlight: false,
         dashed: false,
-        badgeDot: needsYou ? this.palette.attDot : '',
+        badgeDot: waiting > 0 ? this.palette.attDot : '',
       });
     }
 
@@ -782,6 +783,7 @@ export struct SessionWorkbenchPanelContent {
       if (this.target.kind === 'files') {
         FilesPage({
           store: this.store,
+          sessionId: this.sessionId,
           hostId: this.resolvedHostId(),
           projectPath: this.resolvedFolder(),
           palette: this.palette,
@@ -790,14 +792,17 @@ export struct SessionWorkbenchPanelContent {
           onMentionPath: (rel: string): void => this.handleReference(`@${rel} `),
         });
       } else if (this.target.kind === 'changes') {
-        ChangesPage({
-          store: this.store,
-          hostId: this.resolvedHostId(),
-          projectPath: this.resolvedFolder(),
-          palette: this.palette,
-          language: this.strings.language,
-          onHandoffToComposer: this.onHandoffToComposer,
-        });
+        // A docked pane can stay open while the user selects another repository.
+        ForEach([this.resolvedFolder()], (folder: string) => {
+          ChangesPage({
+            store: this.store,
+            hostId: this.resolvedHostId(),
+            projectPath: folder,
+            palette: this.palette,
+            language: this.strings.language,
+            onHandoffToComposer: this.onHandoffToComposer,
+          });
+        }, (folder: string): string => JSON.stringify([this.resolvedHostId(), folder]));
       } else if (this.target.kind === 'terminal' || this.target.kind === 'devices') {
         SurfacesPage({
           store: this.store,

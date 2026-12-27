@@ -544,7 +544,7 @@ test('sensitive switches are independent and require verification to change', as
   const { SecuritySettings } = load('pages/SecuritySettings.ets', {
     ...securityModel, securityLock: h.store, yuyuSecurityText,
     emptyNotificationSnapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }),
-    notificationController: { setRequireAuthBeforeAllow: (on) => updates.push(on) },
+    notificationController: { setRequireAuthBeforeAllow: async (on) => { updates.push(on); return true; } },
     providersThemesStrings: () => ({}), scaledFont: (size) => size,
   });
   const page = open(SecuritySettings, {
@@ -650,8 +650,9 @@ test('tools open after device verification while App Lock settings are still una
     if (type !== h.userAuth.UserAuthType.PIN) throw Object.assign(new Error('none'), { code: USER_AUTH_NOT_ENROLLED });
   };
   h.store.initialize({});
+  const { deviceDisconnectLabel } = load('components/LiveSurfaceParts.ets');
   const { SurfacesPage } = load('pages/SurfacesPage.ets', {
-    securityLock: h.store, emptySecuritySnapshot, TerminalLockMachine,
+    securityLock: h.store, emptySecuritySnapshot, TerminalLockMachine, deviceDisconnectLabel,
   });
   let opened = 0;
   const page = Object.assign(new SurfacesPage.struct(), { terminalPresent: true, openFirst() { opened++; } });
@@ -729,4 +730,132 @@ test('lock settings reflect only flushed values, including when disabling withou
   h.store.prefs.flush = async () => { throw new Error('flush'); };
   assert.equal(await h.store.setEnabled(false, 'Disable'), 'saveFailed');
   assert.equal(h.store.snapshot().enabled, true);
+});
+
+test('the approval switch explains a failed read, retries it, and reports a rejected write', async () => {
+  const { controls, load, open, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const { yuyuSecurityText } = await import('../main/ets/yuyu/YuyuSecurityText.ts');
+  const h = createSecurityLockHarness({});
+  let retries = 0;
+  const notificationController = {
+    retryApprovalPreference() { retries++; },
+    async setRequireAuthBeforeAllow() { return false; },
+  };
+  const { SecuritySettings } = load('pages/SecuritySettings.ets', {
+    ...securityModel, securityLock: h.store, yuyuSecurityText, notificationController,
+    emptyNotificationSnapshot: () => ({ approvalReadFailed: true, prefs: { requireAuthBeforeAllow: true }, rev: 1 }),
+    providersThemesStrings: () => ({}), scaledFont: size => size,
+  });
+  const page = open(SecuritySettings, {
+    store: { textSizeIndex: 1 }, palette: {}, strings: { language: 'en', retry: 'Retry' }, security: h.store.snapshot(),
+  });
+  assert.match(textOn(page), /could not read.*verification/i);
+  controls(page).find(it => it.label === 'Retry').press();
+  assert.equal(retries, 1);
+  page.notifState = { approvalReadFailed: false, prefs: { requireAuthBeforeAllow: true }, rev: 2 };
+  const messages = [];
+  page.toast = text => messages.push(text);
+  const pending = page.changeVerification(false, false);
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  await pending;
+  assert.equal(page.notifState.prefs.requireAuthBeforeAllow, true);
+  assert.deepEqual(messages, [yuyuSecurityText('en').saveFailed]);
+});
+
+test('window privacy waits for the system, reports an unapplied choice and retries without another preference write', async () => {
+  const { load, open, controls, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const { yuyuSecurityText } = await import('../main/ets/yuyu/YuyuSecurityText.ts');
+  const h = createSecurityLockHarness({});
+  const pending = Promise.withResolvers();
+  const modes = [];
+  let supported = false;
+  h.store.attachWindow({
+    async setWindowPrivacyMode(on) {
+      modes.push(on);
+      if (on && !supported) await pending.promise;
+    },
+  });
+  await new Promise(setImmediate);
+  assert.equal(h.store.snapshot().enabled, false);
+  const settled = [];
+  const saving = h.store.setHideInRecents(true).then(result => settled.push(result));
+  await new Promise(setImmediate);
+  assert.deepEqual(modes, [false, true]);
+  assert.deepEqual(settled, [], 'success waits for the active window');
+  pending.reject(new Error('unavailable'));
+  await saving;
+  assert.deepEqual(settled, ['privacyFailed']);
+  assert.equal(h.prefMap.get('hideInRecents'), true);
+  assert.equal(h.store.snapshot().hideInRecents, true);
+  assert.equal(h.store.snapshot().windowPrivacyApplied, false);
+  const { SecuritySettings } = load('pages/SecuritySettings.ets', {
+    ...securityModel, securityLock: h.store, yuyuSecurityText,
+    emptyNotificationSnapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }),
+    providersThemesStrings: () => ({}), scaledFont: size => size,
+  });
+  const page = open(SecuritySettings, {
+    store: { textSizeIndex: 1 }, palette: {}, strings: { language: 'zh-CN', retry: '重试' }, security: h.store.snapshot(),
+  });
+  await new Promise(setImmediate);
+  page.security = h.store.snapshot();
+  assert.match(textOn(page), /这项还没生效/);
+  supported = true;
+  h.store.prefs.putSync = () => assert.fail('retry should use the saved choice');
+  controls(page).find(c => c.label === '重试').press();
+  await new Promise(setImmediate);
+  page.security = h.store.snapshot();
+  assert.equal(page.security.windowPrivacyApplied, true);
+  assert.equal(page.security.windowPrivacyFailed, false);
+  assert.doesNotMatch(textOn(page), /这项还没生效/);
+});
+
+test('a detached window cannot mark the current window as protected', async () => {
+  const h = createSecurityLockHarness({ hideInRecents: true });
+  const previous = Promise.withResolvers();
+  h.store.attachWindow({ setWindowPrivacyMode: () => previous.promise });
+  h.store.detachWindow();
+  h.store.attachWindow({ setWindowPrivacyMode: async () => { throw new Error('not supported'); } });
+  await new Promise(setImmediate);
+  previous.resolve();
+  await new Promise(setImmediate);
+  assert.equal(h.store.snapshot().windowPrivacyFailed, true);
+  assert.equal(h.store.snapshot().windowPrivacyApplied, false);
+});
+
+test('a rejected privacy change keeps the last confirmed window mode separate from the choice', async () => {
+  const h = createSecurityLockHarness({ hideInRecents: true });
+  h.store.attachWindow({
+    setWindowPrivacyMode(on) {
+      if (!on) throw new Error('unavailable');
+      return Promise.resolve();
+    },
+  });
+  await new Promise(setImmediate);
+  assert.equal(h.store.snapshot().windowPrivacyApplied, true);
+  assert.equal(await h.store.setHideInRecents(false), 'privacyFailed');
+  assert.equal(h.store.snapshot().hideInRecents, false);
+  assert.equal(h.store.snapshot().windowPrivacyApplied, true);
+  assert.equal(h.store.snapshot().windowPrivacyFailed, true);
+});
+
+test('sharing waits for foreground and any unlock due on return', async () => {
+  const h = createSecurityLockHarness({ lockEnabled: true, lockTimeoutMs: LOCK_TIMEOUT_1_MIN });
+  assert.equal(h.store.canProcessShares, false);
+  await unlockFreshStore(h);
+  assert.equal(h.store.canProcessShares, true);
+  h.store.onBackground();
+  h.advance(100);
+  assert.equal(h.store.canProcessShares, false);
+  h.store.onForeground();
+  assert.equal(h.store.canProcessShares, true);
+  h.store.onBackground();
+  h.advance(LOCK_TIMEOUT_1_MIN);
+  h.store.lockIfDue();
+  h.store.onForeground();
+  assert.equal(h.store.canProcessShares, false);
+  await unlockFreshStore(h);
+  assert.equal(h.store.canProcessShares, true);
+  const off = createSecurityLockHarness({ lockEnabled: false });
+  off.store.onBackground();
+  assert.equal(off.store.canProcessShares, true);
 });

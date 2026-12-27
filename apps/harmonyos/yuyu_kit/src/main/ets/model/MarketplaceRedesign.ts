@@ -1539,6 +1539,15 @@ export function parseKeptMarketSkillsFromSettings(rawSettings: Object | null | u
   return out;
 }
 
+export function checkedMarketSkills(settings: Object | null): KeptMarketSkill[] | null {
+  const market = recOf(recOf(settings)?.['marketplace']);
+  const rows = market?.['skills'];
+  if (!Array.isArray(rows)) return null;
+  const skills = parseKeptMarketSkillsFromSettings(settings);
+  if (skills.length !== rows.length || new Set(skills.map(skill => skill.id)).size !== rows.length) return null;
+  return skills;
+}
+
 /** Parses one `MarketSkill` object (such as the return value of `market.addSkill`). */
 export function parseKeptMarketSkill(raw: Object | null | undefined): KeptMarketSkill | null {
   const rec = recOf(raw);
@@ -1857,7 +1866,7 @@ export function parseBuiltinSkillsResult(raw: Object | null | undefined): Parsed
   return out;
 }
 
-/** Extracts external agent-owned skills from a `market.skills` response, skipping already-kept names. */
+/** Only standalone skills not yet in the library can be imported from agents. */
 export function parseExternalSkillsFromMarketSkills(
   raw: Object | null | undefined,
   keptNames: ReadonlyArray<string> = [],
@@ -1873,7 +1882,7 @@ export function parseExternalSkillsFromMarketSkills(
   const out: ParsedExternalSkill[] = [];
   for (let i = 0; i < own.length; i++) {
     const o = recOf(own[i]);
-    if (o === null) continue;
+    if (o === null || strOf(o['plugin']).length > 0) continue;
     const name = strOf(o['name']);
     const path = strOf(o['path']);
     if (name.length === 0 || path.length === 0) continue;

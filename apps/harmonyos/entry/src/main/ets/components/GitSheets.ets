@@ -45,6 +45,7 @@ import { TurnDots } from './TurnDots';
 @Component
 export struct CommitSheet {
   @ObjectLink store: AppStore;
+  current: () => boolean = (): boolean => true;
   @Prop hostId: string = '';
   @Prop projectPath: string = '';
   @Prop status: GitRepoStatus;
@@ -107,24 +108,27 @@ export struct CommitSheet {
   }
 
   private async submit(andPush: boolean): Promise<void> {
+    if (!this.current()) return;
     const msg = formatCommitMessage(this.summary, this.description);
     if (msg.length === 0 || this.selectedPaths.length === 0 || this.submitting) return;
     this.submitting = true;
     this.errorText = '';
     try {
-      const committed = await this.store.gitCommitChanges(this.hostId, this.projectPath, msg, this.selectedPaths);
+      const committed = await this.store.gitCommitChanges(this.hostId, this.projectPath, msg, this.selectedPaths, this.current);
+      if (!this.current()) return;
       let finalStatus = committed.status;
       if (andPush && this.canPush() && this.status.push !== null) {
         const remote = this.status.push.remote ?? this.status.remote?.name ?? 'origin';
         const branch = this.status.push.branch ?? this.status.head.branch ?? '';
         if (this.status.push.setUpstream === true || this.status.upstream === null) {
-          const pub = await this.store.gitPublishBranch(this.hostId, this.projectPath, remote);
+          const pub = await this.store.gitPublishBranch(this.hostId, this.projectPath, remote, undefined, this.current);
           finalStatus = pub.status;
         } else if (branch.length > 0) {
-          const pushed = await this.store.gitPush(this.hostId, this.projectPath, remote, branch);
+          const pushed = await this.store.gitPush(this.hostId, this.projectPath, remote, branch, undefined, this.current);
           finalStatus = pushed.status;
         }
       }
+      if (!this.current()) return;
       this.store.showToast(this.language === 'zh-CN'
         ? (andPush ? '已提交并推送' : '已提交更改')
         : (andPush ? 'Committed and pushed' : 'Changes committed'));
@@ -166,6 +170,7 @@ export struct CommitSheet {
           Column({ space: 6 }) {
             Row({ space: 8 }) {
               TextInput({ text: this.summary, placeholder: this.copy().summaryPlaceholder })
+                .placeholderColor(this.palette.faint)
                 .fontSize(scaledFont(15, this.store.textSizeIndex))
                 .fontColor(this.palette.ink)
                 .backgroundColor(Color.Transparent)
@@ -192,6 +197,7 @@ export struct CommitSheet {
             Divider().color(this.palette.lineSubtle);
 
             TextArea({ text: this.description, placeholder: this.copy().descriptionPlaceholder })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontColor(this.palette.ink2)
               .backgroundColor(Color.Transparent)
@@ -313,6 +319,7 @@ export struct CommitSheet {
 @Component
 export struct CreatePullRequestSheet {
   @ObjectLink store: AppStore;
+  current: () => boolean = (): boolean => true;
   @Prop hostId: string = '';
   @Prop projectPath: string = '';
   @Prop status: GitRepoStatus;
@@ -379,6 +386,7 @@ export struct CreatePullRequestSheet {
   }
 
   private async submit(): Promise<void> {
+    if (!this.current()) return;
     const cleanTitle = this.title.trim();
     if (cleanTitle.length === 0 || this.baseBranch.length === 0 || this.submitting) return;
     this.submitting = true;
@@ -389,11 +397,12 @@ export struct CreatePullRequestSheet {
         const remote = this.status.push.remote ?? this.status.remote?.name ?? 'origin';
         const branch = this.status.push.branch ?? this.status.head.branch ?? '';
         if (this.status.push.setUpstream === true || this.status.upstream === null) {
-          await this.store.gitPublishBranch(this.hostId, this.projectPath, remote);
+          await this.store.gitPublishBranch(this.hostId, this.projectPath, remote, undefined, this.current);
         } else if (branch.length > 0) {
-          await this.store.gitPush(this.hostId, this.projectPath, remote, branch);
+          await this.store.gitPush(this.hostId, this.projectPath, remote, branch, undefined, this.current);
         }
       }
+      if (!this.current()) return;
       const created = await this.store.gitCreatePullRequest(
         this.hostId,
         this.projectPath,
@@ -401,7 +410,9 @@ export struct CreatePullRequestSheet {
         this.body,
         this.baseBranch,
         this.draft,
+        this.current,
       );
+      if (!this.current()) return;
       this.store.showToast(this.language === 'zh-CN' ? `已创建 PR #${created.number}` : `Created PR #${created.number}`);
       this.onCreated(created);
     } catch (err) {
@@ -436,6 +447,7 @@ export struct CreatePullRequestSheet {
           Column({ space: 6 }) {
             Text(this.copy().prTitleLabel).fontSize(12.5).fontColor(this.palette.ink3);
             TextInput({ text: this.title, placeholder: this.copy().prTitleLabel })
+              .placeholderColor(this.palette.faint)
               .fontSize(15).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
               .borderRadius(12).padding(12)
               .onChange((val: string): void => {
@@ -447,6 +459,7 @@ export struct CreatePullRequestSheet {
           Column({ space: 6 }) {
             Text(this.copy().descriptionPlaceholder).fontSize(12.5).fontColor(this.palette.ink3);
             TextArea({ text: this.body, placeholder: this.copy().descriptionPlaceholder })
+              .placeholderColor(this.palette.faint)
               .fontSize(14).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
               .borderRadius(12).padding(12).height(128).width('100%')
               .onChange((val: string): void => {
@@ -539,6 +552,7 @@ export struct CreatePullRequestSheet {
 @Component
 export struct BranchSheet {
   @ObjectLink store: AppStore;
+  current: () => boolean = (): boolean => true;
   @Prop hostId: string = '';
   @Prop projectPath: string = '';
   @Prop currentBranch: string = '';
@@ -587,11 +601,13 @@ export struct BranchSheet {
   }
 
   private async pickBranch(name: string, create: boolean): Promise<void> {
+    if (!this.current()) return;
     if (this.switching) return;
     this.switching = true;
     this.errorText = '';
     try {
-      const res = await this.store.gitSwitchBranch(this.hostId, this.projectPath, name, create);
+      const res = await this.store.gitSwitchBranch(this.hostId, this.projectPath, name, create, this.current);
+      if (!this.current()) return;
       this.store.showToast(this.language === 'zh-CN' ? `已切换到 ${name}` : `Switched to ${name}`);
       this.onSwitched(res.status);
     } catch (err) {
@@ -619,6 +635,7 @@ export struct BranchSheet {
       .width('100%').padding({ left: 18, right: 14, top: 16, bottom: 12 });
 
       TextInput({ text: this.query, placeholder: this.copy().findOrCreateBranch })
+        .placeholderColor(this.palette.faint)
         .fontSize(14).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
         .borderRadius(12).padding({ left: 12, right: 12, top: 9, bottom: 9 })
         .margin({ left: 16, right: 16, bottom: 10 })
@@ -708,6 +725,7 @@ export struct BranchSheet {
 @Component
 export struct PublishRepoSheet {
   @ObjectLink store: AppStore;
+  current: () => boolean = (): boolean => true;
   @Prop hostId: string = '';
   @Prop projectPath: string = '';
   @Prop initialName: string = '';
@@ -728,11 +746,13 @@ export struct PublishRepoSheet {
   }
 
   private async publish(visibility: 'private' | 'public'): Promise<void> {
+    if (!this.current()) return;
     if (!isValidGitHubRepoName(this.repoName) || this.submitting) return;
     this.submitting = true;
     this.errorText = '';
     try {
-      const res = await this.store.gitPublishRepo(this.hostId, this.projectPath, this.repoName.trim(), visibility);
+      const res = await this.store.gitPublishRepo(this.hostId, this.projectPath, this.repoName.trim(), visibility, this.current);
+      if (!this.current()) return;
       this.store.showToast(this.language === 'zh-CN' ? '已发布到 GitHub' : 'Published to GitHub');
       this.onPublished(res.status);
     } catch (err) {
@@ -752,6 +772,7 @@ export struct PublishRepoSheet {
       Text(this.copy().publishRepoHint).fontSize(13).fontColor(this.palette.ink3).width('100%');
 
       TextInput({ text: this.repoName, placeholder: this.copy().repoNameLabel })
+        .placeholderColor(this.palette.faint)
         .fontSize(14.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink)
         .backgroundColor(this.palette.subtle).borderRadius(12).padding(12)
         .onChange((v: string): void => { this.repoName = v; });
@@ -805,6 +826,16 @@ export struct FullPullRequestSheet {
     }
   }
 
+  private blocker(): string {
+    if (this.pr.state !== 'open' && this.pr.state !== 'draft') return '';
+    const copy = yuyuUiCopy(this.language);
+    if (this.pr.mergeable === 'conflicting') return copy.prConflict.replace('{base}', this.pr.base);
+    if (this.pr.review === 'changes_requested') return copy.prChangesRequested;
+    if (this.pr.review === 'review_required') return copy.prWaiting;
+    if (this.pr.checks.state === 'failing') return copy.prChecksFailing;
+    return this.pr.mergeable === 'blocked' ? copy.prBlocked : '';
+  }
+
   private openUrl(): string {
     // Only message references are GitHub-specific. Changes also shows GitLab merge requests.
     if (this.referenceUrl === null) return this.pr.url;
@@ -849,7 +880,7 @@ export struct FullPullRequestSheet {
               .padding({ left: 8, right: 8, top: 3, bottom: 3 })
               .borderRadius(8)
               .backgroundColor(this.palette.subtle);
-            if (this.reviewLabel()) {
+            if (this.reviewLabel() && (!this.blocker() || this.pr.review === 'approved')) {
               Text(this.reviewLabel())
                 .fontSize(11).fontColor(this.palette.ink2)
                 .padding({ left: 8, right: 8, top: 3, bottom: 3 })
@@ -861,6 +892,10 @@ export struct FullPullRequestSheet {
             }
           }
 
+          if (this.blocker()) {
+            Text(this.blocker()).fontSize(13).fontColor(this.palette.ink)
+              .padding(10).borderRadius(10).backgroundColor(this.palette.subtle).width('100%');
+          }
           if (this.pr.changedFiles !== undefined) {
             Text(formatFileCount(this.pr.changedFiles, this.language))
               .fontSize(12).fontColor(this.palette.ink3);

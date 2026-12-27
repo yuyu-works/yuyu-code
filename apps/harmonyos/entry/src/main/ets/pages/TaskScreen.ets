@@ -19,6 +19,7 @@ import type {
   WorkflowStep,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { taskReadFailed } from '../yuyu/YuyuWorkflowText';
 import { taskWorktreeQuestion } from '../state/WorktreeQuestions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -349,7 +350,23 @@ export struct TaskScreen {
           .layoutWeight(1)
           .justifyContent(FlexAlign.Center)
           .alignItems(HorizontalAlign.Center);
-        } else if (this.taskView() !== undefined) {
+        } else if (this.taskView() === undefined) {
+          Column({ space: 12 }) {
+            Text(this.hostOnline() ? taskReadFailed(this.lang) : workflowCopy(this.lang).offline)
+              .fontSize(15)
+              .fontColor(this.palette.ink2);
+            if (this.hostOnline()) {
+              Button(workflowCopy(this.lang).retry)
+                .fontColor(this.palette.control)
+                .backgroundColor(this.palette.controlTint)
+                .onClick((): void => { if (!this.loading && this.hostOnline()) void this.loadTask(); });
+            }
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(HorizontalAlign.Center);
+        } else {
           if (this.activeTab === 'flowchart') {
             TaskFlowchart({
               store: this.store,
@@ -673,6 +690,9 @@ export struct TaskScreen {
 
             if ((this.taskView()?.deliverables?.length ?? 0) > 0) {
               TaskDeliverablesList({
+                store: this.store,
+                hostId: this.hostId,
+                taskId: this.taskId,
                 deliverables: this.taskView()!.deliverables!,
                 palette: this.palette,
                 lang: this.lang,

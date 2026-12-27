@@ -50,7 +50,8 @@ test('ChangesPage uses singular "1 file" and plural "N files" in English, keepin
       store: {
         gitFullStatus: async () => null,
         gitTools: async () => null,
-        gitPrStatus: async () => null,
+        hostOnline: () => true,
+        gitCurrentPullRequest: async () => null,
         gitChangesDetailed: async () => [],
         gitPullRequestStatus: async () => null,
         gitDiffFiles: async () => [],

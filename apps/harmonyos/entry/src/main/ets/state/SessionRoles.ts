@@ -1,4 +1,6 @@
 import type { ConfigChoice, RoleSuggests, SessionConfig, YuyuRole } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { AttachmentDraft } from './AttachmentDraft';
+import type { DraftOptions } from './ComposerDrafts';
 import { harnessIdOf, isBooleanOption, optionTakes } from '../../../../../yuyu_kit/src/main/ets/index';
 
 export interface SessionRole {
@@ -7,13 +9,25 @@ export interface SessionRole {
   hints: RoleSuggests;
 }
 
-// Owned by one navigation entry, so rebuilding a pane never writes a role to a shared draft.
+// A starter from the marketplace lives only as long as its navigation entry.
+export interface SessionTrial {
+  id: number;
+  text: string;
+  box?: AttachmentDraft;
+  changed?: () => void;
+  closed?: boolean;
+  starting?: boolean;
+}
+
+// Route choices survive a pane rebuild even if an empty composer has no saved options.
 export interface SessionRoleDraft {
   owner: string;
+  revision?: number;
   selected?: SessionRole;
-  agentId?: string;
-  picks?: Record<string, string | boolean>;
+  options?: DraftOptions;
   draftEffortId?: string;
+  needsProject?: boolean;
+  trial?: SessionTrial;
 }
 
 export function chooseSessionRole(hostId: string, role: YuyuRole): SessionRole {
