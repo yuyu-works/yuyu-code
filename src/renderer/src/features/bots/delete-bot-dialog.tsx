@@ -24,10 +24,11 @@ import {
 } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import { storageBytes } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
+import { botHost, errorMessage } from '@renderer/lib/host'
 import { readBotKeptWork } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useRoutinesStore } from '@renderer/stores/routines'
+import { useHostAway } from '@renderer/stores/window-host'
 import { useBotChannels, useBotChatCount } from './bot-page-model'
 import { useUninstalledWith } from './bot-tools-model'
 import './bot-pages.css'
@@ -50,7 +51,8 @@ export function DeleteBotDialog({
   const removeBot = useBotsStore((s) => s.remove)
   const exportBot = useBotsStore((s) => s.exportBot)
   const listWorkspace = useBotsStore((s) => s.listWorkspace)
-  const botHome = useBotsStore((s) => s.homes[bot.id] ?? null)
+  const botHome = useBotsStore((s) => s.homes[bot.id] ?? botHost(bot.id))
+  const offline = useHostAway(botHome) !== null
   const chats = useBotChatCount(bot.id, open)
   // The work it ran in its own space goes with it; what it ran in projects stays there.
   const keptCount = useBotsStore((s) => {
@@ -154,7 +156,7 @@ export function DeleteBotDialog({
   const bold = { b: <b /> }
 
   const confirm = async () => {
-    if (busy) return
+    if (busy || offline) return
     setBusy(true)
     try {
       if (exportFirst && !(await exportBot(bot.id))) return
@@ -283,7 +285,7 @@ export function DeleteBotDialog({
           <AlertDialogCancel disabled={busy}>{t('create.cancel')}</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={busy}
+            disabled={busy || offline}
             onClick={(e) => {
               e.preventDefault()
               void confirm()

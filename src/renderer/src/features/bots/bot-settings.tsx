@@ -133,6 +133,7 @@ import {
   useViewStore,
   type BotManagePage,
 } from '@renderer/stores/view'
+import { useHostAway } from '@renderer/stores/window-host'
 import { AgentModelPicker } from './agent-model-picker'
 import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
@@ -381,7 +382,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
     computer: () => (
       <ComputerSection bot={bot} home={home} homeName={homeName} homePlatform={homePlatform} />
     ),
-    lifecycle: () => <LifecycleSection bot={bot} />,
+    lifecycle: () => <LifecycleSection bot={bot} home={home} />,
   }
 
   return (
@@ -630,6 +631,7 @@ function BotIdentity({
   const uploadAvatar = useBotsStore((s) => s.uploadAvatar)
   const applyPackAvatar = useBotsStore((s) => s.applyPackAvatar)
   const home = botHomes[bot.id] ?? botHost(bot.id)
+  const offline = useHostAway(home) !== null
   const handleHintId = useId()
   const [name, setName] = useState(bot.name)
   const [seenName, setSeenName] = useState(bot.name)
@@ -861,6 +863,7 @@ function BotIdentity({
         <div className="kbs-ident__acts">
           <SetButton
             variant={bot.paused ? 'primary' : 'secondary'}
+            disabled={offline}
             onClick={() =>
               void setPaused(bot.id, !bot.paused).catch((error: unknown) =>
                 toast(errorMessage(error), undefined, { tone: 'warning' }),
@@ -1993,8 +1996,10 @@ function ComputerSection({
 
 // ---------- 8. Pause, export or delete ----------
 
-function LifecycleSection({ bot }: { bot: BotView }) {
+function LifecycleSection({ bot, home }: { bot: BotView; home: string | null }) {
   const { t } = useTranslation('bots')
+  const away = useHostAway(home)
+  const offline = away !== null
   const setPaused = useBotsStore((s) => s.setPaused)
   const exportBot = useBotsStore((s) => s.exportBot)
   const [exporting, setExporting] = useState(false)
@@ -2015,6 +2020,7 @@ function LifecycleSection({ bot }: { bot: BotView }) {
 
   return (
     <>
+      {away && <GroupNote>{t('state.offlineTitle', { host: away.name })}</GroupNote>}
       <RowGroup>
         <PlainRow
           name={
@@ -2025,6 +2031,7 @@ function LifecycleSection({ bot }: { bot: BotView }) {
           line={bot.paused ? t('manage.resumeHint') : t('manage.pauseHint')}
         >
           <SetButton
+            disabled={offline}
             onClick={() =>
               void setPaused(bot.id, !bot.paused).catch((error: unknown) =>
                 toast(errorMessage(error), undefined, { tone: 'warning' }),
@@ -2037,14 +2044,16 @@ function LifecycleSection({ bot }: { bot: BotView }) {
         <PlainRow name={t('manage.exportTitle', { name: bot.name })} line={t('manage.exportHint')}>
           <SetButton
             icon={<Icon icon={Download04Icon} size={14} />}
-            disabled={exporting}
+            disabled={offline || exporting}
             onClick={() => void handleExport()}
           >
             {t('manage.export')}
           </SetButton>
         </PlainRow>
         <PlainRow name={t('manage.deleteTitle', { name: bot.name })} line={t('manage.deleteHint')}>
-          <DangerButton onClick={() => setDeleteOpen(true)}>{t('manage.delete')}</DangerButton>
+          <DangerButton disabled={offline} onClick={() => setDeleteOpen(true)}>
+            {t('manage.delete')}
+          </DangerButton>
         </PlainRow>
       </RowGroup>
       <DeleteBotDialog
