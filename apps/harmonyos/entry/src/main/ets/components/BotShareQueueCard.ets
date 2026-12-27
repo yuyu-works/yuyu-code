@@ -151,7 +151,8 @@ export struct BotShareQueueCard {
       ForEach(this.shares, (item: QueuedBotShare) => {
         this.Item(item);
       }, (item: QueuedBotShare): string =>
-        `${item.id}:${item.status}:${item.failure?.kind ?? ''}:${item.recipientChange ?? ''}:` +
+        `${item.id}:${item.status}:${item.failure?.kind ?? ''}:${item.failure?.stopSaved ? 1 : 0}:` +
+        `${item.recipientChange ?? ''}:` +
         `${this.store.isHostConnected(item.hostId) ? 1 : 0}:${this.lang}:${this.store.textSizeIndex}`);
     }
     .width('100%')

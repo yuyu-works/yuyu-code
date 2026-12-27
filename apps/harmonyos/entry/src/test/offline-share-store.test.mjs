@@ -452,7 +452,8 @@ for (const initial of ['not_saved', 'waiting_host']) {
       assert.equal(share.failure?.kind ?? share.status, initial);
       if (initial === 'not_saved') assert.ok(textOn(card).includes(words.shareNotStored));
 
-      deps.fileIo.renameSync = () => { throw new Error('full'); };
+      const { openSync } = deps.fileIo;
+      deps.fileIo.openSync = () => { throw new Error('full'); };
       press(initial === 'not_saved' ? words.shareQueueRemove : words.shareQueueCancel);
       assert.equal(await cancel.mock.calls[0].result, false);
       card.shares = store.offlineBotShares;
@@ -468,10 +469,17 @@ for (const initial of ['not_saved', 'waiting_host']) {
       assert.deepEqual(retry.mock.calls[0].arguments, [share.id]);
       assert.equal(cancel.mock.callCount(), 1);
 
+      deps.fileIo.openSync = openSync;
+      deps.fileIo.renameSync = () => { throw new Error('full'); };
+      press(words.shareQueueRemove);
+      assert.equal(await cancel.mock.calls[1].result, false);
+      card.shares = store.offlineBotShares;
+      assert.ok(textOn(card).includes(words.shareCancelStopped));
+      assert.ok(!textOn(card).includes(words.shareCancelFailed));
       storage.flush = flush;
       deps.fileIo.renameSync = fs.renameSync;
       press(lang === 'zh' ? '移除' : 'Remove');
-      assert.equal(await cancel.mock.calls[1].result, true);
+      assert.equal(await cancel.mock.calls[2].result, true);
       assert.equal(retry.mock.callCount(), 1);
       card.shares = store.offlineBotShares;
       assert.equal(textOn(card), '');
@@ -481,7 +489,7 @@ for (const initial of ['not_saved', 'waiting_host']) {
   }
 }
 
-for (const recovery of ['file only', 'queue only', 'queue after removal fails', 'neither']) {
+for (const recovery of ['file only', 'queue only', 'queue after removal fails', 'rename still fails']) {
   test('repeating an unsaved removal before restart: ' + recovery, async (t) => {
     const { restart, deps, storage, prefs, filesDir } = inbox(t);
     const disk = restart();
@@ -493,14 +501,18 @@ for (const recovery of ['file only', 'queue only', 'queue after removal fails', 
     const before = new Map(prefs);
     const marker = join(filesDir, 'shared-cancellations.json');
     const { flush } = storage;
+    const { openSync } = deps.fileIo;
     storage.flush = async () => { throw new Error('full'); };
-    deps.fileIo.renameSync = () => { throw new Error('full'); };
+    const denied = () => { throw new Error('full'); };
+    if (recovery === 'rename still fails') deps.fileIo.renameSync = denied;
+    else deps.fileIo.openSync = denied;
     assert.equal(await store.cancelOfflineBotShare(id), false);
     assert.equal(store.offlineBotShares[0].failure.kind, 'cancel_failed');
     assert.deepEqual(prefs, before);
     assert.equal(fs.existsSync(marker), false);
+    if (recovery !== 'rename still fails') assert.equal(fs.existsSync(marker + '.tmp'), false);
 
-    if (recovery === 'file only') deps.fileIo.renameSync = fs.renameSync;
+    deps.fileIo.openSync = openSync;
     if (recovery === 'queue only') storage.flush = flush;
     if (recovery === 'queue after removal fails') {
       storage.flush = async () => { storage.flush = flush; throw new Error('still full'); };
@@ -508,7 +520,7 @@ for (const recovery of ['file only', 'queue only', 'queue after removal fails', 
     const removed = recovery === 'queue only';
     assert.equal(await store.cancelOfflineBotShare(id), removed);
     assert.equal(fs.existsSync(path), !removed);
-    if (recovery === 'file only' || recovery === 'neither') assert.deepEqual(prefs, before);
+    if (recovery === 'file only' || recovery === 'rename still fails') assert.deepEqual(prefs, before);
     storage.flush = flush;
     deps.fileIo.renameSync = fs.renameSync;
     store.hosts[0].signal = 'connected';
@@ -517,28 +529,148 @@ for (const recovery of ['file only', 'queue only', 'queue after removal fails', 
 
     const restored = restart();
     const cold = offlinePhone(restored);
-    if (recovery === 'neither') {
-      // The stop only existed in memory. No successful write protected this restart.
-      assert.equal(fs.existsSync(marker), false);
-      assert.equal(store.offlineBotShares[0].failure.kind, 'cancel_failed');
-      assert.equal(cold.store.offlineBotShares[0].status, 'waiting_host');
-      return;
-    }
     cold.store.hosts[0].signal = 'connected';
     await cold.store.flushOfflineBotShares('h1');
     assert.deepEqual(cold.calls.map(call => call.method), []);
     assert.deepEqual(cold.store.offlineBotShares.map(row => [row.id, row.status, row.failure?.kind]),
       removed ? [] : [[id, 'failed', 'cancel_failed']]);
-    if (recovery === 'file only') {
-      assert.deepEqual(JSON.parse(fs.readFileSync(marker, 'utf8')), [id]);
+    if (recovery === 'file only' || recovery === 'rename still fails') {
+      const stopFile = recovery === 'file only' ? marker : marker + '.tmp';
+      assert.deepEqual(JSON.parse(fs.readFileSync(stopFile, 'utf8')), [id]);
       // A newer page can explicitly resume the share. The old page cannot stop it again.
       const latest = offlineApp(restored);
       await latest.shareReader.pending;
       await latest.retryOfflineBotShare(id);
       assert.equal(await cold.store.cancelOfflineBotShare(id), false);
       assert.equal(fs.existsSync(marker), false);
+      assert.equal(fs.existsSync(marker + '.tmp'), false);
       assert.deepEqual(restart().readOfflineShares().map(row => [row.id, row.status]), [[id, 'waiting_host']]);
     }
+  });
+}
+
+test('a stop held only in memory protects the next page until the queue can save it', async t => {
+  const { restart, deps, storage, prefs, filesDir } = inbox(t);
+  const disk = restart();
+  const first = offlinePhone(disk);
+  const { item, path, submit } = fileShare(disk, deps);
+  await submit(first.store);
+  first.store.finishBotShare(item.payload.id);
+  const [{ id }] = first.store.offlineBotShares;
+  const original = new Map(prefs);
+  const { flush } = storage;
+  const { openSync } = deps.fileIo;
+  storage.flush = async () => { throw new Error('full'); };
+  deps.fileIo.openSync = () => { throw new Error('read-only'); };
+  assert.equal(await first.store.cancelOfflineBotShare(id), false);
+  const next = offlinePhone(disk);
+  await next.store.shareReader.pending;
+  next.store.hosts[0].signal = 'connected';
+  await next.store.flushOfflineBotShares('h1');
+  assert.deepEqual([...first.calls, ...next.calls], []);
+  assert.deepEqual(prefs, original);
+  assert.deepEqual(fs.readdirSync(filesDir).filter(name => name.startsWith('shared-cancellations')), []);
+  const reason = () => shareFailureReason(next.store.offlineBotShares[0], 'Writer', 'en');
+  assert.equal(reason(), personalAgentCopy('en').shareCancelFailed);
+  storage.flush = flush;
+  deps.fileIo.openSync = openSync;
+  next.store.hosts[0].signal = 'offline';
+  await next.store.handOverToBot(next.store.bots[0], 'Second', '', [], [], [], 'share-two');
+  assert.equal(reason(), personalAgentCopy('en').shareCancelStopped);
+  assert.equal(restart().readOfflineShares()[0].failure.kind, 'cancel_failed');
+  assert.equal(fs.readFileSync(path, 'utf8'), 'copy');
+});
+
+for (const failure of ['none', 'rename', 'pre-send and rename']) {
+  test('cold reconnect after a share stop: ' + failure, async (t) => {
+    const { restart, deps, storage, prefs } = inbox(t);
+    const disk = restart();
+    const first = offlinePhone(disk);
+    const { item, path, submit } = fileShare(disk, deps);
+    assert.ok(await submit(first.store));
+    first.store.finishBotShare(item.payload.id);
+    const [{ id }] = first.store.offlineBotShares;
+    const payload = kit.normalizeIncomingShareRecords('share-two', 2, [{ content: 'Next' }]);
+    assert.ok(disk.savePendingShare({ ...item, payload, note: 'Revised' }));
+    const before = new Map(prefs);
+    const { flush } = storage;
+    const cancelled = failure !== 'none';
+    if (cancelled) {
+      storage.flush = async () => { throw new Error('full'); };
+      deps.fileIo.renameSync = () => { throw new Error('full'); };
+      if (failure === 'pre-send and rename') {
+        first.store.hosts[0].signal = 'connected';
+        await first.store.flushOfflineBotShares('h1');
+        assert.equal(first.store.offlineBotShares[0].failure.kind, 'not_saved');
+      }
+      assert.equal(await first.store.cancelOfflineBotShare(id), false);
+      first.store.hosts[0].signal = 'connected';
+      await first.store.flushOfflineBotShares('h1');
+    }
+    assert.deepEqual(first.calls, []);
+    assert.deepEqual(prefs, before);
+    storage.flush = flush;
+    deps.fileIo.renameSync = fs.renameSync;
+    const restored = restart();
+    const cold = offlinePhone(restored);
+    cold.store.hosts[0].signal = 'connected';
+    await cold.store.flushOfflineBotShares('h1');
+    if (cancelled) {
+      assert.deepEqual(cold.calls.map(call => call.method), []);
+      assert.equal(cold.store.offlineBotShares[0].failure.kind, 'cancel_failed');
+      assert.equal(shareFailureReason(cold.store.offlineBotShares[0], 'Writer', 'en'),
+        personalAgentCopy('en').shareCancelStopped);
+      assert.equal(fs.readFileSync(path, 'utf8'), 'copy');
+      await cold.store.retryOfflineBotShare(id);
+    }
+    await cold.store.flushOfflineBotShares('h1');
+    assert.deepEqual(cold.calls.map(call => call.method), ['attachments.add', 'bots.sendMain']);
+    assert.equal(fs.existsSync(path), false);
+    const again = restart();
+    assert.deepEqual(again.readOfflineShares(), []);
+    assert.deepEqual(again.pendingShares().map(share => share.note), ['Revised']);
+  });
+}
+
+for (const partial of [false, true]) {
+  test('a second stop preserves the first staged stop, short write: ' + partial, async t => {
+    const { restart, deps, storage, filesDir } = inbox(t);
+    const disk = restart();
+    const first = offlinePhone(disk);
+    const { item, path, submit } = fileShare(disk, deps);
+    await submit(first.store);
+    first.store.finishBotShare(item.payload.id);
+    await first.store.handOverToBot(first.store.bots[0], 'Second', '', [], [], [], 'share-two');
+    await first.store.handOverToBot(first.store.bots[0], 'Third', '', [], [], [], 'share-three');
+    const [one, two] = first.store.offlineBotShares;
+    const { flush } = storage;
+    const { writeSync } = deps.fileIo;
+    storage.flush = async () => { throw new Error('full'); };
+    deps.fileIo.renameSync = () => { throw new Error('full'); };
+    assert.equal(await first.store.cancelOfflineBotShare(one.id), false);
+    if (partial) deps.fileIo.writeSync = (fd, bytes) => writeSync(fd, bytes.slice(0, 1));
+    assert.equal(await first.store.cancelOfflineBotShare(two.id), false);
+    assert.deepEqual(first.calls, []);
+    assert.equal(first.store.offlineBotShares[1].failure.stopSaved === true, !partial);
+    assert.deepEqual(JSON.parse(fs.readFileSync(join(filesDir, 'shared-cancellations.json.tmp'), 'utf8')), [one.id]);
+    deps.fileIo.writeSync = writeSync;
+    if (partial) {
+      // A short write left the second stop in memory. Repeat Remove while only the file works.
+      assert.equal(await first.store.cancelOfflineBotShare(two.id), false);
+      assert.equal(first.store.offlineBotShares[1].failure.stopSaved, true);
+    }
+    storage.flush = flush;
+    deps.fileIo.renameSync = fs.renameSync;
+    const restored = restart();
+    const cold = offlinePhone(restored);
+    assert.deepEqual(cold.store.offlineBotShares.map(row => row.failure?.kind),
+      ['cancel_failed', 'cancel_failed', undefined]);
+    assert.equal(fs.readFileSync(path, 'utf8'), 'copy');
+    cold.store.hosts[0].signal = 'connected';
+    await cold.store.flushOfflineBotShares('h1');
+    assert.deepEqual(cold.calls.map(call => call.method), ['bots.sendMain']);
+    assert.deepEqual(restart().readOfflineShares().map(row => row.id), [one.id, two.id]);
+    assert.equal(fs.readFileSync(path, 'utf8'), 'copy');
   });
 }
 
@@ -585,6 +717,9 @@ test('an unreadable cancellation record keeps the queue and files untouched unti
   const read = deps.fileIo.readTextSync;
   deps.fileIo.readTextSync = path => path.endsWith('shared-cancellations.json') ? '{' : read(path);
   const next = restart();
+  assert.equal(next.readOfflineShares(), undefined);
+  await assert.rejects(next.writeOfflineShares([]));
+  deps.fileIo.readTextSync = path => path.endsWith('shared-cancellations.json.tmp') ? '[' : read(path);
   assert.equal(next.readOfflineShares(), undefined);
   await assert.rejects(next.writeOfflineShares([]));
   assert.deepEqual(prefs, before);

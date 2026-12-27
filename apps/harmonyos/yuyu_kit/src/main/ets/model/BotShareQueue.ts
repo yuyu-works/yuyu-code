@@ -21,6 +21,8 @@ export type ShareFailureKind = 'uncertain' | 'attachment_uncertain' | 'refused' 
 
 export interface ShareFailure {
   kind: ShareFailureKind;
+  /** A failed removal can still have a durable stop. Only used for display. */
+  stopSaved?: boolean;
   /** The computer's answer, when it gave one, and the message it names for that. */
   code?: string;
   reason?: string;
@@ -78,6 +80,7 @@ export function shareAccountOf(state: AccountViewState): ShareAccount {
 export interface BotShareWriter {
   current: boolean;
   writeTail?: Promise<void>;
+  stopSaved?: (id: string) => boolean;
 }
 
 export interface BotShareQueueIo {
@@ -398,7 +401,18 @@ export class BotShareQueue {
 
   private set(items: QueuedBotShare[]): void {
     this.items = items;
-    this.io.changed(items);
+    this.publish();
+  }
+
+  private publish(stopsOnly: boolean = false): void {
+    const saved = this.io.writer?.().stopSaved;
+    if (!saved || !this.items.some(item => item.failure?.kind === 'cancel_failed')) {
+      if (!stopsOnly) this.io.changed(this.items);
+      return;
+    }
+    // Keep the objects guarded by cancelling intact, and never persist a UI hint as evidence.
+    this.io.changed(this.items.map(item => item.failure?.kind === 'cancel_failed' && saved(item.id)
+      ? withStatus(item, 'failed', { kind: 'cancel_failed', stopSaved: true }) : item));
   }
 
   /** Exclude later additions and removals confirmed by an earlier write. */
@@ -421,6 +435,8 @@ export class BotShareQueue {
           await this.io.save(this.items.filter(item => ids.has(item.id)));
         }
         throw error as Error;
+      } finally {
+        this.publish(true);
       }
       if (removing && this.find(removing.id) === removing) {
         this.remove([removing]);

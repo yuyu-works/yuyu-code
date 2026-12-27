@@ -44,7 +44,9 @@ let snapshot: ShareSnapshot | undefined;
 let writingClaims: Set<string> | undefined;
 const unverified = new Set<string>();
 const botClaims: Map<string, QueuedBotShare> = new Map();
-const unsavedCancellations = new Set<string>();
+// Stops missing from preferences can be in the file or only in memory.
+const pendingStops = new Set<string>();
+const savedStops = new Set<string>();
 let arrivalSequence: number = 0;
 let persistTail: Promise<void> = Promise.resolve();
 let queueWrites: number = 0;
@@ -141,54 +143,91 @@ function readInbox(): PendingSystemShare[] | undefined {
 }
 
 function writeInbox(next: PendingSystemShare[]): boolean {
-  if (inbox === undefined || !writeShareFile(inboxPath, next)) return false;
+  const temp = inboxPath + '.tmp';
+  if (inbox === undefined || !writeShareFile(temp, next)) return false;
+  try {
+    fileIo.renameSync(temp, inboxPath);
+  } catch {
+    try { fileIo.unlinkSync(temp); } catch { /* No temporary copy. */ }
+    return false;
+  }
   inbox = next;
   return true;
 }
 
 function writeShareFile(path: string, next: PendingSystemShare[] | string[]): boolean {
-  const temp = path + '.tmp';
+  let opened = false;
   try {
     const bytes = utf8Encode(JSON.stringify(next));
-    const file = fileIo.openSync(temp, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.READ_WRITE);
+    const file = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.READ_WRITE);
+    opened = true;
     try {
       if (fileIo.writeSync(file.fd, bytes.buffer) !== bytes.byteLength) throw new Error('Incomplete write');
       fileIo.fsyncSync(file.fd);
     } finally {
       fileIo.closeSync(file);
     }
-    fileIo.renameSync(temp, path);
     return true;
   } catch {
-    try { fileIo.unlinkSync(temp); } catch { /* No temporary copy. */ }
+    if (opened) {
+      try { fileIo.unlinkSync(path); } catch { /* Incomplete copy. */ }
+    }
     return false;
   }
 }
 
 // Preferences can fail while the inbox directory is still writable. Only keep the
 // stopped IDs here, never a second queue or a tentative copy of its receipts.
-function readCancellations(): boolean {
+function readStoppedIds(path: string): string[] | undefined {
   try {
-    const ids = JSON.parse(fileIo.readTextSync(cancellationsPath)) as string[];
-    if (!Array.isArray(ids) || !ids.every((id: string): boolean => typeof id === 'string')) return false;
-    for (const id of ids) unsavedCancellations.add(id);
-    return true;
+    const ids = JSON.parse(fileIo.readTextSync(path)) as string[];
+    return Array.isArray(ids) && ids.every((id: string): boolean => typeof id === 'string') ? ids : undefined;
   } catch (error) {
-    return (error as BusinessError).code === 13900002;
+    return (error as BusinessError).code === 13900002 ? [] : undefined;
   }
+}
+
+interface CancellationFiles {
+  saved: string[];
+  staged: string[];
+}
+
+function readCancellations(): CancellationFiles | undefined {
+  const saved = readStoppedIds(cancellationsPath);
+  const staged = readStoppedIds(cancellationsPath + '.tmp');
+  if (!saved || !staged) return undefined;
+  for (const id of saved.concat(staged)) {
+    pendingStops.add(id);
+    savedStops.add(id);
+  }
+  return { saved, staged };
 }
 
 function rememberCancellations(items: ReadonlyArray<QueuedBotShare>): void {
   let stopped = false;
   for (const item of items) {
     if (item.failure?.kind !== 'cancel_failed') continue;
-    unsavedCancellations.add(item.id);
+    pendingStops.add(item.id);
     stopped = true;
   }
   // An old page can still cancel after a failed startup read. Never overwrite unread IDs.
-  if (stopped && (snapshot !== undefined || readCancellations())) {
-    writeShareFile(cancellationsPath, Array.from(unsavedCancellations));
+  if (!stopped) return;
+  const files = readCancellations();
+  if (!files) return;
+  const ids = Array.from(pendingStops);
+  const temp = cancellationsPath + '.tmp';
+  // Unlike the inbox, a complete stop list is safe to honor even if its rename failed.
+  // Until the queue commits, stops only accumulate. Never truncate the only copy of one.
+  const stagedComplete = ids.every(id => files.staged.includes(id));
+  const safeToReplaceTemp = files.staged.every(id => files.saved.includes(id));
+  if (stagedComplete || safeToReplaceTemp) {
+    if (!stagedComplete && !writeShareFile(temp, ids)) return;
+    try { fileIo.renameSync(temp, cancellationsPath); } catch { /* Read both copies on restart. */ }
+  } else {
+    if (!files.saved.every(id => files.staged.includes(id))) return;
+    if (!writeShareFile(cancellationsPath, ids)) return;
   }
+  for (const id of ids) savedStops.add(id);
 }
 
 export function savePendingShare(share: PendingSystemShare): boolean {
@@ -242,7 +281,8 @@ export function initializeOfflineShares(context: common.Context): void {
     const dir = context.preferencesDir;
     if (dir !== prefsDir) {
       expectSnapshot = false;
-      unsavedCancellations.clear();
+      pendingStops.clear();
+      savedStops.clear();
     }
     prefsDir = dir;
     if (invalidateCache) {
@@ -489,7 +529,7 @@ export function beginOfflineShareLoad(): OfflineShareReader {
   // A cancellation can still be queued behind a flush, or be saving its failure.
   // A page replaced before it finished loading passes the same wait to its successor.
   const pending = queueReader?.writeTail ?? queueReader?.pending ?? (queueWrites ? persistTail : undefined);
-  queueReader = { current: true, pending };
+  queueReader = { current: true, pending, stopSaved: (id: string): boolean => savedStops.has(id) };
   return queueReader;
 }
 
@@ -500,7 +540,8 @@ export function readOfflineShares(): QueuedBotShare[] | undefined {
   const saved = snapshot === undefined ? restoreShareQueue() : parseStoredBotShares(snapshot.queue);
   // If both writes failed, the last committed snapshot still says to send on reconnect.
   for (const item of saved ?? []) {
-    if (unsavedCancellations.has(item.id) && (item.status === 'waiting_host' || item.failure?.kind === 'not_saved')) {
+    if (item.failure?.kind === 'cancel_failed') savedStops.add(item.id);
+    if (pendingStops.has(item.id) && (item.status === 'waiting_host' || item.failure?.kind === 'not_saved')) {
       item.status = 'failed';
       item.failure = { kind: 'cancel_failed' };
     }
@@ -519,9 +560,14 @@ export function writeOfflineShares(items: ReadonlyArray<QueuedBotShare>): Promis
   const next = persistTail.then(async (): Promise<void> => {
     try {
       await persistSnapshot(encoded, readOfflineShareClaims(), items);
-      if (unsavedCancellations.size) {
-        unsavedCancellations.clear();
+      savedStops.clear();
+      for (const item of items) {
+        if (item.failure?.kind === 'cancel_failed') savedStops.add(item.id);
+      }
+      if (pendingStops.size) {
+        pendingStops.clear();
         try { fileIo.unlinkSync(cancellationsPath); } catch { /* The fallback may never have reached disk. */ }
+        try { fileIo.unlinkSync(cancellationsPath + '.tmp'); } catch { /* No pending rename. */ }
       }
     } catch (error) {
       rememberCancellations(items);
