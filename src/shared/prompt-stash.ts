@@ -134,6 +134,8 @@ export interface StashedPrompt {
   createdAt: number
   /** Owner of a Bot draft, including after its empty composer goes away. */
   botAccountId?: string | null
+  /** Saved before asking the host to restore a personal chat that can replace an empty main. */
+  botRestore?: { chatId: string; sessionId: string }
   /** Composer draft scope key (`sessionId`, `new:*`, `bot:*`); `null` for legacy unscoped items. */
   scopeKey?: string | null
   text: string
@@ -526,6 +528,11 @@ function parseEntry(value: unknown): StashedPrompt | null {
     createdAt: value.createdAt,
     ...(typeof value.botAccountId === 'string' || value.botAccountId === null
       ? { botAccountId: value.botAccountId }
+      : {}),
+    ...(isRecord(value.botRestore) &&
+    typeof value.botRestore.chatId === 'string' &&
+    typeof value.botRestore.sessionId === 'string'
+      ? { botRestore: { chatId: value.botRestore.chatId, sessionId: value.botRestore.sessionId } }
       : {}),
     scopeKey,
     text,

@@ -47,7 +47,11 @@ import {
 import { useBrowserStore } from '@renderer/stores/browser'
 import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 import { useHostsStore } from '@renderer/stores/hosts'
-import { stashedAttachmentIdsByHost, stashedPrompts } from '@renderer/stores/prompt-stash'
+import {
+  followStashedAttachments,
+  retainStashedAttachmentIds,
+  stashedAttachmentIdsByHost,
+} from '@renderer/stores/prompt-stash'
 import { base64Bytes } from '../media/carried'
 import { pictureFile, type MessagePictureRef } from '../media/picture-source'
 import {
@@ -1373,9 +1377,7 @@ export function releaseUnusedSavedAttachments(saved: readonly SavedAttachment[])
   for (const draft of draftIds()) {
     for (const item of readDraftAttachments(draft)) activeIds.add(item.attachment.id)
   }
-  for (const entry of stashedPrompts()) {
-    for (const item of entry.attachments) activeIds.add(item.attachment.id)
-  }
+  retainStashedAttachmentIds(activeIds)
   const seen = new Set<string>()
   for (const { attachment, hostId } of saved) {
     if (seen.has(attachment.id) || activeIds.has(attachment.id)) continue
@@ -1400,6 +1402,7 @@ let keeping = false
 export async function restoreDraftAttachments(): Promise<void> {
   if (keeping) return
   keeping = true
+  followStashedAttachments((hostId, ids) => void checkHeld(hostId, ids))
   const written = new Map<string, string>()
   // The ids of each host's records, null being this computer's.
   const byHost = new Map<string | null, string[]>()
