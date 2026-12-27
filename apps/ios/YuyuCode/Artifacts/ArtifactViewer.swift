@@ -961,7 +961,9 @@ struct ArtifactViewer: View {
             webStopped(version: shown.version, reload: reload, page: page)
           }, onScroll: scrolled,
           pins: sheet == .comments ? Comments.pins(model.threads ?? []) : [],
-          mark: { [handler = model.handler, path = model.pagePath] in handler.marks[path] }
+          mark: { [handler = model.handler, path = model.pagePath] in handler.marks[path] },
+          // The bars that stay. The rest under the title come and go, and the page would jump.
+          bars: UIEdgeInsets(top: model.inTrash ? topRoom : 0, left: 0, bottom: bottomRoom, right: 0)
         )
         .id("\(shown.version)/\(model.reloads)")
         // The page scrolls under the glass bar; the web view keeps its top clear of it.

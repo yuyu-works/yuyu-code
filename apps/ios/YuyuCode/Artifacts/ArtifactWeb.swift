@@ -590,6 +590,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
       // The last viewport a page declares wins, so this one after its own decides the width.
       page = Artifacts.withHeadEnd(page, "<meta name=\"viewport\" content=\"width=\(desktopWidth)\">")
     }
+    page = Artifacts.withoutViewportFit(page)
     return .html(
       served.page.map { Artifacts.withStyle(page, css: Artifacts.pageStyle(group: $0.group, index: $0.index)) } ?? page)
   }
