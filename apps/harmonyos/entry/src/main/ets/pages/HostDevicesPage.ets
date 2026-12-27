@@ -132,8 +132,8 @@ export struct HostDevicesPage {
   private async chooseSession(session: SessionSummary): Promise<void> {
     const id = this.choice;
     const host = this.watched;
-    if (!id || !host || this.busy || session.hostId !== host ||
-      !this.sessions().some((s: SessionSummary): boolean => s.id === session.id)) return;
+    const available = (): boolean => this.sessions().some((s: SessionSummary): boolean => s.id === session.id);
+    if (!id || !host || this.busy || session.hostId !== host || !available()) return;
     const raw = session.id.slice(host.length + 1);
     if (!raw) return;
     const epoch = this.epoch;
@@ -147,7 +147,6 @@ export struct HostDevicesPage {
       const list = await this.store.listMobileDevicesFull(host);
       if (!current()) return;
       if (revision === this.revision) this.devices = list;
-      const available = (): boolean => this.sessions().some((s: SessionSummary): boolean => s.id === session.id);
       const device = this.devices.find((d: MobileDeviceInfo): boolean => d.id === id);
       const canOpen = (): boolean => current() && available() && this.devices.some((d: MobileDeviceInfo): boolean =>
         d.id === id && !d.sessionId && d.state !== 'unavailable');
@@ -162,7 +161,7 @@ export struct HostDevicesPage {
         this.onOpen(session.id, opened.id);
       } else this.store.showToast(devicePreviewText(this.language).refreshOwner);
     } catch (err) {
-      if (current()) this.store.showToast((err as Error).message);
+      if (current() && available()) this.store.showToast((err as Error).message);
     } finally {
       if (epoch === this.epoch) {
         this.choice = '';

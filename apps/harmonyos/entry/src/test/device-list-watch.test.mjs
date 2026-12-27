@@ -405,6 +405,24 @@ test('locking while the computer opens a device invalidates both the write and n
   assert.deepEqual(actions(), []);
 });
 
+test('archiving the chosen session cancels a queued open without reporting offline', async t => {
+  const { page, store, actions, toasts } = await deviceList(t, [free]);
+  const pending = Promise.withResolvers();
+  let allowed;
+  store.deviceOpen = (_host, _id, _session, current) => { allowed = current; return pending.promise; };
+  page.selectDevice(free);
+  const opening = page.chooseSession(mine);
+  await settle();
+  assert.equal(allowed(), true);
+  store.sessions = [other, { ...mine, archivedAt: 100 }];
+  assert.equal(allowed(), false);
+  pending.reject(new Error('offline'));
+  await opening;
+  assert.deepEqual(actions(), []);
+  assert.deepEqual(toasts, []);
+  assert.equal(page.busy, false);
+});
+
 test('switching tabs retires a queued open and its late reply on the same host and session', async t => {
   const second = { ...used, id: 'second' };
   const { page, store, toasts } = await deviceList(t, [free, { ...used, id: 'first' }, second], [mine], 'SurfacesPage');
@@ -436,7 +454,7 @@ function preview() {
   };
   const { DeviceViewerPage } = load('pages/DeviceViewerPage.ets', {
     ...kit, ...load('theme/SessionStrings.ets'), emptySecuritySnapshot: lock.snapshot,
-    DeviceVideoController: class {},
+    DeviceVideoController: class {}, parseMobileDeviceWireEvent,
   });
   const device = { ...used, operator: { sessionId: 's', user: false } };
   const page = Object.assign(new DeviceViewerPage.struct(), {
@@ -500,6 +518,54 @@ test('a stale device stop cannot affect the next device or clear its busy flag',
   writes[1].reply.resolve({});
   await second;
   assert.equal(page.controlBusy, false);
+});
+
+test('a queued stop stays cancelled when the same operator returns to the same device', async () => {
+  const { page, writes, toasts } = preview();
+  const change = device => page.handleHostEvent({ type: 'devices.changed', raw: { devices: [device] } });
+  const first = page.handleStopTurn();
+  change(page.initialDevice);
+  assert.equal(writes[0].allowed(), true);
+  change(used);
+  change(page.initialDevice);
+  assert.equal(writes[0].allowed(), false);
+  assert.equal(page.controlBusy, false);
+  const second = page.handleStopTurn();
+  assert.equal(writes[1].allowed(), true);
+  writes[0].reply.reject(new Error('offline'));
+  await first;
+  assert.deepEqual(toasts, []);
+  assert.equal(page.controlBusy, true);
+  writes[1].reply.resolve({});
+  await second;
+  assert.equal(page.controlBusy, false);
+});
+
+test('a new turn retires a queued stop even without a device update', async () => {
+  const { page, store, writes, toasts } = preview();
+  store.sessions = [other, { ...mine, startedAt: 100 }];
+  const stop = page.handleStopTurn();
+  store.sessions = [other, { ...mine, startedAt: 200 }];
+  assert.equal(writes[0].allowed(), false);
+  page.syncVisibility();
+  assert.equal(page.controlBusy, false);
+  writes[0].reply.reject(new Error('offline'));
+  await stop;
+  assert.deepEqual(toasts, []);
+});
+
+test('a takeover cannot cross a change of control reported by the parent page', async () => {
+  const { page, writes, toasts } = preview();
+  const first = page.handleTakeOver();
+  const original = page.initialDevice;
+  page.initialDevice = { ...used, operator: { sessionId: 's', user: true } };
+  page.onDevicePropChanged();
+  page.initialDevice = original;
+  page.onDevicePropChanged();
+  assert.equal(writes[0].allowed(), false);
+  writes[0].reply.reject(new Error('offline'));
+  await first;
+  assert.deepEqual(toasts, []);
 });
 
 test('a reconnect retires the old operator until a watch or snapshot fallback is ready', async () => {
