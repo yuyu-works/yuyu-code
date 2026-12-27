@@ -36,6 +36,7 @@ export async function answerSettingsCall(
     (call.kind !== 'read' &&
       call.kind !== 'change' &&
       call.kind !== 'mcpConnect' &&
+      call.kind !== 'mcpRollback' &&
       call.kind !== 'addAgent' &&
       call.kind !== 'confirmPluginKeys')
   ) {
@@ -56,7 +57,20 @@ export async function answerSettingsCall(
     owner.settings.claimMcpInstall(serverId, installId)
     return { result: { file: owner.settings.get(), desktop: owner.desktop, facts: {} } }
   }
-  if (call.kind === 'confirmPluginKeys') {
+  if (call.kind === 'mcpRollback') {
+    const { serverId, installId } = call
+    if (typeof serverId !== 'string' || !isMarketInstallId(installId)) {
+      return { error: 'Invalid MCP install rollback.' }
+    }
+    const patch = { marketplace: { mcpEdit: { remove: [serverId], installId } } }
+    try {
+      await owner.beforeChange?.(patch, { plugins: false })
+      owner.settings.update(patch, { fromAgentHost: true })
+    } catch (error) {
+      return { error: (error as Error).message }
+    }
+    owner.changed?.(patch)
+  } else if (call.kind === 'confirmPluginKeys') {
     const { serverId, now } = call
     const confirm = owner.settings.confirmMcpKeys?.bind(owner.settings)
     if (
@@ -95,11 +109,7 @@ export async function answerSettingsCall(
     const plugins = call.plugins === true
     try {
       await owner.beforeChange?.(call.patch, { plugins })
-      owner.settings.update(call.patch, {
-        plugins,
-        copies: call.copies === true,
-        fromAgentHost: true,
-      })
+      owner.settings.update(call.patch, { plugins, copies: call.copies === true })
     } catch (error) {
       return { error: (error as Error).message }
     }

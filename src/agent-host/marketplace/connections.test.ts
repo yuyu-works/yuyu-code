@@ -70,7 +70,7 @@ it('orders install edits per server and continues after a failed rollback', asyn
     changed: () => {},
     fetch: (async () => Response.json({})) as typeof fetch,
     installCall: async (call) => {
-      if (call.kind === 'change') return rollback.promise
+      if (call.kind === 'mcpRollback') return rollback.promise
       claims.push(call.serverId)
     },
   })

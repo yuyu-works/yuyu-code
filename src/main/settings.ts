@@ -643,7 +643,18 @@ export class SettingsStore {
 
   // Only the first install can be rolled back. A later sign-in (including one from an
   // older client) permanently retires that right, even if it subsequently disconnects.
-  private readonly mcpInstalls = new Map<string, { id: string; started: boolean }>()
+  private readonly mcpInstalls = new Map<
+    string,
+    { id: string; started: boolean; original: MarketServer }
+  >()
+
+  private checkMcpInstall(serverId: string): string | undefined {
+    const install = this.mcpInstalls.get(serverId)
+    if (!install) return
+    const current = this.current.marketplace.mcp.find((item) => item.id === serverId)
+    if (isDeepStrictEqual(current, install.original)) return install.id
+    this.mcpInstalls.delete(serverId)
+  }
 
   claimMcpInstall(serverId: string, installId?: string): void {
     const install = this.mcpInstalls.get(serverId)
@@ -702,7 +713,7 @@ export class SettingsStore {
     if (
       edit?.installId &&
       removed !== undefined &&
-      (!options.fromAgentHost || this.mcpInstalls.get(removed)?.id !== edit.installId)
+      (!options.fromAgentHost || this.checkMcpInstall(removed) !== edit.installId)
     ) {
       return this.current
     }
@@ -734,11 +745,19 @@ export class SettingsStore {
     // Choosing the default is a choice too, though nothing changes by it.
     const chosen = [...this.unset].filter((key) => valueAt(checked, key) !== undefined)
     for (const key of chosen) this.unset.delete(key)
-    const next = this.replace(withDirectPort(merged, randomDirectPort))
     const added = edit?.put?.[0]
     if (added && edit?.installId && !before.marketplace.mcp.some((item) => item.id === added.id)) {
-      this.mcpInstalls.set(added.id, { id: edit.installId, started: false })
+      // Capture the normalized server before listeners can edit it during publication.
+      const installed = merged.marketplace.mcp.find((item) => item.id === added.id)
+      if (installed) {
+        this.mcpInstalls.set(added.id, {
+          id: edit.installId,
+          started: false,
+          original: structuredClone(installed),
+        })
+      }
     }
+    const next = this.replace(withDirectPort(merged, randomDirectPort))
     if (next === before && (edited || chosen.length > 0)) this.save()
     return next
   }
@@ -901,13 +920,6 @@ export class SettingsStore {
   private replace(next: SettingsFile): SettingsFile {
     const changed = changedSections(this.current, next)
     if (changed.size === 0) return this.current
-    if (changed.has('marketplace')) {
-      for (const id of this.mcpInstalls.keys()) {
-        const before = this.current.marketplace.mcp.find((item) => item.id === id)
-        const after = next.marketplace.mcp.find((item) => item.id === id)
-        if (!isDeepStrictEqual(before, after)) this.mcpInstalls.delete(id)
-      }
-    }
     for (const key of this.unset) {
       if (!isDeepStrictEqual(valueAt(this.current, key), valueAt(next, key))) this.unset.delete(key)
     }
@@ -929,6 +941,10 @@ export class SettingsStore {
   }
 
   private tell(settings: SettingsFile, changed: Set<SettingsSection>): void {
+    // Some writers publish directly. Retire ownership before a later edit can restore the value.
+    if (changed.has('marketplace')) {
+      for (const id of this.mcpInstalls.keys()) this.checkMcpInstall(id)
+    }
     for (const listener of this.listeners) {
       try {
         listener(settings, changed)

@@ -6,8 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AgentPicture } from '@shared/agent-icon'
 import { closeBehavior, closeBehaviorPatch } from '@shared/close-behavior'
 import type { HostToMain } from '@shared/host-control'
-import { resolveLocale, type Locale } from '@shared/locale'
 import { flowAnswer, PACE_WINDOW, PacedPort } from '@shared/paced-port'
+import { resolveLocale, type Locale } from '@shared/locale'
 import {
   assertRemoteSettingsPatchAllowed,
   hostSettingsPart,
@@ -1990,6 +1990,46 @@ describe('edits to the servers and skills Kettu keeps', () => {
     expect(names(servers())).toEqual(replacement ? ['notes'] : [])
     await settings.flush()
   })
+
+  it.each(['changed', 'restored', 'unrelated'])(
+    'rechecks the original server on MCP install rollback (%s)',
+    async (edit) => {
+      const store = await SettingsStore.load(dir)
+      const item = server('notes')
+      const installId = '00000000-0000-4000-8000-000000000001'
+      const projects = { mode: 'only' as const, paths: [resolve('/work/notes')] }
+      if (edit === 'restored') {
+        // Another window can edit and restore the server as soon as the install is published.
+        const stop = store.onChange(() => {
+          stop()
+          store.update({ marketplace: { mcpEdit: { put: [{ ...item, projects }] } } })
+          store.update({ marketplace: { mcpEdit: { put: [item] } } })
+        })
+      }
+      store.update({ marketplace: { mcpEdit: { put: [item], installId } } })
+      store.claimMcpInstall(item.id, installId)
+      if (edit === 'unrelated') {
+        store.update({ marketplace: { mcpEdit: { put: [server('other')] } } })
+      }
+      const answer = await answerSettingsCall(
+        { kind: 'mcpRollback', serverId: item.id, installId },
+        {
+          settings: store,
+          desktop: true,
+          facts: () => ({}),
+          beforeChange: () => {
+            // A scope writer can update the current file during preflight without calling replace.
+            if (edit === 'changed') store.get().marketplace.mcp[0]!.projects = projects
+          },
+        },
+      )
+      expect(answer).not.toHaveProperty('error')
+      await store.flush()
+      const kept = store.get().marketplace.mcp
+      expect(names(kept)).toEqual([edit === 'unrelated' ? 'other' : 'notes'])
+      expect(kept[0]?.projects).toEqual(edit === 'changed' ? projects : undefined)
+    },
+  )
 
   it('only accepts an install ID on a single server edit and never rolls back a reinstall', async () => {
     const store = await SettingsStore.load(dir)

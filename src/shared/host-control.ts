@@ -515,6 +515,7 @@ export interface SettingsSnapshot {
 export type SettingsCall =
   | { kind: 'read' }
   | { kind: 'mcpConnect'; serverId: string; installId?: string }
+  | { kind: 'mcpRollback'; serverId: string; installId: string }
   | { kind: 'confirmPluginKeys'; serverId: string; now: string[] }
   // `plugins` and `copies` are for the plugin and skill services' own patches.
   | { kind: 'change'; patch: SettingsPatch; plugins?: true; copies?: true }

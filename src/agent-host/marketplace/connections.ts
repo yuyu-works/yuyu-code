@@ -43,7 +43,7 @@ const RENEW_RETRY_MS = 30_000
 /** How a server reaches its agents: directly, through the proxy with a token, or not at all. */
 export type Access = 'open' | 'proxy' | null
 
-type InstallCall = Extract<SettingsCall, { kind: 'mcpConnect' | 'change' }>
+type InstallCall = Extract<SettingsCall, { kind: 'mcpConnect' | 'mcpRollback' }>
 
 export interface ConnectionsDeps {
   log: LogFn
@@ -210,10 +210,7 @@ export class MarketConnectionsService {
   }
 
   async rollbackInstall(serverId: string, installId: string): Promise<void> {
-    await this.editInstall(serverId, {
-      kind: 'change',
-      patch: { marketplace: { mcpEdit: { remove: [serverId], installId } } },
-    })
+    await this.editInstall(serverId, { kind: 'mcpRollback', serverId, installId })
   }
 
   /** Starts signing in to a server of the settings; a sign-in already on its way for it ends. */
