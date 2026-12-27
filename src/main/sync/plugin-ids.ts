@@ -97,11 +97,39 @@ function rereadSecret(state: { cursor: number }, entry: PluginEntry): void {
   state.cursor = Math.min(state.cursor, entry.revision - 1)
 }
 
-/** Only the exact version the receiver saved can identify untouched fields after a restart. */
-export function recoverSecretValues(entry: PluginEntry, remote: CollectionItemRecord): void {
-  if (isSecretRetry(entry) && entry.record.checksum === remote.checksum) {
-    entry.record.value ??= remote.value
+/** A held group can differ from its last synced record even without a pending upload. */
+export function hasDeferredSecretEdit(entry: PluginEntry, local: unknown): boolean {
+  const { record } = entry
+  if (
+    record.domain !== 'secrets' ||
+    !record.itemId.startsWith('plugin-secret:') ||
+    record.deleted ||
+    entry.pendingApply ||
+    entry.pendingUpload ||
+    local === undefined ||
+    computeSyncChecksum(local) === record.checksum
+  ) {
+    return false
   }
+  // Installing, hiding or restoring a plugin can change just its source tag.
+  const baseline =
+    record.value === null
+      ? (entry.pluginValuesChecksum ?? record.checksum)
+      : computeSyncChecksum(withoutLaterFields(record.value))
+  return computeSyncChecksum(withoutLaterFields(local)) !== baseline
+}
+
+/** A reread of the exact baseline must neither overwrite a held edit nor conflict with it. */
+export function keepSecretOnReread(
+  entry: PluginEntry,
+  remote: CollectionItemRecord,
+  local: unknown,
+): boolean {
+  if (local === undefined || entry.record.checksum !== remote.checksum) return false
+  if (isSecretRetry(entry)) entry.record.value ??= remote.value
+  if (!hasDeferredSecretEdit(entry, local)) return false
+  delete entry.reread
+  return true
 }
 
 export function isSecretRetry({ reread, record }: PluginEntry): boolean {

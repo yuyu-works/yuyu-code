@@ -3953,8 +3953,10 @@ export class ConfigSyncManager {
     }
 
     const localValue = exportedItem(local.exported, domain, itemId)
-    const localChecksum = localValue === undefined ? null : computeSyncChecksum(localValue)
-    if (existing && localValue !== undefined) pluginIds.recoverSecretValues(existing, remoteRecord)
+    if (existing && pluginIds.keepSecretOnReread(existing, remoteRecord, localValue)) {
+      Object.assign(existing, remoteMeta)
+      return 'merged'
+    }
     const arrived = arrivedBase(existing, remoteRecord)
     if (existing && arrived) existing.record.baseChecksum = arrived
     // A key that is not in use here gives way to one that is.
@@ -4029,7 +4031,7 @@ export class ConfigSyncManager {
     const contentChanged =
       existing?.gated === true ||
       existing?.pendingApply !== undefined ||
-      localChecksum !== merged.record.checksum
+      checksumOf(localValue) !== merged.record.checksum
     if (contentChanged) {
       const decision = await this.evaluateRemote(domain, itemId, value, decrypted.deviceId)
       if (decision && !decision.allowed) {
@@ -4079,10 +4081,8 @@ export class ConfigSyncManager {
     return 'merged'
   }
 
-  /**
-   * This computer's side of a merge. Content that never synced counts as changed, so it meets the
-   * cloud's copy as a conflict; the singletons every computer starts with yield to the cloud.
-   */
+  // Compare a deferred edit like unsynced content. A source tag alone would otherwise
+  // match the old base and queue the whole group for upload. Defaults still yield.
   private localSideOf(
     round: SyncRound,
     domain: CollectionDomain,
@@ -4090,7 +4090,7 @@ export class ConfigSyncManager {
     existing: PersistedItemState | undefined,
     localValue: unknown,
   ): CollectionItemRecord | null {
-    if (existing) {
+    if (existing && !pluginIds.hasDeferredSecretEdit(existing, localValue)) {
       if (localValue === undefined && pluginIds.isSecretRetry(existing)) return null
       // A deletion the cloud already has no longer competes with an item created again, and a
       // project that changed its key gave nothing up.
