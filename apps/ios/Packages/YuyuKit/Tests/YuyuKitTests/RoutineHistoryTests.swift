@@ -110,7 +110,7 @@ import YuyuKit
       return RunPage(runs: [first], older: 5)
     } publish: { page in
       read = page.runs
-      shown = RoutineHistory.pageForDisplay(page, keeping: shown)
+      shown = RoutineHistory.pageForDisplay(page, keeping: shown, newestReadID: first.id)
     }
     #expect(complete == nil)
     #expect(cursors == [nil, 5])
@@ -130,7 +130,7 @@ import YuyuKit
       events[waiting.id] = waiting
       return RunPage(runs: [last], older: nil)
     } publish: { page in
-      shown.append(RoutineHistory.pageForDisplay(page, keeping: nil, events: events))
+      shown.append(RoutineHistory.pageForDisplay(page, keeping: nil, newestReadID: nil, events: events))
     }
     #expect(complete)
     #expect(shown.first?.runs == first)
@@ -142,7 +142,7 @@ import YuyuKit
     let waiting = run("120", .waiting, 120)
     let earlier = run("70", .succeeded, 70)
     let page = RunPage(runs: [running, earlier], older: 70)
-    let shown = RoutineHistory.pageForDisplay(page, keeping: nil, events: [waiting.id: waiting])
+    let shown = RoutineHistory.pageForDisplay(page, keeping: nil, newestReadID: nil, events: [waiting.id: waiting])
     #expect(shown == RunPage(runs: [waiting, earlier], older: 70))
   }
 
@@ -153,7 +153,7 @@ import YuyuKit
     let older = run("20", .failed, 20)
     let page = RunPage(runs: [latest], older: 120)
     let shown = RoutineHistory.pageForDisplay(
-      page, keeping: nil, events: [newer.id: newer, active.id: active, older.id: older])
+      page, keeping: nil, newestReadID: nil, events: [newer.id: newer, active.id: active, older.id: older])
     #expect(shown == RunPage(runs: [newer, active, latest], older: 120))
   }
 
@@ -164,7 +164,7 @@ import YuyuKit
     let complete = try await RoutineHistory.readUnseen(.init(failed: 1, ended: 2)) { _ in
       RunPage(runs: [first], older: nil)
     } publish: { page in
-      shown = RoutineHistory.pageForDisplay(page, keeping: nil, events: [newer.id: newer]).runs
+      shown = RoutineHistory.pageForDisplay(page, keeping: nil, newestReadID: nil, events: [newer.id: newer]).runs
     }
     #expect(shown == [newer, first])
     #expect(!complete)
@@ -175,14 +175,16 @@ import YuyuKit
     let first = run("first", .succeeded, 6)
     let second = run("second", .succeeded, 5)
     let cached = RunPage(runs: [second, earlier], older: 4)
-    let partial = RoutineHistory.pageForDisplay(RunPage(runs: [first, second], older: 5), keeping: cached)
+    let partial = RoutineHistory.pageForDisplay(
+      RunPage(runs: [first, second], older: 5), keeping: cached, newestReadID: second.id)
     #expect(partial == RunPage(runs: [first, second, earlier], older: 4))
     let next = RunPage(runs: [first, second, earlier, run("last", .succeeded, 3)], older: 3)
-    #expect(RoutineHistory.pageForDisplay(next, keeping: partial) == next)
+    #expect(RoutineHistory.pageForDisplay(next, keeping: partial, newestReadID: first.id) == next)
     let end = RunPage(runs: [first, second], older: nil)
-    #expect(RoutineHistory.pageForDisplay(end, keeping: next) == end)
+    #expect(RoutineHistory.pageForDisplay(end, keeping: next, newestReadID: first.id) == end)
     let allLoaded = RunPage(runs: [second, earlier], older: nil)
-    let refreshed = RoutineHistory.pageForDisplay(RunPage(runs: [first, second], older: 5), keeping: allLoaded)
+    let refreshed = RoutineHistory.pageForDisplay(
+      RunPage(runs: [first, second], older: 5), keeping: allLoaded, newestReadID: second.id)
     #expect(refreshed == RunPage(runs: [first, second, earlier], older: nil))
   }
 
@@ -191,9 +193,30 @@ import YuyuKit
     let fresh = RunPage(runs: (31...80).reversed().map { run(String($0), .succeeded, Double($0)) }, older: 31)
     var cached = RunPage(
       runs: (1...20).reversed().map { run(String($0), .succeeded, Double($0)) }, older: allLoaded ? nil : 1)
-    #expect(RoutineHistory.pageForDisplay(fresh, keeping: cached) == fresh)
+    #expect(RoutineHistory.pageForDisplay(fresh, keeping: cached, newestReadID: "20") == fresh)
     cached.runs.insert(run("80", .running, 80), at: 0)
-    #expect(RoutineHistory.pageForDisplay(fresh, keeping: cached) == fresh)
+    #expect(RoutineHistory.pageForDisplay(fresh, keeping: cached, newestReadID: "20") == fresh)
+  }
+
+  @Test(arguments: [true, false])
+  func eventAtThePageBoundaryCannotBridgeAGap(allLoaded: Bool) {
+    let fresh = RunPage(runs: (31...80).reversed().map { run(String($0), .succeeded, Double($0)) }, older: 31)
+    let paged = (1...20).reversed().map { run(String($0), .succeeded, Double($0)) }
+    let cached = RunPage(runs: [run("31", .succeeded, 31)] + paged, older: allLoaded ? nil : 1)
+    let shown = RoutineHistory.pageForDisplay(fresh, keeping: cached, newestReadID: "20")
+    #expect(shown == fresh)
+    #expect(shown.older == 31)
+    #expect(RoutineHistory.pageForDisplay(fresh, keeping: cached, newestReadID: nil) == fresh)
+    #expect(RoutineHistory.pageForDisplay(fresh, keeping: cached, newestReadID: "missing") == fresh)
+  }
+
+  @Test(arguments: [true, false])
+  func pageReachingPastEventsKeepsThePagedTail(allLoaded: Bool) {
+    let all = (1...60).reversed().map { run(String($0), .succeeded, Double($0)) }
+    let cached = RunPage(runs: all, older: allLoaded ? nil : 1)
+    let fresh = RunPage(runs: Array(all.prefix(50)), older: 11)
+    let shown = RoutineHistory.pageForDisplay(fresh, keeping: cached, newestReadID: "50")
+    #expect(shown == cached)
   }
 
   @Test(arguments: [true, false])
@@ -210,7 +233,7 @@ import YuyuKit
     let complete = try await RoutineHistory.readUnseen(.init(failed: 1, ended: 4)) { cursor in
       cursor == nil ? first : next
     } publish: { page in
-      shown.append(RoutineHistory.pageForDisplay(page, keeping: cached))
+      shown.append(RoutineHistory.pageForDisplay(page, keeping: cached, newestReadID: boundary.id))
     }
     #expect(complete)
     let joined = RunPage(runs: first.runs + next.runs + [tail], older: cached.older)

@@ -364,6 +364,8 @@ final class RoutinesStore {
   var actionError: String?
   /// Each routine's latest runs as read, newest first, by host and routine.
   private(set) var runs: [String: RunPage] = [:]
+  /// First run fetched by paging, excluding any events prepended by record().
+  @ObservationIgnored private var newestReadID: [String: String] = [:]
 
   /// Concurrent reads can start at different times. Only record() feeds their
   /// event buffers, so paging backwards never looks like a new run.
@@ -394,13 +396,15 @@ final class RoutinesStore {
     let key = "\(host.id)/\(routineId)"
     // A later page can reach the previous history even when the first one did not.
     let cached = runs[key]
+    let cachedNewest = newestReadID[key]
     let read = RunRead(key)
     runReads.append(read)
     defer { runReads.removeAll { $0 === read } }
     return try await RoutineHistory.readUnseen(unseen) { cursor in
       try await host.client.runs(routineId, before: cursor)
     } publish: { page in
-      runs[key] = RoutineHistory.pageForDisplay(page, keeping: cached, events: read.events)
+      newestReadID[key] = page.runs.first?.id
+      runs[key] = RoutineHistory.pageForDisplay(page, keeping: cached, newestReadID: cachedNewest, events: read.events)
       remember(page.runs)
     }
   }
