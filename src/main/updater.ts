@@ -117,7 +117,6 @@ import {
   offReason,
   readOnlyVolume,
   releaseHighlights,
-  type StartedBy,
   type UpdateMode,
   type UpdaterEvent,
   updatedFrom,
@@ -398,6 +397,8 @@ export class DownloadProgressTracker {
   }
 }
 
+type DownloadIntent = 'auto' | 'downloadOnly' | 'install'
+
 type DownloadAttemptResult =
   { ok: true } | { ok: false; error: unknown; stalled: boolean; downloaded: boolean }
 
@@ -521,7 +522,7 @@ export class Updater {
   private checking: Promise<void> | null = null
   private started = false
   private errorEvents = 0
-  private startedBy: StartedBy = 'auto'
+  private downloadIntent: DownloadIntent = 'auto'
   /** Set once electron-updater has loaded. */
   private Token: typeof CancellationToken | null = null
   /** CancellationError constructor matching electron-updater's builder-util-runtime instance. */
@@ -760,6 +761,12 @@ export class Updater {
     if (run) await run
   }
 
+  /** Stage a local update without requesting a restart or installing on a normal quit. */
+  async downloadOnly(): Promise<void> {
+    const { run } = this.beginDownload(LOCAL_UPDATE_INITIATOR, 'downloadOnly')
+    if (run) await run
+  }
+
   /**
    * Remote Update entry point: synchronously validates, records the accepted request and starts
    * downloading or moving without racing on async status waiters, returning the updated status.
@@ -768,19 +775,6 @@ export class Updater {
     if (this.deps.publicUpdatesAllowed?.() === false) return this.status
     if (this.confirmation) {
       this.checkConfirmationExpiry()
-    }
-    if (this.status.state.kind === 'downloading' && this.downloadActive) {
-      // Adopt an already-running automatic background download so completion opens confirmation
-      // for this remote initiator instead of leaving it unowned / falling back to `local`.
-      if (this.startedBy === 'auto') {
-        this.startedBy = 'user'
-        this.manual = true
-        this.activeRequestId = randomUUID()
-        this.activeInitiator = initiator
-        this.outcome = null
-        this.publish()
-      }
-      return this.status
     }
     if (this.acceptedPhase || this.confirmation || this.hostConfirmation || this.restartingPhase) {
       return this.status
@@ -978,7 +972,10 @@ export class Updater {
     this.confirmationRefreshQueued = false
   }
 
-  private beginDownload(initiator: UpdateInitiator): { run: Promise<void> | null } {
+  private beginDownload(
+    initiator: UpdateInitiator,
+    intent: 'downloadOnly' | 'install' = 'install',
+  ): { run: Promise<void> | null } {
     if (this.deps.publicUpdatesAllowed?.() === false) {
       throw new Error('Updates are disabled by instance policy')
     }
@@ -990,6 +987,29 @@ export class Updater {
       )
     }
     const { state } = this.status
+    if (intent === 'downloadOnly' && (this.readOnly || this.mode !== 'install')) {
+      throw new Error(t('updater.nothingToDownload'))
+    }
+    if (
+      state.kind === 'downloading' &&
+      this.downloadActive &&
+      (intent === 'downloadOnly' || initiator.kind === 'remote')
+    ) {
+      // Only an unowned background download can be adopted. Keep its progress and token.
+      if (this.downloadIntent === 'auto' && !this.cancellation?.cancelled) {
+        this.downloadIntent = intent
+        this.manual = true
+        this.activeRequestId = randomUUID()
+        this.activeInitiator = initiator
+        this.outcome = null
+        if (intent === 'downloadOnly') {
+          this.stopWaiting(false)
+          if (this.loadedUpdater) this.loadedUpdater.autoInstallOnAppQuit = false
+        }
+        this.publish({ ...this.status, state: { ...state, manual: true } })
+      }
+      return { run: this.activeDownloadPromise }
+    }
     const version =
       state.kind === 'available'
         ? state.version
@@ -997,6 +1017,7 @@ export class Updater {
           ? this.lastAvailable
           : null
     if (!version) throw new Error(t('updater.nothingToDownload'))
+    if (intent === 'downloadOnly') this.stopWaiting(false)
     this.endSkip(version)
     const requestId = randomUUID()
     this.activeRequestId = requestId
@@ -1023,7 +1044,7 @@ export class Updater {
       return { run: null }
     }
     this.manual = true
-    return { run: this.startDownload(version, 'user') }
+    return { run: this.startDownload(version, intent) }
   }
 
   /**
@@ -2748,7 +2769,7 @@ export class Updater {
     this.restartingPhase = false
     this.outcome = null
     this.manual = false
-    this.startedBy = 'auto'
+    this.downloadIntent = 'auto'
     this.lastAvailable = null
     this.lastFiles = []
     this.run = null
@@ -2882,9 +2903,8 @@ export class Updater {
   }
 
   /**
-   * electron-updater adds its quit handler when a download finishes, and only while
-   * autoInstallOnAppQuit is on, so it stays on during downloads and follows the choice once ready;
-   * outside downloading/ready states it stays off so a discarded package can never install on quit.
+   * electron-updater checks this flag synchronously at completion, before the ready-state
+   * microtask runs. Download-only must prevent both the quit handler and the Mac handoff.
    */
   private applyInstallOnQuit(updater: AppUpdater, settings: SettingsFile): void {
     const { state } = this.status
@@ -2893,10 +2913,14 @@ export class Updater {
       this.mode === 'install' &&
       !this.readOnly &&
       !this.shuttingDown &&
+      this.downloadIntent !== 'downloadOnly' &&
       (kind === 'downloading' ||
         (kind === 'ready' &&
           !this.isSkipped(state.version) &&
-          installOnQuit({ choice: settings.updates.automatic, startedBy: this.startedBy })))
+          installOnQuit({
+            choice: settings.updates.automatic,
+            startedBy: this.downloadIntent === 'auto' ? 'auto' : 'user',
+          })))
   }
 
   /**
@@ -3038,7 +3062,7 @@ export class Updater {
           this.lastAvailable = info.version
           this.lastFiles = info.files
           // An automatic download, which the check starts as it ends, is the updater's own.
-          this.startedBy = 'auto'
+          this.downloadIntent = 'auto'
           this.dispatch({ type: 'available', version: info.version })
           this.applyInstallOnQuit(autoUpdater, this.deps.settings())
         })
@@ -3090,6 +3114,8 @@ export class Updater {
           }
           if (this.downloadActive) {
             if (
+              this.status.state.kind !== 'downloading' ||
+              this.status.state.version !== info.version ||
               this.cancellation?.cancelled ||
               this.activeAttemptCancelled ||
               this.activeAttemptId === null
@@ -3126,7 +3152,7 @@ export class Updater {
           // electron-updater adds its quit handler right after this event, so the choice applies
           // once it has.
           queueMicrotask(() => this.applyInstallOnQuit(autoUpdater, this.deps.settings()))
-          if (this.startedBy === 'user') {
+          if (this.downloadActive && this.downloadIntent === 'install') {
             const initiator = this.activeInitiator
             const requestId = this.activeRequestId ?? undefined
             this.acceptedPhase = true
@@ -3300,7 +3326,7 @@ export class Updater {
     return checkPromise
   }
 
-  private async startDownload(version: string, startedBy: StartedBy): Promise<void> {
+  private async startDownload(version: string, intent: DownloadIntent): Promise<void> {
     if (this.downloadActive) return
     this.downloadActive = true
     this.ignoreLateDownloadEvents = false
@@ -3323,15 +3349,15 @@ export class Updater {
     // Always allocate a cancellation token when available so both manual and automatic downloads
     // can be cancelled cleanly without leaving an uncancelable downloading state behind.
     let token = this.Token ? new this.Token() : null
-    this.startedBy = startedBy
-    if (startedBy === 'auto') {
+    this.downloadIntent = intent
+    if (intent === 'auto') {
       this.activeRequestId = null
       this.activeInitiator = null
     }
     this.cancellation = token
     if (replaces)
       log.info(`Downloading ${version} to replace ${replaces}, which waits for a restart`)
-    this.dispatch({ type: 'download-started', version, manual: startedBy === 'user', replaces })
+    this.dispatch({ type: 'download-started', version, manual: intent !== 'auto', replaces })
     let completedSuccessfully = false
     let run: Promise<void> | null = null
     run = (async (): Promise<void> => {
@@ -3366,7 +3392,7 @@ export class Updater {
           this.activeDownloadGeneration = null
           this.activeAttemptId = null
           this.activeAttemptCancelled = false
-          if (!completedSuccessfully && this.abandonedDownloads.size > 0) {
+          if (!completedSuccessfully && (token?.cancelled || this.abandonedDownloads.size > 0)) {
             this.ignoreLateDownloadEvents = true
           }
         }
@@ -3585,6 +3611,8 @@ export class Updater {
     }
 
     const onDownloaded = (): void => {
+      // Only a receipt accepted by the status listener can disarm this attempt's watchdog.
+      if (this.status.state.kind !== 'ready') return
       if (settled || this.activeAttemptId !== attemptId || this.activeAttemptCancelled) return
       downloaded = true
       clearTimers()
