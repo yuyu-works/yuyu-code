@@ -92,8 +92,9 @@ import {
   removeStepAttachment,
   type StepAttachmentDraft,
 } from './step-attachments'
+import { CancelTaskDialog } from './cancel-task-dialog'
 import { DeleteTasksDialog } from './delete-task-dialog'
-import { CancelTaskDialog, TaskMenuItems, TaskTitleField } from './task-menu'
+import { TaskMenuItems, TaskTitleField } from './task-menu'
 import { updateTask } from './actions'
 import { useSaveWorkflow } from './save-workflow'
 import { LostSource, Notice, SourceNotice } from './source-notice'

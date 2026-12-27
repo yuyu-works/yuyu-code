@@ -81,7 +81,7 @@ import {
   removeStepAttachment,
   type StepAttachmentDraft,
 } from './step-attachments'
-import { CancelTaskDialog } from './task-menu'
+import { CancelTaskDialog } from './cancel-task-dialog'
 import { DocumentChip } from './timeline'
 
 /** What an answer from the card around is noted under. */

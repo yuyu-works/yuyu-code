@@ -39,7 +39,6 @@ import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SHEET_INSIDE_RADIUS } from '@renderer/features/shell/sheet'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { usePane } from '@renderer/features/split/pane-context'
-import { RecordNotice } from '@renderer/features/tasks/record-notice'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { BotWorkRetryActions } from './bot-work-retry-actions'
 import { ProjectConfigSkippedBanner } from './project-config-banner'
@@ -119,6 +118,12 @@ import { useWaitingPause } from './use-waiting-pause'
 import { firstWaiting, pressWaitingCard } from './waiting-card'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { WorktreeGoneComposer, WorktreeState } from './worktree/worktree-state'
+
+const RecordNotice = lazySoon(() =>
+  import('@renderer/features/tasks/record-notice').then((module) => ({
+    default: module.RecordNotice,
+  })),
+)
 
 // Remember idle preloads too, so a warm session skips the skeleton on its first render.
 let threadSettled = false
@@ -698,7 +703,11 @@ function SessionBody({
                     className="ks-session-stage__body relative flex min-h-0 flex-1 flex-col"
                     data-thread-body={sessionId}
                   >
-                    {!embedded && <RecordNotice sessionId={sessionId} />}
+                    {!embedded && (
+                      <PartBoundary>
+                        <RecordNotice sessionId={sessionId} />
+                      </PartBoundary>
+                    )}
                     {summary.task && <StepSentBack summary={summary} />}
                     {!archived && !away && !sessionIsArchived && !archivedProject && (
                       <ProjectConfigSkippedBanner

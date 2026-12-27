@@ -30017,7 +30017,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const tasksMod = await import('./tasks')
       const { usePanoramaLiveJobs } = await import('@renderer/features/overview/use-overview')
       const { PanoramaView } = await import('@renderer/features/overview/panorama-view')
-      const { CancelTaskDialog } = await import('@renderer/features/tasks/task-menu')
+      const { CancelTaskDialog } = await import('@renderer/features/tasks/cancel-task-dialog')
       const alertDialogMod = await import('@renderer/components/ui/alert-dialog')
 
       const makeWorkflowTaskView = (

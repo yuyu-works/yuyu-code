@@ -64,7 +64,7 @@ import { SidebarFold } from './sidebar-fold'
 import { ThemedRowMenu } from './themed-row-menu'
 import { statusFields } from './themed-rows'
 import { archiveTask } from '@renderer/features/tasks/actions'
-import { CancelTaskDialog, TaskMenuItems, TaskTitleField } from '@renderer/features/tasks/task-menu'
+import { TaskMenuItems, TaskTitleField } from '@renderer/features/tasks/task-menu'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { useTaskSessions, useTaskView } from '@renderer/features/tasks/use-task'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -104,6 +104,11 @@ import { useHoverOutputsPrefetch } from './use-hover-prefetch'
 import { useRenaming } from './use-renaming'
 import { RowHostName } from './row-host-name'
 
+const CancelTaskDialog = lazySoon(() =>
+  import('@renderer/features/tasks/cancel-task-dialog').then((module) => ({
+    default: module.CancelTaskDialog,
+  })),
+)
 const DeleteTasksDialog = lazySoon(() =>
   import('@renderer/features/tasks/delete-task-dialog').then((module) => ({
     default: module.DeleteTasksDialog,
@@ -709,8 +714,8 @@ export const TaskRow = memo(function TaskRow({
           </ul>
         </SidebarFold>
       )}
-      <CancelTaskDialog task={task} open={cancelling} onOpenChange={setCancelling} />
       <PartBoundary>
+        <CancelTaskDialog task={task} open={cancelling} onOpenChange={setCancelling} />
         <DeleteTasksDialog tasks={[task]} open={deleting} onOpenChange={setDeleting} />
       </PartBoundary>
     </motion.li>
