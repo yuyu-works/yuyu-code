@@ -1331,6 +1331,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private providerSwitchTokens: Map<string, number> = new Map();
   hostProjectsByHost: Record<string, LiveProject[]> = {};
   routines: Routine[] = [];
+  // Each active list read tracks the rows changed or removed since it started.
+  private routineReads: Map<string, Set<string>> = new Map();
   routinesLoadedByHost: Record<string, boolean> = {};
   routinesUnsupportedByHost: Record<string, boolean> = {};
   routinesErrorByHost: Record<string, string> = {};
@@ -3914,6 +3916,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private upsertRoutineLocal(routine: Routine): void {
+    this.routineReads.get(routine.hostId)?.add(routine.id);
     const idx = this.routines.findIndex((r: Routine): boolean => r.hostId === routine.hostId && r.id === routine.id);
     if (idx >= 0) {
       const next = this.routines.slice();
@@ -3925,6 +3928,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private removeRoutineLocal(hostId: string, routineId: string): void {
+    this.routineReads.get(hostId)?.add(routineId);
     this.routines = this.routines.filter((r: Routine): boolean => !(r.hostId === hostId && r.id === routineId));
     this.routineRunsByKey = recordDropKey(this.routineRunsByKey, `${hostId}/${routineId}`);
   }
@@ -3958,20 +3962,36 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.routinesFallbackErrorByHost.delete(hostId);
   }
 
+  private async readRoutineList(hostId: string, client: HostSessions, current?: () => boolean): Promise<Routine[] | undefined> {
+    const generation = this.hostConnectionGeneration(hostId);
+    const changed = new Set<string>();
+    this.routineReads.set(hostId, changed);
+    const valid = (): boolean => this.routineReads.get(hostId) === changed && this.clients.get(hostId) === client &&
+      this.hostConnectionGeneration(hostId) === generation && (!current || current());
+    try {
+      const res = await client.call(client.wire.listRoutines(), undefined, current);
+      if (!valid()) return undefined;
+      if (res.fullRoutines === undefined) throw new Error('Missing routines');
+      const fresh = res.fullRoutines.filter((row: Routine): boolean => !changed.has(row.id));
+      const newer = this.routines.filter((row: Routine): boolean => row.hostId === hostId && changed.has(row.id));
+      this.installRoutineList(hostId, fresh.concat(newer));
+      this.refreshPendingAsks();
+      // A row touched during this read needs its own fresh check before a write.
+      return fresh;
+    } catch (error) {
+      if (!valid()) return undefined;
+      throw error as Error;
+    } finally {
+      if (this.routineReads.get(hostId) === changed) this.routineReads.delete(hostId);
+    }
+  }
+
   async refreshRoutines(hostId: string): Promise<void> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) return;
-    const generation = this.hostConnectionGeneration(hostId);
-    const current = (): boolean => this.clients.get(hostId) === client && this.hostConnectionGeneration(hostId) === generation;
     try {
-      const res = await client.call(client.wire.listRoutines());
-      if (!current()) return;
-      if (res.fullRoutines !== undefined) {
-        this.installRoutineList(hostId, res.fullRoutines);
-        this.refreshPendingAsks();
-      }
+      await this.readRoutineList(hostId, client);
     } catch (error) {
-      if (!current()) return;
       if (this.isMethodUnavailable(error)) {
         this.routinesUnsupportedByHost = recordSet(this.routinesUnsupportedByHost, hostId, true);
         this.routinesLoadedByHost = recordDropKey(this.routinesLoadedByHost, hostId);
@@ -3998,13 +4018,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   async fetchFreshRoutine(hostId: string, routineId: string, current?: () => boolean): Promise<Routine | undefined> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const res = await client.call(client.wire.listRoutines(), undefined, current);
-    if (current && !current()) return undefined;
-    if (this.clients.get(hostId) !== client) throw new Error('Host connection changed');
-    if (res.fullRoutines === undefined) throw new Error('Missing routines');
-    this.installRoutineList(hostId, res.fullRoutines);
-    this.refreshPendingAsks();
-    return res.fullRoutines.find((r: Routine): boolean => r.id === routineId);
+    const fresh = await this.readRoutineList(hostId, client, current);
+    return fresh?.find((r: Routine): boolean => r.id === routineId);
   }
 
   async createRoutine(hostId: string, draft: RoutineDraft, current?: () => boolean): Promise<Routine> {
@@ -11656,7 +11671,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (update.taskChanged !== undefined) this.upsertTask(update.taskChanged);
     if (update.taskRemovedId !== undefined) this.removeTaskLocal(hostId, update.taskRemovedId);
     if (update.taskChanged !== undefined || update.taskRemovedId !== undefined) this.scheduleNotificationSync();
-    if (update.fullRoutines !== undefined) {
+    // Only the owner of a list request can reconcile its reply with intervening events.
+    if (update.fullRoutines !== undefined && update.ack?.method !== 'routines.list') {
       this.installRoutineList(hostId, update.fullRoutines);
       listsDirty = true;
     }

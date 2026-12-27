@@ -304,12 +304,15 @@ export function shouldShowRoutineFullAccess(
 }
 
 export function matchesRoutineGrantTarget(target: Routine, current: Routine | undefined): boolean {
-  if (current === undefined) return false;
+  return current !== undefined && current.updatedAt === target.updatedAt && current.prompt === target.prompt &&
+    matchesRoutineGrantContext(target, current);
+}
+
+// A prompt save can change the prompt and revision before the question is shown.
+export function matchesRoutineGrantContext(target: Routine, current: Routine): boolean {
   return current.id === target.id &&
     current.hostId === target.hostId &&
     current.botId === target.botId &&
-    current.updatedAt === target.updatedAt &&
-    current.prompt === target.prompt &&
     current.projectPath === target.projectPath &&
     current.agentId === target.agentId &&
     current.scope.level === target.scope.level &&
@@ -369,7 +372,9 @@ export async function executeRoutineFullAccessGrant(
   } catch {
     return 'aborted';
   }
-  if (!deps.isReady() || fresh === undefined) return 'aborted';
+  if (!deps.isReady()) return 'aborted';
+  if (!matchesRoutineGrantTarget(target, deps.currentRoutine())) return 'target_changed';
+  if (fresh === undefined) return 'aborted';
   if (!supportsRoutineFullAccess(fresh, deps.features()) || fresh.botFullAccess === true) {
     return 'aborted';
   }
