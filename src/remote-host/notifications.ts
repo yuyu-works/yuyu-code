@@ -477,6 +477,8 @@ export class DeviceNotifications {
   private readonly notifier: Notifier
   private readonly sender: PushSender
   private readonly webSender: WebPushSender
+  // A subscription can be removed and restored with the same address before either write flushes.
+  private readonly registrations = new Map<string, symbol>()
   private readonly publicKey: string
   /**
    * Per browser, the tags of its notifications withdrawn since one of the same subject was sent,
@@ -543,7 +545,9 @@ export class DeviceNotifications {
       devices: () =>
         devices.list().flatMap((device): NotifierDevice[] => {
           const push = devices.push(device.id)
-          return push ? [{ id: device.id, account: device.account, push }] : []
+          if (!push) return []
+          const { id, account } = device
+          return [{ id, account, push, registration: this.registrations.get(id) }]
         }),
       showing: options.showing,
       // A browser's page in view shows what the host tells it; Web Push is for a page in the
@@ -624,6 +628,14 @@ export class DeviceNotifications {
       ...(web ? { web } : {}),
       choices: { ...DEFAULT_CHOICES, ...before?.choices, ...update.choices },
     }
+    const previous = before?.target?.apns
+    if (
+      target?.apns.token !== previous?.token ||
+      target?.apns.environment !== previous?.environment ||
+      web !== before?.web
+    ) {
+      this.registrations.set(deviceId, Symbol())
+    }
     if (!(await devices.setPush(deviceId, next))) return null
     this.notifier.deviceChanged()
     return this.state(deviceId)
@@ -698,6 +710,7 @@ export class DeviceNotifications {
   /** A device was removed, and its notifications with it. */
   forget(deviceId: string): void {
     this.notifier.forget(deviceId)
+    this.registrations.delete(deviceId)
     this.withdrawn.delete(deviceId)
   }
 

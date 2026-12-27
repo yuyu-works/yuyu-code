@@ -504,6 +504,51 @@ it('recomputes expiry recipients after sign-out and rejects a late result for th
   await expect.poll(() => calls).toEqual([APNS_TOKEN, NEW_UPDATE_TOKEN, APNS_TOKEN])
 })
 
+it('retries an expiry only on the new APNs target after resubscription', async () => {
+  const calls: string[] = []
+  const retry = Promise.withResolvers<Response>()
+  const { notifications, paired } = await setup(async (_input, init) => {
+    const request = parsePushRequest(init!.body as string)!
+    calls.push(request.token)
+    return calls.length === 1 ? retry.promise : Response.json({})
+  })
+  const subscribe = (token: string) =>
+    notifications.update(paired.id, {
+      target: { apns: { token, environment: 'production' } },
+      choices: { onlyAway: false },
+    })
+  await subscribe(APNS_TOKEN)
+  const item = { group: expiryKey('profile'), key: expiryKey('stop'), agentId: 'codex' as const }
+  notifications.attention(parseAttention(expiryMessage([item], 'en'))!)
+  await expect.poll(() => calls).toEqual([APNS_TOKEN])
+  await notifications.update(paired.id, { target: null })
+  await subscribe(NEW_UPDATE_TOKEN)
+  retry.resolve(new Response(null, { status: 503 }))
+  await expect.poll(() => calls.length).toBeGreaterThan(1)
+  expect(calls).toEqual([APNS_TOKEN, NEW_UPDATE_TOKEN])
+})
+
+it('ignores a stale APNs rejection after the same token is registered again', async () => {
+  const first = Promise.withResolvers<Response>()
+  const sent: AbortSignal[] = []
+  const { notifications, paired } = await setup(async (_input, init) => {
+    sent.push(init!.signal!)
+    return sent.length === 1 ? first.promise : Response.json({})
+  })
+  const target = { apns: { token: APNS_TOKEN, environment: 'production' as const } }
+  await notifications.update(paired.id, { target, choices: { onlyAway: false } })
+  const item = { group: expiryKey('profile'), key: expiryKey('stop'), agentId: 'codex' as const }
+  notifications.attention(parseAttention(expiryMessage([item], 'en'))!)
+  await expect.poll(() => sent.length).toBe(1)
+  const remove = notifications.update(paired.id, { target: null })
+  await notifications.update(paired.id, { target })
+  await remove
+  first.resolve(new Response(null, { status: 410 }))
+  expect(sent[0]!.aborted).toBe(true)
+  await expect.poll(() => sent.length).toBe(2)
+  expect(notifications.state(paired.id).target.apns).toBe(true)
+})
+
 it.each([true, false])(
   'seals only the expiry route and allowed copy (details %s)',
   async (details) => {

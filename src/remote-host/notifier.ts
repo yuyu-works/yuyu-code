@@ -27,6 +27,7 @@ import {
   type PushActions,
   type PushEvent,
   type PushPrimaryDeliverable,
+  type PushTarget,
 } from '@shared/remote/push'
 
 /** Multi-state semantic payload sent to mobile Live Activities and Lock Screen banners. */
@@ -172,6 +173,9 @@ export type PushJob = {
 interface ExpiryRecipient {
   host: string | null
   account: string | null
+  registration?: symbol
+  apns?: PushTarget['apns']
+  web?: DevicePush['web']
 }
 
 interface ExpiryDelivery {
@@ -184,6 +188,7 @@ interface ExpiryDelivery {
 export interface NotifierDevice {
   id: string
   account?: string | null
+  registration?: symbol
   push: DevicePush
 }
 
@@ -607,8 +612,9 @@ export class Notifier {
   isJobValid(job: PushJob): boolean {
     const device = this.options.devices().find((entry) => entry.id === job.deviceId)
     if (!device || !reachable(device.push)) return false
-    // Withdrawals and Live Activity ends are cleanup actions and are always allowed through.
-    if (job.type === 'background') return true
+    // A withdrawal must not follow an expiry alert to a different account.
+    if (job.type === 'background')
+      return !job.subject.startsWith('subscription:') || this.expiryRecipient(device) !== null
     if (job.type === 'activity' && job.action === 'end') return true
     const { choices } = device.push
     if (job.type === 'alert') {
@@ -851,7 +857,14 @@ export class Notifier {
     const host = this.options.account?.() ?? null
     const account = device.account ?? null
     if (otherAccount({ account }, host) || (account !== null && host === null)) return null
-    return { host, account }
+    const { target, web } = device.push
+    return {
+      host,
+      account,
+      registration: device.registration,
+      apns: target ? { ...target.apns } : undefined,
+      web,
+    }
   }
 
   /** A new snapshot invalidates delayed deliveries before any replacement is considered. */

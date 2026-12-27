@@ -504,13 +504,20 @@ export class PushSender {
     })
     const headers = await pushRequestHeaders(key, url, hostId, body, accessToken)
     if (entry.cancelled || this.stopped) return { retry: false }
-    if (
-      entry.job.type === 'alert' &&
-      entry.job.event.kind === 'subscription-expiry' &&
-      (this.options.shouldSend?.(entry.job, this.now() - entry.queuedAt) === false ||
-        device.push.choices.details !== this.options.device(deviceId)?.push.choices.details)
-    )
-      return { retry: false }
+    const expiry =
+      (entry.job.type === 'alert' && entry.job.event.kind === 'subscription-expiry') ||
+      (entry.job.type === 'background' && entry.job.subject.startsWith('subscription:'))
+    if (expiry) {
+      const current = this.options.device(deviceId)?.push
+      if (
+        !current?.target ||
+        current.target.apns.token !== entry.token.token ||
+        current.target.apns.environment !== entry.token.environment ||
+        current.choices.details !== device.push.choices.details ||
+        this.options.shouldSend?.(entry.job, this.now() - entry.queuedAt) === false
+      )
+        return { retry: false }
+    }
     const sentAt = this.now()
     entry.uncertainDelivery = true
     const response = await this.fetch(`${url}${PUSH_PATH}`, {
@@ -541,6 +548,12 @@ export class PushSender {
     entry.uncertainDelivery = false
     const refusal = await refusalOf(response)
     if (response.status === 410 || refusal === 'unregistered') {
+      if (
+        expiry &&
+        (entry.cancelled ||
+          this.options.shouldSend?.(entry.job, this.now() - entry.queuedAt) === false)
+      )
+        return { retry: false }
       this.options.log('info', `Apple no longer takes a push token of device ${deviceId}`)
       this.options.unregistered(deviceId, entry.token.kind, entry.token.token)
       return { retry: false }

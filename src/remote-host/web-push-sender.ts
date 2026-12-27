@@ -228,6 +228,8 @@ export class WebPushSender {
     }
     const reason = `status ${response.status}`
     if (response.status === 404 || response.status === 410) {
+      if (job.event.kind === 'subscription-expiry' && this.options.shouldSend?.(job) === false)
+        return { retry: false }
       this.options.log('info', `The push service no longer takes device ${deviceId}'s subscription`)
       this.options.gone(deviceId, web.endpoint)
       return { retry: false }

@@ -1333,6 +1333,33 @@ describe('subscription notifications', () => {
     notifier.stop()
   })
 
+  it('binds each expiry attempt and receipt to its current push destination', async () => {
+    vi.useFakeTimers()
+    const phone = makeDevice()
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => [phone],
+      showing: () => false,
+      mergeMs: 10,
+      send: (job) => jobs.push(job),
+    })
+    const item = { group: 'a'.repeat(32), key: 'b'.repeat(32), agentId: 'codex' as const }
+    notifier.attention(parseAttention(expiryMessage([item], 'en'))!)
+    await vi.advanceTimersByTimeAsync(10)
+    const old = jobs[0]!
+    phone.push.target = { apns: { token: TOKEN, environment: 'production' } }
+    expect(notifier.isJobValid(old)).toBe(false)
+    notifier.accepted(old)
+    notifier.deviceChanged()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(jobs).toHaveLength(2)
+    expect(jobs[1]).toMatchObject({ type: 'alert', subject: old.subject })
+    notifier.accepted(old)
+    notifier.notSent(old)
+    expect(notifier.isJobValid(jobs[1]!)).toBe(true)
+    notifier.stop()
+  })
+
   it('releases a rejected delivery for a later retry', async () => {
     vi.useFakeTimers()
     const phone = makeDevice()
