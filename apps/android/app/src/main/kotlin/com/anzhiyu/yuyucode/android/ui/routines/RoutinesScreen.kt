@@ -3663,7 +3663,7 @@ private fun ScheduleEditorCard(
 
 /** Time-of-day picker with hour/minute steppers and optional quick presets. */
 @Composable
-private fun TimeOfDayPicker(
+internal fun TimeOfDayPicker(
     hour: Int,
     minute: Int,
     isZh: Boolean,
@@ -4178,7 +4178,7 @@ private fun PickerRow(
 }
 
 @Composable
-private fun LabeledTextField(
+internal fun LabeledTextField(
     label: String,
     value: String,
     onValueChange: (String) -> Unit,
