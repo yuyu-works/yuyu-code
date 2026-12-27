@@ -491,7 +491,8 @@ struct RouteView: View {
       if let host = app.host(hostId) { NoProjectPage(host: host) }
     case .artifacts: ArtifactsView()
     case .workflowTasks: WorkflowTasksPage()
-    case .routines(let hostId): RoutinesView(hostId: hostId)
+    case .routines(let hostId):
+      if RoutineCards.isOn { RoutineCardList(hostId: hostId) } else { RoutinesView(hostId: hostId) }
     case .newRoutine(let hostId, let example): NewRoutinePage(hostId: hostId, example: example)
     case .routineRun(let ref):
       if let host = app.host(ref.hostId) { RoutineRunScreen(ref: ref, host: host) }
