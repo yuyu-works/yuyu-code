@@ -96,20 +96,31 @@ export struct RoutineCardSide {
   @Prop warning: boolean = false;
   @Prop leading: boolean = false;
 
+  @Builder
+  private SideContent() {
+    if (this.working) {
+      TurnDots({ color: this.palette.fox, dotGridSize: 16, reduceMotion: this.reduceMotion });
+    } else if (this.clock) {
+      Text(this.clock).fontSize(scaledFont(RoutineCardSize.clock, this.textSizeIndex))
+        .fontWeight(600).fontColor(this.palette.ink).fontFeature("'tnum' 1");
+    }
+    if (this.detail) {
+      Text(this.detail).fontSize(scaledFont(RoutineCardSize.detail, this.textSizeIndex))
+        .fontColor(this.working ? this.palette.fox : (this.warning ? this.palette.warning : this.palette.ink3))
+        .maxLines(this.leading && !this.working ? 2 : 1).textOverflow({ overflow: TextOverflow.Ellipsis });
+    }
+  }
+
   build() {
-    Column({ space: 3 }) {
-      if (this.working) {
-        TurnDots({ color: this.palette.fox, dotGridSize: 16, reduceMotion: this.reduceMotion });
-      } else if (this.clock) {
-        Text(this.clock).fontSize(scaledFont(RoutineCardSize.clock, this.textSizeIndex))
-          .fontWeight(600).fontColor(this.palette.ink).fontFeature("'tnum' 1");
+    if (this.leading && this.working) {
+      Row({ space: 6 }) {
+        this.SideContent();
       }
-      if (this.detail) {
-        Text(this.detail).fontSize(scaledFont(RoutineCardSize.detail, this.textSizeIndex))
-          .fontColor(this.working ? this.palette.fox : (this.warning ? this.palette.warning : this.palette.ink3))
-          .maxLines(this.leading ? 2 : 1).textOverflow({ overflow: TextOverflow.Ellipsis });
-      }
-    }.alignItems(this.leading ? HorizontalAlign.Start : HorizontalAlign.End);
+    } else {
+      Column({ space: 3 }) {
+        this.SideContent();
+      }.alignItems(this.leading ? HorizontalAlign.Start : HorizontalAlign.End);
+    }
   }
 }
 

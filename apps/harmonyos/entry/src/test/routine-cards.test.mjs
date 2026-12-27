@@ -737,3 +737,16 @@ test('the command uses a light tint of the attention color', async t => {
   const command = textNodes(page).find(node => node.text === 'git status');
   assert.equal(command.set.backgroundColor[0], scope.withAlpha(page.palette.attDot, 0.11));
 });
+
+test('a running task keeps its dots and duration together below the name', () => {
+  const side = open(scope.RoutineCardSide, { palette: LIGHT_PALETTE, working: true, leading: true, detail: '6 min' });
+  for (const size of [2, 5]) {
+    side.textSizeIndex = size;
+    assert.equal(all(side, 'Row').length, 1);
+    assert.equal(all(side, 'TurnDots').length, 1);
+    assert.equal(textNodes(side).find(node => node.text === '6 min').set.maxLines[0], 1);
+  }
+  side.leading = false;
+  assert.equal(all(side, 'Row').length, 0);
+  assert.equal(all(side, 'Column').length, 1);
+});
