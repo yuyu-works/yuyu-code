@@ -204,18 +204,20 @@ internal fun RoutineCardActions(
     }
 }
 
-// Only an exact command echo or a complete terminal output block may accompany a command.
-// A fence followed by a note (even another fenced note) must not hide that note.
-private fun ToolContent.isRoutineOutput(command: String): Boolean {
+// Approval precedes execution. Even a single fenced block may be an extra instruction.
+private fun ToolContent.isRoutineEcho(command: String): Boolean {
     if (this !is ToolContent.Markdown || permissionLines != null) return false
-    val text = markdown.trim()
-    val echo = text.removeSurrounding("`").removePrefix("$ ")
-    if (text.isEmpty() || text == command || echo == command) return true
+    val text = markdown.trim().replace("\r\n", "\n")
+    if (text == command || text == "$ $command") return true
     val fence = text.takeWhile { it == '`' }
-    if (fence.length < 3) return false
-    val block = if (text.startsWith("${fence}console\n")) "$fence\n" + text.substringAfter('\n') else text
-    val output = unwrapFencedOutput(block)
-    return output != block && output.lineSequence().none { it.trimStart().startsWith(fence) }
+    val echo = if (fence.length >= 3) {
+        val language = text.substringBefore('\n').removePrefix(fence)
+        if (language !in listOf("", "console", "shell", "sh", "bash", "zsh", "powershell")) return false
+        unwrapFencedOutput(fence + "\n" + text.substringAfter('\n'))
+    } else {
+        text.removeSurrounding("`")
+    }
+    return echo == command || echo == "$ $command"
 }
 
 private fun singleRoutineCommand(text: String): Boolean {
@@ -250,7 +252,7 @@ internal fun routineQuickPermission(requests: List<ThreadRequest>): ThreadReques
     if (target.isBlank() || shown.contentDigested || !shown.fitsOneLine || !saysRequestWhole(shown.headline)) return null
     val line = shown.line
     if (tool.toolKind == ToolEntry.Kind.EXECUTE) {
-        if (target.trim() != line || !singleRoutineCommand(line) || tool.content.any { !it.isRoutineOutput(line) }) return null
+        if (target.trim() != line || !singleRoutineCommand(line) || tool.content.any { !it.isRoutineEcho(line) }) return null
     } else if (target != line || SiteIconRegistry.extractFirstHttpUrl(line) != line || tool.content.isNotEmpty()) {
         return null
     }

@@ -50,7 +50,7 @@ class RoutineQuickPermissionTest {
         assertEquals(fetch.rawInput, quick(fetch)?.tool?.rawInput)
         for (input in listOf(
             "{}", " [] ", """{"cmd":"build"}""", "[1,2]", "echo A & echo B", "server &",
-            "one&&two", "one\ntwo", "echo \u202Ehidden", " ", "a".repeat(61),
+            "echo 'A&B'", "one&&two", "one\ntwo", "echo \u202Ehidden", " ", "a".repeat(61),
         )) {
             assertNull(quick(command.copy(rawInput = input)), input)
         }
@@ -62,20 +62,31 @@ class RoutineQuickPermissionTest {
 
     @Test
     fun terminalEchoMustRepeatExactlyTheVisibleCommand() {
-        val echo = ToolContent.Markdown("`$ pnpm test`")
-        val output = ToolContent.Markdown(fenceToolOutput("running"))
-        assertEquals(command.rawInput, quick(command.copy(content = listOf(echo, output)))?.tool?.rawInput)
-        assertNull(quick(command.copy(content = listOf(echo.copy(markdown = "`$ pnpm test`\nAccess another folder")))))
-        assertNull(quick(command.copy(content = listOf(echo.copy(markdown = "`$ pnpm build`")))))
+        for (text in listOf(
+            "pnpm test", "  $ pnpm test\n", "`pnpm test`", "`$ pnpm test`", fenceToolOutput("pnpm test"),
+            "```console\n$ pnpm test\n```", "```sh\r\npnpm test\r\n```",
+        )) {
+            val echo = ToolContent.Markdown(text)
+            assertEquals(command.rawInput, quick(command.copy(content = listOf(echo)))?.tool?.rawInput, text)
+        }
+        for (text in listOf(
+            "`$ pnpm test`\nAccess another folder", "`$ pnpm build`", "``pnpm test``",
+            fenceToolOutput("`pnpm test`"), "```extra access\npnpm test\n```", "$  pnpm test",
+        )) {
+            assertNull(quick(command.copy(content = listOf(ToolContent.Markdown(text)))), text)
+        }
     }
 
     @Test
-    fun onlyCommandsCanHaveTerminalOutputAndNoNotesOrPermissionsCanBeHidden() {
+    fun evenSingleFencedNotesAndTerminalOutputRequireReview() {
         val output = ToolContent.Markdown(fenceToolOutput("running"))
-        assertEquals(command.rawInput, quick(command.copy(content = listOf(output)))?.tool?.rawInput)
-        assertNull(quick(fetch.copy(content = listOf(output))))
+        val echo = ToolContent.Markdown("`pnpm test`")
+        assertNull(quick(command.copy(content = listOf(echo, output))))
         for (item in listOf(
+            output,
+            ToolContent.Markdown(fenceToolOutput("Also grant network access")),
             ToolContent.Markdown("Also grant network access"),
+            echo.copy(permissionLines = emptyList()),
             ToolContent.Markdown(output.markdown + "\nmore\n" + output.markdown),
             output.copy(permissionLines = emptyList()),
             ToolContent.Diff("file", newText = "change"),
