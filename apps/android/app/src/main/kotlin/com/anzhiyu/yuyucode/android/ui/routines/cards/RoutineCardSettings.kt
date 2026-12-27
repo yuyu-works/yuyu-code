@@ -99,6 +99,7 @@ internal fun Schedule.label(clock: RoutineClock): String = when (this) {
             if (clock.zh) "M月d日 " else "MMM d ", clock.locale,
         )) + local.format(clock.timeFormat)
     }.getOrElse { describe(clock.locale) }
+    is Schedule.Unknown -> t("Unknown")
     else -> describe(clock.locale)
 }
 

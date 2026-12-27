@@ -284,10 +284,17 @@ internal fun routineRepairDraft(name: String, prompt: String, failure: String): 
 internal fun RoutineRun.failure(): String = error?.message?.takeIf { it.isNotBlank() }
     ?: reason?.takeIf { it.isNotBlank() } ?: t(if (status == RunStatus.TimedOut) "Timed out" else "Failed (routine)")
 
-private fun RoutineRun.bodyText(): String = when (val state = status) {
+internal fun RunTrigger.resultLabel(): String? = when (this) {
+    RunTrigger.Manual -> t("By hand")
+    RunTrigger.CatchUp -> t("Catch-up")
+    RunTrigger.ScheduleTrigger -> null
+    is RunTrigger.Other -> t("Other")
+}
+
+internal fun RoutineRun.bodyText(): String = when (status) {
     RunStatus.Cancelled -> t("Cancelled")
     RunStatus.Interrupted -> t("Interrupted")
-    is RunStatus.Other -> state.value
+    is RunStatus.Other -> t("Unknown")
     else -> null
 }?.let { listOfNotNull(it, error?.message, output).joinToString("\n") }
     ?: if (status.isFailed) failure() else output?.takeIf { it.isNotBlank() } ?: t("Finished without leaving a message.")
@@ -451,12 +458,7 @@ internal fun ResultHeading(
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(time, style = YuyuType.navTitle.copy(fontSize = 16.sp, fontFeatureSettings = "tnum"),
             color = if (blue) colors.control else colors.ink)
-        val trigger = when (val source = run.trigger) {
-            RunTrigger.Manual -> t("By hand")
-            RunTrigger.CatchUp -> t("Catch-up")
-            RunTrigger.ScheduleTrigger -> null
-            is RunTrigger.Other -> source.value
-        }
+        val trigger = run.trigger.resultLabel()
         if (trigger != null) Text(
             trigger, Modifier.background(colors.subtle, routineShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
             color = colors.ink2, style = YuyuType.pill,
