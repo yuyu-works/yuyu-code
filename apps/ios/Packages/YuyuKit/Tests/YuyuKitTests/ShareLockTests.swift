@@ -62,6 +62,51 @@ struct ShareLockTests {
     #expect(!legacy.belongs(to: "second"))
   }
 
+  @Test func editingRestoredDraftKeepsUnownedFilesAndWholeHeldMessages() async throws {
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftStore(folder: root, inbox: nil)
+    let files = (0..<3).map {
+      SessionDraft.SharedFile(shareId: UUID(), index: $0, file: .init(name: "sample", kind: .file), owner: nil)
+    }
+    for file in files {
+      let url = store.sharedURL(file, on: "desk")
+      try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try Data([UInt8(file.index)]).write(to: url)
+    }
+    let ordinary = SessionDraft.Item(attachment: .init(id: "plain", type: "file", name: "note"))
+    let uploaded = SessionDraft.Item(attachment: .init(id: "up", type: "file", name: "sample"), sharedFile: files[1])
+    let queued = SessionDraft.Item(attachment: .init(id: "held", type: "file", name: "sample"), sharedFile: files[2])
+    let pending = PendingSend(scope: "s", message: "original", options: "").awaitingReply
+    let held = SessionDraft.Held(text: "keep together", items: [ordinary, queued], pending: pending)
+    let plain = SessionDraft.Held(text: "normal")
+    let old = SessionDraft(
+      text: "before", items: [ordinary, uploaded], held: [held, plain], pending: pending, sharedFiles: [files[0]])
+    await store.saveAndFlush(old, for: "s", on: "desk")
+
+    let cold = DraftStore(folder: root, inbox: nil)
+    let saved = try #require(cold.draft("s", on: "desk"))
+    var editable = saved.restoring(for: "first")
+    #expect(editable == SessionDraft(text: "before", items: [ordinary], held: [plain]))
+    #expect(saved.restoring(for: nil) == editable)
+    editable.text = "after"
+    cold.save(editable, for: "s", on: "desk")
+    cold.flushNow()
+    let reopened = DraftStore(folder: root, inbox: nil)
+    #expect(reopened.draft("s", on: "desk") == editable)
+    await reopened.saveAndFlush(SessionDraft(text: ""), for: "s", on: "desk")
+    #expect(reopened.draft("s", on: "desk") == nil)
+    for file in files {
+      #expect(try Data(contentsOf: reopened.sharedURL(file, on: "desk")) == Data([UInt8(file.index)]))
+    }
+    let isolated = try #require(reopened.unattributedDraft("s", on: "desk"))
+    #expect(isolated.items == [uploaded])
+    #expect(isolated.sharedFiles == [files[0]])
+    #expect(isolated.held == [held])
+    #expect(isolated.pending == pending)
+    #expect(!isolated.restoring(for: "second").hasSharedFiles)
+  }
+
   private func connect(_ setup: Setup) async throws -> (RemoteChannel, Recorder) {
     await setup.host.speak(2)
     await setup.host.onRequest { _, params, _ in .success(params) }
@@ -236,6 +281,84 @@ struct ShareLockTests {
     #expect(retained == (signOut ? bytes : nil))
     gate.setReady(true)
     #expect(gate.isValid == !signOut)
+    #expect(try await channel.request("echo", "live") == "live")
+    #expect(await setup.host.requests.compactMap { $0["method"]?.stringValue } == [method, "echo"])
+    await channel.stop()
+  }
+
+  @Test(arguments: ["bots.sendMain", "bots.sendChat"])
+  func firstSharedDraftSettlesAfterAccountSwitchWithoutOpeningChat(method: String) async throws {
+    let setup = await Setup()
+    defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+    let (channel, recorder) = try await connect(setup)
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftStore(folder: root.appending(path: "drafts"), inbox: nil)
+    let target = BotFirstMessageTarget(hostId: "desk", botId: "b", chatId: "main")
+    let share = PendingShare(
+      destination: .bot(hostId: "desk", botId: "b"), text: "note", files: [.init(name: "sample.jpg", kind: .image)],
+      action: .draft, accountId: "account-a")
+    let ref = try #require(share.draftFiles.first)
+    let url = store.sharedURL(ref, on: "desk")
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let bytes = Data([1, 2, 3])
+    try bytes.write(to: url)
+    let picture = YuyuKit.Attachment(id: "photo", type: "image", name: ref.file.name)
+    let draft = SessionDraft(text: share.text, items: [.init(attachment: picture, sharedFile: ref)])
+    let pictures = PictureCache(diskFolder: PictureCache.diskFolder(for: "desk", under: root))
+    pictures.keep(bytes, attachment: picture.id, since: pictures.clearing)
+    #expect(await pictures.bytes(attachment: picture.id) == bytes)
+    let client = HostClient(channel: channel, pictures: pictures)
+    let bot = BotView(id: "b", name: "Bot", handle: "b")
+    let answer = try JSONValue(encoding: BotSendMainResult(sessionId: "old", bot: bot))
+    await setup.host.onRequest { call, params, _ in .success(call == method ? answer : params) }
+    let accounts = AccountSetup()
+    let account = await accounts.signedIn()
+    let gate = ShareRequestGate(owner: account.pairingAccount)
+    gate.setReady(true)
+    var state = BotFirstMessageState(target: target)
+    let started = state.beginSend(for: target, items: draft.items, shareGate: gate)
+    let token = try #require(started)
+    #expect(token.shareGate === gate)
+    let send = PendingSend(
+      scope: "b", message: PendingSend.message(text: draft.text, attachments: [picture.id]), options: "")
+    var sending = draft
+    sending.pending = send.awaitingReply
+    await store.saveAndFlush(sending, for: target.draftKey, on: "desk")
+    #expect(store.draft(target.draftKey, on: "desk") == sending)
+    await setup.host.mute(true)
+    let receipt = Task {
+      try await ShareRequestGate.$current.withValue(token.shareGate) {
+        let content: [UserContent] = [.ref(.attachment(picture))]
+        if method == "bots.sendMain" {
+          return try await client.sendBotMain(botId: "b", text: draft.text, content: content)
+        }
+        return try await client.sendBotChat(
+          botId: "b", chatId: "main", text: draft.text, content: content, requestId: send.requestId)
+      }
+    }
+    try await waitFor { await setup.host.requests.count == 1 }
+    await account.signOut()
+    accounts.service.state.withLock { $0.id = "account-b" }
+    _ = await account.signIn { [service = accounts.service] url in service.approve(url) }
+    let next = ShareRequestGate(owner: account.pairingAccount)
+    #expect(next.matches("account-b"))
+    await setup.host.mute(false)
+    await setup.host.drop()
+    try await recorder.until { $0.resumes == 1 }
+    let result = try await receipt.value
+    store.finishFirstSend(send, for: target)
+    await store.flushAndWait()
+    #expect(store.draft(target.draftKey, on: "desk") == nil)
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+    let completed = state.completeSend(token, sessionId: result.sessionId)
+    #expect(!completed)
+    #expect(!state.isSending(for: target))
+    #expect(state.activeSessionId(for: target) == nil)
+    let wrongOwner = state.beginSend(for: target, items: draft.items, shareGate: next)
+    #expect(wrongOwner == nil)
+    pictures.forget(sessions: ["old"])
+    #expect(await pictures.bytes(attachment: picture.id) == bytes)
     #expect(try await channel.request("echo", "live") == "live")
     #expect(await setup.host.requests.compactMap { $0["method"]?.stringValue } == [method, "echo"])
     await channel.stop()

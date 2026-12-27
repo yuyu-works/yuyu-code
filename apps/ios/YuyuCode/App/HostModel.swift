@@ -1657,8 +1657,13 @@ final class HostModel: Identifiable {
     return result
   }
 
+  func ownsBotSend(_ gate: ShareRequestGate?) -> Bool {
+    guard let gate else { return true }
+    return !wasRemoved && app?.ownsShareRequest(gate) == true
+  }
+
   private func applyBotSend(_ result: BotSendMainResult) {
-    if let gate = ShareRequestGate.current, wasRemoved || app?.ownsShareRequest(gate) != true { return }
+    guard ownsBotSend(ShareRequestGate.current) else { return }
     cache.applyBotAnswer(result.bot)
     saveLists()
   }

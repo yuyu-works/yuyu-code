@@ -333,6 +333,9 @@ final class SessionModel {
     // Here rather than when the screen appears, so its first frame is the saved thread.
     drawCached()
     if let stored = host.savedDraft(id) {
+      // Text and held messages both trigger saves. Never persist a partially restored composer.
+      movingDraftContent = true
+      defer { movingDraftContent = false }
       let saved = attachments.restore(stored)
       draft = saved.text
       let options = runsWith

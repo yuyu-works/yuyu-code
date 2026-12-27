@@ -1,8 +1,12 @@
 import Synchronization
 
 /// Carries the app's current sharing decision across the hop to the channel and subsequent reconnects.
-public final class ShareRequestGate: Sendable {
+public final class ShareRequestGate: Sendable, Hashable {
   @TaskLocal public static var current: ShareRequestGate?
+
+  // Two sign-ins with the same account id still have different lifetimes.
+  public static func == (lhs: ShareRequestGate, rhs: ShareRequestGate) -> Bool { lhs === rhs }
+  public func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 
   enum Decision { case ready, paused, invalidated }
 
