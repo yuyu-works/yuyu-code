@@ -173,8 +173,7 @@ final class MarketplaceModel {
   /// What is being installed or changed, by item id.
   var busy: Set<String> = []
   var connecting: ConnectFlow?
-  // A newer attempt can already have finished by the time an older cleanup returns.
-  @ObservationIgnored private var loginRevision = 0
+  @ObservationIgnored private let logins: MarketLogins
   @ObservationIgnored private var loginTimeout: Task<Void, Never>?
   @ObservationIgnored private var activeLogin: MarketLogin? {
     willSet {
@@ -228,6 +227,7 @@ final class MarketplaceModel {
 
   init(host: HostModel) {
     self.host = host
+    logins = MarketLogins(hostId: host.id)
     host.marketViews.add(self)
   }
 
@@ -236,7 +236,7 @@ final class MarketplaceModel {
 
   func clearAccountData() {
     accountRevision &+= 1
-    loginRevision &+= 1
+    logins.reset()
     // The host invalidates this model on disconnect as well as on an account change.
     if activeLogin != nil {
       activeLogin = nil
@@ -290,6 +290,7 @@ final class MarketplaceModel {
       if event["accountChanged"]?.boolValue == true { await loadCommunityInstalled(refresh: true) }
     case "settings.changed":
       if let settings = try? (event["settings"]?["marketplace"] ?? .null).decode(as: MarketSettings.self) {
+        logins.observe(settings)
         kept = settings
       }
     default: break
@@ -847,31 +848,25 @@ final class MarketplaceModel {
   ) async {
     guard let id = server?.id ?? keptOne?.id, let title = server?.title ?? keptOne?.title else { return }
     if let flow = connecting, flow.serverId == id, flow.phase == .starting { return }
-    let attempt = MarketLogin(hostId: host.id, serverId: id)
+    let attempt = logins.makeAttempt(serverId: id)
     let revision = accountRevision
-    loginRevision &+= 1
-    let round = loginRevision
-    let fresh = connecting?.serverId == id && connecting?.fresh == true
     activeLogin = attempt
-    connecting = ConnectFlow(serverId: id, title: title, fresh: fresh, showReady: showReady, phase: .starting)
-    if let server, !fresh, keptServer(id) == nil {
-      let others = (kept?.mcp ?? []).filter { $0.id != id }
-      do {
-        let saved = try await host.client.setMarketServers(
-          others + [
-            MarketServer(
-              id: id, name: MarketServer.name(for: id, kept: others), title: title, source: Self.source(of: id),
-              version: server.version, spec: server.spec, agents: agents, on: true)
-          ])
-        guard activeLogin === attempt else {
-          if round == loginRevision { await dropFresh(id) }
-          return
-        }
-        kept = saved
-        connecting?.fresh = true
-      } catch {
-        return await fail(attempt, error.localizedDescription)
+    connecting = ConnectFlow(serverId: id, title: title, fresh: false, showReady: showReady, phase: .starting)
+    do {
+      let saved = try await logins.prepare(attempt, on: host.client) { others in
+        guard let server else { return nil }
+        return MarketServer(
+          id: id, name: MarketServer.name(for: id, kept: others), title: title, source: Self.source(of: id),
+          version: server.version, spec: server.spec, agents: agents, on: true)
       }
+      guard activeLogin === attempt, let saved else { return }
+      kept = saved
+      guard saved.mcp.contains(where: { $0.id == id }) else {
+        return await fail(attempt, String(localized: "The sign-in did not finish."))
+      }
+      connecting?.fresh = attempt.fresh
+    } catch {
+      return await fail(attempt, error.localizedDescription)
     }
     let openOnHost = (server?.spec.oauthFlow ?? keptOne?.spec.oauthFlow) != "device"
     let start: ConnectStart
@@ -930,15 +925,15 @@ final class MarketplaceModel {
     activeLogin = nil
     connecting = ConnectFlow(
       serverId: flow.serverId, title: flow.title, fresh: false, showReady: flow.showReady, phase: .failed(why))
-    if flow.fresh { await dropFresh(flow.serverId) }
+    if attempt.fresh { await dropFresh(attempt) }
   }
 
-  private func dropFresh(_ id: String) async {
-    let round = loginRevision
-    guard let saved = try? await host.client.editMarketServers(remove: [id], kept: kept?.mcp ?? []),
-      round == loginRevision
+  private func dropFresh(_ attempt: MarketLogin) async {
+    guard let removed = await logins.discard(attempt, on: host.client),
+      logins.current(attempt.serverId) === attempt
     else { return }
-    kept = saved
+    // A response about one server must not roll back other settings that changed meanwhile.
+    kept?.mcp.removeAll { $0 == removed }
   }
 
   /// 通知宿主机重新在本地浏览器中打开进行中的 OAuth 授权页；无头宿主或旧版宿主优雅降级为复制链接。
@@ -965,14 +960,16 @@ final class MarketplaceModel {
   func cancelConnect(serverId: String) {
     guard let flow = connecting, flow.serverId == serverId else { return }
     let revision = accountRevision
-    let round = loginRevision
+    let attempt = activeLogin
     activeLogin = nil
     connecting = nil
+    guard let attempt else { return }
     Task {
       if case .waiting(let start) = flow.phase, !start.loginId.isEmpty, revision == accountRevision {
         try? await host.client.cancelConnect(start.loginId)
       }
-      if flow.fresh, round == loginRevision { await dropFresh(serverId) }
+      // An in-flight install may not have its answer yet. Discard queues behind it.
+      await dropFresh(attempt)
     }
   }
 
@@ -981,14 +978,15 @@ final class MarketplaceModel {
       activeLogin = nil
       connecting = nil
     }
-    let round = loginRevision
+    let revision = accountRevision
+    let prior = logins.current(server.id)
     do {
       try await host.client.disconnectServer(server.id)
-      guard round == loginRevision else { return }
+      guard revision == accountRevision, logins.current(server.id) === prior else { return }
       connections[server.id] = .disconnected
       show(String(localized: "Disconnected from \(server.title)."))
     } catch {
-      guard round == loginRevision else { return }
+      guard revision == accountRevision, logins.current(server.id) === prior else { return }
       show(String(localized: "Couldn't disconnect \(server.title): \(error.localizedDescription)"), ok: false)
     }
   }
