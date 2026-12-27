@@ -90,6 +90,7 @@ export struct BrowserLivePage {
   onReferenceInConversation?: (text: string) => void;
 
   @State private loading: boolean = true;
+  @State private tabRefresh: 'ready' | 'failed' | 'retrying' = 'ready';
   @State private tabs: SessionBrowserTab[] = [];
   @State private selectedTabId: string = '';
   @State private addressDraft: string = '';
@@ -164,6 +165,7 @@ export struct BrowserLivePage {
     this.readVersion++;
     this.canPick = undefined;
     this.target = this.tabTarget();
+    this.tabRefresh = 'ready';
     this.tabs = [];
     this.selectBestTab(this.tabs);
     this.frameDataUrl = '';
@@ -231,11 +233,12 @@ export struct BrowserLivePage {
     } else {
       this.selectBestTab(list);
     }
-    void this.refreshLiveFrame();
   }
 
-  async reloadTabs(): Promise<void> {
+  async reloadTabs(retry: boolean = false): Promise<void> {
     if (!this.target || this.target !== this.tabTarget()) return;
+    if (retry && this.tabRefresh !== 'failed') return;
+    if (this.tabRefresh === 'failed') this.tabRefresh = 'retrying';
     const read = ++this.readVersion;
     this.canPick = undefined;
     this.observedTabs = this.store.browserTabsBySession[this.sessionId];
@@ -255,16 +258,20 @@ export struct BrowserLivePage {
       if (allowed !== undefined && allowed()) {
         this.canPick = (): boolean => current() && allowed();
       }
-      this.syncSelectionAfterUpdate(parsed);
     } catch {
-      if (current() && !this.supportsPicking()) {
-        this.listVersion = read;
-        this.tabs = this.observedTabs ?? [];
-        this.syncSelectionAfterUpdate(this.tabs);
+      if (!current()) return;
+      if (this.supportsPicking()) {
+        if (this.tabs.length > 0) this.tabRefresh = 'failed';
+        return;
       }
+      this.listVersion = read;
+      this.tabs = this.observedTabs ?? [];
     } finally {
       if (current()) this.loading = false;
     }
+    this.tabRefresh = 'ready';
+    this.syncSelectionAfterUpdate(this.tabs);
+    if (!retry) void this.refreshLiveFrame();
   }
 
   private async pickTab(tab: SessionBrowserTab): Promise<void> {
@@ -515,6 +522,22 @@ export struct BrowserLivePage {
   }
 
   @Builder
+  private TabRefreshNotice() {
+    if (this.tabRefresh === 'failed') {
+      Row({ space: 8 }) {
+        Text(browserTabsText(this.language).refreshFailed)
+          .fontSize(13).fontColor(this.palette.ink2).layoutWeight(1);
+        Button(browserTabsText(this.language).retry)
+          .height(32).fontSize(13).fontWeight(600)
+          .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+          .onClick((): void => { void this.reloadTabs(true); });
+      }.width('100%').padding({ left: 12, right: 12, bottom: 8 });
+    } else if (this.tabRefresh === 'retrying') {
+      LoadingProgress().width(24).height(24).color(this.palette.control).margin({ bottom: 8 });
+    }
+  }
+
+  @Builder
   private AllTabsSheetRow(tab: SessionBrowserTab) {
     Row({ space: 10 }) {
       YuyuIcon({ icon: 'globe', iconSize: 15, tint: tab.released ? this.palette.faint : this.palette.ink3 });
@@ -540,6 +563,7 @@ export struct BrowserLivePage {
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
+      .enabled(this.tabRefresh === 'ready')
       .onClick((): void => { void this.pickTab(tab); });
 
       Text('•••')
@@ -569,6 +593,8 @@ export struct BrowserLivePage {
             });
         }
       }.width('100%').alignItems(VerticalAlign.Center);
+
+      this.TabRefreshNotice();
 
       Scroll() {
         Column({ space: 10 }) {
@@ -654,6 +680,7 @@ export struct BrowserLivePage {
         }
         .scrollable(ScrollDirection.Horizontal)
         .scrollBar(BarState.Off)
+        .enabled(this.tabRefresh === 'ready')
         .layoutWeight(1);
 
         // Tab count pill -> All tabs sheet
@@ -681,6 +708,8 @@ export struct BrowserLivePage {
       .padding({ top: 6, bottom: 8, right: 12 })
       .backgroundColor(this.palette.app)
       .alignItems(VerticalAlign.Center);
+
+      this.TabRefreshNotice();
 
       // Address bar
       if (this.currentTab() !== null) {

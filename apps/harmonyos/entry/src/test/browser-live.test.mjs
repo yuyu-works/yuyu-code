@@ -110,6 +110,59 @@ test('a cached list cannot send a pick while reading, after failure or on a diff
   assert.deepEqual(picks(), []);
 });
 
+test('retrying a failed tab refresh only reads the list and restores both pickers', async t => {
+  for (const inSheet of [false, true]) {
+    const features = inSheet ? ['browser-select-tab'] : ['browser-select-tab', 'browser-control'];
+    const { page, env, calls, picks, strip, sheet } = await picker(t, features);
+    strip('Notes')();
+    await settle();
+    const stale = inSheet ? sheet('Docs') : strip('Docs');
+    env.read = Promise.reject(new Error('offline'));
+    await page.reloadTabs();
+    stale();
+    assert.equal(page.selectedTabId, notes.id);
+    assert.equal(picks()[0].current(), false);
+    assert.equal(picks().length, 1);
+    assert.equal(strip('Docs'), undefined);
+    if (inSheet) assert.equal(sheet('Docs'), undefined);
+    assert.match(textOn(page), /Could not refresh the tab list/);
+    page.language = 'zh-CN';
+    assert.match(textOn(page), /标签页列表更新失败/);
+    const retries = controls(page).filter(c => c.label === '重试');
+    assert.equal(retries.length, inSheet ? 2 : 1);
+    const before = calls.length;
+    const read = Promise.withResolvers();
+    env.read = read.promise;
+    retries.at(-1).press();
+    retries.at(-1).press();
+    stale();
+    assert.equal(page.selectedTabId, notes.id);
+    assert.equal(strip('Docs'), undefined);
+    read.resolve({ tabs: [docs, notes] });
+    await settle();
+    stale();
+    assert.deepEqual(calls.slice(before).map(c => [c.method, c.params]), [['browser.tabs', { sessionId: 's' }]]);
+    assert.equal(page.selectedTabId, notes.id);
+    assert.equal(page.allTabsOpen, inSheet);
+    assert.doesNotMatch(textOn(page), /标签页列表更新失败|重试/);
+    sheet('Docs')();
+    strip('Notes')();
+    assert.deepEqual(picks().map(c => c.params.tabId), [notes.id, docs.id, notes.id]);
+  }
+});
+
+test('an older computer still allows local picks when a tab refresh fails', async t => {
+  const { page, env, picks, strip, sheet } = await picker(t, []);
+  env.read = Promise.reject(new Error('offline'));
+  await page.reloadTabs();
+  assert.doesNotMatch(textOn(page), /Could not refresh the tab list|Retry/);
+  strip('Notes')();
+  assert.equal(page.selectedTabId, notes.id);
+  sheet('Docs')();
+  assert.equal(page.selectedTabId, docs.id);
+  assert.deepEqual(picks(), []);
+});
+
 test('a pick stays with its pairing, foreground connection, allowed account and unlocked app until sent', async t => {
   for (const change of [
     f => { f.env.pairing++; },
