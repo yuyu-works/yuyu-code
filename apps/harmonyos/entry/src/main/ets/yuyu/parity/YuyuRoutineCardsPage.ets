@@ -1,7 +1,7 @@
 import BuildProfile from 'BuildProfile';
 import { i18n } from '@kit.LocalizationKit';
 import {
-  AccountViewState, initialAccountState, isDestructivePermission, isRunFailed,
+  AccountViewState, initialAccountState, isDestructivePermission, isRunFailed, isWorkflowSuggestionWaiting,
   permissionTarget, routineExamples, routineRunTime, yuyuActivityTitle,
 } from '@yuyu/kit';
 import type { BotAvatar, HostSummary, Routine, RoutineExample } from '@yuyu/kit';
@@ -193,11 +193,13 @@ export struct RoutineChecklist {
   private identity(card: RoutineCard, asks: NeedItem[]): string {
     const run = card.routine.activeRun;
     return JSON.stringify([this.actionGeneration, routineRevision(card.routine), run?.id, run?.status, card.sessionId,
-      this.store.pendingAsksBySession[card.sessionId]?.readKey, asks.map(batchIdentity)]);
+      this.store.pendingAsksBySession[card.sessionId]?.readKey, asks.map(batchIdentity),
+      asks.map(item => item.request?.entry?.permission?.commandInput)]);
   }
 
   private canAnswer(card: RoutineCard, items: NeedItem[]): boolean {
     if (!routineQuickTarget(items, this.store.pendingAsksBySession[card.sessionId])) return false;
+    if (this.store.workflowSuggestionsFor(card.sessionId).some(isWorkflowSuggestionWaiting)) return false;
     const session = this.store.findSession(card.sessionId);
     if ((session?.pendingRequestCount ?? 0) > 1) return false;
     if (session?.routine && (session.routine.routineId !== card.routine.id ||
@@ -412,7 +414,7 @@ export struct RoutineChecklist {
     const permission = request?.entry?.permission;
     if (needs.length !== 1 || request?.kind !== 'permission' || !permission) return '';
     const target = permissionTarget(permission);
-    return !target.missing && (target.kind === 'command' || target.kind === 'url') ? target.text : '';
+    return !target.missing && (target.kind === 'command' || target.kind === 'url') ? target.text.trim() : '';
   }
 
   private dangerous(entry: RoutineCardEntry): boolean {
@@ -692,7 +694,8 @@ export struct RoutineChecklist {
     Row({ space: 8 }) {
       if (this.searching) {
         TextInput({ text: this.query, placeholder: routineCopy(this.language).routinesTitle })
-          .layoutWeight(1).height(44).fontColor(this.palette.ink).backgroundColor(this.palette.card)
+          .layoutWeight(1).height(44).fontColor(this.palette.ink).placeholderColor(this.palette.ink3)
+          .backgroundColor(this.palette.card)
           .defaultFocus(true).onChange((value: string): void => { this.query = value; this.update(); });
         Button(routineCopy(this.language).cancel).height(44).fontColor(this.palette.control)
           .backgroundColor(this.palette.desk).onClick((): void => this.search());

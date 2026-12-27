@@ -8,6 +8,7 @@ import * as routines from '../main/ets/yuyu/parity/YuyuRoutinesModel.ts';
 import * as text from '../main/ets/yuyu/parity/YuyuRoutinesText.ts';
 import * as need from '../main/ets/yuyu/parity/YuyuNeedModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuNeedText.ts';
+import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { openApp } from './app-store.mjs';
 import { buildGlobalNeedItems } from '../main/ets/state/RequestStore.ts';
 import { parseBotView } from '../main/ets/state/BotProtocol.ts';
@@ -70,7 +71,7 @@ function fixture(t) {
   const store = {
     hosts: [{ id: 'a', name: 'Studio' }], unreadableHostIds: [], routines: [routine],
     routinesLoadedByHost: { a: true }, routinesErrorByHost: {}, routineRunsFor: () => [],
-    pendingAsksBySession: { 'a/s': pending }, overviewResolvedRecords: [], findSession() {},
+    pendingAsksBySession: { 'a/s': pending }, overviewResolvedRecords: [], findSession() {}, workflowSuggestionsFor: () => [],
     agentNameForHost: () => 'Codex', overviewResolutionScope: () => 'scope',
     isCurrentOverviewResolution: choice => choice.resolutionScope === 'scope',
     isHostConnected: () => true, globalNeedItems: () => pending.requests.map(req => ({
@@ -357,4 +358,74 @@ test('a live routine request goes through the app lock and identity check before
   await tick();
   assert.equal(attempts, 2);
   assert.deepEqual(calls.map(c => [c.method, c.params.optionId]), [['permissions.respond', 'yes']]);
+});
+
+function fromComputer(overrides = {}) {
+  const client = new LiveSessions('a', 'Studio');
+  const read = client.sessionRequests('s');
+  const { entries } = client.receive({
+    id: read.id, type: 'response', result: {
+      askedAt: {}, suggestions: [], entries: [{
+        id: 'entry', kind: 'tool', toolKind: 'execute', title: 'Bash', status: 'pending',
+        rawInput: 'git status', permission: { requestId: 'permission', risk: 'safe', options: [
+          { id: 'yes', name: 'Allow once', kind: 'allow_once' }, { id: 'no', name: 'Deny', kind: 'reject_once' },
+        ] }, ...overrides,
+      }],
+    },
+  }).sessionRequests;
+  return kit.waitingOpenRequests(entries)[0];
+}
+
+test('only a complete single command can be answered from the routine, including after wire decoding', t => {
+  const { page, pending } = fixture(t);
+  const commandInput = '{"command":"git status","cwd":"/other"}';
+  assert.equal(fromComputer({ commandInput }).entry.permission.commandInput, commandInput);
+  for (const input of [
+    { commandInput }, { title: 'kettu.foo, kettu.bar' }, { title: 'mcp__foo__bar' },
+    { title: 'kettu：foo, kettu/bar' }, { rawInput: '{"command":"git status"}' },
+    { rawInput: ' {} ' }, { rawInput: '[]' }, { rawInput: '["echo", "x"]' },
+    { content: [{ type: 'markdown', markdown: 'Extra explanation' }] },
+    { content: [{ type: 'markdown', markdown: 'Access', permissionLines: [{}] }] },
+    { content: [{ type: 'diff', path: 'file', newText: 'x' }] },
+    { rawInput: 'echo A & echo B' }, { rawInput: 'server &' }, { rawInput: 'x\ny' },
+  ]) {
+    pending.requests = [fromComputer(input)];
+    page.update();
+    assert.equal(page.list.entries[0].row.card, 'open', JSON.stringify(input));
+  }
+  for (const rawInput of ['git status 2>&1', 'ls &>file', '\n  git status \n']) {
+    const req = fromComputer({ rawInput, content: [{ type: 'command', text: 'terminal output' }] });
+    assert.equal(req.entry.permission.toolOutput, 'terminal output');
+    pending.requests = [req];
+    page.update();
+    assert.equal(page.list.entries[0].row.card, 'answer', rawInput);
+    assert.equal(page.target(page.list.entries[0]), rawInput.trim());
+  }
+});
+
+test('a hidden suggestion, empty failure or changed execution input also blocks a retained button', async t => {
+  const { page, pending, sent, store } = fixture(t);
+  const original = controls(page).find(c => c.label.includes('Allow once'));
+  const identity = page.list.entries[0].source.identity;
+  const suggestion = { purpose: 'create', answer: { kind: 'waiting' } };
+  store.workflowSuggestionsFor = sid => sid === 'a/s' ? [suggestion] : [];
+  original.press();
+  await tick();
+  page.update();
+  assert.equal(page.list.entries[0].row.card, 'open');
+  suggestion.answer.kind = 'declined';
+  page.update();
+  assert.equal(page.list.entries[0].row.card, 'answer');
+  pending.failure = '';
+  original.press();
+  await tick();
+  page.update();
+  assert.equal(page.list.entries[0].row.card, 'open');
+  delete pending.failure;
+  pending.requests = [request({ commandInput: '{"cwd":"/other"}' })];
+  original.press();
+  await tick();
+  page.update();
+  assert.notEqual(page.list.entries[0].source.identity, identity);
+  assert.deepEqual(sent, []);
 });
