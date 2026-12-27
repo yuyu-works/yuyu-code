@@ -9,6 +9,8 @@ import YuyuKit
 struct ShareSheet: View {
   let model: ArtifactViewerModel
   @Environment(\.openURL) private var openURL
+  @Environment(\.putAway) private var putAway
+  @State private var openingSettings = false
   @State private var choice: ShareAccess = .private
   @State private var target: SharingTarget?
   @State private var publishCode = ""
@@ -47,6 +49,9 @@ struct ShareSheet: View {
       }
       .padding(.horizontal, 16)
       .padding(.bottom, 12)
+    }
+    .onDisappear {
+      if openingSettings { host.app?.open(.hostSharing(host.id)) }
     }
     .task { await model.refreshSharing() }
     .drawerHeight(.fit, fill: Palette.card)
@@ -555,6 +560,11 @@ struct ShareSheet: View {
   }
 
   // MARK: Actions
+
+  private func openSharingSettings() {
+    openingSettings = true
+    putAway()
+  }
 
   /// With a code, the link and the code go together, ready to paste into a message.
   private func copy(_ page: PublishedArtifact) {
