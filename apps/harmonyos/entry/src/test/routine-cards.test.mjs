@@ -524,3 +524,12 @@ test('a second pending read supersedes the first without completing the wait ear
   assert.equal(finished, true);
   assert.equal(store.pendingAskReads.size, 0);
 });
+
+test('result text starts at the first visible line and keeps literal punctuation', () => {
+  const fence = String.fromCharCode(96).repeat(3);
+  for (const [input, expected] of [
+    [fence + 'js\n\n  const value = 1;\n' + fence, 'const value = 1;'],
+    ['\n---\r\n\n**First visible**\nSecond', 'First visible'],
+    ['---\n\n___\n', ''], ['# Heading\nbody', 'Heading'], ['-42\nbody', '-42'], ['#208\nbody', '#208'],
+  ]) assert.equal(model.resultLine(input), expected);
+});

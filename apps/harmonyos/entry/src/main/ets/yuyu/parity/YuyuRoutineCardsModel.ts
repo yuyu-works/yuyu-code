@@ -125,7 +125,7 @@ export function routineCardList(view: RoutinesView, sources: RoutineCardSource[]
 }
 
 export function resultLine(text: string): string {
-  return markdownPlainText(text.trim().split(/\r?\n/, 1)[0]).trim().split('\n', 1)[0];
+  return markdownPlainText(text).trim().split(/\r?\n/, 1)[0].trim();
 }
 
 export function routineClock(ms: number, language: string, hour24: boolean): string {
