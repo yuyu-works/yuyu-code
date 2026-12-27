@@ -17,7 +17,8 @@ struct SharePageView<Thumbnail: View>: View {
   @Environment(\.putAway) private var putAway
   @Environment(\.colorScheme) private var scheme
   @Environment(\.accessibilityReduceMotion) private var still
-  @Environment(\.dynamicTypeSize) private var type
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @Environment(\.yuyuProtectedSurface) private var protectedSurface
   @Environment(\.verticalSizeClass) private var vertical
   @Environment(\.drawerRoom) private var room
   @Environment(\.scenePhase) private var scenePhase
@@ -34,7 +35,17 @@ struct SharePageView<Thumbnail: View>: View {
   private var narrow: Bool { width < 400 }
   private var inset: CGFloat { narrow ? 16 : 20 }
   private var english: Bool { ShownLanguage.locale.language.languageCode?.identifier != "zh" }
-  private var textScale: CGFloat { Typography.system(17, like: .body).pointSize / 17 }
+  private var type: DynamicTypeSize {
+    Typography.sizeTraits.flatMap { DynamicTypeSize($0.preferredContentSizeCategory) } ?? dynamicTypeSize
+  }
+  private var textScale: CGFloat { Typography.system(17, like: .body, at: type).pointSize / 17 }
+  private var smallButtonFont: Font {
+    Typography.scaled(13.5, .medium, relativeTo: .footnote, protected: protectedSurface, at: type)
+  }
+  private var actionFont: UIFont {
+    Typography.system(16, .semibold, like: .callout, protected: protectedSurface, at: type)
+  }
+  private var largeButtonFont: Font { Font(actionFont) }
   private var captionLeft: CGFloat { narrow ? 20 : 24 }
   private var captionTop: CGFloat { narrow ? 62 : 66 }
   private var picture: Bool {
@@ -54,12 +65,13 @@ struct SharePageView<Thumbnail: View>: View {
       } else if let problem = data.readProblem {
         VStack(spacing: 16) {
           Text(verbatim: problem)
-            .font(Typography.scaled(16, relativeTo: .body))
+            .font(Typography.scaled(16, relativeTo: .body, at: type))
             .foregroundStyle(Palette.ink)
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
           if data.availability.canRefresh {
-            Button("Refresh", action: refresh).buttonStyle(.ink(.large, fill: true))
+            Button(action: refresh) { Text("Refresh").font(largeButtonFont) }
+              .buttonStyle(.ink(.large, fill: true))
           }
         }
         .padding(.horizontal, inset)
@@ -104,7 +116,7 @@ struct SharePageView<Thumbnail: View>: View {
       if !gate.asking { putAway() }
     } label: {
       Image(icon: .close)
-        .font(Typography.icon(20))
+        .font(Typography.icon(20, at: type))
         .foregroundStyle(picture ? Color(white: 31.0 / 255) : Palette.ink)
         .frame(width: 44, height: 44)
         .background(picture ? Color.white.opacity(0.92) : Palette.subtle, in: Circle())
@@ -195,7 +207,7 @@ struct SharePageView<Thumbnail: View>: View {
       VStack(alignment: .leading, spacing: 0) {
         ForEach(title.components(separatedBy: "\n"), id: \.self) { part in
           Text(verbatim: part)
-            .font(Typography.scaled(picture ? size : 26, .bold, relativeTo: .body))
+            .font(Typography.scaled(picture ? size : 26, .bold, relativeTo: .body, at: type))
             .lineLimit(picture ? 1 : nil)
             .minimumScaleFactor(overSky ? 0.65 : 0.74)
             .frame(minHeight: picture ? titleHeight : nil, maxHeight: overSky ? titleHeight : nil, alignment: .leading)
@@ -225,7 +237,7 @@ struct SharePageView<Thumbnail: View>: View {
             }
           }
         }
-        .font(Typography.scaled(picture ? (narrow ? 13.5 : 14.5) : 15, relativeTo: .body))
+        .font(Typography.scaled(picture ? (narrow ? 13.5 : 14.5) : 15, relativeTo: .body, at: type))
         .foregroundStyle(picture ? ink : Palette.ink2)
       }
     }
@@ -252,7 +264,7 @@ struct SharePageView<Thumbnail: View>: View {
   private func subtitle(_ part: SharePage.Sub, compact: Bool) -> some View {
     HStack(spacing: 4) {
       if part == .watching {
-        Image(icon: .eye).font(Typography.icon(16))
+        Image(icon: .eye).font(Typography.icon(16, at: type))
       }
       Text(verbatim: data.subtitle(part, compact: compact))
     }
@@ -278,7 +290,7 @@ struct SharePageView<Thumbnail: View>: View {
         }
         if let note = plan.note, note != .cdn {
           data.explanation(note)
-            .font(Typography.scaled(plan.link || plan.publishTo ? 15 : 16, relativeTo: .callout))
+            .font(Typography.scaled(plan.link || plan.publishTo ? 15 : 16, relativeTo: .callout, at: type))
             .foregroundStyle(Palette.ink2)
             .lineSpacing(4)
             .fixedSize(horizontal: false, vertical: true)
@@ -290,7 +302,7 @@ struct SharePageView<Thumbnail: View>: View {
       }
       if plan.note == .cdn || plan.note == .cloudflarePublic {
         data.explanation(.cdn)
-          .font(Typography.scaled(13, relativeTo: .footnote))
+          .font(Typography.scaled(13, relativeTo: .footnote, at: type))
           .foregroundStyle(Palette.ink3)
           .multilineTextAlignment(.center)
           .frame(maxWidth: .infinity)
@@ -301,7 +313,7 @@ struct SharePageView<Thumbnail: View>: View {
           ask(.unpublish)
         } label: {
           Text("Unpublish")
-            .font(Typography.scaled(15, relativeTo: .subheadline))
+            .font(Typography.scaled(15, relativeTo: .subheadline, at: type))
             .foregroundStyle(Palette.danger)
             .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
@@ -323,11 +335,11 @@ struct SharePageView<Thumbnail: View>: View {
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 0) {
         Text(verbatim: data.title)
-          .font(Typography.scaled(17, .semibold, relativeTo: .headline))
+          .font(Typography.scaled(17, .semibold, relativeTo: .headline, at: type))
           .foregroundStyle(Palette.ink)
           .lineLimit(type.isAccessibilitySize ? 2 : 1)
         Text(verbatim: page.shortURL)
-          .font(Typography.scaled(14, relativeTo: .subheadline))
+          .font(Typography.scaled(14, relativeTo: .subheadline, at: type))
           .foregroundStyle(Palette.ink3)
           .lineLimit(1)
           .truncationMode(.middle)
@@ -342,10 +354,14 @@ struct SharePageView<Thumbnail: View>: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       if plan.open {
-        Button("Open") { if !gate.asking { open() } }
-          .buttonStyle(.quiet(.small))
-          .accessibilityLabel("Open in Safari")
-          .fixedSize()
+        Button {
+          if !gate.asking { open() }
+        } label: {
+          Text("Open").font(smallButtonFont)
+        }
+        .buttonStyle(.quiet(.small))
+        .accessibilityLabel("Open in Safari")
+        .fixedSize()
       }
     }
   }
@@ -354,11 +370,11 @@ struct SharePageView<Thumbnail: View>: View {
     let words = data.notice(notice)
     let content = VStack(alignment: .leading, spacing: 1) {
       Text(verbatim: words.title)
-        .font(Typography.scaled(15, relativeTo: .subheadline))
+        .font(Typography.scaled(15, relativeTo: .subheadline, at: type))
         .foregroundStyle(Palette.ink)
       if let detail = words.detail {
         Text(verbatim: detail)
-          .font(Typography.scaled(13, relativeTo: .footnote))
+          .font(Typography.scaled(13, relativeTo: .footnote, at: type))
           .foregroundStyle(Palette.ink3)
       }
     }
@@ -394,16 +410,20 @@ struct SharePageView<Thumbnail: View>: View {
             if data.doing == .update {
               ProgressView().controlSize(.small)
             } else if notice == .newer {
-              Text("Update")
+              Text("Update").font(smallButtonFont)
             } else {
-              Text("Try again", tableName: "Yuyu")
+              Text("Try again", tableName: "Yuyu").font(smallButtonFont)
             }
           }
           .disabled(plan.unpublish != .on)
         }
         if plan.canRefresh {
-          Button("Refresh") { if !gate.asking { refresh() } }
-            .disabled(data.doing != nil || gate.changing != nil)
+          Button {
+            if !gate.asking { refresh() }
+          } label: {
+            Text("Refresh").font(smallButtonFont)
+          }
+          .disabled(data.doing != nil || gate.changing != nil)
         }
       }
       .buttonStyle(.ink(.small))
@@ -414,7 +434,7 @@ struct SharePageView<Thumbnail: View>: View {
   private func targets(_ selected: SharingTarget) -> some View {
     let options: [SharingTarget] = [.kettu, .cloudflare]
     func name(_ target: SharingTarget) -> String { target == .kettu ? YuyuBrand.shownName : "Cloudflare" }
-    let font = Typography.system(13, .medium, like: .subheadline)
+    let font = Typography.system(13, .medium, like: .subheadline, protected: protectedSurface, at: type)
     let widest = options.map { (name($0) as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
     // Two equal slots, six points on each side of the words and two around the track.
     let needed = 2 * (ceil(widest) + 12) + 4
@@ -422,16 +442,16 @@ struct SharePageView<Thumbnail: View>: View {
       selection: Binding(get: { selected }, set: { selectTarget($0) }), options: options, small: true,
       height: max(34, ceil(font.lineHeight) + 8)
     ) { target in
-      Text(verbatim: name(target))
+      Text(verbatim: name(target)).font(Font(font))
     }
     let label = Text("Publish to")
-      .font(Typography.scaled(15, relativeTo: .subheadline))
+      .font(Typography.scaled(15, relativeTo: .subheadline, at: type))
       .foregroundStyle(Palette.ink2)
     return ViewThatFits(in: .horizontal) {
       HStack {
         label.fixedSize()
         Spacer()
-        picker.frame(width: max(184, Typography.iconSpace(184), needed))
+        picker.frame(width: max(184, Typography.iconSpace(184, at: type), needed))
       }
       VStack(alignment: .leading) {
         label
@@ -448,7 +468,7 @@ struct SharePageView<Thumbnail: View>: View {
                   .lineLimit(nil)
                   .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                if selected == target { Image(icon: .check).font(Typography.icon(17)) }
+                if selected == target { Image(icon: .check).font(Typography.icon(17, at: type)) }
               }
               .foregroundStyle(Palette.ink)
             }
@@ -469,12 +489,12 @@ struct SharePageView<Thumbnail: View>: View {
     }
     let selection = Binding<ShareAccess>(get: { selected }, set: { choose($0, true) })
     let drag: ((ShareAccess, Bool) -> Void)? = plan.link ? choose : nil
-    let font = Typography.system(15, .medium, like: .subheadline)
+    let font = Typography.system(15, .medium, like: .subheadline, at: type)
     let textWidth = (ArtifactViewer.level(.code) as NSString).size(withAttributes: [.font: font]).width
     let available = (width - 2 * inset - 4) / 3 - 12
     let icons =
       !type.isAccessibilitySize && font.pointSize < 18
-      && textWidth + Typography.iconSpace(17) + 6 <= available
+      && textWidth + Typography.iconSpace(17, at: type) + 6 <= available
     let labelFont = levelFont(font, available: available)
     let picker = Segmented(
       selection: selection, options: ShareAccess.allCases, large: true, height: max(44, font.pointSize * 2.7),
@@ -484,7 +504,7 @@ struct SharePageView<Thumbnail: View>: View {
     }
     return VStack(alignment: .leading, spacing: 9) {
       Text("Who can open it", tableName: "Yuyu")
-        .font(Typography.scaled(14, relativeTo: .subheadline))
+        .font(Typography.scaled(14, relativeTo: .subheadline, at: type))
         .foregroundStyle(Palette.ink3)
         .accessibilityAddTraits(.isHeader)
       picker
@@ -520,9 +540,9 @@ struct SharePageView<Thumbnail: View>: View {
       if icons {
         HStack(spacing: 6) {
           if waiting {
-            ProgressView().controlSize(.small).frame(width: Typography.iconSpace(17))
+            ProgressView().controlSize(.small).frame(width: Typography.iconSpace(17, at: type))
           } else {
-            Image(icon: ArtifactViewer.symbol(level)).font(Typography.icon(17))
+            Image(icon: ArtifactViewer.symbol(level)).font(Typography.icon(17, at: type))
           }
           words
         }
@@ -551,14 +571,14 @@ struct SharePageView<Thumbnail: View>: View {
   private func password(_ code: String, item: SharePage.Item) -> some View {
     let generation = gate.generation
     let label = Text("Access code")
-      .font(Typography.scaled(15, relativeTo: .subheadline))
+      .font(Typography.scaled(15, relativeTo: .subheadline, at: type))
       .foregroundStyle(Palette.ink2)
     let value = Button {
       guard let live = gate.item(currentItem(), from: generation), live == item, let code = live.code else { return }
       copy(code, expires: true)
     } label: {
       Text(verbatim: code.uppercased())
-        .font(Typography.scaled(20, .semibold, relativeTo: .title3))
+        .font(Typography.scaled(20, .semibold, relativeTo: .title3, at: type))
         .tracking(4)
         .monospacedDigit()
         .foregroundStyle(Palette.ink)
@@ -571,7 +591,7 @@ struct SharePageView<Thumbnail: View>: View {
       act(.newCode)
     } label: {
       Text("share.changeCode", tableName: "Yuyu")
-        .font(Typography.scaled(15, relativeTo: .subheadline))
+        .font(Typography.scaled(15, relativeTo: .subheadline, at: type))
         .foregroundStyle(Palette.control)
         .opacity(data.doing == .newCode ? 0 : 1)
         .overlay {
@@ -601,7 +621,7 @@ struct SharePageView<Thumbnail: View>: View {
     case .publishing:
       HStack {
         ProgressView().controlSize(.small).loadingInk(Palette.onFill)
-        Text(verbatim: data.heading(.publishing)).font(Typography.buttonLarge)
+        Text(verbatim: data.heading(.publishing)).font(largeButtonFont)
       }
       .foregroundStyle(Palette.onFill)
       .frame(maxWidth: .infinity, minHeight: 48)
@@ -612,11 +632,11 @@ struct SharePageView<Thumbnail: View>: View {
         if first == .retry { retry() } else { act(.publish) }
       } label: {
         if first == .retry, data.failed?.error.reason == "unconfirmed" {
-          Text("Refresh")
+          Text("Refresh").font(largeButtonFont)
         } else if first == .retry {
-          Text("Try again", tableName: "Yuyu")
+          Text("Try again", tableName: "Yuyu").font(largeButtonFont)
         } else {
-          Text("Publish")
+          Text("Publish").font(largeButtonFont)
         }
       }
       // Cancel a held press when a different selection or retry takes its place.
@@ -627,7 +647,8 @@ struct SharePageView<Thumbnail: View>: View {
           || (first == .publish && data.destination == .kettu && plan.refreshProblem == .unreached))
     case .openSharingSettings:
       Button(action: settings) {
-        Text("Open Settings › Sharing", tableName: "Yuyu").lineLimit(2).multilineTextAlignment(.center)
+        Text("Open Settings › Sharing", tableName: "Yuyu")
+          .font(largeButtonFont).lineLimit(2).multilineTextAlignment(.center)
       }
       .buttonStyle(.ink(.large, fill: true))
     case .copyLink, .copyLinkAndCode:
@@ -661,8 +682,9 @@ struct SharePageView<Thumbnail: View>: View {
         } icon: {
           Image(icon: .check)
         }
+        .font(largeButtonFont)
       } else {
-        Text(verbatim: label).lineLimit(2)
+        Text(verbatim: label).font(largeButtonFont).lineLimit(2)
       }
     }
     .buttonStyle(.ink(.large, fill: true))
@@ -670,16 +692,15 @@ struct SharePageView<Thumbnail: View>: View {
       guard let live = gate.item(currentItem(), from: generation), live == item, live.canSend else { return }
       presenter.send(shareText(live))
     } label: {
-      Text("Send", tableName: "Yuyu")
+      Text("Send", tableName: "Yuyu").font(largeButtonFont)
     }
     .buttonStyle(.quiet(.large, fill: true))
     .disabled(!item.canSend)
     if plan.buttons.contains(.send) {
       let primaryWidth = max(0, width - 2 * inset - 10) * 5 / 9
-      let font = Typography.system(16, .semibold, like: .callout)
       let fullLabel = plan.code ? yuyuText("Copy link and code") : label
-      let needed = (fullLabel as NSString).size(withAttributes: [.font: font]).width + 12
-      if type.isAccessibilitySize || font.pointSize >= 20 || needed > primaryWidth {
+      let needed = (fullLabel as NSString).size(withAttributes: [.font: actionFont]).width + 12
+      if type.isAccessibilitySize || actionFont.pointSize >= 20 || needed > primaryWidth {
         VStack(spacing: 10) {
           primary
           send
