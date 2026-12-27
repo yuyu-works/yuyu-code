@@ -712,7 +712,8 @@ describe('host-admin-remote', () => {
         changed: (status) => admin.sharingChanged(status),
       })
       const { admin, events } = createAdmin(await SettingsStore.load(dir), {}, { sharing })
-      const call = (method: string, params?: unknown) => admin.answer(CALLER_ID, method, params)
+      const call = (method: string, params?: unknown, device = CALLER_ID) =>
+        admin.answer(device, method, params)
       return { sharing, call, events }
     }
 
@@ -734,6 +735,7 @@ describe('host-admin-remote', () => {
       await started.promise
       const retry = call('sharing.publish', request)
       const conflicts = [
+        call('sharing.publish', { ...request, version: 2 }, OTHER_ID),
         call('sharing.publish', { ...request, version: 2, access: 'private' }),
         call('sharing.publish', { ...request, version: 2, target: 'cloudflare' }),
         call('sharing.publish', { ...request, access: 'code' }),
@@ -751,8 +753,52 @@ describe('host-admin-remote', () => {
       expect(await call('sharing.update', { id, version: 2 })).toMatchObject({
         result: { status: { published: [{ id, version: 2, access: 'public' }] } },
       })
+      expect(await call('sharing.publish', request, ANDROID_ID)).toMatchObject({
+        result: { failed: 'failed', unchanged: true },
+      })
       expect(writes).toEqual(['POST', 'PUT'])
       await sharing.flush()
+    })
+
+    it('ignores a list taken during a code change after both answers are lost', async () => {
+      const changing = Promise.withResolvers<void>()
+      const listed = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const current = { ...page, access: 'code', code: 'test1234' }
+      let reads = 0
+      const { sharing, call, events } = await setup(async (_, { method }) => {
+        if (method === 'POST') return Response.json(current)
+        if (method === 'PATCH') {
+          changing.resolve()
+          await listed.promise
+          current.code = 'next1234'
+          throw new Error('net::ERR_CONNECTION_RESET')
+        }
+        const snapshot = list([current])
+        // The first list follows creation. The third tries to settle the lost write.
+        if (++reads === 2) {
+          listed.resolve()
+          await release.promise
+        } else if (reads === 3) throw new Error('net::ERR_TIMED_OUT')
+        return snapshot
+      })
+      await call('sharing.publish', { ...request, access: 'code' })
+      const change = call('sharing.newCode', { id })
+      await changing.promise
+      const stale = call('sharing.refresh', undefined, OTHER_ID)
+      expect(await change).toMatchObject({ result: { failed: 'network' } })
+      events.length = 0
+      release.resolve()
+      const late = await stale
+      const pushed = events.splice(0)
+      const fresh = await call('sharing.refresh')
+      await sharing.flush()
+      const pending = { published: [{ id, code: null, unconfirmed: 'code' }] }
+      expect(late).toMatchObject({ result: pending })
+      for (const { event } of pushed) expect(event).toMatchObject({ status: pending })
+      expect(fresh).toEqual({ result: sharing.status() })
+      expect(fresh).toMatchObject({ result: { published: [{ id, code: 'next1234' }] } })
+      expect(events.at(-1)?.event).toEqual({ type: 'sharing.changed', status: sharing.status() })
     })
 
     it('requires confirmed access for a remote publish retry', async () => {
@@ -787,6 +833,130 @@ describe('host-admin-remote', () => {
       expect(writes).toEqual(['POST', 'PATCH', 'PATCH'])
       await sharing.flush()
     })
+
+    it('hides the new code while another device makes the page private', async () => {
+      const changing = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const hiding = Promise.withResolvers<void>()
+      const finish = Promise.withResolvers<void>()
+      const initial = { ...page, access: 'code', code: 'test1234' }
+      const { sharing, call, events } = await setup(async (_, { method, body }) => {
+        if (method === 'GET') return list([initial])
+        if (method === 'POST') return Response.json(initial)
+        const change = JSON.parse(body as string) as { newCode?: boolean }
+        if (change.newCode) {
+          changing.resolve()
+          await release.promise
+          return Response.json({ access: 'code', code: 'next1234' })
+        }
+        hiding.resolve()
+        await finish.promise
+        return Response.json({ access: 'private' })
+      })
+      await call('sharing.publish', { ...request, access: 'code' })
+      events.length = 0
+      const change = call('sharing.newCode', { id }, OTHER_ID)
+      await changing.promise
+      const first = events.at(-1)?.event
+      const hide = call('sharing.setAccess', { id, access: 'private' }, DESKTOP_ID)
+      release.resolve()
+      await hiding.promise
+      const answer = await change
+      const during = events.splice(0)
+      finish.resolve()
+      const result = await hide
+      await sharing.flush()
+      const pending = { published: [{ id, unconfirmed: 'code', code: null }] }
+      expect(first).toMatchObject({ type: 'sharing.changed', status: pending })
+      expect(answer).toMatchObject({ result: { status: pending } })
+      for (const { event } of during) expect(event).toMatchObject({ status: pending })
+      expect(result).toEqual({ result: { status: sharing.status() } })
+      expect(sharing.status().published[0]).toMatchObject({ access: 'private', code: null })
+      expect(sharing.status().published[0]).not.toHaveProperty('unconfirmed')
+      expect(events.at(-1)?.event).toEqual({ type: 'sharing.changed', status: sharing.status() })
+    })
+
+    it('rechecks local publish access after the previous change without masking retries', async () => {
+      const initial = { ...page, access: 'code', code: 'test1234' }
+      let patches = 0
+      const { sharing, call, events } = await setup(async (_, { method }) => {
+        if (method === 'GET') return list([initial])
+        if (method === 'POST') return Response.json(initial)
+        return Response.json(
+          ++patches === 1 ? { access: 'private' } : { access: 'code', code: 'next1234' },
+        )
+      })
+      await call('sharing.publish', { ...request, access: 'code' })
+      events.length = 0
+      const publish = () => sharing.publish(id, 1, 'kettu', 'code')
+      await publish()
+      expect(events).toEqual([])
+      const hide = call('sharing.setAccess', { id, access: 'private' })
+      const local = publish()
+      await Promise.all([hide, local])
+      await sharing.flush()
+      expect(patches).toBe(2)
+      expect(
+        events.map(({ event }) => event.type === 'sharing.changed' && event.status.published[0]),
+      ).toEqual([
+        expect.objectContaining({ access: 'code', code: null, unconfirmed: 'code' }),
+        expect.objectContaining({ access: 'private', code: null, unconfirmed: 'code' }),
+        expect.objectContaining({ access: 'code', code: 'next1234' }),
+      ])
+      expect(events.at(-1)?.event).toEqual({ type: 'sharing.changed', status: sharing.status() })
+    })
+
+    it.each(['succeeds', 'fails'])(
+      'hides the code until a local publish with new access %s',
+      async (outcome) => {
+        const updating = Promise.withResolvers<void>()
+        const release = Promise.withResolvers<void>()
+        const current = { ...page, access: 'code', code: 'test1234' }
+        const writes: string[] = []
+        const { sharing, call, events } = await setup(async (_, { method }) => {
+          if (method === 'GET') return list([current])
+          writes.push(method ?? '')
+          if (method === 'PUT' && writes.length === 2) {
+            updating.resolve()
+            await release.promise
+          } else if (method === 'PUT' && outcome === 'fails') {
+            throw new Error('net::ERR_INTERNET_DISCONNECTED')
+          } else if (method === 'PATCH') {
+            current.access = 'public'
+          }
+          return Response.json(current)
+        })
+        await call('sharing.publish', { ...request, access: 'code' })
+        events.length = 0
+        const update = sharing.publish(id, 2, 'kettu', 'code')
+        await updating.promise
+        const ordinary = events.splice(0)
+        const local = sharing.publish(id, 3, 'kettu', 'public')
+        const queued = events.at(-1)?.event
+        release.resolve()
+        await update
+        const result = await local
+        await sharing.flush()
+        const pending = { published: [{ id, unconfirmed: 'public', code: null }] }
+        expect(ordinary).toEqual([])
+        expect(queued).toMatchObject({ type: 'sharing.changed', status: pending })
+        for (const { event } of events.slice(0, -1)) {
+          expect(event).toMatchObject({ status: pending })
+        }
+        expect(events.at(-1)?.event).toEqual({ type: 'sharing.changed', status: sharing.status() })
+        const after = sharing.status().published[0]
+        expect(after).not.toHaveProperty('unconfirmed')
+        if (outcome === 'succeeds') {
+          expect(result).toHaveProperty('status')
+          expect(after).toMatchObject({ access: 'public', version: 3, code: null })
+          expect(writes).toEqual(['POST', 'PUT', 'PUT', 'PATCH'])
+        } else {
+          expect(result).toHaveProperty('failed')
+          expect(after).toMatchObject({ access: 'code', version: 2, code: 'test1234' })
+          expect(writes).toEqual(['POST', 'PUT', 'PUT'])
+        }
+      },
+    )
 
     it.each(['setAccess', 'newCode', 'unpublish'] as const)(
       'keeps a queued %s unconfirmed during remote refresh',
@@ -823,8 +993,10 @@ describe('host-admin-remote', () => {
         await call('sharing.publish', { ...request, id: other, access: 'private' })
         const update = call('sharing.update', { id, version: 2 })
         await updating.promise
+        events.length = 0
         const params = action === 'setAccess' ? { id, access: 'public' } : { id }
         const change = call(`sharing.${action}`, params)
+        const notified = events.at(-1)
         normal.access = 'public'
         events.length = 0
         const queued = await call('sharing.refresh')
@@ -835,11 +1007,25 @@ describe('host-admin-remote', () => {
         const active = await call('sharing.refresh')
         changed.resolve()
         const result = await change
+        const restored = events.at(-1)?.event
         const completed = await call('sharing.status')
         const settled = await call('sharing.refresh')
         await sharing.flush()
 
         const unconfirmed = action === 'setAccess' ? 'public' : 'code'
+        expect(notified).toMatchObject({
+          deviceId: null,
+          event: {
+            type: 'sharing.changed',
+            status: {
+              published: expect.arrayContaining([
+                expect.objectContaining({ id, unconfirmed, code: null }),
+                expect.objectContaining({ id: other, access: 'private' }),
+              ]),
+            },
+          },
+        })
+        expect(restored).toEqual({ type: 'sharing.changed', status: sharing.status() })
         const pending = {
           published: expect.arrayContaining([
             expect.objectContaining({ id, unconfirmed, code: null }),
