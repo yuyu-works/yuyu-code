@@ -4,9 +4,10 @@ import type {
   OpenTeam, TeamLeavePreview, TeamObstacle, TeamProject,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { teamProjectName, teamTitle } from './YuyuTeamViewText';
+import { teamStepText } from './YuyuTeamStepText';
 
 export interface TeamLeaveStep {
-  stage: 'checking' | 'confirm' | 'sending' | 'blocked';
+  stage: 'checking' | 'confirm' | 'waiting' | 'sending' | 'blocked';
   scope: string;
   preview: TeamLeavePreview | null;
   problem: TeamObstacle | null;
@@ -62,6 +63,8 @@ function why(problem: TeamObstacle, zh: boolean): string {
       return zh ? '服务器正在从备份恢复，请恢复完成后再试。' : 'Try again after the server finishes restoring its backup.';
     case 'sign-in':
       return zh ? '请重新登录后再试。' : 'Sign in again and retry.';
+    case 'too-often':
+      return teamStepText('tooOften', zh ? 'zh' : 'en');
     case 'changed':
     case 'gone':
       return zh ? '成员或项目有变化。请刷新后重新确认。' : 'Membership or projects changed. Refresh and confirm again.';
@@ -81,6 +84,11 @@ export function teamLeaveText(
   const cancel = zh ? '取消' : 'Cancel';
   if (step.problem !== null) {
     return { title: action, message: why(step.problem, zh), action: '', cancel: zh ? '返回' : 'Back' };
+  }
+  if (step.stage === 'waiting') {
+    const message = zh ? '请求较多，约一分钟后继续核对成员。' :
+      'We’ll resume checking members in about a minute.';
+    return { title: action, message, action: '', cancel };
   }
   if (step.stage === 'checking' || step.stage === 'sending') {
     const busy = step.stage === 'checking' ? (zh ? '正在核对成员…' : 'Checking members…') :

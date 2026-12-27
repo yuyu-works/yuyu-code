@@ -53,59 +53,128 @@ test('leaving a team checks for an owner, a last lead and projects that would be
   assert.equal(posts.length, 0);
 });
 
-async function manyProjects(count) {
+async function manyProjects(count, usePage = false) {
   const team = await example();
   const { world, grants, checkout, app, prepare } = team;
   await app.desk.setInFront(false);
+  await app.pass(MINUTE); // Let the initial sync expire before the first preview.
   const projects = Array.from({ length: count }, (_, i) => ({
     id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, code: `P-${i}`,
   }));
   for (const { id } of projects) grants.set(id, grants.get(checkout.project));
   const answer = world.answer;
-  world.answer = (request) => request.path.endsWith('/projects') ? reply(200, { projects }) : answer(request);
-  world.seen.length = 0;
-  const question = await prepare(null);
-  assert.equal(world.seen.length, count + 2);
-  world.seen.length = 0;
-  return { ...team, question, projects };
+  const windows = [];
+  const refused = [];
+  let until = 0;
+  world.answer = (request) => {
+    if (app.now >= until) {
+      windows.push([]);
+      until = app.now + MINUTE;
+    }
+    if (windows.at(-1).push(request) > 120) {
+      refused.push(windows.at(-1).length);
+      return reply(429, { error: 'rate_limited', retryAfter: Math.ceil((until - app.now) / 1000) });
+    }
+    return request.path.endsWith('/projects') ? reply(200, { projects }) : answer(request);
+  };
+  const members = usePage ? team.page() : null;
+  const question = members ? await members.askToLeave() : await prepare(null);
+  assert.equal(windows[0].length, count + 2);
+  return { ...team, question, projects, windows, refused, members };
 }
 
-test('48 and 49 projects both get two full membership checks within the request limit', async () => {
-  for (const count of [48, 49]) {
-    const { app, world, posts, question, projects, store, teamId } = await manyProjects(count);
+for (const count of [2, 48, 49]) {
+  test(`${count} projects share one request limit from preview through both checks and the leave POST`, async () => {
+    const { app, posts, question, projects, store, teamId, windows, refused } = await manyProjects(count);
     const leaving = question.confirm();
-    if (count === 49) {
-      await soon();
-      const first = world.seen.length;
-      assert.equal(first, 51);
+    await soon();
+    assert.deepEqual(refused, []);
+    if (count > 2) {
+      assert.equal(windows[0].length, 100);
       assert.equal(await store.departure(teamId), null);
       await app.pass(MINUTE - 1);
-      assert.equal(world.seen.length, first);
+      assert.equal(windows.flat().length, 100);
       await app.pass(1);
-      assert.equal(await leaving, null);
-      assert.equal(world.seen.length - first, 52);
-      assert.equal(world.seen[first].path, '/api/v1/teams');
-    } else {
-      assert.equal(await leaving, null);
-      assert.equal(world.seen.length, 100);
+      assert.equal(windows[1][0].path, '/api/v1/teams');
     }
+    assert.equal(await leaving, null);
+    assert.deepEqual(refused, []);
+    const requests = windows.flat();
     const ids = projects.map(({ id }) => id);
-    const reads = world.seen.filter(({ path }) => path.endsWith('/members'));
-    assert.deepEqual(reads.map(({ path }) => path.split('/').at(-2)), [...ids, ...ids.toReversed()]);
-    assert.equal(world.seen.filter(({ path }) => path.endsWith('/projects')).length, 2);
+    const reads = requests.filter(({ path }) => path.endsWith('/members'));
+    assert.deepEqual(reads.map(({ path }) => path.split('/').at(-2)), [...ids, ...ids, ...ids.toReversed()]);
+    assert.equal(requests.filter(({ path }) => path.endsWith('/projects')).length, count === 49 ? 4 : 3);
+    const sizes = count === 2 ? [12] : count === 48 ? [100, 51] : [100, 55];
+    assert.deepEqual(windows.map((requests) => requests.length), sizes);
     assert.equal(posts.length, 1);
-    assert.equal(world.seen.at(-1), posts[0]);
-  }
+    assert.equal(requests.at(-1), posts[0]);
+    assert.equal(posts[0].method, 'POST');
+  });
+}
+
+test('cancelling a leave during the request break releases the team without sending', async () => {
+  const { app, members, posts, windows, store, teamId, current } = await manyProjects(48, true);
+  await app.pass(600);
+  const leaving = members.confirmLeave();
+  await soon();
+  assert.ok(labels(members).includes('取消'));
+  press(members, '取消');
+  await leaving;
+  assert.equal(members.leaving, null);
+  await app.pass(MINUTE);
+  assert.equal(windows.length, 1);
+  assert.equal(posts.length, 0);
+  assert.equal(await store.departure(teamId), null);
+  assert.ok(current().team.content);
+});
+
+test('switching accounts while waiting cannot send a leave or remove local data', async () => {
+  const { app, lin, posts, question, store, teamId, windows } = await manyProjects(49);
+  const leaving = question.confirm();
+  await soon();
+  assert.equal(windows[0].length, 100);
+  await app.use(SHANQUE, lin);
+  await app.pass(MINUTE);
+  assert.ok((await leaving).reason);
+  assert.equal(posts.length, 0);
+  assert.equal(await store.departure(teamId), null);
+  assert.ok((await store.read(teamId)).keys.device);
+});
+
+test('a refusal at dispatch keeps the team and explains the request limit without replay', async () => {
+  const { app, members, pages, posts, server, store, teamId, current } = await manyProjects(48, true);
+  server.leave = () => reply(429, { error: 'rate_limited', retryAfter: 10 });
+  await app.pass(600);
+  const leaving = members.confirmLeave();
+  await soon();
+  await app.pass(MINUTE);
+  await leaving;
+  has(look(pages, members), '过一会儿再试');
+  assert.equal(posts.length, 1);
+  assert.equal(await store.departure(teamId), null);
+  assert.ok(current().team.content);
+  assert.ok((await store.read(teamId)).keys.device);
 });
 
 test('a changed grant during the request break blocks a team leave', async () => {
-  const { app, grants, question, projects, who, posts, world } = await manyProjects(49);
+  const { app, grants, question, projects, who, posts, windows } = await manyProjects(49);
   const leaving = question.confirm();
   await soon();
-  assert.equal(world.seen.length, 51);
-  grants.set(projects.at(-1).id, [{ accountId: who.id, role: 'lead' }]);
+  assert.equal(windows[0].length, 100);
+  grants.set(projects[0].id, [{ accountId: who.id, role: 'lead' }]);
   await app.pass(MINUTE);
   assert.equal((await leaving).reason, 'changed');
+  assert.equal(posts.length, 0);
+});
+
+test('an ownership change during the request break blocks the leave before any more grant checks', async () => {
+  const { app, question, world, posts, windows } = await manyProjects(48);
+  const leaving = question.confirm();
+  await soon();
+  world.roleOf = () => 'owner';
+  await app.pass(MINUTE);
+  assert.equal((await leaving).reason, 'team-owner');
+  assert.equal(windows[1].length, 1);
   assert.equal(posts.length, 0);
 });
 
@@ -119,17 +188,35 @@ test('a team that starts restoring during the request break cannot be left', asy
   assert.equal(posts.length, 0);
 });
 
-test('a 49th project added on the second read leaves no pending request at the limit', async () => {
-  const { app, grants, projects, question, store, teamId, world, posts } = await manyProjects(48);
-  app.delay = ({ path }) => {
-    if (path.endsWith('/projects') && projects.length === 48) {
-      const id = '33333333-3333-4333-8333-333333333333';
-      grants.set(id, grants.get(projects[0].id));
-      projects.push({ id, code: 'P-49' });
-    }
-  };
-  assert.equal((await question.confirm()).reason, 'too-often');
-  assert.equal(world.seen.length, 100);
+test('a 49th project added during the break invalidates the membership check', async () => {
+  const { app, grants, projects, question, store, teamId, windows, posts } = await manyProjects(48);
+  const leaving = question.confirm();
+  await soon();
+  assert.equal(windows[0].length, 100);
+  const id = '33333333-3333-4333-8333-333333333333';
+  grants.set(id, grants.get(projects[0].id));
+  projects.push({ id, code: 'P-49' });
+  await app.pass(MINUTE);
+  assert.equal((await leaving)?.reason, 'changed');
+  assert.equal(posts.length, 0);
+  assert.equal(await store.departure(teamId), null);
+});
+
+test('an expired preview leaves room for both 48-project reads and the POST without another wait', async () => {
+  const { app, question, windows, posts } = await manyProjects(48);
+  await app.pass(MINUTE);
+  assert.equal(await question.confirm(), null);
+  assert.deepEqual(windows.map((requests) => requests.length), [50, 100]);
+  assert.equal(posts.length, 1);
+});
+
+test('a second preview shares the same allowance without creating a departure', async () => {
+  const { app, prepare, store, teamId, windows, posts } = await manyProjects(49);
+  const preview = prepare(null);
+  await soon();
+  assert.equal(windows[0].length, 100);
+  await app.pass(MINUTE);
+  assert.deepEqual((await preview).empty, []);
   assert.equal(posts.length, 0);
   assert.equal(await store.departure(teamId), null);
 });
@@ -273,9 +360,9 @@ test('an unreadable receipt or 404 cannot remove a membership that is still list
   assert.equal(posts.length, 3);
 });
 
-async function disconnectBeforeLeave(team, projectId) {
+async function disconnectBeforeLeave(team, projectId, preview = null) {
   const { app, prepare, posts, store, teamId } = team;
-  const question = await prepare(projectId);
+  const question = preview ?? await prepare(projectId);
   app.files.waits = (step) => {
     if (step.startsWith('write ') && step.endsWith('/leave.json')) {
       app.broken = () => new Error('offline');
@@ -288,6 +375,20 @@ async function disconnectBeforeLeave(team, projectId) {
   app.files.waits = () => null;
   app.broken = null;
 }
+
+test('a leave that never arrives after the break retains the saved team', async () => {
+  const team = await manyProjects(48);
+  const { app, teamId, store, question, windows } = team;
+  const before = await store.read(teamId);
+  const leaving = disconnectBeforeLeave(team, null, question);
+  await soon();
+  assert.equal(windows[0].length, 100);
+  await app.pass(MINUTE);
+  await leaving;
+  const after = await store.read(teamId);
+  assert.equal(after.keys.device.id, before.keys.device.id);
+  assert.equal(after.content, before.content);
+});
 
 test('an undelivered team leave keeps local data through a restore and restart', async () => {
   const team = await example();

@@ -13,14 +13,14 @@ import type {
   TeamContent, TeamContentNotice, TeamProject, TeamSavedContent, TeamWaitingDevice,
 } from './TeamContent';
 import { TEAM_MISSING, teamFaultOf } from './TeamFault';
-import { askTwiceIfBusy, asTeamRequestError, TeamApi, TeamRequestError } from './TeamHttp';
+import { askTwiceIfBusy, asTeamRequestError, TEAM_REQUEST_BUDGET, TeamApi, TeamRequestError } from './TeamHttp';
 import type { TeamLinkUse, TeamListing, TeamRequestRow, TeamSender } from './TeamHttp';
 import { previewTeamInvitation } from './TeamInvites';
 import type { TeamInvitation, TeamPreview } from './TeamInvites';
 import { teamIdBytes, teamIdText, TeamSecret, wipeTeamKeys } from './TeamKeys';
 import type { TeamOwnInvite, TeamScopeKeys } from './TeamKeys';
 import { checkLeave, clearLeftProject, hasLeft, leaveFailure, withoutProject } from './TeamLeave';
-import type { LeaveCheck } from './TeamLeave';
+import type { LeaveCheck, LeaveWait } from './TeamLeave';
 import { asTeamObstacle, TeamObstacle, teamObstacleOf } from './TeamObstacle';
 import { TeamPass } from './TeamPass';
 import type { TeamConnection, TeamPassEnd, TeamPassOptions, TeamPlace } from './TeamPass';
@@ -224,6 +224,8 @@ export class TeamSync {
   private readonly place: TeamPlace;
   private readonly store: TeamStore;
   private readonly sender: TeamSender;
+  /** Previews, confirmations and refreshes use separate APIs but share this sign-in's allowance. */
+  private readonly recentRequests: number[] = [];
   private readonly signer: TeamSigner;
   private readonly now: () => number;
   private readonly after: (delayMs: number, run: () => void) => () => void;
@@ -254,7 +256,13 @@ export class TeamSync {
     this.store = options.store;
     const { sender, signer } = options;
     this.sender = limited((request: AccountRequest): Promise<AccountResponse> =>
-      this.untilClosed((): Promise<AccountResponse> => sender(request)), MOST_REQUESTS);
+      this.untilClosed((): Promise<AccountResponse> => {
+        this.recentRequests.push(this.now());
+        if (this.recentRequests.length > TEAM_REQUEST_BUDGET) {
+          this.recentRequests.shift();
+        }
+        return sender(request);
+      }), MOST_REQUESTS);
     this.signer = new TeamSigner((): Promise<ServerSigner> => this.untilClosed(signer));
     this.now = options.now;
     this.after = options.after;
@@ -344,9 +352,32 @@ export class TeamSync {
     return this.save(entry);
   }
 
+  private recentCount(): number {
+    const since = this.now() - REST_MS;
+    while (this.recentRequests.length > 0 && this.recentRequests[0] <= since) {
+      this.recentRequests.shift();
+    }
+    return this.recentRequests.length;
+  }
+
+  private async restForLeave(waiting?: LeaveWait): Promise<void> {
+    let stop: () => void = (): void => {};
+    const pause = (): Promise<void> => new Promise<void>((resolve: () => void, reject: (e: Error) => void): void => {
+      stop = this.after(REST_MS, resolve);
+      waiting?.((): void => reject(new AccountError('cancelled')));
+    });
+    try {
+      await this.untilClosed(pause);
+    } finally {
+      stop();
+      waiting?.(null);
+    }
+  }
+
   /** Both the preview and the confirmed change check active grants in this team's turn. */
   membership(
-    teamId: string, deviceId: string, projectId: string | null, confirmed: string[] | null
+    teamId: string, deviceId: string, projectId: string | null, confirmed: string[] | null,
+    matches: () => boolean, waiting?: LeaveWait
   ): Promise<LeaveCheck> {
     const run = (): Promise<LeaveCheck> => this.inTeam(teamId, async (entry: Entry, api: TeamApi): Promise<LeaveCheck> => {
       const view = entry.work.content?.view;
@@ -358,18 +389,36 @@ export class TeamSync {
         throw new TeamObstacle('restoring');
       }
       const accountId = this.place.accountId;
-      const checked = await checkLeave(api, teamId, projectId, accountId, view, confirmed,
-        (): Promise<void> => this.wait(REST_MS));
+      const rest = (): Promise<void> => this.restForLeave(waiting);
+      const restBefore = async (count: number): Promise<boolean> => {
+        const rested = await api.restBefore(count, rest, this.recentCount());
+        if (!matches()) {
+          throw new TeamObstacle('changed');
+        }
+        if (rested && this.recentCount() + count > TEAM_REQUEST_BUDGET) {
+          throw new TeamObstacle('too-often');
+        }
+        return rested;
+      };
+      const checked = await checkLeave(api, teamId, projectId, accountId, view, confirmed, restBefore);
       if (confirmed === null) {
         return checked;
       }
-      if (api.hasAskedEnough) {
-        // A longer second list can use up the last request. Nothing has been sent yet.
+      if (!matches()) {
+        throw new TeamObstacle('changed');
+      }
+      if (api.hasAskedEnough || this.recentCount() >= TEAM_REQUEST_BUDGET) {
+        // Other requests may have used the last slot during the final read.
         throw new TeamObstacle('too-often');
       }
       const pending: TeamDeparture = { projectId, confirmed: false };
       await this.inFiles(entry, (): Promise<void> => this.store.recordDeparture(teamId, pending));
       entry.departure = pending;
+      const current = matches();
+      if (!current || this.recentCount() >= TEAM_REQUEST_BUDGET) {
+        await this.cancelDeparture(entry);
+        throw new TeamObstacle(current ? 'too-often' : 'changed');
+      }
       try {
         await api.leaveMembership(teamId, projectId, accountId);
       } catch (error) {

@@ -1,6 +1,6 @@
 // Membership is decided by the current grants, not by a cached or still-to-be-updated signed record.
 import type { TeamContent, TeamProject, TeamResource, TeamWaitingDevice } from './TeamContent';
-import { asTeamRequestError, isTeamUuid } from './TeamHttp';
+import { asTeamRequestError, isTeamUuid, TEAM_REQUEST_BUDGET } from './TeamHttp';
 import type { TeamApi, TeamListing, TeamProjectGrant, TeamProjectRow, TeamRequestError } from './TeamHttp';
 import type { TeamSecret } from './TeamKeys';
 import { TeamObstacle, teamObstacleOf } from './TeamObstacle';
@@ -12,6 +12,8 @@ export interface LeaveCheck {
   empty: string[];
   names: string[];
 }
+
+export type LeaveWait = (cancel: (() => void) | null) => void;
 
 export class LastLead extends TeamObstacle {
   readonly projects: string[];
@@ -64,16 +66,28 @@ async function checkTeamRole(api: TeamApi, teamId: string, projectId: string | n
 /** Check again in reverse order before a team leave, since an early project may have changed during the read. */
 export async function checkLeave(
   api: TeamApi, teamId: string, projectId: string | null, accountId: string, content: TeamContent,
-  confirmed: string[] | null, rest: () => Promise<void>
+  confirmed: string[] | null, restBefore: (count: number) => Promise<boolean>
 ): Promise<LeaveCheck> {
+  // Leaving one project needs only the team, list, grant and (on confirmation) POST.
+  await restBefore(projectId === null ? 2 : confirmed === null ? 3 : 4);
   await checkTeamRole(api, teamId, projectId);
-  const read = async (reverse: boolean): Promise<LeaveCheck> => {
+  let expected: string[] | null = null;
+  const list = async (): Promise<TeamProjectRow[]> => {
     const listed = await api.projects(teamId);
     const projects = listed.filter((p: TeamProjectRow): boolean => projectId === null || p.id === projectId);
-    if ((projectId !== null && projects.length !== 1) ||
-      new Set(projects.map((p: TeamProjectRow): string => p.id)).size !== projects.length) {
+    const ids = new Set(projects.map((p: TeamProjectRow): string => p.id));
+    if ((projectId !== null && projects.length !== 1) || ids.size !== projects.length ||
+      (expected !== null && (expected.length !== ids.size || expected.some((id: string): boolean => !ids.has(id))))) {
       throw new TeamObstacle('changed');
     }
+    if (projects.length + 2 > TEAM_REQUEST_BUDGET) {
+      throw new TeamObstacle('too-often');
+    }
+    expected = Array.from(ids);
+    return projects;
+  };
+  const read = async (reverse: boolean): Promise<LeaveCheck> => {
+    const projects = await list();
     const empty: string[] = [];
     const names: string[] = [];
     const leads: string[] = [];
@@ -81,6 +95,11 @@ export async function checkLeave(
       projects.reverse();
     }
     for (const project of projects) {
+      // A preview and the forward read can fill a minute together. Never split the final read from the POST.
+      if (!reverse && projectId === null && await restBefore(1)) {
+        await checkTeamRole(api, teamId, projectId);
+        await list();
+      }
       const members = await api.projectMembers(teamId, project.id);
       const me = members.find((grant: TeamProjectGrant): boolean => grant.accountId === accountId);
       if (me === undefined || new Set(members.map((m: TeamProjectGrant): string => m.accountId)).size !== members.length) {
@@ -109,7 +128,7 @@ export async function checkLeave(
       throw new TeamObstacle('changed');
     }
     // Leave room for the second project list, every grant check and the POST. Recheck the team after a break.
-    if (!reverse && confirmed !== null && projectId === null && await api.restBefore(projects.length + 2, rest)) {
+    if (!reverse && confirmed !== null && projectId === null && await restBefore(projects.length + 2)) {
       await checkTeamRole(api, teamId, projectId);
     }
     return { empty, names };

@@ -1,6 +1,6 @@
 // A page about the open team, beside its home: a project, the people, what was published, or the user's own devices.
 
-import type { TeamDeviceEntry } from '@yuyu/kit';
+import type { TeamDeviceEntry, TeamLeaveObserver } from '@yuyu/kit';
 import { teamStepText } from '../yuyu/YuyuTeamStepText';
 import { AccountViewState, initialAccountState, OpenTeam, TEAM_INSTANCES, TeamDeskState, TeamObstacle } from '@yuyu/kit';
 import {
@@ -66,6 +66,7 @@ export struct TeamPage {
   @State private openRow: string = '';
   private clock: number = -1;
   @State private leaving: TeamLeaveStep | null = null;
+  private cancelWait: (() => void) | null = null;
   private attempt: number = 0;
   private confirmAfter: number = 0;
 
@@ -123,7 +124,24 @@ export struct TeamPage {
 
   resetLeave(): void {
     this.attempt++;
+    this.cancelWait?.();
+    this.cancelWait = null;
     this.leaving = null;
+  }
+
+  private leaveObserver(attempt: number, scope: string, stage: 'checking' | 'sending'): TeamLeaveObserver {
+    const current = (): boolean => attempt === this.attempt && scope === this.leaveScope();
+    return {
+      current,
+      waiting: (cancel: (() => void) | null): void => {
+        if (!current()) {
+          cancel?.();
+          return;
+        }
+        this.cancelWait = cancel;
+        this.leaving = { stage: cancel ? 'waiting' : stage, scope, preview: null, problem: null };
+      },
+    };
   }
 
   private leaveScope(): string {
@@ -154,7 +172,8 @@ export struct TeamPage {
     }
     const attempt = ++this.attempt;
     this.leaving = { stage: 'checking', scope, preview: null, problem: null };
-    const result = await desk.prepareLeave(open, this.kind === 'project' ? this.itemId : null);
+    const result = await desk.prepareLeave(open, this.kind === 'project' ? this.itemId : null,
+      this.leaveObserver(attempt, scope, 'checking'));
     if (attempt === this.attempt && scope === this.leaveScope()) {
       this.confirmAfter = Date.now() + SETTLING_MS;
       this.leaving = result instanceof TeamObstacle
@@ -171,7 +190,7 @@ export struct TeamPage {
     }
     const attempt = ++this.attempt;
     this.leaving = { stage: 'sending', scope: step.scope, preview: null, problem: null };
-    const problem = await step.preview.confirm();
+    const problem = await step.preview.confirm(this.leaveObserver(attempt, step.scope, 'sending'));
     if (attempt !== this.attempt || step.scope !== this.leaveScope()) {
       return;
     }

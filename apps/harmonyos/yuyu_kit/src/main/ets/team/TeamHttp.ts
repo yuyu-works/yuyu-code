@@ -247,8 +247,8 @@ const MAX_UNANSWERED = 2;
 /** After how long a server that was only busy is asked again. */
 const BUSY_MS = 1000;
 const LINKS = '/api/v1/team-invites';
-/** What one pass asks for at most. A server takes 120 requests a minute from an account. */
-const MOST_ASKED = 100;
+/** Leave some of a sign-in's 120 requests per minute for other work. */
+export const TEAM_REQUEST_BUDGET = 100;
 const HASH_BYTES = 32;
 /** Servers name their errors like this. What stands in front of one answers in prose, HTML or not at all. */
 const SERVER_CODE_RE = /^[a-z][a-z0-9_]{0,63}$/;
@@ -528,8 +528,9 @@ export class TeamApi {
   }
 
   /** Take the usual break before a group of requests so its last checks stay together. */
-  async restBefore(count: number, rest: () => Promise<void>): Promise<boolean> {
-    if (!this.givesUp || this.asked + count <= MOST_ASKED) {
+  async restBefore(count: number, rest: () => Promise<void>, recent: number = 0): Promise<boolean> {
+    // The two counts overlap. Honor both the per-pass cap and the recent requests across passes.
+    if (!this.givesUp || Math.max(this.asked, recent) + count <= TEAM_REQUEST_BUDGET) {
       return false;
     }
     await this.takeRest(rest);
@@ -838,7 +839,7 @@ export class TeamApi {
   }
 
   private get isTooMuch(): boolean {
-    return this.givesUp && this.asked >= MOST_ASKED && this.unanswered < MAX_UNANSWERED;
+    return this.givesUp && this.asked >= TEAM_REQUEST_BUDGET && this.unanswered < MAX_UNANSWERED;
   }
 
   protected async ask(request: AccountRequest): Promise<TeamJson> {

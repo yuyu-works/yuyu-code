@@ -8,6 +8,7 @@ import type { TeamProof, TeamScan } from './TeamApproving';
 import type { TeamWaitingDevice } from './TeamContent';
 import type { TeamSender } from './TeamHttp';
 import type { TeamInvitation, TeamPreview } from './TeamInvites';
+import type { LeaveWait } from './TeamLeave';
 import { asTeamObstacle, TeamObstacle } from './TeamObstacle';
 import { TeamStore } from './TeamStore';
 import type { TeamFiles, TeamLastUse, TeamSafe } from './TeamStore';
@@ -16,10 +17,15 @@ import type { TeamListAnswer, TeamSnapshot } from './TeamSync';
 
 export { LastLead } from './TeamLeave';
 
+export interface TeamLeaveObserver {
+  current: () => boolean;
+  waiting: LeaveWait;
+}
+
 /** The projects that would be empty, and one confirmation bound to that account, device and membership. */
 export interface TeamLeavePreview {
   empty: string[];
-  confirm: () => Promise<TeamObstacle | null>;
+  confirm: (observer?: TeamLeaveObserver) => Promise<TeamObstacle | null>;
 }
 
 export interface TeamServer {
@@ -329,7 +335,9 @@ export class TeamDesk {
   }
 
   /** A missing project ID must never turn a project leave into a team leave. */
-  async prepareLeave(open: OpenTeam, projectId: string | null): Promise<TeamLeavePreview | TeamObstacle> {
+  async prepareLeave(
+    open: OpenTeam, projectId: string | null, preview?: TeamLeaveObserver
+  ): Promise<TeamLeavePreview | TeamObstacle> {
     const { teamId, deviceId } = open.team;
     const { accountId, serverId } = open.server;
     const server = this.servers.find((item: TeamServer): boolean => item.id === serverId);
@@ -346,11 +354,12 @@ export class TeamDesk {
       return new TeamObstacle('sign-in');
     }
     return this.trying(async (sync: TeamSync): Promise<TeamLeavePreview> => {
-      const checked = await sync.membership(teamId, deviceId, projectId, null);
+      const checked = await sync.membership(teamId, deviceId, projectId, null,
+        (): boolean => matches() && (preview?.current() ?? true), preview?.waiting);
       let used = false;
       return {
         empty: checked.names,
-        confirm: async (): Promise<TeamObstacle | null> => {
+        confirm: async (observer?: TeamLeaveObserver): Promise<TeamObstacle | null> => {
           if (used || !matches()) {
             return new TeamObstacle('changed');
           }
@@ -359,7 +368,8 @@ export class TeamDesk {
             if (current !== sync) {
               throw new TeamObstacle('changed');
             }
-            await sync.membership(teamId, deviceId, projectId, checked.empty);
+            await sync.membership(teamId, deviceId, projectId, checked.empty,
+              (): boolean => matches() && (observer?.current() ?? true), observer?.waiting);
             if (projectId === null && matches() && this.chosen.get(server.scope) === teamId) {
               await this.choose(serverId, '');
             }
