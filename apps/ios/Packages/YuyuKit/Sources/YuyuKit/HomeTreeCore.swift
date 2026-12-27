@@ -101,17 +101,21 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
   /// True when a `.task` node belongs to "No project" (started from a scratch session or running
   /// in a scratch directory outside any registered project).
   public var taskScratch: Bool
+  /// A session's latest workflow, once it ended and while nothing else has happened there since.
+  public var endedWorkflow: TaskSummary?
 
   public init(
     kind: Kind,
     children: [HomeChild],
     subagents: [SessionSummary] = [],
-    taskScratch: Bool = false
+    taskScratch: Bool = false,
+    endedWorkflow: TaskSummary? = nil
   ) {
     self.kind = kind
     self.children = children
     self.subagents = subagents
     self.taskScratch = taskScratch
+    self.endedWorkflow = endedWorkflow
   }
 
   public var id: String {
@@ -308,6 +312,8 @@ public struct HomeTreeIndex: Equatable, Sendable {
   /// The sub-sessions and the sub-agents right under each session, oldest first.
   public var kids: [String: [String]] = [:]
   public var agents: [String: [String]] = [:]
+  /// The latest workflow of each session that has one, where that one ended and left the list.
+  var endedWorkflows: [String: TaskSummary] = [:]
   /// The parent each session shows under, by the parent's id.
   public internal(set) var parents: [String: String] = [:]
   /// Each parent's place in the tree, by its id.
@@ -333,13 +339,18 @@ public struct HomeTreeIndex: Equatable, Sendable {
 public enum HomeTreeBuilder {
   /// Archived itself or below an archived parent, matching host archival propagation.
   public static func isArchived(_ id: String, summaries: [String: SessionSummary]) -> Bool {
+    archivedAt(id, summaries: summaries) != nil
+  }
+
+  /// When a session left the list, on its own or with a parent; nil while it is in the list.
+  public static func archivedAt(_ id: String, summaries: [String: SessionSummary]) -> Double? {
     var seen: Set<String> = []
     var current = summaries[id]
     while let summary = current, seen.insert(summary.id).inserted {
-      if summary.archivedAt != nil { return true }
+      if let at = summary.archivedAt { return at }
       current = summary.parentId.flatMap { summaries[$0] }
     }
-    return false
+    return nil
   }
 
   /// Normalized paths belonging to every registered project on the host (active and archived),
@@ -442,6 +453,13 @@ public enum HomeTreeBuilder {
     index.kids = kids.mapValues { $0.sorted(by: oldestFirst).map(\.id) }
     index.agents = agents.mapValues { $0.sorted(by: oldestFirst).map(\.id) }
 
+    var latest: [String: TaskSummary] = [:]
+    for task in tasks.values where task.archivedAt == nil {
+      guard let source = task.from?.sessionId, task.createdAt > latest[source]?.createdAt ?? -1 else { continue }
+      latest[source] = task
+    }
+    index.endedWorkflows = latest.filter { $0.value.inWorkflowHistory(summaries) }
+
     let liveTasks = tasks.values.filter { $0.archivedAt == nil && !$0.inWorkflowHistory(summaries) }
     let stepSessions = Set(tasks.values.flatMap { $0.steps.compactMap(\.sessionId) })
 
@@ -486,7 +504,8 @@ public enum HomeTreeBuilder {
     return HomeTreeNode(
       kind: .session(summary),
       children: children,
-      subagents: subagents(summary.id, summaries: summaries, index: index)
+      subagents: subagents(summary.id, summaries: summaries, index: index),
+      endedWorkflow: index.endedWorkflows[summary.id].flatMap { $0.endedLast(in: summary) ? $0 : nil }
     )
   }
 
@@ -681,7 +700,7 @@ public enum HomeProjectGrouping {
   }
 
   private static func paired(_ nodes: [HomeTreeNode]) -> [HomeTreeNode] {
-    WorkflowPlacement.paired(nodes, id: { $0.id }, task: { $0.task })
+    WorkflowPlacement.blocks(nodes, id: { $0.id }, task: { $0.task }).flatMap(\.self)
   }
 
   private static func latestFirst(_ a: HomeTreeNode, _ b: HomeTreeNode) -> Bool {
@@ -757,20 +776,24 @@ public enum HomeProjectSessionOrder {
       unlisted: .top,
       untitledSessionTitle: untitledSessionTitle
     )
-    let ordered = sort == .custom ? base : WorkflowPlacement.paired(base, id: { $0.id }, task: { $0.nodes.first?.task })
+    // An order set by hand stays as it is.
+    let blocks =
+      sort == .custom
+      ? base.map { [$0] } : WorkflowPlacement.blocks(base, id: { $0.id }, task: { $0.nodes.first?.task })
     switch sort {
     case .activity, .created:
-      for row in ordered {
-        let at = sort == .created ? row.createdAt : row.updatedAt
+      for block in blocks {
+        // A workflow goes under its conversation's date, or one date would show twice.
+        let at = sort == .created ? block[0].createdAt : block[0].updatedAt
         let kind = day(at, now: now, calendar: calendar)
         if groups.last?.kind == kind {
-          groups[groups.count - 1].rows.append(row)
+          groups[groups.count - 1].rows += block
         } else {
-          groups.append(HomeProjectSessionGroup(kind: kind, rows: [row]))
+          groups.append(HomeProjectSessionGroup(kind: kind, rows: block))
         }
       }
     default:
-      if !ordered.isEmpty { groups.append(HomeProjectSessionGroup(kind: .all, rows: ordered)) }
+      if !blocks.isEmpty { groups.append(HomeProjectSessionGroup(kind: .all, rows: blocks.flatMap(\.self))) }
     }
     return groups
   }

@@ -5,7 +5,8 @@
   /// Tasks on fixtures for the task page's states a test host cannot make. `-KettuGallery flow`
   /// with `-KettuFlowTask` set to `review` (Design waits for its review), `reviews` (two parallel
   /// steps wait for theirs, each with only a note), `timeline` (the next step is being picked),
-  /// `yours` (a person's step), `stuck`, `blocked` or `done` lists that task on Home; `step` and
+  /// `yours` (a person's step), `stuck`, `blocked` or `done` lists that task on Home, and `quick`,
+  /// `active`, `stopped` or `past` (stopped at once) one its conversation goes on beside; `step` and
   /// `refused` have Build's second round at work, its session reporting or picking;
   /// `pin` has Build's first round at work, with Codex's 5-hour window nearly full.
   /// None of it is in a Release build.

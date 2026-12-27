@@ -12,8 +12,9 @@ struct YuyuButtonStyle: ButtonStyle {
   /// `allow` and `deny` answer a request: green lets it happen and red stops it. `allowOutline`
   /// allows something destructive.
   enum Kind { case primary, secondary, danger, destructiveOutline, ghost, quiet, ink, allow, allowOutline, deny }
-  /// `.sm` 30 points high, the default 36, `.lg` 48.
-  enum Size { case small, regular, large }
+  /// `.sm` 30 points high, the default 36, `.lg` 48; `thread` 38, in a card of a conversation, with
+  /// the reach of 44.
+  enum Size { case small, regular, thread, large }
 
   var kind: Kind = .secondary
   var size: Size = .regular
@@ -39,7 +40,7 @@ struct YuyuButtonStyle: ButtonStyle {
       .padding(.horizontal, padding)
       .frame(maxWidth: fill ? .infinity : nil, minHeight: height)
       .background { ground(shape, pressed: configuration.isPressed) }
-      .contentShape(shape)
+      .contentShape(shape.inset(by: size == .thread ? -3 : 0))
       .opacity(configuration.isPressed ? (kind == .destructiveOutline ? 1 : 0.72) : isEnabled ? 1 : 0.45)
       .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
   }
@@ -82,6 +83,7 @@ struct YuyuButtonStyle: ButtonStyle {
     return switch size {
     case .small: 30
     case .regular: 36
+    case .thread: 38
     case .large: 48
     }
   }
@@ -92,6 +94,7 @@ struct YuyuButtonStyle: ButtonStyle {
     return switch size {
     case .small: 9
     case .regular: 11
+    case .thread: 12
     case .large: 15
     }
   }
@@ -103,6 +106,7 @@ struct YuyuButtonStyle: ButtonStyle {
     return switch size {
     case .small: 11
     case .regular: 14
+    case .thread: 16
     case .large: 18
     }
   }
@@ -113,6 +117,9 @@ struct YuyuButtonStyle: ButtonStyle {
     return switch size {
     case .small: Typography.Role.buttonSmall.font(protected: protectedSurface)
     case .regular: Typography.Role.button.font(protected: protectedSurface)
+    case .thread:
+      Typography.scaled(
+        15.5, kind == .primary ? .semibold : .medium, relativeTo: .callout, protected: protectedSurface)
     case .large: Typography.Role.buttonLarge.font(protected: protectedSurface)
     }
   }

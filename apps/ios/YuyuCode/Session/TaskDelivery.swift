@@ -1,91 +1,6 @@
 import SwiftUI
 import YuyuKit
 
-/// Where a task this conversation started came back: a block on the success tint with how it ended
-/// and Open task, then what it delivered; for a workflow the agent wrote that worked, its steps
-/// with Save as my workflow and Publish to the Marketplace.
-struct TaskDeliveryBlock: View {
-  let entry: TaskDeliveryEntry
-  let model: SessionModel
-  @Environment(AppModel.self) private var app
-
-  private var host: HostModel { model.host }
-
-  var body: some View {
-    let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-    VStack(alignment: .leading, spacing: 0) {
-      head
-      if let line = entry.conclusion { Text(verbatim: line).lineLimit(3) }
-      TaskDeliverableRows(
-        deliverables: entry.deliverables, branch: host.tasks[entry.taskId]?.branch, host: host, block: true
-      ) { artifactId, _ in
-        app.open(.artifact(hostId: host.id, id: artifactId, sheet: nil))
-      }
-      .padding(.top, 8)
-      if entry.heldForUser == true && entry.status == .done {
-        Text("Nothing started automatically. Waiting for you.", tableName: "Yuyu").font(.caption)
-      }
-      if let written = entry.written {
-        TaskDeliveryWritten(entry: entry, written: written, model: model)
-      }
-    }
-    .padding(.horizontal, 13)
-    .padding(.top, 12)
-    .padding(.bottom, 13)
-    .background(entry.status == .done ? Palette.successTint : Palette.subtle, in: shape)
-    .overlay(shape.strokeBorder(entry.status == .done ? Palette.successEdge : Palette.line, lineWidth: 0.5))
-    .padding(.vertical, 4)
-  }
-
-  private var head: some View {
-    HStack(spacing: 8) {
-      Image(icon: entry.status == .done ? .checkCircle : entry.status == .dropped ? .minusCircle : .xCircle)
-        .font(Typography.icon(18))
-        .foregroundStyle(entry.status == .done ? Palette.success : Palette.ink3)
-      Text("\(Text(ended).fontWeight(.semibold).foregroundStyle(Palette.threadInk)) · \(facts)")
-        .threadFont(15, relativeTo: .callout)
-        .foregroundStyle(Palette.threadText)
-        .lineLimit(1)
-        .minimumScaleFactor(0.85)
-      Spacer(minLength: 8)
-      Button {
-        app.open(TaskRef(hostId: host.id, taskId: entry.taskId))
-      } label: {
-        HStack(spacing: 1) {
-          Text("Open task")
-          Image(icon: .chevronRight).font(Typography.icon(14))
-        }
-        .threadFont(14, .medium, relativeTo: .callout)
-        .foregroundStyle(Palette.primaryInk)
-        .padding(.vertical, 6)
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .fixedSize()
-      .padding(.vertical, -6)
-    }
-  }
-
-  private var ended: LocalizedStringKey {
-    switch entry.status {
-    case .done: "Task done"
-    case .dropped: "Task ended as not worth doing"
-    case .cancelled: "Task cancelled"
-    }
-  }
-
-  /// "6 steps · 48 min".
-  private var facts: Text {
-    let seconds = entry.durationMs / 1000
-    let time =
-      seconds < 60
-      ? Duration.seconds(seconds.rounded(.down)).formatted(.units(width: .abbreviated))
-      : Duration.seconds(seconds).formatted(
-        .units(allowed: [.hours, .minutes], width: .abbreviated, maximumUnitCount: 2))
-    return Text("^[\(entry.steps) step](inflect: true) · \(time)")
-  }
-}
-
 /// The workflow the agent wrote for the task, which worked: its steps, Save as my workflow until
 /// the library has it, and Publish to the Marketplace, which the agent prepares in a card of its
 /// own.
@@ -108,11 +23,9 @@ struct TaskDeliveryWritten: View {
         .foregroundStyle(Palette.threadText)
         .lineSpacing(2)
       if let view = task?.view {
-        WorkflowTiles(workflow: view.workflow, agentId: written.agentId, height: 36, lines: false)
-          .padding(.leading, -2)
-          .padding(.trailing, -13)
+        WorkflowSteps(workflow: view.workflow, agentId: written.agentId)
       } else {
-        RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.successEdge.opacity(0.4)).frame(height: 44)
+        RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.subtle).frame(height: 81)
       }
       ViewThatFits(in: .horizontal) {
         HStack(spacing: 8) { buttons }
@@ -130,7 +43,7 @@ struct TaskDeliveryWritten: View {
       }
     }
     .padding(.top, 11)
-    .overlay(alignment: .top) { Rectangle().fill(Palette.successEdge).frame(height: 0.5) }
+    .overlay(alignment: .top) { Rectangle().fill(Palette.line).frame(height: 0.5) }
     .padding(.top, 4)
     .task(id: host.state.isConnected) { await host.refreshMarketAccount() }
     .task(id: entry.taskId) {

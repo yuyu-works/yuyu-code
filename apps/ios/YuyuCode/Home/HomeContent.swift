@@ -88,9 +88,9 @@ struct HomeContent: Equatable {
     )
     .map { item in
       let list = BotChatList(item.bot, on: item.host)
-      let preview = HomePreview(list.chats, kind: .bot, limits: limits, previous: oldBots[item.id] ?? []) {
-        $0.homeItem(on: item.host)
-      }
+      let preview = HomePreview(
+        list.chats.map { [$0] }, kind: .bot, limits: limits, previous: oldBots[item.id] ?? []
+      ) { $0.homeItem(on: item.host) }
       return HomeBotLine(
         item, running: running.bots[item.id] ?? HomeRunning.Bot(), preview: preview,
         dispatch: dispatch[item.id] ?? HomeDispatch())
@@ -111,7 +111,7 @@ struct HomeContent: Equatable {
         var project = HomeProject(host: item.host, project: item.project, nodes: nodes, sessionCount: total)
         project.workflowHistory = item.workflowHistory
         project.preview = HomePreview(
-          project.rows, kind: .project, limits: limits,
+          project.blocks, kind: .project, limits: limits,
           previous: project.currentSessionSort == .activity ? oldProjects[item.id] ?? [] : []
         ) { $0.homeItem }
         return project

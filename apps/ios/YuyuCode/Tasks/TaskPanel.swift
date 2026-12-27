@@ -8,7 +8,7 @@ enum TaskPanel: String, Identifiable, CaseIterable, Hashable {
 
   var id: String { rawValue }
 
-  var title: LocalizedStringKey {
+  var name: LocalizedStringResource {
     switch self {
     case .files: "Files"
     case .changes: "Changes"

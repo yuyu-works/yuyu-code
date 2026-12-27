@@ -21,7 +21,7 @@ struct HomeFamilyCard: View {
     let members = node.session.map { host.swarmSidebarMembers(for: $0) } ?? []
     let agents = SubagentList.listed(node.subagents, showFinished: showFinished)
     let tag = disclosure(members: members.count, agents: agents.count)
-    let status = HomeCardStatus(node: node, run: run)
+    let status = HomeCardStatus(node: node, run: run, decides: node.onlyDecides(in: app))
     let detail = HomeCardStatus.joined([
       childStatus ?? status.detail,
       pinned ? (node.scratch ? Text("No project") : Text(verbatim: host.projectName(node.projectPath))) : nil,
@@ -107,12 +107,12 @@ struct HomeFamilyCard: View {
 
   private func disclosure(members: Int, agents: Int) -> HomeCardTag? {
     let title: Text
-    if let task = node.task, !task.steps.isEmpty {
-      if let at = task.at, task.running || task.needsYou || task.error {
-        title = Text("Step \(at) of \(task.steps.count)")
-      } else {
-        title = Text("\(task.steps.count) steps")
-      }
+    var spoken: Text?
+    if let task = node.task {
+      // Once it ended, or while nobody knows how far it is, its steps are on its own page.
+      guard task.status == .running, !host.isCutOff, !task.steps.isEmpty else { return nil }
+      title = Text(verbatim: "\(task.at ?? 1)/\(task.steps.count)")
+      spoken = Text("Step \(task.at ?? 1) of \(task.steps.count)")
     } else if members > 0 {
       title = Text("\(members) members")
     } else if !node.children.isEmpty {
@@ -124,7 +124,7 @@ struct HomeFamilyCard: View {
     } else {
       return nil
     }
-    return HomeCardTag(title: title, expanded: expanded) {
+    return HomeCardTag(title: title, spoken: spoken, inline: node.isTask, expanded: expanded) {
       withAnimation(reduceMotion ? nil : .homeFold) { expanded.toggle() }
     }
   }
@@ -145,7 +145,7 @@ struct HomeFamilyCard: View {
   }
 
   private func childRow(_ child: HomeChild, isLast: Bool) -> some View {
-    let step: TaskStepSummary? = if case .step(let value, _) = child.kind { value } else { nil }
+    let step = child.step
     let name = Text(verbatim: step?.name ?? child.session?.shownTitle ?? "")
     let note = child.session?.activity?.shownText.map { Text(verbatim: $0) }
     let round = step.flatMap { $0.rounds > 1 ? Text("Round \($0.rounds)") : nil }
@@ -178,7 +178,7 @@ struct HomeFamilyCard: View {
       } else if let session = child.session {
         HomeCardStatus.time(session.updatedAt)
       } else {
-        Text("Not reached", tableName: "Yuyu")
+        Text("Not started", tableName: "Yuyu")
       }
     }
   }

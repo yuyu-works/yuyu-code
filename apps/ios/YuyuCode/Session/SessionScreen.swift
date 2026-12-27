@@ -419,11 +419,8 @@ struct SessionScreen: View {
           if let botHeader {
             BotNavTitleView(context: botHeader)
               .frame(maxWidth: titleWidth)
-          } else if let task = suggestions.runningTask, !isStep {
-            WorkflowTabs(task: task, source: model.summary, onWorkflow: false) { openTask(task.id) }.frame(
-              maxWidth: titleWidth)
           } else {
-            titleItem
+            barTitle
           }
         }
       }
@@ -445,7 +442,7 @@ struct SessionScreen: View {
         }
       }
     }
-    .modifier(RailTitle(title: showsVerticalRail ? AnyView(titleItem) : nil))
+    .modifier(RailTitle(title: showsVerticalRail ? AnyView(barTitle) : nil))
     .navigationTitle(showsVerticalRail ? "" : (botHeader?.bot.name ?? displayTitle))
     .navigationBarTitleDisplayMode(.inline)
     .toolbarBackgroundVisibility(showsVerticalRail || coversBotHeader ? .hidden : .automatic, for: .navigationBar)
@@ -877,17 +874,13 @@ struct SessionScreen: View {
         if session.origin == .subagent {
           SubagentBar(model: model, session: session)
         } else if model.host.isArchived(model.id) {
-          ArchivedBar(model: model) { deleting = true }
+          ArchivedBar(model: model)
         } else if let summary, summary.goneWorktreeHidesComposer {
           WorktreeGoneBar(model: model, summary: summary)
         } else if session.status == .authRequired {
           SignInNeededCard(model: model, agentId: session.agentId)
-        } else if !model.host.state.isConnected && model.host.signal == .offline {
-          AwayBar(
-            host: model.host,
-            since: model.host.cachedAt ?? model.cachedAt,
-            continueOnAnother: hasOtherOnlineHost ? { open(.delegate) } : nil
-          )
+        } else if hostAway {
+          AwayBar(host: model.host, continueOnAnother: hasOtherOnlineHost ? { open(.delegate) } : nil)
         } else if session.heldOutside == true {
           HeldOutsideBar()
         } else if session.origin == .botWork {
@@ -948,6 +941,13 @@ struct SessionScreen: View {
     .frame(maxWidth: .infinity)
   }
 
+  /// The computer is offline, or tried again from there: the bar that says so stands in the
+  /// composer's place.
+  private var hostAway: Bool {
+    let signal = model.host.signal
+    return signal == .offline || model.host.isCutOff && signal.isBusy && !model.host.isRestartingForUpdate
+  }
+
   /// Pending approval request eligible for direct in-place approval in a `bot_work` session.
   private var botWorkDockRequest: OpenRequest? {
     guard let request = model.dockRequest else { return nil }
@@ -966,7 +966,7 @@ struct SessionScreen: View {
   /// The request whose answers stand at the bottom, nil while the composer or another bar does.
   private func heldId(_ session: SessionView) -> String? {
     guard docks(session), session.heldOutside != true,
-      model.host.state.isConnected || model.host.signal != .offline
+      !hostAway
     else { return nil }
     if session.origin == .botWork { return botWorkDockRequest?.id }
     guard !model.replyingInstead else { return nil }
@@ -994,7 +994,7 @@ struct SessionScreen: View {
   /// gives way to the composer or to the bar of a computer that is away.
   private func dockedAsks(_ session: SessionView) -> [String: OpenRequest] {
     guard session.origin == .botMain, docks(session), !model.replyingInstead, session.heldOutside != true,
-      model.host.state.isConnected || model.host.signal != .offline
+      !hostAway
     else { return [:] }
     if model.dockRequest == nil {
       return waitingDecision.map { [$0.id: .decision($0)] } ?? [:]
@@ -1053,11 +1053,6 @@ struct SessionScreen: View {
       }
     case .publish(let entry): AnyView(PublishCard(entry: entry, model: model, dock: true))
     case .report(let entry): AnyView(ProblemReportCard(entry: entry, model: model, dock: true))
-    case .suggestion(let card):
-      AnyView(
-        SuggestionDock(card: card, model: model, cards: suggestions) {
-          withAnimation(.easeOut(duration: 0.22)) { model.replyingInstead = true }
-        })
     default: nil
     }
   }
@@ -1575,6 +1570,20 @@ struct SessionScreen: View {
     let name = model.host.projectName(path)
     guard !name.isEmpty else { return nil }
     return (name: name, icon: model.host.projectIcon(path))
+  }
+
+  /// The title; beside a workflow this conversation started, the switch between the two.
+  @ViewBuilder private var barTitle: some View {
+    if let task = suggestions.runningTask, !isStep, !renaming, summary != nil {
+      WorkflowTabs(
+        task: task, source: model.host.workflowSource(of: task), away: model.host.isCutOff, at: .source, menu: titleMenu
+      ) {
+        openTask(task.id)
+      }
+      .frame(maxWidth: min(titleWidth, 380))
+    } else {
+      titleItem
+    }
   }
 
   @ViewBuilder private var titleItem: some View {

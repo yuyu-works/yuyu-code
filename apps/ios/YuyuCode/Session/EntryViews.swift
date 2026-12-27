@@ -256,7 +256,7 @@ struct ConversationItemView: View, Equatable {
     case .stepCheck(let tool, let kind): StepCheckCard(tool: tool, kind: kind, model: model)
     case .taskDelivery(let entry):
       if !model.displaysWorkflowCard(entry.taskId) {
-        TaskDeliveryBlock(entry: entry, model: model)
+        WorkflowReturnCard(model: model, taskId: entry.taskId, entry: entry)
       }
     case .pluginDenial(let entry): PluginDenialLine(entry: entry)
     case .changes(_, let files): ChangesCard(files: files, model: model)

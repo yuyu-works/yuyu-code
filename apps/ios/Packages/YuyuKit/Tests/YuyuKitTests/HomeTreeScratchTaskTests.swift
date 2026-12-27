@@ -133,11 +133,6 @@ private func makeProject(
     next.id = "next"
     next.createdAt += 100
     #expect(WorkflowPlacement.latest([run.id: run, next.id: next], source: source.id)?.id == next.id)
-    #expect(run.canStopImmediately(outputs: []))
-    #expect(!run.canStopImmediately(outputs: nil))
-    #expect(!run.canStopImmediately(outputs: [.link(title: "Result", detail: nil, url: "https://example.org")]))
-    run.at = 2
-    #expect(!run.canStopImmediately(outputs: []))
     run.status = .dropped
     #expect(run.inWorkflowHistory([:]))
     run.status = .done
@@ -145,8 +140,20 @@ private func makeProject(
     run.endedAt = 4200
     #expect(run.inWorkflowHistory([source.id: source]))
     #expect(!run.inWorkflowHistory([:]))
+    // It ended while the source was in the archive, so its result still waits for the source.
     source.archivedAt = 4100
     #expect(!run.inWorkflowHistory([source.id: source]))
+    let atWork = next
+    next.archivedAt = 4500
+    let runs = [run.id: run, next.id: next]
+    #expect(WorkflowPlacement.latest(runs, source: source.id, archivedAt: source.archivedAt)?.id == run.id)
+    // One at work comes before a result that waits.
+    let both = [run.id: run, atWork.id: atWork]
+    #expect(WorkflowPlacement.latest(both, source: source.id, archivedAt: source.archivedAt)?.id == atWork.id)
+    // The result went back before the source was archived: the record keeps it.
+    source.archivedAt = 4300
+    #expect(run.inWorkflowHistory([source.id: source]))
+    #expect(WorkflowPlacement.latest(runs, source: source.id, archivedAt: source.archivedAt) == nil)
     run.from = nil
     #expect(!run.inWorkflowHistory([source.id: source]))
   }
@@ -162,6 +169,41 @@ private func makeProject(
       summaries: [source.id: source, other.id: other],
       tasks: Dictionary(uniqueKeysWithValues: runs.map { ($0.id, $0) }), projects: [])
     #expect(Set(tree.nodes.map(\.id)) == [source.id, other.id])
+  }
+
+  @Test func runningWorkflowStaysWithItsConversationInEveryGroup() throws {
+    let day = 86_400_000.0
+    let noon = 1_798_200_000_000.0
+    var source = try makeSession(
+      id: "source", projectPath: "/sample", scratch: false, title: "Notes", updatedAt: noon - day)
+    let recent = try makeSession(
+      id: "recent", projectPath: "/sample", scratch: false, title: "Search", updatedAt: noon - 1_000)
+    let older = try makeSession(
+      id: "older", projectPath: "/sample", scratch: false, title: "Export", updatedAt: noon - day - 1_000)
+    var run = try makeTask(
+      id: "run", projectPath: "/sample", title: "Import", status: .running, running: true, createdAt: noon - day,
+      updatedAt: noon, fromSessionId: source.id)
+    func tree() -> [HomeTreeNode] {
+      HomeTreeBuilder.build(
+        summaries: [source.id: source, recent.id: recent, older.id: older], tasks: [run.id: run], projects: []
+      ).nodes
+    }
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = .gmt
+    let groups = HomeProjectSessionOrder.groups(
+      tree(), sort: .activity, order: nil, pinnedSort: .pin, pinnedOrder: nil,
+      now: Date(timeIntervalSince1970: noon / 1000), calendar: calendar)
+    // The workflow worked a moment ago, but its row follows the conversation's and opens no second "today".
+    #expect(groups.map(\.kind) == [.today, .yesterday])
+    #expect(groups.map { $0.nodes.map(\.id) } == [[recent.id], [source.id, run.id, older.id]])
+
+    // Once it ended, the conversation says so until something else happens in it.
+    run.status = .cancelled
+    run.endedAt = noon
+    source.updatedAt = noon + 2_000
+    #expect(tree().first { $0.id == source.id }?.endedWorkflow?.id == run.id)
+    source.updatedAt = noon + 60_000
+    #expect(tree().first { $0.id == source.id }?.endedWorkflow == nil)
   }
 
   @Test func newSessionProjectsPutHostPinsBeforeRecents() {

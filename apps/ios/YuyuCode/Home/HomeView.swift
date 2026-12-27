@@ -505,6 +505,7 @@ struct HomeView: View {
       }
       .homeListRow()
       if unfolded {
+        WorkflowMovedNotice(item: item).transition(.identity).zIndex(-1)
         let shortened = app.folds.isShortened(key: item.foldKey)
         let shown = item.visibleRows(app.folds)
         ForEach(shown) { row in

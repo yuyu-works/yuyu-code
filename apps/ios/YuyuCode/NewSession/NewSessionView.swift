@@ -12,6 +12,14 @@ struct NewSessionTarget: Identifiable, Hashable {
   var agentId: String?
   /// A prompt supplied by another page. Inbox shares are already in the draft store.
   var draft = ""
+  /// What a workflow made, when the session goes on with that: its documents go with the prompt.
+  var carried: [Document]?
+
+  /// An artifact on the host.
+  struct Document: Hashable {
+    let id: String
+    let title: String
+  }
 
   static func == (a: NewSessionTarget, b: NewSessionTarget) -> Bool { a.id == b.id }
   func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -87,12 +95,16 @@ struct NewSessionView: View {
   @State private var picking: StepChoice?
   /// What opens once the drawer in front is away.
   @State private var next: (() -> Void)?
+  /// The prompt a workflow's outputs came with, over what the box held before.
+  @State private var offered = ""
   /// The page was filled in from the last session, once.
   @State private var ready = false
   @State private var settled = false
 
   private enum Keeping { case notYet, on, separate, sent }
 
+  /// What was written for the user to go on with, still as it was.
+  private var written: Bool { target.carried != nil && !prompt.isEmpty && prompt == offered }
   private var wide: Bool { sizeClass == .regular }
   private var hosts: [HostModel] { app.hosts.filter { $0.state.isConnected } }
   /// The hosts this device is paired with, in Home's `hostOrder`.
@@ -151,7 +163,7 @@ struct NewSessionView: View {
 
   /// The workflow the message starts a task through, when the project has one chosen.
   private var workflow: (entry: WorkflowEntry, workflow: Workflow)? {
-    guard let host, let project, workflowChoice.chosen(host: host.id, project: project) != nil,
+    guard target.carried == nil, let host, let project, workflowChoice.chosen(host: host.id, project: project) != nil,
       let entries = library?.entries
     else { return nil }
     return workflowChoice.resolve(host: host.id, project: project, entries: entries)
@@ -319,6 +331,16 @@ struct NewSessionView: View {
         TaskSteps(
           entry: workflow.entry, workflow: workflow.workflow, host: host, taskPins: taskPins, first: firstPick,
           notes: taskNotes, choose: { picking = $0 })
+      } else if target.carried != nil, host != nil, !noAgent, !agentsMissing {
+        Text("Go on with what was made", tableName: "Yuyu")
+          .font(Typography.scaled(24, .semibold, relativeTo: .title2))
+          .foregroundStyle(Palette.ink)
+          .multilineTextAlignment(.center)
+          .accessibilityAddTraits(.isHeader)
+          .frame(maxWidth: .infinity)
+          .padding(.horizontal, 24)
+          .padding(.top, wide ? 0 : max(24, pageHeight * 0.3))
+          .padding(.bottom, wide ? 18 : 0)
       } else if isEmpty || wide || host == nil || noAgent || agentsMissing {
         // A wide page keeps the greeting's room, so the composer stays where it is.
         Group {
@@ -450,11 +472,18 @@ struct NewSessionView: View {
     } else if target.draft.isEmpty {
       keeping = .on
       if let saved { restoreDraft(saved) }
+    } else if target.carried != nil, let saved, saved.hostId == nil || saved.hostId == target.hostId {
+      // What was being written stays, before what the workflow made.
+      restoreDraft(saved)
+      if !prompt.contains(target.draft) {
+        prompt = [prompt, target.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
+      }
     } else {
       prompt = target.draft
     }
+    offered = prompt
     settle()
-    if UIDevice.current.userInterfaceIdiom == .phone, Self.hasRoomForKeyboard { focused = true }
+    if target.carried == nil, UIDevice.current.userInterfaceIdiom == .phone, Self.hasRoomForKeyboard { focused = true }
   }
 
   /// Fills in the computer, project and agent: those asked for, else those of the last session the
@@ -608,6 +637,9 @@ struct NewSessionView: View {
           VStack(alignment: .leading, spacing: 10) {
             if let attachments, AttachmentTray.shows(attachments) {
               AttachmentTray(attachments: attachments).padding(.horizontal, 8)
+            }
+            if let attachments, !attachments.documents.isEmpty {
+              DraftDocuments(attachments: attachments).padding(.top, 2)
             }
             field.padding(.horizontal, 8)
             controls
@@ -802,7 +834,9 @@ struct NewSessionView: View {
         }
       }
       Spacer(minLength: 8)
-      if workflow != nil {
+      if written {
+        WrittenNotSent()
+      } else if workflow != nil {
         if gitBase != nil { workingCopy(worktree: true, picks: false) }
       } else if let host, let worktreePlace {
         Button {
@@ -1233,7 +1267,8 @@ struct NewSessionView: View {
 
   private func restoreDraft(_ saved: (draft: SessionDraft, hostId: String?)) {
     prompt = saved.draft.text
-    guard !saved.draft.items.isEmpty || !saved.draft.sharedFiles.isEmpty, let owner = saved.hostId.flatMap(app.host)
+    guard !saved.draft.items.isEmpty || !saved.draft.sharedFiles.isEmpty || !saved.draft.surfaces.isEmpty,
+      let owner = saved.hostId.flatMap(app.host)
     else { return }
     let restored = DraftAttachments(host: owner, kept: true)
     restored.restore(saved.draft)
@@ -1249,20 +1284,25 @@ struct NewSessionView: View {
     switch keeping {
     case .sent, .separate: return
     case .notYet:
-      guard prompt != target.draft || !(drafts?.isEmpty ?? true) else { return }
+      guard prompt != (target.carried == nil ? target.draft : offered) || !(drafts?.isEmpty ?? true) else { return }
       keeping = .on
     case .on: break
     }
     let items = drafts?.saved.items ?? []
     let shared = drafts?.sharedFiles ?? []
+    let documents = drafts?.saved.surfaces.filter { DraftAttachments.isDocument($0.ref) } ?? []
     app.draftStore.saveNewSession(
-      SessionDraft(text: prompt, items: items, sharedFiles: shared),
-      on: items.isEmpty && shared.isEmpty ? nil : drafts?.host?.id)
+      SessionDraft(text: prompt, items: items, surfaces: documents, sharedFiles: shared),
+      on: items.isEmpty && shared.isEmpty && documents.isEmpty ? nil : drafts?.host?.id)
   }
 
   private func followHost() {
-    guard let host, drafts?.host !== host, drafts?.isEmpty ?? true || drafts?.host == nil else { return }
-    drafts = DraftAttachments(host: host, kept: keeping != .separate)
+    if let host, drafts?.host !== host, drafts?.isEmpty ?? true || drafts?.host == nil {
+      drafts = DraftAttachments(host: host, kept: keeping != .separate)
+    }
+    if let host, drafts?.host === host, host.id == target.hostId {
+      for document in target.carried ?? [] { drafts?.attachDocument(document.id, title: document.title) }
+    }
   }
 
   private func start() {

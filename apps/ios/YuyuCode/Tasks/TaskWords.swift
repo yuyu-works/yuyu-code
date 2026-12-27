@@ -205,3 +205,23 @@ enum TaskWords {
     }
   }
 }
+
+/// Times as the task's page writes them.
+enum TaskTime {
+  /// "16:02" today, else with its date.
+  static func clock(_ at: Double) -> String {
+    let date = Date(timeIntervalSince1970: at / 1000)
+    return Calendar.current.isDateInToday(date)
+      ? date.formatted(date: .omitted, time: .shortened) : date.formatted(date: .abbreviated, time: .shortened)
+  }
+}
+
+/// Inline Markdown as a short summary shows it.
+enum TaskText {
+  static func inline(_ markdown: String) -> AttributedString {
+    let stripped = MarkdownHtmlComments.strip(markdown)
+    let options = AttributedString.MarkdownParsingOptions(
+      interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
+    return (try? AttributedString(markdown: stripped, options: options)) ?? AttributedString(stripped)
+  }
+}

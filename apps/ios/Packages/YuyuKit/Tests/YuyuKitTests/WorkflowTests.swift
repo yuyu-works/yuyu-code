@@ -191,6 +191,30 @@ private enum WorkflowFixtureError: Error { case missingRound }
     #expect(task.from?.sessionId == "s-parent")
   }
 
+  @Test func stopsWithoutAQuestionOnlyBeforeAnythingWasMade() throws {
+    var fields = try #require(taskView().objectValue)
+    fields["steps"] = [
+      [
+        "id": "plan", "name": "Plan", "state": "running", "rounds": 1, "agentId": "claude-code",
+        "sessionId": "s-plan", "startedAt": 1_000, "endedAt": nil,
+      ]
+    ]
+    fields["at"] = 1
+    fields["needs"] = []
+    func immediate(_ change: JSONObject) throws -> Bool {
+      let task: TaskView = try JSONValue.object(fields.merging(change) { $1 }).decode()
+      return task.canStopImmediately
+    }
+    #expect(try immediate(["deliverables": []]))
+    // A host that does not say what was made says nothing about it.
+    #expect(try !immediate([:]))
+    #expect(try !immediate(["deliverables": [["kind": "link", "title": "Notes", "url": "https://example.org"]]]))
+    #expect(try !immediate(["deliverables": [], "at": 2]))
+    #expect(try !immediate(["deliverables": [], "status": "done"]))
+    // What the step handed in waits for the person.
+    #expect(try !immediate(["deliverables": [], "needs": [["kind": "review", "stepId": "plan", "roundId": "r1"]]]))
+  }
+
   @Test func readsATaskFromAHostThatOmitsPace() throws {
     guard case .object(var fields) = taskView() else { return }
     fields["pace"] = nil
