@@ -1445,6 +1445,7 @@ export async function restoreDraftAttachments(): Promise<void> {
 
 /** Fails the restored tiles whose records the host no longer holds. */
 async function checkHeld(hostId: string | null, ids: string[]): Promise<void> {
+  const { byDraft } = useAttachmentsStore.getState()
   let held: Set<string>
   try {
     held = new Set(await on(hostId, 'attachments.held', { ids }))
@@ -1454,13 +1455,19 @@ async function checkHeld(hostId: string | null, ids: string[]): Promise<void> {
     return
   }
   const asked = new Set(ids)
-  const { byDraft } = useAttachmentsStore.getState()
   for (const [draft, items] of Object.entries(byDraft)) {
     for (const item of items) {
       const id = item.attachment?.id
       if (!id || !asked.has(id) || held.has(id)) continue
+      // A tile may move while the request is pending, or be replaced by one with the same id.
+      const current = resolveAttachmentDraft(draft, item.key)
+      if (!current || !draftAttachments(current).includes(item)) continue
+      // Two hosts can use the same id. The draft keeps its owner even when the id lookup changes.
+      const saved = readDraftAttachments(current).find((entry) => entry.attachment.id === id)
+      const owner = saved ? (saved.hostId ?? null) : attachmentHost(id)
+      if (owner !== hostId) continue
       // With no record left, removing the tile has nothing to remove.
-      patchDraftAttachment(draft, item.key, {
+      patchDraftAttachment(current, item.key, {
         status: 'failed',
         attachment: null,
         gone: true,
