@@ -6,12 +6,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.LeaveTarget
 import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
@@ -51,34 +50,34 @@ internal fun rememberLeaveButton(
     val directory = key(teams) { teams?.directory?.collectAsState()?.value }
     val t = YuyuTeamStrings::t
     val action = t(if (project == null) "Leave team" else "Leave project")
+    if (directory == null) return TeamPageButton(action, YuyuButtonStyle.Danger, onClick = {})
     val name = if (project == null) view.title else project.name ?: project.id
     return key(directory, view.id, project?.id, name) {
         val scope = rememberCoroutineScope()
-        var busy by remember { mutableStateOf(false) }
-        var answer by remember { mutableStateOf<TeamLeave?>(null) }
+        val target = LeaveTarget(server.key, directory.account, view.id, project?.id)
+        val request = remember { app.teams.leaves.request(target) }
 
         fun check() {
-            if (busy || directory == null) return
-            busy = true
+            if (request.busy) return
+            app.teams.leaves.dismiss(target, request)
+            request.busy = true
             scope.launch {
                 try {
-                    answer = directory.checkLeave(view.id, project?.id)
+                    request.answer = directory.checkLeave(view.id, project?.id)
                 } finally {
-                    busy = false
+                    request.busy = false
                 }
             }
         }
 
         fun confirm(asked: TeamLeave.Confirmation) {
-            if (busy || directory == null || answer !== asked) return
-            busy = true
+            if (request.busy || request.answer !== asked) return
+            request.busy = true
             app.lock.confirmSensitiveAction(activity, t("Confirm it’s you before leaving")) { verified ->
-                if (!verified || !scope.isActive || answer !== asked) {
-                    busy = false
+                if (!verified || !scope.isActive || request.answer !== asked) {
+                    request.busy = false
                 } else {
-                    app.teams.confirmLeave(directory, server.key, asked) { result ->
-                        busy = false
-                        answer = result
+                    app.teams.confirmLeave(directory, target.server, asked, request) { result ->
                         when (result) {
                             is TeamLeave.Left -> app.showToast(
                                 t(
@@ -99,10 +98,14 @@ internal fun rememberLeaveButton(
             }
         }
 
+        val busy = request.busy
         val cancel = StepAction(YuyuStrings.t("Cancel"), isEnabled = !busy, settles = false) {
-            if (!busy) answer = null
+            if (!request.busy) {
+                app.teams.leaves.dismiss(target, request)
+                request.answer = null
+            }
         }
-        when (val result = answer) {
+        when (val result = request.answer) {
             is TeamLeave.Confirmation -> StepDialog(
                 activity = activity,
                 title = YuyuTeamStrings.tf(if (project == null) "Leave the team “%@”?" else "Leave the project “%@”?", name),

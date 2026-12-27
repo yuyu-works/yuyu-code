@@ -87,6 +87,46 @@ internal class LettingIn {
     var end: LettingInEnd? by mutableStateOf(null)
 }
 
+internal data class LeaveTarget(val server: String, val account: String, val team: String, val project: String?)
+
+@Stable
+internal class LeaveRequest {
+    var busy by mutableStateOf(false)
+    var answer by mutableStateOf<TeamLeave?>(null)
+}
+
+/** Only a submitted leave outlives its page. Reopening it never runs the request again. */
+internal class TeamLeaveRequests(private val leftTeam: (LeaveTarget) -> Unit) {
+    private val submitted = HashMap<LeaveTarget, LeaveRequest>()
+
+    fun request(target: LeaveTarget): LeaveRequest = submitted[target] ?: LeaveRequest()
+
+    fun dismiss(target: LeaveTarget, request: LeaveRequest) {
+        if (!request.busy) submitted.remove(target, request)
+    }
+
+    suspend fun submit(
+        target: LeaveTarget,
+        request: LeaveRequest,
+        isCurrent: () -> Boolean,
+        send: suspend () -> TeamLeave,
+    ): TeamLeave? {
+        if (target in submitted || !isCurrent()) return null
+        submitted[target] = request
+        request.busy = true
+        try {
+            val result = send()
+            if (result is TeamLeave.Left && target.project == null) leftTeam(target)
+            if (!isCurrent()) return null
+            request.answer = result
+            return result
+        } finally {
+            request.busy = false
+            if (request.answer !is TeamLeave.Blocked) dismiss(target, request)
+        }
+    }
+}
+
 /** Which team is open on each server, and what the pages about teams ask of the server in use. */
 @Stable
 internal class AppTeams(
@@ -123,6 +163,11 @@ internal class AppTeams(
 
     /** What the user asked for and has not seen the end of. */
     val work = TeamWork(scope)
+
+    val leaves = TeamLeaveRequests { target ->
+        // The receipt still belongs to the original account even if another one is now in use.
+        saveEntered(_entered.value - enteredKey(target.account, target.team))
+    }
 
     val invitation = OpenInvitation()
 
@@ -185,15 +230,17 @@ internal class AppTeams(
         checked: TeamDirectory,
         serverKey: String,
         confirmation: TeamLeave.Confirmation,
+        request: LeaveRequest,
         onResult: (TeamLeave) -> Unit,
     ) {
         scope.launch {
-            if (directory !== checked) return@launch
             val team = confirmation.team
             val project = confirmation.project
             val view = checked.state.value.teams.firstOrNull { it.id == team }
-            val result = checked.confirmLeave(confirmation)
-            if (directory !== checked) return@launch
+            val target = LeaveTarget(serverKey, checked.account, team, project)
+            val result = leaves.submit(target, request, isCurrent = { directory === checked }) {
+                checked.confirmLeave(confirmation)
+            } ?: return@launch
             if (result is TeamLeave.Left) {
                 val requests = view?.waiting.orEmpty().filter { project == null || it.project == project }.map { it.request }
                 requests.forEach { lettingIn.remove(it) }
@@ -205,9 +252,6 @@ internal class AppTeams(
                     if (_errand.value?.team == team) _errand.value = null
                     if (_open.value[serverKey] == team) remember(_open.value - serverKey)
                     _passed.update { stops -> stops.filterNot { it.startsWith("$team/") }.toSet() }
-                    val entered = _entered.value - enteredKey(checked.account, team)
-                    _entered.value = entered
-                    prefs.edit().putStringSet(KEY_ENTERED, entered).apply()
                 }
             }
             onResult(result)
@@ -450,6 +494,10 @@ internal class AppTeams(
         val (over, others) = teams.partition { it.ending != null }
         val entered = _entered.value - over.map { enteredKey(account, it.id) }.toSet() +
             others.filter { it.standing == TeamStanding.APPROVED }.map { enteredKey(account, it.id) }
+        saveEntered(entered)
+    }
+
+    private fun saveEntered(entered: Set<String>) {
         if (entered == _entered.value) return
         _entered.value = entered
         prefs.edit().putStringSet(KEY_ENTERED, entered).apply()
