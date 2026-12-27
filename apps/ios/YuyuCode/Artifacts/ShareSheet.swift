@@ -8,31 +8,37 @@ struct ShareSheet: View {
   @Environment(\.putAway) private var putAway
   @State private var openingSettings = false
   @State private var visitors: Int?
-  @State private var refreshed = false
+  @State private var reload = 0
+  private struct ReadKey: Equatable {
+    var connection: Int?
+    var allowed: Bool
+    var reload: Int
+  }
 
   private var host: HostModel { model.host }
   private var session: ShareSession { model.sharing }
   private var input: ShareSession.Input {
     ShareSession.Input(
       head: model.head, shown: model.shown?.version, cloudEnabled: host.cloudEnabled,
-      connection: host.state.isConnected ? host.welcomeGeneration : nil, allowed: model.publishes && refreshed)
+      connection: host.state.isConnected ? host.welcomeGeneration : nil, allowed: model.sharingAllowed)
   }
   private var page: PublishedArtifact? { model.published }
-  private var status: SharingStatus? { input.allowed ? session.status : nil }
+  private var state: ShareSession.Availability { session.availability(input) }
+  private var status: SharingStatus? { state == .ready ? session.status : nil }
 
   private func data(_ snapshot: ShareSession.Snapshot) -> SharePageData {
     SharePageData(
       title: model.title, computer: host.displayName, page: page, status: status, head: model.head,
       publishedAt: page.map { host.clock.local($0.publishedAt) }, cloudEnabled: host.cloudEnabled,
       visitors: visitors, doing: session.doing, failed: snapshot.failed, target: snapshot.destination,
-      choice: session.choice)
+      choice: session.choice, availability: state, destinationChanged: session.destinationChanged)
   }
 
   var body: some View {
     let snapshot = session.snapshot(input)
     SharePageView(
-      data: data(snapshot), act: { act($0, from: snapshot) }, selectTarget: { session.select($0) },
-      open: open, settings: openSharingSettings
+      data: data(snapshot), act: { act($0, confirmed: $1, from: snapshot) }, selectTarget: { session.select($0) },
+      open: open, settings: openSharingSettings, refresh: { reload += 1 }
     ) {
       if let summary = model.summary {
         ArtifactThumbnail(host: host, artifact: summary)
@@ -44,23 +50,22 @@ struct ShareSheet: View {
       session.close()
       if openingSettings { host.app?.open(.hostSharing(host.id)) }
     }
-    .task {
-      if model.publishes { await session.load() }
-      refreshed = true
+    .task(id: ReadKey(connection: input.connection, allowed: input.allowed, reload: reload)) {
+      guard input.connection != nil, input.allowed else { return }
+      await session.open()
     }
     .task(id: countedPage) { await followVisitors() }
     .onChange(of: input) { session.discardStaleFailure(input) }
-    .onChange(of: model.publishes) { if !model.publishes { putAway() } }
   }
 
-  private func act(_ action: SharePage.Action, from snapshot: ShareSession.Snapshot) {
+  private func act(_ action: SharePage.Action, confirmed: Bool, from snapshot: ShareSession.Snapshot) {
     if case .access(let level) = action, !snapshot.plan.link {
       guard snapshot.plan.levels == .on, page == nil else { return }
       session.select(level)
       return
     }
     Task {
-      await session.perform(action, from: snapshot) { input }
+      await session.perform(action, from: snapshot, confirmed: confirmed) { input }
       if session.snapshot(input).failed != nil {
         UINotificationFeedbackGenerator().notificationOccurred(.error)
       }

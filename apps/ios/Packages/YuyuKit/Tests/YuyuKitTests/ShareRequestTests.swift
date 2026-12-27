@@ -7,6 +7,7 @@ import Testing
 private final class ShareComputer: HostChannel {
   var requests: [(method: String, params: JSONValue)] = []
   var info: JSONValue = ["sharing": true]
+  var refused: String?
   var reply: JSONValue = .null
   var write: JSONValue = ["failed": "network"]
   var duringRequest: ((String) -> Void)?
@@ -14,6 +15,7 @@ private final class ShareComputer: HostChannel {
   func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
     requests.append((method, params))
     duringRequest?(method)
+    if method == refused { throw HostRequestError(code: "forbidden", message: "") }
     switch method {
     case "host.info": return info
     case "sharing.refresh", "sharing.status": return reply
@@ -56,7 +58,7 @@ private final class ShareComputer: HostChannel {
   private func session(_ initial: JSONValue? = nil) async -> ShareSession {
     computer.reply = initial ?? status()
     let session = ShareSession(id: "a", client: HostClient(channel: computer))
-    await session.load()
+    await session.open()
     computer.requests.removeAll()
     return session
   }
@@ -194,5 +196,89 @@ private final class ShareComputer: HostChannel {
       #expect(session.status == changed)
       #expect(session.snapshot(input).failed == nil)
     }
+  }
+
+  @Test func openingAndReconnectingReadCapabilitiesAndPagesAgain() async throws {
+    let session = ShareSession(id: "a", client: HostClient(channel: computer))
+    #expect(session.availability(input) == .loading)
+    var next = input
+    next.allowed = false
+    #expect(session.availability(next) == .forbidden)
+    computer.info = ["sharing": false]
+    await session.open()
+    #expect(session.availability(input) == .unsupported)
+    #expect(computer.requests.map(\.method) == ["host.info"])
+    computer.info = ["sharing": true]
+    computer.refused = "sharing.refresh"
+    await session.open()
+    #expect(session.availability(input) == .forbidden)
+    computer.refused = nil
+    await session.open()
+    #expect(session.availability(input) == .failed)
+    computer.reply = ["kettu": ["account": ["email": "a@example.com"], "offered": .null, "unreached": true]]
+    await session.open()
+    #expect(session.availability(input) == .unreached)
+    computer.reply = status(pending: "a")
+    await session.open()
+    #expect(session.availability(input) == .pending)
+    computer.reply = status(page: 11)
+    await session.open()
+    #expect(session.availability(input) == .ready)
+    let old = session.snapshot(input)
+    #expect(old.plan.selected == .private)
+    next = input
+    next.connection = 2
+    computer.reply = status(page: 11, access: .public)
+    await session.open()
+    #expect(session.snapshot(next).plan.selected == .public)
+    await session.perform(.unpublish, from: old, confirmed: true) { next }
+    #expect(computer.requests.allSatisfy { ["host.info", "sharing.refresh"].contains($0.method) })
+  }
+
+  @Test func accessChangeKeepsCopyAndOpenButSuspendsSending() async throws {
+    let session = await session(status(page: 11, access: .code))
+    for level in [ShareAccess.private, .public] {
+      let before = session.snapshot(input)
+      #expect(before.plan.canSend)
+      if level == .public { computer.write = ["status": status(page: 11, access: .public)] }
+      computer.duringRequest = { _ in
+        let waiting = session.snapshot(input).plan
+        #expect(waiting.selected == .code && waiting.scene == .code)
+        #expect(waiting.open && waiting.buttons.contains(.copyLinkAndCode))
+        #expect(!waiting.canSend)
+      }
+      await session.perform(.access(level), from: before, confirmed: level == .public) { input }
+      computer.duringRequest = nil
+      let after = session.snapshot(input)
+      #expect(after.plan.canSend)
+      #expect(after.plan.selected == (level == .public ? .public : .code))
+    }
+  }
+
+  @Test(arguments: [SharePage.Action.access(.public), .unpublish])
+  func cancellingNeverSendsEvenOnRetry(_ action: SharePage.Action) async {
+    let session = await session(status(page: 11))
+    for _ in 0..<2 {
+      let button = session.snapshot(input)
+      await session.perform(action, from: button) { input }
+      #expect(computer.requests.isEmpty)
+      await session.perform(action, from: button, confirmed: true) { input }
+      #expect(computer.requests.count == 1)
+      #expect(session.snapshot(input).failed?.what == action)
+      computer.requests.removeAll()
+    }
+  }
+
+  @Test func crossingTheMiddleCommitsOnlyTheReleasedLevel() async {
+    let session = await session(status(page: 11, access: .public))
+    let button = session.snapshot(input)
+    for (level, ended) in [(ShareAccess.code, false), (.private, false), (.private, true)] {
+      if let action = button.plan.accessChange(to: level, ended: ended) {
+        await session.perform(action, from: button) { input }
+      }
+      if !ended { #expect(computer.requests.isEmpty) }
+    }
+    #expect(computer.requests.map(\.method) == ["sharing.setAccess"])
+    #expect(computer.requests.first?.params["access"] == "private")
   }
 }

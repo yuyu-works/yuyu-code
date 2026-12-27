@@ -57,8 +57,10 @@ final class ArtifactViewerModel {
 
   /// Older hosts update an existing page in place, even when asked to publish to Cloudflare. A company
   /// server may keep pages from going public.
-  var publishes: Bool {
-    guard hostPublishes, host.app?.instancePolicy.allowsPublicSharing != false else { return false }
+  var publishes: Bool { (sharing.supported ?? hostPublishes) && sharingAllowed }
+
+  var sharingAllowed: Bool {
+    guard !isRemoteDeliverable, host.app?.instancePolicy.allowsPublicSharing != false else { return false }
     guard !YuyuBrand.CLOUD_SHARING, let page = sharing.page else { return true }
     return page.target == .cloudflare
   }
@@ -229,7 +231,7 @@ final class ArtifactViewerModel {
     await loadVersions()
     await loadComments()
     hostPublishes = await ArtifactsModel.publishes(host)
-    if hostPublishes, sharing.status == nil { await sharing.load(refresh: false) }
+    if hostPublishes { await sharing.prefetch() }
     for await json in events {
       if json["type"]?.stringValue == "artifacts.runtime" {
         handler.receive(json)
@@ -243,10 +245,6 @@ final class ArtifactViewerModel {
         asks.removeAll { $0.requestId == json["requestId"]?.stringValue }
         // The page stopped waiting before the user allowed it, so it loads again to use it.
         if json["artifactId"]?.stringValue == id, json["reload"]?.boolValue == true { reloads += 1 }
-        continue
-      }
-      if json["type"]?.stringValue == "sharing.changed" {
-        if let status = try? json["status"]?.decode(as: SharingStatus.self) { sharing.receive(status) }
         continue
       }
       switch ArtifactEvent(json: json) {
@@ -695,6 +693,13 @@ struct ArtifactViewer: View {
             .frame(maxWidth: .infinity, alignment: .topTrailing)
         }
         .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .topTrailing).combined(with: .opacity))
+      }
+    }
+    .task {
+      // Version and comment reads in the viewer must not hold up a change of sharing account.
+      guard !model.isRemoteDeliverable else { return }
+      for await event in host.events() where event["type"]?.stringValue == "sharing.changed" {
+        if let status = try? event["status"]?.decode(as: SharingStatus.self) { model.sharing.receive(status) }
       }
     }
     .onChange(of: host.state.isConnected) { _, connected in

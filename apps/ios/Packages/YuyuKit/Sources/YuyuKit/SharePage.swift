@@ -57,6 +57,14 @@ public struct SharePage: Equatable, Decodable, Sendable {
   public private(set) var buttons: [Button] = []
   public private(set) var unpublish: Control = .none
 
+  public var canSend: Bool { buttons.contains(.send) && spinner == nil }
+
+  /// A live page changes on the computer. Previewing an intermediate detent is a write.
+  public func accessChange(to level: ShareAccess, ended: Bool) -> Action? {
+    guard levels == .on, level != selected, !link || ended else { return nil }
+    return .access(level)
+  }
+
   public static func targets(_ status: SharingStatus?, cloudEnabled: Bool) -> [SharingTarget] {
     guard let status else { return [] }
     var targets: [SharingTarget] = []

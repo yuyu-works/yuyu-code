@@ -4,10 +4,11 @@ import YuyuKit
 /// A single access selector, with the host's last confirmed audience above it.
 struct SharePageView<Thumbnail: View>: View {
   let data: SharePageData
-  let act: (SharePage.Action) -> Void
+  let act: (SharePage.Action, Bool) -> Void
   let selectTarget: (SharingTarget) -> Void
   let open: () -> Void
   let settings: () -> Void
+  var refresh: () -> Void = {}
   @ViewBuilder var thumbnail: Thumbnail
 
   @Environment(\.putAway) private var putAway
@@ -19,14 +20,19 @@ struct SharePageView<Thumbnail: View>: View {
   @State private var width: CGFloat = 390
   @State private var makingPublic = false
   @State private var unpublishing = false
+  @State private var confirmation: (() -> Void)?
   @State private var copied: UUID?
 
   private var plan: SharePage { data.plan }
   private var narrow: Bool { width < 400 }
   private var inset: CGFloat { narrow ? 16 : 20 }
   private var english: Bool { ShownLanguage.locale.language.languageCode?.identifier != "zh" }
+  private var textScale: CGFloat { Typography.system(17, like: .body).pointSize / 17 }
+  private var captionLeft: CGFloat { narrow ? 20 : 24 }
+  private var captionTop: CGFloat { narrow ? 62 : 66 }
   private var picture: Bool {
-    plan.scene != nil && !type.isAccessibilitySize && vertical != .compact && room >= 560 && width <= 800
+    plan.scene != nil && textScale <= 1.25 && !type.isAccessibilitySize && vertical != .compact && room >= 560
+      && width <= 800
   }
 
   var body: some View {
@@ -38,8 +44,22 @@ struct SharePageView<Thumbnail: View>: View {
           .padding(.horizontal, inset)
           .padding(.top, picture ? (plan.link ? -26 : -4) : 0)
           .padding(.bottom, 8)
+      } else if let problem = data.readProblem {
+        VStack(spacing: 16) {
+          Text(verbatim: problem)
+            .font(Typography.scaled(16, relativeTo: .body))
+            .foregroundStyle(Palette.ink)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+          if data.availability != .unsupported && data.availability != .forbidden {
+            Button("Refresh", action: refresh).buttonStyle(.ink(.large, fill: true))
+          }
+        }
+        .padding(.horizontal, inset)
+        .padding(.top, 78)
+        .padding(.bottom, 18)
       } else {
-        ProgressView().frame(maxWidth: .infinity, minHeight: 152)
+        ProgressView().loadingInk(Palette.ink).frame(maxWidth: .infinity, minHeight: 152)
       }
     }
     .overlay(alignment: .topLeading) { close }
@@ -57,7 +77,7 @@ struct SharePageView<Thumbnail: View>: View {
       titleVisibility: .visible
     ) {
       Button {
-        act(.access(.public))
+        confirmation?()
       } label: {
         Text("Make public", tableName: "Yuyu")
       }
@@ -67,13 +87,14 @@ struct SharePageView<Thumbnail: View>: View {
         tableName: "Yuyu")
     }
     .confirmationDialog(Text("Unpublish “\(data.title)”?"), isPresented: $unpublishing, titleVisibility: .visible) {
-      Button("Unpublish", role: .destructive) { act(.unpublish) }
+      Button("Unpublish", role: .destructive) { confirmation?() }
     } message: {
       Text("Its link stops working for everyone who has it. The artifact stays here.")
     }
     .onChange(of: data.page) {
       makingPublic = false
       unpublishing = false
+      confirmation = nil
       copied = nil
     }
     .task(id: copied) {
@@ -103,11 +124,14 @@ struct SharePageView<Thumbnail: View>: View {
       let white = scheme == .dark || scene == .private || scene == .public
       Color.clear.aspectRatio(1.5, contentMode: .fit)
         .overlay { SharePicture(scene: scene) }
+        .overlay {
+          if scheme == .dark, scene == .code, plan.sub.count > 1 { sunsetShade }
+        }
         .overlay(alignment: .topLeading) {
           caption(head, ink: white ? Color.white : Color(red: 28.0 / 255, green: 39.0 / 255, blue: 80.0 / 255))
-            .frame(width: width * (scene == .public ? 0.79 : 0.61), alignment: .leading)
-            .padding(.top, narrow ? 62 : 66)
-            .padding(.leading, narrow ? 20 : 24)
+            .frame(width: max(0, width * 0.61 - (scene == .public ? captionLeft : 0)), alignment: .leading)
+            .padding(.top, captionTop)
+            .padding(.leading, captionLeft)
             .id(head)
             .transition(.opacity)
         }
@@ -121,20 +145,42 @@ struct SharePageView<Thumbnail: View>: View {
     }
   }
 
+  // The sun is under the third line. Fade out before reaching the scarf and the lantern.
+  private var sunsetShade: some View {
+    LinearGradient(
+      stops: [.init(color: .black.opacity(0.58), location: 0.29), .init(color: .clear, location: 0.46)],
+      startPoint: .leading, endPoint: .trailing
+    )
+    .mask {
+      LinearGradient(
+        stops: [
+          .init(color: .clear, location: 0.28), .init(color: .black, location: 0.54),
+          .init(color: .black, location: 0.88), .init(color: .clear, location: 0.98),
+        ], startPoint: .top, endPoint: .bottom)
+    }
+    .allowsHitTesting(false)
+  }
+
   private func caption(_ head: SharePage.Head, ink: Color) -> some View {
     let size: CGFloat = english ? (head == .public ? 23 : 26) : narrow ? (head == .public ? 21 : 23) : 27
     let line: CGFloat = english ? 33 : narrow ? 30 : 35
-    let scale = min(1.25, Typography.system(17, like: .body).pointSize / 17)
     let title = data.heading(head)
-    let rows = plan.sub
-    return VStack(alignment: .leading, spacing: narrow ? 4 : 6) {
+    let rows = !picture && type.isAccessibilitySize ? plan.sub.flatMap { $0.map { [$0] } } : plan.sub
+    let overSky = picture && head == .public
+    // The scarf starts just below 30% of the image width. Reserve room for both lines.
+    let sky = max(0, width * 0.294 - captionTop)
+    let titleHeight = overSky ? min(line * textScale, sky * 0.60) : line * textScale
+    let rowHeight = (narrow ? 19.0 : 20.0) * textScale
+    let gap: CGFloat = narrow ? 4 : 6
+    let spacing = overSky ? max(1, min(gap, sky - titleHeight - rowHeight)) : gap
+    return VStack(alignment: .leading, spacing: spacing) {
       VStack(alignment: .leading, spacing: 0) {
         ForEach(title.components(separatedBy: "\n"), id: \.self) { part in
           Text(verbatim: part)
-            .font(Typography.scaled(picture ? size : 26, .bold, relativeTo: .body, largest: picture ? 1.25 : nil))
+            .font(Typography.scaled(picture ? size : 26, .bold, relativeTo: .body))
             .lineLimit(picture ? 1 : nil)
-            .minimumScaleFactor(0.74)
-            .frame(minHeight: picture ? line * scale : nil, alignment: .leading)
+            .minimumScaleFactor(overSky ? 0.65 : 0.74)
+            .frame(minHeight: picture ? titleHeight : nil, maxHeight: overSky ? titleHeight : nil, alignment: .leading)
         }
       }
       .foregroundStyle(ink)
@@ -144,34 +190,73 @@ struct SharePageView<Thumbnail: View>: View {
       if !rows.isEmpty {
         VStack(alignment: .leading, spacing: 0) {
           ForEach(rows, id: \.self) { row in
-            HStack(spacing: 12) {
-              ForEach(row, id: \.self) { part in
-                HStack(spacing: 5) {
-                  if part == .watching {
-                    Image(icon: .eye).font(Typography.icon(16))
-                  }
-                  Text(verbatim: data.subtitle(part))
-                    .lineLimit(picture && head == .public ? 1 : nil)
-                    .minimumScaleFactor(0.75)
-                }
+            if overSky {
+              // The fin reaches farther left than the head. Never wrap into the scarf.
+              fittedRow(row)
+                .frame(
+                  width: max(0, width * 0.56 - captionLeft),
+                  height: max(0, min(rowHeight, sky - titleHeight - spacing)), alignment: .leading)
+            } else if picture, head == .code {
+              fittedRow(row)
+                .frame(width: max(0, width * 0.38 - captionLeft), height: rowHeight, alignment: .leading)
+            } else {
+              HStack(spacing: 12) {
+                ForEach(row, id: \.self) { part in subtitle(part, compact: false) }
               }
+              .frame(minHeight: picture ? rowHeight : nil)
             }
-            .frame(minHeight: picture ? (narrow ? 19 : 20) * scale : nil)
           }
         }
-        .font(
-          Typography.scaled(picture ? (narrow ? 13.5 : 14.5) : 15, relativeTo: .body, largest: picture ? 1.25 : nil)
-        )
+        .font(Typography.scaled(picture ? (narrow ? 13.5 : 14.5) : 15, relativeTo: .body))
         .foregroundStyle(picture ? ink : Palette.ink2)
       }
     }
     .fixedSize(horizontal: false, vertical: true)
   }
 
+  private func fittedRow(_ row: [SharePage.Sub]) -> some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 8) {
+        ForEach(row, id: \.self) { part in subtitle(part, compact: false) }
+      }
+      .fixedSize(horizontal: true, vertical: false)
+      HStack(spacing: 6) {
+        ForEach(row, id: \.self) { part in subtitle(part, compact: true) }
+      }
+      .allowsTightening(true)
+      .minimumScaleFactor(0.65)
+    }
+    .lineLimit(1)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(Text(verbatim: row.map { data.subtitle($0) }.joined(separator: ", ")))
+  }
+
+  private func subtitle(_ part: SharePage.Sub, compact: Bool) -> some View {
+    HStack(spacing: 4) {
+      if part == .watching {
+        Image(icon: .eye).font(Typography.icon(16))
+      }
+      Text(verbatim: data.subtitle(part, compact: compact))
+    }
+  }
+
   @ViewBuilder private func controls(_ plan: SharePage) -> some View {
     VStack(alignment: .leading, spacing: 0) {
       if plan.link, let page = data.page { address(page) }
-      if let notice = plan.notice { message(notice).padding(.top, 16) }
+      if let notice = plan.notice {
+        message(notice).padding(.top, 16)
+      } else if data.destinationChanged && !plan.link && data.destination != nil {
+        Text(
+          "The publishing destination or account changed. Check your selection before publishing.", tableName: "Yuyu"
+        )
+        .font(Typography.scaled(15, relativeTo: .subheadline))
+        .foregroundStyle(Palette.ink)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 14))
+        .padding(.top, 16)
+      }
       if plan.publishTo, let destination = data.destination { targets(destination).padding(.top, 4) }
       if let selected = plan.selected {
         levels(selected).padding(.top, 22)
@@ -198,7 +283,7 @@ struct SharePageView<Thumbnail: View>: View {
       }
       if plan.unpublish != .none {
         Button {
-          unpublishing = true
+          ask(.unpublish)
         } label: {
           Text("Unpublish")
             .font(Typography.scaled(15, relativeTo: .subheadline))
@@ -283,7 +368,7 @@ struct SharePageView<Thumbnail: View>: View {
   @ViewBuilder private func noticeButton(_ notice: SharePage.Notice) -> some View {
     if notice == .newer || notice == .failed {
       Button {
-        if notice == .newer { act(.update) } else { retry() }
+        if notice == .newer { act(.update, false) } else { retry() }
       } label: {
         if data.doing == .update {
           ProgressView().controlSize(.small)
@@ -325,12 +410,11 @@ struct SharePageView<Thumbnail: View>: View {
   }
 
   private func levels(_ selected: ShareAccess) -> some View {
-    let selection = Binding<ShareAccess>(
-      get: { selected },
-      set: { level in
-        guard plan.levels == .on, level != selected, !makingPublic else { return }
-        if plan.link, level == .public { makingPublic = true } else { act(.access(level)) }
-      })
+    func choose(_ level: ShareAccess, ended: Bool) {
+      guard !makingPublic, let action = plan.accessChange(to: level, ended: ended) else { return }
+      if plan.link, level == .public { ask(action) } else { act(action, false) }
+    }
+    let selection = Binding<ShareAccess>(get: { selected }, set: { choose($0, ended: true) })
     let font = Typography.system(15, .medium, like: .subheadline)
     let textWidth = (ArtifactViewer.level(.code) as NSString).size(withAttributes: [.font: font]).width
     let icons =
@@ -341,9 +425,10 @@ struct SharePageView<Thumbnail: View>: View {
         .font(Typography.scaled(14, relativeTo: .subheadline))
         .foregroundStyle(Palette.ink3)
         .accessibilityAddTraits(.isHeader)
-      Segmented(selection: selection, options: ShareAccess.allCases, large: true, height: max(44, font.pointSize * 2.7))
-      {
-        level in
+      Segmented(
+        selection: selection, options: ShareAccess.allCases, large: true, height: max(44, font.pointSize * 2.7),
+        dragSelection: plan.link ? choose : nil
+      ) { level in
         HStack(spacing: 6) {
           if plan.spinner == level {
             ProgressView().controlSize(.small).frame(width: 17, height: 17)
@@ -389,7 +474,7 @@ struct SharePageView<Thumbnail: View>: View {
     .accessibilityLabel(Text("Access code \(code.map(String.init).joined(separator: " "))"))
     .accessibilityHint("Copies the access code")
     let change = Button {
-      act(.newCode)
+      act(.newCode, false)
     } label: {
       if data.doing == .newCode {
         ProgressView().controlSize(.small)
@@ -419,16 +504,20 @@ struct SharePageView<Thumbnail: View>: View {
 
   @ViewBuilder private func actions(_ first: SharePage.Button) -> some View {
     switch first {
-    case .publish, .publishing, .retry:
+    case .publishing:
+      HStack {
+        ProgressView().controlSize(.small).loadingInk(Palette.onFill)
+        Text(verbatim: data.heading(.publishing)).font(Typography.buttonLarge)
+      }
+      .foregroundStyle(Palette.onFill)
+      .frame(maxWidth: .infinity, minHeight: 48)
+      .background(Palette.inkFill, in: RoundedRectangle(cornerRadius: 15))
+      .accessibilityElement(children: .combine)
+    case .publish, .retry:
       Button {
-        if first == .retry { retry() } else { act(.publish) }
+        if first == .retry { retry() } else { act(.publish, false) }
       } label: {
-        if first == .publishing {
-          HStack {
-            ProgressView().controlSize(.small)
-            Text("Publishing", tableName: "Yuyu")
-          }
-        } else if first == .retry {
+        if first == .retry {
           Text("Try again", tableName: "Yuyu")
         } else {
           Text("Publish")
@@ -472,6 +561,7 @@ struct SharePageView<Thumbnail: View>: View {
     .buttonStyle(.ink(.large, fill: true))
     let send = ShareLink(item: item) { Text("Send", tableName: "Yuyu") }
       .buttonStyle(.quiet(.large, fill: true))
+      .disabled(!plan.canSend)
     if plan.buttons.contains(.send) {
       let primaryWidth = max(0, width - 2 * inset - 10) * 5 / 9
       let font = Typography.system(16, .semibold, like: .callout)
@@ -492,12 +582,17 @@ struct SharePageView<Thumbnail: View>: View {
     }
   }
 
+  private func ask(_ action: SharePage.Action) {
+    // Keep the original button's snapshot even if the view redraws under the dialog.
+    confirmation = { [act] in act(action, true) }
+    if action == .unpublish { unpublishing = true } else { makingPublic = true }
+  }
+
   private func retry() {
     guard let action = data.failed?.what else { return }
     switch action {
-    case .access(.public): makingPublic = true
-    case .unpublish: unpublishing = true
-    default: act(action)
+    case .access(.public), .unpublish: ask(action)
+    default: act(action, false)
     }
   }
 

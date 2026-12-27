@@ -41,6 +41,14 @@ public final class ShareSession {
     public var destination: SharingTarget? { selection.target }
   }
 
+  public enum Availability: Equatable, Sendable {
+    case loading, ready, unsupported, forbidden, failed, unreached, pending
+  }
+
+  private var read: Availability = .loading
+  public private(set) var supported: Bool?
+  private var opening = 0
+  public private(set) var destinationChanged = false
   private let id: String
   private let client: HostClient
   public private(set) var status: SharingStatus?
@@ -62,7 +70,11 @@ public final class ShareSession {
   public func receive(_ value: SharingStatus) {
     revision += 1
     status = value
-    if let failure, !matches(failure.selection) { resetFailure() }
+    if let failure, !matches(failure.selection) {
+      resetFailure()
+      destinationChanged = failure.detail.what == .publish && page == nil
+    }
+    if page != nil { destinationChanged = false }
   }
 
   private func account(_ destination: SharingTarget?) -> String? {
@@ -79,21 +91,62 @@ public final class ShareSession {
     return selection.target == SharePage.destination(target, status, cloudEnabled: selection.cloudEnabled)
   }
 
+  public func availability(_ input: Input) -> Availability {
+    guard input.allowed else { return .forbidden }
+    guard input.connection != nil else { return .failed }
+    guard read == .ready, let status else { return read }
+    if page == nil {
+      if pending, snapshot(input).failed == nil { return .pending }
+      if input.cloudEnabled, status.kettu.account != nil, status.kettu.offered == nil,
+        status.cloudflare == nil
+      {
+        return .unreached
+      }
+    }
+    return .ready
+  }
+
+  /// The viewer can still be loading the artifact when a long press opens the drawer.
+  /// A new connection must check the capability again, even on the same HostModel.
+  public func open() async {
+    opening += 1
+    let turn = opening
+    serial += 1
+    requestNumber += 1
+    read = .loading
+    do {
+      let available = try await client.publishes()
+      guard turn == opening, !Task.isCancelled else { return }
+      supported = available
+      guard available else {
+        read = .unsupported
+        return
+      }
+      let before = revision
+      let loaded = try await load()
+      guard turn == opening, !Task.isCancelled else { return }
+      read = loaded || before != revision ? .ready : .failed
+    } catch {
+      guard turn == opening, !Task.isCancelled else { return }
+      read = (error as? HostRequestError)?.code == "forbidden" ? .forbidden : .failed
+    }
+  }
+
+  public func prefetch() async {
+    guard opening == 0, status == nil else { return }
+    _ = try? await load(refresh: false)
+  }
+
   /// A change event may be the refresh itself. A different answer is unsafe to act on.
-  @discardableResult
-  public func load(refresh: Bool = true) async -> Bool {
+  private func load(refresh: Bool = true) async throws -> Bool {
     requestNumber += 1
     let request = requestNumber
     let before = revision
-    do {
-      let answer = try await (refresh ? client.refreshSharing() : client.sharingStatus())
-      guard !Task.isCancelled, request == requestNumber else { return false }
-      guard before == revision else { return answer == status }
-      receive(answer)
-      return true
-    } catch {
-      return false
-    }
+    let answer = try await (refresh ? client.refreshSharing() : client.sharingStatus())
+    guard !Task.isCancelled, request == requestNumber else { return false }
+    guard before == revision else { return answer == status }
+    receive(answer)
+    return true
   }
 
   public func select(_ next: SharingTarget) {
@@ -109,12 +162,15 @@ public final class ShareSession {
   }
 
   public func close() {
+    opening += 1
+    read = .loading
     target = nil
     choice = .private
     resetFailure()
   }
 
   private func resetFailure() {
+    destinationChanged = false
     serial += 1
     failure = nil
   }
@@ -160,17 +216,27 @@ public final class ShareSession {
   }
 
   public func perform(
-    _ action: SharePage.Action, from button: Snapshot, current: @MainActor () -> Input
+    _ action: SharePage.Action, from button: Snapshot, confirmed: Bool = false, current: @MainActor () -> Input
   ) async {
-    guard doing == nil, permits(action, from: button, now: current()) else { return }
-    let selection = button.failed == nil ? button.selection : failure?.selection ?? button.selection
+    guard doing == nil, availability(current()) == .ready,
+      confirmed || (action != .access(.public) && action != .unpublish),
+      permits(action, from: button, now: current())
+    else { return }
+    let selection: Selection
+    if button.failed?.what == action {
+      guard let failure, failure.selection == button.selection else { return }
+      selection = failure.selection
+    } else {
+      selection = button.selection
+    }
+    destinationChanged = false
     doing = action
     defer {
       doing = nil
       serial += 1
     }
     if action == .publish, button.failed?.what == .publish {
-      let checked = await load()
+      let checked = (try? await load()) == true
       guard permits(action, from: button, now: current()), failure != nil else { return }
       guard checked, !pending, selection.target != .kettu || status?.kettu.unreached != true else {
         failure = (selection, .init(what: action, error: .init(reason: "unconfirmed", message: nil)))
@@ -210,6 +276,6 @@ public final class ShareSession {
   }
 
   public var pending: Bool {
-    page == nil && status?.unanswered?.contains(where: { $0.id == id && $0.unmatched != true }) == true
+    page == nil && status?.unanswered?.contains(where: { $0.id == id }) == true
   }
 }

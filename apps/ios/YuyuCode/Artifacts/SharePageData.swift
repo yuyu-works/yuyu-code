@@ -16,6 +16,22 @@ struct SharePageData {
   var failed: SharePage.Failure?
   var target: SharingTarget?
   var choice: ShareAccess
+  var availability: ShareSession.Availability = .ready
+  var destinationChanged = false
+
+  var checking: Bool { doing == .publish && failed?.what == .publish }
+  var serviceUnavailable: Bool { cloudEnabled && status?.kettu.unreached == true && page == nil }
+
+  var readProblem: String? {
+    switch availability {
+    case .loading, .ready: nil
+    case .unsupported: yuyuText("This computer doesn’t support page sharing.")
+    case .forbidden: yuyuText("You don’t have permission to share this page.")
+    case .failed: yuyuText("Couldn’t read sharing settings from this computer.")
+    case .unreached: yuyuText("Can’t reach the sharing service right now. Refresh to try again.")
+    case .pending: yuyuText("The last publish is still unconfirmed. Refresh to check again.")
+    }
+  }
 
   var plan: SharePage {
     SharePage(
@@ -33,7 +49,7 @@ struct SharePageData {
     case .code: yuyuText("Anyone with\nthe code")
     case .public: yuyuText("Anyone with the link")
     case .new: yuyuText("Not published yet")
-    case .publishing: yuyuText("Publishing")
+    case .publishing: checking ? yuyuText("Checking status") : yuyuText("Publishing")
     case .publishFailed: yuyuText("It didn’t publish")
     case .updateFailed: yuyuText("Version \(self.head ?? 0)\ndidn’t go up")
     case .takenDown: yuyuText("This page\nwas taken down")
@@ -41,12 +57,17 @@ struct SharePageData {
     }
   }
 
-  func subtitle(_ part: SharePage.Sub) -> String {
+  func subtitle(_ part: SharePage.Sub, compact: Bool = false) -> String {
+    if checking { return yuyuText("Waiting for the computer to confirm the last publish.") }
     switch part {
     case .version:
+      if compact {
+        let date = UsageFormat.agoShort(publishedAt ?? 0, now: .now)
+        return yuyuText("v\(page?.version ?? 0) · \(date)")
+      }
       let date = UsageFormat.ago(publishedAt ?? 0, now: .now)
       return yuyuText("Version \(page?.version ?? 0), \(date)")
-    case .auto: return yuyuText("Updates itself")
+    case .auto: return compact ? yuyuText("Auto-updates") : yuyuText("Updates itself")
     case .watching: return yuyuText("\(visitors ?? 0) viewing")
     case .onCloudflare: return yuyuText("On your own Cloudflare")
     case .newHint: return yuyuText("You get a link that\nopens in any browser")
