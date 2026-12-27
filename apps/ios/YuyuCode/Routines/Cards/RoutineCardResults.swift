@@ -243,7 +243,7 @@ private struct RoutineResultCard: View {
         .disabled(!live)
         .padding(.top, 10)
       }
-      if failure {
+      if failure || (expanded && run.status.isFailed) {
         failedActions.padding(.top, 12).disabled(!live)
       } else if !working, expanded, run.sessionId != nil {
         Button(action: open) {
