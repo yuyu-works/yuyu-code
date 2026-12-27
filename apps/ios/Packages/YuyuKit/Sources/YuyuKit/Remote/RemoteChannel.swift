@@ -681,14 +681,16 @@ public actor RemoteChannel: HostChannel {
       }
     }
     defer { deadline?.cancel() }
+    let answerScope = NotificationAnswerScope.forRequest(method)
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { pending in
         calls[id] = Call(
           method: method, params: params, pending: pending, shareGate: ShareRequestGate.forRequest(method),
-          answerScope: NotificationAnswerScope.forRequest(method))
+          answerScope: answerScope)
         if session != nil && !holdsRequests { send(id) } else { queued.append(id) }
       }
     } onCancel: {
+      answerScope?.cancel()
       Task { await self.cancel(id) }
     }
   }
@@ -724,12 +726,12 @@ public actor RemoteChannel: HostChannel {
   {
     let deadline = sessionDeadline(call.method, id: id)
     defer { deadline?.cancel() }
+    let answerScope = NotificationAnswerScope.forRequest(call.method)
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { pending in
         calls[id] = Call(
           method: call.method, params: call.params, pending: pending,
-          shareGate: ShareRequestGate.forRequest(call.method),
-          answerScope: NotificationAnswerScope.forRequest(call.method))
+          shareGate: ShareRequestGate.forRequest(call.method), answerScope: answerScope)
         holding[batch, default: 0] += 1
         guard holding[batch] == count else { return }
         holding[batch] = nil
@@ -738,6 +740,7 @@ public actor RemoteChannel: HostChannel {
         }
       }
     } onCancel: {
+      answerScope?.cancel()
       Task { await self.cancel(id) }
     }
   }

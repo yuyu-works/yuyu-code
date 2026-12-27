@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// The sign-in and paired computer at the tap, before feedback or a request refresh can suspend.
 public final class NotificationAnswerScope: Sendable {
@@ -29,6 +30,7 @@ public final class NotificationAnswerScope: Sendable {
   private let action: Action
   private let isActive: @Sendable () -> Bool
   private let locks: @Sendable () -> (Bool, Bool)
+  private let cancelled = Mutex(false)
 
   public init(
     owner: PairingAccount, host: KnownHost, store: KnownHostStore, action: Action,
@@ -62,7 +64,13 @@ public final class NotificationAnswerScope: Sendable {
     return !action.blocked(appLock: appLock, approvalLock: approvalLock) && isActive() && owner.isCurrent
   }
 
+  // The channel can drain the queue before the actor receives its cancellation message.
+  func cancel() {
+    cancelled.withLock { $0 = true }
+  }
+
   func permits(host: KnownHost, signedIn: String?, connectionAccount: String?) -> Bool {
     connectionAccount == signedIn && matches(host) && isCurrent(signedIn: signedIn)
+      && !cancelled.withLock { $0 }
   }
 }

@@ -5,6 +5,52 @@ import Testing
 @testable import YuyuKit
 
 @Suite struct NotificationAnswerScopeTests {
+  @Test(arguments: [true, false])
+  func answersOnlyLiveRequestsAfterDetailsArrive(cancelled: Bool) async throws {
+    let setup = await Setup()
+    defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+    let account = await AccountSetup().signedIn()
+    let host = setup.host
+    let device = setup.device
+    var known = setup.known
+    known.signingKey = Data(repeating: 1, count: 32)
+    known.account = "account-a"
+    try setup.store.save(known)
+    await host.signIn("account-a")
+    await host.onRequest { method, params, _ in method == "sessions.requests" ? nil : .success(params) }
+    let scope = NotificationAnswerScope(
+      owner: account.pairingAccount, host: known, store: setup.store, action: .permission(allow: true),
+      isActive: { true }, locks: { (false, false) })
+    let channel = RemoteChannel(
+      host: known, client: ClientInfo(version: "1.2.3", platform: "ios"), deviceKey: { device },
+      account: { "account-a" }, timing: fastTiming, connect: { _ in await host.connect() })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    let client = HostClient(channel: AskingChannel(channel))
+    let pending = Task {
+      try await NotificationAnswerScope.$current.withValue(scope) {
+        let details = try await client.requests("s")
+        #expect(details.entries.first?["id"] == "r")
+        try await client.respondToPermission("s", requestId: "r", optionId: "once")
+      }
+    }
+    try await waitFor { await host.requests.contains { $0["method"] == "sessions.requests" } }
+    let requests = await host.requests
+    let request = try #require(requests.first { $0["method"] == "sessions.requests" })
+    if cancelled { pending.cancel() }
+    try await host.send(["type": "response", "id": request["id"] ?? .null, "result": ["entries": [["id": "r"]]]])
+    if cancelled {
+      await #expect(throws: CancellationError.self) { try await pending.value }
+    } else {
+      try await pending.value
+    }
+    try await client.respondToPermission("s", requestId: "in-app", optionId: "deny")
+    let answers = await host.requests.filter { $0["method"] == "permissions.respond" }
+    let ids = answers.compactMap { $0["params"]?["requestId"]?.stringValue }
+    #expect(ids == (cancelled ? ["in-app"] : ["r", "in-app"]))
+    await channel.stop()
+  }
+
   enum Change: CaseIterable, Sendable {
     case unchanged, signedOut, switched, locked, approvalLock, instance
   }
