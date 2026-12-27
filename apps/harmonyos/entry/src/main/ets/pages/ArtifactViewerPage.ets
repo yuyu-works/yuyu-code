@@ -66,9 +66,9 @@ import {
 } from '../components/ArtifactNativeViewers';
 import {
   ArtifactCommentsSheet,
-  ArtifactShareSheet,
   ArtifactVersionsSheet,
 } from '../components/ArtifactSheets';
+import { ShareSheetHost } from '../yuyu/share/ShareSheet';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { askLinkConfirmation } from '../components/LinkConfirmationSheet';
 import { BotJobSheet } from '../components/PersonalAgentSheets';
@@ -452,8 +452,8 @@ export struct ArtifactViewerPage {
   }
 
   private accessIcon(access: string): string {
-    if (access === 'private') return 'user';
-    if (access === 'code') return 'lock';
+    if (access === 'private') return 'lock';
+    if (access === 'code') return 'key';
     return 'globe';
   }
 
@@ -939,21 +939,6 @@ export struct ArtifactViewerPage {
   }
 
   @Builder
-  private ShareSheetBuilder() {
-    ArtifactShareSheet({
-      store: this.store,
-      art: this.art,
-      headVersion: this.headVersion,
-      palette: this.palette,
-      language: this.language,
-      onClose: (): void => {
-        this.shareOpen = false;
-        void this.refreshPublished();
-      },
-    });
-  }
-
-  @Builder
   private RenameModal() {
     Stack({ alignContent: Alignment.Center }) {
       Scrim({ tint: this.palette.scrim, onBack: (): void => { this.renaming = false; } });
@@ -1372,7 +1357,9 @@ export struct ArtifactViewerPage {
       }
       Column().width(0).height(0).bindSheet($$this.commentsOpen, this.CommentsSheetBuilder, { height: SheetSize.MEDIUM, showClose: false });
       Column().width(0).height(0).bindSheet($$this.versionsOpen, this.VersionsSheetBuilder, { height: SheetSize.MEDIUM, showClose: false });
-      Column().width(0).height(0).bindSheet($$this.shareOpen, this.ShareSheetBuilder, { height: SheetSize.LARGE, showClose: false });
+      ShareSheetHost({ store: this.store, visible: $shareOpen, art: this.art, headVersion: this.headVersion,
+        shownVersion: this.shownVersion, palette: this.palette, dark: this.isDark, language: this.language,
+        onClosed: (): void => { void this.refreshPublished(); } });
       Column().width(0).height(0).bindSheet($$this.sendBackOpen, this.SendBackSheetBuilder, {
         detents: [SheetSize.MEDIUM, SheetSize.LARGE],
         dragBar: true,
