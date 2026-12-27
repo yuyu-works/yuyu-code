@@ -168,6 +168,53 @@
       #expect(try await probe(html, index: index, expectedText: "FINAL") == [])
     }
 
+    @Test func staticBodyDoesNotWaitForCleanup() async throws {
+      let html = """
+        <body><h1>Report</h1><p>Complete figures</p>
+        <script>setTimeout(() => console.clear(), 60000)</script></body>
+        """
+      let started = ContinuousClock.now
+      #expect(try await probe(html, expectedText: "Complete figures") == [])
+      #expect(ContinuousClock.now - started < .seconds(8))
+    }
+
+    @Test(arguments: [true, false])
+    func progressUpdatesDoNotReplaceTheFinalBody(_ pauses: Bool) async throws {
+      let html = """
+        <body><h1>Report</h1><p id="result">\(pauses ? "0%" : "")</p>
+        <script>
+          const result = document.getElementById('result')
+          let step = 0
+          const timer = setInterval(() => {
+            result.textContent = ++step + '%'
+            if (\(pauses) && step === 3) clearInterval(timer)
+          }, 500)
+          setTimeout(() => {
+            clearInterval(timer)
+            result.textContent = 'FINAL'
+          }, 8000)
+        </script></body>
+        """
+      #expect(try await probe(html, expectedText: "FINAL") == [])
+    }
+
+    @Test func ignoresHiddenBoardFetchAfterReadingBody() async throws {
+      let html = """
+        <body><section data-page data-page-size="640x480" aria-busy="true">Selected<script>
+          const board = document.currentScript.parentElement
+          fetch('body.txt?fast').then(r => r.text()).then(() => fetch('body.txt'))
+            .then(r => r.text()).then(text => board.append(text))
+        </script></section>
+        <section data-page><script>
+          fetch('body.txt?fast').then(r => r.text()).then(() => {
+            fetch('hidden.txt')
+            document.querySelector('[aria-busy]').removeAttribute('aria-busy')
+          })
+        </script></section></body>
+        """
+      #expect(try await probe(html, index: 1, serve: true, expectedText: "LATE") == [])
+    }
+
     @Test func ignoresHiddenBoardFetchAfterAwait() async throws {
       let html = """
         <body><section data-page data-page-size="640x480" aria-busy="true">Selected</section>

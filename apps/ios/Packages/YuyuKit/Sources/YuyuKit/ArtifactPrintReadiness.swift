@@ -42,21 +42,34 @@ extension ArtifactPrintPlan {
               this.addEventListener('error', end)
             }
           })
-          const watch = (promise, board) => {
-            pending.set(promise, board)
-            if (!board) return promise.finally(() => pending.delete(promise))
+          const follow = (promise, board) => {
             // Settling a native promise queues its current await/then reactions. Bracket just
             // those jobs, never the network wait or other boards' already queued callbacks.
-            // Later subscriptions and unrelated promises do not inherit this attribution.
-            return new Promise((resolve, reject) => {
+            let settled = false
+            const scoped = new Promise((resolve, reject) => {
               const settle = finish => value => {
-                pending.delete(promise)
+                settled = true
                 queueMicrotask(() => { activeBoard = board })
                 finish(value)
                 queueMicrotask(() => { activeBoard = undefined })
               }
               promise.then(settle(resolve), settle(reject))
             })
+            // Returning a body promise from then schedules a separate chain of reactions.
+            // Follow its descendants without treating arbitrary callbacks as network loads.
+            Object.defineProperty(scoped, 'then', {
+              configurable:true, writable:true,
+              value(...args) {
+                const next = Promise.prototype.then.apply(this, args)
+                return this === scoped && !settled ? follow(next, board) : next
+              }
+            })
+            return scoped
+          }
+          const watch = (promise, board) => {
+            pending.set(promise, board)
+            const result = promise.finally(() => pending.delete(promise))
+            return board ? follow(result, board) : result
           }
           const responses = new WeakMap()
           const fetch = window.fetch
@@ -95,7 +108,7 @@ extension ArtifactPrintPlan {
           .filter(el => el.getClientRects().length)
         const remember = root => {
           if (!root || initial.has(root)) return
-          initial.set(root, {text:bodyText(root), media:new WeakSet(media(root))})
+          initial.set(root, {hasText:!!bodyText(root), media:new WeakSet(media(root))})
         }
         // Record the parsed page before a fast fetch or load handler paints, even if the
         // isolated probe starts later. Only the selected legacy board has layout.
@@ -135,19 +148,20 @@ extension ArtifactPrintPlan {
             if (resource.isConnected) continue
             if (applies(board, root)) return event.preventDefault()
           }
-          let deferred = false
+          let deferred = false, withinCapture = false
           for (const {board, delay} of timers.values()) {
             if (!applies(board, root)) continue
             if (!(delay > 5000)) return event.preventDefault()
             deferred = true
+            // The renderer retires the view after 30 seconds, including navigation.
+            if (delay <= 30000) withinCapture = true
           }
-          // Initial text can itself be a placeholder. Only discount distant cleanup after
-          // this root shows new body text or media. Short one-shot work still settles first.
+          // A timer outside the capture window cannot paint this PDF. Require a body even
+          // then. Inside the window, editing existing text may only be a progress update.
           if (!deferred) return
           const before = initial.get(root)
-          const text = bodyText(root)
-          if (text && text !== before.text) return
-          if (!media(root).some(el => !before.media.has(el))) event.preventDefault()
+          if ((!withinCapture || !before.hasText) && bodyText(root)) return
+          if (!media(root).some(el => !withinCapture || !before.media.has(el))) event.preventDefault()
         }, true)
       })()
       """#
@@ -203,7 +217,16 @@ extension ArtifactPrintPlan {
     // Keep the startup grace for scripts driven by other events, without slowing static pages.
     const initialQuiet = document.scripts.length ? 1600 : 0
     let changed = true, previous = '', stable = 0, lastChange = start
-    const observer = new MutationObserver(() => { changed = true })
+    let lastEdit = -Infinity, quietUntil = start + initialQuiet
+    const observer = new MutationObserver(records => {
+      changed = true
+      // A progress indicator can pause between ticks for longer than layout needs to
+      // settle. Renew the script grace for repeated edits, not a single late paint.
+      if (!records.some(record => record.type !== 'attributes')) return
+      const now = performance.now()
+      if (now - lastEdit < initialQuiet) quietUntil = now + initialQuiet
+      lastEdit = now
+    })
     observer.observe(root, { subtree:true, childList:true, attributes:true, characterData:true })
     try {
       while (document.readyState === 'complete' && performance.now() - start < 28000) {
@@ -258,7 +281,7 @@ extension ArtifactPrintPlan {
         if (pending || changed || busy || signature !== previous) {
           stable = 0
           lastChange = now
-        } else if (++stable >= 3 && now - lastChange >= 200 && now - start >= initialQuiet) {
+        } else if (++stable >= 3 && now - lastChange >= 200 && now >= quietUntil) {
           if (!board && initialQuiet && !root.innerText.trim() && !root.querySelector('img,svg,canvas,video') &&
               ![...root.children].some(el => el.getBoundingClientRect().height > 0)) continue
           if (select() === root) return crop
