@@ -1,12 +1,14 @@
 import { UsageCalendar } from './UsageCalendar';
 import { parseUsageStatus, parseUsageSummary, parseUsageTotal } from './UsageProtocol';
-import type { DayRange, ScanProgress, UsageHost, UsageHostState, UsagePage, UsageRange, UsageScope, UsageState,
+import type { DayRange, DayUsage, ScanProgress, UsageHost, UsageHostState, UsagePage, UsageRange, UsageScope, UsageState,
   UsageStatus, UsageSummary, UsageTotal } from './UsageTypes';
 
 export interface UsageCacheHost extends UsageHostState {
   cacheMiss?: UsageScope | DayRange;
+  cachedRange?: DayRange;
 }
 
+interface UsageReading { page: UsagePage; host: UsageCacheHost; }
 interface SavedUsage { page: UsagePage; choice: UsageRange; readAt: number; }
 interface TodayUsage { day: number; offset: number; total: UsageTotal; }
 interface UsageQuery {
@@ -23,11 +25,29 @@ function sameNumbers(a: number[], b: number[]): boolean {
   return a.length === b.length && a.every((value: number, index: number): boolean => value === b[index]);
 }
 
-function samePage(page: UsagePage, query: UsageQuery | UsagePage): boolean {
+function samePage(page: UsagePage, query: UsageQuery): boolean {
   return page.scope === query.scope && page.today === query.today && page.range.from === query.range.from &&
     page.range.to === query.range.to && page.calendar.firstWeekday === query.calendar.firstWeekday &&
     page.calendar.timeZone === query.calendar.timeZone &&
     sameNumbers(page.starts, query.starts);
+}
+
+// A day is an index into this computer's own heatmap. Both boundaries must match,
+// including on short or long local days. Keep the original rows for single-host views.
+function alignedSummary(page: UsagePage, starts: number[]): UsageSummary {
+  const summary = page.summary;
+  if (sameNumbers(page.starts, starts)) return summary;
+  const indices = new Map<number, number>();
+  for (let i = 0; i + 1 < starts.length; i++) indices.set(starts[i], i);
+  const days: DayUsage[] = [];
+  for (const row of summary.days) {
+    const day = indices.get(page.starts[row.day]);
+    if (day !== undefined && page.starts[row.day + 1] === starts[day + 1]) {
+      days.push({ day, agentId: row.agentId, parts: row.parts });
+    }
+  }
+  return { days, clock: summary.clock, models: summary.models, projects: summary.projects,
+    sources: summary.sources, first: summary.first, agents: summary.agents, pricesAsOf: summary.pricesAsOf };
 }
 
 function sameChoice(a: UsageRange, b: UsageRange): boolean {
@@ -466,8 +486,7 @@ export class UsageFeed {
   private show(): void {
     if (!this.active) return;
     const query = this.query();
-    const found: UsagePage[] = [];
-    const contributors = new Map<UsagePage, UsageHostState>();
+    const found: UsageReading[] = [];
     let fresh: UsagePage | undefined;
     const statuses: UsageStatus[] = [];
     const hosts: UsageHostState[] = [];
@@ -475,20 +494,20 @@ export class UsageFeed {
     const used: Record<string, string[]> = {};
     for (const host of this.hosts) {
       const saved = this.saved.get(host.id) ?? [];
-      const candidates = host.online ? saved : saved.filter((item: SavedUsage): boolean => item.page.scope === this.scope);
+      const candidates = saved.filter((item: SavedUsage): boolean => item.page.scope === query.scope);
       let match = candidates.find((item: SavedUsage): boolean => samePage(item.page, query));
       if (!host.online && match === undefined) {
+        const local = candidates.filter(item => item.page.calendar.timeZone === query.calendar.timeZone);
         if (this.range.kind === 'custom') {
-          match = candidates.slice().reverse().find((item: SavedUsage): boolean => sameChoice(item.choice, this.range));
+          match = local.slice().reverse().find((item: SavedUsage): boolean => sameChoice(item.choice, this.range));
         }
-        for (let i = candidates.length - 1; match === undefined && i >= 0; i--) {
-          const page = offlineCachedPage(candidates[i].page, this.range, query.today);
-          if (page !== null) match = { page, choice: this.range, readAt: candidates[i].readAt };
+        for (let i = local.length - 1; match === undefined && i >= 0; i--) {
+          const page = offlineCachedPage(local[i].page, this.range, query.today);
+          if (page !== null) match = { page, choice: this.range, readAt: local[i].readAt };
         }
       }
       const last = candidates[candidates.length - 1];
       const status = this.statuses.get(host.id) ?? null;
-      if (match !== undefined) found.push(match.page);
       if (host.online && fresh === undefined) fresh = match?.page;
       if (status !== null) statuses.push(status);
       const state: UsageCacheHost = { id: host.id, name: host.name, online: host.online, readAt: match?.readAt ?? null,
@@ -497,7 +516,7 @@ export class UsageFeed {
         state.cacheMiss = candidates.length === 0 ? this.scope : query.range;
       }
       hosts.push(state);
-      if (match !== undefined) contributors.set(match.page, state);
+      if (match !== undefined) found.push({ page: match.page, host: state });
       used[host.id] = last?.page.summary.agents ?? [];
     }
     for (const host of this.availableHosts) {
@@ -506,16 +525,30 @@ export class UsageFeed {
     }
     let page: UsagePage | null = null;
     if (found.length > 0) {
-      const first = fresh ?? found[0];
-      const compatible = found.filter((item: UsagePage): boolean => samePage(item, first));
-      page = { ...first, summary: mergeUsageSummaries(compatible.map((item: UsagePage): UsageSummary => item.summary)), hours: null };
-      const included = compatible.map((item: UsagePage): UsageHostState => contributors.get(item) as UsageHostState);
-      page.hostIds = included.map((host: UsageHostState): string => host.id);
-      page.hostNames = included.map((host: UsageHostState): string => host.name);
-      page.cached = included.some((host: UsageHostState): boolean => !host.online || host.error !== null);
-      page.dailyOnly = compatible.some((item: UsagePage): boolean => item.dailyOnly === true);
-      if (first.hours !== null && compatible.every((item: UsagePage): boolean => item.hours !== null && sameNumbers(item.hours.starts, first.hours!.starts))) {
-        page.hours = { starts: first.hours.starts, summary: mergeUsageSummaries(compatible.map((item: UsagePage): UsageSummary => item.hours!.summary)) };
+      const first = fresh ?? found.reduce((a, b) => a.page.today >= b.page.today ? a : b).page;
+      const included = found.filter((item: UsageReading): boolean => {
+        const from = Math.max(first.range.from, item.page.range.from);
+        const to = Math.min(first.range.to, item.page.range.to);
+        if (from >= to || !item.page.starts.includes(from) || !item.page.starts.includes(to) ||
+          !first.starts.includes(from) || !first.starts.includes(to)) {
+          item.host.readAt = null;
+          item.host.cacheMiss = first.range;
+          return false;
+        }
+        if (from !== first.range.from || to !== first.range.to) item.host.cachedRange = { from, to };
+        return true;
+      });
+      const summaries = included.map(item => alignedSummary(item.page, first.starts));
+      page = { ...first, summary: mergeUsageSummaries(summaries), hours: null };
+      page.hostIds = included.map(item => item.host.id);
+      page.hostNames = included.map(item => item.host.name);
+      page.hostRanges = included.map(item => item.host.cachedRange);
+      page.cached = included.some(item => !item.host.online || item.host.error !== null);
+      page.dailyOnly = included.some(item => item.page.dailyOnly === true ||
+        item.page.range.from !== first.range.from || item.page.range.to !== first.range.to);
+      if (!page.dailyOnly && first.hours !== null && included.every(item =>
+        item.page.hours !== null && sameNumbers(item.page.hours.starts, first.hours!.starts))) {
+        page.hours = { starts: first.hours.starts, summary: mergeUsageSummaries(included.map(item => item.page.hours!.summary)) };
       }
     }
     const live = hosts.filter((host: UsageHostState): boolean => host.online);
