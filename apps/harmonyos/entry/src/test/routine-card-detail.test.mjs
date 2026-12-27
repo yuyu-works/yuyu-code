@@ -500,3 +500,12 @@ test('an attachment added after the result was shown invalidates its answer', as
   assert.deepEqual(sent, []);
   assert.doesNotMatch(textOn(page), /Allow once/);
 });
+
+test('a waiting run uses the shared agent note and falls back to the permission reason', async t => {
+  const { pending, page } = await waiting(t);
+  const permission = pending.requests[0].entry.permission;
+  permission.reason = 'Check branch';
+  assert.match(textOn(page), /Inspect the working tree/);
+  permission.description = 'git status';
+  assert.match(textOn(page), /Check branch/);
+});

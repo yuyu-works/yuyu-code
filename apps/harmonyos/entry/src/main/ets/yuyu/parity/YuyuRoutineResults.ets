@@ -1,4 +1,4 @@
-import { isDestructivePermission, permissionTarget, isRunActive, isRunFailed, isWorkflowSuggestionWaiting, yuyuActivityTitle } from '@yuyu/kit';
+import { isDestructivePermission, permissionNotes, permissionTarget, isRunActive, isRunFailed, isWorkflowSuggestionWaiting, yuyuActivityTitle } from '@yuyu/kit';
 import type { ArtifactSummary, Routine, RoutineRun, RoutineRunPage } from '@yuyu/kit';
 import { readRoutineHistory, resultPreview, routineResults } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineResults';
 import type { RoutineResultPlan, RoutineResultRow } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineResults';
@@ -303,7 +303,8 @@ export struct YuyuRoutineResults {
           view.target = target.text;
           view.heading = target.kind === 'command' ? words.execute : words.visit;
         }
-        view.why = permission.description || permission.reason || permission.summary;
+        const notes = permissionNotes(permission, target);
+        view.why = notes.agentWords || notes.reason;
         if (view.why === view.target || view.why === view.heading) view.why = '';
       }
     }
