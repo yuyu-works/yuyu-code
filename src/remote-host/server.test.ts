@@ -3201,8 +3201,25 @@ function call(device: TestDevice) {
 }
 
 describe("an owner's calls beyond its sessions", () => {
+  const server: MarketServer = {
+    id: 'kettu:notesxxxxx',
+    name: 'notes',
+    title: 'Notes',
+    source: 'kettu',
+    version: '1.0.0',
+    spec: {
+      type: 'http',
+      transport: 'streamable-http',
+      url: 'https://notes.example/mcp',
+      headers: [],
+      oauth: { flow: 'browser' },
+    },
+    on: true,
+    agents: 'all',
+  }
+
   it.each([
-    // First sign-in receipt, cleanup read relative to takeover, replacement claim.
+    // First sign-in receipt, cleanup read or cached list, replacement claim.
     ['starting', 'after', 'pending'],
     ['waiting', 'after', 'pending'],
     ['early', 'after', 'pending'],
@@ -3222,28 +3239,21 @@ describe("an owner's calls beyond its sessions", () => {
     ['existing', 'after', 'pending'],
     ['reinstall', 'after', 'pending'],
     ['reinstall', 'in flight', 'pending'],
+    ['starting', 'cached list', 'pending'],
+    ['waiting', 'cached list', 'connected'],
+    ['early', 'cached list', 'pending'],
+    ['cancel', 'cached list', 'none'],
+    ['existing', 'cached list', 'pending'],
+    ['reinstall', 'cached list', 'pending'],
+    ['mixed edit', 'cached list', 'pending'],
   ])('checks legacy MCP cleanup (%s, %s, %s)', async (phase, read, replacementState) => {
     const t = await setup()
     const settings = await SettingsStore.load(t.dir)
-    const server: MarketServer = {
-      id: 'kettu:notesxxxxx',
-      name: 'notes',
-      title: 'Notes',
-      source: 'kettu',
-      version: '1.0.0',
-      spec: {
-        type: 'http',
-        transport: 'streamable-http',
-        url: 'https://notes.example/mcp',
-        headers: [],
-        oauth: { flow: 'browser' },
-      },
-      on: true,
-      agents: 'all',
-    }
     const servers = () => settings.get().marketplace.mcp
-    const put = { marketplace: { mcpEdit: { put: [server] } } }
-    const remove = { marketplace: { mcpEdit: { remove: [server.id] } } }
+    // Older iPhones append to the list and undo from their cache without another read.
+    const whole = read === 'cached list'
+    const put = { marketplace: whole ? { mcp: [server] } : { mcpEdit: { put: [server] } } }
+    const remove = { marketplace: whole ? { mcp: [] } : { mcpEdit: { remove: [server.id] } } }
     if (phase === 'existing') settings.update(put)
     settings.onChange((file) =>
       t.server.adminEvent({ type: 'settings.changed', settings: hostSettingsPart(file) }, null),
@@ -3396,6 +3406,80 @@ describe("an owner's calls beyond its sessions", () => {
     await admin('settings.update', { patch: remove })
     expect(servers()).toEqual([])
     await settings.flush()
+  })
+
+  it.each([
+    'install reply',
+    'at takeover',
+    'intervening change',
+    'settings event',
+    'explicit uninstall',
+    'other device',
+    'edited sibling',
+    'batch install',
+  ])('checks legacy MCP list cleanup against sibling changes (%s)', async (action) => {
+    const t = await setup()
+    const settings = await SettingsStore.load(t.dir)
+    const other = { ...server, id: 'kettu:tasksxxxxx', name: 'tasks', title: 'Tasks' }
+    const changed = { ...other, on: false }
+    const added = { ...server, id: 'kettu:booksxxxxx', name: 'books', title: 'Books' }
+    const list = (...mcp: MarketServer[]) => ({ marketplace: { mcp } })
+    settings.update(list(other))
+    settings.onChange((file) =>
+      t.server.adminEvent({ type: 'settings.changed', settings: hostSettingsPart(file) }, null),
+    )
+    t.server.options.admin = async (_, method, params) => {
+      if (method === 'settings.update') settings.update((params as { patch: unknown }).patch)
+      return { result: hostSettingsPart(settings.get()) }
+    }
+    const [remote, host] = memoryPorts()
+    t.server.options.openAgentPort = async (device) =>
+      device.id === t.phone.id ? remote : memoryPorts()[0]
+    host.onMessage((request) => {
+      const { id } = request as { id: number }
+      host.send({ type: 'error', id, error: { code: 'conflict', message: 'Replaced' } })
+    })
+    const phone = await t.connect()
+    await phone.first
+    const admin = call(phone)
+    await admin('settings.get')
+    const initial = action === 'batch install' ? list(other, added, server) : list(other, server)
+    await admin('settings.update', { patch: initial })
+    if (action === 'at takeover') settings.update(list(changed, server))
+    const first = phone.port.request('market.connect', { serverId: server.id })
+    await expect(first).rejects.toMatchObject({ code: 'conflict' })
+    if (action === 'intervening change') settings.update(list(changed, server))
+    settings.update(list(changed, server, added))
+    const update = (patch: unknown) => admin('settings.update', { patch })
+    if (['install reply', 'at takeover', 'intervening change', 'settings event'].includes(action)) {
+      const cached = action === 'settings event' ? list(changed, added) : list(changed)
+      const patch = action === 'install reply' ? list(other) : cached
+      await expect(update(patch)).rejects.toMatchObject({ code: 'conflict', message: 'Replaced' })
+      await settings.flush()
+      const saved = (await SettingsStore.load(t.dir)).get().marketplace.mcp
+      expect(saved).toEqual([changed, server, added])
+      await update(list(changed, added))
+    } else if (action === 'explicit uninstall') {
+      await admin('settings.get')
+      await update({ marketplace: { mcpEdit: { remove: [server.id] } } })
+    } else if (action === 'other device') {
+      const key = await generateKeyPair()
+      await t.devices.add({
+        publicKey: base64(key.publicKey),
+        name: 'Tablet',
+        kind: 'ios',
+        platform: 'ios',
+        model: 'iPad Air',
+      })
+      const tablet = await t.connect(key)
+      await tablet.first
+      await call(tablet)('settings.update', { patch: list(changed, added) })
+    } else {
+      await update(list(action === 'edited sibling' ? other : changed, added))
+    }
+    await settings.flush()
+    const expected = action === 'edited sibling' ? other : changed
+    expect(settings.get().marketplace.mcp).toEqual([expected, added])
   })
 
   it("reach the host's parent with the device's id, and its answers come back", async () => {
