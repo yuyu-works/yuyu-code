@@ -30,6 +30,7 @@ extension NotificationsModel {
     }
     let revalidateWidget = allow && notice.tag.hasPrefix("widget:")
     let sessionFolder = host(signedAs: notice.host)?.summary(sessionId)?.projectPath
+    let target = Result { try BackgroundResponder.Answer(notice.host, in: self, action: .permission(allow: allow)) }
     let background = UIApplication.shared.beginBackgroundTask(withName: "Answer a request")
     defer { UIApplication.shared.endBackgroundTask(background) }
 
@@ -41,9 +42,7 @@ extension NotificationsModel {
       pill: String(localized: "Sending…"))
 
     do {
-      try await BackgroundResponder.withHostClient(
-        signingHostId: notice.host, app: app, timeout: Self.answerLimit
-      ) { client, _ in
+      try await target.get().run(timeout: Self.answerLimit) { client, _ in
         if allow {
           let liveEntries: [ThreadEntry]
           do {
@@ -124,6 +123,8 @@ extension NotificationsModel {
     let choiceIndex: Int? = isQuestion ? Int(optionId) : nil
     if isQuestion && (choiceIndex == nil || choiceIndex! < 0) { return }
 
+    let action: NotificationAnswerScope.Action = isQuestion ? .choice : .permission(allow: allows)
+    let target = Result { try BackgroundResponder.Answer(notice.host, in: self, action: action) }
     let background = UIApplication.shared.beginBackgroundTask(withName: "Answer a quick option")
     defer { UIApplication.shared.endBackgroundTask(background) }
 
@@ -137,9 +138,7 @@ extension NotificationsModel {
       notice: notice, tone: tone, heading: heading, pill: String(localized: "Sending…"))
 
     do {
-      try await BackgroundResponder.withHostClient(
-        signingHostId: notice.host, app: app, timeout: Self.answerLimit
-      ) { client, _ in
+      try await target.get().run(timeout: Self.answerLimit) { client, _ in
         if isQuestion || allows { try await AppLock.checkExternal(questionOption: isQuestion) }
         if let choiceIndex {
           try await client.respondToQuestions(
@@ -178,6 +177,7 @@ extension NotificationsModel {
     ) {
       return await couldNotAnswer(notice, because: String(localized: "Open Kettu to allow this request."))
     }
+    let target = Result { try BackgroundResponder.Answer(notice.host, in: self, action: .text) }
     let background = UIApplication.shared.beginBackgroundTask(withName: "Reply to a question")
     defer { UIApplication.shared.endBackgroundTask(background) }
 
@@ -187,9 +187,7 @@ extension NotificationsModel {
       notice: notice, tone: "option", heading: heading, pill: String(localized: "Sending…"))
 
     do {
-      try await BackgroundResponder.withHostClient(
-        signingHostId: notice.host, app: app, timeout: Self.answerLimit
-      ) { client, _ in
+      try await target.get().run(timeout: Self.answerLimit) { client, _ in
         try await AppLock.checkExternal()
         try await client.respondToQuestions(sessionId, requestId: requestId, answers: [answer])
       }

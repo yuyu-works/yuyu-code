@@ -304,6 +304,7 @@ public actor RemoteChannel: HostChannel {
     let params: JSONValue
     let pending: Pending
     let shareGate: ShareRequestGate?
+    let answerScope: NotificationAnswerScope?
     let asked = ContinuousClock.now
     /// The connection it went out on; nil while it waits for one.
     var connection: Int?
@@ -683,7 +684,8 @@ public actor RemoteChannel: HostChannel {
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { pending in
         calls[id] = Call(
-          method: method, params: params, pending: pending, shareGate: ShareRequestGate.forRequest(method))
+          method: method, params: params, pending: pending, shareGate: ShareRequestGate.forRequest(method),
+          answerScope: NotificationAnswerScope.forRequest(method))
         if session != nil && !holdsRequests { send(id) } else { queued.append(id) }
       }
     } onCancel: {
@@ -726,7 +728,8 @@ public actor RemoteChannel: HostChannel {
       try await withCheckedThrowingContinuation { pending in
         calls[id] = Call(
           method: call.method, params: call.params, pending: pending,
-          shareGate: ShareRequestGate.forRequest(call.method))
+          shareGate: ShareRequestGate.forRequest(call.method),
+          answerScope: NotificationAnswerScope.forRequest(call.method))
         holding[batch, default: 0] += 1
         guard holding[batch] == count else { return }
         holding[batch] = nil
@@ -3591,6 +3594,12 @@ public actor RemoteChannel: HostChannel {
 
   private func post(_ id: Int, _ params: JSONValue) {
     guard session != nil, let call = calls[id] else { return }
+    // Both queued calls and unread requests on a resumed session pass here before framing.
+    if let scope = call.answerScope {
+      guard !call.cancelled, !stopped, !ended, let session, !session.withdrawn,
+        scope.permits(host: host, signedIn: account(), connectionAccount: session.account)
+      else { return finish(id, .failure(CancellationError())) }
+    }
     // A reconnect or a queued resend cannot inherit a different welcome's authority.
     if call.method == "pairing.rollback" && (!discardingPairing || !canRollBack) {
       return finish(id, .failure(CancellationError()))
@@ -3744,7 +3753,8 @@ public actor RemoteChannel: HostChannel {
   private func cancel(_ id: Int) {
     guard let call = calls[id] else { return }
     if call.method == "account.attach" || sessionLimit(call.method) != nil
-      || (!call.posted && (call.shareGate != nil || !call.uploads.isEmpty)) || !call.waiting.isEmpty
+      || (!call.posted && (call.shareGate != nil || call.answerScope != nil || !call.uploads.isEmpty))
+      || !call.waiting.isEmpty
     {
       return finish(id, .failure(CancellationError()))
     }

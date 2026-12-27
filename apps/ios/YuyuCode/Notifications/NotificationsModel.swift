@@ -1,5 +1,6 @@
 import ActivityKit
 import Observation
+import Synchronization
 import UIKit
 import UserNotifications
 import WidgetKit
@@ -158,6 +159,14 @@ final class NotificationsModel {
   }
 
   @ObservationIgnored private(set) weak var app: AppModel?
+  // A standalone account can outlive a cold wake or a switch to another server.
+  @ObservationIgnored private nonisolated let answerGeneration = Mutex(0)
+
+  func answerIsCurrent() -> @Sendable () -> Bool {
+    let generation = answerGeneration.withLock { $0 }
+    return { [self] in answerGeneration.withLock { $0 == generation } }
+  }
+
   @ObservationIgnored private var waiting: [CheckedContinuation<AppModel, Never>] = []
   @ObservationIgnored private var deviceToken: String?
   @ObservationIgnored let activities = LiveActivities()
@@ -248,6 +257,7 @@ final class NotificationsModel {
   /// (never during unchosen first launch, Local mode, or private internal-egress instances).
   func attach(_ app: AppModel) {
     guard self.app == nil else { return }
+    answerGeneration.withLock { $0 += 1 }
     self.app = app
     waiting.forEach { $0.resume(returning: app) }
     waiting = []
@@ -296,6 +306,7 @@ final class NotificationsModel {
 
   /// Resets cached per-host notification state when switching server instances.
   func resetForInstanceSwitch() {
+    answerGeneration.withLock { $0 += 1 }
     for task in followed.values { task.cancel() }
     followed.removeAll()
     states.removeAll()
