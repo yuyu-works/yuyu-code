@@ -526,26 +526,42 @@ export class UsageFeed {
     let page: UsagePage | null = null;
     if (found.length > 0) {
       const first = fresh ?? found.reduce((a, b) => a.page.today >= b.page.today ? a : b).page;
+      // Each offline All time range starts at that computer's first record.
+      // Another computer's history can predate even the newest heatmap.
+      let range = first.range;
+      let starts = first.starts;
+      if (fresh === undefined && query.choice.kind === 'all' && found.length > 1) {
+        range = {
+          from: Math.min(...found.map(item => item.page.range.from)),
+          to: Math.max(...found.map(item => item.page.range.to)),
+        };
+        if (range.from < starts[0] || range.to > starts[starts.length - 1]) {
+          starts = query.calendar.dayStarts({
+            from: Math.min(range.from, starts[0]), to: Math.max(range.to, starts[starts.length - 1]),
+          });
+        }
+      }
       const included = found.filter((item: UsageReading): boolean => {
-        const from = Math.max(first.range.from, item.page.range.from);
-        const to = Math.min(first.range.to, item.page.range.to);
+        const from = Math.max(range.from, item.page.range.from);
+        const to = Math.min(range.to, item.page.range.to);
         if (from >= to || !item.page.starts.includes(from) || !item.page.starts.includes(to) ||
-          !first.starts.includes(from) || !first.starts.includes(to)) {
+          !starts.includes(from) || !starts.includes(to)) {
           item.host.readAt = null;
-          item.host.cacheMiss = first.range;
+          item.host.cacheMiss = range;
           return false;
         }
-        if (from !== first.range.from || to !== first.range.to) item.host.cachedRange = { from, to };
+        if (from !== range.from || to !== range.to) item.host.cachedRange = { from, to };
         return true;
       });
-      const summaries = included.map(item => alignedSummary(item.page, first.starts));
-      page = { ...first, summary: mergeUsageSummaries(summaries), hours: null };
+      const summaries = included.map(item => alignedSummary(item.page, starts));
+      page = { calendar: first.calendar, today: first.today, starts, range, clock: first.clock,
+        scope: first.scope, summary: mergeUsageSummaries(summaries), hours: null };
       page.hostIds = included.map(item => item.host.id);
       page.hostNames = included.map(item => item.host.name);
       page.hostRanges = included.map(item => item.host.cachedRange);
       page.cached = included.some(item => !item.host.online || item.host.error !== null);
       page.dailyOnly = included.some(item => item.page.dailyOnly === true ||
-        item.page.range.from !== first.range.from || item.page.range.to !== first.range.to);
+        item.page.range.from !== range.from || item.page.range.to !== range.to);
       if (!page.dailyOnly && first.hours !== null && included.every(item =>
         item.page.hours !== null && sameNumbers(item.page.hours.starts, first.hours!.starts))) {
         page.hours = { starts: first.hours.starts, summary: mergeUsageSummaries(included.map(item => item.page.hours!.summary)) };

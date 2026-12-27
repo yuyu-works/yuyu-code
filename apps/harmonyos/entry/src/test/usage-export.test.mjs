@@ -198,7 +198,7 @@ test('offline dashboards and exports count the same days and agents without stal
   assert.ok(dashboard.clockValues.some(n => n > 0));
 });
 
-async function acrossMidnight(t, range = { kind: 'days', days: 7 }) {
+async function acrossMidnight(t, range = { kind: 'days', days: 7 }, history = {}) {
   const a = { id: 'a', name: 'One', online: true };
   const b = { id: 'b', name: 'Two', online: true };
   const offline = { ...b, online: false };
@@ -208,13 +208,13 @@ async function acrossMidnight(t, range = { kind: 'days', days: 7 }) {
   let state;
   const feed = new UsageFeed(async (id, method, params) => {
     if (method !== 'usage.summary') throw Error('unavailable');
-    const entries = params.scope === 'kettu' ? [[from, 8]] :
+    const entries = params.scope === 'kettu' ? [[from, 8]] : history[id] ??
       [[from, id === 'a' ? 30 : 60], [sunday, 9], [monday, 11]];
     const days = entries.filter(([at]) => at >= params.dayStarts[0] && at < params.dayStarts.at(-1))
       .map(([at, input]) => ({ day: params.dayStarts.indexOf(at), agentId, input }));
     const models = entries.filter(([at]) => at >= params.from && at < params.to)
       .map(([, input]) => ({ model: 'M', agentId, input }));
-    return { days, models, projects: [], clock: [], sources: {}, agents: [agentId], pricesAsOf: '', first: from };
+    return { days, models, projects: [], clock: [], sources: {}, agents: [agentId], pricesAsOf: '', first: entries[0][0] };
   }, value => { state = value; }, () => calendar, () => now);
   t.after(() => feed.close());
   feed.setRange(range);
@@ -258,6 +258,47 @@ test('across midnight the dashboard, CSV and JSON add the same historical day on
   assert.equal((await dashboardFor(state().page, null)).facts.tokens, 60);
   feed.updateHosts([a]);
   assert.equal((await dashboardFor(state().page, null)).facts.tokens, 30);
+});
+
+test('offline All time keeps the earlier start from the older computer across midnight', async t => {
+  const friday = calendar.add(-1, from);
+  const { feed, a, offline, monday, tab, state } = await acrossMidnight(t, { kind: 'days', days: 7 }, {
+    a: [[from, 30]], b: [[friday, 5], [from, 60]],
+  });
+  feed.updateHosts([offline, { ...a, online: false }]);
+  feed.setRange({ kind: 'all' });
+  const p = state().page;
+  const dashboard = await dashboardFor(p, null);
+  const run = await exported(p, 'tokens', null);
+  const data = JSON.parse(run('json').text);
+  const rows = csv(run('csv').text);
+  assert.deepEqual([dashboard.facts.tokens, data.totals.tokens, Number(rows[0].total_tokens)], [95, 95, 95]);
+  assert.equal(tab.allAgentsValue(p), '95');
+  assert.deepEqual(p.range, { from: friday, to: calendar.add(1, monday) });
+  assert.deepEqual(data.series.points.map(point => point.tokens), [5, 90, 0, 0]);
+  assert.deepEqual(rows.filter(row => row.section === 'daily').map(row => row.total_tokens), ['5', '90', '0', '0']);
+  assert.equal(data.filters.host, 'Two (2026-05-01..2026-05-03), One (2026-05-02..2026-05-04)');
+  assert.ok(rows[0].name.includes(data.filters.host));
+  assert.match(tab.hostNotice(state().hosts[0]), /Two.*May 1.*May 3/);
+  assert.equal(data.filters.dailyOnly, true);
+  feed.setScope('kettu');
+  assert.equal(state().page, null);
+  assert.deepEqual(state().hosts.map(host => host.cacheMiss), ['kettu', 'kettu']);
+  feed.setScope('computer');
+  feed.setRange({ kind: 'custom', from, to: from });
+  assert.equal((await dashboardFor(state().page, null)).facts.tokens, 90);
+});
+
+test('offline All time aligns days before the newest heatmap starts', async t => {
+  const shared = calendar.heatmapRange(calendar.add(2, from)).from;
+  const earlier = calendar.add(-1, shared);
+  const { feed, a, offline, state } = await acrossMidnight(t, { kind: 'days', days: 7 }, {
+    a: [[shared, 30]], b: [[earlier, 5], [shared, 60]],
+  });
+  feed.updateHosts([{ ...a, online: false }, offline]);
+  feed.setRange({ kind: 'all' });
+  const data = JSON.parse((await exported(state().page))('json').text);
+  assert.deepEqual(data.series.points.slice(0, 2).map(p => [p.timestamp, p.tokens]), [[earlier, 5], [shared, 90]]);
 });
 
 test('across midnight a previously selected day keeps matching hourly readings from both computers', async t => {
