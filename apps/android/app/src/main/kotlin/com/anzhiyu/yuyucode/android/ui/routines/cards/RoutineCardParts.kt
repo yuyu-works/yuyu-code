@@ -334,6 +334,11 @@ internal fun RoutineAnswerButtons(
                 request = request,
                 decision = kind.rawValue,
                 payload = mapOf("optionId" to option.id),
+                beforeSend = {
+                    stillCurrent(epoch).also { valid ->
+                        if (!valid) app.requests.requireReview(host.id, sessionId)
+                    }
+                },
                 onFailed = { app.showToast(it) },
                 onSettled = { sending = null },
                 onAnswered = {

@@ -312,6 +312,59 @@ class RequestAnswererTest {
     }
 
     @Test
+    fun routineGuardRechecksTextAndSuggestionsAfterVerification() {
+        for (addNote in listOf(true, false)) {
+            val gate = CompletableDeferred<Boolean>()
+            val channel = FixtureChannel().respondOk("permissions.respond")
+            var current = request
+            var suggestions = 0
+            val failures = mutableListOf<String>()
+            val answers = RequestAnswerer(
+                client = HostClient(channel),
+                scope = scope,
+                mayAuthorize = { _, _ -> gate.await() },
+                computerName = { "Test" },
+                currentRequest = { _, _ -> current },
+            )
+            fun tap() = answers.answer(
+                "s", request, "allow_once", mapOf("optionId" to options.first().id),
+                beforeSend = { current == request && suggestions == 0 },
+                onFailed = { failures += it },
+            )
+            assertTrue(tap())
+            assertFalse(tap())
+            if (addNote) {
+                current = request.copy(tool = request.tool.copy(content = listOf(ToolContent.Markdown("New note"))))
+            } else {
+                suggestions = 1
+            }
+            gate.complete(true)
+            assertTrue(channel.recorded.isEmpty())
+            assertFalse(answers.of("s").hides(request))
+            assertFalse(answers.isSending("s", request.answerKey))
+            assertEquals(1, failures.size)
+            current = request
+            suggestions = 0
+            assertTrue(tap())
+            assertEquals("permissions.respond", channel.recorded.single().method)
+        }
+    }
+
+    @Test
+    fun routineGuardRunsEvenForAnImmediateDenial() {
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        val answers = answerer(channel)
+        var failed = false
+        assertTrue(answers.answer(
+            "s", request, "reject_once", mapOf("optionId" to options.last().id),
+            beforeSend = { false }, onFailed = { failed = true },
+        ))
+        assertTrue(failed)
+        assertTrue(channel.recorded.isEmpty())
+        assertFalse(answers.of("s").hides(request))
+    }
+
+    @Test
     fun verifiedAnswerRequiresTheSameDestination() {
         val gate = CompletableDeferred<Boolean>()
         val channel = FixtureChannel().respondOk("permissions.respond")
