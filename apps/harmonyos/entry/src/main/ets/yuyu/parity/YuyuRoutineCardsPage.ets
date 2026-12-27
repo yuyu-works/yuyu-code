@@ -613,7 +613,7 @@ export struct RoutineChecklist {
         .margin({ right: 5 });
       if (this.target(entry)) {
         Text(this.target(entry)).fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13.5, this.textSizeIndex))
-          .fontColor(this.palette.ink).backgroundColor(this.palette.attRing).borderRadius(6)
+          .fontColor(this.palette.ink).backgroundColor(withAlpha(this.palette.attDot, 0.11)).borderRadius(6)
           .padding({ left: 6, right: 6, top: 1, bottom: 1 }).wordBreak(WordBreak.BREAK_ALL);
       }
     }.width('100%');

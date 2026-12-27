@@ -15,6 +15,7 @@ import { DEMO_LINUX_HOST_ID, DEMO_MAC_HOST_ID } from '../../state/DemoHostRespon
 import { securityLock } from '../../state/SecurityLockStore';
 import type { AppStore } from '../../state/AppStore';
 import { buildRoutineRunsParams, parseRoutineRunPage } from '../../state/RoutineProtocol';
+import { withAlpha } from '../../theme/PullColors';
 import type { ThemePalette } from '../../theme/Palette';
 import { routineCopy, routineRunDurationText, routineRunStatusLabel, routineSkippedRunSummary } from '../../theme/RoutineStrings';
 import { stringsFor } from '../../theme/Strings';
@@ -360,7 +361,7 @@ export struct YuyuRoutineResults {
           Text(view.heading).fontSize(this.font(15.5)).fontColor(this.palette.ink).margin({ right: 5 });
           if (view.target) {
             Text(view.target).fontFamily(MONO_FONT_FAMILY).fontSize(this.font(14)).fontColor(this.palette.ink)
-              .backgroundColor(this.palette.attRing).padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .backgroundColor(withAlpha(this.palette.attDot, 0.11)).padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .borderRadius(6).wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice);
           }
         }.width('100%');

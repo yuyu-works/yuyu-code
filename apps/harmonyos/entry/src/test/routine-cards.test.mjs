@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as model from '../main/ets/yuyu/parity/YuyuRoutineCardsModel.ts';
 import * as cards from '../main/ets/yuyu/parity/YuyuRoutineCards.ts';
 import * as routines from '../main/ets/yuyu/parity/YuyuRoutinesModel.ts';
@@ -730,4 +730,10 @@ test('agent profiles keep a single tinted ground and the example icons use their
   page.update();
   const colors = all(page, 'Stack').filter(row => row.width?.[0] === 40).map(row => row.backgroundColor[0]);
   assert.deepEqual(colors, [palette.control, palette.violet, palette.fox, palette.ok].map(c => scope.withAlpha(c, 0.1)));
+});
+
+test('the command uses a light tint of the attention color', async t => {
+  const { page } = fixture(t);
+  const command = textNodes(page).find(node => node.text === 'git status');
+  assert.equal(command.set.backgroundColor[0], scope.withAlpha(page.palette.attDot, 0.11));
 });

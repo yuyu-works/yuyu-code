@@ -829,3 +829,9 @@ test('result tabs and schedule modes use the selection background', async t => {
   t.after(() => sheet.aboutToDisappear());
   assert.ok(all(sheet, 'Row').some(selected));
 });
+
+test('the command uses a light tint of the attention color', async t => {
+  const { page } = await waiting(t);
+  const command = textNodes(page).find(node => node.text === 'git status');
+  assert.equal(command.set.backgroundColor[0], scope.withAlpha(page.palette.attDot, 0.11));
+});
