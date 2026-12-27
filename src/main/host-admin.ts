@@ -691,6 +691,10 @@ export class HostAdmin {
     let attention: HostAttention
     if (message.kind === 'routine-paused') {
       attention = { kind: message.kind, agentId: message.agentId, title, body }
+    } else if (message.kind === 'subscription-expiry') {
+      const { kind, level, key, agentId, keys, items } = message
+      attention = { kind, level, key, title, body, items, ...(agentId ? { agentId } : { keys }) }
+      if (message.recovered) attention.recovered = message.recovered
     } else if (message.kind === 'plan-limit') {
       const { agentId, level, key, usedPercent, sessionId } = message
       attention = {

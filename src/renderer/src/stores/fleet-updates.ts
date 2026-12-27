@@ -2080,6 +2080,20 @@ async function triggerRemoteRestart(
   }
 }
 
+// The legacy remote command may install immediately. Only the local desktop can stage a package.
+function canDownloadOnly(hostId: string | null, status: UpdateStatus | null): boolean {
+  return (
+    hostId === null &&
+    status?.mode === 'install' &&
+    !status.readOnly &&
+    typeof window.kettu.updates?.downloadOnly === 'function'
+  )
+}
+
+function canAdoptDownload(status: UpdateStatus | null): boolean {
+  return status?.state.kind === 'downloading' && !status.state.manual && !status.initiator
+}
+
 /** Triggers an update on a single node (local desktop, remote admin host, or SSH daemon). */
 export async function updateFleetNode(
   hostId: string | null,
@@ -2088,6 +2102,12 @@ export async function updateFleetNode(
   const key = hostKey(hostId)
   const store = useFleetUpdatesStore.getState()
   if (options.joinBatch) {
+    if (
+      (hostId === null || store.strategy === 'downloadOnly') &&
+      !canDownloadOnly(hostId, useUpdatesStore.getState().status)
+    ) {
+      return
+    }
     useFleetUpdatesStore.setState((s) => {
       const skipped = { ...s.batchSkipped }
       delete skipped[key]
@@ -2118,14 +2138,27 @@ export async function updateFleetNode(
   if (hostId === null) {
     const localStatus = useUpdatesStore.getState().status
     if (!localStatus) return
-    if (localStatus.state.kind === 'ready') {
-      if (!options.joinBatch) openUpdateDialog(true)
+    const ready = localStatus.state.kind === 'ready'
+    if (ready && !options.joinBatch) {
+      openUpdateDialog(true)
       return
     }
-    if (localStatus.state.kind === 'available' || localStatus.state.kind === 'error') {
+    if (
+      localStatus.state.kind === 'available' ||
+      localStatus.state.kind === 'error' ||
+      (options.joinBatch && canAdoptDownload(localStatus)) ||
+      (ready && store.strategy === 'downloadOnly')
+    ) {
+      // A standalone Update supersedes any earlier batch membership, including on retry.
+      if (!options.joinBatch && store.batchMembers[SELF_KEY]) {
+        const batchMembers = { ...store.batchMembers }
+        delete batchMembers[SELF_KEY]
+        useFleetUpdatesStore.setState({ batchMembers })
+      }
       setPending(SELF_KEY, 'downloading')
       try {
-        await window.kettu.updates.download()
+        if (options.joinBatch) await window.kettu.updates.downloadOnly?.()
+        else await window.kettu.updates.download()
       } catch (error) {
         setLocalError(SELF_KEY, errorMessage(error))
       } finally {
@@ -2244,6 +2277,7 @@ export async function updateFleetNode(
         return
       }
     }
+    if (options.joinBatch && useFleetUpdatesStore.getState().strategy === 'downloadOnly') return
     if (!options.joinBatch) interactiveUpdateHosts.add(hostId)
     const next = await adminCall(hostId, 'updates.download')
     if (next) applyRemoteUpdateStatus(hostId, next)
@@ -2630,14 +2664,18 @@ export async function cancelFleetBatch(): Promise<void> {
 
 /** Retries one failed host without touching hosts that already succeeded. */
 export async function retryFleetNode(hostId: string | null): Promise<void> {
-  // An install that failed left its download ready, so only the restart is left to try again.
-  if (hostId === null && useUpdatesStore.getState().status?.state.kind === 'ready') {
-    await updateFleetNode(null)
-    return
+  const store = useFleetUpdatesStore.getState()
+  if (hostId === null) {
+    // A failed install already has its package. Retry the restart through the dialog.
+    const joinBatch =
+      store.batchActive &&
+      Boolean(store.batchMembers[SELF_KEY]) &&
+      !store.batchSkipped[SELF_KEY] &&
+      useUpdatesStore.getState().status?.state.kind !== 'ready'
+    return updateFleetNode(null, { joinBatch })
   }
   // The strategy of a batch could restart without checking, or do nothing at all.
-  const joinBatch =
-    useFleetUpdatesStore.getState().localErrors[hostKey(hostId)] !== FLEET_WORK_CHECK_FAILED_ERROR
+  const joinBatch = store.localErrors[hostKey(hostId)] !== FLEET_WORK_CHECK_FAILED_ERROR
   await updateFleetNode(hostId, { joinBatch })
 }
 
@@ -2897,6 +2935,12 @@ export function computeFleetSummary(now: number): FleetSummary {
     extraRemoteBlockingHosts.push(fleet.hostInfos[hostId]?.name ?? hostId)
   }
 
+  if (fleet.strategy === 'downloadOnly') {
+    for (const node of nodes) {
+      node.canTrigger =
+        canDownloadOnly(node.id, localStatus) && (node.canTrigger || canAdoptDownload(localStatus))
+    }
+  }
   return deriveFleetSummary(nodes, {
     checkingAll: fleet.checkingAll,
     batchActive: fleet.batchActive,
@@ -2928,6 +2972,7 @@ export function useFleetSummary(): FleetSummary {
   )
   const fleet = useFleetUpdatesStore(
     useShallow((s) => ({
+      strategy: s.strategy,
       checkingAll: s.checkingAll,
       batchActive: s.batchActive,
       batchMembers: s.batchMembers,

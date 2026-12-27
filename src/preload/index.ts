@@ -894,6 +894,7 @@ const api: YuyuApi = {
     getStatus: () => invoke('update:get-status'),
     check: () => invoke('update:check'),
     download: () => invoke('update:download'),
+    downloadOnly: () => invoke('update:download-only'),
     cancel: () => invoke('update:cancel'),
     restart: () => invoke('update:restart'),
     runningWork: () => invoke('update:running-work'),
