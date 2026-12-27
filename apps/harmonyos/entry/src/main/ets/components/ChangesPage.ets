@@ -7,7 +7,6 @@
 import { backSteps } from '../state/BackSteps';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
-  IOS_PARITY_UI,
   computeGitJourney,
   computeGitNextStep,
   gitDirtyCount,
@@ -62,11 +61,12 @@ const COMMIT_BATCH = 5;
 
 @Component
 export struct ChangesPage {
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('checkConnection') store: AppStore;
   @Prop @Watch('targetChanged') hostId: string = '';
   @Prop @Watch('targetChanged') projectPath: string = '';
   @State private version: number = 0;
   private target: string = '';
+  private connection?: () => boolean;
   private discardVersion: number = -1;
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
@@ -108,12 +108,19 @@ export struct ChangesPage {
 
   aboutToDisappear(): void {
     this.target = '';
+    this.connection = undefined;
   }
 
   private targetChanged(): void {
     const target = JSON.stringify([this.hostId, this.projectPath]);
     if (this.target === target) return;
     this.target = target;
+    this.clearTarget();
+    void this.reloadAll();
+  }
+
+  private clearTarget(): void {
+    this.connection = undefined;
     this.detailRead = undefined;
     this.busy = false;
     this.status = null;
@@ -133,7 +140,19 @@ export struct ChangesPage {
     this.commitDetailsByOid = {};
     this.loadingCommitOid = '';
     this.commitPreferPush = false;
-    void this.reloadAll();
+  }
+
+  private requireRefresh(completed: string = ''): void {
+    this.clearTarget();
+    this.closeSheets();
+    this.loading = false;
+    const words = yuyuUiCopy(this.language);
+    this.errorText = (completed ? completed + ' ' : '') +
+      (this.store.hostOnline(this.hostId) ? words.gitRefreshRequired : words.githubOffline);
+  }
+
+  private checkConnection(): void {
+    if (this.connection && !this.connection()) this.requireRefresh();
   }
 
   private owns(version: number): boolean {
@@ -141,13 +160,24 @@ export struct ChangesPage {
   }
 
   private ready(version: number): boolean {
-    return this.owns(version) && !this.loading && this.status !== null && this.status.repo !== null &&
+    if (!this.owns(version)) return false;
+    this.checkConnection();
+    return this.connection !== undefined && !this.loading && this.status !== null && this.status.repo !== null &&
       (!this.status.projectPath || this.status.projectPath === this.projectPath);
   }
 
-  private listGuard(): () => boolean {
+  private listGuard(completed: string = ''): (result?: GitRepoStatus) => boolean {
     const version = this.version;
-    return (): boolean => this.ready(version);
+    return (result?: GitRepoStatus): boolean => {
+      if (!result) return this.ready(version);
+      if (!this.owns(version)) return false;
+      // A successful first step is not permission to continue in a different worktree.
+      const repo = this.status?.repo;
+      if (this.connection?.() && repo && (!result.projectPath || result.projectPath === this.projectPath) &&
+        result.repo?.root === repo.root && result.repo?.gitDir === repo.gitDir) return true;
+      this.requireRefresh(completed);
+      return false;
+    };
   }
 
   private copy() {
@@ -188,10 +218,7 @@ export struct ChangesPage {
     this.errorText = this.store.hostOnline(this.hostId) ? words.gitLoadFailed : words.githubOffline;
   }
 
-  async reloadAll(): Promise<void> {
-    if (this.busy) return;
-    const version = ++this.version;
-    this.loadingCommitOid = '';
+  private closeSheets(): void {
     this.commitSheetOpen = false;
     this.prSheetOpen = false;
     this.prInspectOpen = false;
@@ -199,6 +226,15 @@ export struct ChangesPage {
     this.publishRepoOpen = false;
     this.discardConfirmOpen = false;
     this.discardTargets = [];
+  }
+
+  async reloadAll(): Promise<void> {
+    if (this.busy) return;
+    const version = ++this.version;
+    this.loadingCommitOid = '';
+    this.closeSheets();
+    this.connection = undefined;
+    this.tools = null;
     this.errorText = '';
     if (this.hostId.length === 0 || this.projectPath.length === 0) {
       this.loading = false;
@@ -209,6 +245,14 @@ export struct ChangesPage {
     await Promise.resolve();
     if (!this.owns(version)) return;
     try {
+      // Pin the connection that supplied the list, before any of its reads start.
+      const host = this.hostId;
+      const store = this.store;
+      const pairing = store.hostPairingKey(host);
+      const allowed = store.hostWriteGuard(host);
+      this.connection = (): boolean => this.store === store && allowed() && store.hostPairingKey(host) === pairing;
+      this.checkConnection();
+      if (!this.connection) return;
       const results = await Promise.all([
         this.store.gitFullStatus(this.hostId, this.projectPath).catch((): GitRepoStatus | null => null),
         this.store.gitTools(this.hostId).catch((): GitToolsInfo | null => null),
@@ -216,6 +260,8 @@ export struct ChangesPage {
         this.store.gitCurrentPullRequest(this.hostId, this.projectPath).catch((): GitPullRequestFull | null => null),
       ]);
       if (!this.owns(version)) return;
+      this.checkConnection();
+      if (!this.connection) return;
       this.tools = results[1];
       const status = results[0];
       if (!status || (status.projectPath && status.projectPath !== this.projectPath) ||
@@ -419,7 +465,7 @@ export struct ChangesPage {
   private CommitSheetBuilder() {
     if (this.status !== null) {
       CommitSheet({
-        current: this.listGuard(),
+        current: this.listGuard(yuyuUiCopy(this.language).gitCommitted),
         store: this.store,
         hostId: this.hostId,
         projectPath: this.projectPath,
@@ -443,7 +489,7 @@ export struct ChangesPage {
   private CreatePrSheetBuilder() {
     if (this.status !== null) {
       CreatePullRequestSheet({
-        current: this.listGuard(),
+        current: this.listGuard(yuyuUiCopy(this.language).gitPushed),
         store: this.store,
         hostId: this.hostId,
         projectPath: this.projectPath,
@@ -1035,7 +1081,7 @@ export struct ChangesPage {
           YuyuIcon({ icon: 'branch', iconSize: 28, tint: this.palette.faint });
           Text(this.tools?.gitFound === false ? this.copy().gitMissing : this.copy().notGitRepo)
             .fontSize(15).fontWeight(600).fontColor(this.palette.ink);
-          if (!IOS_PARITY_UI || (this.tools?.gitFound === true && this.status?.repo === null)) {
+          if (this.tools?.gitFound === true && this.status?.repo === null) {
             Text(this.copy().notGitRepoHint).fontSize(13).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
           }
         }

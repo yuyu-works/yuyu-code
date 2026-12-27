@@ -45,7 +45,7 @@ import { TurnDots } from './TurnDots';
 @Component
 export struct CommitSheet {
   @ObjectLink store: AppStore;
-  current: () => boolean = (): boolean => true;
+  current: (result?: GitRepoStatus) => boolean = (): boolean => true;
   @Prop hostId: string = '';
   @Prop projectPath: string = '';
   @Prop status: GitRepoStatus;
@@ -88,11 +88,11 @@ export struct CommitSheet {
   }
 
   private async draftMessageWithAi(): Promise<void> {
-    if (this.selectedPaths.length === 0 || this.drafting) return;
+    if (this.selectedPaths.length === 0 || this.drafting || !this.current()) return;
     this.drafting = true;
     try {
       const drafted = await this.store.gitDraftCommitMessage(this.hostId, this.projectPath, this.selectedPaths);
-      if (drafted !== null && drafted.trim().length > 0) {
+      if (this.current() && drafted !== null && drafted.trim().length > 0) {
         const parts = splitCommitMessage(drafted);
         if (this.summary.trim().length === 0 || this.summary === this.aiDraftedSummary) {
           this.summary = parts.summary;
@@ -108,33 +108,37 @@ export struct CommitSheet {
   }
 
   private async submit(andPush: boolean): Promise<void> {
-    if (!this.current()) return;
+    const current = this.current;
+    if (!current()) return;
     const msg = formatCommitMessage(this.summary, this.description);
     if (msg.length === 0 || this.selectedPaths.length === 0 || this.submitting) return;
     this.submitting = true;
     this.errorText = '';
+    const host = this.hostId;
+    const path = this.projectPath;
+    let committed: GitRepoStatus | undefined;
     try {
-      const committed = await this.store.gitCommitChanges(this.hostId, this.projectPath, msg, this.selectedPaths, this.current);
-      if (!this.current()) return;
-      let finalStatus = committed.status;
+      committed = (await this.store.gitCommitChanges(host, path, msg, this.selectedPaths, current)).status;
+      if (!current(committed)) return;
+      let finalStatus = committed;
       if (andPush && this.canPush() && this.status.push !== null) {
         const remote = this.status.push.remote ?? this.status.remote?.name ?? 'origin';
         const branch = this.status.push.branch ?? this.status.head.branch ?? '';
         if (this.status.push.setUpstream === true || this.status.upstream === null) {
-          const pub = await this.store.gitPublishBranch(this.hostId, this.projectPath, remote, undefined, this.current);
+          const pub = await this.store.gitPublishBranch(host, path, remote, undefined, current);
           finalStatus = pub.status;
         } else if (branch.length > 0) {
-          const pushed = await this.store.gitPush(this.hostId, this.projectPath, remote, branch, undefined, this.current);
+          const pushed = await this.store.gitPush(host, path, remote, branch, undefined, current);
           finalStatus = pushed.status;
         }
       }
-      if (!this.current()) return;
+      if (!current(finalStatus)) return;
       this.store.showToast(this.language === 'zh-CN'
         ? (andPush ? '已提交并推送' : '已提交更改')
         : (andPush ? 'Committed and pushed' : 'Changes committed'));
       this.onDone(finalStatus);
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      if (current(committed)) this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
       this.submitting = false;
     }
@@ -319,7 +323,7 @@ export struct CommitSheet {
 @Component
 export struct CreatePullRequestSheet {
   @ObjectLink store: AppStore;
-  current: () => boolean = (): boolean => true;
+  current: (result?: GitRepoStatus) => boolean = (): boolean => true;
   @Prop hostId: string = '';
   @Prop projectPath: string = '';
   @Prop status: GitRepoStatus;
@@ -353,8 +357,10 @@ export struct CreatePullRequestSheet {
   }
 
   private async loadBranchesAndDraft(): Promise<void> {
+    if (!this.current()) return;
     try {
       const list: BranchList = await this.store.listGitBranches(this.hostId, this.projectPath);
+      if (!this.current()) return;
       const current = this.status.head.branch ?? '';
       const opts = list.branches
         .map((b: BranchInfo): string => b.name)
@@ -369,11 +375,11 @@ export struct CreatePullRequestSheet {
   }
 
   private async requestAiDraft(): Promise<void> {
-    if (this.baseBranch.length === 0) return;
+    if (this.baseBranch.length === 0 || !this.current()) return;
     this.drafting = true;
     try {
       const res = await this.store.gitPullRequestDraft(this.hostId, this.projectPath, this.baseBranch);
-      if (res !== null && !this.userEdited) {
+      if (this.current() && res !== null && !this.userEdited) {
         if (res.title.length > 0) this.title = res.title;
         if (res.body.length > 0) this.body = res.body;
         this.aiDrafted = true;
@@ -386,37 +392,41 @@ export struct CreatePullRequestSheet {
   }
 
   private async submit(): Promise<void> {
-    if (!this.current()) return;
+    const current = this.current;
+    if (!current()) return;
     const cleanTitle = this.title.trim();
     if (cleanTitle.length === 0 || this.baseBranch.length === 0 || this.submitting) return;
     this.submitting = true;
     this.errorText = '';
+    const host = this.hostId;
+    const path = this.projectPath;
+    let pushed: GitRepoStatus | undefined;
     try {
       const unpushed = this.status.upstream?.ahead ?? (this.status.upstream === null ? this.status.commits.length : 0);
       if (unpushed > 0 && this.status.push !== null && this.status.push.kind === 'remote') {
         const remote = this.status.push.remote ?? this.status.remote?.name ?? 'origin';
         const branch = this.status.push.branch ?? this.status.head.branch ?? '';
         if (this.status.push.setUpstream === true || this.status.upstream === null) {
-          await this.store.gitPublishBranch(this.hostId, this.projectPath, remote, undefined, this.current);
+          pushed = (await this.store.gitPublishBranch(host, path, remote, undefined, current)).status;
         } else if (branch.length > 0) {
-          await this.store.gitPush(this.hostId, this.projectPath, remote, branch, undefined, this.current);
+          pushed = (await this.store.gitPush(host, path, remote, branch, undefined, current)).status;
         }
       }
-      if (!this.current()) return;
+      if (!current(pushed)) return;
       const created = await this.store.gitCreatePullRequest(
-        this.hostId,
-        this.projectPath,
+        host,
+        path,
         cleanTitle,
         this.body,
         this.baseBranch,
         this.draft,
-        this.current,
+        current,
       );
-      if (!this.current()) return;
+      if (!current(pushed)) return;
       this.store.showToast(this.language === 'zh-CN' ? `已创建 PR #${created.number}` : `Created PR #${created.number}`);
       this.onCreated(created);
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      if (current(pushed)) this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
       this.submitting = false;
     }
