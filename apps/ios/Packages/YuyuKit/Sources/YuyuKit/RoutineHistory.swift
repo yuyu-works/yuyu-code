@@ -69,20 +69,22 @@ public struct RoutineHistory: Sendable {
   /// Count those records when deciding if there are unread IDs on the next page.
   public static func hasMoreUnseen(_ runs: [RoutineRun], unseen: Routine.Unseen) -> Bool {
     guard unseen.ended > 0 || unseen.failed > 0 else { return false }
-    let ended = runs.lazy.filter { run in
-      guard !run.seen else { return false }
-      switch run.status {
-      case .succeeded, .failed, .timedOut, .cancelled, .interrupted: return true
-      default: return false
-      }
-    }
+    let ended = runs.lazy.filter(isUnread)
     return ended.count < unseen.ended || ended.count(where: { $0.status.isFailed }) < unseen.failed
+  }
+
+  private static func isUnread(_ run: RoutineRun) -> Bool {
+    guard !run.seen else { return false }
+    switch run.status {
+    case .succeeded, .failed, .timedOut, .cancelled, .interrupted: return true
+    default: return false
+    }
   }
 
   /// A full markSeen publishes the aggregate, not an event per run. Older cached pages
   /// may still have stale flags, so only take as many results as the host reports.
   public static func unread(_ runs: [RoutineRun], limit: Int) -> Set<String> {
-    let results = runs.lazy.filter { !$0.seen && ($0.status == .succeeded || $0.status.isFailed) }
+    let results = runs.lazy.filter(isUnread)
     return Set(results.prefix(max(0, limit)).map(\.id))
   }
 

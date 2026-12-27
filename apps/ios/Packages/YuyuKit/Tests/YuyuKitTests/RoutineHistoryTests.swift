@@ -39,7 +39,8 @@ import YuyuKit
     #expect(history.failed == 2)
     #expect(history.skipped == 3)
     #expect(history.total == 6)
-    #expect(RoutineHistory.unread(runs, limit: 3) == ["failure", "timeout", "success"])
+    #expect(RoutineHistory.unread(runs, limit: 3) == ["failure", "timeout", "stop"])
+    #expect(RoutineHistory.unread(runs, limit: 5) == ["failure", "timeout", "stop", "lost", "success"])
     #expect(RoutineHistory.unread(runs, limit: 1) == ["failure"])
     var seen = runs[1]
     seen.seen = true
@@ -52,7 +53,7 @@ import YuyuKit
     #expect(RoutineHistory.hasMoreUnseen(first, unseen: unseen))
     let both = first + [run("timeout", .timedOut, 1)]
     #expect(!RoutineHistory.hasMoreUnseen(both, unseen: unseen))
-    #expect(RoutineHistory.unread(both, limit: 2) == ["timeout"])
+    #expect(RoutineHistory.unread(both, limit: 2) == ["stop", "timeout"])
     #expect(RoutineHistory.hasMoreUnseen(first, unseen: Routine.Unseen(failed: 1, ended: 0)))
   }
 
