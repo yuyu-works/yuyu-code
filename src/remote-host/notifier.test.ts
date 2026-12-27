@@ -1388,7 +1388,7 @@ describe('subscription notifications', () => {
 
   it('replaces a queued route without accepting a late result for the old agent', async () => {
     vi.useFakeTimers()
-    const phone = makeDevice()
+    const phone = { ...makeDevice(), registration: Symbol() }
     const jobs: PushJob[] = []
     const notifier = new Notifier({
       devices: () => [phone],
@@ -1406,6 +1406,14 @@ describe('subscription notifications', () => {
     expect(notifier.isJobValid(jobs[0]!)).toBe(false)
     notifier.notSent(jobs[0]!)
     expect(notifier.isJobValid(jobs[2]!)).toBe(true)
+    expect(notifier.isJobValid(jobs[1]!)).toBe(true)
+    phone.registration = Symbol()
+    expect(notifier.isJobValid(jobs[1]!)).toBe(false)
+    expect(notifier.isJobValid(jobs[2]!)).toBe(false)
+    notifier.accepted(jobs[2]!)
+    notifier.deviceChanged()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(jobs[3]).toMatchObject({ type: 'alert', subject: jobs[2]!.subject })
     notifier.stop()
   })
 

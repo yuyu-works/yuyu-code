@@ -463,6 +463,7 @@ export class Notifier {
   private readonly receipts: ExpiryReceipts
   private expiry?: Attention
   private readonly expiryJobs = new Map<string, Map<string, ExpiryDelivery>>()
+  private readonly expiryWithdrawals = new WeakMap<PushJob, ExpiryRecipient>()
   private readonly mergeMs: number
   private readonly runningUpdateMinIntervalMs: number
   private readonly now: () => number
@@ -611,9 +612,12 @@ export class Notifier {
   isJobValid(job: PushJob): boolean {
     const device = this.options.devices().find((entry) => entry.id === job.deviceId)
     if (!device || !reachable(device.push)) return false
-    // A withdrawal must not follow an expiry alert to a different account.
+    // A withdrawal can outlive the registration that received the alert.
     if (job.type === 'background')
-      return !job.subject.startsWith('subscription:') || this.expiryRecipient(device) !== null
+      return (
+        !job.subject.startsWith('subscription:') ||
+        isDeepStrictEqual(this.expiryRecipient(device), this.expiryWithdrawals.get(job))
+      )
     if (job.type === 'activity' && job.action === 'end') return true
     const { choices } = device.push
     if (job.type === 'alert') {
@@ -895,12 +899,14 @@ export class Notifier {
           )
             continue
           jobs.delete(tag)
-          this.options.send({
+          const withdrawal: PushJob = {
             deviceId: device.id,
             subject: tag,
             type: 'background',
             event: { kind: 'withdraw' },
-          })
+          }
+          this.expiryWithdrawals.set(withdrawal, delivery.recipient)
+          this.options.send(withdrawal)
         }
       }
       if (recipient && active.size) this.consider(device, subject, attention, this.now())

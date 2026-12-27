@@ -477,7 +477,6 @@ export class DeviceNotifications {
   private readonly notifier: Notifier
   private readonly sender: PushSender
   private readonly webSender: WebPushSender
-  // A subscription can be removed and restored with the same address before either write flushes.
   private readonly registrations = new Map<string, symbol>()
   private readonly publicKey: string
   /**
@@ -628,12 +627,8 @@ export class DeviceNotifications {
       ...(web ? { web } : {}),
       choices: { ...DEFAULT_CHOICES, ...before?.choices, ...update.choices },
     }
-    const previous = before?.target?.apns
-    if (
-      target?.apns.token !== previous?.token ||
-      target?.apns.environment !== previous?.environment ||
-      web !== before?.web
-    ) {
+    // Re-registering the same token supersedes in-flight expiry jobs before the write flushes.
+    if (update.target || (before?.target && !target) || web !== before?.web) {
       this.registrations.set(deviceId, Symbol())
     }
     if (!(await devices.setPush(deviceId, next))) return null

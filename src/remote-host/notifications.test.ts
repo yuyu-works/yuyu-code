@@ -9,6 +9,7 @@ import type { HostActivitySnapshot } from '@shared/host-control'
 import { currentPrimitives } from '@shared/remote/primitives'
 import {
   LIVE_ACTIVITY_V2,
+  REQUEST_CONTEXT,
   decodeSealed,
   openPush,
   parseNotificationsUpdate,
@@ -110,7 +111,7 @@ async function setup(fetchImpl: typeof fetch, hostName = 'Studio', account?: () 
     retry: { firstMs: 5, maxMs: 10, attempts: 2 },
   })
   cleanups.push(() => notifications.stop())
-  return { dir, devices, paired, deviceKey, notifications }
+  return { dir, devices, paired, deviceKey, hostKey, notifications }
 }
 
 async function decodeActivity(
@@ -528,26 +529,65 @@ it('retries an expiry only on the new APNs target after resubscription', async (
   expect(calls).toEqual([APNS_TOKEN, NEW_UPDATE_TOKEN])
 })
 
-it('ignores a stale APNs rejection after the same token is registered again', async () => {
-  const first = Promise.withResolvers<Response>()
-  const sent: AbortSignal[] = []
-  const { notifications, paired } = await setup(async (_input, init) => {
-    sent.push(init!.signal!)
-    return sent.length === 1 ? first.promise : Response.json({})
-  })
-  const target = { apns: { token: APNS_TOKEN, environment: 'production' as const } }
-  await notifications.update(paired.id, { target, choices: { onlyAway: false } })
-  const item = { group: expiryKey('profile'), key: expiryKey('stop'), agentId: 'codex' as const }
-  notifications.attention(parseAttention(expiryMessage([item], 'en'))!)
-  await expect.poll(() => sent.length).toBe(1)
-  const remove = notifications.update(paired.id, { target: null })
-  await notifications.update(paired.id, { target })
-  await remove
-  first.resolve(new Response(null, { status: 410 }))
-  expect(sent[0]!.aborted).toBe(true)
-  await expect.poll(() => sent.length).toBe(2)
-  expect(notifications.state(paired.id).target.apns).toBe(true)
-})
+it.each([true, false])(
+  'checks expiry registration after signing (same-token registration: %s)',
+  async (registerAgain) => {
+    let signed = 0
+    const sent: number[] = []
+    const { hostKey, notifications, paired } = await setup(async () => {
+      sent.push(signed)
+      return Response.json({})
+    })
+    const target = { apns: { token: APNS_TOKEN, environment: 'sandbox' as const } }
+    await notifications.update(paired.id, { target, choices: { onlyAway: false } })
+    const sign = hostKey.sign
+    let saving: Promise<unknown> | undefined
+    hostKey.sign = async (data) => {
+      const signature = await sign(data)
+      if (!Buffer.from(data).toString().startsWith(REQUEST_CONTEXT)) return signature
+      signed++
+      if (signed === 1) {
+        // Resume the sender before the device write can finish and cancel the old job.
+        const update = registerAgain ? { target } : { choices: { onlyAway: false } }
+        saving = notifications.update(paired.id, update)
+      }
+      return signature
+    }
+    const item = { group: expiryKey('profile'), key: expiryKey('stop'), agentId: 'codex' as const }
+    notifications.attention(parseAttention(expiryMessage([item], 'en'))!)
+    await expect.poll(() => sent.length).toBe(1)
+    await saving
+    expect(sent).toEqual([registerAgain ? 2 : 1])
+  },
+)
+
+it.each([
+  { status: 410, removeFirst: true },
+  { status: 410, removeFirst: false },
+  { status: 200, removeFirst: false },
+])(
+  'ignores a late expiry response ($status) after same-token registration (remove: $removeFirst)',
+  async ({ status, removeFirst }) => {
+    const first = Promise.withResolvers<Response>()
+    const sent: AbortSignal[] = []
+    const { notifications, paired } = await setup(async (_input, init) => {
+      sent.push(init!.signal!)
+      return sent.length === 1 ? first.promise : Response.json({})
+    })
+    const target = { apns: { token: APNS_TOKEN, environment: 'production' as const } }
+    await notifications.update(paired.id, { target, choices: { onlyAway: false } })
+    const item = { group: expiryKey('profile'), key: expiryKey('stop'), agentId: 'codex' as const }
+    notifications.attention(parseAttention(expiryMessage([item], 'en'))!)
+    await expect.poll(() => sent.length).toBe(1)
+    const remove = removeFirst && notifications.update(paired.id, { target: null })
+    await notifications.update(paired.id, { target })
+    if (remove) await remove
+    first.resolve(new Response(null, { status }))
+    expect(sent[0]!.aborted).toBe(true)
+    await expect.poll(() => sent.length).toBe(2)
+    expect(notifications.state(paired.id).target.apns).toBe(true)
+  },
+)
 
 it.each([true, false])(
   'seals only the expiry route and allowed copy (details %s)',
