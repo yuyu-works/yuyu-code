@@ -808,14 +808,10 @@ import {
 } from './session-updates'
 import {
   changesStored,
-  LEFT_KINDS,
-  opensTurn,
-  PAGE_LIMIT,
   settled,
   splitLinks,
   withoutWorkRequestDiffs,
   storedBlobs,
-  storedSession,
   type ImageMode,
   type PageWindowOptions,
   type PositionedEntry,
@@ -828,7 +824,6 @@ import {
   type ThreadHead,
   type ThreadPage,
   type ThreadWrite,
-  WINDOW_TURNS,
 } from './threads/model'
 import {
   CACHE_NOTICE_MIN_TOKENS,
@@ -939,7 +934,6 @@ import {
   SESSION_LIST_TOMBSTONE_LIMIT,
   ANSWERS_KEPT,
   BOT_ATTENTION,
-  TRIM_BATCH,
   WHOLE_HOLD_MS,
   MAX_RETRY_MS,
   FOLLOW_MS,
@@ -972,7 +966,6 @@ import { sanitizedTitle, fallbackTitle, isIgnoredCodexTitle } from './sessions/t
 import {
   sessionWithPage,
   isConversationEntry,
-  prepareEntryImagesForWrite,
   downgradeLiveEntryImages,
   downgradeSetAsideImages,
   hasReadableStoredThread,
@@ -1169,6 +1162,8 @@ import { withoutIdleActivity } from './sessions/activity-time'
 import { ImportTimes } from './sessions/import-times'
 import { ImportTitles } from './sessions/import-titles'
 import { Replays, ReplayStopped, unlessStopped, type BeforeReplay } from './sessions/replays'
+import { commitHistory, prepareCheckpoint, replayImage } from './sessions/history-write'
+import { checkHistoryQueue, rereadHistory } from './sessions/reread-history'
 import { LibraryChanges } from './sessions/library-changes'
 import { botSessionAbove, missingToolsNote } from './sessions/session-tool-sets'
 import { SideQuestions } from './sessions/side-questions'
@@ -1610,6 +1605,7 @@ export class SessionManager {
   private updateAutoResumeDrainAgain = false
   /** Sessions currently executing rewind or put-back, distinct from deferred `live.rewinding`. */
   private readonly historyEdits = new Map<string, Promise<void>>()
+  private readonly storedHistoryWrites = new Set<string>()
   /** Sessions currently executing a native branch switch (`switchBranch`). */
   private readonly branchSwitches = new Map<string, Promise<void>>()
   /** Sessions currently applying a turn undo, preventing concurrent dispatch or teardown. */
@@ -2057,6 +2053,7 @@ export class SessionManager {
       botWorkVisibilityOf: (record) => this.botWorkVisibilityOf(record),
       flushPatches: (live) => this.flushPatches(live),
       flushed: (live) => this.flushed(live),
+      hasActiveTransition: (live) => this.hasActiveTransition(live),
       leftOut: (live) => this.leftOut(live),
       readPage: (...args) => this.readPage(...args),
       readThread: (record, window) => this.readThread(record, window),
@@ -11135,6 +11132,7 @@ export class SessionManager {
   }
 
   private nextId(live: Live, prefix = 'e'): string {
+    if (live.historyWrite) live.counter = Math.max(live.counter, live.historyWrite.counter)
     return `${prefix}:${++live.counter}`
   }
 
@@ -11189,6 +11187,11 @@ export class SessionManager {
       return
     }
     if (!live.record.acpSessionId || !this.hasChanges(live)) return
+    if (live.historyWrite) {
+      live.historyWrite.final ||= final
+      live.historyWrite.afterShutdown ||= afterShutdown
+      return
+    }
     if (!final && live.inFlightWrites > 0) {
       // 上一笔写入尚未落盘时不再重复向 writer 排队，待其完成后合并写入最新脏集。
       live.checkpointPending = true
@@ -11210,51 +11213,7 @@ export class SessionManager {
         `Session ${live.id} holds only part of its thread; storing it again from position ${live.cutAt}`,
       )
     }
-    if (replace || live.cutAt !== null) {
-      this.deps.onThreadHistoryChanged?.(live.id)
-    }
-    const rawEntries: PositionedEntry[] = []
-    for (const id of replace ? live.thread.order : live.dirty) {
-      const entry = live.thread.byId[id]
-      const pos = live.positions.get(id)
-      if (entry && pos !== undefined) rawEntries.push({ pos, entry })
-    }
-    const blobs = [...live.blobs.values()]
-    // Extract large inline image payloads before writing so multi-MB base64 strings avoid
-    // cross-thread copying and can be downgraded to blob refs once persisted.
-    const seenImageData = new Map<string, string>()
-    const prepared = prepareEntryImagesForWrite(rawEntries, blobs, { seenData: seenImageData })
-    const setAsidePrepared =
-      replace || live.setAsideDirty
-        ? prepareEntryImagesForWrite(live.setAside ?? [], blobs, { seenData: seenImageData })
-        : null
-    const inboxKeepBlobs =
-      replace || setAsidePrepared !== null
-        ? [...(this.deps.agentInbox?.blobHashesForSession(live.id) ?? [])]
-        : []
-    const change: ThreadWrite = {
-      head: { agentId: live.record.agentId, acpSessionId: live.record.acpSessionId },
-      entries: prepared.entries,
-      ...(replace ||
-      live.sessionDirty ||
-      (final &&
-        live.thread.session.config.length > 0 &&
-        !isSyntheticOnlyConfig(live.thread.session.config))
-        ? { session: storedSession(live.thread.session, live.lastCompletedRequest) }
-        : {}),
-      ...(replace ? { replace: true } : {}),
-      ...(blobs.length > 0 ? { blobs } : {}),
-      ...(inboxKeepBlobs.length > 0 ? { keepBlobs: inboxKeepBlobs } : {}),
-      ...(!replace && live.cutAt !== null ? { cut: live.cutAt } : {}),
-      ...(setAsidePrepared ? { setAside: setAsidePrepared.entries } : {}),
-      ...(final ? { checkpoint: true } : {}),
-    }
-    live.dirty = new Set()
-    live.sessionDirty = false
-    live.rewrite = false
-    live.blobs = new Map()
-    live.cutAt = null
-    live.setAsideDirty = false
+    const { change, prepared, aside } = prepareCheckpoint(live, this.deps, replace, final)
     const write = ++live.writes
     live.inFlightWrites++
     live.checkpointPending = false
@@ -11277,12 +11236,12 @@ export class SessionManager {
           if (prepared.downgrades.size > 0) {
             downgradeLiveEntryImages(live.thread.byId, prepared.downgrades)
           }
-          if (setAsidePrepared && setAsidePrepared.downgrades.size > 0 && live.setAside) {
-            downgradeSetAsideImages(live.setAside, setAsidePrepared.downgrades)
+          if (aside && aside.downgrades.size > 0 && live.setAside) {
+            downgradeSetAsideImages(live.setAside, aside.downgrades)
           }
         }
         drainPending()
-        if (this.live.get(live.id) === live) this.trim(live)
+        if (this.live.get(live.id) === live) this.threadPages.trim(live)
         return true
       },
       (error: unknown) => {
@@ -11304,68 +11263,6 @@ export class SessionManager {
     const inFlight = live.lastWrite
     await inFlight
     if (live.lastWrite !== inFlight) await live.lastWrite
-  }
-
-  /**
-   * Once what memory holds is stored, lets the agent's messages, thoughts and tool calls before the
-   * recent turns go, as a window read leaves them: the store keeps them, and they are read back
-   * when something needs them. An entry still changing, or one a running task shows, stays.
-   */
-  private trim(live: Live): void {
-    if (
-      live.inFlightWrites > 0 ||
-      live.replaying ||
-      live.partial ||
-      live.rewrite ||
-      live.cutAt !== null ||
-      live.setAsideDirty ||
-      this.hasActiveTransition(live) ||
-      live.wholeLoading ||
-      live.wholeUntil > this.now() ||
-      live.record.rewound ||
-      live.closing ||
-      live.removing
-    ) {
-      return
-    }
-    const { order, byId } = live.thread
-    const held = this.threadPages.indexAt(live, live.windowFrom)
-    if (order.length - held < PAGE_LIMIT + TRIM_BATCH) return
-    // The window opens at a turn, with PAGE_LIMIT entries and WINDOW_TURNS turns from it.
-    let opens = -1
-    let turns = 0
-    for (let i = order.length - 1; i > held; i--) {
-      if (!opensTurn(byId[order[i]!]!, byId[order[i - 1]!]!)) continue
-      turns++
-      if (order.length - i >= PAGE_LIMIT && turns >= WINDOW_TURNS) {
-        opens = i
-        break
-      }
-    }
-    const from = opens > held ? live.positions.get(order[opens]!) : undefined
-    if (from === undefined) return
-    const shown = new Set<string>()
-    for (const task of live.thread.session.background ?? []) {
-      if (task.entryId) shown.add(task.entryId)
-    }
-    const going = new Set<string>()
-    for (let i = held; i < opens; i++) {
-      const id = order[i]!
-      const entry = byId[id]!
-      if (!LEFT_KINDS.includes(entry.kind) || live.dirty.has(id) || shown.has(id)) continue
-      // A plan stays, for the revision of the next one.
-      if (entry.kind === 'tool' && entry.planVersion !== undefined) continue
-      if (settled(entry) !== entry) continue
-      going.add(id)
-    }
-    if (going.size < TRIM_BATCH) return
-    let kept = 0
-    for (const id of order) {
-      if (!going.has(id)) order[kept++] = id
-    }
-    order.length = kept
-    for (const id of going) delete byId[id]
-    live.windowFrom = from
   }
 
   /** How many entries of the thread the window left in the store. */
@@ -11751,21 +11648,29 @@ export class SessionManager {
    * The stored thread, sanitized; with `window`, only from where its recent turns start, unless an
    * edit's cut is still to be made again, which needs the entries after it.
    */
-  private async readThread(record: SessionRecord, window = false): Promise<StoredThread | null> {
+  private async readThread(
+    record: SessionRecord,
+    window = false,
+    strict = false,
+  ): Promise<StoredThread | null> {
     const store = this.deps.threads
     if (!store || !hasReadableStoredThread(record)) return null
     let thread: StoredThread | null
     try {
       thread =
-        window && typeof store.window === 'function' && !record.rewound
+        !strict && window && typeof store.window === 'function' && !record.rewound
           ? await store.window(record.id, this.linkless.has(record.id))
-          : await store.load(record.id)
+          : await store.load(record.id, strict)
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
         `Could not read the thread of session ${record.id}: ${(error as Error).message}`,
       )
+      if (strict) throw new HostError('unavailable', t('session.earlierUnreadable'))
       return null
+    }
+    if (strict && thread && !this.isCurrent(record, thread.head)) {
+      throw new HostError('unavailable', t('session.earlierUnreadable'))
     }
     if (!thread || !this.isCurrent(record, thread.head)) return null
     const entries = sanitizePositioned(thread.entries)
@@ -12327,6 +12232,14 @@ export class SessionManager {
   }
 
   private makeLive(record: SessionRecord, saved: boolean, status: SessionStatus): Live {
+    const live = this.createLive(record, saved, status)
+    this.live.set(record.id, live)
+    this.indexRecordLinks(record)
+    this.deps.agents.sessionsChanged(record.agentId)
+    return live
+  }
+
+  private createLive(record: SessionRecord, saved: boolean, status: SessionStatus): Live {
     const view: SessionView = { ...this.closedView(record), status }
     const seq = this.seqs.get(record.id) ?? 0
     const target: SessionTarget = {
@@ -12561,9 +12474,6 @@ export class SessionManager {
       unreadSuggestTurnId: null,
       codexLastCompletedModel: null,
     }
-    this.live.set(record.id, live)
-    this.indexRecordLinks(record)
-    this.deps.agents.sessionsChanged(record.agentId)
     return live
   }
 
@@ -14810,29 +14720,9 @@ export class SessionManager {
         if (this.contextCurrent(live)) this.refreshContext(live, 0, true)
         break
       case 'replayImage': {
-        // A replayed image has no file the host may read, so its bytes come with the replay and
-        // stay in the thread store, where a later open finds them.
-        const data = Buffer.from(effect.data, 'base64')
-        const hash = createHash('sha256').update(data).digest('hex')
-        live.blobs.set(hash, { hash, mime: effect.mimeType, data: new Uint8Array(data) })
-        const entry = live.thread.byId[effect.entryId]
-        if (entry?.kind !== 'user') break
-        let changed = false
-        const content = entry.content.map((item): UserContent => {
-          if (
-            item.type !== 'ref' ||
-            item.ref.kind !== 'attachment' ||
-            item.ref.attachment.id !== effect.attachmentId
-          ) {
-            return item
-          }
-          changed = true
-          return {
-            type: 'ref',
-            ref: { kind: 'attachment', attachment: { ...item.ref.attachment, blob: hash } },
-          }
-        })
-        if (changed) this.emit(live, [{ op: 'entry.update', id: entry.id, changes: { content } }])
+        const id = effect.entryId
+        const content = replayImage(effect, live.thread.byId[id], live.blobs)
+        if (content) this.emit(live, [{ op: 'entry.update', id, changes: { content } }])
         break
       }
     }
@@ -23569,7 +23459,10 @@ export class SessionManager {
     return false
   }
 
-  private holdReason(live: Live, options?: { ignorePromptSubmitHold?: boolean }): string | null {
+  private holdReason(
+    live: Live,
+    options?: { ignorePromptSubmitHold?: boolean; ignoreHistoryEdit?: boolean },
+  ): string | null {
     const { status } = live.thread.session
     if (status !== 'ready' && status !== 'closed') return status
     if (live.turn || live.agentTurn) return 'turn'
@@ -23586,7 +23479,8 @@ export class SessionManager {
     if (live.detaching) return 'detach'
     if (live.restart) return 'restart'
     if (holdsForInterSession(live)) return 'inter-session'
-    if (live.rewinding || this.historyEdits.has(live.id)) return 'rewind'
+    if (live.rewinding || (!options?.ignoreHistoryEdit && this.historyEdits.has(live.id)))
+      return 'rewind'
     if (live.handoff) return 'handoff'
     if (live.switchingBranch || this.branchSwitches.has(live.id)) return 'branch'
     if (this.turnUndos.has(live.id)) return 'turn undo'
@@ -24406,6 +24300,8 @@ export class SessionManager {
       await this.releasing.get(sessionId)
       await this.closing.get(sessionId)
     }
+    // A closed thread must not be revived at the old positions during an insert.
+    while (this.storedHistoryWrites.has(sessionId)) await this.historyEdits.get(sessionId)
     const live = this.live.get(sessionId)
     if (live) return live
     let reviving = this.reviving.get(sessionId)
@@ -24421,24 +24317,15 @@ export class SessionManager {
     return reviving
   }
 
-  /**
-   * Its subagents come back with it, so an update the agent sends about one adds to the thread it
-   * has rather than starting it again.
-   */
   private async runRevive(sessionId: string, relaySpeed?: string | boolean): Promise<Live> {
     const rootRecord = this.recordOf(sessionId)
     // One whose worktree is being deleted comes back to what that left, not to an attach that fails.
     const folder = rootRecord.worktree?.path
     if (folder) await this.worktreeRemovals.get(pathKey(folder, this.deps.platform))
-    // 全 harness 历史子代理统一改为按需单条恢复/只读分页，恢复父会话时不再一次性将全部子代理读进宿主内存。
-    const tree = [rootRecord]
-    const threads = await Promise.all(
-      tree.map((record) => (this.live.has(record.id) ? null : this.readThread(record, true))),
-    )
+    const stored = this.live.has(sessionId) ? null : await this.readThread(rootRecord, true)
     const existing = this.live.get(sessionId)
     if (existing) return existing
     const record = this.recordOf(sessionId)
-    const stored = threads[0]
     if (
       !stored ||
       isEmptyStoredThread(
@@ -24492,14 +24379,11 @@ export class SessionManager {
       return live
     }
     const outside = await this.outsideState(record)
-    tree.forEach((item, i) => {
-      const stored = threads[i]
-      if (stored && !this.live.has(item.id) && this.records.has(item.id)) {
-        const filled = this.makeLive(item, true, 'closed')
-        this.fill(filled, stored)
-        this.runningTurns.takeBack(filled)
-      }
-    })
+    if (!this.live.has(sessionId) && this.records.has(sessionId)) {
+      const filled = this.makeLive(record, true, 'closed')
+      this.fill(filled, stored)
+      this.runningTurns.takeBack(filled)
+    }
     const live = this.live.get(sessionId)!
     if (managedRun(record)) await this.restoreRoutine(live)
     if (outside === 'held') {
@@ -24510,6 +24394,114 @@ export class SessionManager {
       this.replays.refuseStopped(live)
     }
     return live
+  }
+
+  /** Read the stored rows without registering a live session, settling cards or splitting links. */
+  private async historySnapshot(record: SessionRecord): Promise<Live> {
+    const stored = await this.readThread(record, false, true)
+    if (!stored) throw new HostError('unavailable', t('session.reloadMismatch'))
+    const snapshot = this.createLive(record, true, 'closed')
+    snapshot.thread = threadFromSnapshot({
+      session: snapshot.thread.session,
+      entries: stored.entries.map(({ entry }) => entry),
+      seq: snapshot.seq,
+    })
+    for (const { entry, pos } of stored.entries) {
+      snapshot.positions.set(entry.id, pos)
+      snapshot.counter = Math.max(snapshot.counter, idNumber(entry.id))
+      snapshot.nextPos = Math.max(snapshot.nextPos, pos + 1)
+    }
+    for (const { entry } of stored.setAside)
+      snapshot.counter = Math.max(snapshot.counter, idNumber(entry.id))
+    return snapshot
+  }
+
+  async rereadHistory(sessionId: string): Promise<boolean> {
+    this.assertRegistered(sessionId)
+    const record = this.recordOf(sessionId)
+    const current = this.live.get(sessionId)
+    checkHistoryQueue(record, current)
+    if (!this.sharedOutside(record) || this.isArchived(record) || record.rewound) {
+      throw new HostError('restricted', t('session.reloadUnsupported'))
+    }
+    if (
+      this.historyEdits.has(sessionId) ||
+      this.turnUndos.has(sessionId) ||
+      this.branchSwitches.has(sessionId) ||
+      this.isTeardownPending(sessionId) ||
+      this.reviving.has(sessionId) ||
+      this.outsideSyncing.has(sessionId) ||
+      this.releasing.has(sessionId) ||
+      this.closing.has(sessionId) ||
+      (current && this.holdsAgent(current))
+    )
+      throw new HostError('busy', t('session.reloadBusy'))
+
+    const release = this.beginExclusiveReservation(this.historyEdits, sessionId)
+    try {
+      const live = current ?? (await this.historySnapshot(record))
+      await this.notingTail.get(sessionId)
+      if (current) {
+        await live.lastWrite
+        // A retry still refers to the old positions, including the start of any cut.
+        if (live.writeFailures || live.cutAt !== null || live.rewrite || live.setAsideDirty)
+          throw new HostError('busy', t('session.reloadBusy'))
+        await this.flushed(live)
+        await this.ensureWhole(live)
+      }
+      const origins = await this.keptOrigins(sessionId)
+      const filled = await rereadHistory(
+        live,
+        {
+          deps: this.deps,
+          idle: () =>
+            (current
+              ? this.isLiveCurrent(sessionId, live)
+              : !this.stopped &&
+                this.records.get(sessionId) === record &&
+                !this.live.has(sessionId) &&
+                !this.reviving.has(sessionId) &&
+                !this.runningTurns.takesBack(record)) &&
+            !this.isArchived(record) &&
+            !this.isTeardownPending(sessionId) &&
+            this.holdsWholeThread(live) &&
+            !live.inFlightWrites &&
+            !live.writeFailures &&
+            !this.hasChanges(live) &&
+            !this.userActions.has(sessionId) &&
+            this.holdReason(live, { ignoreHistoryEdit: true }) === null,
+          commit: (entries, images) => {
+            if (!current) {
+              this.storedHistoryWrites.add(sessionId)
+              return commitHistory(live, this.deps, entries, images)
+            }
+            const pending = { counter: live.counter, final: false, afterShutdown: false }
+            live.historyWrite = pending
+            live.lastWrite = commitHistory(live, this.deps, entries, images).finally(() => {
+              live.historyWrite = undefined
+              this.checkpoint(live, pending)
+            })
+            return live.lastWrite
+          },
+        },
+        origins,
+      )
+      if (filled) {
+        this.flushPatches(live)
+        if (!current) this.seqs.set(sessionId, live.seq)
+        this.touch(sessionId)
+        this.saveIndex(sessionId)
+      }
+      return filled
+    } finally {
+      this.storedHistoryWrites.delete(sessionId)
+      release()
+      const live = this.live.get(sessionId)
+      if (live && this.isLiveCurrent(sessionId, live)) {
+        this.refreshRelease(live)
+        this.resumeDeferredDispatch(live)
+      }
+    }
   }
 
   /** Whether a harness uses tail-baseline comparison (no per-line entrypoint stamp). */

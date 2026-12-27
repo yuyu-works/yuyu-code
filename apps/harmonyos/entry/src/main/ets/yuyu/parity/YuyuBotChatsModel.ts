@@ -1,8 +1,9 @@
 import { allBotChats, defaultBotChat, isBotChatDefaultCandidate } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { BotChat, BotView, SessionSummary } from '../../../../../../yuyu_kit/src/main/ets/index';
+import { attachListChildren } from './YuyuHomeModel';
 import type { HomeInput, HomeTab } from './YuyuHomeModel';
 import { homeWords } from './YuyuHomeText';
-import { attachListChildren, listCan, listGroups, listMatches, projectWork, sessionActions, workRow } from './YuyuProjectListModel';
+import { listCan, listGroups, listMatches, projectWork, sessionActions, workRow } from './YuyuProjectListModel';
 import type { ListAction, ListPhase, ListRow, ListSource, ListView } from './YuyuProjectListModel';
 
 export interface BotChatsInput extends ListSource {

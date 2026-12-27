@@ -1,5 +1,6 @@
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { BotDeliveryStep } from '@shared/bot-delivery'
 import type { BotDeliveryEntry as BotDeliveryEntryModel, ThreadEntry } from '@shared/thread'
 import type { WorkflowSuggestion } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
@@ -68,7 +69,7 @@ afterEach(() => {
 })
 
 describe('Protected surface isolation on delivery and workflow suggestion cards', () => {
-  it('renders DeliveryCard actions inside a protected shadow root', async () => {
+  async function renderDelivery(base: string, steps: BotDeliveryStep[] = []) {
     const entry: BotDeliveryEntryModel = {
       kind: 'bot_delivery',
       id: 'delivery-1',
@@ -85,8 +86,8 @@ describe('Protected surface isolation on delivery and workflow suggestion cards'
         checks: [{ name: 'typecheck', ok: true }],
         checksMs: 1200,
         rule: null,
-        steps: [],
-        base: 'main',
+        steps,
+        base,
         added: 12,
         removed: 3,
         files: 2,
@@ -101,6 +102,11 @@ describe('Protected surface isolation on delivery and workflow suggestion cards'
       </TooltipProvider>,
     )
     await settle()
+    return { container, card: queryProtectedEntryControl(entry.id, '.ks-botcard')! }
+  }
+
+  it('renders DeliveryCard actions inside a protected shadow root', async () => {
+    const { container } = await renderDelivery('main')
 
     // Main light DOM must not expose the action buttons directly when isolated.
     expect(container.querySelector('.ks-botdl__acts')).toBeNull()
@@ -108,6 +114,63 @@ describe('Protected surface isolation on delivery and workflow suggestion cards'
     expect(acts).not.toBeNull()
     expect(acts?.textContent).toContain('Discard')
     expect(acts?.textContent).toContain('Merge')
+  })
+
+  function pressEnter(button: HTMLButtonElement) {
+    expect(button.tabIndex).toBe(0)
+    act(() => button.focus())
+    expect((button.getRootNode() as ShadowRoot).activeElement).toBe(button)
+    // happy-dom does not synthesize the native click for an unhandled Enter.
+    if (fireEvent.keyDown(button, { key: 'Enter', composed: true })) {
+      fireEvent.click(button, { detail: 0 })
+    }
+  }
+
+  async function checkTarget(card: HTMLElement, section: string, target: string, count = 1) {
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    const short = target.slice(0, 7)
+    const row = card.querySelector(section)!
+    expect(row.textContent).toContain(`Merge into ${short}`)
+    expect(card.textContent).not.toContain(target.slice(0, 8))
+    const selector = 'button[aria-haspopup="dialog"]'
+    expect(card.querySelectorAll(selector)).toHaveLength(count)
+    const trigger = row.querySelector<HTMLButtonElement>(selector)!
+    expect(trigger.getAttribute('aria-label')).toContain(short)
+    pressEnter(trigger)
+    await settle()
+
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    // The popover shares the card's shadow root but sits outside the card.
+    const details = (card.getRootNode() as ShadowRoot).querySelector('[role="dialog"]')!
+    expect(details.textContent).toContain(target)
+    expect(write).not.toHaveBeenCalled()
+    pressEnter(details.querySelector<HTMLButtonElement>('button[aria-label="Copy commit id"]')!)
+    await settle()
+    expect(write).toHaveBeenCalledExactlyOnceWith(target)
+  }
+
+  const sha1 = 'aB345678'.repeat(5)
+  const sha256 = 'fedcBA98'.repeat(8)
+
+  it('reveals and copies the full 40-character merge base by keyboard', async () => {
+    const { card } = await renderDelivery(sha1)
+    await checkTarget(card, '.ks-botdl__acts', sha1)
+  })
+
+  it('reveals and copies the 64-character target recorded on the merge step', async () => {
+    const { card } = await renderDelivery('main', [{ kind: 'merge', state: 'done', into: sha256 }])
+    await checkTarget(card, '.ks-botdl__steps', sha256)
+  })
+
+  it('offers one copy action when the failed merge step falls back to the base', async () => {
+    const { card } = await renderDelivery(sha1, [{ kind: 'merge', state: 'failed' }])
+    await checkTarget(card, '.ks-botdl__steps', sha1)
+  })
+
+  it('keeps the merge base accessible when a failed step shares its prefix', async () => {
+    const into = sha1.slice(0, -1) + '0'
+    const { card } = await renderDelivery(sha1, [{ kind: 'merge', state: 'failed', into }])
+    await checkTarget(card, '.ks-botdl__acts', sha1, 2)
   })
 
   it('renders WorkflowSuggestionCard approval controls inside a protected shadow root', async () => {
@@ -214,5 +277,6 @@ describe('Protected surface isolation on delivery and workflow suggestion cards'
     const acts = card.querySelector('.ks-botdl__acts')!
     expect(acts.textContent).toContain(longBase)
     expect(acts.querySelector('.truncate')).toBeNull()
+    expect(card.querySelector('button[aria-haspopup="dialog"]')).toBeNull()
   })
 })

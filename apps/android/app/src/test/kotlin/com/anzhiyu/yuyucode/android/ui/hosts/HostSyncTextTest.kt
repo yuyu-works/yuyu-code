@@ -12,7 +12,9 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestFactory
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.model.HostAdminEvent
 import com.anzhiyu.yuyucode.kit.model.HostConfigSyncState
@@ -157,8 +159,8 @@ class HostSyncTextTest {
 
     // Where sync stands
 
-    @Test
-    fun `only a finished sync reads as synced`() {
+    @TestFactory
+    fun `reads each sync status`(): List<DynamicTest> {
         val texts = mapOf(
             "idle" to "Synced · Live push active",
             "syncing" to "Syncing…",
@@ -170,12 +172,27 @@ class HostSyncTextTest {
             "error" to "Sync error",
         )
         assertEquals(choices("export type SyncStateKind ="), texts.keys)
-        for ((status, text) in texts) assertEquals(text, state("""{"status": "$status"}""").standingText)
+        return texts.map { (status, text) ->
+            DynamicTest.dynamicTest(status) {
+                assertEquals(text, state("""{"status": "$status"}""").standingText)
+            }
+        }
+    }
 
+    @Test
+    fun `an unrecognized status is unknown even after a successful sync`() {
+        val future = state("""{"status": "a_status_from_a_later_version", "error": "internal_code"}""")
+        assertEquals(HostSyncStanding.UNKNOWN, future.standing)
+        assertEquals("Unknown", future.standingText)
+        assertNull(future.standingDetail)
+        assertEquals("Unknown", state("""{"status": "a_status_from_a_later_version"}""").standingText)
+    }
+
+    @Test
+    fun `only a finished sync reads as synced`() {
         assertEquals("Synced", state("""{"relayPushEnabled": false}""").standingText)
         assertEquals("Not synced", state("""{"lastSyncAt": null}""").standingText)
         assertEquals("Sync error", state("""{"error": "No network"}""").standingText)
-        assertEquals("Unknown", state("""{"status": "a_status_from_a_later_version"}""").standingText)
         for (status in listOf("locked", "disabled")) {
             val sent = state("""{"status": "$status", "keyInitialized": false}""")
             assertEquals(HostSyncStanding.NO_KEY, sent.standing, status)
@@ -200,7 +217,8 @@ class HostSyncTextTest {
                 "The cloud content has a new recovery code. Enter it on the computer.",
             ),
             Triple("pro_required", "pro_required", "The current account plan does not include cloud sync."),
-            Triple("error", "No network", "No network"),
+            Triple("error", "No network [network]", "see why on the Cloud sync page of the computer"),
+            Triple("idle", "No network [network]", "see why on the Cloud sync page of the computer"),
             Triple("idle", null, null),
             // The last failure, sent again while the computer retries and once sync is off.
             Triple("syncing", "No network", null),
@@ -229,6 +247,22 @@ class HostSyncTextTest {
         val names = domains.map { syncDomainName(it) }
         assertEquals(domains.size, names.toSet().size)
         assertEquals("Other content", names.last())
+    }
+
+    @Test
+    fun `each pending approval has its kind and summary instead of a code`() {
+        val kinds = mapOf("mcp_stdio" to "MCP server", "plugin_code" to "Plugin", "workflow" to "Workflow")
+        assertEquals(choices("export type PendingExecutableKind ="), kinds.keys)
+        fun approval(changes: String) = state(
+            """{"pendingApprovals": [${entry("pendingApprovals", changes)}]}""",
+        ).activePendingApprovals.single()
+
+        for ((kind, label) in kinds) {
+            val item = approval("""{"kind": "$kind"}""")
+            assertEquals("$label · postgres", item.shownName)
+        }
+        assertEquals("MCP server · No name", approval("""{"summary": " "}""").shownName)
+        assertEquals("MCP servers · postgres", approval("""{"kind": "a_future_kind"}""").shownName)
     }
 
     @Test
@@ -270,7 +304,7 @@ class HostSyncTextTest {
     fun `a key transfer says who asks whom and where to confirm`() {
         fun handoff(changes: String = "{}") = state("""{"handoff": ${entry("handoff", changes)}}""").activeHandoff!!
 
-        val asked = handoff()
+        val asked = handoff("""{"viaLabel": "direct"}""")
         assertEquals("MacBook Air asks Mac Studio for the sync key", asked.requestText("Mac Studio"))
         assertEquals(
             "Security code 482 917. Check that MacBook Air shows the same one, " +
@@ -288,7 +322,7 @@ class HostSyncTextTest {
         assertEquals("The other computer asks Mac Studio for the sync key", unnamed.requestText("Mac Studio"))
 
         // How the key travels comes as a code. The app does not keep it, so no page can show it.
-        assertFalse("noise" in asked.toString())
+        assertEquals(asked, handoff("""{"viaLabel": "noise"}"""))
     }
 
     // What did not sync
@@ -336,6 +370,9 @@ class HostSyncTextTest {
         assertEquals("等你处理", waiting.standingText)
         assertEquals("云端内容的恢复码换过了。请在电脑上输入新的恢复码。", waiting.standingDetail)
         assertEquals("主题 · 没有名称", waiting.conflicts.single().shownName)
+        assertEquals("MCP 服务器 · postgres", waiting.activePendingApprovals.single().shownName)
+        assertEquals("未知", state("""{"status": "a_status_from_a_later_version"}""").standingText)
+        assertEquals("原因请到电脑的云同步页查看", state("""{"status": "error", "error": "No network"}""").standingDetail)
         assertEquals("2 项没有同步", waiting.issuesTitle)
 
         val asked = waiting.activeHandoff!!

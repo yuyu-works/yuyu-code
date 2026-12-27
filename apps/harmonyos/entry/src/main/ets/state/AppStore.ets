@@ -736,6 +736,7 @@ import {
   buildGlobalNeedItems,
   isSessionPending,
   pendingAskReadKey,
+  retainPlanDrafts,
 } from './RequestStore';
 import type { NeedItem, PendingSessionAskState } from './RequestStore';
 import { dismissAppToast, showAppToast } from '../components/ToastOverlay';
@@ -1647,7 +1648,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       search.firstHostId = this.selectedHostId;
     }
     const result = await resolveArtifactLinkOnHosts(rawUrl, search);
-    if (result.kind === 'cancelled') return;
+    if (link !== this.artifactLink || result.kind === 'cancelled') return;
     dismissAppToast(this.artifactLinkToast);
     if (result.kind === 'open' && result.artifact !== undefined) {
       if (result.switchedHost === true) this.showToast(artifactLinkSwitchedHostText(result.hostName ?? '', language));
@@ -1660,6 +1661,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       return;
     }
     this.artifactLinkToast = showAppToast(text, artifactLinkRetryText(language), (): void => {
+      if (link !== this.artifactLink) return;
       // By itself the app waits longer each time before it dials a computer again.
       for (const host of this.hosts) {
         if (this.connections.get(host.id)?.timeToDial !== 0) void this.reconnect(host.id);
@@ -1844,7 +1846,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private readonly sessionComputerListeners: Set<(fullSessionId: string, state: SessionComputerUseState | null) => void> = new Set();
   private cellularOnly: boolean | null = null;
   private networkSeen: boolean = false;
-  private readonly draftStorage: DraftStorage = new PreferencesDraftStorage();
+  readonly draftStorage: DraftStorage = new PreferencesDraftStorage();
   private drafts: ComposerDrafts = new ComposerDrafts(this.draftStorage,
     (id: string, problem: string): void => {
       if (problem === 'invalid') {
@@ -2999,6 +3001,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private setPendingAskState(fullSessionId: string, state: PendingSessionAskState): void {
+    const previous = this.pendingAsksBySession[fullSessionId];
+    if (previous?.planDrafts && previous.resolutionScope === state.resolutionScope) {
+      retainPlanDrafts(previous.planDrafts, state);
+    }
     this.pendingAsksBySession = recordSet(this.pendingAsksBySession, fullSessionId, state);
     if (this.swarmCoordinatorIdFor(fullSessionId) !== null) {
       this.swarmRevision++;
@@ -10075,10 +10081,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return true;
   }
 
-  private async checkSend(hostId: string, scope: string, requestId: string): Promise<boolean> {
+  async checkSend(hostId: string, scope: string, requestId: string, current?: () => boolean): Promise<boolean> {
     const client = this.clientFor(hostId);
     if (!this.hostOnline(hostId)) throw new Error('offline');
-    const update = await client.call(client.wire.checkSend(scope, requestId));
+    const update = await client.call(client.wire.checkSend(scope, requestId), undefined, current, current ? 'noReplay' : undefined);
     const answer = update.result as Record<string, Object> | null | undefined;
     if (typeof answer?.['sent'] !== 'boolean') {
       throw new HostCallError('unknown_method', 'Unknown method');
@@ -10714,13 +10720,21 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     );
   }
 
-  // The home list can stop a running turn without opening its thread.
-  async sessionActionResult(id: string, action: 'cancel'): Promise<SessionActionResult> {
+  // Home and device previews can stop a running turn without opening its thread.
+  async sessionActionResult(id: string, action: 'cancel', current?: () => boolean): Promise<SessionActionResult> {
     const session = this.findSession(id);
     if (session === undefined || !this.isHostConnected(session.hostId)) return { ok: false };
     const target = this.target(id);
     if (target === undefined) return { ok: false };
-    return { ok: await this.call(id, target, target.client.wire.sessionAction(action, target.id)) };
+    const request = target.client.wire.sessionAction(action, target.id);
+    if (!current) return { ok: await this.call(id, target, request) };
+    // A preview owns its own failure message. A late refusal must not mark the thread.
+    try {
+      await target.client.call(request, undefined, current, 'noReplay');
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
   }
 
   async sessionAction(id: string, action: 'cancel' | 'resumeQueue' | 'retry'): Promise<boolean> {
@@ -17454,8 +17468,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     await this.requestHost(hostId, 'devices.forget', buildDeviceForgetParams(deviceId));
   }
 
-  async deviceOpen(hostId: string, deviceId: string, sessionId: string): Promise<MobileDeviceInfo | null> {
-    const raw = await this.requestHost(hostId, 'devices.open', buildDeviceSessionParams(deviceId, rawSessionIdOf(sessionId)));
+  // Capture the host and lock count at the tap, before waiting for device discovery.
+  deviceActionGuard(hostId: string): () => boolean {
+    if (!this.clients.has(hostId) || !this.desktopReachable(hostId)) return (): boolean => false;
+    const allowed = this.hostWriteGuard(hostId);
+    return (): boolean => {
+      const state = securityLock.snapshot();
+      return state.loaded && !state.locked && !state.authenticating && allowed();
+    };
+  }
+
+  async deviceOpen(hostId: string, deviceId: string, sessionId: string,
+    current: () => boolean): Promise<MobileDeviceInfo | null> {
+    const raw = await this.requestHost(hostId, 'devices.open', buildDeviceSessionParams(deviceId, rawSessionIdOf(sessionId)),
+      undefined, current, 'noReplay');
     return parseMobileDeviceInfo(raw);
   }
 
@@ -17490,12 +17516,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return parseMobileDeviceScreenshot(raw);
   }
 
-  async deviceHandBack(hostId: string, deviceId: string, sessionId: string): Promise<void> {
-    await this.requestHost(hostId, 'devices.handBack', buildDeviceSessionParams(deviceId, rawSessionIdOf(sessionId)));
+  async deviceHandBack(hostId: string, deviceId: string, sessionId: string, current: () => boolean): Promise<void> {
+    await this.requestHost(hostId, 'devices.handBack', buildDeviceSessionParams(deviceId, rawSessionIdOf(sessionId)),
+      undefined, current, 'noReplay');
   }
 
-  async deviceStopAgent(hostId: string, deviceId: string, sessionId: string): Promise<void> {
-    await this.requestHost(hostId, 'devices.stopAgent', buildDeviceSessionParams(deviceId, rawSessionIdOf(sessionId)));
+  async deviceStopAgent(hostId: string, deviceId: string, sessionId: string, current: () => boolean): Promise<void> {
+    await this.requestHost(hostId, 'devices.stopAgent', buildDeviceSessionParams(deviceId, rawSessionIdOf(sessionId)),
+      undefined, current, 'noReplay');
   }
 
   async deviceAppearance(hostId: string, deviceId: string, sessionId: string): Promise<MobileDeviceAppearance | null> {

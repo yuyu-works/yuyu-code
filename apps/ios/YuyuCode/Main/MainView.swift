@@ -117,7 +117,7 @@ enum AppRoute: Hashable {
   /// Usage of every computer, or of one and an agent's account on it.
   case usage(hostId: String?, agent: String? = nil)
   /// One computer's Marketplace, or every computer's without one.
-  case marketplace(hostId: String?, tab: MarketTab)
+  case marketplace(hostId: String?, tab: MarketTab, link: MarketplaceLink? = nil)
   /// A plugin's single home page in a host's Marketplace.
   case plugin(hostId: String, pluginId: String)
   /// A library MCP server's page in a host's Marketplace.
@@ -498,7 +498,7 @@ struct RouteView: View {
     case .routine(let hostId, let routineId):
       if let host = app.host(hostId) { RoutinePage(host: host, routineId: routineId) }
     case .usage(let hostId, let agent): UsageView(hostId: hostId, agent: agent)
-    case .marketplace(let hostId, let tab): MarketplaceView(hostId: hostId, tab: tab)
+    case .marketplace(let hostId, let tab, let link): MarketplaceView(hostId: hostId, tab: tab, link: link)
     case .plugin(let hostId, let pluginId):
       if let host = app.host(hostId) { PluginRouteView(host: host, pluginId: pluginId) }
     case .mcpServer(let hostId, let serverId):

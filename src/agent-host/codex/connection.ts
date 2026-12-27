@@ -242,6 +242,7 @@ import {
   ThreadLifecycle,
   type ThreadLifecycleHost,
 } from './thread-lifecycle'
+import { readThreadHistory } from './thread-history'
 import { SkillLists, type SkillPlan } from './skill-lists'
 import { firstUserItemText, listedTitle, subagentParentId, subagentTitle } from './thread-titles'
 
@@ -2352,6 +2353,32 @@ export class CodexConnection implements AgentConnection {
     return this.setup(record, record.customProvider ? null : record.settings.serviceTier)
   }
 
+  async replayHistory(
+    sessionId: string,
+    cwd: string,
+    target: Pick<SessionTarget, 'context' | 'apply'>,
+  ): Promise<void> {
+    const { thread } = await this.call<ThreadReadResponse>('thread/read', {
+      threadId: sessionId,
+      includeTurns: false,
+    })
+    if (thread.status?.type === 'active' || this.activeThreads.state(sessionId) === 'active') {
+      throw new AgentRequestError('agent_error', t('codex.heldElsewhere'))
+    }
+    const { entries } = await this.readHistory(sessionId, true, thread.historyMode === 'legacy')
+    const mapper = this.makeMapper(sessionId, { codexHome: this.codexHome, cwd })
+    const home = this.effectiveCodexHome()
+    const replay = mapper.historyReplay(sessionId)
+    await paced(entries, ({ item, turnId }) => {
+      const apply = (value: ThreadItem): void =>
+        target.apply(replay(value, target.context(), turnId))
+      if (home && lacksGeneratedImage(item)) {
+        return this.hydrateGeneratedImage(sessionId, home, item).then(apply)
+      }
+      apply(item)
+    })
+  }
+
   /** Replays a thread, then those of its subagents that Kettu shows. */
   private async replayTree(
     record: ThreadRecord,
@@ -2415,45 +2442,17 @@ export class CodexConnection implements AgentConnection {
     return (await this.readHistory(threadId)).entries
   }
 
-  /** The thread's history, oldest first, each item with its turn and optional thread metadata. */
-  private async readHistory(
+  private readHistory(
     threadId: string,
     hasPreview = false,
+    legacy = this.threads.get(threadId)?.historyMode === 'legacy',
   ): Promise<{ entries: ThreadItemsListResponse['data']; thread: Thread | null }> {
-    const readTurns = async (): Promise<{
-      entries: ThreadItemsListResponse['data']
-      thread: Thread | null
-    }> => {
-      const { thread } = await this.call<ThreadReadResponse>('thread/read', {
-        threadId,
-        includeTurns: true,
-      })
-      return {
-        entries: (thread.turns ?? []).flatMap((turn) =>
-          turn.items.map((item) => ({ turnId: turn.id, item })),
-        ),
-        thread,
-      }
-    }
-    // Legacy rollouts store history in one file and serve turns through `thread/read`.
-    if (this.threads.get(threadId)?.historyMode === 'legacy') return readTurns()
-    try {
-      const entries: ThreadItemsListResponse['data'] = []
-      let cursor: string | null = null
-      do {
-        const page: ThreadItemsListResponse = await this.call<ThreadItemsListResponse>(
-          'thread/items/list',
-          { threadId, cursor, limit: 200, sortDirection: 'asc' },
-        )
-        entries.push(...page.data)
-        cursor = page.nextCursor
-      } while (cursor)
-      // The item listing can be empty while the stored thread still has turns.
-      if (entries.length > 0 || !hasPreview) return { entries, thread: null }
-    } catch (error) {
-      if (!isUnsupportedRpcError(error)) throw error
-    }
-    return readTurns()
+    return readThreadHistory(
+      (method, params) => this.call(method, params),
+      threadId,
+      hasPreview,
+      legacy,
+    )
   }
 
   /** Replays a thread's items to its target; returns discovered subagents and metadata. */

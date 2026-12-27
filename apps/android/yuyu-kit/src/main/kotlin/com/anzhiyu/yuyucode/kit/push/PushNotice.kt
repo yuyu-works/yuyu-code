@@ -34,6 +34,7 @@ data class PushNotice(
         ROUTINE_PAUSED,
         TASK,
         PLAN_LIMIT,
+        SUBSCRIPTION_EXPIRY,
         UPDATE,
         DISCOVERY_REQUEST,
     }
@@ -110,6 +111,13 @@ data class PushNotice(
                 sessionId = k.sessionId,
                 taskId = k.taskId,
             )
+            is PushContent.Kind.SubscriptionExpiry -> PushNotice(
+                host = content.host,
+                hostName = safeNotificationText(content.hostName).orEmpty(),
+                tag = content.tag,
+                kind = Kind.SUBSCRIPTION_EXPIRY,
+                agentId = k.agentId,
+            )
             is PushContent.Kind.Limit -> if (k.isAlert) {
                 PushNotice(
                     host = content.host,
@@ -163,14 +171,45 @@ data class PushPresentation(
     val threadIdentifier: String,
     val category: String,
     val notice: PushNotice,
+    val subtitle: String? = null,
+    val immediate: Boolean = false,
 ) {
     companion object {
+        var translate: (String) -> String = { it }
+
+        fun subscription(
+            content: PushContent,
+            choices: NotificationChoices,
+            away: Boolean,
+        ): PushPresentation? {
+            if (choices.subscriptionExpiry != true || (choices.onlyAway && !away)) return null
+            if (content.kind !is PushContent.Kind.SubscriptionExpiry) return null
+            return from(if (choices.details) content else content.copy(title = null, body = null))
+        }
+
         /** 从 [PushContent] 生成通知栏展示数据；静默撤回或实时活动状态返回 null。 */
         fun from(
             content: PushContent,
             hiddenDetailsFormatter: (hostName: String) -> String = { "$it needs you" },
         ): PushPresentation? {
             val notice = PushNotice.from(content) ?: return null
+            val expiry = content.kind as? PushContent.Kind.SubscriptionExpiry
+            if (expiry != null) {
+                val label = translate("Subscription expiry")
+                val heading = safeNotificationText(content.title)
+                val message = safeNotificationText(content.body)
+                val details = heading != null && message != null
+                return PushPresentation(
+                    title = if (details) heading.orEmpty() else label,
+                    subtitle = if (details) listOf(label, notice.hostName).filter { it.isNotBlank() }
+                        .joinToString(" · ") else notice.hostName,
+                    body = if (details) message.orEmpty() else translate("A subscription needs your attention."),
+                    threadIdentifier = "subscription-expiry",
+                    category = "",
+                    notice = notice,
+                    immediate = expiry.level == "stopped",
+                )
+            }
             val title: String
             val body: String
             if (content.title != null && content.body != null) {
@@ -191,3 +230,8 @@ data class PushPresentation(
         }
     }
 }
+
+private val privateIdentifier = Regex("""[@＠]|\d{6,}|(?i:\b(?:acct|account|org|user)[-_][a-z0-9_-]+)|[a-fA-F0-9]{8}-[a-fA-F0-9-]{20,}""")
+
+private fun safeNotificationText(value: String?): String? =
+    value?.takeIf { it.isNotBlank() && !privateIdentifier.containsMatchIn(it) }

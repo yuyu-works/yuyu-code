@@ -21,7 +21,7 @@ import {
   type PluginSyncBackendAnswer,
   type PluginSyncBackendCall,
   type PluginSyncBackendInfo,
-  type PluginSyncGetItemResult,
+  type PluginSyncGetItemObject,
   type PluginSyncListItem,
 } from '@shared/plugin-sync'
 import { SyncBackendError } from './cloud-backend'
@@ -173,13 +173,14 @@ export class PluginSyncStorageBackend implements SyncStorageBackend {
   private async readItem(
     domain: ConfigSyncDomain,
     itemId: string,
-  ): Promise<PluginSyncGetItemResult> {
-    const raw = await this.callPlugin({
-      backendId: this.id,
-      action: 'getItem',
-      payload: { domain, itemId },
-    })
-    return parsePluginSyncGetItem(raw, { domain, itemId })
+  ): Promise<PluginSyncGetItemObject | null> {
+    const payload = { domain, itemId, supportsBlobPending: true } as const
+    const raw = await this.callPlugin({ backendId: this.id, action: 'getItem', payload })
+    const item = parsePluginSyncGetItem(raw, payload)
+    if (item === 'blob_pending') {
+      throw new SyncBackendError('blob_pending', 'Sync content is not visible yet')
+    }
+    return item
   }
 
   async get(domain: ConfigSyncDomain, itemId: string): Promise<SyncRemoteGetResult> {
