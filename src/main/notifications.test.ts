@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { AgentStatus } from '@shared/agent-host'
 import { expiryKey } from '@shared/subscription-expiry'
 import { expiryMessage } from '../agent-host/subscription-notices'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -692,5 +693,93 @@ it.each(['test@example.invalid', 'acct_12345678', '123456789'])(
     )
     expect(mockNotificationOptions).toHaveLength(1)
     expect(JSON.stringify(mockNotificationOptions)).not.toContain(name)
+  },
+)
+
+const remoteHost = { id: 'laptop', name: 'Laptop' }
+const stoppedItem = (generation: number) => {
+  const group = expiryKey('profile', 'codex\n#test')
+  return { group, agentId: 'codex' as const, key: expiryKey(group, 'stopped', generation) }
+}
+
+it('rearms a recovered stop even when the next host reuses the first key', async () => {
+  const desktop = new DesktopExpiry('', settingsWith, () => 'en')
+  const first = expiryMessage([stoppedItem(1)], 'en')
+  desktop.receive(first, null)
+  await desktop.flush()
+  desktop.receive(expiryMessage([], 'en'), null)
+  await desktop.flush()
+  desktop.receive(first, remoteHost)
+  await desktop.flush()
+  expect(mockNotificationShow).toHaveBeenCalledTimes(2)
+})
+
+it('keeps a stop active across disconnect and restart despite different host counters', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'expiry-stops-'))
+  try {
+    const desktop = new DesktopExpiry(dir, settingsWith, () => 'en')
+    desktop.receive(expiryMessage([stoppedItem(2)], 'en'), remoteHost)
+    await desktop.flush()
+    desktop.ended(remoteHost.id)
+    await desktop.flush()
+    const next = new DesktopExpiry(dir, settingsWith, () => 'en')
+    next.receive(expiryMessage([stoppedItem(1)], 'en'), null)
+    await next.flush()
+    expect(mockNotificationShow).toHaveBeenCalledOnce()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('waits for all reporting hosts to recover before rearming a stop', async () => {
+  const desktop = new DesktopExpiry('', settingsWith, () => 'en')
+  desktop.receive(expiryMessage([stoppedItem(2)], 'en'), null)
+  await desktop.flush()
+  desktop.receive(expiryMessage([stoppedItem(1)], 'en'), remoteHost)
+  desktop.receive(expiryMessage([], 'en'), null)
+  await desktop.flush()
+  expect(mockNotificationShow).toHaveBeenCalledOnce()
+})
+
+it.each(['together', 'later', 'ambiguous'])(
+  'matches a workspace and its email alias when %s',
+  async (mode) => {
+    const desktop = new DesktopExpiry('', settingsWith, () => 'en')
+    const day = '2026-12-29'
+    const agent = (id?: string) => ({
+      id: 'codex',
+      harnessId: 'codex',
+      limits: [],
+      account: { kind: 'account', label: 'Pro', email: 'test@example.invalid', id },
+      subscription: { date: { day, source: 'user' }, renews: false },
+    })
+    const item = (account: string) => {
+      const group = expiryKey('profile', 'codex\n' + account)
+      const key = expiryKey(group, day, 7)
+      return {
+        group,
+        key,
+        agentId: 'codex' as const,
+        soon: { days: 4, weekKey: key, date: { day, source: 'user' as const } },
+      }
+    }
+    desktop.connect(
+      {
+        agentStatuses: async () =>
+          [agent('test'), ...(mode === 'ambiguous' ? [agent('other')] : [])] as AgentStatus[],
+      },
+      { openHosts: () => [remoteHost.id], call: async () => [agent()] },
+    )
+    desktop.receive(expiryMessage([item('test@example.invalid\nPro\n')], 'en'), remoteHost)
+    if (mode === 'later') await desktop.flush()
+    desktop.receive(expiryMessage([item('#test')], 'en'), null)
+    await desktop.flush()
+    expect(mockNotificationOptions).toHaveLength(1)
+    if (mode === 'ambiguous')
+      expect(mockNotificationOptions[0]).toMatchObject({ title: '2 accounts need your attention' })
+    else
+      expect(mockNotificationOptions[0]).toMatchObject({
+        title: expect.stringContaining('expires in 4 days'),
+      })
   },
 )

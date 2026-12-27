@@ -514,6 +514,7 @@ export class DesktopExpiry {
   private timer?: NodeJS.Timeout
   private revision = 0
   private readonly pending = new Set<string>()
+  private readonly recoveries = new Map<string, Set<string>>()
   private profiles?: () => Promise<unknown[]>
 
   constructor(
@@ -559,7 +560,23 @@ export class DesktopExpiry {
   receive(message: ExpiryAttention, host: AttentionHost | null): void {
     const items = readExpiryItems(message)
     if (!items) return
-    this.sources.set(host?.id ?? null, { host, items })
+    const id = host?.id ?? null
+    const previous = this.sources.get(id)
+    // Only a replacement snapshot can confirm recovery. Losing the connection cannot.
+    // Keep transitions even when the next refusal arrives before the debounce expires.
+    if (previous) {
+      const current = new Set(items.filter((item) => !item.soon).map((item) => item.key))
+      const retired = previous.items.filter((item) => !item.soon && !current.has(item.key))
+      if (retired.length) {
+        const others = new Set<string>()
+        for (const source of this.sources.values()) {
+          if (source === previous) continue
+          for (const peer of source.items) if (!peer.soon) others.add(peer.group)
+        }
+        for (const item of retired) this.recoveries.set(item.group, others)
+      }
+    }
+    this.sources.set(id, { host, items })
     this.changed()
   }
 
@@ -579,26 +596,45 @@ export class DesktopExpiry {
     clearTimeout(this.timer)
     const revision = this.revision
     if (!this.settings().notifications.subscriptionExpiry || !(await this.receipts.ready())) return
-    const sources = [...this.sources.values()]
-    let items = this.receipts.unseen(
-      'desktop',
-      sources.flatMap((source) => source.items),
-    )
-    if (this.profiles && items.some((item) => item.soon)) {
-      items = stillDue(items, await this.profiles())
+    if (!this.sources.size && !this.recoveries.size) return
+    const accounts = desktopAccounts((await this.profiles?.()) ?? [])
+    if (revision !== this.revision) return
+    const recovered: string[] = []
+    for (const [group, peers] of this.recoveries) {
+      const account = accounts.of(group)
+      if (![...peers].some((peer) => accounts.of(peer) === account)) {
+        recovered.push(expiryKey(account, 'stopped'))
+      }
     }
+    this.recoveries.clear()
+    if (recovered.length) await this.receipts.rearm('desktop', recovered)
     const settings = this.settings()
-    if (!items.length || revision !== this.revision || !settings.notifications.subscriptionExpiry)
-      return
-    items = items.filter((item) => !this.pending.has(item.key))
+    if (revision !== this.revision || !settings.notifications.subscriptionExpiry) return
+
+    // Only receipts use the cross-host identity. Keep the source's original fingerprint
+    // for checking the account on click, even if that host knows only the email alias.
+    const routes = new Map<ExpiryItem, { item: ExpiryItem; host: AttentionHost | null }>()
+    for (const { host, items } of this.sources.values()) {
+      for (const item of items) {
+        const normalized = accounts.normalize(item)
+        if (normalized) routes.set(normalized, { item, host })
+      }
+    }
+    const items = this.receipts
+      .unseen('desktop', [...routes.keys()])
+      .filter((item) => !this.pending.has(item.key))
     if (!items.length) return
-    const origins = sources.filter((source) => source.items.some((item) => items.includes(item)))
-    const host = origins.length === 1 ? origins[0]!.host : null
-    const message = expiryMessage(items, this.locale())
+    const selected = items.map((item) => routes.get(item)!)
+    const origins = new Set(selected.map(({ host }) => host))
+    const host = origins.size === 1 ? selected[0]!.host : null
+    const message = expiryMessage(
+      selected.map(({ item }) => item),
+      this.locale(),
+    )
     const shown = Promise.withResolvers<boolean>()
     for (const item of items) this.pending.add(item.key)
     try {
-      if (!notifyAttention(message, settings, () => false, host, origins.length > 1, shown.resolve))
+      if (!notifyAttention(message, settings, () => false, host, origins.size > 1, shown.resolve))
         return
       if (await shown.promise) await this.receipts.accepted('desktop', items)
     } finally {
@@ -607,7 +643,7 @@ export class DesktopExpiry {
   }
 }
 
-function stillDue(items: ExpiryItem[], profiles: unknown[]): ExpiryItem[] {
+function desktopAccounts(profiles: unknown[]) {
   const agents = profiles.flatMap((raw) => {
     const agent = toTrayHostAgent(raw)
     if (!agent || agent.officialDisabled) return []
@@ -630,19 +666,31 @@ function stillDue(items: ExpiryItem[], profiles: unknown[]): ExpiryItem[] {
   })
   const keys = planAccountKeys(agents)
   const known = new Map<string, AgentSubscription[]>()
+  const aliases = new Map<string, string>()
   for (const agent of agents) {
     const key = keys.of(agent)
     if (!key) continue
-    for (const alias of [key, ...keys.aliases(key)]) {
-      const group = expiryKey('profile', alias)
-      known.set(group, [...(known.get(group) ?? []), agent.subscription])
-    }
+    const group = expiryKey('profile', key)
+    for (const alias of keys.aliases(key)) aliases.set(expiryKey('profile', alias), group)
+    known.set(group, [...(known.get(group) ?? []), agent.subscription])
   }
-  return items.filter(({ group, soon }) => {
+  const of = (group: string) => aliases.get(group) ?? group
+  function normalize(item: ExpiryItem): ExpiryItem | undefined {
+    const group = of(item.group)
+    const { soon } = item
+    // Hosts count their own refusals independently. The desktop remembers one active
+    // stop per account until every source that reported it has recovered.
+    if (!soon) return { ...item, group, key: expiryKey(group, 'stopped') }
     const all = known.get(group)
-    if (!soon || !all) return true
-    if (all.some((sub) => sub.stopped)) return false
-    const best = acrossComputers([...all, { date: soon.date, renews: false }])!
-    return !best.renews && best.date?.day === soon.date.day
-  })
+    if (all) {
+      if (all.some((sub) => sub.stopped)) return
+      const best = acrossComputers([...all, { date: soon.date, renews: false }])!
+      if (best.renews || best.date?.day !== soon.date.day) return
+    }
+    if (group === item.group) return item
+    const weekKey = expiryKey(group, soon.date.day, 7)
+    const key = item.key === soon.weekKey ? weekKey : expiryKey(group, soon.date.day, 1)
+    return { ...item, group, key, soon: { ...soon, weekKey } }
+  }
+  return { of, normalize }
 }

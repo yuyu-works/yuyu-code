@@ -115,6 +115,15 @@ export class ExpiryReceipts {
     return distinctExpiry(items).filter(({ key }) => !this.entries.has(expiryKey(device, key)))
   }
 
+  /** A confirmed recovery ends the stop even if the next host reuses its counter. */
+  async rearm(device: string, keys: string[]): Promise<void> {
+    let changed = false
+    for (const key of keys) {
+      if (this.entries.delete(expiryKey(device, key))) changed = true
+    }
+    if (changed) await this.save()
+  }
+
   async accepted(device: string, items: ExpiryItem[]): Promise<void> {
     for (const { key, soon } of items) {
       this.entries.add(expiryKey(device, key))
@@ -125,6 +134,10 @@ export class ExpiryReceipts {
       if (this.entries.size <= 8192) break
       this.entries.delete(key)
     }
+    await this.save()
+  }
+
+  private async save(): Promise<void> {
     if (this.file) await writeFileAtomic(this.file, JSON.stringify([...this.entries]), 0o600)
   }
 }
