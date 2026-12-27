@@ -700,6 +700,89 @@ describe('deleted work of a hand-off', () => {
       expect(reports).toHaveLength(1)
     })
 
+    it.each([
+      { turnOrigin: 'unattended', expected: 'unattended' },
+      { turnOrigin: 'owner', expected: undefined },
+    ] as const)(
+      'checks the original $turnOrigin source when the parent is deleted after settlement',
+      async ({ turnOrigin, expected }) => {
+        const child = { ...running('b'), parentRequestId: 'a' }
+        const parent = done('a', {
+          workspace: true,
+          source: child.source,
+          turnOrigin,
+          prompt: 'Deleted prompt',
+        })
+        await leave(
+          [parent, child],
+          [],
+          [handoff('h', { requestIds: ['a', 'b'], fromBotId: bot.id })],
+        )
+        await start()
+        await endTurn('b')
+        await vi.waitFor(() => expect(reports).toHaveLength(1), PATIENT)
+        expect(reports[0]!.turnOrigin).toBe(turnOrigin)
+        expect(await remove()).toEqual(['a'])
+        await start()
+        expect(await work('a')).toBeUndefined()
+        expect(await work('b')).toMatchObject({ parentRequestId: 'a', turnOrigin: 'owner' })
+        expect(await readFile(handoffsFile(), 'utf8')).not.toContain('Deleted prompt')
+        const replacement = await reassignToSelf()
+        expect(replacement.turnOrigin).toBe(expected)
+        expect(fullAccessHolds(replacement.turnOrigin)).toBe(false)
+        expect(reports).toHaveLength(1)
+      },
+    )
+
+    it.each([false, true])(
+      'confirms a deletion after a database miss (restart before next write: %s)',
+      async (immediate) => {
+        await pair()
+        const { storage } = manager as unknown as { storage: BotStorage }
+        const save = vi.spyOn(storage.records, 'saveRequests').mockResolvedValueOnce(false)
+        try {
+          expect(await remove()).toEqual(['a'])
+          expect(save).toHaveBeenCalledWith(expect.anything(), ['a'])
+          expect(await storage.records.requests(['a'])).toHaveLength(0)
+        } finally {
+          save.mockRestore()
+        }
+        if (immediate) await start()
+        expect(await openHandoff()).toMatchObject({ deletedRequestIds: ['a'] })
+        expect(reports).toEqual([])
+        await endTurn('b')
+        await vi.waitFor(() => expect(reports).toHaveLength(1), PATIENT)
+        await start()
+        expect(await work('a')).toBeUndefined()
+        expect(await openHandoff()).toBeUndefined()
+        expect(reports).toMatchObject([
+          { handoff: { status: 'completed', result: 'Done in s-b.' } },
+        ])
+        expect((await reassignToSelf()).turnOrigin).toBeUndefined()
+      },
+    )
+
+    it('does not report success while the database refuses the deletion', async () => {
+      await pair()
+      const { storage } = manager as unknown as { storage: BotStorage }
+      const save = vi.spyOn(storage.records, 'saveRequests').mockResolvedValue(false)
+      try {
+        await expect(remove()).rejects.toMatchObject({ code: 'unavailable' })
+        expect(await openHandoff()).not.toHaveProperty('deletedRequestIds')
+        expect(await storage.records.requests(['a'])).toHaveLength(1)
+        expect(reports).toEqual([])
+      } finally {
+        save.mockRestore()
+      }
+      await endTurn('b')
+      await vi.waitFor(() => expect(reports).toHaveLength(1), PATIENT)
+      await start()
+      expect(await work('a')).toBeUndefined()
+      expect(await openHandoff()).toBeUndefined()
+      expect(reports).toMatchObject([{ handoff: { status: 'completed', result: 'Done in s-b.' } }])
+      expect((await reassignToSelf()).turnOrigin).toBeUndefined()
+    })
+
     it('includes earlier attempts without a session', async () => {
       await leave(
         [
@@ -857,19 +940,22 @@ describe('deleted work of a hand-off', () => {
       await pair()
       const { storage } = manager as unknown as { storage: BotStorage }
       const save = vi.spyOn(storage, 'saveRequests')
-      if (failure === 'rejected') {
-        save.mockRejectedValueOnce(new Error('Write failed'))
-        await expect(manager.deleteRequests(['a'])).rejects.toThrow('Write failed')
-      } else {
-        save.mockResolvedValueOnce(false)
-        await manager.deleteRequests(['a'])
+      save.mockResolvedValue(false)
+      try {
+        if (failure === 'rejected') {
+          save.mockRejectedValueOnce(new Error('Write failed'))
+          await expect(manager.deleteRequests(['a'])).rejects.toThrow('Write failed')
+        } else {
+          await expect(manager.deleteRequests(['a'])).rejects.toMatchObject({ code: 'unavailable' })
+        }
+        await endTurn('b')
+        await becomes('b', { status: 'delivered' })
+        expect(await openHandoff()).not.toHaveProperty('deletedRequestIds')
+        expect(await openHandoff()).toBeDefined()
+        expect(reports).toEqual([])
+      } finally {
+        save.mockRestore()
       }
-      save.mockRestore()
-      expect(await openHandoff()).not.toHaveProperty('deletedRequestIds')
-      await endTurn('b')
-      await becomes('b', { status: 'delivered' })
-      expect(await openHandoff()).toBeDefined()
-      expect(reports).toEqual([])
     },
   )
 
@@ -892,6 +978,8 @@ describe('deleted work of a hand-off', () => {
     expect((await ledger()).history).toMatchObject([{ id: 'h', status: 'completed' }])
     const [view] = (await manager.get(bot.id)).handoffs!
     expect(view).not.toHaveProperty('allRequestsPresent')
+    expect(view).not.toHaveProperty('workOrigin')
+    expect(view).not.toHaveProperty('workCount')
     expect((await reassignToSelf()).turnOrigin).toBe('owner')
   })
 

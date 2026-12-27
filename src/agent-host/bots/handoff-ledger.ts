@@ -1,18 +1,34 @@
 // Reads the file of hand-offs entry by entry, so one that is damaged never costs the others.
 
-import type { BotHandoffView, BotRequest } from '@shared/bots'
+import type { BotHandoffView } from '@shared/bots'
+import { fullAccessHolds, isTurnOrigin, leastTrusted, type TurnOrigin } from '../turn-origin'
 import type { UnreadableEntries, UnreadableEntry } from '../unreadable'
 import type { BotChildHandoffOutcome, BotHandoffRecord } from './storage'
 
 export interface HandoffHistoryEntry extends BotHandoffView {
   /** History drops the request ids, so a later lookup cannot see a gap at settlement. */
   allRequestsPresent?: boolean
+  /** Retain the least trusted source, even if one of the works later disappears. */
+  workOrigin?: TurnOrigin
+  workCount?: number
 }
 
 export function historyView(entry: HandoffHistoryEntry): BotHandoffView {
   const view = { ...entry }
   delete view.allRequestsPresent
+  delete view.workOrigin
+  delete view.workCount
   return view
+}
+
+/** Surviving work can lower trust, but cannot establish ownership for a missing part. */
+export function historyOrigin(
+  entry: HandoffHistoryEntry,
+  count: number,
+  current: TurnOrigin | undefined,
+): TurnOrigin | undefined {
+  const origin = leastTrusted(entry.workOrigin, current)
+  return entry.workCount !== count && fullAccessHolds(origin) ? undefined : origin
 }
 
 export interface HandoffLedger {
@@ -31,14 +47,11 @@ export function handoffRequestIds(
 /** Keep the links for origin checks and final settlement, even after the work itself goes. */
 export function markDeletedHandoffWork(
   handoffs: Iterable<BotHandoffRecord>,
-  removed: ReadonlyMap<string, BotRequest>,
-  pending: ReadonlySet<string>,
+  removed: ReadonlyMap<string, string>,
 ): boolean {
   let changed = false
   for (const handoff of handoffs) {
-    const ids = handoffRequestIds(handoff).filter(
-      (id) => removed.get(id)?.botId === handoff.botId && !pending.has(id),
-    )
+    const ids = handoffRequestIds(handoff).filter((id) => removed.get(id) === handoff.botId)
     if (!ids.length) continue
     handoff.deletedRequestIds = [...new Set([...(handoff.deletedRequestIds ?? []), ...ids])]
     changed = true
@@ -48,7 +61,7 @@ export function markDeletedHandoffWork(
 
 interface Parsers {
   handoff: (raw: unknown) => BotHandoffRecord | null
-  view: (raw: unknown) => HandoffHistoryEntry | null
+  view: (raw: unknown) => BotHandoffView | null
   outcome: (raw: unknown) => BotChildHandoffOutcome | null
 }
 
@@ -105,7 +118,16 @@ export function readHandoffLedger(
     })
   const ledger: HandoffLedger = {
     handoffs: read('handoffs', parse.handoff),
-    history: read('history', parse.view),
+    history: read('history', (value) => {
+      const view = parse.view(value)
+      if (!view || !isRecord(value)) return null
+      return {
+        ...view,
+        allRequestsPresent: value.allRequestsPresent === true,
+        workOrigin: isTurnOrigin(value.workOrigin) ? value.workOrigin : undefined,
+        workCount: typeof value.workCount === 'number' ? value.workCount : undefined,
+      }
+    }),
     requestChildHandoffs: {},
   }
   const outcomes = read('outcomes', (value) => {

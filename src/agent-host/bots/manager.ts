@@ -552,6 +552,7 @@ import { BotRoutineRuns, routineRunKey } from './routine-runs'
 import { DeliveryActions } from './delivery-actions'
 import {
   handoffRequestIds,
+  historyOrigin,
   historyView,
   markDeletedHandoffWork,
   type HandoffHistoryEntry,
@@ -5039,7 +5040,10 @@ export class BotManager {
   private async writeRequestsToStorage(): Promise<void> {
     const { removed } = this.requests
     if (!(await this.storage.saveRequests([...this.requests.values()], removed))) return
-    this.requests.removalsSaved(removed)
+    if (removed.length) {
+      const confirmed = this.requests.removalsSaved(removed)
+      if (markDeletedHandoffWork(this.handoffs.values(), confirmed)) await this.persistHandoffs()
+    }
     const canGo = (request: BotRequest) =>
       this.storage.records.isRequestSaved(request) && !this.goesOn(request)
     this.requests.evict(this.now(), this.pinnedRequests(), canGo)
@@ -5908,8 +5912,9 @@ export class BotManager {
       ? [sourceRequest]
       : this.worksOfHandoff(liveHandoff ?? { id: endedHandoff!.id, requestIds })
     if (incomplete) works.push(undefined)
+    const origin = this.workOrigins.originOfWorks(works)
     const kept = {
-      turnOrigin: this.workOrigins.originOfWorks(works),
+      turnOrigin: endedHandoff ? historyOrigin(endedHandoff, works.length, origin) : origin,
       // Whoever asked for it may do less by now than when it began.
       keptCeiling: lowestGrantLevel(
         ...works.map((work) => work && this.outsideCeiling(work)),
@@ -16088,15 +16093,6 @@ export class BotManager {
     return releasedStartupSlot
   }
 
-  private async persistRequestDeletions(toDelete: ReadonlyMap<string, BotRequest>): Promise<void> {
-    await this.persistRequests()
-    // A fallback file write can leave removals pending in the database.
-    const pending = new Set(this.requests.removed)
-    if (markDeletedHandoffWork(this.handoffs.values(), toDelete, pending)) {
-      await this.persistHandoffs()
-    }
-  }
-
   /**
    * Permanently deletes finished Bot work records (expanding each target to its full task attempt
    * group and any duplicate records sharing the same work session) together with their linked work
@@ -16220,46 +16216,43 @@ export class BotManager {
       }
     }
 
-    const deletedByBot = new Map<string, string[]>()
-    const deletedRequestIds: string[] = []
+    const deletedRequestIds = await this.deleteEndedWork(toDelete, true)
+    return { deletedRequestIds, deletedSessionIds }
+  }
+
+  private async deleteEndedWork(
+    toDelete: ReadonlyMap<string, BotRequest>,
+    clearWaits: boolean,
+  ): Promise<string[]> {
+    const deletedRequestIds = [...toDelete.keys()]
     let releasedStartupSlot = false
     for (const req of toDelete.values()) {
       if (this.forgetRequestState(req)) releasedStartupSlot = true
-      deletedRequestIds.push(req.id)
-      const list = deletedByBot.get(req.botId)
-      if (list) list.push(req.id)
-      else deletedByBot.set(req.botId, [req.id])
     }
 
-    const updatedSiblings: BotRequest[] = []
-    for (const other of this.requests.values()) {
-      let changed = false
-      if (other.supersededBy && toDelete.has(other.supersededBy)) {
-        delete other.supersededBy
-        changed = true
-      }
-      if (other.waitsFor && toDelete.has(other.waitsFor)) {
-        delete other.waitsFor
-        changed = true
-      }
-      if (changed) updatedSiblings.push(other)
+    const updatedSiblings = this.requests.unlinkDeleted(toDelete, clearWaits)
+    await this.persistRequests()
+    // The fallback file cannot remove database rows. Retry once before answering the caller.
+    const pending = () => deletedRequestIds.some((id) => this.requests.removalPending(id))
+    if (pending()) await this.persistRequests()
+    if (pending() || deletedRequestIds.some((id) => this.requests.has(id))) {
+      throw new HostError('unavailable', 'Could not confirm Bot work deletion.')
     }
-
-    await this.persistRequestDeletions(toDelete)
     for (const sibling of updatedSiblings) this.emitRequest(sibling)
     for (const req of toDelete.values()) {
       await this.reconcileHandoffsForRequest(req, { allowSettle: true })
       this.refreshReleaseForRequest(this.bots.get(req.botId), req)
     }
-    for (const [botId, ids] of deletedByBot) {
-      this.deps.emit({ type: 'bot.requestsRemoved', botId, requestIds: ids })
+    for (const [botId, work] of Map.groupBy(toDelete.values(), (req) => req.botId)) {
+      const requestIds = work.map((req) => req.id)
+      this.deps.emit({ type: 'bot.requestsRemoved', botId, requestIds })
       const bot = this.bots.get(botId)
       if (bot) await this.emitBotChanged(bot)
     }
     if (releasedStartupSlot || this.hasQueuedResumeWork()) {
       void this.drainQueuedResumes()
     }
-    return { deletedRequestIds, deletedSessionIds }
+    return deletedRequestIds
   }
 
   /**
@@ -16321,40 +16314,7 @@ export class BotManager {
       }
     }
 
-    const deletedByBot = new Map<string, string[]>()
-    const deletedIds: string[] = []
-    let releasedStartupSlot = false
-    for (const req of toDelete.values()) {
-      if (this.forgetRequestState(req)) releasedStartupSlot = true
-      deletedIds.push(req.id)
-      const list = deletedByBot.get(req.botId)
-      if (list) list.push(req.id)
-      else deletedByBot.set(req.botId, [req.id])
-    }
-
-    const updatedSiblings: BotRequest[] = []
-    for (const other of this.requests.values()) {
-      if (other.supersededBy && toDelete.has(other.supersededBy)) {
-        delete other.supersededBy
-        updatedSiblings.push(other)
-      }
-    }
-
-    await this.persistRequestDeletions(toDelete)
-    for (const sibling of updatedSiblings) this.emitRequest(sibling)
-    for (const req of toDelete.values()) {
-      await this.reconcileHandoffsForRequest(req, { allowSettle: true })
-      this.refreshReleaseForRequest(this.bots.get(req.botId), req)
-    }
-    for (const [botId, ids] of deletedByBot) {
-      this.deps.emit({ type: 'bot.requestsRemoved', botId, requestIds: ids })
-      const bot = this.bots.get(botId)
-      if (bot) await this.emitBotChanged(bot)
-    }
-    if (releasedStartupSlot || this.hasQueuedResumeWork()) {
-      void this.drainQueuedResumes()
-    }
-    return deletedIds
+    return this.deleteEndedWork(toDelete, false)
   }
 
   /** Synchronously resolves effective agent and model for a Bot-bound routine (used by scheduler). */
@@ -21780,7 +21740,9 @@ export class BotManager {
     for (const id of handoffRequestIds(handoff)) {
       const req = this.requests.get(id)
       if (!req) {
-        if (!deleted?.has(id) && this.unreadRequest(id)) return true
+        if (this.requests.removalPending(id) || (!deleted?.has(id) && this.unreadRequest(id))) {
+          return true
+        }
         continue
       }
       if (
@@ -22447,9 +22409,16 @@ export class BotManager {
       if (deliverables.length > 0) handoff.deliverables = deliverables
       else delete handoff.deliverables
       const endedAt = this.now()
-      const allRequestsPresent = handoffRequestIds(handoff).every((id) => this.requests.has(id))
+      const works = this.worksOfHandoff(handoff)
       this.handoffHistory = [
-        { ...this.handoffView(handoff), status, endedAt, allRequestsPresent },
+        {
+          ...this.handoffView(handoff),
+          status,
+          endedAt,
+          allRequestsPresent: !works.includes(undefined),
+          workOrigin: this.workOrigins.originOfWorks(works),
+          workCount: works.length,
+        },
         ...this.handoffHistory.filter((item) => item.id !== handoff.id),
       ].slice(0, MAX_HANDOFF_HISTORY)
       if (handoff.prompt) {

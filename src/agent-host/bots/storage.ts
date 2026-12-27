@@ -1903,7 +1903,6 @@ function parseHandoffView(raw: unknown): HandoffHistoryEntry | null {
     chain: parseChain(o.chain, fromBotId, o.toBotId),
     // A hand-off kept only once it ended never stays running.
     status: o.status === 'running' ? 'failed' : o.status,
-    allRequestsPresent: o.allRequestsPresent === true,
     ...(deliverables.length > 0 ? { deliverables } : {}),
     ...(routingReason ? { routingReason } : {}),
     ...(targetHostId !== undefined ? { targetHostId } : {}),

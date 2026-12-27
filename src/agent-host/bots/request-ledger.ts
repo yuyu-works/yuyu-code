@@ -43,7 +43,8 @@ const CLOCK_SET_BACK_MS = 1000
 export class RequestLedger extends Map<string, BotRequest> {
   /** Where each Bot's loaded requests end when the database has older ones. */
   private readonly tails = new Map<string, BotPageCursor>()
-  private readonly deleted = new Set<string>()
+  /** Keep the Bot id until the database confirms the removal, including on a later write. */
+  private readonly deleted = new Map<string, string>()
   /** Asked for and in no database, so not asked for again. */
   private readonly absent = new Set<string>()
   /**
@@ -125,20 +126,51 @@ export class RequestLedger extends Map<string, BotRequest> {
 
   /** Deletes a request for good; one that only leaves memory goes through `evict`. */
   override delete(id: string): boolean {
+    const request = this.get(id)
     const had = super.delete(id)
-    if (had) this.deleted.add(id)
+    if (request) this.deleted.set(id, request.botId)
     this.starts.delete(id)
     return had
   }
 
-  /** The requests deleted since the last save, which takes them from the database. */
-  get removed(): readonly string[] {
-    return [...this.deleted]
+  /** Direct deletion also releases queued work waiting for the removed task. */
+  unlinkDeleted(toDelete: ReadonlyMap<string, BotRequest>, clearWaits: boolean): BotRequest[] {
+    const updatedSiblings: BotRequest[] = []
+    for (const other of this.values()) {
+      let changed = false
+      if (other.supersededBy && toDelete.has(other.supersededBy)) {
+        delete other.supersededBy
+        changed = true
+      }
+      if (clearWaits && other.waitsFor && toDelete.has(other.waitsFor)) {
+        delete other.waitsFor
+        changed = true
+      }
+      if (changed) updatedSiblings.push(other)
+    }
+    return updatedSiblings
   }
 
-  removalsSaved(ids: readonly string[]): void {
+  removalPending(id: string): boolean {
+    return this.deleted.has(id)
+  }
+
+  /** The requests deleted since the last save, which takes them from the database. */
+  get removed(): readonly string[] {
+    return [...this.deleted.keys()]
+  }
+
+  removalsSaved(ids: readonly string[]): Map<string, string> {
+    const confirmed = new Map<string, string>()
     // One added again while that was saved is not gone.
-    for (const id of ids) if (this.deleted.delete(id)) this.absent.add(id)
+    for (const id of ids) {
+      const botId = this.deleted.get(id)
+      if (botId === undefined) continue
+      confirmed.set(id, botId)
+      this.deleted.delete(id)
+      this.absent.add(id)
+    }
+    return confirmed
   }
 
   /** Whether a request may still be in the database although memory does not have it. */
