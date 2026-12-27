@@ -3202,15 +3202,27 @@ function call(device: TestDevice) {
 
 describe("an owner's calls beyond its sessions", () => {
   it.each([
-    'starting',
-    'waiting',
-    'early',
-    'connected',
-    'cancel',
-    'uninstall',
-    'existing',
-    'reinstall',
-  ])('checks legacy MCP cleanup before writing settings (%s)', async (phase) => {
+    // First sign-in receipt, cleanup read relative to takeover, replacement claim.
+    ['starting', 'after', 'pending'],
+    ['waiting', 'after', 'pending'],
+    ['early', 'after', 'pending'],
+    ['waiting', 'after', 'connected'],
+    ['starting', 'before', 'pending'],
+    ['starting', 'in flight', 'connected'],
+    ['waiting', 'before', 'connected'],
+    ['waiting', 'in flight', 'pending'],
+    ['early', 'before', 'pending'],
+    ['early', 'in flight', 'connected'],
+    ['cancel', 'after', 'none'],
+    ['cancel', 'before', 'none'],
+    ['uninstall', 'none', 'pending'],
+    ['uninstall', 'other device', 'pending'],
+    ['other service', 'before', 'pending'],
+    ['mixed edit', 'before', 'pending'],
+    ['existing', 'after', 'pending'],
+    ['reinstall', 'after', 'pending'],
+    ['reinstall', 'in flight', 'pending'],
+  ])('checks legacy MCP cleanup (%s, %s, %s)', async (phase, read, replacementState) => {
     const t = await setup()
     const settings = await SettingsStore.load(t.dir)
     const server: MarketServer = {
@@ -3236,16 +3248,24 @@ describe("an owner's calls beyond its sessions", () => {
     settings.onChange((file) =>
       t.server.adminEvent({ type: 'settings.changed', settings: hostSettingsPart(file) }, null),
     )
+    const reading = Promise.withResolvers<void>()
+    const resumeRead = Promise.withResolvers<void>()
+    let claims = 0
     t.server.options.admin = async (_, method, params) => {
       if (method === 'settings.update') settings.update((params as { patch: unknown }).patch)
-      return { result: hostSettingsPart(settings.get()) }
+      const result = hostSettingsPart(settings.get())
+      if (method === 'settings.get' && read === 'in flight' && claims === 1) {
+        reading.resolve()
+        await resumeRead.promise
+      }
+      return { result }
     }
     const [remote, host] = memoryPorts()
-    t.server.options.openAgentPort = async () => remote
+    t.server.options.openAgentPort = async (device) =>
+      device.id === t.phone.id ? remote : memoryPorts()[0]
     const probing = Promise.withResolvers<void>()
     const probe = Promise.withResolvers<Response>()
     const claim = Promise.withResolvers<void>()
-    let claims = 0
     const service = new MarketConnectionsService({
       servers,
       log: () => {},
@@ -3288,15 +3308,34 @@ describe("an owner's calls beyond its sessions", () => {
     const admin = call(phone)
     await admin('settings.get')
     if (phase !== 'existing') await admin('settings.update', { patch: put })
+    if (phase === 'uninstall') await admin('settings.get')
     const first = phone.port.request('market.connect', { serverId: server.id })
     await probing.promise
+    // Dismissing the phone's sheet before it has a login ID starts the cleanup read
+    // immediately. Its answer can cross either the start reply or the takeover event.
+    if (read === 'before') await admin('settings.get')
+    if (read === 'other device') {
+      const key = await generateKeyPair()
+      await t.devices.add({
+        publicKey: base64(key.publicKey),
+        name: 'Tablet',
+        kind: 'ios',
+        platform: 'ios',
+        model: 'iPad Air',
+      })
+      const tablet = await t.connect(key)
+      await tablet.first
+      await call(tablet)('settings.get')
+    }
+    const pendingRead = read === 'in flight' ? admin('settings.get') : null
+    if (pendingRead) await reading.promise
     if (phase !== 'starting') {
       probe.resolve(Response.json({}))
       await started.promise
     }
     // Hold the replacement claim until the old phone has tried to undo its install.
     // In the delayed cleanup case, let the replacement finish first.
-    const protectedInstall = ['starting', 'waiting', 'early', 'connected'].includes(phase)
+    const protectedInstall = ['starting', 'waiting', 'early', 'other service'].includes(phase)
     const replacement = phase === 'cancel' ? null : service.connect(server.id).catch(() => null)
     if (phase === 'early') (await started.promise)()
     if (phase === 'starting') {
@@ -3314,7 +3353,7 @@ describe("an owner's calls beyond its sessions", () => {
         ),
       )
     }
-    if (phase === 'connected') {
+    if (replacementState === 'connected') {
       claim.resolve()
       await phone.port.until(() =>
         phone.port.events.some(
@@ -3326,8 +3365,18 @@ describe("an owner's calls beyond its sessions", () => {
       settings.update(remove)
       settings.update(put)
     }
-    if (phase !== 'uninstall') await admin('settings.get')
-    const discard = admin('settings.update', { patch: remove })
+    resumeRead.resolve()
+    await pendingRead
+    if (read === 'after') await admin('settings.get')
+    if (phase === 'other service') {
+      const other = { ...server, id: 'kettu:tasksxxxxx', name: 'tasks' }
+      await admin('settings.update', { patch: { marketplace: { mcpEdit: { put: [other] } } } })
+      const removeOther = { marketplace: { mcpEdit: { remove: [other.id] } } }
+      await admin('settings.update', { patch: removeOther })
+      expect(servers().map((item) => item.id)).toEqual([server.id])
+    }
+    const patch = phase === 'mixed edit' ? { ...remove, git: { backgroundFetch: true } } : remove
+    const discard = admin('settings.update', { patch })
     const outcome = await discard.catch((error: unknown) => error)
     await settings.flush()
     const saved = (await SettingsStore.load(t.dir)).get().marketplace.mcp
