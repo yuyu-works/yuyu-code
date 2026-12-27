@@ -1,6 +1,11 @@
-import { resolve } from 'node:path'
+import { mkdir, mkdtemp, readFile, rename, rm, rmdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { mcpProjectsEdit } from '@shared/mcp-server-edit'
 import { pluginCallerId } from '@shared/plugin-caller'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import { SettingsStore } from '../../main/settings'
+import { answerSettingsCall, applySettingsChange } from '../../main/settings-call'
 import { mergeSettings, validateSettingsPatch } from '../../main/settings-schema'
 import { gateFor, type AccessTier, type GateAction } from '../permission-gates'
 import { mockHomeGrant } from '../testing/home-grant'
@@ -22,6 +27,7 @@ import {
   SWITCH_MCP_SERVERS,
   type McpAnswer,
   type McpAsk,
+  type McpToolsDeps,
 } from './mcp-tools'
 
 const CALLER = { sessionId: 's1', project: '/p' }
@@ -103,6 +109,7 @@ function harness(
     canCheck?: boolean
     directSwitch?: boolean
     beforeWrite?: () => void
+    library?: Pick<McpToolsDeps, 'servers' | 'put' | 'saveProjects'>
     tier?: AccessTier
     detectSignIn?: (url: string) => Promise<McpOAuth | null>
   },
@@ -176,6 +183,7 @@ function harness(
       for (const server of next) byId.set(server.id, server)
       servers = [...byId.values()]
     },
+    ...options?.library,
     ...(options?.directSwitch !== undefined || options?.tier !== undefined
       ? {
           ...(options?.directSwitch !== undefined
@@ -424,6 +432,120 @@ describe('keys an agent passes', () => {
 })
 
 describe('undoing switches', () => {
+  it.each([
+    ['confirm', 'concurrent save'],
+    ['undo', 'concurrent save'],
+    ['confirm', 'write failure'],
+    ['undo', 'write failure'],
+  ] as const)(
+    'protects a mixed card on %s after another window disabled the project (%s)',
+    async (action, problem) => {
+      const dir = await mkdtemp(join(tmpdir(), 'mcp-switch-'))
+      const path = join(dir, 'settings.json')
+      const backup = join(dir, 'original.json')
+      const server = github({
+        id: 'manual:11111111-3c1e-4d7a-9b52-0d7f6f0a4c11',
+        name: 'notes',
+        title: 'Notes',
+        source: 'manual',
+        version: null,
+        spec: { type: 'stdio', command: 'notes', args: [], env: [] },
+      })
+      const insight = {
+        ...INSIGHT,
+        serverId: server.id,
+        tools: [{ ...INSIGHT.tools![0]!, name: 'inspect' }],
+      }
+      try {
+        const settings = await SettingsStore.load(dir)
+        settings.update({ marketplace: { mcp: [server] } })
+        const servers = () => settings.get().marketplace.mcp
+        const scope = (project: string) => ({ mode: 'except' as const, paths: [resolve(project)] })
+        const exclude = (project: string) =>
+          applySettingsChange(settings, {
+            marketplace: { mcpProjects: mcpProjectsEdit(servers()[0]!, scope(project)) },
+          })
+        let interrupt = action === 'confirm'
+        const write = async (marketplace: unknown) => {
+          if (interrupt && problem === 'concurrent save') await exclude('/r')
+          const answer = await answerSettingsCall(
+            { kind: 'change', patch: { marketplace } },
+            { settings, desktop: true, facts: () => ({}) },
+          )
+          if ('error' in answer) throw new Error(answer.error)
+        }
+        const h = harness([server], insight, {
+          library: {
+            servers,
+            saveProjects: (mcpProjects) => write({ mcpProjects }),
+            put: (put) => write({ mcpEdit: { put } }),
+          },
+        })
+        const pending = h.tools.call(CALLER, SWITCH_MCP_SERVERS, {
+          changes: [
+            { server: 'notes', project: '/q', on: false },
+            { server: 'notes', tool: 'inspect', on: false },
+          ],
+        })
+        await vi.waitFor(() => expect(h.asked).toHaveLength(1))
+        await exclude('/q')
+        const confirm = () => {
+          h.answer({ decision: 'confirm' })
+          return pending
+        }
+        const pendingAtNotification: boolean[] = []
+        settings.onChange(() => pendingAtNotification.push(settings.hasPendingWrite))
+        if (action === 'undo') {
+          expect((await confirm()).isError).not.toBe(true)
+          expect(h.settled[0]!.restore).toEqual([
+            { serverId: server.id, before: { toolsOff: [] }, after: { toolsOff: ['inspect'] } },
+          ])
+          interrupt = true
+        }
+        const failure = problem === 'write failure'
+        if (failure) {
+          await rename(path, backup)
+          await mkdir(path)
+        }
+        try {
+          const reason = failure ? /could not save/i : /changed/i
+          if (action === 'confirm') {
+            const result = await confirm()
+            expect(result.isError).toBe(true)
+            expect(text(result)).toMatch(reason)
+            expect(h.settled).toEqual([
+              { outcome: { kind: 'failed', message: expect.stringMatching(reason) } },
+            ])
+          } else {
+            await expect(h.tools.undo(h.settled[0]!.restore!)).rejects.toThrow(reason)
+          }
+        } finally {
+          if (failure) {
+            await rmdir(path)
+            await rename(backup, path)
+          }
+          await settings.flush()
+        }
+        const expected = {
+          ...server,
+          projects: scope(failure ? '/q' : '/r'),
+          ...(action === 'undo' ? { toolsOff: ['inspect'] } : {}),
+        }
+        if (action === 'undo') expect(pendingAtNotification.shift()).toBe(false)
+        expect(pendingAtNotification).toEqual(failure ? [] : [false])
+        expect(servers()).toEqual([expected])
+        expect(JSON.parse(await readFile(path, 'utf8')).marketplace.mcp).toEqual([expected])
+        settings.update({ appearance: { alwaysOnTop: true } })
+        await settings.flush()
+        const disk = JSON.parse(await readFile(path, 'utf8'))
+        expect(disk.appearance.alwaysOnTop).toBe(true)
+        expect(disk.marketplace.mcp).toEqual([expected])
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    },
+  )
+
   it.each(['switch', 'undo'] as const)(
     'rejects the whole project %s if another window saves between read and write',
     async (operation) => {

@@ -32,7 +32,7 @@ import type { McpCheck } from '@shared/mcp-discovery'
 import { pluginOfCaller } from '@shared/plugin-caller'
 import { pluginSecretKeys } from '@shared/plugin-secret-refs'
 import { mcpFingerprint } from '@shared/mcp-fingerprint'
-import { mcpProjectRevision, type McpSwitchEdit } from '@shared/mcp-server-edit'
+import { mcpProjectRevision, mcpProjectsEdit, type McpSwitchEdit } from '@shared/mcp-server-edit'
 import type { McpCallRecord, McpServerInsight, McpServerLog } from '@shared/mcp-insight'
 import {
   isSwitchOn,
@@ -293,7 +293,7 @@ export interface McpToolsDeps {
   catalogServer(id: string): Promise<CatalogServer | null>
   /** Puts the servers into the library, through the same checks as the Marketplace. */
   put(servers: MarketServer[]): Promise<void>
-  /** A switch or Undo that includes a project scope must compare all revisions together. */
+  /** A project or tool switch and its Undo must compare all revisions together. */
   saveProjects(edits: McpSwitchEdit[]): Promise<void>
   /** Additions in a Bot's session, which are for that Bot alone. */
   bots?: BotAdds
@@ -583,14 +583,21 @@ export class McpTools {
     restore: readonly McpRestore[],
     side: 'before' | 'after',
   ): Promise<void> {
-    if (!restore.some((item) => item[side].projects !== undefined)) {
+    const changesScope = restore.some((item) => item[side].projects !== undefined)
+    if (!changesScope && !restore.some((item) => item[side].toolsOff !== undefined)) {
       await this.deps.put(put)
       return
     }
     // One card is one edit. Compare every touched server at the settings owner.
     const mcpProjects = restore.map((item) => {
       const server = servers.find((s) => s.id === item.serverId)!
-      return { id: server.id, expected: mcpProjectRevision(server), ...item[side] }
+      const parts = item[side]
+      // Another window may have applied the project switch before approval. Guard the
+      // current scope on both writes without making Undo responsible for restoring it.
+      if (!changesScope && parts.toolsOff !== undefined) {
+        return { ...mcpProjectsEdit(server, server.projects ?? null), ...parts }
+      }
+      return { id: server.id, expected: mcpProjectRevision(server), ...parts }
     })
     await this.deps.saveProjects(mcpProjects)
   }
