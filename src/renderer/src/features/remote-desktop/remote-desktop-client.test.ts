@@ -1706,7 +1706,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     png: 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAADUlEQVR4nGNgGAUgAAABCAABgukLHQAAAABJRU5ErkJggg==',
   }
 
-  function cursorSession(mode: 'control' | 'view' = 'control') {
+  function cursorSession(mode: 'control' | 'view' = 'control', codecs = false) {
     const fake = createFakeBinaryHandle()
     const style = { cursor: '' }
     const open = vi.fn(() => fake.handle)
@@ -1714,7 +1714,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       openBinaryViewer: open,
       request: vi.fn().mockResolvedValue(makeStatus()),
       subscribe: () => () => {},
-      supportsWebCodecs: () => false,
+      supportsWebCodecs: () => codecs,
       now: () => fakeNow,
       monotonicMs: () => fakeNow,
       idleSuspendMs: 300_000,
@@ -1925,6 +1925,109 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     },
   )
 
+  it.each(['jpeg', 'draw', 'h264'])(
+    'retries a static picture after a throttled %s failure',
+    async (failure) => {
+      const t = cursorSession('control', true)
+      await paint(t.fake)
+      const drawFrame = vi.fn(() => failure !== 'draw')
+      attachRemoteDesktopViewer('pointer', 'Mac', { ...noopCanvasSink, drawFrame })
+      await selectRemoteDesktopDisplay('pointer', 1)
+      await vi.advanceTimersByTimeAsync(5000)
+      fakeNow += 5000
+      t.fake.sent.length = 0
+      const requests = () => t.fake.sent.filter((m) => m.type === 'video.requestKeyframe')
+      t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
+      expect(requests()).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(50)
+      fakeNow += 50
+      if (failure === 'h264') {
+        let fail!: () => void
+        vi.stubGlobal(
+          'VideoDecoder',
+          class {
+            constructor(callbacks: VideoDecoderInit) {
+              fail = () => callbacks.error(new DOMException('decoder failed'))
+            }
+            configure() {}
+            close() {}
+          },
+        )
+        t.fake.emit({ type: 'video', packet: { ...jpeg(1), kind: 'config' } })
+        fail()
+      } else {
+        if (failure === 'jpeg')
+          vi.stubGlobal('createImageBitmap', vi.fn().mockRejectedValue(new Error('bad jpeg')))
+        t.frame(2, false, 1)
+        await flushMicrotasks()
+      }
+      sendRemoteDesktopInput('pointer', click)
+      expect(t.inputs()).toEqual([])
+      expect(requests()).toHaveLength(1)
+      fakeNow += 250
+      await vi.advanceTimersByTimeAsync(250)
+      expect(requests()).toHaveLength(2)
+      drawFrame.mockReturnValue(true)
+      await paint(t.fake, 1)
+      sendRemoteDesktopInput('pointer', enter)
+      expect(t.inputs()).toEqual([enter])
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(t.snapshot()).toMatchObject({ phase: 'live', hasFirstFrame: true })
+    },
+  )
+
+  it.each(['paint', 'select', 'disconnect', 'screen_locked', 'display_asleep'])(
+    'retires a pending picture retry on %s',
+    async (end) => {
+      const t = await paintedSession()
+      await selectRemoteDesktopDisplay('pointer', 1)
+      t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
+      vi.stubGlobal('createImageBitmap', vi.fn().mockRejectedValue(new Error('bad jpeg')))
+      t.frame(2, false, 1)
+      await flushMicrotasks()
+      if (end === 'paint') await paint(t.fake, 1)
+      else if (end === 'select') await selectRemoteDesktopDisplay('pointer', 0)
+      else if (end === 'disconnect') disconnectRemoteDesktopSession('pointer')
+      else if (end === 'screen_locked' || end === 'display_asleep')
+        t.control({ type: 'notice', code: end, message: '' })
+      fakeNow += 500
+      await vi.advanceTimersByTimeAsync(500)
+      expect(t.fake.sent.filter((m) => m.type === 'video.requestKeyframe')).toHaveLength(1)
+    },
+  )
+
+  it.each(['ready', 'list', 'empty'])(
+    'recovers from no display at 14s (%s first)',
+    async (first) => {
+      const t = await paintedSession()
+      await selectRemoteDesktopDisplay('pointer', 1)
+      t.control({ type: 'notice', code: 'no_active_display', message: '' })
+      await vi.advanceTimersByTimeAsync(14000)
+      t.fake.sent.length = 0
+      const ready = () =>
+        t.control({
+          type: 'session.ready',
+          viewerId: 'v',
+          mode: 'control',
+          codec: 'jpeg',
+          hardware: false,
+          width: 800,
+          height: 600,
+          displays: first === 'empty' ? [] : screens,
+          activeDisplayIndex: 1,
+        })
+      const changed = () =>
+        t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
+      for (const notify of first === 'list' ? [changed, ready] : [ready, changed]) notify()
+      expect(t.snapshot().notice).toBeNull()
+      expect(t.fake.sent.filter((m) => m.type === 'video.requestKeyframe')).toHaveLength(1)
+      expect(t.snapshot().hasFirstFrame).toBe(false)
+      await paint(t.fake, 1)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(t.snapshot()).toMatchObject({ phase: 'live', hasFirstFrame: true })
+    },
+  )
+
   it('follows a selected display ID to a new index without admitting its replacement', async () => {
     const t = await paintedSession()
     const report = (activeDisplayIndex: number, displays: typeof screens) =>
@@ -1942,9 +2045,10 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.snapshot()).toMatchObject({ activeDisplayIndex: 2, hasFirstFrame: true })
   })
 
-  it.each([true, false])(
-    'keeps host reports separate from rapid RPC switch back (failed: %s)',
-    async (failed) => {
+  it.each(['failure', 'reports', 'receipts', 'sequential', 'independent'])(
+    'keeps host reports separate from rapid RPC switch back (%s)',
+    async (scenario) => {
+      const failed = scenario === 'failure'
       const first = createDeferred<unknown>()
       const back = createDeferred<unknown>()
       const replies = [first, back]
@@ -2002,8 +2106,35 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       const snapshot = () => useRemoteDesktopSessionsStore.getState().byKey.rpc!
       frame(0)
       await flushMicrotasks()
+      if (scenario === 'independent') report(0)
       const a = selectRemoteDesktopDisplay('rpc', 1)
+      if (scenario === 'sequential') {
+        first.resolve({ activeDisplayIndex: 1, display: screen(1) })
+        await a
+      }
       const b = selectRemoteDesktopDisplay('rpc', 0)
+      if (scenario === 'receipts' || scenario === 'sequential') {
+        if (scenario === 'receipts') {
+          expect(replies).toHaveLength(1)
+          first.resolve({ activeDisplayIndex: 1, display: screen(1) })
+        }
+        await flushMicrotasks()
+        frame(1)
+        await flushMicrotasks()
+        expect(snapshot().hasFirstFrame).toBe(false)
+        back.resolve({ activeDisplayIndex: 0, display: screen(0) })
+        await Promise.all([a, b])
+        await flushMicrotasks()
+        frame(0)
+        await flushMicrotasks()
+        await vi.advanceTimersByTimeAsync(15000)
+        expect(snapshot()).toMatchObject({
+          phase: 'live',
+          activeDisplayIndex: 0,
+          hasFirstFrame: true,
+        })
+        return
+      }
       if (failed) {
         report(1)
         back.reject(new Error('failed'))
@@ -2011,6 +2142,11 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       await b
       first.resolve({ activeDisplayIndex: 1, display: screen(1) })
       await a
+      if (scenario === 'independent') {
+        frame(0)
+        await flushMicrotasks()
+        expect(snapshot().hasFirstFrame).toBe(false)
+      }
       if (!failed) {
         report(1)
         expect(snapshot().activeDisplayIndex).toBe(0)

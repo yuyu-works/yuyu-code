@@ -793,6 +793,37 @@ describe('moving a picture from a relay to a better way', () => {
     expect(heard.at(-1)!.codec).toBe('jpeg')
   })
 
+  it('discards old display input queued during handover and preserves releases', async () => {
+    const t = await relayed(3_500)
+    t.line('node')!.delay = 4 * RTT
+    await until(() =>
+      frames(t).some((p) => new TextDecoder().decode(p.payload) === `${t.viewers()[1]?.id} 2`),
+    )
+    const next = t.viewers()[1]!
+    t.type('Enter', 'down')
+    t.type('Enter', 'up')
+    t.session.control({
+      type: 'input',
+      event: { kind: 'mouseButton', button: 'left', action: 'down' },
+    })
+    t.session.control({ type: 'clipboard', id: 1, part: 0, parts: 1, text: 'old', paste: true })
+    t.session.control({ type: 'input.releaseAll' })
+    t.session.control({ type: 'session.selectDisplay', displayIndex: 1 })
+    t.host.say(next, { type: 'displays.changed', activeDisplayIndex: 1, displays: [] })
+    await passed(RTT)
+    t.type('KeyB')
+    t.type('KeyC')
+    await passed(2_000)
+    expect(t.host.controller).toBe(next.id)
+    expect(next.read.some((m) => m.type === 'clipboard')).toBe(false)
+    expect(next.read.filter((m) => m.type === 'input' || m.type === 'input.releaseAll')).toEqual([
+      { type: 'input', event: { kind: 'key', code: 'Enter', action: 'up' } },
+      { type: 'input.releaseAll' },
+      { type: 'input', event: { kind: 'key', code: 'KeyB', action: 'press' } },
+      { type: 'input', event: { kind: 'key', code: 'KeyC', action: 'press' } },
+    ])
+  })
+
   it('keeps every key in order and in one viewer, whichever holds the control', async () => {
     const t = await relayed(3_500)
     t.line('node')!.delay = 4 * RTT

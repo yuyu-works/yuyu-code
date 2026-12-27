@@ -108,6 +108,7 @@ export interface RemoteDesktopSink {
   withdraw?: () => void;
   onControl: (message: DesktopEvent) => void;
   onVideo: (packet: RemoteDesktopVideoPacket) => void;
+  onRecoveryDelay?: (ms: number) => void;
   onClose: (error?: Error, hasLine?: boolean) => void;
   attaching?: (id: string, replacing: boolean) => void;
   canReclaim?: (ready: DesktopEvent) => boolean;
@@ -456,9 +457,12 @@ export class RemoteDesktopBinarySession {
     }
   }
 
-  private requestRecovery(): void {
-    if (this.gate.shouldRequestKeyframe(this.sink.nowUs() / 1000)) {
+  requestRecovery(): void {
+    const now = this.sink.nowUs() / 1000;
+    if (this.gate.shouldRequestKeyframe(now)) {
       this.enqueue({ type: 'video.requestKeyframe' });
+    } else if (this.gate.waitingForKey) {
+      this.sink.onRecoveryDelay?.(this.gate.requestDelayMs(now));
     }
   }
 

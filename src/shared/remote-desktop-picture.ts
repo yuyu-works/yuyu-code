@@ -11,6 +11,10 @@ export class RemoteDesktopPictureTarget {
   private pending?: Display
   private receipt?: Display
   private overlapping = false
+  private reports = false
+  private writing = false
+  private queued = false
+  private needsReport = false
   private numbered = false
   private identity?: Display
   revision = 0
@@ -21,6 +25,7 @@ export class RemoteDesktopPictureTarget {
 
   select(index: number, displays: readonly Display[] = []): number {
     this.overlapping = this.selecting || this.receipt !== undefined
+    this.needsReport = false
     this.receipt = undefined
     this.pending = { index, id: displayId(displays.find((d) => d.index === index)) }
     return ++this.revision
@@ -33,13 +38,43 @@ export class RemoteDesktopPictureTarget {
     return this.confirmed
   }
 
-  // A legacy host can reply without sending a list. With competing writes only a report
-  // identifies the actual screen. A write receipt can even name an index that was reused.
+  // Serialize RPC writes and coalesce further choices while one is outstanding. The opening
+  // list alone doesn't tell us whether the host will ever send an active display report.
+  async writeSelection(
+    send: (index: number) => Promise<{ activeDisplayIndex: number; display?: Display } | undefined>,
+    current: () => boolean,
+  ): Promise<number | undefined> {
+    if (this.writing) {
+      this.queued = true
+      return
+    }
+    this.writing = true
+    try {
+      do {
+        this.queued = false
+        if (!current() || !this.pending || this.needsReport) return
+        const { index } = this.pending
+        const revision = this.revision
+        const result = await send(index).catch(() => undefined)
+        if (!current()) return
+        if (revision !== this.revision) continue
+        if (result?.activeDisplayIndex !== index) return this.reject(revision)
+        if (this.written(index, result.display)) return index
+      } while (this.queued)
+    } finally {
+      this.writing = false
+      this.queued = false
+    }
+  }
+
+  // Only a serialized write to a receipt-only host can settle a rapid reversal.
   written(index: number, display?: Display): boolean {
     const target = this.pending
-    if (!target || this.overlapping || target.index !== index) return false
+    if (!target || this.needsReport || target.index !== index) return false
+    if (this.overlapping && (this.reports || !this.writing)) return false
     const id = displayId(display)
     if (target.id !== undefined && id !== undefined && target.id !== id) return false
+    target.id ??= id
     this.receipt = target
     this.pending = undefined
     this.numbered = true
@@ -62,7 +97,7 @@ export class RemoteDesktopPictureTarget {
     if (!moved && displayId(displays.find((d) => d.index === target.index)) === undefined) return
     this.receipt = undefined
     this.pending = target
-    this.overlapping = true
+    this.needsReport = !this.queued || !moved
     if (moved) target.index = moved.index
     return target.index
   }
@@ -70,6 +105,7 @@ export class RemoteDesktopPictureTarget {
   report(index: number, displays: readonly Display[]): number {
     const pending = this.pending ?? this.receipt
     this.receipt = undefined
+    if (this.confirmed !== undefined) this.reports = true
     const switched = this.confirmed !== undefined && this.confirmed !== index
     if (displays.length || pending || switched) this.numbered = true
     this.confirmed = index
@@ -83,7 +119,7 @@ export class RemoteDesktopPictureTarget {
         pending.index = wanted.index
         pending.id ??= displayId(wanted)
       }
-      if (index !== pending.index && (wanted || !displays.length)) {
+      if ((this.queued || index !== pending.index) && (wanted || !displays.length)) {
         this.pending = pending
         return pending.index
       }

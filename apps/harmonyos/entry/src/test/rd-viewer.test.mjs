@@ -744,6 +744,146 @@ test('a status list cannot let an older RPC receipt confirm a reused index', asy
   assert.equal(f.sent('requestKeyframe').length, 1);
 });
 
+for (const source of ['status', 'displays']) {
+  test('a receipt before a reordered ' + source + ' keeps the selected ID until presentation', async t => {
+    const f = fixture(t);
+    const a = { index: 0, id: 10 };
+    const b = { index: 1, id: 11 };
+    const next = [a, { index: 1, id: 12 }, { index: 2, id: 11 }];
+    f.answers.open = () => ({ ...opened, displays: [a, b] });
+    f.answers.selectDisplay = () => ({ activeDisplayIndex: 1, display: b });
+    await f.start();
+    f.frame(1);
+    f.presented();
+    f.viewer.selectDisplay(1);
+    await setImmediate();
+    const before = f.presented;
+    if (source === 'status') f.emit('status', { status: { ...ready, displays: next } });
+    else f.emit('displays', { displays: next, activeDisplayIndex: 1 });
+    f.frame(2, 1);
+    before();
+    if (f.packets.at(-1).seq === 2) f.presented();
+    f.viewer.input(move);
+    assert.deepEqual(f.sent('input'), []);
+    assert.equal(f.state.phase, 'opening');
+    f.emit('displays', { displays: next, activeDisplayIndex: 2 });
+    f.frame(3, 2);
+    assert.deepEqual(f.packets.map(p => p.seq), [1, 3]);
+    f.presented();
+    f.viewer.input(move);
+    assert.equal(f.sent('input').length, 1);
+    assert.equal(f.state.screen, 2);
+  });
+}
+
+for (const kind of ['jpeg', 'key']) {
+  test('retries a static ' + kind + ' after an early decode failure', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = await binary(t);
+    const tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+    const requests = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
+    f.ready();
+    f.video(1);
+    f.presented();
+    f.viewer.selectDisplay(1);
+    await setImmediate();
+    tick(5000);
+    f.control('displays.changed', { activeDisplayIndex: 1, displays });
+    assert.equal(requests(), 1);
+    tick(50);
+    if (kind === 'key') f.video(2, 1, 'config');
+    f.video(3, 1, kind);
+    f.viewer.decodeFailed();
+    f.viewer.decodeFailed();
+    f.viewer.input(move);
+    assert.ok(!f.messages.some(m => m.type === 'input'));
+    tick(249);
+    assert.equal(requests(), 1);
+    tick(1);
+    assert.equal(requests(), 2);
+    f.video(4, 1, kind);
+    f.presented();
+    f.viewer.input(move);
+    assert.ok(f.messages.some(m => m.type === 'input'));
+    tick(10000);
+    assert.equal(f.state.phase, 'live');
+    assert.equal(requests(), 2);
+  });
+}
+
+test('a legacy static picture retries only until a successful presentation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t);
+  const tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+  await f.start();
+  f.frame(1);
+  f.presented();
+  f.viewer.selectDisplay(1);
+  await setImmediate();
+  f.frame(2, 1);
+  tick(60);
+  f.viewer.decodeFailed();
+  assert.equal(f.sent('requestKeyframe').length, 1);
+  tick(940);
+  assert.equal(f.sent('requestKeyframe').length, 2);
+  f.frame(3, 1);
+  f.viewer.decodeFailed();
+  f.frame(4, 1);
+  f.presented();
+  tick(15000);
+  assert.equal(f.sent('requestKeyframe').length, 2);
+  assert.equal(f.state.phase, 'live');
+});
+
+for (const end of ['presented', 'changed', 'closed', 'screen_locked', 'display_asleep']) {
+  test('cancels a throttled picture request when ' + end, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = await binary(t);
+    f.ready();
+    f.video(1);
+    f.presented();
+    f.viewer.selectDisplay(1);
+    await setImmediate();
+    f.control('displays.changed', { activeDisplayIndex: 1, displays });
+    f.video(2, 1);
+    f.viewer.decodeFailed();
+    if (end === 'presented') { f.video(3, 1); f.presented(); }
+    else if (end === 'changed') f.control('displays.changed', { activeDisplayIndex: 0, displays });
+    else if (end === 'closed') f.viewer.close('paused');
+    else f.control('notice', { code: end });
+    const count = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
+    assert.equal(count(), end === 'changed' ? 2 : 1);
+    f.now += 500;
+    t.mock.timers.tick(500);
+    assert.equal(count(), end === 'changed' ? 2 : 1);
+  });
+}
+
+for (const first of ['session.ready', 'displays.changed']) {
+  test('restores a missing display at 14s with ' + first + ' first', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = await binary(t);
+    f.ready();
+    f.video(1);
+    f.presented();
+    f.viewer.selectDisplay(1);
+    await setImmediate();
+    f.control('notice', { code: 'no_active_display' });
+    t.mock.timers.tick(14000);
+    const report = event => f.control(event, { mode: 'control', activeDisplayIndex: 1, displays });
+    report(first);
+    report(first === 'session.ready' ? 'displays.changed' : 'session.ready');
+    assert.equal(f.state.notice, '');
+    assert.equal(f.messages.filter(m => m.type === 'video.requestKeyframe').length, 1);
+    assert.equal(f.state.phase, 'opening');
+    f.video(2, 1);
+    f.presented();
+    t.mock.timers.tick(1000);
+    assert.equal(f.state.phase, 'live');
+    assert.equal(f.state.notice, '');
+  });
+}
+
 test('a static binary display confirmed at 14s gets one immediate keyframe request', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = await binary(t);

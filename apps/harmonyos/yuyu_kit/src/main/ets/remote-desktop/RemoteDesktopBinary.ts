@@ -346,9 +346,12 @@ export class RemoteDesktopFrameGate {
     this.needsKey = true;
   }
 
+  requestDelayMs(nowMs: number): number {
+    return this.lastRequestMs === undefined ? 0 : Math.max(0, this.lastRequestMs + 300 - nowMs);
+  }
+
   shouldRequestKeyframe(nowMs: number): boolean {
-    if (!this.needsKey || !Number.isFinite(nowMs)) return false;
-    if (this.lastRequestMs !== undefined && nowMs - this.lastRequestMs < 300) return false;
+    if (!this.needsKey || !Number.isFinite(nowMs) || this.requestDelayMs(nowMs) > 0) return false;
     this.lastRequestMs = nowMs;
     return true;
   }

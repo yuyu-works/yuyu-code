@@ -121,6 +121,7 @@ interface ManagedSession {
   metrics: FrameMetrics
   jpeg: RemoteDesktopVideoPacket | null
   lastKeyframeReqAt: number
+  retryPicture?: ReturnType<typeof setTimeout>
   asleep: DisplayAsleep | null
   /** When the notice that the computer is locked came. */
   lockedAt: number
@@ -286,8 +287,13 @@ function commitSnapshot(
   const index = patch.activeDisplayIndex ?? entry.snapshot.activeDisplayIndex
   const switched = index !== entry.snapshot.activeDisplayIndex
   const replaced = patch.displays && entry.target.replaced(index, patch.displays)
+  const restored =
+    patch.displays && patch.notice === null && entry.snapshot.notice?.code === 'no_active_display'
   const wasPainted = entry.snapshot.hasFirstFrame
-  if (switched || replaced) {
+  const reset = switched || replaced || restored
+  if (reset) {
+    clearPictureRetry(entry)
+    entry.lastKeyframeReqAt = -Infinity
     if (wasPainted || entry.snapshot.notice?.code === 'display_asleep') releaseEntryInputs(entry)
     else entry.clipboard.cancelInput()
     entry.jpeg = null
@@ -309,7 +315,7 @@ function commitSnapshot(
     patch.cursor = cursor ?? { x: 0.5, y: 0.5, visible: false, shape: 'arrow' }
   }
   entry.snapshot = { ...entry.snapshot, ...patch }
-  if (wasPainted && (switched || replaced) && !entry.target.selecting) recoverDisplay(entry)
+  if (wasPainted && reset) recoverDisplay(entry)
   syncNativeCursor(entry)
   useRemoteDesktopSessionsStore.setState((state) => ({
     byKey: { ...state.byKey, [entry.key]: entry.snapshot },
@@ -375,7 +381,13 @@ function clearConnectTimer(entry: ManagedSession): void {
   }
 }
 
+function clearPictureRetry(entry: ManagedSession): void {
+  clearTimeout(entry.retryPicture)
+  entry.retryPicture = undefined
+}
+
 function clearWatchdogs(entry: ManagedSession): void {
+  clearPictureRetry(entry)
   for (const timer of entry.watchdogTimers) clearTimeout(timer)
   entry.watchdogTimers = []
 }
@@ -448,31 +460,35 @@ function flushDeferredAcks(entry: ManagedSession): void {
 
 function requestFreshKeyframe(entry: ManagedSession, force = false): void {
   const now = transport.monotonicMs()
-  if (!force && now - entry.lastKeyframeReqAt < KEYFRAME_REQUEST_THROTTLE_MS) return
-  entry.lastKeyframeReqAt = now
-
-  if (entry.binary) {
-    entry.binary.send({ type: 'video.requestKeyframe' })
+  const wait = entry.lastKeyframeReqAt + KEYFRAME_REQUEST_THROTTLE_MS - now
+  if (!force && wait > 0) {
+    if (!entry.snapshot.hasFirstFrame && entry.retryPicture === undefined) {
+      entry.retryPicture = setTimeout(() => {
+        entry.retryPicture = undefined
+        recoverDisplay(entry)
+      }, Math.ceil(wait))
+    }
     return
   }
-  const id = entry.snapshot.viewerId
-  if (!id) return
-  const epoch = entry.connectEpoch
-  void transport
-    .request(entry.hostId, 'remoteDesktop.requestKeyframe', { viewerId: id })
-    .catch(async () => {
-      if (entry.connectEpoch !== epoch || entry.snapshot.viewerId !== id) return
-      try {
-        await transport.request(entry.hostId, 'remoteDesktop.pause', { viewerId: id, paused: true })
-        if (entry.connectEpoch !== epoch || entry.snapshot.viewerId !== id) return
-        await transport.request(entry.hostId, 'remoteDesktop.pause', {
-          viewerId: id,
-          paused: false,
-        })
-      } catch {
-        // Ignore transient recovery failures; subsequent frames or watchdog will retry.
-      }
-    })
+  clearPictureRetry(entry)
+  entry.lastKeyframeReqAt = now
+
+  if (entry.binary) return entry.binary.send({ type: 'video.requestKeyframe' })
+  const { viewerId } = entry.snapshot
+  if (!viewerId) return
+  const { hostId, connectEpoch, target } = entry
+  const { revision } = target
+  const current = () => entry.connectEpoch === connectEpoch && entry.snapshot.viewerId === viewerId
+  void transport.request(hostId, 'remoteDesktop.requestKeyframe', { viewerId }).catch(async () => {
+    if (!current() || revision !== target.revision) return
+    try {
+      await transport.request(hostId, 'remoteDesktop.pause', { viewerId, paused: true })
+      if (current())
+        await transport.request(hostId, 'remoteDesktop.pause', { viewerId, paused: false })
+    } catch {
+      // Subsequent frames or the watchdog will retry.
+    }
+  })
 }
 
 function sendPause(entry: ManagedSession, paused: boolean): void {
@@ -603,7 +619,7 @@ function scheduleFirstFrameWatchdog(entry: ManagedSession, epoch: number): void 
   const trigger = (): void => {
     if (entry.connectEpoch !== epoch) return
     if (entry.snapshot.phase !== 'live' || entry.snapshot.hasFirstFrame) return
-    if (!entry.target.selecting) recoverDisplay(entry, false)
+    recoverDisplay(entry, false)
   }
   const timeout = (): void => {
     if (entry.connectEpoch !== epoch) return
@@ -699,7 +715,7 @@ function recordFrameMetrics(
   const pictured =
     entry.snapshot.locked === 'dark' && now - entry.lockedAt > LOCKED_STALE_PICTURE_MS
   if (awake) entry.asleep = null
-  if (entry.watchdogTimers.length) clearWatchdogs(entry)
+  if (entry.watchdogTimers.length || entry.retryPicture !== undefined) clearWatchdogs(entry)
   entry.returning = false
   if (
     !metrics &&
@@ -764,7 +780,9 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
       })
       .catch(() => {})
       .finally(() => {
-        if (entry.jpeg === packet) entry.jpeg = null
+        if (entry.jpeg !== packet) return
+        entry.jpeg = null
+        if (!entry.snapshot.hasFirstFrame) recoverDisplay(entry, false)
       })
     return
   }
@@ -801,6 +819,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
             if (entry.sink?.drawFrame(frame, width, height) === true)
               recordFrameMetrics(entry, meta.wakes, elapsed, width, height)
           } finally {
+            if (!entry.snapshot.hasFirstFrame) recoverDisplay(entry, false)
             frame.close()
             sendAck(entry, { seq: meta.seq, decodeMs: elapsed })
             flushDeferredAcks(entry)
@@ -982,20 +1001,26 @@ function sessionClosed(entry: ManagedSession, reason: RemoteDesktopCloseReason):
 function applyDisplays(
   entry: ManagedSession,
   change: Pick<RemoteDesktopSessionSnapshot, 'displays' | 'activeDisplayIndex'>,
+  ready?: Partial<RemoteDesktopSessionSnapshot>,
 ): void {
   const { displays, activeDisplayIndex } = change
   const selecting = entry.target.selecting
   const index = entry.target.report(activeDisplayIndex, displays)
-  const restored = displays.length > 0 && entry.snapshot.notice?.code === 'no_active_display'
+  const restored =
+    entry.snapshot.notice?.code === 'no_active_display' &&
+    displays.some((display) => display.index === activeDisplayIndex)
+  const painted = entry.snapshot.hasFirstFrame
   commitSnapshot(entry, {
-    displays,
+    ...ready,
+    ...(!ready || displays.length ? { displays } : {}),
     activeDisplayIndex: index,
     ...(restored ? { notice: null } : {}),
   })
-  if (selecting && !entry.target.selecting) recoverDisplay(entry)
+  if (!painted && (selecting || restored)) recoverDisplay(entry, restored)
 }
 
 function recoverDisplay(entry: ManagedSession, force = true): void {
+  if (entry.target.selecting) return
   const { notice, phase, attached, locked, hasFirstFrame } = entry.snapshot
   if (phase !== 'live' || !attached || entry.documentHidden || locked || hasFirstFrame) return
   if (
@@ -1207,15 +1232,12 @@ function startConnection(
     if (entry.connectEpoch !== epoch) return
     switch (msg.type) {
       case 'session.ready': {
-        const selecting = entry.target.selecting
         fitCanvas(entry, msg.width, msg.height)
-        commitSnapshot(entry, {
+        applyDisplays(entry, msg, {
           viewerId: msg.viewerId,
           ...(msg.mode ? { mode: msg.mode } : {}),
           codec: msg.codec,
           capabilities: knownRemoteDesktopCapabilities(msg.capabilities),
-          ...(msg.displays.length > 0 ? { displays: msg.displays } : {}),
-          activeDisplayIndex: entry.target.report(msg.activeDisplayIndex, msg.displays),
           ...(msg.activeController !== undefined ? { activeController: msg.activeController } : {}),
           ...(msg.agentOperator !== undefined ? { agentOperator: msg.agentOperator } : {}),
           sharesClipboard: msg.clipboard === true,
@@ -1223,7 +1245,6 @@ function startConnection(
             ? { resolution: { width: msg.width, height: msg.height } }
             : {}),
         })
-        if (selecting && !entry.target.selecting) recoverDisplay(entry)
         break
       }
       case 'displays.changed':
@@ -1363,6 +1384,7 @@ function startConnection(
           break
         case 'fallback-rpc':
           clearPing(entry)
+          clearPictureRetry(entry)
           releaseEntryInputs(entry)
           entry.target = new RemoteDesktopPictureTarget()
           commitSnapshot(entry, { hasFirstFrame: false, phase: 'connecting', viewerId: null })
@@ -1877,7 +1899,7 @@ export async function selectRemoteDesktopDisplay(
   if (!entry || entry.snapshot.activeDisplayIndex === index) return
   const { viewerId } = entry.snapshot
   if (!viewerId && !entry.binary) return
-  const revision = entry.target.select(index, entry.snapshot.displays)
+  entry.target.select(index, entry.snapshot.displays)
   commitSnapshot(entry, { activeDisplayIndex: index })
   if (entry.binary) {
     entry.binary.send({ type: 'session.selectDisplay', displayIndex: index })
@@ -1885,21 +1907,21 @@ export async function selectRemoteDesktopDisplay(
   }
   if (!viewerId) return
   const epoch = entry.connectEpoch
-  const res = await transport
-    .request(entry.hostId, 'remoteDesktop.selectDisplay', { viewerId, displayIndex: index })
-    .catch(() => undefined)
-  if (entry.connectEpoch !== epoch || entry.snapshot.viewerId !== viewerId) return
-  if (entry.target.revision !== revision) return
-  if (res?.activeDisplayIndex === index) {
-    if (entry.target.written(index, res.display)) recoverDisplay(entry)
-    return
+  const target = entry.target
+  const current = () =>
+    entry.target === target && entry.connectEpoch === epoch && entry.snapshot.viewerId === viewerId
+  const active = await target.writeSelection(
+    (displayIndex) =>
+      transport.request(entry.hostId, 'remoteDesktop.selectDisplay', { viewerId, displayIndex }),
+    current,
+  )
+  if (!current() || active === undefined || !target.accepts(active)) return
+  if (active !== entry.snapshot.activeDisplayIndex) {
+    commitSnapshot(entry, {
+      activeDisplayIndex: active,
+      ...(entry.snapshot.notice?.code === 'display_waiting' ? { notice: null } : {}),
+    })
   }
-  const previous = entry.target.reject(revision)
-  if (previous === undefined) return
-  commitSnapshot(entry, {
-    activeDisplayIndex: previous,
-    ...(entry.snapshot.notice?.code === 'display_waiting' ? { notice: null } : {}),
-  })
   recoverDisplay(entry)
 }
 
