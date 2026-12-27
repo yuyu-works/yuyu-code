@@ -128,7 +128,6 @@ import {
   modeOf,
   resolveServiceTier,
   sandboxPolicyFor,
-  sandboxPolicyWithAdditionalDirs,
   SERVICE_TIER_ID,
   serviceTierParam,
   sideQuestionSettings,
@@ -225,7 +224,7 @@ import { neutralCodexCwd } from './neutral-cwd'
 import { readCodexDefaultMode } from './originator'
 import { codexContextWindows, type CodexContextWindows, type ThreadWindow } from './context-windows'
 import { messageStream, methodNotFound, RpcClosed, RpcError, RpcPeer } from './rpc'
-import { holdTurnPolicy, type TurnPolicy } from './turn-policy'
+import { botModeAtStart, holdTurnPolicy, nativeOverrides, type TurnPolicy } from './turn-policy'
 import {
   isSubagentNotification,
   shouldWrapSubagentNotification,
@@ -697,6 +696,7 @@ interface CodexSuggestionState {
 }
 
 interface Prompting {
+  botTurn?: PromptOptions['botTurn']
   turnId: string | null
   cancel: boolean
   /** Turn id for which `turn/interrupt` has already been dispatched for this prompt. */
@@ -4575,7 +4575,7 @@ export class CodexConnection implements AgentConnection {
     try {
       const {
         turn: { id: turnId },
-      } = await this.startTurn(record, [])
+      } = await this.startTurn(record, [], prompting.botTurn)
       if (record.prompting !== prompting || prompting.turnId !== null) return
       if (prompting.limit?.turnId === turnId) return
       prompting.turnId = turnId
@@ -4960,9 +4960,10 @@ export class CodexConnection implements AgentConnection {
   private settingsParams(
     record: ThreadRecord,
     forSettingsUpdate = false,
+    botMode: ModeId | null = null,
   ): Omit<TurnStartParams, 'input'> {
     const { settings } = record
-    const mode = modeOf(settings.mode) ?? modeOf(DEFAULT_MODE)!
+    const mode = modeOf(botMode ?? settings.mode) ?? modeOf(DEFAULT_MODE)!
     const collaborationMode: CollaborationMode | null = settings.model
       ? {
           mode: settings.collaboration,
@@ -4975,21 +4976,14 @@ export class CodexConnection implements AgentConnection {
       : null
     const model = findModel(this.knownModels, settings.model)
     const serviceTier = serviceTierParam(settings, model)
-    const permissionOverrides = record.followConfigPolicy
-      ? (() => {
-          const extraSandbox = record.nativePolicy
-            ? sandboxPolicyWithAdditionalDirs(
-                record.nativePolicy.sandbox,
-                record.additionalDirectories,
-              )
-            : null
-          return extraSandbox ? { sandboxPolicy: extraSandbox } : {}
-        })()
-      : {
-          approvalPolicy: this.approvalPolicyFor(record, mode, forSettingsUpdate),
-          approvalsReviewer: mode.approvalsReviewer,
-          sandboxPolicy: sandboxPolicyFor(mode, record.additionalDirectories),
-        }
+    const permissionOverrides =
+      record.followConfigPolicy && botMode === null
+        ? nativeOverrides(record.nativePolicy?.sandbox, record.additionalDirectories)
+        : {
+            approvalPolicy: this.approvalPolicyFor(record, mode, forSettingsUpdate),
+            approvalsReviewer: mode.approvalsReviewer,
+            sandboxPolicy: sandboxPolicyFor(mode, record.additionalDirectories),
+          }
     return {
       threadId: record.id,
       ...permissionOverrides,
@@ -5047,11 +5041,16 @@ export class CodexConnection implements AgentConnection {
     void this.publishCommands(record.id)
   }
 
-  private async startTurn(record: ThreadRecord, input: UserInput[]): Promise<{ turn: Turn }> {
+  private async startTurn(
+    record: ThreadRecord,
+    input: UserInput[],
+    bot?: PromptOptions['botTurn'],
+  ): Promise<{ turn: Turn }> {
     const undoTrack = this.trackSentUserInputs(record, input)
     try {
       return await this.skillLists.startTurn(record.id, () => {
-        const params = { ...this.settingsParams(record), input }
+        const mode = botModeAtStart(record.settings, bot)
+        const params = { ...this.settingsParams(record, false, mode), input }
         const native = record.followConfigPolicy ? record.nativePolicy : null
         record.activeTurnPolicy = {
           sandbox: params.sandboxPolicy ?? native?.sandbox ?? null,
@@ -5074,11 +5073,13 @@ export class CodexConnection implements AgentConnection {
     beforeTurn?: (models: readonly Model[]) => void,
   ): Promise<PromptResult> {
     return this.runTurn(record, async (prompting) => {
+      prompting.botTurn = options?.botTurn
       await this.followSkills(record)
       const models = await this.listModels()
       if (this.cancelPendingTurn(record, prompting)) return null
       beforeTurn?.(models)
-      const response = await this.startTurn(record, userInputs(prompt, options))
+      const input = userInputs(prompt, options)
+      const response = await this.startTurn(record, input, prompting.botTurn)
       sent?.(response.turn.id)
       return response.turn.id
     })

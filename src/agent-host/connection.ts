@@ -746,6 +746,8 @@ export interface PromptOptions {
    *   subordinating them to round 1.
    */
   interSessionKind?: InterSessionKind
+  /** A Bot directive's native mode ceiling (null if unrestricted), shared by its continuations. */
+  botTurn?: { mode: string | null; onReadOnly(): void }
   /**
    * Original structured user content (carrying sent attachment/blob references) for steered
    * messages so a driver that returns unconsumed items from its own queue can restore them

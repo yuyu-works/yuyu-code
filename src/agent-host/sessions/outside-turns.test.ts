@@ -11,6 +11,7 @@ import type { BotTurnAccess } from '@shared/bot-channel-roles'
 import type { BotGrantLevel } from '@shared/bots'
 import type { CommandRun, ConfigOption, FromChannel, FromSession } from '@shared/thread'
 import type { AgentManager } from '../agents'
+import type { PromptOptions } from '../connection'
 import { CodexConnection } from '../codex/connection'
 import type { SkillLists } from '../codex/skill-lists'
 import { FakeAppServer, threadResponse, turn } from '../testing/fake-app-server'
@@ -2278,7 +2279,7 @@ describe('a message that did not run', () => {
   })
 })
 
-const select = (id: string, category: 'model' | 'thought_level', values: string[]) =>
+const select = (id: string, category: 'model' | 'thought_level' | 'other', values: string[]) =>
   ({
     id,
     name: id,
@@ -2758,9 +2759,14 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     },
   )
 
-  it.each(['waiting for skills', 'continuing after a 429'])(
-    'keeps Codex read-only while %s after the owner chooses full access',
-    async (when) => {
+  it.each([
+    ['waiting for skills', 'full access'],
+    ['continuing after a 429', 'full access'],
+    ['waiting for skills', 'Plan mode'],
+    ['continuing after a 429', 'Plan mode'],
+  ] as const)(
+    'keeps Codex read-only while %s when the owner switches to %s',
+    async (when, choice) => {
       const full = 'agent-full-access'
       const h = await setup(full, { ...own, agentId: 'codex' }, CODEX_MODES)
       const server = new FakeAppServer()
@@ -2795,8 +2801,25 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
       h.connection.register = (_id, target) => void codex.register(threadId, target)
       h.connection.setConfigOption = (_id, option, value) =>
         codex.setConfigOption(threadId, option, value)
-      h.connection.prompt = (_id, blocks) =>
-        codex.prompt(threadId, [{ type: 'text', text: textOf(blocks) }])
+      h.connection.prompt = (_id, blocks, sent?: (ref: string) => void, options?: PromptOptions) =>
+        codex.prompt(threadId, [{ type: 'text', text: textOf(blocks) }], sent, options)
+      const planning = choice === 'Plan mode'
+      const send = () =>
+        h.sessions.sendFromBot(
+          CHAT,
+          'Read this',
+          {
+            sessionId: 'bot-main',
+            title: 'Dev',
+            report: false,
+            bot: { id: 'bot-1', name: 'Dev', level: planning ? 'commands' : 'read' },
+          },
+          { now: true },
+        )
+      const choose = () =>
+        planning
+          ? h.sessions.setConfigOption(CHAT, 'collaboration_mode', 'plan')
+          : h.sessions.setConfigOption(CHAT, 'mode', full)
       const { skillLists } = codex as unknown as { skillLists: SkillLists }
       const starts = () => server.sent('turn/start')
       const read = { sandboxPolicy: { type: 'readOnly' }, approvalPolicy: 'on-request' }
@@ -2809,18 +2832,20 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
           const other = skillLists.startTurn('other', () => held.promise)
           const queued = vi.spyOn(skillLists, 'startTurn')
           try {
-            await fromBot(h, 'Read this')
+            await send()
             await vi.waitFor(() => expect(queued).toHaveBeenCalled())
             expect(starts()).toHaveLength(0)
-            await h.sessions.setConfigOption(CHAT, 'mode', full)
+            await choose()
           } finally {
             held.resolve()
             await other
           }
         } else {
-          await fromBot(h, 'Read this')
+          await send()
           await vi.waitFor(() => expect(starts()).toHaveLength(1))
-          expect(starts()[0]).toMatchObject(read)
+          expect(starts()[0]).toMatchObject(
+            planning ? { sandboxPolicy: { type: 'workspaceWrite' } } : read,
+          )
           start('turn-1')
           server.notify('turn/completed', {
             threadId,
@@ -2831,15 +2856,34 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
             }),
           })
           await limited.promise
-          await h.sessions.setConfigOption(CHAT, 'mode', full)
+          await choose()
           expect(starts()).toHaveLength(1)
         }
         const count = when === 'waiting for skills' ? 1 : 2
         await vi.waitFor(() => expect(starts()).toHaveLength(count))
-        expect(starts().at(-1)).toMatchObject(read)
+        expect(starts().at(-1)).toMatchObject({
+          ...read,
+          approvalsReviewer: 'user',
+          ...(planning && { collaborationMode: { mode: 'plan' } }),
+          ...(count === 2 && { input: [] }),
+        })
+        expect(
+          starts().filter(({ input }) => JSON.stringify(input).includes('Read this')),
+        ).toHaveLength(1)
+        expect(server.sent('turn/steer')).toEqual([])
+        if (planning) expect(h.inside.live.get(CHAT)!.routineScope).toBeNull()
         start('turn-' + count)
+        if (count === 2) {
+          server.notify('item/started', {
+            threadId,
+            turnId: 'turn-2',
+            item: { type: 'agentMessage', id: 'msg-1', text: '' },
+          })
+        }
         finish('turn-' + count)
         await h.idle()
+        expect(h.sessions.pendingInterSessionOf(CHAT)).toEqual([])
+        if (planning) await h.sessions.setConfigOption(CHAT, 'collaboration_mode', 'default')
         await h.type('Go on')
         await vi.waitFor(() => expect(starts()).toHaveLength(count + 1))
         expect(starts().at(-1)).toMatchObject({
@@ -3153,6 +3197,79 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
       { sessionId: id + '-main', title: id, report: false, bot: { id, name: id, level: 'full' } },
       { now },
     )
+
+  it('keeps queued Codex Bot messages read-only and in sender order after leaving Plan mode', async () => {
+    const server = new FakeAppServer()
+    const connection = await openCodex(server)
+    const h = await setup(
+      'agent-full-access',
+      { ...own, agentId: 'codex' },
+      CODEX_MODES,
+      undefined,
+      'full',
+      'full',
+      connection,
+    )
+    const starts = () => server.sent('turn/start')
+    const finish = (id: string) =>
+      server.notify('turn/completed', { threadId: ACP, turn: turn(id, 'completed') })
+    try {
+      await h.type('My work')
+      await vi.waitFor(() => expect(starts()).toHaveLength(1))
+      server.notify('turn/started', { threadId: ACP, turn: turn('turn-1') })
+      await h.sessions.setConfigOption(CHAT, 'collaboration_mode', 'plan')
+      await fullBot(h, 'dev', 'First', true)
+      await fullBot(h, 'dev', 'Second', true)
+      await fullBot(h, 'other', 'Independent', true)
+      expect(h.sessions.pendingInterSessionOf(CHAT).map(({ from }) => from?.sessionId)).toEqual([
+        'other-main',
+        'dev-main',
+        'dev-main',
+      ])
+      await h.sessions.setConfigOption(CHAT, 'collaboration_mode', 'default')
+      finish('turn-1')
+      for (const [i, text] of ['Independent', 'First', 'Second'].entries()) {
+        await vi.waitFor(() => expect(starts()).toHaveLength(i + 2))
+        expect(starts()[i + 1]).toMatchObject({
+          sandboxPolicy: { type: 'readOnly', networkAccess: false },
+          approvalsReviewer: 'user',
+          collaborationMode: { mode: 'default' },
+        })
+        expect(JSON.stringify(starts()[i + 1]!.input)).toContain(text)
+        finish('turn-' + (i + 2))
+      }
+      await h.idle()
+      expect(h.sessions.pendingInterSessionOf(CHAT)).toEqual([])
+      expect(starts()).toHaveLength(4)
+      expect(server.sent('turn/steer')).toEqual([])
+      expect(server.sent('turn/interrupt')).toEqual([])
+    } finally {
+      server.close()
+    }
+  })
+
+  it('retains the Codex Plan limit when a Bot mode retry outlasts planning', async () => {
+    const full = 'agent-full-access'
+    const h = await setup(full, { ...own, agentId: 'codex' }, CODEX_MODES)
+    h.agent.more = [select('collaboration_mode', 'other', ['default', 'plan'])]
+    h.inside.timings.botModeRetryMs = 30_000
+    await h.type('My work')
+    await h.reached('My work')
+    await fullBot(h, 'dev', 'Review')
+    await h.sessions.setConfigOption(CHAT, 'collaboration_mode', 'plan')
+    h.agent.refuses = ['read-only']
+    h.finish()
+    await vi.waitFor(() => expect(h.inside.live.get(CHAT)?.botModeRetry).toBeDefined())
+    await h.sessions.setConfigOption(CHAT, 'collaboration_mode', 'default')
+    h.agent.refuses = []
+    await h.sessions.setConfigOption(CHAT, 'mode', full)
+    await h.reached('Review')
+    expect(h.modeFor('Review')).toBe('read-only')
+    expect(h.sessions.pendingInterSessionOf(CHAT)).toEqual([])
+    h.finish()
+    await h.idle()
+    await goesOnIn(h, full)
+  })
 
   it('delivers independent messages during a mode retry and keeps the sender in order', async () => {
     const h = await setup(FULL, own, EVERY_MODE)

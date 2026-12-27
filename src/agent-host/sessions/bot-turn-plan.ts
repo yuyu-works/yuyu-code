@@ -5,19 +5,58 @@ import { readHoldOf } from '@shared/bot-read-agents'
 import { BOT_GATED_HARNESSES, type BotGrantLevel } from '@shared/bots'
 import { harnessOf } from '@shared/agents'
 import { template } from '@shared/message-templates'
-import type { ModeRank } from '@shared/permission-modes'
+import { effectiveModeOf, type ModeRank } from '@shared/permission-modes'
 import { askingModeForScope, type PermissionScope } from '@shared/routines'
 import type { AgentId, ConfigOption, FromSession, QueuedPrompt } from '@shared/thread'
+import type { PromptOptions } from '../connection'
 import { t } from '../i18n'
+import { starterRank } from '../started-mode'
 import { canSend } from './agent-tasks'
 import { nextModeOf, ownModeOf } from './bot-levels'
-import type { Live } from './live'
+import type { Live, Turn } from './live'
 import { aboveCodexPlan } from './outside-turns'
 import { interSessionBatch } from './prompt-queue'
 
 /** As the session is, or in `mode` with Kettu answering inside `scope`. */
 export type BotTurnPlan =
   { optionId: string; mode: string; scope: PermissionScope | null } | { mode: null }
+
+function limitSender(item: QueuedPrompt, level: BotGrantLevel): void {
+  const { from } = item
+  if (from?.bot && level !== from.bot.level) item.from = { ...from, bot: { ...from.bot, level } }
+}
+
+/** Keep the limit on the queued copy, including when a failed dispatch puts it back. */
+export function keepBotCeiling(live: Live, item: QueuedPrompt): void {
+  const { from } = item
+  const { agentId } = live.record
+  if (!from?.bot || harnessOf(agentId) !== 'codex') return
+  const planning = effectiveModeOf(agentId, live.thread.session.config)?.planning === true
+  const rank = starterRank('codex', ownModeOf(live) ?? undefined, planning)
+  limitSender(item, botTurnLevel(from.bot.level, rank).level)
+}
+
+/** A full-access Bot also needs a limit if the owner starts planning after dispatch. */
+export function botPromptOptions(live: Live, turn: Turn): Pick<PromptOptions, 'botTurn'> {
+  const item = turn.openedWith
+  if (
+    turn.interSession !== 'directive' ||
+    !item?.from?.bot ||
+    harnessOf(live.record.agentId) !== 'codex'
+  ) {
+    return {}
+  }
+  return {
+    botTurn: {
+      mode: item.from.bot.level === 'read' ? 'read-only' : (live.botTurnMode?.mode ?? null),
+      onReadOnly() {
+        if (live.turn !== turn || turn.ended) return
+        if (live.botTurn && live.routineScope?.level !== 'read') live.routineScope = null
+        limitSender(item, 'read')
+      },
+    },
+  }
+}
 
 /** The plan for a turn at `level`; null when the agent has no mode narrow enough. */
 export function planBotTurn(
@@ -146,9 +185,11 @@ export function batchDuringBotRetry(
 /** Even an urgent message must wait behind its sender's earlier work. */
 export function mayGoFirst(live: Live, item: QueuedPrompt, canRun: () => boolean): boolean {
   if (!item.now) return false
-  if (!live.preparingBotMode && !hasPendingRetry(live)) return true
+  const waiting = live.preparingBotMode || hasPendingRetry(live)
+  if (!waiting && !item.from?.bot) return true
   const sender = senderKey(item)
-  return !live.pendingInterSession.some((pending) => senderKey(pending) === sender) && canRun()
+  if (live.pendingInterSession.some((pending) => senderKey(pending) === sender)) return false
+  return !waiting || canRun()
 }
 
 /** Keep the message queued and tell the owner once if the agent keeps declining its mode. */
@@ -219,6 +260,7 @@ export async function prepareBotTurn(
   plan: Extract<BotTurnPlan, { mode: string }>,
   host: BotTurnHost,
 ): Promise<void> {
+  keepBotCeiling(live, item)
   const userValue = ownModeOf(live)
   live.deliveringInterSession = true
   let ok = userValue !== null
