@@ -12,15 +12,16 @@ export class LimitActivityScope {
     return this.owner
   }
 
-  changeAccount(account: string | null): void {
+  changeAccount(account: string | null, changedAt = Date.now()): void {
     if (account === this.owner) return
     this.owner = account
-    // An archive can reveal an earlier pause, even after an empty snapshot.
-    this.previous = this.latest
+    // Remote access can be off for the entire pause, so the last report may predate it.
+    this.previous = Math.max(this.previous, this.latest, changedAt)
   }
 
   apply(activity: HostActivitySnapshot, account: string | null): HostActivitySnapshot {
-    this.changeAccount(account)
+    // A new notifier can receive its first snapshot well after a valid pause.
+    this.changeAccount(account, this.latest)
     const { limit } = activity
     if (!limit) return activity
     const { pausedAt, pauseTimes } = limit
