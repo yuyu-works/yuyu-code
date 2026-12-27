@@ -49,15 +49,43 @@ struct TeamLeavingTests {
       world.change { state in
         state.asked = []
         state.instead["/projects"] = .json(200, ["projects": .array(ids.map { ["id": .string($0)] })])
-        state.instead["/members"] = state.instead["\(project)/members"]
+        let grants = state.instead["\(project)/members"]
+        for id in ids { state.instead["\(id)/members"] = grants }
       }
       return ids
+    }
+
+    @MainActor func following(time: SessionTime? = nil) -> TeamFollowing {
+      TeamFollowing { account in
+        TeamSync(
+          account, vault: phone.vault, files: phone.files, marks: phone.backup.marks, time: time ?? world.time)
+      }
+    }
+
+    @MainActor func follow(
+      _ following: TeamFollowing, _ login: YuyuAccount, api: TeamServer? = nil, clear: Bool = false
+    ) async throws -> TeamSync {
+      let change = following.follow(
+        await login.status, owner: login.pairingAccount, server: "s1",
+        lastAccount: { TeamSync.lastAccount(on: "s1", files: phone.files) }
+      ) { id in
+        guard let person = world.now.people[id] else { return nil }
+        return TeamAccount(server: "s1", id: id, api: api ?? world.server(as: person), isOn: true) {
+          world.identify()
+        }
+      }
+      guard case .replace(let next, let cleared) = change else {
+        Issue.record("The sign-in changed but the old sync was reused")
+        throw TeamLeaveError.changed
+      }
+      #expect(clear == cleared)
+      return try #require(next)
     }
 
     var posts: [String] { world.now.asked.filter { $0.hasSuffix("/leave") } }
   }
 
-  @Test(arguments: [2, 38, 39, 48, 49, 65, 99], [0, 60])
+  @Test(arguments: [2, 38, 39, 48, 49, 65, 99, 118], [0, 60])
   func previewAndConfirmationShareTheMinute(count: Int, delay: Int) async throws {
     let s = try Setting()
     try await s.open().end()
@@ -93,6 +121,168 @@ struct TeamLeavingTests {
     if count == 2 || (delay == 60 && count <= 48) {
       #expect(s.world.now.elapsed == start + TimeInterval(delay))
     }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: [38, 65, 99])
+  func theLastProjectChangesWhileTheConfirmationWaits(_ count: Int) async throws {
+    let s = try Setting()
+    try await s.open().end()
+    let keys = try s.phone.keys
+    let ids = s.listProjects(count)
+    let last = try #require(ids.last)
+    var time = s.world.time
+    time.sleep = { [sleep = time.sleep] until in
+      try await sleep(until)
+      // At 38 projects the old pass had already read the last project before stopping at request 99.
+      // Larger teams also wait earlier, before the forward pass completes.
+      s.world.change { state in
+        if state.asked.count >= 2 * (count + 2) {
+          state.instead["\(last)/members"] = .json(
+            200, ["members": [["accountId": .string(s.me.id), "role": "lead"]]])
+        }
+      }
+    }
+    let sync = s.phone.start(time: time)
+    await sync.load()
+    let review = try await sync.reviewLeave(s.world.id)
+    #expect(review.emptyProjects.isEmpty)
+    await #expect(throws: TeamLeaveError.changed) { try await sync.leave(review) }
+    #expect(s.posts.isEmpty)
+    #expect(try s.phone.keys == keys)
+    let next = try await sync.reviewLeave(s.world.id)
+    #expect(next.emptyProjects == [last])
+    #expect(try await sync.leave(next) == .cleared)
+    #expect(s.posts.count == 1)
+  }
+
+  @Test func aPassThatCannotFitDoesNotLoopOrSubmit() async throws {
+    let s = try Setting()
+    let sync = try await s.open()
+    let keys = try s.phone.keys
+    _ = s.listProjects(119)
+    await #expect(throws: TeamLeaveError.unavailable) { try await sync.reviewLeave(s.world.id) }
+    #expect(s.world.now.asked.count == 2 && s.posts.isEmpty)
+    #expect(try s.phone.keys == keys)
+  }
+
+  @Test(arguments: [false, true])
+  func aFinalAccessDelayCannotSendOrHideTheTeam(_ expires: Bool) async throws {
+    let s = try Setting()
+    try await s.open().end()
+    let keys = try s.phone.keys
+    _ = s.listProjects(2)
+    let api = TeamServer(base: TeamWorld.url, fetch: { try await s.world.fetch($0) }) { _ in
+      if s.world.now.asked.count == 11 {
+        if !expires { return .unavailable }
+        s.world.pass(60)
+      }
+      return .token(s.me.id)
+    }
+    let sync = s.phone.start(api)
+    await sync.load()
+    let review = try await sync.reviewLeave(s.world.id)
+    await #expect(throws: expires ? TeamLeaveError.changed : .unavailable) { try await sync.leave(review) }
+    #expect(s.posts.isEmpty && s.world.now.asked.count == 11)
+    #expect(try s.phone.keys == keys)
+    #expect(await s.phone.start().team?.id == s.world.id)
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: [38, 39, 48, 49])
+  func refreshAndRepeatedPreviewsShareActualSends(_ count: Int) async throws {
+    let s = try Setting()
+    let times = Mutex<[TimeInterval]>([])
+    let api = TeamServer(base: TeamWorld.url) { request in
+      let limited = times.withLock { times in
+        let now = s.world.now.elapsed
+        times.append(now)
+        return times.count > 120 && now - times[times.count - 121] < 60
+      }
+      if limited { s.world.change { $0.front = .refusal(429, "rate_limited") } }
+      return try await s.world.fetch(request)
+    } access: { _ in
+      .token(s.me.id)
+    }
+    let sync = s.phone.start(api)
+    _ = try await s.phone.look(sync)
+    let team = s.world.id
+    _ = s.listProjects(count)
+    let first = try await sync.reviewLeave(team)
+    // A regular full refresh between two previews uses the same account, including its parallel reads.
+    s.world.change { $0.instead["/projects"] = nil }
+    #expect(await sync.refresh(open: team) == .read)
+    #expect(s.world.now.asked.contains("GET /\(team)/devices"))
+    _ = s.listProjects(count)
+    let second = try await sync.reviewLeave(team)
+    await #expect(throws: TeamLeaveError.changed) { try await sync.leave(first) }
+    #expect(try await sync.leave(second) == .cleared)
+    #expect(s.posts.count == 1)
+    let sent = times.withLock { $0 }
+    #expect(sent.count > 120 && sent.last != sent.first)
+    #expect(sent.suffix(count + 2).allSatisfy { $0 == sent.last })
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func refreshCannotSpendTheLastSlotDuringConfirmation(_ cancel: Bool) async throws {
+    let s = try Setting()
+    try await s.open().end()
+    let keys = try s.phone.keys
+    let checking = AsyncStream.makeStream(of: Void.self)
+    let resume = AsyncStream.makeStream(of: Void.self)
+    let refreshed = AsyncStream.makeStream(of: Void.self)
+    let quota = AsyncStream.makeStream(of: Void.self)
+    defer {
+      resume.continuation.finish()
+      quota.continuation.finish()
+    }
+    var time = s.world.time
+    time.sleep = { _ in
+      refreshed.continuation.finish()
+      for await _ in quota.stream { break }
+      try Task.checkCancellation()
+    }
+    let api = TeamServer(base: TeamWorld.url) { request in
+      let answer = try await s.world.fetch(request)
+      if s.world.now.asked.count == 149 {
+        checking.continuation.finish()
+        for await _ in resume.stream { break }
+      } else if request.url?.lastPathComponent == "teams", s.world.now.asked.count > 149 {
+        refreshed.continuation.finish()
+      }
+      return answer
+    } access: { _ in
+      .token(s.me.id)
+    }
+    let sync = s.phone.start(api, time: time)
+    await sync.load()
+    _ = s.listProjects(48)
+    let review = try await sync.reviewLeave(s.world.id)
+    s.world.pass(60)
+    // The preview spent 50 in the previous minute. The two passes now take 99 and reserve one POST.
+    let leave = Task {
+      defer { checking.continuation.finish() }
+      return try await sync.leave(review)
+    }
+    for await _ in checking.stream { break }
+    try #require(s.world.now.asked.count == 149)
+    let refresh = Task {
+      defer { refreshed.continuation.finish() }
+      await sync.refresh(open: s.world.id)
+    }
+    for await _ in refreshed.stream { break }
+    #expect(s.world.now.asked.count == 149)
+    if cancel { leave.cancel() }
+    resume.continuation.finish()
+    if cancel {
+      await #expect(throws: TeamLeaveError.changed) { try await leave.value }
+      #expect(s.posts.isEmpty)
+      #expect(try s.phone.keys == keys)
+      #expect(await s.phone.start().team?.id == s.world.id)
+    } else {
+      #expect(try await leave.value == .cleared)
+      #expect(s.posts.count == 1)
+    }
+    await sync.end()
+    await refresh.value
   }
 
   @Test func aRefusedLeaveIsNeverSentTwice() async throws {
@@ -482,7 +672,81 @@ struct TeamLeavingTests {
     #expect(s.phone.box.items.isEmpty)
   }
 
-  @Test func aReceiptArrivingDuringSignOutStillClearsOnlyTheOriginalMembership() async throws {
+  @MainActor @Test(arguments: [false, true])
+  func followKeepsOnlyTheCacheAcrossSignOut(_ switchAccount: Bool) async throws {
+    let s = try Setting()
+    let setup = AccountSetup()
+    setup.service.state.withLock { $0.id = s.me.id }
+    let login = await setup.signedIn()
+    let following = s.following()
+    let old = try await s.follow(following, login)
+    _ = try await s.phone.look(old)
+    let keys = try s.phone.keys
+    let review = try await old.reviewLeave(s.world.id)
+    await login.signOut()
+    let offline = try await s.follow(following, login)
+    // The app drains the previous sync asynchronously. No operation may need that drain to invalidate it.
+    await #expect(throws: TeamLeaveError.changed) { try await old.leave(review) }
+    await old.end()
+    #expect(await offline.team?.id == s.world.id)
+    await #expect(throws: TeamLeaveError.changed) { try await offline.reviewLeave(s.world.id) }
+    let id = switchAccount ? s.world.owner.id : s.me.id
+    setup.service.state.withLock { $0.id = id }
+    _ = await login.signIn { [service = setup.service] url in service.approve(url) }
+    let next = try await s.follow(following, login, clear: switchAccount)
+    await offline.end()
+    #expect(following.isSignedIn(as: login.pairingAccount, id: id))
+    #expect((next.requests.window === old.requests.window) == !switchAccount)
+    let current = await next.team
+    #expect((current == nil) == switchAccount)
+    await #expect(throws: TeamLeaveError.changed) { try await next.leave(review) }
+    #expect(try s.phone.keys == keys)
+    #expect(s.posts.isEmpty)
+  }
+
+  @MainActor @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func followCancelsAPreviewOrConfirmationWaitingForQuota(_ confirming: Bool) async throws {
+    let s = try Setting()
+    try await s.open().end()
+    let keys = try s.phone.keys
+    let setup = AccountSetup()
+    setup.service.state.withLock { $0.id = s.me.id }
+    let login = await setup.signedIn()
+    let waiting = AsyncStream.makeStream(of: Void.self)
+    let resume = AsyncStream.makeStream(of: Void.self)
+    defer { resume.continuation.finish() }
+    var time = s.world.time
+    time.sleep = { _ in
+      waiting.continuation.finish()
+      for await _ in resume.stream { break }
+      try Task.checkCancellation()
+    }
+    let following = s.following(time: time)
+    let sync = try await s.follow(following, login)
+    await sync.load()
+    _ = s.listProjects(49)
+    let review = try await sync.reviewLeave(s.world.id)
+    let work = Task {
+      defer { waiting.continuation.finish() }
+      if confirming {
+        _ = try await sync.leave(review)
+      } else {
+        _ = try await sync.reviewLeave(s.world.id)
+      }
+    }
+    for await _ in waiting.stream { break }
+    #expect(s.world.now.asked.count == 99)
+    await login.signOut()
+    let offline = try await s.follow(following, login)
+    await #expect(throws: TeamLeaveError.self) { try await work.value }
+    #expect(s.world.now.asked.count == 99 && s.posts.isEmpty)
+    #expect(try s.phone.keys == keys)
+    await sync.end()
+    #expect(await offline.team?.id == s.world.id)
+  }
+
+  @MainActor @Test(.timeLimit(.minutes(1)))
+  func followDiscardsALateReceiptEvenAfterTheSameAccountReturns() async throws {
     let s = try Setting()
     let sent = AsyncStream.makeStream(of: Void.self)
     let resume = AsyncStream.makeStream(of: Void.self)
@@ -496,21 +760,31 @@ struct TeamLeavingTests {
     } access: { _ in
       .token(s.me.id)
     }
-    let sync = s.phone.start(api)
+    let setup = AccountSetup()
+    setup.service.state.withLock { $0.id = s.me.id }
+    let login = await setup.signedIn()
+    let following = s.following()
+    let sync = try await s.follow(following, login, api: api)
     _ = try await s.phone.look(sync)
+    let keys = try s.phone.keys
     let review = try await sync.reviewLeave(s.world.id)
     let leaving = Task {
       defer { sent.continuation.finish() }
       return try await sync.leave(review)
     }
     for await _ in sent.stream { break }
-    let ending = Task { await sync.end() }
-    while await !sync.isOver { await Task.yield() }
+    defer { resume.continuation.finish() }
+    await login.signOut()
+    _ = try await s.follow(following, login)
+    _ = await login.signIn { [service = setup.service] url in service.approve(url) }
+    let next = try await s.follow(following, login)
     resume.continuation.finish()
-    await ending.value
-    #expect(try await leaving.value == .cleared)
-    #expect(await s.phone.start().load().isEmpty)
-    #expect(s.phone.box.items.isEmpty)
+    await #expect(throws: TeamLeaveError.unconfirmed) { try await leaving.value }
+    await sync.end()
+    #expect(try s.phone.keys == keys)
+    // Only the new sign-in's membership check can lift the hold. It never replays the leave.
+    #expect(await next.load().isEmpty)
+    #expect(try await s.phone.look(next).id == s.world.id)
     #expect(s.posts.count == 1)
   }
 }

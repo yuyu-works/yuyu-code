@@ -8,7 +8,9 @@ public struct TeamAccount: Sendable {
   let server: String
   let id: String
   let bytes: Data
-  let api: TeamServer
+  var api: TeamServer
+  var window = TeamRequestWindow()
+  var owner: PairingAccount?
   /// Reads who the server says it is. Nil when it does not answer, or answers as another one.
   let identify: @Sendable () async -> InstanceDiscovery?
 
@@ -204,9 +206,7 @@ public actor TeamSync {
   private var running: Task<Listing, Never>?
   private var next: Task<Listing, Never>?
   private var turns: [String: [CheckedContinuation<Void, Never>]] = [:]
-  /// All leave reviews and confirmations on this sign-in share one request window.
-  var leaveRequests: [ContinuousClock.Instant] = []
-  var leaveWaits: [String: Task<Void, any Error>] = [:]
+  nonisolated let requests: TeamRequestBudget
   /// Making new keys, by team.
   var renewing: [String: Task<Void, Never>] = [:]
   private var shown: [TeamDetail] = []
@@ -216,6 +216,10 @@ public actor TeamSync {
   }
 
   init(_ account: TeamAccount, vault: TeamVault, files: TeamFiles, marks: TeamMarks, time: SessionTime) {
+    var account = account
+    let requests = TeamRequestBudget(window: account.window, time: time, owner: account.owner)
+    self.requests = requests
+    account.api.budget = requests
     self.account = account
     self.vault = vault
     self.files = files
@@ -325,7 +329,7 @@ public actor TeamSync {
   /// Stops for good, as when somebody else signs in. Nothing is saved after this returned.
   public func end() async {
     isOver = true
-    for wait in leaveWaits.values { wait.cancel() }
+    requests.stop()
     publisher.finish()
     stopWaiting()
     _ = await next?.value
@@ -832,12 +836,11 @@ public actor TeamSync {
     try files.forget(held.place)
     marks.remove(held.place)
     teams[id] = nil
-    try keep(order: (order ?? []).filter { $0 != id }, finishingLeave: held.saved[nil].departure == .confirmed)
+    try keep(order: (order ?? []).filter { $0 != id })
   }
 
-  private func keep(order: [String], finishingLeave: Bool = false) throws {
-    // end() waits for in-flight turns. Finish removing the old account's entry before its successor starts.
-    guard !isOver || finishingLeave else { return }
+  private func keep(order: [String]) throws {
+    guard !isOver else { return }
     self.order = order
     var index = indexed ?? TeamFiles.Index(account: account.id)
     index.account = account.id

@@ -56,38 +56,26 @@ public struct TeamServer: Sendable {
   let base: URL
   private let fetch: AccountService.Fetch
   private let access: @Sendable (_ refused: String?) async -> Access
-  private let patience: Patience?
+  private var patience: Patience?
+  var budget: TeamRequestBudget?
+  var finalPass: TeamRequestBudget.Batch?
 
   /// - Parameter access: gives an access token, another one than `refused`, which the server did not take.
   public init(
     base: URL, fetch: @escaping AccountService.Fetch, access: @escaping @Sendable (_ refused: String?) async -> Access
   ) {
-    self.init(base: base, fetch: fetch, access: access, patience: nil)
-  }
-
-  private init(
-    base: URL, fetch: @escaping AccountService.Fetch,
-    access: @escaping @Sendable (_ refused: String?) async -> Access, patience: Patience?
-  ) {
     self.base = base
     self.fetch = fetch
     self.access = access
-    self.patience = patience
   }
 
   /// The same server, given up on after two requests in a row without an answer, or as soon as it asks for some
   /// peace. It also stops short of the number of requests that the server takes in a minute, so the first sync of a
   /// big team goes on in the next one.
   func forOneSync() -> TeamServer {
-    TeamServer(base: base, fetch: fetch, access: access, patience: Patience())
-  }
-
-  /// A leave must finish both passes. Wait for room before obtaining access, including on a renewed sign-in.
-  func forLeaveChecks(_ ready: @escaping @Sendable () async -> Bool) -> TeamServer {
-    TeamServer(base: base, fetch: fetch) { refused in
-      guard await ready() else { return .unavailable }
-      return await access(refused)
-    }
+    var copy = self
+    copy.patience = Patience()
+    return copy
   }
 
   /// Whether the server was given up on. One that was only asked enough for now is still there.
@@ -132,6 +120,17 @@ public struct TeamServer: Sendable {
     var refused: String?
     while true {
       if patience?.allowsOneMore() == false { throw .unreached }
+      let batch: TeamRequestBudget.Batch?
+      if let budget, finalPass == nil {
+        guard budget.isCurrent else { throw .signInNeeded }
+        guard let one = await budget.reserve(1, forSync: patience != nil) else { throw .unreached }
+        batch = one
+      } else {
+        batch = finalPass
+      }
+      defer {
+        if finalPass == nil, let batch { budget?.window.release(batch.id) }
+      }
       let token: String
       switch await access(refused) {
       case .token(let given): token = given
@@ -154,6 +153,8 @@ public struct TeamServer: Sendable {
       let data: Data
       let response: HTTPURLResponse
       do {
+        // A denied access request spends no quota. Charge each actual attempt, including a renewed GET.
+        if let budget, let batch, !budget.send(batch) { throw TeamServerError.unreached }
         (data, response) = try await fetch(request)
         patience?.answered(response.statusCode)
       } catch {
@@ -167,7 +168,7 @@ public struct TeamServer: Sendable {
       }
       guard let refusal = Self.refusal(data, response) else { throw .unreached }
       if refusal.status == 401 {
-        guard retryUnauthorized, refused == nil else { throw .signInNeeded }
+        guard retryUnauthorized, finalPass == nil, refused == nil else { throw .signInNeeded }
         refused = token
         continue
       }
