@@ -1,5 +1,6 @@
 import { EditorState } from '@codemirror/state'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AccountStatus } from '@shared/account'
 import type {
   AgentStatus,
   ArchivedSessionItem,
@@ -17230,6 +17231,66 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         })
       const listOf = (bot: BotView): BotList => ({ bots: [bot], requests: [], channels: [] })
       type BotsState = ReturnType<(typeof import('./bots'))['useBotsStore']['getState']>
+
+      it.each(['archive detail', 'later batch item'])(
+        'keeps the second account stash in place after a switch during restore (%s)',
+        async (source) => {
+          const { unarchiveSession } = await import('../app/actions')
+          const { useAccountStore } = await import('./account')
+          const { useSessionsStore } = await import('./sessions')
+          const { useBotsStore } = await import('./bots')
+          const stash = await import('./prompt-stash')
+          const switchTo = (id: string) =>
+            useAccountStore.setState({
+              status: { state: 'signed-in', account: { id } } as AccountStatus,
+            })
+          const summary = {
+            id: SIDE.sessionId!,
+            origin: 'bot_main',
+            bot: { botId: BOT_ID, role: 'main' },
+            archivedAt: 2_000,
+          } as SessionSummary
+          const bots = useBotsStore.getState()
+          const before = makeBot({ id: BOT_ID, chats: [{ ...SIDE, archived: true }] })
+          bots.receiveBotList(listOf(before))
+          const scopeKey = stash.botEmptyPromptStashScopeKey(BOT_ID)
+          switchTo('second')
+          stash.stashPrompt({
+            scopeKey,
+            text: 'Keep here',
+            attachments: [],
+            mentions: [],
+            quotes: [],
+            artifacts: [],
+            browserAnnotations: [],
+          })
+          switchTo('first')
+          const owner = stash.botStashAccountId()
+          const pending = deferred<void>()
+          hostMock.mockReturnValueOnce(pending.promise)
+          const detail = source === 'archive detail'
+          if (detail) useSessionsStore.setState({ byId: { [summary.id]: summary } })
+          const restoring = unarchiveSession(detail ? summary.id : 'other')
+          switchTo('second')
+          pending.resolve()
+          await restoring
+          if (detail) {
+            const after = botAt(3_000, [SIDE], {
+              mainSessionId: summary.id,
+              defaultChatId: SIDE.id,
+            })
+            bots.receiveBot(after, null, { pushed: true })
+          } else {
+            await expect(unarchiveSession(summary, owner)).rejects.toThrow()
+          }
+          expect(hostMock).toHaveBeenCalledTimes(1)
+          stash.reloadStashedPrompts()
+          const [entry] = stash.stashedPromptsForScope(scopeKey)
+          expect(entry).toMatchObject({ botAccountId: 'second', scopeKey, text: 'Keep here' })
+          expect(entry?.botRestore).toBeUndefined()
+          expect(stash.stashedPromptsForScope(summary.id)).toEqual([])
+        },
+      )
 
       const openBotPage = async (chats: BotChat[] = [MAIN, SIDE]) => {
         const { followBotHosts, useBotsStore } = await import('./bots')
