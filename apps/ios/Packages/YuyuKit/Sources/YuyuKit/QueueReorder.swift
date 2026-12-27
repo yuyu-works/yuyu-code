@@ -481,6 +481,12 @@ public struct QueueDragSession: Equatable, Sendable {
     return updated(translationY: translationY, in: itemIds, rowStep: rowStep, lockedItemIds: lockedItemIds)?.session
   }
 
+  /// The lift can be the first sample past a row boundary. Keep the same snapshot so
+  /// commitPlan still rejects a queue or lock change that the preview never saw.
+  public func ending(translationY: Double) -> QueueDragSession? {
+    updated(translationY: translationY, in: previewIds, lockedItemIds: previewLocks)?.session
+  }
+
   /// Re-validates the drop against the live `itemIds`, `features`, and `lockedItemIds` right
   /// before committing. Only a preview already reconciled with this order and these locks
   /// may move the item. A drop must never silently choose a different neighbor.
@@ -504,11 +510,11 @@ public struct QueueDragSession: Equatable, Sendable {
   }
 }
 
-/// A row chooses one operation at recognition time. Only the recognizer that took the
+/// A row chooses one operation at the first directional sample. Only the recognizer that took the
 /// touch can update it or consume its release, even if the same row is lifted again.
 public struct QueueRowGesture: Equatable, Sendable {
   public enum Start: Sendable { case hold, handle, pan }
-  public enum Owner: Sendable { case reorder, stack, swipe }
+  public enum Owner: Equatable, Sendable { case reorder, pending(canRemove: Bool), stack, swipe }
   public enum Finish: Sendable { case drop, stack, remove }
 
   public private(set) var itemId: String?
@@ -526,13 +532,8 @@ public struct QueueRowGesture: Equatable, Sendable {
       guard canReorder else { return nil }
       owner = .reorder
     case .pan:
-      if abs(dy) > abs(dx) * 1.25 {
-        owner = .stack
-      } else if canRemove && -dx > abs(dy) * 1.3 {
-        owner = .swipe
-      } else {
-        return nil
-      }
+      owner = Self.panOwner(dx: dx, dy: dy, canRemove: canRemove)
+      guard owner != nil else { return nil }
     }
     self.itemId = itemId
     generation &+= 1
@@ -541,14 +542,29 @@ public struct QueueRowGesture: Equatable, Sendable {
 
   public func owns(_ token: UInt64) -> Bool { owner != nil && generation == token }
 
-  public mutating func finish(token: UInt64, dx: Double, dy: Double) -> Finish? {
+  private static func panOwner(dx: Double, dy: Double, canRemove: Bool) -> Owner? {
+    if abs(dy) > abs(dx) * 1.25 { return .stack }
+    if abs(dx) > abs(dy) * 1.3 { return canRemove && dx < 0 ? .swipe : nil }
+    return .pending(canRemove: canRemove)
+  }
+
+  public mutating func update(token: UInt64, dx: Double, dy: Double) -> Owner? {
     guard owns(token) else { return nil }
+    if case .pending(let canRemove) = owner {
+      owner = Self.panOwner(dx: dx, dy: dy, canRemove: canRemove)
+      if owner == nil { cancel() }
+    }
+    return owner
+  }
+
+  public mutating func finish(token: UInt64, dx: Double, dy: Double) -> Finish? {
+    guard let owner = update(token: token, dx: dx, dy: dy) else { return nil }
     defer { cancel() }
     switch owner {
     case .reorder: return .drop
     case .stack: return abs(dy) > abs(dx) * 1.25 ? .stack : nil
     case .swipe: return dx < -90 && -dx > abs(dy) * 1.3 ? .remove : nil
-    case nil: return nil
+    case .pending: return nil
     }
   }
 

@@ -459,8 +459,7 @@ struct ComposerQueue: View {
         start, itemId: itemId, dx: delta.x, dy: delta.y, canReorder: canReorder, canRemove: canRemove
       )
     else { return nil }
-    switch rowGesture.owner {
-    case .reorder:
+    if rowGesture.owner == .reorder {
       guard effectiveOpen, isLiveConnected,
         let drag = QueueDragSession.begin(
           itemId: itemId, in: queue.map(\.id), features: model.host.features, lockedItemIds: lockedIds)
@@ -470,17 +469,13 @@ struct ComposerQueue: View {
       }
       dragSession = drag
       UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-    case .stack:
-      if effectiveOpen && maxOffset > 0 { dragStartOffset = scrollOffset }
-    case .swipe, nil: break
     }
     updateRowGesture(token, delta)
     return token
   }
 
   private func updateRowGesture(_ token: UInt64, _ delta: CGPoint) {
-    guard rowGesture.owns(token) else { return }
-    switch rowGesture.owner {
+    switch rowGesture.update(token: token, dx: delta.x, dy: delta.y) {
     case .reorder:
       guard effectiveOpen, isLiveConnected, let active = dragSession,
         let result = active.updated(translationY: delta.y, in: queue.map(\.id), lockedItemIds: lockedIds)
@@ -491,13 +486,19 @@ struct ComposerQueue: View {
       dragSession = result.session
       if result.targetChanged { UISelectionFeedbackGenerator().selectionChanged() }
     case .stack:
-      guard let start = dragStartOffset else { return }
-      let raw = start + delta.y / ComposerQueueStackLayout.dragTravelPerRow
-      scrollOffset = ComposerQueueStackLayout.rubberBandOffset(raw: raw, maxOffset: maxOffset)
+      scrollStack(translationY: delta.y)
     case .swipe:
       swipeOffset = min(0, delta.x)
-    case nil: break
+    case .pending, nil: break
     }
+  }
+
+  private func scrollStack(translationY: CGFloat) {
+    guard effectiveOpen, maxOffset > 0 else { return }
+    let start = dragStartOffset ?? scrollOffset
+    if dragStartOffset == nil { dragStartOffset = start }
+    let raw = start + translationY / ComposerQueueStackLayout.dragTravelPerRow
+    scrollOffset = ComposerQueueStackLayout.rubberBandOffset(raw: raw, maxOffset: maxOffset)
   }
 
   private func endRowGesture(_ token: UInt64, _ delta: CGPoint, _ velocityY: CGFloat, _ cancelled: Bool) {
@@ -509,7 +510,7 @@ struct ComposerQueue: View {
     let finish = rowGesture.finish(token: token, dx: delta.x, dy: delta.y)
     switch finish {
     case .drop:
-      handleReorderDragEnded()
+      handleReorderDragEnded(translationY: delta.y)
     case .remove:
       withAnimation(settleAnimation) { swipeOffset = 0 }
       guard !lockedIds.contains(itemId), queue.contains(where: { $0.id == itemId && !$0.isOptimisticPending }) else {
@@ -522,6 +523,7 @@ struct ComposerQueue: View {
       } else if effectiveOpen && maxOffset == 0 && delta.y > 24 {
         collapseStack()
       } else {
+        scrollStack(translationY: delta.y)
         settleScroll(velocityY: velocityY)
       }
     case nil:
@@ -624,8 +626,8 @@ struct ComposerQueue: View {
     }
   }
 
-  private func handleReorderDragEnded() {
-    let active = dragSession
+  private func handleReorderDragEnded(translationY: CGFloat) {
+    let active = dragSession?.ending(translationY: translationY)
     withAnimation(reorderAnimation) { dragSession = nil }
     guard let active, effectiveOpen, isLiveConnected else { return }
     if let committed = model.moveQueued(
@@ -696,9 +698,18 @@ private struct QueueRowRecognizer: UIGestureRecognizerRepresentable {
   let handlers: QueueRowHandlers
   var enabled = true
 
-  final class Coordinator {
+  final class Coordinator: NSObject, UIGestureRecognizerDelegate {
     var token: UInt64?
     var origin = CGPoint.zero
+    weak var touch: UITouch?
+
+    // A fast pan can begin and end with zero UIKit translation and no changed event.
+    func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+      guard recognizer.numberOfTouches == 0 else { return false }
+      self.touch = touch
+      origin = touch.location(in: nil)
+      return true
+    }
   }
 
   func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
@@ -713,6 +724,7 @@ private struct QueueRowRecognizer: UIGestureRecognizerRepresentable {
     }
     let pan = UIPanGestureRecognizer()
     pan.maximumNumberOfTouches = 1
+    pan.delegate = context.coordinator
     return pan
   }
 
@@ -723,12 +735,10 @@ private struct QueueRowRecognizer: UIGestureRecognizerRepresentable {
   func handleUIGestureRecognizerAction(_ recognizer: UIGestureRecognizer, context: Context) {
     let coordinator = context.coordinator
     // The card moves with the finger. Use window coordinates to avoid feeding its offset back.
-    let point = recognizer.location(in: nil)
-    if recognizer.state == .began { coordinator.origin = point }
+    let point = coordinator.touch?.location(in: nil) ?? recognizer.location(in: nil)
+    if recognizer.state == .began && coordinator.touch == nil { coordinator.origin = point }
     let pan = recognizer as? UIPanGestureRecognizer
-    let delta =
-      pan?.translation(in: nil)
-      ?? CGPoint(x: point.x - coordinator.origin.x, y: point.y - coordinator.origin.y)
+    let delta = CGPoint(x: point.x - coordinator.origin.x, y: point.y - coordinator.origin.y)
     switch recognizer.state {
     case .began:
       coordinator.token = handlers.begin(start, delta)

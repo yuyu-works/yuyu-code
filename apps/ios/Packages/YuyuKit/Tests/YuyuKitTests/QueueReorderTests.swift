@@ -386,6 +386,54 @@ import Testing
     #expect(settle == .stack)
   }
 
+  @Test func quickPanCanFirstShowItsDirectionAtRelease() throws {
+    for (dx, dy) in [(0.0, 0.0), (9.0, 10.0)] {
+      var gesture = QueueRowGesture()
+      let claim = gesture.begin(.pan, itemId: "third", dx: dx, dy: dy, canReorder: true, canRemove: true)
+      let token = try #require(claim)
+      let lift = gesture.begin(.hold, itemId: "third", dx: 0, dy: 0, canReorder: true, canRemove: true)
+      #expect(lift == nil)
+      let result = gesture.finish(token: token, dx: 0, dy: 86)
+      #expect(result == .stack)
+      #expect(!gesture.owns(token))
+    }
+  }
+
+  @Test func delayedPanDirectionCannotSwitchOrSurviveCancellation() throws {
+    var gesture = QueueRowGesture()
+    for canRemove in [true, false] {
+      let claim = gesture.begin(.pan, itemId: "q3", dx: 0, dy: 0, canReorder: true, canRemove: canRemove)
+      let token = try #require(claim)
+      let scroll = gesture.update(token: token, dx: 0, dy: 20)
+      #expect(scroll == .stack)
+      let turn = gesture.finish(token: token, dx: -122, dy: 20)
+      #expect(turn == nil)
+
+      let next = gesture.begin(.pan, itemId: "q3", dx: 0, dy: 0, canReorder: true, canRemove: canRemove)
+      let current = try #require(next)
+      let stale = gesture.update(token: token, dx: 0, dy: 46)
+      #expect(stale == nil)
+      let swipe = gesture.finish(token: current, dx: -122, dy: 0)
+      #expect(swipe == (canRemove ? .remove : nil))
+    }
+    let claim = gesture.begin(.pan, itemId: "q3", dx: 0, dy: 0, canReorder: true, canRemove: true)
+    let token = try #require(claim)
+    gesture.cancel()
+    let late = gesture.finish(token: token, dx: -122, dy: 0)
+    #expect(late == nil)
+  }
+
+  @Test func lastDragSampleCanCrossOrReturnWithoutRetargetingAStalePreview() throws {
+    let ids = ["first", "second", "third"]
+    let drag = try #require(QueueDragSession.begin(itemId: "second", in: ids, features: supported))
+    let drop = try #require(drag.ending(translationY: 46))
+    #expect(drop.commitPlan(in: ids, features: supported)?.beforeItemId == "first")
+    #expect(drop.commitPlan(in: ids.reversed(), features: supported) == nil)
+    #expect(drop.commitPlan(in: ids, features: supported, lockedItemIds: ["third"]) == nil)
+    let returned = try #require(drop.ending(translationY: 0))
+    #expect(returned.commitPlan(in: ids, features: supported) == nil)
+  }
+
   @Test func cancelledLiftCannotFinishOrTakeOverANewTouch() throws {
     var gesture = QueueRowGesture()
     let oldClaim = gesture.begin(.hold, itemId: "second", dx: 0, dy: 0, canReorder: true, canRemove: true)
