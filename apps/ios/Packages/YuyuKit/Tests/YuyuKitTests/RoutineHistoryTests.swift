@@ -110,4 +110,12 @@ import YuyuKit
     #expect(RoutineHistory([skipped]).latestFinished == nil)
     #expect(RoutineHistory([skipped]).consecutiveFailures == 0)
   }
+
+  @Test func activeAndLastRunMayReferToTheSameRun() {
+    let active = run("one", .waiting, 5)
+    let previous = run("two", .succeeded, 2)
+    let history = RoutineHistory([active, run("one", .running, 5), previous, previous])
+    #expect(history.days.flatMap(\.runs) == [active, previous])
+    #expect(history.total == 1)
+  }
 }

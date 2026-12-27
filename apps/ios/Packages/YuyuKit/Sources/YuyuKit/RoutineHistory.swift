@@ -18,7 +18,11 @@ public struct RoutineHistory: Sendable {
   public var total: Int { succeeded + failed + skipped }
 
   public init(_ runs: [RoutineRun], calendar: Calendar = .current) {
-    let sorted = runs.sorted { (Self.time($0) ?? .infinity) > (Self.time($1) ?? .infinity) }
+    // The list snapshot supplies activeRun first and may repeat it as lastRun.
+    var ids = Set<String>()
+    let sorted = runs.filter { ids.insert($0.id).inserted }.sorted {
+      (Self.time($0) ?? .infinity) > (Self.time($1) ?? .infinity)
+    }
     let groups = Dictionary(grouping: sorted) { run in
       Self.time(run).map { calendar.startOfDay(for: Date(timeIntervalSince1970: $0 / 1000)) }
     }
