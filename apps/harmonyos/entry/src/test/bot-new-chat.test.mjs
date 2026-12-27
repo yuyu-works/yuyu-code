@@ -60,7 +60,7 @@ for (const path of ['theme/BotStrings.ets', 'theme/BotV2Strings.ets', 'theme/Ses
 const { BotChatPage } = load('pages/BotChatPage.ets', parts);
 
 /** The page of a Bot with these chats. */
-async function onPage(chats = [MAIN, SIDE], prepare = () => {}) {
+async function onPage(chats = [MAIN, SIDE], prepare = () => {}, initial = {}) {
   meanwhile = undefined;
   const { store, disk } = openApp(new Map(), {
     ...botHelpers, writeAppearancePref: () => {}, writeStoredStringListPref: () => {},
@@ -77,7 +77,8 @@ async function onPage(chats = [MAIN, SIDE], prepare = () => {}) {
   const asked = [];
   const client = new HostSessions('h1', 'Mac', async (raw) => {
     const { id, method, params } = JSON.parse(raw);
-    if (['bots.list', 'bots.newChat', 'bots.sendChat'].includes(method)) asked.push({ id, method, params });
+    if (['bots.list', 'bots.newChat', 'bots.sendChat', 'bots.sendMain'].includes(method)) asked.push({ id, method, params });
+    else if (method === 'attachments.held') queueMicrotask(() => client.receive({ type: 'response', id, result: params.ids }));
     else queueMicrotask(() => client.receive({ type: 'error', id, error: { code: 'unknown_method', message: 'Unknown method' } }));
   }, (update) => store.receiveUpdate('h1', update));
   store.clients.set('h1', client);
@@ -103,7 +104,7 @@ async function onPage(chats = [MAIN, SIDE], prepare = () => {}) {
   };
   const listed = store.refreshBots('h1');
   await settled();
-  phone.list(botAt(3000, chats));
+  phone.list(botAt(3000, chats, initial));
   await listed;
 
   prepare(store, disk);
@@ -331,12 +332,16 @@ test('first Bot receipt: typing during the timeout cannot bypass confirmation', 
   assert.equal(phone.store.draftText('h1/sess-main'), 'Two');
 });
 
-async function timedOutFollowUp(t, chatId, sent, added) {
+async function timedOutFollowUp(t, chatId, sent, added, prepareMain) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const check = Promise.withResolvers();
-  const phone = await onPage([EMPTY_MAIN, BLANK], store => { store.checkSend = () => check.promise; });
+  const chats = prepareMain ? [EMPTY_MAIN] : [EMPTY_MAIN, BLANK];
+  const phone = await onPage(chats, store => { store.checkSend = () => check.promise; });
   const key = firstMessageDraftId('h1', 'bot-busy', chatId);
-  if (chatId !== 'main') phone.show(chatId);
+  if (prepareMain) {
+    await prepareMain(phone);
+    await phone.newChat();
+  } else if (chatId !== 'main') phone.show(chatId);
   phone.type('One');
   if (sent) phone.page.firstBox.addRecord(sent);
   await phone.send();
@@ -351,6 +356,27 @@ async function timedOutFollowUp(t, chatId, sent, added) {
   return { phone, key, check, sends };
 }
 
+async function confirmFollowUp(phone, check, receipt, reply, expected) {
+  const target = 'h1/' + reply.sessionId;
+  if (receipt === 'late reply') {
+    phone.answer('bots.sendChat', reply);
+  } else {
+    phone.push(reply.bot);
+    phone.page.syncSessionAndVisibility();
+    assert.equal(phone.store.draftText(target), '');
+    check.resolve(true);
+  }
+  await settled();
+  assert.equal(phone.store.activeSessionId, target);
+  assert.equal(phone.store.activeDraft.text, expected);
+  // The other answer and another appearance must not append the same draft again.
+  if (receipt === 'positive check') phone.answer('bots.sendChat', reply);
+  else check.resolve(true);
+  await settled();
+  phone.page.syncSessionAndVisibility();
+  await settled();
+}
+
 for (const chatId of ['blank', 'main']) {
   for (const receipt of ['late reply', 'positive check']) {
     test(`first Bot receipt: ${chatId} keeps its follow-up after a ${receipt}`, async t => {
@@ -361,24 +387,8 @@ for (const chatId of ['blank', 'main']) {
       const shared = { id: 'shared', name: 'shared.txt', type: 'text/plain' };
       await phone.store.addToBotDraft('h1', 'bot-busy', 'Shared', [shared]);
       const reply = { sessionId: 'sess-' + chatId, bot: botAt(6000, chats) };
-      if (receipt === 'late reply') {
-        phone.answer('bots.sendChat', reply);
-      } else {
-        phone.push(reply.bot);
-        phone.page.syncSessionAndVisibility();
-        assert.equal(phone.store.draftText(target), '');
-        check.resolve(true);
-      }
-      await settled();
       const expected = main ? 'Two\n\nShared' : 'Two';
-      assert.equal(phone.store.activeSessionId, target);
-      assert.equal(phone.store.activeDraft.text, expected);
-      // The other answer and another appearance must not append the same draft again.
-      if (receipt === 'positive check') phone.answer('bots.sendChat', reply);
-      else check.resolve(true);
-      await settled();
-      phone.page.syncSessionAndVisibility();
-      await settled();
+      await confirmFollowUp(phone, check, receipt, reply, expected);
       assert.equal(sends().length, 0);
       assert.equal(phone.disk.has(key), false);
       assert.equal(phone.disk.get(target).text, expected);
@@ -399,6 +409,101 @@ for (const chatId of ['blank', 'main']) {
     });
   }
 }
+
+for (const receipt of ['late reply', 'positive check']) {
+  for (const original of ['Other', 'Shared']) {
+    test(`first Bot receipt: changing the default after a ${receipt} keeps ${original} in main`, async t => {
+      const file = id => ({ id, name: id + '.txt', type: 'text/plain' });
+      const target = 'h1/sess-blank';
+      const { phone, key, check, sends } = await timedOutFollowUp(t, 'blank', file('one'), file('two'), async p => {
+        if (original === 'Shared') {
+          await p.store.addToBotDraft('h1', 'bot-busy', original, [file('main')]);
+          p.page.syncSessionAndVisibility();
+        } else {
+          p.type(original);
+          p.page.firstBox.addRecord(file('main'));
+        }
+        assert.equal(p.view().typed, original);
+      });
+      const sent = sends()[0].params;
+      assert.deepEqual([sent.chatId, sent.text, sent.content], ['blank', 'One', [
+        { type: 'text', text: 'One' }, { type: 'ref', ref: { kind: 'attachment', attachment: file('one') } },
+      ]]);
+      const chats = [EMPTY_MAIN, SENT];
+      const reply = { sessionId: SENT.sessionId, bot: botAt(6000, chats) };
+      await confirmFollowUp(phone, check, receipt, reply, 'Two');
+
+      const current = { defaultChatId: 'blank', mainSessionId: SENT.sessionId };
+      phone.push(botAt(7000, chats, current));
+      phone.show('main');
+      await settled();
+      assert.deepEqual(phone.view(), { chat: 'main', session: '', typed: original });
+      phone.show('blank');
+      await settled();
+      assert.equal(phone.store.activeDraft.text, 'Two');
+      phone.page.aboutToDisappear();
+      await settled();
+      assert.equal(phone.disk.has(key), false);
+      assert.equal(phone.disk.has(botDraft), false);
+      assert.equal(phone.disk.get(mainDraft).text, original);
+      assert.deepEqual(phone.disk.get(mainDraft).attachments, [file('main')]);
+      assert.deepEqual(phone.disk.get(target).attachments, [file('two')]);
+
+      const back = await onPage(chats, (store, disk) => {
+        store.sessions = [{ id: target, hostId: 'h1', title: 'One', agentId: 'claude-code' }];
+        for (const [id, draft] of phone.disk) disk.set(id, structuredClone(draft));
+      }, current);
+      await settled();
+      assert.deepEqual(back.view(), { chat: 'main', session: '', typed: original });
+      assert.deepEqual(back.page.firstBox.records(), [file('main')]);
+      assert.equal(back.page.firstBox.ready, true);
+      back.show('blank');
+      await settled();
+      assert.equal(back.store.activeSessionId, target);
+      assert.equal(back.store.activeDraft.text, 'Two');
+      assert.deepEqual(back.store.activeTiles.map(tile => tile.record), [file('two')]);
+      assert.equal(back.store.activeTiles[0].confirming, false);
+      assert.equal([...phone.asked, ...back.asked].some(call => call.method.startsWith('bots.send')), false);
+    });
+  }
+}
+
+test('first Bot receipt: an older host with only mainSessionId still opens its session', async () => {
+  const phone = await onPage([EMPTY_MAIN], undefined, {
+    chats: undefined, defaultChatId: undefined, mainSessionId: 'legacy',
+  });
+  assert.deepEqual(phone.view(), { chat: 'main', session: 'h1/legacy', typed: null });
+});
+
+test('first Bot receipt: main stays blank when the explicit default is outside the chat list', async () => {
+  const phone = await onPage([EMPTY_MAIN], store => {
+    store.setBotFirstDraft('h1', 'bot-busy', 'Shared', []);
+  }, { defaultChatId: 'blank', mainSessionId: SENT.sessionId });
+  assert.deepEqual(phone.view(), { chat: 'main', session: '', typed: '' });
+  assert.equal(phone.store.botFirstDraft('h1', 'bot-busy').text, 'Shared');
+});
+
+test('first Bot receipt: switching away while saving a share leaves it only in the original chat', async () => {
+  const writing = Promise.withResolvers();
+  const phone = await onPage([EMPTY_MAIN, BLANK], store => {
+    store.setBotFirstDraft('h1', 'bot-busy', 'Shared', []);
+    const write = store.draftStorage.write.bind(store.draftStorage);
+    store.draftStorage.write = async (id, value) => {
+      if (id === mainDraft) await writing.promise;
+      await write(id, value);
+    };
+  });
+  assert.equal(phone.view().typed, 'Shared');
+  phone.show('blank');
+  writing.resolve();
+  await settled();
+  phone.push(botAt(6000, [EMPTY_MAIN, BLANK], { defaultChatId: 'blank' }));
+  phone.page.syncSessionAndVisibility();
+  assert.equal(phone.view().typed, '');
+  assert.equal(phone.disk.has(botDraft), false);
+  phone.show('main');
+  assert.equal(phone.view().typed, 'Shared');
+});
 
 for (const defaultChatId of ['main', 'blank']) {
   test('first Bot receipt: late reply while saving a checked follow-up, default ' + defaultChatId, async t => {
