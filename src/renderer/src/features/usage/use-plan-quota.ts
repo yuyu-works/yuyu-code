@@ -50,6 +50,7 @@ import {
   limitWays,
   newestReadings,
   ownKey,
+  readAtOf,
 } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
 import { agentsOn, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
@@ -88,6 +89,20 @@ import {
 
 const EMPTY_LIMIT_WAYS: ReadonlyMap<string, readonly PlanLimitReadWay[]> = new Map()
 const EMPTY_READS: PlanReads = {}
+
+function agentForRead({ hostId, agentId }: PlanLimitReadWay) {
+  return agentsOn(useAgentsStore.getState(), hostId).byId[agentId]
+}
+
+function unchangedFailure(before: AgentStatus | undefined, way: PlanLimitReadWay): boolean {
+  if (!before?.limitsError) return false
+  const current = agentForRead(way)
+  return (
+    current?.limitsError === before.limitsError &&
+    samePlanOwner(before, current) &&
+    readAtOf(current.limits) === readAtOf(before.limits)
+  )
+}
 
 function cardUsesResourcePackCoverage(card: UsageCard): boolean {
   return card.rings.some(
@@ -329,6 +344,7 @@ export function usePlanQuota(
       const accept = track ? requests.current.start(key) : undefined
       let message: string | undefined
       let through = target && ways[0]
+      let before: AgentStatus | undefined
       try {
         if (target && !reachable(target.hostId)) message = errorMessage({ code: 'host_offline' })
         else
@@ -337,6 +353,7 @@ export function usePlanQuota(
             mode === 'retry' || mode === 'refresh' ? { force: true } : undefined,
             (way) => {
               through = way
+              if (track && mode === 'background') before = agentForRead(way)
             },
           )
       } catch (error) {
@@ -354,8 +371,11 @@ export function usePlanQuota(
         message = undefined
         through = undefined
       }
+      // A host in backoff resolves without reading. Keep the computer that supplied the limits.
+      const skipped = through && message === undefined && unchangedFailure(before, through)
       setScopeState((prev) => {
         if (prev.hostKey !== hostKey) return prev
+        if (skipped && prev.reads[key]?.state === 'succeeded') return prev
         const next = finishPlanRead(
           prev.reads,
           key,

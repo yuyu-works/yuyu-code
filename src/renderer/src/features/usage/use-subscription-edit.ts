@@ -54,7 +54,7 @@ export function useSubscriptionEdit(plan: AccountPlan | undefined) {
   const anchor = plan?.target
   const edit = useSyncExternalStore(writes.subscribe, () => writes.get(anchor))
 
-  function apply(change?: SubscriptionChange) {
+  const apply = (change?: SubscriptionChange) => {
     if (!SUBSCRIPTION_ACCOUNTS || !anchor || !plan?.subscription) return
     void writes.apply(
       anchor,
