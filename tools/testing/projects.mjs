@@ -108,6 +108,7 @@ export const INTEGRATION_TESTS = [
  */
 export const ISOLATED_UNIT_TESTS = [
   'src/agent-host/acp/agy-shell-variables.test.ts',
+  'src/agent-host/agent-manager/limits-logging.test.ts',
   'src/agent-host/bots/bot-chats.test.ts',
   'src/agent-host/bots/bots.test.ts',
   'src/agent-host/bots/webhooks.test.ts',

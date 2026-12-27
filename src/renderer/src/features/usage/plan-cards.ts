@@ -407,7 +407,9 @@ export function usageCards(
         key,
         ...(plan ? { accountPlan: plan } : {}),
         ...(source && state === 'failed' ? { failureTarget: source } : {}),
-        ...(checked && read ? { recheck: read } : {}),
+        ...(request?.recheck && source === plan?.target && read && read !== 'succeeded'
+          ? { recheck: read }
+          : {}),
         agentId: agent.id,
         harnessId: agent.harnessId,
         hostId,

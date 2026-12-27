@@ -204,7 +204,7 @@ export function outstandingChange(
 }
 
 /** Revalidate the sign-in immediately before writing. Only agent.status updates the displayed
- * data. Unsent fields stay local to the editor until an explicit retry or a newer edit. */
+ * data. Unsent fields stay local until an explicit retry or a newer edit. */
 export async function saveSubscription(
   targets: readonly PlanTarget[],
   change: SubscriptionChange,
@@ -268,11 +268,85 @@ export async function retrySubscriptionWrites(
   return results.flat().filter(({ target }) => io.current(target))
 }
 
+interface SubscriptionEdit {
+  busy: boolean
+  failed: FailedSubscriptionWrite[]
+  unavailable?: SubscriptionChange
+}
+
+const IDLE_EDIT: SubscriptionEdit = { busy: false, failed: [] }
+
+/** Only profiles with a shared workspace can resume each other's edits. */
+function editKey({ agent, hostId }: PlanTarget): string {
+  const account = planAccountKey(agent)
+  return agent.account?.id?.trim() && account
+    ? account
+    : JSON.stringify([hostId, agent.id, account])
+}
+
+/** One computer selection owns the writes. Switching tabs only detaches the editor. */
+export class SubscriptionWrites {
+  private readonly edits = new Map<string, SubscriptionEdit>()
+  private readonly listeners = new Set<() => void>()
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  get(anchor?: PlanTarget): SubscriptionEdit {
+    return (anchor && this.edits.get(editKey(anchor))) ?? IDLE_EDIT
+  }
+
+  clear(): void {
+    this.edits.clear()
+  }
+
+  private update(key: string, edit: SubscriptionEdit): void {
+    if (edit.busy || edit.failed.length || edit.unavailable) this.edits.set(key, edit)
+    else this.edits.delete(key)
+    for (const listener of this.listeners) listener()
+  }
+
+  async apply(
+    anchor: PlanTarget,
+    targets: readonly PlanTarget[],
+    io: SubscriptionIO,
+    change?: SubscriptionChange,
+  ): Promise<void> {
+    const previous = this.get(anchor)
+    if (previous.busy || !io.enabled || !io.current(anchor) || !canEditSubscription(anchor.agent))
+      return
+    const key = editKey(anchor)
+    const pending = { ...previous, busy: true }
+    this.update(key, pending)
+    const current = (target: PlanTarget) =>
+      this.edits.get(key) === pending && io.current(anchor) && io.current(target)
+    const scoped = { ...io, current }
+    let result = previous
+    try {
+      const failed = change
+        ? await saveSubscription(targets, change, scoped, previous.failed)
+        : await retrySubscriptionWrites(previous.failed, scoped)
+      let unavailable = previous.unavailable
+      if (change) {
+        unavailable = targets.length
+          ? outstandingChange(unavailable, change)
+          : { ...unavailable, ...change }
+      }
+      result = { busy: false, failed, unavailable }
+    } finally {
+      if (this.edits.get(key) === pending) this.update(key, io.current(anchor) ? result : IDLE_EDIT)
+    }
+  }
+}
+
 export interface PlanRead {
-  state: 'reading' | 'failed'
+  state: 'reading' | 'failed' | 'succeeded'
   error?: string
-  /** A manual check is pinned to the affected computer, even for a merged account. */
+  /** The computer that answered, or the last one tried if all reads failed. */
   target?: PlanLimitReadWay
+  recheck?: boolean
 }
 export type PlanReads = Readonly<Partial<Record<string, PlanRead>>>
 
@@ -314,11 +388,13 @@ export function finishPlanRead(
   key: string,
   error?: string,
   target?: PlanLimitReadWay,
+  recheck = false,
 ): PlanReads {
-  if (error === undefined && !reads[key]) return reads
+  if (error === undefined && !target && !reads[key]) return reads
   const next = { ...reads }
-  if (error === undefined) delete next[key]
-  else next[key] = { target, state: 'failed', error }
+  if (error !== undefined) next[key] = { target, state: 'failed', error, recheck }
+  else if (target) next[key] = { target, state: 'succeeded' }
+  else delete next[key]
   return next
 }
 

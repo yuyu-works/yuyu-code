@@ -4,6 +4,7 @@ import { isQuotaSortMode, summarizeQuotaCards } from './plan-quota'
 import {
   accountPlan,
   PlanReadRequests,
+  SubscriptionWrites,
   planReadTarget,
   finishPlanRead,
   livePlanWindows,
@@ -209,6 +210,64 @@ describe('subscription accounts', () => {
 })
 
 describe('subscription changes', () => {
+  it('finishes a slow write after the editor detaches and keeps only the failed field', async () => {
+    const writes = new SubscriptionWrites()
+    const remote = { hostId: 'two', agent: second }
+    const sent: (string | null)[] = []
+    const delayed = Promise.withResolvers<PlanAgent>()
+    const savedHere = Promise.withResolvers<void>()
+    let offline = true
+    const io = {
+      enabled: true,
+      current: () => true,
+      read: async (target: PlanTarget) => (target === remote ? delayed.promise : local),
+      write: async (host: string | null) => {
+        sent.push(host)
+        if (host === null) savedHere.resolve()
+        else if (offline) throw new Error('offline')
+      },
+    }
+    const detach = writes.subscribe(() => {})
+    const save = writes.apply(anchor, [anchor, remote], io, { day: today })
+    await savedHere.promise
+    expect(sent).toEqual([null])
+    detach()
+    expect(writes.get(remote).busy).toBe(true)
+    const duplicate = writes.apply(remote, [remote], io, { renews: true })
+    delayed.resolve(second)
+    await duplicate
+    await save
+    expect(sent).toEqual([null, 'two'])
+    expect(writes.get(anchor).failed).toEqual([{ target: remote, change: { day: today } }])
+    expect(writes.get({ ...anchor, agent: other }).failed).toEqual([])
+    offline = false
+    await writes.apply(anchor, [anchor, remote], io)
+    expect(sent).toEqual([null, 'two', 'two'])
+    expect(writes.get(anchor)).toEqual({ busy: false, failed: [] })
+  })
+
+  it('cancels the pending identity check when the computer selection changes', async () => {
+    const writes = new SubscriptionWrites()
+    const sent: (string | null)[] = []
+    const pending = writes.apply(
+      anchor,
+      [anchor],
+      {
+        enabled: true,
+        current: () => true,
+        read: async () => local,
+        write: async (host) => {
+          sent.push(host)
+        },
+      },
+      { renews: true },
+    )
+    writes.clear()
+    await pending
+    expect(sent).toEqual([])
+    expect(writes.get(anchor).busy).toBe(false)
+  })
+
   it('never uses an email alias to write to another profile without a confirmed workspace', () => {
     const unnamed = { ...second, account: { ...second.account!, id: undefined } }
     const pair = [
@@ -355,8 +414,34 @@ describe('plan limit requests', () => {
     const failed = finishPlanRead(finishPlanRead({}, key, 'proxy error'), 'beta', 'other')
     expect(failed[key]).toMatchObject({ state: 'failed', error: 'proxy error' })
     const done = finishPlanRead(failed, key, undefined, target)
-    expect(done[key]).toBeUndefined()
+    expect(done[key]).toEqual({ state: 'succeeded', target })
     expect(done.beta).toMatchObject({ state: 'failed', error: 'other' })
+    expect(finishPlanRead(failed, key)[key]).toBeUndefined()
+  })
+
+  it('uses the successful second computer after its stopped state clears', () => {
+    const first = { ...anchor, agent: { ...local, limitsError: 'old proxy error' } }
+    const recovered = { hostId: 'two', agent: second }
+    const places = [first, recovered]
+    const plan = accountPlan(places, today)
+    const done = finishPlanRead({}, key, undefined, target)
+    expect(plan.target).toBe(first)
+    expect(planReadTarget(plan, places, done[key]?.target)).toBe(recovered)
+    expect(done[key]?.error).toBeUndefined()
+  })
+
+  it('keeps an ordinary refresh failure separate from a stopped computer', () => {
+    const stopped = {
+      hostId: 'two',
+      agent: { ...second, subscription: { renews: false, stopped: { at: 1 } } },
+    }
+    const places = [anchor, stopped]
+    const plan = accountPlan(places, today)
+    const here = { hostId: null, agentId: local.id }
+    const failed = finishPlanRead({}, key, 'proxy error', here)
+    expect(plan.target).toBe(stopped)
+    expect(planReadTarget(plan, places, failed[key]?.target)).toBe(anchor)
+    expect(failed[key]?.recheck).toBe(false)
   })
 
   it('routes recovery to the blocked profile and keeps its verification action without live limits', () => {

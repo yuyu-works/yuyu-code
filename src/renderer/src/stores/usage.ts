@@ -469,9 +469,11 @@ export function planLimitWays(
 export async function readLimitsThrough(
   ways: readonly LimitWay[],
   options?: { force?: boolean },
+  onAttempt?: (way: LimitWay) => void,
 ): Promise<void> {
   let error: unknown = new Error('No host to read the plan limits through')
   for (const way of ways) {
+    onAttempt?.(way)
     try {
       await refreshLimits(way.agentId, way.hostId, options)
       return

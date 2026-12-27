@@ -328,12 +328,16 @@ export function usePlanQuota(
       const track = mode !== 'background' || SUBSCRIPTION_ACCOUNTS
       const accept = track ? requests.current.start(key) : undefined
       let message: string | undefined
+      let through = target && ways[0]
       try {
         if (target && !reachable(target.hostId)) message = errorMessage({ code: 'host_offline' })
         else
           await readLimitsThrough(
             ways,
             mode === 'retry' || mode === 'refresh' ? { force: true } : undefined,
+            (way) => {
+              through = way
+            },
           )
       } catch (error) {
         message = errorMessage(error)
@@ -348,10 +352,17 @@ export function usePlanQuota(
         )
       ) {
         message = undefined
+        through = undefined
       }
       setScopeState((prev) => {
         if (prev.hostKey !== hostKey) return prev
-        const next = finishPlanRead(prev.reads, key, message, target && ways[0])
+        const next = finishPlanRead(
+          prev.reads,
+          key,
+          message,
+          SUBSCRIPTION_ACCOUNTS ? through : undefined,
+          !!target,
+        )
         return next === prev.reads ? prev : { ...prev, reads: next }
       })
     },
@@ -479,7 +490,7 @@ export function usePlanQuota(
                 ...prev,
                 reads: {
                   ...prev.reads,
-                  [cardKey]: { state: 'reading', target: target && ways[0] },
+                  [cardKey]: { state: 'reading', target: target && ways[0], recheck: !!target },
                 },
               },
         )

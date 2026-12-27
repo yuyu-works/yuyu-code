@@ -1,16 +1,19 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import {
+  createContext,
+  createElement,
+  useContext,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import type { SubscriptionChange } from '@shared/agent-subscription'
 import {
-  canEditSubscription,
-  outstandingChange,
-  retrySubscriptionWrites,
+  SubscriptionWrites,
   samePlanOwner,
-  saveSubscription,
   subscriptionTargets,
   type AccountPlan,
-  type FailedSubscriptionWrite,
   type PlanTarget,
-  type SubscriptionIO,
 } from '@shared/plan-subscriptions'
 import { SUBSCRIPTION_ACCOUNTS } from '@shared/yuyu/features'
 import { hostAt } from '@renderer/lib/host'
@@ -37,35 +40,28 @@ function stillSignedIn({ agent, hostId }: PlanTarget) {
   return samePlanOwner(agent, agentsOn(useAgentsStore.getState(), hostId).byId[agent.id])
 }
 
-/** Keep in-flight edits scoped to this account and computer selection. The host publishes
- * agent.status for successful writes. A void reply never replaces the displayed subscription. */
-export function useSubscriptionEdit(plan: AccountPlan | undefined) {
-  const anchor = plan?.target
-  const active = useRef<object | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState<FailedSubscriptionWrite[]>([])
-  const [unavailable, setUnavailable] = useState<SubscriptionChange>()
-  // The editor is keyed by account and computer. Drop late replies on unmount.
-  useLayoutEffect(
-    () => () => {
-      active.current = null
-    },
-    [],
-  )
+const Edits = createContext<SubscriptionWrites | null>(null)
 
-  async function apply(change?: SubscriptionChange) {
-    if (!SUBSCRIPTION_ACCOUNTS || !anchor || active.current || !stillSignedIn(anchor)) return
-    if (!plan?.subscription || !canEditSubscription(anchor.agent)) return
-    const operation = {}
-    active.current = operation
-    const current = (target: PlanTarget) =>
-      active.current === operation && stillSignedIn(anchor) && stillSignedIn(target)
-    setBusy(true)
-    try {
-      const targets = targetsFor(anchor)
-      const io: SubscriptionIO = {
+export function SubscriptionEdits({ children }: { children: ReactNode }) {
+  const [writes] = useState(() => new SubscriptionWrites())
+  useLayoutEffect(() => () => writes.clear(), [writes])
+  return createElement(Edits, { value: writes }, children)
+}
+
+export function useSubscriptionEdit(plan: AccountPlan | undefined) {
+  const writes = useContext(Edits)
+  if (!writes) throw new Error('Missing subscription edit scope')
+  const anchor = plan?.target
+  const edit = useSyncExternalStore(writes.subscribe, () => writes.get(anchor))
+
+  function apply(change?: SubscriptionChange) {
+    if (!SUBSCRIPTION_ACCOUNTS || !anchor || !plan?.subscription) return
+    void writes.apply(
+      anchor,
+      targetsFor(anchor),
+      {
         enabled: SUBSCRIPTION_ACCOUNTS,
-        current,
+        current: stillSignedIn,
         async read(target) {
           if (!reachable(target.hostId)) return undefined
           const agents = await hostAt(target.hostId, 'agents.list', undefined)
@@ -78,30 +74,10 @@ export function useSubscriptionEdit(plan: AccountPlan | undefined) {
           return agents.find((a) => a.id === target.agent.id)
         },
         write: (hostId, params) => hostAt(hostId, 'agents.setSubscription', params),
-      }
-      const remaining = change
-        ? await saveSubscription(targets, change, io, failed)
-        : await retrySubscriptionWrites(failed, io)
-      if (current(anchor)) {
-        setFailed(remaining)
-        if (change)
-          setUnavailable(
-            targets.length ? outstandingChange(unavailable, change) : { ...unavailable, ...change },
-          )
-      }
-    } finally {
-      if (active.current === operation) {
-        active.current = null
-        setBusy(false)
-      }
-    }
+      },
+      change,
+    )
   }
 
-  return {
-    busy,
-    failed,
-    unavailable,
-    change: (patch: SubscriptionChange) => void apply(patch),
-    retry: () => void apply(),
-  }
+  return { ...edit, change: apply, retry: () => apply() }
 }
