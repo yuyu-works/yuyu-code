@@ -5,6 +5,8 @@ import {
   type HostInfo,
 } from '@shared/remote/host-admin'
 import type { UpdateStatus } from '@shared/updates'
+import { toast } from '@renderer/components/ui/toast'
+import { i18n } from '@renderer/lib/i18n'
 import { useHostsStore } from '../hosts'
 
 export function canDownloadOnly(
@@ -69,12 +71,49 @@ export function acceptUpdateTransition(
   return true
 }
 
+function canStop(status: UpdateStatus): boolean {
+  return (
+    canCancelRemoteUpdate(status) ||
+    (!status.phase && (status.state.kind === 'downloading' || !!status.restartWhenIdle))
+  )
+}
+
+function ownedId(status: UpdateStatus): string | undefined {
+  const { initiator, requestId } = status.confirmation ?? status
+  if (
+    initiator?.kind === 'remote' &&
+    initiator.deviceId &&
+    initiator.deviceId === useHostsStore.getState().status?.self?.deviceId &&
+    requestId
+  ) {
+    return requestId
+  }
+}
+
+/** Progress may have advanced on the same transfer while the stop was in flight. */
+export function stopErrorApplies(
+  requestId: string | undefined,
+  previous: UpdateStatus | undefined,
+  current: UpdateStatus | undefined,
+): boolean {
+  if (!requestId || current === previous) return true
+  return !!current && canCancelRemoteUpdate(current) && ownedId(current) === requestId
+}
+
+/** An unscoped cancel can reach the host after another download has taken over. */
+function scopedStopId(node: FleetNodeSnapshot, requestId: string | null): string | undefined {
+  if (requestId && node.hostInfo?.remoteCancelByRequest !== false) return requestId
+  toast(i18n.t('updates:fleet.batchStopUnavailable', { host: node.name }), undefined, {
+    tone: 'warning',
+  })
+}
+
 /** A host can broadcast another controller's transfer while our RPC is still in flight. */
 class RemoteBatchRequest {
   private readonly deviceId = useHostsStore.getState().status?.self?.deviceId
   private readonly legacy: boolean
   private requestId: string | null | undefined
-  private stopId?: string
+  private pendingStop?: FleetNodeSnapshot
 
   constructor(
     private readonly hostId: string,
@@ -92,39 +131,40 @@ class RemoteBatchRequest {
       // Only older hosts can acknowledge a download without identifying the operation.
       return this.legacy && !initiator && !requestId
     }
-    return this.ownedId(status) === this.requestId
+    return initiator?.deviceId === this.deviceId && ownedId(status) === this.requestId
   }
 
-  private ownedId(status: UpdateStatus): string | undefined {
-    const { initiator, requestId } = status.confirmation ?? status
-    if (
-      this.deviceId &&
-      this.deviceId === useHostsStore.getState().status?.self?.deviceId &&
-      initiator?.kind === 'remote' &&
-      initiator.deviceId === this.deviceId &&
-      requestId
-    ) {
-      return requestId
-    }
+  private bind(reply: UpdateStatus): void {
+    this.requestId = (reply.confirmation ?? reply).requestId ?? null
+    if (!this.matches(reply)) this.requestId = undefined
   }
 
-  /** A broadcast is a candidate for a stop, never proof that the batch owns it. */
-  stop(status: UpdateStatus): boolean {
-    if (this.requestId === undefined && canCancelRemoteUpdate(status)) {
-      this.stopId = this.ownedId(status)
+  stop(node: FleetNodeSnapshot): string | undefined {
+    if (this.requestId === undefined) {
+      // Another host can make Stop available before this one sends its first event.
+      this.pendingStop = node
+      return
     }
-    return this.matches(status)
+    if (!node.status || !canStop(node.status) || !this.matches(node.status)) return
+    return scopedStopId(node, this.requestId)
   }
 
   async finishStop(
     reply: UpdateStatus | undefined,
+    before: UpdateStatus | null | undefined,
     current: UpdateStatus | undefined,
     cancel: (hostId: string, requestId: string) => Promise<void>,
   ): Promise<void> {
-    if (!this.stopId || batchRequests.has(this.hostId)) return
-    if (!reply || !canCancelRemoteUpdate(reply) || this.ownedId(reply) !== this.stopId) return
-    if (!current || !canCancelRemoteUpdate(current) || this.ownedId(current) !== this.stopId) return
-    await cancel(this.hostId, this.stopId)
+    if (!this.pendingStop || batchRequests.has(this.hostId) || !reply || !canStop(reply)) return
+    this.bind(reply)
+    if (this.requestId === undefined) return
+    // An unchanged snapshot predates the RPC. Any intervening broadcast must agree with its reply.
+    for (const status of [this.pendingStop.status, current]) {
+      if ((status ?? null) === (before ?? null)) continue
+      if (!status || !canStop(status) || !this.matches(status)) return
+    }
+    const id = scopedStopId(this.pendingStop, this.requestId)
+    if (id) await cancel(this.hostId, id)
   }
 
   /** Only the direct reply can bind a batch to an operation. Keep newer pushed progress. */
@@ -133,8 +173,7 @@ class RemoteBatchRequest {
     before: UpdateStatus | null,
     latest: UpdateStatus | undefined,
   ): UpdateStatus {
-    this.requestId = (reply.confirmation ?? reply).requestId ?? null
-    if (!this.matches(reply)) this.requestId = undefined
+    this.bind(reply)
     if (!latest || latest === before) return reply
     if (
       latest.requestId !== reply.requestId ||
@@ -175,23 +214,21 @@ export function collectBatchStops(
   legacySshWaiting: Record<string, FleetLegacySshWaiting>,
 ): BatchStop[] {
   const stops: BatchStop[] = []
-  for (const { id, inBatch, phase, status, hostInfo } of nodes) {
-    if (
-      !inBatch ||
-      (phase !== 'downloading' && phase !== 'waiting_idle' && phase !== 'awaiting_confirmation')
-    ) {
-      continue
-    }
+  for (const node of nodes) {
+    const { id, inBatch, phase } = node
+    if (!inBatch) continue
     if (id === null || legacySshWaiting[id]) {
-      stops.push({ id })
+      if (
+        phase === 'downloading' ||
+        phase === 'waiting_idle' ||
+        phase === 'awaiting_confirmation'
+      ) {
+        stops.push({ id })
+      }
       continue
     }
-    if (hostInfo?.remoteCancelByRequest === false || !status) continue
-    if (!batchRequests.get(id)?.stop(status)) continue
-    const { requestId } = status.confirmation ?? status
-    // Only an already acknowledged operation on an older host can use the original method.
-    if (hostInfo && hostInfo.remoteCancelByRequest === undefined) stops.push({ id })
-    else if (requestId) stops.push({ id, requestId })
+    const requestId = batchRequests.get(id)?.stop(node)
+    if (requestId) stops.push({ id, requestId })
   }
   batchRequests.clear()
   return stops

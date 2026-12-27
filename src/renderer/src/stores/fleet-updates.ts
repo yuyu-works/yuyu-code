@@ -102,6 +102,7 @@ import {
   canAdoptDownload,
   canDownloadOnly,
   collectBatchStops,
+  stopErrorApplies,
 } from './fleet-updates/batch'
 import { checkRunningWork, readRunningWork, WORK_CHECK_ATTEMPTS } from './host-running-work'
 import { syncHostScopeAgents } from './host-scope'
@@ -2087,7 +2088,7 @@ async function triggerRemoteRestart(
     const reply = await adminCall(hostId, 'updates.restart')
     const current = useFleetUpdatesStore.getState().remoteStatuses[hostId]
     if (request && batchRequests.get(hostId) !== request) {
-      await request.finishStop(reply, current, cancelFleetNode)
+      await request.finishStop(reply, currentStatus, current, cancelFleetNode)
       return
     }
     if (reply) {
@@ -2302,7 +2303,7 @@ export async function updateFleetNode(
     const reply = await adminCall(hostId, stage ? 'updates.downloadOnly' : 'updates.download')
     const latest = useFleetUpdatesStore.getState().remoteStatuses[hostId]
     if (request && batchRequests.get(hostId) !== request) {
-      await request.finishStop(reply, latest, cancelFleetNode)
+      await request.finishStop(reply, before, latest, cancelFleetNode)
       return
     }
     const next = request && reply ? request.accept(reply, before, latest) : reply
@@ -2613,11 +2614,11 @@ export async function cancelFleetNode(hostId: string | null, requestId?: string)
   }
   const key = hostKey(hostId)
   setPending(key, 'cancelling')
+  const previous = useFleetUpdatesStore.getState().remoteStatuses[key]
   try {
     if (hostId === null) {
       await window.kettu.updates.cancel()
     } else {
-      const previous = useFleetUpdatesStore.getState().remoteStatuses[hostId]
       const prevConfirmation = previous?.confirmation
       const next = requestId
         ? await adminCall(hostId, 'updates.cancelRequest', { requestId })
@@ -2641,9 +2642,11 @@ export async function cancelFleetNode(hostId: string | null, requestId?: string)
       }
     }
   } catch (error) {
+    const current = useFleetUpdatesStore.getState().remoteStatuses[key]
+    if (!stopErrorApplies(requestId, previous, current)) return
     setLocalError(key, errorMessage(error))
   } finally {
-    setPending(key, null)
+    if (useFleetUpdatesStore.getState().pendingActions[key] === 'cancelling') setPending(key, null)
   }
 }
 
