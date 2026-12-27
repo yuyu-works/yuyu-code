@@ -330,6 +330,8 @@ export interface TeamManagerOptions {
   wiped?: (teamId: string, teamDir: string) => void
   /** The server no longer lists the project as one of the member's. Said again with every sync. */
   leftProject?: (teamId: string, projectId: string, teamDir: string) => void
+  /** Stop and lock runs without discarding tasks while a leave is unconfirmed. */
+  holdProject?: (teamDir: string, projectId: string) => void
   log: TeamLogger
   /** Max auto-rekey jitter in ms (default 3000ms per protocol; set 0 in deterministic tests). */
   rekeyJitterMs?: number
@@ -2667,6 +2669,10 @@ export class TeamManager {
       if (held) localState.unconfirmedProjectLeaves = held.filter((id) => !listed.has(id))
       for (const projectId of Object.keys(localState.projectChains)) {
         if (listed.has(projectId)) continue
+        if (held?.includes(projectId)) {
+          this.options.holdProject?.(dir, projectId)
+          continue
+        }
         leftProject?.(teamId, projectId, dir)
         const { activations, withdrawals } = pass.lists
         const kept = [secrets?.projectKeys ?? {}, activations, withdrawals]

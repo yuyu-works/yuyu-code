@@ -4,6 +4,7 @@ import {
   chmod,
   lstat,
   mkdir,
+  open,
   readdir,
   readFile,
   rename,
@@ -530,7 +531,12 @@ describe('clean-worktree resource validation', () => {
 
   async function preservedWorktree() {
     const { root, params } = await attemptWorktree()
-    const host = new TeamIsolationExecutor({ isolationRoot: root, platform: 'linux' })
+    const trash = path.join(root, 'trash')
+    const host = new TeamIsolationExecutor({
+      isolationRoot: root,
+      platform: 'linux',
+      trash: ([folder]) => rename(folder!, trash),
+    })
     const runId = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
     const run = path.join(root, 'runs', runId)
     const workspace = path.join(run, 'workspace')
@@ -544,8 +550,61 @@ describe('clean-worktree resource validation', () => {
         gitConfigSha256: params.expectedConfigSha256,
       }),
     )
-    return { host, runId, workspace, inspect: () => host.inspectWorktree(runId) }
+    return { root, trash, host, runId, workspace, inspect: () => host.inspectWorktree(runId) }
   }
+
+  it('keeps late writes through open handles recoverable after the final departure scan', async () => {
+    const { host, runId, workspace, trash, inspect } = await preservedWorktree()
+    await writeFile(path.join(workspace, '.gitignore'), '*.local\n')
+    const names = ['notes.txt', 'draft.local']
+    for (const name of names) await writeFile(path.join(workspace, name), 'one')
+    const handles = await Promise.all(names.map((name) => open(path.join(workspace, name), 'r+')))
+    try {
+      const preview = await inspect()
+      expect(preview.contentDigest).toBeDefined()
+      expect(preview.dirtyFiles).toEqual(['.gitignore', 'notes.txt'])
+      await makeReadOnly(workspace)
+      const scan = host.inspectWorktree.bind(host)
+      host.inspectWorktree = async (id) => {
+        const result = await scan(id)
+        // The host has consumed both files but has not acted on the result yet.
+        for (const handle of handles) await handle.write('two', 0)
+        return result
+      }
+      expect(await host.cleanupWorktree(runId, true, preview.contentDigest)).toEqual({
+        removed: true,
+      })
+      await expect(stat(workspace)).rejects.toMatchObject({ code: 'ENOENT' })
+      for (const [index, handle] of handles.entries()) {
+        const saved = path.join(trash, 'workspace', names[index]!)
+        expect(await readFile(saved, 'utf8')).toBe('two')
+        await handle.write('end', 0)
+        expect(await readFile(saved, 'utf8')).toBe('end')
+      }
+    } finally {
+      await Promise.all(handles.map((handle) => handle.close()))
+      await removeIsolatedDirectory(trash)
+      await removeIsolatedDirectory(workspace)
+    }
+  })
+
+  it('keeps the run in place when recoverable departure cleanup is unavailable', async () => {
+    const { root, runId, workspace, inspect } = await preservedWorktree()
+    const preview = await inspect()
+    expect(preview.contentDigest).toBeDefined()
+    for (const trash of [
+      undefined,
+      async () => {
+        throw new Error('No trash')
+      },
+    ]) {
+      const host = new TeamIsolationExecutor({ isolationRoot: root, platform: 'linux', trash })
+      expect(await host.cleanupWorktree(runId, true, preview.contentDigest)).toEqual({
+        removed: false,
+      })
+      expect(await host.worktreeFolder(runId)).toBe(workspace)
+    }
+  })
 
   it('keeps ignored files added or rewritten after the departure preview', async () => {
     const { host, runId, workspace, inspect } = await preservedWorktree()
@@ -578,7 +637,7 @@ describe('clean-worktree resource validation', () => {
   })
 
   it('checks the preview against file and index contents at cleanup, even after a restart', async () => {
-    const { host, runId, workspace, inspect } = await preservedWorktree()
+    const { host, runId, workspace, inspect, trash } = await preservedWorktree()
     const code = path.join(workspace, 'code.ts')
     await writeFile(code, 'one')
     const preview = await inspect()
@@ -614,6 +673,7 @@ describe('clean-worktree resource validation', () => {
     await makeReadOnly(workspace)
     expect((await inspect()).contentDigest).toBe(latest.contentDigest)
     expect(await host.cleanupWorktree(runId, true, latest.contentDigest)).toEqual({ removed: true })
+    await removeIsolatedDirectory(trash)
   })
 
   it('names the last commit of a worktree while there is one', async () => {

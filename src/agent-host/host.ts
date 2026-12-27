@@ -1960,6 +1960,7 @@ export class AgentHost {
     this.teamIsolation = new TeamIsolationExecutor({
       platform: options.platform,
       isolationRoot: path.join(options.userDataPath, 'team-isolation'),
+      trash: (paths) => this.trash(paths),
       markRequests, // yuyu: ours
       hostHomeDir,
       forbiddenHostPaths: [options.userDataPath, path.join(hostHomeDir, YUYU_HOME_FOLDER)],

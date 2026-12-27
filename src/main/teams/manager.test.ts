@@ -41,6 +41,7 @@ import {
 } from '@shared/teams'
 import * as jsonFile from '../json-file'
 import type { IdentityCipher } from '../remote-identity'
+import { TaskStore, type StoredSubmission } from '../team-tasks/storage'
 import {
   TeamManager,
   type TeamAccount,
@@ -1944,6 +1945,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       omitReceiptPk?: boolean
       wiped?: TeamManagerOptions['wiped']
       leftProject?: TeamManagerOptions['leftProject']
+      holdProject?: TeamManagerOptions['holdProject']
       wait?: TeamManagerOptions['wait']
       replayBatch?: number
     },
@@ -1995,6 +1997,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       changed: () => {},
       wiped: opts?.wiped,
       leftProject: opts?.leftProject,
+      holdProject: opts?.holdProject,
       wait: opts?.wait,
       replayBatch: opts?.replayBatch,
       log: { info: logged, warn: logged, error: logged },
@@ -5306,7 +5309,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     )
 
     async function setupTwoProjects() {
-      const { owner, member, input, project } = await setup()
+      const { owner, member, input, project, leftProject } = await setup()
       const { teamId, projectId } = input
       const made = await owner.createProject({
         teamId,
@@ -5321,8 +5324,95 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       const before = (await secretsOf(memberDir, memberId, teamId))!
       expect(before.projectKeys[other]).toBeDefined()
       expect(before.projectKeys[projectId]).toBeDefined()
-      return { member, input, project, other, before }
+      return { member, input, project, other, before, leftProject }
     }
+
+    it.each(['an offline list', 'a failed state write'])(
+      'preserves a project and its outbox after a lost receipt and %s',
+      async (failure) => {
+        const { member, input, project, other, before, leftProject } = await setupTwoProjects()
+        const { teamId, projectId } = input
+        const dir = teamDir(memberDir, memberId, teamId)
+        const store = new TaskStore(dir)
+        const requestId = generateUuidV4()
+        const pending: StoredSubmission = {
+          version: 1,
+          teamId,
+          projectId,
+          taskId: generateUuidV4(),
+          requestId,
+          command: 'claim',
+          wish: 'claim',
+          write: { method: 'POST', path: '/claim', key: requestId, body: '{}' },
+          step: { seq: 1, hash: 'abc' },
+          since: 1,
+          lastSentAt: 2,
+        }
+        await store.writeSubmission(pending)
+        const grant = project.members.get(memberId)!
+        const original = jsonFile.writeFileAtomic
+        const write = vi.spyOn(jsonFile, 'writeFileAtomic')
+        let interrupted = false
+        drop = { path: /\/leave$/, how: 'lost' }
+        between = async (path, forward) => {
+          if (!path.endsWith('/projects') || project.members.has(memberId)) return forward()
+          if (failure === 'an offline list') {
+            interrupted = true
+            drop = { path: /.*/, how: 'network' }
+            throw new TypeError('offline')
+          }
+          const response = await forward()
+          write.mockImplementation(async (file, ...args) => {
+            if (file === join(dir, 'state.json')) {
+              interrupted = true
+              drop = { path: /.*/, how: 'network' }
+              throw new Error('disk full')
+            }
+            return original(file, ...args)
+          })
+          return response
+        }
+        try {
+          expect((await member.act(teamId, () => member.leave(input))).ok).toBe(false)
+          expect(interrupted).toBe(true)
+          expect(project.members.has(memberId)).toBe(false)
+          expect((await readTeamState(memberDir, STORAGE_KEY, memberId, teamId)).pendingLeave).toBe(
+            projectId,
+          )
+        } finally {
+          write.mockRestore()
+          between = null
+          member.stop()
+        }
+
+        const holdProject = vi.fn()
+        for (const network of ['offline', 'online', 'online']) {
+          drop = network === 'offline' ? { path: /.*/, how: 'network' } : null
+          const restarted = makeManager(memberDir, memberId, { leftProject, holdProject })
+          const detail = (await restarted.syncAllTeams()).byTeamId[teamId]
+          expect(detail?.projects.map((p) => p.projectId)).toEqual([other])
+          expect((await secretsOf(memberDir, memberId, teamId))?.projectKeys).toEqual(
+            before.projectKeys,
+          )
+          expect(leftProject).not.toHaveBeenCalled()
+          expect(await restarted.openProject(teamId, projectId, true)).toBeNull()
+          expect((await restarted.openProject(teamId, other))?.keys).toEqual(
+            before.projectKeys[other],
+          )
+          expect(await store.readSubmissions()).toEqual([pending])
+          restarted.stop()
+        }
+        expect(holdProject).toHaveBeenCalledWith(dir, projectId)
+        expect(sent.filter((line) => line.endsWith('/leave'))).toHaveLength(1)
+        project.members.set(memberId, grant)
+        const restored = makeManager(memberDir, memberId)
+        await restored.syncAllTeams()
+        expect((await restored.openProject(teamId, projectId))?.keys).toEqual(
+          before.projectKeys[projectId],
+        )
+        expect(await store.readSubmissions()).toEqual([pending])
+      },
+    )
 
     it('keeps a missing project pending if sync goes offline after a lost leave receipt', async () => {
       const { member, input, project, other, before } = await setupTwoProjects()
@@ -5406,6 +5496,10 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
           write.mockRestore()
         }
 
+        if (!whole) {
+          const state = await readTeamState(memberDir, STORAGE_KEY, memberId, teamId)
+          expect(state.clearingProject).toBe(projectId)
+        }
         drop = { path: /.*/, how: 'network' }
         for (let start = 0; start < 2; start++) {
           const offline = makeManager(memberDir, memberId)

@@ -172,18 +172,11 @@ export class DepartureCleanup {
     )
       return checked
 
-    // Absence is not a receipt. Keep the pending marker until the saved view is safe,
-    // and leave disposal of a former lead's keys to the normal membership checks.
+    // The pre-dispatch marker alone must protect the project even if we lose the next
+    // read or write. Only a refusal or a verified membership can cancel it here.
     const refused = !left.ok && left.fromServer && left.status < 500
-    const status = refused ? 'present' : await membership(http, teamId, projectId)
-    if (status === 'present') {
+    if (refused || (await membership(http, teamId, projectId)) === 'present') {
       await writeTeamState(...path, state)
-    } else if (status === 'absent' && projectId !== null) {
-      await writeTeamState(...path, {
-        ...state,
-        pendingLeave: projectId,
-        unconfirmedProjectLeaves: [...(state.unconfirmedProjectLeaves ?? []), projectId],
-      })
     }
     return left.ok ? { ok: false, code: 'service' } : mapHttpError(left)
   }
@@ -268,10 +261,13 @@ export class DepartureCleanup {
     const path = [this.options.userDataPath, storageKey, accountId, teamId] as const
     const held = state.unconfirmedProjectLeaves
     if (status === 'absent') {
-      if (!projectId || !held?.includes(projectId)) {
+      if (projectId === null) {
         this.pending.set(teamDirPath(...path), { teamId, projectId })
         return this.readState(account, teamId)
       }
+      // A missing project cannot supply the lost receipt. Keep the original data
+      // isolated even for older intents that carry only pendingLeave.
+      if (!held?.includes(projectId)) state.unconfirmedProjectLeaves = [...(held ?? []), projectId]
       const { cipher } = this.options
       const secrets = await readTeamSecrets(...path, cipher)
       if (secrets?.offlineCache) {
@@ -329,8 +325,17 @@ export class DepartureCleanup {
       }
       const state = await readTeamState(...path)
       delete state.pendingLeave
-      if (!state.clearingProject)
-        await writeTeamState(...path, { ...state, clearingProject: projectId })
+      if (!state.clearingProject) {
+        state.clearingProject = projectId
+        try {
+          await writeTeamState(...path, state)
+        } catch (error) {
+          // Defer destructive work after a storage failure. Give the receipt one
+          // more chance to survive a restart, which cannot infer it from absence.
+          await writeTeamState(...path, state)
+          throw error
+        }
+      }
       const secrets = await readTeamSecrets(...path, cipher)
       if (secrets) {
         dropProjectAccess(secrets, projectId)
