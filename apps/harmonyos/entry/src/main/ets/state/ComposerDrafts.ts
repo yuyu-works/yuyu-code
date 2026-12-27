@@ -338,6 +338,9 @@ function mergeEdits(saved: SessionDraft, edits: SessionDraft): SessionDraft {
   const original = saved.attachments ?? [];
   const restoreHost = original.length > 0 && !!saved.attachmentHost && !!edits.options?.hostId &&
     saved.attachmentHost !== edits.options.hostId;
+  // Choices made before the first read succeeded cannot authorize a different login
+  // or a broader permission mode for the recovered message.
+  const restoreAccount = !boxIsEmpty(saved) && !!saved.options?.hostId && !!saved.options.agentId;
   return withSessionChanges(saved, {
     text: [edits.text, saved.text].filter(Boolean).join('\n\n'),
     attachments: files.concat(original.filter((file: AttachmentRecord): boolean =>
@@ -349,7 +352,7 @@ function mergeEdits(saved: SessionDraft, edits: SessionDraft): SessionDraft {
     pending: edits.pending ?? saved.pending,
     switchTo: edits.switchTo ?? saved.switchTo,
     options: restoreHost ? withSessionChanges(saved.options ?? {}, { hostId: saved.attachmentHost }) :
-      edits.options ?? saved.options,
+      restoreAccount ? saved.options : edits.options ?? saved.options,
   });
 }
 

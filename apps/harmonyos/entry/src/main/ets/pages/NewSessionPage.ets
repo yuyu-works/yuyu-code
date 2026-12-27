@@ -153,6 +153,17 @@ export struct NewSessionPage {
       this.prompt = recoveredText;
       const owner = this.shareId ? undefined : this.store.newSessionDraftHost();
       if (owner && owner !== this.hostId) void this.chooseHost(owner, false);
+      else if (owner && this.restoreDraftAccount(owner) && this.optionsReady) {
+        // Do not save the placeholder selection while replacing it, or reuse its preparation.
+        this.optionsReady = false;
+        this.needsAccountChoice = false;
+        this.selectedRole = null;
+        this.draftProviderSet = false;
+        this.draftProvider = null;
+        this.restoreOptions();
+        this.optionsReady = true;
+        void this.prepare();
+      }
     }
     if (!this.shareId) return;
     this.sharedTiles = this.shareBox?.items ?? [];
@@ -279,6 +290,20 @@ export struct NewSessionPage {
     this.restoreDraft();
   }
 
+  // A retry can finish with the editor open or when the same route is rebuilt.
+  private restoreDraftAccount(hostId: string): boolean {
+    const saved = this.store.draftOptions(this.draftId());
+    if (!saved?.agentId || saved.hostId !== hostId) return false;
+    const route = this.currentRoleDraft();
+    if (route) {
+      if (JSON.stringify(route.options) === JSON.stringify(saved)) return false;
+      route.options = saved;
+      route.selected = undefined;
+      route.needsProject = false;
+    }
+    return true;
+  }
+
   private restoreDraft(): void {
     this.draftPending = !this.routeCurrent() || (!!this.shareId && !this.store.hasSharedDraft(this.shareId));
     if (this.draftPending) return;
@@ -299,6 +324,7 @@ export struct NewSessionPage {
       this.ownerDraftId = this.store.newSessionDraftId;
       this.ownerRevision = this.store.newDraftRevision;
       this.prompt = this.store.newSessionText(this.tilesChanged);
+      if (saved?.hostId && this.restoreDraftAccount(saved.hostId)) saved = route?.options;
       // Resolve a fresh route before applying another computer's project or workflow.
       const target = saved?.hostId ?? route?.selected?.hostId ?? (this.initialHostId || this.store.selectedHostId);
       const upload = target && this.ownerDraftId ? this.store.blockingNewDraftUpload(target) : undefined;

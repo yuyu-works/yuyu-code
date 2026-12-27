@@ -186,6 +186,10 @@ function brandTable(source) {
     ['Set as default for new sessions', '设为新会话默认'],
     ['Remove from this computer…', '从这台电脑移除…'],
     ['Remove %@ from %@?', '从 %2$@ 移除 %1$@？'],
+    [
+      'The account list changed. Check the account and confirm again.',
+      '账号列表已变化，请核对账号后重新确认。',
+    ],
     ['Disable %@ on %@?', '在 %2$@ 上停用 %1$@？'],
     [
       'Running sessions will stop. Sign-in and settings stay.',

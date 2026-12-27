@@ -967,6 +967,54 @@ test('new drafts rebind an empty box after removing its last file', async () => 
   page.aboutToDisappear();
 });
 
+for (const retry of ['autosave', 'send', 'reopen']) {
+  test('unread draft: same computer keeps the original login and permission on ' + retry, async () => {
+    const { store, show, disk, key, calls, answers } = twoComputers();
+    offerPermissionModes(store);
+    store.availableAgents = async () => store.hostAgentsByHost.h1;
+    const file = { id: 'note', name: 'note.txt', type: 'text/plain' };
+    const saved = { text: 'original', held: [], attachmentHost: 'h1', attachments: retry === 'send' ? [file] : [],
+      options: { hostId: 'h1', projectPath: '/a', agentId: 'codex', accountId: 'old', picks: { mode: 'read-only' } } };
+    disk.set(key, saved);
+    answers['attachments.held'] = { heldAttachments: [file.id] };
+    const read = store.draftStorage.read.bind(store.draftStorage);
+    store.draftStorage.read = () => { throw new Error('unavailable'); };
+    let page = await show();
+    if (retry !== 'send') assert.equal(page.chooseAgent('codex'), true);
+    page.editPrompt('today');
+    assert.equal(page.effectiveConfig()[0].value, 'agent-full-access');
+    if (retry === 'reopen') page.aboutToDisappear();
+    store.flushDraft(key);
+    assert.deepEqual(disk.get(key), saved);
+    store.draftStorage.read = read;
+    if (retry === 'reopen') page = await show();
+    else if (retry === 'send') await page.start();
+    else store.flushDraft(key);
+    await tick();
+    assert.equal(page.prompt, 'today\n\noriginal');
+    assert.equal(attachmentsReady(page.tiles()), true);
+    assert.deepEqual(page.tiles().map(tile => tile.record), saved.attachments);
+    assert.equal(page.accountUnavailable(), true);
+    assert.equal(page.effectiveConfig()[0].value, 'read-only');
+    page.keepOptions();
+    store.flushDraft(key);
+    assert.equal(disk.get(key).options.accountId, 'old');
+    assert.equal(disk.get(key).options.picks.mode, 'read-only');
+    delete page.prepare;
+    await page.prepare();
+    await page.start();
+    assert.equal(calls.some(c => ['sessions.prepare', 'sessions.create', 'tasks.start'].includes(c.method)), false);
+    assert.equal(page.chooseAgent('codex'), true);
+    await tick();
+    store.flushDraft(key);
+    assert.equal(disk.get(key).options.accountId, 'login');
+    await page.start();
+    for (const method of ['sessions.prepare', 'sessions.create']) {
+      assert.deepEqual(calls.filter(c => c.method === method).map(c => c.params.options?.mode), ['read-only']);
+    }
+  });
+}
+
 for (const switchWhileUnread of [false, true]) {
   test('unread drafts keep edits on each computer' + (switchWhileUnread ? ' across switches' : ''), async () => {
     const { store, show, disk, key } = twoComputers();

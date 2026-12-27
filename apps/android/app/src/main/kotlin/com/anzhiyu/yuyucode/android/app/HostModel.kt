@@ -4417,6 +4417,8 @@ class HostModel(
     internal suspend fun changeAccount(action: AccountAction, target: AgentStatus?, current: () -> Boolean) {
         check(accountChange.tryLock())
         try {
+            fun agentRevision() = synchronized(listRevisionLock) { domainEventRevisions[ListDomain.AGENTS.ordinal] }
+            val confirmedAt = agentRevision()
             val before = state.value
             fun here() = isOnline && state.value.connectionEpoch == before.connectionEpoch && current()
             check(here() && before.hostSettingsLoaded)
@@ -4426,11 +4428,13 @@ class HostModel(
             val settings = client.hostSettings()
             check(here() && state.value.settingsRevision == revision)
             val fresh = if (target != null) {
-                client.agents().single { it.id == target.id && it.registered != false }.also {
-                    check(target.sameRegistration(it))
-                }
+                client.agents().singleOrNull { it.id == target.id && it.registered != false }
             } else null
             check(here() && state.value.settingsRevision == revision)
+            // A list captured before an agent.status or agent.removed event can still match the old login.
+            if (target != null && (agentRevision() != confirmedAt || fresh == null || !target.sameRegistration(fresh))) {
+                throw AccountConfirmationChanged()
+            }
             val reply = when (action) {
                 AccountAction.Default -> {
                     check(settings.reportsDefaultAgent && settings.reportsDisabledAgents)
@@ -6034,3 +6038,4 @@ class HostModel(
 }
 
 internal enum class AccountAction { Default, Enable, Disable, Remove }
+internal class AccountConfirmationChanged : IllegalStateException()

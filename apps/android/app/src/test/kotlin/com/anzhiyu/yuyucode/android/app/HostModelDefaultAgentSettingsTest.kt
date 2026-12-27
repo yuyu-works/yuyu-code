@@ -54,6 +54,14 @@ class HostModelDefaultAgentSettingsTest {
         val writes = mutableListOf<Pair<String, JsonObject>>()
         var onWrite: () -> Unit = {}
         var pending: CompletableDeferred<Unit>? = null
+        var pendingAgents: CompletableDeferred<Unit>? = null
+
+        suspend fun emitAgentStatus(status: AgentStatus) {
+            val payload = YuyuJson.parseToJsonElement(
+                """{"type":"agent.status","status":${YuyuJson.encodeToJsonElement(status)}}""",
+            ) as JsonObject
+            _events.emit(HostEvent(name = "agent.status", payload = payload))
+        }
 
         override suspend fun request(method: String, params: JsonObject): JsonElement? = when (method) {
             "settings.get" -> {
@@ -70,17 +78,17 @@ class HostModelDefaultAgentSettingsTest {
                 writes += method to params
                 val id = params.getValue("agentId").jsonPrimitive.content
                 if (method == "sessions.prepare") {
-                    val starting = agents.single { it.id == id }.copy(state = "starting")
-                    val payload = YuyuJson.parseToJsonElement(
-                        """{"type":"agent.status","status":${YuyuJson.encodeToJsonElement(starting)}}""",
-                    ) as JsonObject
-                    _events.emit(HostEvent(name = "agent.status", payload = payload))
+                    emitAgentStatus(agents.single { it.id == id }.copy(state = "starting"))
                 }
                 YuyuJson.parseToJsonElement("""{"id":"held-$id","agentId":"$id","projectPath":"/test","status":"ready"}""")
             }
             "sessions.list" -> YuyuJson.encodeToJsonElement(emptyList<SessionSummary>())
             "projects.list" -> YuyuJson.encodeToJsonElement(projects)
-            "agents.list" -> YuyuJson.encodeToJsonElement(agents)
+            "agents.list" -> {
+                val reply = YuyuJson.encodeToJsonElement(agents)
+                pendingAgents?.await()
+                reply
+            }
             "agents.options" -> YuyuJson.encodeToJsonElement(emptyList<AgentOptions>())
             "tasks.list" -> YuyuJson.encodeToJsonElement(emptyList<TaskSummary>())
             else -> null
@@ -322,6 +330,39 @@ class HostModelDefaultAgentSettingsTest {
             assertEquals("""{"agentId":"codex~c","trash":false}""", channel.writes.last().second.toString())
             assertEquals(b.id, sessionStartAgent(host.state.value, null))
         } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun loginPushInvalidatesRemovalWhileOldAgentListIsPending() = runBlocking {
+        val original = readyAgent("codex~work", "Work", false).copy(account = AgentAccount("account", "Work", id = "a"))
+        val replacement = original.copy(account = original.account?.copy(id = "b"))
+        val channel = SettingsHostChannel("""{"general":{"defaultAgent":null},"disabledAgents":[]}""", listOf(original))
+        val host = HostModel(knownHost = testKnownHost("Test", 0x23), channel = channel, deviceCache = null,
+            dispatcher = Dispatchers.Unconfined)
+        val release = CompletableDeferred<Unit>()
+        try {
+            channel.pendingAgents = release
+            val removal = async(Dispatchers.Unconfined) {
+                runCatching { host.changeAccount(AccountAction.Remove, original) { true } }
+            }
+            assertFalse(removal.isCompleted)
+            channel.agents = listOf(replacement)
+            channel.emitAgentStatus(replacement)
+            assertEquals("b", host.state.value.agents.single().account?.id)
+            release.complete(Unit)
+            val result = removal.await()
+            assertTrue(channel.writes.isEmpty(), "The old confirmation must not remove the new login")
+            assertTrue(result.exceptionOrNull() is AccountConfirmationChanged)
+            assertFalse(host.state.value.changingAccount)
+            assertEquals("b", host.state.value.agents.single().account?.id)
+
+            channel.onWrite = { channel.agents = emptyList() }
+            host.changeAccount(AccountAction.Remove, replacement) { true }
+            assertEquals("settings.removeAgent", channel.writes.single().first)
+        } finally {
+            release.complete(Unit)
             host.stop()
         }
     }

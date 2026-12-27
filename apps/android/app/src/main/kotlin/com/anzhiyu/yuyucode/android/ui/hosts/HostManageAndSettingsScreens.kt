@@ -90,6 +90,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import com.anzhiyu.yuyucode.android.app.AccountAction
+import com.anzhiyu.yuyucode.android.app.AccountConfirmationChanged
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostManagePage
@@ -7627,6 +7628,11 @@ private fun CodexDeviceSignIn(
     }
 }
 
+private fun accountChangeError(failure: Throwable): String =
+    if (failure is AccountConfirmationChanged) {
+        YuyuStrings.t("The account list changed. Check the account and confirm again.")
+    } else YuyuStrings.t("Could not save setting")
+
 @Composable
 fun AgentDetailScreen(
     app: AppModel,
@@ -7719,7 +7725,7 @@ fun AgentDetailScreen(
             } catch (failure: Exception) {
                 if (isActive && app.viewing(host, page)) {
                     reload()
-                    error = YuyuStrings.t("Could not save setting")
+                    error = accountChangeError(failure)
                 }
             } finally {
                 busy = false
@@ -9794,7 +9800,7 @@ fun HostSettingsScreen(
                                         }.onFailure {
                                             if (isActive) {
                                                 host.refreshHostSettings()
-                                                error = YuyuStrings.t("Could not save setting")
+                                                error = accountChangeError(it)
                                             }
                                         }
                                     }

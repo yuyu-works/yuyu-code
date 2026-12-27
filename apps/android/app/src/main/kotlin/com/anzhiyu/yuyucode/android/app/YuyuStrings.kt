@@ -1150,7 +1150,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(24074).apply {
+        HashMap<String, String>(24076).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -11441,6 +11441,7 @@ object YuyuStrings {
         m["The access key will be removed from this device's Keychain. Paired computers stay on this device."] = "访问密钥将从此设备的钥匙串中移除。已配对的电脑仍会保留在本机。"
         m["The account already has 100 Workers, the most its plan allows. Unpublish one first."] = "该账号已有 100 个 Worker，已达到套餐上限。请先取消发布一个。"
         m["The account has no workers.dev subdomain. Choose one in Cloudflare's dashboard."] = "该账号没有 workers.dev 子域名。请在 Cloudflare 控制台中选择一个。"
+        m["The account list changed. Check the account and confirm again."] = "账号列表已变化，请核对账号后重新确认。"
         m["The adapter Kettu runs %@ through, on your Node.js."] = "鱼鱼 Code 经这个适配器运行 %@，用你的 Node.js。"
         m["the agent"] = "智能体"
         m["The agent"] = "智能体"
@@ -11573,10 +11574,10 @@ object YuyuStrings {
         m["The next message reads all %@ again at full price."] = "下一条消息会按全价重新读取全部 %@。"
         m["The node is at capacity. Try again later."] = "节点带宽已满，请稍后重试。"
         m["The note it hands in is there"] = "要交的说明已经写好"
-        m["The official Kettu relay needs a Kettu account. Computers on your own relay still connect without one."] = "使用官方中继需要登录账号；已配置自建中继的电脑仍可直接连接。"
     }
 
     private fun fillChunk41(m: MutableMap<String, String>) {
+        m["The official Kettu relay needs a Kettu account. Computers on your own relay still connect without one."] = "使用官方中继需要登录账号；已配置自建中继的电脑仍可直接连接。"
         m["The official Kettu relay needs a Kettu account. Without one this %@ reaches your computers on your local network or VPN only."] = "使用官方中继需要登录账号；未登录时这台 %@ 只能通过内网或 VPN 连接到你的电脑。"
         m["The old secret stops working immediately."] = "旧密钥将立即失效。"
         m["The open source Kettu uses"] = "鱼鱼 Code 用到的开源项目"
@@ -11826,10 +11827,10 @@ object YuyuStrings {
         m["This build carries no Cua Driver, so agents cannot use the computer."] = "这个版本没有带 Cua Driver，智能体无法使用电脑。"
         m["This build of Kettu isn't updated from Settings"] = "这个版本的鱼鱼 Code 不从设置里更新"
         m["This canvas could not be parsed."] = "无法解析此画布。"
-        m["This channel cannot send files yet"] = "这个渠道还不能发文件"
     }
 
     private fun fillChunk42(m: MutableMap<String, String>) {
+        m["This channel cannot send files yet"] = "这个渠道还不能发文件"
         m["This chat"] = "当前对话"
         m["This clears Kettu's cached usage database on this computer."] = "这将清除这台电脑上鱼鱼 Code 缓存的用量数据库。"
         m["This clears the list of computers on this device. You have to pair every computer again. The copy of the damaged file is kept."] = "会清空这台设备上的电脑列表，每台电脑都要重新配对。损坏文件的副本会保留。"
@@ -12079,10 +12080,10 @@ object YuyuStrings {
         m["This version uploaded no files: it points to its server."] = "这个版本没有上传文件，它指向它的服务器。"
         m["This version will no longer be offered to new installs."] = "此版本将不再向新用户提供安装。"
         m["This video can't be played here."] = "这个视频无法在这里播放。"
-        m["This video can't be shown here."] = "无法在此播放该视频。"
     }
 
     private fun fillChunk43(m: MutableMap<String, String>) {
+        m["This video can't be shown here."] = "无法在此播放该视频。"
         m["This view isn’t available on %@."] = "此视图在 %@ 上不可用。"
         m["This was taken down from the Kettu Marketplace."] = "它已从鱼鱼 Code 市场下架。"
         m["This week"] = "本周"
@@ -12332,10 +12333,10 @@ object YuyuStrings {
         m["Type in this window"] = "在此窗口输入文字"
         m["Type in window"] = "向窗口输入"
         m["Type into %@…"] = "输入到 %@…"
-        m["Type on device"] = "在设备上输入"
     }
 
     private fun fillChunk44(m: MutableMap<String, String>) {
+        m["Type on device"] = "在设备上输入"
         m["Type on page"] = "在网页中输入"
         m["Type on the device"] = "在设备上打字"
         m["Type on the device…"] = "向设备输入文本…"
@@ -12585,10 +12586,10 @@ object YuyuStrings {
         m["Uploading…"] = "正在上传…"
         m["Uploads"] = "上传"
         m["Uploads %lld local file from this computer to %@"] = "将这台电脑上的 %1\$lld 个本地文件上传到 %2\$@"
-        m["Uploads %lld local files from this computer to %@"] = "将这台电脑上的 %1\$lld 个本地文件上传到 %2\$@"
     }
 
     private fun fillChunk45(m: MutableMap<String, String>) {
+        m["Uploads %lld local files from this computer to %@"] = "将这台电脑上的 %1\$lld 个本地文件上传到 %2\$@"
         m["URL"] = "URL"
         m["URL with token"] = "携带 Token 的 URL"
         m["Usage"] = "用量"
@@ -12838,10 +12839,10 @@ object YuyuStrings {
         m["Waiting for approval"] = "等待审批"
         m["Waiting for approval (Home)"] = "等你批准"
         m["Waiting for approval on %@…"] = "正在等待 %@ 完成确认…"
-        m["Waiting for authorization…"] = "正在等待授权…"
     }
 
     private fun fillChunk46(m: MutableMap<String, String>) {
+        m["Waiting for authorization…"] = "正在等待授权…"
         m["Waiting for background task…"] = "等待后台任务…"
         m["Waiting for checks"] = "等待检查"
         m["Waiting for computer"] = "等待电脑在线"
@@ -13091,10 +13092,10 @@ object YuyuStrings {
         m["Will replace the saved fingerprint for %@"] = "确认替换 %@ 已保存的指纹"
         m["Will run"] = "将运行"
         m["Will send as %@"] = "将以 %@ 身份发送"
-        m["Will stay"] = "将保留"
     }
 
     private fun fillChunk47(m: MutableMap<String, String>) {
+        m["Will stay"] = "将保留"
         m["Will stop when the plan ends"] = "到期后会停下来的"
         m["window"] = "上下文窗口"
         m["Window unavailable"] = "暂时无法查看窗口"
@@ -13344,10 +13345,10 @@ object YuyuStrings {
         m["Your own"] = "你自己装的"
         m["Your own · %@"] = "你自己装的 · %@"
         m["Your own addresses"] = "自己的地址"
-        m["Your own Cloudflare account"] = "自己的 Cloudflare 账号"
     }
 
     private fun fillChunk48(m: MutableMap<String, String>) {
+        m["Your own Cloudflare account"] = "自己的 Cloudflare 账号"
         m["Your own key and provider, in place of a sign-in."] = "用你自己的 key 和服务商，代替登录。"
         m["Your own relay"] = "自己的中继"
         m["Your own, which Kettu runs."] = "你自己装的，由鱼鱼 Code 运行。"
