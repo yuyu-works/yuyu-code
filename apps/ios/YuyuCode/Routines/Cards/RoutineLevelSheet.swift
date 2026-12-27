@@ -11,15 +11,17 @@ struct RoutineLevelSheet: View {
   let host: HostModel
   /// Keep the routine that was shown, even if an event replaces it while the sheet is up.
   let routine: Routine
+  @Binding var failure: String?
   @State private var choice: Choice
   @State private var confirming: Routine?
   @State private var granting = false
   @Environment(\.dismiss) private var dismiss
 
-  init(store: RoutinesStore, host: HostModel, routine: Routine) {
+  init(store: RoutinesStore, host: HostModel, routine: Routine, failure: Binding<String?>) {
     self.store = store
     self.host = host
     self.routine = routine
+    _failure = failure
     _choice = State(initialValue: routine.hasBotFullAccess ? .full : .level(routine.scope.level))
   }
 
@@ -134,7 +136,7 @@ struct RoutineLevelSheet: View {
   }
 
   private func modified() {
-    store.actionError = String(localized: "The routine was modified. Please confirm again.", table: "Yuyu")
+    failure = String(localized: "The routine was modified. Please confirm again.", table: "Yuyu")
     dismiss()
   }
 
@@ -161,9 +163,9 @@ struct RoutineLevelSheet: View {
       modified()
       return
     case .hostUnavailable:
-      store.actionError = String(localized: "\(host.displayName) is offline.")
+      failure = String(localized: "\(host.displayName) is offline.")
     case .reloadFailed(let message), .updateFailed(let message):
-      if !message.isEmpty { store.actionError = message }
+      if !message.isEmpty { failure = message }
     }
     dismiss()
   }

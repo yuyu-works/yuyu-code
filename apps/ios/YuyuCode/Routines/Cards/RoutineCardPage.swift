@@ -13,6 +13,8 @@ struct RoutineCardPage: View {
   @State private var deleting: (host: HostModel, routine: Routine)?
   @State private var artifacts: [String: [ArtifactSummary]] = [:]
   @State private var visit = RoutineResultVisit()
+  @State private var level: Routine?
+  @State private var grantError: String?
   @State private var fresh = 0
   @State private var loaded = false
 
@@ -29,9 +31,10 @@ struct RoutineCardPage: View {
           RoutineNextCard(host: host, routine: routine, store: store)
           tabs
           if settings {
-            RoutineCardSettings(host: host, routine: routine, store: store)
+            RoutineCardSettings(host: host, routine: routine, store: store, level: $level)
           } else {
-            RoutineCardResults(host: host, routine: routine, store: store, artifacts: artifacts, visit: $visit)
+            RoutineCardResults(
+              host: host, routine: routine, store: store, artifacts: artifacts, loaded: loaded, visit: $visit)
           }
         } else if store.lists[host.id]?.routines != nil {
           DeskBlank(
@@ -73,6 +76,19 @@ struct RoutineCardPage: View {
     .task(id: "\(live)#\(host.welcomeGeneration)") { await load() }
     .onChange(of: routine?.unseen) {
       if loaded { rememberAndMarkSeen() }
+    }
+    // A host refresh may even remove the routine. Keep the sheet on the route and show any
+    // error after dismissal, when the presenting page can display its alert again.
+    .sheet(
+      item: $level,
+      onDismiss: {
+        if let grantError {
+          store.actionError = grantError
+          self.grantError = nil
+        }
+      }
+    ) { target in
+      RoutineLevelSheet(store: store, host: host, routine: target, failure: $grantError)
     }
     .deleteRoutineAlert($deleting, store: store) { dismiss() }
     .routineFailure(store)
@@ -183,11 +199,21 @@ struct RoutineCardPage: View {
 
   private func load() async {
     loaded = false
-    if let routine { remember(routine) }
-    guard live else { return }
+    guard live else {
+      if let routine { remember(routine) }
+      return
+    }
     await store.load(host)
     guard !Task.isCancelled, routine != nil else { return }
     await store.loadRuns(host, routineId)
+    // The host marks every page at once. Capture unread IDs before the first mark, but
+    // leave older, already-read history for the explicit Earlier runs button.
+    while !Task.isCancelled, live, let routine, let cursor = store.older(host.id, routineId),
+      RoutineHistory.hasMoreUnseen(store.history(host.id, routine), unseen: routine.unseen)
+    {
+      await store.loadEarlierRuns(host, routineId)
+      if store.older(host.id, routineId) == cursor { break }
+    }
     guard !Task.isCancelled else { return }
     loaded = true
     rememberAndMarkSeen()
@@ -207,7 +233,7 @@ struct RoutineCardPage: View {
     let unseen = max(routine.unseen.ended, routine.unseen.failed)
     guard unseen > 0 else { return }
     let runs = store.history(host.id, routine)
-    visit.remember(runs)
+    visit.unread.formUnion(RoutineHistory.unread(runs, limit: unseen))
     fresh = max(fresh, unseen, visit.unread.count)
   }
 }

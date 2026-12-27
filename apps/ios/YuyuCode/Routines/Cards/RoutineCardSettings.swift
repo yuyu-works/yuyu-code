@@ -8,7 +8,7 @@ struct RoutineCardSettings: View {
   @Environment(AppModel.self) private var app
   @Environment(\.dynamicTypeSize) private var type
   @State private var time: Routine?
-  @State private var level: Routine?
+  @Binding var level: Routine?
   @State private var editingPrompt = false
 
   private var live: Bool { host.state.isConnected }
@@ -60,7 +60,6 @@ struct RoutineCardSettings: View {
     .padding(.top, 14)
     .disabled(!live)
     .sheet(item: $time) { RoutineTimeSheet(store: store, host: host, routine: $0) }
-    .sheet(item: $level) { RoutineLevelSheet(store: store, host: host, routine: $0) }
     .navigationDestination(isPresented: $editingPrompt) {
       RoutineCardPromptPage(store: store, host: host, routine: routine)
     }
@@ -323,6 +322,7 @@ struct RoutineCardSettings: View {
     save(.options(next))
   }
 }
+
 /// What a routine's agent is told, saved as the page is left.
 private struct RoutineCardPromptPage: View {
   let store: RoutinesStore

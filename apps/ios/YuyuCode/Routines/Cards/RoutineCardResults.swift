@@ -3,12 +3,8 @@ import YuyuKit
 
 /// Retained by the page while switching tabs or visiting a run.
 struct RoutineResultVisit {
-  private(set) var unread = Set<String>()
+  var unread = Set<String>()
   var expanded: [String: Bool] = [:]
-
-  mutating func remember(_ runs: [RoutineRun]) {
-    unread.formUnion(RoutineHistory.unread(runs))
-  }
 }
 
 struct RoutineCardResults: View {
@@ -16,6 +12,7 @@ struct RoutineCardResults: View {
   let routine: Routine
   let store: RoutinesStore
   let artifacts: [String: [ArtifactSummary]]
+  let loaded: Bool
   @Binding var visit: RoutineResultVisit
   @State private var loading = false
 
@@ -23,7 +20,11 @@ struct RoutineCardResults: View {
     let history = RoutineHistory(store.history(host.id, routine))
     LazyVStack(spacing: 0) {
       if history.days.isEmpty {
-        empty
+        if !loaded && host.state.isConnected {
+          DeskCard { DeskLoadingRow() }.padding(.top, 20)
+        } else {
+          empty
+        }
       }
       ForEach(history.days) { day in
         if let date = day.id {
@@ -58,7 +59,6 @@ struct RoutineCardResults: View {
           Task {
             defer { loading = false }
             await store.loadEarlierRuns(host, routine.id)
-            visit.remember(store.history(host.id, routine))
           }
         } label: {
           HStack(spacing: 6) {
@@ -75,7 +75,7 @@ struct RoutineCardResults: View {
           .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(loading || !host.state.isConnected)
+        .disabled(!loaded || loading || !host.state.isConnected)
         .padding(.top, 8)
       }
       if history.total > 0 {
@@ -127,6 +127,8 @@ struct RoutineCardResults: View {
       }
       if run.reason == "plan_limit", run.count > 1 {
         Text("Skipped \(run.count) times, near the plan limit", tableName: "Yuyu")
+      } else if run.reason == "plan_limit" {
+        Text("Skipped, near the plan limit.")
       } else if run.count > 1 {
         Text("Skipped \(run.count) times · The last run was still working")
       } else {

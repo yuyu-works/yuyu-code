@@ -39,10 +39,21 @@ import YuyuKit
     #expect(history.failed == 2)
     #expect(history.skipped == 3)
     #expect(history.total == 6)
-    #expect(RoutineHistory.unread(runs) == ["failure", "timeout", "success"])
+    #expect(RoutineHistory.unread(runs, limit: 3) == ["failure", "timeout", "success"])
+    #expect(RoutineHistory.unread(runs, limit: 1) == ["failure"])
     var seen = runs[1]
     seen.seen = true
-    #expect(RoutineHistory.unread([seen]).isEmpty)
+    #expect(RoutineHistory.unread([seen], limit: 1).isEmpty)
+  }
+
+  @Test func detectsUnseenResultsBeyondTheFirstPage() {
+    let first = [run("active", .running, 4), run("skip", .skipped, 3), run("stop", .cancelled, 2)]
+    let unseen = Routine.Unseen(failed: 1, ended: 2)
+    #expect(RoutineHistory.hasMoreUnseen(first, unseen: unseen))
+    let both = first + [run("timeout", .timedOut, 1)]
+    #expect(!RoutineHistory.hasMoreUnseen(both, unseen: unseen))
+    #expect(RoutineHistory.unread(both, limit: 2) == ["timeout"])
+    #expect(RoutineHistory.hasMoreUnseen(first, unseen: Routine.Unseen(failed: 1, ended: 0)))
   }
 
   @Test func floorsTimeToNextRun() {
