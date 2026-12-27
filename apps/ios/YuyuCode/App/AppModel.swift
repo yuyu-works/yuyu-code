@@ -173,6 +173,8 @@ final class AppModel {
   var sampleDockHeight: CGFloat = 0
   /// A pairing link another app opened Kettu with, until the welcome page or the tabs open it.
   var openedPairing: PairingStart?
+  var marketplaceNotice: String?
+  private var welcomeListing: MarketplaceLink?
   private(set) var pairingLinks: PairingLinks
   /// Face ID before Kettu shows, when the user turned it on.
   let lock = AppLock()
@@ -214,6 +216,7 @@ final class AppModel {
   var shared: SharedDestination?
   /// Bot shares queued locally while their destination computer was offline.
   var pendingOfflineBotShares: [PendingShare] = []
+  @ObservationIgnored var botShareToastId: UUID?
   /// Still in the inbox until the corresponding Bot composer opens.
   var pendingBotDrafts: [PendingShare] = []
   /// Check the inbox again when the current composer releases the New session slot.
@@ -747,6 +750,7 @@ final class AppModel {
         // Hosts of another account than this one end their connections; the others are tried again.
         let id = status.account?.profile.id
         if status != .signingIn && id != accountId {
+          for host in allHosts { host.isolateHeldShares(for: id) }
           // What was queued while signed out waits for a computer this iPhone keeps after signing in.
           if accountId != nil { prunePendingSharesForAccountChange(activeAccountId: id) }
           accountId = id
@@ -822,6 +826,9 @@ final class AppModel {
     }
     guard now != lastNetwork else { return }
     networkChanges += 1
+    if path.status == .satisfied {
+      Task { [regions = account.regions] in await regions.networkChanged() }
+    }
     if !nowOffline { Task { [account] in await account.wake() } }
     companyWatch.restart()
     teams.restart()
@@ -1345,7 +1352,8 @@ final class AppModel {
       localMode = false
       defaults.set("welcome,choose,signIn", forKey: "onboardingSteps")
       defaults.set(OnboardingWay.account.rawValue, forKey: "onboardingWay")
-    case .link(let url): openPairing(url)
+    case .link(let url):
+      if !openMarketplaceLink(url) { openPairing(url) }
     }
   }
 
@@ -1380,6 +1388,10 @@ final class AppModel {
     defaults.set(true, forKey: "welcomeFinished")
     try? instanceStore.markInitialSelection()
     phase = .main
+    if let welcomeListing {
+      self.welcomeListing = nil
+      showListing(welcomeListing)
+    }
     applyInstancePolicy()
     companyWatch.restart()
     teams.restart()
@@ -1793,6 +1805,32 @@ final class AppModel {
     follow(link, only: only)
   }
 
+  func openMarketplaceLink(_ url: URL) -> Bool {
+    guard MarketplaceLink.recognizes(url) else { return false }
+    let link = MarketplaceLink(url)
+    if phase == .welcome {
+      welcomeListing = link
+      marketplaceNotice =
+        link == nil
+        ? String(localized: "Invalid Marketplace link. Check the author and listing name.", table: "Yuyu")
+        : String(localized: "Connect a computer to open this Marketplace listing.", table: "Yuyu")
+    } else if let link {
+      showListing(link)
+    } else {
+      let message = String(localized: "Invalid Marketplace link. Check the author and listing name.", table: "Yuyu")
+      toast = Toast(message: message, action: String(localized: "Close")) {}
+    }
+    return true
+  }
+
+  private func showListing(_ link: MarketplaceLink) {
+    pendingExternalBackfill = nil
+    teams.close()
+    section = .home
+    selection = nil
+    paths[.home] = [.marketplace(hostId: nil, tab: .all, link: link)]
+  }
+
   /// 处理来自小组件、灵动岛或推送通知的深链：`kettu://usage?host=<id>`、
   /// `kettu://session?host=<id>&id=<id>`、`kettu://task?host=<id>&id=<id>`、`kettu://routines?host=<id>`、
   /// `kettu://bot?host=<id>&id=<id>`、`kettu://project?host=<id>&path=<path>` 或配对链接。
@@ -1802,6 +1840,7 @@ final class AppModel {
       return
     }
     artifactLink?.cancel()
+    if openMarketplaceLink(url) { return }
     if let address = ArtifactLink.address(from: url) {
       if let link = ArtifactLink(address) { return follow(link) }
       let message = String(localized: "Invalid artifact link.", table: "Yuyu")

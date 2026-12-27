@@ -3222,8 +3222,8 @@ async function start(): Promise<void> {
       cloudOn,
       [accountBase],
     ),
-    changed: (status) => {
-      broadcast('sharing:changed', status)
+    changed: (status, audience) => {
+      if (audience !== 'remote') broadcast('sharing:changed', status)
       hostAdmin?.sharingChanged(status)
     },
   })

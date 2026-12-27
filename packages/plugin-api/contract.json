@@ -2495,16 +2495,16 @@
       "select": "0.1.0",
       "secret": "0.1.0",
       "url": "0.1.0",
-      "text": "unreleased",
-      "number": "unreleased",
-      "multiselect": "unreleased",
-      "folder": "unreleased",
-      "file": "unreleased",
-      "model": "unreleased",
-      "agent": "unreleased",
-      "color": "unreleased",
-      "shortcut": "unreleased",
-      "date": "unreleased"
+      "text": "0.2.14",
+      "number": "0.2.14",
+      "multiselect": "0.2.14",
+      "folder": "0.2.14",
+      "file": "0.2.14",
+      "model": "0.2.14",
+      "agent": "0.2.14",
+      "color": "0.2.14",
+      "shortcut": "0.2.14",
+      "date": "0.2.14"
     },
     "tool.argument.type": {
       "string": "0.1.0",
@@ -2517,8 +2517,8 @@
       "detail": "0.1.0",
       "form": "0.1.0",
       "actions": "0.1.0",
-      "page": "unreleased",
-      "custom": "unreleased"
+      "page": "0.2.14",
+      "custom": "0.2.14"
     },
     "view.icon": {
       "alert": "0.1.0",

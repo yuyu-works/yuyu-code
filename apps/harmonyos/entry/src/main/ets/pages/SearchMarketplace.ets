@@ -1283,12 +1283,22 @@ export struct SearchMarketplace {
     this.updatingAll = true;
     const host = this.effectiveHostId();
     const generation = this.hostGeneration;
-    const current = (): boolean => generation === this.hostGeneration && host === this.effectiveHostId();
+    let verified: ((hostId: string) => boolean) | undefined = undefined;
+    const current = (): boolean => generation === this.hostGeneration && host === this.effectiveHostId() &&
+      (!verified || verified(host));
     const eligible = (item: MarketplaceInstalledItem): boolean => this.updatableItems().some(row =>
       row.id === item.id && row.kind === item.kind && row.version === item.version &&
       row.availableUpdateRevision === item.availableUpdateRevision);
     let updated = 0;
     try {
+      if (list.some(item => item.kind === 'plugin')) {
+        try {
+          verified = await this.store.verifyPluginBatch([host]);
+        } catch (error) {
+          if (current()) this.store.showToast((error as Error).message, '', undefined, 'alert');
+          return;
+        }
+      }
       for (const item of list) {
         // An update can trigger a list refresh before its receipt arrives.
         while (current() && this.installedRead) await this.installedRead;
@@ -1298,7 +1308,7 @@ export struct SearchMarketplace {
           if (item.kind === 'plugin') {
             const plugin = batchPlugin(item, this.store.hostPlugins(host));
             if (!plugin) continue;
-            await this.store.applyHostPluginUpdate(host, plugin);
+            await this.store.applyHostPluginUpdate(host, plugin, (): boolean => current() && eligible(item), verified);
             const after = this.store.hostPlugins(host).find((p: InstalledYuyuPlugin): boolean => p.id === item.id);
             if (after && !after.updateError && after.revision === item.availableUpdateRevision) updated++;
           } else if (item.kind === 'skill') {

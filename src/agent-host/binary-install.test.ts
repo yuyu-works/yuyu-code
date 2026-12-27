@@ -15,6 +15,7 @@ import {
   bunShimTarget,
   decodePnpmNativeShimTarget,
   globalInstallOf,
+  installedFolder,
   installMethodOf,
   otherManagerOf,
   installPlans,
@@ -60,6 +61,46 @@ function planContext(
     ...rest,
   }
 }
+
+describe('Windows install diagnostics when the program is missing from PATH', () => {
+  const ctx = {
+    platform: 'win32' as const,
+    home: 'C:\\Users\\alice',
+    env: { LocalAppData: 'D:\\Local Data' },
+    npmPrefix: async () => {
+      throw new Error('Unexpected global npm prefix lookup')
+    },
+  }
+
+  it.each([
+    {
+      agent: CODEX,
+      folder:
+        'D:\\Local Data\\Microsoft\\WinGet\\Packages\\OpenAI.Codex_Microsoft.Winget.Source_8wekyb3d8bbwe',
+    },
+    { agent: COPILOT, folder: 'D:\\Local Data\\GitHubCopilotCLI' },
+  ])('uses redirected LOCALAPPDATA for $agent.name via WinGet', async ({ agent, folder }) => {
+    const install = planContext({
+      agentId: agent.id,
+      env: { PATH: 'C:\\Tools' },
+      executables: ['C:\\Tools\\winget.exe'],
+    })
+    const plans = await installPlans(agent.installs!, install)
+    const winget = plans.find((plan) => plan.id === 'winget')!
+    expect(await installedFolder(winget, agent.installs!, ctx)).toBe(folder)
+  })
+
+  it('keeps the selected npm prefix and omits an unknown global folder', async () => {
+    const install = planContext({ agentId: 'codex', root: 'E:\\Tools' })
+    const custom = await installPlans(CODEX.installs!, { ...install, customRoot: true })
+    const defaults = await installPlans(CODEX.installs!, install)
+    const npm = custom.find((plan) => plan.id === 'npm')!
+    const globalNpm = defaults.find((plan) => plan.id === 'npm')!
+    expect(await installedFolder(npm, CODEX.installs!, ctx)).toBe('E:\\Tools\\codex')
+    const unknown = { ...ctx, npmPrefix: async () => null }
+    expect(await installedFolder(globalNpm, CODEX.installs!, unknown)).toBeNull()
+  })
+})
 
 describe('npm install location', () => {
   it('changes only the npm route for Codex on Windows', async () => {

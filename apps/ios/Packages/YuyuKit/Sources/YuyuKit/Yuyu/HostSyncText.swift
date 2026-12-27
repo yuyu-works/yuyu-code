@@ -34,7 +34,7 @@ extension HostConfigSyncState {
     case "pro_required":
       ty("The current account plan does not include cloud sync.")
     // The computer still sends its last failure while it tries again and once sync is off.
-    default: standing == .failed ? error : nil
+    default: standing == .failed ? ty("see why on the Cloud sync page of the computer") : nil
     }
   }
 
@@ -97,8 +97,20 @@ private func isId(_ title: String, of itemId: String, in domain: String) -> Bool
   return domain == "secrets" && itemId.hasSuffix(":\(title)")
 }
 
+private func syncName(_ name: String, fallback: String.LocalizationValue = "No name") -> String {
+  name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ty(fallback) : name
+}
+
+extension HostSyncOnlinePeer {
+  public var shownName: String { syncName(name) }
+}
+
+extension HostSyncBackendOption {
+  public var shownName: String { syncName(name) }
+}
+
 extension HostSyncPendingApproval {
-  public var shownName: String { summary.isEmpty ? ty("No name") : summary }
+  public var shownName: String { syncName(summary) }
 
   public var shownKind: String {
     switch kind {
@@ -112,9 +124,11 @@ extension HostSyncPendingApproval {
 
 extension HostSyncConflict {
   public var shownName: String {
-    let name = title.isEmpty || isId(title, of: itemId, in: domain) ? ty("No name") : title
+    let name = isId(title, of: itemId, in: domain) ? ty("No name") : syncName(title)
     return "\(HostConfigSyncState.domainName(domain)) · \(name)"
   }
+
+  public var shownRemoteDevice: String { syncName(remoteDeviceName, fallback: "The other computer") }
 }
 
 extension HostSyncIssue {
@@ -147,15 +161,15 @@ extension HostSyncKeyHandoffRequest {
 
   /// "MacBook Air asks Mac Studio for the sync key", for a transfer that `computer` told of.
   public func request(on computer: String) -> String {
-    let asker = isOutgoing ? computer : peerDeviceName.isEmpty ? ty("The other computer") : peerDeviceName
+    let asker = isOutgoing ? computer : syncName(peerDeviceName, fallback: "The other computer")
     return ty("\(asker) asks \(isOutgoing ? shownPeer : computer) for the sync key")
   }
 
-  /// Where to compare the codes and confirm, unless it is on the computer that told of the transfer.
-  public var confirmThere: String? {
-    isOutgoing ? ty("Check that \(shownPeer) shows the same code, and confirm there.") : nil
+  /// The computer that holds the key must confirm the transfer.
+  public func confirmation(on computer: String) -> String {
+    ty("Check that \(isOutgoing ? shownPeer : computer) shows the same code, and confirm there.")
   }
 
   /// The other computer, inside a sentence. "the other computer" would get the symbol of the text above.
-  public var shownPeer: String { peerDeviceName.isEmpty ? ty("your other computer") : peerDeviceName }
+  public var shownPeer: String { syncName(peerDeviceName, fallback: "your other computer") }
 }

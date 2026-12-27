@@ -7,7 +7,7 @@
   /// reset credits, two API providers, an offline computer and a year of usage that adds up over
   /// every filter. A Debug build launched with `-KettuGallery usage` opens on them; `usage-out`,
   /// `usage-workspaces` (one email in two workspaces),
-  /// `usage-states`, `usage-calm`, `usage-none`, `usage-first`, `usage-reading`, `usage-fail` (a reset that fails
+  /// `usage-dates` (subscription status and privacy), `usage-states`, `usage-calm`, `usage-none`, `usage-first`, `usage-reading`, `usage-fail` (a reset that fails
   /// once) and `usage-old` (a computer without the newer methods) show the other states. None of
   /// it is in a Release build.
   enum UsageGallery {
@@ -44,13 +44,16 @@
         info: HostInfo(id: "gallery-macbook", name: "MacBook Pro", kind: .laptop, system: "macOS", version: "0.2.4"),
         channel: macChannel)
       let box = HostModel(
-        info: HostInfo(id: "gallery-box", name: "build-box", kind: .server, system: "Linux", version: "0.2.4"),
+        info: HostInfo(
+          id: "gallery-box", name: page == "usage-dates" ? "MacBook Air" : "build-box",
+          kind: page == "usage-dates" ? .laptop : .server, system: page == "usage-dates" ? "macOS" : "Linux",
+          version: "0.2.4"),
         channel: Channel(
           base: base, agents: none ? [] : agents(now, box: true), usage: Usage(host: "box"), offline: false))
       let studio = HostModel(
         info: HostInfo(id: "gallery-studio", name: "Studio PC", kind: .desktop, system: "Windows", version: "0.2.4"),
         channel: Channel(base: base, agents: [], usage: Usage(host: "pc"), offline: true))
-      return [mac, box, studio]
+      return page == "usage-dates" ? [mac, box] : [mac, box, studio]
     }
 
     // MARK: Agents
@@ -77,7 +80,8 @@
     ) -> JSONValue {
       let harness = String(id.prefix { $0 != "~" })
       var object: JSONObject = [
-        "id": .string(id), "name": .string(name), "harnessId": .string(harness), "harnessName": .string(name),
+        "id": .string(id), "name": .string(name), "harnessId": .string(harness),
+        "harnessName": .string(harness == "claude-code" ? "Claude Code" : harness == "codex" ? "Codex" : name),
         "state": "ready", "account": account, "limits": .array(limits), "signIn": "signed-in",
         "capabilities": ["reports": true, "account": true],
       ]
@@ -96,8 +100,58 @@
     nonisolated private static var reading: Bool { page == "usage-first" || page == "usage-reading" }
     nonisolated private static let extraAccounts = (1...11).map { "codex~sample\($0)" }
 
+    private static func datedAgents(_ now: Double, box: Bool) -> [JSONValue] {
+      let calm = stage == "calm"
+      let chinese = YuyuBrand.shownName == YuyuBrand.chineseName
+      func date(_ offset: Int, source: String = "exact") -> JSONValue {
+        let value = Date(timeIntervalSince1970: (now + Double(offset) * day) / 1000)
+        return ["day": .string(SubscriptionDay.string(value)), "source": .string(source)]
+      }
+      func windows(_ weekly: Double, _ recent: Double) -> [JSONValue] {
+        [
+          limit("seven_day", "Weekly", weekly, in: 59 * hour, now: now),
+          limit("five_hour", "5-hour", recent, in: 99 * minute, now: now),
+        ]
+      }
+      if box {
+        return [
+          agent(
+            "gemini", "Gemini CLI", account: account("Google", email: "air@example.com"),
+            limits: calm ? windows(32, 17) : [],
+            extra: ["credentialExpired": .bool(!calm), "signIn": .string(calm ? "signed-in" : "required")]),
+          agent(
+            "claude-code~night", chinese ? "Claude 夜班" : "Claude Night",
+            account: account("Claude Pro", email: "night@example.com"), limits: windows(calm ? 49 : 100, 12),
+            extra: ["subscription": ["renews": true, "date": date(26, source: "estimated")]]),
+          agent(
+            "antigravity", "Antigravity", account: account("Google AI Ultra", email: "art@example.com"),
+            limits: windows(19, 8), extra: ["subscription": ["renews": false, "date": date(21, source: "user")]]),
+        ]
+      }
+      var stopped: JSONObject = ["renews": true, "routines": 1]
+      if !calm { stopped["stopped"] = ["at": .double(now - day)] }
+      return [
+        agent(
+          "claude-code", "lin@example.com", account: account("Claude Ultra", email: "lin@example.com"),
+          limits: windows(61, 29) + [limit("seven_day_fable_5_2", "Weekly · Fable", 41, in: 59 * hour, now: now)],
+          extra: ["subscription": ["renews": true, "date": date(14, source: "estimated")], "version": "2.1.326"]),
+        agent(
+          "claude-code~work", chinese ? "Claude 工作室" : "Claude Studio",
+          account: account("Claude Max", email: "studio@example.com"), limits: windows(34, 0),
+          extra: ["subscription": .object(stopped), "version": "2.1.326"]),
+        agent(
+          "codex", "Codex", account: account("ChatGPT Pro", email: "dev@example.com"), limits: windows(38, 16),
+          extra: ["subscription": ["renews": false]]),
+        agent(
+          "codex~spare", chinese ? "Codex 备用" : "Codex Backup",
+          account: account("ChatGPT Plus", email: "alt@example.com"),
+          limits: windows(38, 24), extra: ["subscription": ["renews": false, "date": date(calm ? 19 : 3)]]),
+      ]
+    }
+
     /// The agents of one of the two computers; the same accounts are signed in on both.
     private static func agents(_ now: Double, box: Bool) -> [JSONValue] {
+      if page == "usage-dates" { return datedAgents(now, box: box) }
       let out = page == "usage-out"
       let calm = page == "usage-calm"
       let states = page == "usage-states"
