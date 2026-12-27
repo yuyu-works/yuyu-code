@@ -442,6 +442,14 @@ export class RepeatedNotices {
     for (const [key, at] of this.seen) if (now - at >= REPEAT_MS) this.seen.delete(key)
     const key = `${message.key}:${message.level}`
     if (this.seen.has(key)) return true
+    // A reset starts a new period for this window. Only reaching the limit again
+    // makes another reset distinct from a second host's copy.
+    if (message.level === 'reset') {
+      this.seen.delete(`${message.key}:near`)
+      this.seen.delete(`${message.key}:reached`)
+    } else if (message.level === 'reached') {
+      this.seen.delete(`${message.key}:reset`)
+    }
     this.seen.set(key, now)
     return false
   }
