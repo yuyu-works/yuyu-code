@@ -263,6 +263,53 @@ describe('subscriptionReminders', () => {
   })
 
   it.each(['5x', '10x', '20x'])(
+    'remembers the confirmed tier %s of a dismissal when another computer loads first',
+    (tier) => {
+      const notices = subscriptionReminders([here(claude())], today)
+      const saved = subscriptionDismissals(notices, 120)
+      const local = here(claude(tier))
+      const linked: string[] = []
+      expect(subscriptionReminders([local], today, saved, undefined, linked)).toEqual([])
+      const history = reload([...saved, ...linked])
+
+      const pending = away(claude(undefined, 110))
+      const late: string[] = []
+      expect(subscriptionReminders([pending], today, history, ['other'], late)).toEqual([])
+      for (const otherTier of ['5x', '10x', '20x']) {
+        if (otherTier === tier) continue
+        const other = away(claude(otherTier, 110))
+        const expected = subscriptionReminders([other], today)
+        expect(expected).toMatchObject([{ kind: 'stopped', hostId: 'other' }])
+        for (const keys of [history, reload([...history, ...late])]) {
+          expect(subscriptionReminders([other], today, keys)).toEqual(expected)
+          expect(subscriptionReminders([other, local], today, keys)).toEqual(expected)
+        }
+      }
+
+      const same = claude(tier, 110)
+      expect(subscriptionReminders([away(same)], today, history)).toEqual([])
+      expect(subscriptionReminders([away(claude(tier, 121))], today, history)).toHaveLength(1)
+      const workspace = away({ ...same, account: { ...same.account!, id: 'workspace' } })
+      expect(subscriptionReminders([workspace], today, history)).toHaveLength(1)
+    },
+  )
+
+  it('keeps a recovery recorded before confirming the dismissed tier outside the view', () => {
+    const healthy = away({ ...claude(), subscription: { renews: true } })
+    const notices = subscriptionReminders([here(claude()), healthy], today)
+    const saved = subscriptionDismissals(notices, 120)
+    const linked: string[] = []
+    subscriptionReminders([here(claude('5x'))], today, saved, ['other'], linked)
+    const history = reload([...saved, ...linked])
+    for (const tier of ['5x', '10x']) {
+      const remote = away(claude(tier, 110))
+      expect(subscriptionReminders([remote], today, history)).toMatchObject([
+        { kind: 'stopped', hostId: 'other' },
+      ])
+    }
+  })
+
+  it.each(['5x', '10x', '20x'])(
     'keeps a new refusal visible when %s loads after recovery and an older tierless dismissal',
     (tier) => {
       const saved = subscriptionDismissals(subscriptionReminders([here(claude())], today), 120)

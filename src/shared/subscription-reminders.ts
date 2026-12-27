@@ -232,12 +232,21 @@ export function subscriptionReminders(
         }
         const profile = stopProfile(item)
         const event = profileEvent(item)
+        const aliasEvent = alias && profileEvent(item, alias)
+        // A tierless dismissal must stop matching other tiers once this exact refusal
+        // identifies its tier. Keep the original cutoff, even if this report came much later.
+        if (linked && owner && item.agent.account?.tier?.trim()) {
+          const seen = seenProfile(stopProfile(item, owner), through)
+          if (dismissed.includes(`${seen}.${aliasEvent}`)) {
+            linked.push(`${accountKey}:${through}`, `${seenProfile(profile, through)}.${event}`)
+          }
+        }
         // Keep recognizing both earlier event-only formats.
-        const dismissed =
+        const wasDismissed =
           hidden.has(event) ||
-          (alias !== undefined && hidden.has(profileEvent(item, alias))) ||
+          (aliasEvent !== undefined && hidden.has(aliasEvent)) ||
           (hidden.size > 0 && hidden.has(opaqueKey(account, stop.at)))
-        return [{ item, profile, event, dismissed, at: stop.at }]
+        return [{ item, profile, event, dismissed: wasDismissed, at: stop.at }]
       })
       const continuing = stops.some((stop) => stop.dismissed)
       // Remember healthy profiles too: their next refusal cannot be a late first reading.
@@ -251,7 +260,13 @@ export function subscriptionReminders(
         // without a cutoff can only link it while a dismissed stop is still present.
         const late = through === undefined ? continuing : at <= through
         const seen = seenProfile(owner ? stopProfile(item, owner) : profile, through)
-        if (!dismissed && (!late || known.has(seen))) return true
+        // Before the tier was confirmed a recovery could only be recorded under the other key.
+        const seenBeforeTier =
+          alias &&
+          direct !== undefined &&
+          direct === other &&
+          known.has(seenProfile(stopProfile(item, alias), through))
+        if (!dismissed && (!late || known.has(seen) || seenBeforeTier)) return true
         linked?.push(`${seen}.${owner ? profileEvent(item, owner) : event}`)
         return false
       })
