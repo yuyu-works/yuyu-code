@@ -19,7 +19,8 @@ struct BotSettingsPage: View {
       case .workspace: BotWorkspacePage(host: host, bot: bot)
       case .channels: BotChannelsPage(host: host, bot: bot)
       case .webhooks: BotWebhooksPage(host: host, bot: bot)
-      case .routines: BotRoutinesPage(host: host, bot: bot)
+      case .routines:
+        if RoutineCards.isOn { RoutineCardBotList(host: host, bot: bot) } else { BotRoutinesPage(host: host, bot: bot) }
       case .others: BotOthersPage(host: host, bot: bot)
       case .guardrails: BotGuardrailsPage(host: host, bot: bot)
       case .notifications: BotNotificationsPage(host: host, bot: bot)
