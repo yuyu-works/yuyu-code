@@ -52,6 +52,9 @@ private struct QuestionCardBody: View {
     .disabled(!connected)
     .sensoryFeedback(.success, trigger: sent)
     .sensoryFeedback(.selection, trigger: picked)
+    .onChange(of: writing) { _, question in
+      if let question { draft.chooseOther(at: question) }
+    }
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Questions")
   }
@@ -176,6 +179,12 @@ private struct QuestionCardBody: View {
     .padding(.horizontal, 14)
     .padding(.bottom, 12)
     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    .transaction(value: writing == step) { transaction in
+      if !item.multiSelect {
+        transaction.animation = nil
+        transaction.disablesAnimations = true
+      }
+    }
   }
 
   private func hint(for item: PendingQuestion) -> Text {
@@ -186,7 +195,7 @@ private struct QuestionCardBody: View {
   }
 
   private func choiceRow(question: Int, multi: Bool, offset: Int, choice: PendingQuestion.Choice) -> some View {
-    let selected = draft.choices[question, default: []].contains(offset)
+    let selected = (multi || writing != question) && draft.choices[question, default: []].contains(offset)
     let (label, recommended) = QuestionDraft.split(choice.label)
     return Button {
       writing = nil
@@ -221,7 +230,6 @@ private struct QuestionCardBody: View {
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
 
-  /// 自定义回答输入行：与选项共处同一卡片内，长文本自动多行折行，输入即选中自定义答案。
   private func otherField(question: Int, item: PendingQuestion) -> some View {
     let binding = Binding(
       get: { draft.texts[question] ?? "" },
@@ -231,7 +239,7 @@ private struct QuestionCardBody: View {
     let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
     return HStack(alignment: .top, spacing: 10) {
       if !item.secret && !item.options.isEmpty {
-        ChoiceMark(multi: item.multiSelect, on: filled).padding(.top, 2)
+        ChoiceMark(multi: item.multiSelect, on: item.multiSelect ? filled : active).padding(.top, 2)
       }
       Group {
         if item.secret {
