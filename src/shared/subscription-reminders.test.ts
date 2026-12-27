@@ -229,6 +229,69 @@ describe('subscriptionReminders', () => {
     }
   })
 
+  it.each(['5x', '10x', '20x'])(
+    'keeps a new refusal dismissed when the remote %s tier arrives',
+    (tier) => {
+      const local = here(claude(tier))
+      const prior = subscriptionDismissals(subscriptionReminders([local], today), 120)
+      const pending = away(claude(undefined, 200))
+      const notices = subscriptionReminders([pending], today, reload(prior), ['other'])
+      expect(notices).toMatchObject([{ hostId: 'other', kind: 'stopped' }])
+      const saved = reload([...prior, ...subscriptionDismissals(notices, 220)])
+      const ready = away(claude(tier, 200))
+      for (const hosts of [[pending], [local, ready], [ready]]) {
+        expect(subscriptionReminders(hosts, today, saved)).toEqual([])
+      }
+      expect(subscriptionReminders([away(claude(tier, 210))], today, saved)).toHaveLength(1)
+      const different = away(claude(tier === '5x' ? '10x' : '5x', 200))
+      expect(subscriptionReminders([different], today, saved)).toHaveLength(1)
+    },
+  )
+
+  it('only carries a tierless dismissal to one matching tier without a workspace', () => {
+    const notices = subscriptionReminders([away(claude())], today)
+    const saved = reload(subscriptionDismissals(notices, 120))
+    const max = claude('5x')
+    const ready = away(max)
+    expect(subscriptionReminders([ready], today, saved)).toEqual([])
+    const workspace = { ...max, account: { ...max.account!, id: 'workspace' } }
+    for (const other of [claude('10x'), workspace]) {
+      const hosts = [here(other), ready]
+      expect(subscriptionReminders(hosts, today, saved, ['other'])).toHaveLength(1)
+    }
+    expect(subscriptionReminders([away(workspace)], today, saved)).toHaveLength(1)
+  })
+
+  it.each(['5x', '10x', '20x'])(
+    'keeps a new refusal visible when %s loads after recovery and an older tierless dismissal',
+    (tier) => {
+      const saved = subscriptionDismissals(subscriptionReminders([here(claude())], today), 120)
+      const local = here(claude(tier, 200))
+      const healthy = away({ ...claude(), subscription: { renews: true } })
+      const read = (
+        hosts: Parameters<typeof subscriptionReminders>[0],
+        visible: (string | null)[],
+      ) => {
+        const linked: string[] = []
+        const notices = subscriptionReminders(hosts, today, reload(saved), visible, linked)
+        saved.push(...linked)
+        return notices
+      }
+      read([here({ ...claude(tier), subscription: { renews: true } })], [null])
+      expect(read([local, away(claude(undefined, 201))], ['other'])).toHaveLength(1)
+      expect(read([local, healthy], ['other'])).toEqual([])
+      const notices = read([local, healthy], [null])
+      expect(notices).toMatchObject([{ kind: 'stopped', hostId: null }])
+      saved.push(...subscriptionDismissals(notices, 220))
+      expect(read([local, healthy], [null])).toEqual([])
+      const pending = away(claude(undefined, 210))
+      const ready = away(claude(tier, 210))
+      for (const hosts of [[local, pending], [local, ready], [ready]]) {
+        expect(read(hosts, ['other'])).toMatchObject([{ kind: 'stopped', hostId: 'other' }])
+      }
+    },
+  )
+
   it('does not transfer a tier dismissal to another account or a new refusal', () => {
     const local = here(claude('5x'))
     const saved = reload(subscriptionDismissals(subscriptionReminders([local], today), 120))

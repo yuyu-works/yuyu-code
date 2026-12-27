@@ -109,9 +109,9 @@ function stopProfile({ hostId, agent }: Reading, account = planAccountKey(agent)
   return opaqueKey('profile', account, hostId, agent.id)
 }
 
-// Claude Code emits status before reading the tier. Try the Max tiers recognized by
-// the desktop's plan-tier.ts against existing cutoffs without changing account grouping.
-function pendingTierAccount(
+// Claude Code can report a stop or a recovery on either side of loading its Max tier.
+// Match the two histories only when the saved tiers and the full snapshot agree.
+function tierAlias(
   key: string,
   agent: ReminderAgent,
   agents: readonly ReminderAgent[],
@@ -121,16 +121,18 @@ function pendingTierAccount(
   if (
     harnessId !== 'claude-code' ||
     account?.id ||
-    account?.tier?.trim() ||
     !account?.label.trim() ||
     planAccountKey(agent) !== key
   ) {
     return
   }
+  const hasHistory = (key: string) => dismissedThrough.has(opaqueKey('stopped', key))
+  const pending = planAccountKey({ harnessId, account: { ...account, tier: undefined } })
+  if (!pending || (key !== pending && !hasHistory(pending))) return
   let match: string | undefined
   for (const tier of ['5x', '10x', '20x']) {
     const candidate = planAccountKey({ harnessId, account: { ...account, tier } })
-    if (!candidate || !dismissedThrough.has(opaqueKey('stopped', candidate))) continue
+    if (!candidate || (candidate !== key && !hasHistory(candidate))) continue
     if (match) return
     match = candidate
   }
@@ -139,10 +141,10 @@ function pendingTierAccount(
   for (const other of agents) {
     if (other.harnessId !== harnessId || !other.account) continue
     const partial = { ...other.account, id: undefined, tier: undefined }
-    if (planAccountKey({ harnessId, account: partial }) !== key) continue
+    if (planAccountKey({ harnessId, account: partial }) !== pending) continue
     if (other.account.id || (other.account.tier?.trim() && planAccountKey(other) !== match)) return
   }
-  return match
+  return key === pending ? match : pending
 }
 
 function target(reading: Reading, targetKey = profileEvent(reading)) {
@@ -209,11 +211,17 @@ export function subscriptionReminders(
   for (const [account, readings] of groups) {
     const group = readings.filter(visible)
     const accountKey = opaqueKey('stopped', account)
-    const pending =
-      dismissedThrough.size > 0 && !dismissedThrough.has(accountKey)
-        ? pendingTierAccount(account, readings[0]!.agent, allAgents, dismissedThrough)
+    const alias =
+      dismissedThrough.size > 0
+        ? tierAlias(account, readings[0]!.agent, allAgents, dismissedThrough)
         : undefined
-    const through = dismissedThrough.get(pending ? opaqueKey('stopped', pending) : accountKey)
+    // Exact stops stay dismissed under either key. A recovery only counts for the latest
+    // dismissal, so read and link seen profiles under the key that owns that cutoff.
+    const direct = dismissedThrough.get(accountKey)
+    const other = alias ? dismissedThrough.get(opaqueKey('stopped', alias)) : undefined
+    const useAlias = other !== undefined && (direct === undefined || other > direct)
+    const through = useAlias ? other : direct
+    const owner = useAlias ? alias : undefined
     if (through !== undefined || readings.some((item) => item.subscription.stopped)) {
       const healthy: Reading[] = []
       const stops = readings.flatMap((item) => {
@@ -222,39 +230,37 @@ export function subscriptionReminders(
           healthy.push(item)
           return []
         }
-        const profile = stopProfile(item, pending)
-        const event = profileEvent(item, pending)
+        const profile = stopProfile(item)
+        const event = profileEvent(item)
         // Keep recognizing both earlier event-only formats.
         const dismissed =
           hidden.has(event) ||
-          (pending !== undefined && hidden.has(profileEvent(item))) ||
+          (alias !== undefined && hidden.has(profileEvent(item, alias))) ||
           (hidden.size > 0 && hidden.has(opaqueKey(account, stop.at)))
         return [{ item, profile, event, dismissed, at: stop.at }]
       })
       const continuing = stops.some((stop) => stop.dismissed)
       // Remember healthy profiles too: their next refusal cannot be a late first reading.
       if (continuing || through !== undefined) {
-        linked?.push(...healthy.map((item) => seenProfile(stopProfile(item, pending), through)))
+        linked?.push(...healthy.map((item) => seenProfile(stopProfile(item, owner), through)))
       }
-      const active = stops.filter(({ dismissed, profile, event, at }) => {
+      const active = stops.filter(({ item, dismissed, profile, event, at }) => {
         // Replaying an older dismissed event must not mark this profile seen for a later stop.
         if (dismissed && through !== undefined) return false
         // A previously unseen computer may load first after a restart. Older histories
         // without a cutoff can only link it while a dismissed stop is still present.
         const late = through === undefined ? continuing : at <= through
-        const seen = seenProfile(profile, through)
+        const seen = seenProfile(owner ? stopProfile(item, owner) : profile, through)
         if (!dismissed && (!late || known.has(seen))) return true
-        linked?.push(`${seen}.${event}`)
+        linked?.push(`${seen}.${owner ? profileEvent(item, owner) : event}`)
         return false
       })
       const first = active.find(({ item }) => visible(item))
       if (first) {
         // A new refusal belongs to the reported account, never to an inferred tier.
-        const keys = active.map(({ item, profile, event }) =>
-          pending ? `${stopProfile(item)}.${profileEvent(item)}` : `${profile}.${event}`,
-        )
+        const keys = active.map(({ profile, event }) => `${profile}.${event}`)
         stopped.push({
-          ...target(first.item, pending ? undefined : first.event),
+          ...target(first.item, first.event),
           kind: 'stopped',
           accountKey,
           keys: [...keys, ...healthy.map((item) => stopProfile(item))],
