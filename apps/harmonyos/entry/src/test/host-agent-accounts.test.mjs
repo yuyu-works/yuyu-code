@@ -33,7 +33,11 @@ async function paired() {
     }
     if (method === 'agents.list') {
       if (mac.failList) return client.receive({ id, type: 'error', error: { code: 'failed', message: 'offline' } });
-      return reply(mac.agents.map(a => ({ ...a, disabled: mac.settings.disabledAgents.includes(a.id) })));
+      const agents = mac.agents.map(a => ({ ...a, disabled: mac.settings.disabledAgents.includes(a.id) }));
+      const wait = mac.waitList;
+      mac.waitList = undefined;
+      if (wait) await wait;
+      return reply(agents);
     }
     if (method === 'settings.update') {
       if (!mac.refuse) Object.assign(mac.settings, params.patch);
@@ -319,4 +323,133 @@ test('picking a custom model locks its account before a default push and on draf
   const created = mac.calls.filter(([m]) => m === 'sessions.create').at(-1)[1];
   assert.equal(created.agentId, A);
   assert.deepEqual(created.provider, provider);
+});
+
+for (const action of ['disable', 'remove']) {
+  test('restoring an explicit draft after ' + action + ' requires a new account choice', async () => {
+    const mac = await paired();
+    const { store } = mac;
+    const original = composer(store);
+    store.setDraft(store.newSessionDraftId, original.prompt);
+    await original.chooseAgent(B);
+    original.keepOptions();
+    if (action === 'disable') await store.setHostAgentEnabled('h1', B, false);
+    else await store.removeHostAgent('h1', B);
+    const restored = composer(store);
+    restored.restoreOptions();
+    const start = mac.calls.length;
+    restored.syncAgentsFromStore();
+    await turn();
+    await restored.start();
+    assert.deepEqual(mac.calls.slice(start).filter(([m]) => ['sessions.prepare', 'sessions.create'].includes(m)), []);
+    assert.equal(restored.agentId, B);
+    restored.keepOptions();
+    assert.equal(store.draftOptions(store.newSessionDraftId).agentId, B);
+    assert.equal(restored.prompt, 'Test');
+    await restored.chooseAgent(A);
+    await turn();
+    await restored.start();
+    assert.deepEqual(mac.calls.slice(start).filter(([m]) => m === 'sessions.create').map(([, p]) => p.agentId), [A]);
+  });
+}
+
+test('last removal with a failed list cannot reuse a prepared session', async () => {
+  const mac = await paired();
+  const { store } = mac;
+  mac.agents = [account(A)];
+  await store.refreshHostAgents('h1');
+  const page = composer(store);
+  page.syncAgentsFromStore();
+  await turn();
+  assert.equal(page.preparedId, 'held-' + A);
+  const release = Promise.withResolvers();
+  mac.waitList = release.promise;
+  const old = store.refreshHostAgents('h1');
+  await turn();
+  mac.dropRefresh = true;
+  await assert.rejects(store.removeHostAgent('h1', A));
+  release.resolve();
+  await old;
+  store.clients.get('h1').receive({ type: 'agent.status', status: account(A) });
+  const start = mac.calls.length;
+  await page.start();
+  assert.deepEqual(mac.calls.slice(start).filter(([m]) => ['sessions.prepare', 'sessions.create'].includes(m)), []);
+  assert.equal(store.sessionAgentCurrent('h1', A, true), false);
+  assert.equal(page.prompt, 'Test');
+  assert.equal(page.preparedId, '');
+  assert.equal(store.defaultStartAgentForHost('h1'), undefined);
+  mac.failList = false;
+  await store.refreshHostAgents('h1');
+  assert.equal(store.sessionAgentCurrent('h1', A, true), false);
+  mac.agents = [account(B)];
+  await store.refreshHostAgents('h1');
+  page.syncAgentsFromStore();
+  await turn();
+  assert.equal(page.preparedId, 'held-' + B);
+});
+
+test('an automatic draft follows the new default and another host does not inherit a choice', async () => {
+  const mac = await paired();
+  const { store } = mac;
+  const page = composer(store);
+  store.setDraft(store.newSessionDraftId, page.prompt);
+  page.syncAgentsFromStore();
+  page.keepOptions();
+  mac.settings.general.defaultAgent = B;
+  mac.push();
+  const restored = composer(store);
+  restored.restoreOptions();
+  restored.syncAgentsFromStore();
+  assert.equal(restored.agentId, B);
+  await restored.chooseAgent(B);
+  assert.equal(store.draftOptions(store.newSessionDraftId).agentId, B);
+  const other = composer(store);
+  other.hostId = 'h2';
+  other.agentId = A;
+  other.restoreOptions();
+  assert.equal(other.agentId, A);
+  assert.equal(other.explicitAgent, false);
+});
+
+test('a status push can invalidate an explicit choice while the menu still contains it', async () => {
+  const mac = await paired();
+  const page = composer(mac.store);
+  await page.chooseAgent(B);
+  await turn();
+  mac.store.clients.get('h1').receive({ type: 'agent.status', status: { ...account(B), registered: false } });
+  await page.start();
+  assert.equal(page.agentId, B);
+  assert.equal(page.preparedId, '');
+  assert.equal(mac.calls.some(([method]) => method === 'sessions.create'), false);
+});
+
+test('switching computers with a blocked draft waits for a choice and preserves its original owner', async () => {
+  const mac = await paired();
+  const { store } = mac;
+  const page = composer(store);
+  store.setDraft(store.newSessionDraftId, page.prompt);
+  await page.chooseAgent(B);
+  await turn();
+  await store.removeHostAgent('h1', B);
+  const start = mac.calls.length;
+  page.hosts = [...page.hosts, { id: 'h2', name: 'Second', connection: 'online' }];
+  store.hostAgentsByHost.h2 = [account(A)];
+  store.hostSettingsByHost.h2 = { general: { defaultAgent: A } };
+  Object.assign(store, {
+    hostOnline: () => true, availableAgents: async id => store.hostAgentsByHost[id],
+    listProjects: async () => [], refreshHostModelProviders() {}, refreshWorkflows() {}, refreshAgentOptions() {},
+    restoreAttachments() {}, refreshPluginRefs() {}, workflowOwner: () => 'user', projectWorkflow: () => '',
+  });
+  Object.assign(page, { loadRoles() {}, refreshGitSummary() {} });
+  await page.chooseHost('h2', true);
+  assert.equal(page.optionsReady, true);
+  await page.start();
+  assert.equal(page.agentId, '');
+  assert.equal(page.accountUnavailable(), true);
+  assert.equal(store.draftOptions(store.newSessionDraftId).hostId, 'h1');
+  await page.chooseHost('h1', true);
+  assert.equal(page.agentId, B);
+  assert.equal(page.prompt, 'Test');
+  await page.start();
+  assert.deepEqual(mac.calls.slice(start).filter(([m]) => ['sessions.prepare', 'sessions.create'].includes(m)), []);
 });

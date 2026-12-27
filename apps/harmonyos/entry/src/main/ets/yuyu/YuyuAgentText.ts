@@ -18,6 +18,8 @@ export interface YuyuAgentText {
   turnOffTitle: string;
   turnOffMessage: string;
   turnOff: string;
+  viewing: string;
+  reselect: string;
   defaultLabel: string;
   setDefault: string;
   removeAccount: string;
@@ -55,6 +57,8 @@ const EN: YuyuAgentText = {
   turnOffTitle: 'Turn off {name}?',
   turnOffMessage: 'Running sessions on {host} will stop. History, sign-in and settings will stay.',
   turnOff: 'Turn off',
+  viewing: 'Viewing {name}',
+  reselect: 'This account is unavailable. Choose another account.',
   defaultLabel: 'New session default',
   setDefault: 'Set as default for new sessions',
   removeAccount: 'Remove from this computer',
@@ -92,6 +96,8 @@ const ZH: YuyuAgentText = {
   turnOffTitle: '停用{name}？',
   turnOffMessage: '此账号在「{host}」上运行的会话会停下。会话记录、登录和设置都会保留。',
   turnOff: '停用',
+  viewing: '正在查看 {name}',
+  reselect: '此账号不可用，请重新选择账号。',
   defaultLabel: '新会话默认',
   setDefault: '设为新会话默认',
   removeAccount: '从这台电脑移除',

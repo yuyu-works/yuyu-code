@@ -187,7 +187,8 @@ function computers(records = [photo], disk = new Map(), previousUploads = 0) {
     });
   }
   Object.assign(store, {
-    availableAgents: async () => [{ id: 'pi' }], refreshWorkflows() {}, refreshHostModelProviders() {},
+    hostAgentsByHost: { h1: [{ id: 'pi' }], h2: [{ id: 'pi' }] },
+    availableAgents: async hostId => store.hostAgentsByHost[hostId], refreshWorkflows() {}, refreshHostModelProviders() {},
     refreshAgentOptions() {}, refreshPluginRefs() {}, projectWorkflow: () => 'wrong',
     resolveProviderForStart() {},
   });
@@ -375,19 +376,25 @@ test('a project share restores its agent, keeps later edits and opens the create
   assert.deepEqual(home.navStack, []);
 });
 
-test('an agent removed after sharing is named before the draft can be sent with the available agent', async () => {
+test('an agent removed after sharing is named and requires an explicit replacement', async () => {
   const app = computers([{ content: 'hello' }]);
   app.store.hostAgentsByHost = { h2: [{ id: 'pi', name: 'Pi' }, { id: 'codex', name: 'Codex' }] };
   await app.sheet.loadProjects('h2');
   app.sheet.pickProject('/p');
   app.sheet.agentMenu()[1].action();
   await app.sheet.submitSaveDraft();
-  app.store.availableAgents = async () => [{ id: 'pi', name: 'Pi' }];
-  const page = app.editor();
+  app.store.hostAgentsByHost.h2 = [{ id: 'pi', name: 'Pi' }];
+  const page = app.editor({ onShareAgentChange: id => { app.record.agentId = id; return true; } });
   await tick();
-  assert.equal(page.agentId, 'pi');
-  assert.match(page.agentSwitchNote, /codex.*Pi/);
+  assert.equal(page.agentId, 'codex');
+  assert.match(page.agentSwitchNote, /codex/);
+  await page.start();
   assert.deepEqual(app.writes, []);
+  assert.equal(page.chooseAgent('pi'), true);
+  page.keepOptions();
+  await page.start();
+  assert.equal(app.writes[0][2].agentId, 'pi');
+  assert.equal(app.writes[0][3], 'noReplay');
 });
 
 test('a shared draft stays in session mode when a remembered workflow loads', async () => {

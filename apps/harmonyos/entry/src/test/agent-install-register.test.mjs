@@ -34,7 +34,9 @@ function harnessApp(handler) {
     async call(req) {
       app.calls.push({ method: req.method, params: req.params });
       const result = await handler(req);
-      return wire.receive({ type: 'response', id: req.id, ok: true, result });
+      const update = wire.receive({ type: 'response', id: req.id, ok: true, result });
+      if (update) app.store.receiveUpdate('h1', update);
+      return update;
     },
   });
   return app;

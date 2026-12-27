@@ -706,6 +706,7 @@ export interface LiveSessionUpdate {
   idleRelease?: IdleReleaseState;
   richAgents?: RichAgentStatus[];
   richAgentChanged?: RichAgentStatus;
+  removedAgentId?: string;
   agentSignInLink?: AgentSignInLinkEvent;
   hostEnvironment?: HostEnvironmentInfo;
   lightAgents?: LightAgentChoice[];
@@ -2548,6 +2549,8 @@ export class LiveSessions {
   private clockOffset: number = 0;
   private nextId: number = 1;
   private settingsThrough: number = 0;
+  private agentsThrough: number = 0;
+  private removedAgents: Set<string> = new Set<string>();
   private notificationsThrough: number = 0;
   private pending: Map<number, PendingRequest> = new Map();
   private summaries: Map<string, WireObject> = new Map();
@@ -4922,7 +4925,17 @@ export class LiveSessions {
           return { error: refusal };
         }
         if (pending.readAhead !== true && readsThread(request)) resyncSessionId = sessionId;
+        const agentList = request.method === 'agents.list' || request.method === 'agents.check';
+        if (agentList && id <= this.agentsThrough) return { ack: { requestId: id, method: request.method } };
         const update = this.response(pending, raw.result);
+        if (agentList && update.agents !== undefined) this.agentsThrough = id;
+        if (request.method === 'settings.removeAgent') {
+          // All outstanding lists can predate this acknowledgement, including background reads.
+          this.agentsThrough = this.nextId - 1;
+          const removed = text(request.params?.agentId);
+          this.removedAgents.add(removed);
+          update.removedAgentId = removed;
+        }
         if (pending.clockGeneration !== undefined) {
           this.takeHostClock(pending, optionalNumber(object(raw.result).hostNow));
         }
@@ -4974,8 +4987,8 @@ export class LiveSessions {
       if (event.type === 'agent.status') {
         const raw = event.agent ?? event.status ?? event;
         const rich = parseRichAgentStatus(raw);
-        if (rich === undefined) return {};
-        if (this.subscriptionDates) {
+        if (rich === undefined || this.removedAgents.has(rich.id)) return {};
+        if (this.subscriptionDates || rich.registered === false || !rich.enabled) {
           for (const read of this.pending.values()) {
             if (read.request.method !== 'agents.list' && read.request.method !== 'agents.check') continue;
             if (!read.agentEvents) read.agentEvents = new Map();
@@ -6106,7 +6119,15 @@ export class LiveSessions {
         }
         for (const status of events.values()) rows.push(status);
       }
-      for (const value of rows) {
+      const visibleRows = rows.filter((value: unknown): boolean => {
+        const row = object(value);
+        const id = text(row.id);
+        if (row.registered === false || !this.removedAgents.has(id)) return true;
+        if (request.method !== 'agents.list') return false;
+        this.removedAgents.delete(id);
+        return true;
+      });
+      for (const value of visibleRows) {
         const agent = object(value);
         const status = parseLiveAgentStatus(agent);
         allAgents.push(status);
@@ -6135,7 +6156,7 @@ export class LiveSessions {
         }
       }
       this.agentNames = names;
-      const richAgents = parseRichAgentList(rows).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent));
+      const richAgents = parseRichAgentList(visibleRows).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent));
       if (request.method === 'agents.check') {
         return { agents, allAgents, richAgents };
       }

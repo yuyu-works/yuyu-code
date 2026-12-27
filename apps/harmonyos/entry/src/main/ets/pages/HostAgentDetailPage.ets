@@ -463,7 +463,7 @@ export struct HostAgentDetailPage {
       });
     }.width('100%');
     if (this.agent()?.registered !== false) {
-      Text(this.accountLabel()).fontSize(scaledFont(13, this.store.textSizeIndex))
+      Text(yuyuAgentText(this.strings.language).viewing.replace('{name}', this.accountLabel())).fontSize(scaledFont(13, this.store.textSizeIndex))
         .fontColor(this.palette.ink2).width('100%').margin({ top: 6 });
       if (this.store.hostSettingsByHost[this.hostId]?.general.defaultAgent !== undefined &&
         this.store.canSetHostDefaultAgent(this.hostId, this.agentId)) {
