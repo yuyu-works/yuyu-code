@@ -1381,6 +1381,32 @@ describe('subscription notifications', () => {
     notifier.stop()
   })
 
+  it('refreshes an unsent impact count but leaves an accepted device alone', async () => {
+    vi.useFakeTimers()
+    const devices = [makeDevice(), makeDevice({}, 'other')]
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => devices,
+      showing: () => false,
+      mergeMs: 10,
+      send: (job) => jobs.push(job),
+    })
+    const item = { group: 'a'.repeat(32), key: 'b'.repeat(32), agentId: 'codex' as const }
+    notifier.attention(parseAttention(expiryMessage([item], 'en'))!)
+    await vi.advanceTimersByTimeAsync(10)
+    notifier.accepted(jobs[0]!)
+    notifier.attention(parseAttention(expiryMessage([{ ...item, routines: 1, bots: 2 }], 'en'))!)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(notifier.isJobValid(jobs[1]!)).toBe(false)
+    expect(jobs.filter((job) => job.deviceId === 'phone')).toHaveLength(1)
+    expect(jobs.at(-1)).toMatchObject({
+      type: 'alert',
+      deviceId: 'other',
+      body: expect.stringContaining('1 routine and 2 Bots'),
+    })
+    notifier.stop()
+  })
+
   it('checks each device again after the delay, groups only unseen items and withdraws by tag', async () => {
     vi.useFakeTimers()
     const phone = makeDevice()

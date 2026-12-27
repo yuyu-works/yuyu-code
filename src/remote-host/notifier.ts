@@ -8,6 +8,7 @@
 // Devices joining the host are notices of their own: a device of the account that asks to be
 // added, until it is answered, and a device that joined, to every device that is not in front.
 
+import { isDeepStrictEqual } from 'node:util'
 import type { Locale } from '@shared/locale'
 import type { ExpiryEvent, ExpiryItem } from '@shared/subscription-expiry'
 import { ExpiryReceipts } from '../agent-host/host/subscription-receipts'
@@ -169,6 +170,7 @@ export type PushJob = {
 interface ExpiryDelivery {
   job: PushJob
   items: ExpiryItem[]
+  accepted?: boolean
 }
 
 export interface NotifierDevice {
@@ -606,7 +608,7 @@ export class Notifier {
         return (
           choices.subscriptionExpiry !== false &&
           !this.options.notifiesItself?.(device.id) &&
-          this.expiryItems(job) !== undefined
+          this.expiryDelivery(job) !== undefined
         )
       }
       if (event.kind === 'permission') {
@@ -838,7 +840,7 @@ export class Notifier {
   private expiryChanged(): void {
     const attention = this.expiry
     if (!attention) return
-    const active = new Map(attention.items!.map((item) => [item.key, item.agentId]))
+    const active = new Map(attention.items!.map((item) => [item.key, item]))
     for (const device of this.options.devices()) {
       const subject = subjectOf(attention)
       const queued = device.id + '\n' + subject
@@ -846,10 +848,13 @@ export class Notifier {
       this.queued.delete(queued)
       const jobs = this.expiryJobs.get(device.id)
       if (jobs) {
-        for (const [tag, { items }] of jobs) {
+        for (const [tag, { items, accepted }] of jobs) {
           if (
             wants(device.push.choices, attention) &&
-            items.every((item) => active.get(item.key) === item.agentId)
+            items.every((item) => {
+              const current = active.get(item.key)
+              return accepted ? current?.agentId === item.agentId : isDeepStrictEqual(current, item)
+            })
           )
             continue
           jobs.delete(tag)
@@ -881,7 +886,9 @@ export class Notifier {
     )
       return
     const jobs = this.expiryJobs.get(deviceId) ?? new Map<string, ExpiryDelivery>()
-    const pending = new Set([...jobs.values()].flatMap(({ items }) => items.map((item) => item.key)))
+    const pending = new Set(
+      [...jobs.values()].flatMap(({ items }) => items.map((item) => item.key)),
+    )
     const items = this.receipts
       .unseen(deviceId, attention.items!)
       .filter((item) => !pending.has(item.key))
@@ -908,22 +915,26 @@ export class Notifier {
 
   // A replacement profile can inherit the same event key. A late result for the old
   // route must neither remove nor acknowledge its replacement.
-  private expiryItems(job: PushJob): ExpiryItem[] | undefined {
+  private expiryDelivery(job: PushJob): ExpiryDelivery | undefined {
     if (job.type !== 'alert' || job.event.kind !== 'subscription-expiry') return
     const delivery = this.expiryJobs.get(job.deviceId)?.get(job.subject)
-    return delivery?.job === job ? delivery.items : undefined
+    return delivery?.job === job ? delivery : undefined
   }
 
   /** Release an unsent batch so a later change of presence or preferences can retry it. */
   notSent(job: PushJob): void {
-    if (this.expiryItems(job)) this.expiryJobs.get(job.deviceId)?.delete(job.subject)
+    const delivery = this.expiryDelivery(job)
+    if (delivery && !delivery.accepted) this.expiryJobs.get(job.deviceId)?.delete(job.subject)
   }
 
   /** Queueing, retrying and rejecting a push never write a receipt. */
   accepted(job: PushJob): void {
-    const items = this.expiryItems(job)
-    if (items)
-      void this.receipts.accepted(job.deviceId, items).catch(() => this.options.receiptError?.())
+    const delivery = this.expiryDelivery(job)
+    if (!delivery || delivery.accepted) return
+    delivery.accepted = true
+    void this.receipts
+      .accepted(job.deviceId, delivery.items)
+      .catch(() => this.options.receiptError?.())
   }
 
   private deliver(

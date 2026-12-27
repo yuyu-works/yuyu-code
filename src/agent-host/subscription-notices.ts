@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type { AgentStatus } from '@shared/agent-host'
 import { acrossComputers, endsSoon, type AgentSubscription } from '@shared/agent-subscription'
 import type { AgentId } from '@shared/agents'
@@ -225,8 +226,7 @@ export class SubscriptionNotices {
       if (stopped) {
         const episode = expiryKey(group, stopped.subscription!.stopped!.at)
         if (stop?.episode === episode) {
-          if (prior && !prior.soon)
-            next.set(group, prior.agentId === agent.id ? prior : { ...item, key: prior.key })
+          if (prior && !prior.soon) next.set(group, { ...item, key: prior.key })
           continue
         }
         if (!profiles.some((a) => a.id === refused)) continue
@@ -248,16 +248,18 @@ export class SubscriptionNotices {
       const weekKey = expiryKey(group, best.date.day, 7)
       const key =
         days > 1 || (days === 1 && beforeTen) ? weekKey : expiryKey(group, best.date.day, 1)
-      if (prior?.soon?.weekKey === weekKey && (prior.key === key || key === weekKey)) {
-        next.set(
-          group,
-          prior.agentId === agent.id ? prior : { ...item, key: prior.key, soon: prior.soon },
-        )
-      } else next.set(group, { ...item, key, soon: { date: best.date, days, weekKey } })
+      // A clock rollback cannot rearm the earlier tier. Refresh the copy even within a
+      // tier: a device may still be waiting for the user to leave.
+      const keepFinal = prior?.soon?.weekKey === weekKey && prior.key !== weekKey
+      next.set(group, {
+        ...item,
+        key: keepFinal ? prior.key : key,
+        soon: { date: best.date, days, weekKey },
+      })
     }
     if (
       next.size === this.previous.size &&
-      [...next].every(([id, item]) => this.previous.get(id) === item)
+      [...next].every(([id, item]) => isDeepStrictEqual(this.previous.get(id), item))
     )
       return
     this.previous = next

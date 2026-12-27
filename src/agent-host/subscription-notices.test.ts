@@ -74,16 +74,21 @@ describe('subscription reminders on the host calendar', () => {
     f.advance(at(22))
     expect(f.alerts()[0]?.title).toBe('Codex 7 天后到期')
     expect(f.alerts()[0]?.body).toContain('12月29日')
+    const tiers = () => new Set(f.alerts().map((message) => message.key))
     f.advance(at(28, 9, 59))
-    expect(f.alerts()).toHaveLength(1)
+    expect(tiers().size).toBe(1)
     f.advance(at(28))
-    expect(f.alerts()[1]?.title).toBe('Codex明天到期')
+    const last = f.alerts().at(-1)!
+    expect(last.title).toBe('Codex明天到期')
+    expect(tiers().size).toBe(2)
     f.wake(at(25))
+    expect(f.alerts().at(-1)?.key).toBe(last.key)
     f.wake(at(28, 15))
-    expect(f.alerts()).toHaveLength(2)
+    expect(tiers().size).toBe(2)
+    const count = f.messages.length
     f.notices.stop()
     f.advance(at(31))
-    expect(f.alerts()).toHaveLength(2)
+    expect(f.messages).toHaveLength(count)
   })
 
   it('catches up once on install or wake, including across months, and never infers a stop', () => {
@@ -203,3 +208,33 @@ describe('subscription reminders on the host calendar', () => {
     )
   })
 })
+
+it('refreshes the remaining days before a delayed delivery without changing its tier', () => {
+  const f = fixture(at(22))
+  const first = f.messages[0]!
+  f.wake(at(25))
+  expect(f.messages.at(-1)).toMatchObject({ key: first.key, title: 'Codex 4 天后到期' })
+  f.wake(at(28))
+  const last = f.messages.at(-1)!
+  f.wake(at(29))
+  expect(f.messages.at(-1)).toMatchObject({ key: last.key, title: 'Codex今天到期' })
+})
+
+it.each([true, false])(
+  'refreshes late impact counts without another refusal (stopped %s)',
+  (stopped) => {
+    const a = profile()
+    if (stopped) a.subscription = { renews: true, stopped: { at: at(28) } }
+    const f = fixture(at(28), [a])
+    if (stopped) f.notices.refused(a.id)
+    const first = f.messages[0]!
+    a.subscription = { ...a.subscription!, routines: 1, bots: 2 }
+    f.notices.check()
+    f.notices.check()
+    expect(f.messages.at(-1)).toMatchObject({
+      key: first.key,
+      body: expect.stringContaining('1 个定时任务、2 个 Bot'),
+    })
+    expect(f.messages).toHaveLength(2)
+  },
+)
