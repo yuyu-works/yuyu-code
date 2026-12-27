@@ -691,3 +691,29 @@ test('an unrecognized last run displays a localized fallback on the list', t => 
   page.language = 'zh-CN';
   assert.equal(page.result(source), '未知');
 });
+
+test('quick approval needs exactly one allow_once without a note and may retain multiple rejections', async t => {
+  const { page, pending, sent } = fixture(t);
+  const old = controls(page).find(c => c.label.includes('Allow once'));
+  const permission = pending.requests[0].entry.permission;
+  const allow = permission.options[0];
+  permission.options.push({ ...allow, optionId: 'other', label: 'Allow with a different scope' });
+  page.update();
+  assert.equal(page.list.entries[0].row.card, 'open');
+  old.press();
+  await tick();
+  assert.deepEqual(sent, []);
+  permission.options[2].takesNote = true;
+  page.update();
+  assert.equal(page.list.entries[0].row.card, 'open');
+  permission.options.shift();
+  page.update();
+  assert.equal(page.list.entries[0].row.card, 'open');
+  permission.options[1].takesNote = false;
+  permission.options.push({ optionId: 'reject2', label: 'Decline', kind: 'reject_once' });
+  page.update();
+  assert.equal(page.list.entries[0].row.card, 'answer');
+  controls(page).find(c => c.label.includes('Deny')).press();
+  await tick();
+  assert.deepEqual(sent, [['a/s', 'permission', 'no']]);
+});

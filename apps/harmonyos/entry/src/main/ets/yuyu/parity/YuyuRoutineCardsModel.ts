@@ -78,6 +78,8 @@ export function routineQuickTarget(items: NeedItem[], pending: PendingSessionAsk
     request.kind !== 'permission' || !isBatchSafePermission(request, item.kind === 'bot_work')) return '';
   const permission = request.entry?.permission;
   if (!permission || permission.resolvedOptionId !== undefined || !permissionFitsLine(permission)) return '';
+  const allows = permission.options.filter(option => option.kind === 'allow_once');
+  if (allows.length !== 1 || allows[0].takesNote) return '';
   const target = permissionTarget(permission);
   if (target.kind !== 'command' && target.kind !== 'url') return '';
   if (permission.hasOtherContent || pending.requests[0].entry?.permission?.hasOtherContent ||

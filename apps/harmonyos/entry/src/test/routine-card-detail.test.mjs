@@ -787,3 +787,13 @@ test('history refresh uses the original cursor and tail when only its second pag
     assert.equal(list.reachedEnd, older === undefined);
   }
 });
+
+test('a second one-time option invalidates an existing result button', async t => {
+  const { page, pending, sent } = await waiting(t);
+  const old = controls(page).find(c => c.label.includes('Allow once'));
+  pending.requests[0].entry.permission.options.push({ kind: 'allow_once', optionId: 'other', label: 'Other' });
+  assert.doesNotMatch(textOn(page), /Allow once/);
+  old.press();
+  await tick();
+  assert.deepEqual(sent, []);
+});
