@@ -307,6 +307,18 @@ test('pairing boundary: only a live removal retires drafts, even if the first fl
   assert.equal(phone.start().drafts.load('h1/s').text, '');
 });
 
+async function assertNoHeldDelivery(cold, store, id) {
+  cold.savedHosts.set('h1', store.savedHosts.get('h1'));
+  cold.sessions = [{ id, hostId: 'h1', origin: 'user' }];
+  cold.activeSessionId = cold.readySession = id;
+  cold.foreground = true;
+  const candidates = [];
+  cold.sendCoordinator.deliverItem = async (_, item) => { candidates.push(item.id); return false; };
+  assert.ok(cold.isLive(id) && cold.canSend(id));
+  await cold.flushHeld(id);
+  assert.deepEqual(candidates, []);
+}
+
 for (const event of ['removed', 'link re-pair', 'account re-pair']) {
   async function transition(store) {
     store.savedHosts.set('h1', { id: 'h1', hostKey: 'h1', name: 'Desk' });
@@ -354,15 +366,7 @@ for (const event of ['removed', 'link re-pair', 'account re-pair']) {
     const id = 'h1/s';
     if (event !== 'removed') {
       assert.equal(phone.pairing, 2);
-      cold.savedHosts.set('h1', store.savedHosts.get('h1'));
-      cold.sessions = [{ id, hostId: 'h1', origin: 'user' }];
-      cold.activeSessionId = cold.readySession = id;
-      cold.foreground = true;
-      const candidates = [];
-      cold.sendCoordinator.deliverItem = async (_, item) => { candidates.push(item.id); return false; };
-      assert.ok(cold.isLive(id) && cold.canSend(id));
-      await cold.flushHeld(id);
-      assert.deepEqual(candidates, []);
+      await assertNoHeldDelivery(cold, store, id);
     }
     assert.deepEqual(cold.loadDraft(id), { text: '', held: [] });
     assert.equal(cold.loadDraft('h1/unopened').text, '');
@@ -381,6 +385,55 @@ for (const event of ['removed', 'link re-pair', 'account re-pair']) {
     assert.equal(phone.recovery.size, 0);
   });
 
+  if (event !== 'removed') {
+    test('pairing recovery: ' + event + ' supersedes a read-only rollback after restart', async () => {
+      const phone = pairedDevice();
+      phone.blocked = false;
+      const original = phone.start();
+      original.savedHosts.set('h1', { id: 'h1', hostKey: 'h1' });
+      phone.beforeFlush = () => {
+        original.desktopLocked = true;
+        phone.beforeFlush = () => { throw new Error('rollback unavailable'); };
+      };
+      await original.removeHost('h1');
+      assert.deepEqual(phone.forgotten, []);
+      const rollback = phone.recovery.get('h1/');
+      assert.ok(rollback);
+      phone.beforeFlush = undefined;
+      phone.beforeRecoveryFlush = () => { throw new Error('recovery unavailable'); };
+      const store = phone.start();
+      const id = 'h1/s';
+      assert.deepEqual(store.loadDraft(id).held.map(item => item.id), ['held']);
+      assert.equal(store.draftStorage.read(id + '.unreadable'), 'old backup');
+      await transition(store);
+      assert.equal(phone.pairing, 2);
+      assert.equal(phone.recovery.get('h1/'), rollback);
+
+      const cold = phone.start();
+      await assertNoHeldDelivery(cold, store, id);
+      assert.deepEqual(cold.loadDraft(id), { text: '', held: [] });
+      assert.equal(cold.loadDraft('h1/unopened').text, '');
+      assert.equal(cold.draftStorage.read(id + '.unreadable'), '');
+      cold.drafts.replace(id, { text: 'fresh', held: [] });
+      assert.equal(await cold.drafts.save(id), true);
+      await cold.draftStorage.write(id + '.unreadable', 'fresh backup');
+      cold.drafts.flushAll();
+      await tick();
+      assert.equal(phone.recovery.get('h1/'), rollback);
+      const retry = phone.start();
+      assert.equal(retry.loadDraft(id).text, 'fresh');
+      phone.beforeRecoveryFlush = undefined;
+      retry.drafts.flushAll();
+      await tick();
+      const recovered = phone.start();
+      assert.equal(phone.recovery.size, 0);
+      assert.equal(phone.disk.has('h1/unopened'), false);
+      assert.equal(recovered.loadDraft(id).text, 'fresh');
+      assert.equal(recovered.draftStorage.read(id + '.unreadable'), 'fresh backup');
+      assert.equal(recovered.loadDraft('h10/s').text, 'old');
+    });
+  }
+
   test('pairing recovery: ' + event + ' tolerates two consecutive failed writes', async () => {
     const phone = pairedDevice();
     let failures = 0;
@@ -397,6 +450,30 @@ for (const event of ['removed', 'link re-pair', 'account re-pair']) {
     assert.equal(cold.draftStorage.read('h1/s.unreadable'), '');
   });
 }
+
+test('pairing recovery: a legacy rollback survives two blocked files until a retry succeeds', async () => {
+  const phone = pairedDevice();
+  phone.disk.set('/h1/', JSON.stringify({ current: 1, pending: false }));
+  phone.recovery.set('h1/', JSON.stringify({ current: 0, pending: false }));
+  const disk = new Map(phone.disk);
+  const recovery = new Map(phone.recovery);
+  const store = phone.start();
+  assert.equal(store.loadDraft('h1/s').text, 'old');
+  phone.beforeFlush = phone.beforeRecoveryFlush = () => { throw new Error('storage full'); };
+  await store.drafts.discardPrefix('h1/');
+  assert.equal(store.draftStorage.read('h1/s'), '');
+  assert.deepEqual(phone.disk, disk);
+  assert.deepEqual(phone.recovery, recovery);
+
+  phone.beforeRecoveryFlush = () => {
+    phone.beforeRecoveryFlush = undefined;
+    throw new Error('busy');
+  };
+  store.drafts.flushAll();
+  await tick();
+  assert.deepEqual(phone.disk, disk);
+  assert.deepEqual(phone.start().loadDraft('h1/s'), { text: '', held: [] });
+});
 
 test('pairing again never restores an unopened draft, even before the first new write', async () => {
   const phone = pairedDevice();

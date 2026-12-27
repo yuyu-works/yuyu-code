@@ -22,6 +22,8 @@ let writes: Promise<void> = Promise.resolve();
 interface DraftGeneration {
   current: number;
   pending: boolean;
+  // A rollback is a newer decision even though it selects an older generation.
+  revision?: number;
 }
 
 interface DraftCleanup {
@@ -37,19 +39,26 @@ function hostPrefix(id: string): string {
   return id.slice(0, id.indexOf('/') + 1);
 }
 
-function generation(prefs: preferences.Preferences, prefix: string): DraftGeneration {
-  const key = '/' + prefix;
-  if (recovery === undefined) throw new Error('Draft recovery unavailable');
-  const saved = recovery.hasSync(prefix);
-  if (!saved && !prefs.hasSync(key)) return { current: 0, pending: false };
-  const raw = saved ? recovery.getSync(prefix, '') : prefs.getSync(key, '');
+function readGeneration(prefs: preferences.Preferences, key: string): DraftGeneration {
+  const raw = prefs.getSync(key, '');
   if (typeof raw !== 'string') throw new Error('Invalid draft generation');
   const value = JSON.parse(raw) as DraftGeneration;
   if (!Number.isSafeInteger(value?.current) || value.current < 0 || (value.current === 0 && value.pending) ||
+    (value.revision !== undefined && (!Number.isSafeInteger(value.revision) || value.revision < 0)) ||
     typeof value.pending !== 'boolean') {
     throw new Error('Invalid draft generation');
   }
   return value;
+}
+
+function generation(prefs: preferences.Preferences, prefix: string): DraftGeneration {
+  if (recovery === undefined) throw new Error('Draft recovery unavailable');
+  const key = '/' + prefix;
+  const main: DraftGeneration = prefs.hasSync(key) ? readGeneration(prefs, key) : { current: 0, pending: false };
+  if (!recovery.hasSync(prefix)) return main;
+  const saved = readGeneration(recovery, prefix);
+  // Unversioned records used to give the recovery file precedence.
+  return (main.revision ?? 0) > (saved.revision ?? 0) ? main : saved;
 }
 
 function draftKey(prefs: preferences.Preferences, id: string): string {
@@ -67,22 +76,24 @@ async function writeGeneration(prefs: preferences.Preferences, key: string, stat
   await prefs.flush();
 }
 
-// The pairing decision has already been made. A previous recovery record takes precedence
-// until it has been copied back, even if the draft file is writable again.
+async function writeGenerationWithRetry(prefs: preferences.Preferences, key: string, state: DraftGeneration): Promise<void> {
+  try {
+    await writeGeneration(prefs, key, state);
+  } catch {
+    // The value visible through getSync is not evidence of a successful flush.
+    await writeGeneration(prefs, key, state);
+  }
+}
+
+// Either file can persist the next decision, even while the other holds an older one.
 async function recordDecision(prefs: preferences.Preferences, prefix: string, state: DraftGeneration): Promise<void> {
   const journal = recovery;
   if (journal === undefined) throw new Error('Draft recovery unavailable');
-  const saved = journal.hasSync(prefix);
-  // Retry the same generation on a transient failure, then persist just the decision.
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      await writeGeneration(saved ? journal : prefs, saved ? prefix : '/' + prefix, state);
-      return;
-    } catch {
-      // The value visible through getSync is not evidence of a successful flush.
-    }
+  try {
+    await writeGenerationWithRetry(prefs, '/' + prefix, state);
+  } catch {
+    await writeGenerationWithRetry(journal, prefix, state);
   }
-  await writeGeneration(journal, prefix, state);
 }
 
 async function restoreDecision(prefs: preferences.Preferences, prefix: string, state: DraftGeneration): Promise<void> {
@@ -108,10 +119,14 @@ function collectDrafts(prefix: string, cleanup: DraftCleanup): Promise<void> {
     let state = generation(prefs, prefix);
     if (cleanup.step !== 'collect') {
       // Local removal already advanced the generation before forgetting the host.
-      state = { current: state.current + (cleanup.step === 'rotate' ? 1 : 0), pending: true };
+      state = {
+        current: state.current + (cleanup.step === 'rotate' ? 1 : 0),
+        pending: true,
+        revision: (state.revision ?? 0) + 1,
+      };
       await recordDecision(prefs, prefix, state);
       cleanup.step = 'collect';
-      // Leave a failed draft file alone until the next background flush.
+      // Reconcile the two files on the next background flush, before deleting any drafts.
       if (recovery?.hasSync(prefix)) return;
     }
     await restoreDecision(prefs, prefix, state);
@@ -278,14 +293,17 @@ export class PreferencesDraftStorage implements DraftStorage {
       const previous = generation(prefs, prefix);
       removals.set(prefix, previous);
       await restoreDecision(prefs, prefix, previous);
+      const revision = (previous.revision ?? 0) + 1;
       let committed = false;
       try {
         // Isolate first, but never authorize cleanup until the host is actually gone.
-        await writeGeneration(prefs, '/' + prefix, { current: previous.current + 1, pending: false });
+        await writeGeneration(prefs, '/' + prefix, { current: previous.current + 1, pending: false, revision });
         committed = await forget();
       } finally {
         if (!committed) {
-          await recordDecision(prefs, prefix, previous);
+          await recordDecision(prefs, prefix, {
+            current: previous.current, pending: previous.pending, revision: revision + 1,
+          });
         }
       }
       if (committed && cleanups.get(prefix)?.step !== 'rotate') {
