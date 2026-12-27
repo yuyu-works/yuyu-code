@@ -40,9 +40,13 @@ internal class CardWorkIndex(
     activeProjectId: String? = null,
 ) {
     // Search uses the Home total, before this page adds private work to the visible rows.
-    private val homeWorkCounts = source.byProject.mapValues { it.value.size }
+    private val homeCounts = projects.mapValues { (id, project) ->
+        source.projectNodes(project).size + source.byProject[id].orEmpty().size
+    }
 
-    fun homeSessionCount(project: HomeProject): Int = project.nodes.size + (homeWorkCounts[project.id] ?: 0)
+    fun projectNodes(project: HomeProject): List<HomeNode> = source.projectNodes(project)
+
+    fun homeSessionCount(project: HomeProject): Int = homeCounts[project.id] ?: projectNodes(project).size
 
     init {
         // Only the project page also shows work that is active here but absent from Home.
@@ -56,15 +60,16 @@ internal class CardWorkIndex(
                 .filter { it.node.host.id == project.host.id }.associateBy { it.node.parentId }
             for (session in state.sessions) {
                 if (!session.isBotWork || session.scratch || session.projectPath != project.project?.path ||
-                    session.prepared != null || state.isSessionArchived(session.id) ||
-                    !(session.isWorking || session.isWaitingUser) || !listed.add(session.id)
+                    session.prepared != null || state.isSessionArchived(session.id) || !listed.add(session.id)
                 ) continue
                 val known = privateWork[session.id]
+                val activeChild = known?.node?.children?.any { it.running || it.waits } == true
+                if (!session.isWorking && !session.isWaitingUser && !activeChild) continue
                 if (known != null) {
                     rows.add(known.copy(project = project))
                 } else {
                     // The owning Bot can be unavailable while its execution computer still has the session.
-                    val node = HomeNode(project.host, state, session)
+                    val node = source.indexWork(project.id, HomeNode(project.host, state, session))
                     val asks = questions.forNode(node)
                     rows.add(CardHomeRow(
                         key = node.stableListKey, title = node.title, agent = session.agentId,
@@ -76,23 +81,9 @@ internal class CardWorkIndex(
         }
     }
 
-    private val children = mutableMapOf<String, BotSessionChildren>()
-    private fun enrich(row: CardHomeRow): CardHomeRow {
-        val tree = children.getOrPut(row.node.host.id) { row.node.hostState.botChildren() }
-        val node = row.node.withBotChildren(tree)
-        return row.copy(node = node, running = if (row.waiting == 0 && node.running) 1 else 0, fresh = node.isUnread)
-    }
-    val byBot = source.byBot.mapValues { (_, rows) -> rows.map(::enrich) }
-    val byProject = source.byProject.mapValues { (_, rows) -> rows.map(::enrich) }
-
-    fun projectRows(item: HomeProject): List<CardHomeRow> {
-        val enriched = byProject[item.id].orEmpty().associateBy { it.key }
-        return source.projectRows(item).map { row ->
-            if (row.batch.isEmpty()) return@map enriched.getValue(row.key)
-            val batch = row.batch.map { enriched.getValue(it.key) }
-            row.copy(batch = batch, running = batch.sumOf { it.running }, fresh = batch.any { it.fresh })
-        }
-    }
+    val byBot: Map<String, List<CardHomeRow>> = source.byBot
+    val byProject: Map<String, List<CardHomeRow>> = source.byProject
+    fun projectRows(item: HomeProject): List<CardHomeRow> = source.projectRows(item)
 }
 
 /** Use the same owner resolution, archive filtering and session keys as Home. */

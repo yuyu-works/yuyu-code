@@ -45,6 +45,7 @@ import {
   type WorkflowPermissionMode,
 } from './permission-modes'
 import type { Platform } from './platform'
+import type { PortErrorCode } from './port-rpc'
 import {
   isBotChannelReplyLength,
   isBotChannelReplySend,
@@ -3581,6 +3582,8 @@ export type BotRemoteAnswer =
         | 'forbidden'
         | 'failed'
       message: string
+      /** The original RPC code when the bridge reports a business error as failed. */
+      remoteCode?: PortErrorCode
       data?: unknown
       /** The computer was not connected, so the call never left this one. */
       unsent?: true

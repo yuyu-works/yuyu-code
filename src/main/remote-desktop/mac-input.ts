@@ -1,9 +1,11 @@
 // What a Mac needs besides the input itself.
 //
+// The helper reads the session map when it drains its input queue and releases all keys on a
+// map change. Leave it in literal mode and resolve Ctrl here, before queuing each event.
+//
 // A key or click comes with the modifiers it was pressed with. macOS takes the modifiers of the last
 // event for the ones held now, and gives them to whatever is entered next: after a Cmd+V, a plain
-// Enter is a Cmd+Enter. A keyboard also lets go of the modifier, so this does it too. And it lets go
-// of what is still held when the device leaves, which the program does by itself only on Windows.
+// Enter is a Cmd+Enter. A keyboard also lets go of the modifier, so this does it too.
 
 import type {
   RemoteDesktopHostToPluginControl,
@@ -19,6 +21,8 @@ const KEYS: Record<RemoteDesktopModifier, readonly [string, string]> = {
   shift: ['ShiftLeft', 'ShiftRight'],
 }
 const MODIFIERS = Object.keys(KEYS) as RemoteDesktopModifier[]
+const ARROWS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']
+
 /**
  * How long macOS may take to notice that a modifier went up. What is entered within a millisecond
  * or two still gets it.
@@ -32,16 +36,17 @@ type Message = RemoteDesktopHostToPluginControl
 const modifierOf = (code: string): RemoteDesktopModifier | undefined =>
   MODIFIERS.find((name) => KEYS[name].includes(code))
 
-const keyUp = (code: string): RemoteDesktopInputEvent => ({
+const keyUp = (code: string, modifiers: RemoteDesktopModifier[] = []): RemoteDesktopInputEvent => ({
   kind: 'key',
   code,
   action: 'up',
-  modifiers: [],
+  modifiers,
 })
 
 /** What one device sends, on its way to the program that enters it. */
 export class MacInput {
-  private readonly keys = new Set<string>()
+  /** Viewer code to the key currently down on the Mac, including its side. */
+  private readonly keys = new Map<string, string>()
   private zooming = false
   private readonly buttons = new Set<RemoteDesktopMouseButton>()
   /** The modifiers macOS takes for held because the last event came with them. */
@@ -84,11 +89,11 @@ export class MacInput {
         return this.enter(message.event).map((event) => ({ type: 'input', event }))
       case 'session.start':
         this.ctrlIsCommand = message.mapPrimaryModifier
-        return [message]
+        return [{ ...message, mapPrimaryModifier: false }]
       case 'session.setModifierMap': {
         const released = this.releaseAll()
         this.ctrlIsCommand = message.mapPrimaryModifier
-        return [...released, message]
+        return [...released, { ...message, mapPrimaryModifier: false }]
       }
       case 'input.releaseAll':
       case 'session.selectDisplay':
@@ -111,7 +116,7 @@ export class MacInput {
         action: 'up',
       })),
       ...this.lift(),
-      ...[...this.keys].reverse().map(keyUp),
+      ...[...this.keys.values()].reverse().map((code) => keyUp(code)),
     ]
     if (this.zooming) events.unshift({ kind: 'zoom', phase: 'end', amount: 0 })
     this.zooming = false
@@ -121,13 +126,57 @@ export class MacInput {
     return events.map((event) => ({ type: 'input', event }))
   }
 
-  private enter(event: RemoteDesktopInputEvent): RemoteDesktopInputEvent[] {
-    const own = this.modifiersOf(event)
-    const before = own.size === 0 && this.startsAnew(event) ? this.lift() : []
-    this.track(event)
+  private enter(raw: RemoteDesktopInputEvent): RemoteDesktopInputEvent[] {
+    const before: RemoteDesktopInputEvent[] = []
+    const event = this.mapControl(raw, before)
+    const own = new Set('modifiers' in event ? event.modifiers : [])
+    if (own.size === 0 && this.startsAnew(event)) before.push(...this.lift())
+    this.track(raw, event)
     if (own.size > 0) this.left = own
     const over = (event.kind === 'key' || event.kind === 'mouseButton') && event.action !== 'down'
-    return [...before, event, ...(over ? this.lift() : [])]
+    return [...before, event, ...(over ? this.lift(own.has('ctrl')) : [])]
+  }
+
+  private mapControl(
+    event: RemoteDesktopInputEvent,
+    before: RemoteDesktopInputEvent[],
+  ): RemoteDesktopInputEvent {
+    if (!this.ctrlIsCommand || (event.kind !== 'key' && event.kind !== 'mouseButton')) return event
+    const code = event.kind === 'key' ? event.code : ''
+    const named = event.modifiers ?? []
+    if (!named.includes('ctrl') && !KEYS.ctrl.includes(code)) return event
+    const held = KEYS.ctrl.find((key) => this.keys.has(key))
+    // Ctrl+Arrow controls Spaces and Mission Control. Keep that key through repeats and releases
+    // until the viewer starts a different shortcut or lets go of Ctrl itself.
+    let command = !ARROWS.includes(code)
+    if (held && (event.action === 'up' || modifierOf(code))) command = this.keys.get(held) !== held
+    if (named.includes('meta') || KEYS.meta.some((key) => this.keys.has(key))) command = false
+    const modifiers = command ? named.map((name) => (name === 'ctrl' ? 'meta' : name)) : named
+    const mapped = (ctrl: string): string => {
+      if (!command) return ctrl
+      return ctrl === 'ControlRight' ? 'MetaRight' : 'MetaLeft'
+    }
+
+    // An explicit Ctrl down can precede the captured arrow. Change only that held key.
+    if (held && named.includes('ctrl') && event.action !== 'up') {
+      for (const ctrl of KEYS.ctrl) {
+        const down = this.keys.get(ctrl)
+        const next = mapped(ctrl)
+        if (!down || down === next) continue
+        before.push(
+          keyUp(
+            down,
+            named.filter((name) => name !== 'ctrl'),
+          ),
+        )
+        before.push({ kind: 'key', code: next, action: 'down', modifiers })
+        this.keys.set(ctrl, next)
+      }
+    }
+    if (event.kind === 'key' && KEYS.ctrl.includes(code)) {
+      return { ...event, code: this.keys.get(code) ?? mapped(code), modifiers }
+    }
+    return command ? { ...event, modifiers } : event
   }
 
   /**
@@ -135,35 +184,39 @@ export class MacInput {
    * key is let go of while Cmd is down, so a shortcut may be over without a word.
    */
   private startsAnew(event: RemoteDesktopInputEvent): boolean {
-    if (event.kind === 'mouseMove' || event.kind === 'mouseMoveRel') return this.buttons.size === 0
+    if (event.kind === 'mouseMove' || event.kind === 'mouseMoveRel') {
+      if (this.left.has('ctrl') && ARROWS.some((code) => this.keys.has(code))) return false
+      return this.buttons.size === 0
+    }
     return !('action' in event && event.action === 'up')
   }
 
-  private track(event: RemoteDesktopInputEvent): void {
+  private track(raw: RemoteDesktopInputEvent, event: RemoteDesktopInputEvent): void {
     if (event.kind === 'zoom') this.zooming = event.phase !== 'end'
     if (event.kind === 'mouseButton') {
       if (event.action === 'down') this.buttons.add(event.button)
       else this.buttons.delete(event.button)
     }
-    if (event.kind !== 'key') return
-    if (event.action === 'down') this.keys.add(event.code)
-    else this.keys.delete(event.code)
+    if (event.kind !== 'key' || raw.kind !== 'key') return
+    if (event.action === 'down') this.keys.set(raw.code, event.code)
+    else this.keys.delete(raw.code)
     // macOS takes back the modifier of a modifier key that goes up.
     const modifier = modifierOf(event.code)
     if (modifier && event.action !== 'down') this.left.delete(modifier)
   }
 
   /** Lets go of the modifiers that came with an event, except where their key is down. */
-  private lift(): RemoteDesktopInputEvent[] {
-    const over = [...this.left].filter((name) => !KEYS[name].some((code) => this.keys.has(code)))
+  private lift(ctrlReported = false): RemoteDesktopInputEvent[] {
+    if (!this.left.size) return []
+    const held = new Set(this.keys.values())
+    // A repeated down reuses the first down's modifiers. Releasing another arrow must not
+    // lift the implicit Ctrl out from under it.
+    const over = [...this.left].filter((name) => {
+      if (name === 'ctrl' && ctrlReported && ARROWS.some((code) => held.has(code))) return false
+      return !KEYS[name].some((code) => held.has(code))
+    })
     for (const name of over) this.left.delete(name)
-    return over.map((name) => keyUp(KEYS[name][0]))
-  }
-
-  /** The modifiers the program gives the event. */
-  private modifiersOf(event: RemoteDesktopInputEvent): Set<RemoteDesktopModifier> {
-    const named = 'modifiers' in event ? (event.modifiers ?? []) : []
-    const command = this.ctrlIsCommand && !named.includes('meta')
-    return new Set(named.map((name) => (name === 'ctrl' && command ? 'meta' : name)))
+    // The helper treats a missing modifier on key-up as a missed release.
+    return over.map((name) => keyUp(KEYS[name][0], [...this.left]))
   }
 }

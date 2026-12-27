@@ -57,6 +57,7 @@ export function waiting() {
     unreadAgentInboxCount: () => 0, archivableAgentInboxReportsCount: () => 0,
     hostOnline: () => true, pendingBotDeliveries() { return this.deliveries; }, sessionOutputsFor() {}, ensureOverviewUsageLimits() {},
     overviewResolvedRecords: [], workflowOwner: () => 'owner', overviewBatchGuard: () => () => true,
+    requiresApprovalVerification: () => false,
     async resolveBatchPermission(session, requestId, optionId, current) {
       if (!current()) throw new kit.AnswerNotShown(requestId);
       return this.resolvePermissionOutcome(session, requestId, optionId);

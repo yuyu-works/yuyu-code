@@ -227,6 +227,21 @@ import Testing
     #expect(dragging.reconciled(with: initial, features: []) == nil)
   }
 
+  @Test func dropCannotRetargetAnUnchangedFingerAfterQueueRefreshOrLock() throws {
+    let ids = ["first", "second", "third"]
+    let start = try #require(QueueDragSession.begin(itemId: "second", in: ids, features: supported))
+    let drag = try #require(start.updated(translationY: 44, in: ids)?.session)
+    #expect(
+      drag.commitPlan(in: ids, features: supported)
+        == QueueMovePlan(itemId: "second", beforeItemId: "first", destinationIndex: 0)
+    )
+
+    // A refresh can reach the model before the view has cancelled its lift.
+    let refreshed = ["third", "second", "first"]
+    #expect(drag.commitPlan(in: refreshed, features: supported) == nil)
+    #expect(drag.commitPlan(in: ids, features: supported, lockedItemIds: ["third"]) == nil)
+  }
+
   @Test func dragSessionRecomputesTargetAndBeforeItemIdWhenSiblingsMutateMidDrag() {
     // 1. Sibling reordered while pointer stays stationary:
     // Queue [q1, q2, q3, q4]; user drags q1 upward by -44pt to slot 1 (between q2 and q3).
@@ -289,7 +304,8 @@ import Testing
     #expect(QueueReorder.plan(.moveDown, for: "q1", in: ids, features: supported, lockedItemIds: midLocked) == nil)
     #expect(QueueReorder.plan(.moveUp, for: "q3", in: ids, features: supported, lockedItemIds: midLocked) == nil)
     #expect(QueueReorder.plan(.moveToFront, for: "q3", in: ids, features: supported, lockedItemIds: midLocked) == nil)
-    #expect(QueueReorder.plan(.moveToIndex(0), for: "q4", in: ids, features: supported, lockedItemIds: midLocked) == nil)
+    #expect(
+      QueueReorder.plan(.moveToIndex(0), for: "q4", in: ids, features: supported, lockedItemIds: midLocked) == nil)
 
     // Siblings on the unlocked side of q2 can still reorder without crossing q2.
     let unlockedMove = QueueReorder.plan(.moveUp, for: "q4", in: ids, features: supported, lockedItemIds: midLocked)
@@ -301,8 +317,11 @@ import Testing
 
     // Locked head item q1 in [q1, q2, q3]: drag on q3 clamps to slot 1 (never crosses q1).
     let headLocked: Set<String> = ["q1"]
-    #expect(QueueDragSession.begin(itemId: "q1", in: ["q1", "q2", "q3"], features: supported, lockedItemIds: headLocked) == nil)
-    let dragQ3 = QueueDragSession.begin(itemId: "q3", in: ["q1", "q2", "q3"], features: supported, lockedItemIds: headLocked)!
+    #expect(
+      QueueDragSession.begin(itemId: "q1", in: ["q1", "q2", "q3"], features: supported, lockedItemIds: headLocked)
+        == nil)
+    let dragQ3 = QueueDragSession.begin(
+      itemId: "q3", in: ["q1", "q2", "q3"], features: supported, lockedItemIds: headLocked)!
     let draggedPastHead = dragQ3.updated(translationY: 120, in: ["q1", "q2", "q3"], lockedItemIds: headLocked)!.session
     #expect(draggedPastHead.targetIndex == 1)
     #expect(
@@ -328,6 +347,110 @@ import Testing
     // Moving confirmed auto-report (movable index 2) to movable index 0 leaves pendingId at slot 2.
     let preview = QueueReorder.visualPreviewOrder(in: ids, draggingItemId: "auto-report", targetMovableIndex: 0)
     #expect(preview == ["auto-report", "q1", pendingId, "q2"])
+  }
+
+  @Test func rowHoldAndDirectHandleOwnTheWholeDragEvenAfterChangingDirection() throws {
+    let ids = ["first", "second"]
+    for start in [QueueRowGesture.Start.hold, .handle] {
+      var gesture = QueueRowGesture()
+      let tokenClaim = gesture.begin(start, itemId: "second", dx: 0, dy: 0, canReorder: true, canRemove: true)
+      let token = try #require(tokenClaim)
+      #expect(gesture.owner == .reorder)
+      let conflict = gesture.begin(.pan, itemId: "second", dx: -120, dy: 2, canReorder: true, canRemove: true)
+      #expect(conflict == nil)
+      let drag = try #require(QueueDragSession.begin(itemId: "second", in: ids, features: supported))
+      let preview = try #require(drag.updated(translationY: 44, in: ids)?.session)
+      let result = gesture.finish(token: token, dx: -120, dy: 44)
+      #expect(result == .drop)
+      #expect(preview.commitPlan(in: ids, features: supported)?.beforeItemId == "first")
+      let duplicate = gesture.finish(token: token, dx: 0, dy: 44)
+      #expect(duplicate == nil)
+    }
+  }
+
+  @Test func quickPanScrollsOrSwipesWithoutLiftingAndCannotSwitchAxis() throws {
+    var gesture = QueueRowGesture()
+    let verticalClaim = gesture.begin(.pan, itemId: "second", dx: 2, dy: 14, canReorder: true, canRemove: true)
+    let vertical = try #require(verticalClaim)
+    #expect(gesture.owner == .stack)
+    let turned = gesture.finish(token: vertical, dx: -120, dy: 14)
+    #expect(turned == nil)
+    let swipeClaim = gesture.begin(.pan, itemId: "second", dx: -16, dy: 1, canReorder: true, canRemove: true)
+    let swipe = try #require(swipeClaim)
+    #expect(gesture.owner == .swipe)
+    let remove = gesture.finish(token: swipe, dx: -100, dy: 4)
+    #expect(remove == .remove)
+    let scrollClaim = gesture.begin(.pan, itemId: "second", dx: 1, dy: 12, canReorder: true, canRemove: true)
+    let scroll = try #require(scrollClaim)
+    let settle = gesture.finish(token: scroll, dx: 0, dy: 90)
+    #expect(settle == .stack)
+  }
+
+  @Test func quickPanCanFirstShowItsDirectionAtRelease() throws {
+    for (dx, dy) in [(0.0, 0.0), (9.0, 10.0)] {
+      var gesture = QueueRowGesture()
+      let claim = gesture.begin(.pan, itemId: "third", dx: dx, dy: dy, canReorder: true, canRemove: true)
+      let token = try #require(claim)
+      let lift = gesture.begin(.hold, itemId: "third", dx: 0, dy: 0, canReorder: true, canRemove: true)
+      #expect(lift == nil)
+      let result = gesture.finish(token: token, dx: 0, dy: 86)
+      #expect(result == .stack)
+      #expect(!gesture.owns(token))
+    }
+  }
+
+  @Test func delayedPanDirectionCannotSwitchOrSurviveCancellation() throws {
+    var gesture = QueueRowGesture()
+    for canRemove in [true, false] {
+      let claim = gesture.begin(.pan, itemId: "q3", dx: 0, dy: 0, canReorder: true, canRemove: canRemove)
+      let token = try #require(claim)
+      let scroll = gesture.update(token: token, dx: 0, dy: 20)
+      #expect(scroll == .stack)
+      let turn = gesture.finish(token: token, dx: -122, dy: 20)
+      #expect(turn == nil)
+
+      let next = gesture.begin(.pan, itemId: "q3", dx: 0, dy: 0, canReorder: true, canRemove: canRemove)
+      let current = try #require(next)
+      let stale = gesture.update(token: token, dx: 0, dy: 46)
+      #expect(stale == nil)
+      let swipe = gesture.finish(token: current, dx: -122, dy: 0)
+      #expect(swipe == (canRemove ? .remove : nil))
+    }
+    let claim = gesture.begin(.pan, itemId: "q3", dx: 0, dy: 0, canReorder: true, canRemove: true)
+    let token = try #require(claim)
+    gesture.cancel()
+    let late = gesture.finish(token: token, dx: -122, dy: 0)
+    #expect(late == nil)
+  }
+
+  @Test func lastDragSampleCanCrossOrReturnWithoutRetargetingAStalePreview() throws {
+    let ids = ["first", "second", "third"]
+    let drag = try #require(QueueDragSession.begin(itemId: "second", in: ids, features: supported))
+    let drop = try #require(drag.ending(translationY: 46))
+    #expect(drop.commitPlan(in: ids, features: supported)?.beforeItemId == "first")
+    #expect(drop.commitPlan(in: ids.reversed(), features: supported) == nil)
+    #expect(drop.commitPlan(in: ids, features: supported, lockedItemIds: ["third"]) == nil)
+    let returned = try #require(drop.ending(translationY: 0))
+    #expect(returned.commitPlan(in: ids, features: supported) == nil)
+  }
+
+  @Test func cancelledLiftCannotFinishOrTakeOverANewTouch() throws {
+    var gesture = QueueRowGesture()
+    let oldClaim = gesture.begin(.hold, itemId: "second", dx: 0, dy: 0, canReorder: true, canRemove: true)
+    let old = try #require(oldClaim)
+    gesture.cancel()
+    #expect(gesture.owner == nil)
+    let currentClaim = gesture.begin(.pan, itemId: "first", dx: 0, dy: -14, canReorder: true, canRemove: true)
+    let current = try #require(currentClaim)
+    let stale = gesture.finish(token: old, dx: -120, dy: 0)
+    #expect(stale == nil)
+    #expect(gesture.itemId == "first")
+    let fresh = gesture.finish(token: current, dx: 0, dy: -44)
+    #expect(fresh == .stack)
+    for start in [QueueRowGesture.Start.hold, .handle, .pan] {
+      let denied = gesture.begin(start, itemId: "pending", dx: -22, dy: 0, canReorder: false, canRemove: false)
+      #expect(denied == nil)
+    }
   }
 
   @Test func stackGestureLatchPreventsCollapseOrScrollHijackDuringAndAfterReorderDrag() {

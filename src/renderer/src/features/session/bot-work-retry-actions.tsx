@@ -6,7 +6,7 @@ import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { isWorktreeUnreadable } from '@shared/git'
 import { isCandidateAccountReady, selectLimitBackupAccount } from '@shared/limit-account-fallback'
 import { evaluateSwitchAgentAvailability, offersRetryWithAgent } from '@shared/limit-reached-notice'
-import type { AgentId } from '@shared/thread'
+import { failedTurnRetryContent, isLatestLimitContinueNotice, type AgentId } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { sessionHost } from '@renderer/lib/host'
@@ -16,7 +16,13 @@ import { useNow } from '@renderer/lib/use-now'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { usableBoundProvidersFor, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { useAgentSwitchStore } from '@renderer/stores/agent-switch'
-import { agentsOn, usableAgents, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
+import {
+  agentsOn,
+  isCurrentAgentChoice,
+  usableAgents,
+  useAgentsStore,
+  usePlanReadings,
+} from '@renderer/stores/agents'
 import { isHostOnline, otherHosts, useHostsStore, useOtherHost } from '@renderer/stores/hosts'
 import { useKeptPage } from '@renderer/stores/kept-page'
 import {
@@ -25,6 +31,7 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { AgentMenu } from './new-session/agent-menu'
 import { canStart } from './new-session/start-options'
 import { TrayButton } from './tray-state'
@@ -64,6 +71,7 @@ export function BotWorkRetryActions(props: Props) {
 
 function WorkAgentMenu({
   sessionId,
+  noticeId,
   retrying,
   onChoose,
   tray = false,
@@ -121,7 +129,7 @@ function WorkAgentMenu({
       kept ||
       sessionHost(sessionId) !== hostId ||
       hostOfSession(session) !== hostId ||
-      (limit && pending),
+      (limit && (pending || summary.agentId !== current)),
     unreadableWorktree:
       summary.worktree?.state === 'gone' && isWorktreeUnreadable(summary.worktree),
   })
@@ -162,8 +170,35 @@ function WorkAgentMenu({
       const host = otherHosts(useHostsStore.getState()).find((h) => h.id === hostId)
       if (!isHostOnline(host?.connection)) return
     }
-    const candidate = agentsOn(useAgentsStore.getState(), hostId).byId[target.agentId]
-    if (!candidate || !eligible(candidate)) return
+    if (limit) {
+      const replica = useThreadsStore.getState().replicas[sessionId]
+      const view = replica?.state?.session
+      const source = statuses.find((agent) => agent.id === current)
+      if (
+        !view ||
+        replica.kept ||
+        view.heldOutside ||
+        hostOfSession(view) !== hostId ||
+        view.agentId !== current ||
+        latest.agentId !== current ||
+        (source && !isCurrentAgentChoice(hostId, source)) ||
+        latest.bot?.requestId !== summary.bot?.requestId ||
+        latest.lastTurn?.reason !== 'limit' ||
+        latest.lastTurn.endedAt !== summary.lastTurn?.endedAt ||
+        !noticeId ||
+        !isLatestLimitContinueNotice(replica.state, noticeId) ||
+        !failedTurnRetryContent(replica, noticeId, latest.worktree) ||
+        useAgentSwitchStore.getState().pending[sessionId]
+      ) {
+        return
+      }
+    }
+    const candidate = limit
+      ? alternatives.find((agent) => agent.id === target.agentId)
+      : agentsOn(useAgentsStore.getState(), hostId).byId[target.agentId]
+    if (!candidate || !eligible(candidate) || (limit && !isCurrentAgentChoice(hostId, candidate))) {
+      return
+    }
     onChoose(target)
   }
   const choose = (agentId: AgentId, model: string | null) => {

@@ -525,9 +525,9 @@ struct BotChatView: View {
 
   /// Puts what was written for an empty chat and not sent back in its box.
   private func restoreFirstDraft(for target: BotFirstMessageTarget) {
-    let saved = app.draftStore.draft(target.draftKey, on: target.hostId)
+    let stored = app.draftStore.draft(target.draftKey, on: target.hostId)
     // Only the session composer should resume these uploads. An uncertain send still needs its receipt check.
-    if resolvedSessionId != nil, saved?.pending == nil {
+    if resolvedSessionId != nil, stored?.pending == nil {
       firstDraftTarget = nil
       firstAttachments = nil
       firstDraft = ""
@@ -536,7 +536,7 @@ struct BotChatView: View {
       return
     }
     let attachments = DraftAttachments(host: host, kept: true)
-    if let saved { attachments.restore(saved) }
+    let saved = stored.map { attachments.restore($0) }
     firstDraftTarget = target
     firstDraft = saved?.text ?? ""
     firstAttachments = attachments
@@ -1492,7 +1492,8 @@ struct BotChatView: View {
     let taken = shouldTakeAttachments ? (attachments?.take() ?? .empty) : .empty
     let attachmentBlocks = taken.content
     guard !trimmed.isEmpty || !attachmentBlocks.isEmpty else { return }
-    guard let token = firstSendState.beginSend(for: target) else {
+    let saved = taken.saved
+    guard let token = firstSendState.beginSend(for: target, items: saved.items, shareGate: app.shareGate) else {
       if shouldTakeAttachments {
         attachments?.putBack(taken)
       }
@@ -1510,7 +1511,7 @@ struct BotChatView: View {
     let made = PendingSend.next(
       after: includeAttachments ? firstPending : starterPending, scope: target.botId,
       message: PendingSend.message(
-        text: trimmed, attachments: taken.records, surfaces: taken.saved.surfaces.map(\.token)),
+        text: trimmed, attachments: taken.records, surfaces: saved.surfaces.map(\.token)),
       options: PendingSend.fingerprint(chosenStart))
     starterPending = nil
     if includeAttachments {
@@ -1529,27 +1530,37 @@ struct BotChatView: View {
     if includeAttachments {
       store.save(
         SessionDraft(
-          text: previousDraft, items: taken.saved.items, surfaces: taken.saved.surfaces, pending: made.awaitingReply),
+          text: previousDraft, items: saved.items, surfaces: saved.surfaces, pending: made.awaitingReply),
         for: target.draftKey, on: target.hostId, immediate: true)
     }
     Task {
+      @MainActor func stillOwned() -> Bool {
+        guard requestHost.ownsBotSend(token.shareGate) else {
+          firstSendState.failSend(token, message: nil)
+          return false
+        }
+        return true
+      }
       do {
         if includeAttachments {
           await store.flushAndWait()
-          guard app.draftStore === store, requestHost.app === app, !requestHost.wasRemoved else { return }
+          guard stillOwned(), app.draftStore === store, requestHost.app === app, !requestHost.wasRemoved else { return }
         }
-        let result: BotSendMainResult
-        if isMainRoute {
-          result = try await requestHost.sendBotMain(
-            botId: target.botId, text: trimmed, content: content, start: chosenStart)
-        } else {
-          result = try await requestHost.sendBotChat(
+        let result = try await ShareRequestGate.$current.withValue(token.shareGate) {
+          if isMainRoute {
+            return try await requestHost.sendBotMain(
+              botId: target.botId, text: trimmed, content: content, start: chosenStart)
+          }
+          return try await requestHost.sendBotChat(
             botId: target.botId, chatId: target.chatId, text: trimmed, content: content, start: chosenStart,
             requestId: made.requestId)
         }
+        // Settle only the original draft, even if the direct connection outlived its sign-in.
         if includeAttachments { store.finishFirstSend(made, for: target) }
+        guard stillOwned() else { return }
         firstSendState.completeSend(token, sessionId: result.sessionId)
       } catch {
+        guard stillOwned() else { return }
         let pending = made.failed(with: error)
         let unsure = PendingSend.mayHaveArrived(error) || pending != nil && !requestHost.state.isConnected
         // While its send is kept, the page says so by itself, until the computer tells.
@@ -1566,7 +1577,7 @@ struct BotChatView: View {
         if free {
           store.save(
             SessionDraft(
-              text: previousDraft, items: taken.saved.items, surfaces: taken.saved.surfaces, pending: pending),
+              text: previousDraft, items: saved.items, surfaces: saved.surfaces, pending: pending),
             for: key,
             on: target.hostId, immediate: true)
         }

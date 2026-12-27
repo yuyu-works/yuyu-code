@@ -127,6 +127,7 @@ import {
   withPublicContext,
 } from './model-facts'
 import { ModelFactsFeed } from './model-facts-feed'
+import type { SharedListHistory } from './model-list-pages'
 import { fetchProviderModels, testProviderConnection } from './probe'
 import { refuseTakenModelIds } from './model-additions'
 import { markEdits, syncedModels } from './model-edits'
@@ -578,6 +579,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   private readonly configGeneration = new Map<string, number>()
   /** When each provider last answered with its models. */
   private readonly modelsCheckedAt = new Map<string, number>()
+  private readonly sharedLists = new Map<string, SharedListHistory>()
   /** Providers whose key or address changed since they last answered. */
   private readonly reconnected = new Set<string>()
   /** When each was last asked for them, whether or not that worked. */
@@ -649,9 +651,17 @@ export class ProviderLibrary implements ProviderLibraryService {
 
   private forgetModelChecks(providerId: string): void {
     this.modelsCheckedAt.delete(providerId)
+    this.sharedLists.delete(providerId)
     this.modelsAskedAt.delete(providerId)
     this.modelsCheckTold.delete(providerId)
     this.inFlightModelRefresh.delete(providerId)
+  }
+
+  private storedList(entry: StoredProvider) {
+    const sharedList: SharedListHistory = this.sharedLists.get(entry.id) ?? {}
+    if (this.reconnected.has(entry.id)) sharedList.aliasIds = new Set<string>()
+    this.sharedLists.set(entry.id, sharedList)
+    return { sharedList, preferredModels: entry.models }
   }
 
   private noteModelsAnswer(providerId: string, at: number): void {
@@ -784,6 +794,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     this.heldQueries.clear()
     this.configGeneration.clear()
     this.modelsCheckedAt.clear()
+    this.sharedLists.clear()
     this.modelsAskedAt.clear()
     this.inFlightModelRefresh.clear()
     this.balanceAskedAt.clear()
@@ -1358,6 +1369,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       picked: entry.modelsPicked === true,
       newModels: entry.newModels,
       reconnected: this.reconnected.has(entry.id),
+      aliasIds: this.sharedLists.get(entry.id)?.aliasIds,
       now,
     }
   }
@@ -2350,7 +2362,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       headers,
       apiKey,
       modelId: input.modelId,
-      ...(!overridesConnection && reusable ? { preferredModels: reusable.models } : {}),
+      ...(!overridesConnection && reusable ? this.storedList(reusable) : {}),
       probeMode: input.probeMode,
       fetch: markingFetch(this.fetchFn, this.deps.markRequests), // yuyu: ours
     })
@@ -2659,6 +2671,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     const apiKey = this.getSecretKey(providerId)
     const probe = await fetchProviderModels({
       endpoints: { ...current.endpoints },
+      ...this.storedList(current),
       balanceSpec: current.balanceSpec,
       authKind: current.authKind,
       headers: { ...current.headers },
@@ -2883,6 +2896,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     const probe = await fetchProviderModels({
       endpoints: endpointsSnapshot,
+      ...this.storedList(snapshot),
       balanceSpec: snapshot.balanceSpec,
       authKind,
       headers,

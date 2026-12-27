@@ -286,13 +286,24 @@ export struct NewSessionPage {
       return;
     }
     const route = this.currentRoleDraft();
-    const saved = route?.options;
+    let saved = route?.options;
     if (route?.trial) {
       this.prompt = route.trial.text;
     } else {
       this.ownerDraftId = this.store.newSessionDraftId;
       this.ownerRevision = this.store.newDraftRevision;
       this.prompt = this.store.newSessionText(this.tilesChanged);
+      // Resolve a fresh route before applying another computer's project or workflow.
+      const target = saved?.hostId ?? route?.selected?.hostId ?? (this.initialHostId || this.store.selectedHostId);
+      const upload = target && this.ownerDraftId ? this.store.blockingNewDraftUpload(target) : undefined;
+      if (upload) {
+        saved = upload;
+        if (route) {
+          route.options = upload;
+          route.selected = undefined;
+          route.needsProject = false;
+        }
+      }
     }
     if (saved) {
       this.noProject = saved.noProject === true;
@@ -331,7 +342,8 @@ export struct NewSessionPage {
     this.roleRequest++;
     this.roleEvents?.();
     this.roleEvents = null;
-    this.keepOptions();
+    if (this.optionsReady) this.keepOptions();
+    else this.keepUploadProject();
     this.optionsReady = false;
     const trial = this.roleDraft?.trial;
     if (trial) {
@@ -352,6 +364,25 @@ export struct NewSessionPage {
 
   private currentRoleDraft(): SessionRoleDraft | undefined {
     return this.roleDraft !== undefined && this.roleDraft.owner === this.store.workflowOwner() ? this.roleDraft : undefined;
+  }
+
+  // An upload can outlive the page before agents load. Only the route's explicit project
+  // is known then. Keep the agent's choices, but not another project's worktree or workflow.
+  private keepUploadProject(): void {
+    const id = this.ownerDraftId;
+    if (!id || !this.shareCurrent() || this.currentRoleDraft()?.options || this.hostId !== this.initialHostId ||
+      (!this.initialProjectPath && !this.initialNoProject) || this.tiles().length === 0) return;
+    const options: DraftOptions = {
+      hostId: this.hostId, projectPath: this.projectPath ?? undefined, noProject: this.noProject,
+    };
+    const saved = this.store.draftOptions(id);
+    if (saved && saved.hostId === this.hostId) {
+      if (saved.projectPath === options.projectPath && !!saved.noProject === this.noProject) return;
+      options.agentId = saved.agentId;
+      options.picks = saved.picks;
+      options.provider = saved.provider;
+    }
+    this.store.setDraftOptions(id, options);
   }
 
   keepOptions(): void {
@@ -686,7 +717,11 @@ export struct NewSessionPage {
       return;
     }
     const previousHost = this.hostId;
+    // Snapshot the editor before switching drafts or reloading this computer. Recovery may
+    // already have replaced the draft with another computer's files and options.
+    if (this.ownerDraftId && previousHost && (userInitiated || previousHost === id)) this.keepOptions();
     const restored = !!this.ownerDraftId && this.store.selectNewDraftHost(id, userInitiated, !previousHost);
+    if (restored === undefined) return;
     if (restored) this.prompt = this.store.draftText(this.draftId());
     const isRealSwitch = !restored && userInitiated && previousHost.length > 0 && previousHost !== id;
     const prevProjectPath = this.noProject ? null : (this.project()?.path ?? this.projectPath);
@@ -716,7 +751,10 @@ export struct NewSessionPage {
     }
     const route = this.currentRoleDraft();
     if (route && this.ownerDraftId && (restored || (!userInitiated && route.options && route.options.hostId !== id))) {
-      route.options = this.store.draftOptions(this.ownerDraftId) ?? { hostId: id };
+      // A fresh route still owns its explicit project selection.
+      if (previousHost || route.options) {
+        route.options = this.store.draftOptions(this.ownerDraftId) ?? { hostId: id };
+      }
       route.selected = undefined;
       route.needsProject = false;
     } else if (isRealSwitch && route) {
@@ -729,7 +767,7 @@ export struct NewSessionPage {
       if (trial.box?.hostId !== id) trial.box = this.store.makeAttachmentDraft(id, [], (): void => trial.changed?.());
       trial.changed = this.trialChanged;
       this.trialChanged();
-    } else if (!isRealSwitch && !this.shareId) {
+    } else if (!this.shareId) {
       this.store.restoreAttachments(this.draftId(), id);
     }
     this.agents = [];

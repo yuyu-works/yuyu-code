@@ -729,8 +729,9 @@ interface PersistedItemState extends BesideItem, PendingApply, projectDeletes.Pr
   preservedLocalChecksum?: string
   /** What this computer made of the version it was given, which nobody changed here. */
   writtenChecksum?: string
-  /** The version that took it knew fewer fields, so it is read once more. */
-  reread?: true
+  pluginValuesChecksum?: string
+  pluginSourceChecksum?: string
+  reread?: true // Read again when the saved record lacks fields needed for comparison.
   /** True while local record changes or deletions have not yet been confirmed by the backend. */
   pendingUpload?: boolean
   unanswered?: Unanswered
@@ -862,6 +863,7 @@ interface SyncRound {
 /** One reading of this computer's content, with what could not be read. */
 interface LocalRead {
   exported: ExportedSyncItems
+  plugins: LocalSyncInput['plugins']
   /** The settings as they are here, with what does not sync. */
   settings: Record<string, unknown>
   /** The settings whose value is a default that was never chosen or synced here. */
@@ -1621,6 +1623,7 @@ export class ConfigSyncManager {
       }
       const existingEncrypted = entry.encryptedValue
       const rest: PersistedItemState = { ...entry }
+      pluginIds.noteSecretValues(rest)
       delete rest.encryptedValue
       let encryptedValue: string | undefined
       if (entry.pendingApply && !entry.record.deleted) {
@@ -3295,6 +3298,7 @@ export class ConfigSyncManager {
     }
     return {
       exported,
+      plugins: raw.plugins,
       settings,
       unset,
       knownPrefs,
@@ -3949,7 +3953,10 @@ export class ConfigSyncManager {
     }
 
     const localValue = exportedItem(local.exported, domain, itemId)
-    const localChecksum = localValue === undefined ? null : computeSyncChecksum(localValue)
+    if (existing && pluginIds.keepSecretOnReread(existing, remoteRecord, localValue)) {
+      Object.assign(existing, remoteMeta)
+      return 'merged'
+    }
     const arrived = arrivedBase(existing, remoteRecord)
     if (existing && arrived) existing.record.baseChecksum = arrived
     // A key that is not in use here gives way to one that is.
@@ -4024,7 +4031,7 @@ export class ConfigSyncManager {
     const contentChanged =
       existing?.gated === true ||
       existing?.pendingApply !== undefined ||
-      localChecksum !== merged.record.checksum
+      checksumOf(localValue) !== merged.record.checksum
     if (contentChanged) {
       const decision = await this.evaluateRemote(domain, itemId, value, decrypted.deviceId)
       if (decision && !decision.allowed) {
@@ -4074,10 +4081,8 @@ export class ConfigSyncManager {
     return 'merged'
   }
 
-  /**
-   * This computer's side of a merge. Content that never synced counts as changed, so it meets the
-   * cloud's copy as a conflict; the singletons every computer starts with yield to the cloud.
-   */
+  // Compare a deferred edit like unsynced content. A source tag alone would otherwise
+  // match the old base and queue the whole group for upload. Defaults still yield.
   private localSideOf(
     round: SyncRound,
     domain: CollectionDomain,
@@ -4085,7 +4090,8 @@ export class ConfigSyncManager {
     existing: PersistedItemState | undefined,
     localValue: unknown,
   ): CollectionItemRecord | null {
-    if (existing) {
+    if (existing && !pluginIds.hasDeferredSecretEdit(existing, localValue)) {
+      if (localValue === undefined && pluginIds.isSecretRetry(existing)) return null
       // A deletion the cloud already has no longer competes with an item created again, and a
       // project that changed its key gave nothing up.
       if (existing.record.deleted && (!existing.pendingUpload || existing.moved)) return null
@@ -4119,6 +4125,7 @@ export class ConfigSyncManager {
     const { state } = round
     const key = itemKey(meta.domain, itemId)
     const existing = state.items[key]
+    if (existing && pluginIds.isSecretRetry(existing)) return false
     const remoteMeta = { etag: meta.etag, revision: meta.revision, remoteItemId: meta.itemId }
     if (existing?.record.deleted && existing.pendingUpload) {
       Object.assign(existing, remoteMeta)
@@ -5498,7 +5505,10 @@ export class ConfigSyncManager {
           }
           continue
         }
-        if (!this.canUploadDeletion(domain, itemId)) continue
+        if (!this.canUploadDeletion(domain, itemId)) {
+          if (!includeUnknown) pluginIds.retrySecret(state, entry, local, this.options.adapter)
+          continue
+        }
         if (domain === 'optional' && isRemoteOwnedSingleHostBot(entry.record.value, local.owner)) {
           // A non-Home Host must never emit a DELETE tombstone for another host's single-host Bot.
           entry.pendingApply = 'deferred'
@@ -5783,6 +5793,7 @@ export class ConfigSyncManager {
     let rawChecksum: string | undefined
     const currentChecksum = (): string => (rawChecksum ??= computeSyncChecksum(value))
     const isOwn = existing?.record.deviceId === this.options.deviceId
+    if (domain === 'secrets' && pluginIds.keepSecretSource(existing, local, isOwn, state)) return
     const checksum =
       existing &&
       ((domain === 'themes' && isDeepStrictEqual(value, existing.record.value)) ||

@@ -104,7 +104,7 @@ import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
 import { copyWithToast } from '@renderer/lib/clipboard'
 import { basename, tokens } from '@renderer/lib/format'
-import { errorMessage, host, sessionHost } from '@renderer/lib/host'
+import { errorMessage, host, hostAt, sessionHost } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { fileManagerName, formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
 import { useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
@@ -280,8 +280,7 @@ export function SessionMenuItems({
   subagents?: readonly SessionSummary[]
 }) {
   const { t } = useTranslation(['sidebar', 'common', 'shell', 'bots', 'composer', 'yuyu'])
-  const kept = useKeptPage(summary.id)
-  const keptPage = kept
+  const keptPage = useKeptPage(summary.id)
   const pane = usePane()
   const canLeave = place === 'more' && !!pane && !pane.split && pane.view.kind === 'session'
   // The agents of the session's host that can run one now; More options opens New session with
@@ -295,9 +294,8 @@ export function SessionMenuItems({
       )
     }),
   )
-  const canFork = useAgentsStore(
-    (s) => !!agentsOn(s, hostId).byId[summary.agentId]?.capabilities?.forkSession,
-  )
+  const caps = useAgentsStore((s) => agentsOn(s, hostId).byId[summary.agentId]?.capabilities)
+  const canFork = !!caps?.forkSession
   const inFront = useInFront(summary.id)
   const restart = useRestartOption(summary)
   const frontComposer = place === 'row' ? findFrontComposer() : null
@@ -431,6 +429,25 @@ export function SessionMenuItems({
             <MenuGlyph icon={RefreshIcon} />
             {t('row.retry')}
             {shortcut}
+          </DropdownMenuItem>
+        )
+      case 'rereadHistory':
+        return (
+          <DropdownMenuItem
+            key={name}
+            disabled={keptPage}
+            title={t('row.rereadHistoryHint')}
+            onClick={() => {
+              if (pageIsKept(id)) return
+              void hostAt(hostId, 'sessions.rereadHistory', { sessionId: id })
+                .then((filled) =>
+                  toast(t(filled === false ? 'row.historyComplete' : 'row.historyReloaded')),
+                )
+                .catch((error: unknown) => toast(errorMessage(error)))
+            }}
+          >
+            <MenuGlyph icon={RefreshIcon} />
+            {t('row.rereadHistory')}
           </DropdownMenuItem>
         )
       case 'restart':
@@ -1139,6 +1156,7 @@ export function SessionMenuItems({
 
   const context = {
     canFork,
+    canRereadHistory: !!caps?.rereadHistory && !!summary.acpSessionId,
     shown: inSplit,
     current: isCurrentForReference,
     place,
