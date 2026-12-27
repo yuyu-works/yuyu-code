@@ -1241,6 +1241,8 @@ describe('macOS updates off the system volume (#8782)', () => {
       expect(auto.autoDownload).toBe(false)
       expect(auto.autoInstallOnAppQuit).toBe(false)
 
+      await expect(updater.downloadOnly()).rejects.toThrow()
+      expect(requestMove).not.toHaveBeenCalled()
       await updater.download()
       expect(requestMove).toHaveBeenCalledTimes(1)
       expect(auto.downloadUpdate).not.toHaveBeenCalled()

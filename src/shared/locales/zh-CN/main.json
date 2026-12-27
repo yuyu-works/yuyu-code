@@ -422,6 +422,7 @@
     "offDevelopment": "开发版不会更新",
     "offPackageManager": "这份安装的更新由包管理器提供",
     "nothingToDownload": "没有可下载的更新",
+    "alreadyHandedToSystem": "这个更新已交给 macOS，退出应用时仍会安装，无法改为“仅下载”。",
     "nothingReady": "没有可以安装的更新",
     "readOnlyVolume": "应用在只读磁盘上的“应用程序”文件夹里",
     "moveByHand": "Kettu 在另一块磁盘的“应用程序”文件夹里。请先退出，在访达中把它移到这台 Mac 启动磁盘的“应用程序”文件夹，再更新。",

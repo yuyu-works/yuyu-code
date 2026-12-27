@@ -1069,9 +1069,12 @@ import {
   sameTurnWait,
 } from './sessions/thread-activity'
 import {
+  activitySession,
+  type ActivitySession,
   changesPlan,
   limitWindowOf,
   lastTurnLimit,
+  markPause,
   sameLimitWindow,
   sameTurnLimitWindow,
 } from './sessions/limit-windows'
@@ -1151,7 +1154,12 @@ import {
   defaultCancelTaskPrompt,
 } from './sessions/agent-tasks'
 import { removedWhileStarting, routineStartCancelled } from './sessions/start-cancelled'
-import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
+import {
+  isExternalBotSource,
+  botMemoryOnFinish,
+  confirmBotRetry,
+  stopBotRetry,
+} from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
 import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-settings'
 import { endsCall, StepMessages, steerOptions } from './sessions/step-messages'
@@ -3596,15 +3604,15 @@ export class SessionManager {
    * snapshot (live sessions, sessions with waiting suggestion cards, or sessions active within the
    * 30-minute activity window). Avoids rebuilding summaries and git PR lookups for old history.
    */
-  activitySummaries(now: number): SessionSummary[] {
+  activitySummaries(now: number): ActivitySession[] {
     const cutoff = now - 30 * 60_000
     const seen = new Set<string>()
-    const out: SessionSummary[] = []
+    const out: ActivitySession[] = []
     for (const [id, live] of this.live) {
       if (live.prepared || live.record.archivedAt !== undefined) continue
       if (!this.isListedOrigin(live.record.origin)) continue
       seen.add(id)
-      out.push(this.summary(id))
+      out.push(activitySession(this.summary(id), live.record))
     }
     for (const [id, record] of this.records) {
       if (seen.has(id) || record.archivedAt !== undefined) continue
@@ -3612,7 +3620,7 @@ export class SessionManager {
       const waiting = (this.deps.cards?.waiting(id) ?? 0) > 0
       const recentTurn = record.lastTurn !== undefined && record.lastTurn.endedAt >= cutoff
       if (!waiting && !recentTurn && record.updatedAt < cutoff) continue
-      out.push(this.summary(id))
+      out.push(activitySession(this.summary(id), record))
     }
     return out
   }
@@ -4231,17 +4239,11 @@ export class SessionManager {
   /** A separate Bot home must support rearming too. Older homes never opt in. */
   private checkRemoteRetry(sessionId: string): void {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
-    const home = record?.bot?.homeHostId
-    if (
-      !home ||
-      record.origin !== 'bot_work' ||
-      !this.deps.checkRemoteWorkRetry ||
-      this.checkingRemoteRetry.has(sessionId)
-    )
-      return
+    const home = record?.origin === 'bot_work' && record.bot?.homeHostId
+    const check = this.deps.checkRemoteWorkRetry
+    if (!home || !check || this.checkingRemoteRetry.has(sessionId)) return
     this.checkingRemoteRetry.add(sessionId)
-    void this.deps
-      .checkRemoteWorkRetry(home, sessionId)
+    void check(home, sessionId)
       .catch(() => false)
       .then((allowed) => {
         this.checkingRemoteRetry.delete(sessionId)
@@ -23027,24 +23029,23 @@ export class SessionManager {
 
     let startNew = !live.record.acpSessionId
     const activeHandoff = this.beginHandoff(live)
+    const confirm = async () => {
+      if (!botWork) return
+      await confirmBotRetry(live, this.deps, () =>
+        this.levelNow(live.record, live.thread.session.config),
+      )
+      if (this.isArchived(live.record)) throw restrictedSession('session.botWork.readOnly')
+    }
+    const changing = () =>
+      live.record.agentId !== switchAgent.agentId || providerChanged || roleTransition !== undefined
     try {
-      if (
-        (live.record.agentId !== switchAgent.agentId ||
-          providerChanged ||
-          roleTransition !== undefined) &&
-        live.record.rewound
-      ) {
+      if (changing() && live.record.rewound) {
         await this.applyRewind(live).catch((error: unknown) => {
           throw agentError(error)
         })
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return false
       }
-      if (
-        live.record.agentId !== switchAgent.agentId ||
-        live.record.carry ||
-        providerChanged ||
-        roleTransition !== undefined
-      ) {
+      if (changing() || live.record.carry) {
         startNew = await this.handOver(
           live,
           switchAgent.agentId,
@@ -23053,13 +23054,13 @@ export class SessionManager {
             : (switchAgent.options ?? {}),
           switchAgent.summarize === true,
           switchAgent.provider,
-          { ...activeHandoff, retry: true },
+          { ...activeHandoff, retry: confirm },
           roleTransition,
         )
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return false
         this.applyBotChatLevelToTakeover(live)
         live.failure = null
-      }
+      } else await confirm()
       if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return false
 
       if (failed) {
@@ -28605,7 +28606,7 @@ export class SessionManager {
     values: Record<string, string | boolean>,
     summarize: boolean,
     provider?: SessionProviderView | null,
-    handoff?: { token: symbol; generation: number; retry?: boolean },
+    handoff?: { token: symbol; generation: number; retry?: () => Promise<void> },
     roleTransition?: { kind: 'set'; role: FoundRole } | { kind: 'clear'; previousTitle: string },
     maxRank?: ModeRank,
   ): Promise<boolean> {
@@ -28721,6 +28722,10 @@ export class SessionManager {
         assertOwned,
       })
       assertOwned()
+      if (handoff?.retry) {
+        await handoff.retry()
+        assertOwned()
+      }
       const { back, earlier, fromTurn } = result
       const first =
         handoff?.retry && from !== agentId && !record.acpSessionId && !record.lastTurn && live.first
@@ -35206,6 +35211,7 @@ export class SessionManager {
     if (!cachedLimit && typeof this.deps.agents.refreshLimits === 'function') {
       void this.deps.agents.refreshLimits(agentId).catch(() => {})
     }
+    markPause(live.record, this.deps.limitAccount?.(), now)
     return { reason: 'limit', ...failure, limit: lastTurnLimit(status, limit) }
   }
 
@@ -35238,6 +35244,7 @@ export class SessionManager {
       return
     }
     const retryAt = sanitizeRetryAt(limit.resetsAt, this.now())
+    if (last.reason === 'failed') markPause(record, this.deps.limitAccount?.(), last.endedAt)
     record.lastTurn = {
       ...last,
       reason: 'limit',
@@ -38388,6 +38395,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     // Nothing runs in a session that is not live.
     if (!live) return void this.recordOf(sessionId)
+    if (!forMessage) stopBotRetry(live)
     if (
       live.record.origin === 'subagent' &&
       !(live.turn && !live.turn.ended && this.isLiveDirectPromptableSwarmWorker(sessionId))
@@ -46556,7 +46564,9 @@ export class SessionManager {
 
     // Invalidate any in-flight report microtasks and drop already-queued completion reports for
     // stopped sessions so a late report cannot wake the caller after `stop_session`.
+    const stoppedRetries = new Set<string>()
     for (const id of stoppedSessionIds) {
+      if (stopBotRetry(this.live.get(id))) stoppedRetries.add(id)
       this.reportStopEpoch.set(id, (this.reportStopEpoch.get(id) ?? 0) + 1)
     }
     const starterIds = new Set<string>()
@@ -46640,7 +46650,7 @@ export class SessionManager {
         )
         stoppedTasks.push(...childTasks)
         const childTurnStopped = await this.stopLiveTurnForStop(childLive, true, needsDetach)
-        if (childTurnStopped || childTasks.length > 0) {
+        if (childTurnStopped || stoppedRetries.has(childLive.id) || childTasks.length > 0) {
           stoppedSessions.push({
             id: childLive.id,
             title:
@@ -46699,6 +46709,7 @@ export class SessionManager {
       this.refreshRelease(targetLive)
     }
 
+    stoppedTurn ||= stoppedRetries.has(sessionId)
     const alreadyIdle =
       !stoppedTurn &&
       clearedQueue === 0 &&

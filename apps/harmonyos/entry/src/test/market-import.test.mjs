@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { setImmediate as settle } from 'node:timers/promises';
 import { isValidMcpServerName, parseExternalSkillsFromMarketSkills } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 
 const { marketplaceStrings } = load('theme/MarketplaceStrings.ets');
 const { MarketplaceImportAllSheet } = load('components/MarketplaceAddSheets.ets', {
-  marketplaceStrings, isValidMcpServerName, scaledFont: n => n, MONO_FONT_FAMILY: 'monospace',
+  ...load('components/McpImportSheet.ets', { isValidMcpServerName }),
+  marketplaceStrings, isValidMcpServerName, yuyuUiCopy, scaledFont: n => n, MONO_FONT_FAMILY: 'monospace',
 });
 
 function sheet(names, { mcp = false, language = 'zh-CN', answer, own } = {}) {
@@ -26,7 +28,7 @@ function sheet(names, { mcp = false, language = 'zh-CN', answer, own } = {}) {
   };
   const page = open(MarketplaceImportAllSheet, {
     store, hostId: 'a', hostName: 'Mac', palette: {}, strings: { language },
-    mcpRows: mcp ? [{ id: 'tool', name: 'tool', sources: [{ id: 's' }], existing: [], spec: { type: 'http' } }] : [],
+    mcpRows: mcp ? [{ id: 'tool', name: 'tool', sources: [{ id: 's', agentId: 'agent' }], existing: [], spec: { type: 'http' } }] : [],
     externalSkills: parseExternalSkillsFromMarketSkills({
       own: own ?? names.map(name => ({ name, path: '/' + name, agentId: 'agent', description: '' })),
     }),
@@ -132,7 +134,7 @@ test('retrying after a failure only imports the remaining selections', async () 
     return { status: 'imported' };
   } });
   await page.submitImportAll();
-  assert.equal(page.errorText, 'offline');
+  assert.equal(page.errorText, yuyuUiCopy('zh-CN').importFailed);
   assert.deepEqual(events(), [1, 0]);
   await page.submitImportAll();
   assert.deepEqual(calls, [

@@ -1039,6 +1039,7 @@ const SECTION_FIELDS = {
     botWork: isBoolean,
     updates: isBoolean,
     planLimits: isBoolean,
+    subscriptionExpiry: isBoolean,
     plugins: isBoolean,
     pluginKinds: isPluginKinds,
     sound: isBoolean,

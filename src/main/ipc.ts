@@ -136,6 +136,7 @@ import {
   parseCreateProjectInput,
   parseCreateTeamInput,
   parseExecuteOwnerTransferInput,
+  parseLeaveInput,
   parseOptionalUuidField,
   parsePrepareTransferAcceptInput,
   parsePublishResourceInput,
@@ -1773,9 +1774,8 @@ export function registerIpcHandlers({
   handle('update:get-status', 0, () => updater.getStatus())
   handle('update:check', 0, () => updater.check())
   handle('update:download', 0, () => updater.download())
-  handle('update:cancel', 0, () => {
-    updater.cancel()
-  })
+  handle('update:download-only', 0, () => updater.downloadOnly())
+  handle('update:cancel', 0, () => void updater.cancel())
   handle('update:restart', 0, () => {
     updater.restart()
   })
@@ -2085,6 +2085,10 @@ export function registerIpcHandlers({
   handle('teams:replay-restore', 1, (_, rawTeamId) =>
     onTeam(rawTeamId, (teams, teamId) => teams.replayRestoreHistory(teamId)),
   )
+  handle('teams:leave', 1, (_, rawInput) => {
+    const input = parseLeaveInput(rawInput)
+    return onTeam(input.teamId, (teams) => teams.leave(input))
+  })
   handle('teams:project-create', 1, (_, rawInput) => {
     const input = parseCreateProjectInput(rawInput)
     return onTeam(input.teamId, (teams) => teams.createProject(input))
