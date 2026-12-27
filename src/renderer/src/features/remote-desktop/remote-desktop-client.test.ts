@@ -1864,6 +1864,99 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.inputs()).toEqual([enter])
   })
 
+  it('allows a wake move and releases but no clicks before the first picture', async () => {
+    const t = cursorSession()
+    t.control({ type: 'notice', code: 'display_asleep', message: '' })
+    const move = { kind: 'mouseMove', x: 0.4, y: 0.2 } as const
+    const up = { ...click, action: 'up' } as const
+    sendRemoteDesktopInput('pointer', move)
+    sendRemoteDesktopInput('pointer', click)
+    sendRemoteDesktopInput('pointer', up)
+    await flushMicrotasks()
+    expect(t.inputs()).toEqual([move, up])
+  })
+
+  it('retires queued input and a decoding JPEG when the display sleeps', async () => {
+    const t = await paintedSession()
+    const wheel = wheelCanvas()
+    const old = { width: 800, height: 600, close: vi.fn() }
+    const decoding = createDeferred<typeof old>()
+    vi.stubGlobal('createImageBitmap', () => decoding.promise)
+    t.frame(2)
+    pasteIntoRemoteDesktop('pointer', 'queued')
+    sendRemoteDesktopInput('pointer', enter)
+    wheel(9)
+    t.control({ type: 'notice', code: 'display_asleep', message: '' })
+    decoding.resolve(old)
+    await flushMicrotasks()
+    expect(old.close).toHaveBeenCalledOnce()
+    pasteIntoRemoteDesktop('pointer', 'asleep')
+    wheel(12)
+    await vi.advanceTimersByTimeAsync(16)
+    expect(t.inputs()).toEqual([])
+    expect(t.fake.sent).toContainEqual({ type: 'input.releaseAll' })
+    expect(t.snapshot()).toMatchObject({ hasFirstFrame: false, notice: { code: 'display_asleep' } })
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close() {} }))
+    t.frame(3)
+    await flushMicrotasks()
+    sendRemoteDesktopInput('pointer', click)
+    expect(t.inputs()).toEqual([click])
+  })
+
+  it.each(['initial', 'painted'])(
+    'requests a throttled replacement after the first wake JPEG fails (%s)',
+    async (start) => {
+      const t = start === 'initial' ? cursorSession() : await paintedSession()
+      t.control({ type: 'notice', code: 'display_asleep', message: '' })
+      const requests = () => t.fake.sent.filter((m) => m.type === 'video.requestKeyframe')
+      fakeNow += 5000
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(requests()).toHaveLength(0)
+      vi.stubGlobal('createImageBitmap', vi.fn().mockRejectedValue(new Error('bad jpeg')))
+      for (const seq of [700, 701]) {
+        t.frame(seq)
+        await flushMicrotasks()
+      }
+      expect(requests()).toHaveLength(1)
+      sendRemoteDesktopInput('pointer', click)
+      pasteIntoRemoteDesktop('pointer', 'not drawn')
+      fakeNow += 300
+      await vi.advanceTimersByTimeAsync(300)
+      expect(requests()).toHaveLength(2)
+      expect(t.inputs()).toEqual([])
+      expect(t.snapshot().hasFirstFrame).toBe(false)
+      t.frame(702)
+      await flushMicrotasks()
+      vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close() {} }))
+      t.frame(703)
+      await flushMicrotasks()
+      sendRemoteDesktopInput('pointer', click)
+      expect(t.inputs()).toEqual([click])
+      fakeNow += 15000
+      await vi.advanceTimersByTimeAsync(15000)
+      expect(requests()).toHaveLength(2)
+      expect(t.snapshot()).toMatchObject({ phase: 'live', notice: null, hasFirstFrame: true })
+    },
+  )
+
+  it('starts a single picture deadline when a sleeping display begins sending bad frames', async () => {
+    const t = cursorSession()
+    t.control({ type: 'notice', code: 'display_asleep', message: '' })
+    fakeNow += 30000
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(t.snapshot().phase).toBe('live')
+    vi.stubGlobal('createImageBitmap', vi.fn().mockRejectedValue(new Error('bad jpeg')))
+    t.frame(1)
+    await flushMicrotasks()
+    fakeNow += 14000
+    await vi.advanceTimersByTimeAsync(14000)
+    t.frame(2)
+    await flushMicrotasks()
+    fakeNow += 1000
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(t.snapshot().viewerError?.code).toBe('frame_timeout')
+  })
+
   it('binds the wheel while asleep and scrolls only after the first draw', async () => {
     const t = cursorSession()
     t.control({ type: 'notice', code: 'display_asleep', message: '' })
@@ -2152,6 +2245,126 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       emit({ type: 'remoteDesktop.status', status: makeStatus({ displays }) })
     return { first, back, replies, request, report, frame, snapshot, inputs, status, drawFrame }
   }
+
+  it.each(['receipt', 'report', 'new index only'])(
+    'restores a painted display by ID after its index is reused (%s)',
+    async (source) => {
+      const { first, back, report, status, frame, inputs, snapshot } = await rpcDisplaySession()
+      const select = selectRemoteDesktopDisplay('rpc', 1)
+      if (source === 'report') report(1)
+      first.resolve({ activeDisplayIndex: 1, display: screen(1) })
+      await select
+      frame(1)
+      await flushMicrotasks()
+      expect(snapshot().hasFirstFrame).toBe(true)
+      status([screen(0), screen(1, 3), screen(2, 1)])
+      const returning = selectRemoteDesktopDisplay('rpc', 0)
+      back.reject(new Error('failed'))
+      await returning
+      if (source !== 'new index only') {
+        frame(1)
+        await flushMicrotasks()
+        sendRemoteDesktopInput('rpc', click)
+        expect.soft(inputs()).toEqual([])
+      }
+      frame(2)
+      await flushMicrotasks()
+      sendRemoteDesktopInput('rpc', enter)
+      await vi.advanceTimersByTimeAsync(15000)
+      expect(snapshot()).toMatchObject({
+        phase: 'live',
+        activeDisplayIndex: 2,
+        hasFirstFrame: true,
+      })
+      expect(inputs()).toMatchObject([['rpc', 'remoteDesktop.input', { event: enter }]])
+    },
+  )
+
+  it.each(['paint', 'timeout'])(
+    'reselects a moved receipt on a legacy host without extending the deadline (%s)',
+    async (end) => {
+      const { first, back, request, status, frame, inputs, snapshot } = await rpcDisplaySession()
+      const select = selectRemoteDesktopDisplay('rpc', 1)
+      first.resolve({ activeDisplayIndex: 1 })
+      await select
+      fakeNow += 14000
+      await vi.advanceTimersByTimeAsync(14000)
+      const moved = [screen(0), screen(1, 3), screen(2, 1)]
+      status(moved)
+      status(moved)
+      frame(1)
+      frame(2)
+      await flushMicrotasks()
+      sendRemoteDesktopInput('rpc', click)
+      expect(inputs()).toEqual([])
+      expect(
+        request.mock.calls.filter(([, method]) => method === 'remoteDesktop.selectDisplay'),
+      ).toMatchObject([
+        ['rpc', 'remoteDesktop.selectDisplay', { displayIndex: 1 }],
+        ['rpc', 'remoteDesktop.selectDisplay', { displayIndex: 2 }],
+      ])
+      back.resolve({ activeDisplayIndex: 2, display: screen(2, 1) })
+      await flushMicrotasks()
+      if (end === 'paint') frame(2)
+      fakeNow += 1000
+      await vi.advanceTimersByTimeAsync(1000)
+      if (end === 'timeout') expect(snapshot().viewerError?.code).toBe('frame_timeout')
+      else
+        expect(snapshot()).toMatchObject({
+          phase: 'live',
+          activeDisplayIndex: 2,
+          hasFirstFrame: true,
+        })
+    },
+  )
+
+  it.each(['queued', 'sequential', 'repeated old report'])(
+    'waits for the actual screen after a failed return on a reporting host (%s)',
+    async (order) => {
+      const { first, back, report, status, frame, inputs, snapshot } = await rpcDisplaySession()
+      report(0)
+      const select = selectRemoteDesktopDisplay('rpc', 1)
+      first.resolve({ activeDisplayIndex: 1, display: screen(1) })
+      if (order !== 'queued') await select
+      if (order === 'repeated old report') report(0)
+      const returning = selectRemoteDesktopDisplay('rpc', 0)
+      await flushMicrotasks()
+      back.reject(new Error('failed'))
+      await Promise.all([select, returning])
+      status(screens)
+      if (order === 'repeated old report') report(0)
+      for (const index of [0, 1]) {
+        frame(index)
+        await flushMicrotasks()
+        sendRemoteDesktopInput('rpc', click)
+      }
+      expect(inputs()).toEqual([])
+      report(1)
+      sendRemoteDesktopInput('rpc', click)
+      expect(inputs()).toEqual([])
+      frame(1)
+      await flushMicrotasks()
+      sendRemoteDesktopInput('rpc', enter)
+      expect(snapshot()).toMatchObject({ activeDisplayIndex: 1, hasFirstFrame: true })
+      expect(inputs()).toMatchObject([['rpc', 'remoteDesktop.input', { event: enter }]])
+    },
+  )
+
+  it('keeps a report that arrived before the queued write completed', async () => {
+    const { first, back, report, frame, inputs } = await rpcDisplaySession()
+    report(0)
+    const select = selectRemoteDesktopDisplay('rpc', 1)
+    const returning = selectRemoteDesktopDisplay('rpc', 0)
+    report(1)
+    first.resolve({ activeDisplayIndex: 1 })
+    await flushMicrotasks()
+    back.reject(new Error('failed'))
+    await Promise.all([select, returning])
+    frame(1)
+    await flushMicrotasks()
+    sendRemoteDesktopInput('rpc', enter)
+    expect(inputs()).toMatchObject([['rpc', 'remoteDesktop.input', { event: enter }]])
+  })
 
   it.each(['empty', 'full', 'index-only receipt', 'before paint'])(
     'restores the status replacement after a failed selection (%s)',

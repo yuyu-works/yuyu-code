@@ -9,6 +9,10 @@ function matchesDisplayId(expected?: number, actual?: number): boolean {
   return expected === undefined || actual === undefined || expected === actual
 }
 
+function sameDisplay(a: Display, b: Display): boolean {
+  return a.id !== undefined && b.id !== undefined ? a.id === b.id : a.index === b.index
+}
+
 function findDisplay(target: Display, displays: readonly Display[]): Display | undefined {
   const byId = target.id !== undefined && displays.some((d) => displayId(d) !== undefined)
   return displays.find((d) => (byId ? displayId(d) === target.id : d.index === target.index))
@@ -39,7 +43,6 @@ export class RemoteDesktopPictureTarget {
     this.needsReport = false
     this.rejected = undefined
     // Keep the last successful receipt separate from the last picture until the next write settles.
-    if (this.reports) this.receipt = undefined
     if (displays.length) this.displays = displays
     this.pending = { index, id: displayId(this.displays.find((d) => d.index === index)) }
     return ++this.revision
@@ -65,6 +68,13 @@ export class RemoteDesktopPictureTarget {
   // The list can change on either side of a rejection. Keep an undrawn receipt
   // separate from the last picture so a late removal can still recover that picture.
   private rollback(requested: Display): Display | undefined {
+    // On a reporting host a successful write can still be in transit to the capture
+    // process. Neither the old picture nor a list of screens settles that switch.
+    if (this.reports && this.receipt) {
+      this.pending = this.locate(this.receipt) ?? this.receipt
+      this.needsReport = true
+      return
+    }
     this.rejected = requested
     const receipt = this.locate(this.receipt)
     const active =
@@ -96,14 +106,18 @@ export class RemoteDesktopPictureTarget {
         if (!current() || !this.pending || this.needsReport) return
         const { index, id } = this.pending
         const revision = this.revision
+        const confirmed = this.confirmed
         const result = await send(index).catch(() => undefined)
         if (!current()) return
         if (revision !== this.revision) {
-          // A receipt-only host has switched even if the user already chose another screen.
-          // Keep the rollback point without admitting frames while the next write is pending.
+          // A report for this write can precede its receipt while a return is queued.
+          const reported =
+            this.confirmed &&
+            this.confirmed !== confirmed &&
+            sameDisplay(this.confirmed, { index, id })
           if (
             this.queued &&
-            !this.reports &&
+            !reported &&
             result?.activeDisplayIndex === index &&
             matchesDisplayId(id, displayId(result.display))
           ) {
@@ -125,11 +139,12 @@ export class RemoteDesktopPictureTarget {
   written(index: number, display?: Display): boolean {
     const target = this.pending
     if (!target || this.needsReport || target.index !== index) return false
-    if (this.overlapping && (this.reports || !this.writing)) return false
+    if (this.overlapping && !this.writing) return false
     const id = displayId(display)
     if (!matchesDisplayId(target.id, id)) return false
     target.id ??= id
     this.receipt = target
+    if (this.reports) return false
     this.pending = undefined
     this.numbered = true
     this.replaced(index, [target])
@@ -143,7 +158,7 @@ export class RemoteDesktopPictureTarget {
   }
 
   // A list without an active screen may move the destination, but cannot confirm it.
-  status(displays: readonly Display[]): number | undefined {
+  status(displays: readonly Display[], reselect?: (revision: number) => void): number | undefined {
     if (!displays.length) return
     this.displays = displays
     if (this.rejected) return this.rollback(this.rejected)?.index
@@ -151,23 +166,28 @@ export class RemoteDesktopPictureTarget {
     const target = selection ?? this.confirmed
     if (!target) return
     const current = displays.find((d) => d.index === target.index)
-    // The active index can be reused before its first picture. A later failed
-    // selection must restore that monitor without confirming a pending switch.
-    if (current && !selection) {
+    const moved =
+      target.id === undefined ? undefined : displays.find((d) => displayId(d) === target.id)
+    if (moved?.index === target.index) return
+    // A different ID at the old index is a replacement only if the original is gone.
+    if (!moved && current && !selection) {
       const id = displayId(current)
       if (id !== undefined && id !== target.id) this.confirmed = { index: target.index, id }
       return
     }
-    const moved =
-      target.id === undefined ? undefined : displays.find((d) => displayId(d) === target.id)
     // An unnumbered entry is inconclusive. A missing index in a populated list retires
     // even a confirmed decoder, before its next output can re-enable input.
     if (current && target.id === undefined) return
-    if (moved?.index === target.index) return
     if (!moved && current && displayId(current) === undefined) return
     // Moving a successful selection does not undo its receipt.
     this.pending = { ...target, index: moved?.index ?? target.index }
-    this.needsReport = !this.queued || !moved
+    this.needsReport = !moved || (this.reports && !this.queued)
+    // Older hosts never follow the list with an active display report.
+    if (moved && !this.reports) {
+      this.revision++
+      if (this.writing) this.queued = true
+      else reselect?.(this.revision)
+    }
     return this.pending.index
   }
 
@@ -175,7 +195,6 @@ export class RemoteDesktopPictureTarget {
     if (displays.length) this.displays = displays
     const pending = this.rejected ? undefined : (this.pending ?? this.receipt)
     this.rejected = undefined
-    this.receipt = undefined
     if (this.confirmed !== undefined) this.reports = true
     const switched = this.confirmed !== undefined && this.confirmed.index !== index
     if (displays.length || pending || switched) this.numbered = true
@@ -188,11 +207,14 @@ export class RemoteDesktopPictureTarget {
         pending.id ??= displayId(wanted)
       }
       if ((this.queued || index !== pending.index) && (wanted || !displays.length)) {
+        // A repeated report for the old display cannot settle an outstanding write.
+        if (this.receipt && sameDisplay(this.receipt, this.confirmed)) this.receipt = undefined
         this.pending = pending
         return pending.index
       }
     }
     // A populated list without the target confirms that the host had to fall back.
+    this.receipt = undefined
     this.pending = undefined
     // An index-only report still starts a decoder for the last known monitor.
     if (!displays.length && this.confirmed.id !== undefined) this.identity = this.confirmed

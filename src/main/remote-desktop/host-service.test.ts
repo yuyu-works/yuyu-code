@@ -7951,6 +7951,32 @@ describe('input and cursor copies across the desktop bridge', () => {
     },
   )
 
+  it('retires the paste and queued input when the active display disappears from status', async () => {
+    const s = await setup()
+    s.capture.emitControl({
+      type: 'displays.changed',
+      displays: TEST_DISPLAYS,
+      activeDisplayIndex: 1,
+    })
+    s.viewer.write(pressA)
+    s.viewer.write(pasteText)
+    await s.writing.promise
+    s.viewer.write(down)
+    s.viewer.write(key)
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    const from = s.capture.sentControls.length
+    s.bridge.events.emit('state', { ...s.bridge.state, displays: [] })
+    expect(s.capture.sentControls.slice(from)).not.toContainEqual({ type: 'input.releaseAll' })
+    s.bridge.events.emit('state', { ...s.bridge.state, displays: [TEST_DISPLAYS[0]!] })
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    const released = s.capture.sentControls.slice(from)
+    s.paste.resolve()
+    await s.service['clipboardWork']
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    expect.soft(s.inputs()).toEqual([pressA])
+    expect(released).toContainEqual({ type: 'input.releaseAll' })
+  })
+
   it.each(['select', 'replace', 'status', 'restore control'])(
     'drops input queued behind a paste on display %s',
     async (change) => {

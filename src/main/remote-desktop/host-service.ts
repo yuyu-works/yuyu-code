@@ -2817,10 +2817,16 @@ export class RemoteDesktopHostService {
     index: number,
     displays: RemoteDesktopDisplay[],
   ): void {
-    const id = displays.find((d) => d.index === index)?.id
+    const display = displays.find((d) => d.index === index)
+    const id = display?.id
     const known = id !== undefined && Number.isSafeInteger(id) && id >= 0
     const switched = index !== viewer.displayIndex
-    if (switched || (known && viewer.displayId !== undefined && viewer.displayId !== id)) {
+    const removed = displays.length > 0 && !display
+    if (
+      switched ||
+      removed ||
+      (known && viewer.displayId !== undefined && viewer.displayId !== id)
+    ) {
       this.invalidateCachedConfig(viewer)
       if (viewer.mode === 'control') void this.releaseViewerInputs(viewer, true)
     }
