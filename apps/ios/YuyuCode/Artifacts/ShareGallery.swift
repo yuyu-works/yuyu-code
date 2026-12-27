@@ -20,7 +20,7 @@
         .onTapGesture { shown = true }
         .drawer(isPresented: $shown) {
           SharePageView(
-            data: data, act: { action, _ in act(action) },
+            data: data, perform: act, confirmed: { act($0) },
             selectTarget: {
               data.target = $0; data.failed = nil
             },

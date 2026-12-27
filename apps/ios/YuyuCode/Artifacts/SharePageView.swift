@@ -4,7 +4,8 @@ import YuyuKit
 /// A single access selector, with the host's last confirmed audience above it.
 struct SharePageView<Thumbnail: View>: View {
   let data: SharePageData
-  let act: (SharePage.Action, Bool) -> Void
+  let perform: (SharePage.Action) -> Void
+  let confirmed: @MainActor (SharePage.Action) async -> Void
   let selectTarget: (SharingTarget) -> Void
   let open: () -> Void
   let settings: () -> Void
@@ -19,13 +20,17 @@ struct SharePageView<Thumbnail: View>: View {
   @Environment(\.dynamicTypeSize) private var type
   @Environment(\.verticalSizeClass) private var vertical
   @Environment(\.drawerRoom) private var room
+  @Environment(\.scenePhase) private var scenePhase
   @State private var width: CGFloat = 390
-  @State private var makingPublic = false
-  @State private var unpublishing = false
-  @State private var confirmation: (() -> Void)?
+  @State private var presenter = SharePagePresenter()
   @State private var copied: UUID?
 
-  private var plan: SharePage { data.plan }
+  private var gate: SharePageGate { presenter.gate }
+  private var plan: SharePage {
+    var current = data
+    if current.doing == nil { current.doing = gate.changing }
+    return current.plan
+  }
   private var narrow: Bool { width < 400 }
   private var inset: CGFloat { narrow ? 16 : 20 }
   private var english: Bool { ShownLanguage.locale.language.languageCode?.identifier != "zh" }
@@ -38,7 +43,7 @@ struct SharePageView<Thumbnail: View>: View {
   }
 
   var body: some View {
-    let plan = data.plan
+    let plan = self.plan
     VStack(spacing: 0) {
       if let scene = plan.scene, let head = plan.head {
         header(scene, head)
@@ -65,6 +70,11 @@ struct SharePageView<Thumbnail: View>: View {
       }
     }
     .overlay(alignment: .topLeading) { close }
+    .accessibilityHidden(gate.asking)
+    .overlay {
+      if gate.asking { Color.clear.contentShape(Rectangle()).onTapGesture {}.accessibilityHidden(true) }
+    }
+    .background(SharePagePresenter.Anchor(presenter: presenter).allowsHitTesting(false))
     .onGeometryChange(for: CGFloat.self) {
       $0.size.width
     } action: {
@@ -72,29 +82,13 @@ struct SharePageView<Thumbnail: View>: View {
     }
     .drawerHeight(.fit, fill: Palette.card)
     .environment(\.drawerHandleColor, picture ? Color.white.opacity(0.85) : nil)
-    .confirmationDialog(
-      Text("Let anyone with the link open this page?", tableName: "Yuyu"), isPresented: $makingPublic,
-      titleVisibility: .visible
-    ) {
-      Button {
-        confirmation?()
-      } label: {
-        Text("Make public", tableName: "Yuyu")
-      }
-    } message: {
-      Text(
-        "Anyone who gets the link can open it, with no sign-in or access code. You can change this later.",
-        tableName: "Yuyu")
-    }
-    .confirmationDialog(Text("Unpublish “\(data.title)”?"), isPresented: $unpublishing, titleVisibility: .visible) {
-      Button("Unpublish", role: .destructive) { confirmation?() }
-    } message: {
-      Text("Its link stops working for everyone who has it. The artifact stays here.")
-    }
+    .onDisappear { presenter.cancel() }
+    .onChange(of: scenePhase) { if scenePhase != .active { presenter.cancel() } }
+    .onChange(of: publishID) { presenter.cancel() }
+    .onChange(of: data.availability) { presenter.cancel() }
+    .onChange(of: data.doing) { presenter.cancel() }
     .onChange(of: data.page) {
-      makingPublic = false
-      unpublishing = false
-      confirmation = nil
+      presenter.cancel()
       copied = nil
     }
     .onChange(of: plan.buttons.first) { copied = nil }
@@ -106,7 +100,9 @@ struct SharePageView<Thumbnail: View>: View {
   }
 
   private var close: some View {
-    Button(action: putAway) {
+    Button {
+      if !gate.asking { putAway() }
+    } label: {
       Image(icon: .close)
         .font(Typography.icon(20))
         .foregroundStyle(picture ? Color(white: 31.0 / 255) : Palette.ink)
@@ -278,7 +274,7 @@ struct SharePageView<Thumbnail: View>: View {
       }
       ShareSection(bottom: plan.buttons.isEmpty ? 0 : plan.code ? 18 : 22) {
         if plan.code, let page = data.page, let code = page.code, let item = plan.item(for: page) {
-          password(code, item: item).id(item).padding(.top, 6)
+          password(code, item: item).id(item).id(gate.generation).padding(.top, 6)
         }
         if let note = plan.note, note != .cdn {
           data.explanation(note)
@@ -337,13 +333,16 @@ struct SharePageView<Thumbnail: View>: View {
           .truncationMode(.middle)
           .contextMenu {
             if plan.open {
-              Button("Copy link") { copy(page.url) }
+              Button("Copy link") {
+                guard !gate.asking else { return }
+                copy(page.url)
+              }
             }
           }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       if plan.open {
-        Button("Open", action: open)
+        Button("Open") { if !gate.asking { open() } }
           .buttonStyle(.quiet(.small))
           .accessibilityLabel("Open in Safari")
           .fixedSize()
@@ -390,7 +389,7 @@ struct SharePageView<Thumbnail: View>: View {
       VStack(spacing: 8) {
         if hasAction {
           Button {
-            if notice == .newer { act(.update, false) } else { retry() }
+            if notice == .newer { act(.update) } else { retry() }
           } label: {
             if data.doing == .update {
               ProgressView().controlSize(.small)
@@ -403,8 +402,8 @@ struct SharePageView<Thumbnail: View>: View {
           .disabled(plan.unpublish != .on)
         }
         if plan.canRefresh {
-          Button("Refresh", action: refresh)
-            .disabled(data.doing != nil)
+          Button("Refresh") { if !gate.asking { refresh() } }
+            .disabled(data.doing != nil || gate.changing != nil)
         }
       }
       .buttonStyle(.ink(.small))
@@ -465,8 +464,8 @@ struct SharePageView<Thumbnail: View>: View {
 
   private func levels(_ selected: ShareAccess) -> some View {
     let choose: (ShareAccess, Bool) -> Void = { level, ended in
-      guard !makingPublic, let action = plan.accessChange(to: level, ended: ended) else { return }
-      if plan.link, level == .public { ask(action) } else { act(action, false) }
+      guard let action = plan.accessChange(to: level, ended: ended) else { return }
+      if plan.link, level == .public { ask(action) } else { act(action) }
     }
     let selection = Binding<ShareAccess>(get: { selected }, set: { choose($0, true) })
     let drag: ((ShareAccess, Bool) -> Void)? = plan.link ? choose : nil
@@ -548,11 +547,12 @@ struct SharePageView<Thumbnail: View>: View {
   }
 
   private func password(_ code: String, item: SharePage.Item) -> some View {
+    let generation = gate.generation
     let label = Text("Access code")
       .font(Typography.scaled(15, relativeTo: .subheadline))
       .foregroundStyle(Palette.ink2)
     let value = Button {
-      guard let code = item.code, currentItem() == item else { return }
+      guard let live = gate.item(currentItem(), from: generation), live == item, let code = live.code else { return }
       copy(code, expires: true)
     } label: {
       Text(verbatim: code.uppercased())
@@ -566,7 +566,7 @@ struct SharePageView<Thumbnail: View>: View {
     .accessibilityHint(item.code == nil ? Text(verbatim: "") : Text("Copies the access code"))
     .disabled(item.code == nil)
     let change = Button {
-      act(.newCode, false)
+      act(.newCode)
     } label: {
       Text("share.changeCode", tableName: "Yuyu")
         .font(Typography.scaled(15, relativeTo: .subheadline))
@@ -607,7 +607,7 @@ struct SharePageView<Thumbnail: View>: View {
       .accessibilityElement(children: .combine)
     case .publish, .retry:
       Button {
-        if first == .retry { retry() } else { act(.publish, false) }
+        if first == .retry { retry() } else { act(.publish) }
       } label: {
         if first == .retry {
           Text("Try again", tableName: "Yuyu")
@@ -629,22 +629,24 @@ struct SharePageView<Thumbnail: View>: View {
     case .copyLink, .copyLinkAndCode:
       if let page = data.page, let item = plan.item(for: page) {
         // The page itself stays unchanged until the computer answers.
-        sharing(item).id(item).id(page)
+        sharing(item).id(item).id(page).id(gate.generation)
       }
     case .send: EmptyView()
     }
   }
 
+  private func shareText(_ item: SharePage.Item) -> String {
+    guard let code = item.code else { return item.url }
+    return String(localized: "\(item.url)\nAccess code: \(code)")
+  }
+
   @ViewBuilder private func sharing(_ item: SharePage.Item) -> some View {
+    let generation = gate.generation
     let withCode = item.code != nil
-    let text =
-      if let code = item.code {
-        String(localized: "\(item.url)\nAccess code: \(code)")
-      } else { item.url }
     let label = withCode ? yuyuText("Copy link and code") : String(localized: "Copy link")
     let primary = Button {
-      guard currentItem() == item else { return }
-      copy(text, expires: withCode)
+      guard let live = gate.item(currentItem(), from: generation), live == item else { return }
+      copy(shareText(live), expires: withCode)
       copied = UUID()
     } label: {
       if copied != nil {
@@ -660,9 +662,14 @@ struct SharePageView<Thumbnail: View>: View {
       }
     }
     .buttonStyle(.ink(.large, fill: true))
-    let send = ShareLink(item: text) { Text("Send", tableName: "Yuyu") }
-      .buttonStyle(.quiet(.large, fill: true))
-      .disabled(!item.canSend)
+    let send = Button {
+      guard let live = gate.item(currentItem(), from: generation), live == item, live.canSend else { return }
+      presenter.send(shareText(live))
+    } label: {
+      Text("Send", tableName: "Yuyu")
+    }
+    .buttonStyle(.quiet(.large, fill: true))
+    .disabled(!item.canSend)
     if plan.buttons.contains(.send) {
       let primaryWidth = max(0, width - 2 * inset - 10) * 5 / 9
       let font = Typography.system(16, .semibold, like: .callout)
@@ -685,16 +692,19 @@ struct SharePageView<Thumbnail: View>: View {
   }
 
   private func ask(_ action: SharePage.Action) {
-    // Keep the original button's snapshot even if the view redraws under the dialog.
-    confirmation = { [act] in act(action, true) }
-    if action == .unpublish { unpublishing = true } else { makingPublic = true }
+    presenter.ask(action, title: data.title, perform: confirmed)
+  }
+
+  private func act(_ action: SharePage.Action) {
+    guard !gate.asking, gate.changing == nil else { return }
+    perform(action)
   }
 
   private func retry() {
     guard let action = data.failed?.what else { return }
     switch action {
     case .access(.public), .unpublish: ask(action)
-    default: act(action, false)
+    default: act(action)
     }
   }
 

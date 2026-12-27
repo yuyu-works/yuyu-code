@@ -38,8 +38,10 @@ struct ShareSheet: View {
   var body: some View {
     let snapshot = session.snapshot(input)
     SharePageView(
-      data: data(snapshot), act: { act($0, confirmed: $1, from: snapshot) }, selectTarget: { session.select($0) },
-      open: open, settings: openSharingSettings, currentItem: { session.item(from: snapshot, now: input) },
+      data: data(snapshot), perform: { act($0, from: snapshot) },
+      confirmed: { await perform($0, confirmed: true, from: snapshot) },
+      selectTarget: { session.select($0) }, open: open, settings: openSharingSettings,
+      currentItem: { session.item(from: snapshot, now: input) },
       publishID: snapshot.id, refresh: { reload += 1 }
     ) {
       if let summary = model.summary {
@@ -60,17 +62,19 @@ struct ShareSheet: View {
     .onChange(of: input) { session.discardStaleFailure(input) }
   }
 
-  private func act(_ action: SharePage.Action, confirmed: Bool, from snapshot: ShareSession.Snapshot) {
+  private func act(_ action: SharePage.Action, from snapshot: ShareSession.Snapshot) {
     if case .access(let level) = action, !snapshot.plan.link {
       guard snapshot.plan.levels == .on, page == nil else { return }
       session.select(level)
       return
     }
-    Task {
-      await session.perform(action, from: snapshot, confirmed: confirmed) { input }
-      if session.snapshot(input).failed != nil {
-        UINotificationFeedbackGenerator().notificationOccurred(.error)
-      }
+    Task { await perform(action, confirmed: false, from: snapshot) }
+  }
+
+  private func perform(_ action: SharePage.Action, confirmed: Bool, from snapshot: ShareSession.Snapshot) async {
+    await session.perform(action, from: snapshot, confirmed: confirmed) { input }
+    if session.snapshot(input).failed != nil {
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
     }
   }
 

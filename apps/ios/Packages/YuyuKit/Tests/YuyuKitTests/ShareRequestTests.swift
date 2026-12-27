@@ -476,6 +476,122 @@ private final class ShareComputer: HostChannel {
     }
   }
 
+  @Test(arguments: [SharePage.Action.access(.public), .unpublish])
+  func dismissalRetiresTheQuestionAndHeldButtons(_ action: SharePage.Action) async throws {
+    let session = await session(status(page: 11, access: .code))
+    let gate = SharePageGate()
+    let button = session.snapshot(input)
+    let item = try #require(session.item(from: button, now: input))
+    let held = gate.generation
+    let first = try #require(gate.ask(action))
+    #expect(gate.item(item, from: held) == nil)
+    #expect(gate.item(item, from: gate.generation) == nil)
+    #expect(gate.ask(action) == nil)
+    gate.dismiss(first)
+    #expect(gate.item(item, from: held) == nil)
+    #expect(gate.item(item, from: first) == nil)
+    #expect(gate.item(item, from: gate.generation) == item)
+
+    let next = try #require(gate.ask(action == .unpublish ? .access(.public) : .unpublish))
+    gate.dismiss(first)
+    let late = gate.confirm(first) { chosen in
+      await session.perform(chosen, from: button, confirmed: true) { input }
+    }
+    await late?.value
+    #expect(late == nil)
+    #expect(gate.item(item, from: gate.generation) == nil)
+    gate.dismiss(next)
+    #expect(gate.item(item, from: gate.generation) == item)
+    #expect(computer.requests.isEmpty)
+  }
+
+  @Test(arguments: [SharePage.Action.access(.public), .unpublish])
+  func confirmationProtectsOutputBeforeTheTaskAndAcrossRedraws(_ action: SharePage.Action) async throws {
+    let session = await session(status(page: 11, access: .code))
+    let gate = SharePageGate()
+    for unchanged in [true, false] {
+      let button = session.snapshot(input)
+      let original = try #require(session.item(from: button, now: input))
+      let held = gate.generation
+      let question = try #require(gate.ask(action))
+      // The native sheet can stop intercepting touches before delivering its answer.
+      await Task.yield()
+      #expect(gate.item(original, from: held) == nil)
+      #expect(gate.item(original, from: gate.generation) == nil)
+      #expect(session.doing == nil)
+      let success = action == .unpublish ? status() : status(page: 11, access: .public)
+      computer.write = unchanged ? ["failed": "network", "unchanged": true] : ["status": success]
+      computer.duringRequest = { _ in
+        let drawn = session.snapshot(input)
+        #expect(drawn.plan.open)
+        for snapshot in [button, drawn] {
+          let live = session.item(from: snapshot, now: input)
+          #expect(gate.item(live, from: held) == nil)
+          let safe = gate.item(live, from: gate.generation)
+          #expect(safe?.url == original.url && safe?.code == nil && safe?.canSend == false)
+        }
+      }
+      let task = gate.confirm(question) { chosen in
+        await session.perform(chosen, from: button, confirmed: true) { input }
+      }
+      gate.dismiss(question)
+      let duplicate = gate.confirm(question) { _ in Issue.record("The same answer ran twice") }
+      #expect(duplicate == nil)
+      let waiting = gate.generation
+      #expect(session.doing == nil)
+      #expect(gate.changing == action)
+      #expect(gate.item(original, from: held) == nil)
+      #expect(gate.item(original, from: question) == nil)
+      let safe = gate.item(original, from: waiting)
+      #expect(safe?.url == original.url && safe?.code == nil && safe?.canSend == false)
+      #expect(gate.ask(action) == nil)
+      await task?.value
+      computer.duringRequest = nil
+      #expect(gate.changing == nil)
+      #expect(gate.item(original, from: held) == nil)
+      #expect(gate.item(original, from: waiting) == nil)
+      let live = session.item(from: session.snapshot(input), now: input)
+      let restored = gate.item(live, from: gate.generation)
+      if unchanged {
+        #expect(restored == original)
+      } else if action == .unpublish {
+        #expect(restored == nil)
+      } else {
+        #expect(restored?.code == nil && restored?.canSend == true)
+      }
+    }
+    let method = action == .unpublish ? "sharing.unpublish" : "sharing.setAccess"
+    #expect(computer.requests.map(\.method) == [method, method])
+  }
+
+  @Test func aStaleConfirmationCannotChangeTheNewPageOrLeaveItBlocked() async throws {
+    let session = await session(status(page: 11, access: .code))
+    let gate = SharePageGate()
+    let button = session.snapshot(input)
+    let question = try #require(gate.ask(.unpublish))
+    let task = gate.confirm(question) { chosen in
+      await session.perform(chosen, from: button, confirmed: true) { input }
+    }
+    session.receive(try status(page: 12, access: .code, code: "next").decode())
+    await task?.value
+    #expect(computer.requests.isEmpty)
+    let next = session.snapshot(input)
+    let live = session.item(from: next, now: input)
+    #expect(gate.item(live, from: gate.generation)?.code == "next")
+    let retry = try #require(gate.ask(.access(.public)))
+    await gate.confirm(retry) { chosen in
+      await session.perform(chosen, from: next, confirmed: true) { input }
+    }?.value
+    let uncertain = session.item(from: session.snapshot(input), now: input)
+    let safe = gate.item(uncertain, from: gate.generation)
+    #expect(safe?.url == live?.url && safe?.code == nil && safe?.canSend == false)
+    session.receive(try status(page: 12, access: .code, code: "last").decode())
+    let restored = session.item(from: session.snapshot(input), now: input)
+    #expect(gate.item(restored, from: gate.generation)?.code == "last")
+    #expect(session.item(from: next, now: input) == nil)
+    #expect(computer.requests.map(\.method) == ["sharing.setAccess"])
+  }
+
   @Test func crossingTheMiddleCommitsOnlyTheReleasedLevel() async {
     let session = await session(status(page: 11, access: .public))
     let button = session.snapshot(input)
