@@ -7,6 +7,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
@@ -24,12 +25,14 @@ import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.RequestStore
+import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.answerKey
 import com.anzhiyu.yuyucode.android.app.isRequestGone
 import com.anzhiyu.yuyucode.android.testing.withComposition
 import com.anzhiyu.yuyucode.android.ui.common.ANSWER_PAUSE_MS
 import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
+import com.anzhiyu.yuyucode.android.ui.routines.cards.routineQuickPermission
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
@@ -174,7 +177,7 @@ class WaitingRequestReadsTest {
         vararg shown: Computer,
         block: suspend (store: RequestStore, recompose: () -> Unit) -> Unit,
     ) = runTest {
-        val store = RequestStore(storeScope)
+        val store = RequestStore(storeScope, hostById = { id -> shown.firstOrNull { it.host.id == id }?.host })
         fun states() = shown.associate { it.host.id to it.ui() }
         var hostStates by mutableStateOf(states())
         withComposition(
@@ -295,6 +298,126 @@ class WaitingRequestReadsTest {
             reading = true
             recompose()
             assertEquals(listOf("second"), store.ids(computer))
+        }
+    }
+
+    @Test
+    fun `answering A during the read of B refreshes once even when the UI misses the count change`() {
+        val computer = Computer(1)
+        computer.asks("A")
+        check(computer) { store, recompose ->
+            val host = computer.host
+            computer.become(ConnectionState.Online)
+            recompose()
+            computer.says(store, 1)
+            assertEquals(listOf("A"), store.ids(computer))
+            val epoch = host.state.value.connectionEpoch
+
+            // No frame between the two summaries. The timestamp and final count stay the same.
+            val both = CompletableDeferred<JsonElement>()
+            val beforeReceipt = CompletableDeferred<JsonElement>()
+            val afterReceipt = CompletableDeferred<JsonElement>()
+            computer.askReply = { both.await() }
+            computer.says(store, 2)
+            computer.says(store, 1)
+            computer.askReply = { beforeReceipt.await() }
+            both.complete(requests("A", "B"))
+            assertEquals(3, computer.asks)
+            val tap = storeScope.async { store.waitUntilCurrent(host, session.id, epoch) }
+            assertFalse(tap.isCompleted)
+
+            store.invalidateSession(host.id, session.id)
+            assertTrue(tap.isCompleted)
+            assertFalse(tap.await())
+            assertFalse("${host.id}/${session.id}" in store.answerSessions.value)
+            assertEquals(3, computer.asks)
+            computer.askReply = { afterReceipt.await() }
+            beforeReceipt.complete(requests("B"))
+            assertEquals(4, computer.asks)
+            assertEquals(listOf("A"), store.ids(computer))
+            assertFalse(store.isCurrent(host, session.id, epoch))
+
+            afterReceipt.complete(YuyuJson.parseToJsonElement(
+                """{"entries":[{"kind":"tool","id":"tool-B","title":"Shell","toolKind":"execute",
+                    "rawInput":"pnpm test","permission":{"requestId":"B","options":[
+                        {"id":"allow","name":"Allow","kind":"allow_once"},
+                        {"id":"deny","name":"Deny","kind":"reject_once"}
+                    ]}}]}""",
+            ))
+            recompose()
+            val hidden = SessionAnswers(hidden = setOf("A"))
+            val items = store.collectEntries(
+                listOf(host), mapOf(host.id to computer.ui()), mapOf(host.id to mapOf(session.id to hidden)),
+            ).filter { it.sessionId == session.id }
+            assertEquals(listOf("B"), items.map { it.request?.answerKey })
+            assertTrue(store.waitUntilCurrent(host, session.id, epoch))
+            assertEquals("B", routineQuickPermission(items.mapNotNull { it.request })?.answerKey)
+            assertEquals(4, computer.asks)
+        }
+    }
+
+    @Test
+    fun `an idle session still waiting reads once on success and not again at zero`() {
+        val computer = Computer(1)
+        computer.asks("A")
+        check(computer) { store, recompose ->
+            computer.become(ConnectionState.Online)
+            recompose()
+            assertEquals(1, computer.asks)
+            computer.asks("B")
+            store.invalidateSession(computer.host.id, session.id)
+            recompose()
+            assertEquals(listOf("B"), store.ids(computer))
+            assertEquals(2, computer.asks)
+            computer.says(store, 0)
+            store.invalidateSession(computer.host.id, session.id)
+            recompose()
+            assertEquals(2, computer.asks)
+            assertNull(store.state.value.asksByKey["${computer.host.id}/${session.id}"])
+        }
+    }
+
+    @Test
+    fun `clearing or removing a session with a refresh pending drops its reply and the refresh`() {
+        for (remove in listOf(false, true)) {
+            val computer = Computer(if (remove) 1 else 2)
+            val late = CompletableDeferred<JsonElement>()
+            computer.askReply = { late.await() }
+            check(computer) { store, recompose ->
+                computer.become(ConnectionState.Online)
+                recompose()
+                store.invalidateSession(computer.host.id, session.id)
+                if (remove) store.removeHost(computer.host.id) else computer.says(store, 0)
+                late.complete(requests("late"))
+                assertEquals(1, computer.asks)
+                val key = "${computer.host.id}/${session.id}"
+                assertNull(store.state.value.asksByKey[key])
+                assertFalse(key in store.answerSessions.value)
+            }
+        }
+    }
+
+    @Test
+    fun `a queued read cannot follow a disconnect or an account switch`() = runTest {
+        for (disconnect in listOf(true, false)) {
+            val computer = Computer(1)
+            val host = computer.host
+            var active = host
+            val store = RequestStore(storeScope, hostById = { active })
+            val late = CompletableDeferred<JsonElement>()
+            computer.askReply = { late.await() }
+            computer.become(ConnectionState.Online)
+            computer.says(store, 1)
+            store.invalidateSession(host.id, session.id)
+            if (disconnect) {
+                computer.become(ConnectionState.Reconnecting)
+            } else {
+                active = Computer(1).host
+            }
+            late.complete(requests("late"))
+            assertEquals(1, computer.asks)
+            assertNull(store.state.value.asksByKey["${host.id}/${session.id}"])
+            assertFalse(store.isCurrent(host, session.id, host.state.value.connectionEpoch))
         }
     }
 

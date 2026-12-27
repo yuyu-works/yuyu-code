@@ -365,6 +365,7 @@ internal fun isRequestGone(requestId: String?, waiting: List<ThreadRequest>): Bo
  */
 class RequestStore(
     private val scope: CoroutineScope,
+    private val hostById: (String) -> HostModel?,
     /** Once what a session waits for was read, for what is shown outside the app's own pages. */
     private val onAsksRead: (hostId: String, sessionId: String) -> Unit = { _, _ -> },
     private val onRoutineRemoved: (host: HostModel, routineId: String) -> Unit = { _, _ -> },
@@ -524,10 +525,24 @@ class RequestStore(
         }
     }
 
-    /** Clears cached request payload for one session so the next poll reloads fresh asks. */
+    /** A successful answer can race the next request even when the summary ends at the same count. */
     fun invalidateSession(hostId: String, sessionId: String) {
         val key = "$hostId/$sessionId"
-        askReads.forget(key)
+        val host = hostById(hostId)
+        val summary = host?.sessionSummary(sessionId)
+        val count = summary?.permissionCount ?: waitingCounts[key]
+        if (host == null || !host.isOnline || summary?.archivedAt != null || count == 0) {
+            askReads.forget(key)
+            return
+        }
+        // A list can supply a waiting target before the first session.summary event.
+        val last = askReads.lastRead(key)
+        if (!askReads.answered(key)) return
+        val waiting = count ?: last?.waiting ?: return
+        if (waiting > 0) {
+            val stamp = summary?.updatedAt ?: last?.stamp ?: 0.0
+            refreshSessionAsks(listOf(AskTarget(host, sessionId, stamp, waiting)))
+        }
     }
 
     /**
@@ -656,12 +671,15 @@ class RequestStore(
             val mark = WaitingReads.Mark(stamp, host.state.value.connectionEpoch, count)
             if (!reads.begin(key, mark, hasValue(key))) continue
             scope.launch {
+                // A queued retry belongs to this computer, not a new account with the same host ID.
+                fun disconnected() = reads === askReads && (!host.isOnline || hostById(host.id) !== host)
                 var next: WaitingReads.Mark? = mark
                 try {
-                    while (next != null) {
+                    while (next != null && !disconnected()) {
                         val current: WaitingReads.Mark = next
                         val ok = try {
                             val value = read(host, id)
+                            if (disconnected()) return@launch
                             // What came may be from before the change that asked for another read.
                             if (!reads.isOutdated(key)) store(host, id, value)
                             true
@@ -1085,6 +1103,19 @@ internal class WaitingReads(private val answerSessions: MutableStateFlow<Set<Str
         done.remove(key)
         waiters.remove(key)?.complete(false)
         if (key in running) outdated.add(key)
+    }
+
+    @Synchronized
+    fun lastRead(key: String): Mark? = done[key]
+
+    /** Release old taps but keep the latest queued mark. True if no reader can do the refresh. */
+    @Synchronized
+    fun answered(key: String): Boolean {
+        done.remove(key)
+        val idle = key !in running
+        if (!idle) outdated.add(key)
+        settle(key, false)
+        return idle
     }
 
     @Synchronized

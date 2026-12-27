@@ -514,7 +514,7 @@ class AppModel(val context: Context) {
     )
     val fleetUpdates = FleetUpdateController(this)
     val requests = RequestStore(
-        scope, onAsksRead = ::dropGoneApproval,
+        scope, hostById = ::hostById, onAsksRead = ::dropGoneApproval,
         onRoutineRemoved = { host, id ->
             if (hostById(host.id) === host) routineDrafts.remove(host.id, id)
         },
