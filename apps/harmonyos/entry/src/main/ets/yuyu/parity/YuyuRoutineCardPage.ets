@@ -925,7 +925,8 @@ export struct YuyuRoutineCardPage {
             Text(String(this.fresh)).fontSize(this.font(13)).fontColor(this.palette.control);
           }
         }.justifyContent(FlexAlign.Center).layoutWeight(1).constraintSize({ minHeight: 34 })
-        .backgroundColor(this.settings === settings ? this.palette.card : Color.Transparent).borderRadius(20)
+        .backgroundColor(this.settings === settings ? (this.isDark ? this.palette.selected : this.palette.card) : Color.Transparent)
+        .borderRadius(20)
         .accessibilityGroup(true).accessibilitySelected(this.settings === settings)
         .responseRegion({ x: 0, y: -5, width: '100%', height: '130%' })
         .onClick((): void => { this.settings = settings; });
@@ -936,7 +937,7 @@ export struct YuyuRoutineCardPage {
   @Builder
   private Time() {
     YuyuRoutineTimeSheet({ initial: this.sheetTarget!.trigger.schedule, hostName: this.hostName(), hostZone: this.sheetZone,
-      palette: this.palette, lang: this.lang, sizeIndex: this.store.textSizeIndex, hour24: this.hour24,
+      palette: this.palette, isDark: this.isDark, lang: this.lang, sizeIndex: this.store.textSizeIndex, hour24: this.hour24,
       usable: this.hostOnline() && !this.writing, error: this.hostOnline() ? this.errorText : routineCopy(this.lang).offlineNote,
       onCancel: (): void => { this.showTime = false; },
       onSave: (schedule: RoutineSchedule): void => { void this.applyTime(schedule); } });

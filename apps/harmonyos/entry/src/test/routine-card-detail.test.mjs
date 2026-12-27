@@ -1016,3 +1016,17 @@ test('run events replace only loaded rows in the matching history before reading
   assert.doesNotMatch(textOn(page), /Open this run/);
   assert.deepEqual(list.history.map(row => row.id), ['2', '1']);
 });
+
+test('the selected tab and schedule mode add a second translucent layer only in dark mode', async t => {
+  for (const isDark of [true, false]) {
+    const palette = isDark ? scope.DARK_PALETTE : scope.LIGHT_PALETTE;
+    const { page, edit } = await detail(t, { props: { isDark, palette } });
+    const selected = props => props.accessibilitySelected?.[0] === true;
+    const color = isDark ? palette.selected : palette.card;
+    assert.equal(all(page, 'Row').find(selected).backgroundColor[0], color);
+    edit('time');
+    const sheet = mountedComponent(page, scope.YuyuRoutineTimeSheet);
+    t.after(() => sheet.aboutToDisappear());
+    assert.equal(all(sheet, 'Text').find(selected).backgroundColor[0], color);
+  }
+});

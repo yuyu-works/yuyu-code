@@ -85,6 +85,7 @@ export struct YuyuRoutineTimeSheet {
   @Prop lang: AppLanguage = 'en';
   @Prop sizeIndex: number = 2;
   @Prop hour24: boolean = true;
+  @Prop isDark: boolean = false;
   @Prop usable: boolean = true;
   @Prop error: string = '';
   onSave: (value: RoutineSchedule) => void = () => {};
@@ -226,7 +227,8 @@ export struct YuyuRoutineTimeSheet {
         Text(this.modeLabel(key)).fontSize(this.font(14)).textAlign(TextAlign.Center)
           .fontColor(key === this.mode ? this.palette.ink : this.palette.ink2).layoutWeight(1)
           .fontWeight(key === this.mode ? 600 : 400).constraintSize({ minHeight: 34 })
-          .padding({ top: 6, bottom: 6 }).backgroundColor(key === this.mode ? this.palette.card : Color.Transparent)
+          .padding({ top: 6, bottom: 6 })
+          .backgroundColor(key === this.mode ? (this.isDark ? this.palette.selected : this.palette.card) : Color.Transparent)
           .borderRadius(20).accessibilitySelected(key === this.mode)
           .responseRegion({ x: 0, y: -5, width: '100%', height: '130%' })
           .onClick((): void => { this.mode = key; this.dayWarning = ''; this.update(); });
