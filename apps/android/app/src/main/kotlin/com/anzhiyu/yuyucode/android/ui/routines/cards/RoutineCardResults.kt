@@ -146,13 +146,19 @@ internal fun mergeRoutineRunPage(
     val oldest = page.runs.lastOrNull { !it.status.isActive }
     val boundary = oldest?.takeIf { byId[it.id]?.status?.isActive == false }
         ?.let { pagedIds.indexOf(it.id) } ?: -1
-    val tail = if (boundary < 0) emptyList() else {
-        pagedIds.drop(boundary + 1).mapNotNull { byId[it] }.filterNot { it.status.isActive }
+    val tailIds = if (boundary < 0) emptyList() else pagedIds.drop(boundary + 1)
+    val refreshed = live.mapTo(incomingIds.toMutableSet()) { it.id }
+    // An older run can finish behind a skipped tick. Dropping its stale active
+    // copy while keeping the old cursor would make the result unreachable.
+    if (boundary < 0 || tailIds.any { it !in refreshed && byId[it]?.status?.isActive != false }) {
+        return RoutineRunMerge(
+            (live + page.runs).distinctBy { it.id }, page.older, incomingIds.distinct(), reset = true,
+        )
     }
+    val tail = tailIds.mapNotNull { byId[it] }
     return RoutineRunMerge(
-        (live + page.runs + tail).distinctBy { it.id },
-        if (boundary < 0) page.older else previous.older,
-        (incomingIds + tail.map { it.id }).distinct(), reset = boundary < 0,
+        (live + page.runs + tail).distinctBy { it.id }, previous.older,
+        (incomingIds + tailIds).distinct(), reset = false,
     )
 }
 

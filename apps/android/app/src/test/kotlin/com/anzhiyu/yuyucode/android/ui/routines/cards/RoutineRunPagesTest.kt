@@ -62,6 +62,62 @@ class RoutineRunPagesTest {
     }
 
     @Test
+    fun unfinishedTailRestartsAtTheNewCursorAndReadsTheFinishedRunOnce() = runTest {
+        val skipped = run("2").copy(status = RunStatus.Skipped)
+        val old = listOf(skipped, run("1").copy(status = RunStatus.Running))
+        val head = RunPage(rows(51, 3) + skipped, 2.0)
+        val finished = run("1").copy(status = RunStatus.Succeeded)
+        val pages = RoutineRunPages { before ->
+            assertEquals(2.0, before)
+            RunPage(listOf(finished))
+        }
+        val merged = mergeRoutineRunPage(RunPage(old), listOf("2", "1"), head, emptyList(), earlier = false)
+        assertTrue(merged.reset)
+        assertEquals(2.0, merged.older)
+        assertEquals(head.runs, merged.runs)
+        assertEquals(head.runs.map { it.id }, merged.pagedIds)
+
+        val more = pages.read(merged.older, merged.runs)
+        val all = mergeRoutineRunPage(
+            RunPage(merged.runs, merged.older), merged.pagedIds, more, emptyList(), earlier = true,
+        )
+        assertEquals(finished, all.runs.single { it.id == "1" })
+        assertEquals(51, all.runs.size)
+        assertNull(all.older)
+    }
+
+    @Test
+    fun finishedOrRefreshedTailKeepsItsPositionAndOldCursor() {
+        val skipped = run("2").copy(status = RunStatus.Skipped)
+        val running = run("1").copy(status = RunStatus.Running)
+        val finished = running.copy(status = RunStatus.Succeeded)
+        val head = RunPage(rows(51, 3) + skipped, 2.0)
+        for ((old, live) in listOf(finished to emptyList<RoutineRun>(), running to listOf(finished))) {
+            val merged = mergeRoutineRunPage(
+                RunPage(listOf(skipped, old)), listOf("2", "1"), head, live, earlier = false,
+            )
+            assertFalse(merged.reset)
+            assertNull(merged.older)
+            assertEquals(finished, merged.runs.single { it.id == "1" })
+            assertEquals(rows(51, 1).map { it.id }, merged.pagedIds)
+        }
+    }
+
+    @Test
+    fun activeTailCoveredByThePageNeedsNoRestart() {
+        val skipped = run("2").copy(status = RunStatus.Skipped)
+        val running = run("1").copy(status = RunStatus.Running)
+        val waiting = running.copy(status = RunStatus.Waiting)
+        val page = RunPage(listOf(skipped, waiting))
+        val merged = mergeRoutineRunPage(
+            RunPage(listOf(skipped, running)), listOf("2", "1"), page, emptyList(), earlier = false,
+        )
+        assertFalse(merged.reset)
+        assertEquals(page.runs, merged.runs)
+        assertEquals(listOf("2", "1"), merged.pagedIds)
+    }
+
+    @Test
     fun anActiveRunAloneCannotConnectPages() {
         val active = run("active").copy(status = RunStatus.Waiting)
         val old = listOf(active) + rows(80, 31)
