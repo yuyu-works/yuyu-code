@@ -549,8 +549,9 @@ export function setOption(
   const keys = new Set([...Object.keys(before), ...Object.keys(after)])
   for (const id of keys) {
     const prev = before[id]
-    const carried = after[id]
     const wasDraftOnly = draftOnlyOptions.delete(setKey(hostId, agentId, id))
+    // A draft effort is a pick only when the new model accepts that exact level.
+    const carried = wasDraftOnly && after[id] !== prev ? undefined : after[id]
     if (carried === prev) {
       if (wasDraftOnly && carried !== undefined) {
         sendOption(hostId, agentId, id, carried)

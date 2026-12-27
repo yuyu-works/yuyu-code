@@ -32,7 +32,6 @@ import { resolveBotHomeHost } from '@shared/new-session-targets'
 import {
   providerEffortOptionId,
   resolveAgentDefaultProviderView,
-  resolveProviderEffortOption,
   supportsModelProviders,
 } from '@shared/agent-providers'
 import {
@@ -1178,40 +1177,34 @@ function DraftComposer({
   )
   const draftFor = useCallback(
     (entry: typeof cachedEntry, picks: typeof manual, prepared: typeof readyConfig) =>
-      resolveRoleDraft(role, agentId, roleAgents, hostId, overrides, picks, (values) =>
-        resolveStartConfig(entry, values, prepared, inheritedMode, !!role),
+      resolveRoleDraft(
+        role,
+        agentId,
+        roleAgents,
+        hostId,
+        overrides,
+        picks,
+        (values) => resolveStartConfig(entry, values, prepared, inheritedMode, !!role),
+        agentId && displayProvider
+          ? {
+              harnessId: harnessOf(agentId),
+              providerView: displayProvider,
+              providerRecord: hostProviders.find((p) => p.id === displayProvider.providerId),
+              knownLevels: entry?.levels,
+            }
+          : null,
       ),
-    [agentId, hostId, inheritedMode, overrides, role, roleAgents],
+    [agentId, displayProvider, hostId, hostProviders, inheritedMode, overrides, role, roleAgents],
   )
   const draft = useMemo(
     () => draftFor(cachedEntry, manual, readyConfig),
     [draftFor, cachedEntry, manual, readyConfig],
   )
-  const { config, picks: activePicks } = draft
+  const { config } = draft
   const model = config?.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
-  const rawEffort = agentId
-    ? config?.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
-    : undefined
-  const effort = useMemo<SelectOption | undefined>(() => {
-    if (!agentId) return undefined
-    const harnessId = harnessOf(agentId)
-    const providerRecord = displayProvider
-      ? hostProviders.find((p) => p.id === displayProvider.providerId)
-      : undefined
-    const effortOptId = providerEffortOptionId(harnessId)
-    const picked =
-      effortOptId && typeof activePicks?.[effortOptId] === 'string'
-        ? (activePicks[effortOptId] as string)
-        : undefined
-    return resolveProviderEffortOption({
-      harnessId,
-      providerView: displayProvider,
-      providerRecord,
-      knownLevels: cachedEntry?.levels,
-      fallbackOption: rawEffort,
-      pickedValue: picked,
-    })
-  }, [agentId, displayProvider, rawEffort, hostProviders, activePicks, cachedEntry?.levels])
+  const effort = config?.find(
+    (o): o is SelectOption => o.category === 'thought_level' && isSelect(o),
+  )
   // 供 Workflow 执行蓝图实时展示当前所选 Agent、Model 与思考力度（所见即所得）。
   const sessionPick = useMemo<StepPick | null>(() => {
     if (!agentId) return null
@@ -1507,7 +1500,8 @@ function DraftComposer({
       const prepared = preparedFor(optionsState, hostId, activeAgentId)
       const preparedList = prepared?.summary?.prepared?.config
       const latest = picksOf(optionsState, hostId, activeAgentId)
-      const picks = role ? draftFor(entry, latest, prepared?.summary?.prepared).picks : latest
+      const resolvedDraft = draftFor(entry, latest, prepared?.summary?.prepared)
+      const picks = resolvedDraft.picks
       // Include the prepared session's effective values under any unsettled picks so sessions that
       // cannot adopt it (such as new worktrees or roles) keep one-off choices like permission mode.
       const baseOptions =
@@ -1517,6 +1511,8 @@ function DraftComposer({
               inheritedMode,
               prepared: preparedList,
               role: !!role,
+              localModel: resolvedDraft.localModel,
+              provider: !!providerEffortId,
             })
           : null
       const providerEffortPick = providerEffortId ? picks?.[providerEffortId] : undefined
@@ -2052,7 +2048,7 @@ function DraftComposer({
         ? { left: [], right: [], all: [] }
         : composerExtraSelectOptions(
             config,
-            { modeId: rawMode?.id, modelId: model?.id, effortId: rawEffort?.id },
+            { modeId: rawMode?.id, modelId: model?.id, effortId: effort?.id },
             { workflowMode },
           ),
     [
@@ -2064,7 +2060,7 @@ function DraftComposer({
       config,
       rawMode?.id,
       model?.id,
-      rawEffort?.id,
+      effort?.id,
     ],
   )
   const modeControl = useModeControl(mode, pickMode, { scopeKey: modeScopeKey })

@@ -1,8 +1,13 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import type { AgentStatus, YuyuRole } from '@shared/agent-host'
+import {
+  providerEffortOptionId,
+  resolveProviderEffortOption,
+  type ResolveProviderEffortParams,
+} from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
 import { loadYuyuRoles, useYuyuRoles } from '@renderer/stores/yuyu-roles'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { agentKey, type OptionValues } from '@renderer/stores/agent-options'
@@ -135,23 +140,39 @@ export function resolveRoleDraft(
   hostId: string | null,
   overrides: RoleChoiceStore['overrides'],
   manual: OptionValues | undefined,
-  resolve: (picks: OptionValues | undefined) => ConfigOption[] | null,
+  nativeConfig: (picks: OptionValues | undefined) => ConfigOption[] | null,
+  provider?: Pick<
+    ResolveProviderEffortParams,
+    'harnessId' | 'providerView' | 'providerRecord' | 'knownLevels'
+  > | null,
 ): {
   config: ConfigOption[] | null
   picks: OptionValues | undefined
   notices: RoleNotice[]
   localModel: boolean
 } {
-  let config = resolve(manual)
+  const picks = { ...manual }
+  const providerId = provider?.harnessId && providerEffortOptionId(provider.harnessId)
+  const resolve = (values: OptionValues): ConfigOption[] | null => {
+    const config = nativeConfig(values)
+    if (!provider?.providerView) return config
+    const fallback = config?.find((o) => o.category === 'thought_level')
+    const picked = providerId ? values[providerId] : undefined
+    const effort = resolveProviderEffortOption({
+      ...provider,
+      fallbackOption: isSelect(fallback) ? fallback : undefined,
+      pickedValue: typeof picked === 'string' ? picked : undefined,
+    })
+    const rest = config?.filter((o) => o.category !== 'thought_level') ?? []
+    return effort ? [...rest, effort] : rest
+  }
+  let config = resolve(picks)
   const notices: RoleNotice[] = []
   const wanted = role?.suggests.agent
-  if (!role || !agentId || !config || (wanted && suggestedAgent(agents, wanted) !== agentId)) {
-    return { config, picks: manual, notices, localModel: false }
-  }
-  const overridden = overrides[agentKey(hostId, agentId)]
-  const picks = { ...manual }
+  const applies = role && agentId && (!wanted || suggestedAgent(agents, wanted) === agentId)
+  const overridden = agentId ? overrides[agentKey(hostId, agentId)] : undefined
   const suggest = (kind: 'model' | 'effort', option: ConfigOption | undefined): boolean => {
-    const hint = role.suggests[kind]
+    const hint = applies && role?.suggests[kind]
     if (!hint || overridden?.[kind]) return false
     const value = matchChoice(option, hint)
     if (!option || value === null) {
@@ -161,22 +182,25 @@ export function resolveRoleDraft(
     picks[option.id] = value
     return true
   }
-  const model = config.find((o) => o.category === 'model' && isSelect(o))
-  const original = config.find((o) => o.category === 'thought_level' && isSelect(o))
-  const localModel = suggest('model', model)
+  const model = config?.find((o) => o.category === 'model' && isSelect(o))
+  const localModel = !provider?.providerView && suggest('model', model)
   if (localModel) config = resolve(picks)
   const level = config?.find((o) => o.category === 'thought_level' && isSelect(o))
+  const id = level?.id ?? providerId
+  if (id && picks[id] !== undefined && (!level || !isConfigValue(level, picks[id]))) {
+    delete picks[id]
+    config = resolve(picks)
+  }
   if (suggest('effort', level)) {
     config = resolve(picks)
-  } else if (
-    localModel &&
-    level &&
-    picks[level.id] === undefined &&
-    original &&
-    level.choices?.some((choice) => choice.value === original.value)
-  ) {
-    picks[level.id] = original.value
-    config = resolve(picks)
+  } else if (localModel && level && picks[level.id] === undefined) {
+    const base = { ...manual }
+    delete base[level.id]
+    const original = resolve(base)?.find((o) => o.category === 'thought_level')
+    if (original && isConfigValue(level, original.value)) {
+      picks[level.id] = original.value
+      config = resolve(picks)
+    }
   }
   return { config, picks, notices, localModel }
 }

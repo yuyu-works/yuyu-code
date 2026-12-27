@@ -169,6 +169,8 @@ function heldBy(
 export interface StartFlags {
   /** Role starts borrow prepared values even when a draft pick matches the native default. */
   role?: boolean
+  localModel?: boolean
+  provider?: boolean
   startMode?: boolean
   inheritedMode?: { optionId: string; value: string } | null
   prepared?: readonly ConfigOption[]
@@ -499,6 +501,14 @@ export function startValues(
   }
   const values: OptionValues = {}
   for (const option of config) {
+    // Provider effort is resolved on the provider's model. A role model's last observed
+    // level is only a menu default when neither a pick nor a compatible live level applies.
+    if (
+      option.category === 'thought_level' &&
+      (flags.provider || (flags.localModel && picks[option.id] !== option.value))
+    ) {
+      continue
+    }
     // For a sub-session without a prepared session, leave an unpicked inherited mode to the host
     // so the host applies authoritative parent inheritance without overwriting global remembered mode.
     if (
@@ -512,9 +522,10 @@ export function startValues(
       (start?.optionId === option.id || inherited?.optionId === option.id) &&
       picks[option.id] === option.value
     const speedPicked = isSpeedOption(option) && speedValueForOption(option, picks) === option.value
-    const rolePick =
-      flags.role &&
-      (option.category === 'model' || option.category === 'thought_level') &&
+    // A manual level can outlive its role. A start with a request id borrows the
+    // preparation's options, so even a pick equal to the default must override them.
+    const explicitPick =
+      ((flags.role && option.category === 'model') || option.category === 'thought_level') &&
       picks[option.id] === option.value
     const preparedMode = flags.prepared !== undefined && option.category === 'mode'
     const level = option.category === 'thought_level' && !ownModel
@@ -528,7 +539,7 @@ export function startValues(
     if (
       picked ||
       speedPicked ||
-      rolePick ||
+      explicitPick ||
       preparedMode ||
       level ||
       overridesRemembered ||
