@@ -108,7 +108,22 @@ extension ArtifactPrintPlan {
           .filter(el => el.getClientRects().length)
         const remember = root => {
           if (!root || initial.has(root)) return
-          initial.set(root, {hasText:!!bodyText(root), media:new WeakSet(media(root))})
+          const state = {allowFirstText:!bodyText(root), media:new WeakSet(media(root))}
+          initial.set(root, state)
+          if (!state.allowFirstText || !timers.size) return
+          // Progress may start and pause before the isolated probe runs. Only a single
+          // paint into an empty body can finish ahead of a pending fallback timer.
+          let firstText
+          const edits = new MutationObserver(() => {
+            if (!timers.size) return edits.disconnect()
+            const text = bodyText(root)
+            if (!firstText) firstText = text
+            else if (text !== firstText) {
+              state.allowFirstText = false
+              edits.disconnect()
+            }
+          })
+          edits.observe(root, {subtree:true, childList:true, characterData:true})
         }
         // Record the parsed page before a fast fetch or load handler paints, even if the
         // isolated probe starts later. Only the selected legacy board has layout.
@@ -129,7 +144,7 @@ extension ArtifactPrintPlan {
             activeBoard = board
             try { return Reflect.apply(callback, this, values) } finally { activeBoard = previous }
           }, delay, ...args)
-          timers.set(id, {board, delay})
+          timers.set(id, {board, delay, due:performance.now() + Number(delay)})
           return id
         }
         // Both clear methods share the timer ID space. Intervals themselves can run forever.
@@ -148,19 +163,18 @@ extension ArtifactPrintPlan {
             if (resource.isConnected) continue
             if (applies(board, root)) return event.preventDefault()
           }
+          const paintDeadline = event.detail
           let deferred = false, withinCapture = false
-          for (const {board, delay} of timers.values()) {
+          for (const {board, delay, due} of timers.values()) {
             if (!applies(board, root)) continue
             if (!(delay > 5000)) return event.preventDefault()
             deferred = true
-            // The renderer retires the view after 30 seconds, including navigation.
-            if (delay <= 30000) withinCapture = true
+            if (due < paintDeadline) withinCapture = true
           }
-          // A timer outside the capture window cannot paint this PDF. Require a body even
-          // then. Inside the window, editing existing text may only be a progress update.
+          // Ignore timers beyond the deadline only when there is a printable body.
           if (!deferred) return
           const before = initial.get(root)
-          if ((!withinCapture || !before.hasText) && bodyText(root)) return
+          if ((!withinCapture || before.allowFirstText) && bodyText(root)) return
           if (!media(root).some(el => !withinCapture || !before.media.has(el))) event.preventDefault()
         }, true)
       })()
@@ -214,6 +228,11 @@ extension ArtifactPrintPlan {
     const ctx = probe.getContext('2d', { willReadFrequently:true })
     const decoded = new WeakMap()
     const start = performance.now()
+    // A callback must leave time for stable samples before both the probe deadline and
+    // the renderer's 30-second timeout, which includes navigation.
+    const deadline = start + 28000
+    const settle = 200
+    const paintDeadline = Math.min(deadline, 30000) - settle
     // Keep the startup grace for scripts driven by other events, without slowing static pages.
     const initialQuiet = document.scripts.length ? 1600 : 0
     let changed = true, previous = '', stable = 0, lastChange = start
@@ -229,7 +248,7 @@ extension ArtifactPrintPlan {
     })
     observer.observe(root, { subtree:true, childList:true, attributes:true, characterData:true })
     try {
-      while (document.readyState === 'complete' && performance.now() - start < 28000) {
+      while (document.readyState === 'complete' && performance.now() < deadline) {
         await tick()
         if (select() !== root || !root.isConnected ||
             !root.dispatchEvent(new Event('yuyu-print-failed', {cancelable:true}))) return false
@@ -259,7 +278,9 @@ extension ArtifactPrintPlan {
         }
         // Keep loading lazy images while deferred scripts are pending. A heading alone can stay
         // unchanged for seconds. Require fresh stable samples once the last callback has run.
-        const busy = !root.dispatchEvent(new Event('yuyu-print-pending', {cancelable:true})) ||
+        const busy = !root.dispatchEvent(new CustomEvent('yuyu-print-pending', {
+          cancelable:true, detail:paintDeadline
+        })) ||
           root.matches('[aria-busy="true"]') ||
           [...root.querySelectorAll('[aria-busy="true"]')].some(visible) ||
           root.getAnimations({subtree:true}).some(animation =>
@@ -281,7 +302,7 @@ extension ArtifactPrintPlan {
         if (pending || changed || busy || signature !== previous) {
           stable = 0
           lastChange = now
-        } else if (++stable >= 3 && now - lastChange >= 200 && now >= quietUntil) {
+        } else if (++stable >= 3 && now - lastChange >= settle && now >= quietUntil) {
           if (!board && initialQuiet && !root.innerText.trim() && !root.querySelector('img,svg,canvas,video') &&
               ![...root.children].some(el => el.getBoundingClientRect().height > 0)) continue
           if (select() === root) return crop

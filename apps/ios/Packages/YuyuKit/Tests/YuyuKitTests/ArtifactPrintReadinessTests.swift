@@ -168,26 +168,28 @@
       #expect(try await probe(html, index: index, expectedText: "FINAL") == [])
     }
 
-    @Test func staticBodyDoesNotWaitForCleanup() async throws {
+    @Test(arguments: [30000, 60000])
+    func staticBodyDoesNotWaitForCleanup(_ delay: Int) async throws {
       let html = """
         <body><h1>Report</h1><p>Complete figures</p>
-        <script>setTimeout(() => console.clear(), 60000)</script></body>
+        <script>setTimeout(() => console.clear(), \(delay))</script></body>
         """
       let started = ContinuousClock.now
       #expect(try await probe(html, expectedText: "Complete figures") == [])
       #expect(ContinuousClock.now - started < .seconds(8))
     }
 
-    @Test(arguments: [true, false])
-    func progressUpdatesDoNotReplaceTheFinalBody(_ pauses: Bool) async throws {
+    @Test(arguments: ["", "0%"], [true, false])
+    func progressUpdatesDoNotReplaceTheFinalBody(_ initial: String, _ pauses: Bool) async throws {
       let html = """
-        <body><h1>Report</h1><p id="result">\(pauses ? "0%" : "")</p>
+        <body><h1>Report</h1><p id="result">\(initial)</p>
         <script>
           const result = document.getElementById('result')
+          const increment = \(pauses ? 25 : 5)
           let step = 0
           const timer = setInterval(() => {
-            result.textContent = ++step + '%'
-            if (\(pauses) && step === 3) clearInterval(timer)
+            result.textContent = 'Loading ' + (++step * increment) + '%'
+            if (\(pauses) && step === 2) clearInterval(timer)
           }, 500)
           setTimeout(() => {
             clearInterval(timer)
