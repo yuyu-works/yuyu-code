@@ -730,8 +730,8 @@ interface PersistedItemState extends BesideItem, PendingApply, projectDeletes.Pr
   /** What this computer made of the version it was given, which nobody changed here. */
   writtenChecksum?: string
   pluginValuesChecksum?: string
-  /** The version that took it knew fewer fields, so it is read once more. */
-  reread?: true
+  pluginSourceChecksum?: string
+  reread?: true // Read again when the saved record lacks fields needed for comparison.
   /** True while local record changes or deletions have not yet been confirmed by the backend. */
   pendingUpload?: boolean
   unanswered?: Unanswered
@@ -3954,6 +3954,7 @@ export class ConfigSyncManager {
 
     const localValue = exportedItem(local.exported, domain, itemId)
     const localChecksum = localValue === undefined ? null : computeSyncChecksum(localValue)
+    if (existing && localValue !== undefined) pluginIds.recoverSecretValues(existing, remoteRecord)
     const arrived = arrivedBase(existing, remoteRecord)
     if (existing && arrived) existing.record.baseChecksum = arrived
     // A key that is not in use here gives way to one that is.
@@ -4124,6 +4125,7 @@ export class ConfigSyncManager {
     const { state } = round
     const key = itemKey(meta.domain, itemId)
     const existing = state.items[key]
+    if (existing && pluginIds.isSecretRetry(existing)) return false
     const remoteMeta = { etag: meta.etag, revision: meta.revision, remoteItemId: meta.itemId }
     if (existing?.record.deleted && existing.pendingUpload) {
       Object.assign(existing, remoteMeta)
@@ -5791,8 +5793,7 @@ export class ConfigSyncManager {
     let rawChecksum: string | undefined
     const currentChecksum = (): string => (rawChecksum ??= computeSyncChecksum(value))
     const isOwn = existing?.record.deviceId === this.options.deviceId
-    if (domain === 'secrets' && existing && pluginIds.keepSecretSource(existing, local, isOwn))
-      return
+    if (domain === 'secrets' && pluginIds.keepSecretSource(existing, local, isOwn, state)) return
     const checksum =
       existing &&
       ((domain === 'themes' && isDeepStrictEqual(value, existing.record.value)) ||

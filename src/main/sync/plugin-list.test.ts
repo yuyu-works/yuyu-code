@@ -289,11 +289,14 @@ async function credentialPair() {
 }
 
 /** Hiding the sender's plugin list produces the same untagged value as a legacy export. */
-async function legacyCredential(url: string) {
+async function legacyCredential(
+  url: string,
+  values: Record<string, string> = { token: 'fixture-token' },
+) {
   const pair = await credentialPair()
   const { a, tokens, gateway } = pair
   const { id } = await a.host().install(url)
-  tokens[id] = { token: 'fixture-token' }
+  tokens[id] = { ...values }
   a.reads.as = (snapshot) => ({ ...snapshot, plugins: [] })
   expect(await a.sync.sync()).toMatchObject({ status: 'ok' })
   expect(gateway.live('acc', 'secrets')).toEqual([encodeSyncItemId(`plugin-secret:${id}`)])
@@ -342,6 +345,42 @@ it.each(['sender', 'receiver'])(
       received[id] = { token: 'new-local-value' }
       await syncSecrets(b.open())
     }
+    await syncSecrets(c.open())
+    expect(other).toEqual(received)
+    expect(gateway.writes('acc', 'secrets')).toHaveLength(writes.length + 1)
+  },
+)
+
+it.each(['edit', 'clear'])(
+  'keeps an untouched legacy field off another branch after a partial %s',
+  async (operation) => {
+    const original = { first: 'beta-first', second: 'beta-second' }
+    const { a, b, id, received, gateway, repos } = await legacyCredential(BETA, original)
+    await syncSecrets(b.sync)
+    await legacySecretState(b, id)
+    const local: Record<string, string> = { ...original }
+    received[id] = local
+    expect((await b.host().install(REVIEW_KIT)).id).toBe(id)
+    const writes = gateway.writes('acc', 'secrets')
+
+    if (operation === 'edit') local.first = 'local-first'
+    else delete local.first
+    const edited = { ...local }
+    const upgraded = b.open()
+    for (const sync of [upgraded, upgraded, b.open()]) {
+      await syncSecrets(sync)
+      expect(gateway.writes('acc', 'secrets')).toEqual(writes)
+      expect(received[id]).toEqual(edited)
+    }
+    const other: typeof received = {}
+    const c = await pluginComputer(gateway, repos, 'dev-c', a, other)
+    expect((await c.host().install(REVIEW_KIT)).id).toBe(id)
+    await syncSecrets(c.sync)
+    expect(other).toEqual({})
+
+    // Once every remaining field was replaced here, the new source can own the record.
+    received[id] = { ...edited, second: 'local-second' }
+    await syncSecrets(b.open())
     await syncSecrets(c.open())
     expect(other).toEqual(received)
     expect(gateway.writes('acc', 'secrets')).toHaveLength(writes.length + 1)
