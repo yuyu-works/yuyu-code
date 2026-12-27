@@ -3,6 +3,7 @@ import type { Locale } from '@shared/locale'
 import {
   expiryHostName,
   expiryKey,
+  isExpiryKey,
   type ExpiryAttention,
   type ExpiryItem,
 } from '@shared/subscription-expiry'
@@ -564,17 +565,22 @@ export class DesktopExpiry {
     const previous = this.sources.get(id)
     // Only a replacement snapshot can confirm recovery. Losing the connection cannot.
     // Keep transitions even when the next refusal arrives before the debounce expires.
+    const retired = new Set(
+      Array.isArray(message.recovered) ? message.recovered.filter(isExpiryKey) : [],
+    )
     if (previous) {
       const current = new Set(items.filter((item) => !item.soon).map((item) => item.key))
-      const retired = previous.items.filter((item) => !item.soon && !current.has(item.key))
-      if (retired.length) {
-        const others = new Set<string>()
-        for (const source of this.sources.values()) {
-          if (source === previous) continue
-          for (const peer of source.items) if (!peer.soon) others.add(peer.group)
-        }
-        for (const item of retired) this.recoveries.set(item.group, others)
+      for (const item of previous.items) {
+        if (!item.soon && !current.has(item.key)) retired.add(item.group)
       }
+    }
+    if (retired.size) {
+      const others = new Set<string>()
+      for (const source of this.sources.values()) {
+        if (source === previous) continue
+        for (const peer of source.items) if (!peer.soon) others.add(peer.group)
+      }
+      for (const group of retired) this.recoveries.set(group, others)
     }
     this.sources.set(id, { host, items })
     this.changed()

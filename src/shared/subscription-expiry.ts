@@ -39,6 +39,8 @@ export interface ExpiryAttention extends ExpiryEvent, NotificationTemplates {
   title: string
   body: string
   items: ExpiryItem[]
+  /** Opaque groups cleared after a restart, when there is no previous snapshot to compare. */
+  recovered?: string[]
 }
 
 export function expiryKey(...parts: (string | number)[]): string {

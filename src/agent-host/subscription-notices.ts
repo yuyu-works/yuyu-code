@@ -207,6 +207,7 @@ export class SubscriptionNotices {
       accounts.set(group, profiles)
     }
     const next = new Map<string, ExpiryItem>()
+    const recovered: string[] = []
     for (const [group, profiles] of accounts) {
       const stopped = profiles.find((a) => a.subscription!.stopped)
       const all = profiles.map((a) => a.subscription!)
@@ -238,6 +239,8 @@ export class SubscriptionNotices {
         continue
       }
       if (stop?.episode) {
+        // A restart suppresses old refusals, so the desktop may have only the receipt.
+        if (!prior) recovered.push(group)
         delete stop.episode
         this.options.save()
       }
@@ -258,12 +261,15 @@ export class SubscriptionNotices {
       })
     }
     if (
+      !recovered.length &&
       next.size === this.previous.size &&
       [...next].every(([id, item]) => isDeepStrictEqual(this.previous.get(id), item))
     )
       return
     this.previous = next
-    this.options.send(expiryMessage([...next.values()].sort(stopFirst), this.options.locale()))
+    const message = expiryMessage([...next.values()].sort(stopFirst), this.options.locale())
+    if (recovered.length) message.recovered = recovered
+    this.options.send(message)
   }
 }
 

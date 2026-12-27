@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentStatus } from '@shared/agent-host'
 import { expiryKey } from '@shared/subscription-expiry'
-import { expiryMessage } from '../agent-host/subscription-notices'
+import { expiryMessage, SubscriptionNotices } from '../agent-host/subscription-notices'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import type { HostAttention } from '@shared/remote/host-admin'
@@ -746,7 +746,7 @@ it.each(['together', 'later', 'ambiguous'])(
   async (mode) => {
     const desktop = new DesktopExpiry('', settingsWith, () => 'en')
     const day = '2026-12-29'
-    const agent = (id?: string) => ({
+    const agent = (id?: string): Partial<AgentStatus> => ({
       id: 'codex',
       harnessId: 'codex',
       limits: [],
@@ -783,3 +783,43 @@ it.each(['together', 'later', 'ambiguous'])(
       })
   },
 )
+
+it('honors recovery after the scheduler restarts without replaying the old refusal', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'expiry-recovery-'))
+  try {
+    const status = {
+      id: 'codex',
+      name: 'Codex',
+      harnessId: 'codex',
+      account: { kind: 'account', id: 'test', label: 'Pro', email: null },
+      subscription: { renews: true, stopped: { at: 1 } },
+    } as AgentStatus
+    const state = { namespace: 'one', stops: {} }
+    const start = (desktop: DesktopExpiry) =>
+      new SubscriptionNotices({
+        state,
+        save: () => {},
+        statuses: () => [status],
+        now: () => 2,
+        locale: () => 'en',
+        schedule: () => () => {},
+        send: (message) => desktop.receive(message, null),
+      })
+    const first = new DesktopExpiry(dir, settingsWith, () => 'en')
+    start(first).refused(status.id)
+    await first.flush()
+    const next = new DesktopExpiry(dir, settingsWith, () => 'en')
+    const scheduler = start(next)
+    scheduler.check()
+    await next.flush()
+    expect(mockNotificationShow).toHaveBeenCalledOnce()
+    status.subscription = { renews: true }
+    scheduler.check()
+    await next.flush()
+    next.receive(expiryMessage([stoppedItem(1)], 'en'), remoteHost)
+    await next.flush()
+    expect(mockNotificationShow).toHaveBeenCalledTimes(2)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
