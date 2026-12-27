@@ -578,6 +578,61 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
       expect(h.shutDown).not.toHaveBeenCalled()
     })
 
+    it('rejects download-only after handing the cached update to Squirrel', async () => {
+      const h = createHarness({ platform: 'darwin', automatic: 'download' })
+      const auto = mockState.autoUpdater!
+      auto.downloadUpdate.mockImplementationOnce(async () => {
+        auto.emit('update-downloaded', release)
+        if (auto.autoInstallOnAppQuit) mockState.squirrel!.emit('update-downloaded')
+        return []
+      })
+      await h.updater.check()
+      await flushMicrotasks()
+      const ready = h.updater.getStatus()
+      expect(ready).toMatchObject({ phase: 'ready', initiator: null, requestId: null })
+      expect(auto.autoInstallOnAppQuit).toBe(true)
+
+      await expect(h.updater.downloadOnly()).rejects.toThrow(/install.*quit/i)
+      expect(h.updater.getStatus()).toEqual(ready)
+      expect(auto.autoInstallOnAppQuit).toBe(true)
+      expect(auto.downloadUpdate).toHaveBeenCalledTimes(1)
+      expect(h.shutDown).not.toHaveBeenCalled()
+    })
+
+    it('keeps a cached download-only update when an old check finds a newer version', async () => {
+      const h = createHarness({ platform: 'win32' })
+      const auto = mockState.autoUpdater!
+      await makeUpdateReady(h.updater, '1.0.1')
+      h.settings.updates.automatic = 'download'
+      const check = Promise.withResolvers<void>()
+      const newer = { version: '1.0.2', files: [] }
+      auto.checkForUpdates.mockImplementationOnce(async () => {
+        auto.emit('checking-for-update')
+        await check.promise
+        auto.emit('update-available', newer)
+        return { isUpdateAvailable: true, updateInfo: newer }
+      })
+      const pending = h.updater.check()
+      await flushMicrotasks()
+      expect(auto.checkForUpdates).toHaveBeenCalledTimes(2)
+      await h.updater.downloadOnly()
+      const { requestId } = h.updater.getStatus()
+      expect(requestId).toBeTruthy()
+      check.resolve()
+      await pending
+      await flushMicrotasks()
+
+      expect(h.updater.getStatus()).toMatchObject({
+        state: { kind: 'ready', version: '1.0.1' },
+        phase: 'ready',
+        initiator: LOCAL_UPDATE_INITIATOR,
+        requestId,
+      })
+      expect(auto.downloadUpdate).not.toHaveBeenCalled()
+      expect(auto.autoInstallOnAppQuit).toBe(false)
+      expect(h.shutDown).not.toHaveBeenCalled()
+    })
+
     it('takes over a background download and keeps the new owner', async () => {
       const h = createHarness({ automatic: 'download' })
       const auto = mockState.autoUpdater!

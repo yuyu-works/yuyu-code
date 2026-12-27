@@ -614,7 +614,7 @@ export class Updater {
   /** Monotonic generation incremented on every release channel switch to drop stale events. */
   private channelGeneration = 0
   /** The check `runCheck` works on, which may still wait for the one before it. */
-  private activeCheck: (ChannelCheck & { resumeVersion?: string; downloadId: number }) | null = null
+  private activeCheck: (ChannelCheck & { resumeVersion?: string; stale?: boolean }) | null = null
   private readonly channelChecks = new ChannelChecks(log)
   /** What electron-updater kept of the check whose update is offered. */
   private foundRelease: unknown = null
@@ -992,11 +992,15 @@ export class Updater {
       throw new Error(t('updater.nothingToDownload'))
     }
     const cached = stage && state.kind === 'ready' && this.status.phase === 'ready'
+    if (cached && state.version === this.squirrelVersion) {
+      throw new Error(t('updater.alreadyHandedToSystem'))
+    }
     const running =
       state.kind === 'downloading' && this.downloadActive && (stage || initiator.kind === 'remote')
     if (cached || running) {
       // Reuse the package or transfer without taking over another operator's download.
       if (cached || (this.downloadIntent === 'auto' && !this.cancellation?.cancelled)) {
+        if (this.activeCheck) this.activeCheck.stale = true
         this.downloadIntent = intent
         this.manual = true
         this.activeRequestId = randomUUID()
@@ -3242,14 +3246,11 @@ export class Updater {
     await this.runCheck(false, resumeVersion)
   }
 
-  /** A channel change or a download started after the check supersedes its events and result. */
+  /** A channel change or a new download owner supersedes earlier checks. */
   private staleCheck(check = this.channelChecks.running ?? this.activeCheck): boolean {
     if (!check) return false
-    return (
-      check !== this.activeCheck ||
-      check.generation !== this.channelGeneration ||
-      this.activeCheck?.downloadId !== this.activeDownloadId
-    )
+    if (check !== this.activeCheck || check.generation !== this.channelGeneration) return true
+    return this.activeCheck?.stale === true
   }
 
   private runCheck(manual: boolean, resumeVersion?: string): Promise<void> {
@@ -3260,8 +3261,7 @@ export class Updater {
     }
     this.manual = manual
     const generation = this.channelGeneration
-    const downloadId = this.activeDownloadId
-    const check = { channel: this.updateChannel(), generation, resumeVersion, downloadId }
+    const check = { channel: this.updateChannel(), generation, resumeVersion }
     this.activeCheck = check
     const errorsBefore = this.errorEvents
     let loaded = false
@@ -3334,6 +3334,7 @@ export class Updater {
 
   private async startDownload(version: string, intent: DownloadIntent): Promise<void> {
     if (this.downloadActive) return
+    if (this.activeCheck) this.activeCheck.stale = true
     this.downloadActive = true
     this.ignoreLateDownloadEvents = false
     this.activeAttemptCancelled = false
