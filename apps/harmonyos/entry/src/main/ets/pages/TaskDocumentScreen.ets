@@ -204,7 +204,7 @@ export struct TaskDocumentScreen {
         this.commentError = documentWords(this.lang).session;
       } else {
         this.head = head;
-        this.markPending = unmarkedComments(this.store, this.hostId, head, rows);
+        this.markPending = unmarkedComments(this.store, head, rows, this.lang);
       }
     } catch (err) {
       if (this.sameDocument(page)) this.commentError = rpcFailureWords(err, this.lang);
@@ -263,20 +263,21 @@ export struct TaskDocumentScreen {
     this.commentError = '';
     try {
       const target = this.writeTarget(page, sending);
-      await writeDocumentThreads(this.store, target, threads, action, text.trim(), (): void => {
-        if (this.sameDocument(page)) this.markPending = unmarkedComments(this.store, target.hostId, target.head, this.comments);
+      const warning = await writeDocumentThreads(this.store, target, threads, action, text.trim(), (): void => {
+        if (this.sameDocument(page)) this.markPending = unmarkedComments(this.store, target.head, this.comments, this.lang);
       });
       if (!this.sameDocument(page)) return;
       if (this.replying === thread.id && this.replyText === text && (action === 'reply' || action === 'resolve')) {
         this.replying = '';
         this.replyText = '';
       }
-      if (sending) this.store.showToast(documentWords(this.lang).sent);
+      this.commentError = warning;
+      if (sending && !warning) this.store.showToast(documentWords(this.lang).sent);
       const rows = await this.store.readArtifactCommentsFull(target.hostId, target.head.id);
       if (!this.sameDocument(page)) return;
       this.comments = rows;
       this.commentsRevision++;
-      this.markPending = unmarkedComments(this.store, target.hostId, target.head, rows);
+      this.markPending = unmarkedComments(this.store, target.head, rows, this.lang);
     } catch (err) {
       if (this.sameDocument(page)) this.commentError = documentFailure(err as Error, this.lang, sending);
     } finally {

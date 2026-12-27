@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
@@ -13,6 +13,7 @@ import * as server from '../main/ets/yuyu/YuyuServerCopy.ts';
 
 const parts = {
   documentWords, ...kit, ...protocol, ...host, ...sends, ...server, util: { generateRandomUUID: randomUUID },
+  currentCryptoPrimitives: () => ({ sha256: async bytes => createHash('sha256').update(bytes).digest() }),
   ...load('theme/WorkflowStrings.ets', load('theme/RoutineStrings.ets')),
 };
 Object.assign(parts, load('yuyu/YuyuDocumentComments.ets', parts));
@@ -40,13 +41,19 @@ const thread = (id, body) => ({
   comments: [note(body)], resolvedAt: null, sentAt: null, sentTo: null,
 });
 
-async function fixture(review = false, markdown = '# Plan\n\nA short passage.') {
+async function fixture(review = false, markdown = '# Plan\n\nA short passage.', previous) {
   const f = {
     doc: { id: 'doc', title: 'Plan', version: 2, project: '/project', sessionId: 'original', updatedAt: 1, type: 'document' },
     threads: [thread('first', 'First note'), thread('second', 'Second note')], markdown,
-    lock: { lockCount: 0, isLocked: false }, pairing: 'pair-a', writes: [], calls: [],
+    lock: { lockCount: 0, isLocked: false }, pairing: 'pair-a', writes: [], calls: [], disk: new Map(), checks: [],
   };
-  const { store } = openApp(new Map(), {
+  if (previous) {
+    f.disk = previous.disk;
+    f.doc = previous.doc;
+    f.threads = previous.threads;
+    f.writes = previous.writes;
+  }
+  const { store } = openApp(f.disk, {
     ...protocol, securityLock: f.lock, LiveHost: { pairingKey: () => f.pairing },
   });
   f.store = store;
@@ -63,6 +70,10 @@ async function fixture(review = false, markdown = '# Plan\n\nA short passage.') 
     const reply = result => client.receive({ type: 'response', id: req.id, result: structuredClone(result) });
     if (method === 'artifacts.list') return reply([f.doc]);
     if (method === 'artifacts.comments') return reply(f.threads);
+    if (method === 'sessions.checkSend') {
+      f.checks.push(p);
+      return reply({ sent: f.arrived === p.requestId });
+    }
     if (method === 'artifacts.read') return reply({ version: f.doc.version, html: '', files: [{ path: 'document.md', type: 'text/markdown' }] });
     if (method === 'artifacts.watch' || method === 'artifacts.unwatch') return reply(null);
     await f.beforeWrite?.(req);
@@ -81,7 +92,7 @@ async function fixture(review = false, markdown = '# Plan\n\nA short passage.') 
       row.sentAt = null;
     } else if (method === 'artifacts.resolve') row.resolvedAt = p.resolved ? 500 : null;
     else if (method === 'sessions.queue') {
-      f.onQueue?.();
+      await f.onQueue?.();
       return reply({ itemId: 'q' });
     } else if (method === 'artifacts.markSent') {
       for (const t of f.threads.filter(t => p.threadIds.includes(t.id))) {
@@ -96,7 +107,7 @@ async function fixture(review = false, markdown = '# Plan\n\nA short passage.') 
     return reply(row);
   }, change => store.receiveUpdate('h1', change));
   store.clients.set('h1', client);
-  f.openPage = () => open(TaskDocumentScreen, { store, hostId: 'h1', taskId: 'task', artifactId: 'doc', version: 2,
+  f.openPage = () => open(TaskDocumentScreen, { store, hostId: 'h1', taskId: 'task', artifactId: 'doc', version: f.doc.version,
     palette: {}, docTitle: 'Plan', lang: 'en', reviewRoundId: review ? 'round' : '' });
   f.page = f.openPage();
   await tick();
@@ -216,6 +227,162 @@ test('document forwarding does not resend the message when only the sent mark fa
 
 const sendBoth = 'Send 2 open comments to the original session';
 const markBoth = 'Retry marking 2 as sent';
+
+const queues = f => f.writes.filter(w => w.method === 'sessions.queue').map(w => w.p);
+
+test('a reopened document can forward the other thread while an individual receipt is outstanding', async () => {
+  const f = await fixture();
+  const page = await comments(f);
+  const held = Promise.withResolvers();
+  f.onQueue = () => held.promise;
+  await press(page, 'Send to session');
+  assert.equal(queues(f).length, 1);
+  page.aboutToDisappear();
+  f.onQueue = undefined;
+  f.page = f.openPage();
+  await tick();
+  await comments(f);
+  await press(f.page, /^Send \d+ open comment/);
+  held.resolve();
+  await tick();
+  assert.equal(queues(f).length, 2);
+  assert.match(queues(f)[1].content[0].text, /Second note/);
+  assert.doesNotMatch(queues(f)[1].content[0].text, /First note/);
+});
+
+test('an unanswered batch checks the original request before an individual send', async () => {
+  const f = await fixture();
+  const page = await comments(f);
+  f.lost = 'sessions.queue';
+  await press(page, sendBoth);
+  const { requestId } = queues(f)[0];
+  f.lost = '';
+  f.arrived = requestId;
+  await press(page, 'Send to session');
+  assert.equal(queues(f).length, 1);
+  assert.deepEqual(f.checks, [{ scope: 'original', requestId }]);
+  assert.equal(f.writes[1].method, 'artifacts.markSent');
+  assert.deepEqual(f.writes[1].p.threadIds, ['first']);
+  await press(page, 'Retry marking sent');
+  assert.deepEqual(f.writes[2].p.threadIds, ['second']);
+});
+
+test('an unconfirmed batch survives restart and can only retry as the same request', async () => {
+  const f = await fixture();
+  const page = await comments(f);
+  f.lost = 'sessions.queue';
+  await press(page, sendBoth);
+  const { requestId } = queues(f)[0];
+  page.aboutToDisappear();
+  const next = await fixture(false, undefined, f);
+  await comments(next);
+  await press(next.page, 'Send to session');
+  assert.match(textOn(next.page), /check.*session/i);
+  assert.equal(queues(next).length, 1);
+  await press(next.page, sendBoth);
+  assert.deepEqual(queues(next).map(p => p.requestId), [requestId, requestId]);
+  assert.equal(next.checks.length, 2);
+  assert.equal(next.disk.size, 0);
+});
+
+test('the reservation is durable before queueing and contains no comment text', async () => {
+  const f = await fixture();
+  const page = await comments(f);
+  const write = f.store.draftStorage.write;
+  f.store.draftStorage.write = async () => { throw new Error('Disk full'); };
+  await press(page, sendBoth);
+  assert.deepEqual(f.writes, []);
+  assert.match(textOn(page), /send status/i);
+  f.store.draftStorage.write = write;
+  let saved;
+  f.beforeWrite = ({ method }) => {
+    if (method === 'sessions.queue') saved = JSON.stringify([...f.disk]);
+  };
+  await press(page, sendBoth);
+  assert.ok(saved.includes(queues(f)[0].requestId));
+  assert.doesNotMatch(saved, /First note|Second note|short passage|\/project/);
+  assert.equal(f.disk.size, 0);
+});
+
+test('a recovered receipt follows its original account, project and session only', async () => {
+  for (const change of [
+    f => f.store.signedInAccount = 'other', f => f.doc.project = '/other', f => f.doc.sessionId = 'unrelated',
+  ]) {
+    const f = await fixture();
+    const page = await comments(f);
+    f.reject = 'artifacts.markSent';
+    await press(page, sendBoth);
+    page.aboutToDisappear();
+    change(f);
+    f.page = f.openPage();
+    await tick();
+    await comments(f);
+    assert.ok(button(f.page, sendBoth));
+    assert.ok(!controls(f.page).some(c => c.label === markBoth));
+  }
+});
+
+test('a recovered mark keeps its original range when a new reply arrives in a later version', async () => {
+  const f = await fixture();
+  const page = await comments(f);
+  f.reject = 'artifacts.markSent';
+  await press(page, sendBoth);
+  page.aboutToDisappear();
+  f.doc.version++;
+  for (const t of f.threads) t.anchor.version++;
+  f.threads[0].comments.push(note('Later reply', 1));
+  const next = await fixture(false, undefined, f);
+  await comments(next);
+  await press(next.page, markBoth);
+  assert.equal(queues(next).length, 1);
+  assert.deepEqual(next.writes[2].p, next.writes[1].p);
+  assert.equal(next.threads[0].comments[1].sentAt, null);
+  assert.ok(button(next.page, 'Send 1 open comment to the original session'));
+});
+
+for (const change of ['a new version', 'an app restart']) {
+  test('only the original batch mark is retried after ' + change, async () => {
+    let f = await fixture();
+    const page = await comments(f);
+    f.reject = 'artifacts.markSent';
+    await press(page, sendBoth);
+    page.aboutToDisappear();
+    f.reject = '';
+    if (change === 'a new version') {
+      f.doc.version++;
+      for (const t of f.threads) t.anchor.version++;
+      f.page = f.openPage();
+      await tick();
+    } else {
+      f = await fixture(false, undefined, f);
+    }
+    await comments(f);
+    if (controls(f.page).some(c => c.label === sendBoth)) await press(f.page, sendBoth);
+    assert.equal(queues(f).length, 1);
+    await press(f.page, markBoth);
+    assert.deepEqual(f.writes[2].p, f.writes[1].p);
+  });
+}
+
+test('a legacy mark skips the changed thread and marks its unchanged neighbor', async () => {
+  const f = await fixture();
+  for (const t of f.threads) delete t.comments[0].n;
+  const page = await comments(f);
+  await press(page, 'Refresh comments');
+  f.onQueue = () => f.threads[0].comments.push({ ...note('New reply', 1), n: undefined });
+  await press(page, sendBoth);
+  assert.doesNotMatch(queues(f)[0].content[0].text, /New reply/);
+  assert.equal(f.threads[0].comments[1].sentAt, null);
+  assert.equal(f.threads[1].sentAt, 900);
+  assert.deepEqual(f.writes[1].p.threadIds, ['second']);
+  assert.match(textOn(page), /check.*session/i);
+  page.aboutToDisappear();
+  const next = await fixture(false, undefined, f);
+  await comments(next);
+  await press(next.page, 'Retry marking sent');
+  assert.equal(next.writes.length, 2);
+  assert.equal(next.threads[0].comments[1].sentAt, null);
+});
 
 test('send all queues one message for just the open unsent threads and marks their exact user comments', async () => {
   const f = await fixture();
@@ -486,9 +653,14 @@ test('document forwarding remembers a queue receipt across reopening, but only f
     f.page = f.openPage();
     await tick();
     await comments(f);
-    if (change === 'none') {
+    if (change !== 'pairing') {
       await press(f.page, 'Retry marking sent');
       assert.deepEqual(f.writes.map(w => w.method), ['sessions.queue', 'artifacts.markSent']);
+      assert.deepEqual(f.writes[1].p.sentComments[0].comments, [{ n: 0, createdAt: 100 }]);
+      if (change === 'reply') {
+        assert.equal(f.threads[0].comments[1].sentAt, null);
+        assert.equal(controls(f.page).filter(c => c.label === 'Send to session').length, 2);
+      }
     } else {
       assert.equal(controls(f.page).filter(c => c.label === 'Send to session').length, 2);
     }

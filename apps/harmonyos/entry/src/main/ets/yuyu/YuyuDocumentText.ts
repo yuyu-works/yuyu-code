@@ -14,6 +14,8 @@ export interface DocumentWords {
   sent: string;
   retryMark: string;
   markFailed: string;
+  checkReply: string;
+  storage: string;
   missing: string;
   version: string;
   session: string;
@@ -35,6 +37,8 @@ const EN: DocumentWords = {
     `Send ${count} open comments to the original session`,
   retryMarks: (count: number): string => `Retry marking ${count} as sent`,
   markFailed: 'Sent to the session. Could not mark as sent.',
+  checkReply: 'A comment changed after sending. Check the original session before marking it as sent.',
+  storage: 'Could not save or read the send status. Check the original session.',
   missing: 'The original passage is missing. Open the latest document to check it.',
   version: 'The document version has changed. Open the latest version to comment.',
   session: 'The original session is no longer available.',
@@ -52,6 +56,8 @@ const ZH: DocumentWords = {
   sendOpen: (count: number): string => `把 ${count} 条未解决的评论发给原会话`,
   retryMarks: (count: number): string => `重新将 ${count} 条评论标为已发送`,
   markFailed: '已发到会话，但没能将评论标为已发送。',
+  checkReply: '发送后评论有变化，暂未标记。请到原会话核对。',
+  storage: '无法保存或读取发送状态，请到原会话核对。',
   missing: '找不到这段原文了，请打开最新文档核对。',
   version: '文档版本已变，请打开最新版本再评论。',
   session: '找不到这份文档原来的会话了。',
