@@ -69,10 +69,14 @@ public final class ShareSession {
 
   public func receive(_ value: SharingStatus) {
     revision += 1
+    let wasUnmatched = unmatched
     status = value
     if let failure, !matches(failure.selection) {
       resetFailure()
       destinationChanged = failure.detail.what == .publish && page == nil
+    } else if wasUnmatched != unmatched {
+      // An earlier button cannot authorize another page, even with the same audience.
+      resetFailure()
     }
     if page != nil { destinationChanged = false }
   }
@@ -193,7 +197,7 @@ public final class ShareSession {
     }
     let plan = SharePage(
       page: page, status: status, head: input.head, cloudEnabled: input.cloudEnabled, visitors: nil,
-      doing: doing, failed: failed, target: destination, choice: choice)
+      doing: doing, failed: failed, target: destination, choice: choice, unmatched: unmatched)
     return Snapshot(selection: selection, connection: input.connection, serial: serial, failed: failed, plan: plan)
   }
 
@@ -242,6 +246,11 @@ public final class ShareSession {
         failure = (selection, .init(what: action, error: .init(reason: "unconfirmed", message: nil)))
         return
       }
+      // A refused republish can leave the same unmatched record on the computer.
+      if unmatched {
+        resetFailure()
+        return
+      }
     }
     guard !Task.isCancelled, permits(action, from: button, now: current()),
       action != .publish || !pending
@@ -275,7 +284,11 @@ public final class ShareSession {
     }
   }
 
-  public var pending: Bool {
-    page == nil && status?.unanswered?.contains(where: { $0.id == id }) == true
+  private var unanswered: SharingStatus.Unanswered? {
+    guard page == nil else { return nil }
+    return status?.unanswered?.first { $0.id == id }
   }
+
+  public var pending: Bool { unanswered.map { $0.unmatched != true } ?? false }
+  public var unmatched: Bool { unanswered?.unmatched == true }
 }

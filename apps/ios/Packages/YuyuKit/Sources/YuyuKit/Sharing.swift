@@ -162,6 +162,8 @@ public struct SharingStatus: Codable, Hashable, Sendable {
   /// Older computers omit this list, as do current ones when it is empty.
   public struct Unanswered: Codable, Hashable, Sendable {
     public var id: String
+    /// The computer checked the account but could not identify the page.
+    public var unmatched: Bool?
   }
 
   public var unanswered: [Unanswered]?

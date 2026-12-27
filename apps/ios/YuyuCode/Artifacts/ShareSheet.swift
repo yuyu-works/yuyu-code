@@ -31,7 +31,8 @@ struct ShareSheet: View {
       title: model.title, computer: host.displayName, page: page, status: status, head: model.head,
       publishedAt: page.map { host.clock.local($0.publishedAt) }, cloudEnabled: host.cloudEnabled,
       visitors: visitors, doing: session.doing, failed: snapshot.failed, target: snapshot.destination,
-      choice: session.choice, availability: state, destinationChanged: session.destinationChanged)
+      choice: session.choice, availability: state, destinationChanged: session.destinationChanged,
+      unmatched: session.unmatched)
   }
 
   var body: some View {

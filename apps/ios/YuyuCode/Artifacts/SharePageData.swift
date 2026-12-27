@@ -18,9 +18,14 @@ struct SharePageData {
   var choice: ShareAccess
   var availability: ShareSession.Availability = .ready
   var destinationChanged = false
+  var unmatched = false
 
   var checking: Bool { doing == .publish && failed?.what == .publish }
   var serviceUnavailable: Bool { cloudEnabled && status?.kettu.unreached == true && page == nil }
+
+  private var unmatchedMessage: String {
+    yuyuText("The last publish may have succeeded, but we couldn’t identify the page.")
+  }
 
   var readProblem: String? {
     switch availability {
@@ -28,7 +33,9 @@ struct SharePageData {
     case .unsupported: yuyuText("This computer doesn’t support page sharing.")
     case .forbidden: yuyuText("You don’t have permission to share this page.")
     case .failed: yuyuText("Couldn’t read sharing settings from this computer.")
-    case .unreached: yuyuText("Can’t reach the sharing service right now. Refresh to try again.")
+    case .unreached:
+      (unmatched ? unmatchedMessage + "\n" : "")
+        + yuyuText("Can’t reach the sharing service right now. Refresh to try again.")
     case .pending: yuyuText("The last publish is still unconfirmed. Refresh to check again.")
     }
   }
@@ -36,7 +43,7 @@ struct SharePageData {
   var plan: SharePage {
     SharePage(
       page: page, status: status, head: head, cloudEnabled: cloudEnabled, visitors: visitors,
-      doing: doing, failed: failed, target: target, choice: choice)
+      doing: doing, failed: failed, target: target, choice: choice, unmatched: unmatched)
   }
 
   var destination: SharingTarget? {
@@ -48,7 +55,7 @@ struct SharePageData {
     case .private: yuyuText("Only you can see it")
     case .code: yuyuText("Anyone with\nthe code")
     case .public: yuyuText("Anyone with the link")
-    case .new: yuyuText("Not published yet")
+    case .new: unmatched ? yuyuText("Publish again?") : yuyuText("Not published yet")
     case .publishing: checking ? yuyuText("Checking status") : yuyuText("Publishing")
     case .publishFailed: yuyuText("It didn’t publish")
     case .updateFailed: yuyuText("Version \(self.head ?? 0)\ndidn’t go up")
@@ -84,6 +91,13 @@ struct SharePageData {
 
   func notice(_ kind: SharePage.Notice) -> (title: String, detail: String?) {
     switch kind {
+    case .unmatched:
+      return (
+        unmatchedMessage,
+        destinationChanged
+          ? yuyuText("The publishing destination or account changed. Check your selection before publishing.")
+          : yuyuText("Check Settings › Sharing on your computer before publishing again.")
+      )
     case .newer: return (yuyuText("Version \(head ?? 0) is ready"), subtitle(.stillOld))
     case .codeLocked:
       return (yuyuText("Locked after too many wrong codes"), yuyuText("A new code lets people in again"))

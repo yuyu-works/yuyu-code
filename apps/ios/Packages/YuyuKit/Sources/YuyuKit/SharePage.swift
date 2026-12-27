@@ -27,7 +27,7 @@ public struct SharePage: Equatable, Decodable, Sendable {
   }
 
   public enum Notice: String, Decodable, Sendable {
-    case failed, closed, cloudOff, otherAccount, codeLocked, newer, nearlyFull, reason
+    case failed, closed, cloudOff, otherAccount, codeLocked, newer, nearlyFull, reason, unmatched
   }
 
   public enum Note: String, Decodable, Sendable {
@@ -83,11 +83,12 @@ public struct SharePage: Equatable, Decodable, Sendable {
 
   public init(
     page: PublishedArtifact?, status: SharingStatus?, head: Int?, cloudEnabled: Bool, visitors: Int?,
-    doing: Action?, failed: Failure?, target: SharingTarget?, choice: ShareAccess
+    doing: Action?, failed: Failure?, target: SharingTarget?, choice: ShareAccess, unmatched: Bool = false
   ) {
     guard let status else { return }
     let closed = status.kettu.offered == false
     guard let page else {
+      if unmatched, doing == nil, failed == nil { notice = .unmatched }
       let targets = Self.targets(status, cloudEnabled: cloudEnabled)
       guard let destination = Self.destination(target, status, cloudEnabled: cloudEnabled) else {
         scene = Scene.none
@@ -116,7 +117,7 @@ public struct SharePage: Equatable, Decodable, Sendable {
       } else {
         scene = .new
         self.head = .new
-        sub = [[.newHint]]
+        if !unmatched { sub = [[.newHint]] }
         buttons = [.publish]
       }
       return

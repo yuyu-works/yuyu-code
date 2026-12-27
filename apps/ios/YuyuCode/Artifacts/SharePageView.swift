@@ -529,6 +529,8 @@ struct SharePageView<Thumbnail: View>: View {
           Text("Publish")
         }
       }
+      // A press that began before the warning appeared must not finish as a new publish.
+      .id(data.unmatched)
       .buttonStyle(.ink(.large, fill: true))
       .disabled(data.doing != nil || data.head == nil)
     case .openSharingSettings:

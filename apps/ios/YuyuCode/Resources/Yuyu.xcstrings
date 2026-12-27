@@ -18496,6 +18496,57 @@
         }
       }
     },
+    "Publish again?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Publish again?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要再次发布吗？"
+          }
+        }
+      }
+    },
+    "The last publish may have succeeded, but we couldn’t identify the page.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The last publish may have succeeded, but we couldn’t identify the page."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次发布可能已成功，无法确认对应页面。"
+          }
+        }
+      }
+    },
+    "Check Settings › Sharing on your computer before publishing again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check Settings › Sharing on your computer before publishing again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在电脑的「设置 › 分享」中核对，再决定是否重新发布。"
+          }
+        }
+      }
+    },
     "The last publish is still unconfirmed. Try again to check its status.": {
       "extractionState": "manual",
       "localizations": {

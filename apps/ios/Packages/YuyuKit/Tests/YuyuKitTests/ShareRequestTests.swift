@@ -32,7 +32,7 @@ private final class ShareComputer: HostChannel {
 
   private func status(
     _ email: String? = "a@example.com", cloud: String = "one", page: Int? = nil,
-    access: ShareAccess = .private, pending: String? = nil, unreached: Bool = false
+    access: ShareAccess = .private, pending: String? = nil, unmatched: Bool? = nil, unreached: Bool = false
   ) -> JSONValue {
     let pages: [JSONValue] =
       page.map {
@@ -51,7 +51,13 @@ private final class ShareComputer: HostChannel {
       "kettu": .object(kettu), "cloudflare": ["accountId": .string(cloud), "subdomain": "example"],
       "published": .array(pages),
     ]
-    if let pending { result["unanswered"] = [["id": .string(pending), "access": "private", "otherAccount": false]] }
+    if let pending {
+      var entry: JSONObject = [
+        "id": .string(pending), "access": "private", "otherAccount": .bool(email != "a@example.com"),
+      ]
+      if let unmatched { entry["unmatched"] = .bool(unmatched) }
+      result["unanswered"] = [.object(entry)]
+    }
     return .object(result)
   }
 
@@ -181,8 +187,139 @@ private final class ShareComputer: HostChannel {
     #expect(session.snapshot(input).plan.link)
   }
 
+  @Test(arguments: [false, true])
+  func unmatchedRefreshEndsTheOldRetry(afterPending: Bool) async {
+    let session = await session()
+    await session.perform(.publish, from: session.snapshot(input)) { input }
+    if afterPending {
+      computer.reply = status(pending: "a", unmatched: false)
+      await session.perform(.publish, from: session.snapshot(input)) { input }
+      #expect(session.pending)
+      #expect(session.snapshot(input).failed?.error.reason == "unconfirmed")
+    }
+    let retry = session.snapshot(input)
+    computer.reply = status(pending: "a", unmatched: true)
+    await session.perform(.publish, from: retry) { input }
+    await session.perform(.publish, from: retry) { input }
+    let checks = Array(repeating: "sharing.refresh", count: afterPending ? 2 : 1)
+    #expect(computer.requests.map(\.method) == ["sharing.publish"] + checks)
+    #expect(session.availability(input) == .ready)
+    #expect(!session.pending)
+    let fresh = session.snapshot(input)
+    #expect(fresh.failed == nil)
+    #expect(fresh.plan.notice == .unmatched)
+    #expect(fresh.plan.buttons == [.publish])
+
+    session.select(.code)
+    computer.write = ["status": status(page: 11, access: .code)]
+    await session.perform(.publish, from: session.snapshot(input)) { input }
+    #expect(computer.requests.map(\.method) == ["sharing.publish"] + checks + ["sharing.publish"])
+    #expect(computer.requests.last?.params == ["id": "a", "version": 11, "target": "kettu", "access": "code"])
+    #expect(session.snapshot(input).plan.link)
+    #expect(session.snapshot(input).plan.notice == nil)
+  }
+
+  @Test func unmatchedEventRequiresANewButtonEvenWithTheSameSelection() async throws {
+    let session = await session(status(pending: "other", unmatched: true))
+    let old = session.snapshot(input)
+    #expect(old.plan.notice == nil)
+    #expect(session.availability(input) == .ready)
+    let unmatched = status(pending: "a", unmatched: true)
+    session.receive(try unmatched.decode())
+    await session.perform(.publish, from: old) { input }
+    #expect(computer.requests.isEmpty)
+    #expect(session.snapshot(input).plan.notice == .unmatched)
+
+    session.close()
+    computer.reply = status(pending: "a")
+    await session.open()
+    #expect(session.availability(input) == .pending)
+    computer.reply = unmatched
+    await session.open()
+    #expect(session.availability(input) == .ready)
+    #expect(session.snapshot(input).plan.notice == .unmatched)
+    session.close()
+    await session.open()
+    let reopened = session.snapshot(input)
+    #expect(reopened.plan.notice == .unmatched)
+    session.receive(try status(page: 11, pending: "a", unmatched: true).decode())
+    await session.perform(.publish, from: reopened) { input }
+    #expect(session.snapshot(input).plan.link)
+    #expect(session.snapshot(input).plan.notice == nil)
+    let reads = ["host.info", "sharing.refresh"]
+    #expect(computer.requests.map(\.method) == reads + reads + reads)
+  }
+
+  @Test func pendingRetryExpiresWhenTheComputerReportsAnUnmatchedPage() async throws {
+    let session = await session()
+    await session.perform(.publish, from: session.snapshot(input)) { input }
+    session.receive(try status(pending: "a").decode())
+    let retry = session.snapshot(input)
+    #expect(retry.failed?.error.reason == "unconfirmed")
+    session.receive(try status(pending: "a", unmatched: true).decode())
+    await session.perform(.publish, from: retry) { input }
+    #expect(computer.requests.map(\.method) == ["sharing.publish"])
+    #expect(session.snapshot(input).failed == nil)
+    #expect(session.snapshot(input).plan.notice == .unmatched)
+  }
+
+  @Test func latePublishFailureCannotRestoreRetryAfterAnUnmatchedEvent() async throws {
+    let session = await session()
+    let changed: SharingStatus = try status(pending: "a", unmatched: true).decode()
+    computer.duringRequest = { method in
+      if method == "sharing.publish" { session.receive(changed) }
+    }
+    await session.perform(.publish, from: session.snapshot(input)) { input }
+    computer.duringRequest = nil
+    #expect(computer.requests.map(\.method) == ["sharing.publish"])
+    #expect(session.snapshot(input).failed == nil)
+    #expect(session.snapshot(input).plan.notice == .unmatched)
+  }
+
+  @Test func unmatchedEventDuringRetryCannotSwitchToPublicCloudflare() async throws {
+    let session = await session()
+    await session.perform(.publish, from: session.snapshot(input)) { input }
+    let retry = session.snapshot(input)
+    let changed: SharingStatus = try status(nil, pending: "a", unmatched: true).decode()
+    computer.duringRequest = { method in
+      if method == "sharing.refresh" { session.receive(changed) }
+    }
+    await session.perform(.publish, from: retry) { input }
+    computer.duringRequest = nil
+    await session.perform(.publish, from: retry) { input }
+    #expect(computer.requests.map(\.method) == ["sharing.publish", "sharing.refresh"])
+    #expect(computer.requests.first?.params["access"] == "private")
+    let fresh = session.snapshot(input)
+    #expect(fresh.failed == nil)
+    #expect(fresh.plan.notice == .unmatched)
+    #expect(fresh.plan.note == .cloudflarePublic)
+    await session.perform(.publish, from: fresh) { input }
+    #expect(computer.requests.map(\.method) == ["sharing.publish", "sharing.refresh", "sharing.publish"])
+    #expect(computer.requests.last?.params == ["id": "a", "version": 11, "target": "cloudflare", "access": "public"])
+  }
+
+  @Test func failedRepublishCanBeCheckedWhenTheSameUnmatchedRecordRemains() async {
+    let session = await session(status(pending: "a", unmatched: true))
+    await session.perform(.publish, from: session.snapshot(input)) { input }
+    let retry = session.snapshot(input)
+    #expect(retry.failed?.what == .publish)
+    await session.perform(.publish, from: retry) { input }
+    #expect(computer.requests.map(\.method) == ["sharing.publish", "sharing.refresh"])
+    let fresh = session.snapshot(input)
+    #expect(fresh.failed == nil)
+    #expect(fresh.plan.notice == .unmatched)
+    #expect(fresh.plan.buttons == [.publish])
+    computer.write = ["status": status(page: 11)]
+    await session.perform(.publish, from: fresh) { input }
+    #expect(computer.requests.map(\.method) == ["sharing.publish", "sharing.refresh", "sharing.publish"])
+    #expect(session.snapshot(input).plan.link)
+  }
+
   @Test func changedEventWinsOverAnOlderRefresh() async throws {
-    for event in [status(nil), status("other@example.com"), status(page: 11)] {
+    for event in [
+      status(nil), status("other@example.com"), status(page: 11), status(pending: "a", unmatched: true),
+      status("other@example.com", pending: "a", unmatched: true),
+    ] {
       let session = await session()
       await session.perform(.publish, from: session.snapshot(input)) { input }
       let changed: SharingStatus = try event.decode()
