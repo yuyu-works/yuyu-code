@@ -75,6 +75,183 @@ describe('Notifier reminders', () => {
   })
 })
 
+describe('Notifier plan limit recipients', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function phone(id: string, account: string | null) {
+    const device = makeDevice({}, id)
+    device.push.choices.planLimits = true
+    device.push.target!.activity!.update = UPDATE_TOKEN
+    return { ...device, account, registration: Symbol() }
+  }
+
+  function setup(...devices: ReturnType<typeof phone>[]) {
+    vi.useFakeTimers()
+    const host = { account: 'one' as string | null }
+    const jobs: PushJob[] = []
+    const options = {
+      account: () => host.account,
+      devices: () => devices,
+      showing: () => false,
+      send: (job: PushJob) => jobs.push(job),
+      mergeMs: 10,
+    }
+    const notifier = new Notifier(options)
+    function pause(pausedAt: number) {
+      notifier.setActivity({
+        ...EMPTY_ACTIVITY,
+        limit: {
+          agentId: 'codex',
+          label: 'Window',
+          planLabel: 'Vendor',
+          pausedSessions: 1,
+          pausedAt,
+        },
+      })
+    }
+    function report() {
+      notifier.attention({
+        kind: 'plan-limit',
+        agentId: 'codex',
+        limitKey: 'codex:vendor:window',
+        limitLevel: 'reached',
+        title: 'Limit reached',
+        body: '',
+        inFront: false,
+        devices: [],
+      })
+      pause(Date.now())
+    }
+    function flush() {
+      vi.advanceTimersByTime(20)
+      return jobs.splice(0).filter((job) => {
+        if (job.type !== 'activity' || job.action !== 'end') return true
+        expect(job.payload).toBeUndefined()
+        return false
+      })
+    }
+    return { host, notifier, report, pause, flush }
+  }
+
+  it('keeps quota alerts and Live Activity updates on the signed-in account', () => {
+    const old = phone('old', 'one')
+    const current = phone('current', 'two')
+    const { host, notifier, report, flush } = setup(old, current, phone('unknown', null))
+    host.account = 'two'
+    report()
+    const jobs = flush()
+    expect(jobs).toMatchObject([
+      { deviceId: 'current', type: 'alert', event: { kind: 'plan-limit' } },
+      { deviceId: 'current', type: 'activity', action: 'update', payload: { kind: 'limit' } },
+    ])
+    expect(jobs.every((job) => notifier.isJobValid(job))).toBe(true)
+    current.account = null
+    expect(jobs.some((job) => notifier.isJobValid(job))).toBe(false)
+    current.account = 'two'
+    host.account = null
+    expect(jobs.some((job) => notifier.isJobValid(job))).toBe(false)
+    host.account = 'one'
+    current.account = 'one'
+    notifier.deviceChanged()
+    expect(flush()).toEqual([])
+    expect(jobs.some((job) => notifier.isJobValid(job))).toBe(false)
+    notifier.stop()
+  })
+
+  it('does not reassign pending limits when the host and phone switch accounts together', () => {
+    const device = phone('phone', 'one')
+    const { host, notifier, report, flush } = setup(device)
+    report()
+    host.account = 'two'
+    device.account = 'two'
+    notifier.deviceChanged()
+    expect(flush()).toEqual([])
+    report()
+    expect(flush()).toHaveLength(2)
+    notifier.stop()
+  })
+
+  it('never replays unowned limits after sign-in and keeps other alerts working', () => {
+    const device = phone('phone', null)
+    const { host, notifier, report, flush } = setup(device)
+    host.account = null
+    report()
+    notifier.attention({
+      kind: 'error',
+      sessionId: 'session',
+      title: 'Error',
+      body: '',
+      inFront: false,
+      devices: [],
+    })
+    expect(flush()).toMatchObject([{ type: 'alert', event: { kind: 'error' } }])
+    host.account = 'one'
+    device.account = 'one'
+    notifier.deviceChanged()
+    expect(flush()).toEqual([])
+    notifier.stop()
+  })
+
+  it('keeps the original owner when another snapshot repeats a pause after a switch', () => {
+    const device = phone('phone', 'one')
+    const { host, notifier, pause, flush } = setup(device)
+    const at = Date.now()
+    pause(at)
+    const [update] = flush()
+    expect(update).toMatchObject({ type: 'activity', payload: { kind: 'limit' } })
+    host.account = 'two'
+    device.account = 'two'
+    pause(at)
+    expect(flush()).toEqual([])
+    pause(Date.now())
+    expect(flush()).toMatchObject([{ type: 'activity', payload: { kind: 'limit' } }])
+    expect(notifier.isJobValid(update!)).toBe(false)
+    notifier.stop()
+  })
+
+  it('drops old quota jobs on re-registration and honors the current switches', () => {
+    const device = phone('phone', 'one')
+    const { notifier, report, flush } = setup(device)
+    report()
+    const jobs = flush()
+    expect(jobs).toHaveLength(2)
+    device.push.choices.planLimits = false
+    expect(jobs.some((job) => notifier.isJobValid(job))).toBe(false)
+    device.push.choices.planLimits = true
+    device.registration = Symbol()
+    notifier.deviceChanged()
+    expect(jobs.some((job) => notifier.isJobValid(job))).toBe(false)
+    expect(flush()).toMatchObject([{ type: 'activity', payload: { kind: 'limit' } }])
+    report()
+    device.push.choices.planLimits = false
+    expect(flush()).toEqual([])
+    device.push.choices.planLimits = true
+    device.push.choices.liveActivityProgress = false
+    report()
+    expect(flush()).toMatchObject([{ type: 'alert', event: { kind: 'plan-limit' } }])
+    notifier.stop()
+  })
+
+  it('resyncs a reconnected activity without redirecting a queued alert or a stale update', () => {
+    const device = phone('phone', 'one')
+    const { notifier, report, flush } = setup(device)
+    report()
+    device.registration = Symbol()
+    notifier.deviceChanged()
+    const jobs = flush()
+    expect(jobs).toMatchObject([{ type: 'activity', payload: { kind: 'limit' } }])
+    device.push.target!.activity!.update = 'd4'.repeat(32)
+    notifier.deviceChanged()
+    expect(notifier.isJobValid(jobs[0]!)).toBe(false)
+    const next = flush()
+    expect(next).toMatchObject([{ type: 'activity', payload: { kind: 'limit' } }])
+    expect(notifier.isJobValid(next[0]!)).toBe(true)
+    notifier.stop()
+  })
+})
+
 describe('Notifier Live Activity push guards and expiry cleanup', () => {
   afterEach(() => {
     vi.useRealTimers()
@@ -367,12 +544,14 @@ describe('Notifier Live Activity push guards and expiry cleanup', () => {
       },
     })
     const jobs: PushJob[] = []
-    const notifier = new Notifier({
-      devices: () => [device],
+    const options = {
+      account: () => 'one',
+      devices: () => [{ ...device, account: 'one' }],
       showing: () => false,
-      send: (job) => jobs.push(job),
+      send: (job: PushJob) => jobs.push(job),
       mergeMs: 10,
-    })
+    }
+    const notifier = new Notifier(options)
 
     const now = Date.now()
     // Error expires in 10 seconds, exposing the reached limit which resets in 30 seconds.

@@ -288,6 +288,7 @@ interface Told {
 
 interface Activity {
   running: boolean
+  limitRecipient?: LimitRecipient
   /** Last fingerprint sent to the gateway, used to decide whether an update is needed once a token arrives. */
   fingerprint: string
   /** High-priority semantic key of the last sent Live Activity payload. */
@@ -303,6 +304,37 @@ interface Activity {
   /** Activity cleared before an update token arrived; send `end` immediately once the token arrives. */
   pendingEnd?: boolean
   pendingEndAt?: number
+}
+
+// The plan label and limit key describe a provider account. Only the host login
+// and the account from the device's last hello establish the recipient.
+function limitOwner(options: NotifierOptions & { account?(): string | null }): string | null {
+  const account = options.account?.()
+  return account?.trim() ? account : null
+}
+
+type PendingAttention = Attention & { recipient?: LimitRecipient }
+
+interface LimitRecipient {
+  account: string
+  registration?: symbol
+  token?: string
+  environment?: string
+  web?: DevicePush['web']
+  update?: string
+}
+
+function sameRecipient(a?: LimitRecipient, b?: LimitRecipient): boolean {
+  return (
+    !!a &&
+    !!b &&
+    a.account === b.account &&
+    a.registration === b.registration &&
+    a.token === b.token &&
+    a.environment === b.environment &&
+    a.web === b.web &&
+    a.update === b.update
+  )
 }
 
 /** Whether a push reaches the device: through APNs or Web Push. */
@@ -410,6 +442,9 @@ export class Notifier {
     { attention: Attention; occurredAt: number; timer: NodeJS.Timeout }
   >()
   private readonly activities = new Map<string, Activity>()
+  private limitActivityOwner: string | null = null
+  // Keep account and registration data off the wire, including on retries.
+  private readonly limitJobs = new WeakMap<PushJob, LimitRecipient>()
   private readonly activityTimers = new Map<string, NodeJS.Timeout>()
   /** Deferred trailing-edge timers for throttled minor `running` updates. */
   private readonly activityThrottleTimers = new Map<string, NodeJS.Timeout>()
@@ -584,6 +619,13 @@ export class Notifier {
       if (event.kind === 'error') {
         return this.open.has(job.subject)
       }
+      if (event.kind === 'plan-limit') {
+        return (
+          choices.planLimits === true &&
+          !this.options.notifiesItself?.(device.id) &&
+          sameRecipient(this.limitJobs.get(job), this.limitRecipient(device, 'alert'))
+        )
+      }
       return true
     }
     // `onlyAway` blocks remote push-to-start while the user is at the desktop, but lets an
@@ -602,14 +644,24 @@ export class Notifier {
       if (job.payload.kind !== 'error' && !allowRich) return false
     }
     const focusedSessions = this.options.focusedSessions?.(job.deviceId) ?? []
+    const recipient = this.limitRecipient(device, 'activity')
     const current = this.pickActivityPayload(
       choices,
+      recipient,
       allowRich,
       supportsV2,
       focusedSessions,
       supportsBackgroundActivity(device.push),
     )
     if (!current) return false
+    if (job.payload?.kind === 'limit') {
+      return (
+        job.action === 'update' &&
+        current.kind === 'limit' &&
+        sameRecipient(this.limitJobs.get(job), recipient) &&
+        JSON.stringify(current) === JSON.stringify(job.payload)
+      )
+    }
     if (job.action === 'start') {
       if (!canStartActivity(current)) return false
       if (job.payload && !canStartActivity(job.payload)) return false
@@ -676,6 +728,17 @@ export class Notifier {
 
   /** Syncs device Live Activities when the host's running, error, ended, or limit snapshot changes. */
   setActivity(activity: HostActivitySnapshot): void {
+    // Unrelated session changes repeat the latest pause in the next snapshot.
+    const previous = this.hostActivity?.limit
+    const { limit } = activity
+    if (
+      !limit ||
+      !previous ||
+      limit.agentId !== previous.agentId ||
+      limit.pausedAt !== previous.pausedAt
+    ) {
+      this.limitActivityOwner = limit ? limitOwner(this.options) : null
+    }
     this.hostActivity = activity
     this.scheduleActivityExpiry()
     this.activitiesChanged()
@@ -756,16 +819,40 @@ export class Notifier {
     }
   }
 
+  private limitRecipient(
+    device: NotifierDevice & { account?: string | null; registration?: symbol },
+    kind: 'alert' | 'activity',
+  ): LimitRecipient | undefined {
+    if (kind === 'activity' && !this.limitActivityOwner) return
+    const account = limitOwner(this.options)
+    if (!account || device.account !== account) return
+    if (kind === 'activity' && account !== this.limitActivityOwner) return
+    const { target, web } = device.push
+    return {
+      account,
+      registration: device.registration,
+      token: target?.apns.token,
+      environment: target?.apns.environment,
+      web: kind === 'alert' ? web : undefined,
+      update: kind === 'activity' ? target?.activity?.update : undefined,
+    }
+  }
+
   /** Queues the attention for a device that wants it now. */
   private consider(
     device: NotifierDevice,
     subject: string,
-    attention: Attention,
+    attention: PendingAttention,
     occurredAt: number,
   ): void {
     const { choices } = device.push
     if (!reachable(device.push) || !wants(choices, attention) || this.held(choices)) return
     if (this.options.notifiesItself?.(device.id)) return
+    if (attention.kind === 'plan-limit') {
+      const recipient = this.limitRecipient(device, 'alert')
+      if (!recipient) return
+      attention = { ...attention, recipient }
+    }
     const { sessionId } = attention
     if (sessionId !== undefined) {
       if (choices.muted.includes(sessionId)) return
@@ -788,7 +875,7 @@ export class Notifier {
   private deliver(
     deviceId: string,
     subject: string,
-    attention: Attention,
+    attention: PendingAttention,
     occurredAt: number,
   ): void {
     const device = this.options.devices().find((entry) => entry.id === deviceId)
@@ -798,13 +885,20 @@ export class Notifier {
       return
     }
     if (!this.applies(subject, attention)) return
+    if (
+      attention.kind === 'plan-limit' &&
+      (!wants(device.push.choices, attention) ||
+        !sameRecipient(attention.recipient, this.limitRecipient(device, 'alert')))
+    ) {
+      return
+    }
     let told = this.told.get(deviceId)
     if (!told) {
       told = new Map()
       this.told.set(deviceId, told)
     }
     told.set(subject, { kind: attention.kind, requestId: attention.requestId })
-    this.options.send({
+    const job: PushJob = {
       deviceId,
       subject,
       type: 'alert',
@@ -814,7 +908,9 @@ export class Notifier {
       titleTemplate: attention.titleTemplate,
       bodyTemplate: attention.bodyTemplate,
       occurredAt,
-    })
+    }
+    if (attention.recipient) this.limitJobs.set(job, attention.recipient)
+    this.options.send(job)
   }
 
   /** Whether the attention still needs the user: its request waits, or its turn was not seen. */
@@ -923,6 +1019,7 @@ export class Notifier {
 
   private pickActivityPayload(
     choices: NotificationChoices,
+    recipient: LimitRecipient | undefined,
     allowRich: boolean,
     supportsV2 = allowRich,
     focusedSessions: readonly string[] = [],
@@ -1054,6 +1151,7 @@ export class Notifier {
 
     // P5: plan limit only when at least one session was paused within the 30-minute window
     if (
+      recipient &&
       snap.limit &&
       (snap.limit.pausedSessions ?? 0) > 0 &&
       choices.planLimits !== false &&
@@ -1112,10 +1210,12 @@ export class Notifier {
     // forcibly end an already-active Live Activity with an update token started from the phone.
     const canKeepWhenHeld = Boolean(tokens?.update)
     const focusedSessions = this.options.focusedSessions?.(deviceId) ?? []
+    const recipient = device && this.limitRecipient(device, 'activity')
     const rawPayload =
       enabled && choices && (!held || canKeepWhenHeld)
         ? this.pickActivityPayload(
             choices,
+            recipient,
             allowRich,
             supportsV2,
             focusedSessions,
@@ -1205,6 +1305,7 @@ export class Notifier {
         state?.running &&
         !state.pendingEnd &&
         fingerprint === state.fingerprint &&
+        (payload.kind !== 'limit' || sameRecipient(state.limitRecipient, recipient)) &&
         (state.awaitingToken || state.token === tokens.update) &&
         (refreshIn === null || refreshIn > 0)
       ) {
@@ -1238,9 +1339,13 @@ export class Notifier {
           return
         }
       }
-      this.options.send(buildJob('update', payload))
+      const job = buildJob('update', payload)
+      const limitRecipient = payload.kind === 'limit' ? recipient : undefined
+      if (limitRecipient) this.limitJobs.set(job, limitRecipient)
+      this.options.send(job)
       this.activities.set(deviceId, {
         running: true,
+        limitRecipient,
         fingerprint,
         urgentKey,
         lastSentAt: now,
