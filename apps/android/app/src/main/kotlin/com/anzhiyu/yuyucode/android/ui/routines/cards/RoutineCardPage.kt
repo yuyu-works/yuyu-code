@@ -253,6 +253,12 @@ internal class RoutinePageState(
         }
     }
 
+    fun stop(targetId: String) {
+        scope.launch {
+            if (!deleted) results.stop(targetId, routine?.activeRun)
+        }
+    }
+
     fun runNow() {
         if (starting || !host.isOnline || busy || deleted || routine?.activeRun?.status?.isActive == true) return
         starting = true
@@ -377,7 +383,7 @@ private fun RoutinePageContent(
         runs.none { it.status.isActive }
     Box(Modifier.fillMaxSize().background(colors.desk), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
-            PageBar(page, scrolled, editable, back, navigate)
+            PageBar(page, scrolled, editable, online, back, navigate)
             PullToRefresh(topPadding = 0.dp, onRefresh = {
                 page.reload()
                 results.readArtifacts()
@@ -433,9 +439,8 @@ private fun RoutinePageContent(
                     } else {
                         routineResults(results, routine, history, clock, online,
                             onMore = { scope.launch { results.read(routine, earlier = true) } },
-                            onStop = { scope.launch { results.stop(it) } }, navigate = navigate) { run, open ->
-                            AttentionResult(results, routine, run, history, clock, online, open,
-                                stop = { scope.launch { results.stop(run) } }, navigate = navigate)
+                            onStop = page::stop, navigate = navigate) { run, open ->
+                            AttentionResult(results, routine, run, history, clock, online, open, navigate)
                         }
                     }
                 }
@@ -461,10 +466,14 @@ private fun RoutinePageContent(
 }
 
 @Composable
-private fun PageBar(page: RoutinePageState, scrolled: Boolean, editable: Boolean, back: () -> Unit, navigate: (AppRoute) -> Unit) {
+private fun PageBar(
+    page: RoutinePageState, scrolled: Boolean, editable: Boolean, online: Boolean,
+    back: () -> Unit, navigate: (AppRoute) -> Unit,
+) {
     val colors = Palette.colors
     val routine = page.routine
-    var menu by remember { mutableStateOf(false) }
+    // Keep the run targeted when the menu opened, even if another starts before the tap.
+    var menu by remember { mutableStateOf<RoutineRunActions?>(null) }
     val scope = rememberCoroutineScope()
     Row(Modifier.fillMaxWidth().topSafeInsetPadding().padding(horizontal = 12.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -473,15 +482,19 @@ private fun PageBar(page: RoutinePageState, scrolled: Boolean, editable: Boolean
             textAlign = TextAlign.Center, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (page.busy) DotMatrix(size = 14.dp, color = colors.control)
         Box {
-            YuyuGlassIconButton(YuyuIcon.More, t("More"), { menu = true }, enabled = routine != null, visualSize = 44.dp)
-            if (routine != null) DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = routineShape(24.dp)) {
+            YuyuGlassIconButton(YuyuIcon.More, t("More"), {
+                menu = RoutineRunActions(page.routine?.activeRun)
+            }, enabled = routine != null, visualSize = 44.dp)
+            if (routine != null) DropdownMenu(
+                expanded = menu != null, onDismissRequest = { menu = null }, shape = routineShape(24.dp),
+            ) {
                 @Composable
                 fun Entry(icon: YuyuIcon, label: String, enabled: Boolean = editable, action: () -> Unit) {
-                    val tint = if (icon == YuyuIcon.Trash) colors.danger else colors.ink
+                    val tint = if (icon == YuyuIcon.Trash || icon == YuyuIcon.Stop) colors.danger else colors.ink
                     DropdownMenuItem(
                         text = { Text(label, color = tint) }, enabled = enabled,
                         leadingIcon = { YuyuIconView(icon, tint = tint) }, onClick = {
-                            menu = false
+                            menu = null
                             action()
                         },
                     )
@@ -489,8 +502,17 @@ private fun PageBar(page: RoutinePageState, scrolled: Boolean, editable: Boolean
                 Entry(YuyuIcon.Edit, t("Rename…")) { page.edit(Editor.NAME) }
                 Entry(YuyuIcon.Copy, t("Duplicate")) { duplicate(page.host.id, routine, navigate) }
                 Entry(YuyuIcon.Trash, t("Delete…")) { page.edit(Editor.DELETE) }
-                Entry(YuyuIcon.Refresh, t("Reload"), page.host.isOnline) {
+                Entry(YuyuIcon.Refresh, t("Reload"), online) {
                     scope.launch { page.reload() }
+                }
+                val targetId = menu?.menuStopId
+                val actions = RoutineRunActions(routine.activeRun)
+                if (targetId != null && targetId == actions.menuStopId) {
+                    val stopping = page.results.stopping
+                    Entry(
+                        YuyuIcon.Stop, t(if (stopping == targetId) "Stopping…" else "Stop"),
+                        enabled = actions.canStop(targetId, online, stopping),
+                    ) { page.stop(targetId) }
                 }
             }
         }

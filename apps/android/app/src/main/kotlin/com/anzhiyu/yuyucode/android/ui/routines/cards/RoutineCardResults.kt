@@ -33,8 +33,6 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
-import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import com.anzhiyu.yuyucode.android.app.RoutineRunRef
 import com.anzhiyu.yuyucode.android.app.YuyuStrings.formatAppleTemplate
 import com.anzhiyu.yuyucode.android.app.YuyuStrings.t
@@ -115,6 +113,20 @@ internal class RoutineRunPages(private val load: suspend (Double?) -> RunPage) {
     }
 
     fun reset() = pending.clear()
+}
+
+internal class RoutineRunActions(run: RoutineRun?) {
+    enum class Card { REPLY_ONLY, RUN_CONTROLS }
+
+    val menuStopId = run?.takeIf { it.status.isActive }?.id
+    val card = when {
+        run?.status == RunStatus.Waiting -> Card.REPLY_ONLY
+        menuStopId != null -> Card.RUN_CONTROLS
+        else -> null
+    }
+
+    fun canStop(targetId: String, online: Boolean, stopping: String?): Boolean =
+        online && stopping == null && targetId == menuStopId
 }
 
 internal class RoutineResults(val app: AppModel, val host: HostModel, private val id: String) {
@@ -223,11 +235,11 @@ internal class RoutineResults(val app: AppModel, val host: HostModel, private va
         }
     }
 
-    suspend fun stop(run: RoutineRun) {
-        if (!host.isOnline || stopping != null || !run.status.isActive) return
-        stopping = run.id
+    suspend fun stop(targetId: String, active: RoutineRun?) {
+        if (active?.routineId != id || !RoutineRunActions(active).canStop(targetId, host.isOnline, stopping)) return
+        stopping = targetId
         try {
-            host.client.cancelRun(run.id)
+            host.client.cancelRun(targetId)
             app.showToast(t("Stop requested"))
         } catch (e: CancellationException) {
             throw e
@@ -306,7 +318,7 @@ internal fun LazyListScope.routineResults(
     clock: RoutineClock,
     online: Boolean,
     onMore: () -> Unit,
-    onStop: (RoutineRun) -> Unit,
+    onStop: (String) -> Unit,
     navigate: (AppRoute) -> Unit,
     attention: @Composable (RoutineRun, (() -> Unit)?) -> Unit,
 ) {
@@ -319,7 +331,8 @@ internal fun LazyListScope.routineResults(
                 { navigate(AppRoute.RoutineRun(RoutineRunRef(host.id, routine.id, it, routine.name, run.time, routine.scope.level))) }
             }
             val gap = if (index == 0) 0.dp else 8.dp
-            val special = run.status == RunStatus.Waiting || run.id == history.latestFailure
+            val actions = RoutineRunActions(run)
+            val special = actions.card == RoutineRunActions.Card.REPLY_ONLY || run.id == history.latestFailure
             val expanded = results.expanded(run, history)
             val long = expanded && !special && !run.status.isActive && (run.output?.length ?: 0) > CHUNK
             item("run:${run.id}") {
@@ -362,7 +375,7 @@ internal fun LazyListScope.routineResults(
                             else -> elapsed?.let { formatDurationMs(it.toDouble(), clock.zh) }
                         }
                         ResultHeading(run, time, results.blue(run), duration)
-                        if (run.status.isActive) {
+                        if (actions.card == RoutineRunActions.Card.RUN_CONTROLS) {
                             val session by host.state.collectSliceAsState(sid) { state -> sid?.let { state.session(it) } }
                             ResultText(when (run.status) {
                                 RunStatus.Queued -> t("Queued")
@@ -371,9 +384,9 @@ internal fun LazyListScope.routineResults(
                             })
                             val stop = t(if (results.stopping == run.id) "Stopping…" else "Stop")
                             RoutineCardActions(
-                                if (open == null) stop else t("Open this run"), open ?: { onStop(run) },
-                                if (open != null) stop else null, { onStop(run) },
-                                enabled = online && results.stopping == null, buttonHeight = 44.dp,
+                                if (open == null) stop else t("Open this run"), open ?: { onStop(run.id) },
+                                if (open != null) stop else null, { onStop(run.id) },
+                                enabled = actions.canStop(run.id, online, results.stopping), buttonHeight = 44.dp,
                                 firstStyle = if (open == null) RoutineActionStyle.DANGER else RoutineActionStyle.SECONDARY,
                                 secondStyle = RoutineActionStyle.DANGER,
                             )
@@ -517,7 +530,7 @@ private fun ResultLinks(
 @Composable
 internal fun AttentionResult(
     results: RoutineResults, routine: Routine, run: RoutineRun, history: RoutineHistory, clock: RoutineClock,
-    online: Boolean, open: (() -> Unit)?, stop: () -> Unit, navigate: (AppRoute) -> Unit,
+    online: Boolean, open: (() -> Unit)?, navigate: (AppRoute) -> Unit,
 ) {
     val time = (run.time ?: run.endedAt)?.let(clock::time).orEmpty()
     val host = results.host
@@ -573,54 +586,61 @@ internal fun AttentionResult(
     } else null
     val since = sid?.let { requests.askedAtFor(host.id, it) } ?: run.startedAt?.plus(run.workingMs)
     val waited = since?.let { tf("Waiting %@", clock.interval(clock.now - state.phoneTime(it).toLong())) }
-    ResultHeading(run, time, results.blue(run), waited, t("Needs you"))
-    val request = asks.singleOrNull()
-    val reason = when {
-        count > 1 -> {
-            ResultText(tf("^[%lld request](inflect: true) need your OK", count))
-            null
+    val openRun = if (online && open != null) {
+        Modifier.clickable(onClickLabel = t("Open this run"), role = Role.Button) {
+            if (host.isOnline) open()
         }
-        request is ThreadRequest.Permission -> {
-            val shown = buildPermissionRequestPresentation(request)
-            if (resolvePermissionRisk(request.permission, request.tool.toolKind) == PermissionRisk.DESTRUCTIVE) {
-                Text(t("Destructive"), Modifier.background(colors.dangerTint, routineShape(6.dp)).padding(4.dp),
-                    color = colors.dangerStrong, style = YuyuType.pill)
+    } else Modifier
+    Column(Modifier.fillMaxWidth().then(openRun), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        ResultHeading(run, time, results.blue(run), waited, t("Needs you"))
+        val request = asks.singleOrNull()
+        val reason = when {
+            count > 1 -> {
+                ResultText(tf("^[%lld request](inflect: true) need your OK", count))
+                null
             }
-            val template = when (shown.toolKind) {
-                ToolEntry.Kind.EXECUTE -> t("Wants to run %@")
-                ToolEntry.Kind.FETCH -> t("Wants to open %@")
-                else -> null
-            }
-            // tf normalizes spaces between Han characters, including inside its arguments.
-            // Append the exact line checked by routineQuickPermission without formatting it.
-            val mono = YuyuType.mono
-            val line = buildAnnotatedString {
-                if (template == null) append(shown.headline) else {
-                    append(template.substringBefore("%@"))
-                    withStyle(SpanStyle(fontFamily = mono.fontFamily, background = colors.attDot.copy(alpha = 0.11f))) {
-                        append(shown.line)
-                    }
-                    append(template.substringAfter("%@"))
+            request is ThreadRequest.Permission -> {
+                val shown = buildPermissionRequestPresentation(request)
+                if (resolvePermissionRisk(request.permission, request.tool.toolKind) == PermissionRisk.DESTRUCTIVE) {
+                    Text(t("Destructive"), Modifier.background(colors.dangerTint, routineShape(6.dp)).padding(4.dp),
+                        color = colors.dangerStrong, style = YuyuType.pill)
                 }
+                val template = when (shown.toolKind) {
+                    ToolEntry.Kind.EXECUTE -> t("Wants to run %@")
+                    ToolEntry.Kind.FETCH -> t("Wants to open %@")
+                    else -> null
+                }
+                // tf normalizes spaces between Han characters, including inside its arguments.
+                // Append the exact line checked by routineQuickPermission without formatting it.
+                val mono = YuyuType.mono
+                val line = buildAnnotatedString {
+                    if (template == null) append(shown.headline) else {
+                        append(template.substringBefore("%@"))
+                        withStyle(SpanStyle(fontFamily = mono.fontFamily, background = colors.attDot.copy(alpha = 0.11f))) {
+                            append(shown.line)
+                        }
+                        append(template.substringAfter("%@"))
+                    }
+                }
+                Text(line, style = YuyuType.body.copy(fontSize = 15.5.sp, lineHeight = 23.sp), color = colors.ink,
+                    softWrap = true, maxLines = if (quick == null) 4 else Int.MAX_VALUE,
+                    overflow = if (quick == null) TextOverflow.Ellipsis else TextOverflow.Clip)
+                request.permission.reason ?: shown.agentWords.firstOrNull()
             }
-            Text(line, style = YuyuType.body.copy(fontSize = 15.5.sp, lineHeight = 23.sp), color = colors.ink,
-                softWrap = true, maxLines = if (quick == null) 4 else Int.MAX_VALUE,
-                overflow = if (quick == null) TextOverflow.Ellipsis else TextOverflow.Clip)
-            request.permission.reason ?: shown.agentWords.firstOrNull()
+            request is ThreadRequest.Questions -> {
+                ResultText(tf("Asks: %@ (routine)", request.questions.firstOrNull()?.question ?: requestHeadline(request)))
+                request.permission.reason
+            }
+            request != null -> {
+                ResultText(requestHeadline(request), 4)
+                null
+            }
+            else -> null
         }
-        request is ThreadRequest.Questions -> {
-            ResultText(tf("Asks: %@ (routine)", request.questions.firstOrNull()?.question ?: requestHeadline(request)))
-            request.permission.reason
-        }
-        request != null -> {
-            ResultText(requestHeadline(request), 4)
-            null
-        }
-        else -> null
+        val explanation = reason?.takeIf { it.isNotBlank() } ?: sid?.let { requests.lastAgentTextFor(host.id, it) }
+            ?: run.output
+        if (!explanation.isNullOrBlank()) ResultText(explanation.take(CHUNK), 4)
     }
-    val explanation = reason?.takeIf { it.isNotBlank() } ?: sid?.let { requests.lastAgentTextFor(host.id, it) }
-        ?: run.output
-    if (!explanation.isNullOrBlank()) ResultText(explanation.take(CHUNK), 4)
     if (quick != null && sid != null) {
         key(sid, quick) { RoutineAnswerButtons(app, host, sid, quick, enabled = online, buttonHeight = 44.dp) }
     } else {
@@ -628,24 +648,5 @@ internal fun AttentionResult(
             t("Review (routine)"), open ?: {}, enabled = online && open != null, buttonHeight = 44.dp,
             firstStyle = RoutineActionStyle.PRIMARY,
         )
-    }
-    var menu by remember { mutableStateOf(false) }
-    Box {
-        Row(Modifier.heightIn(min = 48.dp).clickable(enabled = online, role = Role.Button) { menu = true },
-            verticalAlignment = Alignment.CenterVertically) {
-            YuyuIconView(YuyuIcon.More, size = 18.dp, tint = colors.ink2)
-            Text(t("More"), color = colors.ink2, style = YuyuType.facts)
-        }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            if (open != null) DropdownMenuItem(text = { Text(t("Open this run")) }, enabled = online, onClick = {
-                menu = false
-                open()
-            })
-            DropdownMenuItem(text = { Text(t("Stop"), color = colors.danger) },
-                enabled = current && results.stopping == null, onClick = {
-                    menu = false
-                    stop()
-                })
-        }
     }
 }
