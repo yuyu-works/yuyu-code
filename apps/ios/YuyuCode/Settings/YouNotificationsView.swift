@@ -360,6 +360,7 @@ extension NotificationKind {
     case .errors: update.errors = on
     case .updates: update.updates = on
     case .planLimits: update.planLimits = on
+    case .subscriptionExpiry: update.subscriptionExpiry = on
     case .tasks: update.tasks = on
     case .devices: update.device = on
     case .onlyAway: update.onlyAway = on

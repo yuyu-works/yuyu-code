@@ -387,7 +387,12 @@ final class NotificationsModel {
         states[host.id]?.hostId == response.hostId, response.hostId == before.hostId,
         response.choices.subscriptionExpiry == choice
       else { throw PushError.invalidState }
-      states[host.id]?.choices.subscriptionExpiry = choice
+      if update == NotificationsUpdate(subscriptionExpiry: choice) {
+        states[host.id]?.choices.subscriptionExpiry = choice
+      } else {
+        // The per-computer master switch changes all supported choices in a single request.
+        states[host.id] = response
+      }
     } else {
       let revision = expiryRevision[host.id]
       let response = try await remote.setNotifications(update)
