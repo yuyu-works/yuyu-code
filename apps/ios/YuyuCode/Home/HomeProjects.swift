@@ -11,6 +11,7 @@ struct HomeProject: Identifiable, Equatable {
   /// The project total includes sessions that Home lists separately in Pinned.
   let sessionCount: Int
   var preview: HomePreview<HomeRow>?
+  var workflowHistory: [TaskSummary] = []
 
   init(host: HostModel, project: Project?, nodes: [HomeNode], sessionCount: Int? = nil) {
     self.host = host
@@ -24,6 +25,7 @@ struct HomeProject: Identifiable, Equatable {
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.host === rhs.host && lhs.project == rhs.project && lhs.nodes == rhs.nodes
       && lhs.sessionCount == rhs.sessionCount && lhs.preview == rhs.preview
+      && lhs.workflowHistory == rhs.workflowHistory
   }
 
   /// Builds one host's project rows: `No project` fixed first (when scratch sessions or tasks exist),
@@ -35,13 +37,23 @@ struct HomeProject: Identifiable, Equatable {
       projects: host.projects,
       noProject: host.noProject
     )
-    return buckets.map { bucket in
-      HomeProject(
-        host: host,
-        project: bucket.project,
-        nodes: bucket.nodes.map { HomeNode(host: host, core: $0) }
-      )
+    let historyNodes = host.tasks.values.filter { $0.inWorkflowHistory(host.summaries) }.map {
+      HomeTreeBuilder.taskNode($0, summaries: host.summaries, index: host.homeIndex)
     }
+    let records = HomeProjectGrouping.rows(homeTree: historyNodes, projects: host.projects, noProject: host.noProject)
+    var rows = buckets.map { bucket in
+      var item = HomeProject(
+        host: host, project: bucket.project, nodes: bucket.nodes.map { HomeNode(host: host, core: $0) })
+      item.workflowHistory =
+        records.first(where: { $0.project?.path == bucket.project?.path })?.nodes.compactMap(\.task) ?? []
+      return item
+    }
+    if let scratch = records.first(where: { $0.project == nil }), !rows.contains(where: { $0.project == nil }) {
+      var item = HomeProject(host: host, project: nil, nodes: [])
+      item.workflowHistory = scratch.nodes.compactMap(\.task)
+      rows.insert(item, at: 0)
+    }
+    return rows
   }
 
   /// No project first, one for each computer that has such sessions, then each computer's

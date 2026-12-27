@@ -30,14 +30,10 @@ public struct HomeChild: Identifiable, Equatable, Sendable {
   public let level: Int
   /// Its session's sub-agents, oldest first.
   public var subagents: [SessionSummary] = []
-  /// The conversation whose suggestion card started the task, which hangs first under it.
-  public var startedHere = false
-
-  public init(kind: Kind, level: Int, subagents: [SessionSummary] = [], startedHere: Bool = false) {
+  public init(kind: Kind, level: Int, subagents: [SessionSummary] = []) {
     self.kind = kind
     self.level = level
     self.subagents = subagents
-    self.startedHere = startedHere
   }
 
   public var id: String {
@@ -133,11 +129,6 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
     if case .session(let summary) = kind { summary } else { nil }
   }
 
-  /// The originating top-level session adopted under a task, if any.
-  public var startedHereSession: SessionSummary? {
-    children.first(where: \.startedHere)?.session
-  }
-
   public var createdAt: Double {
     switch kind {
     case .session(let summary): summary.createdAt
@@ -148,16 +139,14 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
   public var updatedAt: Double {
     switch kind {
     case .session(let summary): summary.updatedAt
-    case .task(let task): max(task.updatedAt, startedHereSession?.updatedAt ?? 0)
+    case .task(let task): task.updatedAt
     }
   }
 
-  /// Pin timestamp for grouping and ordering: a task inherits its adopted originating session's
-  /// pin when the task itself is not pinned, keeping pinned sessions visible at the top.
   public var pinnedAt: Double? {
     switch kind {
     case .session(let summary): summary.pinnedAt
-    case .task(let task): task.pinnedAt ?? startedHereSession?.pinnedAt
+    case .task(let task): task.pinnedAt
     }
   }
 
@@ -319,8 +308,6 @@ public struct HomeTreeIndex: Equatable, Sendable {
   /// The sub-sessions and the sub-agents right under each session, oldest first.
   public var kids: [String: [String]] = [:]
   public var agents: [String: [String]] = [:]
-  /// The conversation each task was started from, which hangs first under it.
-  public var origins: [String: String] = [:]
   /// The parent each session shows under, by the parent's id.
   public internal(set) var parents: [String: String] = [:]
   /// Each parent's place in the tree, by its id.
@@ -455,27 +442,12 @@ public enum HomeTreeBuilder {
     index.kids = kids.mapValues { $0.sorted(by: oldestFirst).map(\.id) }
     index.agents = agents.mapValues { $0.sorted(by: oldestFirst).map(\.id) }
 
-    let liveTasks = tasks.values.filter { $0.archivedAt == nil }
+    let liveTasks = tasks.values.filter { $0.archivedAt == nil && !$0.inWorkflowHistory(summaries) }
     let stepSessions = Set(tasks.values.flatMap { $0.steps.compactMap(\.sessionId) })
-
-    // A task started from a top-level conversation takes its row, the conversation hanging first
-    // under it; one conversation goes under one task, the latest.
-    var startedFrom: [String: String] = [:]
-    let newestTaskFirst = liveTasks.sorted {
-      $0.createdAt != $1.createdAt ? $0.createdAt > $1.createdAt : $0.id < $1.id
-    }
-    for task in newestTaskFirst {
-      guard let id = task.from?.sessionId, startedFrom[id] == nil, let summary = summaries[id],
-        summary.origin == .user, summary.parentId == nil, !isArchived(id, summaries: summaries)
-      else { continue }
-      startedFrom[id] = task.id
-    }
-    index.origins = Dictionary(startedFrom.map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
 
     var nodes: [HomeTreeNode] = []
     for summary in summaries.values where summary.origin == .user && !isArchived(summary.id, summaries: summaries) {
       if let parent = summary.parentId, summaries[parent] != nil || stepSessions.contains(parent) { continue }
-      if startedFrom[summary.id] != nil { continue }
       nodes.append(sessionNode(summary, summaries: summaries, index: index))
     }
     for task in liveTasks {
@@ -525,20 +497,6 @@ public enum HomeTreeBuilder {
   ) -> HomeTreeNode {
     var seen: Set<String> = []
     var children: [HomeChild] = []
-    var originSummary: SessionSummary?
-    if let id = index.origins[task.id], let origin = summaries[id] {
-      originSummary = origin
-      seen.insert(id)
-      children.append(
-        HomeChild(
-          kind: .session(origin),
-          level: 1,
-          subagents: subagents(id, summaries: summaries, index: index),
-          startedHere: true
-        )
-      )
-      children += homeRows(under: id, level: 2, summaries: summaries, seen: &seen, index: index)
-    }
     children += task.startedSteps.flatMap { step -> [HomeChild] in
       let session = step.sessionId.flatMap { summaries[$0] }
       let stepSubagents = step.sessionId.map { subagents($0, summaries: summaries, index: index) } ?? []
@@ -548,7 +506,7 @@ public enum HomeTreeBuilder {
     }
     let scratch = isScratchTask(
       task,
-      origin: originSummary,
+      origin: nil,
       summaries: summaries,
       registeredProjectPaths: index.registeredProjectPaths,
       scratchSessionPaths: index.scratchSessionPaths
@@ -688,13 +646,13 @@ public enum HomeProjectGrouping {
 
     var out: [HomeProjectBucket] = []
     if !scratch.isEmpty {
-      out.append(HomeProjectBucket(project: nil, nodes: scratch.sorted(by: latestFirst)))
+      out.append(HomeProjectBucket(project: nil, nodes: paired(scratch.sorted(by: latestFirst))))
     }
 
     let pinned = orderedPins(active, noProject: noProject)
     let unpinned = active.filter { $0.pinnedAt == nil }
     for project in pinned + unpinned {
-      let nodes = (byPath[project.path] ?? []).sorted(by: latestFirst)
+      let nodes = paired((byPath[project.path] ?? []).sorted(by: latestFirst))
       out.append(HomeProjectBucket(project: project, nodes: nodes))
     }
     return out
@@ -720,6 +678,10 @@ public enum HomeProjectGrouping {
         return ax != bx ? ax < bx : a.path < b.path
       }
     }
+  }
+
+  private static func paired(_ nodes: [HomeTreeNode]) -> [HomeTreeNode] {
+    WorkflowPlacement.paired(nodes, id: { $0.id }, task: { $0.task })
   }
 
   private static func latestFirst(_ a: HomeTreeNode, _ b: HomeTreeNode) -> Bool {
@@ -788,13 +750,14 @@ public enum HomeProjectSessionOrder {
         )
       )
     }
-    let ordered = sorted(
+    let base = sorted(
       rest,
       by: sort,
       order: order,
       unlisted: .top,
       untitledSessionTitle: untitledSessionTitle
     )
+    let ordered = sort == .custom ? base : WorkflowPlacement.paired(base, id: { $0.id }, task: { $0.nodes.first?.task })
     switch sort {
     case .activity, .created:
       for row in ordered {
@@ -851,7 +814,7 @@ public enum HomeProjectSessionOrder {
       var rank: [String: Int] = [:]
       for (index, id) in (order ?? []).enumerated() where rank[id] == nil { rank[id] = index }
       let rankOf: (HomeTreeRow) -> Int? = { row in
-        rank[row.id] ?? row.nodes.first?.startedHereSession.flatMap { rank[$0.id] }
+        rank[row.id]
       }
       return rows.sorted { a, b in
         switch (rankOf(a), rankOf(b)) {

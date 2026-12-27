@@ -139,23 +139,21 @@ struct HomeFamilyCard: View {
         ?? HomeChild(kind: .step(step, session: step.sessionId.flatMap { host.summary($0) }), level: 1)
     }
     // The last visible mark can belong to a descendant of the final step.
-    return (node.children.filter(\.startedHere) + steps).flatMap { child in
+    return steps.flatMap { child in
       [child] + (branches[child.id] ?? []).map { node.children[$0] }
     }
   }
 
   private func childRow(_ child: HomeChild, isLast: Bool) -> some View {
     let step: TaskStepSummary? = if case .step(let value, _) = child.kind { value } else { nil }
-    let name = child.startedHere ? Text("Started here") : Text(verbatim: step?.name ?? child.session?.shownTitle ?? "")
+    let name = Text(verbatim: step?.name ?? child.session?.shownTitle ?? "")
     let note = child.session?.activity?.shownText.map { Text(verbatim: $0) }
     let round = step.flatMap { $0.rounds > 1 ? Text("Round \($0.rounds)") : nil }
     return HomeBranchRow(
       name: name, note: round ?? note, deep: child.level > 1, isLast: isLast, selected: isSelected(child.sessionId),
       action: child.sessionId.map { id in { open(id) } }
     ) {
-      if child.startedHere {
-        Image(icon: .chat)
-      } else if let id = child.session?.agentId ?? child.agentId, !id.isEmpty {
+      if let id = child.session?.agentId ?? child.agentId, !id.isEmpty {
         AgentMark(id, size: 16)
       } else if let step {
         switch step.state {

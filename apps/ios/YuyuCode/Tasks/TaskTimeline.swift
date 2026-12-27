@@ -60,6 +60,14 @@ struct TaskTimeline: View {
               TaskNoteBubble(note: note).transition(.blurRise(reduceMotion: reduceMotion))
             }
           }
+          if let id = view.from?.sessionId, let source = model.host.summary(id) {
+            Button {
+              actions.openSession(id)
+            } label: {
+              Text("Return the results to “\(source.shownTitle)”", tableName: "Yuyu")
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 8)
+          }
         }
         .padding(.horizontal, 16)
         .padding(.top, 2)
@@ -72,7 +80,7 @@ struct TaskTimeline: View {
       }
     }
     .contentMargins(.top, 2, for: .scrollContent)
-    .defaultScrollAnchor(view.status == .running ? .bottom : .top, for: .initialOffset)
+    .defaultScrollAnchor(view.from == nil && view.status == .running ? .bottom : .top, for: .initialOffset)
     .defaultScrollAnchor(.top, for: .alignment)
     // 与会话正文保持一致：底部采用自管键盘垫高底栏，需滚动即收起键盘并在拖拽开始时释放焦点。
     .scrollDismissesKeyboard(.immediately)

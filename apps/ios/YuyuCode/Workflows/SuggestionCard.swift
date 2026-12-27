@@ -117,7 +117,12 @@ struct SuggestionCard: View {
   var body: some View {
     Group {
       switch card.answer {
-      case .started(let taskId, _): started(taskId)
+      case .started(let taskId, _):
+        if let task = host.tasks[taskId], task.from?.sessionId == model.id {
+          WorkflowReturnCard(model: model, task: task, card: card)
+        } else {
+          started(taskId)
+        }
       case .declined: declined
       case .saved(let workflowId):
         answered(
@@ -154,6 +159,10 @@ struct SuggestionCard: View {
     let starting = card.answer.isStarting
     return VStack(alignment: .leading, spacing: 7) {
       label(waits: !starting)
+      if !save {
+        Text("Starts separately. This conversation stays here.", tableName: "Yuyu").font(.footnote).foregroundStyle(
+          .secondary)
+      }
       VStack(alignment: .leading, spacing: 0) {
         Text(save ? "Save a new workflow “\(SuggestionText.name(card))”" : "I plan to do it like this")
           .threadFont(16, .semibold, relativeTo: .callout)

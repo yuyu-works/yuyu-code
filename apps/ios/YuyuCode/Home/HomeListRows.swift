@@ -16,30 +16,59 @@ struct HomeProjectRow: View {
   @State private var removing = false
   @State private var archiving = false
   @State private var editing = false
+  @State private var records = false
+  @AppStorage("workflow.history.explained") private var explained = false
 
   private var host: HostModel { item.host }
 
   var body: some View {
     let empty = item.nodes.isEmpty
-    Button {
-      if empty { item.openProjectPage(in: app) } else { toggle() }
-    } label: {
-      HomeFolderTitle(
-        title: item.name, count: item.sessionCount, open: open,
-        counts: HomeTitleCounts(
-          waiting: item.treeWaitingCount, running: item.treeRunningCount, live: host.state.isConnected),
-        pinned: item.isPinned, computer: place
-      ) { icon }
-      .padding(.leading, 12).padding(.trailing, 4)
-    }
-    .buttonStyle(HomeTitlePressStyle(open: open))
-    .accessibilityElement(children: .combine)
-    .accessibilityHint(empty ? Text("") : open ? Text("Double-tap to collapse") : Text("Double-tap to expand"))
-    .homeRowAdd(
-      Text("Start a new session in \(item.project?.name ?? String(localized: "No project"))", tableName: "Yuyu"),
-      enabled: item.canStartSession
-    ) {
-      item.startNewSession(in: app)
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 0) {
+        Button {
+          if empty { item.openProjectPage(in: app) } else { toggle() }
+        } label: {
+          HomeFolderTitle(
+            title: item.name, count: item.sessionCount, open: open,
+            counts: HomeTitleCounts(
+              waiting: item.treeWaitingCount, running: item.treeRunningCount, live: host.state.isConnected),
+            pinned: item.isPinned, computer: place
+          ) { icon }
+          .padding(.leading, 12).padding(.trailing, 4)
+        }
+        .buttonStyle(HomeTitlePressStyle(open: open))
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(empty ? Text("") : open ? Text("Double-tap to collapse") : Text("Double-tap to expand"))
+        .homeRowAdd(
+          Text("Start a new session in \(item.project?.name ?? String(localized: "No project"))", tableName: "Yuyu"),
+          enabled: item.canStartSession
+        ) {
+          item.startNewSession(in: app)
+        }
+        if !item.workflowHistory.isEmpty {
+          Button {
+            records = true
+          } label: {
+            HStack(spacing: 3) {
+              Image(systemName: "clock.arrow.circlepath"); Text(verbatim: String(item.workflowHistory.count))
+            }
+            .font(.footnote).foregroundStyle(.secondary).frame(minWidth: 44, minHeight: 44)
+          }.buttonStyle(.plain).accessibilityLabel(Text("Workflow history", tableName: "Yuyu"))
+            .sheet(isPresented: $records) { WorkflowHistorySheet(item: item) }
+        }
+      }
+      if !explained
+        && item.workflowHistory.contains(where: { ($0.endedAt ?? $0.updatedAt) < WorkflowHistorySheet.opened })
+      {
+        HStack {
+          Text("Past workflows moved here. Your conversations are still in place.", tableName: "Yuyu")
+          Button {
+            explained = true
+          } label: {
+            Text("Got it", tableName: "Yuyu")
+          }.buttonStyle(.borderless)
+        }.font(.caption).padding(.horizontal, 12).padding(.bottom, 8)
+      }
     }
     .homeTitleSurface(dim: host.isOffline, open: open, joinedAbove: joinedAbove, joinedBelow: joinedBelow)
     .contentShape(open ? [] : .contextMenuPreview, homeCardOutline(joinedAbove: joinedAbove, joinedBelow: joinedBelow))

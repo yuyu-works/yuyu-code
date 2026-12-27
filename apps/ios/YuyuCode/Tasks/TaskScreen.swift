@@ -22,7 +22,7 @@ struct TaskScreen: View {
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var chart = true
+  @State private var chart = false
   /// The dock is open over the Flowchart, rather than folded into its pill.
   @State private var docked = false
   @State private var met = false
@@ -65,6 +65,12 @@ struct TaskScreen: View {
         } actions: {
           Button("Try again") { Task { await model.read() } }.buttonStyle(.primary)
         }
+      } else if !host.state.isConnected, let summary = model.summary {
+        List {
+          Text("\(host.displayName) is offline. Showing the last connected view.", tableName: "Yuyu")
+          Text(verbatim: summary.title).font(.headline)
+          ForEach(summary.steps) { step in Text(verbatim: step.name) }
+        }
       } else if !host.state.isConnected && host.loaded {
         ContentUnavailableView {
           Label("Couldn't open this task", image: .wifiOff)
@@ -80,7 +86,16 @@ struct TaskScreen: View {
     .toolbarVisibility(.visible, for: .navigationBar)
     .toolbar {
       if let summary = model.summary {
-        ToolbarItem(placement: .principal) { titleButton(summary) }
+        ToolbarItem(placement: .principal) {
+          if let id = summary.from?.sessionId {
+            let source = host.summary(id)
+            WorkflowTabs(task: summary, source: source, onWorkflow: true) {
+              if let source { app.returnToSource(source, on: host) }
+            }
+          } else {
+            titleButton(summary).disabled(!host.state.isConnected)
+          }
+        }
         ToolbarItem(placement: .topBarTrailing) {
           Button {
             toggle(.panel)
@@ -148,15 +163,7 @@ struct TaskScreen: View {
       guard !trimmed.isEmpty, trimmed != model.summary?.title else { return }
       Task { await model.update(title: String(trimmed.prefix(120))) }
     }
-    .alert(Text("Cancel \u{201C}\(model.summary?.title ?? "")\u{201D}?"), isPresented: $cancelling) {
-      Button("Cancel task", role: .destructive) { Task { await model.cancel() } }
-      Button("Keep running", role: .cancel) {}
-    } message: {
-      Text(
-        model.summary?.branch == nil
-          ? "The steps at work stop. Their sessions stay, so you can read what was done."
-          : "The steps at work stop. Their sessions, the task's worktree and its branch stay.")
-    }
+    .modifier(WorkflowStop(task: model.summary, host: host, presented: $cancelling))
     .alert(Text("Delete \u{201C}\(model.summary?.title ?? "")\u{201D}?"), isPresented: $deleting) {
       Button("Delete", role: .destructive) {
         Task { if await model.delete() { dismiss() } }
@@ -183,7 +190,13 @@ struct TaskScreen: View {
     let hostId = host.id
     let taskRef = TaskRef(hostId: hostId, taskId: model.taskId)
     return TaskActions(
-      openSession: { stepOpened = StepOpened(id: $0) },
+      openSession: { id in
+        if id == model.summary?.from?.sessionId, let source = host.summary(id) {
+          app.returnToSource(source, on: host)
+        } else {
+          stepOpened = StepOpened(id: id)
+        }
+      },
       openDocument: { app.openDocument(of: taskRef, roundId: $0) },
       openReview: { openReview($0) },
       pick: { picking = PickTarget(stepId: $0) },
@@ -256,7 +269,19 @@ struct TaskScreen: View {
     .background { KeyboardInsetAnchor(observer: keyboard).ignoresSafeArea() }
     .yuyuSafeAreaBar(edge: .top) {
       VStack(spacing: 6) {
-        TaskViewSwitch(chart: $chart)
+        HStack(spacing: 8) {
+          TaskViewSwitch(chart: $chart)
+          if view.status == .running {
+            Button {
+              cancelling = true
+            } label: {
+              Text("Stop workflow", tableName: "Yuyu").font(.caption.weight(.medium)).foregroundStyle(.red)
+            }
+            .disabled(!host.state.isConnected)
+          }
+        }
+        if view.from != nil { titleButton(view.summary).disabled(!host.state.isConnected) }
+        WorkflowSourceNotice(view: view, host: host)
         if view.unreadableRecordCount > 0 {
           Banner(tone: .warn, icon: .alert) {
             if view.unreadableRecordCount == 1 {
@@ -336,7 +361,9 @@ struct TaskScreen: View {
         .line,
         .row(String(localized: "Archive"), icon: .archive) { archive(summary) },
         summary.status == .running
-          ? .row(String(localized: "Cancel task…"), icon: .stopCircle, danger: true) { cancelling = true }
+          ? .row(String(localized: "Stop workflow", table: "Yuyu"), icon: .stopCircle, danger: true) {
+            cancelling = true
+          }
           : .row(String(localized: "Delete…"), icon: .trash, danger: true) { deleting = true },
       ]
     } label: {
@@ -475,13 +502,23 @@ private struct TaskViewSwitch: View {
 private struct TaskComposer: View {
   let model: TaskPageModel
   let view: TaskView
-  @State private var draft = ""
+  private var step: TaskStepSummary? { view.summary.currentWorkflowStep }
+  private var target: String? {
+    guard let step, step.state == .running, let id = step.sessionId, id != view.from?.sessionId else { return nil }
+    return id
+  }
+  private var key: String { view.id + "/" + (step?.id ?? "") }
+  private var draft: Binding<String> {
+    Binding(get: { model.host.workflowDrafts[key] ?? "" }, set: { model.host.workflowDrafts[key] = $0 })
+  }
   @State private var focused = false
   @State private var sending = false
   @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
 
   private var connected: Bool { model.host.state.isConnected }
-  private var canSend: Bool { connected && !sending && draft.noteValue != nil }
+  private var canSend: Bool {
+    connected && !sending && draft.wrappedValue.noteValue != nil && (view.from == nil || target != nil)
+  }
 
   var body: some View {
     ComposerTray(dimmed: !connected) {
@@ -489,7 +526,8 @@ private struct TaskComposer: View {
         Group {
           if connected {
             PlainTextEditor(
-              placeholder: "Add to the task for the running step and every step after it", text: $draft,
+              placeholder: view.from == nil ? "Add to the task for the running step and every step after it" : "Reply…",
+              text: draft,
               lines: 2...6, isFocused: $focused, style: .callout,
               returnToSend: returnToSend, canSubmit: canSend, onSubmit: send)
           } else {
@@ -503,13 +541,13 @@ private struct TaskComposer: View {
         .padding(.horizontal, 8)
         HStack {
           Spacer(minLength: 0)
-          Button("Add", action: send)
+          Button(view.from == nil ? "Add" : "Send", action: send)
             .font(.system(size: 16, weight: .medium))
             .foregroundStyle(canSend ? Palette.control : Palette.ink2)
             .buttonStyle(.plain)
             .frame(minWidth: 44, minHeight: 34)
             .disabled(!canSend)
-            .accessibilityLabel("Add to the task")
+            .accessibilityLabel(view.from == nil ? Text("Add to the task") : Text("Send"))
         }
         .padding(.trailing, 6)
       }
@@ -519,17 +557,34 @@ private struct TaskComposer: View {
         Text(verbatim: branch).lineLimit(1).truncationMode(.middle).layoutPriority(1)
       }
       Spacer(minLength: 6)
-      Text("Adding doesn't advance the flow").foregroundStyle(.tertiary).lineLimit(1).minimumScaleFactor(0.8)
+      if view.from != nil, let step {
+        Text("Only sent to “\(step.name)”, never to the original conversation", tableName: "Yuyu").foregroundStyle(
+          .secondary
+        ).lineLimit(2)
+      } else {
+        Text("Adding doesn't advance the flow").foregroundStyle(.tertiary).lineLimit(1).minimumScaleFactor(0.8)
+      }
     }
     .typing(connected ? $focused : nil)
   }
 
   private func send() {
-    guard let note = draft.noteValue, canSend else { return }
+    let slot = key
+    let text = draft.wrappedValue
+    guard let note = text.noteValue, canSend else { return }
+    let destination = target
     sending = true
     Task {
-      if await model.addNote(note) { draft = "" }
-      sending = false
+      defer { sending = false }
+      if view.from != nil {
+        guard let destination, model.summary?.currentWorkflowStep?.sessionId == destination else { return }
+        do { _ = try await model.host.client.queue(destination, content: [.text(note)]) } catch {
+          model.actionError = model.host.words(for: error); return
+        }
+      } else if !(await model.addNote(note)) {
+        return
+      }
+      if model.host.workflowDrafts[slot] == text { model.host.workflowDrafts[slot] = nil }
     }
   }
 }

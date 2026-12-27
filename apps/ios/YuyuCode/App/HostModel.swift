@@ -115,6 +115,8 @@ final class HostModel: Identifiable {
   /// The same parents by Home's groups, in the order each shows.
   private(set) var homeGroups = HomeGroups()
   @ObservationIgnored var homeIndex = HomeTreeIndex()
+  @ObservationIgnored var workflowSnapshots: [String: TaskView] = [:]
+  var workflowDrafts: [String: String] = [:]
   @ObservationIgnored private var homeTotals = HomeTotals()
   /// The cache's revision of the summaries last published.
   @ObservationIgnored private var summaryRevision = 0
@@ -393,6 +395,7 @@ final class HostModel: Identifiable {
     }
     if tasks != cache.tasks {
       tasks = cache.tasks
+      workflowSnapshots = workflowSnapshots.filter { tasks[$0.key] != nil }
       moved = true
     }
     if publishedBotsById != cache.bots {

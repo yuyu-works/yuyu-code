@@ -821,6 +821,7 @@ public struct TaskView: Decodable, Hashable, Sendable, Identifiable {
   public let unreadableRecordCount: Int
   /// The session whose agent suggested it, when it came from a suggestion card.
   public var from: From?
+  public var hasSourceRecord: Bool
   /// What it delivered so far: its pull requests, each step's latest document, then the files and
   /// links the steps reported; nil from an older host.
   public var deliverables: [TaskDeliveryEntry.Deliverable]?
@@ -836,6 +837,7 @@ public struct TaskView: Decodable, Hashable, Sendable, Identifiable {
   public init(from decoder: any Decoder) throws {
     summary = try TaskSummary(from: decoder)
     let c = try decoder.container(keyedBy: Keys.self)
+    hasSourceRecord = c.contains(.from)
     text = try c.decode(String.self, forKey: .text)
     pace = try c.decodeIfPresent(Pace.self, forKey: .pace)
     paceReason = try c.decodeIfPresent(String.self, forKey: .paceReason)

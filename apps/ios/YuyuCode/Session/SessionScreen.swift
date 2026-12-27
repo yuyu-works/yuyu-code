@@ -419,6 +419,9 @@ struct SessionScreen: View {
           if let botHeader {
             BotNavTitleView(context: botHeader)
               .frame(maxWidth: titleWidth)
+          } else if let task = suggestions.runningTask, !isStep {
+            WorkflowTabs(task: task, source: model.summary, onWorkflow: false) { openTask(task.id) }.frame(
+              maxWidth: titleWidth)
           } else {
             titleItem
           }
@@ -812,7 +815,7 @@ struct SessionScreen: View {
   }
 
   private var hasTaskCrumb: Bool {
-    step?.summary != nil || suggestions.startedTask != nil
+    step?.summary != nil
   }
 
   private var showsConnectionCapsule: Bool {
@@ -1069,8 +1072,6 @@ struct SessionScreen: View {
             agentId: step.round?.by?.agentId ?? model.session?.agentId, name: step.stepName ?? displayTitle,
             round: step.round?.n)
         ) { openTask(task.id) }
-      } else if let task = suggestions.startedTask {
-        StepTaskCapsule(task: task) { openTask(task.id) }
       }
     }
     .transition(.opacity)

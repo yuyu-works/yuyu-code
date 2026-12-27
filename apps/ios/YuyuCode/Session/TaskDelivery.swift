@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Where a task this conversation started came back: a block on the success tint with how it ended
 /// and Open task, then what it delivered; for a workflow the agent wrote that worked, its steps
@@ -14,13 +14,19 @@ struct TaskDeliveryBlock: View {
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
     VStack(alignment: .leading, spacing: 0) {
-      head
-      TaskDeliverableRows(
-        deliverables: entry.deliverables, branch: host.tasks[entry.taskId]?.branch, host: host, block: true
-      ) { artifactId, _ in
-        app.open(.artifact(hostId: host.id, id: artifactId, sheet: nil))
+      if !model.displaysWorkflowCard(entry.taskId) {
+        head
+        if let line = entry.conclusion { Text(verbatim: line).lineLimit(3) }
+        TaskDeliverableRows(
+          deliverables: entry.deliverables, branch: host.tasks[entry.taskId]?.branch, host: host, block: true
+        ) { artifactId, _ in
+          app.open(.artifact(hostId: host.id, id: artifactId, sheet: nil))
+        }
+        .padding(.top, 8)
+        if entry.heldForUser == true && entry.status == .done {
+          Text("Nothing started automatically. Waiting for you.", tableName: "Yuyu").font(.caption)
+        }
       }
-      .padding(.top, 8)
       if let written = entry.written {
         TaskDeliveryWritten(entry: entry, written: written, model: model)
       }

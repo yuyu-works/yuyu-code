@@ -107,8 +107,9 @@ struct HomeContent: Equatable {
     func rows(_ items: [HomeProject]) -> [HomeProject] {
       let shown = items.compactMap { item -> HomeProject? in
         let (total, nodes) = HomeProjectGrouping.preview(item.nodes, pinnedAt: \.pinnedAt, showing: shownNode)
-        if nodes.isEmpty && (item.project == nil || only != .all) { return nil }
+        if nodes.isEmpty && ((item.project == nil && item.workflowHistory.isEmpty) || only != .all) { return nil }
         var project = HomeProject(host: item.host, project: item.project, nodes: nodes, sessionCount: total)
+        project.workflowHistory = item.workflowHistory
         project.preview = HomePreview(
           project.rows, kind: .project, limits: limits,
           previous: project.currentSessionSort == .activity ? oldProjects[item.id] ?? [] : []
