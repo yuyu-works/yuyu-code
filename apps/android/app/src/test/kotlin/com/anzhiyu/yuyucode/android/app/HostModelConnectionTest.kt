@@ -4,7 +4,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -12,8 +11,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -50,7 +47,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
 
 /** A [HostModel] shows what its connection says, however late the app gets to listen to it. */
-@OptIn(ExperimentalCoroutinesApi::class)
 class HostModelConnectionTest {
 
     private val computer = FakeComputer()
@@ -68,8 +64,6 @@ class HostModelConnectionTest {
     /** A computer on the same network answers before the main thread gets to what the model queued. */
     @Test
     fun `shows a connection that settled before the model's coroutines ran`() = runBlocking {
-        // Runs nothing until told to, like a main thread that is busy.
-        val mainThread = TestCoroutineScheduler()
         val deviceKey = NoiseKeyPair.generate()
         val known = KnownHost(
             name = "Desk",
@@ -83,11 +77,12 @@ class HostModelConnectionTest {
             timing = RemoteChannel.Timing(attemptMs = 200L, backoffMs = 60_000L, maxBackoffMs = 60_000L),
             connect = { throw IOException("refused") },
         )
-        val host = HostModel(known, remote, null, null, dispatcher = StandardTestDispatcher(mainThread))
+        val host = HostModel(known, remote, null, null, dispatcher = main)
         try {
             remote.start()
-            withTimeout(5_000) { remote.connectionState.first { it !is ConnectionState.Connecting } }
-            mainThread.runCurrent()
+            withTimeout(5_000) { remote.connectionState.first { it is ConnectionState.Reconnecting } }
+            // The channel publishes its state before it queues the message the model consumes.
+            main.catchUp { host.state.value.linkVisual == HostLinkVisual.Reconnecting }
             assertEquals(HostLinkVisual.Reconnecting, host.state.value.linkVisual)
         } finally {
             host.stop()
