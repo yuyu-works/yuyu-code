@@ -99,6 +99,23 @@ internal data class RoutineClock(val now: Long, val zone: ZoneId, val zh: Boolea
     }
 }
 
+/** Pages scanned for unread IDs stay private to one open routine until the user requests them. */
+internal class RoutineRunPages(private val load: suspend (Double?) -> RunPage) {
+    private val pending = mutableMapOf<Double, RunPage>()
+
+    suspend fun prefetch(before: Double): RunPage =
+        pending[before] ?: load(before).also { pending[before] = it }
+
+    suspend fun read(before: Double?, visible: List<RoutineRun>): RunPage {
+        val cached = before?.let { pending.remove(it) } ?: return load(before)
+        // A run event or a refresh may have delivered a newer copy since the scan.
+        val current = visible.mapTo(mutableSetOf()) { it.id }
+        return cached.copy(runs = cached.runs.filterNot { it.id in current })
+    }
+
+    fun reset() = pending.clear()
+}
+
 internal class RoutineResults(val app: AppModel, val host: HostModel, private val id: String) {
     var runs by mutableStateOf(emptyList<RoutineRun>())
         private set
@@ -116,6 +133,7 @@ internal class RoutineResults(val app: AppModel, val host: HostModel, private va
         private set
     var fresh by mutableStateOf<Int?>(null)
         private set
+    private val pages = RoutineRunPages { before -> host.client.runs(id, before) }
     private val blue = mutableSetOf<String>()
     private val expanded = mutableStateMapOf<String, Boolean>()
     private var marked = false
@@ -143,7 +161,7 @@ internal class RoutineResults(val app: AppModel, val host: HostModel, private va
         try {
             val version = revision
             val previous = runs
-            val page = host.client.runs(id, before)
+            val page = pages.read(before, previous)
             val incoming = page.runs.filter { it.routineId == id }
             // A live run event can overtake the page that was read before it.
             val live = if (version == revision) emptyList() else {
@@ -154,6 +172,7 @@ internal class RoutineResults(val app: AppModel, val host: HostModel, private va
             // After a long disconnect the newest page may have no overlap with our cache.
             // Restart pagination in that case so the gap cannot hide intervening runs.
             val overlaps = previous.any { it.id in ids && !it.status.isActive }
+            if (!earlier && !overlaps && previous.isNotEmpty()) pages.reset()
             val tail = when {
                 earlier -> previous
                 !overlaps -> emptyList()
@@ -171,7 +190,7 @@ internal class RoutineResults(val app: AppModel, val host: HostModel, private va
                 var cursor = page.older
                 val visited = mutableSetOf<Double>()
                 while (blue.size < expected && cursor != null && visited.add(cursor)) {
-                    val more = host.client.runs(id, before = cursor)
+                    val more = pages.prefetch(cursor)
                     more.runs.filter { it.routineId == id && it.isUnseenResult() }.forEach { blue += it.id }
                     cursor = more.older
                 }
