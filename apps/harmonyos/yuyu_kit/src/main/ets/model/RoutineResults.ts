@@ -58,10 +58,8 @@ export function routineResults(history: RoutineRun[], active: RoutineRun | undef
     if (isRunActive(run.status)) continue;
     if (run.status === 'skipped') {
       plan.skipped += Math.max(1, run.count);
-      plan.total += Math.max(1, run.count);
       continue;
     }
-    plan.total++;
     if (run.status === 'succeeded') plan.succeeded++;
     if (isRunFailed(run.status)) {
       plan.failed++;
@@ -72,6 +70,7 @@ export function routineResults(history: RoutineRun[], active: RoutineRun | undef
     }
     latest = false;
   }
+  plan.total = plan.succeeded + plan.failed + plan.skipped;
   return plan;
 }
 

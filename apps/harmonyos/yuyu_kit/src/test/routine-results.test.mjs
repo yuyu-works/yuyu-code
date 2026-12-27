@@ -44,3 +44,11 @@ test('bound collapsed layout without cutting a surrogate pair', () => {
   assert.equal(resultPreview(text, false), 'x'.repeat(511) + '…');
   assert.equal(resultPreview(text, true), text);
 });
+
+test('the reported total includes only the three visible categories', () => {
+  const p = routineResults([run('cancelled', 1), run('interrupted', 2), run('succeeded', 3),
+    run('failed', 4), run('timed_out', 5), run('skipped', 6, 3)], undefined, [], now);
+  assert.equal(p.rows.length, 6);
+  assert.deepEqual([p.total, p.succeeded, p.failed, p.skipped], [6, 1, 2, 3]);
+  assert.equal(routineResults([run('cancelled', 1), run('interrupted', 2)], undefined, [], now).total, 0);
+});
