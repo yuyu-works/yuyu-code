@@ -28,7 +28,6 @@ struct UsageBoard {
 
     struct Series: Hashable, Identifiable {
       var id: String
-      var name: String
       var color: Int
     }
 
@@ -189,7 +188,7 @@ struct UsageBoard {
     // The trend, a stack of agents.
     let ids = UsageCalendar.series(bars, order: names.order)
     let series = ids.map { id in
-      Trend.Series(id: id, name: names.agentName(id), color: names.order.firstIndex(of: id) ?? names.order.count)
+      Trend.Series(id: id, color: names.order.firstIndex(of: id) ?? names.order.count)
     }
     let weekend = Set([1, 7])
     var usual: [[Double]]?
@@ -236,7 +235,7 @@ struct UsageBoard {
     let rawAgents: [DayUsage] = rawWideSource.hours.map(\.summary.days) ?? Self.days(rawWideSource)
     let chosen = focus.map { Set($0.places.values.flatMap(\.self)) }
     rows[.agent] = Self.rows(
-      agents.map { ($0.agentId, names.agentName($0.agentId), $0.parts) },
+      agents.map { ($0.agentId, nil, $0.parts) },
       raw: rawAgents.map { ($0.agentId, $0.parts) },
       metric, scope, on: nil
     ).map { row in

@@ -640,6 +640,14 @@ public struct HomeProjectBucket: Equatable, Sendable {
 /// Groups one host's home tree into "No project" (when scratch nodes exist) followed by active
 /// pinned and unpinned registered projects.
 public enum HomeProjectGrouping {
+  /// Pinned sessions have their own section on Home and never occupy preview or stack slots.
+  public static func preview<Node>(
+    _ nodes: [Node], pinnedAt: (Node) -> Double?, showing: (Node) -> Node? = { $0 }
+  ) -> (total: Int, nodes: [Node]) {
+    let cards = nodes.compactMap { pinnedAt($0) == nil ? showing($0) : nil }
+    return (nodes.count, cards)
+  }
+
   public static func rows(
     homeTree: [HomeTreeNode],
     botWorkNodes: [HomeTreeNode] = [],

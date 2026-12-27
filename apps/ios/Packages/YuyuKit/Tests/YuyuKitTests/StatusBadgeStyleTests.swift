@@ -35,7 +35,8 @@ import Testing
 
     let homeRowParts = try read("YuyuCode/Home/HomeRowParts.swift")
     #expect(!homeRowParts.contains("ComputerDot("))
-    #expect(homeRowParts.contains("Pill(Text(verbatim: host.compactHeaderConnection())"))
+    // Home writes a computer's connection as plain text beside its name: no dot, no pill.
+    #expect(homeRowParts.contains("return Text(verbatim: host.compactHeaderConnection())"))
 
     let onboarding = try read("YuyuCode/Welcome/OnboardingSteps.swift")
     let onboardingRowRange = try #require(onboarding.range(of: "private struct OnboardingComputerRow"))
