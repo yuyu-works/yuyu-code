@@ -578,7 +578,11 @@ export class DeviceNotifications {
   ): Promise<NotificationsState | 'invalid' | null> {
     const { devices } = this.options
     const before = devices.push(deviceId)
-    const target = update.target === undefined ? (before?.target ?? null) : update.target
+    // Each explicit registration has its own identity, even when the token is reused.
+    let target = before?.target ?? null
+    if (update.target !== undefined) {
+      target = update.target ? { ...update.target, apns: { ...update.target.apns } } : null
+    }
     for (const token of [target?.apns.token, target?.activity?.start, target?.activity?.update]) {
       if (token) addLogSecret(token)
     }

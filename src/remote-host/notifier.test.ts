@@ -99,14 +99,14 @@ describe('Notifier plan limit recipients', () => {
       mergeMs: 10,
     }
     const notifier = new Notifier(options)
-    function pause(pausedAt: number) {
+    function pause(pausedAt: number | undefined, pausedSessions = 1) {
       notifier.setActivity({
         ...EMPTY_ACTIVITY,
         limit: {
           agentId: 'codex',
           label: 'Window',
           planLabel: 'Vendor',
-          pausedSessions: 1,
+          pausedSessions,
           pausedAt,
         },
       })
@@ -208,6 +208,54 @@ describe('Notifier plan limit recipients', () => {
     pause(Date.now())
     expect(flush()).toMatchObject([{ type: 'activity', payload: { kind: 'limit' } }])
     expect(notifier.isJobValid(update!)).toBe(false)
+    notifier.stop()
+  })
+
+  it('does not assign a hidden older pause to the next account after an archive', () => {
+    const device = phone('phone', 'one')
+    const { host, notifier, pause, flush } = setup(device)
+    const latest = Date.now()
+    pause(latest, 2)
+    expect(flush()).toMatchObject([{ payload: { kind: 'limit', pausedSessions: 2 } }])
+    host.account = 'two'
+    device.account = 'two'
+    pause(latest - 1000)
+    expect(flush()).toEqual([])
+    notifier.setActivity(EMPTY_ACTIVITY)
+    pause(latest)
+    expect(flush()).toEqual([])
+    pause(Date.now())
+    expect(flush()).toMatchObject([{ payload: { kind: 'limit' } }])
+    pause(latest - 1000)
+    expect(flush()).toEqual([])
+    notifier.stop()
+  })
+
+  it('does not count the previous account in a new pause after switching', () => {
+    const device = phone('phone', 'one')
+    const { host, notifier, pause, flush } = setup(device)
+    pause(Date.now())
+    flush()
+    host.account = 'two'
+    device.account = 'two'
+    pause(Date.now(), 2)
+    const [job] = flush()
+    expect(job).toMatchObject({ payload: { kind: 'limit' } })
+    if (job?.type !== 'activity' || job.payload?.kind !== 'limit') throw new Error('Missing pause')
+    expect(job.payload.pausedSessions).toBeUndefined()
+    notifier.stop()
+  })
+
+  it('allows an older pause on the same account but never adopts an undated one', () => {
+    const device = phone('phone', 'one')
+    const { notifier, pause, flush } = setup(device)
+    const latest = Date.now()
+    pause(latest, 2)
+    flush()
+    pause(latest - 1000)
+    expect(flush()).toMatchObject([{ payload: { kind: 'limit', pausedAt: latest - 1000 } }])
+    pause(undefined)
+    expect(flush()).toEqual([])
     notifier.stop()
   })
 
