@@ -8,6 +8,7 @@ import JSZip from 'jszip'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { blockFileWrites, clearBlockedFileWrites } from '../main/testing/block-write'
 import type { HostMethod } from '@shared/agent-host'
+import type { MarketServer } from '@shared/marketplace'
 import type { PortChannel } from '@shared/port-channel'
 import { deviceId } from '@shared/remote/device'
 import { startDeviceChannel, type DeviceChannel } from '@shared/remote/device-channel'
@@ -19,7 +20,7 @@ import {
   parseDiscoveryEvent,
   type DiscoveryRequestEvent,
 } from '@shared/remote/discovery'
-import { isHostAdminEvent, type HostAdminEvent } from '@shared/remote/host-admin'
+import { hostSettingsPart, isHostAdminEvent, type HostAdminEvent } from '@shared/remote/host-admin'
 import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
 import { pair, type PairProgress } from '@shared/remote/pair'
 import { pairingCode, parsePairingLink, type PairingState } from '@shared/remote/pairing'
@@ -31,6 +32,10 @@ import {
 } from '@shared/remote/protocol'
 import { encodeRelayBytes, importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { writeFileAtomic, type JsonFileOptions } from '../agent-host/storage'
+import { MarketConnectionsService } from '../agent-host/marketplace/connections'
+import type { HostError } from '../agent-host/errors'
+import { answerSettingsCall } from '../main/settings-call'
+import { SettingsStore } from '../main/settings'
 import { startTestHost, type TestHost } from '../agent-host/testing/harness'
 import { tempFolder } from '../agent-host/testing/temp'
 import { ActivityLog } from './activity'
@@ -3196,6 +3201,154 @@ function call(device: TestDevice) {
 }
 
 describe("an owner's calls beyond its sessions", () => {
+  it.each([
+    'starting',
+    'waiting',
+    'early',
+    'connected',
+    'cancel',
+    'uninstall',
+    'existing',
+    'reinstall',
+  ])('checks legacy MCP cleanup before writing settings (%s)', async (phase) => {
+    const t = await setup()
+    const settings = await SettingsStore.load(t.dir)
+    const server: MarketServer = {
+      id: 'kettu:notesxxxxx',
+      name: 'notes',
+      title: 'Notes',
+      source: 'kettu',
+      version: '1.0.0',
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://notes.example/mcp',
+        headers: [],
+        oauth: { flow: 'browser' },
+      },
+      on: true,
+      agents: 'all',
+    }
+    const servers = () => settings.get().marketplace.mcp
+    const put = { marketplace: { mcpEdit: { put: [server] } } }
+    const remove = { marketplace: { mcpEdit: { remove: [server.id] } } }
+    if (phase === 'existing') settings.update(put)
+    settings.onChange((file) =>
+      t.server.adminEvent({ type: 'settings.changed', settings: hostSettingsPart(file) }, null),
+    )
+    t.server.options.admin = async (_, method, params) => {
+      if (method === 'settings.update') settings.update((params as { patch: unknown }).patch)
+      return { result: hostSettingsPart(settings.get()) }
+    }
+    const [remote, host] = memoryPorts()
+    t.server.options.openAgentPort = async () => remote
+    const probing = Promise.withResolvers<void>()
+    const probe = Promise.withResolvers<Response>()
+    const claim = Promise.withResolvers<void>()
+    let claims = 0
+    const service = new MarketConnectionsService({
+      servers,
+      log: () => {},
+      headers: () => ({}),
+      keep: () => {},
+      changed: (serverId, connection, loginId, error) =>
+        host.send({
+          type: 'event',
+          event: { type: 'market.connectionChanged', serverId, connection, loginId, error },
+        }),
+      fetch: (async () => {
+        probing.resolve()
+        return probe.promise
+      }) as typeof fetch,
+      installCall: async (call) => {
+        if (++claims === 2) await claim.promise
+        const answer = await answerSettingsCall(call, {
+          settings,
+          desktop: true,
+          facts: () => ({}),
+        })
+        if ('error' in answer) throw new Error(answer.error)
+      },
+    })
+    const started = Promise.withResolvers<() => void>()
+    host.onMessage((message) => {
+      const { id } = message as { id: number }
+      void service.connect(server.id).then(
+        (result) => {
+          const reply = () => host.send({ type: 'response', id, result })
+          if (phase !== 'early') reply()
+          if (phase === 'cancel') service.cancel(result.loginId)
+          started.resolve(reply)
+        },
+        (error: HostError) => host.send({ type: 'error', id, error: error.toPortError() }),
+      )
+    })
+    const phone = await t.connect()
+    await phone.first
+    const admin = call(phone)
+    await admin('settings.get')
+    if (phase !== 'existing') await admin('settings.update', { patch: put })
+    const first = phone.port.request('market.connect', { serverId: server.id })
+    await probing.promise
+    if (phase !== 'starting') {
+      probe.resolve(Response.json({}))
+      await started.promise
+    }
+    // Hold the replacement claim until the old phone has tried to undo its install.
+    // In the delayed cleanup case, let the replacement finish first.
+    const protectedInstall = ['starting', 'waiting', 'early', 'connected'].includes(phase)
+    const replacement = phase === 'cancel' ? null : service.connect(server.id).catch(() => null)
+    if (phase === 'early') (await started.promise)()
+    if (phase === 'starting') {
+      await expect(first).rejects.toMatchObject({ code: 'conflict' })
+      probe.resolve(Response.json({}))
+    } else {
+      const { loginId } = await first
+      await phone.port.until(() =>
+        phone.port.events.some(
+          (e) =>
+            e.type === 'market.connectionChanged' &&
+            e.loginId === loginId &&
+            e.connection.state === 'error' &&
+            !!e.connection.superseded === (phase !== 'cancel'),
+        ),
+      )
+    }
+    if (phase === 'connected') {
+      claim.resolve()
+      await phone.port.until(() =>
+        phone.port.events.some(
+          (e) => e.type === 'market.connectionChanged' && e.connection.state === 'connected',
+        ),
+      )
+    }
+    if (phase === 'reinstall') {
+      settings.update(remove)
+      settings.update(put)
+    }
+    if (phase !== 'uninstall') await admin('settings.get')
+    const discard = admin('settings.update', { patch: remove })
+    const outcome = await discard.catch((error: unknown) => error)
+    await settings.flush()
+    const saved = (await SettingsStore.load(t.dir)).get().marketplace.mcp
+    claim.resolve()
+    const next = await replacement
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(saved.map((item) => item.id)).toEqual(protectedInstall ? [server.id] : [])
+    if (protectedInstall) {
+      expect(outcome).toMatchObject({ code: 'conflict' })
+      expect(next).not.toBeNull()
+      expect(service.view()[server.id]?.state).toBe('connected')
+      await admin('settings.update', { patch: remove })
+      expect(servers()).toEqual([])
+    }
+    await admin('settings.update', { patch: put })
+    await admin('settings.get')
+    await admin('settings.update', { patch: remove })
+    expect(servers()).toEqual([])
+    await settings.flush()
+  })
+
   it("reach the host's parent with the device's id, and its answers come back", async () => {
     const asked: { deviceId: string; method: string; params: unknown }[] = []
     const t = await setup({
