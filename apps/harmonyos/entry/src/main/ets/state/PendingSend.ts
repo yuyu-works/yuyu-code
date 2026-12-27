@@ -2,6 +2,7 @@
 
 import { HostResponseError } from '../../../../../yuyu_kit/src/main/ets/protocol/HostConnection';
 import type { AttachmentRecord, ContentRefItem } from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
+import { withSessionChanges } from './SessionUpdates';
 
 /**
  * A message sent to a session or a Bot. Its `requestId` is kept with what was sent until an answer
@@ -23,8 +24,8 @@ export interface PendingSend {
   queuedItemId?: string;
   /** An older computer could not confirm this send. Only the user can put it back in the composer. */
   needsReview?: boolean;
-  /** Text typed while the first Bot message was on its way, before the timeout joined them. */
-  firstFollowUp?: string;
+  /** Text joined to the first Bot message. Absent for the original alone, null once cleared. */
+  firstFollowUp?: string | null;
 }
 
 /** A failed call's `code` is the computer's own, or the link's as the message. */
@@ -62,8 +63,11 @@ export function sentMessage(text: string, attachments: AttachmentRecord[] = [], 
 /** The send of a message: the one without an answer when nothing of it changed, else a new one. */
 export function nextSend(before: PendingSend | undefined, scope: string, message: string, options: string,
   newId: () => string): PendingSend {
-  return before !== undefined && before.scope === scope && before.message === message && before.options === options
-    ? before : { requestId: newId(), scope, message, options };
+  if (!before || before.scope !== scope || before.message !== message || before.options !== options) {
+    return { requestId: newId(), scope, message, options };
+  }
+  // An explicit resend reuses the request ID but takes ownership of the current text again.
+  return before.firstFollowUp === undefined ? before : withSessionChanges(before, { firstFollowUp: undefined });
 }
 
 /**
@@ -92,7 +96,9 @@ export function savedSend(value: unknown): PendingSend | undefined {
   if (typeof send.queuedItemId === 'string' && send.queuedItemId.length > 0) saved.queuedItemId = send.queuedItemId;
   if (saved.unsure && send.replyStarted === true) saved.replyStarted = true;
   if (saved.unsure && send.needsReview === true) saved.needsReview = true;
-  if (saved.unsure && typeof send.firstFollowUp === 'string') saved.firstFollowUp = send.firstFollowUp;
+  if (saved.unsure && (send.firstFollowUp === null || typeof send.firstFollowUp === 'string')) {
+    saved.firstFollowUp = send.firstFollowUp;
+  }
   return saved;
 }
 

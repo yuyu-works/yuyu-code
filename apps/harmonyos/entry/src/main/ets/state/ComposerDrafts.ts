@@ -123,10 +123,10 @@ export function firstBotDelivery(id: string, draft: SessionDraft): FirstBotDeliv
     !parts[1].every((key: Object): boolean => typeof key === 'string')) return undefined;
   const original = parts[0];
   let remainingText = draft.text;
-  if (remainingText.trim() === original) {
+  if (send.firstFollowUp !== null && remainingText.trim() === original) {
     remainingText = '';
-  } else if (send.firstFollowUp !== undefined) {
-    // The joined follow-up can be edited in full. Clearing the text invalidates the join.
+  } else if (typeof send.firstFollowUp === 'string') {
+    // The joined follow-up can be edited in full.
     const text = remainingText.trimStart();
     const split = text.indexOf('\n\n', original.length);
     if (split >= 0 && text.slice(0, split).trimEnd() === original) remainingText = text.slice(split + 2);
@@ -650,8 +650,8 @@ export class ComposerDrafts {
     if (this.removing(id)) return this.load(id);
     let next = withSessionChanges(this.load(id), changes);
     if (next.pending && next.text.length === 0 && isFirstBotSend(id, next.pending)) {
-      // Keep the request for confirmation, but a file left in the box cannot preserve a text join.
-      const pending = withSessionChanges(next.pending, { firstFollowUp: undefined });
+      // The request still needs confirmation, but even an identical retyped message is a new draft.
+      const pending = withSessionChanges(next.pending, { firstFollowUp: null });
       next = withSessionChanges(next, { pending });
     } else if (next.pending && boxIsEmpty(next)) {
       next = withSessionChanges(next, { pending: undefined });

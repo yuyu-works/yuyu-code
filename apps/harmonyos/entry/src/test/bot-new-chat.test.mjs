@@ -420,6 +420,14 @@ test('first Bot receipt: clearing and retyping after restart still needs the ori
   back.alerts[1].secondaryButton.action();
   await settled();
   assert.deepEqual(back.sends().map(call => call.params.requestId), [back.requestId]);
+  // The confirmed retry owns the text again, even if its reply also comes late.
+  t.mock.timers.tick(30000);
+  await settled();
+  assert.equal(back.view().typed, 'One');
+  back.receipt.resolve(true);
+  await settled();
+  assert.equal(back.view().typed, '');
+  assert.equal(back.disk.has(back.key), false);
 });
 
 test('first Bot receipt: an account switch invalidates the outstanding check and retry', async t => {
@@ -588,6 +596,70 @@ for (const [clear, withFile] of [[true, true], [true, false], [false, true]]) {
     assert.equal(sends().length, 0);
   });
 }
+
+for (const [text, clear] of [['One', true], ['One\n\n', true], ['One\n\n', false]]) {
+  const edit = clear ? 'retyping' : 'editing back to';
+  test(`first Bot receipt: late reply while ${edit} ${JSON.stringify(text)} with a later file`, async t => {
+    const sent = { id: 'first', name: 'first.txt', type: 'text/plain' };
+    const added = { id: 'next', name: 'next.txt', type: 'text/plain' };
+    const { phone, key, check } = await timedOutFollowUp(t, 'blank', sent, added);
+    if (clear) phone.type('');
+    phone.type(text);
+    const reply = { sessionId: 'sess-blank', bot: botAt(6000, [EMPTY_MAIN, SENT]) };
+    const expected = clear ? text : '';
+    await confirmFollowUp(phone, check, 'late reply', reply, expected);
+    const saved = phone.disk.get('h1/sess-blank');
+    assert.equal(saved.text, expected);
+    assert.deepEqual(saved.attachments, [added]);
+    assert.equal(phone.disk.has(key), false);
+  });
+}
+
+test('first Bot receipt: a check completing mid-edit keeps the retyped first line', async t => {
+  const { phone, key, check } = await timedOutFollowUp(t, 'blank');
+  phone.type('');
+  phone.type('On');
+  check.resolve(true);
+  phone.type('One');
+  await settled();
+  assert.equal(phone.view().typed, 'One');
+  assert.equal(phone.disk.get(key).text, 'One');
+  assert.equal(phone.disk.get(key).pending, undefined);
+  phone.type(phone.view().typed + '\n\nThree');
+  phone.answer('bots.sendChat', { sessionId: 'sess-blank', bot: botAt(6000, [EMPTY_MAIN, SENT]) });
+  await settled();
+  assert.equal(phone.disk.get('h1/sess-blank').text, 'One\n\nThree');
+});
+
+test('first Bot receipt: restart keeps retyped text and its newlines through confirmation', async t => {
+  const added = { id: 'next', name: 'next.txt', type: 'text/plain' };
+  const { phone, key, sends } = await timedOutFollowUp(t, 'blank', undefined, added);
+  phone.type('');
+  phone.type('One\n\n');
+  phone.page.aboutToDisappear();
+  await settled();
+  const receipt = Promise.withResolvers();
+  const checks = [];
+  const back = await onPage([EMPTY_MAIN, BLANK], (store, disk) => {
+    disk.set(key, structuredClone(phone.disk.get(key)));
+    store.checkSend = (host, scope, id) => {
+      checks.push(id);
+      return receipt.promise;
+    };
+  });
+  back.show('blank');
+  await settled();
+  assert.equal(back.view().typed, 'One\n\n');
+  assert.equal(back.page.firstUnsure, true);
+  assert.deepEqual(checks, [sends()[0].params.requestId]);
+  receipt.resolve(true);
+  await settled();
+  assert.equal(back.view().typed, 'One\n\n');
+  assert.equal(back.disk.get(key).text, 'One\n\n');
+  assert.deepEqual(back.disk.get(key).attachments, [added]);
+  assert.equal(back.disk.get(key).pending, undefined);
+  assert.equal(back.asked.some(call => call.method.startsWith('bots.send')), false);
+});
 
 for (const chatId of ['blank', 'main']) {
   for (const receipt of ['late reply', 'positive check']) {
