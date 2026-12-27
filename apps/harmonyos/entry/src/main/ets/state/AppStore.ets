@@ -4068,8 +4068,22 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async duplicateRoutine(hostId: string, routine: Routine, copySuffix: string, current?: () => boolean): Promise<Routine> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
+    const generation = this.hostConnectionGeneration(hostId);
+    const valid = (): boolean => this.clients.get(hostId) === client && this.hostOnline(hostId) &&
+      this.hostConnectionGeneration(hostId) === generation && (!current || current());
+    const warning = (): Error => {
+      const message = this.effectiveAppLanguage() === 'zh-CN'
+        ? '副本可能仍处于开启状态，请在定时任务列表中查看并手动关闭。'
+        : 'The copy may still be on. Check the routines list and turn it off.';
+      // The route suppresses ordinary errors after a disconnect.
+      if (current && !current()) this.showToast(message, '', undefined, 'alert');
+      return new Error(message);
+    };
     const draft: RoutineDraft = {
       name: `${routine.name} ${copySuffix}`.trim(),
+      enabled: false,
       prompt: routine.prompt,
       agentId: routine.agentId,
       projectPath: routine.projectPath ?? null,
@@ -4078,9 +4092,26 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       scope: { level: routine.scope.level, web: routine.scope.web },
       timeLimitMinutes: routine.timeLimitMinutes,
     };
-    const created = await this.createRoutine(hostId, draft, current);
-    if (current && (!current() || created.hostId !== hostId || created.id === routine.id)) throw new Error('Routine changed');
-    return await this.updateRoutine(hostId, created.id, { enabled: false }, current);
+    const create = client.wire.createRoutine(draft, row => valid() && row.id !== routine.id);
+    const reply = await client.call(create, undefined, valid, 'noReplay');
+    const created = reply.routineChanged;
+    if (!created || created.hostId !== hostId || created.id === routine.id) throw warning();
+    if (valid()) this.upsertRoutineLocal(created);
+    if (created.enabled === false) return created;
+    if (!valid()) throw warning();
+
+    // Older hosts ignore the initial switch. Never repeat the create.
+    let updated: Routine | undefined;
+    try {
+      const change = client.wire.updateRoutine(created.id, { enabled: false }, row => valid() && row.id === created.id);
+      updated = (await client.call(change, undefined, valid, 'noReplay')).routineChanged;
+    } catch {
+      throw warning();
+    }
+    if (!valid() || !updated || updated.hostId !== hostId || updated.id !== created.id) throw warning();
+    this.upsertRoutineLocal(updated);
+    if (updated.enabled !== false) throw warning();
+    return updated;
   }
 
   async deleteRoutine(hostId: string, routineId: string, current?: () => boolean): Promise<void> {

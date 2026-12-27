@@ -503,14 +503,17 @@ final class RoutinesStore {
 
   /// Makes a copy of a routine, off, so it runs nothing until it is turned on.
   func duplicate(_ host: HostModel, _ routine: Routine) {
+    let generation = host.welcomeGeneration
     Task {
       do {
-        let draft = RoutineDraft(
-          name: String(localized: "\(routine.name) copy"), prompt: routine.prompt, agentId: routine.agentId,
-          projectPath: routine.projectPath, options: routine.options, schedule: routine.schedule,
-          scope: routine.scope, timeLimitMinutes: routine.timeLimitMinutes)
-        let copy = try await host.client.createRoutine(draft)
-        put(host.id, try await host.client.updateRoutine(copy.id, [.enabled(false)]))
+        let result = try await host.client.duplicateRoutine(
+          routine, name: String(localized: "\(routine.name) copy"),
+          isCurrent: { host.state.isConnected && host.welcomeGeneration == generation },
+          apply: { put(host.id, $0) })
+        if result == .mayBeEnabled {
+          actionError = String(
+            localized: "The copy may still be on. Check the routines list and turn it off.", table: "Yuyu")
+        }
       } catch {
         actionError = host.words(for: error)
       }
