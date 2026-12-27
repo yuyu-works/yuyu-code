@@ -71,6 +71,22 @@ class TeamLeaveRequestsTest {
     }
 
     @Test
+    fun `a saved refusal expires when the same account signs back in`() = runTest {
+        val app = AppTeams(this, preferences()) { null }
+        val original = app.leaves.request(team)
+        val refusal = TeamLeave.Blocked(TeamTrouble.LAST_LEAD, listOf("Atlas"))
+        var login = Any()
+        val first = login
+        app.leaves.submit(team, original, isCurrent = { login === first }) { refusal }
+        assertSame(refusal, app.leaves.request(team.copy()).answer)
+        login = Any()
+        val reopened = app.leaves.request(team.copy())
+        assertNull(reopened.answer)
+        assertNotSame(original, reopened)
+        assertSame(refusal, app.leaves.submit(team, reopened, isCurrent = { true }) { refusal })
+    }
+
+    @Test
     fun `a late team receipt removes only its original membership marker`() = runTest {
         val app = AppTeams(this, preferences()) { null }
         val before = saved.toMap()

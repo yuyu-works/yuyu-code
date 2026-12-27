@@ -433,10 +433,13 @@ internal class TeamApi(
         // Do not include arbitrary response text (including an echoed scope token) in exceptions or logs.
         val code = answer?.textOrNull("error")
         if (response.statusCode == 409 && code == "last_lead") {
-            val ids = (answer["projectIds"] as? JsonArray).orEmpty().mapNotNull { value ->
+            if (!isCurrent(login)) throw TeamTroubleException(TeamTrouble.CHANGED)
+            val listed = (answer["projectIds"] as? JsonArray).orEmpty()
+            val ids = listed.mapNotNull { value ->
                 (value as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf(TeamIds::isCanonical)
             }.distinct()
-            throw TeamCallException.Refused(409, code, projectIds = ids)
+            // A partial list could make a handoff look complete.
+            throw TeamCallException.Refused(409, code, projectIds = ids.takeIf { it.size == listed.size }.orEmpty())
         }
         when (response.statusCode) {
             200 -> return readAnswer(response, answer, read)

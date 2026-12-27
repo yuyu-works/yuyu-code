@@ -554,9 +554,15 @@ class TeamDirectory internal constructor(
                 session.sendLeave(api, store, account, confirmation)
             } catch (e: TeamCallException.Refused) {
                 if (e.code != "last_lead" || e.projectIds.isEmpty()) throw e
-                val names = view.projects.associate { it.id to it.name }
-                val projects = e.projectIds.map { id -> names[id].orEmpty().ifBlank { id } }
-                answer = TeamLeave.Blocked(TeamTrouble.LAST_LEAD, projects)
+                val reviewed = confirmation?.projects?.mapTo(HashSet()) { it.id }
+                val visible = session.shown().projects.associateBy { it.id }
+                val names = e.projectIds.map { id ->
+                    if (reviewed != null && id !in reviewed) throw e
+                    val row = visible[id] ?: throw e
+                    if (row.stop != null || row.members.none { it.isMe }) throw e
+                    row.name?.takeIf { it.isNotBlank() && it != id } ?: throw e
+                }
+                answer = TeamLeave.Blocked(TeamTrouble.LAST_LEAD, names)
                 return@act null
             }
             val done = guarded(session) {

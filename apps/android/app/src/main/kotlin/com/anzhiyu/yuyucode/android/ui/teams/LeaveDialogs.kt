@@ -53,11 +53,13 @@ internal fun rememberLeaveButton(
     val t = YuyuTeamStrings::t
     val action = t(if (project == null) "Leave team" else "Leave project")
     if (directory == null) return TeamPageButton(action, YuyuButtonStyle.Danger, onClick = {})
+    val login = key(app.account) { app.account.sessions.collectAsState().value }
     val name = if (project == null) view.title else project.name ?: project.id
-    return key(directory, view.id, project?.id, name) {
+    return key(directory, login, view.id, project?.id, name) {
         val scope = rememberCoroutineScope()
         val target = LeaveTarget(server.key, directory.account, view.id, project?.id)
         val request = remember { app.teams.leaves.request(target) }
+        fun isCurrent() = login.isCurrent && app.account.sessions.value === login && teams?.directory?.value === directory
 
         if (project == null) {
             DisposableEffect(request) {
@@ -66,18 +68,22 @@ internal fun rememberLeaveButton(
             val preview = request.answer as? TeamLeave.Confirmation
             if (preview != null) LaunchedEffect(preview) {
                 preview.awaitInvalidation()
-                if (request.answer === preview) request.answer = TeamLeave.Blocked(TeamTrouble.CHANGED)
+                if (request.answer === preview && isCurrent()) request.answer = TeamLeave.Blocked(TeamTrouble.CHANGED)
             }
         }
 
         fun check() {
-            if (request.busy) return
+            if (request.busy || !isCurrent()) return
             app.teams.leaves.dismiss(target, request)
             (request.answer as? TeamLeave.Confirmation)?.discard()
             request.busy = true
             scope.launch {
                 try {
                     val result = directory.checkLeave(view.id, project?.id)
+                    if (!isCurrent()) {
+                        (result as? TeamLeave.Confirmation)?.discard()
+                        return@launch
+                    }
                     request.answer = result
                     if (project == null && result is TeamLeave.Blocked && result.reason == TeamTrouble.UNREACHABLE) {
                         directory.refresh()
@@ -92,12 +98,12 @@ internal fun rememberLeaveButton(
             if (request.busy || request.answer !== asked) return
             request.busy = true
             app.lock.confirmSensitiveAction(activity, t("Confirm it’s you before leaving")) { verified ->
-                if (!verified || !scope.isActive || request.answer !== asked) {
+                if (!verified || !scope.isActive || !isCurrent() || request.answer !== asked) {
                     request.busy = false
                 } else {
                     // Once approved, the app owns this request even if the page closes.
                     if (project == null) request.answer = null
-                    app.teams.confirmLeave(directory, target.server, asked, request) { result ->
+                    app.teams.confirmLeave(directory, login, target.server, asked, request) { result ->
                         when (result) {
                             is TeamLeave.Left -> app.showToast(
                                 t(

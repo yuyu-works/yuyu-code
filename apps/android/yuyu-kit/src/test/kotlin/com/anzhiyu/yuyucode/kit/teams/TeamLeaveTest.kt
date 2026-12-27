@@ -460,30 +460,54 @@ class TeamLeaveTest {
         assertEquals(listOf(confirmPath), posts)
     }
 
-    @Test
-    fun `a last lead refusal on confirmation identifies only the affected projects`() = runTest {
-        val garden = join()
-        team.project("Orchard").place(me)
+    private fun lastLead(vararg ids: String) = TeamWorld.answer(409) {
+        put("error", "last_lead")
+        putJsonArray("projectIds") { ids.forEach { add(it) } }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["valid", "outside", "invalid", "duplicate", "unknown"])
+    fun `a last lead list must match the entire confirmation scope`(sample: String) = runTest {
+        val garden = join(isLead = true)
+        val maps = team.project("Maps").also { it.place(me, isLead = true) }
         app.refresh()
+        assertTrue(view.projects.any { it.name == "Maps" })
+        maps.people.remove(me.account)
         world.asked.clear()
         val question = preview()
-        val unknown = UUID.randomUUID().toString()
-        world.instead = { path ->
-            if (path != confirmPath) null else TeamWorld.answer(409) {
-                put("error", "last_lead")
-                putJsonArray("projectIds") {
-                    add(garden.id)
-                    add("invalid")
-                    add(unknown)
-                    add(garden.id)
-                }
-            }
+        assertEquals(garden.id, question.projects.single().id)
+        val refusal = when (sample) {
+            "valid" -> lastLead(garden.id)
+            "outside" -> lastLead(maps.id)
+            "invalid" -> lastLead(garden.id, "invalid")
+            "duplicate" -> lastLead(garden.id, garden.id)
+            else -> lastLead(garden.id, UUID.randomUUID().toString())
         }
-        val blocked = TeamLeave.Blocked(TeamTrouble.LAST_LEAD, listOf("Garden", unknown))
-        assertEquals(blocked, app.confirmLeave(question))
+        world.instead = { path -> if (path == confirmPath) refusal else null }
+        val names = if (sample == "valid") listOf("Garden") else emptyList()
+        assertEquals(TeamLeave.Blocked(TeamTrouble.LAST_LEAD, names), app.confirmLeave(question))
         assertEquals(changed, app.confirmLeave(question))
         assertEquals(listOf(previewPath, confirmPath), world.asked)
         assertEquals(TeamStanding.APPROVED, view.standing)
+        preview().discard()
+    }
+
+    @Test
+    fun `a preview refusal cannot follow a new login`() = runTest {
+        val atlas = join(isLead = true).also { it.rename("Atlas") }
+        app.refresh()
+        world.asked.clear()
+        world.instead = { lastLead(atlas.id) }
+        world.waits = { _, _ ->
+            phone.signIn.session.ended.complete(Unit)
+            phone.signIn.session = YuyuAccount.Session(1)
+        }
+        assertEquals(changed, app.checkLeave(team.id))
+        world.waits = { _, _ -> }
+        assertEquals(TeamLeave.Blocked(TeamTrouble.LAST_LEAD, listOf("Atlas")), app.checkLeave(team.id))
+        world.instead = { lastLead(atlas.id, UUID.randomUUID().toString()) }
+        assertEquals(TeamLeave.Blocked(TeamTrouble.LAST_LEAD), app.checkLeave(team.id))
+        assertEquals(List(3) { previewPath }, world.asked)
     }
 
     @Test

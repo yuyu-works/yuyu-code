@@ -5,6 +5,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.teams.InvitePreview
@@ -97,12 +98,18 @@ internal class LeaveRequest {
 
 /** Only a submitted leave outlives its page. Reopening it never runs the request again. */
 internal class TeamLeaveRequests(private val leftTeam: (LeaveTarget) -> Unit) {
-    private val submitted = HashMap<LeaveTarget, LeaveRequest>()
+    private class Submitted(val request: LeaveRequest, val isCurrent: () -> Boolean)
+    private val submitted = HashMap<LeaveTarget, Submitted>()
 
-    fun request(target: LeaveTarget): LeaveRequest = submitted[target] ?: LeaveRequest()
+    fun request(target: LeaveTarget): LeaveRequest {
+        val kept = submitted[target] ?: return LeaveRequest()
+        if (kept.isCurrent()) return kept.request
+        submitted.remove(target)
+        return LeaveRequest()
+    }
 
     fun dismiss(target: LeaveTarget, request: LeaveRequest) {
-        if (!request.busy) submitted.remove(target, request)
+        if (!request.busy && submitted[target]?.request === request) submitted.remove(target)
     }
 
     suspend fun submit(
@@ -112,7 +119,7 @@ internal class TeamLeaveRequests(private val leftTeam: (LeaveTarget) -> Unit) {
         send: suspend () -> TeamLeave,
     ): TeamLeave? {
         if (target in submitted || !isCurrent()) return null
-        submitted[target] = request
+        submitted[target] = Submitted(request, isCurrent)
         request.busy = true
         try {
             val result = send()
@@ -228,6 +235,7 @@ internal class AppTeams(
     /** Finish a confirmed request even when its page closes. TeamWork retries, which a leave must never do. */
     fun confirmLeave(
         checked: TeamDirectory,
+        login: YuyuAccount.Session,
         serverKey: String,
         confirmation: TeamLeave.Confirmation,
         request: LeaveRequest,
@@ -239,7 +247,7 @@ internal class AppTeams(
             val view = checked.state.value.teams.firstOrNull { it.id == team }
             val target = LeaveTarget(serverKey, checked.account, team, project)
             val result = leaves.submit(target, request, isCurrent = {
-                directory === checked && checked.isLeaveLoginCurrent(confirmation)
+                login.isCurrent && directory === checked && checked.isLeaveLoginCurrent(confirmation)
             }) {
                 checked.confirmLeave(confirmation)
             } ?: run {
