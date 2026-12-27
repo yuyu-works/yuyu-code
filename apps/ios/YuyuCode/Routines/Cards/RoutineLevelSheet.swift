@@ -73,7 +73,11 @@ struct RoutineLevelSheet: View {
       presenting: confirming
     ) { target in
       Button("Allow Full access", role: .destructive) {
-        Task { await confirmFullAccess(for: target) }
+        guard !granting else { return }
+        granting = true
+        RoutinesStore.cardWrites.enqueue(host: host.id, routine: target.id) {
+          await confirmFullAccess(for: target)
+        }
       }
       Button("Cancel", role: .cancel) {}
     } message: { _ in
@@ -127,9 +131,7 @@ struct RoutineLevelSheet: View {
         return
       }
       if current.scope.level != level || current.hasBotFullAccess {
-        let full: Bool? = current.supportsBotFullAccess(features: host.features) ? false : nil
-        let scope = PermissionScope(level: level, web: current.scope.web)
-        store.update(host, current.id, [.scope(scope, botFullAccess: full)])
+        store.saveScope(host, current.id, change: { $0.level = level }, revokeFullAccess: true)
       }
       dismiss()
     }
@@ -141,8 +143,6 @@ struct RoutineLevelSheet: View {
   }
 
   private func confirmFullAccess(for target: Routine) async {
-    guard !granting else { return }
-    granting = true
     defer { granting = false }
     let result = await BotRoutineFullAccessGrant.execute(
       confirmed: target,

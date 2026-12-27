@@ -126,8 +126,7 @@ struct RoutineCardSettings: View {
         isOn: Binding(
           get: { routine.scope.web },
           set: { enabled in
-            guard let current = store.routine(host.id, routine.id) else { return }
-            save(.scope(PermissionScope(level: current.scope.level, web: enabled)))
+            store.saveScope(host, routine.id, change: { $0.web = enabled })
           })
       ) {
         HStack(spacing: 12) {
