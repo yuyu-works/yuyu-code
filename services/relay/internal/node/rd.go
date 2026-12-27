@@ -60,6 +60,9 @@ func (n *Node) stopRDLocked() {
 }
 
 func (n *Node) applyRD(answer heartbeatAnswer, started time.Time, revocationsOK bool) {
+	if len(n.opts.ProxyIPs) > 0 {
+		return
+	}
 	p, ok := answer.desktopPolicy(n.opts.Port)
 	n.mu.Lock()
 	defer n.mu.Unlock()

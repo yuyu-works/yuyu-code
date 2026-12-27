@@ -290,6 +290,8 @@ export type { SessionBrowserTab } from './browser'
 import type { ComputerAppDecision } from './computer-use'
 import type { ControlOutcome, SurfaceAccessDecision } from './control'
 import type { ContextBreakdown, ContextEstimates } from './context'
+import type { DamagedRecordsNotice } from './damaged-records'
+export { DAMAGED_LISTS, type DamagedRecordsNotice } from './damaged-records'
 import type { TextEncoding } from './text-encoding'
 import type {
   DeviceFileContent,
@@ -322,7 +324,11 @@ import type {
   ToolSendParams,
 } from './host-dispatch'
 import type { HostLoad, HostLoadWatch } from './host-load'
-import type { HostShortageState, ShortageStopResult } from './yuyu/host-shortage' // yuyu: ours
+import type {
+  HostShortageAnswer,
+  HostShortageState,
+  ShortageStopResult,
+} from './yuyu/host-shortage' // yuyu: ours
 import type { LetterClaim, LetterMark, LetterState, LetterYear } from './yuyu/letter' // yuyu: ours
 import type { IdleReleaseState } from './idle-release'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
@@ -455,6 +461,7 @@ import type {
   McpInstanceInfo,
   McpServerInsight,
   McpServerLog,
+  McpStopContract,
   McpToolChanges,
   McpToolDiff,
   McpToolsAcceptance,
@@ -1837,15 +1844,6 @@ export interface ReturnedMessage {
   content: UserContent[]
 }
 
-/** yuyu: a file of the host that did not all read, and where it is kept as it was. */
-export interface DamagedRecordsNotice {
-  kind: 'sessions' | 'bot-requests' | 'bot-handoffs'
-  /** How many records did not read, or null when the file gave nothing at all. */
-  count: number | null
-  /** The copy's path on the host's computer. */
-  backup: string
-}
-
 /** One of a session's pull requests for its sidebar row; `state` null until gh has answered. */
 export interface SessionPullRequest {
   url: string
@@ -1961,6 +1959,8 @@ export interface SessionSummary {
   // The least trusted of all that a Bot's work session for another computer ever received, by which
   // that computer tells whether the work is the user's own; absent when unknown and otherwise
   botReceived?: TurnOrigin
+  // Pending check of the Bot's grant on its home computer. Never persisted.
+  botGrantCheck?: string
   // Set once the user looked at a Bot's work session after its last change
   botSeen?: true
   // Set when a restart, update or crash cut off a running turn; absent from older hosts
@@ -2540,7 +2540,7 @@ export interface RetrySwitchAgentParams {
 export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
-export interface HostContract extends PluginContract, ArtifactEditsContract {
+export interface HostContract extends PluginContract, ArtifactEditsContract, McpStopContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -2707,6 +2707,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // this computer reads the other inputs of a command. Both answers change with
   // `market.keysChanged`.
   'market.heldKeys': { params: void; result: Record<string, HeldMarketKeys> }
+  'market.confirmPluginKeys': { params: { serverId: string; now: string[] }; result: void }
   'market.discoverMcp': { params: void; result: McpDiscovery }
   'market.dismissMcpNotice': { params: { id: string }; result: void }
   'market.importMcp': { params: { choices: McpImportChoice[] }; result: string[] }
@@ -2756,8 +2757,6 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'market.mcpCalls': { params: McpCallQuery; result: { calls: McpCallRecord[] } }
   // The last stderr of each instance of a command server, its keys masked.
   'market.mcpLogs': { params: { serverId: string }; result: McpServerLog[] }
-  // Stops one instance; the next request of its sessions starts it again.
-  'market.mcpStop': { params: { serverId: string; instance: string }; result: void }
   // Any window's or device's answer to a card an agent's MCP tool shows: do it or not; the first
   // counts.
   'market.answerMcpChange': {
@@ -3646,7 +3645,13 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'bots.memoryProposals': { params: { botId: string }; result: BotMemoryProposal[] }
   /** Answers a proposed Bot memory from the Bot's panel, as its card in the thread would. */
   'bots.answerMemoryProposal': {
-    params: { botId: string; sessionId: string; entryId: string; decision: MemoryDecision }
+    params: {
+      botId: string
+      sessionId: string
+      entryId: string
+      decision: MemoryDecision
+      digest?: string
+    }
     result: void
   }
   // Automatic Open Graph / meta preview for an ordinary public web link in a reply.
@@ -4091,18 +4096,18 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // of LOAD_LEASE_MS ends; asking again renews it. The host reads its load only while watched.
   'host.load.watch': { params: void; result: HostLoadWatch }
   'host.load.unwatch': { params: void; result: void }
-  // yuyu: whether the host's computer is short of memory or disk space, then `host.shortage` while
-  // it is and once it no longer is, until the watch's lease of SHORTAGE_LEASE_MS ends; asking again
-  // renews it. With `list` the news names what uses the most.
-  'host.shortage.watch': { params: { list: boolean }; result: HostShortageState }
+  // yuyu: renews SHORTAGE_LEASE_MS for memory and disk updates. Set `list` for top consumers.
+  'host.shortage.watch': { params: { list: boolean }; result: HostShortageAnswer }
   'host.shortage.unwatch': { params: void; result: void }
-  // yuyu: stops one row of that list; a row that is not the app's own only once `confirmed`
   'host.shortage.stop': {
-    params: { id: string; confirmed: boolean }
+    params: { id: string; confirmed: boolean } // yuyu: confirm rows the app did not start.
     result: ShortageStopResult
   }
   // yuyu: the files that did not all read since the last time anyone asked, each told once
-  'host.takeDamagedRecords': { params: void; result: DamagedRecordsNotice[] }
+  'host.takeDamagedRecords': {
+    params: void | { kinds: readonly string[] }
+    result: DamagedRecordsNotice[]
+  }
   // yuyu: unreadable records or backup copies currently pausing auto-archive on this host
   'sessions.idleArchivePause': { params: void; result: IdleArchivePause }
   // Stops one background task of the session, as the session board's Stop does.
@@ -4366,6 +4371,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   /** Permanently deletes a local Bot work session without bypassing user read-only guards for regular callers. */
   'sessions.deleteBotWork': {
     params: { sessionId: string }
+    result: void
+  }
+  'sessions.botWorkFullAccess': {
+    params: { sessionId: string; id: string; holds: boolean }
     result: void
   }
   /** The delivery of a Bot work session another computer started: read, answered or cleaned up there. */
@@ -5276,6 +5285,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       registerProject?: boolean
       /** When true with `allow_permanent` on an unregister-project card, unregisters the selected sidebar projects. */
       unregisterProject?: boolean
+      grantRevision?: number
       shown?: ShownPart[]
     }
     result: void
@@ -5737,6 +5747,7 @@ export const HOST_METHODS = [
   'market.search',
   'market.keys',
   'market.heldKeys',
+  'market.confirmPluginKeys',
   'market.discoverMcp',
   'market.dismissMcpNotice',
   'market.importMcp',
@@ -5968,6 +5979,7 @@ export const HOST_METHODS = [
   'sessions.toolRespondPermission',
   'sessions.copyBotWork',
   'sessions.deleteBotWork',
+  'sessions.botWorkFullAccess',
   'sessions.botWorkDelivery',
   'sessions.dispatchRemote',
   'sessions.context',
@@ -6460,6 +6472,7 @@ export interface SessionListDelta {
 /** One that has a session in front: the host's own windows as one, or a paired device. */
 export type SessionViewer = { kind: 'host' } | { kind: 'device'; id: string; name: string }
 
+export type HostAppIssue = 'suspended' | 'unresponsive'
 export type HostEvent =
   | { type: 'session.patches'; batch: PatchBatch }
   | { type: 'sessions.importProgress'; id: string; done: number }
@@ -6552,8 +6565,8 @@ export type HostEvent =
   | { type: 'idleArchive.changed'; pause: IdleArchivePause } // yuyu: ours
   // To a port watching the host's load: the reading.
   | { type: 'host.load'; load: HostLoad }
-  // yuyu: to a port watching for a shortage; null once there is room again
-  | ({ type: 'host.shortage' } & HostShortageState)
+  | { type: 'host.app'; issue: HostAppIssue | null } // Paired devices, even without a watch.
+  | ({ type: 'host.shortage' } & HostShortageState) // yuyu: watchers get null on recovery.
   | { type: 'artifacts.changed' } // the list changed; a page showing it reads again
   | { type: 'artifacts.version'; id: string; version: number }
   // To every port: the owner's seen version of the artifact moved, as `artifacts.seen` recorded it.

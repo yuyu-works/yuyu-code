@@ -4,6 +4,7 @@
 import { useState, type ReactNode, type Ref } from 'react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import type { BotAvatar as BotAvatarSpec } from '@shared/bots'
 import type { AnsweredQuestion, PendingQuestion, QuestionAnswer } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
@@ -200,7 +201,7 @@ export function PersonalAsked({
                 answer: asked.answer ?? t('session:question.secret'),
               })
             : t('yuyu:personalAgent.ask.skipped')}
-          {device && <span className="kpa-asked__device"> · {device}</span>}
+          {device && <span className="kpa-asked__device"> · {markHidden(device)}</span>}
         </span>
       </span>
     </div>

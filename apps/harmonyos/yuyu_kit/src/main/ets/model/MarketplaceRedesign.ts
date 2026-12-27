@@ -9,6 +9,8 @@ import type {
   MarketplaceItemKind,
   MarketplacePublishedResult,
 } from './MarketplaceModels';
+import { parseHttpOrigin } from '../protocol/Relay';
+import { visibleText } from './PermissionTarget';
 import { YUYU_CHINESE_NAME, YUYU_MARKET_PUBLISHER, YUYU_NAME } from '../yuyu/YuyuBrand';
 import {
   filterDiscoverItems,
@@ -169,8 +171,18 @@ export interface InspectedPluginNamedItem {
   path: string;
 }
 
+export interface InspectedServerTarget {
+  name: string;
+  command: boolean;
+  target: string;
+}
+
 /** Parsed `plugins.inspect` response (`PluginPlan`). */
 export interface InspectedPluginPlan {
+  /** Complete wire contents, including fields the summary does not display. */
+  consent: string | null;
+  sourceKind: string;
+  sourceValue: string;
   token: string;
   name: string;
   title: string;
@@ -188,6 +200,8 @@ export interface InspectedPluginPlan {
   themes: InspectedPluginNamedItem[];
   templates: InspectedPluginNamedItem[];
   servers: string[];
+  serverTargets: InspectedServerTarget[];
+  incompleteServers: boolean;
   views: string[];
   mentions: string[];
   tools: string[];
@@ -1129,7 +1143,7 @@ export function parseCommunityListingDetail(raw: Object | null | undefined): Com
     id,
     name,
     handle: strOf(listing['handle']),
-    slug: strOf(listing['slug']) || id,
+    slug: strOf(listing['slug']),
     kind: mapRawKind(strOf(listing['kind'])),
     description: strOf(listing['description']),
     about: strOf(listing['about']),
@@ -1300,7 +1314,23 @@ function extractProgramLabel(raw: unknown): string {
   }
 }
 
-/** Decodes `plugins.inspect` response (`PluginPlan`). */
+export function orderedContents(value: Object | null): string {
+  if (Array.isArray(value)) return '[' + value.map(orderedContents).join(',') + ']';
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  const record = value as Record<string, Object | null>;
+  return '{' + Object.keys(record).sort().map((key: string): string =>
+    JSON.stringify(key) + ':' + orderedContents(record[key])).join(',') + '}';
+}
+
+function completeConsent(c: WireRec): string | null {
+  if (!strOf(c['name']) || !(typeof c['version'] === 'string' || c['version'] === null) ||
+    !(c['script'] === null || recOf(c['script']) !== null)) return null;
+  const lists = ['permissions', 'events', 'skills', 'commands', 'roles', 'workflows', 'themes',
+    'templates', 'servers', 'tools', 'views', 'mentions', 'allows'];
+  if (lists.some((key: string): boolean => !Array.isArray(c[key]))) return null;
+  return orderedContents(c);
+}
+
 export function parseInspectedPluginPlan(raw: Object | null | undefined): InspectedPluginPlan | null {
   const rec = recOf(raw);
   if (rec === null) return null;
@@ -1309,12 +1339,22 @@ export function parseInspectedPluginPlan(raw: Object | null | undefined): Inspec
   if (token.length === 0 || c === null) return null;
 
   const servers: string[] = [];
+  const serverTargets: InspectedServerTarget[] = [];
   const rawServers = arrOf(c['servers']);
   for (let i = 0; i < rawServers.length; i++) {
     const s = recOf(rawServers[i]);
     if (s === null) continue;
     const n = strOf(s['name']);
-    if (n.length > 0) servers.push(n);
+    if (n.length === 0) continue;
+    servers.push(n);
+    const runs = strOf(s['runs']);
+    if (runs.length === 0) continue;
+    if (s['type'] === 'stdio') {
+      serverTargets.push({ name: visibleText(n), command: true, target: visibleText(runs) });
+    } else if (s['type'] === 'streamable-http' || s['type'] === 'sse') {
+      const origin = parseHttpOrigin(runs);
+      if (origin !== null) serverTargets.push({ name: visibleText(n), command: false, target: origin.host });
+    }
   }
 
   const views: string[] = [];
@@ -1364,8 +1404,15 @@ export function parseInspectedPluginPlan(raw: Object | null | undefined): Inspec
   const nativeSource = programsRec !== null ? optStrOf(programsRec['source']) : null;
   const hasNative = c['native'] === true || programsRec !== null || plannedProgramRec !== null || nativePrograms.length > 0;
 
+  const source = recOf(rec['source']);
+  const sourceKind = strOf(source?.['kind']);
   return {
     token,
+    sourceKind,
+    sourceValue: strOf(source?.[sourceKind === 'github' ? 'url' : 'id']),
+    serverTargets,
+    incompleteServers: serverTargets.length !== rawServers.length,
+    consent: serverTargets.length === rawServers.length ? completeConsent(c) : null,
     name: strOf(c['name']),
     title: strOf(c['title']) || strOf(c['name']),
     description: strOf(c['description']),
@@ -1492,6 +1539,15 @@ export function parseKeptMarketSkillsFromSettings(rawSettings: Object | null | u
   return out;
 }
 
+export function checkedMarketSkills(settings: Object | null): KeptMarketSkill[] | null {
+  const market = recOf(recOf(settings)?.['marketplace']);
+  const rows = market?.['skills'];
+  if (!Array.isArray(rows)) return null;
+  const skills = parseKeptMarketSkillsFromSettings(settings);
+  if (skills.length !== rows.length || new Set(skills.map(skill => skill.id)).size !== rows.length) return null;
+  return skills;
+}
+
 /** Parses one `MarketSkill` object (such as the return value of `market.addSkill`). */
 export function parseKeptMarketSkill(raw: Object | null | undefined): KeptMarketSkill | null {
   const rec = recOf(raw);
@@ -1566,7 +1622,7 @@ export function parsePublishPlan(raw: Object | null | undefined): ParsedPublishP
   const rawKind = strOf(itemRec?.['kind']);
   const rawVis = strOf(ask['visibility']).toLowerCase();
   const visibility: 'public' | 'private' | 'unlisted' =
-    rawVis === 'private' ? 'private' : (rawVis === 'unlisted' ? 'unlisted' : 'public');
+    rawVis === 'public' ? 'public' : (rawVis === 'unlisted' ? 'unlisted' : 'private');
   const pubRec = recOf(ask['publisher']);
 
   const addsGroups: MarketplaceAddsGroup[] = [];
@@ -1810,7 +1866,7 @@ export function parseBuiltinSkillsResult(raw: Object | null | undefined): Parsed
   return out;
 }
 
-/** Extracts external agent-owned skills from a `market.skills` response, skipping already-kept names. */
+/** Only standalone skills not yet in the library can be imported from agents. */
 export function parseExternalSkillsFromMarketSkills(
   raw: Object | null | undefined,
   keptNames: ReadonlyArray<string> = [],
@@ -1826,7 +1882,7 @@ export function parseExternalSkillsFromMarketSkills(
   const out: ParsedExternalSkill[] = [];
   for (let i = 0; i < own.length; i++) {
     const o = recOf(own[i]);
-    if (o === null) continue;
+    if (o === null || strOf(o['plugin']).length > 0) continue;
     const name = strOf(o['name']);
     const path = strOf(o['path']);
     if (name.length === 0 || path.length === 0) continue;

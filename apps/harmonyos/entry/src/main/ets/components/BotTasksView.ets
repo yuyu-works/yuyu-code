@@ -61,6 +61,7 @@ import {
   BotNotDoneStatusDot,
   BotSshLevelPill,
 } from './BotV2Parts';
+import { botRemovalSummary, botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 import { MarkdownText } from './MarkdownText';
@@ -1966,9 +1967,9 @@ export struct BotTasksView {
           ForEach(this.grantAsks(), (ask: BotGrantAsk) => {
             ListItem() {
               Row({ space: 9 }) {
-                YuyuIcon({ icon: ask.ssh !== undefined ? 'server' : 'folder-open', iconSize: 14, tint: this.palette.att });
+                YuyuIcon({ icon: ask.unregisterProjectOnly === true ? 'trash' : ask.ssh !== undefined ? 'server' : 'folder-open', iconSize: 14, tint: this.palette.att });
                 Column({ space: 2 }) {
-                  Text(ask.ssh !== undefined
+                  Text(ask.unregisterProjectOnly === true ? botRemovalTitle(this.lang) : ask.ssh !== undefined
                     ? `${botV2Strings(this.lang).sshAccessAskTitle}: ${ask.ssh.alias}`
                     : (ask.registerProjectOnly === true
                       ? `${botV2Strings(this.lang).registerProjectAskTitle}: ${ask.projectName ?? ask.hostName}`
@@ -1977,20 +1978,20 @@ export struct BotTasksView {
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.ink)
                     .maxLines(1);
-                  Text(ask.hostName)
+                  Text(ask.unregisterProjectOnly === true ? botRemovalSummary(ask, this.lang) : ask.hostName)
                     .fontSize(scaledFont(12, this.store.textSizeIndex))
                     .fontColor(this.palette.ink3);
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start);
-                if (ask.ssh !== undefined) {
+                if (ask.unregisterProjectOnly !== true && ask.ssh !== undefined) {
                   BotSshLevelPill({
                     level: ask.ssh.level,
                     palette: this.palette,
                     lang: this.lang,
                     textSizeIndex: this.store.textSizeIndex,
                   });
-                } else {
+                } else if (ask.unregisterProjectOnly !== true) {
                   BotGrantLevelPill({
                     level: ask.level,
                     palette: this.palette,
@@ -2007,7 +2008,7 @@ export struct BotTasksView {
               .border({ width: 1, color: this.palette.attRing })
               .onClick((): void => this.onOpenSession(`${this.hostId}/${ask.sessionId}`));
             }
-          }, (ask: BotGrantAsk): string => `ga-${ask.id}`);
+          }, (ask: BotGrantAsk): string => `ga-${ask.id}:${ask.unregisterProjectOnly === true}:${ask.hostName}:${ask.projectName ?? ''}`);
 
           ForEach(this.channelReplies(), (rep: BotChannelReplyWait) => {
             ListItem() {

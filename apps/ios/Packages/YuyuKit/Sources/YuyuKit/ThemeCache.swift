@@ -271,6 +271,8 @@ extension YuyuNotificationSoundScenario {
     switch kind {
     case .deviceRequest, .deviceJoined:
       return nil
+    case .subscriptionExpiry:
+      return limitLevel == "stopped" ? .error : nil
     case .planLimit:
       guard limitLevel == "reached" else { return nil }
       return explicit ?? .error

@@ -12,6 +12,7 @@ export type ProviderProblemKind =
   | 'headersHeld'
   | 'keyUnconfirmed'
   | 'keyInvalid'
+  | 'regionBlocked'
   | 'outOfBalance'
   | 'rateLimited'
   | 'notRunning'
@@ -33,6 +34,8 @@ export function providerProblemLabelKey(kind: ProviderProblemKind) {
       return 'providers.problem.keyUnconfirmed' as const
     case 'keyInvalid':
       return 'providers.problem.keyInvalid' as const
+    case 'regionBlocked':
+      return 'providers.problem.regionBlocked' as const
     case 'outOfBalance':
       return 'providers.problem.outOfBalance' as const
     case 'rateLimited':
@@ -76,6 +79,8 @@ export function providerProblemOf(
     case 'auth_invalid':
     case 'auth_forbidden':
       return { kind: 'keyInvalid', fix: 'changeKey' }
+    case 'region_blocked':
+      return { kind: 'regionBlocked', fix: 'retry' }
     case 'insufficient_balance':
       return { kind: 'outOfBalance', fix: 'topUp' }
     case 'rate_limited':

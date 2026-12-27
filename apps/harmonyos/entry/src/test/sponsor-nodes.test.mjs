@@ -128,7 +128,7 @@ async function setup({ sponsors = [nodeA, nodeB], tokens = [nodeA.id, nodeB.id],
     isOfficialRelayAllowed: () => f.store.relayOn && f.account.state.status === 'signedIn',
     prepareRelayToken: refused => f.store.token(refused ?? ''),
     resolveRelayTargets: (relay, options) => f.store.resolveTargets(relay, options),
-    onRelayAttempted: (origin, attempt) => f.store.dialed(origin, attempt),
+    onRelayAttempted: (origin, attempt, node) => f.store.dialed(origin, attempt, node),
     getRelayPenalty: origin => f.store.regionPenalty(origin),
     getRelayGroup: origin => f.store.cloudRelayGroup(origin),
   };
@@ -228,6 +228,33 @@ test('a node that refuses its token loses that one alone, and the account token 
   await f.dial();
   assert.equal(f.dialed(nodeA.origin).length, 0);
   assert.equal(f.dialed(nodeB.origin).length, 1);
+});
+
+test('a late sponsor refusal rejects the sent token and keeps its replacement on disk', async () => {
+  const f = await setup();
+  const saved = { write(_binding, value) { this.value = value; }, remove() { this.value = null; } };
+  f.account.relayVault = saved;
+  let sent, replacement;
+  f.answer = async dial => {
+    if (dial.origin !== nodeA.origin) throw new kit.HostClosedError('offline');
+    sent = dial.token;
+    await f.account.renewRelayToken();
+    replacement = f.account.nodeToken(nodeA.id);
+    throw new kit.HostClosedError('forbidden');
+  };
+  await f.dial();
+  assert.ok(sent && replacement && sent !== replacement);
+  assert.ok(f.account.nodeToken(nodeA.id) === replacement, 'late refusal removed the replacement');
+  assert.ok(JSON.parse(saved.value).nodeTokens[nodeA.id].token === replacement, 'saved replacement changed');
+  const exchange = f.exchange;
+  f.exchange = () => {
+    const answer = exchange();
+    answer.nodeTokens[nodeA.id].token = sent;
+    return answer;
+  };
+  await f.account.renewRelayToken();
+  assert.ok(!f.account.nodeToken(nodeA.id), 'a refused token returned');
+  assert.ok(!JSON.parse(saved.value).nodeTokens[nodeA.id]);
 });
 
 test('an official node that refuses the account token has it renewed, and sponsor nodes still get their own', async () => {
@@ -360,7 +387,7 @@ test('only a token that names the node it is listed under is kept', async () => 
   const exchange = f.exchange;
   f.exchange = () => {
     const answer = exchange();
-    const expiresAt = f.wall + 1000;
+    const expiresAt = f.wall + 60000;
     answer.nodeTokens = {
       's-a': { token: f.nodeToken('s-b'), expiresAt },
       's-b': { token: f.nodeToken('s-b'), expiresAt },

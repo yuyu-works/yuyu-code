@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The statistics as a file, with every row the page folds: the same files as the desktop's, so a
 /// sheet made for one takes the other.
@@ -86,7 +86,7 @@ struct UsageExport {
   private var models: [Row] {
     rows(
       page.summary.models.map {
-        ($0.model, $0.model.isEmpty ? String(localized: "Unknown model") : $0.model, $0.agentId, $0.parts)
+        ($0.model, $0.model.isEmpty ? String(localized: "Unknown model") : names.safe($0.model), $0.agentId, $0.parts)
       })
   }
 
@@ -162,9 +162,9 @@ struct UsageExport {
     add(
       "summary", place, from == to ? from : "\(from)..\(to)", agents.map(\.key), board.allParts,
       board.allParts.total > 0 ? 1 : 0)
-    for row in models { add("model", row.name, row.key, row.agents, row.parts, row.share) }
-    for row in projects { add("project", row.name, row.key, row.agents, row.parts, row.share) }
-    for row in agents { add("agent", row.name, row.key, row.agents, row.parts, row.share) }
+    for row in models { add("model", row.name, names.safe(row.key), row.agents, row.parts, row.share) }
+    for row in projects { add("project", row.name, names.safe(row.key), row.agents, row.parts, row.share) }
+    for row in agents { add("agent", row.name, names.exportId(row.key), row.agents, row.parts, row.share) }
     let (hourly, points) = points
     let total = metric.value(board.parts, scope) ?? 0
     for point in points {
@@ -217,13 +217,13 @@ struct UsageExport {
         "unpricedTokens": .int(parts.unpricedTokens),
       ]
     }
-    func entries(_ rows: [Row]) -> JSONValue {
+    func entries(_ rows: [Row], agentKeys: Bool = false) -> JSONValue {
       .array(
         rows.map { row in
           var entry = fields(row.parts)
-          entry["key"] = .string(row.key)
+          entry["key"] = .string(agentKeys ? names.exportId(row.key) : names.safe(row.key))
           entry["name"] = .string(row.name)
-          entry["agents"] = .array(row.agents.map(JSONValue.string))
+          entry["agents"] = .array(row.agents.map { .string(names.exportId($0)) })
           entry["share"] = .double(Self.rounded(row.share, 4))
           return .object(entry)
         })
@@ -232,7 +232,7 @@ struct UsageExport {
     var range: JSONObject = ["from": .string(from), "to": .string(to)]
     if let window {
       range["window"] = [
-        "id": .string(window.id), "startsAt": .string(UsageFormat.date(window.span.from).ISO8601Format()),
+        "id": .string(names.safe(window.id)), "startsAt": .string(UsageFormat.date(window.span.from).ISO8601Format()),
         "resetsAt": .string(UsageFormat.date(window.span.to).ISO8601Format()),
       ]
     }
@@ -250,12 +250,13 @@ struct UsageExport {
       "timezone": .string(TimeZone.current.identifier), "pricesAsOf": .string(page.summary.pricesAsOf),
       "filters": [
         "host": .string(place), "scope": .string(scope.rawValue), "metric": .string(metric.rawValue),
-        "agent": focus.map { .string($0.agentId) } ?? .null, "model": board.ask.model.map(JSONValue.string) ?? .null,
-        "project": board.ask.project.map(JSONValue.string) ?? .null, "range": .object(range),
+        "agent": focus.map { .string(names.exportId($0.agentId)) } ?? .null,
+        "model": board.ask.model.map { .string(names.safe($0)) } ?? .null,
+        "project": board.ask.project.map { .string(names.safe($0)) } ?? .null, "range": .object(range),
       ],
       "totals": .object(totals),
       "breakdowns": [
-        "models": entries(models), "projects": entries(projects), "agents": entries(agents),
+        "models": entries(models), "projects": entries(projects), "agents": entries(agents, agentKeys: true),
         "tokenTypes": .array(
           kinds.map { kind, tokens in
             [

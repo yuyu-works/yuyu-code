@@ -40,6 +40,32 @@ function textOf(result: Awaited<ReturnType<TerminalTools['call']>>): string {
 }
 
 describe('TerminalTools password-wait vs user-takeover status (#7956)', () => {
+  it('limits automatic access to one terminal call', async () => {
+    const terminal = makeTerminal({ opener: 'user', usable: false })
+    let direct = true
+    let granted = false
+    const tools = new TerminalTools({
+      sessionOf: (id) => id,
+      agentOf: () => 'fake-agent',
+      folderOf: () => '/repo',
+      accessOf: () => ({ fullAccess: direct, planning: false }),
+      shared: () => false,
+      used: () => {},
+      ask: async () => 'deny',
+      call: async (call) => {
+        if (call.kind === 'allow') granted = call.allowed
+        if (call.kind === 'read' && !granted && !('allowOnce' in call && call.allowOnce)) {
+          return { result: { kind: 'ask', terminal } }
+        }
+        return { result: { kind: 'terminal', terminal } }
+      },
+    })
+    const read = () => tools.call(CALLER, 'terminal_read', { terminalId: terminal.id })
+    expect((await read()).isError).toBeUndefined()
+    direct = false
+    expect((await read()).isError).toBe(true)
+  })
+
   it('reports password wait (never user takeover) when terminal_wait stops at a password prompt', async () => {
     const tools = makeTools(() => ({
       result: {

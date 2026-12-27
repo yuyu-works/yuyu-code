@@ -252,6 +252,9 @@ export interface PluginServer {
   type: 'stdio' | 'streamable-http' | 'sse'
   /** The command line or URL it runs, as the package writes it. */
   runs: string
+  /** Host environment names only. Package folders are resolved by the plugin service. */
+  variables?: string[]
+  usesSecrets?: boolean
 }
 
 /** One argument of a plugin's tool: the part of JSON Schema Kettu checks a call against. */
@@ -452,8 +455,8 @@ export interface PluginContents extends DeclaredSettings {
 }
 
 /**
- * Why a package is refused, in the data of the error that says so. All but `app_too_new` and
- * `invalid_manifest` may pass with a newer app.
+ * Why a package is refused, in the data of the error that says so. A newer app may help
+ * with unsupported features, but cannot fix a missing approval or an invalid manifest.
  */
 export type PluginRefusalCode =
   | 'app_too_old'
@@ -464,6 +467,7 @@ export type PluginRefusalCode =
   | 'permission_unsupported'
   | 'value_unsupported'
   | 'invalid_manifest'
+  | 'review_failed'
 
 /** An inspected package waiting for the user's answer; nothing of it is installed or has run. */
 export interface PluginPlan {
@@ -515,7 +519,13 @@ function consentSignature(contents: PluginContents): string {
     script: contents.script,
     permissions: sorted(contents.permissions),
     events: sorted(contents.events),
-    servers: contents.servers.map((server) => [server.name, server.type, server.runs]),
+    servers: contents.servers.map((server) => [
+      server.name,
+      server.type,
+      server.runs,
+      server.variables ?? [],
+      server.usesSecrets === true,
+    ]),
     allows: sorted((contents.allows ?? []).map(allowanceKey)),
     tools: contents.tools,
     channels: contents.channels ?? [],
@@ -539,6 +549,8 @@ export interface PluginSkippedSkill {
 
 /** An MCP server added or modified by a held plugin update. */
 export interface PluginHeldServer extends PluginServer {
+  /** The complete installed address when an update changes a remote endpoint. */
+  previousUrl?: string
   /** Whether this server is newly added or modifies an installed server. */
   change: 'added' | 'changed'
   /** Canonical SHA-256 digest of the server definition and bundled executable(s) for approval checks. */

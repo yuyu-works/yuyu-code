@@ -1,0 +1,312 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import * as model from '../main/ets/yuyu/parity/YuyuLibraryModel.ts';
+import { libraryWords } from '../main/ets/yuyu/parity/YuyuLibraryText.ts';
+
+const host = id => ({ id, name: 'Computer ' + id, signal: 'connected' });
+const read = hostId => ({ hostId, artifacts: 'ready', tasks: 'ready', market: 'ready',
+  installed: { counts: { all: 0 }, items: [] }, updates: [], retryStep: true });
+const art = (hostId, n, extra = {}) => ({
+  hostId, hostName: 'Computer ' + hostId, id: 'doc' + n, title: 'Document ' + n, updatedAt: n, project: '/app', kind: 'document', ...extra,
+});
+const task = (hostId, n, extra = {}) => ({
+  hostId, id: 't' + n, title: 'Task ' + n, projectPath: '/app', updatedAt: n, createdAt: 0,
+  status: 'running', workflowName: 'Build', steps: [{ id: 'build', state: 'running', name: 'Write' }],
+  at: 1, ...extra,
+});
+const input = () => ({
+  hosts: [host('a'), host('b')], selectedHostId: 'a', reads: [read('a'), read('b')],
+  projects: [{ hostId: 'a', path: '/app', name: 'Front' }, { hostId: 'b', path: '/app', name: 'Back' }],
+  artifacts: [], tasks: [], views: [], taskSessions: [], allowMarket: true, language: 'en',
+});
+const view = (data, scope = {}, expanded = false) => model.libraryModel(data, scope, expanded);
+
+test('only a successful read is empty, an unsupported method has no entry', () => {
+  const data = input();
+  data.hosts.pop();
+  for (const state of ['loading', 'failed', 'ready', 'unsupported']) {
+    data.reads[0] = { hostId: 'a', artifacts: state, tasks: state, market: state,
+      installed: state === 'ready' ? read('a').installed : undefined };
+    const expected = state === 'ready' ? 'empty' : state === 'unsupported' ? 'hidden' : state;
+    const page = view(data);
+    assert.equal(page.artifacts.state, expected);
+    assert.equal(page.tasks.state, expected);
+    assert.equal(page.market.state, expected);
+  }
+  data.reads = [];
+  assert.equal(view(data).tasks.state, 'loading');
+  data.hosts[0].signal = 'offline';
+  assert.equal(view(data).artifacts.state, 'offline');
+  data.artifacts.push(art('a', 1));
+  assert.equal(view(data).artifacts.state, 'results');
+  assert.equal(view(data).artifacts.notices[0].state, 'offline');
+  data.hosts = [];
+  data.unreadable = true;
+  assert.equal(view(data).state, 'failed');
+});
+
+test('merges computers by date, keeps partial failures visible and scopes to the host plus project', () => {
+  const data = input();
+  data.reads[0].artifacts = 'failed';
+  data.reads[0].tasks = 'failed';
+  data.artifacts = Array.from({ length: 10 }, (_, i) => art('b', i));
+  data.artifacts.push(art('a', 1), art('b', 11, { scratch: true }), art('b', 12, { deletedAt: 1 }));
+  data.tasks = [task('a', 1), task('b', 1), task('b', 2, { archivedAt: 2 })];
+  const all = view(data);
+  assert.equal(all.artifacts.total, 12);
+  assert.equal(all.artifacts.rows.length, 8);
+  assert.equal(all.artifacts.rows[0].id, 'doc11');
+  assert.deepEqual(all.tasks.rows.map(row => row.task.hostId), ['a', 'b']);
+  assert.equal(all.tasks.notices[0].name, 'Computer a');
+  const hostOnly = view(data, { hostId: 'b' });
+  assert.equal(hostOnly.artifacts.total, 11);
+  assert.equal(hostOnly.artifacts.notices.length, 0);
+  const page = view(data, { hostId: 'b', project: '/app' });
+  assert.equal(page.artifacts.total, 10);
+  assert.equal(page.artifacts.rows[0].id, 'doc9');
+  assert.equal(page.tasks.total, 1);
+  assert.equal(page.market.state, 'hidden');
+  assert.equal(data.selectedHostId, 'a');
+});
+
+test('task preview prioritizes needs, then running and stopped, with two recent finishes as fallback', () => {
+  const data = input();
+  data.tasks = [task('a', 1, { needsYou: true }), task('b', 2), task('b', 3), task('b', 4),
+    task('a', 5, { needsYou: true }), task('b', 6, { error: true, steps: [{ id: 'x', name: 'Compile', state: 'error', rounds: 1 }] })];
+  data.views = [{ summary: data.tasks[4], needs: [{ kind: 'stuck', stepId: 'build' }] }];
+  const done = Array.from({ length: 12 }, (_, i) => task('a', i + 10, { status: 'done' }));
+  data.tasks.push(...done);
+  const page = view(data);
+  assert.deepEqual(page.tasks.rows.map(row => row.task.id), ['t1', 't4', 't3', 't2']);
+  assert.equal(page.live, 6);
+  assert.deepEqual(page.groups.map(g => g.stand), ['needsYou', 'running', 'stopped', 'finished']);
+  assert.equal(page.groups[2].rows[1].retryStep, 'build');
+  assert.equal(page.groups[3].rows.length, 9);
+  assert.equal(view(data, {}, true).groups[3].rows.length, 12);
+  data.tasks = done;
+  assert.deepEqual(view(data).tasks.rows.map(row => row.task.id), ['t21', 't20']);
+});
+
+test('market respects policy and excludes stale actions on failed or unsupported computers', () => {
+  const data = input();
+  for (const r of data.reads) {
+    const items = Array.from({ length: 4 }, (_, i) => ({
+      kind: 'skill', id: 'item' + i, name: 'Skill ' + i, isProblem: true, status: 'needs_setup',
+    }));
+    r.installed = { counts: { all: items.length }, items };
+    r.updates = [items[0]];
+  }
+  data.reads[0].market = 'unsupported';
+  assert.equal(view(data).market.total, 4);
+  assert.equal(view(data).market.rows.length, 3);
+  assert.deepEqual(view(data).updates.map(u => u.hostId), ['b']);
+  data.reads[1].market = 'failed';
+  assert.equal(view(data).market.state, 'failed');
+  assert.equal(view(data).updates.length, 0);
+  data.allowMarket = false;
+  assert.equal(view(data).market.state, 'hidden');
+});
+
+const metrics = load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } });
+const theme = { ...metrics, ...load('theme/Typography.ets') };
+const { LIGHT_PALETTE, DARK_PALETTE } = load('theme/Palette.ets', kit);
+const { stringsFor } = load('theme/Strings.ets');
+const tables = Object.assign({}, ...[
+  'Artifact', 'BotV2', 'Project', 'Marketplace', 'HomeNewSession', 'ProvidersThemes', 'UsageFilter',
+].map(name => load('theme/' + name + 'Strings.ets', kit)));
+
+function mount(t, data, props = {}) {
+  const { PopEntry } = load('components/PopMenu.ets', { ...theme, backSteps: new BackSteps() });
+  const { YuyuLibraryPage } = load('yuyu/parity/YuyuLibraryPage.ets', {
+    ...kit, ...theme, ...tables, ...model, libraryWords, PopEntry,
+    ...load('theme/WorkflowStrings.ets', load('theme/RoutineStrings.ets')),
+    ...load('components/GlassParts.ets', theme),
+    emptyInstanceSnapshot: () => ({}), partsWords: () => ({ closeMenu: 'Close menu' }),
+  });
+  const store = {
+    ...data, artifactLoading: [], artifactFailures: [], unreadableHostIds: [], textSizeIndex: 2,
+    agentDisplayName: (hostId, id) => hostId + '/' + id,
+    projectsForHost: id => data.projects.filter(p => p.hostId === id),
+    hostOnline: id => data.hosts.some(h => h.id === id && h.signal === 'connected'),
+    taskViewFor: (hostId, id) => data.views.find(v => v.summary.hostId === hostId && v.summary.id === id),
+  };
+  const page = open(YuyuLibraryPage, {
+    store, reads: data.reads, strings: stringsFor('en'), palette: LIGHT_PALETTE,
+    instance: { initialized: true, policy: { allowPublicMarketplace: true } }, ...props,
+    getUIContext: () => ({
+      px2vp: n => n / 2,
+      getComponentUtils: () => ({
+        getRectangleById: id => id === 'library-stage'
+          ? { windowOffset: { x: 100, y: 200 }, size: { width: 720, height: 1280 } }
+          : { windowOffset: { x: 550, y: 240 }, size: { width: 240, height: 88 } },
+      }),
+    }),
+  });
+  t.after(() => page.aboutToDisappear());
+  return page;
+}
+
+function press(page, label, index = 0) {
+  const button = controls(page).filter(c => c.label.includes(label))[index];
+  assert.ok(button, label + ' in ' + textOn(page));
+  button.press();
+}
+
+test('both routes build empty and full, in English and Chinese at large type', t => {
+  for (const allTasks of [false, true]) {
+    const data = input();
+    const page = mount(t, data, { allTasks });
+    assert.match(textOn(page), allTasks ? /No tasks yet/ : /Ask for one/);
+    page.store.textSizeIndex = 6;
+    page.isDark = true;
+    page.palette = DARK_PALETTE;
+    page.strings = stringsFor('zh-CN');
+    assert.match(textOn(page), allTasks ? /暂无任务/ : /让智能体做一个/);
+    page.store.tasks = [task('a', 1), task('b', 2, { needsYou: true })];
+    page.store.artifacts = [art('a', 10)];
+    const content = textOn(page);
+    assert.match(content, /Task 2.*等你看一眼/);
+    assert.match(content, allTasks ? /等你处理.*正在运行/ : /资料库.*Document 10.*工作流需求.*市场/);
+    page.strings = stringsFor('en');
+    assert.match(textOn(page), allTasks ? /Needs you.*Running/ : /Library.*Document 10.*Workflow tasks.*Marketplace/);
+  }
+});
+
+test('a scoped preview opens full lists, preserves the HarmonyOS actions and never selects a computer', t => {
+  const data = input();
+  data.artifacts = [art('a', 1), art('b', 2)];
+  data.tasks = [task('a', 3), task('b', 4)];
+  const log = [];
+  const page = mount(t, data, {
+    onOpenArtifact: a => log.push(a.hostId + '/' + a.id), onOpenArtifacts: to => log.push(to),
+    onOpenTasks: () => log.push('tasks'), onOpenTask: (hostId, id) => log.push(hostId + '/' + id),
+    onOpenMarket: (id, space) => log.push(id + '/' + space),
+  });
+  assert.match(textOn(page), /Document 2.*Document 1/);
+  page.stageWidth = 360;
+  page.showMenu();
+  assert.equal(page.anchor.hostWidth, 360);
+  page.menu = false;
+  page.filters().find(item => item.name === 'Computer b' && item.kind === 'row').action();
+  press(page, 'Browse');
+  page.filters().find(item => item.name === 'Back').action();
+  assert.doesNotMatch(textOn(page), /Document 1|Task 3|Marketplace/);
+  press(page, 'Document 2');
+  press(page, 'See all');
+  press(page, 'By project');
+  press(page, 'Recently deleted');
+  press(page, 'Task 4');
+  press(page, 'See all', 1);
+  assert.deepEqual(log, ['b/discover', 'b/doc2', 'all', 'byProject', 'trash', 'b/t4', 'tasks']);
+  assert.equal(page.store.selectedHostId, 'a');
+  const total = mount(t, data, { allTasks: true });
+  assert.match(textOn(total), /Task 4.*Task 3/);
+  assert.equal(page.page.scope.project, '/app');
+  data.projects[1].name = 'A very long project name for larger text';
+  page.store.textSizeIndex = 6;
+  page.refresh();
+  assert.equal(page.longFilter(), true);
+  assert.match(textOn(page), /A very long project name for larger text/);
+});
+
+test('failures, loading, unpaired and unsupported do not substitute for one another', t => {
+  const data = input();
+  const page = mount(t, data);
+  textOn(page);
+  page.store.artifactFailures = ['b'];
+  page.reads = data.reads.map(r => ({ ...r, tasks: 'loading', market: 'unsupported' }));
+  assert.match(textOn(page), /Computer b.*Could not read/);
+  assert.doesNotMatch(textOn(page), /Ask for one|Start one|Marketplace/);
+  page.store.artifactFailures = [];
+  page.store.artifacts = [art('a', 2)];
+  assert.match(textOn(page), /Document 2/);
+  assert.doesNotMatch(textOn(page), /Could not read/);
+  page.store.hosts = [];
+  page.store.hostsUnread = true;
+  assert.doesNotMatch(textOn(page), /Add computer/);
+  page.store.hostsUnread = false;
+  assert.match(textOn(page), /Add computer/);
+});
+
+test('finished disclosure, retry and task taps stay bound to the current host and step', t => {
+  const data = input();
+  const calls = [];
+  const stopped = task('a', 1, { needsYou: true });
+  data.tasks = [stopped, ...Array.from({ length: 11 }, (_, i) => task('b', 10 + i, { status: 'done' }))];
+  data.views = [{ summary: stopped, needs: [{ kind: 'stuck', stepId: 'build' }] }];
+  const page = mount(t, data, { allTasks: true,
+    onRetryStep: (...args) => calls.push(args), onOpenTask: (...args) => calls.push(args),
+  });
+  assert.doesNotMatch(textOn(page), /Task 10/);
+  press(page, 'See all');
+  press(page, 'Task 10');
+  press(page, 'Continue');
+  page.reads = data.reads.map(r => ({ ...r, retryStep: false }));
+  press(page, 'Continue');
+  assert.deepEqual(calls, [['b', 't10'], ['a', 't1', 'build'], ['a', 't1']]);
+  assert.ok(all(page, 'GlassButton').length >= 2);
+});
+
+test('a captured Continue action never retries an old step after a refresh', t => {
+  const data = input();
+  const calls = [];
+  const stopped = task('b', 2, { needsYou: true });
+  data.tasks = [stopped];
+  data.views = [{ summary: stopped, needs: [{ kind: 'stuck', stepId: 'build', stuckReason: 'no_report' }] }];
+  const page = mount(t, data, {
+    onRetryStep: (...args) => calls.push(args), onOpenTask: (...args) => calls.push(args),
+  });
+  const action = controls(page).find(c => c.label === 'Continue');
+  page.store.tasks = [{ ...stopped, updatedAt: 3, needsYou: false }];
+  action.press();
+  assert.deepEqual(calls, [['b', 't2']]);
+  assert.doesNotMatch(textOn(page), /Continue|stopped without reporting/);
+  page.store.tasks = [stopped];
+  assert.match(textOn(page), /Write stopped without reporting/);
+  page.strings = stringsFor('zh-CN');
+  assert.match(textOn(page), /Write 没上报就停了/);
+});
+
+test('a blocked step only retries after the reset and only while online', t => {
+  const data = input();
+  const log = [];
+  const stopped = task('b', 8);
+  const blockedReason = { kind: 'limit', agentId: 'writer', resetsAt: Date.now() + 60000 };
+  data.tasks = [stopped];
+  data.views = [{ summary: stopped, needs: [{ kind: 'blocked', stepId: 'build', blockedReason }] }];
+  const page = mount(t, data, {
+    onRetryStep: (...args) => log.push(args), onOpenTask: (...args) => log.push(args),
+  });
+  assert.match(textOn(page), /b\/writer hit its limit in step 1/);
+  const resume = controls(page).find(c => c.label === 'Continue');
+  resume.press();
+  blockedReason.resetsAt = Date.now() - 1;
+  resume.press();
+  data.hosts[1].signal = 'offline';
+  resume.press();
+  assert.deepEqual(log, [['b', 't8'], ['b', 't8', 'build'], ['b', 't8']]);
+});
+
+test('market actions respect a policy change even after the row has been drawn', t => {
+  const data = input();
+  const item = { kind: 'skill', name: 'Notes', id: 'id', isProblem: true, status: 'needs_setup' };
+  data.reads[0].installed = { counts: { all: 1 }, items: [item] };
+  data.reads[0].updates = [item];
+  const log = [];
+  const page = mount(t, data, {
+    onMarketItem: (hostId, entry, answer) => log.push([hostId, entry.id, answer]),
+    onUpdate: rows => log.push(rows.map(r => r.hostId)), onOpenMarket: (hostId, space) => log.push([hostId, space]),
+  });
+  press(page, 'Set up');
+  press(page, 'Installed');
+  const update = controls(page).find(c => c.label === 'Update');
+  update.press();
+  page.instance = { initialized: true, policy: { allowPublicMarketplace: false } };
+  update.press();
+  assert.doesNotMatch(textOn(page), /Marketplace|Notes|Installed/);
+  assert.deepEqual(log, [['a', 'id', true], ['', 'installed'], ['a']]);
+});

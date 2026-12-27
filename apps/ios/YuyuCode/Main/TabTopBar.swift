@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// What a tab's top bar search button does: the app's search, the tab's own, or nothing where it
 /// steps aside. A tab with nothing to search puts its own action there, such as New routine.
@@ -22,9 +22,16 @@ struct TabTopBar<Actions: View>: View {
   /// Actions before search, such as Home's Overview.
   @ViewBuilder var actions: Actions
   @Environment(AppModel.self) private var app
+  @Environment(\.inSplitLayout) private var inSplitLayout
+
+  private var showsUsage: Bool {
+    if case .app = search { return home }
+    return false
+  }
 
   var body: some View {
-    HStack(spacing: 8) {
+    let narrow = showsUsage && inSplitLayout
+    HStack(spacing: narrow ? 4 : 8) {
       Button {
         app.open(.settings)
       } label: {
@@ -37,13 +44,12 @@ struct TabTopBar<Actions: View>: View {
       .fixedSize()
       .accessibilityLabel("You")
       if home {
-        ComputerScope()
-          .layoutPriority(-1)
+        ComputerScope().frame(minWidth: 44).layoutPriority(-1)
       }
       Spacer(minLength: 0)
         .layoutPriority(-2)
+      actions.fixedSize(horizontal: !narrow, vertical: false)
       Group {
-        actions
         switch search {
         case .hidden: EmptyView()
         case .app where home: UsageAndSearch()
@@ -54,7 +60,8 @@ struct TabTopBar<Actions: View>: View {
       }
       .fixedSize(horizontal: true, vertical: false)
     }
-    .padding(.horizontal, 16)
+    .padding(.leading, 16)
+    .padding(.trailing, narrow ? 12 : 16)
     .frame(maxWidth: .infinity)
     .frame(height: 52)
   }
@@ -149,8 +156,13 @@ struct TitlePill: View {
 extension View {
   /// Puts `TabTopBar` over a tab's root page in place of the navigation bar. `home` adds the
   /// computer switcher and the usage button; `ground` is the page's own, which its edges fade into.
-  func tabTopBar(search: TabBarSearch = .app, home: Bool = false, ground: Color = Palette.app) -> some View {
-    modifier(TabTopBarModifier(search: search, home: home, ground: ground) { EmptyView() })
+  func tabTopBar(
+    search: TabBarSearch = .app, home: Bool = false, ground: Color = Palette.app, running: Int? = nil
+  ) -> some View {
+    modifier(
+      TabTopBarModifier(search: search, home: home, ground: ground) {
+        if let running { OverviewCapsule(count: running) }
+      })
   }
 
   /// Puts `TabTopBar` with the tab's own actions before search over a tab's root page.
@@ -264,7 +276,7 @@ private struct TabTopBarScrollMask: View {
   }
 }
 
-/// The Home Inbox glass button (`.overview` Kanban icon): solid `attDot` capsule badge counting
+/// The team Overview glass button (`.overview` Kanban icon): solid `attDot` capsule badge counting
 /// ONLY blocking requests (`Needs you`) across all computers and teams.
 /// Hidden when zero blocking requests wait.
 struct OverviewButton: View {
@@ -272,7 +284,7 @@ struct OverviewButton: View {
 
   var body: some View {
     let badge = OverviewBadgeState.resolve(waitingCount: app.requests.items(in: app).count + app.teams.waiting.count)
-    GlassButton(.overview, label: "Inbox") { app.open(.overview) }
+    GlassButton(.overview, label: "Overview") { app.open(.overview) }
       .overlay(alignment: .topTrailing) {
         if case .waiting(let count) = badge {
           CountBadge(count: count, largest: count > 99 ? 1 : 1.2)

@@ -53,6 +53,11 @@ struct SettingsEntry: Identifiable {
         detail: String(localized: "Theme, color mode and text size"), icon: .appearance,
         route: .you(.appearance)),
       .init(
+        id: "home-sessions", title: String(localized: "Sessions on Home", table: "Yuyu"),
+        detail: String(localized: "Show at most", table: "Yuyu") + " · "
+          + String(localized: "Show when shortened", table: "Yuyu"),
+        icon: .home, route: .you(.appearance)),
+      .init(
         id: "app-icon", title: String(localized: "App icon"),
         detail: String(localized: "Kettu's icon on the Home Screen"), icon: .apps, route: .you(.appIcon)),
       .init(

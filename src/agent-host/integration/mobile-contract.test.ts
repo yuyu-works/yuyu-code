@@ -77,6 +77,12 @@ it('answers an ordinary session as the phones read it', async () => {
     const { itemId } = await ask('sessions.queue', { sessionId, content })
     const opened = await ask('sessions.open', { sessionId })
     const { session, entries } = opened
+    // Both the live patch and the snapshot keep origin evidence on the host.
+    const queued = phone.thread(sessionId).session.queue
+    expect(queued).toEqual(session.queue)
+    expect(queued[0]).toMatchObject({ id: itemId, device: { id: 'phone-1', name: 'Phone' } })
+    expect(queued[0]).not.toHaveProperty('source')
+    expect(queued[0]).not.toHaveProperty('madeAt')
     // One of each is enough to read.
     session.config.splice(1)
     session.commands.splice(1)
@@ -87,6 +93,7 @@ it('answers an ordinary session as the phones read it', async () => {
     // The queued message goes next and waits for its own answer, until the turn is stopped.
     await phone.until(() => phone.summary(sessionId)?.activity?.entryId.endsWith('-2') === true)
     await phone.until(() => phone.summary(sessionId)?.permissionCount === 1)
+    expect(host.host.sessions.workOrigin(sessionId)).toBe('owner')
     await ask('sessions.cancel', { sessionId })
     await phone.until(() => phone.summary(sessionId)?.lastTurn?.reason === 'cancelled')
     await ask('sessions.page', { sessionId, before: 3 })

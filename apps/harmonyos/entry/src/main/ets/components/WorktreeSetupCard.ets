@@ -1,6 +1,7 @@
 import type { SessionWorktree } from '@yuyu/kit';
 import { showAppAlert } from '../state/AppAlert';
 import type { AppStore } from '../state/AppStore';
+import { backSteps } from '../state/BackSteps';
 import { HostCallError } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -204,7 +205,7 @@ export struct WorktreeSetupCard {
         }, (): void => failed(false));
       }, 15000);
     } catch (error) {
-      failed(error instanceof HostCallError && error.code !== 'invalid_message');
+      failed(error instanceof HostCallError);
     }
   }
 
@@ -313,7 +314,10 @@ export struct WorktreeSetupCard {
       }
       .width('100%').alignItems(HorizontalAlign.Start).padding(14)
       .backgroundColor(this.palette.card).borderRadius(16).border({ width: 1, color: this.palette.line })
-      .bindSheet($$this.expanded, this.OutputSheet, { height: SheetSize.LARGE, showClose: false });
+      .bindSheet($$this.expanded, this.OutputSheet, {
+        onWillAppear: (): void => backSteps.notifyCover(),
+        height: SheetSize.LARGE, showClose: false,
+      });
     }
   }
 }

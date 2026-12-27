@@ -10,7 +10,7 @@ public struct RDNode: Hashable, Sendable {
   public let generation: Int64
   public let maxStreams: Int
 
-  func sameRoute(as other: RDNode) -> Bool {
+  public func sameRoute(as other: RDNode) -> Bool {
     id == other.id && origin == other.origin && pin == other.pin
       && generation == other.generation && maxStreams == other.maxStreams
   }

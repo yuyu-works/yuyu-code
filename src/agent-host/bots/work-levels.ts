@@ -12,7 +12,10 @@ import {
   BOT_TERMINAL_STATUSES,
   botChannelCeiling,
   botChatCeiling,
+  botChatLevel,
+  botChats,
   botWebhookCeiling,
+  isBotOutsideChat,
   levelOfTurnAccess,
   type Bot,
   type BotChat,
@@ -23,6 +26,8 @@ import {
   type BotTemporaryGrant,
 } from '@shared/bots'
 import { HostError } from '../errors'
+import { KeyedTurns } from '../project-duplicates'
+import { raceAbort } from '../race-abort'
 import type { TurnSender } from '../sessions/outside-turns'
 import type { BotTargets } from './bot-targets'
 import type { BotChannelManager } from './channels/manager'
@@ -74,6 +79,8 @@ export function lacksOwnCopy(request: BotRequest, level: BotGrantLevel): boolean
 }
 
 export class WorkLevels {
+  private readonly reductions = new KeyedTurns()
+
   constructor(private readonly host: WorkLevelsHost) {}
 
   /** How far whoever asked for `source` on a channel may go there now; null when it does not say. */
@@ -192,27 +199,61 @@ export class WorkLevels {
     return sought ? 'read' : ceiling
   }
 
+  /**
+   * Holds the open chats of a channel to what the owner lets people do in them now. The chat's own
+   * mode, which only the owner's own messages run in, follows a change of the owner's level alone.
+   */
+  async recapChannelChats(bot: Bot, channelKey: string, ownLevel = true): Promise<void> {
+    const { sessions } = this.host.deps
+    // Each session serializes its own changes. A slow group must not delay any other group or work.
+    const changes = botChats(bot).map(async (chat) => {
+      if (chat.archived || !chat.sessionId || !isBotOutsideChat(chat)) return
+      if (chat.channel?.channelKey !== channelKey) return
+      try {
+        if (ownLevel) await sessions.setBotChatLevel?.(chat.sessionId, botChatLevel(bot, chat))
+        else await sessions.capBotChat?.(chat.sessionId)
+      } catch (error) {
+        // A busy agent can take the new level between turns.
+        if (!(error instanceof HostError && error.code === 'busy')) throw error
+      } finally {
+        sessions.markBotContextDirty?.(chat.sessionId)
+      }
+    })
+    changes.push(this.lowerRunning())
+    // Stop waiting for an unresponsive agent without cancelling the change it still owes.
+    const results = await raceAbort(Promise.allSettled(changes), AbortSignal.timeout(30_000))
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason
+    }
+  }
+
   /** Holds work that runs for people outside to what the owner lets them do now. */
   async lowerRunning(): Promise<void> {
-    const { sessions } = this.host.deps
-    for (const request of [...this.host.requests.values()]) {
+    const changes: Promise<void>[] = []
+    for (const request of this.host.requests.values()) {
       const { sessionId, status, targetHostId } = request
       if (!sessionId || targetHostId !== null || BOT_TERMINAL_STATUSES.has(status)) continue
+      // A slow agent only holds up later changes to its own session.
+      changes.push(this.reductions.run(sessionId, () => this.lowerRequest(request, sessionId)))
+    }
+    await Promise.all(changes)
+  }
+
+  private async lowerRequest(request: BotRequest, sessionId: string): Promise<void> {
+    const { sessions } = this.host.deps
+    try {
       const level = this.ceilingOf(sessionId)
-      if (level === null) continue
-      try {
-        if (grantLevelRank(level) < grantLevelRank(effectiveBotRequestLevel(request))) {
-          if (await sessions.lowerBotWork?.(sessionId, level)) {
-            this.capToEntry(request)
-          } else {
-            this.host.deps.log('warn', `Work ${request.id} goes on above its entry until it ends.`)
-          }
+      if (level === null) return
+      if (grantLevelRank(level) < grantLevelRank(effectiveBotRequestLevel(request))) {
+        if (await sessions.lowerBotWork?.(sessionId, level)) {
+          this.capToEntry(request)
+        } else {
+          this.host.deps.log('warn', `Work ${request.id} goes on above its entry until it ends.`)
         }
-        await sessions.capBotChat?.(sessionId)
-      } catch (error) {
-        // One session that cannot change now does not keep the others at their level.
-        this.host.deps.log('warn', `Could not lower work ${request.id}: ${String(error)}`)
       }
+      await sessions.capBotChat?.(sessionId)
+    } catch (error) {
+      this.host.deps.log('warn', `Could not lower work ${request.id}: ${String(error)}`)
     }
   }
 

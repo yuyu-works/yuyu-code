@@ -8,7 +8,19 @@ struct HomeView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.inSplitLayout) private var inSplitLayout
   @AppStorage(HomeBotOrder.key) private var botOrder = ""
+  @AppStorage(HomeDisplayStorageKeys.listMax) private var maximum = HomeListPlan.defaultMax
+  @AppStorage(HomeDisplayStorageKeys.listShort) private var short = HomeListPlan.defaultShort
   @State private var runs = RunLines()
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.yuyuProtectedSurface) private var protectedSurface
+  @Environment(\.colorScheme) private var colorScheme
+  @State private var chatActions = BotChatActions()
+  private enum SessionList: Hashable {
+    case bot(host: String, id: String, page: BotChatsPage)
+    case work(host: String, project: String, row: String)
+  }
+  @State private var sessionList: SessionList?
   /// Home's reads of running sessions stop while another page covers it, so they do not hold up
   /// the session opened from it.
   @State private var onScreen = false
@@ -27,8 +39,9 @@ struct HomeView: View {
   var body: some View {
     let (app, hosts, botOrder) = (app, hosts, botOrder)
     let companyHome = app.showsCompanyHome
-    let content = board.content(HomeBoard.Key(app, hosts: hosts, botOrder: botOrder)) {
-      HomeContent.build(app, hosts: hosts, botOrder: botOrder)
+    let limits = HomeLimits(maximum: maximum, short: short)
+    let content = board.content(HomeBoard.Key(app, hosts: hosts, botOrder: botOrder, limits: limits)) { previous in
+      HomeContent.build(app, hosts: hosts, botOrder: botOrder, limits: limits, previous: previous)
     }
     let open = HomeTreeExpansion.resolve(
       projects: content.allProjects.map(\.treeMeta), savedFolds: app.folds.savedStates)
@@ -50,9 +63,21 @@ struct HomeView: View {
       }
     }
     .fadesInAfterSwitch()
+    #if DEBUG
+      .modifier(
+        BotsGalleryStage(
+          showing: Binding(
+            get: { nil },
+            set: { item in
+              if let item { sessionList = .bot(host: item.host.id, id: item.bot.id, page: .chats) }
+            })))
+    #endif
+    .navigationDestination(item: $sessionList) { page in destination(page) }
+    .modifier(BotChatAlerts(actions: chatActions))
     .tabTopBar(
       search: companyHome ? .hidden : .app,
-      home: companyHome || !app.hosts.isEmpty || (app.teamInstancesEnabled && !app.teams.all.isEmpty)
+      home: companyHome || !app.hosts.isEmpty || (app.teamInstancesEnabled && !app.teams.all.isEmpty),
+      running: companyHome || app.hosts.isEmpty ? nil : content.runningCount
     )
     .onChange(of: app.hostFilter) { dragging = nil }
     .onAppear {
@@ -92,6 +117,31 @@ struct HomeView: View {
     }
   }
 
+  @ViewBuilder private func destination(_ page: SessionList) -> some View {
+    switch page {
+    case .bot(let hostID, let id, let tab):
+      if let host = app.host(hostID) {
+        BotChatsDrawer(host: host, botId: id, page: tab) { chat in
+          app.open(.botChat(BotChatRoute(hostId: hostID, botId: id, chatId: chat)))
+        }
+      } else {
+        ContentUnavailableView("Bot not found", image: .bot)
+      }
+    case .work(let hostID, let projectID, let rowID):
+      // Home stops rebuilding its board while covered. Follow the host directly on this page.
+      if let host = app.host(hostID),
+        let project = HomeProject.rows(for: host, shownBotIds: app.shownProjectBotIds).first(where: {
+          $0.id == projectID
+        }),
+        let row = project.rows.first(where: { $0.id == rowID })
+      {
+        BotWorkSessionsPage(row: row)
+      } else {
+        ContentUnavailableView("No sessions yet", image: .chat)
+      }
+    }
+  }
+
   private func list(_ content: HomeContent, open: [String: Bool]) -> some View {
     // Until the sessions came or failed to; what came of the other lists then shows without them.
     let opening = opening
@@ -120,17 +170,41 @@ struct HomeView: View {
           parts(content, open: open)
         } else {
           ForEach(content.groups) { group in
-            computer(group, first: group.id == content.groups.first?.id && content.pinned.isEmpty, open: open)
+            computer(
+              group,
+              first: group.id == content.groups.first?.id && content.pinned.isEmpty, open: open)
           }
         }
       }
     }
+    .environment(\.homeRowFill, rowFill)
     .environment(\.defaultMinListHeaderHeight, 0)
-    .plainList()
+    .listStyle(.plain)
+    .scrollContentBackground(.hidden)
+    .environment(\.defaultMinListRowHeight, 1)
+    .background {
+      ZStack {
+        Palette.desk; ThemeBackgroundLayer(region: .window)
+      }.ignoresSafeArea()
+    }
     .listSectionSpacing(0)
     .contentMargins(.top, 0, for: .scrollContent)
     .contentMargins(.bottom, 24, for: .scrollContent)
     .onScrollPhaseChange { _, phase in board.setMoving(phase != .idle) }
+  }
+
+  /// Resolve the window image once for the list, using the same conditions as ThemeBackgroundLayer.
+  private var rowFill: Color {
+    let themes = ThemeStore.shared
+    let _ = themes.generation
+    guard !protectedSurface, !reduceTransparency,
+      let background = themes.resolvedBackground(
+        for: .window, mode: colorScheme == .dark ? .dark : .light,
+        reduceTransparency: reduceTransparency, reduceMotion: reduceMotion),
+      let url = themes.cachedAssetURL(for: background.assetPath),
+      ThemeBackgroundImageCache.shared.image(at: url, staticOnly: background.staticOnly) != nil
+    else { return Palette.desk }
+    return .clear
   }
 
   private var opening: HomeOpening {
@@ -167,18 +241,11 @@ struct HomeView: View {
     }
     if !queuedOfflineShares.isEmpty {
       let firstHost = app.host(queuedOfflineShares[0].destination.hostId)
-      let anyTargetOnline = queuedOfflineShares.contains { share in
-        app.host(share.destination.hostId)?.state.isConnected == true
-      }
       OfflineBotSharesBanner(
         shares: queuedOfflineShares,
         host: firstHost,
-        canSendNow: anyTargetOnline,
-        onRetry: {
-          for hostId in Set(queuedOfflineShares.map(\.destination.hostId)) {
-            app.flushOfflineBotShares(for: hostId, includeFailed: true)
-          }
-        },
+        canSendNow: { app.host($0.destination.hostId)?.state.isConnected == true },
+        onRetry: { app.flushOfflineBotShares(for: $0.destination.hostId, retrying: $0) },
         onCancel: { app.cancelOfflineBotShare($0) }
       )
       .padding(.horizontal, 16)
@@ -209,8 +276,10 @@ struct HomeView: View {
       Section {
         ForEach(nodes) { node in
           HomeNodeRow(
-            node: node, run: node.session.flatMap { runs.line(node.host, $0) }, place: .top,
-            computer: app.hosts.count > 1 && filtered == nil ? node.host.displayName : nil, selected: isOpen(node))
+            node: node, run: node.session.flatMap { runs.line(node.host, $0) }, pinned: true,
+            computer: app.hosts.count > 1 && filtered == nil ? node.host.displayName : nil, selected: isOpen(node)
+          )
+          .zIndex(-1)
         }
       } header: {
         header {
@@ -228,14 +297,24 @@ struct HomeView: View {
     }
   }
 
-  @ViewBuilder private func computer(_ group: HomeContent.Group, first: Bool, open: [String: Bool]) -> some View {
+  @ViewBuilder private func computer(
+    _ group: HomeContent.Group, first: Bool, open: [String: Bool]
+  ) -> some View {
     let key = homeHostFoldKey(group.host.id)
     // While a computer is moved only the headings stand, close enough to reach.
     let unfolded = !movingComputer && app.folds.isOpen(key: key, defaultOpen: true)
     Section {
-      ListGapNotice(group.host)?.plainRow()
+      if let notice = ListGapNotice(group.host, lines: nil) {
+        notice.fixedSize(horizontal: false, vertical: true).homeCardSurface().homeCardInsets().homeListRow()
+      }
+      if group.host.signal == .failed {
+        HomeNotice(
+          icon: .wifiOff, text: Text("Can't connect to this computer", tableName: "Yuyu"),
+          button: (Text("Retry"), { group.host.retry() }), lines: 4
+        ).homeCardSurface().homeCardInsets().homeListRow()
+      }
       if unfolded {
-        bots(group.bots, among: group.bots)
+        bots(group.bots)
         projects(group.projects, open: open, across: false)
         if group.bots.isEmpty && group.projects.isEmpty && group.host.state.isConnected {
           start(on: group.host)
@@ -246,7 +325,7 @@ struct HomeView: View {
         HomeComputerHeader(
           host: group.host, folded: !unfolded, first: first, waiting: group.waiting, running: group.running
         ) {
-          withAnimation(.snappy(duration: 0.22)) { app.folds.set(key: key, open: !unfolded) }
+          fold(key, open: !unfolded)
         }
         .background {
           HomeComputerDrag(
@@ -267,11 +346,16 @@ struct HomeView: View {
     let projectless = online.first { $0.gaps[.projects] == nil }
     if !shownBots.isEmpty || (app.homeOnly == .all && botless != nil) {
       Section {
-        if shownBots.isEmpty, let botless { HomeFirstBotRow(host: botless).plainRow() }
-        bots(shownBots, among: shownBots)
+        if shownBots.isEmpty, let botless { HomeFirstBotRow(host: botless).homeListRow() }
+        bots(shownBots)
       } header: {
         header {
-          HomePartHeader(title: Text("Bots"), hosts: online) { host in
+          HomePartHeader(
+            title: Text("Bots"),
+            counts: HomeTitleCounts(
+              waiting: shownBots.reduce(0) { $0 + $1.waiting },
+              running: shownBots.reduce(0) { $0 + $1.running.total }, live: !online.isEmpty), hosts: online
+          ) { host in
             app.open(.newBot(NewBotRoute(hostId: host.id)))
           }
         }
@@ -281,10 +365,15 @@ struct HomeView: View {
     if !content.projects.isEmpty || (app.homeOnly == .all && (projectless != nil || online.isEmpty)) {
       Section {
         projects(content.projects, open: open, across: hosts.count > 1)
-        if content.projects.isEmpty, let projectless { HomeFirstProjectRow(host: projectless).plainRow() }
+        if content.projects.isEmpty, let projectless { HomeFirstProjectRow(host: projectless).homeListRow() }
       } header: {
         header {
-          HomePartHeader(title: Text("Projects"), hosts: online) { host in
+          HomePartHeader(
+            title: Text("Projects"),
+            counts: HomeTitleCounts(
+              waiting: content.projects.reduce(0) { $0 + $1.treeWaitingCount },
+              running: content.projects.reduce(0) { $0 + $1.treeRunningCount }, live: !online.isEmpty), hosts: online
+          ) { host in
             app.addingProject = AddProjectTarget(hostId: host.id)
           }
         }
@@ -295,83 +384,100 @@ struct HomeView: View {
 
   private func header<C: View>(@ViewBuilder _ content: () -> C) -> some View {
     content()
-      .background(Palette.app)
+      .background(Palette.desk)
       .textCase(nil)
       .listRowInsets(EdgeInsets())
   }
 
-  @ViewBuilder private func bots(_ items: [HostBot], among shown: [HostBot]) -> some View {
-    ForEach(items) { item in
-      let place = item.host.id
+  @ViewBuilder private func bots(_ shown: [HomeBotLine]) -> some View {
+    ForEach(shown) { line in
+      let item = line.item
+      let key = item.bot.chatsFoldKey(on: item.host.id)
+      let open =
+        (!line.preview.rows.isEmpty || line.dispatch.count > 0)
+        && app.folds.isOpen(
+          key: key, defaultOpen: line.preview.plan.opensByItself)
+      let shortened = app.folds.isShortened(key: key)
       HomeBotRow(
-        item: item, place: hosts.count > 1 && app.homeProjectLayout == .flat ? item.host.displayName : nil,
+        line: line, open: open, toggle: { fold(key, open: !open) },
+        place: hosts.count > 1 && app.homeProjectLayout == .flat ? item.host.displayName : nil,
         selected: isOpen(item)
       )
       .opacity(dragging == item.id ? 0.6 : 1)
       .homeDrag(id: item.id, dragging: $dragging, enabled: !item.isPersonal) { source in
-        guard shown.contains(where: { $0.id == source }),
-          let next = HomeBotOrder.move(source, to: item.id, shown: shown, saved: botOrder)
+        let bots = shown.map(\.item)
+        guard bots.contains(where: { $0.id == source }),
+          let next = HomeBotOrder.move(source, to: item.id, shown: bots, saved: botOrder)
         else { return }
         withAnimation(.snappy(duration: 0.2)) { botOrder = next }
-        HomeBotOrder.send(next, shown: shown)
+        HomeBotOrder.send(next, shown: bots)
       }
-      .plainRow()
-      if app.folds.isOpen(key: item.bot.chatsFoldKey(on: place), defaultOpen: false), item.bot.openChats.count > 1 {
-        ForEach(Array(item.bot.openChats.enumerated()), id: \.element.id) { index, chat in
-          HomeBotChatRow(item: item, chat: chat, main: index == 0, selected: isOpen(chat, of: item)).plainRow()
+      .homeListRow()
+      if open {
+        HomeBotChats(
+          item: item, list: line.preview, dispatch: line.dispatch, workRunning: line.running.work,
+          showWork: { sessionList = .bot(host: item.host.id, id: item.bot.id, page: .dispatched) },
+          shortened: shortened,
+          toggle: { fold(key, open: true, shortened: !shortened) }, actions: chatActions,
+          showAll: { sessionList = .bot(host: item.host.id, id: item.bot.id, page: .chats) }
+        ) {
+          isOpen($0, of: item) || ($0.id == item.bot.defaultChat?.id && isOpen(item))
         }
       }
     }
   }
 
+  private func fold(_ key: String, open: Bool, shortened: Bool? = nil) {
+    var transaction = Transaction(animation: reduceMotion ? nil : .homeFold)
+    transaction.disablesAnimations = reduceMotion
+    withTransaction(transaction) { app.folds.set(key: key, open: open, shortened: shortened) }
+  }
+
   @ViewBuilder private func projects(_ items: [HomeProject], open: [String: Bool], across: Bool) -> some View {
-    ForEach(items) { item in
+    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
       let unfolded = open[item.foldKey] ?? false
       HomeProjectRow(
-        item: item, open: unfolded, place: across ? item.host.displayName : nil, dragging: dragging == item.id
+        item: item, open: unfolded, place: across ? item.host.displayName : nil, dragging: dragging == item.id,
+        joinedAbove: !unfolded && index > 0 && open[items[index - 1].foldKey] != true,
+        joinedBelow: !unfolded && index + 1 < items.count && open[items[index + 1].foldKey] != true
       ) {
-        withAnimation(.snappy(duration: 0.22)) { app.folds.set(key: item.foldKey, open: !unfolded) }
+        fold(item.foldKey, open: !unfolded)
       }
       .homeDrag(id: item.id, dragging: $dragging, enabled: movable(item, across: across)) { source in
         reorder(source, to: item, among: items, across: across)
       }
-      .plainRow()
+      .homeListRow()
       if unfolded {
-        let shown = item.visibleRows
+        let shortened = app.folds.isShortened(key: item.foldKey)
+        let shown = item.visibleRows(app.folds)
         ForEach(shown) { row in
           if row.botId == nil {
             ForEach(row.nodes) { node in
               HomeNodeRow(node: node, run: node.session.flatMap { runs.line(item.host, $0) }, selected: isOpen(node))
+                .transition(.identity).zIndex(-1)
             }
           } else {
-            botWork(row)
+            HomeBotWorkRow(row: row, selected: row.nodes.contains(where: isOpen)) {
+              sessionList = .work(host: item.host.id, project: item.id, row: row.id)
+            }.transition(.identity).zIndex(-1).homeListRow()
           }
         }
-        if item.nodes.count > shown.reduce(0, { $0 + $1.nodes.count }) {
-          HomeMoreRow(count: item.nodes.count, dim: item.host.isOffline) { item.openProjectPage(in: app) }.plainRow()
+        if let preview = item.preview {
+          HomePreviewTail(
+            preview: preview, title: Text("All \(item.sessionCount) sessions", tableName: "Yuyu"),
+            shortened: shortened, dim: item.host.isOffline,
+            agent: { $0.nodes.first?.cardAgent(in: app) },
+            name: { $0.nodes.first?.title ?? "" },
+            toggle: { fold(item.foldKey, open: true, shortened: !shortened) },
+            open: { item.openProjectPage(in: app) })
         }
-      }
-    }
-  }
-
-  /// A Bot's work sessions in a project, folded until the user opens them.
-  @ViewBuilder private func botWork(_ row: HomeRow) -> some View {
-    let unfolded = app.folds.isOpen(key: row.id, defaultOpen: false)
-    HomeBotWorkRow(row: row, open: unfolded, selected: !unfolded && row.nodes.contains(where: isOpen)) {
-      withAnimation(.snappy(duration: 0.22)) { app.folds.set(key: row.id, open: !unfolded) }
-    }
-    .plainRow()
-    if unfolded {
-      ForEach(row.nodes) { node in
-        HomeNodeRow(
-          node: node, run: node.session.flatMap { runs.line(node.host, $0) }, place: .underBot, selected: isOpen(node))
       }
     }
   }
 
   /// A computer with nothing on it yet, among others that have something.
   @ViewBuilder private func start(on host: HostModel) -> some View {
-    if host.gaps[.projects] == nil { HomeFirstProjectRow(host: host).plainRow() }
+    if host.gaps[.projects] == nil { HomeFirstProjectRow(host: host).homeListRow() }
   }
 
   /// Nothing on any computer shown yet.
@@ -380,7 +486,7 @@ struct HomeView: View {
     if !online.isEmpty {
       if let host = online.first(where: { $0.gaps[.bots] == nil }) {
         Section {
-          HomeFirstBotRow(host: host).plainRow()
+          HomeFirstBotRow(host: host).homeListRow()
         } header: {
           header { HomePartHeader(title: Text("Bots")) }
         }
@@ -388,7 +494,7 @@ struct HomeView: View {
       }
       if let host = online.first(where: { $0.gaps[.projects] == nil }) {
         Section {
-          HomeFirstProjectRow(host: host).plainRow()
+          HomeFirstProjectRow(host: host).homeListRow()
         } header: {
           header { HomePartHeader(title: Text("Projects")) }
         }
@@ -397,7 +503,7 @@ struct HomeView: View {
     } else {
       ForEach(hosts) { host in
         HomeComputerHeader(host: host, folded: false, first: host.id == hosts.first?.id, waiting: 0, running: 0) {}
-          .plainRow()
+          .homeListRow()
       }
     }
   }
@@ -482,17 +588,41 @@ struct HomeView: View {
 
   /// The running sessions in view, whose plans their rows show.
   private func followed(_ content: HomeContent, open: [String: Bool]) -> [HomeSession] {
-    let rows = content.allProjects.filter { open[$0.foldKey] == true }.flatMap(\.visibleRows)
-      .filter { $0.botId == nil || app.folds.isOpen(key: $0.id, defaultOpen: false) }
+    let rows = content.allProjects.filter { open[$0.foldKey] == true }.flatMap { $0.visibleRows(app.folds) }
+      .filter { $0.botId == nil }
     let nodes = content.pinned + rows.flatMap(\.nodes)
     return nodes.compactMap { node in
-      guard let summary = node.session, summary.status.isRunning else { return nil }
+      guard let summary = node.session, node.overviewRunning == true else { return nil }
       return (node.host, summary)
     }
   }
 }
 
+private struct HomeRowFillKey: EnvironmentKey {
+  static let defaultValue = Color.clear
+}
+
+extension EnvironmentValues {
+  fileprivate var homeRowFill: Color {
+    get { self[HomeRowFillKey.self] }
+    set { self[HomeRowFillKey.self] = newValue }
+  }
+}
+
+private struct HomeListRow: ViewModifier {
+  @Environment(\.homeRowFill) private var fill
+
+  func body(content: Content) -> some View {
+    content.listRowSeparator(.hidden).listRowInsets(EdgeInsets()).listRowBackground(fill)
+  }
+}
+
 extension View {
+  /// Cover fading rows through the gaps between cards. Shared rows stay clear outside Home.
+  func homeListRow() -> some View {
+    modifier(HomeListRow())
+  }
+
   /// Lets a row be held and moved among the others in the user's own order. `onReorder` gets the
   /// moved row's id each time it passes this one.
   fileprivate func homeDrag(

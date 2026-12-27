@@ -449,11 +449,9 @@ export function parseFileWrittenResult(raw: unknown): FileWritten | null {
   const o = obj(raw);
   if (o === undefined) return null;
   const version = str(o.version);
-  if (version.length === 0) return null;
-  return {
-    version,
-    size: Math.max(0, Math.round(num(o.size))),
-  };
+  const size = optNum(o.size);
+  if (!version || size === undefined || !Number.isSafeInteger(size) || size < 0) return null;
+  return { version, size };
 }
 
 /** Returns true when a host error indicates optimistic version or filename conflict (`code === 'conflict'`). */

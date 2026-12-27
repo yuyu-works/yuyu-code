@@ -24,6 +24,21 @@ nonisolated final class NotificationService: UNNotificationServiceExtension {
       return contentHandler(request.content)
     }
     let container = AppGroup.container
+    if case .subscriptionExpiry = push.kind {
+      let policy = container.flatMap { SubscriptionPushPolicy.file(in: $0).read() }
+      let muted = policy?.muted.contains(push.host) == true
+      if policy?.details != true || muted {
+        var hidden = push
+        hidden.title = nil
+        hidden.body = nil
+        if let safe = PushPresentation(hidden, now: now) { shown = safe }
+      }
+      // A service extension can downgrade a remote alert but cannot discard it. The app
+      // suppresses replays in the foreground and clears passive copies on its next sweep.
+      if muted || container.map({ !SubscriptionEvents.firstDelivery(shown.notice, in: $0) }) == true {
+        shown.notice.subscriptionReplay = true
+      }
+    }
     let faces = container.flatMap { AppGroupFile.faces(in: $0).read() }
     if let faces { shown.tellWhose(faces, content: push) }
     let content = (request.content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()

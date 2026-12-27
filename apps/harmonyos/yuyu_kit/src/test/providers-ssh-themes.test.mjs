@@ -73,6 +73,7 @@ import {
 } from '../../../entry/src/main/ets/state/ProvidersProtocol.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import {
+  fetchSshVault,
   parseSshAuditRecords,
   parseSshLeases,
   parseSshPortForwards,
@@ -80,6 +81,7 @@ import {
   parseSshVaultSnapshot,
   probeSshServers,
   trustSshHostKeys,
+  upsertSshCredential,
   upsertSshServer,
 } from '../../../entry/src/main/ets/state/SshVaultProtocol.ts';
 import {
@@ -575,13 +577,100 @@ test('Managed SSH Vault parsers, endpoint formatting, and SHA256 mismatch confir
   const rpcCalls = [];
   const rpc = async (method, params) => {
     rpcCalls.push({ method, params });
+    if (method === 'sshVault.upsertServer') return { ...params.input, id: 'srv-dev', groups: [], note: '' };
     if (method === 'ssh.probeServers') return { results: [] };
     return { enabled: true, servers: [], credentials: [] };
   };
-  await upsertSshServer(rpc, { alias: 'dev', host: '10.0.0.1', port: 22, username: 'me', tier: 'standard' });
+  const saved = await upsertSshServer(rpc, { alias: 'dev', host: '10.0.0.1', port: 22, username: 'me', tier: 'standard' });
+  assert.equal(saved.id, 'srv-dev');
+  assert.equal(saved.host, '10.0.0.1');
   await probeSshServers(rpc, ['srv-prod']);
   await trustSshHostKeys(rpc, [{ serverId: 'srv-prod', algorithm: 'ssh-ed25519', fingerprint: 'SHA256:BBBB', replaceExisting: true }]);
   assert.deepEqual(rpcCalls.map((c) => c.method), ['sshVault.upsertServer', 'ssh.probeServers', 'sshVault.trustHostKeys']);
+});
+
+const sshLogin = { id: 'login', name: 'Build', authType: 'managed_password', updatedAt: 123 };
+
+test('SSH credential saves return the single login from the computer', async () => {
+  const saved = await upsertSshCredential(async () => sshLogin, { label: 'Build', authType: 'password' });
+  assert.equal(saved.id, sshLogin.id);
+  assert.equal(saved.label, sshLogin.name);
+  assert.equal(saved.authType, 'password');
+});
+
+for (const [type, wire, fields] of [
+  ['password', 'managed_password', ['password']],
+  ['key', 'managed_key', ['privateKey', 'passphrase']],
+  ['agent', 'ssh_agent', ['agentProvider']],
+]) {
+  test(`SSH ${type} sends only its own fields and renames without resending secrets`, async () => {
+    const secret = 'synthetic-' + type;
+    const passphrase = 'synthetic-phrase';
+    const rpc = async (method, { input }) => {
+      assert.equal(method, 'sshVault.upsertCredential');
+      if (!input.name?.trim()) throw new Error('Missing credential name');
+      assert.equal(input.authType, wire);
+      const expected = input.id ? ['id', ...(type === 'agent' ? ['agentProvider'] : [])] : fields;
+      assert.deepEqual(Object.keys(input).sort(), ['name', 'authType', ...expected].sort());
+      if (!input.id && type === 'key') assert.ok(input.privateKey === secret && input.passphrase === passphrase);
+      if (!input.id && type === 'password') assert.ok(input.password === secret);
+      if (type === 'agent') assert.equal(input.agentProvider, 'system');
+      return { ...sshLogin, name: input.name, authType: wire, agentProvider: input.agentProvider };
+    };
+    const saved = await upsertSshCredential(rpc, {
+      label: 'Build', authType: type, secret, passphrase, agentProvider: 'system',
+    });
+    assert.equal(saved.authType, type);
+    const renamed = await upsertSshCredential(rpc, {
+      id: saved.id, label: 'Deploy', authType: type, secret: '', passphrase: '', agentProvider: saved.agentProvider,
+    });
+    assert.equal(renamed.label, 'Deploy');
+    assert.equal(renamed.id, sshLogin.id);
+  });
+}
+
+test('SSH keeps the selected agent socket and rejects unsupported options before sending', async () => {
+  const credential = { label: 'Work', authType: 'agent', agentProvider: 'custom', customAgentSocket: '/example/socket' };
+  const saved = await upsertSshCredential(async (_, { input }) => {
+    assert.equal(input.agentProvider, 'custom');
+    assert.equal(input.agentSocketPath, credential.customAgentSocket);
+    return { ...input, id: 'c', updatedAt: 123 };
+  }, credential);
+  assert.equal(saved.customAgentSocket, credential.customAgentSocket);
+  let calls = 0;
+  const rpc = async () => { calls++; return sshLogin; };
+  await assert.rejects(upsertSshCredential(rpc, { ...credential, agentProvider: 'bitwarden' }));
+  await assert.rejects(upsertSshCredential(rpc, { ...credential, authType: 'key_file' }));
+  assert.equal(calls, 0);
+});
+
+test('SSH validates the identity and kind of save replies before applying parser defaults', async () => {
+  const server = { id: 'web', alias: 'web', host: 'web.example', port: 22, username: 'user',
+    groups: [], tier: 'standard', note: '' };
+  for (const result of [null, sshLogin, { id: server.id }, { ...server, id: ' ' },
+    { ...server, id: 'another' }, { ...server, port: undefined }, { ...server, host: '' }]) {
+    await assert.rejects(upsertSshServer(async () => result, server));
+  }
+  const input = { id: sshLogin.id, label: 'Build', authType: 'password' };
+  for (const result of [null, server, { id: sshLogin.id }, { ...sshLogin, id: undefined },
+    { ...sshLogin, id: 'other' }, { ...sshLogin, name: '' }, { ...sshLogin, authType: 'managed_key' },
+    { ...sshLogin, updatedAt: undefined }]) {
+    await assert.rejects(upsertSshCredential(async () => result, input));
+  }
+});
+
+test('SSH accepts complete wrapped and empty lists and refuses incomplete or damaged rows', async () => {
+  const credentials = ['managed_password', 'managed_key', 'ssh_agent', 'key_file'].map((authType, i) =>
+    ({ ...sshLogin, id: String(i), authType }));
+  const read = async (vault) => fetchSshVault(async () => ({ vault }));
+  const snapshot = await read({ servers: [], credentials });
+  assert.deepEqual(snapshot.credentials.map(c => c.authType), ['password', 'key', 'agent', 'key_file']);
+  assert.deepEqual((await read({ servers: [], credentials: [] })).credentials, []);
+  for (const result of [{ servers: [] }, { credentials: [] }, { servers: [], credentials: {} },
+    { servers: [null], credentials: [] }, { servers: [], credentials: [{}] },
+    { servers: [sshLogin], credentials: [] }, { servers: [], credentials: [{ ...sshLogin, authType: 'other' }] }]) {
+    await assert.rejects(read(result));
+  }
 });
 
 test('Dynamic Themes CSS color parser (#hex, rgb, hsl, oklch, oklab), fallback inheritance, and RPC parsing', async () => {

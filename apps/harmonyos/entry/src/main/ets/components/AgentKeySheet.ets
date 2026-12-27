@@ -70,6 +70,7 @@ export struct AgentKeySheet {
       }
 
       TextInput({ text: this.draft, placeholder: hostAdminStrings(this.language).agentKeyPlaceholder })
+        .placeholderColor(this.palette.faint)
         .type(InputType.Password)
         .fontSize(scaledFont(14.5, this.textSizeIndex))
         .fontColor(this.palette.ink)

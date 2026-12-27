@@ -414,6 +414,26 @@ test('network recovery moves to faster LAN, keeps the relay and promotes it with
   assert.equal(f.read.length, 1);
 });
 
+test('moving off an incomplete snapshot rereads it and ignores the old stream', async t => {
+  const f = await clocked(t, { [RELAY_URL]: [200], direct: [0] });
+  const relay = f.current;
+  const pending = f.request(82, 'sessions.snapshot');
+  await until(() => f.read.length === 1);
+  await f.publish({ type: 'response.stream', id: 1, stream: 2, size: 10 });
+  await until(() => f.link.connection.downloads.active.has(2));
+  f.direct = true;
+  f.link.networkChanged(false);
+  await f.until(() => f.connected.length === 2 && f.link.standby?.isStandby);
+  assert.deepEqual(f.received, []);
+  await until(() => f.read.length === 2);
+  assert.equal(f.read[1].method, 'sessions.snapshot');
+  await f.publish({ type: 'response', id: f.read[1].id, result: { title: 'fresh' } });
+  await pending;
+  await relay.send({ type: 'stream.end', stream: 2 });
+  await new Promise(setImmediate);
+  assert.deepEqual(f.received, [{ type: 'response', id: 82, result: { title: 'fresh' } }]);
+});
+
 test('an initially direct session joins a relay standby and resumes on it after loss', async t => {
   const f = await fixture(t, { direct: true, handshakeDelay: { [RELAY_URL]: 100 } });
   await until(() => f.link.standby?.isStandby);
@@ -963,25 +983,54 @@ test('a pending relay starts its fallback after two seconds and a late loser is 
   assert.equal(f.rounds.find(round => round.path === hk).hello, undefined);
 });
 
-test('relay comparison has one four-second deadline and cancellation closes late transports', async t => {
+async function pendingRelayComparison(t) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
   const f = await fixture(t);
   const old = f.current;
+  const connection = f.link.connection;
+  // Finish the handshake check so only the network probe can be waiting for a pong.
+  await connection.pathChecked();
+  f.onPing = () => {};
   const held = gate();
-  f.available.push('https://hk.yuyu-code-relay.anzhiyu.com', 'https://sh.yuyu-code-relay.anzhiyu.com');
+  f.available.push(HK, SH);
   f.beforeRelayDial = async origin => { if (origin !== RELAY_URL) await held.promise; };
   f.link.networkChanged(false);
   t.mock.timers.tick(0);
   await until(() => f.dials.filter(item => item.origin).length === 2);
-  t.mock.timers.tick(2000);
+  await until(() => connection.isPingPending);
+  return { f, old, connection, held };
+}
+
+test('relay comparison has one four-second deadline and cancellation closes late transports', async t => {
+  const { f, old, connection, held } = await pendingRelayComparison(t);
+  await old.send({ type: 'pong' });
+  // A completed write and a candidate dial can both precede the old connection reading the pong.
+  await until(() => !connection.isPingPending);
+  t.mock.timers.tick(1999);
+  assert.equal(f.dials.filter(item => item.origin).length, 2);
+  t.mock.timers.tick(1);
   await until(() => f.dials.filter(item => item.origin).length === 3);
-  t.mock.timers.tick(2000);
+  t.mock.timers.tick(1999);
+  await new Promise(setImmediate);
+  assert.equal(f.link.comparing, true);
+  t.mock.timers.tick(1);
   await until(() => !f.link.comparing);
   assert.equal(f.current, old);
   assert.equal(old.closed, false);
   held.resolve();
   await until(() => f.rounds.length === 3 && f.rounds.slice(1).every(round => round.closed));
   assert.equal(f.rounds.slice(1).every(round => round.hello === undefined), true);
+});
+
+test('an unanswered network probe closes the old relay before comparison expires', async t => {
+  const { f, old, connection, held } = await pendingRelayComparison(t);
+  t.mock.timers.tick(2999);
+  assert.equal(f.link.comparing, true);
+  assert.equal(old.closed, false);
+  t.mock.timers.tick(1);
+  assert.equal(connection.failure?.message, 'Host heartbeat timed out');
+  assert.equal(old.closed, true);
+  held.resolve();
 });
 
 test('cold start prepares relay token BEFORE resolving targets so regional and pinned nodes are dialed first', async t => {
@@ -2430,6 +2479,7 @@ test('only the negotiated trial answers precede hello on the prepared encrypted 
       return round.send({ type: 'pong', ...(ping.pad ? { pad: 'x'.repeat(ping.pad) } : {}) });
     },
   });
+  f.link.networkChanged(false);
   const current = f.link.connection;
   assert.equal(current.supportsPathTrial, true);
   const candidate = f.link.makeConnection();
@@ -2440,6 +2490,8 @@ test('only the negotiated trial answers precede hello on the prepared encrypted 
   const round = f.rounds.at(-1);
   assert.deepEqual(round.messages, []);
   await candidate.openTrial();
+  assert.equal(await candidate.abandonPairing(false), 'clear');
+  assert.equal(candidate.trialClosed.aborted, false);
   let answered = false;
   await candidate.padded.ask(1, current.trialClosed, () => { answered = true; });
   await until(() => answered);

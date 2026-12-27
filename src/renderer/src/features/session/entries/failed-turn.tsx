@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   Alert02Icon,
   AlertCircleIcon,
@@ -43,14 +43,17 @@ function useFailedTurnRetry(sessionId: string, entryId: string) {
     readOnly ? null : failedTurnRetryContent(s.replicas[sessionId], entryId, worktree),
   )
   const content = kept ? null : retryable
+  const inFlight = useRef(false)
   const [retrying, setRetrying] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
   const retry = (switchAgent?: RetrySwitchAgentParams) => {
-    if (pageIsKept(sessionId) || !content || retrying) return
+    if (pageIsKept(sessionId) || !content || inFlight.current) return
+    inFlight.current = true
     setRetrying(true)
     setFailed(null)
     // Hold after success until the turn starts and the replica removes these actions.
     retrySession(sessionId, { content, switchAgent }).catch((e: unknown) => {
+      inFlight.current = false
       setFailed(errorMessage(e))
       setRetrying(false)
     })
@@ -106,17 +109,13 @@ export function FailedTurnActions({
         origin="turn"
         error={error}
       >
-        {content && (
-          <>
-            <BotWorkRetryActions
-              sessionId={sessionId}
-              noticeId={entryId}
-              retrying={retrying}
-              onChoose={retry}
-            />
-            <ProviderSettingsButton sessionId={sessionId} />
-          </>
-        )}
+        <BotWorkRetryActions
+          sessionId={sessionId}
+          noticeId={entryId}
+          retrying={retrying}
+          onChoose={retry}
+        />
+        {content && <ProviderSettingsButton sessionId={sessionId} />}
       </FailedActions>
       {failed && (
         <p className="col-start-2 mt-1 min-w-0 text-small wrap-anywhere text-danger">{failed}</p>
@@ -197,6 +196,16 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
   const latest = useThreadsStore((s) =>
     isLatestLimitContinueNotice(s.replicas[sessionId]?.state, entryId),
   )
+  const worktree = useSessionsStore((s) => s.byId[sessionId]?.worktree)
+  const cannotRetryWork = useThreadsStore((s) => {
+    const replica = s.replicas[sessionId]
+    return (
+      latest &&
+      lastTurn?.reason === 'limit' &&
+      replica?.state?.session.origin === 'bot_work' &&
+      failedTurnRetryContent(replica, entryId, worktree) === null
+    )
+  })
   const tokenUnit = useTokenUnit()
   const [stopping, setStopping] = useState(false)
   const coldCacheResetsAt =
@@ -254,6 +263,7 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
         <div className="min-w-0 space-y-0.5" data-selectable="">
           <p className="min-w-0 font-medium wrap-anywhere tabular text-warning">{headline}</p>
           <p className="min-w-0 wrap-anywhere text-secondary">{detail}</p>
+          {cannotRetryWork && <p className="text-secondary">{t('limitReached.unavailable')}</p>}
         </div>
       </div>
     )

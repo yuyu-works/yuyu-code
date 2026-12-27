@@ -6,6 +6,7 @@
   /// state, a title of its own words, an id in inline code, a record on another computer, one off
   /// the lists, and sent messages that reference sessions. A Debug build launched with
   /// `-KettuGallery refs` opens the thread `-KettuRefPage` names: `marks`, `edges`, `sent`, `long`,
+  /// `running` for the same marks in selectable replies and sent text,
   /// `live`, whose references change and whose reply streams while it is open, or `bot`, the marks
   /// in a Bot's chat. None of it is in a Release build.
   enum ReferenceGallery {
@@ -187,6 +188,21 @@
       let entries: [JSONValue] =
         switch page {
         case "edges": [ask("u", "Which of these are open?", now - 60_000), say("m", edges, now - 30_000)]
+        case "running":
+          [
+            ask("u", "Check \(link(2)) too.\n\n" + runningTable, now - 60_000),
+            say(
+              "m",
+              """
+              Compare \(link(2)) with \(link(3)).
+
+              - \(link(2))
+
+              > [The grid](kettu://session/\(id(2))) is in progress.
+
+              \(runningTable)
+              """, now - 30_000),
+          ]
         case "sent": sent(now)
         case "long": [ask("u", "List every step", now - 60_000), say("m", long, now - 30_000)]
         case "live": [ask("u", "Keep me posted", now - 60_000), say("m", marks, now - 30_000)]
@@ -196,6 +212,15 @@
     }
 
     private static func link(_ index: Int) -> String { "[\(id(index))](kettu://session/\(id(index)))" }
+
+    private static var runningTable: String {
+      """
+      | Step | Work |
+      | --- | --- |
+      | Grid | \(link(2)) |
+      | Tests | [Packages](kettu://request/\(request(3))) |
+      """
+    }
 
     private static var marks: String {
       """

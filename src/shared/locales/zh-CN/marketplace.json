@@ -926,6 +926,10 @@
       "connects": "连接到哪里",
       "server": "MCP 服务器 {{name}}",
       "connectsTo": "连接到 {{host}}",
+      "sendsVariables": "会把这些环境变量的值发给 {{host}}：{{variables}}。",
+      "localVariables": "会把这些环境变量的值交给本机程序：{{variables}}。",
+      "sendsSecrets": "会把插件存着的密钥发给 {{host}}。",
+      "localSecrets": "会把插件存着的密钥交给本机程序。",
       "runs": "运行 {{command}}"
     },
     "script": {

@@ -2,6 +2,7 @@
 // HostSessions passes it on, and AppStore shows it (#214).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { setImmediate as settle } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -46,7 +47,9 @@ const EVENTS = {
   'diagnostics.changed': { status: {} },
   'updates.changed': { status: {} },
   'host.load': { load: { cpu: { percent: 10 }, memory: { used: 1, total: 2, state: 'plenty' } } },
+  'host.app': { issue: 'suspended' },
   'plugins.changed': {},
+  'agent.options': { options: { agentId: 'codex', config: [] } },
   'agent.status': { status: { id: 'codex', name: 'Codex', state: 'ready' } },
   'agents.signInLink': { agentId: 'codex', url: 'https://auth.openai.com/codex/device', signInId: 's1', deviceCode: 'ABCD-1234' },
   'environment.changed': { environment: {} },
@@ -54,6 +57,7 @@ const EVENTS = {
   'providers.changed': {},
   'agentProviders.changed': { agentId: 'codex' },
   'remote.changed': { status: {} },
+  'remote.deviceJoined': { device: { id: 'a'.repeat(32), name: 'Phone' }, via: 'account' },
   'forwards.changed': { status: { enabled: false, active: [] } },
   'inbox.changed': { status: { enabled: false, items: [] } },
   'settings.changed': { settings: {} },
@@ -62,6 +66,7 @@ const EVENTS = {
   'projects.changed': { projects: [{ path: '/demo', name: 'Demo' }], noProject: {} },
   'artifacts.changed': {},
   'session.viewers': { sessionId: 's1', viewers: [] },
+  'files.changed': { projectPath: '/demo' },
   'git.changed': { status: { projectPath: '/demo', branch: 'main', files: [] } },
   'bot.changed': { bot: { id: 'b1', name: 'Bot' } },
   'bot.removed': { botId: 'b1' },
@@ -158,7 +163,7 @@ test('a Bot renamed or given another avatar on the computer is drawn again in ev
 
 test('a list inside a group is read again, not kept from when the group was drawn', () => {
   assert.match(read('pages/ProjectPage.ets'), /ForEach\(this\.groupNodes\(group\.key\)/);
-  assert.match(read('pages/WorkflowLibraryPage.ets'), /ForEach\(\s*this\.workflowsInGroup\(grp\.group\)/);
+  assert.match(read('pages/WorkflowLibraryPage.ets'), /ForEach\(\s*this\.workflowsForHost\(\)/);
 });
 
 function storeClass() {
@@ -171,6 +176,7 @@ function storeClass() {
     APPEARANCE_KEY_STAR_RECORD: 'star', util: { generateRandomUUID: randomUUID },
     ...drafts, ...sends, normalizeLoadedDraft, SessionSendCoordinator,
     currentHostStorageScope: () => 'official',
+    securityLock: { isLocked: false },
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },
   };
   return new Function(...Object.keys(deps), source + '\nreturn AppStore;')(...Object.values(deps));
@@ -200,7 +206,20 @@ function connect(...ids) {
   }
   return { store, hosts };
 }
-const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+test('app notices follow their host and ignore resource readings', () => {
+  const { store, hosts } = connect('h1', 'h2');
+  hosts.h1.event({ type: 'host.app', issue: 'suspended' });
+  hosts.h2.event({ type: 'host.app', issue: 'unresponsive' });
+  assert.equal(store.appIssues.h1, 'suspended');
+  hosts.h1.event({ type: 'host.shortage', shortage: null });
+  assert.equal(store.appIssues.h1, 'suspended');
+  hosts.h1.event({ type: 'host.app', issue: null });
+  assert.equal(store.appIssues.h1, undefined);
+  assert.equal(store.appIssues.h2, 'unresponsive');
+  hosts.h2.event({ type: 'host.app', issue: 'future' });
+  assert.equal(store.appIssues.h2, undefined);
+});
 
 test('switch targets follow subscription stops and recoveries without another list', async () => {
   const { store, hosts } = connect('h1');

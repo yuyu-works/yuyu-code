@@ -30,7 +30,7 @@ const STEADY_ANSWER_MS = 2_000
 const TRIAL_PICTURE_MS = 4_000
 /** How long direct addresses are tried for a picture that runs over a relay. */
 const TRIAL_DIRECT_MS = 3_000
-/** How long the control waits for keys and buttons to be let go before it moves. */
+/** How long the control waits for gestures, keys and buttons to be let go before it moves. */
 const HANDS_FREE_MS = 30_000
 const READ_UP_MS = 1_000
 const TAKE_OVER_MS = 3_000
@@ -263,10 +263,14 @@ export class ViewerSession {
   private track(
     event: Extract<RemoteDesktopViewerToHostControl, { type: 'input' }>['event'],
   ): void {
-    if (event.kind !== 'key' && event.kind !== 'mouseButton') return
-    const name = event.kind === 'key' ? event.code : event.button
-    if (event.action === 'down') this.pressed.add(name)
-    else if (event.action === 'up') this.pressed.delete(name)
+    if (event.kind === 'zoom') {
+      if (event.phase === 'end') this.pressed.delete('zoom')
+      else this.pressed.add('zoom')
+    } else if (event.kind === 'key' || event.kind === 'mouseButton') {
+      const name = event.kind === 'key' ? event.code : event.button
+      if (event.action === 'down') this.pressed.add(name)
+      else if (event.action === 'up') this.pressed.delete(name)
+    } else return
     if (this.pressed.size === 0) this.freed?.()
   }
 

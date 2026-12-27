@@ -56,11 +56,12 @@ function openingOf(live: Live, turn: Turn) {
 export function requeuedSource(
   turn: Turn,
   entry: ThreadEntry | undefined,
-): Pick<QueuedPrompt, 'source'> {
+): Pick<QueuedPrompt, 'source' | 'madeAt'> {
   const source =
     entry?.kind === 'user' && isPluginRewritten(entry.rewritten)
       ? 'plugin'
       : queuedSource(turn.source)
+  if (source === 'answer' && turn.madeAt !== undefined) return { source, madeAt: turn.madeAt }
   return source ? { source } : {}
 }
 
@@ -78,6 +79,9 @@ export class RunningTurns {
   /** How each session's next turn may run, as last written. */
   private readonly settings = new WeakMap<Live, string>()
   private settingsWritten: Promise<unknown> = Promise.resolve()
+  private readonly unwritten = new Map<string, string>()
+  /** A paused queue loses resumeWorktreeQueue. A manual retry still needs the same check. */
+  private readonly protectedFirst = new WeakMap<SessionRecord, string>()
 
   /** What the Bots ask of it. */
   readonly forBots = {
@@ -145,7 +149,20 @@ export class RunningTurns {
     ) {
       void this.host.saveAttachments()
     }
-    const file = { version: 1 as const, updatedAt: this.host.now(), gracefulShutdown, sessions }
+    const worktreeFirsts: SessionRecord[] = []
+    for (const [id, itemId] of this.unwritten) {
+      const record = this.host.records.get(id)
+      const item = record?.queue?.find((queued) => queued.id === itemId)
+      if (record && item) worktreeFirsts.push({ ...record, queue: [item] })
+      else this.unwritten.delete(id)
+    }
+    const file: RunningSessionsFile = {
+      version: 1,
+      updatedAt: this.host.now(),
+      gracefulShutdown,
+      sessions,
+      ...(worktreeFirsts.length ? { worktreeFirsts } : {}),
+    }
     if (this.unindexed) this.heldBack = file
     else running.save(file)
   }
@@ -237,21 +254,48 @@ export class RunningTurns {
     }
   }
 
+  /** Keep the first prompt recoverable even if the index cannot save it before a quit. */
+  async keepWorktreeFirst(id: string, item: QueuedPrompt): Promise<boolean> {
+    const { file, running } = this.host
+    if (running) this.unwritten.set(id, item.id)
+    const written = !file.readOnly && (await file.flushWritten())
+    if (written) this.unwritten.delete(id)
+    else if (running) {
+      this.sync({ force: true })
+      await running.flushWritten()
+    }
+    return written
+  }
+
+  needsDequeueWrite(record: SessionRecord, item: QueuedPrompt): boolean {
+    return (
+      !!item.unsentEntry &&
+      (record.resumeWorktreeQueue === true || this.protectedFirst.get(record) === item.id)
+    )
+  }
+
   /** Notes on disk that the turn's message goes to the agent now. */
-  async give(live: Live, turn: Turn): Promise<void> {
+  async give(live: Live, turn: Turn): Promise<void | false> {
     if (turn.byAgent || turn.handover !== undefined) return
-    turn.handover = 'giving'
     const { running, file, stopped } = this.host
+    // The old index would auto-send this prompt again on the next worktree release.
+    if (turn.worktreeFirst) {
+      this.protectedFirst.set(live.record, turn.worktreeFirst.id)
+      if (!live.saved || file.readOnly || running?.readOnly) return false
+      if (!(await file.flushWritten())) return false
+    }
+    turn.handover = 'giving'
     if (!running || stopped()) return
     this.sync()
     // Lets the snapshot go to disk as well.
     if (this.unindexed) await file.flushWritten()
     const isFirst = live.thread.order.find((id) => live.thread.byId[id]?.kind === 'user')
-    await Promise.all([
+    const [recorded] = await Promise.all([
       running.flushWritten(),
       // The session itself may be new to the index.
-      isFirst === turn.entryId ? file.flushWritten() : this.settingsWritten,
+      isFirst === turn.entryId && !turn.worktreeFirst ? file.flushWritten() : this.settingsWritten,
     ])
+    if (turn.worktreeFirst && !recorded) return false
   }
 
   /** Writes a change of how a session may run at once, so work cut off goes on no other way. */
@@ -282,6 +326,23 @@ export class RunningTurns {
    */
   restore(previous: RunningSessionsFile | null): boolean {
     let changed = false
+    for (const saved of previous?.worktreeFirsts ?? []) {
+      const item = saved.queue?.[0]
+      if (!item?.unsentEntry || !saved.worktree) continue
+      const record = this.host.records.get(saved.id)
+      if (!record) {
+        delete saved.resumeWorktreeQueue
+        this.host.add(saved)
+      } else {
+        if (!record.worktree?.pending || record.worktree.path !== saved.worktree.path) continue
+        if (record.queue?.some((q) => q.id === item.id || q.unsentEntry === item.unsentEntry))
+          continue
+        record.queue = [item, ...(record.queue ?? [])]
+      }
+      this.protectedFirst.set(record ?? saved, item.id)
+      if (this.host.file.readOnly) this.unwritten.set(saved.id, item.id)
+      changed = true
+    }
     for (const item of previous?.sessions ?? []) {
       const { message, took, unread, starting, channelMessage, sessionId } = item
       if (starting && !this.host.records.has(sessionId)) this.host.add(starting)
@@ -358,7 +419,7 @@ export class RunningTurns {
     if (item.from) return
     // The user has written nothing there after all, unless it goes again.
     if (record.workOrigin !== 'outside') record.workOrigin = 'unattended'
-    delete record.stillOwn
+    delete record.ownSince
   }
 
   /** Whether reports that wait again may still have entries in the stored thread. */

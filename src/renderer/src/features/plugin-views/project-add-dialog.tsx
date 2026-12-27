@@ -5,6 +5,7 @@
 import { useCallback, useRef, useState } from 'react'
 import { Folder01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import { Button } from '@renderer/components/ui/button'
 import {
   Dialog,
@@ -101,7 +102,7 @@ function ProjectAddCard({
   onAnswer: (allow: boolean) => Promise<void>
 }) {
   const { t } = useTranslation(['plugin-views', 'bots', 'session'])
-  const hostName = useResolvedHostLabel(ask.hostId, ask.hostName)
+  const hostName = markHidden(useResolvedHostLabel(ask.hostId, ask.hostName))
   const now = useSeconds()
   const remainingMs = Math.max(0, ask.expiresAt - now)
 

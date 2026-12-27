@@ -838,6 +838,28 @@ describe('the host files', () => {
     expect(parseSessionsFile({ sessions: {} })).toBe('sessions is not a list')
   })
 
+  it('keeps only finite local times with a known origin or queued answer', () => {
+    const read = (fields: object) => parseSessionsFile({ sessions: [{ ...session, ...fields }] })
+    const origin = { workOrigin: 'owner' }
+    const answer = { id: 'q', at: 5, content: [{ type: 'text', text: 'Yes' }], source: 'answer' }
+    const withTime = { ...session, ...origin, ownSince: 0, queue: [{ ...answer, madeAt: 4 }] }
+    expect(read(withTime)).toEqual({ version: 1, sessions: [withTime] })
+    const other = { ...answer, source: 'plugin' }
+    expect(read({ queue: [{ ...other, madeAt: 4 }] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, queue: [other] }],
+    })
+    expect(read({ ownSince: 1, stillOwn: true })).toEqual({ version: 1, sessions: [session] })
+    for (const bad of [true, '4', null, NaN, Infinity, undefined]) {
+      expect(
+        read({ ...origin, stillOwn: true, ownSince: bad, queue: [{ ...answer, madeAt: bad }] }),
+      ).toEqual({
+        version: 1,
+        sessions: [{ ...session, ...origin, queue: [answer] }],
+      })
+    }
+  })
+
   it('keeps unreadable session limits with the original across restarts', async () => {
     const affected = { ...session, id: 's2', title: 'Review', stepAllowedPaths: ['docs/'] }
     const original = JSON.stringify({

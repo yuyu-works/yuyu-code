@@ -110,6 +110,65 @@ describe('what a newer version adds', () => {
     expect(tools(before, after)).toEqual(more)
   })
 
+  it('compares the scripts named by command and skill allowances', () => {
+    const build = (script: string, notes: string) =>
+      inFiles({
+        'sh.kettu/commands/ship.md': 'Check !`sh ./run.sh`.',
+        'run.sh': script,
+        'skills/review/SKILL.md': 'Check !`node "${CLAUDE_SKILL_DIR}/scripts/check.js"`.',
+        'skills/review/scripts/check.js': script,
+        'skills/review/notes.md': notes,
+      })
+    const before = build('one', 'one')
+    expect(addedAllowances(before, build('one', 'two'))).toEqual([])
+    expect(addedAllowances(before, build('two', 'one')).map((item) => item.name)).toEqual([
+      'ship',
+      'review',
+    ])
+  })
+
+  it.each([
+    'cd "${CLAUDE_SKILL_DIR}/scripts" && bash x.sh',
+    'bash "${CLAUDE_SKILL_DIR}/scripts"/x.sh',
+    'bash "$CLAUDE_SKILL_DIR/scripts/x.sh"',
+  ])('compares every matching script by its complete file name (%#)', (command) => {
+    const build = (first: string, second: string, other: string) =>
+      inFiles({
+        'skills/review/SKILL.md': 'Check !`' + command + '`.',
+        'skills/review/scripts/x.sh': first,
+        'other/x.sh': second,
+        'skills/review/scripts/ax.sh': other,
+        'x.sh.bak': other,
+      })
+    const before = build('one', 'one', 'one')
+    expect(addedAllowances(before, build('two', 'one', 'one'))).toHaveLength(1)
+    expect(addedAllowances(before, build('one', 'two', 'one'))).toHaveLength(1)
+    expect(addedAllowances(before, build('one', 'one', 'two'))).toEqual([])
+  })
+
+  it('compares every indented line in a hook body', () => {
+    const rule = (line: string) => skill('hooks:\n  Stop: |\n    echo start\n    # ' + line)
+    expect(addedAllowances(rule('first'), rule('second'))).toMatchObject([
+      { kind: 'field', what: expect.stringContaining('# second') },
+    ])
+  })
+
+  it('lists the full literal tool block', () => {
+    const rows = skill('allowed-tools: |\n  Read\n  # Bash')
+    expect(rows.some(({ high, what }) => high && what.includes('Bash'))).toBe(true)
+    expect(rows.map(({ what }) => what).join(' ')).toContain('Read\n  # Bash')
+  })
+
+  it('includes fenced skill commands in update review', () => {
+    const command = (name: string) =>
+      skill('license: MIT', '```!\nnode --version\ngit ' + name + '\n```')
+    const before = command('status')
+    expect(before).toMatchObject([
+      { kind: 'runs', high: true, what: expect.stringContaining('git status') },
+    ])
+    expect(addedAllowances(before, command('branch'))).toHaveLength(1)
+  })
+
   it('is any change of another field, and nothing when it goes', () => {
     expect(added('permissionMode: plan', 'permissionMode: acceptEdits')).toHaveLength(1)
     expect(added('hooks:\n  Stop: a', 'hooks:\n  Stop: a\nlicense: MIT')).toEqual([])
