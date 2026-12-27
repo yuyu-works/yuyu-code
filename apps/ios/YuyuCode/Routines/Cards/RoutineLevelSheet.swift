@@ -1,0 +1,186 @@
+import SwiftUI
+import YuyuKit
+
+struct RoutineLevelSheet: View {
+  private enum Choice: Equatable {
+    case level(PermissionScope.Level)
+    case full
+  }
+
+  let store: RoutinesStore
+  let host: HostModel
+  /// Keep the routine that was shown, even if an event replaces it while the sheet is up.
+  let routine: Routine
+  @State private var choice: Choice
+  @State private var confirming: Routine?
+  @State private var granting = false
+  @Environment(\.dismiss) private var dismiss
+
+  init(store: RoutinesStore, host: HostModel, routine: Routine) {
+    self.store = store
+    self.host = host
+    self.routine = routine
+    _choice = State(initialValue: routine.hasBotFullAccess ? .full : .level(routine.scope.level))
+  }
+
+  private var live: Bool { host.state.isConnected }
+  private var displayedFullAccess: Bool? {
+    routine.displayedBotFullAccess(connected: live, features: host.features)
+  }
+
+  var body: some View {
+    FittedSheet(desk: true) {
+      RoutineEditHeader(title: Text("Permissions"), enabled: live, busy: granting, save: save)
+    } content: {
+      VStack(spacing: 14) {
+        VStack(spacing: 0) {
+          ForEach(PermissionScope.Level.allCases, id: \.self) { level in
+            if level != .read { divider }
+            row(
+              .level(level), title: RoutineFormat.levelName(level),
+              detail: RoutineScopeRows.detail(level, projectName: routine.projectPath.map(host.projectName)))
+          }
+          if displayedFullAccess != nil {
+            divider
+            row(
+              .full, title: String(localized: "Full access"),
+              detail: String(
+                localized:
+                  "Allow edits, commands and reads outside the project without asking where the Bot has Full access."))
+          }
+        }
+        .hairlineCard(radius: 22)
+        .disabled(!live || granting)
+        if !live {
+          Text("\(host.displayName) is offline.")
+        } else if choice == .full {
+          Text(verbatim: RoutineScopeRows.fullWarning).foregroundStyle(Palette.dangerStrong)
+        } else {
+          RoutineScopeNote(bot: displayedFullAccess != nil)
+        }
+      }
+      .font(Typography.scaled(13, relativeTo: .footnote))
+      .foregroundStyle(Palette.ink3)
+      .padding(.horizontal, 12)
+      .padding(.bottom, 8)
+    }
+    .interactiveDismissDisabled(granting)
+    .alert(
+      "Grant Full access?",
+      isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+      presenting: confirming
+    ) { target in
+      Button("Allow Full access", role: .destructive) {
+        Task { await confirmFullAccess(for: target) }
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: { _ in
+      Text(RoutineScopeRows.fullConfirmWarning)
+    }
+  }
+
+  private var divider: some View {
+    Rectangle().fill(Palette.line).frame(height: 0.5).padding(.leading, 16)
+  }
+
+  private func row(_ option: Choice, title: String, detail: String) -> some View {
+    let selected = choice == option
+    return Button {
+      choice = option
+    } label: {
+      HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 3) {
+          Text(verbatim: title)
+            .font(Typography.scaled(16, selected ? .semibold : .regular, relativeTo: .callout))
+            .foregroundStyle(selected ? Palette.link : Palette.ink)
+          if selected { Text(verbatim: detail).fixedSize(horizontal: false, vertical: true) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        if selected { Image(icon: .check).font(Typography.icon(18)).foregroundStyle(Palette.link) }
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 9)
+      .frame(minHeight: 52)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityElement(children: .combine)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+  }
+
+  private func save() {
+    guard live, !granting else { return }
+    switch choice {
+    case .full:
+      if routine.hasBotFullAccess {
+        dismiss()
+      } else if displayedFullAccess == false {
+        confirming = routine
+      } else {
+        modified()
+      }
+    case .level(let level):
+      guard let current = store.routine(host.id, routine.id), current.matchesFullAccessConfirmation(routine) else {
+        modified()
+        return
+      }
+      if current.scope.level != level || current.hasBotFullAccess {
+        let full: Bool? = current.supportsBotFullAccess(features: host.features) ? false : nil
+        let scope = PermissionScope(level: level, web: current.scope.web)
+        store.update(host, current.id, [.scope(scope, botFullAccess: full)])
+      }
+      dismiss()
+    }
+  }
+
+  private func modified() {
+    store.actionError = String(localized: "The routine was modified. Please confirm again.", table: "Yuyu")
+    dismiss()
+  }
+
+  private func confirmFullAccess(for target: Routine) async {
+    guard !granting else { return }
+    granting = true
+    defer { granting = false }
+    let result = await BotRoutineFullAccessGrant.execute(
+      confirmed: target,
+      verify: { await AppLock.mayChooseFullAccess() },
+      isConnected: { host.state.isConnected },
+      features: { host.features },
+      reload: { try await host.client.routines() },
+      applySnapshot: { store.apply(host.id, list: $0) },
+      update: { id, changes in try await host.client.updateRoutine(id, changes) },
+      errorMessage: { host.words(for: $0) ?? "" }
+    )
+    switch result {
+    case .granted(let updated):
+      store.put(host.id, updated)
+    case .cancelled:
+      return
+    case .modified, .unsupported:
+      modified()
+      return
+    case .hostUnavailable:
+      store.actionError = String(localized: "\(host.displayName) is offline.")
+    case .reloadFailed(let message), .updateFailed(let message):
+      if !message.isEmpty { store.actionError = message }
+    }
+    dismiss()
+  }
+}
+
+struct RoutineScopeNote: View {
+  let bot: Bool
+
+  var body: some View {
+    if bot {
+      Text(
+        "Each project session uses the lower of this Routine’s permissions and the Bot’s grant for that target. The Bot’s own workspace is limited to editing and running commands."
+      )
+    } else {
+      Text(
+        "A run asks you before anything else. It stops at the time limit, not counting the time it waits for you."
+      )
+    }
+  }
+}
