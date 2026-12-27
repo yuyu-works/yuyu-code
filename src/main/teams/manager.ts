@@ -998,18 +998,18 @@ function keepList<T>(
 function noteDigests(
   lists: StoredOfflineTeamCache['withdrawals'],
   before: StoredOfflineTeamCache | undefined,
-  resources: readonly DecryptedResourceVersion[] = [],
-  rolledBack: readonly TeamRolledBackItem[] = [],
+  resources?: readonly DecryptedResourceVersion[],
 ): void {
   for (const [from, list] of Object.entries(lists)) {
-    // A project can pause while the team still caches replacements under reused numbers.
-    const paused = rolledBack.some((i) => i.projectId === from && i.kind === 'withdrawals')
-    const noted = before?.withdrawals[from]?.entries ?? []
-    const seen = [...noted, ...(before?.detail.resources ?? []), ...(paused ? [] : resources)]
+    // keepList replaces a list only after a complete read. Cached stops may predate reused numbers.
+    const saved = before?.withdrawals[from]
+    const cached = resources !== undefined && from !== 'team' && list === saved
+    const current = cached ? [] : (resources ?? [])
+    const seen = [...(saved?.entries ?? []), ...(before?.detail.resources ?? []), ...current]
     list.entries = list.entries.map((entry) => {
       const key = resourceKey(entry)
       const known = seen.find((r) => r.digestHex !== undefined && resourceKey(r) === key)
-      return known || paused ? { ...entry, digestHex: known?.digestHex ?? null } : entry
+      return known || cached ? { ...entry, digestHex: known?.digestHex ?? null } : entry
     })
   }
 }
@@ -2775,7 +2775,7 @@ export class TeamManager {
 
     if (secrets) {
       if (!localState.method4Confirmation && !isLocked(localState)) {
-        noteDigests(pass.lists.withdrawals, secrets.offlineCache, resources, pass.rolledBack)
+        noteDigests(pass.lists.withdrawals, secrets.offlineCache, resources)
         secrets.offlineCache = { detail: withoutCodes(detail), ...pass.lists }
       }
       await this.saveSecrets(ctx, teamId, secrets)
