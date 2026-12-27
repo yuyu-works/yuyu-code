@@ -22,7 +22,7 @@ import type { AppLanguage } from '../../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../../theme/Typography';
 import { routinePausedRunText } from '../YuyuRoutineText';
 import { RoutineCardSize, routineCardWords } from './YuyuRoutineCards';
-import { RoutineCardButtons, routineLargeText } from './YuyuRoutineCardParts';
+import { RoutineCardButtons, routineAgentLabel, routineLargeText } from './YuyuRoutineCardParts';
 import { routineClock, routineDate, routineElapsed, routineQuickTarget, routineUnread } from './YuyuRoutineCardsModel';
 
 interface DemoRunSummary {
@@ -42,7 +42,6 @@ interface RunAsk {
 
 interface ResultWords {
   older: string;
-  unknown: string;
   incomplete: string;
   open: string;
   stop: string;
@@ -50,11 +49,11 @@ interface ResultWords {
 }
 
 const english: ResultWords = {
-  older: 'Earlier runs', unknown: 'Unknown', incomplete: 'Couldn’t read all the runs. Pull down to retry.',
+  older: 'Earlier runs', incomplete: 'Couldn’t read all the runs. Pull down to retry.',
   open: 'Open this run', stop: 'Stop', weekdays: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
 };
 const chinese: ResultWords = {
-  older: '更早的运行记录', unknown: '未知', incomplete: '没读全运行记录，请下拉重试。',
+  older: '更早的运行记录', incomplete: '没读全运行记录，请下拉重试。',
   open: '打开这次运行', stop: '停止', weekdays: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
 };
 
@@ -221,7 +220,7 @@ export struct YuyuRoutineResults {
   }
 
   private day(row: RoutineResultRow): string {
-    if (!row.at) return resultWords(this.lang).unknown;
+    if (!row.at) return routineCardWords(this.lang).unknown;
     if (row.daysAgo === 0) return routineCardWords(this.lang).today;
     if (row.daysAgo === 1) return stringsFor(this.lang).homeYesterday;
     if (row.daysAgo > 1 && row.daysAgo < 7) return resultWords(this.lang).weekdays[new Date(row.at).getDay()];
@@ -229,7 +228,7 @@ export struct YuyuRoutineResults {
   }
 
   private time(row: RoutineResultRow): string {
-    return row.at ? routineClock(row.at, this.lang, this.hour24) : resultWords(this.lang).unknown;
+    return row.at ? routineClock(row.at, this.lang, this.hour24) : routineCardWords(this.lang).unknown;
   }
 
   private duration(run: RoutineRun): string {
@@ -251,7 +250,7 @@ export struct YuyuRoutineResults {
       return output.trim() ? output : routineCardWords(this.lang).noOutput;
     }
     const label = routineRunStatusLabel(run.status, this.lang);
-    return label === run.status ? resultWords(this.lang).unknown : label;
+    return label === run.status ? routineCardWords(this.lang).unknown : label;
   }
 
   private openRun(run: RoutineRun): void {
@@ -468,7 +467,7 @@ export struct YuyuRoutineResults {
       if (isRunFailed(row.run.status) && (row.failures || row.expand)) {
         Column() {
           RoutineCardButtons({ kind: 'failed', language: this.lang, palette: this.palette,
-            agent: this.store.agentDisplayName(this.rt.hostId, this.rt.agentId), textSizeIndex: this.store.textSizeIndex,
+            agent: routineAgentLabel(this.store, this.rt, this.lang), textSizeIndex: this.store.textSizeIndex,
             busy: !this.online(), canRun: !this.rt.activeRun, stacked: this.lang === 'en',
             onRun: this.onRun, onFix: (): void => this.onFix(row.run) });
         }.margin({ top: 12 });

@@ -39,7 +39,7 @@ import { needWords } from './YuyuNeedText';
 import { YuyuBotRoutinesPage } from './YuyuBotRoutinesPage';
 import { routineAt, routineRevision } from './YuyuRoutineActions';
 import {
-  RoutineCardAvatar, RoutineCardButtons, RoutineCardLine, RoutineCardSide, RoutineCardSwitch, routineCadence, routineLargeText,
+  RoutineCardAvatar, RoutineCardButtons, RoutineCardLine, RoutineCardSide, RoutineCardSwitch, routineCadence, routineAgentLabel, routineLargeText,
 } from './YuyuRoutineCardParts';
 import { RoutineCardSize, routineCardWords, routineFresh, routineGalleryScene } from './YuyuRoutineCards';
 import {
@@ -415,7 +415,8 @@ export struct RoutineChecklist {
     if (last.status === 'succeeded') return source.result?.line || words.noOutput;
     if (isRunFailed(last.status)) return source.result?.line ||
       routineRunStatusLabel(last.status, this.language);
-    return routineRunStatusLabel(last.status, this.language);
+    const label = routineRunStatusLabel(last.status, this.language);
+    return label === last.status ? words.unknown : label;
   }
 
   private target(entry: RoutineCardEntry): string {
@@ -506,10 +507,7 @@ export struct RoutineChecklist {
   }
 
   private agent(entry: RoutineCardEntry): string {
-    const r = entry.source.card.routine;
-    const name = this.store.agentDisplayName(r.hostId, r.agentId).trim();
-    if (name && name !== r.agentId) return name;
-    return this.language === 'zh-CN' ? stringsFor(this.language).agent : 'the agent';
+    return routineAgentLabel(this.store, entry.source.card.routine, this.language);
   }
 
   private spoken(entry: RoutineCardEntry): string {

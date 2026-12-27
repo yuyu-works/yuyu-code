@@ -24,7 +24,7 @@ import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { yuyuRoutineText } from '../YuyuRoutineText';
 import { performRoutineAction, routineChanged, routineRevision } from './YuyuRoutineActions';
-import { RoutineCardAvatar, routineLargeText } from './YuyuRoutineCardParts';
+import { RoutineCardAvatar, routineAgentLabel, routineLargeText } from './YuyuRoutineCardParts';
 import { RoutineCardSize, routineCardWords } from './YuyuRoutineCards';
 import { routineElapsed, routineUnread } from './YuyuRoutineCardsModel';
 import { YuyuRoutineLevelSheet } from './YuyuRoutineLevelSheet';
@@ -708,7 +708,7 @@ export struct YuyuRoutineCardPage {
   private byline(): string {
     const r = this.routine()!;
     const name = r.botId ? this.store.botById(this.hostId, r.botId)?.name || 'Bot' :
-      this.store.agentDisplayName(this.hostId, r.agentId);
+      routineAgentLabel(this.store, r, this.lang);
     return [name, projectTitle(r, this.store), this.hostName()].filter(s => s.length > 0).join(' · ');
   }
 

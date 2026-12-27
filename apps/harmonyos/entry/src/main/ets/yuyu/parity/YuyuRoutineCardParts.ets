@@ -7,9 +7,16 @@ import { TurnDots } from '../../components/TurnDots';
 import type { AppStore } from '../../state/AppStore';
 import { overviewStrings } from '../../theme/OverviewStrings';
 import type { ThemePalette } from '../../theme/Palette';
+import { stringsFor } from '../../theme/Strings';
 import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont, systemScaleStepIndex } from '../../theme/Typography';
 import { RoutineCardSize, routineCardWords, routineFresh } from './YuyuRoutineCards';
+
+export function routineAgentLabel(store: AppStore, routine: Routine, language: AppLanguage): string {
+  const name = store.agentDisplayName(routine.hostId, routine.agentId).trim();
+  if (name && name !== routine.agentId) return name;
+  return language === 'zh-CN' ? stringsFor(language).agent : 'the agent';
+}
 
 export function routineLargeText(index: number): boolean {
   return index >= 5 || systemScaleStepIndex() >= 5;

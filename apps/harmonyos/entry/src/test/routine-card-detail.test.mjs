@@ -737,3 +737,18 @@ test('settings include time waiting for approval in both time limit notes', asyn
     assert.ok(textOn(page).includes(note));
   }
 });
+
+test('header, settings and repair share localized fallback names for unknown agents', async t => {
+  for (const [lang, name] of [['zh-CN', '智能体'], ['en', 'the agent']]) {
+    const { page } = await detail(t, { props: { lang }, row: { botId: undefined, agentId: 'not-in-roster' },
+      read: async () => ({ runs: [{ id: 'x', routineId: 'daily', status: 'failed', startedAt: 1 }] }) });
+    textOn(page);
+    await tick();
+    assert.ok(page.byline().includes(name));
+    assert.ok(textOn(page).includes(lang === 'en' ? 'Ask the agent to fix it' : '让 智能体 修复'));
+    page.settings = true;
+    textOn(page);
+    assert.equal(mountedComponent(page, scope.YuyuRoutineSettings).value('agent'), name);
+    assert.doesNotMatch(textOn(page), /not-in-roster/);
+  }
+});

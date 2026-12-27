@@ -8,7 +8,7 @@ import type { ThemePalette } from '../../theme/Palette';
 import { formatTimeLimitMinutes, routineCopy } from '../../theme/RoutineStrings';
 import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
-import { routineLargeText, RoutineCardAvatar, RoutineCardSwitch } from './YuyuRoutineCardParts';
+import { routineAgentLabel, routineLargeText, RoutineCardAvatar, RoutineCardSwitch } from './YuyuRoutineCardParts';
 import { levelTitle } from './YuyuRoutineLevelSheet';
 import { scheduleLine } from './YuyuRoutineTimeSheet';
 
@@ -122,7 +122,7 @@ export struct YuyuRoutineSettings {
   private value(key: string): string {
     const r = this.rt;
     if (key === 'time') return scheduleLine(r.trigger.schedule, this.lang, this.hour24);
-    if (key === 'agent') return this.bot() || this.store.agentDisplayName(r.hostId, r.agentId);
+    if (key === 'agent') return this.bot() || routineAgentLabel(this.store, r, this.lang);
     if (key === 'model') return this.model();
     if (key === 'project') return projectTitle(r, this.store) || routineCopy(this.lang).fieldNoProject;
     if (key === 'computer') return this.hostName;

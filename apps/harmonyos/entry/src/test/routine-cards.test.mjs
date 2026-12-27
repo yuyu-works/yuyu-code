@@ -683,3 +683,11 @@ test('both wire paths retain attachments and accept only unadorned command echoe
   await tick();
   assert.deepEqual(sent, []);
 });
+
+test('an unrecognized last run displays a localized fallback on the list', t => {
+  const { page } = fixture(t);
+  const source = { last: { status: 'new_wire_value' } };
+  assert.equal(page.result(source), 'Unknown');
+  page.language = 'zh-CN';
+  assert.equal(page.result(source), '未知');
+});
