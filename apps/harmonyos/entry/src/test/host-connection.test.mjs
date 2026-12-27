@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as pairingCopy from '../main/ets/yuyu/YuyuPairingText.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
@@ -895,6 +895,91 @@ for (const source of ['link', 'scan']) {
     f.store.answerPairingReview(target.id, false);
   });
 }
+
+async function failedCodeSheet(source, status = 404) {
+  const f = daemonFixture();
+  const input = source === 'scan' ? 'yuyu://pairing#K7M9-P4X2' : 'k7m9 p4x2';
+  const rescan = gate();
+  let firstScan = source === 'scan';
+  let lookups = 0;
+  f.lookup = async () => { lookups++; return { status }; };
+  f.store.openPairingSheet();
+  const sheet = openPairingSheet(f, pairingScanner(async () => {
+    if (!firstScan) return rescan.promise;
+    firstScan = false;
+    return { originalValue: input };
+  }));
+  const edit = value => all(sheet, 'TextInput')[0].onChange[0](value);
+  if (source === 'scan') {
+    scanButton(sheet)();
+    await new Promise(resolve => setImmediate(resolve));
+  } else {
+    edit(input);
+    controls(sheet).find(c => c.label === sheet.strings.pairConnect).press();
+  }
+  const code = await pairingPreview(f.store);
+  assert.equal(code.code, 'K7M9-P4X2');
+  f.store.answerPairingReview(code.id, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.store.pairing.errorMessage, status === 404 ? 'code_not_found' : 'rate_limited');
+  assert.equal(lookups, 1);
+  assert.equal(sheet.linkInput, input);
+  const finishScan = async value => {
+    const failure = f.store.pairing;
+    const sent = lookups;
+    assert.equal(sheet.scanning, true);
+    if (value === undefined) rescan.reject(Object.assign(new Error('Cancelled'), { code: 1000500002 }));
+    else rescan.resolve({ originalValue: value });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.store.pairing, failure);
+    assert.equal(sheet.scanning, false);
+    assert.equal(lookups, sent);
+    assert.deepEqual(f.events(), []);
+  };
+  return { sheet, input, edit, finishScan, store: f.store };
+}
+
+for (const source of ['scan', 'input']) {
+  test(`cancelling a rescan clears only the expired short code from ${source}`, async () => {
+    const { sheet, finishScan } = await failedCodeSheet(source);
+    scanButton(sheet)();
+    await finishScan();
+    assert.equal(sheet.linkInput, '');
+    assert.ok(!controls(sheet).some(c => c.label === 'Try again'));
+  });
+}
+
+test('cancelling a rescan preserves edits before and during scanning and a rate-limited code', async () => {
+  for (const when of ['before', 'during', 'retyped', 'rate-limited']) {
+    const { sheet, input, edit, finishScan } = await failedCodeSheet('input', when === 'rate-limited' ? 429 : 404);
+    if (when === 'before' || when === 'retyped') edit('R7M9-P4X2');
+    if (when === 'retyped') edit(input);
+    scanButton(sheet)();
+    if (when === 'during') edit('R7M9-P4X2');
+    await finishScan();
+    assert.equal(sheet.linkInput, when === 'before' || when === 'during' ? 'R7M9-P4X2' : input, when);
+  }
+});
+
+test('cancelling a rescan after a separate lookup leaves the previous input alone', async () => {
+  const { sheet, store, input, finishScan } = await failedCodeSheet('input');
+  const next = store.submitPairingLink('M7K9-P4X2');
+  store.answerPairingReview((await pairingPreview(store)).id, true);
+  await next;
+  assert.equal(store.pairing.errorMessage, 'code_not_found');
+  scanButton(sheet)();
+  await finishScan('');
+  assert.equal(sheet.linkInput, input);
+});
+
+test('a late rescan cannot replace retyped input or start another review', async () => {
+  const { sheet, input, edit, finishScan } = await failedCodeSheet('scan');
+  scanButton(sheet)();
+  edit('');
+  edit(input);
+  await finishScan('M7K9-P4X2');
+  assert.equal(sheet.linkInput, input);
+});
 
 test('scan respects camera denial and a stale button cannot replace a separate failure screen', async () => {
   const f = daemonFixture();
