@@ -132,7 +132,7 @@ export class RemoteDesktopPictureTarget {
     this.receipt = target
     this.pending = undefined
     this.numbered = true
-    if (display) this.replaced(index, [display])
+    this.replaced(index, [target])
     return true
   }
 
@@ -151,11 +151,18 @@ export class RemoteDesktopPictureTarget {
     const target = selection ?? this.confirmed
     if (!target) return
     const current = displays.find((d) => d.index === target.index)
+    // The active index can be reused before its first picture. A later failed
+    // selection must restore that monitor without confirming a pending switch.
+    if (current && !selection) {
+      const id = displayId(current)
+      if (id !== undefined && id !== target.id) this.confirmed = { index: target.index, id }
+      return
+    }
     const moved =
       target.id === undefined ? undefined : displays.find((d) => displayId(d) === target.id)
     // An unnumbered entry is inconclusive. A missing index in a populated list retires
     // even a confirmed decoder, before its next output can re-enable input.
-    if (current && (!selection || target.id === undefined)) return
+    if (current && target.id === undefined) return
     if (moved?.index === target.index) return
     if (!moved && current && displayId(current) === undefined) return
     // Moving a successful selection does not undo its receipt.
@@ -187,6 +194,8 @@ export class RemoteDesktopPictureTarget {
     }
     // A populated list without the target confirms that the host had to fall back.
     this.pending = undefined
+    // An index-only report still starts a decoder for the last known monitor.
+    if (!displays.length && this.confirmed.id !== undefined) this.identity = this.confirmed
     this.revision++
     return index
   }

@@ -753,6 +753,78 @@ for (const source of ['receipt', 'report', 'binary report']) {
   });
 }
 
+for (const list of ['empty', 'full']) {
+  test('a replacement retires queued input after selection (' + list + ' list)', async t => {
+    const f = await binary(t);
+    const a = { index: 0, id: 10 };
+    const b = { index: 1, id: 11 };
+    f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays: [a, b] });
+    f.video(1);
+    f.presented();
+    f.viewer.selectDisplay(1);
+    f.control('displays.changed', { activeDisplayIndex: 1, displays: list === 'empty' ? [] : [a, b] });
+    f.video(2, 1);
+    f.presented();
+    assert.equal(f.state.phase, 'live');
+    const read = Promise.withResolvers();
+    f.viewer.paste('darwin', () => read.promise);
+    f.viewer.input({ kind: 'wheel', deltaX: 0, deltaY: 10 });
+    f.control('displays.changed', { activeDisplayIndex: 1, displays: [a, { index: 1, id: 12 }] });
+    f.viewer.input(enterKey);
+    f.viewer.input(buttonEvent('click'));
+    assert.equal(f.state.phase, 'opening');
+    f.video(3, 1);
+    f.presented();
+    read.resolve(undefined);
+    await setImmediate();
+    const inputs = () => f.messages.filter(m => m.type === 'input').map(m => m.event);
+    assert.deepEqual(inputs(), []);
+    f.viewer.input(enterKey);
+    await setImmediate();
+    assert.deepEqual(inputs(), [enterKey]);
+  });
+}
+
+for (const source of ['empty list', 'full list', 'index-only receipt']) {
+  test('a failed return restores the painted status replacement (' + source + ')', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = fixture(t);
+    const a = { index: 0, id: 10 };
+    const b = { index: 1, id: 11 };
+    f.answers.open = () => ({ ...opened, displays: [a, b] });
+    await f.start();
+    f.frame(1);
+    f.presented();
+    f.viewer.selectDisplay(1);
+    if (source !== 'index-only receipt') {
+      f.emit('displays', { activeDisplayIndex: 1, displays: source === 'empty list' ? [] : [a, b] });
+    }
+    await setImmediate();
+    f.frame(2, 1);
+    f.presented();
+    f.emit('status', { status: { ...ready, displays: [a, { index: 1, id: 12 }] } });
+    f.viewer.input(enterKey);
+    assert.deepEqual(f.sent('input'), []);
+    f.frame(3, 1);
+    f.presented();
+    f.answers.selectDisplay = () => Promise.reject(new Error('failed'));
+    f.viewer.selectDisplay(0);
+    await setImmediate();
+    assert.equal(f.sent('selectDisplay').length, 2);
+    f.frame(4, 0);
+    f.viewer.input(buttonEvent('click'));
+    assert.deepEqual(f.sent('input'), []);
+    f.frame(5, 1);
+    f.presented();
+    t.mock.timers.tick(15000);
+    assert.equal(f.state.phase, 'live');
+    assert.equal(f.state.screen, 1);
+    assert.deepEqual(f.packets.map(p => p.seq), [1, 2, 3, 5]);
+    f.viewer.input(enterKey);
+    assert.deepEqual(f.sent('input'), [{ viewerId, event: enterKey }]);
+  });
+}
+
 for (const when of ['before failure', 'during decode', 'moved', 'ambiguous', 'empty list']) {
   test('legacy rollback follows the last available display: ' + when, async t => {
     const f = fixture(t);

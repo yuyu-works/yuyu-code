@@ -2153,6 +2153,46 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     return { first, back, replies, request, report, frame, snapshot, inputs, status, drawFrame }
   }
 
+  it.each(['empty', 'full', 'index-only receipt', 'before paint'])(
+    'restores the status replacement after a failed selection (%s)',
+    async (source) => {
+      const { first, back, report, frame, snapshot, inputs, status } = await rpcDisplaySession()
+      const select = selectRemoteDesktopDisplay('rpc', 1)
+      if (source !== 'index-only receipt') report(1, source === 'empty' ? [] : screens)
+      first.resolve({ activeDisplayIndex: 1 })
+      await select
+      frame(1)
+      await flushMicrotasks()
+      expect(snapshot().hasFirstFrame).toBe(true)
+
+      status([screen(0), screen(1, 2)])
+      expect.soft(snapshot().hasFirstFrame).toBe(false)
+      if (source !== 'before paint') {
+        frame(1)
+        await flushMicrotasks()
+        expect(snapshot().hasFirstFrame).toBe(true)
+      }
+      const returning = selectRemoteDesktopDisplay('rpc', 0)
+      back.reject(new Error('failed'))
+      await returning
+      expect.soft(snapshot()).toMatchObject({ activeDisplayIndex: 1, hasFirstFrame: false })
+      frame(0)
+      await flushMicrotasks()
+      sendRemoteDesktopInput('rpc', click)
+      expect(inputs()).toEqual([])
+      frame(1)
+      await flushMicrotasks()
+      sendRemoteDesktopInput('rpc', enter)
+      await vi.advanceTimersByTimeAsync(15000)
+      expect(snapshot()).toMatchObject({
+        phase: 'live',
+        activeDisplayIndex: 1,
+        hasFirstFrame: true,
+      })
+      expect(inputs()).toMatchObject([['rpc', 'remoteDesktop.input', { event: enter }]])
+    },
+  )
+
   it.each(['receipt', 'report'])(
     'retires a display removed during decoding after a %s',
     async (source) => {
@@ -2989,6 +3029,40 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     await selectRemoteDesktopDisplay('pointer', 1)
     vi.advanceTimersByTime(500)
     expect(t.inputs()).toEqual([])
+  })
+
+  it.each([
+    ['wheel', 'empty'],
+    ['wheel', 'full'],
+    ['pinch', 'empty'],
+    ['pinch', 'full'],
+  ])('drops a queued %s on same-index replacement (%s list)', async (gesture, list) => {
+    const t = await paintedSession()
+    t.ready(['input.zoom'])
+    t.control({ type: 'displays.changed', activeDisplayIndex: 0, displays: screens })
+    await selectRemoteDesktopDisplay('pointer', 1)
+    const report = (displays: typeof screens) =>
+      t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays })
+    report(list === 'empty' ? [] : screens)
+    await paint(t.fake, 1)
+    expect(t.snapshot().hasFirstFrame).toBe(true)
+    const wheel = wheelCanvas()
+    const pinch = gesture === 'pinch'
+    wheel(-8, pinch ? ctrl : {})
+    report([screen(0), screen(1, 2)])
+    sendRemoteDesktopInput('pointer', enter)
+    sendRemoteDesktopInput('pointer', click)
+    expect.soft(t.snapshot().hasFirstFrame).toBe(false)
+    await paint(t.fake, 1)
+    frame()
+    wheel(-5, { momentum: true })
+    frame()
+    const phases = pinch ? ['begin', 'end'] : []
+    expect(t.inputs()).toMatchObject(phases.map((phase) => ({ kind: 'zoom', phase, amount: 0 })))
+    wheel(12)
+    report([screen(0), screen(1, 2)])
+    frame()
+    expect(t.inputs().at(-1)).toMatchObject({ kind: 'wheel', deltaY: 12 })
   })
 
   it('leaves captured Ctrl held and never borrows Windows or Alt', async () => {

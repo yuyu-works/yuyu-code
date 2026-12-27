@@ -596,13 +596,14 @@ export class RemoteDesktopViewer {
       this.rollingBack = false;
       const pending = requested !== undefined && requested !== e.activeDisplayIndex &&
         (!screens.length || screens.includes(requested));
-      if (!screens.includes(e.activeDisplayIndex)) screens.push(e.activeDisplayIndex);
-      this.state.screens = screens;
+      this.state.screens = screens.length ? screens : Array.from(this.displays.keys());
+      if (!this.state.screens.includes(e.activeDisplayIndex)) this.state.screens.push(e.activeDisplayIndex);
       // Either report can confirm the selection. An empty list does not prove an unplug.
       if (pending) {
         this.waitForReport(requested);
       } else {
-        const changed = this.display.report(e.activeDisplayIndex, e.displays);
+        // An index-only confirmation still refers to the last known monitor at that index.
+        const changed = this.display.report(e.activeDisplayIndex, Array.from(this.displays.values()));
         const reset = this.ready && (this.selecting !== undefined || changed || restored);
         if (type === 'displays.changed' || reset) this.displayRevision++;
         if (!this.ready) this.state.screen = e.activeDisplayIndex;
@@ -1212,12 +1213,13 @@ export class RemoteDesktopViewer {
         if (this.closed || revision !== this.displayRevision) return;
         const reply = record(value);
         if (reply?.activeDisplayIndex === index) {
-          const id = record(reply.display)?.id;
-          if (this.needsDisplayReport || this.selecting !== index || (this.selectedId !== undefined && typeof id === 'number' &&
-            Number.isSafeInteger(id) && id >= 0 && id !== this.selectedId)) return;
-          this.display.report(index, [reply.display]);
-          const receiptId = typeof id === 'number' && Number.isSafeInteger(id) && id >= 0 ? id : undefined;
-          this.changeDisplay(index, this.selectedId ?? receiptId);
+          const id = displayId(record(reply.display));
+          if (this.needsDisplayReport || this.selecting !== index ||
+              (this.selectedId !== undefined && id !== undefined && id !== this.selectedId)) return;
+          const receiptId = this.selectedId ?? id;
+          const target: DesktopEvent = { index, id: receiptId };
+          this.display.report(index, [target]);
+          this.changeDisplay(index, receiptId);
         } else {
           this.rollingBack = true;
           this.selectedId = undefined;
