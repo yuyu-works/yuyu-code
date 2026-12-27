@@ -137,8 +137,8 @@ export struct CommitSheet {
     const submitted = this.edits.get('commit');
     try {
       committed = (await this.store.gitCommitChanges(host, path, msg, this.selectedPaths, current)).status;
-      if (submitted === this.edits.get('commit')) this.edits.delete('commit');
       if (!current(committed)) return;
+      if (submitted === this.edits.get('commit')) this.edits.delete('commit');
       let finalStatus = committed;
       if (andPush && this.canPush() && this.status.push !== null) {
         const remote = this.status.push.remote ?? this.status.remote?.name ?? 'origin';
@@ -461,8 +461,8 @@ export struct CreatePullRequestSheet {
         this.draft,
         current,
       );
-      if (submitted === this.edits.get(base)) this.edits.delete(base);
       if (!current(pushed)) return;
+      if (submitted === this.edits.get(base)) this.edits.delete(base);
       this.store.showToast(this.language === 'zh-CN' ? `已创建 PR #${created.number}` : `Created PR #${created.number}`);
       this.onCreated(created);
     } catch (err) {

@@ -172,12 +172,12 @@ export struct ChangesPage {
   private beginDraft(kind: 'commit' | 'pr'): Map<string, GitSheetText> {
     const target = this.status ? this.draftTarget(this.status) : '';
     const saved = this.interrupted;
-    const messages = new Map<string, GitSheetText>();
     if (saved && saved.kind === kind && saved.target === target && target.length > 0) {
-      // Give the new sheet its own map. A late receipt can still clear the old one.
-      saved.messages.forEach((text: GitSheetText, key: string): void => { messages.set(key, text); });
       this.interrupted = undefined;
+      this.editing = saved;
+      return saved.messages;
     }
+    const messages = new Map<string, GitSheetText>();
     this.editing = { kind, target, messages };
     return messages;
   }
@@ -186,7 +186,8 @@ export struct ChangesPage {
     const draft = this.editing;
     if (draft && draft.target && draft.messages.size > 0 &&
       (draft.kind === 'commit' ? this.commitSheetOpen : this.prSheetOpen)) {
-      this.interrupted = draft;
+      // The old sheet can receive a reply before the user reopens it. Edits replace entire entries.
+      this.interrupted = { kind: draft.kind, target: draft.target, messages: new Map(draft.messages) };
     }
     this.clearTarget();
     this.closeSheets();

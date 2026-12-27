@@ -254,14 +254,20 @@ test('reconnecting never promotes a programmatic field update to a handwritten d
   assert.deepEqual([reopened.summary, reopened.description], ['Fresh suggestion', 'New details']);
 });
 
-test('reconnecting restores only typed PR fields and requires a fresh decision', async () => {
-  const { page, sheets, calls, change } = connectedChanges();
+function connectedPrChanges() {
+  const fixture = connectedChanges();
+  const { page } = fixture;
   const github = { owner: 'org', repo: 'sample' };
   page.store.gitTools = async () => ({ gitFound: true, ghState: 'ready', ghAccount: 'one' });
   page.store.gitFullStatus = async () => ({
     ...repo, remote: { name: 'origin', github }, push: { kind: 'remote', remote: 'origin', github },
   });
   page.store.gitChangesDetailed = async () => [];
+  return fixture;
+}
+
+test('reconnecting restores only typed PR fields and requires a fresh decision', async () => {
+  const { page, sheets, calls, change } = connectedPrChanges();
   const ai = Promise.withResolvers();
   page.store.gitPullRequestDraft = () => ai.promise;
   await page.reloadAll();
@@ -283,6 +289,73 @@ test('reconnecting restores only typed PR fields and requires a fresh decision',
   assert.deepEqual(calls, []);
   assert.deepEqual([next.title, next.body, next.draft], ['Typed PR', 'PR notes', false]);
 });
+
+for (const kind of ['commit', 'PR']) {
+  const commit = kind === 'commit';
+  const label = commit ? parts.gitFilesCopy('en').commitEllipsis : parts.gitFilesCopy('en').createPrEllipsis;
+  const method = commit ? 'git.commitChanges' : 'git.createPullRequest';
+  for (const timing of ['after retry', 'before the disconnect notification', 'on the current connection']) {
+    const current = timing === 'on the current connection';
+    test(`a ${kind} success ${timing} ${current ? 'clears' : 'preserves'} the draft`, async () => {
+      const { page, sheets, change, calls } = commit ? connectedChanges() : connectedPrChanges();
+      const receipt = Promise.withResolvers();
+      const record = page.store.requestHost;
+      page.store.requestHost = async (...args) => {
+        const response = await record(...args);
+        await receipt.promise;
+        return commit ? response : { number: 7, url: 'https://example.org/pull/7' };
+      };
+      const openSheet = () => {
+        controls(page).find(c => c.label === label).press();
+        return mountedComponent(page, commit ? sheets.CommitSheet : sheets.CreatePullRequestSheet);
+      };
+      await page.reloadAll();
+      const old = openSheet();
+      await tick();
+      all(page, 'TextInput')[0].onChange[0]('Typed title');
+      all(page, 'TextArea')[0].onChange[0]('Typed details');
+      if (commit) old.togglePath('common.txt');
+      const pending = commit ? old.submit(true) : old.submit();
+      assert.deepEqual(calls.map(c => c.method), [method]);
+      assert.equal(calls[0].replay, 'noReplay');
+      if (commit) {
+        const remaining = page.files.filter(file => file.path === 'common.txt');
+        page.store.gitChangesDetailed = async () => remaining;
+      } else {
+        page.store.gitCurrentPullRequest = async () => { throw new Error('unavailable'); };
+      }
+      if (timing === 'after retry') {
+        disconnectChanges(page);
+        await retryChanges(page, change);
+      } else if (timing === 'before the disconnect notification') {
+        change.reconnect();
+      }
+      receipt.resolve();
+      await pending;
+      await tick();
+      if (timing === 'before the disconnect notification') await retryChanges(page, change);
+      const interrupted = page.interrupted;
+      const next = openSheet();
+      await tick();
+      const text = commit ? [next.summary, next.description] : [next.title, next.body];
+      if (current) {
+        assert.equal(old.edits.size, 0);
+        assert.notEqual(text[0], 'Typed title');
+        assert.notEqual(text[1], 'Typed details');
+      } else {
+        assert.deepEqual(text, ['Typed title', 'Typed details']);
+        assert.notEqual(interrupted.messages, old.edits);
+        if (commit) {
+          assert.deepEqual(next.selectedPaths, ['common.txt']);
+          await old.submit(true);
+        } else {
+          await old.submit();
+        }
+      }
+      assert.deepEqual(calls.map(c => c.method), current && commit ? [method, 'git.publishBranch'] : [method]);
+    });
+  }
+}
 
 test('typed PR text is recovered only for its original base branch', async () => {
   const { page, sheets, change } = connectedChanges();
