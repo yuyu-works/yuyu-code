@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AgentPicture } from '@shared/agent-icon'
 import { closeBehavior, closeBehaviorPatch } from '@shared/close-behavior'
 import { resolveLocale, type Locale } from '@shared/locale'
+import { mcpProjectsEdit } from '@shared/mcp-server-edit'
+import { toggleServerForProject } from '@shared/project-mcp-view'
+import { withMaskedMcpServers } from '@shared/yuyu/mcp-server-mask'
 import {
   assertRemoteSettingsPatchAllowed,
   hostSettingsPart,
@@ -1553,6 +1556,88 @@ describe('what the keys in a server were given for', () => {
       const entry = server('https://two.example/mcp', { keyTargets: damaged })
       put(store, entry, { synced: true })
       expect(targets(store)).toEqual(read)
+    }
+  })
+})
+
+describe('MCP project scope edits', () => {
+  const folder = resolve('/work/first')
+  const only = { mode: 'only' as const, paths: [folder] }
+  const server = {
+    id: 'manual:0b6e4f2c-6b7a-4f5e-9d2a-3c1b2a4d5e6f',
+    name: 'notes',
+    title: 'Notes',
+    source: 'manual' as const,
+    version: null,
+    spec: {
+      type: 'http' as const,
+      transport: 'streamable-http' as const,
+      url: 'https://notes.example/mcp',
+      headers: [{ name: 'Authorization', value: 'fixture-original' }],
+    },
+    agents: 'all' as const,
+    on: true,
+    toolsOff: ['erase'],
+    keyTargets: { Authorization: [`https://previous.example/<REDACTED>#${'a'.repeat(64)}`] },
+  }
+  const base = mergeSettings(DEFAULT_SETTINGS, { marketplace: { mcp: [server] } }, { synced: true })
+  const save = (mcpProjects: unknown) => validateSettingsPatch({ marketplace: { mcpProjects } })
+
+  it('saves and restores only projects without sending or replacing stored keys', () => {
+    const disabled = toggleServerForProject(server, folder, false)
+    const edit = mcpProjectsEdit(server, disabled.projects!)
+    expect(JSON.stringify(edit)).not.toContain('fixture-original')
+    expect(JSON.stringify(withMaskedMcpServers({ mcpProjects: edit }))).not.toContain(edit.expected)
+    const scoped = mergeSettings(base, save(edit))
+    expect(scoped.marketplace.mcp).toEqual([disabled])
+    const saved = parseSettingsFile(JSON.parse(JSON.stringify(scoped))).settings
+    const shown = hostSettingsPart(saved).marketplace.mcp[0]!
+    expect(shown.keyTargets).not.toEqual(server.keyTargets)
+    const restored = mergeSettings(saved, save(mcpProjectsEdit(shown, null)))
+    expect(restored.marketplace.mcp).toEqual([server])
+    expect(shown.projects).toEqual({ mode: 'except', paths: [folder] })
+    expect(base.marketplace.mcp).toEqual([server])
+  })
+
+  it('rejects a stale save or restore even if the catalog version is unchanged', () => {
+    const pending = save(mcpProjectsEdit(server, { mode: 'except', paths: [folder] }))
+    const scoped = mergeSettings(base, save(mcpProjectsEdit(server, only)))
+    const restore = save(mcpProjectsEdit(scoped.marketplace.mcp[0]!, null))
+    const rotated = {
+      ...server,
+      projects: only,
+      spec: { ...server.spec, headers: [{ name: 'Authorization', value: 'fixture-rotated' }] },
+    }
+    const latest = mergeSettings(scoped, { marketplace: { mcp: [rotated] } }, { synced: true })
+    expect(() => mergeSettings(scoped, pending)).toThrow(/changed/)
+    expect(() => mergeSettings(latest, restore)).toThrow(/changed/)
+    expect(() => mergeSettings(DEFAULT_SETTINGS, pending)).toThrow(/changed/)
+    expect(scoped.marketplace.mcp).toEqual([{ ...server, projects: only }])
+    expect(latest.marketplace.mcp).toEqual([rotated])
+    const retry = mergeSettings(latest, save(mcpProjectsEdit(rotated, null)))
+    expect(retry.marketplace.mcp).toEqual([{ ...server, spec: rotated.spec }])
+  })
+
+  it('keeps changes to a different server and respects plugin ownership', () => {
+    const other = { ...server, id: 'kettu:abcdefgh23', source: 'kettu' as const, name: 'other' }
+    const next = mergeSettings(base, { marketplace: { mcp: [server, other] } }, { synced: true })
+    const result = mergeSettings(next, save(mcpProjectsEdit(server, only)))
+    expect(result.marketplace.mcp).toEqual([{ ...server, projects: only }, other])
+    const plugin = { ...server, id: 'plugin:p0123456789ab:notes', source: 'plugin' as const }
+    const installed = mergeSettings(base, { marketplace: { mcp: [plugin] } }, { plugins: true })
+    const change = save(mcpProjectsEdit(installed.marketplace.mcp[0]!, only))
+    expect(() => mergeSettings(installed, change)).toThrow(/plugin/)
+  })
+
+  it('rejects malformed or mixed writes', () => {
+    const edit = mcpProjectsEdit(server, only)
+    expect(() => save({ ...edit, expected: undefined })).toThrow()
+    expect(() => save({ ...edit, projects: undefined })).toThrow()
+    expect(() => save({ ...edit, projects: { mode: 'only', paths: ['relative'] } })).toThrow()
+    expect(() => save({ ...edit, spec: server.spec })).toThrow()
+    for (const extra of [{ mcp: [] }, { mcpEdit: { remove: [server.id] } }]) {
+      const marketplace = { ...extra, mcpProjects: edit }
+      expect(() => validateSettingsPatch({ marketplace })).toThrow()
     }
   })
 })

@@ -477,6 +477,8 @@
   },
   "settings": {
     "tooManyServers": "Kettu keeps at most {{max}} servers",
+    "mcpProjectsChanged": "This server changed or was removed. Review its current settings before saving the project scope again.",
+    "mcpProjectsManaged": "The plugin manages this server’s project scope.",
     "ownRelayUnset": "Choose your own relay with Use this relay first, so Kettu can check it.",
     "tooManySkills": "Kettu keeps at most {{max}} skills",
     "repeatedServer": "“{{name}}” repeats another server’s name",

@@ -183,6 +183,7 @@ import {
   type McpValue,
 } from '@shared/marketplace'
 import { MAX_MCP_PROJECTS, MAX_TOOLS_OFF, type McpProjects } from '@shared/mcp-insight'
+import { mcpProjectRevision } from '@shared/mcp-server-edit'
 import { PLUGIN_NAME, pluginItem } from '@shared/plugins'
 import { addressKey, isPort, MAX_OWN_ADDRESSES, parseDirectAddress } from '@shared/remote/address'
 import { checkListen, readListen } from '@shared/remote/listen'
@@ -2086,12 +2087,31 @@ function checkMarketplace(
   if (!isRecord(value)) return `"${path}" must be an object`
   const extra = extraKey(
     value,
-    ['mcp', 'skills', 'mcpEdit', 'skillsEdit', 'disabledBuiltinSkills'],
+    ['mcp', 'skills', 'mcpEdit', 'mcpProjects', 'skillsEdit', 'disabledBuiltinSkills'],
     path,
     true,
   )
   if (extra) return extra
   const checked: NonNullable<SettingsPatch['marketplace']> = {}
+  if (value.mcpProjects !== undefined) {
+    const change = value.mcpProjects
+    const field = `${path}.mcpProjects`
+    if (value.mcp !== undefined || value.mcpEdit !== undefined) {
+      return `"${field}" cannot accompany another server edit`
+    }
+    if (!isRecord(change)) return `"${field}" must be an object`
+    const extra = extraKey(change, ['id', 'expected', 'projects'], field, true)
+    if (extra) return extra
+    const { id, expected } = change
+    if (!isText(id, MAX_MARKET_ID)) return `"${field}.id" must be a server id`
+    if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) {
+      return `"${field}.expected" must be a server revision`
+    }
+    const projects =
+      change.projects === null ? null : parseMcpProjects(change.projects, `${field}.projects`, true)
+    if (typeof projects === 'string') return projects
+    checked.mcpProjects = { id, expected, projects }
+  }
   if (value.mcp !== undefined) {
     const mcp = checkMarketList(
       value.mcp,
@@ -3041,6 +3061,18 @@ export function mergeSettings(
       },
     }
     cloned.add('cli')
+  }
+  if (patch.marketplace?.mcpProjects) {
+    const { id, expected, projects } = patch.marketplace.mcpProjects
+    const server = edit('marketplace').mcp.find((item) => item.id === id)
+    if (!server || mcpProjectRevision(server) !== expected) {
+      throw new SettingsError(t('settings.mcpProjectsChanged'))
+    }
+    if (server.source === 'plugin' && !own) {
+      throw new SettingsError(t('settings.mcpProjectsManaged'))
+    }
+    if (projects === null) delete server.projects
+    else server.projects = structuredClone(projects)
   }
   if (patch.marketplace?.mcp) {
     const marketplace = edit('marketplace')
