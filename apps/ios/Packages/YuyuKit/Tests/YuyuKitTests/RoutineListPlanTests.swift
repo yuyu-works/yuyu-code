@@ -5,6 +5,23 @@ import YuyuKit
 @Suite struct RoutineListPlanTests {
   private typealias Plan = RoutineListPlan
 
+  @Test func skippedOccurrencesDoNotCountOrEndAFailureStreak() {
+    let first: [RunStatus] = [.failed, .skipped, .failed, .skipped]
+    let newest = Plan.failureStreak(first)
+    #expect(newest.count == 2)
+    #expect(newest.needsEarlier)
+    let older = Plan.failureStreak(first + [.skipped, .timedOut, .succeeded, .failed])
+    #expect(older.count == 3)
+    #expect(!older.needsEarlier)
+  }
+
+  @Test(arguments: [RunStatus.cancelled, .interrupted, .succeeded])
+  func aFinishedRunWithoutFailureEndsTheStreak(_ end: RunStatus) {
+    let streak = Plan.failureStreak([.failed, .skipped, end, .failed])
+    #expect(streak.count == 1)
+    #expect(!streak.needsEarlier)
+  }
+
   @Test(arguments: [
     ("-42", "-42"), ("#2001", "#2001"), (">42", ">42"), ("*value", "*value"),
     ("C#", "C#"), ("end-", "end-"), ("end>", "end>"), ("end*", "end*"),

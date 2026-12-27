@@ -118,6 +118,16 @@ public struct RoutineListPlan: Sendable {
   public let next: Date?
   public let sections: [Section]
 
+  /// Newest first. A skipped occurrence never ran, including at a page boundary.
+  public static func failureStreak(_ statuses: some Sequence<RunStatus>) -> (count: Int, needsEarlier: Bool) {
+    var count = 0
+    for status in statuses where status != .skipped {
+      guard status.isFailed else { return (count, false) }
+      count += 1
+    }
+    return (count, true)
+  }
+
   /// Only remove block markers followed by whitespace. Signs, issue numbers and
   /// punctuation at the end of the line belong to the result.
   public static func firstLine(_ output: String) -> String {

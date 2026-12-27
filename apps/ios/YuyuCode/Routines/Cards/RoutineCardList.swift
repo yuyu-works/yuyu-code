@@ -859,9 +859,9 @@ private struct RoutineAttention: View {
     let key = "\(host.id)/\(routine.id)"
     if store.runs[key]?.runs.first?.id != last.id { await store.loadRuns(host, routine.id) }
     while !Task.isCancelled, host.state.isConnected, let page = store.runs[key], page.runs.first?.id == last.id {
-      let count = page.runs.prefix { $0.status.isFailed }.count
-      guard count == page.runs.count, let cursor = page.older else {
-        streak = (last.id, count)
+      let failures = RoutineListPlan.failureStreak(page.runs.lazy.map(\.status))
+      guard failures.needsEarlier, let cursor = page.older else {
+        streak = (last.id, failures.count)
         return
       }
       await store.loadEarlierRuns(host, routine.id)
