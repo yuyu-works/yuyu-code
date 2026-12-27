@@ -22,7 +22,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.withSaveLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -719,10 +725,17 @@ private fun Routine.nameOrFallback(zh: Boolean) = name.ifBlank { tr(zh, "Untitle
 @Composable
 private fun EntryAvatar(entry: ListEntry, faded: Boolean = false) {
     val bot = entry.routine.botId?.let { entry.computer.state.bot(it) }
-    RoutineAvatar(
-        entry.routine.agentId, bot, entry.host,
-        modifier = Modifier.alpha(if (faded) 0.48f else 1f).clearAndSetSemantics {},
-    )
+    val appearance = if (!faded) Modifier else Modifier.drawWithCache {
+        val bounds = size.toRect()
+        val paint = Paint().apply {
+            colorFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+            alpha = 0.55f
+        }
+        onDrawWithContent {
+            drawContext.canvas.withSaveLayer(bounds, paint) { drawContent() }
+        }
+    }
+    RoutineAvatar(entry.routine.agentId, bot, entry.host, modifier = appearance.clearAndSetSemantics {})
 }
 
 @Composable

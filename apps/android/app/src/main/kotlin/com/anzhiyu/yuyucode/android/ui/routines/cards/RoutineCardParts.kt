@@ -68,11 +68,11 @@ internal fun RoutineAvatar(
             BotAvatarView(bot.avatar, bot.name, size, botId = bot.id, host = host, offline = host?.isOnline == false)
         } else {
             val tint = when (agentId.substringBefore("~")) {
-                "claude-code" -> colors.attTint
-                "codex" -> colors.violetTint
+                "claude-code" -> colors.att.copy(alpha = 0.10f)
+                "codex" -> colors.violet.copy(alpha = 0.12f)
                 else -> colors.subtle
             }
-            Box(Modifier.fillMaxSize().background(tint), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().background(colors.card).background(tint), contentAlignment = Alignment.Center) {
                 AgentMark(agentId, size = size * 0.56f)
             }
         }
