@@ -5706,6 +5706,75 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       },
     )
 
+    it('1 keeps a project stop after an interrupted read', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      const prompt = { teamId, projectId, scope: 'project', kind: 'prompt', name: 'P' } as const
+      const first = await owner.publishResourceVersion({ ...prompt, body: 'first' })
+      if (!first.ok) throw new Error('publish failed')
+      const { resourceId } = first.data
+      const computer = earlierCopy()
+      const publish = (body: string) =>
+        owner.publishResourceVersion({ ...prompt, resourceId, body })
+      const original = await publish('original')
+      if (!original.ok) throw new Error('publish failed')
+      const entries = [{ ...original.data, scope: 'project' as const }]
+      expect((await owner.activateProjectResources({ teamId, projectId, entries })).ok).toBe(true)
+      const stopped = await owner.withdrawResourceVersion({
+        ...{ teamId, projectId, resourceId, scope: 'project', resourceScope: 'project' },
+        ...{ version: 2, reason: 'security', mode: 'security-stop' },
+      })
+      expect(stopped.ok).toBe(true)
+
+      // The stop arrives even though both requests for the prompt fail.
+      drop = { path: new RegExp(`/resources/${resourceId}(/versions/2)?$`), how: 'network' }
+      await computer.syncAllTeams()
+      drop = null
+      const savedStop = async () => {
+        const saved = (await secretsOf(secondDevDir, ownerId, teamId))!
+        return saved.offlineCache!.withdrawals[projectId]!.entries[0]!
+      }
+      const before = await savedStop()
+      expect(before).toMatchObject({ resourceId, version: 2, mode: 'security-stop' })
+      expect(before.digestHex).toBeUndefined()
+
+      const prefix = `proj:${projectId}:`
+      const record = `${prefix}3:${resourceId}`
+      const [restoreOriginal, restoreTable] = lose(
+        teamId,
+        record,
+        `${prefix}4:${projectId}`,
+        `${prefix}5:${projectId}`,
+      )
+      await syncAndAccept(owner, teamId)
+      const replacement = await publish('replacement')
+      if (!replacement.ok) throw new Error('publish failed')
+      expect(replacement.data.version).toBe(2)
+      expect(replacement.data.digestHex).not.toBe(original.data.digestHex)
+      const shown = (manager: TeamManager) =>
+        manager.snapshot().byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId)
+      expect(shown(owner)).toMatchObject({ body: 'replacement', withdrawn: null })
+
+      await computer.syncAllTeams()
+      const detail = computer.snapshot().byTeamId[teamId]!
+      const items = rolledBackItems(detail)
+      expect(detail.summary.lockState.level).toBe('none')
+      expect(items.map((i) => i.kind).sort()).toEqual(['activations', 'withdrawals'])
+      expect.soft((await savedStop()).digestHex).toBeNull()
+      expect((await goOn(computer, teamId)).ok).toBe(true)
+      const withdrawn = { mode: 'security-stop', fromScope: 'project' }
+      expect(shown(computer)).toMatchObject({ body: 'replacement', withdrawn })
+
+      const restarted = makeManager(secondDevDir, ownerId)
+      lose(teamId, record)
+      await syncAndAccept(restarted, teamId)
+      restoreOriginal!()
+      restoreTable!()
+      expect(await restarted.runContent(teamId, projectId)).toMatchObject({
+        resources: [{ resource: { body: 'original', version: 2 }, withdrawn }],
+      })
+    })
+
     it('1 recognizes a stopped version from the content saved by an older app', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const content = await teamWithContent(owner)

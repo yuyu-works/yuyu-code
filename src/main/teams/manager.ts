@@ -999,14 +999,17 @@ function noteDigests(
   lists: StoredOfflineTeamCache['withdrawals'],
   before: StoredOfflineTeamCache | undefined,
   resources: readonly DecryptedResourceVersion[] = [],
+  rolledBack: readonly TeamRolledBackItem[] = [],
 ): void {
   for (const [from, list] of Object.entries(lists)) {
+    // A project can pause while the team still caches replacements under reused numbers.
+    const paused = rolledBack.some((i) => i.projectId === from && i.kind === 'withdrawals')
     const noted = before?.withdrawals[from]?.entries ?? []
-    const seen = [...noted, ...(before?.detail.resources ?? []), ...resources]
+    const seen = [...noted, ...(before?.detail.resources ?? []), ...(paused ? [] : resources)]
     list.entries = list.entries.map((entry) => {
       const key = resourceKey(entry)
       const known = seen.find((r) => r.digestHex !== undefined && resourceKey(r) === key)
-      return known ? { ...entry, digestHex: known.digestHex } : entry
+      return known || paused ? { ...entry, digestHex: known?.digestHex ?? null } : entry
     })
   }
 }
@@ -1063,8 +1066,6 @@ function goOnWith(items: readonly TeamRolledBackItem[], { secrets, localState }:
     if (kind === 'activations') delete lists?.activations[id]
   }
   if (!secrets || !lists) return
-  // Another computer may already have reused a number, even the one just accepted.
-  // Only content read before the restore can identify the original.
   noteDigests(lists.withdrawals, lists)
   const gone = (secrets.withdrawnContent ??= {})
   for (const [from, list] of Object.entries(lists.withdrawals)) {
@@ -2774,7 +2775,7 @@ export class TeamManager {
 
     if (secrets) {
       if (!localState.method4Confirmation && !isLocked(localState)) {
-        noteDigests(pass.lists.withdrawals, secrets.offlineCache, resources)
+        noteDigests(pass.lists.withdrawals, secrets.offlineCache, resources, pass.rolledBack)
         secrets.offlineCache = { detail: withoutCodes(detail), ...pass.lists }
       }
       await this.saveSecrets(ctx, teamId, secrets)

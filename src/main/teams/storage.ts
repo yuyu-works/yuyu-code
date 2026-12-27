@@ -130,8 +130,8 @@ export interface StoredList<T> {
 }
 
 /**
- * The digest can be filled in while absent. Null means the user went on without ever seeing
- * this version, so the withdrawal must stay tied to its number.
+ * The digest can be filled in while absent. Null means the original was unseen before a
+ * restore, so the withdrawal must stay tied to its number.
  */
 export type StoredWithdrawal = WithdrawalEntry & { digestHex?: string | null }
 
