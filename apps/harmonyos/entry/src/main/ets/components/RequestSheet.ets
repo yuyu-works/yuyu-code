@@ -224,13 +224,16 @@ export struct RequestSheet {
 
   /** Sends an answer given on a card that does not take the check itself, then moves on. */
   private async answerOnCard(item: NeedItem, send: (check: AnswerCheck) => Promise<void>): Promise<void> {
+    const request = this.activeRequestOf(item);
+    const formId = request?.kind === 'mcp_ask' ? request.entry?.permission?.requestId : undefined;
+    const original = this.askStateFor(item);
     try {
       await send(this.checkFor(item));
     } catch (err) {
       if (err instanceof AnswerNotShown) return;
       throw err as Error;
     }
-    this.handleAnswered(item);
+    this.handleAnswered(item, formId, original);
   }
 
   private lastAgentMessageFor(item: NeedItem): string {
@@ -253,11 +256,11 @@ export struct RequestSheet {
     return '#00' + this.approvalPalette().subtle.substring(1);
   }
 
-  private handleAnswered(item: NeedItem): void {
+  private handleAnswered(item: NeedItem, formId?: string, original?: PendingSessionAskState): void {
     const index = this.safeIndex();
     const req = this.activeRequestOf(item);
     if (item.sessionId !== undefined) {
-      this.store.markRequestAnsweredOptimistically(item.sessionId, req?.id);
+      this.store.markRequestAnsweredOptimistically(item.sessionId, req?.id, formId, original);
     }
     this.justSaidExpanded = false;
     if (this.items().length === 0) {

@@ -68,6 +68,8 @@ import {
   offersCodexDeviceSignIn,
   resolveEffectiveSessionProvider,
   ConfigChoice,
+  BatchPermissionTarget,
+  KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
   picksFullAccess,
   permissionToVerify,
@@ -1183,6 +1185,10 @@ function recordDropPrefix<T>(source: Record<string, T>, prefix: string): Record<
   }
   return next;
 }
+
+type PermissionGuard = (fallback: boolean, resending?: boolean) => boolean;
+export type VerifiedPermissionBatch = (target: BatchPermissionTarget, current: () => boolean,
+  active: () => boolean) => Promise<PermissionResolveResult>;
 
 export interface OverviewResolutionTarget {
   hostId: string;
@@ -8472,7 +8478,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   // One prompt can cover both attempts only while the original recipients and request still match.
   private approvalRouteGuard(sessionId: string, kind: OpenRequestKind, pending: () => boolean):
-    (fallback: boolean, resending?: boolean) => boolean {
+    PermissionGuard {
     const shown = botWorkApprovalRecipients(sessionId, this.botWorkApprovalRouteFor(sessionId, kind));
     const source = this.approvalRecipient(sessionId);
     const primary = shown.primary === sessionId ? source : this.approvalRecipient(shown.primary);
@@ -8492,7 +8498,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     check?: AnswerCheck,
     /** Told why the answer was not taken, also when the request waits no longer. */
     refused?: (error: Error) => void,
-    verified?: (fallback: boolean, resending?: boolean) => boolean,
+    verified?: PermissionGuard,
     batchCurrent?: () => boolean,
     batchActive?: () => boolean,
   ): Promise<PermissionResolveResult> {
@@ -8530,6 +8536,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       return { status: 'answered' };
     } catch (error) {
       if (error instanceof AnswerNotShown) throw error as Error;
+      if (requestKind === 'mcp_ask' && error instanceof HostRequestNotStarted) {
+        return { status: 'failed', verificationFailed: true, error: error.message };
+      }
       if (batchActive && !batchActive()) return { status: 'failed' };
       if (batchCurrent && !(error instanceof HostCallError)) {
         if (error instanceof HostRequestNotStarted || isUnsentHostRequest(error as Error)) throw new AnswerNotShown(requestId);
@@ -8607,18 +8616,53 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return undefined;
   }
 
+  private permissionGuard(sessionId: string, requestId: string, optionId: string,
+    permission: PermissionRequest | undefined): PermissionGuard {
+    const before = permissionToVerify(permission, optionId);
+    return this.approvalRouteGuard(sessionId, 'permission', (): boolean =>
+      before !== undefined && permissionToVerify(this.permissionForAnswer(sessionId, requestId), optionId) === before);
+  }
+
+  // Bind one prompt to the original one-time choices, including their recipients before verification.
+  async verifyPermissionBatch(targets: BatchPermissionTarget[]): Promise<VerifiedPermissionBatch> {
+    const guards = new Map<string, PermissionGuard>();
+    const key = (target: BatchPermissionTarget): string =>
+      JSON.stringify([target.id, target.sessionId, target.requestId, target.optionId]);
+    for (const target of targets) {
+      const permission = this.permissionForAnswer(target.sessionId, target.requestId);
+      const options = permission?.options.filter(option => option.optionId === target.optionId);
+      if (!options || options.length !== 1 || options[0].kind !== 'allow_once' || options[0].takesNote ||
+        target.optionId === KETTU_ALLOW_SESSION_OPTION_ID || target.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) continue;
+      const guard = this.permissionGuard(target.sessionId, target.requestId, target.optionId, permission);
+      if (guard(false)) guards.set(key(target), guard);
+    }
+    if (!guards.size) throw new AnswerNotShown('');
+    const copy = yuyuSecurityText(this.effectiveAppLanguage());
+    if (await securityLock.verifySensitiveAction(copy.promptAllow) !== 'success') {
+      throw new HostRequestNotStarted(copy.verificationRequired);
+    }
+    return async (target: BatchPermissionTarget, current: () => boolean, active: () => boolean): Promise<PermissionResolveResult> => {
+      const id = key(target);
+      const guard = guards.get(id);
+      guards.delete(id);
+      if (!guard || !guard(false) || !active() || !current()) throw new AnswerNotShown(target.requestId);
+      return this.sendPermissionChoice(target.sessionId, target.requestId, target.optionId,
+        undefined, undefined, current, active, guard);
+    };
+  }
+
   private async sendPermissionChoice(
     sessionId: string, requestId: string, optionId: string, note?: string, check?: AnswerCheck,
     batchCurrent?: () => boolean,
     batchActive?: () => boolean,
+    verified?: PermissionGuard,
   ): Promise<PermissionResolveResult> {
     if (this.isAppLocked()) {
       return { status: 'failed', error: yuyuSecurityText(this.effectiveAppLanguage()).unlockFirst, verificationFailed: true };
     }
-    let verified: ((fallback: boolean, resending?: boolean) => boolean) | undefined = undefined;
     const sessionAllow = optionId === KETTU_ALLOW_SESSION_OPTION_ID;
     const verifyFull = sessionAllow && securityLock.snapshot().confirmFullAccess;
-    if (verifyFull || this.requiresApprovalVerification()) {
+    if (verifyFull || (!verified && this.requiresApprovalVerification())) {
       const permission = this.permissionForAnswer(sessionId, requestId);
       const kind = permission?.options.find((option) => option.optionId === optionId)?.kind;
       const refusal = kind === 'reject_once' || kind === 'reject_always' || kind === 'deny' ||
@@ -8627,9 +8671,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         const language = this.effectiveAppLanguage();
         const copy = yuyuSecurityText(language);
         const prompt = verifyFull ? fullAccessVerifyPrompt(language) : copy.promptAllow;
-        const before = permissionToVerify(permission, optionId);
-        verified = this.approvalRouteGuard(sessionId, 'permission', (): boolean =>
-          before !== undefined && permissionToVerify(this.permissionForAnswer(sessionId, requestId), optionId) === before);
+        verified = this.permissionGuard(sessionId, requestId, optionId, permission);
         if (!verified(false) || await securityLock.verifySensitiveAction(prompt) !== 'success' || !verified(false)) {
           return { status: 'failed', error: copy.verificationRequired, verificationFailed: true };
         }
@@ -9054,8 +9096,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       requestId,
       check,
     );
-    if (res.status === 'failed' && res.error !== undefined && !this.isBotWorkDirectRestricted(sessionId)) {
-      throw new Error(res.error);
+    if (res.status === 'failed') {
+      if (res.verificationFailed) throw new HostRequestNotStarted(res.error);
+      throw new Error(res.error ?? this.fallbackError('request_failed'));
     }
   }
 

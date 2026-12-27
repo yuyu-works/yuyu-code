@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setImmediate as settle } from 'node:timers/promises';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { all, controls, load, mountedComponent } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { shownLanguage } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { buildArtifactConsentAnswerParams } from '../main/ets/state/ArtifactsProtocol.ts';
 import { buildPluginTokenParams } from '../main/ets/state/MarketplaceProtocol.ts';
 import { HostRequestNotStarted } from '../main/ets/state/HostSessions.ts';
+import { shouldLeaveOverviewDetail } from '../main/ets/state/OverviewDecisionNote.ts';
 import { yuyuSecurityText } from '../main/ets/yuyu/YuyuSecurityText.ts';
 import { openApp } from './app-store.mjs';
 
@@ -46,7 +50,7 @@ choices.push(
   ['genui.submit', { values: {} }],
 );
 
-async function connected(enabled = true) {
+async function connected(enabled = true, taskResult = null) {
   const prompts = [];
   const sent = [];
   const accountSession = { state: { status: 'signedOut' }, sessionGeneration: 1 };
@@ -67,7 +71,8 @@ async function connected(enabled = true) {
     async send(raw, upload, onRaw, canSend, mode) {
       const request = JSON.parse(raw);
       sent.push({ request, canSend, mode });
-      const result = request.method.startsWith('plugins.') ? { plugins: [] } : null;
+      const result = request.method.startsWith('plugins.') ? { plugins: [] } :
+        request.method.startsWith('tasks.') ? taskResult : null;
       client.receive({ type: 'response', id: request.id, result });
     },
   });
@@ -81,6 +86,19 @@ async function connected(enabled = true) {
 }
 
 for (const enabled of [true, false]) {
+  for (const [phone, computer] of [[false, true], [false, false], [true, true]]) {
+    test(`paired direct approvals with verification ${enabled}, phone ${phone}, computer ${computer}`, async () => {
+      const { store, prompts, sent, accountSession, allow } = await connected(enabled);
+      if (computer) store.savedHosts.get('h1').account = 'owner';
+      if (phone) accountSession.state = { status: 'signedIn', reading: { account: { id: 'owner' } } };
+      store.threads['h1/s'].entries.push({ id: 'b', kind: 'bot_target_access', botTargetAccess: { id: 'b', level: 'full' } });
+      await allow();
+      await store.answerBotTargetAccess('h1/s', 'b', 'allow_once', 'all_projects', [], 'full');
+      assert.equal(prompts.length, enabled ? 2 : 1);
+      assert.deepEqual(sent.map(s => s.request.method), ['devices.answerAccess', 'sessions.answerBotTargetAccess']);
+    });
+  }
+
   test('only approvals prompt when verification is ' + (enabled ? 'on' : 'off'), async () => {
     const { client, sent, prompts } = await connected(enabled);
     for (const [method, yes, no] of choices) {
@@ -152,10 +170,13 @@ test('the queued approval still needs a current request and cannot be replayed',
   await assert.rejects(allow(), /cancelled in queue/);
 });
 
-test('background reads and refusals do not require verification', async () => {
+test('background reads and foreground refusals do not require verification', async () => {
   const { client, store, sent, prompts } = await connected();
   store.foreground = false;
   await client.call(client.wire.request('settings.get'));
+  await assert.rejects(client.call(client.wire.answerDeviceAccess('s', 'e', 'deny')), HostRequestNotStarted);
+  assert.equal(sent.length, 1);
+  store.foreground = true;
   await client.call(client.wire.answerDeviceAccess('s', 'e', 'deny'));
   await client.call(client.wire.request('plugins.declineUpdate', { pluginId: 'p' }));
   await client.call(client.wire.request('plugins.discard', { token: 'unused' }));
@@ -229,6 +250,144 @@ test('forwarding a verified form to the original Bot session does not prompt aga
   await store.submitElicitationForm('h1/s', 'form', {});
   assert.equal(prompts.length, 1);
   assert.deepEqual(attempts, [['s', 'noReplay', true, false], ['review', 'noReplay', true, false]]);
+});
+
+async function formSheet(redirected) {
+  const app = await connected();
+  const { store } = app;
+  const { RequestSheet } = load('components/RequestSheet.ets', kit);
+  store.workflowOwner = () => 'owner';
+  store.swarmCoordinatorIdFor = () => null;
+  store.markBotWorkDirectRestricted('h1/s');
+  if (redirected) store.botWorkApprovalRouteFor = () => ({ kind: 'direct', targetHostId: 'h1', targetSessionId: 'review' });
+  const replace = requestId => {
+    const entry = { id: 'e', kind: 'elicitation', permission: { sessionId: 's', requestId, elicitation: { kind: 'form' } } };
+    store.threads['h1/s'] = { sessionId: 'h1/s', origin: 'bot_work', entries: [entry] };
+    store.pendingAsksBySession['h1/s'] = {
+      requests: [kit.openRequestFromEntry(entry)], readKey: requestId, resolutionScope: store.overviewResolutionScope('h1'),
+    };
+  };
+  replace('form');
+  store.globalNeedItems = () => store.pendingAsksBySession['h1/s'].requests.map(request =>
+    ({ id: 'one', sessionId: 'h1/s', request }));
+  const item = store.globalNeedItems()[0];
+  let closed = 0;
+  const sheet = Object.assign(new RequestSheet.struct(), { store, onDismiss: () => closed++ });
+  sheet.drawn.enter(sheet.answerIdOf(item));
+  const submit = () => sheet.answerOnCard(item, check =>
+    store.submitElicitationForm('h1/s', 'form', { choice: { kind: 'text', text: 'green' } }, check));
+  const state = () => [store.globalNeedItems().map(row => row.request.entry.permission.requestId), closed];
+  return { ...app, submit, replace, state };
+}
+
+for (const redirected of [false, true]) {
+  test('a restricted form stays pending on cancellation, redirected ' + redirected, async () => {
+    const { store, securityLock, sent, submit, state } = await formSheet(redirected);
+    securityLock.verifySensitiveAction = async () => 'canceled';
+    const error = await submit().catch(error => error);
+    assert.equal(sent.length, 0);
+    assert.deepEqual(state(), [['form'], 0]);
+    assert.ok(error instanceof HostRequestNotStarted);
+    assert.equal(error?.message, yuyuSecurityText(shownLanguage()).verificationRequired);
+    assert.ok(store.isBotWorkDirectRestricted('h1/s'));
+    securityLock.verifySensitiveAction = async () => 'success';
+    await submit();
+    assert.equal(sent.length, 1);
+    assert.deepEqual(state(), [[], 1]);
+    assert.equal(sent[0].request.params.sessionId, redirected ? 'review' : 's');
+    assert.deepEqual(sent[0].request.params.values, { choice: 'green' });
+  });
+}
+
+test('a form receipt cannot remove a newer request on the same entry', async () => {
+  const { store, client, submit, replace, state } = await formSheet(false);
+  store.connections.get('h1').send = async raw => {
+    replace('next');
+    client.receive({ type: 'response', id: JSON.parse(raw).id, result: null });
+  };
+  await submit();
+  assert.deepEqual(state(), [['next'], 0]);
+});
+
+test('overview stays on a replacement form when the previous answer arrives', async () => {
+  const { store, client, replace, state } = await formSheet(false);
+  let card;
+  const { OverviewDetailPage } = load('pages/OverviewDetailPage.ets', {
+    ...kit, ...load('components/OverviewReviewTypes.ets', kit), shouldLeaveOverviewDetail,
+    resolveProtectedPalette: () => ({}), ElicitationCard: props => { card = props; },
+  });
+  const queueItems = () => store.globalNeedItems().map(needItem => ({
+    key: needItem.id, hostId: 'h1', resolutionScope: store.overviewResolutionScope('h1'), needItem,
+  }));
+  const page = Object.assign(new OverviewDetailPage.struct(), { store, queueItems, showDesk() {} });
+  const [item] = queueItems();
+  page.desk.open(item.key, [item]);
+  page.drawn.enter(page.desk.idOf(item));
+  page.BlockingRequestView(item, item.needItem, item.needItem.request);
+  store.connections.get('h1').send = async raw => {
+    replace('next');
+    client.receive({ type: 'response', id: JSON.parse(raw).id, result: null });
+  };
+  await card.onSubmitForm('form', {});
+  assert.deepEqual(state(), [['next'], 0]);
+  assert.equal(page.desk.view.item.needItem.request.entry.permission.requestId, 'next');
+});
+
+const workflow = { ...kit, ...load('theme/WorkflowStrings.ets', kit), resolveProtectedPalette: () => ({}) };
+const dock = load('components/TaskDock.ets', workflow);
+const { TaskScreen } = load('pages/TaskScreen.ets', { ...workflow, ...dock });
+
+async function taskAnswer(kind) {
+  const app = await connected(true, { id: 't', title: 'Task', status: 'running', rounds: [], needs: [] });
+  const { store } = app;
+  const needs = [{ kind, stepId: 'step', roundId: 'r' }, { kind: 'person', stepId: 'other', roundId: 'next' }];
+  store.taskViews['h1/t'] = {
+    summary: { id: 't', title: 'Task', status: 'running', steps: [] }, rounds: [], needs,
+    workflow: { name: 'Workflow', steps: [{ id: 'step', name: 'First' }, { id: 'other', name: 'Next' }] },
+  };
+  const screen = Object.assign(new TaskScreen.struct(), { store, hostId: 'h1', taskId: 't', palette: {} });
+  const page = mountedComponent(screen, dock.TaskDock);
+  page.noteText = '  my note  ';
+  const press = () => controls(page).find(c => c.label.includes(kind === 'review' ? 'Approve' : 'Continue')).press();
+  return { ...app, screen, page, press };
+}
+
+for (const [kind, method] of [['review', 'tasks.review'], ['person', 'tasks.answer']]) {
+  test(method + ' keeps the note on cancellation and sends it on retry', async () => {
+    const { securityLock, page, screen, press, sent } = await taskAnswer(kind);
+    securityLock.verifySensitiveAction = async () => 'canceled';
+    press();
+    await settle();
+    assert.equal(screen.actionBusy, false);
+    assert.equal(sent.length, 0);
+    assert.equal(page.noteText, '  my note  ');
+    securityLock.verifySensitiveAction = async () => 'success';
+    press();
+    await settle();
+    assert.deepEqual(sent.map(({ request }) => [request.method, request.params.roundId, request.params.note]),
+      [[method, 'r', 'my note']]);
+    assert.equal(page.noteText, '');
+  });
+}
+
+test('a late task receipt leaves the note on the next round alone', async () => {
+  const { page, press, sent } = await taskAnswer('review');
+  press();
+  page.turnPage(1);
+  assert.equal(page.noteText, '');
+  page.noteText = '  my note  ';
+  await settle();
+  assert.deepEqual(sent.map(s => s.request.params.roundId), ['r']);
+  assert.equal(page.noteText, '  my note  ');
+});
+
+test('a task receipt does not clear edits made during verification', async () => {
+  const { page, press, sent } = await taskAnswer('person');
+  press();
+  all(page, 'TextInput')[0].onChange[0]('new note');
+  await settle();
+  assert.equal(sent[0].request.params.note, 'my note');
+  assert.equal(page.noteText, 'new note');
 });
 
 test('a plugin batch verifies once and cannot authorize another computer or connection', async () => {
