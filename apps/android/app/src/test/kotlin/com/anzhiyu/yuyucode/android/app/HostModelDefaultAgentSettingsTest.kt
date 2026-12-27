@@ -5,6 +5,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonPrimitive
+import com.anzhiyu.yuyucode.android.ui.newsession.SessionAccountChoice
 import com.anzhiyu.yuyucode.android.ui.newsession.sessionStartAgent
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
 import kotlinx.coroutines.flow.Flow
@@ -275,7 +276,7 @@ class HostModelDefaultAgentSettingsTest {
 
     @Test
     fun accountChangeReachesPrepareAndCreate() = runBlocking {
-        val a = readyAgent("codex", "Work")
+        val a = readyAgent("codex", "Work").copy(account = AgentAccount("account", "Work", id = "first"))
         val b = readyAgent("codex~b", "Work", false)
         val c = readyAgent("codex~c", "Work", false)
         val channel = SettingsHostChannel(
@@ -299,9 +300,9 @@ class HostModelDefaultAgentSettingsTest {
             assertEquals(listOf("settings.update", "sessions.prepare", "sessions.create"), channel.writes.map { it.first })
             assertTrue(channel.writes.takeLast(2).all { it.second.getValue("agentId").jsonPrimitive.content == b.id })
             assertEquals("held-codex~b", channel.writes.last().second.getValue("preparedId").jsonPrimitive.content)
-            assertEquals(a.id, sessionStartAgent(host.state.value, a.id))
-            val draft = NewSessionPlace(host.id, agentId = a.id)
-            assertEquals(a.id, sessionStartAgent(host.state.value, draft.agentId))
+            assertEquals(a.id, sessionStartAgent(host.state.value, a.id, SessionAccountChoice(a)))
+            val draft = NewSessionPlace(host.id, agentId = a.id, accountId = a.account?.id)
+            assertEquals(a.id, sessionStartAgent(host.state.value, draft.agentId, SessionAccountChoice(draft.accountId)))
             assertEquals(listOf(a.id, b.id), host.state.value.agentOrder)
             channel.onWrite = {
                 channel.settingsJson = channel.settingsJson.replace("""["other"]""", """["other","codex~c"]""")

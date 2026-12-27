@@ -153,9 +153,19 @@ internal fun resolveConfiguredDefaultAgentId(
     return usableAgents.firstOrNull { it.id == configured && it.eligibleForDefault(disabledAgentIds) }?.id
 }
 
-internal fun sessionStartAgent(state: HostUiState, explicit: String?): String? {
+/** A fresh pick can compare the live status. A restored draft needs the host's opaque workspace ID. */
+internal class SessionAccountChoice(val accountId: String?, private val picked: AgentStatus? = null) {
+    constructor(status: AgentStatus) : this(status.account?.id, status)
+
+    fun matches(status: AgentStatus): Boolean = picked?.sameRegistration(status)
+        ?: (status.registered != false && !accountId.isNullOrBlank() && accountId == status.account?.id)
+}
+
+internal fun sessionStartAgent(state: HostUiState, explicit: String?, choice: SessionAccountChoice? = null): String? {
     if (state.changingAccount || !state.settingsReadFinished) return null
-    return resolveNewSessionAgentId(state.agents.menuAgents(), state.defaultAgentId, explicit, state.disabledAgentIds)
+    val agents = state.agents.menuAgents()
+    if (explicit != null && agents.none { it.id == explicit && choice?.matches(it) == true }) return null
+    return resolveNewSessionAgentId(agents, state.defaultAgentId, explicit, state.disabledAgentIds)
 }
 
 /**

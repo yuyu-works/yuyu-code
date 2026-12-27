@@ -21,17 +21,50 @@ extension HostSettings {
   }
 }
 
+/// A registration can be reused. A fresh pick can also use the live status on older hosts,
+/// but a saved draft needs a comparable workspace ID before it can resume.
+public struct NewSessionChoice: Sendable, Equatable {
+  public let id: String
+  public let accountID: String?
+  private let picked: AgentStatus?
+
+  public init(_ status: AgentStatus) {
+    id = status.id
+    accountID = status.account?.id
+    picked = status
+  }
+
+  public init(id: String, accountID: String?) {
+    self.id = id
+    self.accountID = accountID
+    picked = nil
+  }
+
+  fileprivate func matches(_ status: AgentStatus) -> Bool {
+    guard status.id == id, status.registered != false else { return false }
+    if let picked { return picked.sameRegistration(as: status) }
+    guard let accountID, !accountID.isEmpty else { return false }
+    return status.account?.id == accountID
+  }
+}
+
+extension SessionDraft {
+  public var newSessionChoice: NewSessionChoice? {
+    newSessionAgent.map { NewSessionChoice(id: $0, accountID: newSessionAccountID) }
+  }
+}
+
 /// Resolve once for both preparation and the first send. An explicit choice belongs to this draft.
 public struct NewSessionAccount: Sendable, Equatable {
   public let id: String
 
-  public init?(agents: [AgentStatus], settings: HostSettings?, last: String?, explicit: String? = nil,
+  public init?(agents: [AgentStatus], settings: HostSettings?, last: String?, explicit: NewSessionChoice? = nil,
                waiting: Bool = false) {
     guard !waiting else { return nil }
     let menu = agents.menuAgents.filter { settings?.disabledAgents.contains($0.id) != true }
-    if let explicit, !explicit.isEmpty {
-      guard menu.contains(where: { $0.id == explicit }) else { return nil }
-      id = explicit
+    if let explicit {
+      guard menu.contains(where: explicit.matches) else { return nil }
+      id = explicit.id
       return
     }
     guard let first = menu.first else { return nil }

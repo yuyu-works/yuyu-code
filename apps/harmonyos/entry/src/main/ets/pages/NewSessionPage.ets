@@ -227,6 +227,8 @@ export struct NewSessionPage {
 
   private visible: boolean = false;
   @State private explicitAgent: boolean = false;
+  @State private accountId: string = '';
+  private pickedAccount?: () => boolean;
   @State private needsAccountChoice: boolean = false;
   private preparedRevision: number = 0;
   // A pane can be recreated under the lock screen. Ignore input until its own draft is back.
@@ -316,8 +318,14 @@ export struct NewSessionPage {
     // A route can still name the default computer chosen before its files could be read.
     const draftHost = route?.trial ? undefined : this.store.newSessionDraftHost(!!saved);
     const owner = this.hosts.some((h: HostSummary): boolean => h.id === draftHost) ? draftHost : undefined;
-    const pinnedHost = !route && draftHost && this.savedOptions()?.agentId ? draftHost : undefined;
-    const selected = (saved ? draftHost ?? saved.hostId : undefined) ?? route?.selected?.hostId ?? pinnedHost
+    // Every ordinary entry has a role draft too. Only a trial or share has independent text.
+    const stored = this.ownerDraftId ? this.store.draftOptions(this.ownerDraftId) : undefined;
+    const pinnedHost = stored?.agentId ? stored.hostId : undefined;
+    if (pinnedHost && this.initialHostId && pinnedHost !== this.initialHostId && !saved) {
+      this.projectPath = stored?.projectPath ?? null;
+      this.noProject = stored?.noProject === true;
+    }
+    const selected = pinnedHost ?? (saved ? draftHost ?? saved.hostId : undefined) ?? route?.selected?.hostId
       ?? (this.initialHostId.length > 0 ? this.initialHostId : undefined)
       ?? owner ?? this.store.selectedHostId ?? this.onlineHosts()[0]?.id ?? this.hosts[0]?.id;
     if (selected !== undefined) void this.chooseHost(selected, false);
@@ -364,10 +372,13 @@ export struct NewSessionPage {
     const picks: Record<string, string | boolean> = {};
     this.picks.forEach((value: string | boolean, key: string): void => { picks[key] = value; });
     const draft = this.currentRoleDraft();
+    const agent = this.explicitAgent || this.shareId || this.selectedRole !== null || this.modeTab === 'workflow'
+      ? this.agentId : undefined;
     const options: DraftOptions = {
       hostId: this.hostId,
-      agentId: this.explicitAgent || this.shareId || this.selectedRole !== null || this.modeTab === 'workflow'
-        ? this.agentId : undefined,
+      agentId: agent,
+      accountId: this.explicitAgent ? (this.accountId || undefined) :
+        (agent ? this.store.hostRichAgent(this.hostId, agent)?.account?.id : undefined),
       projectPath: this.projectPath ?? undefined,
       noProject: this.noProject,
       picks,
@@ -420,6 +431,8 @@ export struct NewSessionPage {
     if (shareAgentId && saved.agentId !== shareAgentId) return;
     if (!saved.agentId) return;
     this.explicitAgent = true;
+    this.pickedAccount = undefined;
+    this.accountId = saved.accountId ?? '';
     this.agentId = saved.agentId;
     this.picks = new Map<string, string | boolean>(Object.entries(saved.picks ?? {}));
     const provider = saved.provider;
@@ -494,9 +507,23 @@ export struct NewSessionPage {
     return this.store.removalRevision?.[this.hostId] ?? 0;
   }
 
+  private selectAccount(agentId: string): void {
+    this.pickedAccount = this.store.hostAccountGuard(this.hostId, agentId, (): boolean => true);
+    this.accountId = this.store.hostRichAgent(this.hostId, agentId)?.account?.id ?? '';
+    this.explicitAgent = true;
+  }
+
   private accountUnavailable(): boolean {
     if (this.needsAccountChoice) return true;
     if (!this.agentId) return false;
+    if (this.explicitAgent) {
+      // A fresh choice can compare live statuses. A restored one must identify the same workspace.
+      if (this.pickedAccount) {
+        if (!this.pickedAccount()) return true;
+      } else if (!this.accountId || this.store.hostRichAgent(this.hostId, this.agentId)?.account?.id !== this.accountId) {
+        return true;
+      }
+    }
     const live = this.store.hostAgentsByHost[this.hostId];
     return (live !== undefined && !live.some((a: LiveAgent): boolean => a.id === this.agentId)) ||
       (this.explicitAgent && !this.agents.some((a: LiveAgent): boolean => a.id === this.agentId)) ||
@@ -505,7 +532,7 @@ export struct NewSessionPage {
 
   private selectionCurrent(hostId: string, agentId: string): boolean {
     return this.visible && this.hostId === hostId && this.agentId === agentId &&
-      this.shareCurrent() && this.store.sessionAgentCurrent(hostId, agentId,
+      this.shareCurrent() && !this.accountUnavailable() && this.store.sessionAgentCurrent(hostId, agentId,
         this.explicitAgent || this.selectedRole !== null || !!this.shareId || this.modeTab === 'workflow');
   }
 
@@ -604,7 +631,8 @@ export struct NewSessionPage {
 
   private handlePickProvider(provider: SessionProviderView | null, officialModelId?: string): void {
     if (provider === null && this.store.isOfficialDisabled(this.hostId, this.agentId)) return;
-    this.explicitAgent = true;
+    if (this.accountUnavailable()) return;
+    if (!this.explicitAgent) this.selectAccount(this.agentId);
     if (this.selectedRole !== null) this.selectedRole = withManualOption(this.selectedRole, 'model');
     if (provider === null) {
       const switchingSource = this.effectiveProvider() !== null;
@@ -730,6 +758,8 @@ export struct NewSessionPage {
     this.needsAccountChoice = !restored && !returning && (this.needsAccountChoice ||
       (isRealSwitch && (wasExplicit ? this.accountUnavailable() : !this.optionsReady && !!this.savedOptions()?.agentId)));
     this.explicitAgent = false;
+    this.accountId = '';
+    this.pickedAccount = undefined;
     const prevAgentName = this.agents.find((a: LiveAgent): boolean => a.id === prevAgentId)?.name ?? prevAgentId;
 
     this.generation++;
@@ -825,7 +855,7 @@ export struct NewSessionPage {
         }
         const picked = this.store.shareTarget(this.shareId, id, this.initialProjectPath)?.agentId;
         const preferred = this.defaultAgentIdFor(id);
-        this.explicitAgent = !!picked;
+        if (picked) this.selectAccount(picked);
         this.agentId = picked || agents.find((a: LiveAgent): boolean => a.id === preferred)?.id || agents[0]?.id || '';
         if (picked && !agents.some((a: LiveAgent): boolean => a.id === picked)) {
           this.agentSwitchNote = homeNewSessionStrings(this.lang()).agentNotOnHostNone
@@ -857,7 +887,9 @@ export struct NewSessionPage {
             .replace('{name}', prevProjectName)
             .replace('{host}', targetHostName);
         }
-        this.explicitAgent = wasExplicit && preserved.agentId === prevAgentId;
+        if (wasExplicit && preserved.agentId === prevAgentId && !this.needsAccountChoice) {
+          this.selectAccount(preserved.agentId);
+        }
         this.agentId = this.explicitAgent ? preserved.agentId : (this.store.configuredStartAgentId(id) || preserved.agentId);
         if (this.needsAccountChoice) {
           this.agentId = '';
@@ -988,6 +1020,7 @@ export struct NewSessionPage {
       this.selectedRole = null;
       return;
     }
+    if (this.accountUnavailable()) return;
     const ordered = this.pickerAgents(this.agents, (a: LiveAgent): string => a.id);
     const agent = roleAgent(role.suggests.agent, ordered.map((a: LiveAgent): string => a.id));
     if (agent !== undefined && !this.chooseAgent(agent)) return;
@@ -1048,7 +1081,7 @@ export struct NewSessionPage {
     }
     this.picks = new Map(this.picks).set(id, value);
     if (option?.category === 'model') {
-      this.explicitAgent = true;
+      if (!this.explicitAgent) this.selectAccount(this.agentId);
       const clean = sanitizeDraftPicks(this.effectiveConfig(), this.picks);
       this.picks = new Map<string, string | boolean>(Object.entries(clean));
     }
@@ -1062,8 +1095,8 @@ export struct NewSessionPage {
   private chooseAgent(agentId: string): boolean {
     if (this.starting) return false;
     if (!agentId) return false;
-    if (agentId === this.agentId) {
-      this.explicitAgent = true;
+    if (agentId === this.agentId && !this.accountUnavailable()) {
+      this.selectAccount(agentId);
       this.keepOptions();
       return true;
     }
@@ -1078,7 +1111,7 @@ export struct NewSessionPage {
       this.clearStartFailure();
     }
     this.needsAccountChoice = false;
-    this.explicitAgent = true;
+    this.selectAccount(agentId);
     this.selectedRole = null;
     this.discardCurrentPrepared(this.hostId);
     this.agentId = agentId;
@@ -1745,7 +1778,7 @@ export struct NewSessionPage {
               } else {
                 NewSessionAgentBlock({
                   rows: this.agentDisplayRows(),
-                  selectedAgentId: this.agentId,
+                  selectedAgentId: this.accountUnavailable() ? '' : this.agentId,
                   switchNote: this.agentSwitchNote,
                   roleLabel: this.roleLabel(),
                   palette: this.palette,
@@ -2008,7 +2041,7 @@ export struct NewSessionPage {
           store: this.store,
           hostId: this.hostId,
           rows: this.agentDisplayRows(),
-          selectedAgentId: this.agentId,
+          selectedAgentId: this.accountUnavailable() ? '' : this.agentId,
           palette: this.palette,
           lang: this.lang(),
           textSizeIndex: this.store.textSizeIndex,

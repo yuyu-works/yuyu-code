@@ -475,7 +475,7 @@ test('legacy drafts use the restored account only when the saved owner matches',
 });
 
 // Keep the actual navigation entry across destruction and recreation of the ArkUI page.
-function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder } = {}) {
+function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder, otherDraft } = {}) {
   const disk = new Map();
   const { store, calls, answers } = openApp(disk, {
     pendingShares: () => shareId ? [{ payload: { id: shareId }, newSession: true, hostId: 'h1', projectPath: project }] : [],
@@ -489,6 +489,7 @@ function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder 
     workflowsLoadedByHost: { h1: true },
     workflows: ['x', 'y'].map(id => ({ hostId: 'h1', id, approval: 'approved', workflow: {}, problems: [], pins: {} })),
     hostSettingsByHost: { h1: { general: {} }, h2: { general: {} } },
+    hostRichAgentsByHost: { h1: [{ id: 'pi', account: { id: 'login' } }] },
     hostAgentsByHost: { h1: [{ id: 'pi' }], h2: [{ id: 'pi' }] },
     availableAgents: async () => [{ id: 'pi' }], listProjects: async () => projects,
     refreshWorkflows() {}, refreshHostModelProviders() {}, refreshAgentOptions() {}, refreshPluginRefs() {},
@@ -502,6 +503,10 @@ function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder 
     security: { locked: false },
     store, navStack: [], nextRouteId: () => 1, cancelWaitingCard() {}, trialRoutes: new Map(),
   });
+  if (otherDraft) {
+    store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Other' });
+    disk.set(store.newSessionDraftId, structuredClone(otherDraft));
+  }
   if (folder) index.navStack.push({ id: 0, kind: 'host_files', hostId: 'h1' });
   if (shortcut) index.routeExternalDeepLink({ kind: 'new_session', fromShortcut: true, hostId: 'h1' });
   else index.openNewSession('h1', project, workflow, prompt, shareId);
@@ -531,6 +536,41 @@ function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder 
   };
   return { store, calls, disk, projects, show, route };
 }
+
+test('an ordinary route checks the saved workspace on disk before sending', async () => {
+  for (const login of ['login', 'replaced']) {
+    const otherDraft = { text: 'Keep this', held: [], options: { hostId: 'h1', agentId: 'pi', accountId: login } };
+    const { show, store, calls } = newSessionRoute({ project: '/a', otherDraft });
+    const page = await show();
+    assert.equal(page.prompt, otherDraft.text);
+    assert.equal(page.accountUnavailable(), login !== 'login');
+    await page.start();
+    assert.equal(calls.filter(c => c.method === 'sessions.create').length, login === 'login' ? 1 : 0);
+    if (login !== 'login') {
+      assert.equal(store.newSessionText(), otherDraft.text);
+      assert.equal(store.draftOptions(store.newSessionDraftId).accountId, login);
+    }
+  }
+});
+
+test('opening a project on another computer isolates the previous account-bound text draft', async () => {
+  const otherDraft = { text: 'Private draft', held: [], options: { hostId: 'h2', agentId: 'removed', accountId: 'old' } };
+  const { show, store, calls, disk } = newSessionRoute({ project: '/a', otherDraft });
+  const page = await show();
+  assert.equal(page.hostId, 'h1');
+  assert.equal(page.project()?.path, '/a');
+  assert.equal(page.prompt, '');
+  await page.start();
+  assert.equal(calls.length, 0);
+  page.editPrompt('New text');
+  const next = await show(page);
+  assert.equal(next.prompt, 'New text');
+  await next.start();
+  assert.equal(calls.filter(c => c.method === 'sessions.create').length, 1);
+  assert.doesNotMatch(JSON.stringify(calls), /Private draft/);
+  assert.equal(store.newSessionText(), otherDraft.text);
+  assert.deepEqual(disk.get(store.newSessionDraftId), otherDraft);
+});
 
 test('new session route sends to the chosen project after a pane rebuild', async () => {
   const { show, calls } = newSessionRoute({ project: '/a' });

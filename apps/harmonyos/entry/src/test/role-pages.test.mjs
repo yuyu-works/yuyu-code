@@ -316,6 +316,7 @@ function newSession() {
     newSessionDraftHost: () => '', newSessionText: () => '', newTiles: [], setDraftOptions() {},
     isOfficialDisabled: () => false, defaultProviderView: () => null,
     prepareSession: async () => null, discardSession: async () => {}, setPreparedConfig: async () => {},
+    hostRichAgent: (_, id) => ({ account: { id } }), hostAccountGuard: () => () => true,
     hostAgentsByHost: {}, sessionAgentCurrent: () => true, sessionAgentUnavailable: () => false,
     hostSettingsByHost: { mac: {}, studio: {} }, async refreshHostSettings() {}, async createSession(...params) { this.created = params; return 's'; },
   });

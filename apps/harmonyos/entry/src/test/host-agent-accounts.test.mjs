@@ -116,7 +116,7 @@ test('late settings replace an automatic selection, never an explicit choice or 
   explicit.syncAgentsFromStore();
   assert.equal(explicit.agentId, A);
   const draft = composer(store);
-  store.draftOptions = () => ({ hostId: 'h1', agentId: A });
+  store.draftOptions = () => ({ hostId: 'h1', agentId: A, accountId: A });
   draft.restoreOptions();
   draft.syncAgentsFromStore();
   assert.equal(draft.agentId, A);
@@ -421,6 +421,77 @@ test('a status push can invalidate an explicit choice while the menu still conta
   assert.equal(page.agentId, B);
   assert.equal(page.preparedId, '');
   assert.equal(mac.calls.some(([method]) => method === 'sessions.create'), false);
+});
+
+test('a login replacement under the same registration blocks live and restored drafts until reselected', async () => {
+  const mac = await paired();
+  const { store } = mac;
+  const original = composer(store);
+  const key = store.newSessionDraftId;
+  store.setDraft(key, original.prompt);
+  original.chooseAgent(B);
+  await turn();
+  const before = store.draftOptions(key);
+  mac.agents[1].account.id = 'replacement';
+  await store.refreshHostAgents('h1');
+  const restored = composer(store);
+  restored.restoreOptions();
+  const start = mac.calls.length;
+  for (const page of [original, restored]) {
+    page.syncAgentsFromStore();
+    page.keepOptions();
+    await page.prepare();
+    await page.start();
+    assert.equal(page.prompt, 'Test');
+    assert.equal(page.preparedId, '');
+    assert.equal(page.accountUnavailable(), true);
+    assert.deepEqual(store.draftOptions(key), before);
+  }
+  assert.equal(before.accountId, B);
+  assert.deepEqual(mac.calls.slice(start).filter(([m]) => ['sessions.prepare', 'sessions.create'].includes(m)), []);
+  restored.chooseAgent(B);
+  await turn();
+  assert.equal(store.draftOptions(key).accountId, 'replacement');
+  await restored.start();
+  assert.deepEqual(mac.calls.slice(start).filter(([m]) => ['sessions.prepare', 'sessions.create'].includes(m))
+    .map(([m, params]) => [m, params.agentId]), [['sessions.prepare', B], ['sessions.create', B]]);
+});
+
+test('a queued create rechecks the login after preparation', async () => {
+  const mac = await paired();
+  const page = composer(mac.store);
+  page.chooseAgent(B);
+  await turn();
+  assert.equal(page.preparedId, 'held-' + B);
+  const client = mac.store.clients.get('h1');
+  const call = client.call.bind(client);
+  let allowed;
+  client.call = (request, timeout, verify, replay) => {
+    if (request.method === 'sessions.create') {
+      const changed = account(B);
+      changed.account.id = 'replacement';
+      client.receive({ type: 'agent.status', status: changed });
+      allowed = verify();
+      throw new Error('stale');
+    }
+    return call(request, timeout, verify, replay);
+  };
+  await page.start();
+  assert.equal(allowed, false);
+  assert.equal(page.prompt, 'Test');
+  assert.equal(mac.calls.some(([method]) => method === 'sessions.create'), false);
+});
+
+test('an older draft without an account identity needs an explicit pick even when its agent is available', async () => {
+  const { store, calls } = await paired();
+  const page = composer(store);
+  store.setDraft(store.newSessionDraftId, page.prompt);
+  store.setDraftOptions(store.newSessionDraftId, { hostId: 'h1', agentId: B });
+  page.restoreOptions();
+  await page.prepare();
+  await page.start();
+  assert.equal(page.accountUnavailable(), true);
+  assert.equal(calls.some(([m]) => ['sessions.prepare', 'sessions.create'].includes(m)), false);
 });
 
 test('switching computers with a blocked draft waits for a choice and preserves its original owner', async () => {

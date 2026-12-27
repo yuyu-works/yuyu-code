@@ -47,9 +47,11 @@ internal fun newSessionStartKey(
     hostId: String?,
     agentId: String?,
     projectPath: String?,
+    loginId: String? = null,
 ): String? {
     if (hostId.isNullOrBlank() || agentId.isNullOrBlank()) return null
-    return "$hostId\n$agentId\n${projectPath.orEmpty()}"
+    val target = "$hostId\n$agentId\n${projectPath.orEmpty()}"
+    return if (loginId == null) target else "$target\n$loginId"
 }
 
 /**
@@ -307,6 +309,8 @@ internal class NewSessionPreparedSessionController(
 
     private var currentHost: HostModel? = null
     private var currentAgentId: String? = null
+    private var currentChoice: SessionAccountChoice? = null
+    private var currentLoginId: String? = null
     private var currentProjectPath: String? = null
     private var currentKey: String? = null
     private var currentOnline: Boolean = false
@@ -328,9 +332,12 @@ internal class NewSessionPreparedSessionController(
         projectPath: String?,
         isOnline: Boolean,
         connectionEpoch: Long,
+        loginId: String? = null,
+        choice: SessionAccountChoice? = null,
     ) {
         if (disposed) return
-        val nextKey = newSessionStartKey(host?.id, agentId, projectPath)
+        currentChoice = choice
+        val nextKey = newSessionStartKey(host?.id, agentId, projectPath, loginId)
         if (
             currentHost === host &&
             currentKey == nextKey &&
@@ -343,7 +350,7 @@ internal class NewSessionPreparedSessionController(
         val prevHost = currentHost
         val prevKey = currentKey
         val wasClaimed = claimed
-        val scopeChanged = prevHost?.id != host?.id || currentAgentId != agentId
+        val scopeChanged = prevHost?.id != host?.id || currentAgentId != agentId || currentLoginId != loginId
         val connectionChanged = prevHost !== host || currentConnectionEpoch != connectionEpoch
 
         targetGen += 1L
@@ -362,6 +369,7 @@ internal class NewSessionPreparedSessionController(
 
         currentHost = host
         currentAgentId = agentId
+        currentLoginId = loginId
         currentProjectPath = projectPath
         currentKey = nextKey
         currentOnline = isOnline
@@ -673,9 +681,12 @@ internal class NewSessionPreparedSessionController(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val effectiveProvider = sentProvider
                 ?: host.defaultProviderView(agentId)?.let { SessionProviderArg.Provider(it) }
+            fun current(): Boolean = !disposed && gen == targetGen && currentKey == key &&
+                (currentChoice == null || sessionStartAgent(host.state.value, agentId, currentChoice) == agentId)
             // Run non-cancellably so a session opened while the user switches away is always discarded.
             val prepareResult = withContext(NonCancellable) {
                 runCatching {
+                    if (!current()) return@runCatching null
                     host.client.prepareSession(
                         agentId = agentId,
                         projectPath = projectPath,
@@ -701,7 +712,8 @@ internal class NewSessionPreparedSessionController(
                 }
                 return@launch
             }
-            if (disposed || gen != targetGen || currentKey != key) {
+            if (!current()) {
+                if (gen == targetGen && currentKey == key) _state.update { it.copy(preparing = false) }
                 if (!host.preparedClaimedByOthers(key)) {
                     withContext(NonCancellable) {
                         runCatching { host.client.discardSession(summary.id) }

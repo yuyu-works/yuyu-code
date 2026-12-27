@@ -1571,6 +1571,10 @@ data class AgentStatus(
     /** 是否应当在主界面与菜单中列出。 */
     val isListed: Boolean get() = registered != false && disabled != true
 
+    fun sameRegistration(other: AgentStatus): Boolean =
+        id == other.id && name == other.name && account == other.account && configDir == other.configDir &&
+            signIn == other.signIn && other.registered != false
+
     fun eligibleForDefault(disabledIds: Set<String>): Boolean =
         isListed && canStart && hidden != true && uninstalled != true && id !in disabledIds &&
             (state == "available" || state == "ready" || state == "starting") &&

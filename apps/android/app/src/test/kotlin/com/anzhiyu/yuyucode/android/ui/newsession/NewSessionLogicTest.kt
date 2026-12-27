@@ -398,28 +398,45 @@ class NewSessionLogicTest {
     }
 
     @Test
+    fun restoredDraftChecksTheLoginBehindTheSameRegistration() {
+        val first = agent("codex~work", "Work").copy(account = AgentAccount("account", "Work", id = "first"))
+        val second = first.copy(account = first.account!!.copy(id = "second"))
+        val draft = NewSessionPlace("host", agentId = first.id, accountId = first.account?.id)
+        val host = HostUiState("host", "Computer", agents = listOf(first), settingsReadFinished = true)
+        val changed = host.copy(agents = listOf(second))
+        assertEquals(first.id, sessionStartAgent(host, draft.agentId, SessionAccountChoice(draft.accountId)))
+        assertNull(sessionStartAgent(changed, draft.agentId, SessionAccountChoice(draft.accountId)))
+        assertNull(sessionStartAgent(changed, first.id, SessionAccountChoice(first)))
+        assertNull(sessionStartAgent(host, draft.agentId, SessionAccountChoice(null)))
+        assertEquals(second.id, sessionStartAgent(changed, second.id, SessionAccountChoice(second)))
+        assertTrue(newSessionStartKey("host", first.id, null, "first") != newSessionStartKey("host", second.id, null, "second"))
+    }
+
+    @Test
     fun unavailableDraftAccountRequiresReselection() {
         val a = agent("codex", "Work")
-        val b = agent("codex~b", "Work")
-        val draft = NewSessionDraft("draft", NewSessionPlace("host", agentId = b.id), text = "Keep this")
+        val b = agent("codex~b", "Work").copy(account = AgentAccount("account", "Work", id = "login"))
+        val place = NewSessionPlace("host", agentId = b.id, accountId = b.account?.id)
+        val choice = SessionAccountChoice(place.accountId)
+        val draft = NewSessionDraft("draft", place, text = "Keep this")
         val chosen = draft.place?.agentId
         val host = HostUiState("host", "Computer", agents = listOf(a, b), defaultAgentId = a.id)
-        assertNull(sessionStartAgent(host, chosen))
-        assertNull(sessionStartAgent(host.copy(settingsReadFinished = true, changingAccount = true), chosen))
+        assertNull(sessionStartAgent(host, chosen, choice))
+        assertNull(sessionStartAgent(host.copy(settingsReadFinished = true, changingAccount = true), chosen, choice))
         for (agents in listOf(listOf(a, b), listOf(a), emptyList())) {
             val disabled = if (b in agents) setOf(b.id) else emptySet()
             val state = host.copy(agents = agents, disabledAgentIds = disabled, settingsReadFinished = true)
             val restored = reconcileNewSessionAgent(null, false, false, agents, a.id, disabled, chosen)
             assertEquals(b.id, restored.agentId)
             assertTrue(restored.agentUserSelected)
-            assertNull(sessionStartAgent(state, restored.agentId))
+            assertNull(sessionStartAgent(state, restored.agentId, choice))
             assertEquals(agents.firstOrNull()?.id, sessionStartAgent(state, null))
             val kept = draft.copy(place = draft.place?.copy(agentId = restored.agentId))
             assertEquals(draft, kept)
             val updated = reconcileNewSessionAgent(b.id, false, true, agents, a.id, disabled)
             assertEquals(b.id, updated.agentId)
             assertTrue(updated.agentUserSelected)
-            assertNull(sessionStartAgent(state, updated.agentId))
+            assertNull(sessionStartAgent(state, updated.agentId, choice))
         }
     }
 

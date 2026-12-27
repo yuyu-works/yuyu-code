@@ -891,6 +891,7 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
   private func account(_ id: String) throws -> AgentStatus {
     let value: JSONValue = [
       "id": .string(id), "name": "Work", "state": "available", "registered": true, "signIn": "signed-in", "limits": [],
+      "account": ["kind": "account", "label": "Work", "id": .string("login-" + id)],
     ]
     return try value.decode(as: AgentStatus.self)
   }
@@ -943,7 +944,7 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     #expect(calls.map(\.method) == ["sessions.prepare", "sessions.create"])
     #expect(calls.allSatisfy { $0.params["agentId"] == "codex~b" })
     #expect(calls.last?.params["preparedId"] == "held-codex~b")
-    #expect(NewSessionAccount(agents: [b, a], settings: after, last: b.id, explicit: a.id)?.id == a.id)
+    #expect(NewSessionAccount(agents: [b, a], settings: after, last: b.id, explicit: NewSessionChoice(a))?.id == a.id)
   }
 
   @Test func cleanResumeReadsOnlySettingsAndDropsOldReplies() async throws {
@@ -1013,7 +1014,7 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     cache.apply(.sessionSummary(held))
     #expect(cache.prepared == nil)
     #expect(NewSessionAccount(agents: cache.agents, settings: after, last: a.id) == nil)
-    #expect(NewSessionAccount(agents: cache.agents, settings: after, last: nil, explicit: a.id) == nil)
+    #expect(NewSessionAccount(agents: cache.agents, settings: after, last: nil, explicit: NewSessionChoice(a)) == nil)
     #expect(other.agents == [a] && other.prepared?.id == held.id)
     cache.loadAgents([])
     cache.apply(.agentStatus(a))
@@ -1039,33 +1040,56 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     #expect(cache.agents.isEmpty)
   }
 
+  @Test func restoredDraftChecksTheLoginBehindTheSameRegistration() throws {
+    var original = try account("codex~work")
+    original.account = .init(kind: "account", label: "Work", id: "first")
+    var draft = SessionDraft(text: "Keep this")
+    draft.newSessionAgent = original.id
+    draft.newSessionAccountID = original.account?.id
+    let saved = try JSONValue(encoding: draft).decode(as: SessionDraft.self)
+    var replacement = original
+    replacement.account?.id = "second"
+    func resolve(_ status: AgentStatus, _ choice: NewSessionChoice?) -> String? {
+      NewSessionAccount(agents: [status], settings: nil, last: status.id, explicit: choice)?.id
+    }
+    #expect(resolve(original, saved.newSessionChoice) == original.id)
+    #expect(resolve(replacement, saved.newSessionChoice) == nil)
+    #expect(resolve(replacement, NewSessionChoice(original)) == nil)
+    #expect(resolve(replacement, NewSessionChoice(replacement)) == replacement.id)
+    draft.newSessionAccountID = nil
+    #expect(resolve(original, draft.newSessionChoice) == nil)
+    #expect(saved.text == "Keep this")
+  }
+
   @Test func unavailableDraftAccountRequiresReselection() throws {
     let a = try account("a")
     let b = try account("b")
     var draft = SessionDraft(text: "Draft")
     draft.newSessionAgent = b.id
+    draft.newSessionAccountID = b.account?.id
     let saved = try JSONValue(encoding: draft).decode(as: SessionDraft.self)
     var latest = try settings.decode(as: HostSettings.self)
     let general: JSONValue = ["sessionTitles": true, "defaultAgent": "a"]
     latest.general = try general.decode(as: HostSettings.General.self)
-    #expect(NewSessionAccount(agents: [a], settings: latest, last: a.id, explicit: saved.newSessionAgent) == nil)
+    #expect(NewSessionAccount(agents: [a], settings: latest, last: a.id, explicit: saved.newSessionChoice) == nil)
     latest.disabledAgents = [b.id]
-    #expect(NewSessionAccount(agents: [a, b], settings: latest, last: a.id, explicit: saved.newSessionAgent) == nil)
+    #expect(NewSessionAccount(agents: [a, b], settings: latest, last: a.id, explicit: saved.newSessionChoice) == nil)
     #expect(NewSessionAccount(agents: [a, b], settings: latest, last: b.id)?.id == a.id)
     #expect(saved.text == "Draft" && saved.newSessionAgent == b.id)
-    #expect(NewSessionAccount(agents: [a], settings: nil, last: nil, explicit: a.id, waiting: true) == nil)
+    #expect(NewSessionAccount(agents: [a], settings: nil, last: nil, explicit: NewSessionChoice(a), waiting: true) == nil)
   }
 
   @Test func modelChoiceBelongsToTheRestoredAccount() throws {
     var draft = SessionDraft(text: "Draft")
     draft.newSessionAgent = "a"
+    draft.newSessionAccountID = "login-a"
     draft.newSessionProvider = .provider(SessionProviderView(providerId: "custom", model: "small"))
     let saved = try JSONValue(encoding: draft).decode(as: SessionDraft.self)
     var latest = try settings.decode(as: HostSettings.self)
     let general: JSONValue = ["sessionTitles": true, "defaultAgent": "b"]
     latest.general = try general.decode(as: HostSettings.General.self)
     let agents = [try account("b"), try account("a")]
-    let choice = NewSessionAccount(agents: agents, settings: latest, last: "b", explicit: saved.newSessionAgent)
+    let choice = NewSessionAccount(agents: agents, settings: latest, last: "b", explicit: saved.newSessionChoice)
     #expect(choice?.id == "a")
     #expect(saved.newSessionProvider?.view?.providerId == "custom")
     #expect(saved.newSessionProvider?.view?.model == "small")
@@ -1104,9 +1128,10 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     #expect(NewSessionAccount(agents: [a, b], settings: current, last: b.id)?.id == b.id)
     var draft = SessionDraft(text: "Test")
     draft.newSessionAgent = a.id
+    draft.newSessionAccountID = a.account?.id
     let restored = try JSONValue(encoding: draft).decode(as: SessionDraft.self)
     current.general.defaultAgent = b.id
-    #expect(NewSessionAccount(agents: [b, a], settings: current, last: b.id, explicit: restored.newSessionAgent)?.id == a.id)
+    #expect(NewSessionAccount(agents: [b, a], settings: current, last: b.id, explicit: restored.newSessionChoice)?.id == a.id)
     var other = a
     other.account = .init(kind: "account", label: "Work", id: "other")
     #expect(!a.sameRegistration(as: other))

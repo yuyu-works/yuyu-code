@@ -106,6 +106,8 @@ public struct SessionDraft: Codable, Hashable, Sendable {
   /// Oldest first.
   public var held: [Held]
   public var newSessionAgent: String?
+  /// The host's opaque workspace hash. Never store the account profile with the text.
+  public var newSessionAccountID: String?
   public var newSessionProvider: SessionProviderArg?
   /// The send of this draft that got no answer, kept as long as the draft holds something.
   public var pending: PendingSend?
@@ -130,6 +132,7 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     sharedFiles = try container.decodeIfPresent([SharedFile].self, forKey: .sharedFiles) ?? []
     surfaces = try container.decode([Surface].self, forKey: .surfaces)
     newSessionAgent = try container.decodeIfPresent(String.self, forKey: .newSessionAgent)
+    newSessionAccountID = try? container.decode(String.self, forKey: .newSessionAccountID)
     newSessionProvider = try container.decodeIfPresent(SessionProviderArg.self, forKey: .newSessionProvider)
     held = try container.decodeIfPresent([Held].self, forKey: .held) ?? []
     pending = try container.decodeIfPresent(PendingSend.self, forKey: .pending)

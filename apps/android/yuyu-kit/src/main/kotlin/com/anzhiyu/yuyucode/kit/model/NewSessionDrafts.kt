@@ -24,6 +24,8 @@ data class NewSessionPlace(
     val projectPath: String? = null,
     val noProject: Boolean = false,
     val agentId: String? = null,
+    /** Opaque workspace hash supplied by the host, never the account profile. */
+    val accountId: String? = null,
 )
 
 /** What New session holds and has not sent. */

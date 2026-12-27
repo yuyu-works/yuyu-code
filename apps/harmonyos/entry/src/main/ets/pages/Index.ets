@@ -1092,8 +1092,12 @@ struct Index {
     const roleDraft: SessionRoleDraft = { owner: this.store.workflowOwner(), revision: this.store.newDraftRevision };
     // A folder launch must not pick up a draft or attachments meant for another project.
     const fromFolder = !!projectPath && this.topRoute()?.kind === 'host_files' && !shareId;
-    if (fromFolder) roleDraft.options = { hostId, projectPath: projectPath ?? undefined };
-    if ((initialPrompt || fromFolder) && !shareId) {
+    // A project on another computer gets its own composer, even for a text-only draft.
+    const saved = hostId && projectPath !== undefined && !fromFolder && !initialPrompt && !shareId
+      ? this.store.draftOptions(this.store.newSessionDraftId) : undefined;
+    const separate = fromFolder || (!!saved?.agentId && !!saved.hostId && saved.hostId !== hostId);
+    if (separate) roleDraft.options = { hostId, projectPath: projectPath ?? undefined, noProject: projectPath === null };
+    if ((initialPrompt || separate) && !shareId) {
       roleDraft.trial = { id, text: initialPrompt ?? '' };
       this.trialRoutes.set(id, roleDraft.trial);
     }

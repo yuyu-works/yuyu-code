@@ -21,6 +21,8 @@ export interface DraftWorktree {
 export interface DraftOptions {
   hostId?: string;
   agentId?: string;
+  /** The host's opaque workspace hash, never a profile or email. */
+  accountId?: string;
   projectPath?: string;
   noProject?: boolean;
   /** Option values by id, as New session sends them. */
@@ -173,6 +175,7 @@ function savedOptions(value: unknown): DraftOptions | undefined {
   const options: DraftOptions = {
     hostId: savedString(value.hostId),
     agentId: savedString(value.agentId),
+    accountId: savedString(value.accountId),
     projectPath: savedString(value.projectPath),
     model: savedString(value.model),
     effort: savedString(value.effort),

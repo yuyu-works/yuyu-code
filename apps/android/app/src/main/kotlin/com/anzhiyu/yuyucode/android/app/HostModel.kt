@@ -4427,8 +4427,7 @@ class HostModel(
             check(here() && state.value.settingsRevision == revision)
             val fresh = if (target != null) {
                 client.agents().single { it.id == target.id && it.registered != false }.also {
-                    check(it.account == target.account && it.configDir == target.configDir &&
-                        it.signIn == target.signIn && it.name == target.name)
+                    check(target.sameRegistration(it))
                 }
             } else null
             check(here() && state.value.settingsRevision == revision)
