@@ -37,6 +37,7 @@ import com.anzhiyu.yuyucode.android.ui.common.rememberAskingPress
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.saysRequestWhole
 import com.anzhiyu.yuyucode.android.ui.requests.visualTextUnits
+import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
@@ -44,7 +45,9 @@ import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
+import com.anzhiyu.yuyucode.kit.model.unwrapFencedOutput
 import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
+import kotlinx.serialization.json.Json
 
 @Composable
 internal fun RoutineAvatar(
@@ -133,6 +136,8 @@ internal fun RoutineTimeSlot(
     }
 }
 
+internal enum class RoutineActionStyle { SECONDARY, PRIMARY, DANGER }
+
 @Composable
 internal fun RoutineCardActions(
     firstLabel: String,
@@ -141,6 +146,8 @@ internal fun RoutineCardActions(
     onSecond: (() -> Unit)? = null,
     enabled: Boolean = true,
     buttonHeight: Dp = 38.dp,
+    firstStyle: RoutineActionStyle = RoutineActionStyle.SECONDARY,
+    secondStyle: RoutineActionStyle = RoutineActionStyle.PRIMARY,
 ) {
     val colors = Palette.colors
     val radii = Palette.radii
@@ -149,7 +156,8 @@ internal fun RoutineCardActions(
     val interactive = enabled && !press.waits && !answersPaused()
 
     @Composable
-    fun Action(label: String, primary: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    fun Action(label: String, style: RoutineActionStyle, modifier: Modifier, onClick: () -> Unit) {
+        val primary = style == RoutineActionStyle.PRIMARY
         Box(
             modifier.heightIn(min = 48.dp).clip(shape).alpha(if (interactive) 1f else 0.55f)
                 .clickable(enabled = interactive, role = Role.Button) { press.run(onClick) },
@@ -164,7 +172,12 @@ internal fun RoutineCardActions(
             ) {
                 Text(
                     label, style = YuyuType.button.copy(fontWeight = FontWeight.SemiBold),
-                    textAlign = TextAlign.Center, color = if (primary) colors.onFill else colors.ink,
+                    textAlign = TextAlign.Center,
+                    color = when (style) {
+                        RoutineActionStyle.PRIMARY -> colors.onFill
+                        RoutineActionStyle.SECONDARY -> colors.ink
+                        RoutineActionStyle.DANGER -> colors.danger
+                    },
                 )
             }
         }
@@ -172,23 +185,52 @@ internal fun RoutineCardActions(
 
     BoxWithConstraints(Modifier.fillMaxWidth().dropsPausedTaps()) {
         if (secondLabel == null || onSecond == null) {
-            Action(firstLabel, false, Modifier.fillMaxWidth(), onFirst)
+            Action(firstLabel, firstStyle, Modifier.fillMaxWidth(), onFirst)
         } else {
             val units = maxOf(visualTextUnits(firstLabel), visualTextUnits(secondLabel))
             val width = (units * 8 * LocalDensity.current.fontScale).dp + 24.dp
             if (width * 2 + 10.dp > maxWidth) {
                 Column {
-                    Action(firstLabel, false, Modifier.fillMaxWidth(), onFirst)
-                    Action(secondLabel, true, Modifier.fillMaxWidth(), onSecond)
+                    Action(firstLabel, firstStyle, Modifier.fillMaxWidth(), onFirst)
+                    Action(secondLabel, secondStyle, Modifier.fillMaxWidth(), onSecond)
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Action(firstLabel, false, Modifier.weight(1f), onFirst)
-                    Action(secondLabel, true, Modifier.weight(1f), onSecond)
+                    Action(firstLabel, firstStyle, Modifier.weight(1f), onFirst)
+                    Action(secondLabel, secondStyle, Modifier.weight(1f), onSecond)
                 }
             }
         }
     }
+}
+
+// Only an exact command echo or a complete terminal output block may accompany a command.
+// A fence followed by a note (even another fenced note) must not hide that note.
+private fun ToolContent.isRoutineOutput(command: String): Boolean {
+    if (this !is ToolContent.Markdown || permissionLines != null) return false
+    val text = markdown.trim()
+    val echo = text.removeSurrounding("`").removePrefix("$ ")
+    if (text.isEmpty() || text == command || echo == command) return true
+    val fence = text.takeWhile { it == '`' }
+    if (fence.length < 3) return false
+    val block = if (text.startsWith("${fence}console\n")) "$fence\n" + text.substringAfter('\n') else text
+    val output = unwrapFencedOutput(block)
+    return output != block && output.lineSequence().none { it.trimStart().startsWith(fence) }
+}
+
+private fun singleRoutineCommand(text: String): Boolean {
+    if ((text.startsWith('{') && text.endsWith('}') || text.startsWith('[') && text.endsWith(']')) &&
+        runCatching { Json.parseToJsonElement(text) }.isSuccess
+    ) return false
+    // fitsOneLine already excludes &&, pipes, semicolons and line breaks.
+    // A lone & starts another job, except in redirections like 2>&1 and &>log.
+    for ((i, ch) in text.withIndex()) {
+        if (ch != '&' || text.getOrNull(i + 1) == '>') continue
+        val before = text.getOrNull(i - 1)
+        if ((before == '>' || before == '<') && text.getOrNull(i - 2) != '\\') continue
+        return false
+    }
+    return true
 }
 
 // Use the notification's completeness check, with the in-app list's narrower set of actions.
@@ -202,12 +244,16 @@ internal fun routineQuickPermission(requests: List<ThreadRequest>): ThreadReques
         permission.elicitation != null || permission.asksForAccess || tool.asksForAccess ||
         resolvePermissionRisk(permission, tool.toolKind) == PermissionRisk.DESTRUCTIVE
     ) return null
-    if (tool.content.any { it is ToolContent.Diff || (it is ToolContent.Markdown && it.permissionLines != null) }) return null
+    if (!tool.commandInput.isNullOrEmpty() || McpCall.of(tool.title) != null) return null
     val shown = buildPermissionRequestPresentation(request)
-    if (shown.targetText.isNullOrBlank() || shown.contentDigested || !shown.fitsOneLine ||
-        shown.targetText != shown.line || !saysRequestWhole(shown.headline)
-    ) return null
-    if (tool.toolKind == ToolEntry.Kind.FETCH && SiteIconRegistry.extractFirstHttpUrl(shown.line) != shown.line) return null
+    val target = shown.targetText ?: return null
+    if (target.isBlank() || shown.contentDigested || !shown.fitsOneLine || !saysRequestWhole(shown.headline)) return null
+    val line = shown.line
+    if (tool.toolKind == ToolEntry.Kind.EXECUTE) {
+        if (target.trim() != line || !singleRoutineCommand(line) || tool.content.any { !it.isRoutineOutput(line) }) return null
+    } else if (target != line || SiteIconRegistry.extractFirstHttpUrl(line) != line || tool.content.isNotEmpty()) {
+        return null
+    }
     for (kind in listOf(PermissionKind.ALLOW_ONCE, PermissionKind.REJECT_ONCE)) {
         val option = permission.options.singleOrNull { it.kind == kind } ?: return null
         if (option.id.isBlank() || permission.options.count { it.id == option.id } != 1 ||

@@ -1,0 +1,87 @@
+package com.anzhiyu.yuyucode.android.ui.routines.cards
+
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.model.PendingPermission
+import com.anzhiyu.yuyucode.kit.model.PermissionKind
+import com.anzhiyu.yuyucode.kit.model.PermissionRisk
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.kit.model.ToolContent
+import com.anzhiyu.yuyucode.kit.model.ToolEntry
+import com.anzhiyu.yuyucode.kit.model.fenceToolOutput
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Test
+
+class RoutineQuickPermissionTest {
+    private val permission = PendingPermission(
+        requestId = "request",
+        options = listOf(
+            PendingPermission.Option("allow", "Allow once", PermissionKind.ALLOW_ONCE),
+            PendingPermission.Option("deny", "Deny", PermissionKind.REJECT_ONCE),
+        ),
+    )
+    private val command = ToolEntry("tool", "Shell", ToolEntry.Kind.EXECUTE, rawInput = "pnpm test")
+    private val fetch = command.copy(title = "Open", toolKind = ToolEntry.Kind.FETCH, rawInput = "https://example.org/?a=1&b=2")
+
+    private fun quick(tool: ToolEntry, pending: PendingPermission = permission) =
+        routineQuickPermission(listOf(ThreadRequest.Permission(tool.copy(permission = pending), pending)))
+
+    @Test
+    fun decodedArgumentsChangeTheRequestEvenWhenTheCommandLooksIdentical() {
+        fun decode(extra: String) = YuyuJson.decodeFromString<ToolEntry>(
+            """{"id":"tool","title":"Shell","toolKind":"execute","rawInput":"pnpm test"$extra}""",
+        )
+        val old = decode("")
+        val changed = decode(""","commandInput":"{\"cwd\":\"/other\"}"""")
+        assertEquals(command, old)
+        assertEquals("""{"cwd":"/other"}""", changed.commandInput)
+        assertNotEquals(ThreadRequest.Permission(old, permission), ThreadRequest.Permission(changed, permission))
+        assertEquals(old.rawInput, quick(old)?.tool?.rawInput)
+        assertNull(quick(changed))
+        assertNull(quick(fetch.copy(commandInput = "{}")))
+    }
+
+    @Test
+    fun onlySingleCommandsOrSingleUrlsAreEligible() {
+        for (input in listOf(" \npnpm test\r\n", "pnpm test 2>&1", "pnpm test &>log", "pnpm test &>>log")) {
+            assertEquals(input, quick(command.copy(rawInput = input))?.tool?.rawInput)
+        }
+        assertEquals(fetch.rawInput, quick(fetch)?.tool?.rawInput)
+        for (input in listOf(
+            "{}", " [] ", """{"cmd":"build"}""", "[1,2]", "echo A & echo B", "server &",
+            "one&&two", "one\ntwo", "echo \u202Ehidden", " ", "a".repeat(61),
+        )) {
+            assertNull(quick(command.copy(rawInput = input)), input)
+        }
+        assertNull(quick(command.copy(title = "mcp__example__run")))
+        assertNull(quick(fetch.copy(title = "kettu: browser_navigate")))
+        assertNull(quick(fetch.copy(rawInput = "https://example.org/ more")))
+        assertNull(quick(command, permission.copy(risk = PermissionRisk.DESTRUCTIVE)))
+    }
+
+    @Test
+    fun terminalEchoMustRepeatExactlyTheVisibleCommand() {
+        val echo = ToolContent.Markdown("`$ pnpm test`")
+        val output = ToolContent.Markdown(fenceToolOutput("running"))
+        assertEquals(command.rawInput, quick(command.copy(content = listOf(echo, output)))?.tool?.rawInput)
+        assertNull(quick(command.copy(content = listOf(echo.copy(markdown = "`$ pnpm test`\nAccess another folder")))))
+        assertNull(quick(command.copy(content = listOf(echo.copy(markdown = "`$ pnpm build`")))))
+    }
+
+    @Test
+    fun onlyCommandsCanHaveTerminalOutputAndNoNotesOrPermissionsCanBeHidden() {
+        val output = ToolContent.Markdown(fenceToolOutput("running"))
+        assertEquals(command.rawInput, quick(command.copy(content = listOf(output)))?.tool?.rawInput)
+        assertNull(quick(fetch.copy(content = listOf(output))))
+        for (item in listOf(
+            ToolContent.Markdown("Also grant network access"),
+            ToolContent.Markdown(output.markdown + "\nmore\n" + output.markdown),
+            output.copy(permissionLines = emptyList()),
+            ToolContent.Diff("file", newText = "change"),
+        )) {
+            assertNull(quick(command.copy(content = listOf(item))))
+            assertNull(quick(fetch.copy(content = listOf(item))))
+        }
+    }
+}

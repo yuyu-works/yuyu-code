@@ -97,6 +97,7 @@ import com.anzhiyu.yuyucode.kit.model.RoutineListPlan.Group
 import com.anzhiyu.yuyucode.kit.model.RoutineListPlan.Line
 import com.anzhiyu.yuyucode.kit.model.RoutineListPlan.Side
 import com.anzhiyu.yuyucode.kit.model.RoutineRun
+import com.anzhiyu.yuyucode.kit.model.RunPage
 import com.anzhiyu.yuyucode.kit.model.RunStatus
 import com.anzhiyu.yuyucode.kit.model.Schedule
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
@@ -162,7 +163,33 @@ private class ListClock(val now: Long, val zone: ZoneId, val zh: Boolean, use24:
         }
         is Schedule.CronExpr -> "Cron"
         is Schedule.Every -> if (schedule.minutes == 1) tr(zh, "Every minute", "每分钟") else schedule.describe(locale)
-        is Schedule.Unknown -> schedule.describe(locale)
+        is Schedule.Unknown -> YuyuStrings.t("Unknown")
+    }
+}
+
+internal class RoutineCardLists {
+    val snapshots = mutableStateMapOf<String, HostRoutinesSnapshot>()
+    private val hasReceipt = mutableStateMapOf<String, Boolean>()
+
+    fun rows(hostId: String, cached: List<Routine>): List<Routine> {
+        val snapshot = snapshots[hostId] ?: return cached
+        if (!snapshot.loaded) return cached
+        // An empty list after deleting the last routine is authoritative, even if
+        // the next refresh fails before the removal reaches the shared cache.
+        if (snapshot.error != null && snapshot.list.routines.isEmpty() && hasReceipt[hostId] != true) return cached
+        return snapshot.list.routines
+    }
+
+    fun applyReceipt(hostId: String, cached: List<Routine>, routineId: String, updated: Routine?) {
+        val snapshot = snapshots[hostId] ?: HostRoutinesSnapshot()
+        val current = rows(hostId, cached)
+        val next = when {
+            updated == null -> current.filterNot { it.id == routineId }
+            current.none { it.id == routineId } -> listOf(updated) + current
+            else -> current.map { if (it.id == routineId) updated else it }
+        }
+        hasReceipt[hostId] = true
+        snapshots[hostId] = snapshot.copy(list = snapshot.list.copy(routines = next), loaded = true)
     }
 }
 
@@ -186,7 +213,12 @@ private data class Waiting(
     val since: Long?,
 )
 
-private data class ListEntry(val computer: Computer, val routine: Routine, val waiting: Waiting?) {
+private data class ListEntry(
+    val computer: Computer,
+    val routine: Routine,
+    val waiting: Waiting?,
+    val streak: RoutineFailureStreak? = null,
+) {
     val host get() = computer.host
     val active get() = routine.activeRun?.takeIf { it.status.isActive }
     val last get() = routine.lastRun
@@ -198,22 +230,8 @@ private data class ListEntry(val computer: Computer, val routine: Routine, val w
             return waiting?.since ?: run.startedAt?.let { (it + run.workingMs).toLong() }
         }
 
-    fun item() = RoutineListItem(
-        host = host.id,
-        id = routine.id,
-        name = routine.name,
-        state = when (routine.state) {
-            Routine.State.Off -> RoutineListItem.State.OFF
-            Routine.State.Done -> RoutineListItem.State.DONE
-            Routine.State.Paused -> RoutineListItem.State.PAUSED
-            else -> if (routine.enabled) RoutineListItem.State.ON else RoutineListItem.State.OFF
-        },
-        active = active?.status,
-        last = last?.status,
-        next = routine.nextRunAt?.toLong(),
-        since = since,
-        resumes = routine.pause?.resetsAt?.toLong(),
-        unseen = routine.unseen.ended + routine.unseen.failed,
+    fun item() = routine.toRoutineListItem(
+        host.id, since,
         asks = when {
             waiting?.quick != null -> listOf(RoutineListItem.Ask.QUICK)
             waiting != null && waiting.count > 0 -> listOf(RoutineListItem.Ask.LOOK)
@@ -226,12 +244,35 @@ private data class ListEntry(val computer: Computer, val routine: Routine, val w
     } ?: AppRoute.RoutineDetail(host.id, routine.id)
 }
 
+internal fun Routine.toRoutineListItem(host: String, since: Long?, asks: List<RoutineListItem.Ask>) = RoutineListItem(
+    host = host,
+    id = id,
+    name = name,
+    state = when (state) {
+        Routine.State.Off -> RoutineListItem.State.OFF
+        Routine.State.Done -> RoutineListItem.State.DONE
+        Routine.State.Paused -> RoutineListItem.State.PAUSED
+        else -> if (enabled) RoutineListItem.State.ON else RoutineListItem.State.OFF
+    },
+    active = activeRun?.status?.takeIf { it.isActive },
+    last = lastRun?.status,
+    next = nextRunAt?.toLong(),
+    since = since,
+    resumes = pause?.resetsAt?.toLong(),
+    unseen = unseen.ended, // Failed and timed-out runs are already included.
+    asks = asks,
+)
+
 @Composable
 private fun rememberEntry(app: AppModel, computer: Computer, routine: Routine, requests: RequestStore.Snapshot): ListEntry {
     val run = routine.activeRun
     val sid = run?.sessionId
     if (!computer.online || run?.status != RunStatus.Waiting || sid.isNullOrBlank()) {
-        return ListEntry(computer, routine, null)
+        // Remember the result outside the lazy row, but only read history when it becomes visible.
+        val streak = routine.lastRun?.takeIf { it.status.isFailed }?.let { last ->
+            remember(computer.host, routine.id, last.id) { RoutineFailureStreak(last.id) }
+        }
+        return ListEntry(computer, routine, null, streak)
     }
     val host = computer.host
     val open = requests.asksByKey["${host.id}/$sid"]
@@ -263,7 +304,7 @@ internal fun RoutineCardList(
     val hosts = remember(allHosts, hostIdFilter) {
         allHosts.filter { hostIdFilter == null || it.id == hostIdFilter }
     }
-    val snapshots = remember(hosts) { mutableStateMapOf<String, HostRoutinesSnapshot>() }
+    val lists = remember(hosts) { RoutineCardLists() }
     val requests by app.requests.state.collectSliceAsState {
         RequestStore.Snapshot(asksByKey = it.asksByKey, routinesByHost = it.routinesByHost, barHeightDp = it.barHeightDp)
     }
@@ -272,18 +313,13 @@ internal fun RoutineCardList(
         hostIdOf = HostModel::id,
         stateFlowOf = HostModel::state,
         fetchRoutines = { it.client.routines() },
-        snapshots = snapshots,
+        snapshots = lists.snapshots,
         fallbackErrorMessage = { tr(zh, "Failed to load routines", "加载定时任务失败") },
     )
     val loadHost by rememberUpdatedState(loading.loadHost)
     val computers = loading.targetHostStates.map { (host, state) ->
-        val snapshot = snapshots[host.id]
-        val cached = requests.routinesByHost[host.id].orEmpty()
-        val rows = when {
-            snapshot == null || !snapshot.loaded -> cached
-            snapshot.error != null && snapshot.list.routines.isEmpty() -> cached
-            else -> snapshot.list.routines
-        }
+        val snapshot = lists.snapshots[host.id]
+        val rows = lists.rows(host.id, requests.routinesByHost[host.id].orEmpty())
         Computer(host, state, snapshot, LazyListKeyUtils.deduplicateByKey(rows) { it.id })
     }
     hosts.forEach { host ->
@@ -357,11 +393,13 @@ internal fun RoutineCardList(
                         host.client.runNow(routine.id)
                         app.showToast(tr(zh, "Started “${routine.name}”", "已启动「${routine.name}」"))
                     }
-                    ListAction.TOGGLE -> host.client.updateRoutine(
-                        routine.id, listOf(RoutineChange.Enabled(!routine.enabled)),
-                    )
+                    ListAction.TOGGLE -> {
+                        val updated = host.client.updateRoutine(routine.id, listOf(RoutineChange.Enabled(!routine.enabled)))
+                        lists.applyReceipt(host.id, entry.computer.routines, routine.id, updated)
+                    }
                     ListAction.DELETE -> {
                         host.client.deleteRoutine(routine.id)
+                        lists.applyReceipt(host.id, entry.computer.routines, routine.id, updated = null)
                         app.showToast(tr(zh, "Routine deleted", "已删除定时任务"))
                     }
                 }
@@ -401,7 +439,8 @@ internal fun RoutineCardList(
                 ) {
                     item(key = "title") {
                         ListHeader(
-                            computers, selected, hostIdFilter != null, summary, plan.next?.let { clock.time(it) },
+                            computers, selected, summary, plan.next?.let { clock.time(it) },
+                            showHost = onBack != null, fixed = hostIdFilter != null,
                             onSelect = { app.setHostFilter(it) },
                         )
                     }
@@ -502,14 +541,16 @@ private fun cardShape(radius: Dp = 20.dp): RoundedCornerShape {
 private fun ListHeader(
     computers: List<Computer>,
     selected: String?,
-    fixed: Boolean,
     summary: String?,
     nextTime: String?,
+    showHost: Boolean,
+    fixed: Boolean,
     onSelect: (String?) -> Unit,
 ) {
     val colors = Palette.colors
-    val current = computers.firstOrNull { it.host.id == selected }
-    val picker = !fixed && computers.count { it.routines.isNotEmpty() } >= 2
+    // The tab already has the app bar's computer picker.
+    val current = if (showHost) computers.firstOrNull { it.host.id == selected } else null
+    val picker = showHost && !fixed && computers.count { it.routines.isNotEmpty() } >= 2
     val large = LocalDensity.current.fontScale >= 1.3f
     val scope: @Composable () -> Unit = {
         if (picker) {
@@ -819,7 +860,7 @@ private fun runResult(run: RoutineRun, zh: Boolean): String = when (run.status) 
     RunStatus.Interrupted -> tr(zh, "Interrupted", "已中断")
     RunStatus.Cancelled -> tr(zh, "Cancelled", "已取消")
     RunStatus.Failed, RunStatus.TimedOut -> failureReason(run, zh)
-    is RunStatus.Other -> run.status.rawValue
+    is RunStatus.Other -> YuyuStrings.t("Unknown")
     else -> {
         val output = run.output
         var firstLine by remember(run.id, output) { mutableStateOf<String?>(null) }
@@ -834,22 +875,31 @@ private fun runResult(run: RoutineRun, zh: Boolean): String = when (run.status) 
     }
 }
 
-private suspend fun failureStreak(host: HostModel, last: RoutineRun): Int {
-    var before: Double? = null
-    var count = 0
-    while (host.isOnline) {
-        val page = host.client.runs(last.routineId, before)
-        if (page.runs.isEmpty()) break
-        for (run in page.runs) {
-            if (count == 0 && last.id != run.id) return 1
-            if (!run.status.isFailed) return count.coerceAtLeast(1)
-            count++
+internal class RoutineFailureStreak(private val lastId: String) {
+    var count by mutableIntStateOf(0)
+        private set
+
+    suspend fun load(read: suspend (Double?) -> RunPage?) {
+        if (count > 0) return
+        val seen = hashSetOf<String>()
+        var before: Double? = null
+        var failures = 0
+        pages@ while (true) {
+            val page = read(before) ?: return
+            if (page.runs.isEmpty()) break
+            for (run in page.runs.sortedByDescending { it.time ?: it.endedAt }) {
+                if (!seen.add(run.id) || run.status.isActive || run.status == RunStatus.Skipped) continue
+                if (failures == 0 && run.id != lastId) return
+                if (!run.status.isFailed) break@pages
+                failures++
+            }
+            val older = page.older ?: break
+            if (older >= (before ?: Double.POSITIVE_INFINITY)) return
+            before = older
         }
-        val older = page.older ?: break
-        if (older >= (before ?: Double.POSITIVE_INFINITY)) break
-        before = older
+        // Never cache an interrupted read, a stale page or any run's output.
+        count = failures
     }
-    return count.coerceAtLeast(1)
 }
 
 @Composable
@@ -868,11 +918,13 @@ private fun AttentionRow(
     val last = entry.last
     val failed = row.card == Card.FAILED && last != null
     val large = LocalDensity.current.fontScale >= 1.3f
-    var streak by remember(entry.host, last?.id) { mutableIntStateOf(1) }
-    if (failed && last != null) {
-        LaunchedEffect(entry.host, last.id) {
+    val streak = entry.streak?.count ?: 0
+    if (failed && last != null && entry.streak != null) {
+        LaunchedEffect(entry.streak) {
             try {
-                streak = failureStreak(entry.host, last)
+                entry.streak.load { before ->
+                    if (entry.host.isOnline) entry.host.client.runs(last.routineId, before) else null
+                }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
@@ -994,9 +1046,6 @@ private fun fixRoute(entry: ListEntry, last: RoutineRun, zh: Boolean): AppRoute 
     )
 }
 
-// The existing new-routine form consumes this file-private, package-local JVM object.
-// Keep a single handoff for both lists until the old screen is retired.
-@Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
 private fun openDraft(hostId: String, draft: RoutineDraft, navigate: (AppRoute) -> Unit) {
     RoutineDraftTransfer.stage(draft, hostId)
     navigate(AppRoute.NewRoutine(hostId))

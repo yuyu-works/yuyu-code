@@ -292,6 +292,26 @@ class RequestAnswererTest {
     }
 
     @Test
+    fun verifiedCommandRequiresTheSameExecutionArguments() {
+        val gate = CompletableDeferred<Boolean>()
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        var current = request.copy(tool = request.tool.copy(toolKind = ToolEntry.Kind.EXECUTE, rawInput = "pnpm test"))
+        val answers = RequestAnswerer(
+            client = HostClient(channel),
+            scope = scope,
+            mayAuthorize = { _, _ -> gate.await() },
+            computerName = { "Test" },
+            currentRequest = { _, _ -> current },
+        )
+        assertTrue(answers.answer("s", current, "allow_once", mapOf("optionId" to options.first().id)))
+        current = current.copy(tool = current.tool.copy(commandInput = """{"command":"pnpm test","cwd":"/other"}"""))
+        gate.complete(true)
+        assertTrue(channel.recorded.isEmpty())
+        assertFalse(answers.of("s").hides(current))
+        assertFalse(answers.isSending("s", permission.requestId))
+    }
+
+    @Test
     fun verifiedAnswerRequiresTheSameDestination() {
         val gate = CompletableDeferred<Boolean>()
         val channel = FixtureChannel().respondOk("permissions.respond")
