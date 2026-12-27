@@ -27,6 +27,8 @@ interface DraftCleanup {
 }
 
 const cleanups = new Map<string, DraftCleanup>();
+// Block new saves from the request onward. Reads stay on the original generation until commit.
+const removals = new Map<string, DraftGeneration | undefined>();
 
 function hostPrefix(id: string): string {
   if (id.startsWith(NEW_SESSION_DRAFT_PREFIX)) return '';
@@ -39,7 +41,8 @@ function generation(prefs: preferences.Preferences, prefix: string): DraftGenera
   const raw = prefs.getSync(key, '');
   if (typeof raw !== 'string') throw new Error('Invalid draft generation');
   const value = JSON.parse(raw) as DraftGeneration;
-  if (!Number.isSafeInteger(value?.current) || value.current < 1 || typeof value.pending !== 'boolean') {
+  if (!Number.isSafeInteger(value?.current) || value.current < 0 || (value.current === 0 && value.pending) ||
+    typeof value.pending !== 'boolean') {
     throw new Error('Invalid draft generation');
   }
   return value;
@@ -49,10 +52,17 @@ function draftKey(prefs: preferences.Preferences, id: string): string {
   const prefix = hostPrefix(id);
   if (!prefix) return id;
   if (cleanups.get(prefix)?.rotate) throw new Error('Draft generation unavailable');
-  const state = generation(prefs, prefix);
+  const state = removals.get(prefix) ?? generation(prefs, prefix);
   // Resume cleanup after a restart without scanning every draft at startup.
   if (state.pending && !cleanups.has(prefix)) cleanups.set(prefix, { rotate: false });
   return state.current === 0 ? id : '/' + prefix + state.current + '/' + id.slice(prefix.length);
+}
+
+async function rotate(prefs: preferences.Preferences, prefix: string, previous: DraftGeneration): Promise<DraftGeneration> {
+  const next: DraftGeneration = { current: previous.current + 1, pending: true };
+  prefs.putSync('/' + prefix, JSON.stringify(next));
+  await prefs.flush();
+  return next;
 }
 
 function collectDrafts(prefix: string, cleanup: DraftCleanup): Promise<void> {
@@ -61,13 +71,15 @@ function collectDrafts(prefix: string, cleanup: DraftCleanup): Promise<void> {
     const prefs = storage;
     if (prefs === undefined) throw new Error('Session draft storage is unavailable');
     const root = '/' + prefix;
-    const state = generation(prefs, prefix);
+    let state = generation(prefs, prefix);
     if (cleanup.rotate) {
-      state.current++;
-      state.pending = true;
-      prefs.putSync(root, JSON.stringify(state));
-      // Commit the boundary even if enumeration or the very first delete fails.
-      await prefs.flush();
+      // A remote removal or replacement has already happened. Retry the same marker
+      // once before deferring to flushAll, without advancing the generation twice.
+      try {
+        state = await rotate(prefs, prefix, state);
+      } catch {
+        state = await rotate(prefs, prefix, state);
+      }
       cleanup.rotate = false;
     }
     if (state.pending) {
@@ -176,6 +188,7 @@ export function readDraft(id: string): SessionDraft {
 }
 
 export function writeDraft(id: string, draft: SessionDraft): Promise<void> {
+  if (removals.has(hostPrefix(id))) return Promise.reject(new Error('Pairing removal in progress'));
   const clean = serializeDraftForStorage(draft);
   const encoded = JSON.stringify(clean);
   const empty = isDraftEmpty(clean);
@@ -217,6 +230,37 @@ export class PreferencesDraftStorage implements DraftStorage {
     return collectDrafts(prefix, cleanup);
   }
 
+  forgetPairing(prefix: string, forget: () => Promise<boolean>): Promise<boolean> {
+    if (removals.has(prefix)) return Promise.resolve(false);
+    removals.set(prefix, undefined);
+    const write = writes.then(async (): Promise<boolean> => {
+      const prefs = storage;
+      if (prefs === undefined) throw new Error('Session draft storage is unavailable');
+      const previous = generation(prefs, prefix);
+      removals.set(prefix, previous);
+      let committed = false;
+      try {
+        await rotate(prefs, prefix, previous);
+        committed = await forget();
+      } finally {
+        if (!committed) {
+          // Even a failed flush can leave putSync visible to the next write. Restore the
+          // original generation (including zero) without depending on deletion working.
+          prefs.putSync('/' + prefix, JSON.stringify(previous));
+          await prefs.flush();
+        }
+      }
+      if (committed && !cleanups.get(prefix)?.rotate) {
+        const cleanup: DraftCleanup = { rotate: false };
+        cleanups.set(prefix, cleanup);
+        void collectDrafts(prefix, cleanup).catch((): void => {});
+      }
+      return committed;
+    }).finally((): void => { removals.delete(prefix); });
+    writes = write.then((): void => {}, (): void => {});
+    return write;
+  }
+
   retryCleanup(failed: (prefix: string) => void): void {
     cleanups.forEach((cleanup: DraftCleanup, prefix: string): void => {
       void collectDrafts(prefix, cleanup).catch((): void => failed(prefix));
@@ -224,6 +268,7 @@ export class PreferencesDraftStorage implements DraftStorage {
   }
 
   write(id: string, encoded: string | null): Promise<void> {
+    if (removals.has(hostPrefix(id))) return Promise.reject(new Error('Pairing removal in progress'));
     if (id.startsWith(NEW_SESSION_DRAFT_PREFIX) && legacyKey === undefined) {
       return Promise.reject(new Error('Session draft owner is unavailable'));
     }

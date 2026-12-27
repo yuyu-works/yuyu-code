@@ -40,7 +40,7 @@ function pairedDevice() {
   const old = JSON.stringify({ text: 'old', held: [{ id: 'held', text: 'waiting' }], attachments: [file], refs: [page] });
   const disk = new Map([['h1/s', old], ['h1/unopened', old], ['h1/s.unreadable', 'old backup'],
     ['h10/s', old], ['h10/s.unreadable', 'other backup']]);
-  const device = { blocked: true, disk, start };
+  const device = { blocked: true, disk, start, forgotten: [], pairing: 1 };
   function start() {
     const saved = new Map(disk);
     const prefs = {
@@ -51,20 +51,48 @@ function pairedDevice() {
         saved.delete(key);
       },
       async flush() {
+        await device.beforeFlush?.();
         disk.clear();
         for (const [key, value] of saved) disk.set(key, value);
       },
     };
     const storage = load('state/DraftStore.ets', { ...kit, preferences: { getPreferencesSync: () => prefs } });
     storage.initializeDrafts({}, 'official', { status: 'signedOut' });
+    class LiveHost {
+      constructor(options, callbacks) { this.callbacks = callbacks; }
+      static pairingKey() { return String(device.pairing); }
+      static async savePairedHost() { device.pairing++; }
+      static async clearPairingReview() {}
+      static async forgetHost(id) {
+        if (device.refused) return false;
+        device.forgotten.push(id);
+        return true;
+      }
+      setForeground() {}
+      networkChanged() {}
+      disconnect() {}
+      async discardPairing() {}
+      async pair() {
+        device.pairing++;
+        return { id: 'h1', hostKey: 'h1', name: 'Replacement' };
+      }
+    }
     const { store } = openApp(new Map(), {
       PreferencesDraftStorage: storage.PreferencesDraftStorage,
-      LiveHost: { async forgetHost() {} }, writeStoredStringListPref() {}, writeAppearancePref() {},
-      relayRegions: { officialPinOf: () => null, setHostRoutePreference() {} },
+      LiveHost, writeStoredStringListPref() {}, writeAppearancePref() {},
+      deviceInfo: {}, getAppVersionName: () => '1', parsePairingLink: () => ({ hostKey: 'h1' }),
+      encodeBase64Url: id => id, ownHostIdOf: async () => 'fixture',
+      relayRegions: { officialPinOf: () => null, setHostRoutePreference() {}, failed() {} },
     });
     store.connections.clear();
     store.clients.clear();
     store.refreshDevices = async () => {};
+    store.showHost = () => {};
+    store.pairingTarget = () => ({});
+    store.reviewPairing = async () => true;
+    store.offerDaemonAdd = async () => '';
+    store.connectCommittedPair = async () => {};
+    store.reconnect = async () => {};
     return store;
   }
   return device;
@@ -73,16 +101,59 @@ function pairedDevice() {
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 for (const action of ['forget', 'damaged']) {
+  const remove = (store) => {
+    if (action === 'forget') return store.removeHost('h1');
+    store.removableHostIds = ['h1'];
+    return store.removeUnreadableHosts();
+  };
+
+  test('pairing boundary: ' + action + ' waits for the marker before forgetting the host', async () => {
+    const phone = pairedDevice();
+    const gate = Promise.withResolvers();
+    phone.beforeFlush = () => gate.promise;
+    const store = phone.start();
+    const pending = remove(store);
+    await tick();
+    assert.deepEqual(phone.forgotten, []);
+    assert.equal(store.drafts.load('h1/unopened').text, 'old');
+    assert.equal(await store.drafts.save('h1/unopened'), false);
+    gate.resolve();
+    await pending;
+    assert.deepEqual(phone.forgotten, ['h1']);
+    const restart = phone.start();
+    assert.deepEqual(restart.drafts.load('h1/unopened'), { text: '', held: [] });
+    assert.equal(restart.draftStorage.read('h1/s.unreadable'), '');
+    assert.equal(restart.drafts.load('h10/s').text, 'old');
+  });
+
+  test('pairing boundary: ' + action + ' can retry after the first flush fails', async () => {
+    const phone = pairedDevice();
+    phone.beforeFlush = () => {
+      phone.beforeFlush = undefined;
+      throw new Error('disk full');
+    };
+    const store = phone.start();
+    const result = await remove(store);
+    assert.deepEqual(phone.forgotten, []);
+    if (action === 'forget') assert.equal(store.hostStorageError, true);
+    else {
+      assert.ok(result);
+      assert.deepEqual(store.removableHostIds, ['h1']);
+    }
+    assert.equal(phone.start().drafts.load('h1/s').text, 'old');
+    assert.equal(store.drafts.load('h1/s').text, 'old');
+    await remove(store);
+    assert.deepEqual(phone.forgotten, ['h1']);
+    assert.equal(phone.start().drafts.load('h1/s').text, '');
+  });
+
   test('pairing again after ' + action + ' saves a fresh draft while deletion keeps failing', async () => {
     const phone = pairedDevice();
     const store = phone.start();
     const id = 'h1/s';
     assert.equal(store.drafts.open(id).text, 'old');
-    if (action === 'forget') await store.removeHost('h1');
-    else {
-      store.removableHostIds = ['h1'];
-      assert.equal(await store.removeUnreadableHosts(), null);
-    }
+    const result = await remove(store);
+    if (action === 'damaged') assert.equal(result, null);
     await tick();
     const drafts = store.drafts;
     drafts.open(id);
@@ -109,6 +180,104 @@ for (const action of ['forget', 'damaged']) {
     assert.equal(after.draftStorage.read(id + '.unreadable'), 'new backup');
     assert.equal(after.drafts.load('h10/s').text, 'old');
     assert.equal(after.draftStorage.read('h10/s.unreadable'), 'other backup');
+  });
+}
+
+test('pairing boundary: a new pairing while flushing cancels the old removal', async () => {
+  const phone = pairedDevice();
+  phone.beforeFlush = () => {
+    phone.beforeFlush = undefined;
+    phone.pairing++;
+  };
+  const store = phone.start();
+  await store.removeHost('h1');
+  assert.deepEqual(phone.forgotten, []);
+  assert.equal(phone.start().drafts.load('h1/s').text, 'old');
+});
+
+test('pairing boundary: a refused removal keeps the draft and its backup', async () => {
+  const phone = pairedDevice();
+  phone.refused = true;
+  phone.blocked = false;
+  const store = phone.start();
+  await store.removeHost('h1');
+  store.drafts.flushAll();
+  await tick();
+  assert.equal(store.drafts.load('h1/s').text, 'old');
+  const restart = phone.start();
+  assert.equal(restart.drafts.load('h1/s').text, 'old');
+  assert.equal(restart.draftStorage.read('h1/s.unreadable'), 'old backup');
+});
+
+test('pairing boundary: a failed withdrawal still restores the message in the same session', async () => {
+  const store = pairedDevice().start();
+  store.persistDraft = async () => false;
+  await store.removeHeld('h1/s', 'held');
+  assert.deepEqual(store.loadDraft('h1/s').held.map(item => item.id), ['held']);
+});
+
+test('pairing boundary: a failed withdrawal cannot restore an old held message after replacement', async () => {
+  const store = pairedDevice().start();
+  const pending = Promise.withResolvers();
+  store.persistDraft = () => pending.promise;
+  const removal = store.removeHeld('h1/s', 'held');
+  assert.deepEqual(store.loadDraft('h1/s').held, []);
+  await store.removeHost('h1');
+  const fresh = { text: 'fresh', held: [{ id: 'new', text: 'new' }] };
+  store.drafts.replace('h1/s', fresh);
+  pending.resolve(false);
+  await removal;
+  assert.deepEqual(store.drafts.load('h1/s'), fresh);
+});
+
+test('pairing boundary: only a live removal retires drafts, even if the first flush fails', async () => {
+  const phone = pairedDevice();
+  const store = phone.start();
+  const stale = store.newLink('h1');
+  const live = store.newLink('h1');
+  store.connections.set('h1', live);
+  stale.callbacks.onState('offline', 'removed');
+  live.callbacks.onState('offline');
+  await tick();
+  assert.equal(store.loadDraft('h1/s').text, 'old');
+  phone.beforeFlush = () => {
+    phone.beforeFlush = undefined;
+    throw new Error('disk busy');
+  };
+  live.callbacks.onState('offline', 'removed');
+  await tick();
+  assert.equal(phone.start().drafts.load('h1/s').text, '');
+});
+
+for (const event of ['removed', 'link re-pair', 'account re-pair']) {
+  test('pairing boundary: ' + event + ' retires open and unopened drafts', async () => {
+    const phone = pairedDevice();
+    const store = phone.start();
+    store.savedHosts.set('h1', { id: 'h1', hostKey: 'h1', name: 'Desk' });
+    assert.equal(store.loadDraft('h1/s').text, 'old');
+    if (event === 'removed') {
+      const link = store.newLink('h1');
+      store.connections.set('h1', link);
+      link.callbacks.onState('offline', 'removed');
+      await tick();
+    } else if (event === 'link re-pair') {
+      assert.equal(await store.submitPairingLink('fixture'), true);
+    } else {
+      store.savedHosts.clear();
+      store.unreadableHostIds = ['h1'];
+      const member = { phase: 'saving', confirmed: true, review: 'test', id: 'desk',
+        target: { publicKey: 'h1', relayId: 'desk' } };
+      const round = { members: [member], generation: store.pairingGeneration };
+      store.accountRound = round;
+      store.publishAccountRound = () => {};
+      await store.finishAccountPairing({ id: 'h1', hostKey: 'h1' }, new Uint8Array(), round.generation, round, member);
+      assert.equal(member.phase, 'added');
+    }
+    assert.deepEqual(store.loadDraft('h1/s'), { text: '', held: [] });
+    assert.equal(phone.start().drafts.load('h1/unopened').text, '');
+    store.drafts.replace('h1/s', { text: 'fresh', held: [] });
+    assert.equal(await store.drafts.save('h1/s'), true);
+    assert.equal(phone.start().drafts.load('h1/s').text, 'fresh');
   });
 }
 

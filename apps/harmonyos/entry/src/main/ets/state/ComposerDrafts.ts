@@ -89,6 +89,8 @@ export interface DraftStorage {
   write(id: string, encoded: string | null): Promise<void>;
   /** Retire this pairing before allowing its old records to be collected. */
   removePrefix(prefix: string): Promise<void>;
+  /** Durable stores must isolate the old records before committing a local removal. */
+  forgetPairing?(prefix: string, forget: () => Promise<boolean>): Promise<boolean>;
   /** Retry only the cleanup, without retiring the current pairing. */
   retryCleanup?(failed: (prefix: string) => void): void;
 }
@@ -643,13 +645,24 @@ export class ComposerDrafts {
     }
   }
 
-  async discardPrefix(prefix: string): Promise<void> {
+  clearPrefix(prefix: string): void {
     for (const id of this.drafts.keys()) {
       if (id.startsWith(prefix)) {
         this.clear(id);
         this.deleting.delete(id);
       }
     }
+  }
+
+  async forgetPairing(prefix: string, forget: () => Promise<boolean>): Promise<boolean> {
+    if (this.storage.forgetPairing) return this.storage.forgetPairing(prefix, forget);
+    if (!await forget()) return false;
+    await this.discardPrefix(prefix);
+    return true;
+  }
+
+  async discardPrefix(prefix: string): Promise<void> {
+    this.clearPrefix(prefix);
     try {
       await this.storage.removePrefix(prefix);
     } catch {
