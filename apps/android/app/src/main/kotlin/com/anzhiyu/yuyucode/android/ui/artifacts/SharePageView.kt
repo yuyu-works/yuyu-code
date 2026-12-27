@@ -305,8 +305,9 @@ private fun ShareControls(
 @Composable
 internal fun ShareAccessControl(data: SharePageData, selected: ShareAccess, act: (Action) -> Unit) {
     val plan = data.plan
+    val codeLabel = t("Access code")
     YuyuSegmentedControl(
-        options = listOf(ShareAccess.PRIVATE to t("Private"), ShareAccess.CODE to t("Access code"),
+        options = listOf(ShareAccess.PRIVATE to t("Private"), ShareAccess.CODE to codeLabel,
             ShareAccess.PUBLIC to t("Public")),
         selected = selected,
         gestureKey = data.buttonKey,
@@ -317,7 +318,12 @@ internal fun ShareAccessControl(data: SharePageData, selected: ShareAccess, act:
                 ShareAccess.CODE -> t("Anyone with the link and its access code can open it.")
                 ShareAccess.PUBLIC -> t("Anyone with the link can open it.")
             }
-            YuyuSegmentIcon(level.shareIcon(), hint)
+            val wrappedLabel = when {
+                level != ShareAccess.CODE -> null
+                YuyuStrings.isChinese() -> codeLabel.chunked(2).joinToString("\n")
+                else -> codeLabel.replace(' ', '\n')
+            }
+            YuyuSegmentIcon(level.shareIcon(), hint, wrappedLabel)
         },
         spinner = plan.spinner,
         enabled = plan.levels == Control.On,

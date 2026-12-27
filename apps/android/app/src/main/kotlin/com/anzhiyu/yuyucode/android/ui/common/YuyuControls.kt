@@ -45,9 +45,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -88,12 +90,14 @@ import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -103,6 +107,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -873,7 +878,7 @@ fun YuyuButton(
     }
 }
 
-data class YuyuSegmentIcon(val icon: YuyuIcon, val description: String)
+data class YuyuSegmentIcon(val icon: YuyuIcon, val description: String, val wrappedLabel: String? = null)
 
 private val SegmentedStretchEasing = CubicBezierEasing(0.25f, 0.9f, 0.3f, 1.0f)
 
@@ -996,6 +1001,7 @@ fun <T> YuyuSegmentedControl(
             val segmentWidthPx = if (count > 0) trackWidthPx / count else 0f
             val labelStyle = YuyuType.buttonSmall.copy(fontSize = labelSize, fontWeight = FontWeight.SemiBold)
             val cell = maxWidth / count - itemHorizontalPadding * 2
+            val cellWidthPx = segmentWidthPx.roundToInt() - with(density) { itemHorizontalPadding.roundToPx() * 2 }
             val widest = remember(measurer, options, labelStyle, density) {
                 options.maxOfOrNull { measurer?.measure(it.second, style = labelStyle)?.size?.width ?: 0 } ?: 0
             }
@@ -1135,8 +1141,21 @@ fun <T> YuyuSegmentedControl(
                                     val room = if (loading && !showIcons) (trackHeight - 13.dp) / 2 else labelHeight
                                     minOf(labelHeight, room).toSp()
                                 }
+                                val wrapped = icons[value]?.wrappedLabel?.takeIf {
+                                    !showIcons && measurer != null &&
+                                        measurer.measure(label, style, softWrap = false).size.width > cellWidthPx
+                                }
                                 val text: @Composable () -> Unit = {
-                                    Text(
+                                    if (wrapped != null) BasicText(
+                                        wrapped,
+                                        modifier = Modifier.clearAndSetSemantics { this.text = AnnotatedString(label) },
+                                        // A fixed line height can still overflow after the text fits, especially under the dots.
+                                        style = style.copy(color = ink, textAlign = TextAlign.Center, lineHeight = 1.2.em),
+                                        softWrap = false, maxLines = 2,
+                                        autoSize = TextAutoSize.StepBased(
+                                            minFontSize = labelSize * 0.5f, maxFontSize = labelSize,
+                                        ),
+                                    ) else Text(
                                         label, style = style.copy(fontSize = labelSize * fit, lineHeight = line), color = ink,
                                         textAlign = TextAlign.Center, maxLines = 2,
                                     )
