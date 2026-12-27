@@ -946,6 +946,80 @@ test('reconnecting checks the original prompt on the host before a restored draf
   }
 });
 
+test('a stalled prompt reread expires across remounts and a late reply cannot save or replace the draft', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const retryFirst of [false, true]) {
+    const { page, mount, store, edit, writes } = await detail(t);
+    const client = store.clients.get('h1');
+    const call = client.call;
+    const read = Promise.withResolvers();
+    const cancelled = [];
+    let request, valid;
+    client.call = (req, upload, current) => {
+      if (req.method !== 'routines.list') return call(req, upload, current);
+      request = req;
+      valid = current;
+      return read.promise;
+    };
+    client.cancelRequest = id => cancelled.push(id);
+    const original = page.routine();
+    edit('prompt');
+    page.typePrompt('B');
+    page.aboutToDisappear();
+    const next = mount();
+    next.edit('prompt', next.grantRevision);
+    if (retryFirst) next.typePrompt('B2');
+    const checked = next.closeEditor(true);
+    t.mock.timers.tick(14999);
+    await tick();
+    assert.ok(valid());
+    assert.ok(next.draft.saving);
+    assert.deepEqual(cancelled, []);
+    t.mock.timers.tick(1);
+    await tick();
+    assert.equal(next.promptSave, undefined);
+    await checked;
+    assert.equal(valid(), false);
+    assert.deepEqual(cancelled, [request.id]);
+    assert.equal(next.draft.saving, undefined);
+    assert.equal(next.editor, 'prompt');
+    assert.equal(next.promptError, words.yuyuRoutineText('en').promptNotSaved);
+    const prompt = retryFirst ? 'B2' : 'B';
+    assert.equal(next.draft.prompt, prompt);
+    assert.deepEqual(writes, []);
+    client.call = call;
+    if (retryFirst) await next.closeEditor(true);
+    read.resolve({ fullRoutines: [{ ...original, name: 'Late' }] });
+    await tick();
+    assert.equal(next.routine().name, original.name);
+    assert.equal(next.editingPrompt, prompt);
+    assert.deepEqual(writes, retryFirst ? [{ prompt }] : []);
+    if (!retryFirst) await next.closeEditor(true);
+    assert.deepEqual(writes, [{ prompt }]);
+    assert.equal(next.promptError, '');
+    assert.equal(next.editor, '');
+  }
+});
+
+test('the prompt reread deadline ends before a slow write receipt', async t => {
+  const receipt = Promise.withResolvers();
+  const { page, store, edit, writes } = await detail(t, { save: () => receipt.promise });
+  const cancelled = [];
+  store.clients.get('h1').cancelRequest = id => cancelled.push(id);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  edit('prompt');
+  page.typePrompt('B');
+  const checked = page.closeEditor(true);
+  await tick();
+  t.mock.timers.tick(30000);
+  assert.ok(page.draft.saving);
+  assert.deepEqual(cancelled, []);
+  receipt.resolve();
+  await checked;
+  assert.equal(page.editor, '');
+  assert.deepEqual(writes, [{ prompt: 'B' }]);
+});
+
 test('a prompt receipt after remount advances the base without losing newer input', async t => {
   for (const later of [false, true]) {
     const receipt = Promise.withResolvers();

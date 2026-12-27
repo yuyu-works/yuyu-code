@@ -495,13 +495,28 @@ export struct YuyuRoutineCardPage {
     };
     // Reconnecting can leave a cached list in place. Only the host can confirm the draft's original text.
     let fresh: Routine | undefined = undefined;
+    let timer = -1;
+    let expired = false;
+    let cancel: (() => void) | undefined;
     try {
-      fresh = await this.store.fetchFreshRoutine(base.hostId, base.id, current);
+      const read = this.store.fetchFreshRoutine(base.hostId, base.id, (): boolean => !expired && current(),
+        (stop: () => void): void => { cancel = stop; });
+      const deadline = new Promise<Routine | undefined>(resolve => {
+        timer = setTimeout((): void => {
+          // Invalidate the list before cancellation, even if the transport never settles the call.
+          expired = true;
+          resolve(undefined);
+        }, 15000);
+      });
+      fresh = await Promise.race([read, deadline]);
+      if (expired) cancel?.();
     } catch {
       this.promptError = yuyuRoutineText(this.lang).promptNotSaved;
       return false;
+    } finally {
+      clearTimeout(timer);
     }
-    if (!fresh || !this.hostOnline() || this.store.hostConnectionGeneration(base.hostId) !== generation) {
+    if (expired || !fresh || !this.hostOnline() || this.store.hostConnectionGeneration(base.hostId) !== generation) {
       this.promptError = yuyuRoutineText(this.lang).promptNotSaved;
       return false;
     }

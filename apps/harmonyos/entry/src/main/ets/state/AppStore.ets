@@ -4080,10 +4080,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  async fetchFreshRoutine(hostId: string, routineId: string, current?: () => boolean): Promise<Routine | undefined> {
+  async fetchFreshRoutine(hostId: string, routineId: string, current?: () => boolean,
+    onStart?: (cancel: () => void) => void): Promise<Routine | undefined> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const fresh = await this.readRoutineList(hostId, client, current);
+    const fresh = await this.readRoutineList(hostId, client, current, onStart);
     return fresh?.find((r: Routine): boolean => r.id === routineId);
   }
 
