@@ -597,7 +597,7 @@ internal fun AttentionResult(
             val line = buildAnnotatedString {
                 if (template == null) append(shown.headline) else {
                     append(template.substringBefore("%@"))
-                    withStyle(SpanStyle(fontFamily = mono.fontFamily, background = colors.attTint)) {
+                    withStyle(SpanStyle(fontFamily = mono.fontFamily, background = colors.attDot.copy(alpha = 0.11f))) {
                         append(shown.line)
                     }
                     append(template.substringAfter("%@"))

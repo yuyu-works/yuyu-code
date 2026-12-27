@@ -1014,7 +1014,9 @@ private fun AskLine(waiting: Waiting?, zh: Boolean) {
                     ToolEntry.Kind.FETCH -> append(tr(zh, "Wants to open ", "想打开 "))
                     else -> Unit
                 }
-                withStyle(SpanStyle(fontFamily = mono.fontFamily, color = colors.ink, background = colors.attTint)) {
+                withStyle(
+                    SpanStyle(fontFamily = mono.fontFamily, color = colors.ink, background = colors.attDot.copy(alpha = 0.11f)),
+                ) {
                     append(if (shown.toolKind == ToolEntry.Kind.FETCH) shown.line else shown.headline)
                 }
             }
