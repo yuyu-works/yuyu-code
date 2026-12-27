@@ -132,6 +132,7 @@ data class WorkbenchLiveSummary(
     val deviceAgentUsing: Boolean = false,
     val computerActiveApp: String? = null,
     val boardRunningCount: Int = 0,
+    val boardUnnamed: Boolean = false,
     val subSessionCount: Int = 0,
     val requestCount: Int = 0,
     val artifactCount: Int = 0,
@@ -260,10 +261,10 @@ fun SessionWorkbenchContent(
         ?.let { rememberChangedFilesCount(host = host, projectPath = it) }
 
     // Derive live summary from host & session models when caller omits explicit WorkbenchLiveSummary
-    val bgRunning = if (sessionRef != null && sessionUi != null) {
-        rememberBoardWork(sessionRef, host, hostUi, sessionUi).runningCount
-    } else 0
-    val effectiveSummary = remember(summary, hostUi, sessionUi, sessionRef, changedFiles, bgRunning) {
+    val board = if (sessionRef != null && sessionUi != null) {
+        rememberBoardWork(sessionRef, host, hostUi, sessionUi)
+    } else null
+    val effectiveSummary = remember(summary, hostUi, sessionUi, sessionRef, changedFiles, board) {
         if (summary != null) {
             summary
         } else {
@@ -283,7 +284,8 @@ fun SessionWorkbenchContent(
                 browserTabCount = browserTabs.size,
                 browserAgentUsing = browserTabs.any { it.control?.rawValue == "agent" },
                 computerActiveApp = computer?.app,
-                boardRunningCount = bgRunning,
+                boardRunningCount = board?.runningCount ?: 0,
+                boardUnnamed = board?.live == true && board.unnamed,
                 subSessionCount = subs,
                 turnCount = turns,
                 contextFraction = ctxFrac,
@@ -403,12 +405,12 @@ fun SessionWorkbenchContent(
                         panel = WorkbenchPanel.Board,
                         icon = YuyuIcon.TaskDaily,
                         label = YuyuStrings.t("Board"),
-                        subtitle = if (effectiveSummary.boardRunningCount > 0) {
-                            YuyuStrings.tf("%lld running", effectiveSummary.boardRunningCount)
-                        } else {
-                            YuyuStrings.t("Tasks")
+                        subtitle = when {
+                            effectiveSummary.boardUnnamed -> YuyuStrings.t("running")
+                            effectiveSummary.boardRunningCount > 0 -> YuyuStrings.tf("%lld running", effectiveSummary.boardRunningCount)
+                            else -> YuyuStrings.t("Tasks")
                         },
-                        dimmed = effectiveSummary.boardRunningCount == 0,
+                        dimmed = effectiveSummary.boardRunningCount == 0 && !effectiveSummary.boardUnnamed,
                     ),
                 )
                 add(

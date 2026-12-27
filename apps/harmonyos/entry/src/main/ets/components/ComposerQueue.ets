@@ -951,7 +951,7 @@ export struct ComposerQueue {
   }
 
   private hasWork(): boolean {
-    return (this.board?.lastCount ?? 0) > 0;
+    return this.board?.hasWork === true;
   }
 
   private shared(): boolean {

@@ -361,6 +361,10 @@ export interface SessionBoardWork {
   runningAgents: SessionSummary[];
   tasks: BackgroundTask[];
   runningTasks: BackgroundTask[];
+  taskCount: number;
+  agentCount: number;
+  unnamed: boolean;
+  hasWork: boolean;
   live: boolean;
   lastCount: number;
   runningCount: number;
@@ -400,6 +404,7 @@ export function sessionBoardWork(
   const parents: string[] = [root];
   const agents: SessionSummary[] = [];
   const runningAgents: SessionSummary[] = [];
+  const waiting = new Set<string>();
   for (let i = 0; i < parents.length; i++) {
     const rows: SessionSummary[] = children.get(parents[i]) ?? [];
     for (const child of rows) {
@@ -409,6 +414,7 @@ export function sessionBoardWork(
       parents.push(id);
       const running = boardAgentRunning(child);
       if (running) runningAgents.push(child);
+      else if (boardAgentWaiting(child)) waiting.add(id);
       if (running || i === 0) agents.push(child);
     }
   }
@@ -417,18 +423,34 @@ export function sessionBoardWork(
   if (thread?.sessionId === sessionId && thread.background !== undefined) {
     for (const task of thread.background) byId.set(task.id, task);
   }
+  // The host reports the larger of two counts. Only the tree includes waiting agents.
+  const still = latest.get(root)?.stillRunning;
+  const reported = still?.subagents ?? 0;
+  const workers = thread?.sessionId === sessionId ? thread.workingSwarmSessions ?? [] : [];
+  const working = workers.filter((id: string): boolean => !waiting.has(rawSessionIdOf(id, hostId))).length;
+  const agentCount = Math.max(runningAgents.length, reported - waiting.size, Math.min(reported, working));
   const tasks: BackgroundTask[] = [];
   const runningTasks: BackgroundTask[] = [];
+  let scheduled = 0;
+  let monitors = 0;
   byId.forEach((task: BackgroundTask): void => {
-    if (task.status === 'running') {
-      if (!task.schedule && ((task.daemon && task.kind !== 'monitor') ||
-        (hasSwarm && runningAgents.length === 0 && task.kind === 'shell'))) return;
-      runningTasks.push(task);
-    }
     tasks.push(task);
+    if (task.status !== 'running') return;
+    if (task.schedule?.mode === 'timer' || task.schedule?.mode === 'cron') scheduled++;
+    else if (task.kind === 'monitor') monitors++;
+    else if (!task.schedule && (task.daemon || (hasSwarm && agentCount === 0 && task.kind === 'shell'))) return;
+    runningTasks.push(task);
   });
-  const lastCount = runningAgents.length + runningTasks.length;
-  return { agents, runningAgents, tasks, runningTasks, live, lastCount, runningCount: live ? lastCount : 0 };
+  // Older hosts include workflows in commands. Merge each group once, never synthesize actionable rows.
+  const commands = runningTasks.length - scheduled - monitors;
+  const taskCount = Math.max(commands, (still?.commands ?? 0) + (still?.workflows ?? 0)) +
+    Math.max(monitors, still?.monitors ?? 0) + Math.max(scheduled, still?.scheduled ?? 0);
+  const lastCount = agentCount + taskCount;
+  const unnamed = lastCount === 0 && still?.unnamed === true;
+  return {
+    agents, runningAgents, tasks, runningTasks, taskCount, agentCount, unnamed, hasWork: lastCount > 0 || unnamed,
+    live, lastCount, runningCount: live ? lastCount : 0,
+  };
 }
 
 export function panelBoardRunningCount(

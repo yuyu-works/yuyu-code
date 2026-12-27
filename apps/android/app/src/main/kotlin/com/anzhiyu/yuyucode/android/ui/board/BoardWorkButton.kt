@@ -61,28 +61,53 @@ internal fun rememberBoardWork(
     val view = state.sessionView?.takeIf { current && it.id == ref.sessionId }
     val live = view != null && host.isOnline && !host.sessionsPending && state.isThreadLive
     val sessions = if (current) lists.sessions else emptyList()
-    val swarm = view?.swarm != null
-    return remember(ref, sessions, view?.background, swarm, live) {
-        sessionBoardWork(ref.sessionId, sessions, view?.background.orEmpty(), live, swarm)
+    val swarm = view?.swarm
+    return remember(ref, sessions, view?.background, swarm?.members, live) {
+        sessionBoardWork(
+            ref.sessionId, sessions, view?.background.orEmpty(), live,
+            hasSwarm = swarm != null, swarmMembers = swarm?.members.orEmpty(),
+        )
     }
 }
 
-internal fun lastWork(count: Int): String =
-    if (YuyuStrings.isChinese()) "上次有 $count 项运行中" else "Last running: $count"
+internal fun SessionBoardWork.lastLabel(): String {
+    val zh = YuyuStrings.isChinese()
+    if (unnamed) return if (zh) "上次仍在运行" else "Previously running"
+    return if (zh) "上次有 $lastCount 项运行中" else "Last running: $lastCount"
+}
+
+private fun taskLabel(tasks: Int, zh: Boolean) =
+    if (zh) "$tasks 个后台任务" else if (tasks == 1) "1 background task" else "$tasks background tasks"
+
+private fun agentLabel(agents: Int, zh: Boolean) =
+    if (zh) "$agents 个子智能体" else if (agents == 1) "1 sub-agent" else "$agents sub-agents"
+
+internal fun SessionBoardWork.unlistedLabel(): String? {
+    val zh = YuyuStrings.isChinese()
+    if (unnamed) return if (zh) "仍在后台运行" else "Still running in background"
+    val tasks = taskCount - runningTasks.size
+    val agents = agentCount - runningAgents.size
+    val parts = buildList {
+        if (tasks > 0) add(taskLabel(tasks, zh))
+        if (agents > 0) add(agentLabel(agents, zh))
+    }
+    if (parts.isEmpty()) return null
+    return (if (zh) "暂无明细 · " else "No details yet · ") + parts.joinToString(" · ")
+}
 
 @Composable
 internal fun BoardWorkButton(work: SessionBoardWork, compact: Boolean, open: () -> Unit, modifier: Modifier = Modifier) {
-    if (work.lastCount == 0) return
+    if (!work.hasWork) return
     val colors = Palette.colors
-    val tasks = work.runningTasks.size
-    val agents = work.runningAgents.size
+    val tasks = work.taskCount
+    val agents = work.agentCount
     val zh = YuyuStrings.isChinese()
-    val taskText = if (zh) "$tasks 个后台任务" else if (tasks == 1) "1 background task" else "$tasks background tasks"
-    val agentText = if (zh) "$agents 个子智能体" else if (agents == 1) "1 sub-agent" else "$agents sub-agents"
+    val taskText = taskLabel(tasks, zh)
+    val agentText = agentLabel(agents, zh)
     val offline = if (zh) "连接中断" else "Disconnected"
     val running = YuyuStrings.t("running")
     val label = listOfNotNull(
-        YuyuStrings.t("Board"), if (work.live) running else "$offline, ${lastWork(work.lastCount)}",
+        YuyuStrings.t("Board"), if (work.live) running else "$offline, ${work.lastLabel()}",
         taskText.takeIf { work.live && tasks > 0 }, agentText.takeIf { work.live && agents > 0 },
     ).joinToString(", ")
     BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
@@ -113,11 +138,11 @@ internal fun BoardWorkButton(work: SessionBoardWork, compact: Boolean, open: () 
             ) {
                 if (!work.live) {
                     if (!short) Text(offline, color = colors.ink3, style = style)
-                    Text(lastWork(work.lastCount), color = colors.ink, style = style)
+                    Text(work.lastLabel(), color = colors.ink, style = style)
                 } else {
                     if (!tiny) RunningWave()
-                    if (!short) {
-                        Text(running, style = style, color = colors.fox)
+                    if (!short || work.unnamed) Text(running, style = style, color = colors.fox)
+                    if (!short && !work.unnamed) {
                         Box(Modifier.size(1.dp, 14.dp).background(colors.line))
                     }
                     if (tasks > 0) {

@@ -27,7 +27,7 @@ struct ComposerQueue: View {
   var board: SessionBoardWork?
   var openBoard: (() -> Void)?
 
-  private var hasWork: Bool { openBoard != nil && (board?.lastCount ?? 0) > 0 }
+  private var hasWork: Bool { openBoard != nil && board?.hasWork == true }
   private var extraHeight: CGFloat { hasWork ? max(0, 44 - CGFloat(ComposerQueueStackLayout.topBarHeight)) : 0 }
 
   @State private var selected: String?

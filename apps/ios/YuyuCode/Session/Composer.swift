@@ -281,7 +281,7 @@ struct ComposerArea: View {
         count: displayedQueue.count, open: queueOpen, paused: session.queuePaused)
     let work = openBoard == nil ? nil : model.boardWork
     return VStack(spacing: 0) {
-      if !shared, let openBoard, let work, work.lastCount > 0 {
+      if !shared, let openBoard, let work, work.hasWork {
         BoardWorkButton(work: work, compact: isKeyboardDocked, open: openBoard)
           .padding(.horizontal, 10)
           .padding(.bottom, 5)

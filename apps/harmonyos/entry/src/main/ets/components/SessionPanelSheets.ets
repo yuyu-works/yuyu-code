@@ -425,7 +425,7 @@ export struct SessionPanelSheet {
       } else if (this.panel === 'surfaces') {
         this.SurfacesBody();
       } else if (this.panel === 'board') {
-        this.BoardBody(this.store.boardWork(this.sessionId));
+        this.BoardBody();
       } else if (this.panel === 'requests') {
         this.RequestsBody();
       }
@@ -799,28 +799,8 @@ export struct SessionPanelSheet {
 
   // MARK: Board (Sub-agents + Background tasks)
 
-  private swarmMemberForSubagent(sub: SessionSummary): SwarmSidebarMember | undefined {
-    const members = this.store.swarmSidebarMembersFor(this.sessionId);
-    for (let i = 0; i < members.length; i++) {
-      if (members[i].sessionId === sub.id || members[i].summary?.id === sub.id) {
-        return members[i];
-      }
-    }
-    return undefined;
-  }
-
-  private backgroundStatus(task: BackgroundTask): string {
-    switch (task.status) {
-      case 'running': return this.zh() ? '运行中' : 'Running';
-      case 'completed': return this.zh() ? '已完成' : 'Completed';
-      case 'failed': return this.zh() ? '失败' : 'Failed';
-      case 'stopped': return this.zh() ? '已停止' : 'Stopped';
-      default: return this.zh() ? '状态未知' : 'Unknown status';
-    }
-  }
-
   @Builder
-  private BoardBody(work: SessionBoardWork) {
+  private BoardBody() {
     if (this.taskOutputTitle.length > 0) {
       Scroll() {
         Column() {
@@ -842,157 +822,17 @@ export struct SessionPanelSheet {
       .layoutWeight(1)
       .width('100%');
     } else {
-      Scroll() {
-        Column({ space: 14 }) {
-          if (!work.live) {
-            Text(this.zh() ? '连接中断，重新连接后会自动刷新看板。' : 'Disconnected. The board will update on reconnect.')
-              .fontColor(this.palette.ink3);
-          } else if (work.agents.length === 0 &&
-            work.tasks.length === 0) {
-            Text(this.zh() ? '当前没有子智能体或后台命令' : 'No sub-agents or background commands')
-              .fontSize(scaledFont(14.5, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3)
-              .width('100%')
-              .textAlign(TextAlign.Center)
-              .padding({ top: 48 });
-          }
-
-          if (work.live && work.agents.length > 0) {
-            Text(this.zh() ? '子智能体' : 'Sub-agents')
-              .fontSize(scaledFont(13, this.store.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink3);
-            ForEach(work.agents, (sub: SessionSummary) => {
-              Row({ space: 10 }) {
-                if (this.swarmMemberForSubagent(sub) !== undefined) {
-                  SwarmMemberMark({
-                    name: this.swarmMemberForSubagent(sub)!.name,
-                    colorKey: this.swarmMemberForSubagent(sub)!.colorKey,
-                    markSize: 20,
-                    isDark: this.isDark,
-                  });
-                } else {
-                  YuyuIcon({ icon: 'subagent', iconSize: 17, tint: this.palette.iconInk });
-                }
-                Column({ space: 2 }) {
-                  Text(this.swarmMemberForSubagent(sub)?.name ?? sub.title)
-                    .fontSize(scaledFont(14.5, this.store.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis });
-                  Text(sub.agentName)
-                    .fontSize(scaledFont(12, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink3);
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1);
-                if (this.swarmMemberForSubagent(sub) !== undefined) {
-                  if (boardAgentWaiting(sub)) {
-                    Text(this.zh() ? '等你处理' : 'Needs you')
-                      .fontSize(scaledFont(11, this.store.textSizeIndex))
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.att)
-                      .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
-                      .borderRadius(999)
-                      .backgroundColor(this.palette.attTint);
-                  } else if (boardAgentRunning(sub)) {
-                    TurnDots({
-                      phase: 'chase',
-                      color: this.palette.fox,
-                      dotGridSize: 13,
-                      reduceMotion: this.store.reduceMotion,
-                    });
-                  }
-                } else {
-                  Text(boardAgentWaiting(sub)
-                    ? (this.zh() ? '等你处理' : 'Needs you')
-                    : sub.phase === 'background'
-                      ? (this.zh() ? '后台任务' : 'Background')
-                      : boardAgentRunning(sub)
-                        ? (this.zh() ? '运行中' : 'Running')
-                        : (this.zh() ? '已完成' : 'Done'))
-                    .fontSize(scaledFont(11, this.store.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(boardAgentWaiting(sub) ? this.palette.att
-                      : sub.phase === 'background' ? this.palette.ink2
-                      : boardAgentRunning(sub) ? this.palette.fox
-                      : this.palette.ok)
-                    .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
-                    .borderRadius(999)
-                    .backgroundColor(boardAgentWaiting(sub) || boardAgentRunning(sub)
-                      ? this.palette.attTint
-                      : sub.phase === 'background'
-                        ? this.palette.card
-                        : this.palette.successTint);
-                }
-                YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
-              }
-              .width('100%')
-              .padding(12)
-              .borderRadius(12)
-              .backgroundColor(this.palette.subtle)
-              .onClick((): void => {
-                this.onClose();
-                this.onOpenSession(sub.id);
-              });
-            }, (sub: SessionSummary): string => `${sub.id}:${sub.status}:${sub.pendingRequestCount}:${sub.attention}:${sub.phase}:${this.store.swarmRevision}`);
-          }
-
-          if (work.live && work.tasks.length > 0) {
-            Text(this.zh() ? '后台任务' : 'Background tasks')
-              .fontSize(scaledFont(13, this.store.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink3);
-            ForEach(work.tasks, (task: BackgroundTask) => {
-              Row({ space: 10 }) {
-                YuyuIcon({
-                  icon: 'terminal',
-                  iconSize: 17,
-                  tint: task.status === 'running' ? this.palette.fox :
-                    task.status === 'failed' ? this.palette.dangerStrong : this.palette.ink3,
-                });
-                Column({ space: 2 }) {
-                  Text(task.title || task.command || task.id)
-                    .fontSize(scaledFont(14, this.store.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis });
-                  Text(task.summary || this.backgroundStatus(task))
-                    .fontSize(scaledFont(12, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink3)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis });
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1);
-                if (task.status === 'running') {
-                  Button(sessionStrings(this.strings.language).stopAction)
-                    .height(28)
-                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.dangerStrong)
-                    .backgroundColor(this.palette.dangerTint)
-                    .borderRadius(10)
-                    .padding({ left: 10, right: 10 })
-                    .onClick((): void => { void this.store.stopBackgroundTask(this.sessionId, task.id); });
-                }
-              }
-              .width('100%')
-              .padding(12)
-              .borderRadius(12)
-              .backgroundColor(this.palette.subtle)
-              .onClick((): void => { void this.openTaskOutput(task); });
-            }, (task: BackgroundTask): string => `${this.sessionId}:${task.id}:${task.status}:${task.title}:${task.summary}`);
-          }
-        }
-        .width('100%')
-        .alignItems(HorizontalAlign.Start)
-        .padding(16);
-      }
-      .align(Alignment.Top)
-      .layoutWeight(1)
-      .width('100%');
+      BoardRows({
+        store: this.store,
+        work: this.store.boardWork(this.sessionId),
+        sessionId: this.sessionId,
+        palette: this.palette,
+        strings: this.strings,
+        isDark: this.isDark,
+        onClose: this.onClose,
+        onOpenSession: this.onOpenSession,
+        onOutput: (task: BackgroundTask): void => { void this.openTaskOutput(task); },
+      }).layoutWeight(1).width('100%');
     }
   }
 
@@ -1166,6 +1006,225 @@ export struct SessionPanelSheet {
     }
     .align(Alignment.Top)
     .layoutWeight(1)
+    .width('100%');
+  }
+}
+
+// A builder keeps its arguments from the first draw. A component follows the current board instead.
+@Component
+struct BoardRows {
+  @ObjectLink store: AppStore;
+  @Prop work: SessionBoardWork;
+  @Prop sessionId: string;
+  @Prop palette: ThemePalette;
+  @Prop strings: YuyuStrings;
+  @Prop isDark: boolean;
+  onClose: () => void = (): void => {};
+  onOpenSession: (id: string) => void = (): void => {};
+  onOutput: (task: BackgroundTask) => void = (): void => {};
+
+  private zh(): boolean {
+    return this.strings.language === 'zh-CN';
+  }
+
+  private failed(sub: SessionSummary): boolean {
+    return sub.status === 'failed' || sub.phase === 'error' || sub.attention === 'error' ||
+      sub.lastTurnReason === 'failed' || sub.lastTurnReason === 'limit';
+  }
+
+  private unlisted(): string {
+    if (this.work.unnamed) return this.zh() ? '仍在后台运行' : 'Still running in background';
+    const tasks = this.work.taskCount - this.work.runningTasks.length;
+    const agents = this.work.agentCount - this.work.runningAgents.length;
+    const parts: string[] = [];
+    if (tasks > 0) parts.push(this.zh() ? `${tasks} 个后台任务` : `${tasks} background task${tasks === 1 ? '' : 's'}`);
+    if (agents > 0) parts.push(this.zh() ? `${agents} 个子智能体` : `${agents} sub-agent${agents === 1 ? '' : 's'}`);
+    return parts.length === 0 ? '' : (this.zh() ? '暂无明细 · ' : 'No details yet · ') + parts.join(' · ');
+  }
+
+  private swarmMemberForSubagent(sub: SessionSummary): SwarmSidebarMember | undefined {
+    const members = this.store.swarmSidebarMembersFor(this.sessionId);
+    for (let i = 0; i < members.length; i++) {
+      if (members[i].sessionId === sub.id || members[i].summary?.id === sub.id) {
+        return members[i];
+      }
+    }
+    return undefined;
+  }
+
+  private backgroundStatus(task: BackgroundTask): string {
+    switch (task.status) {
+      case 'running': return this.zh() ? '运行中' : 'Running';
+      case 'completed': return this.zh() ? '已完成' : 'Completed';
+      case 'failed': return this.zh() ? '失败' : 'Failed';
+      case 'stopped': return this.zh() ? '已停止' : 'Stopped';
+      default: return this.zh() ? '状态未知' : 'Unknown status';
+    }
+  }
+
+  build() {
+    Scroll() {
+      Column({ space: 14 }) {
+        if (!this.work.live) {
+          Text(this.zh() ? '连接中断，重新连接后会自动刷新看板。' : 'Disconnected. The board will update on reconnect.')
+            .fontColor(this.palette.ink3);
+        } else if (this.unlisted().length > 0) {
+          Text(this.unlisted()).fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+        } else if (this.work.agents.length === 0 &&
+          this.work.tasks.length === 0) {
+          Text(this.zh() ? '当前没有子智能体或后台命令' : 'No sub-agents or background commands')
+            .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+            .fontColor(this.palette.ink3)
+            .width('100%')
+            .textAlign(TextAlign.Center)
+            .padding({ top: 48 });
+        }
+
+        if (this.work.live && this.work.agents.length > 0) {
+          Text(this.zh() ? '子智能体' : 'Sub-agents')
+            .fontSize(scaledFont(13, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink3);
+          ForEach(this.work.agents, (sub: SessionSummary) => {
+            Row({ space: 10 }) {
+              if (this.swarmMemberForSubagent(sub) !== undefined) {
+                SwarmMemberMark({
+                  name: this.swarmMemberForSubagent(sub)!.name,
+                  colorKey: this.swarmMemberForSubagent(sub)!.colorKey,
+                  markSize: 20,
+                  isDark: this.isDark,
+                });
+              } else {
+                YuyuIcon({ icon: 'subagent', iconSize: 17, tint: this.palette.iconInk });
+              }
+              Column({ space: 2 }) {
+                Text(this.swarmMemberForSubagent(sub)?.name ?? sub.title)
+                  .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
+                Text(sub.agentName)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3);
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1);
+              if (this.failed(sub) && !boardAgentRunning(sub) && !boardAgentWaiting(sub)) {
+                Text(this.zh() ? '失败' : 'Failed')
+                  .fontSize(scaledFont(11, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.dangerStrong)
+                  .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                  .borderRadius(999)
+                  .backgroundColor(this.palette.dangerTint);
+              } else if (this.swarmMemberForSubagent(sub) !== undefined) {
+                if (boardAgentWaiting(sub)) {
+                  Text(this.zh() ? '等你处理' : 'Needs you')
+                    .fontSize(scaledFont(11, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.att)
+                    .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                    .borderRadius(999)
+                    .backgroundColor(this.palette.attTint);
+                } else if (boardAgentRunning(sub)) {
+                  TurnDots({
+                    phase: 'chase',
+                    color: this.palette.fox,
+                    dotGridSize: 13,
+                    reduceMotion: this.store.reduceMotion,
+                  });
+                }
+              } else {
+                Text(boardAgentWaiting(sub)
+                  ? (this.zh() ? '等你处理' : 'Needs you')
+                  : sub.phase === 'background'
+                    ? (this.zh() ? '后台任务' : 'Background')
+                    : boardAgentRunning(sub)
+                      ? (this.zh() ? '运行中' : 'Running')
+                      : (this.zh() ? '已完成' : 'Done'))
+                  .fontSize(scaledFont(11, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(boardAgentWaiting(sub) ? this.palette.att
+                    : sub.phase === 'background' ? this.palette.ink2
+                    : boardAgentRunning(sub) ? this.palette.fox
+                    : this.palette.ok)
+                  .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                  .borderRadius(999)
+                  .backgroundColor(boardAgentWaiting(sub) || boardAgentRunning(sub)
+                    ? this.palette.attTint
+                    : sub.phase === 'background'
+                      ? this.palette.card
+                      : this.palette.successTint);
+              }
+              YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
+            }
+            .width('100%')
+            .padding(12)
+            .borderRadius(12)
+            .backgroundColor(this.palette.subtle)
+            .onClick((): void => {
+              this.onClose();
+              this.onOpenSession(sub.id);
+            });
+          }, (sub: SessionSummary): string =>
+            `${sub.id}:${sub.status}:${sub.pendingRequestCount}:${sub.attention}:${sub.phase}:${sub.needsYouReason}:` +
+            `${sub.lastTurnReason}:${sub.title}:${sub.agentName}:${this.store.swarmRevision}`);
+        }
+
+        if (this.work.live && this.work.tasks.length > 0) {
+          Text(this.zh() ? '后台任务' : 'Background tasks')
+            .fontSize(scaledFont(13, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink3);
+          ForEach(this.work.tasks, (task: BackgroundTask) => {
+            Row({ space: 10 }) {
+              YuyuIcon({
+                icon: 'terminal',
+                iconSize: 17,
+                tint: task.status === 'running' ? this.palette.fox :
+                  task.status === 'failed' ? this.palette.dangerStrong : this.palette.ink3,
+              });
+              Column({ space: 2 }) {
+                Text(task.title || task.command || task.id)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
+                Text(task.summary || this.backgroundStatus(task))
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1);
+              if (task.status === 'running') {
+                Button(sessionStrings(this.strings.language).stopAction)
+                  .height(28)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.dangerStrong)
+                  .backgroundColor(this.palette.dangerTint)
+                  .borderRadius(10)
+                  .padding({ left: 10, right: 10 })
+                  .onClick((): void => { void this.store.stopBackgroundTask(this.sessionId, task.id); });
+              }
+            }
+            .width('100%')
+            .padding(12)
+            .borderRadius(12)
+            .backgroundColor(this.palette.subtle)
+            .onClick((): void => { this.onOutput(task); });
+          }, (task: BackgroundTask): string => `${this.sessionId}:${task.id}:${task.status}:${task.title}:${task.command}:${task.summary}`);
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding(16);
+    }
+    .align(Alignment.Top)
+    .height('100%')
     .width('100%');
   }
 }

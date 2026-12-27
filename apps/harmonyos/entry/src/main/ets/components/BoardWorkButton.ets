@@ -26,9 +26,9 @@ export struct BoardWorkButton {
   }
 
   private short(): boolean {
-    const both = this.work.runningTasks.length > 0 && this.work.runningAgents.length > 0;
+    const both = this.work.taskCount > 0 && this.work.agentCount > 0;
     const width = both ? (this.zh() ? 334 : 400) : 280;
-    const digits = String(this.work.runningTasks.length).length + String(this.work.runningAgents.length).length;
+    const digits = String(this.work.taskCount).length + String(this.work.agentCount).length;
     return this.compact || this.available < this.scaledWidth(width + 8 * (digits - 2));
   }
 
@@ -37,7 +37,7 @@ export struct BoardWorkButton {
   }
 
   private label(task: boolean, full: boolean): string {
-    const count = task ? this.work.runningTasks.length : this.work.runningAgents.length;
+    const count = task ? this.work.taskCount : this.work.agentCount;
     if (count === 0) return '';
     if (this.zh()) {
       const name = task ? '后台任务' : '子智能体';
@@ -48,6 +48,7 @@ export struct BoardWorkButton {
   }
 
   private last(): string {
+    if (this.work.unnamed) return this.zh() ? '上次仍在运行' : 'Previously running';
     return this.zh() ? `上次有 ${this.work.lastCount} 项运行中` : `Last running: ${this.work.lastCount}`;
   }
 
@@ -57,7 +58,7 @@ export struct BoardWorkButton {
       if (!this.short() || this.tiny()) {
         YuyuIcon({ icon: task ? 'terminal' : 'subagent', iconSize: 16, tint: this.palette.ink3 });
       }
-      Text(this.tiny() ? String(task ? this.work.runningTasks.length : this.work.runningAgents.length)
+      Text(this.tiny() ? String(task ? this.work.taskCount : this.work.agentCount)
         : this.label(task, !this.short()))
         .fontSize(scaledFont(this.short() ? 13 : 14, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
@@ -66,7 +67,7 @@ export struct BoardWorkButton {
   }
 
   build() {
-    if (this.work.lastCount > 0) {
+    if (this.work.hasWork) {
       Row() {
         Row({ space: this.tiny() ? 4 : (this.available < 364 ? 6 : 9) }) {
           if (!this.work.live) {
@@ -82,18 +83,20 @@ export struct BoardWorkButton {
                 });
               }
             }
-            if (!this.short()) {
+            if (!this.short() || this.work.unnamed) {
               Text(this.zh() ? '运行中' : 'Running')
                 .fontWeight(FontWeight.Medium).fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.fox);
-              Divider().vertical(true).height(14).color(this.palette.line);
+              if (!this.work.unnamed) {
+                Divider().vertical(true).height(14).color(this.palette.line);
+              }
             }
-            if (this.work.runningTasks.length > 0) {
+            if (this.work.taskCount > 0) {
               this.Count(true);
             }
-            if (this.short() && this.work.runningTasks.length > 0 && this.work.runningAgents.length > 0) {
+            if (this.short() && this.work.taskCount > 0 && this.work.agentCount > 0) {
               Divider().vertical(true).height(12).color(this.palette.line);
             }
-            if (this.work.runningAgents.length > 0) {
+            if (this.work.agentCount > 0) {
               this.Count(false);
             }
           }

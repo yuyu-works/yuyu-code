@@ -14,6 +14,8 @@ final class SessionModel {
       if session != thread?.session { session = thread?.session }
       let swarm = thread?.swarm != nil
       if hasSwarm != swarm { hasSwarm = swarm }
+      let members = thread?.swarm?.members ?? []
+      if swarmMembers != members { swarmMembers = members }
     }
   }
   /// The thread's session, kept apart from its entries: a view that reads this is drawn again when
@@ -21,6 +23,18 @@ final class SessionModel {
   private(set) var session: SessionView?
   /// The thread carries a swarm's state.
   private(set) var hasSwarm = false
+  private var swarmMembers: [SwarmMember] = []
+
+  var boardWork: SessionBoardWork {
+    SessionBoardWork(
+      id: id, summaries: host.summaries, index: host.homeIndex,
+      tasks: session?.id == id ? session?.background ?? [] : [],
+      live: host.state.isConnected && host.loaded && host.cachedAt == nil && host.gaps[.sessions] == nil
+        && cachedAt == nil && !retryingSnapshot && session?.id == id,
+      hasSwarm: hasSwarm, swarmMembers: swarmMembers, watched: host.screens.isWatched(id),
+      needsRead: needsRead, awaitingSnapshot: awaitingSnapshot)
+  }
+
   /// The first decision that holds the session up until the user makes it.
   private(set) var waitingDecision: DecisionEntry?
   /// How many rows the thread has.
@@ -303,7 +317,7 @@ final class SessionModel {
   @ObservationIgnored private var droppedLive = false
   /// A snapshot is on its way, so batches wait for it instead of applying to the thread shown,
   /// which may be behind them.
-  @ObservationIgnored private var awaitingSnapshot = false
+  private var awaitingSnapshot = false
   /// The snapshot being read, which another ask for one waits for.
   @ObservationIgnored private var opening: Task<Bool, Never>?
   /// Monotonic counter invalidating superseded snapshot loads across rapid session switches and reconnects.
@@ -312,7 +326,7 @@ final class SessionModel {
   @ObservationIgnored private var snapshotRetry: Task<Void, Never>?
   /// The thread missed patches while no screen showed it, so it is read again before it is shown,
   /// and patches meanwhile are dropped.
-  @ObservationIgnored private var needsRead = false
+  private var needsRead = false
   /// The claim a tap holds on the session until its screen appears, so the thread is asked for at
   /// the tap instead of after the screen's first layout.
   @ObservationIgnored private var tapClaim: UUID?

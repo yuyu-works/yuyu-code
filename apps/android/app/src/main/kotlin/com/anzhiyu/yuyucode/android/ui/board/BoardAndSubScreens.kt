@@ -171,7 +171,7 @@ fun BoardPanelScreen(
 
     // 展开某后台命令时拉取实时日志；若命令正在运行则每 3 秒自动轮询更新
     val work = rememberBoardWork(sessionRef, host, hostUi, sessionUi)
-    val bgTasks = if (work.live) work.runningTasks + work.finishedTasks else work.finishedTasks
+    val bgTasks = if (work.live) work.boardTasks + work.finishedTasks else work.finishedTasks
     val expandedTask = remember(bgTasks, expandedTaskId) { bgTasks.firstOrNull { it.id == expandedTaskId } }
     LaunchedEffect(sessionRef, expandedTaskId, expandedTask?.status, work.live) {
         if (!work.live) return@LaunchedEffect
@@ -192,10 +192,11 @@ fun BoardPanelScreen(
     val waitingAgents = if (work.live) work.waitingAgents else emptyList()
     val runningAgents = if (work.live) work.runningAgents else emptyList()
     val endedAgents = work.endedAgents
-    val runningTasks = if (work.live) work.runningTasks else emptyList()
+    val runningTasks = if (work.live) work.boardTasks else emptyList()
     val finishedTasks = work.finishedTasks
     val runningTotal = work.runningCount
     val subtitle = buildList {
+        if (work.live && work.unnamed) add(YuyuStrings.t("running"))
         if (runningTotal > 0) add(YuyuStrings.tf("%lld running", runningTotal))
         if (waitingAgents.isNotEmpty()) add(YuyuStrings.tf("%lld needs you", waitingAgents.size))
     }.joinToString(" · ").ifEmpty { null }
@@ -252,8 +253,9 @@ fun BoardPanelScreen(
             )
         }
 
-        val stale = !work.live && work.lastCount > 0
-        val isEmpty = !stale && waitingAgents.isEmpty() && runningAgents.isEmpty() &&
+        val stale = !work.live && work.hasWork
+        val unlisted = if (work.live) work.unlistedLabel() else null
+        val isEmpty = !work.hasWork && waitingAgents.isEmpty() && runningAgents.isEmpty() &&
             endedAgents.isEmpty() && bgTasks.isEmpty() && artifacts.isEmpty()
         if (isEmpty) {
             Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
@@ -279,14 +281,16 @@ fun BoardPanelScreen(
                 if (stale) {
                     item {
                         val notice = if (YuyuStrings.isChinese()) "重新连接后会自动刷新看板" else "Reconnect to update the board"
-                        Text("${lastWork(work.lastCount)} · $notice", color = colors.ink2, style = YuyuType.facts)
+                        Text("${work.lastLabel()} · $notice", color = colors.ink2, style = YuyuType.facts)
                     }
+                } else if (unlisted != null) {
+                    item { Text(unlisted, color = colors.ink2, style = YuyuType.facts) }
                 }
                 // Now 分区
                 if (waitingAgents.isNotEmpty() || runningAgents.isNotEmpty() || runningTasks.isNotEmpty()) {
                     item(key = "now_head") {
                         YuyuSectionHeader(
-                            title = if (runningTotal > 0) YuyuStrings.t("Now (board section)")
+                            title = if (runningTotal > 0 || runningTasks.isNotEmpty()) YuyuStrings.t("Now (board section)")
                             else YuyuStrings.t("Waiting for you (board)"),
                             modifier = Modifier.padding(horizontal = 0.dp),
                         )

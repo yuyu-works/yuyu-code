@@ -765,10 +765,14 @@ private struct BoardTile: View {
     let waiting = work.live ? work.waitingAgents.count : 0
     let running = work.runningCount
     SessionToolTile(.overview, Text("Board"), waiting: waiting > 0, action: action) {
-      if !work.live && work.lastCount > 0 {
+      if work.refreshing && work.hasWork {
+        Text("Updating…")
+      } else if !work.live && work.hasWork {
         Text("Connection lost", tableName: "Yuyu")
       } else if waiting > 0 {
         Text("\(waiting) need you")
+      } else if work.unnamed {
+        Text("running")
       } else if running > 0 {
         Text("\(running) running")
       } else {

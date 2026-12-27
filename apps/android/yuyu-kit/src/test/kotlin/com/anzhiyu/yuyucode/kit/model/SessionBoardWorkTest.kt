@@ -55,6 +55,67 @@ class SessionBoardWorkTest {
         )
         val work = sessionBoardWork("p", emptyList(), tasks + task, true, hasSwarm = true)
         assertEquals(setOf("m", "s"), work.runningTasks.map { it.id }.toSet())
+        assertEquals(setOf("d", "m", "s", "t"), work.boardTasks.map { it.id }.toSet())
         assertEquals(2, sessionBoardWork("p", emptyList(), tasks, true).runningCount)
+    }
+
+    @Test
+    fun mergesHostReportsWithoutCountingApprovals() {
+        val root = agent("p", "other").copy(status = SessionStatus.READY, origin = SessionOrigin.USER)
+        val rows = listOf(agent("a"), agent("ask").copy(permissionCount = 1),
+            agent("wait", "a").copy(status = SessionStatus.AWAITING_PERMISSION))
+        val timer = ModelJson.decodeFromString<BackgroundTask>(
+            """{"id":"timer","kind":"shell","title":"","schedule":{"mode":"timer"}}""",
+        )
+        fun work(still: StillRunning?, live: Boolean = true) =
+            sessionBoardWork("p", rows + root.copy(stillRunning = still), listOf(task, task, timer), live)
+        val report = StillRunning(commands = 1, subagents = 4, monitors = 1, workflows = 1, scheduled = 2)
+        assertEquals(7, work(report).runningCount)
+        assertEquals(7, work(report, false).lastCount)
+        assertEquals(0, work(report, false).runningCount)
+        assertEquals(3, work(StillRunning(subagents = 3)).runningCount)
+        assertEquals(3, work(null).runningCount)
+    }
+
+    @Test
+    fun summaryOnlyWorkAndUnknownCounts() {
+        val root = agent("p", "other").copy(status = SessionStatus.READY, origin = SessionOrigin.USER)
+        fun work(still: StillRunning?, id: String = "p") =
+            sessionBoardWork(id, listOf(root.copy(stillRunning = still)), emptyList(), true)
+        val report = StillRunning(subagents = 3, scheduled = 2)
+        assertEquals(2, work(report).taskCount)
+        assertEquals(3, work(report).agentCount)
+        assertEquals(emptyList<BackgroundTask>(), work(report).boardTasks)
+        assertEquals(emptyList<SessionSummary>(), work(report).runningAgents)
+        assertEquals(false, work(report, "other").hasWork)
+        val unnamed = work(StillRunning(unnamed = true))
+        assertEquals(true, unnamed.hasWork)
+        assertEquals(0, unnamed.taskCount)
+        assertEquals(false, work(null).hasWork)
+    }
+
+    @Test
+    fun swarmWorkDoesNotLoseUnrelatedAgentsToApprovals() {
+        val root = agent("p", "other").copy(
+            status = SessionStatus.READY, origin = SessionOrigin.USER,
+            stillRunning = StillRunning(subagents = 3, monitors = 1, scheduled = 1),
+        )
+        val ask = agent("ask").copy(permissionCount = 1)
+        val wait = agent("wait", "ask").copy(status = SessionStatus.AWAITING_PERMISSION)
+        val monitor = ModelJson.decodeFromString<BackgroundTask>(
+            """{"id":"m","kind":"monitor","title":"","schedule":{"mode":"timeout"}}""",
+        )
+        val work = sessionBoardWork(
+            "p", listOf(root, ask, wait), listOf(monitor), true, hasSwarm = true,
+            swarmMembers = listOf(
+                SwarmMember("lead", role = SwarmMemberRole.COORDINATOR, state = SwarmMemberState.WORKING),
+                SwarmMember("ask", sessionId = "ask", state = SwarmMemberState.WORKING),
+                SwarmMember("build", state = SwarmMemberState.WORKING),
+                SwarmMember("verify", state = SwarmMemberState.WORKING),
+            ),
+        )
+        assertEquals(2, work.agentCount)
+        assertEquals(2, work.taskCount)
+        assertEquals(4, work.runningCount)
     }
 }

@@ -426,14 +426,16 @@ export struct SessionWorkbenchGrid {
 
     // 8. Board (session-scoped)
     if (hasSession) {
-      const runningBg = this.store.boardWork(this.sessionId).runningCount;
+      const board = this.store.boardWork(this.sessionId);
+      const runningBg = board.runningCount;
       out.push({
         id: 'tile:board',
         kind: 'board',
         icon: 'layers',
         title: c.tileBoard,
-        subtitle: runningBg > 0 ? fmtWb(c.subRunning, [['count', `${runningBg}`]]) : c.subIdle,
-        agentRunning: runningBg > 0,
+        subtitle: board.live && board.unnamed ? (this.strings.language === 'zh-CN' ? '运行中' : 'Running')
+          : runningBg > 0 ? fmtWb(c.subRunning, [['count', `${runningBg}`]]) : c.subIdle,
+        agentRunning: board.live && board.hasWork,
         highlight: false,
         dashed: false,
         badgeDot: '',

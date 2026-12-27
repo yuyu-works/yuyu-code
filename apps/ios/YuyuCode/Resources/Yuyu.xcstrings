@@ -56,6 +56,28 @@
         }
       }
     },
+    "Previously running": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次仍在运行"
+          }
+        }
+      }
+    },
+    "No details yet · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无明细 · %@"
+          }
+        }
+      }
+    },
     "Last running: %lld": {
       "extractionState": "manual",
       "localizations": {

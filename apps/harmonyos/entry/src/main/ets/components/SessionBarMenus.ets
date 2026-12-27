@@ -24,7 +24,7 @@ import {
   isSessionRunning,
   isWorktreeLive,
   menuPullRequestsOf,
-  panelBoardRunningCount,
+  sessionBoardWork,
   panelChangesDisplay,
   panelSubSessionsDisplay,
   pullRequestColor,
@@ -326,7 +326,9 @@ export struct SessionBarMenuLayer {
   }
 
   private boardBadge(): string {
-    const count = panelBoardRunningCount(this.hostSessions, this.sessionId, this.thread, this.boardLive);
+    const work = sessionBoardWork(this.hostSessions, this.sessionId, this.thread, this.boardLive);
+    if (work.live && work.unnamed) return this.strings.language === 'zh-CN' ? '运行中' : 'Running';
+    const count = work.runningCount;
     if (count <= 0) return '';
     return sessionStrings(this.strings.language).runningCount.replace('{count}', `${count}`);
   }

@@ -304,7 +304,7 @@ private fun QueueControls(
     onResume: () -> Unit,
 ) {
     val colors = Palette.colors
-    val shared = board != null && board.lastCount > 0
+    val shared = board?.hasWork == true
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
         val narrow = shared && maxWidth.value / LocalDensity.current.fontScale < (if (paused) 410 else 340)
         Row(

@@ -1,14 +1,22 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import kotlinx.serialization.json.JsonPrimitive
+
 data class SessionBoardWork(
     val runningAgents: List<SessionSummary>,
     val waitingAgents: List<SessionSummary>,
     val endedAgents: List<SessionSummary>,
+    /** All open tasks, including passive services that can still be inspected and stopped. */
+    val boardTasks: List<BackgroundTask>,
     val runningTasks: List<BackgroundTask>,
     val finishedTasks: List<BackgroundTask>,
+    val taskCount: Int,
+    val agentCount: Int,
+    val unnamed: Boolean,
     val live: Boolean,
 ) {
-    val lastCount get() = runningAgents.size + runningTasks.size
+    val hasWork get() = lastCount > 0 || unnamed
+    val lastCount get() = agentCount + taskCount
     val runningCount get() = if (live) lastCount else 0
 }
 
@@ -19,8 +27,10 @@ fun sessionBoardWork(
     tasks: List<BackgroundTask>,
     live: Boolean,
     hasSwarm: Boolean = false,
+    swarmMembers: List<SwarmMember> = emptyList(),
 ): SessionBoardWork {
-    val children = sessions.associateBy { it.id }.values
+    val summaries = sessions.associateBy { it.id }
+    val children = summaries.values
         .filter { it.origin == SessionOrigin.SUBAGENT && it.archivedAt == null && it.prepared == null }
         .groupBy { it.parentId }
     val seen = mutableSetOf(id)
@@ -28,6 +38,7 @@ fun sessionBoardWork(
     val active = mutableListOf<SessionSummary>()
     val waiting = mutableListOf<SessionSummary>()
     val ended = mutableListOf<SessionSummary>()
+    val approvals = mutableSetOf<String>()
     while (parents.isNotEmpty()) {
         val parent = parents.removeFirst()
         for (child in children[parent].orEmpty()) {
@@ -36,21 +47,50 @@ fun sessionBoardWork(
             // Only the direct parent's board offers approval actions and history.
             when {
                 child.status == SessionStatus.AWAITING_PERMISSION ||
-                    child.attention == SessionAttention.PERMISSION || child.permissionCount > 0 ->
+                    child.attention == SessionAttention.PERMISSION || child.permissionCount > 0 -> {
+                    approvals.add(child.id)
                     if (parent == id) waiting.add(child)
+                }
                 child.status == SessionStatus.RUNNING || child.status == SessionStatus.STARTING -> active.add(child)
                 parent == id -> ended.add(child)
             }
         }
     }
     val latest = tasks.associateBy { it.id }.values
-    val running = latest.filter {
-        it.status == BackgroundTask.Status.RUNNING && (it.schedule != null ||
-            ((it.daemon != true || it.kind == "monitor") && !(hasSwarm && active.isEmpty() && it.kind == "shell")))
+    // The host reports the larger of two counts. Only the tree includes waiting agents.
+    val still = summaries[id]?.stillRunning ?: StillRunning()
+    val workers = swarmMembers.count {
+        it.role != SwarmMemberRole.COORDINATOR && it.state == SwarmMemberState.WORKING && it.sessionId !in approvals
     }
+    val agents = maxOf(active.size, still.subagents - approvals.size, minOf(still.subagents, workers))
+    val boardTasks = latest.filter { it.status == BackgroundTask.Status.RUNNING }.sortedByDescending { it.startedAt }
+    var scheduled = 0
+    var monitors = 0
+    val running = boardTasks.filter { task ->
+        val mode = (task.schedule?.get("mode") as? JsonPrimitive)?.content
+        when {
+            mode == "timer" || mode == "cron" -> scheduled++
+            task.kind == "monitor" -> monitors++
+            task.schedule == null && (task.daemon == true || (hasSwarm && agents == 0 && task.kind == "shell")) ->
+                return@filter false
+        }
+        true
+    }
+    // Older hosts count workflows as commands. Never make up rows or actions for summary-only work.
+    val commands = running.size - scheduled - monitors
+    val taskCount = maxOf(commands, still.commands + still.workflows) +
+        maxOf(monitors, still.monitors) + maxOf(scheduled, still.scheduled)
     return SessionBoardWork(
-        active, waiting, ended.sortedByDescending { it.updatedAt }, running.sortedByDescending { it.startedAt },
-        latest.filter { it.status != BackgroundTask.Status.RUNNING }.sortedByDescending { it.endedAt ?: it.startedAt },
-        live,
+        runningAgents = active,
+        waitingAgents = waiting,
+        endedAgents = ended.sortedByDescending { it.updatedAt },
+        boardTasks = boardTasks,
+        runningTasks = running,
+        finishedTasks = latest.filter { it.status != BackgroundTask.Status.RUNNING }
+            .sortedByDescending { it.endedAt ?: it.startedAt },
+        taskCount = taskCount,
+        agentCount = agents,
+        unnamed = taskCount == 0 && agents == 0 && still.unnamed,
+        live = live,
     )
 }

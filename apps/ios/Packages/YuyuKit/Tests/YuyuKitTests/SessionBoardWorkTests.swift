@@ -70,7 +70,97 @@ import Testing
     let work = SessionBoardWork(
       id: "p", summaries: [:], index: HomeTreeIndex(), tasks: tasks + [task], live: true, hasSwarm: true)
     #expect(Set(work.runningTasks.map(\.id)) == ["m", "s"])
+    #expect(Set(work.boardTasks.map(\.id)) == ["d", "m", "s", "t"])
     #expect(
       SessionBoardWork(id: "p", summaries: [:], index: HomeTreeIndex(), tasks: tasks, live: true).runningCount == 2)
+  }
+
+  @Test func mergesHostReportsWithoutCountingApprovals() throws {
+    var root = try child("p", parent: "other", status: "ready")
+    root.origin = .user
+    let a = try child("a")
+    let ask = try child("ask", status: "awaiting_permission")
+    let wait = try child("wait", parent: "a", status: "awaiting_permission")
+    let index = HomeTreeBuilder.build(
+      summaries: ["p": root, "a": a, "ask": ask, "wait": wait], tasks: [:], projects: []
+    ).index
+    var timer = task
+    timer.id = "timer"
+    timer.schedule = .object(["mode": .string("timer")])
+    func work(_ still: StillRunning?, live: Bool = true) -> SessionBoardWork {
+      root.stillRunning = still
+      return SessionBoardWork(
+        id: "p", summaries: ["p": root, "a": a, "ask": ask, "wait": wait], index: index,
+        tasks: [task, task, timer], live: live)
+    }
+    let report = StillRunning(commands: 1, subagents: 4, monitors: 1, workflows: 1, scheduled: 2)
+    #expect(work(report).runningCount == 7)
+    #expect(work(report, live: false).lastCount == 7)
+    #expect(work(report, live: false).runningCount == 0)
+    #expect(work(StillRunning(subagents: 3)).runningCount == 3)
+    #expect(work(nil).runningCount == 3)
+  }
+
+  @Test func summaryOnlyWorkAndUnknownCounts() throws {
+    var root = try child("p", parent: "other", status: "ready")
+    root.origin = .user
+    func work(_ still: StillRunning?, id: String = "p") -> SessionBoardWork {
+      root.stillRunning = still
+      return SessionBoardWork(id: id, summaries: ["p": root], index: HomeTreeIndex(), tasks: [], live: true)
+    }
+    let report = StillRunning(subagents: 3, scheduled: 2)
+    #expect(work(report).taskCount == 2)
+    #expect(work(report).agentCount == 3)
+    #expect(work(report).boardTasks.isEmpty)
+    #expect(work(report).runningAgents.isEmpty)
+    #expect(!work(report, id: "other").hasWork)
+    let unnamed = work(StillRunning(unnamed: true))
+    #expect(unnamed.hasWork && unnamed.taskCount == 0)
+    #expect(!work(StillRunning()).hasWork)
+  }
+
+  @Test func rewatchWaitsForTheReplacementSnapshot() {
+    var claims = ScreenClaims(keptCount: 0)
+    let screen = UUID()
+    func work(needsRead: Bool = false, awaiting: Bool = false) -> SessionBoardWork {
+      SessionBoardWork(
+        id: "p", summaries: [:], index: HomeTreeIndex(), tasks: [task], live: true,
+        watched: claims.isWatched("p"), needsRead: needsRead, awaitingSnapshot: awaiting)
+    }
+    _ = claims.appear(screen, sessionId: "p")
+    _ = claims.didWatch("p")
+    #expect(work().runningCount == 1)
+    _ = claims.disappear(screen, at: .now)
+    _ = claims.appear(screen, sessionId: "p")
+    #expect(work().runningCount == 0)
+    #expect(work().lastCount == 1)
+    _ = claims.didWatch("p")
+    #expect(work(needsRead: true).refreshing)
+    #expect(work(awaiting: true).runningCount == 0)
+    #expect(work().runningCount == 1)
+  }
+
+  @Test func swarmWorkDoesNotLoseUnrelatedAgentsToApprovals() throws {
+    var root = try child("p", parent: "other", status: "ready")
+    root.origin = .user
+    root.stillRunning = StillRunning(subagents: 3, monitors: 1, scheduled: 1)
+    let rows = try [
+      "p": root, "ask": child("ask", status: "awaiting_permission"),
+      "wait": child("wait", parent: "ask", status: "awaiting_permission"),
+    ]
+    var monitor = task
+    monitor.kind = "monitor"
+    monitor.schedule = .object(["mode": .string("timeout")])
+    let work = SessionBoardWork(
+      id: "p", summaries: rows, index: HomeTreeBuilder.build(summaries: rows, tasks: [:], projects: []).index,
+      tasks: [monitor], live: true, hasSwarm: true,
+      swarmMembers: [
+        SwarmMember(name: "lead", role: .coordinator, state: .working),
+        SwarmMember(name: "ask", sessionId: "ask", state: .working),
+        SwarmMember(name: "build", state: .working), SwarmMember(name: "verify", state: .working),
+      ])
+    #expect(work.agentCount == 2)
+    #expect(work.taskCount == 2)
+    #expect(work.runningCount == 4)
   }
 }

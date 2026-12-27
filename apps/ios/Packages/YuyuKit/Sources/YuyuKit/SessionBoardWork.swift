@@ -3,28 +3,39 @@ public struct SessionBoardWork {
   public let runningAgents: [SessionSummary]
   public let waitingAgents: [SessionSummary]
   public let endedAgents: [SessionSummary]
+  /// Every open task, including passive services that can still be inspected and stopped.
+  public let boardTasks: [BackgroundTask]
   public let runningTasks: [BackgroundTask]
   public let finishedTasks: [BackgroundTask]
   public let live: Bool
-  public var lastCount: Int { runningAgents.count + runningTasks.count }
+  public let refreshing: Bool
+  public let taskCount: Int
+  public let agentCount: Int
+  public let unnamed: Bool
+  public var hasWork: Bool { lastCount > 0 || unnamed }
+  public var lastCount: Int { agentCount + taskCount }
   public var runningCount: Int { live ? lastCount : 0 }
 
   public init(
     id: String, summaries: [String: SessionSummary], index: HomeTreeIndex,
-    tasks: [BackgroundTask], live: Bool, hasSwarm: Bool = false
+    tasks: [BackgroundTask], live: Bool, hasSwarm: Bool = false, swarmMembers: [SwarmMember] = [],
+    watched: Bool = true, needsRead: Bool = false, awaitingSnapshot: Bool = false
   ) {
-    self.live = live
+    refreshing = live && (!watched || needsRead || awaitingSnapshot)
+    self.live = !refreshing && live
     var seen: Set<String> = [id]
     var parents = [id]
     var active: [SessionSummary] = []
     var waiting: [SessionSummary] = []
     var ended: [SessionSummary] = []
+    var approvals: Set<String> = []
     while let parent = parents.popLast() {
       for childId in index.agents[parent] ?? [] {
         guard seen.insert(childId).inserted, let child = summaries[childId], child.prepared == nil else { continue }
         parents.append(child.id)
         // Keep approvals and history on their own parent's board.
         if child.status == .awaitingPermission || child.attention == .permission || child.permissionCount > 0 {
+          approvals.insert(child.id)
           if parent == id { waiting.append(child) }
         } else if child.status == .running || child.status == .starting {
           active.append(child)
@@ -37,12 +48,35 @@ public struct SessionBoardWork {
     waitingAgents = waiting
     endedAgents = ended.sorted { $0.updatedAt > $1.updatedAt }
     let latest = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, next in next }).values
-    runningTasks = latest.filter { task in
-      guard task.status == .running else { return false }
-      if task.schedule != nil { return true }
-      if task.daemon == true && task.kind != "monitor" { return false }
-      return !(hasSwarm && active.isEmpty && task.kind == "shell")
-    }.sorted { $0.startedAt > $1.startedAt }
+    let still = summaries[id]?.stillRunning
+    // The host reports the larger of two counts. Only the tree includes waiting agents.
+    let workers = swarmMembers.count { member in
+      member.role != .coordinator && member.state == .working && !approvals.contains(member.sessionId ?? "")
+    }
+    func count(_ value: Int?) -> Int { min(1_000_000, max(0, value ?? 0)) }
+    let reported = count(still?.subagents)
+    let agents = max(active.count, reported - approvals.count, min(reported, workers))
+    agentCount = agents
+    boardTasks = latest.filter { $0.status == .running }.sorted { $0.startedAt > $1.startedAt }
+    var scheduled = 0
+    var monitors = 0
+    runningTasks = boardTasks.filter { task in
+      let mode = task.schedule?["mode"]?.stringValue
+      if mode == "timer" || mode == "cron" {
+        scheduled += 1
+      } else if task.kind == "monitor" {
+        monitors += 1
+      } else if task.schedule == nil && (task.daemon == true || (hasSwarm && agents == 0 && task.kind == "shell")) {
+        return false
+      }
+      return true
+    }
+    // Older hosts count workflows as commands. Never make up rows or actions for summary-only work.
+    let commands = runningTasks.count - scheduled - monitors
+    taskCount =
+      max(commands, count(still?.commands) + count(still?.workflows))
+      + max(monitors, count(still?.monitors)) + max(scheduled, count(still?.scheduled))
+    unnamed = taskCount == 0 && agents == 0 && still?.unnamed == true
     finishedTasks = latest.filter { $0.status != .running }.sorted { ($0.endedAt ?? 0) > ($1.endedAt ?? 0) }
   }
 }

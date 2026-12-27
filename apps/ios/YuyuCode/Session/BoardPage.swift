@@ -15,7 +15,8 @@ struct BoardPage: View {
   /// "2 running · 1 needs you", under the title.
   static func summary(session: SessionModel) -> String? {
     let work = session.boardWork
-    if !work.live, work.lastCount > 0 { return String(localized: "Last running: \(work.lastCount)", table: "Yuyu") }
+    if !work.live, work.hasWork { return work.lastLabel }
+    if work.unnamed { return String(localized: "running") }
     let waiting = work.live ? work.waitingAgents.count : 0
     let running = work.runningCount
     let parts = [
@@ -69,14 +70,24 @@ struct BoardList: View {
     let waiting = work.live ? work.waitingAgents : []
     let running = work.live ? work.runningAgents : []
     let ended = work.endedAgents
-    let live = work.live ? work.runningTasks : []
+    let live = work.live ? work.boardTasks : []
     let done = work.finishedTasks
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
-        if !work.live && work.lastCount > 0 {
-          Text("Reconnect to update the board.", tableName: "Yuyu")
-            .foregroundStyle(Palette.ink2).padding()
-        } else if work.lastCount == 0 && waiting.isEmpty && ended.isEmpty && done.isEmpty && artifacts.isEmpty {
+        if !work.live && work.hasWork {
+          Group {
+            if work.refreshing {
+              Text("Updating…")
+            } else {
+              Text("Reconnect to update the board.", tableName: "Yuyu")
+            }
+          }
+          .foregroundStyle(Palette.ink2).padding()
+        } else if work.live, let label = work.unlistedLabel {
+          Text(verbatim: label).foregroundStyle(Palette.ink2).padding()
+        } else if live.isEmpty && running.isEmpty && waiting.isEmpty && ended.isEmpty && done.isEmpty
+          && artifacts.isEmpty
+        {
           PanelEmpty(
             icon: .taskDaily, title: Text("Nothing on the board"),
             detail: Text("Sub-agents, commands the agent leaves running and the artifacts it writes show here.")
