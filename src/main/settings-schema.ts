@@ -183,7 +183,8 @@ import {
   type McpValue,
 } from '@shared/marketplace'
 import { MAX_MCP_PROJECTS, MAX_TOOLS_OFF, type McpProjects } from '@shared/mcp-insight'
-import { mcpProjectRevision } from '@shared/mcp-server-edit'
+import { mcpProjectRevision, type McpSwitchEdit } from '@shared/mcp-server-edit'
+import { withParts } from '@shared/mcp-switch'
 import { PLUGIN_NAME, pluginItem } from '@shared/plugins'
 import { addressKey, isPort, MAX_OWN_ADDRESSES, parseDirectAddress } from '@shared/remote/address'
 import { checkListen, readListen } from '@shared/remote/listen'
@@ -2094,23 +2095,48 @@ function checkMarketplace(
   if (extra) return extra
   const checked: NonNullable<SettingsPatch['marketplace']> = {}
   if (value.mcpProjects !== undefined) {
-    const change = value.mcpProjects
     const field = `${path}.mcpProjects`
-    if (value.mcp !== undefined || value.mcpEdit !== undefined) {
-      return `"${field}" cannot accompany another server edit`
+    if (Object.keys(value).length !== 1) return `"${field}" must be saved separately`
+    const raw = value.mcpProjects
+    const changes = Array.isArray(raw) ? raw : [raw]
+    if (changes.length > MAX_MARKET_SERVERS) return `Too many edits in "${field}"`
+    const keys = ['id', 'expected', 'projects']
+    if (Array.isArray(raw)) keys.push('on', 'agents', 'toolsOff')
+    const edits: McpSwitchEdit[] = []
+    for (const change of changes) {
+      if (!isRecord(change)) return `"${field}" must contain server edits`
+      const extra = extraKey(change, keys, field, true)
+      if (extra) return extra
+      const { id, expected, projects, on, agents, toolsOff } = change
+      if (!isText(id, MAX_MARKET_ID)) return `"${field}.id" must be a server id`
+      if (edits.some((item) => item.id === id)) return `Duplicate server in "${field}"`
+      if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) {
+        return `"${field}.expected" must be a server revision`
+      }
+      const edit: McpSwitchEdit = { id, expected }
+      if (projects !== undefined) {
+        const scope = projects === null ? null : parseMcpProjects(projects, field, true)
+        if (typeof scope === 'string') return scope
+        edit.projects = scope
+      }
+      if (on !== undefined) {
+        if (typeof on !== 'boolean') return `"${field}.on" must be a boolean`
+        edit.on = on
+      }
+      if (agents !== undefined) {
+        const served = parseServedAgents(agents, `${field}.agents`, true)
+        if (typeof served === 'string') return served
+        edit.agents = served.agents
+      }
+      if (toolsOff !== undefined) {
+        const tools = parseToolsOff(toolsOff, `${field}.toolsOff`)
+        if (typeof tools === 'string') return tools
+        edit.toolsOff = tools
+      }
+      edits.push(edit)
     }
-    if (!isRecord(change)) return `"${field}" must be an object`
-    const extra = extraKey(change, ['id', 'expected', 'projects'], field, true)
-    if (extra) return extra
-    const { id, expected } = change
-    if (!isText(id, MAX_MARKET_ID)) return `"${field}.id" must be a server id`
-    if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) {
-      return `"${field}.expected" must be a server revision`
-    }
-    const projects =
-      change.projects === null ? null : parseMcpProjects(change.projects, `${field}.projects`, true)
-    if (typeof projects === 'string') return projects
-    checked.mcpProjects = { id, expected, projects }
+    if (!edits.some((edit) => edit.projects !== undefined)) return `"${field}" needs a scope`
+    checked.mcpProjects = edits
   }
   if (value.mcp !== undefined) {
     const mcp = checkMarketList(
@@ -2733,7 +2759,9 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
     } else if (section === 'marketplace') {
       const marketplace = checkMarketplace(value, 'marketplace')
       if (typeof marketplace === 'string') problems.push(marketplace)
-      else checked.marketplace = marketplace
+      else if (marketplace.mcpProjects && Object.keys(raw).length !== 1) {
+        problems.push('A project scope must be saved separately')
+      } else checked.marketplace = marketplace
     } else if (section === 'disabledAgents') {
       const problem = checkAgentIds(value, 'disabledAgents')
       if (problem) problems.push(problem)
@@ -3063,16 +3091,20 @@ export function mergeSettings(
     cloned.add('cli')
   }
   if (patch.marketplace?.mcpProjects) {
-    const { id, expected, projects } = patch.marketplace.mcpProjects
-    const server = edit('marketplace').mcp.find((item) => item.id === id)
-    if (!server || mcpProjectRevision(server) !== expected) {
-      throw new SettingsError(t('settings.mcpProjectsChanged'))
+    const changes = patch.marketplace.mcpProjects
+    const servers = edit('marketplace').mcp
+    for (const change of Array.isArray(changes) ? changes : [changes]) {
+      const index = servers.findIndex((item) => item.id === change.id)
+      const server = servers[index]
+      if (!server || mcpProjectRevision(server) !== change.expected) {
+        throw new SettingsError(t('settings.mcpProjectsChanged'))
+      }
+      const managed = change.projects !== undefined || 'toolsOff' in change
+      if (server.source === 'plugin' && !own && managed) {
+        throw new SettingsError(t('settings.mcpProjectsManaged'))
+      }
+      servers[index] = withParts(server, structuredClone(change))
     }
-    if (server.source === 'plugin' && !own) {
-      throw new SettingsError(t('settings.mcpProjectsManaged'))
-    }
-    if (projects === null) delete server.projects
-    else server.projects = structuredClone(projects)
   }
   if (patch.marketplace?.mcp) {
     const marketplace = edit('marketplace')

@@ -54,6 +54,8 @@ import {
 import { setLocale } from './i18n'
 import { heldKeys, mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { SettingsStore } from './settings'
+import { applySettingsChange } from './settings-call'
+import { inWriteTurn } from './atomic-write'
 import { pathIssue, prepareInstallLocation } from './agent-install-location'
 import { installRoots, ownsInstallRoot, readableRoots } from '../agent-host/agent-install-roots'
 import {
@@ -1629,12 +1631,74 @@ describe('MCP project scope edits', () => {
     expect(() => mergeSettings(installed, change)).toThrow(/plugin/)
   })
 
+  it.each(['same server', 'unrelated setting'])(
+    'rechecks a concurrent edit to the %s during the disk write',
+    async (target) => {
+      const store = await SettingsStore.load(dir)
+      store.update({ marketplace: { mcp: [server] } }, { synced: true })
+      await store.flush()
+      const seen: unknown[] = []
+      store.onChange((file) => seen.push(file.marketplace.mcp[0]!.projects))
+      const { pending } = await inWriteTurn(join(dir, 'settings.json'), async () => {
+        const pending = applySettingsChange(store, save(mcpProjectsEdit(server, only)))
+        await Promise.resolve()
+        expect(store.hasPendingWrite).toBe(true)
+        expect(store.get().marketplace.mcp).toEqual([server])
+        expect(seen).toEqual([])
+        if (target === 'same server') {
+          store.update({ marketplace: { mcpEdit: { put: [{ ...server, title: 'New' }] } } })
+        } else {
+          store.update({ appearance: { alwaysOnTop: true } })
+        }
+        return { pending }
+      })
+      if (target === 'same server') {
+        await expect(pending).rejects.toThrow(/changed/)
+        expect(store.get().marketplace.mcp[0]!.title).toBe('New')
+        expect(seen).toEqual([undefined])
+      } else {
+        await pending
+        expect(store.get().appearance.alwaysOnTop).toBe(true)
+        expect(seen).toEqual([undefined, only])
+      }
+      const disk = parseSettingsFile(
+        JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8')),
+      ).settings
+      expect(disk.marketplace.mcp).toEqual(store.get().marketplace.mcp)
+      expect(disk.appearance.alwaysOnTop).toBe(store.get().appearance.alwaysOnTop)
+    },
+  )
+
+  it('commits only the first of two simultaneous changes to the same scope', async () => {
+    const store = await SettingsStore.load(dir)
+    store.update({ marketplace: { mcp: [server] } }, { synced: true })
+    const results = await Promise.allSettled([
+      applySettingsChange(store, save(mcpProjectsEdit(server, only))),
+      applySettingsChange(
+        store,
+        save(mcpProjectsEdit(server, { mode: 'except', paths: [folder] })),
+      ),
+    ])
+    expect(results.map((result) => result.status)).toEqual(['fulfilled', 'rejected'])
+    const disk = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
+    expect(disk.marketplace.mcp).toEqual([{ ...server, projects: only }])
+    expect(store.get().marketplace.mcp).toEqual(disk.marketplace.mcp)
+  })
+
   it('rejects malformed or mixed writes', () => {
     const edit = mcpProjectsEdit(server, only)
     expect(() => save({ ...edit, expected: undefined })).toThrow()
     expect(() => save({ ...edit, projects: undefined })).toThrow()
     expect(() => save({ ...edit, projects: { mode: 'only', paths: ['relative'] } })).toThrow()
     expect(() => save({ ...edit, spec: server.spec })).toThrow()
+    expect(() => save([edit, edit])).toThrow()
+    expect(() => save([{ ...edit, spec: server.spec }])).toThrow()
+    expect(() => save([{ ...edit, agents: 'bad' }])).toThrow()
+    expect(() => save([{ ...edit, toolsOff: [false] }])).toThrow()
+    expect(() => save([{ ...edit, projects: undefined, on: true }])).toThrow()
+    expect(() =>
+      validateSettingsPatch({ ...save(edit), appearance: { alwaysOnTop: true } }),
+    ).toThrow()
     for (const extra of [{ mcp: [] }, { mcpEdit: { remove: [server.id] } }]) {
       const marketplace = { ...extra, mcpProjects: edit }
       expect(() => validateSettingsPatch({ marketplace })).toThrow()

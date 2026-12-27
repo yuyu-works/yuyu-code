@@ -57,7 +57,7 @@ export function isSwitchOn(server: MarketServer, target: McpSwitchTarget): boole
 }
 
 /** The server with its parts set to `parts`, an empty project choice or tool list dropped. */
-function withParts(server: MarketServer, parts: Partial<McpSwitches>): MarketServer {
+export function withParts(server: MarketServer, parts: Partial<McpSwitches>): MarketServer {
   const next: MarketServer = { ...server }
   if (parts.on !== undefined) next.on = parts.on
   if (parts.agents !== undefined) next.agents = parts.agents

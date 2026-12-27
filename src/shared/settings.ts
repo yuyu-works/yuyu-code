@@ -17,7 +17,7 @@ import type { IdleSessionsSettings } from './idle-release'
 import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { LanguageSetting, Locale } from './locale'
 import type { MarketServer, MarketSkill } from './marketplace'
-import type { McpProjectsEdit } from './mcp-server-edit'
+import type { McpProjectsEdit, McpSwitchEdit } from './mcp-server-edit'
 import type { ProjectSortMode } from './project-sort'
 import {
   DEFAULT_NOTIFICATION_SOUND_TIMING,
@@ -1628,7 +1628,7 @@ export interface SettingsPatch {
     mcp?: MarketServer[]
     skills?: MarketSkill[]
     mcpEdit?: ListEdit<MarketServer>
-    mcpProjects?: McpProjectsEdit
+    mcpProjects?: McpProjectsEdit | McpSwitchEdit[]
     skillsEdit?: ListEdit<MarketSkill>
     disabledBuiltinSkills?: string[]
   }

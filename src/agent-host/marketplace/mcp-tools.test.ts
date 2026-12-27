@@ -1,4 +1,7 @@
+import { resolve } from 'node:path'
 import { pluginCallerId } from '@shared/plugin-caller'
+import { DEFAULT_SETTINGS } from '@shared/settings'
+import { mergeSettings, validateSettingsPatch } from '../../main/settings-schema'
 import { gateFor, type AccessTier, type GateAction } from '../permission-gates'
 import { mockHomeGrant } from '../testing/home-grant'
 import { describe, expect, it, vi } from 'vitest'
@@ -99,6 +102,7 @@ function harness(
   options?: {
     canCheck?: boolean
     directSwitch?: boolean
+    beforeWrite?: () => void
     tier?: AccessTier
     detectSignIn?: (url: string) => Promise<McpOAuth | null>
   },
@@ -149,14 +153,24 @@ function harness(
     keysSet: () => [],
     waitsFor: () => [],
     agents: () => AGENTS,
-    project: async (path) => (path === '/p' || path === '/q' ? path : null),
+    project: async (path) => (path === '/p' || path === '/q' ? resolve(path) : null),
     sessionFolder: () => '/p',
     detectSignIn: async (url) => {
       detectedUrls.push(url)
       return options?.detectSignIn ? await options.detectSignIn(url) : null
     },
     catalogServer: async (id) => (id === CATALOG.id ? CATALOG : null),
+    saveProjects: async (mcpProjects) => {
+      options?.beforeWrite?.()
+      const current = {
+        ...DEFAULT_SETTINGS,
+        marketplace: { ...DEFAULT_SETTINGS.marketplace, mcp: servers },
+      }
+      const patch = validateSettingsPatch({ marketplace: { mcpProjects } })
+      servers = mergeSettings(current, patch).marketplace.mcp
+    },
     put: async (next) => {
+      options?.beforeWrite?.()
       puts.push(next)
       const byId = new Map(servers.map((server) => [server.id, server]))
       for (const server of next) byId.set(server.id, server)
@@ -410,6 +424,47 @@ describe('keys an agent passes', () => {
 })
 
 describe('undoing switches', () => {
+  it.each(['switch', 'undo'] as const)(
+    'rejects the whole project %s if another window saves between read and write',
+    async (operation) => {
+      const other = github({ id: 'io.github.example/notes', name: 'notes' })
+      let race = operation === 'switch'
+      const h = harness([github(), other], INSIGHT, {
+        directSwitch: true,
+        beforeWrite: () => {
+          if (!race) return
+          const [current, notes] = h.servers()
+          if (current?.spec.type !== 'http') throw new Error('Expected the HTTP server')
+          const spec = { ...current.spec, headers: [{ name: 'X-Team', value: 'fixture-new' }] }
+          h.setServers([{ ...current, spec }, notes!])
+        },
+      })
+      const result = await h.tools.call(CALLER, SWITCH_MCP_SERVERS, {
+        changes: [
+          { server: 'notes', on: false },
+          { server: 'github', project: '/q', on: false },
+          { server: 'github', tool: 'get_me', on: false },
+        ],
+      })
+      if (operation === 'switch') {
+        expect(result.isError).toBe(true)
+        expect(text(result)).toMatch(/changed/)
+        expect(h.recorded).toEqual([])
+      } else {
+        expect(result.isError).not.toBe(true)
+        race = true
+        await expect(h.tools.undo(h.recorded[0]!.restore)).rejects.toThrow(/changed/)
+      }
+      const [current, notes] = h.servers()
+      expect(current!.spec).toMatchObject({ headers: [{ name: 'X-Team', value: 'fixture-new' }] })
+      expect(notes!.on).toBe(operation === 'switch')
+      expect(current!.toolsOff).toEqual(operation === 'switch' ? undefined : ['get_me'])
+      expect(current!.projects).toEqual(
+        operation === 'switch' ? undefined : { mode: 'except', paths: [resolve('/q')] },
+      )
+    },
+  )
+
   async function switchOff(h: ReturnType<typeof harness>, changes: unknown[]) {
     const pending = h.tools.call(CALLER, SWITCH_MCP_SERVERS, { changes })
     await vi.waitFor(() => expect(h.asked).toHaveLength(1))
@@ -454,8 +509,12 @@ describe('undoing switches', () => {
     await pending
     expect(h.servers()[0]).toMatchObject({
       toolsOff: ['get_me'],
-      projects: { mode: 'except', paths: ['/q'] },
+      projects: { mode: 'except', paths: [resolve('/q')] },
     })
+    h.setServers([{ ...h.servers()[0]!, title: 'Renamed' }])
+    await h.tools.undo(h.settled[0]!.restore!)
+    expect(h.servers()).toEqual([github({ title: 'Renamed', toolsOff: ['get_me'] })])
+    expect(h.puts).toEqual([])
   })
 
   it('treats null optional fields and empty agents array as omitted', async () => {

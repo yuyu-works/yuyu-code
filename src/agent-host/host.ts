@@ -2147,6 +2147,9 @@ export class AgentHost {
           patch: { marketplace: { mcpEdit: { put: servers } } },
         })
       },
+      saveProjects: async (mcpProjects) => {
+        await this.settingsCall({ kind: 'change', patch: { marketplace: { mcpProjects } } })
+      },
       directSwitch: (sessionId) => this.sessions.directConfigAccess(sessionId),
       gate: (sessionId, action) => this.sessions.gate(sessionId, action),
       recorded: (sessionId, ask, restore) => this.sessions.mcpRecorded(sessionId, ask, restore),
