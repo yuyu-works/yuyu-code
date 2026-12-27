@@ -414,8 +414,8 @@ export function permissionTarget(permission: PermissionRequest, folder?: string)
   const raw = permission.rawInput ?? '';
   const ref = approvalDisplayTool(permission);
   if (permission.commandInput !== undefined) {
-    const context = commandContext(permission.commandInput, raw);
-    const target = targetOf(permission, 'command', raw, context.detail);
+    const context = commandContext(permission.commandInput, permission.rawInput);
+    const target = targetOf(permission, 'command', context.command ?? raw, context.detail);
     if (!context.complete) target.cutShort = true;
     return target;
   }

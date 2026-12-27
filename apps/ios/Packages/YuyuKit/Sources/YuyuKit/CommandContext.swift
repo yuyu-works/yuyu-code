@@ -22,17 +22,33 @@ struct CommandContext {
     }
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    // Without rawInput the command and cwd must both survive masking in the full review.
+    let cwd = fields["cwd"]?.stringValue
+    var standalone = raw == nil && cwd?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     detail = fields.keys.sorted().compactMap { key in
-      guard let value = fields[key], let data = try? encoder.encode(Self.masked(value, key: key)) else { return nil }
+      guard let value = fields[key] else { return nil }
+      let masked = Self.masked(value, key: key)
+      if (key == "command" || key == "cwd") && masked != value { standalone = false }
+      guard let data = try? encoder.encode(masked) else {
+        standalone = false
+        return nil
+      }
       return "\(key): \(String(decoding: data, as: UTF8.self))"
     }.joined(separator: "\n")
-    complete = !cut && raw?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    complete = !cut && (standalone || raw?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
   }
 
   private static func expanded(_ command: JSONValue?, raw: String?) -> JSONValue? {
     if let text = command?.stringValue, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return command }
-    if case .array(let args) = command, !args.isEmpty, args.allSatisfy({ $0.stringValue != nil }) { return command }
-    guard let ref = command?.objectValue, let raw, !raw.isEmpty else { return nil }
+    if case .array(let args) = command,
+      args.first?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+      args.allSatisfy({ $0.stringValue != nil })
+    {
+      return command
+    }
+    guard let ref = command?.objectValue, let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      return nil
+    }
     if ref.count == 2, let prefix = ref["prefix"]?.stringValue, let suffix = ref["suffix"]?.stringValue {
       return .string(prefix + raw + suffix)
     }

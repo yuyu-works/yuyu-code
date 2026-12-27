@@ -67,6 +67,47 @@ test('command context requires review and binds the answer to the original input
   }
 });
 
+test('read, search and list commands carry their own command and directory without raw input', () => {
+  for (const [toolKind, command] of [['read', 'cat file'], ['search', 'rg word'], ['read', ['ls', 'a b']]]) {
+    const input = { command, cwd: '/demo/sub', env: { DEMO_TOKEN: 'sample' } };
+    const perm = permissionOf({ toolKind, commandInput: JSON.stringify(input) });
+    const target = permissionTarget(perm);
+    assert.equal(target.missing, false);
+    assert.equal(target.cutShort, false);
+    const shown = permissionTargetText(target, false);
+    assert.ok(shown.includes(typeof command === 'string' ? command : JSON.stringify(command)));
+    assert.match(shown, /\/demo\/sub/);
+    assert.doesNotMatch(shown, /sample/);
+    assert.equal(mayAllowPermission(perm, 'open'), true);
+    assert.equal(dockAllowStep(perm, 'line', false, true), 'open');
+    assert.equal(permissionFitsLine(perm), false);
+    const notice = permissionNotice(perm, '', false);
+    assert.equal(notice.allowOnce, false);
+    assert.doesNotMatch(notice.body + notice.expanded, /demo|sample/);
+    const changed = { ...perm, commandInput: perm.commandInput.replace('sample', 'other') };
+    assert.notEqual(permissionToVerify(perm, 'allow'), permissionToVerify(changed, 'allow'));
+  }
+});
+
+test('a title cannot supply missing command input or restore references', () => {
+  const full = '{"command":"ls","cwd":"/demo"}';
+  for (const commandInput of [
+    '{"cwd":"/demo"}', '{"command":"ls"}', '{"command":[" "],"cwd":"/demo"}',
+    '{"command":"ls","cwd":" "}', '{"command":["ls",2],"cwd":"/demo"}',
+    '{"command":"echo token=sample","cwd":"/demo"}', '{"command":"ls","cwd":"/token=sample"}',
+    '{"command":{"prefix":"sh -c ","suffix":""},"cwd":"/demo"}',
+    '{"command":{"lengths":[2]},"cwd":"/demo"}', full + '\n{"env":"sample\n…',
+  ]) {
+    const perm = permissionOf({ title: 'ls', toolKind: 'read', commandInput });
+    assert.equal(mayAllowPermission(perm, 'open'), false);
+    assert.doesNotMatch(permissionTargetText(permissionTarget(perm), false), /sample/);
+  }
+  const inconsistent = permissionOf({ rawInput: 'ls', commandInput: '{"command":{"lengths":[1,1]},"cwd":"/demo"}' });
+  assert.equal(mayAllowPermission(inconsistent, 'open'), false);
+  const digest = permissionOf({ toolKind: 'read', commandInput: full, rawInputDigest: { size: 100, lines: 2 } });
+  assert.equal(mayAllowPermission(digest, 'open'), false);
+});
+
 test('command references keep the shell wrapper and argument boundaries, even before a clipped tail', () => {
   const rawInput = 'echo a b';
   const args = permissionOf({ rawInput, commandInput: '{"command":{"lengths":[4,3]},"cwd":"/demo"}' });

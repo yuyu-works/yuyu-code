@@ -469,8 +469,11 @@ class RequestAnswerer(
                         if (fallbackOnRestricted != null) {
                             try {
                                 if (changedWhileWaiting() || beforeSend?.invoke() == false) {
-                                    edit(sessionId) { it.copy(hidden = it.hidden - requestId) }
-                                    if (beforeSend != null) onFailed(YuyuStrings.t("Couldn't send your answer"))
+                                    val words = YuyuStrings.t("This request changed. Review it and confirm again.")
+                                    edit(sessionId) {
+                                        it.copy(hidden = it.hidden - requestId, failures = it.failures + (requestId to words))
+                                    }
+                                    onFailed(words)
                                     return@launch
                                 }
                                 val fallbackResult = fallbackOnRestricted()

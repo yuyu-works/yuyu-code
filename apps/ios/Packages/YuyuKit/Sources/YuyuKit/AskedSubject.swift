@@ -48,8 +48,8 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   private var contextKey: String?
   private var contextDetail: String?
   public var reviewText: String? {
-    guard let contextDetail, !contextDetail.isEmpty, let text else { return text }
-    return text + "\n" + contextDetail
+    guard let contextDetail, !contextDetail.isEmpty else { return text }
+    return text.map { $0 + "\n" + contextDetail } ?? contextDetail
   }
   public var unreadableContext: Bool { contextKey != nil && isCut }
 
@@ -120,7 +120,9 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     let context = tool.commandInput.map { CommandContext($0, raw: tool.rawInput) }
     contextKey = context == nil ? nil : tool.permissionReviewKey
     contextDetail = context?.detail
-    isCut = context?.complete == false || Self.isCutByComputer(tool.rawInput) || Self.isCutByComputer(text)
+    isCut =
+      context?.complete == false || (context != nil && tool.rawInput == nil && tool.isDigested)
+      || Self.isCutByComputer(tool.rawInput) || Self.isCutByComputer(text)
     hasDiff = toolHasDiff
     digest = text == nil ? tool.rawInputDigest : nil
     let title = Self.filled(tool.title)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -175,7 +177,7 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
 
   /// The computer did not send the command, the file or the address, which the app says instead of
   /// showing something else. A tool that takes no input is told by its name.
-  public var isMissing: Bool { text == nil && (kind != .input || digest != nil) }
+  public var isMissing: Bool { text == nil && (contextKey == nil || isCut) && (kind != .input || digest != nil) }
 
   /// True when the phone does not have all of what it asks to do: either nothing was sent or the
   /// computer cut it off past 64 KiB.
@@ -340,7 +342,9 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   public var shownAgentTitle: String? { builtinName.map { "yuyu: \($0)" } ?? agentTitle }
 
   /// One line for a list: the preview, a tool's name, or that there is nothing to preview.
-  public var line: String { preview ?? text ?? (kind == .input ? shownAgentTitle : nil) ?? missingWords }
+  public var line: String {
+    preview ?? text ?? (kind == .input || !isIncomplete ? shownAgentTitle : nil) ?? missingWords
+  }
 
   /// A title can contain the entire input. Only a tool with no input is named just once.
   public func batchLine(title: String) -> String {

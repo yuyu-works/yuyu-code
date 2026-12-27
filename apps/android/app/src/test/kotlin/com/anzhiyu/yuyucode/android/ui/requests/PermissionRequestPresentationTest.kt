@@ -148,6 +148,52 @@ class PermissionRequestPresentationTest {
     }
 
     @Test
+    fun selfContainedCommandsStillRequireFullReview() {
+        for ((kind, command, paths) in listOf(
+            Triple(ToolEntry.Kind.READ, "\"cat file\"", listOf("/demo/file")),
+            Triple(ToolEntry.Kind.SEARCH, "\"rg word\"", emptyList()),
+            Triple(ToolEntry.Kind.READ, """["ls","a b"]""", emptyList()),
+        )) {
+            val plain = request(input = null, kind = kind, paths = paths)
+            val input = """{"command":$command,"cwd":"/demo/sub","env":{"DEMO_TOKEN":"sample"}}"""
+            val req = plain.copy(tool = plain.tool.copy(commandInput = input))
+            val shown = buildPermissionRequestPresentation(req)
+            assertFalse(shown.textMissing)
+            assertFalse(shown.inputCut)
+            assertTrue(shown.inputText.orEmpty().contains(command))
+            assertTrue(shown.inputText.orEmpty().contains("/demo/sub"))
+            assertFalse(shown.inputText.orEmpty().contains("sample"))
+            assertFalse(shown.headline.contains("/demo/sub"))
+            assertFalse(shown.offersAllowOnce)
+            assertFalse(isInboxEntryBatchEligible(entry(req)))
+            assertEquals(AllowStep.SHOW, allowStep(shown, inOwnSession = true, folded = true))
+        }
+    }
+
+    @Test
+    fun missingCommandFieldsAndReferencesCannotUseTheTitle() {
+        val full = """{"command":"ls","cwd":"/demo"}"""
+        val plain = request(input = null, kind = ToolEntry.Kind.READ, title = "ls")
+        for (input in listOf(
+            """{"cwd":"/demo"}""", """{"command":"ls"}""", """{"command":[" "],"cwd":"/demo"}""",
+            """{"command":"ls","cwd":" "}""", """{"command":["ls",2],"cwd":"/demo"}""",
+            """{"command":"echo token=sample","cwd":"/demo"}""", """{"command":"ls","cwd":"/token=sample"}""",
+            """{"command":{"prefix":"sh -c ","suffix":""},"cwd":"/demo"}""",
+            """{"command":{"lengths":[2]},"cwd":"/demo"}""", full + "\n{\"env\":\"sample\n…",
+        )) {
+            val shown = buildPermissionRequestPresentation(plain.tool.copy(commandInput = input))
+            assertFalse(shown.inputText.orEmpty().contains("sample"))
+            assertEquals(AllowStep.OPEN, allowStep(shown, inOwnSession = true))
+        }
+        val inconsistent = plain.tool.copy(
+            rawInput = "ls", commandInput = """{"command":{"lengths":[1,1]},"cwd":"/demo"}""",
+        )
+        assertTrue(buildPermissionRequestPresentation(inconsistent).incompleteContext)
+        val digested = plain.tool.copy(commandInput = full, rawInputDigest = ToolInputDigest(size = 100, lines = 2))
+        assertTrue(buildPermissionRequestPresentation(digested).incompleteContext)
+    }
+
+    @Test
     fun commandContextExpandsStoredArgumentsAndHidesClippedTails() {
         val plain = request(input = "echo a b")
         fun shown(input: String) = buildPermissionRequestPresentation(plain.copy(tool = plain.tool.copy(commandInput = input)))

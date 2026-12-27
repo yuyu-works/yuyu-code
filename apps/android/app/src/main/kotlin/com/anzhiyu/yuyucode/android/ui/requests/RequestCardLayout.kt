@@ -61,7 +61,7 @@ internal data class PermissionRequestPresentation(
      * A tool called without input is not this: its name says it all.
      */
     val textMissing: Boolean
-        get() = (targetText == null && toolKind in TEXT_KINDS) ||
+        get() = (targetText == null && toolKind in TEXT_KINDS && (!hasContext || incompleteContext)) ||
             (toolKind in EDIT_MISSING_KINDS && (omittedInput != null || contentDigested))
 
     /** Whether the computer truncated an over-64-KiB input (`…\n…`) so expanding on the phone still misses the end. */
@@ -109,7 +109,7 @@ internal data class PermissionRequestPresentation(
             val text = targetText?.let(::visibleRequestLine)
             val name = toolName?.let(::visibleRequestLine)
             return when {
-                text == null && toolKind == ToolEntry.Kind.EXECUTE ->
+                textMissing && toolKind == ToolEntry.Kind.EXECUTE ->
                     YuyuStrings.t("The computer didn’t send the command")
                 text == null && !textMissing -> name ?: YuyuStrings.t(actionTagKey)
                 text == null -> "${name ?: YuyuStrings.t(actionTagKey)} · ${YuyuStrings.t("content not sent")}"

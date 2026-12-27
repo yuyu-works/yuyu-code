@@ -446,6 +446,47 @@ class RequestAnswererTest {
     }
 
     @Test
+    fun restrictedFallbackRestoresTheCardAndReportsChangedCommand() {
+        val initial = request.copy(tool = request.tool.copy(
+            toolKind = ToolEntry.Kind.READ, commandInput = """{"command":"ls","cwd":"/demo"}""",
+        ))
+        val updated = initial.copy(tool = initial.tool.copy(commandInput = """{"command":"ls","cwd":"/other"}"""))
+        for (language in listOf("en", "zh-CN")) {
+            YuyuStrings.currentLocale = language
+            var current = initial
+            val failures = mutableListOf<String>()
+            val primary = FixtureChannel().handle("permissions.respond") {
+                current = updated
+                throw HostRpcException("restricted", "restricted")
+            }
+            val fallback = FixtureChannel().respondOk("permissions.respond")
+            val answers = RequestAnswerer(
+                client = HostClient(primary), scope = scope, mayAuthorize = { _, _ -> true },
+                computerName = { "Test" }, currentRequest = { _, _ -> current },
+            )
+            fun tap() = answers.answerWithFallback(
+                trackingSessionId = "chat", targetSessionId = "work", request = current, decision = "allow_once",
+                fallbackClient = HostClient(fallback), fallbackSessionId = "chat", onFailed = { failures += it },
+            )
+            assertTrue(tap())
+            assertEquals(1, primary.recorded.size)
+            assertTrue(fallback.recorded.isEmpty())
+            assertFalse(answers.of("chat").hides(updated))
+            assertFalse(answers.isSending("chat", permission.requestId))
+            val expected = if (language == "en") {
+                "This request changed. Review it and confirm again."
+            } else {
+                "请求已变更，请重新核对并确认。"
+            }
+            assertEquals(expected, failures.single())
+            assertEquals(failures.single(), answers.of("chat").failure(updated))
+            assertTrue(tap())
+            assertEquals(1, fallback.recorded.size)
+            assertNull(answers.of("chat").failure(updated))
+        }
+    }
+
+    @Test
     fun verifiedFallbackRechecksChoicesAndDiffsButIgnoresProgress() {
         val diff = ToolContent.Diff(path = "file", newText = "one")
         val initial = request.copy(tool = request.tool.copy(content = listOf(diff)))

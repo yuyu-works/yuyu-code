@@ -68,6 +68,51 @@ struct AskedSubjectTests {
     }
   }
 
+  @Test func selfContainedCommandsStillRequireFullReview() throws {
+    for (kind, command, paths) in [
+      ("read", #""cat file""#, ["/demo/file"]), ("search", #""rg word""#, []), ("read", #"["ls","a b"]"#, []),
+    ] {
+      var entry = json(kind: kind, raw: nil, paths: paths)
+      entry["commandInput"] = .string(
+        #"{"command":\#(command),"cwd":"/demo/sub","env":{"DEMO_TOKEN":"sample"}}"#)
+      let request = try tool(entry)
+      let subject = AskedSubject(request)
+      let shown = try #require(subject.reviewText)
+      #expect(shown.contains(command))
+      #expect(shown.contains("/demo/sub"))
+      #expect(!shown.contains("sample"))
+      #expect(!subject.isIncomplete)
+      #expect(subject.line != subject.missingWords)
+      #expect(!subject.line.contains("/demo/sub"))
+      #expect(!subject.allowsInOneStep(lineFits: true, cardShown: true))
+      #expect(!request.isBatchSafePermission)
+      #expect(PushNotice.checkNotificationAllow(entries: [.tool(request)], requestId: "req") == .rejectCommandContext)
+    }
+  }
+
+  @Test func missingCommandFieldsAndReferencesCannotUseTheTitle() throws {
+    let full = #"{"command":"ls","cwd":"/demo"}"#
+    var entry = json(title: "ls", kind: "read", raw: nil)
+    for input in [
+      #"{"cwd":"/demo"}"#, #"{"command":"ls"}"#, #"{"command":[" "],"cwd":"/demo"}"#,
+      #"{"command":"ls","cwd":" "}"#, #"{"command":["ls",2],"cwd":"/demo"}"#,
+      #"{"command":"echo token=sample","cwd":"/demo"}"#, #"{"command":"ls","cwd":"/token=sample"}"#,
+      #"{"command":{"prefix":"sh -c ","suffix":""},"cwd":"/demo"}"#,
+      #"{"command":{"lengths":[2]},"cwd":"/demo"}"#, full + "\n{\"env\":\"sample\n…",
+    ] {
+      entry["commandInput"] = .string(input)
+      let subject = AskedSubject(try tool(entry))
+      #expect(subject.unreadableContext)
+      #expect(subject.reviewText?.contains("sample") != true)
+    }
+    let inconsistent = CommandContext(#"{"command":{"lengths":[1,1]},"cwd":"/demo"}"#, raw: "ls")
+    #expect(!inconsistent.complete)
+    entry["commandInput"] = .string(full)
+    entry["rawInputDigest"] = ["size": 100, "lines": 2]
+    let digested = AskedSubject(try tool(entry))
+    #expect(digested.unreadableContext)
+  }
+
   @Test func maskedCommandChangesInvalidateTheSameApproval() throws {
     var entry = json(raw: "pwd")
     entry["commandInput"] = #"{"command":"pwd","env":{"DEMO_TOKEN":"first"}}"#

@@ -18,12 +18,17 @@ fun ToolEntry.commandContext(): CommandContext? {
     return try {
         val fields = Json.parseToJsonElement(if (cut) input.substringBefore('\n') else input).jsonObject
         val command = expandedCommand(fields["command"], rawInput) ?: return incomplete
+        // Without rawInput the command and cwd must both survive masking in the full review.
+        val cwd = fields["cwd"] as? JsonPrimitive
+        var standalone = rawInput == null && !isDigested && cwd?.isString == true && cwd.content.isNotBlank()
         val detail = fields.mapNotNull { (key, value) ->
             if (key == "command" && command == JsonPrimitive(rawInput)) return@mapNotNull null
             val shown = if (key == "command") command else value
-            "$key: ${maskedArgument(key, shown)}"
+            val masked = maskedArgument(key, shown)
+            if ((key == "command" || key == "cwd") && masked != shown) standalone = false
+            "$key: $masked"
         }.joinToString("\n")
-        CommandContext(detail, !cut && !rawInput.isNullOrBlank())
+        CommandContext(detail, !cut && (standalone || !rawInput.isNullOrBlank()))
     } catch (_: IllegalArgumentException) {
         incomplete
     }
@@ -31,8 +36,10 @@ fun ToolEntry.commandContext(): CommandContext? {
 
 private fun expandedCommand(ref: JsonElement?, raw: String?): JsonElement? {
     if (ref is JsonPrimitive && ref.isString && ref.content.isNotBlank()) return ref
-    if (ref is JsonArray && ref.isNotEmpty() && ref.all { it is JsonPrimitive && it.isString }) return ref
-    if (ref !is JsonObject || raw.isNullOrEmpty()) return null
+    if (ref is JsonArray && ref.isNotEmpty() && ref.all { it is JsonPrimitive && it.isString }) {
+        return ref.takeIf { (it.first() as JsonPrimitive).content.isNotBlank() }
+    }
+    if (ref !is JsonObject || raw.isNullOrBlank()) return null
     val prefix = ref["prefix"] as? JsonPrimitive
     val suffix = ref["suffix"] as? JsonPrimitive
     if (ref.size == 2 && prefix?.isString == true && suffix?.isString == true) {

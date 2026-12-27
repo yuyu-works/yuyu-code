@@ -7,9 +7,11 @@ interface CommandReference {
 
 interface CommandFields {
   command?: string | string[] | CommandReference;
+  cwd?: string;
 }
 
 interface CommandContext {
+  command?: string;
   detail: string;
   complete: boolean;
 }
@@ -28,8 +30,10 @@ function maskValue(key: string, value: Object | null): Object | null {
 function expandCommand(fields: CommandFields, raw: string): boolean {
   const ref = fields.command;
   if (typeof ref === 'string') return ref.trim().length > 0;
-  if (Array.isArray(ref)) return ref.length > 0 && ref.every((item: string) => typeof item === 'string');
-  if (!ref || typeof ref !== 'object' || raw.length === 0) return false;
+  if (Array.isArray(ref)) {
+    return ref.length > 0 && ref.every((item: string) => typeof item === 'string') && ref[0].trim().length > 0;
+  }
+  if (!ref || typeof ref !== 'object' || raw.trim().length === 0) return false;
   if (typeof ref.prefix === 'string' && typeof ref.suffix === 'string' && Object.keys(ref).length === 2) {
     fields.command = ref.prefix + raw + ref.suffix;
     return true;
@@ -47,15 +51,20 @@ function expandCommand(fields: CommandFields, raw: string): boolean {
   return true;
 }
 
-export function commandContext(input: string, raw: string): CommandContext {
+export function commandContext(input: string, raw?: string): CommandContext {
   const cut = input.endsWith('\n…');
   try {
     const fields = JSON.parse(cut ? input.split('\n', 1)[0] : input) as CommandFields;
-    if (fields && expandCommand(fields, raw)) {
+    if (fields && expandCommand(fields, raw ?? '')) {
+      // Codex read, search and list actions can carry the whole command only here.
+      const standalone = raw === undefined && typeof fields.cwd === 'string' && fields.cwd.trim().length > 0 &&
+        maskValue('cwd', fields.cwd) === fields.cwd;
+      const command = standalone ? JSON.stringify(fields.command, maskValue) : undefined;
+      const complete = !cut && (standalone ? command === JSON.stringify(fields.command) : (raw ?? '').trim().length > 0);
       // Mask nested values before composing the review text. Never display a clipped JSON tail.
-      if (fields.command === raw) fields.command = undefined;
+      if (command !== undefined || fields.command === raw) fields.command = undefined;
       const detail = JSON.stringify(fields, maskValue);
-      return { detail: detail === '{}' ? '' : detail, complete: !cut && raw.trim().length > 0 };
+      return { command, detail: detail === '{}' ? '' : detail, complete };
     }
   } catch {
     // Unreadable context must not become an ordinary command.
