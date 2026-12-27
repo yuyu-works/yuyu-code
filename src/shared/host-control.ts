@@ -1,3 +1,4 @@
+import type { ExpiryAttention } from './subscription-expiry'
 import type { AttentionReminder } from './attention'
 import type { AttentionParts } from './attention-parts'
 import type { MessageTemplate } from './message-templates'
@@ -700,11 +701,15 @@ export interface HostActivityBackground extends HostActivityRecent {
 }
 
 export interface HostActivityLimit {
+  /** Host-only account verified against the individual pauses before aggregation. */
+  limitAccount?: string
   agentId: string
   label: string
   planLabel?: string
   resetsAt?: number
   pausedSessions?: number
+  /** Host-only timestamps for expiring individual pauses in a cached multi-session count. */
+  pauseTimes?: number[]
   /** Timestamp (ms) of the latest session paused by this limit, bounding Live Activity TTL. */
   pausedAt?: number
 }
@@ -795,12 +800,15 @@ export type HostToMain =
       title: string
       body: string
     }
+  | ({ type: 'host:attention' } & ExpiryAttention)
   // A plan limit window of an agent's account reached 90%, was used up, or reset after that.
   | {
       type: 'host:attention'
       titleTemplate?: MessageTemplate
       bodyTemplate?: MessageTemplate
       kind: 'plan-limit'
+      /** Host-only account at observation, before the notice waits for a failed turn. */
+      limitAccount?: string | null
       agentId: AgentId
       level: PlanLimitNoticeLevel
       /** The account and the window, alike on every host signed in to that account. */

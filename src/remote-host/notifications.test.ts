@@ -2,13 +2,17 @@ import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { expiryKey } from '@shared/subscription-expiry'
+import { expiryMessage } from '../agent-host/subscription-notices'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { HostActivitySnapshot } from '@shared/host-control'
 import { currentPrimitives } from '@shared/remote/primitives'
 import {
   LIVE_ACTIVITY_V2,
+  REQUEST_CONTEXT,
   decodeSealed,
   openPush,
+  parseNotificationsUpdate,
   parsePushRequest,
   type PushContent,
 } from '@shared/remote/push'
@@ -73,7 +77,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-async function setup(fetchImpl: typeof fetch) {
+async function setup(fetchImpl: typeof fetch, hostName = 'Studio', account?: () => string | null) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kettu-notif-'))
   cleanups.push(() => fs.rm(dir, { recursive: true, force: true }))
   const devices = await DeviceStore.load(dir, () => {})
@@ -90,10 +94,12 @@ async function setup(fetchImpl: typeof fetch) {
   }))!
   const notifications = new DeviceNotifications({
     devices,
+    account,
+    locale: () => 'zh-CN',
     key: hostKey,
     hostId,
     url: 'https://push.example.test',
-    hostName: () => 'Studio',
+    hostName: () => hostName,
     token: () => 'access-token',
     showing: () => false,
     foreground: () => false,
@@ -105,7 +111,7 @@ async function setup(fetchImpl: typeof fetch) {
     retry: { firstMs: 5, maxMs: 10, attempts: 2 },
   })
   cleanups.push(() => notifications.stop())
-  return { dir, devices, paired, deviceKey, notifications }
+  return { dir, devices, paired, deviceKey, hostKey, notifications }
 }
 
 async function decodeActivity(
@@ -432,4 +438,235 @@ describe('DeviceNotifications Live Activity compatibility and lifecycle races', 
     expect(delivered[1]).not.toHaveProperty('primaryDeliverable')
     env.notifications.stop()
   })
+})
+
+it('advertises expiry for new and legacy records and retains an explicit opt-out', async () => {
+  const { notifications, paired, devices } = await setup(async () => Response.json({}))
+  expect(parseNotificationsUpdate({ choices: { subscriptionExpiry: 'false' } })).toBeNull()
+  expect(parseNotificationsUpdate({ choices: { subscriptionExpiry: false } })).toEqual({
+    choices: { subscriptionExpiry: false },
+  })
+  const id = paired.id
+  expect(notifications.state(id).choices.subscriptionExpiry).toBe(true)
+  const choices = { ...notifications.state(id).choices }
+  delete choices.subscriptionExpiry
+  await devices.setPush(id, { target: null, choices })
+  expect(notifications.state(id).choices.subscriptionExpiry).toBe(true)
+  await notifications.update(id, { choices: { subscriptionExpiry: false } })
+  await notifications.update(id, { choices: { planLimits: true } })
+  expect(notifications.state(id).choices).toMatchObject({
+    subscriptionExpiry: false,
+    planLimits: true,
+  })
+})
+
+it('recomputes expiry recipients after sign-out and rejects a late result for the old account', async () => {
+  let account: string | null = 'one'
+  const first = Promise.withResolvers<Response>()
+  const calls: string[] = []
+  const { devices, notifications, paired } = await setup(
+    async (_input, init) => {
+      calls.push(parsePushRequest(init!.body as string)!.token)
+      return calls.length === 1 ? first.promise : Response.json({})
+    },
+    'Studio',
+    () => account,
+  )
+  devices.noteAccount(paired.id, 'one')
+  const other = (await devices.add({
+    publicKey: Buffer.from((await currentPrimitives().generateKeyPair(false)).publicKey).toString(
+      'base64',
+    ),
+    name: 'Other phone',
+    kind: 'ios',
+    platform: 'ios',
+    model: '',
+    account: 'two',
+  }))!
+  const register = (id: string, token: string) =>
+    notifications.update(id, {
+      target: { apns: { token, environment: 'sandbox' } },
+      choices: { onlyAway: false },
+    })
+  await register(paired.id, APNS_TOKEN)
+  await register(other.id, NEW_UPDATE_TOKEN)
+  const item = { group: expiryKey('profile'), key: expiryKey('stop'), agentId: 'codex' as const }
+  notifications.attention(parseAttention(expiryMessage([item], 'en'))!)
+  await expect.poll(() => calls.length).toBeGreaterThan(0)
+  expect(calls).toEqual([APNS_TOKEN])
+  account = null
+  notifications.accountChanged()
+  first.resolve(Response.json({}))
+  account = 'two'
+  notifications.accountChanged()
+  await expect.poll(() => calls).toEqual([APNS_TOKEN, NEW_UPDATE_TOKEN])
+  account = 'one'
+  notifications.accountChanged()
+  await expect.poll(() => calls).toEqual([APNS_TOKEN, NEW_UPDATE_TOKEN, APNS_TOKEN])
+})
+
+it('retries an expiry only on the new APNs target after resubscription', async () => {
+  const calls: string[] = []
+  const retry = Promise.withResolvers<Response>()
+  const { notifications, paired } = await setup(async (_input, init) => {
+    const request = parsePushRequest(init!.body as string)!
+    calls.push(request.token)
+    return calls.length === 1 ? retry.promise : Response.json({})
+  })
+  const subscribe = (token: string) =>
+    notifications.update(paired.id, {
+      target: { apns: { token, environment: 'production' } },
+      choices: { onlyAway: false },
+    })
+  await subscribe(APNS_TOKEN)
+  const item = { group: expiryKey('profile'), key: expiryKey('stop'), agentId: 'codex' as const }
+  notifications.attention(parseAttention(expiryMessage([item], 'en'))!)
+  await expect.poll(() => calls).toEqual([APNS_TOKEN])
+  await notifications.update(paired.id, { target: null })
+  await subscribe(NEW_UPDATE_TOKEN)
+  retry.resolve(new Response(null, { status: 503 }))
+  await expect.poll(() => calls.length).toBeGreaterThan(1)
+  expect(calls).toEqual([APNS_TOKEN, NEW_UPDATE_TOKEN])
+})
+
+it.each([true, false])(
+  'checks expiry registration after signing (same-token registration: %s)',
+  async (registerAgain) => {
+    let signed = 0
+    const sent: number[] = []
+    const { hostKey, notifications, paired } = await setup(async () => {
+      sent.push(signed)
+      return Response.json({})
+    })
+    const target = { apns: { token: APNS_TOKEN, environment: 'sandbox' as const } }
+    await notifications.update(paired.id, { target, choices: { onlyAway: false } })
+    const sign = hostKey.sign
+    let saving: Promise<unknown> | undefined
+    hostKey.sign = async (data) => {
+      const signature = await sign(data)
+      if (!Buffer.from(data).toString().startsWith(REQUEST_CONTEXT)) return signature
+      signed++
+      if (signed === 1) {
+        // Resume the sender before the device write can finish and cancel the old job.
+        const update = registerAgain ? { target } : { choices: { onlyAway: false } }
+        saving = notifications.update(paired.id, update)
+      }
+      return signature
+    }
+    const item = { group: expiryKey('profile'), key: expiryKey('stop'), agentId: 'codex' as const }
+    notifications.attention(parseAttention(expiryMessage([item], 'en'))!)
+    await expect.poll(() => sent.length).toBe(1)
+    await saving
+    expect(sent).toEqual([registerAgain ? 2 : 1])
+  },
+)
+
+it.each([
+  { status: 410, removeFirst: true },
+  { status: 410, removeFirst: false },
+  { status: 200, removeFirst: false },
+])(
+  'ignores a late expiry response ($status) after same-token registration (remove: $removeFirst)',
+  async ({ status, removeFirst }) => {
+    const first = Promise.withResolvers<Response>()
+    const sent: AbortSignal[] = []
+    const { notifications, paired } = await setup(async (_input, init) => {
+      sent.push(init!.signal!)
+      return sent.length === 1 ? first.promise : Response.json({})
+    })
+    const target = { apns: { token: APNS_TOKEN, environment: 'production' as const } }
+    await notifications.update(paired.id, { target, choices: { onlyAway: false } })
+    const item = { group: expiryKey('profile'), key: expiryKey('stop'), agentId: 'codex' as const }
+    notifications.attention(parseAttention(expiryMessage([item], 'en'))!)
+    await expect.poll(() => sent.length).toBe(1)
+    const remove = removeFirst && notifications.update(paired.id, { target: null })
+    await notifications.update(paired.id, { target })
+    if (remove) await remove
+    first.resolve(new Response(null, { status }))
+    expect(sent[0]!.aborted).toBe(true)
+    await expect.poll(() => sent.length).toBe(2)
+    expect(notifications.state(paired.id).target.apns).toBe(true)
+  },
+)
+
+it.each([true, false])(
+  'seals only the expiry route and allowed copy (details %s)',
+  async (details) => {
+    const received = Promise.withResolvers<string>()
+    const env = await setup(async (_input, init) => {
+      received.resolve(init!.body as string)
+      return Response.json({ ok: true })
+    })
+    await env.notifications.update(env.paired.id, {
+      target: { apns: { token: APNS_TOKEN, environment: 'production' } },
+      choices: { onlyAway: false, details, planLimits: false },
+    })
+    const group = expiryKey('synthetic-workspace')
+    const day = '2026-12-29'
+    const key = expiryKey(group, day, 1)
+    const notice = expiryMessage(
+      [
+        {
+          group,
+          key,
+          agentId: 'codex',
+          name: 'Codex',
+          routines: 2,
+          bots: 1,
+          soon: { date: { day, source: 'exact' }, days: 1, weekKey: expiryKey(group, day, 7) },
+        },
+      ],
+      'zh-CN',
+    )
+    expect(parseAttention({ ...notice, key: 'abc@example.invalid' })).toBeNull()
+    expect(parseAttention({ ...notice, agentId: 'not-an-agent' })).toBeNull()
+    env.notifications.attention(
+      parseAttention({
+        ...notice,
+        body: 'abc@example.invalid',
+        titleTemplate: { key: 'attention.asks', params: { question: 'acct_fixture' } },
+      })!,
+    )
+    const request = await received.promise
+    expect(request).not.toContain(key)
+    expect(request).not.toContain(group)
+    const { content } = await decodeActivity(request, env.deviceKey)
+    expect(content).toMatchObject({
+      kind: 'subscription-expiry',
+      key,
+      route: group,
+      agentId: 'codex',
+      level: 'soon',
+      hostName: 'Studio',
+      title: details ? 'Codex明天到期' : '订阅到期',
+      body: details
+        ? '到期后2 个定时任务、1 个 Bot 会停下来。可以先换个账号。'
+        : '有个订阅要你处理',
+    })
+    expect(JSON.stringify(content)).not.toMatch(
+      /@|acct_fixture|synthetic-workspace|2026-12-29|weekKey|group/,
+    )
+    if (!details) {
+      expect(content.titleTemplate).toBeUndefined()
+      expect(content.bodyTemplate).toBeUndefined()
+      expect(JSON.stringify(content)).not.toContain('Codex')
+    }
+  },
+)
+
+it('keeps an email computer name out of a private sealed subscription alert', async () => {
+  const received = Promise.withResolvers<string>()
+  const env = await setup(async (_input, init) => {
+    received.resolve(init!.body as string)
+    return Response.json({ ok: true })
+  }, 'test@example.invalid')
+  await env.notifications.update(env.paired.id, {
+    target: { apns: { token: APNS_TOKEN, environment: 'sandbox' } },
+    choices: { onlyAway: false, details: false },
+  })
+  const item = { group: expiryKey('account'), key: expiryKey('stop'), agentId: 'codex' as const }
+  env.notifications.attention(parseAttention(expiryMessage([item], 'en'))!)
+  const { content } = await decodeActivity(await received.promise, env.deviceKey)
+  expect(content).toMatchObject({ kind: 'subscription-expiry', title: '订阅到期' })
+  expect(JSON.stringify(content)).not.toContain('@')
 })
