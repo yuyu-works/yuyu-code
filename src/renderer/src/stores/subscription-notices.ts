@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { localDay } from '@shared/remote/relay-report'
 import {
   isSubscriptionDismissal,
+  subscriptionDismissals,
   subscriptionReminders,
   type SubscriptionReminder,
 } from '@shared/subscription-reminders'
@@ -30,7 +31,7 @@ const useDismissed = create<{ keys: string[] }>()(() => ({
 
 export function dismissSubscriptions(items: readonly SubscriptionReminder[]): void {
   if (!enabled || !items.length) return
-  rememberDismissals(items.flatMap((item) => item.keys))
+  rememberDismissals(subscriptionDismissals(items, Date.now()))
 }
 
 function rememberDismissals(events: string[]): void {

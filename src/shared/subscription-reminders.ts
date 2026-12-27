@@ -37,10 +37,10 @@ export type SubscriptionReminder = {
   agentId: ReminderAgent['id']
   name: string | null
   targetKey: string
-  /** Only these opaque keys may be kept on dismissal. */
+  /** Exact events and profiles covered by this reminder. */
   keys: string[]
 } & (
-  | { kind: 'stopped'; routines?: number; bots?: number }
+  | { kind: 'stopped'; accountKey: string; routines?: number; bots?: number }
   | { kind: 'soon'; date: SubscriptionDate; days: number }
 )
 
@@ -56,7 +56,48 @@ function profileEvent({ hostId, agent, subscription }: Reading): string {
 }
 
 export function isSubscriptionDismissal(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-f0-9]{64}(\.[a-f0-9]{64})?$/.test(value)
+  return typeof value === 'string' && /^[a-f0-9]{64}(?:\.[a-f0-9]{64}|:\d{1,15})?$/.test(value)
+}
+
+// Seeing a profile during a previous stop says nothing about whether it has loaded
+// for this dismissal. The exact event, on the other hand, stays dismissed across stops.
+function seenProfile(profile: string, at: number | undefined): string {
+  return at === undefined ? profile : opaqueKey('seen', profile, at)
+}
+
+function dismissalHistory(keys: readonly string[]) {
+  const hidden = new Set<string>()
+  const known = new Set<string>()
+  const dismissedThrough = new Map<string, number>()
+  for (const key of keys) {
+    const separator = key.indexOf(':')
+    if (separator !== -1) {
+      const account = key.slice(0, separator)
+      const at = Number(key.slice(separator + 1))
+      dismissedThrough.set(account, Math.max(dismissedThrough.get(account) ?? 0, at))
+      continue
+    }
+    const [profile, event] = key.split('.')
+    known.add(profile!)
+    hidden.add(event ?? key)
+  }
+  return { hidden, known, dismissedThrough }
+}
+
+/** Only a user dismissal can extend the cutoff, never a late report linked to it. */
+export function subscriptionDismissals(
+  items: readonly SubscriptionReminder[],
+  at: number,
+): string[] {
+  return items.flatMap((item) => {
+    if (item.kind !== 'stopped') return item.keys
+    const keys = item.keys.map((key) => {
+      const [profile, event] = key.split('.')
+      const seen = seenProfile(profile!, at)
+      return event ? `${seen}.${event}` : seen
+    })
+    return [...keys, `${item.accountKey}:${at}`]
+  })
 }
 
 // A profile reporting a different stop has recovered in between. A profile that only
@@ -122,13 +163,14 @@ export function subscriptionReminders(
 
   const stopped: SubscriptionReminder[] = []
   const soon: SubscriptionReminder[] = []
-  const hidden = new Set(dismissed)
-  const known = new Set(dismissed.map((key) => key.split('.')[0]!))
+  const { hidden, known, dismissedThrough } = dismissalHistory(dismissed)
   const shown = visibleHosts && new Set(visibleHosts)
   const visible = (item: Reading) => !shown || shown.has(item.hostId)
   for (const [account, readings] of groups) {
     const group = readings.filter(visible)
-    if (readings.some((item) => item.subscription.stopped)) {
+    const accountKey = opaqueKey('stopped', account)
+    const through = dismissedThrough.get(accountKey)
+    if (through !== undefined || readings.some((item) => item.subscription.stopped)) {
       const healthy: string[] = []
       const stops = readings.flatMap((item) => {
         const profile = stopProfile(item)
@@ -141,17 +183,23 @@ export function subscriptionReminders(
         const key = `${profile}.${event}`
         // Keep recognizing both earlier event-only formats.
         const dismissed =
-          hidden.has(key) ||
-          hidden.has(event) ||
-          (hidden.size > 0 && hidden.has(opaqueKey(account, stop.at)))
-        return [{ item, profile, event, key, dismissed }]
+          hidden.has(event) || (hidden.size > 0 && hidden.has(opaqueKey(account, stop.at)))
+        return [{ item, profile, event, key, dismissed, at: stop.at }]
       })
       const continuing = stops.some((stop) => stop.dismissed)
       // Remember healthy profiles too: their next refusal cannot be a late first reading.
-      if (continuing) linked?.push(...healthy)
-      const active = stops.filter(({ dismissed, profile, key }) => {
-        if (!dismissed && (!continuing || known.has(profile))) return true
-        linked?.push(key)
+      if (continuing || through !== undefined) {
+        linked?.push(...healthy.map((profile) => seenProfile(profile, through)))
+      }
+      const active = stops.filter(({ dismissed, profile, event, at }) => {
+        // Replaying an older dismissed event must not mark this profile seen for a later stop.
+        if (dismissed && through !== undefined) return false
+        // A previously unseen computer may load first after a restart. Older histories
+        // without a cutoff can only link it while a dismissed stop is still present.
+        const late = through === undefined ? continuing : at <= through
+        const seen = seenProfile(profile, through)
+        if (!dismissed && (!late || known.has(seen))) return true
+        linked?.push(`${seen}.${event}`)
         return false
       })
       const first = active.find(({ item }) => visible(item))
@@ -159,6 +207,7 @@ export function subscriptionReminders(
         stopped.push({
           ...target(first.item, first.event),
           kind: 'stopped',
+          accountKey,
           keys: [...active.map((stop) => stop.key), ...healthy],
           routines: total(group, 'routines'),
           bots: total(group, 'bots'),
