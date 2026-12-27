@@ -105,7 +105,8 @@ function inbox(t) {
   };
   const restart = () => {
     const store = new Function(...Object.keys(deps), SOURCE + '\nreturn { initializeOfflineShares, stageSharedFileUri,' +
-      ' readOfflineShares, writeOfflineShares, claims: () => readOfflineShareClaims(), shareOwner, pendingShares,' +
+      ' beginOfflineShareLoad: () => beginOfflineShareLoad(), readOfflineShares, writeOfflineShares,' +
+      ' claims: () => readOfflineShareClaims(), shareOwner, pendingShares,' +
       ' savePendingShare, removePendingShare,' +
       ' stagedShareFileExists, cleanupStagedShareFiles };')(...Object.values(deps));
     store.initializeOfflineShares(context);
@@ -177,6 +178,140 @@ test('queue recovery and the next handoff use the same startup snapshot', async 
   // The live queue can update a recipient before its next save.
   disk.readOfflineShares()[0].accountId = 'changed';
   assert.equal(disk.readOfflineShares()[0].accountId, undefined);
+});
+
+function pauseFlush(storage) {
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const flush = storage.flush;
+  storage.flush = () => {
+    storage.flush = flush;
+    started.resolve();
+    return finish.promise;
+  };
+  return { started: started.promise, finish };
+}
+
+function fileShare(disk, deps) {
+  const path = join(deps.stagePath, '123456789abc-first.txt');
+  fs.writeFileSync(path, 'copy');
+  const uri = pathToFileURL(path).href;
+  const payload = kit.normalizeIncomingShareRecords('share-one', 1, [
+    { content: 'First' }, { uri, title: 'first.txt' },
+  ]);
+  const item = { owner: disk.shareOwner(), payload, note: '', hostId: '', projectPath: '', newSession: false };
+  assert.ok(disk.savePendingShare(item));
+  const submit = app => app.handOverToBot(app.bots[0], 'First', '', [uri], ['first.txt'], ['file'], payload.id);
+  return { item, path, submit };
+}
+
+for (const timing of ['both during flush', 'load during flush', 'load after flush', 'load after removal']) {
+  test('a recreated ability keeps both shares: ' + timing, async (t) => {
+    const { restart, context, deps, storage } = inbox(t);
+    const disk = restart();
+    const first = offlineApp(disk);
+    const { item, path, submit } = fileShare(disk, deps);
+    const { started, finish } = pauseFlush(storage);
+    const saving = submit(first);
+    await started;
+    disk.initializeOfflineShares(context);
+    const second = app => app.handOverToBot(app.bots[0], 'Second', '', [], [], [], 'share-two');
+    let next;
+    if (timing === 'both during flush' || timing === 'load during flush') next = offlineApp(disk);
+    const early = timing === 'both during flush' ? second(next) : undefined;
+    finish.resolve();
+    assert.ok(await saving);
+    if (timing === 'load after flush') next = offlineApp(disk);
+    first.finishBotShare(item.payload.id);
+    if (timing === 'load after removal') next = offlineApp(disk);
+    assert.ok(await (early ?? second(next)));
+    const restored = restart();
+    assert.deepEqual(restored.readOfflineShares().map(entry => entry.promptText), ['First', 'Second']);
+    assert.deepEqual(next.offlineBotShares.map(entry => entry.promptText), ['First', 'Second']);
+    assert.deepEqual(restored.pendingShares(), []);
+    assert.equal(fs.readFileSync(path, 'utf8'), 'copy');
+  });
+}
+
+test('a recreated ability keeps the inbox editable after a failed flush', async (t) => {
+  const { restart, context, deps, storage } = inbox(t);
+  const disk = restart();
+  const first = offlineApp(disk);
+  const { item, path, submit } = fileShare(disk, deps);
+  const { started, finish } = pauseFlush(storage);
+  const saving = submit(first);
+  await started;
+  disk.initializeOfflineShares(context);
+  const next = offlineApp(disk);
+  const second = next.handOverToBot(next.bots[0], 'Second', '', [], [], [], 'share-two');
+  assert.equal(disk.savePendingShare({ ...item, note: 'Too soon' }), false);
+  finish.reject(new Error('full'));
+  await assert.rejects(saving, /full/);
+  assert.ok(await second);
+  assert.ok(disk.savePendingShare({ ...item, note: 'Revised' }));
+  const restored = restart();
+  assert.deepEqual(restored.readOfflineShares().map(entry => entry.promptText), ['Second']);
+  assert.deepEqual(restored.pendingShares().map(entry => entry.note), ['Revised']);
+  assert.equal(fs.readFileSync(path, 'utf8'), 'copy');
+});
+
+test('a recreated ability rejects late replacements from the previous page', async (t) => {
+  const { restart, context } = inbox(t);
+  const disk = restart();
+  const first = offlineApp(disk);
+  await first.handOverToBot(first.bots[0], 'First', '', [], [], [], 'share-one');
+  disk.initializeOfflineShares(context);
+  const next = offlineApp(disk);
+  await next.handOverToBot(next.bots[0], 'Second', '', [], [], [], 'share-two');
+  assert.equal(await first.cancelOfflineBotShare(first.offlineBotShares[0].id), false);
+  assert.deepEqual(restart().readOfflineShares().map(entry => entry.promptText), ['First', 'Second']);
+});
+
+test('a recreated ability cannot put a cancelled share back in the queue', async (t) => {
+  const { restart, context, storage } = inbox(t);
+  const disk = restart();
+  const first = offlineApp(disk);
+  await first.handOverToBot(first.bots[0], 'First', '', [], [], [], 'share-one');
+  const { started, finish } = pauseFlush(storage);
+  const cancelling = first.cancelOfflineBotShare(first.offlineBotShares[0].id);
+  await started;
+  disk.initializeOfflineShares(context);
+  const next = offlineApp(disk);
+  finish.resolve();
+  assert.ok(await cancelling);
+  await next.handOverToBot(next.bots[0], 'Second', '', [], [], [], 'share-two');
+  assert.deepEqual(restart().readOfflineShares().map(entry => entry.promptText), ['Second']);
+});
+
+test('a recreated ability and its predecessor dispatch the same handoff only once', async (t) => {
+  const { restart, context, deps, storage } = inbox(t);
+  const disk = restart();
+  const first = offlineApp(disk);
+  const { path, submit } = fileShare(disk, deps);
+  const { started, finish } = pauseFlush(storage);
+  const saving = submit(first);
+  await started;
+  disk.initializeOfflineShares(context);
+  const next = offlineApp(disk);
+  const repeated = submit(next);
+  const sent = [];
+  for (const app of [first, next]) {
+    app.deliverShare = async (item, dispatch) => { dispatch(); sent.push([app === next, item.promptText]); };
+    app.showToast = () => {};
+  }
+  next.hosts[0].signal = 'connected';
+  await next.flushOfflineBotShares('h1');
+  assert.deepEqual(sent, []);
+  finish.resolve();
+  assert.ok(await saving);
+  assert.ok(await repeated);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sent, [[true, 'First']]);
+  first.hosts[0].signal = 'connected';
+  await first.flushOfflineBotShares('h1');
+  assert.equal(sent.length, 1);
+  assert.deepEqual(restart().readOfflineShares(), []);
+  assert.equal(fs.existsSync(path), false);
 });
 
 for (const miss of ['queue', 'file', 'cache']) {

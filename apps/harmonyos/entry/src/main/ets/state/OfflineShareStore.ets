@@ -28,6 +28,11 @@ interface ShareSnapshot {
   claims: string;
 }
 
+export interface OfflineShareReader {
+  current: boolean;
+  pending?: Promise<void>;
+}
+
 let sharePrefs: preferences.Preferences | undefined;
 let prefsDir: string = '';
 let expectSnapshot: boolean = false;
@@ -41,6 +46,8 @@ const unverified = new Set<string>();
 const botClaims: Map<string, QueuedBotShare> = new Map();
 let arrivalSequence: number = 0;
 let persistTail: Promise<void> = Promise.resolve();
+let queueWrites: number = 0;
+let queueReader: OfflineShareReader | undefined;
 
 export function nextShareSequence(): number { return ++arrivalSequence; }
 
@@ -197,7 +204,7 @@ export interface StagedShareFileResult {
 
 export function initializeOfflineShares(context: common.Context): void {
   // Recreating the ability during a flush must not reconcile the inbox against tentative claims.
-  if (writingClaims !== undefined) return;
+  if (queueWrites || writingClaims !== undefined) return;
   stageDir = `${context.filesDir}/${STAGE_SUBDIR}`;
   ensureStageDir();
   try {
@@ -440,6 +447,14 @@ async function persistSnapshot(
   if (items) keepInboxClaims(retained.concat(items));
 }
 
+/** Only the newest page may resume delivery or replace the queue. Wait for any earlier
+ * replacement to commit or roll back before reading the queue and its receipts together. */
+export function beginOfflineShareLoad(): OfflineShareReader {
+  if (queueReader) queueReader.current = false;
+  queueReader = { current: true, pending: queueWrites ? persistTail : undefined };
+  return queueReader;
+}
+
 /** The stored queue; undefined when it could not be read, which is not the same as empty. */
 export function readOfflineShares(): QueuedBotShare[] | undefined {
   // A failed startup read can be retried when the app loads the queue. Never retry on a
@@ -451,7 +466,9 @@ export function readOfflineShares(): QueuedBotShare[] | undefined {
 export function writeOfflineShares(items: ReadonlyArray<QueuedBotShare>): Promise<void> {
   if (snapshot === undefined) return Promise.reject(new Error('Share storage is unavailable.'));
   const encoded = JSON.stringify(items);
-  const next = persistTail.then((): Promise<void> => persistSnapshot(encoded, readOfflineShareClaims(), items));
+  queueWrites++;
+  const next = persistTail.then((): Promise<void> => persistSnapshot(encoded, readOfflineShareClaims(), items))
+    .finally((): void => { queueWrites--; });
   persistTail = next.catch((): void => {});
   return next;
 }

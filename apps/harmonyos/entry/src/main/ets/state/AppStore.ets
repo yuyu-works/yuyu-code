@@ -774,7 +774,9 @@ import type {
 } from './DraftTypes';
 import type { RevisionLookup } from './ArtifactRevision';
 import { joinDraftText } from './DraftTypes';
+import type { OfflineShareReader } from './OfflineShareStore';
 import {
+  beginOfflineShareLoad,
   cleanupStagedShareFiles,
   stagedShareFileExists,
   pendingShares,
@@ -1305,6 +1307,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   /** What was shared to Bots and has not reached them, as `botShares` last reported it. */
   private queuedBotShares: QueuedBotShare[] = [];
   private botShares: BotShareQueue | null = null;
+  private shareReader: OfflineShareReader = { current: true };
   private readonly botShareClaims: Map<string, BotShareClaim> = new Map();
   private sharesPaused: boolean = false;
   private shareWaiters: Set<() => void> = new Set();
@@ -6065,14 +6068,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private botShareQueue(): BotShareQueue {
     if (this.botShares === null) {
       this.botShares = new BotShareQueue({
-        save: (items: ReadonlyArray<QueuedBotShare>): Promise<void> => writeOfflineShares(items),
+        save: (items: ReadonlyArray<QueuedBotShare>): Promise<void> => this.shareReader.current ?
+          writeOfflineShares(items) : Promise.reject(new Error('Share queue was replaced.')),
         changed: (items: QueuedBotShare[]): void => {
           this.queuedBotShares = items;
           this.wakeShareWaiters();
         },
         discardFiles: (uris: ReadonlyArray<string>): void => cleanupStagedShareFiles(uris),
         online: (hostId: string): boolean => this.hostOnline(hostId),
-        canProcess: (): boolean => this.canProcessShares(),
+        canProcess: (): boolean => this.shareReader.current && this.canProcessShares(),
         account: (): ShareAccount => shareAccountOf(accountSession.state),
         scope: (): string => currentHostStorageScope(),
         recipient: (item: QueuedBotShare): ShareRecipient => this.shareRecipient(item),
@@ -6120,6 +6124,23 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   loadOfflineBotShares(): void {
+    const reader = beginOfflineShareLoad();
+    this.shareReader = reader;
+    if (!reader.pending) {
+      this.restoreOfflineBotShares();
+      return;
+    }
+    reader.pending = reader.pending.then((): void => {
+      if (!reader.current) return;
+      reader.pending = undefined;
+      this.restoreOfflineBotShares();
+      // A computer may have connected while the previous page was saving.
+      this.sharesPaused = true;
+      this.resumeShares();
+    });
+  }
+
+  private restoreOfflineBotShares(): void {
     const saved = readOfflineShares() ?? [];
     // Restore ownership before a host connects and drains the queue.
     for (const item of saved.concat(readOfflineShareClaims())) {
@@ -6180,12 +6201,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       status: 'waiting_host',
     };
     if (account.id.length > 0) item.accountId = account.id;
+    const session = accountSession.sessionGeneration;
+    const sameOwner = (): boolean => this.shareReader.current && session === accountSession.sessionGeneration &&
+      account.id === shareAccountOf(accountSession.state).id && this.sameShareRecipient(item);
+    if (this.shareReader.pending) {
+      // Repeat the claim lookup against the settled queue before accepting another handoff.
+      return this.shareReader.pending.then((): Promise<boolean> => {
+        if (!sameOwner()) throw new Error('Share owner changed.');
+        return this.handOverToBot(bot, promptText, previewTitle, item.fileUris, item.fileNames, item.fileKinds, shareId);
+      });
+    }
     if (!shareId) return this.enqueueBotShare(item);
     // Claim before publishing or saving. A replacement sheet awaits the very same result.
-    const session = accountSession.sessionGeneration;
     const result = Promise.resolve().then((): Promise<boolean> => {
-      if (session !== accountSession.sessionGeneration || account.id !== shareAccountOf(accountSession.state).id ||
-        !this.sameShareRecipient(item)) {
+      if (!sameOwner()) {
         this.botShareClaims.delete(id);
         throw new Error('Share owner changed.');
       }
