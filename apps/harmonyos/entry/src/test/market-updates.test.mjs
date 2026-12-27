@@ -29,6 +29,7 @@ function listing(plugins = []) {
   const messages = [];
   const store = {
     marketInstalledByHost: new Map(),
+    verifyPluginBatch: async () => undefined,
     hosts: ['A', 'B'].map(id => ({ id, name: id, connection: 'direct' })),
     hostPlugins: () => plugins.map(plugin.parseInstalledPlugin),
     showToast: text => messages.push(text),
@@ -77,6 +78,28 @@ test('an unchanged plugin or a missing skill receipt never reports a completed b
   await page.runUpdateAll();
   assert.match(messages[0], /No items were updated/);
   assert.equal(page.updatingAll, false);
+});
+
+test('Update All verifies once per click and stops the whole batch on cancellation', async () => {
+  const plugins = [offer, { ...offer, id: 'other' }];
+  const { store, page } = listing(plugins);
+  page.installedSummary = kit.buildInstalledSummary({ plugins });
+  page.loadInstalled = async () => {};
+  let prompts = 0;
+  store.verifyPluginBatch = async () => {
+    if (++prompts === 1) throw new Error('Verification required');
+    return host => host === 'A';
+  };
+  const sent = [];
+  store.applyHostPluginUpdate = async (host, item, current, verified) => {
+    if (verified(host) && current()) sent.push(item.id);
+  };
+  await page.runUpdateAll();
+  assert.deepEqual(sent, []);
+  assert.equal(page.updatingAll, false);
+  await page.runUpdateAll();
+  assert.equal(prompts, 2);
+  assert.deepEqual(sent.sort(), ['auto', 'other']);
 });
 
 test('a computer change stops the remaining updates and the old result message', async () => {

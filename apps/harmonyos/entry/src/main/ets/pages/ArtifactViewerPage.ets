@@ -782,7 +782,8 @@ export struct ArtifactViewerPage {
     if (this.consentBusy) return;
     this.consentBusy = true;
     try {
-      await this.store.answerArtifactConsent(this.art.hostId, ask.requestId, allow);
+      await this.store.answerArtifactConsent(this.art.hostId, ask.requestId, allow,
+        (): boolean => this.consentQueue.some((item: ArtifactConsentAsk): boolean => item.requestId === ask.requestId));
       this.consentQueue = this.consentQueue.filter((c: ArtifactConsentAsk): boolean => c.requestId !== ask.requestId);
     } catch (err) {
       this.store.showToast(err instanceof Error ? err.message : String(err));
