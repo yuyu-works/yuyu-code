@@ -1,6 +1,6 @@
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// A request waiting in a session: a tool's permission, a question or a plan to approve, an
 /// agent's first use of a mobile device, a change to Kettu's settings, or a use of a terminal or
