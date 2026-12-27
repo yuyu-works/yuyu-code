@@ -23,6 +23,7 @@ struct RoutineQuickAnswer {
     guard suggestions == 0, requests.count == 1, let ask = requests.first,
       case .permission(let tool) = ask, tool.toolKind == .execute || tool.toolKind == .fetch,
       ask.isWholeInHeadline(folder: folder), let permission = tool.permission, !permission.requestId.isEmpty,
+      RoutineQuickInput.permits(tool, isMcp: McpCall.of(tool.title) != nil),
       // A form the phone cannot draw can fall back to an ordinary permission.
       permission.elicitation == nil, permission.questions == nil, permission.plan == nil,
       tool.elicitation == nil, tool.question == nil, tool.planVersion == nil,
@@ -33,7 +34,11 @@ struct RoutineQuickAnswer {
       let reject = permission.options.first(where: { $0.kind == .rejectOnce }), !reject.id.isEmpty,
       Set(permission.options.map(\.id)).count == permission.options.count
     else { return nil }
-    let subject = AskedSubject(tool, folder: folder)
+    var shown = tool
+    if tool.toolKind == .execute {
+      shown.rawInput = tool.rawInput?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    let subject = AskedSubject(shown, folder: folder)
     guard let text = subject.text, VisibleText.marked(text, strict: true) == text else { return nil }
     if subject.kind == .address {
       // A semantic URL extracted from a larger fetch payload would leave its other fields unseen.
