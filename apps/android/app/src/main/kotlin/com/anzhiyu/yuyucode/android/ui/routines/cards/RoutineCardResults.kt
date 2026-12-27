@@ -26,6 +26,11 @@ import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.NewSessionTarget
+import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
+import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
+import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import com.anzhiyu.yuyucode.android.app.RoutineRunRef
 import com.anzhiyu.yuyucode.android.app.YuyuStrings.t
 import com.anzhiyu.yuyucode.android.app.YuyuStrings.tf
@@ -455,6 +460,117 @@ private fun ResultLinks(
             verticalAlignment = Alignment.CenterVertically) {
             Text(t("Open this run"), color = colors.control, style = YuyuType.body)
             YuyuIconView(YuyuIcon.ChevronRight, size = 14.dp, tint = colors.control)
+        }
+    }
+}
+
+@Composable
+internal fun AttentionResult(
+    results: RoutineResults, routine: Routine, run: RoutineRun, history: RoutineHistory, clock: RoutineClock,
+    online: Boolean, open: (() -> Unit)?, stop: () -> Unit, navigate: (AppRoute) -> Unit,
+) {
+    val time = (run.time ?: run.endedAt)?.let(clock::time).orEmpty()
+    val host = results.host
+    val colors = Palette.colors
+    if (run.status.isFailed) {
+        val label = if (history.failureStreak > 1) tf("Failed ^[%lld time](inflect: true) in a row", history.failureStreak)
+            else t("Failed (routine)")
+        val duration = run.workingMs.takeIf { it > 0.0 } ?: run.startedAt?.let { start -> run.endedAt?.minus(start) }
+        ResultHeading(run, time, results.blue(run), duration?.let { formatDurationMs(it, clock.zh) }, label, colors.danger)
+        val why = run.failure()
+        Text(why, color = colors.ink, style = YuyuType.body.copy(fontWeight = FontWeight.SemiBold))
+        val details = run.error?.detail?.takeIf { it.isNotBlank() } ?: run.output
+        if (!details.isNullOrBlank() && details != why) ResultText(details.take(CHUNK), 8)
+        val fix = tf("Ask %@ to fix it", host.state.value.agentName(routine.agentId))
+        val repair: () -> Unit = {
+            if (host.isOnline) {
+                val draft = tf("The routine “%@” failed. Find out why and fix it.\n\nPrompt\n%@\n\nFailure\n%@",
+                    routine.name, routine.prompt, listOfNotNull(why, run.error?.detail).joinToString("\n"))
+                navigate(AppRoute.NewSession(NewSessionTarget(
+                    hostId = host.id, projectPath = routine.projectPath, noProject = routine.projectPath == null,
+                    agentId = routine.agentId, draft = draft,
+                )))
+            }
+        }
+        RoutineCardActions(if (open == null) fix else t("Open this run"), open ?: repair,
+            if (open != null) fix else null, repair, enabled = online, buttonHeight = 44.dp)
+        return
+    }
+
+    val sid = run.sessionId?.takeIf { it.isNotBlank() }
+    val app = results.app
+    val state by host.state.collectAsState()
+    val requests by app.requests.state.collectAsState()
+    val current = online && routine.activeRun?.id == run.id && routine.activeRun?.status == RunStatus.Waiting
+    LaunchedEffect(host, sid, run.id, state.connectionEpoch, current) {
+        if (current && sid != null) app.requests.rereadSession(host, sid)
+    }
+    val snapshot = sid?.let { requests.asksByKey["${host.id}/$it"] }
+    val asks = remember(snapshot, sid, state.botRequests) {
+        if (sid == null) emptyList() else requests.waitingRequestsFor(host.id, sid, botRequests = state.botRequests)
+    }
+    val reported = sid?.let { state.session(it)?.permissionCount } ?: 0
+    val count = maxOf(reported, asks.size, snapshot?.entries.orEmpty().size + snapshot?.suggestions.orEmpty().size)
+    val quick = if (current && count == 1 && snapshot?.entries?.size == 1) routineQuickPermission(asks) else null
+    val since = sid?.let { requests.askedAtFor(host.id, it) } ?: run.startedAt?.plus(run.workingMs)
+    val waited = since?.let { tf("Waiting %@", clock.interval(clock.now - state.phoneTime(it).toLong())) }
+    ResultHeading(run, time, results.blue(run), waited, t("Needs you"))
+    val request = asks.singleOrNull()
+    val reason = when {
+        count > 1 -> {
+            ResultText(tf("^[%lld request](inflect: true) need your OK", count))
+            null
+        }
+        request is ThreadRequest.Permission -> {
+            val shown = buildPermissionRequestPresentation(request)
+            if (resolvePermissionRisk(request.permission, request.tool.toolKind) == PermissionRisk.DESTRUCTIVE) {
+                Text(t("Destructive"), Modifier.background(colors.dangerTint, routineShape(6.dp)).padding(4.dp),
+                    color = colors.dangerStrong, style = YuyuType.pill)
+            }
+            val line = when (shown.toolKind) {
+                ToolEntry.Kind.EXECUTE -> tf("Wants to run %@", shown.line)
+                ToolEntry.Kind.FETCH -> tf("Wants to open %@", shown.line)
+                else -> shown.headline
+            }
+            Text(line, style = YuyuType.mono.copy(fontSize = 15.sp, lineHeight = 23.sp), color = colors.ink,
+                softWrap = true, maxLines = if (quick == null) 4 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+            shown.agentWords.firstOrNull() ?: request.permission.reason
+        }
+        request is ThreadRequest.Questions -> {
+            ResultText(tf("Asks: %@ (routine)", request.questions.firstOrNull()?.question ?: requestHeadline(request)))
+            request.permission.reason
+        }
+        request != null -> {
+            ResultText(requestHeadline(request), 4)
+            null
+        }
+        else -> null
+    }
+    val explanation = reason?.takeIf { it.isNotBlank() } ?: sid?.let { requests.lastAgentTextFor(host.id, it) }
+        ?: run.output
+    if (!explanation.isNullOrBlank()) ResultText(explanation.take(CHUNK), 4)
+    if (quick != null && sid != null) {
+        key(sid, quick) { RoutineAnswerButtons(app, host, sid, quick, enabled = online, buttonHeight = 44.dp) }
+    } else {
+        RoutineCardActions(t("Review (routine)"), open ?: {}, enabled = online && open != null, buttonHeight = 44.dp)
+    }
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Row(Modifier.heightIn(min = 48.dp).clickable(enabled = online, role = Role.Button) { menu = true },
+            verticalAlignment = Alignment.CenterVertically) {
+            YuyuIconView(YuyuIcon.More, size = 18.dp, tint = colors.ink2)
+            Text(t("More"), color = colors.ink2, style = YuyuType.facts)
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            if (open != null) DropdownMenuItem(text = { Text(t("Open this run")) }, enabled = online, onClick = {
+                menu = false
+                open()
+            })
+            DropdownMenuItem(text = { Text(t("Stop"), color = colors.danger) },
+                enabled = current && results.stopping == null, onClick = {
+                    menu = false
+                    stop()
+                })
         }
     }
 }

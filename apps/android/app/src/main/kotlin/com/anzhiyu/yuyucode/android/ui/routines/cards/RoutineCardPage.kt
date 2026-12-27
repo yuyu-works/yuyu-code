@@ -409,8 +409,8 @@ private fun RoutinePageContent(
                         routineResults(results, routine, history, clock, online,
                             onMore = { scope.launch { results.read(routine, earlier = true) } },
                             onStop = { scope.launch { results.stop(it) } }, navigate = navigate) { run, open ->
-                            ResultText(if (run.status.isFailed) run.failure() else t("Needs you"))
-                            if (open != null) RoutineCardActions(t("Open this run"), open, enabled = online)
+                            AttentionResult(results, routine, run, history, clock, online, open,
+                                stop = { scope.launch { results.stop(run) } }, navigate = navigate)
                         }
                     }
                 }
