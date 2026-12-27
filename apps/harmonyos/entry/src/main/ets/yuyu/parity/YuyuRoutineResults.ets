@@ -1,7 +1,7 @@
 import { isDestructivePermission, permissionNotes, permissionTarget, isRunActive, isRunFailed, isWorkflowSuggestionWaiting, yuyuActivityTitle } from '@yuyu/kit';
 import type { ArtifactSummary, Routine, RoutineRun, RoutineRunPage } from '@yuyu/kit';
-import { readRoutineHistory, resultPreview, routineResults } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineResults';
-import type { RoutineHistory, RoutineResultPlan, RoutineResultRow } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineResults';
+import { readRoutineHistory, resultPreview, routineHistoryForDisplay, routineResults } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineResults';
+import type { DisplayHistory, RoutineHistory, RoutineResultPlan, RoutineResultRow } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineResults';
 import { openRequestHeadline } from '../../components/RequestCopy';
 import type { NeedItem, PendingSessionAskState } from '../../state/RequestStore';
 import { requestStrings } from '../../theme/RequestStrings';
@@ -181,14 +181,12 @@ export struct YuyuRoutineResults {
         return;
       }
       const expected = routineUnread(this.rt);
-      const previous = this.history;
+      const previous: DisplayHistory = { runs: this.history.slice(), older: this.older, reachedEnd: this.reachedEnd };
       const result = await readRoutineHistory(id, expected, cursor => this.page(cursor), current, (progress: RoutineHistory) => {
-        const fresh = new Set<string>(progress.runs.map(run => run.id));
-        const tail = previous.filter(run => !fresh.has(run.id) && !isRunActive(run.status));
-        this.history = progress.runs.concat(tail);
-        if (progress.older === undefined) this.reachedEnd = true;
-        if (this.reachedEnd) this.older = undefined;
-        else if (!tail.length || this.older === undefined) this.older = progress.older;
+        const shown = routineHistoryForDisplay(progress, previous);
+        this.history = shown.runs;
+        this.older = shown.older;
+        this.reachedEnd = shown.reachedEnd;
         this.blue = Array.from(new Set<string>(this.blue.concat(progress.unread)));
         this.displayRuns();
       });

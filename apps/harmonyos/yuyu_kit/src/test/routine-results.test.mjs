@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readRoutineHistory, resultPreview, routineResults } from '../main/ets/model/RoutineResults.ts';
+import { readRoutineHistory, resultPreview, routineHistoryForDisplay, routineResults } from '../main/ets/model/RoutineResults.ts';
 
 const now = new Date(2026, 11, 24, 0, 2).getTime();
 const run = (status, id, count = 1) => ({
@@ -64,4 +64,34 @@ test('an unchanged history keeps row revisions, even with large output and a cha
   assert.deepEqual(after.rows.filter(row => row.revision).map(row => row.run.id), ['187']);
   const again = routineResults(rows, undefined, [], now, after);
   assert.equal(again.rows[187].revision, 1);
+});
+
+test('a leading event does not bridge a gap and an empty host clears cached history', () => {
+  const recent = run('succeeded', 80);
+  const fresh = { runs: [recent, run('succeeded', 31)], older: 31 };
+  const tail = [run('succeeded', 20), run('succeeded', 1)];
+  for (const runs of [tail, [recent, ...tail]]) {
+    const cached = { runs, reachedEnd: true };
+    assert.deepEqual(routineHistoryForDisplay(fresh, cached), { ...fresh, reachedEnd: false });
+    assert.deepEqual(routineHistoryForDisplay({ runs: [] }, cached), { runs: [], older: undefined, reachedEnd: true });
+    const end = { runs: [recent, tail[0]] };
+    assert.deepEqual(routineHistoryForDisplay(end, cached).runs, end.runs);
+  }
+});
+
+test('the oldest run connects only the rows after it, including on the second unseen page', async () => {
+  const recent = run('succeeded', 80);
+  const first = { runs: [recent, run('failed', 31)], older: 31 };
+  const boundary = run('succeeded', 20);
+  const last = run('failed', 19);
+  const second = { runs: [run('succeeded', 30), boundary], older: 20 };
+  for (const older of [undefined, 19]) {
+    const cached = { runs: [recent, run('succeeded', 21), boundary, last], older, reachedEnd: older === undefined };
+    const shown = [];
+    await readRoutineHistory('r', 4, async cursor => cursor ? second : first, () => true,
+      partial => shown.push(routineHistoryForDisplay(partial, cached)));
+    assert.deepEqual(shown[0], { ...first, reachedEnd: false });
+    assert.deepEqual(shown[1], { ...cached, runs: [...first.runs, ...second.runs, last] });
+    assert.deepEqual(routineHistoryForDisplay(second, cached), { ...cached, runs: [...second.runs, last] });
+  }
 });

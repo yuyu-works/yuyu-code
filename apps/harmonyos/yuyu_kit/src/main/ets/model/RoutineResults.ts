@@ -98,6 +98,27 @@ export function routineResults(history: RoutineRun[], active: RoutineRun | undef
   return plan;
 }
 
+export interface DisplayHistory extends RoutineRunPage {
+  reachedEnd: boolean;
+}
+
+// A recent event can also be at the front of the cache. Only the oldest fetched
+// run proves continuity with the cached tail. A host reporting the end wins.
+export function routineHistoryForDisplay(fresh: RoutineRunPage, previous: DisplayHistory): DisplayHistory {
+  const oldest = fresh.runs[fresh.runs.length - 1];
+  if (fresh.older !== undefined && oldest) {
+    const boundary = previous.runs.findIndex(run => run.id === oldest.id);
+    if (boundary >= 0) {
+      const seen = new Set<string>(fresh.runs.map(run => run.id));
+      const tail = previous.runs.slice(boundary + 1).filter(run => !seen.has(run.id) && !isRunActive(run.status));
+      if (tail.length) {
+        return { runs: fresh.runs.concat(tail), older: previous.older, reachedEnd: previous.reachedEnd };
+      }
+    }
+  }
+  return { runs: fresh.runs.slice(), older: fresh.older, reachedEnd: fresh.older === undefined };
+}
+
 export interface RoutineHistory {
   runs: RoutineRun[];
   unread: string[];

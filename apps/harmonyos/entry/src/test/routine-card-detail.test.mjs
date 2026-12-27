@@ -769,3 +769,21 @@ test('failed result pairs repair with open when possible and retry only without 
     assert.deepEqual(opened, [sessionId ? 'h1/s' : 'run']);
   }
 });
+
+test('history refresh uses the original cursor and tail when only its second page joins', async t => {
+  for (const older of [undefined, 19]) {
+    const run = id => ({ id: String(id), routineId: 'daily', status: 'succeeded', seen: false, startedAt: id });
+    const { page } = await detail(t, { row: { unseen: { ended: 4, failed: 0 } },
+      read: async (_, __, p) => p.before ? { runs: [run(30), run(20)], older: 20 } :
+        { runs: [run(80), run(31)], older: 31 } });
+    textOn(page);
+    const list = mountedComponent(page, scope.YuyuRoutineResults);
+    list.history = [run(80), run(20), run(19)];
+    list.older = older;
+    list.reachedEnd = older === undefined;
+    await list.read();
+    assert.deepEqual(list.history.map(row => row.id), ['80', '31', '30', '20', '19']);
+    assert.equal(list.older, older);
+    assert.equal(list.reachedEnd, older === undefined);
+  }
+});
