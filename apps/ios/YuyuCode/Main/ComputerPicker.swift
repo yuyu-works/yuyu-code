@@ -461,8 +461,11 @@ struct ComputerDrawer: View {
           } label: {
             HStack(spacing: 12) {
               Image(icon: .plus).font(Typography.icon(18)).frame(width: 20)
-              Text(LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu").shown)
-                .font(Typography.scaled(16, .medium, relativeTo: .callout))
+              Text(
+                LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu")
+                  .shown
+              )
+              .font(Typography.scaled(16, .medium, relativeTo: .callout))
               Spacer(minLength: 0)
             }
             .foregroundStyle(Palette.control)
@@ -654,7 +657,6 @@ private struct ComputerDrawerRow: View {
   let full: Bool
 
   var body: some View {
-    let running = host.homeCounts.running
     let load = host.load.shownLive?.load
     HStack(alignment: .top, spacing: 12) {
       HostIcon(host.info, size: 20, relativeTo: .callout).foregroundStyle(Palette.ink).frame(width: 20).padding(.top, 1)
@@ -666,13 +668,7 @@ private struct ComputerDrawerRow: View {
           ComputerNeeds(count: needs, on: on)
         }
         HStack(spacing: 6) {
-          Group {
-            if host.signal == .reconnecting {
-              TimelineView(.periodic(from: .now, by: 30)) { context in way(running, at: context.date) }
-            } else {
-              way(running, at: .now)
-            }
-          }
+          ComputerDrawerStatus(host: host)
           Spacer(minLength: 8)
           if let battery = load?.battery {
             BatteryMark(battery: battery, text: charge(battery))
@@ -693,10 +689,6 @@ private struct ComputerDrawerRow: View {
     let left = full && battery.onBattery ? battery.minutesLeft : nil
     return [LoadText.charge(battery), left.map { String(localized: "\(LoadText.minutes($0)) left") }]
       .compactMap { $0 }.joined(separator: " · ")
-  }
-
-  private func way(_ running: Int, at now: Date) -> some View {
-    Pill(Text(verbatim: ComputerLines.host(host, running: running, at: now)), tone: host.statusTone, fixed: false)
   }
 
   @ViewBuilder private func meters(_ load: HostLoad?) -> some View {
@@ -737,6 +729,23 @@ private struct ComputerDrawerRow: View {
       .padding(.top, 9)
       .transition(.opacity)
     }
+  }
+}
+
+private struct ComputerDrawerStatus: View {
+  let host: HostModel
+
+  var body: some View {
+    let running = host.homeCounts.running
+    if host.signal == .reconnecting {
+      TimelineView(.periodic(from: .now, by: 30)) { context in way(running, at: context.date) }
+    } else {
+      way(running, at: .now)
+    }
+  }
+
+  private func way(_ running: Int, at now: Date) -> some View {
+    Pill(Text(verbatim: ComputerLines.host(host, running: running, at: now)), tone: host.statusTone, fixed: false)
   }
 }
 
