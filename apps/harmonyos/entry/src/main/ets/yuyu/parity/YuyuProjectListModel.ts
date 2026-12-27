@@ -2,7 +2,7 @@ import {
   buildHomeGroups, computeDateBucket, homeNodeMatchesQuery, homeNodeTitle, homeNodeUnseen, orderProjectTreeNodes,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { BotView, HomeNode, SessionSummary } from '../../../../../../yuyu_kit/src/main/ets/index';
-import { isProjectListed } from './YuyuHomeModel';
+import { attachListChildren, isProjectListed } from './YuyuHomeModel';
 import type { HomeInput, HomeLine } from './YuyuHomeModel';
 
 export type ListPhase = 'reading' | 'failed' | 'offline' | 'ready';
@@ -105,44 +105,6 @@ function nodeRow(node: HomeNode, home: HomeInput): ListRow {
     fresh: homeNodeUnseen(node), failed: node.failed, waiting: node.needsYou ? Math.max(1, node.requests) : 0,
     running: !node.needsYou && node.running ? 1 : 0,
   };
-}
-
-// HomeTree normally skips Bot roots. Supply a tree-only root for the
-// descendants of an already selected conversation. Keep the original summary
-// for display and routing. No visibility decisions are made on these roots.
-function treeRoot(s: SessionSummary): SessionSummary {
-  return {
-    id: s.id, hostId: s.hostId, hostName: s.hostName, title: s.title, projectName: s.projectName,
-    projectPath: s.projectPath, scratch: s.scratch, agentId: s.agentId, agentName: s.agentName, model: s.model,
-    effort: s.effort, permissionMode: s.permissionMode, phase: s.phase, pendingRequestCount: s.pendingRequestCount,
-    contextPercent: s.contextPercent, updatedAt: s.updatedAt, unread: s.unread,
-  };
-}
-
-export function attachListChildren(rows: ListRow[], home: HomeInput): void {
-  const parents = new Map<string, ListRow>();
-  for (const row of rows) {
-    if (!row.session || row.node || row.chat?.archived) continue;
-    parents.set(row.session.id, row);
-  }
-  if (!parents.size) return;
-  const hidden = new Set<string>(home.dustHiddenSessionIds ?? []);
-  const sessions = home.sessions.concat(home.subSessions ?? []).filter(s =>
-    !!s.parentId && !hidden.has(s.id) && s.archivedAt === undefined);
-  if (!sessions.length && !home.swarmBySession) return;
-  parents.forEach((row: ListRow): void => {
-    if (row.session) sessions.push(treeRoot(row.session));
-  });
-  const tree = buildHomeGroups(sessions, [], [], null);
-  for (const node of tree.needsYou.concat(tree.running, tree.recent)) {
-    const row = parents.get(node.id);
-    if (!row) continue;
-    node.session = row.session;
-    row.node = node;
-    row.members = home.swarmBySession?.[node.id];
-    row.waiting = Math.max(row.waiting, node.requests);
-    row.running = !row.waiting && (node.running || row.running) ? 1 : 0;
-  }
 }
 
 export function workRow(session: SessionSummary, home: HomeInput): ListRow {

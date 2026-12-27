@@ -44,7 +44,7 @@ test('the count is read again when the git status in the store changed, and only
   assert.equal(reads, 2);
 });
 
-test('the new changes panel suggests git init only with Git installed', () => {
+test('both changes panels suggest git init only with Git installed and no repository', () => {
   const words = load('theme/GitFilesStrings.ets');
   for (const enabled of [true, false]) {
     const { ChangesPage } = load('components/ChangesPage.ets', { ...words, IOS_PARITY_UI: enabled, SheetSize: {} });
@@ -54,10 +54,11 @@ test('the new changes panel suggests git init only with Git installed', () => {
       page.language = language;
       page.tools = { gitFound: false };
       assert.ok(textOn(page).includes(copy.gitMissing));
-      assert.equal(textOn(page).includes('git init'), !enabled);
+      assert.ok(!textOn(page).includes('git init'));
       page.tools = null;
-      assert.equal(textOn(page).includes('git init'), !enabled);
+      assert.ok(!textOn(page).includes('git init'));
       page.tools = { gitFound: true };
+      assert.ok(textOn(page).includes(copy.notGitRepo));
       assert.ok(textOn(page).includes(copy.notGitRepoHint));
     }
   }

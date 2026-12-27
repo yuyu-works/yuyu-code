@@ -74,6 +74,7 @@ import { ConfigSyncManager, SyncRollbackError, type SyncApplyBatch } from './man
 import { exportPortableWorkspace, type ExportedSyncItems } from './provider'
 import { ConfigSyncService } from './service'
 import { device, manager, removeDevices, type TestDevice } from './test-devices'
+import { marketplacePluginHost } from './test-plugins'
 
 const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
 const MCP_SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json'
@@ -4542,6 +4543,7 @@ describe('DesktopLocalSyncAdapter secret apply failure reporting (#7672)', () =>
     const readOnlyAdapter = new DesktopLocalSyncAdapter({
       userDataPath: dir,
       settings,
+      agentHost: marketplacePluginHost('p0123456789ab'),
       marketKeys: {
         isReadOnly: () => true,
         contentsForHost: () => ({ values: {}, oauth: {}, agentEnv: {}, pluginSecrets: {} }),
@@ -4861,6 +4863,7 @@ describe('DesktopLocalSyncAdapter secret apply failure reporting (#7672)', () =>
       userDataPath: dirA,
       settings: settingsA,
       marketKeys: marketKeysA,
+      agentHost: marketplacePluginHost('p0123456789ab'),
       ownRelayKeys: {
         read: async () => ({ ...relayKeysA }),
         set: async (id, key) => {
@@ -4883,6 +4886,7 @@ describe('DesktopLocalSyncAdapter secret apply failure reporting (#7672)', () =>
         userDataPath: dirB,
         settings: settingsB,
         marketKeys: mk,
+        agentHost: marketplacePluginHost('p0123456789ab'),
         ownRelayKeys: {
           read: async () => ({ ...relayKeysB }),
           set: async (id, key) => {

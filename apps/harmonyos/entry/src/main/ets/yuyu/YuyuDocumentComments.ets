@@ -1,6 +1,6 @@
 import { util } from '@kit.ArkTS';
-import { buildArtifactCommentsPrompt, commentSnippet } from '@yuyu/kit';
-import type { ArtifactCommentAnchor, ArtifactCommentThreadFull, MarkdownBlock } from '@yuyu/kit';
+import { buildArtifactCommentsPrompt, commentSnippet, currentCryptoPrimitives, encodeHex, utf8Encode } from '@yuyu/kit';
+import type { ArtifactCommentAnchor, ArtifactCommentMessage, ArtifactCommentThreadFull, MarkdownBlock } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { buildArtifactCommentParams, buildArtifactReadParams, buildArtifactReplyParams, buildArtifactResolveParams } from '../state/ArtifactsProtocol';
 import { mayHaveArrived } from '../state/PendingSend';
@@ -8,13 +8,17 @@ import { rpcFailureWords } from './YuyuServerCopy';
 import { documentWords } from './YuyuDocumentText';
 import type { DocumentWords } from './YuyuDocumentText';
 
-export interface DocumentHead {
+interface DocumentSummary {
   id: string;
   version: number;
   sessionId: string;
   title: string;
   project: string;
   deletedAt?: number | null;
+}
+
+export interface DocumentHead extends DocumentSummary {
+  deliveryKey: string;
 }
 
 export type DocumentAction = 'reply' | 'resolve' | 'reopen' | 'send' | 'mark';
@@ -30,11 +34,21 @@ export function taskDocumentOwner(store: AppStore, hostId: string): string {
   return JSON.stringify([store.workflowOwner(), store.hostPairingKey(hostId)]);
 }
 
+async function fingerprint(value: string): Promise<string> {
+  return encodeHex(await currentCryptoPrimitives().sha256(utf8Encode(value)));
+}
+
 // Only the computer that owns the document can name its session. A task can have several sessions.
 export async function readDocumentHead(store: AppStore, hostId: string, id: string): Promise<DocumentHead | null> {
-  const rows = await store.requestHost(hostId, 'artifacts.list') as DocumentHead[];
+  const owner = taskDocumentOwner(store, hostId);
+  const rows = await store.requestHost(hostId, 'artifacts.list') as DocumentSummary[];
   if (!Array.isArray(rows)) return null;
-  return rows.find((row: DocumentHead): boolean => row.id === id && row.deletedAt == null) ?? null;
+  const row = rows.find((item: DocumentSummary): boolean => item.id === id && item.deletedAt == null);
+  if (!row) return null;
+  // A new version can move a thread to a new anchor without changing its messages.
+  const key = await fingerprint(JSON.stringify([owner, hostId, row.project, id, row.sessionId]));
+  return { id, project: row.project, sessionId: row.sessionId, title: row.title, version: row.version,
+    deliveryKey: 'document-sends.' + key };
 }
 
 export function documentVersionChanged(store: AppStore, hostId: string, id: string, version: number): boolean {
@@ -138,35 +152,158 @@ interface MarkDocumentSent {
   id: string;
   threadIds: string[];
   sessionId: string;
-  sentComments?: SentThread[];
+  sentComments: SentThread[];
 }
 
-function sentSnapshot(head: DocumentHead, thread: ArtifactCommentThreadFull): MarkDocumentSent {
-  const params: MarkDocumentSent = { id: head.id, threadIds: [thread.id], sessionId: head.sessionId };
+interface SavedThread {
+  threadId: string;
+  comments: SentRef[];
+  legacy?: string;
+  legacyCount?: number;
+}
+
+interface Delivery {
+  requestId: string;
+  signature: string;
+  received: boolean;
+  threads: SavedThread[];
+}
+
+const MARK_LIMIT = 1000;
+const books = new WeakMap<AppStore, Map<string, DocumentSends>>();
+
+function validDelivery(item: Delivery): boolean {
+  return !!item && typeof item.requestId === 'string' && item.requestId.length > 0 &&
+    typeof item.signature === 'string' && typeof item.received === 'boolean' &&
+    Array.isArray(item.threads) && item.threads.length > 0 && item.threads.every(t =>
+      !!t && typeof t.threadId === 'string' && Array.isArray(t.comments) &&
+      (t.legacy === undefined || typeof t.legacy === 'string') &&
+      (t.legacyCount === undefined || (Number.isSafeInteger(t.legacyCount) && t.legacyCount > 0)) &&
+      t.comments.every(ref => !!ref && Number.isSafeInteger(ref.n) && Number.isSafeInteger(ref.createdAt)));
+}
+
+// Share reservations across pages. Draft storage serializes and flushes the snapshots in call order.
+class DocumentSends {
+  revision: number = 0;
+  batches: Delivery[] = [];
+  active: Set<string> = new Set();
+  private readonly store: AppStore;
+  private readonly key: string;
+
+  constructor(store: AppStore, key: string, words: DocumentWords) {
+    this.store = store;
+    this.key = key;
+    try {
+      const raw = store.draftStorage.read(key);
+      if (!raw) return;
+      const saved = JSON.parse(raw) as Delivery[];
+      if (!Array.isArray(saved) || !saved.every(validDelivery)) throw new Error(words.storage);
+      this.batches = saved;
+    } catch {
+      throw new Error(words.storage);
+    }
+  }
+
+  async save(words: DocumentWords): Promise<void> {
+    try {
+      await this.store.draftStorage.write(this.key, this.batches.length ? JSON.stringify(this.batches) : null);
+    } catch {
+      throw new Error(words.storage);
+    }
+  }
+
+  delivery(id: string): Delivery | undefined {
+    return this.batches.find(b => b.threads.some(t => t.threadId === id));
+  }
+
+  receipt(id: string): SavedThread | undefined {
+    const batch = this.delivery(id);
+    return batch?.received ? batch.threads.find(t => t.threadId === id) : undefined;
+  }
+
+  forget(marked: Set<SavedThread>): void {
+    this.revision++;
+    for (const batch of this.batches) batch.threads = batch.threads.filter(t => !marked.has(t));
+    this.batches = this.batches.filter(b => b.threads.length > 0);
+  }
+}
+
+function documentSends(store: AppStore, head: DocumentHead, words: DocumentWords): DocumentSends {
+  let byDocument = books.get(store);
+  if (!byDocument) {
+    byDocument = new Map<string, DocumentSends>();
+    books.set(store, byDocument);
+  }
+  let book = byDocument.get(head.deliveryKey);
+  if (!book) {
+    book = new DocumentSends(store, head.deliveryKey, words);
+    byDocument.set(head.deliveryKey, book);
+  }
+  return book;
+}
+
+function alreadyMarked(row: ArtifactCommentThreadFull, saved: SavedThread): boolean {
+  if (row.sentAt !== null) return true;
+  return saved.comments.length > 0 && saved.comments.every(ref => row.comments.some(c =>
+    c.authorSession === null && c.n === ref.n && c.createdAt === ref.createdAt && c.sentAt != null));
+}
+
+export function unmarkedComments(store: AppStore, head: DocumentHead, rows: ArtifactCommentThreadFull[],
+  language: string): string[] {
+  const words = documentWords(language);
+  const book = documentSends(store, head, words);
+  const pending: string[] = [];
+  const confirmed = new Set<SavedThread>();
+  for (const row of rows) {
+    const saved = book.receipt(row.id);
+    if (!saved) continue;
+    if (alreadyMarked(row, saved)) confirmed.add(saved);
+    else pending.push(row.id);
+  }
+  if (confirmed.size) {
+    book.forget(confirmed);
+    // A stale disk receipt is checked against the same computer again on the next launch.
+    void book.save(words).catch((): void => {});
+  }
+  return pending;
+}
+
+function numberedComments(messages: ArtifactCommentMessage[]): SentRef[] | undefined {
   const comments: SentRef[] = [];
-  for (const message of thread.comments) {
+  for (const message of messages) {
     if (message.authorSession !== null || message.sentAt != null) continue;
-    if (message.n === undefined) return params;
+    if (message.n === undefined) return undefined;
     comments.push({ n: message.n, createdAt: message.createdAt });
   }
-  params.sentComments = [{ threadId: thread.id, comments }];
-  return params;
+  return comments;
 }
 
-// A page may close between the queue receipt and markSent. Retain only identifiers, never message bodies.
-const pendingMarks = new WeakMap<AppStore, string[]>();
-
-function receiptKey(store: AppStore, host: string, head: DocumentHead, thread: ArtifactCommentThreadFull): string {
-  const refs = thread.comments.map(message => [message.n, message.createdAt]);
-  return JSON.stringify([taskDocumentOwner(store, host), head.id, head.version, head.sessionId, thread.id, refs]);
+function legacyFingerprint(messages: ArtifactCommentMessage[]): Promise<string> {
+  const unnumbered = messages.map((c: ArtifactCommentMessage): ArtifactCommentMessage => {
+    return { authorPerson: c.authorPerson, authorSession: c.authorSession, createdAt: c.createdAt,
+      body: c.body, sentAt: c.sentAt ?? null };
+  });
+  return fingerprint(JSON.stringify(unnumbered));
 }
 
-export function unmarkedComments(store: AppStore, host: string, head: DocumentHead,
-  rows: ArtifactCommentThreadFull[]): string[] {
-  const marks = pendingMarks.get(store);
-  if (!marks?.length) return [];
-  return rows.filter(row => row.sentAt === null && marks.includes(receiptKey(store, host, head, row)))
-    .map(row => row.id);
+async function snapshot(thread: ArtifactCommentThreadFull): Promise<SavedThread> {
+  const comments = numberedComments(thread.comments);
+  if (comments) return { threadId: thread.id, comments };
+  return { threadId: thread.id, comments: [], legacy: await legacyFingerprint(thread.comments),
+    legacyCount: thread.comments.length };
+}
+
+async function markScope(row: ArtifactCommentThreadFull, saved: SavedThread): Promise<SentRef[] | undefined> {
+  if (saved.legacy !== undefined) {
+    // After an upgrade only the original prefix can supply numbers for an unnumbered receipt.
+    const original = row.comments.slice(0, saved.legacyCount ?? row.comments.length);
+    const refs = numberedComments(original);
+    if (!refs || !refs.length || await legacyFingerprint(original) !== saved.legacy) return undefined;
+    return refs;
+  }
+  if (!saved.comments.every(ref => row.comments.some(c =>
+    c.authorSession === null && c.n === ref.n && c.createdAt === ref.createdAt))) return undefined;
+  return saved.comments;
 }
 
 interface CommentText {
@@ -180,56 +317,196 @@ interface QueueComment {
   requestId: string;
 }
 
-export async function writeDocumentThread(store: AppStore, write: DocumentWrite, thread: ArtifactCommentThreadFull,
-  action: DocumentAction, body: string, queued: () => void): Promise<void> {
+type DocumentCall = (method: string, params: Object) => Promise<void>;
+
+async function checkReceipt(store: AppStore, write: DocumentWrite, previous: Delivery,
+  replacing: boolean): Promise<boolean | undefined> {
+  const check = (): Promise<boolean> =>
+    store.checkSend(write.hostId, write.head.sessionId, previous.requestId, write.current);
+  try {
+    const received = await check();
+    // Replacing the payload needs a new request id. Check again in case the original was still arriving.
+    if (received === false && replacing && write.current()) return await check();
+    return received;
+  } catch {
+    return undefined;
+  }
+}
+
+async function queueComments(store: AppStore, write: DocumentWrite, book: DocumentSends,
+  threads: ArtifactCommentThreadFull[], live: Map<string, ArtifactCommentThreadFull>, revision: number,
+  call: DocumentCall): Promise<void> {
+  const words = documentWords(write.language);
+  const head = write.head;
+  const selected = new Set<string>(threads.map(t => t.id));
+  const checked = new Set<Delivery>();
+  const replace = new Set<Delivery>();
+  for (const previous of book.batches.slice()) {
+    if (previous.received || book.active.has(previous.requestId) ||
+      !previous.threads.some(t => selected.has(t.threadId))) continue;
+    book.active.add(previous.requestId);
+    try {
+      // Compare the original batch, even when the user has selected only one of its threads.
+      const original = previous.threads.map(t => live.get(t.threadId));
+      const changed = previous.signature !== await fingerprint(JSON.stringify([head.version, head.title, original]));
+      if (!write.current()) throw new Error(words.owner);
+      const received = await checkReceipt(store, write, previous, changed);
+      if (!write.current()) throw new Error(words.owner);
+      if (received === true) {
+        previous.received = true;
+        await book.save(words);
+      } else if (received === false) {
+        if (changed) replace.add(previous);
+        else checked.add(previous);
+      }
+    } finally {
+      book.active.delete(previous.requestId);
+    }
+  }
+  const fresh = threads.filter(t => {
+    const old = book.delivery(t.id);
+    return !old || replace.has(old);
+  });
+  const sending = fresh.length ? fresh : threads;
+  const signature = await fingerprint(JSON.stringify([head.version, head.title, sending]));
+  const snapshots = await Promise.all(sending.map(snapshot));
+  if (revision !== book.revision) throw new Error(words.changed);
+  if (!write.current()) throw new Error(words.owner);
+  let batch: Delivery;
+  const retry = book.delivery(sending[0].id);
+  if (fresh.length) {
+    for (const old of replace) {
+      if (old.received || book.active.has(old.requestId)) throw new Error(words.checkSession);
+    }
+    batch = { requestId: util.generateRandomUUID(), received: false, signature, threads: snapshots };
+    // Persist the new reservation and retire the old one in the same write.
+    book.batches = book.batches.filter(b => !replace.has(b));
+    book.batches.push(batch);
+  } else {
+    if (!retry || !checked.has(retry) || retry.received || retry.signature !== signature ||
+      book.active.has(retry.requestId)) return;
+    batch = retry;
+  }
+  book.revision++;
+  book.active.add(batch.requestId);
+  try {
+    // A crash anywhere after this flush can be recovered with the original request id.
+    try {
+      await book.save(words);
+      const params: QueueComment = { sessionId: head.sessionId, requestId: batch.requestId,
+        content: [{ type: 'text', text: buildArtifactCommentsPrompt(head.id, head.title, head.version, sending,
+          util.generateRandomUUID().replace(/-/g, '')) }] };
+      await call('sessions.queue', params);
+    } catch (err) {
+      // A refusal on a retry says nothing about the first attempt.
+      if (fresh.length && !mayHaveArrived(err as Error)) {
+        book.forget(new Set<SavedThread>(batch.threads));
+        await book.save(words);
+      }
+      throw err as Error;
+    }
+    batch.received = true;
+    await book.save(words);
+  } finally {
+    book.active.delete(batch.requestId);
+  }
+}
+
+async function markComments(store: AppStore, write: DocumentWrite, book: DocumentSends, receipts: SavedThread[],
+  call: DocumentCall): Promise<boolean> {
+  const head = write.head;
+  const words = documentWords(write.language);
+  let changed = false;
+  for (let i = 0; i < receipts.length; i += MARK_LIMIT) {
+    await checkDocument(store, write);
+    const rows = await store.readArtifactCommentsFull(write.hostId, head.id);
+    const live = new Map<string, ArtifactCommentThreadFull>();
+    for (const row of rows) live.set(row.id, row);
+    const scopes: SentThread[] = [];
+    const done = new Set<SavedThread>();
+    for (const saved of receipts.slice(i, i + MARK_LIMIT)) {
+      const row = live.get(saved.threadId);
+      if (!row || row.anchor.version !== head.version || row.anchor.missing || row.resolvedAt !== null) {
+        changed = true;
+        continue;
+      }
+      if (!alreadyMarked(row, saved)) {
+        const comments = await markScope(row, saved);
+        if (!comments) {
+          changed = true;
+          continue;
+        }
+        scopes.push({ threadId: saved.threadId, comments });
+      }
+      done.add(saved);
+    }
+    // A thread without a scope would include replies added after the last read.
+    if (scopes.length) {
+      const params: MarkDocumentSent = { id: head.id, sessionId: head.sessionId,
+        threadIds: scopes.map(scope => scope.threadId), sentComments: scopes };
+      await call('artifacts.markSent', params);
+    }
+    if (done.size) {
+      book.forget(done);
+      await book.save(words);
+    }
+  }
+  return !changed;
+}
+
+export async function writeDocumentThreads(store: AppStore, write: DocumentWrite, threads: ArtifactCommentThreadFull[],
+  action: DocumentAction, body: string, queued: () => void): Promise<string> {
   const words = documentWords(write.language);
   const host = write.hostId;
   const head = write.head;
   if (!write.current()) throw new Error(words.owner);
-  const rows = await store.readArtifactCommentsFull(host, head.id);
-  checkThread(thread, rows.find(row => row.id === thread.id), head.version, words);
-  await checkDocument(store, write);
+  const forwarding = action === 'send' || action === 'mark';
+  if (!threads.length || (!forwarding && threads.length !== 1)) throw new Error(words.changed);
+  const book = forwarding ? documentSends(store, head, words) : undefined;
+  const revision = book?.revision ?? 0;
+  const live = new Map<string, ArtifactCommentThreadFull>();
+  if (action !== 'mark') {
+    const rows = await store.readArtifactCommentsFull(host, head.id);
+    for (const row of rows) live.set(row.id, row);
+    for (const thread of threads) {
+      checkThread(thread, live.get(thread.id), head.version, words);
+      if (forwarding && (thread.resolvedAt !== null || thread.sentAt !== null)) throw new Error(words.changed);
+    }
+    await checkDocument(store, write);
+  }
   const call = async (method: string, params: Object): Promise<void> => {
     if (!write.current()) throw new Error(words.owner);
     await store.requestHost(host, method, params, undefined, write.current, 'noReplay');
   };
   if (action === 'reply') {
-    await call('artifacts.reply', buildArtifactReplyParams(head.id, thread.id, body));
-    return;
+    await call('artifacts.reply', buildArtifactReplyParams(head.id, threads[0].id, body));
+    return '';
   }
   if (action === 'resolve' || action === 'reopen') {
-    await call('artifacts.resolve', buildArtifactResolveParams(head.id, thread.id, action === 'resolve'));
-    return;
+    await call('artifacts.resolve', buildArtifactResolveParams(head.id, threads[0].id, action === 'resolve'));
+    return '';
   }
   const sid = head.sessionId;
-  if (!sid || sid.includes('/') || thread.resolvedAt !== null || thread.sentAt !== null) throw new Error(words.session);
-  const receipt = receiptKey(store, host, head, thread);
-  const received = pendingMarks.get(store)?.includes(receipt) === true;
-  if (action === 'mark' && !received) throw new Error(words.changed);
-  if (!received) {
-    const prompt = (boundary: string): string =>
-      buildArtifactCommentsPrompt(head.id, head.title, head.version, [thread], boundary);
-    const stable = [taskDocumentOwner(store, host), threadStamp(thread), prompt('')];
-    await store.sendOnce(host, 'comments:' + head.id, sid, stable, async (requestId: string): Promise<void> => {
-      const params: QueueComment = {
-        sessionId: sid, requestId, content: [{ type: 'text', text: prompt(util.generateRandomUUID().replace(/-/g, '')) }],
-      };
-      await call('sessions.queue', params);
-    });
-    const marks = pendingMarks.get(store) ?? [];
-    if (!marks.includes(receipt)) marks.push(receipt);
-    if (marks.length > 64) marks.shift();
-    pendingMarks.set(store, marks);
-    queued();
+  if (!sid || sid.includes('/') || !book) throw new Error(words.session);
+  if (action === 'send') {
+    try {
+      await queueComments(store, write, book, threads, live, revision, call);
+    } finally {
+      queued();
+    }
   }
-  // The queue receipt and the sent mark are independent. Never repeat a successful queue to repair a mark.
+  const receipts: SavedThread[] = [];
+  for (const thread of threads) {
+    const saved = book.receipt(thread.id);
+    if (saved) receipts.push(saved);
+  }
+  if (!receipts.length) throw new Error(words.checkSession);
   try {
-    await call('artifacts.markSent', sentSnapshot(head, thread));
-    const marks = pendingMarks.get(store);
-    if (marks) pendingMarks.set(store, marks.filter(key => key !== receipt));
+    if (!await markComments(store, write, book, receipts, call)) return words.checkReply;
   } catch {
     throw new Error(words.markFailed);
   }
+  return receipts.length === threads.length ? '' : words.checkSession;
 }
 
 export function documentFailure(error: Error, language: string, sending: boolean): string {

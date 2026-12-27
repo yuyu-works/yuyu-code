@@ -9,6 +9,8 @@ import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import * as input from '../main/ets/state/ComposerInput.ts';
 import { openApp } from './app-store.mjs';
 import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
+import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
+import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const strings = { language: 'en' };
@@ -474,10 +476,84 @@ test('legacy drafts use the restored account only when the saved owner matches',
   }
 });
 
+function legacyDrafts() {
+  const state = { status: 'signedIn', reading: { account: { id: 'one' } } };
+  const key = kit.newSessionDraftKey('official', 'one');
+  const old = { text: 'old', held: [], options: { hostId: 'h2', workflowOwner: JSON.stringify(['official', 'one']) } };
+  const saved = new Map([['new-session', JSON.stringify(old)]]);
+  const prefs = {
+    hasSync: id => saved.has(id), getSync: (id, fallback) => saved.get(id) ?? fallback,
+    putSync: (id, value) => saved.set(id, value), deleteSync: id => saved.delete(id), flush: async () => {},
+  };
+  const open = () => {
+    const storage = load('state/DraftStore.ets', { ...kit, ...drafts, preferences: { getPreferencesSync: () => prefs } });
+    storage.initializeDrafts({}, 'official', state);
+    return new storage.PreferencesDraftStorage();
+  };
+  return { state, key, saved, prefs, open };
+}
+
+for (const failedKey of ['new-session.owner', 'new-session']) {
+  test('legacy drafts retry a failed read of ' + failedKey + ' with the startup account', async () => {
+    const { state, key, saved, prefs, open } = legacyDrafts();
+    if (failedKey === 'new-session.owner') saved.set(failedKey, key);
+    const get = prefs.getSync;
+    prefs.getSync = (id, fallback) => {
+      if (id !== failedKey) return get(id, fallback);
+      prefs.getSync = get;
+      throw new Error('unavailable');
+    };
+    const storage = open();
+    state.reading.account.id = 'two';
+    assert.equal(storage.read(key), saved.get('new-session'));
+    const next = JSON.stringify({ text: 'new', held: [], attachmentHost: 'h1' });
+    await storage.write(key, next);
+    assert.equal(open().read(key), next);
+    assert.equal(saved.has(key), false);
+  });
+}
+
+test('legacy drafts block writes while ownership is unknown and recover both saved computers once', async () => {
+  const { key, saved, prefs, open } = legacyDrafts();
+  saved.set('new-session.owner', key);
+  saved.set(key, JSON.stringify({ text: 'new', held: [], attachmentHost: 'h1' }));
+  const before = new Map(saved);
+  const get = prefs.getSync;
+  prefs.getSync = (id, fallback) => {
+    if (id === 'new-session.owner') throw new Error('unavailable');
+    return get(id, fallback);
+  };
+  const storage = open();
+  assert.throws(() => storage.read(key));
+  await assert.rejects(storage.write(key, null));
+  assert.deepEqual(saved, before);
+  prefs.getSync = get;
+  const draft = JSON.parse(storage.read(key));
+  assert.equal(draft.text, 'new');
+  assert.equal(draft.otherDrafts.length, 1);
+  assert.equal(draft.otherDrafts[0].attachmentHost, 'h2');
+  assert.equal(draft.otherDrafts[0].text, 'old');
+  assert.deepEqual(saved, before);
+  await storage.write(key, JSON.stringify(draft));
+  assert.deepEqual(JSON.parse(open().read(key)), draft);
+  assert.equal(saved.has(key), false);
+});
+
+test('legacy drafts keep both texts on the same computer after the first upgrade read', async () => {
+  const { key, saved, open } = legacyDrafts();
+  saved.set(key, JSON.stringify({ text: 'new', held: [], attachmentHost: 'h2' }));
+  const storage = open();
+  const combined = storage.read(key);
+  assert.equal(JSON.parse(combined).text, 'new\n\nold');
+  await storage.write(key, combined);
+  assert.equal(open().read(key), combined);
+});
+
 // Keep the actual navigation entry across destruction and recreation of the ArkUI page.
 function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder, otherDraft } = {}) {
   const disk = new Map();
   const { store, calls, answers } = openApp(disk, {
+    APPEARANCE_KEY_HOST_FILTER: 'hostFilter',
     pendingShares: () => shareId ? [{ payload: { id: shareId }, newSession: true, hostId: 'h1', projectPath: project }] : [],
     loadStoredStringPref: (key, fallback) => disk.get(key) ?? fallback,
     writeAppearancePref: (key, value) => disk.set(key, value),
@@ -510,7 +586,7 @@ function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder,
   if (folder) index.navStack.push({ id: 0, kind: 'host_files', hostId: 'h1' });
   if (shortcut) index.routeExternalDeepLink({ kind: 'new_session', fromShortcut: true, hostId: 'h1' });
   else index.openNewSession('h1', project, workflow, prompt, shareId);
-  const route = index.navStack.at(-1);
+  const initialRoute = index.navStack.at(-1);
   const { NewSessionPage } = load('pages/NewSessionPage.ets', {
     ...parts, attachmentsReady, ...load('theme/HomeNewSessionStrings.ets'),
   });
@@ -518,15 +594,15 @@ function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder,
     index.navStack = [];
     index.newSessionRoutesChanged?.();
   };
-  const show = async previous => {
+  const show = async (previous, route = initialRoute) => {
     previous?.aboutToDisappear();
     const page = Object.assign(new NewSessionPage.struct(), {
       store, hosts: store.hosts, strings, roleDraft: route.roleDraft, shareId: route.shareId ?? '',
-      initialHostId: route.hostId, initialProjectPath: route.projectPath ?? '', initialNoProject: !!route.noProject,
+      initialHostId: route.hostId ?? '', initialProjectPath: route.projectPath ?? '', initialNoProject: !!route.noProject,
       initialWorkflowId: route.workflowId ?? '',
       getUIContext: () => ({ getHostContext: () => ({}) }),
-      loadRoles() {}, prepare() {}, refreshGitSummary() {}, discardCurrentPrepared() {}, defaultAgentIdFor: () => 'pi',
-      effectiveConfig: () => [], hasNoModelSources: () => false, providerArgForStart: () => undefined,
+      loadRoles() {}, prepare() {}, refreshGitSummary() {}, discardCurrentPrepared() {},
+      hasNoModelSources: () => false, providerArgForStart: () => undefined,
       onCreated: leave, onCreatedTask: leave, onBack: leave,
     });
     page.aboutToAppear();
@@ -534,7 +610,471 @@ function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder,
     assert.equal(page.failed, false);
     return page;
   };
-  return { store, calls, disk, projects, show, route };
+  const openFromHome = hostId => {
+    store.pickComputer(hostId);
+    index.openNewSession();
+    return show(undefined, index.navStack.at(-1));
+  };
+  return { store, calls, answers, disk, projects, show, route: initialRoute, openFromHome };
+}
+
+function twoComputers(workflow) {
+  const app = newSessionRoute({ project: '/a', workflow });
+  const { store, route } = app;
+  store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Other' });
+  const openSecond = previous => {
+    previous?.aboutToDisappear();
+    Object.assign(route, { hostId: 'h2', projectPath: '/b',
+      roleDraft: { owner: store.workflowOwner(), revision: store.newDraftRevision } });
+    return app.show();
+  };
+  return { ...app, openSecond, key: store.newSessionDraftId };
+}
+
+for (const exit of ['leaving a blank draft', 'sending successfully', 'removing the last file']) {
+  test('new session from Home uses the selected computer after ' + exit, async () => {
+    const { store, show, openFromHome, calls, key, disk } = twoComputers();
+    const first = await show();
+    if (exit === 'sending successfully') {
+      first.editPrompt('first');
+      await first.start();
+      assert.equal(calls.at(-1).method, 'sessions.create');
+      assert.equal(first.failed, false);
+    } else {
+      if (exit === 'removing the last file') {
+        await first.pickAttachment('files');
+        first.removeFile(first.tiles()[0].key);
+      }
+      first.onBack();
+    }
+    first.aboutToDisappear();
+
+    const requests = [];
+    const file = { id: 'file-B', name: 'note.txt', type: 'text/plain' };
+    store.connections.set('h2', { carriesBytes: true });
+    store.clients.set('h2', {
+      wire: new LiveSessions('h2', 'Other'),
+      async call(request) {
+        requests.push(request);
+        if (request.method === 'attachments.add') return { attachment: file };
+        if (request.method === 'sessions.create') return { summary: { id: 'new-B' } };
+        return {};
+      },
+    });
+    const second = await openFromHome('h2');
+    assert.equal(second.prompt, '');
+    assert.deepEqual(second.tiles(), []);
+    second.editPrompt('second');
+    await second.pickAttachment('files');
+    store.flushDraft(key);
+    const saved = disk.get(key);
+    await second.start();
+    assert.equal(second.failed, false);
+    assert.equal(second.hostId, 'h2');
+    assert.equal(saved.attachmentHost, 'h2');
+    assert.equal(saved.text, 'second');
+    assert.deepEqual(saved.attachments, [file]);
+    assert.deepEqual(requests.map(r => r.method), ['attachments.add', 'sessions.create']);
+    assert.equal(requests[1].params.prompt[0].text, 'second');
+    assert.deepEqual(requests[1].params.prompt[1].ref.attachment, file);
+    second.aboutToDisappear();
+  });
+}
+
+for (const entry of ['switching computers', 'opening another computer', 'selecting another computer on Home']) {
+  test('new drafts keep a pending photo when ' + entry, async () => {
+    const { store, show, openSecond, openFromHome, key, disk, projects } = twoComputers();
+    projects.reverse(); // The original project is not the default on reopen.
+    const first = await show();
+    const text = entry === 'switching computers' ? 'Keep this photo' : '';
+    first.editPrompt(text);
+    const notices = [];
+    const released = [];
+    const box = store.attachmentDrafts.get(key);
+    const photo = { id: 'photo-A', type: 'image', name: 'Image 1' };
+    const reply = Promise.withResolvers();
+    store.showToast = message => notices.push(message);
+    box.host.releaseLocalUri = uri => released.push(uri);
+    store.clients.get('h1').call = async request => {
+      if (request.method === 'attachments.add') return reply.promise;
+      if (request.method === 'attachments.held') return { heldAttachments: [photo.id] };
+      throw new Error(request.method);
+    };
+    const localUri = 'file:///camera.jpg';
+    const upload = box.add({ key: 'camera', name: photo.name, localUri },
+      async () => ({ bytes: new Uint8Array(1), mimeType: 'image/jpeg', thumb: null }));
+    await tick();
+    assert.deepEqual(box.records(), []);
+    let page = first;
+    if (entry === 'switching computers') {
+      await first.chooseHost('h2', true);
+    } else if (entry === 'opening another computer') {
+      page = await openSecond(first);
+    } else {
+      first.onBack();
+      first.aboutToDisappear();
+      page = await openFromHome('h2');
+    }
+    assert.deepEqual(released, []);
+    assert.equal(page.hostId, 'h1');
+    assert.equal(page.project()?.path, '/a');
+    assert.equal(page.prompt, text);
+    assert.equal(store.attachmentDrafts.get(key), box);
+    assert.match(notices[0], /upload/i);
+
+    page.hosts = page.hosts.map(host => ({ ...host, connection: 'offline' }));
+    page.hostsChanged();
+    assert.equal(page.hostOnline, false);
+    page.hosts = store.hosts;
+    page.hostsChanged();
+    await tick();
+    assert.equal(page.hostOnline, true);
+    assert.equal(notices.length, 1);
+    assert.deepEqual(released, []);
+    reply.resolve({ attachment: photo });
+    await upload;
+    store.flushDraft(key);
+    assert.equal(disk.get(key).attachmentHost, 'h1');
+    assert.deepEqual(disk.get(key).attachments, [photo]);
+    await page.chooseHost('h2', true);
+    assert.equal(page.hostId, 'h2');
+    assert.equal(page.prompt, '');
+    assert.deepEqual(page.tiles(), []);
+    assert.deepEqual(released, [localUri]);
+    await page.chooseHost('h1', true);
+    assert.equal(page.prompt, text);
+    assert.deepEqual(page.tiles().map(tile => tile.record), [photo]);
+    page.aboutToDisappear();
+  });
+}
+
+async function pendingUpload(page) {
+  const client = page.store.clients.get(page.hostId);
+  const call = client.call.bind(client);
+  const reply = Promise.withResolvers();
+  const attachment = { id: 'file-A', name: 'trial.txt', type: 'text/plain' };
+  client.call = async request => {
+    if (request.method === 'attachments.add') return reply.promise;
+    if (request.method === 'attachments.held') return { heldAttachments: [attachment.id] };
+    return call(request);
+  };
+  const upload = page.pickAttachment('files');
+  await tick();
+  assert.equal(page.tiles().length, 1);
+  assert.equal(page.tiles()[0].record, undefined);
+  return async () => {
+    reply.resolve({ attachment });
+    await upload;
+    return attachment;
+  };
+}
+
+function offerPermissionModes(store) {
+  const choices = ['read-only', 'agent-full-access'].map(value => ({ value, name: value }));
+  store.hostAgentsByHost.h1 = [{ id: 'codex' }];
+  store.hostRichAgentsByHost.h1 = [{ id: 'codex', account: { id: 'login' } }];
+  store.agentOptionsByHost.h1 = [{ agentId: 'codex', config: [
+    { id: 'mode', category: 'mode', value: 'agent-full-access', choices },
+  ] }];
+}
+
+test('switching back after upload shows and sends the latest project and permission', async () => {
+  const { store, show, disk, key, calls } = twoComputers();
+  offerPermissionModes(store);
+  store.availableAgents = async () => [{ id: 'codex' }];
+  disk.set(key, { text: 'Review this', held: [], attachmentHost: 'h1',
+    options: { hostId: 'h1', projectPath: '/a', agentId: 'codex', accountId: 'login', picks: { mode: 'agent-full-access' } } });
+  const page = await show();
+  const shown = () => [page.project()?.path, page.effectiveConfig()[0].value];
+  assert.deepEqual(shown(), ['/a', 'agent-full-access']);
+  await page.pick('mode', 'read-only');
+  await page.chooseProject('/b');
+  const finish = await pendingUpload(page);
+  await page.chooseHost('h2', true);
+  assert.equal(page.hostId, 'h1');
+  assert.deepEqual(shown(), ['/b', 'read-only']);
+  const file = await finish();
+  await page.chooseHost('h2', true);
+  assert.equal(page.hostId, 'h2');
+  assert.equal(page.prompt, '');
+  const saved = disk.get(key).otherDrafts[0].options;
+  await page.chooseHost('h1', true);
+  await tick();
+  assert.equal(page.prompt, 'Review this');
+  assert.deepEqual(page.tiles().map(tile => tile.record), [file]);
+  const display = shown();
+  await page.start();
+  const created = calls.find(call => call.method === 'sessions.create')?.params;
+  assert.ok(created);
+  const expected = ['/b', 'read-only'];
+  assert.deepEqual({ saved: [saved.projectPath, saved.picks.mode], display,
+    sent: [created.projectPath, created.options.mode] }, { saved: expected, display: expected, sent: expected });
+  assert.deepEqual(created.prompt[1].ref.attachment, file);
+  page.aboutToDisappear();
+});
+
+for (const loading of [false, true]) {
+  test('reopening an upload-only draft on Home keeps ' +
+    (loading ? 'the explicit project before agents load' : 'the chosen project and permission'), async () => {
+    const { store, show, openFromHome, projects, calls, disk, key } = twoComputers();
+    const other = await openFromHome('h2');
+    other.editPrompt('Keep on B');
+    other.onBack();
+    other.aboutToDisappear();
+
+    offerPermissionModes(store);
+    const agents = Promise.withResolvers();
+    store.availableAgents = () => agents.promise;
+    if (loading) projects.reverse();
+    else agents.resolve([{ id: 'codex' }]);
+    const first = await show();
+    assert.equal(first.optionsReady, !loading);
+    if (!loading) {
+      await first.chooseProject('/b');
+      await first.pick('mode', 'read-only');
+    }
+    const finish = await pendingUpload(first);
+    first.onBack();
+    first.aboutToDisappear();
+    const saved = disk.get(key).options;
+    const project = loading ? '/a' : '/b';
+    assert.equal(saved.projectPath, project);
+    if (!loading) assert.equal(saved.picks.mode, 'read-only');
+
+    if (loading) agents.resolve([{ id: 'codex' }]);
+    const back = await openFromHome('h1');
+    assert.equal(back.hostId, 'h1');
+    const file = await finish();
+    await back.chooseHost('h2', true);
+    assert.equal(back.prompt, 'Keep on B');
+    assert.deepEqual(back.tiles(), []);
+    await back.chooseHost('h1', true);
+    await tick();
+    assert.equal(back.prompt, '');
+    assert.deepEqual(back.tiles().map(tile => tile.record), [file]);
+    const shown = [back.project()?.path, back.effectiveConfig()[0].value];
+    await back.start();
+    const created = calls.find(call => call.method === 'sessions.create')?.params;
+    assert.ok(created);
+    assert.deepEqual(created.prompt[0].ref.attachment, file);
+    const expected = [project, loading ? 'agent-full-access' : 'read-only'];
+    assert.deepEqual([shown, [created.projectPath, created.options.mode]], [expected, expected]);
+    back.aboutToDisappear();
+  });
+}
+
+for (const existing of [false, true]) {
+  test('an upload started before agents arrive keeps the chosen project ' +
+    (existing ? 'over the old project' : 'over the default project'), async () => {
+    const { store, show, openFromHome, projects, calls, disk, key } = twoComputers();
+    projects.reverse();
+    offerPermissionModes(store);
+    if (existing) {
+      disk.set(key, { text: 'Review this', held: [], attachmentHost: 'h1',
+        options: { hostId: 'h1', projectPath: '/b', agentId: 'codex', accountId: 'login', picks: { mode: 'read-only' } } });
+    }
+    const agents = Promise.withResolvers();
+    store.availableAgents = () => agents.promise;
+    const first = await show();
+    assert.equal(first.optionsReady, false);
+    const finish = await pendingUpload(first);
+    first.onBack();
+    first.aboutToDisappear();
+    if (existing) assert.equal(disk.get(key).options.accountId, 'login');
+    agents.resolve([{ id: 'codex' }]);
+    const back = await openFromHome('h2');
+    assert.equal(back.hostId, 'h1');
+    const file = await finish();
+    assert.deepEqual(back.tiles().map(tile => tile.record), [file]);
+    assert.equal(back.project()?.path, '/a');
+    if (existing) assert.equal(back.effectiveConfig()[0].value, 'read-only');
+    await back.start();
+    const created = calls.find(call => call.method === 'sessions.create')?.params;
+    assert.equal(created?.projectPath, '/a');
+    if (existing) assert.equal(created.options.mode, 'read-only');
+    back.aboutToDisappear();
+  });
+}
+
+test('new drafts bind before the agents arrive and survive an immediate exit', async () => {
+  const { store, show, disk, key } = twoComputers();
+  const agents = Promise.withResolvers();
+  store.availableAgents = () => agents.promise;
+  const first = await show();
+  assert.equal(first.optionsReady, false);
+  first.editPrompt('early-A');
+  first.aboutToDisappear();
+  agents.resolve([{ id: 'pi' }]);
+  const reopened = twoComputers();
+  reopened.disk.set(key, disk.get(key));
+  const second = await reopened.openSecond();
+  assert.equal(second.prompt, '');
+  assert.equal(second.project()?.path, '/b');
+  await second.chooseHost('h1', true);
+  assert.equal(second.prompt, 'early-A');
+  second.aboutToDisappear();
+});
+
+test('new drafts rebind an empty box after removing its last file', async () => {
+  const { store, show, key, disk } = twoComputers();
+  const page = await show();
+  await page.pickAttachment('files');
+  page.removeFile(page.tiles()[0].key);
+  await page.chooseHost('h2', true);
+  assert.equal(page.project()?.path, '/a');
+  page.editPrompt('only-B');
+  store.flushDraft(key);
+  assert.equal(disk.get(key).attachmentHost, 'h2');
+  assert.equal(store.attachmentDrafts.get(key).hostId, 'h2');
+  await page.chooseHost('h1', true);
+  assert.equal(page.prompt, '');
+  await page.chooseHost('h2', true);
+  assert.equal(page.prompt, 'only-B');
+  page.aboutToDisappear();
+});
+
+for (const switchWhileUnread of [false, true]) {
+  test('unread drafts keep edits on each computer' + (switchWhileUnread ? ' across switches' : ''), async () => {
+    const { store, show, disk, key } = twoComputers();
+    const saved = { text: 'old-B', held: [], options: { hostId: 'h2', projectPath: '/b' } };
+    disk.set(key, saved);
+    const read = store.draftStorage.read.bind(store.draftStorage);
+    store.draftStorage.read = () => { throw new Error('unavailable'); };
+    const page = await show();
+    page.editPrompt('new-A');
+    if (switchWhileUnread) {
+      await page.chooseHost('h2', true);
+      assert.equal(page.prompt, '');
+      page.editPrompt('new-B');
+      await page.chooseHost('h1', true);
+      assert.equal(page.prompt, 'new-A');
+    }
+    store.flushDraft(key);
+    assert.deepEqual(disk.get(key), saved);
+    store.draftStorage.read = read;
+    store.flushDraft(key);
+    assert.equal(page.prompt, 'new-A');
+    assert.equal(disk.get(key).text, 'new-A');
+    await page.chooseHost('h2', true);
+    assert.equal(page.prompt, switchWhileUnread ? 'new-B\n\nold-B' : 'old-B');
+    page.aboutToDisappear();
+  });
+}
+
+for (const method of ['sessions.create', 'tasks.start']) {
+  test('late ' + method + ' retires only the draft on the sending computer', async () => {
+    const task = method === 'tasks.start';
+    const { show, calls, openSecond, answers, disk, key } = twoComputers(task ? 'x' : undefined);
+    const reply = Promise.withResolvers();
+    const result = answers[method];
+    answers[method] = reply.promise;
+    const first = await show();
+    first.editPrompt('hello');
+    const sending = first.start();
+    assert.equal(calls.at(-1)?.method, method);
+    const second = await openSecond(first);
+    assert.equal(second.hostId, 'h2');
+    assert.equal(second.prompt, '');
+    second.editPrompt('hello');
+    reply.resolve(result);
+    await sending;
+    assert.equal(first.failed, false);
+    assert.equal(second.prompt, 'hello');
+    second.aboutToDisappear();
+    const reopened = twoComputers();
+    reopened.disk.set(key, disk.get(key));
+    const back = await reopened.openSecond();
+    assert.equal(back.prompt, 'hello');
+    await back.chooseHost('h1', true);
+    assert.equal(back.prompt, '');
+    back.aboutToDisappear();
+  });
+}
+
+test('late session success preserves the same text typed again on the sending computer', async () => {
+  const { show, openSecond, answers, key, disk } = twoComputers();
+  const reply = Promise.withResolvers();
+  answers['sessions.create'] = reply.promise;
+  const first = await show();
+  first.editPrompt('hello');
+  const sending = first.start();
+  const second = await openSecond(first);
+  await second.chooseHost('h1', true);
+  second.editPrompt('another');
+  second.editPrompt('hello');
+  reply.resolve({ summary: { id: 'new' } });
+  await sending;
+  second.aboutToDisappear();
+  assert.equal(disk.get(key)?.text, 'hello');
+});
+
+for (const mode of ['unchanged', 'file only', 'later edits']) {
+  test('late session refusal returns files to the sending computer with ' + mode, async () => {
+    const { show, openSecond, answers, calls, disk, key } = twoComputers();
+    const reply = Promise.withResolvers();
+    answers['sessions.create'] = reply.promise;
+    const first = await show();
+    const text = mode === 'file only' ? '' : 'first';
+    first.editPrompt(text);
+    await first.pickAttachment('files');
+    const sending = first.start();
+    assert.equal(calls.at(-1).method, 'sessions.create');
+    const second = await openSecond(first);
+    const files = ['up-1'];
+    if (mode === 'later edits') {
+      await second.chooseHost('h1', true);
+      second.editPrompt('later');
+      await second.pickAttachment('files');
+      files.push('up-2');
+      await second.chooseHost('h2', true);
+    }
+    second.editPrompt('second');
+    reply.reject(new Error('refused'));
+    await sending;
+    assert.equal(first.failed, true);
+    assert.equal(calls.some(call => call.method === 'attachments.remove'), false);
+    assert.equal(second.prompt, 'second');
+    assert.deepEqual(second.tiles(), []);
+    await second.chooseHost('h1', true);
+    assert.equal(second.prompt, mode === 'later edits' ? 'later' : text);
+    assert.deepEqual(second.tiles().map(tile => tile.record.id), files);
+    second.aboutToDisappear();
+    assert.deepEqual(disk.get(key).attachments.map(file => file.id), files);
+  });
+}
+
+for (const attach of [true, false]) {
+  test('new session routes keep separate drafts per computer ' + (attach ? 'with files' : 'with text only'), async () => {
+    const { store, openSecond, show, calls, disk, key } = twoComputers();
+    const first = await show();
+    first.editPrompt('First draft');
+    if (attach) await first.pickAttachment('files');
+    const files = first.tiles().map(tile => tile.record);
+    assert.equal(files.length, attach ? 1 : 0);
+    const second = await openSecond(first);
+    assert.equal(second.hostId, 'h2');
+    assert.equal(second.prompt, '');
+    assert.deepEqual(second.tiles(), []);
+    assert.equal(second.project()?.path, '/b');
+    second.editPrompt('Second draft');
+    second.aboutToDisappear();
+    assert.equal(disk.get(key).otherDrafts[0].text, 'First draft');
+
+    const reopened = newSessionRoute({ project: '/a' });
+    reopened.disk.set(key, disk.get(key));
+    reopened.store.hosts = store.hosts;
+    const back = await reopened.show();
+    assert.equal(back.hostId, 'h1');
+    assert.equal(back.prompt, 'First draft');
+    assert.deepEqual(back.tiles().map(tile => tile.record), files);
+    assert.equal(back.project()?.path, '/a');
+    await back.chooseHost('h2', true);
+    assert.equal(back.prompt, 'Second draft');
+    assert.deepEqual(back.tiles(), []);
+    assert.equal(back.project()?.path, '/b');
+    assert.equal([...calls, ...reopened.calls].some(c => c.method === 'attachments.remove'), false);
+    back.aboutToDisappear();
+  });
 }
 
 test('an ordinary route checks the saved workspace on disk before sending', async () => {
@@ -553,9 +1093,37 @@ test('an ordinary route checks the saved workspace on disk before sending', asyn
   }
 });
 
+test('a restored file waits for account reselection on its own computer', async () => {
+  const file = { id: 'note', name: 'note.txt', type: 'text/plain' };
+  const otherDraft = {
+    text: 'Other text', held: [], attachmentHost: 'h2',
+    options: { hostId: 'h2', agentId: 'pi', accountId: 'other' },
+    otherDrafts: [{ text: 'Review', held: [], attachmentHost: 'h1', attachments: [file],
+      options: { hostId: 'h1', agentId: 'pi', accountId: 'replaced' } }],
+  };
+  const { show, store, calls, answers } = newSessionRoute({ project: '/a', otherDraft });
+  answers['attachments.held'] = { heldAttachments: [file.id] };
+  const page = await show();
+  assert.equal(page.hostId, 'h1');
+  assert.equal(page.prompt, 'Review');
+  assert.deepEqual(page.tiles().map(tile => tile.record), [file]);
+  assert.equal(attachmentsReady(page.tiles()), true);
+  await page.start();
+  assert.equal(page.accountUnavailable(), true);
+  assert.equal(store.draftOptions(store.newSessionDraftId).accountId, 'replaced');
+  assert.equal(calls.some(c => c.method === 'sessions.create'), false);
+  page.chooseAgent('pi');
+  assert.equal(store.draftOptions(store.newSessionDraftId).accountId, 'login');
+  await page.start();
+  const sent = calls.filter(c => c.method === 'sessions.create');
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].params.prompt[1].ref.attachment, file);
+  assert.doesNotMatch(JSON.stringify(sent), /Other text/);
+});
+
 test('opening a project on another computer isolates the previous account-bound text draft', async () => {
   const otherDraft = { text: 'Private draft', held: [], options: { hostId: 'h2', agentId: 'removed', accountId: 'old' } };
-  const { show, store, calls, disk } = newSessionRoute({ project: '/a', otherDraft });
+  const { show, store, calls, disk, openFromHome } = newSessionRoute({ project: '/a', otherDraft });
   const page = await show();
   assert.equal(page.hostId, 'h1');
   assert.equal(page.project()?.path, '/a');
@@ -568,8 +1136,14 @@ test('opening a project on another computer isolates the previous account-bound 
   await next.start();
   assert.equal(calls.filter(c => c.method === 'sessions.create').length, 1);
   assert.doesNotMatch(JSON.stringify(calls), /Private draft/);
+  assert.deepEqual(disk.get(store.newSessionDraftId).otherDrafts, [{ ...otherDraft, attachmentHost: 'h2', refs: [] }]);
+  const original = await openFromHome('h2');
+  assert.equal(original.hostId, 'h2');
   assert.equal(store.newSessionText(), otherDraft.text);
-  assert.deepEqual(disk.get(store.newSessionDraftId), otherDraft);
+  assert.equal(original.accountUnavailable(), true);
+  await original.start();
+  assert.equal(calls.filter(c => c.method === 'sessions.create').length, 1);
+  original.aboutToDisappear();
 });
 
 test('new session route sends to the chosen project after a pane rebuild', async () => {
@@ -946,15 +1520,16 @@ for (const mode of ['automatic', 'picked', 'manual']) {
     await tick();
     assert.equal(page.hostId, 'h1');
     if (mode === 'manual') await page.chooseHost('h1', true);
-    page.editPrompt('today');
+    if (mode !== 'automatic') page.editPrompt('today');
     const firstBox = store.attachmentBox(key, 'h1');
     if (mode === 'picked') firstBox.addRecord(added);
     store.draftStorage.read = read;
-    store.flushDraft(key);
+    if (mode === 'automatic') assert.equal(store.drafts.retryRead(key), true);
+    else store.flushDraft(key);
     await tick();
     if (mode === 'automatic') {
       assert.equal(page.hostId, 'h2');
-      assert.equal(page.prompt, 'today\n\nyesterday');
+      assert.equal(page.prompt, 'yesterday');
       assert.deepEqual(page.tiles().map(tile => tile.record), [old]);
       firstBox.addRecord(added);
       store.canUpload = () => true;

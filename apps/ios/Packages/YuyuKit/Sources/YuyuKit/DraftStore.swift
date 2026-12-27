@@ -97,6 +97,16 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     public let shareId: UUID
     public let index: Int
     public let file: PendingShare.File
+
+    /// A local share has an owner with no account. Older copies with no owner cannot be attributed.
+    struct Owner: Codable, Hashable, Sendable {
+      let accountId: String?
+    }
+    let owner: Owner?
+
+    public func belongs(to accountId: String?) -> Bool {
+      owner == Owner(accountId: accountId)
+    }
   }
 
   public var text: String
@@ -139,6 +149,35 @@ public struct SessionDraft: Codable, Hashable, Sendable {
   }
 
   public var hasSharedFiles: Bool { !localFiles.isEmpty }
+
+  /// A held message must never be replayed with only part of its original content.
+  public func restoring(for accountId: String?) -> SessionDraft {
+    var draft = self
+    draft.sharedFiles.removeAll { !$0.belongs(to: accountId) }
+    draft.items.removeAll { $0.sharedFile?.belongs(to: accountId) == false }
+    if draft.items.count != items.count || draft.sharedFiles.count != sharedFiles.count { draft.pending = nil }
+    draft.held.removeAll { message in
+      message.items.contains { $0.sharedFile?.belongs(to: accountId) == false }
+    }
+    return draft
+  }
+
+  /// Keep an unowned upload or record out of every composer, including local-only mode.
+  /// A queued message must stay intact together with its receipt and any other attachments.
+  fileprivate var unattributedShares: SessionDraft? {
+    func unowned(_ item: Item) -> Bool {
+      guard let file = item.sharedFile else { return false }
+      return file.owner == nil
+    }
+    let files = sharedFiles.filter { $0.owner == nil }
+    let records = items.filter(unowned)
+    let messages = held.filter { $0.items.contains(where: unowned) }
+    let hasDraft = !files.isEmpty || !records.isEmpty
+    guard hasDraft || !messages.isEmpty else { return nil }
+    return SessionDraft(
+      text: hasDraft ? text : "", items: records, surfaces: hasDraft ? surfaces : [], held: messages,
+      pending: hasDraft ? pending : nil, sharedFiles: files)
+  }
 
   var localFiles: [SharedFile] {
     sharedFiles + items.compactMap(\.sharedFile) + held.flatMap { $0.items.compactMap(\.sharedFile) }
@@ -226,6 +265,15 @@ public final class DraftStore: Sendable {
   public func draft(_ sessionId: String, on hostId: String) -> SessionDraft? {
     let file = draftFile(sessionId, on: hostId)
     if let pending = state.withLock({ $0.pending[file] ?? $0.writing[file] }) { return pending.draft }
+    return readDraft(file)
+  }
+
+  /// The isolated copy is never used for restoration or automatic delivery.
+  func unattributedDraft(_ sessionId: String, on hostId: String) -> SessionDraft? {
+    readDraft(unattributedFile(for: draftFile(sessionId, on: hostId), on: hostId))
+  }
+
+  private func readDraft(_ file: URL) -> SessionDraft? {
     // Missing, or unreadable while the phone is locked.
     guard let data = try? Data(contentsOf: file) else { return nil }
     do {
@@ -528,21 +576,29 @@ public final class DraftStore: Sendable {
   }
 
   private func write(_ item: Pending, to file: URL) throws {
-    if item.moving { return try writeContent(item, to: file) }
     let manager = FileManager.default
     let files = item.draft?.localFiles ?? []
     if let hostId = item.hostId, !files.isEmpty { try stageFiles(files, on: hostId) }
     let previous: (draft: SessionDraft, hostId: String?)?
-    if file == newSessionFile {
-      previous = readNewSession()
-    } else if let hostId = item.hostId, manager.fileExists(atPath: sharedFolder(hostId).path),
-      let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(File.self, from: data)
-    {
-      previous = (saved.content, hostId)
+    if !manager.fileExists(atPath: file.path) {
+      previous = nil
+    } else if file == newSessionFile {
+      guard let saved = readNewSession() else { throw CocoaError(.fileReadCorruptFile) }
+      previous = saved
+    } else if let hostId = item.hostId {
+      guard let draft = readDraft(file) else { throw CocoaError(.fileReadCorruptFile) }
+      previous = (draft, hostId)
     } else {
       previous = nil
     }
+    // Save the protected copy first. If it fails, leave the original draft and its files in place.
+    let isolated = previous?.draft.unattributedShares
+    if let isolated, let hostId = previous?.hostId {
+      let copy = Pending(hostId: hostId, generation: item.generation, draft: isolated)
+      try writeContent(copy, to: unattributedFile(for: file, on: hostId))
+    }
     try writeContent(item, to: file)
+    if item.moving { return }
     if let inbox {
       var consumed = Set(files.map(\.shareId))
       if let id = item.consuming { consumed.insert(id) }
@@ -551,7 +607,8 @@ public final class DraftStore: Sendable {
       }
     }
     if let previous, let hostId = previous.hostId {
-      for ref in previous.draft.localFiles where !files.contains(ref) {
+      let kept = files + (isolated?.localFiles ?? [])
+      for ref in previous.draft.localFiles where !kept.contains(ref) {
         let url = sharedURL(ref, on: hostId)
         try? manager.removeItem(at: url)
         let directory = url.deletingLastPathComponent()
@@ -598,6 +655,10 @@ public final class DraftStore: Sendable {
 
   private func draftFile(_ sessionId: String, on hostId: String) -> URL {
     hostFolder(hostId).appending(path: "\(Self.fileName(sessionId)).json")
+  }
+
+  private func unattributedFile(for file: URL, on hostId: String) -> URL {
+    hostFolder(hostId).appending(path: "unattributed").appending(path: file.lastPathComponent)
   }
 
   private var newSessionFile: URL { folder.appending(path: "new-session.json") }

@@ -313,10 +313,12 @@ test('computer role entry distinguishes missing methods from connection failures
 function newSession() {
   const { NewSessionPage } = load('pages/NewSessionPage.ets', parts);
   const app = Object.assign(store(), {
-    newSessionDraftHost: () => '', newSessionText: () => '', newTiles: [], setDraftOptions() {},
+    newSessionDraftHost: () => '', newSessionText: () => '', newTiles: [],
+    setDraftOptions(_, options) { this.savedOptions = options; },
+    restoreAttachments(_, hostId) { this.attachmentHost = hostId; },
     isOfficialDisabled: () => false, defaultProviderView: () => null,
     prepareSession: async () => null, discardSession: async () => {}, setPreparedConfig: async () => {},
-    hostRichAgent: (_, id) => ({ account: { id } }), hostAccountGuard: () => () => true,
+    hostRichAgent: (_, id) => ({ account: { id: 'login-' + id } }), hostAccountGuard: () => () => true,
     hostAgentsByHost: {}, sessionAgentCurrent: () => true, sessionAgentUnavailable: () => false,
     hostSettingsByHost: { mac: {}, studio: {} }, async refreshHostSettings() {}, async createSession(...params) { this.created = params; return 's'; },
   });
@@ -332,6 +334,8 @@ test('new session applies role hints as options arrive and sends the manual pick
   await page.loadRoles();
   page.chooseRole(page.roles[0]);
   assert.equal(page.agentId, 'codex~one');
+  assert.equal(page.store.savedOptions?.hostId, 'mac');
+  assert.equal(page.store.savedOptions?.accountId, 'login-codex~one');
   const choices = [{ value: '1', name: 'Small' }, { value: '2', name: 'Large' }];
   const config = [{ id: 'model', category: 'model', value: '1', choices }];
   page.store.agentOptionsByHost.mac = [{ agentId: page.agentId, config }];
@@ -352,8 +356,8 @@ function rolePage(draft, owner = 'alice') {
     prepare() {}, refreshGitSummary() {},
   });
   Object.assign(page.store, {
-    workflowOwner: () => owner, projectWorkflow: () => '', draftOptions: () => undefined, setDraftOptions() {},
-    restoreAttachments() {}, closeDraftBox() {}, availableAgents: async () => [{ id: 'pi' }, { id: 'codex~one' }],
+    workflowOwner: () => owner, projectWorkflow: () => '', draftOptions: () => undefined,
+    closeDraftBox() {}, availableAgents: async () => [{ id: 'pi' }, { id: 'codex~one' }],
     listProjects: async () => [], refreshWorkflows() {}, refreshAgentOptions() {}, refreshPluginRefs() {},
     refreshHostModelProviders() {}, rows: [{ ...plugin, suggests: { agent: 'codex', model: 'Large' } }],
   });
@@ -506,6 +510,7 @@ test('changing computers clears the role before the next computer responds', asy
   page.chooseRole(page.roles[0]);
   assert.equal(page.selectedRole.role.ref, 'review');
   await page.chooseHost('offline', true);
+  assert.equal(page.store.attachmentHost, 'offline');
   assert.equal(page.selectedRole, null);
   assert.deepEqual(page.roles, []);
 });

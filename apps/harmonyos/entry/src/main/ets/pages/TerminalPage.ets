@@ -67,7 +67,7 @@ export struct TerminalPage {
   @ObjectLink store: AppStore;
   @Prop @Watch('onHostChanged') hostId: string = '';
   @Prop @Watch('onTerminalChanged') terminalId: string = '';
-  @Prop initialInfo: TerminalInfoFull | null = null;
+  @Prop @Watch('onInfoChanged') initialInfo: TerminalInfoFull | null = null;
   @Prop @Watch('onPaletteChanged') palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
@@ -98,6 +98,7 @@ export struct TerminalPage {
   private inputVersion: number = 0;
   private pausedDraft?: PausedTerminalDraft;
   private attachVersion: number = 0;
+  private disposed: boolean = false;
   private canvasSettings: RenderingContextSettings = new RenderingContextSettings(true);
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.canvasSettings, LengthMetricsUnit.PX);
   private canvasReady: boolean = false;
@@ -120,12 +121,13 @@ export struct TerminalPage {
   onInfoChange?: (next: TerminalInfoFull) => void;
 
   aboutToAppear(): void {
-    this.info = this.initialInfo;
+    this.disposed = false;
+    this.onInfoChanged();
     this.unsubResize = this.store.onHostConnectionChange((id: string): void => {
       if (!id || id === this.hostId) void this.syncResize();
     });
     this.unsub = this.store.onHostEvent((hId: string, ev: HostWireEvent): void => {
-      if (hId !== this.hostId) return;
+      if (this.disposed || hId !== this.hostId) return;
       this.handleHostEvent(ev);
     });
     void this.attachNow();
@@ -160,6 +162,7 @@ export struct TerminalPage {
   }
 
   onHostChanged(): void {
+    this.attachVersion++;
     this.discardInput();
     clearTimeout(this.resizeTimer);
     this.resizeTimer = -1;
@@ -174,7 +177,7 @@ export struct TerminalPage {
     this.flushTimer = -1;
     this.pendingOutput = '';
     this.killConfirmOpen = false;
-    this.info = this.initialInfo;
+    this.info = this.initialInfo?.id === this.terminalId ? this.initialInfo : null;
     this.tapGuardOpen = false;
     this.scrollOffset = 0;
     this.emulator.reset();
@@ -184,6 +187,10 @@ export struct TerminalPage {
 
   onPaletteChanged(): void {
     this.redraw();
+  }
+
+  onInfoChanged(): void {
+    if (this.initialInfo !== null && this.initialInfo.id === this.terminalId) this.updateInfo(this.initialInfo);
   }
 
   private mapTerminalColor(raw: string): string {
@@ -221,7 +228,7 @@ export struct TerminalPage {
   }
 
   aboutToDisappear(): void {
-    this.attachVersion++;
+    this.disposed = true;
     this.onHostChanged();
     clearTimeout(this.flushTimer);
     this.unsubResize?.();
@@ -355,7 +362,7 @@ export struct TerminalPage {
     const terminal = this.terminalId;
     const current = (): boolean => version === this.inputVersion && host === this.hostId &&
       terminal === this.terminalId && password === (this.info?.waiting === 'password');
-    const canSend = (): boolean => current() && !this.locked && this.canInput() &&
+    const canSend = (): boolean => !this.disposed && current() && !this.locked && this.canInput() &&
       (interrupt || !this.agentHolds()) && !this.isEnded();
     if (raw.length === 0 || !canSend()) return;
     const send = async (): Promise<void> => {
@@ -540,12 +547,13 @@ export struct TerminalPage {
   }
 
   private async handleTakeOver(): Promise<void> {
-    if (this.controlBusy) return;
+    if (this.disposed || this.controlBusy) return;
     this.controlBusy = true;
     this.tapGuardOpen = false;
     try {
       await this.store.terminalTakeOver(this.hostId, this.terminalId);
     } catch (err) {
+      if (this.disposed) return;
       this.store.showToast(err instanceof Error ? err.message : String(err));
     } finally {
       this.controlBusy = false;
@@ -553,11 +561,12 @@ export struct TerminalPage {
   }
 
   private async handleHandBack(): Promise<void> {
-    if (this.controlBusy) return;
+    if (this.disposed || this.controlBusy) return;
     this.controlBusy = true;
     try {
       await this.store.terminalHandBack(this.hostId, this.terminalId);
     } catch (err) {
+      if (this.disposed) return;
       this.store.showToast(err instanceof Error ? err.message : String(err));
     } finally {
       this.controlBusy = false;
@@ -565,12 +574,18 @@ export struct TerminalPage {
   }
 
   private async handleRestart(): Promise<void> {
-    if (this.locked || this.info?.id !== this.terminalId || !this.isEnded()) return;
+    if (this.disposed || this.locked || this.info?.id !== this.terminalId || !this.isEnded()) return;
+    const version = this.attachVersion;
     try {
       const next = await this.store.terminalRestart(this.hostId, this.terminalId);
-      if (next !== null) this.updateInfo(next);
+      if (version !== this.attachVersion || (next !== null && next.id !== this.terminalId)) return;
+      if (next !== null) {
+        this.updateInfo(next);
+        this.onInfoChange?.(next);
+      }
       await this.attachNow();
     } catch (err) {
+      if (version !== this.attachVersion) return;
       this.store.showToast(err instanceof Error ? err.message : String(err));
     }
   }
@@ -853,7 +868,7 @@ export struct TerminalPage {
       .layoutWeight(1).width('100%');
 
       // Direct keyboard input bar + TerminalKeyBar (when editable)
-      if (!this.agentHolds() && !this.isEnded() && !this.locked) {
+      if (this.info?.id === this.terminalId && !this.agentHolds() && !this.isEnded() && !this.locked) {
         Row({ space: 8 }) {
           TextInput({ text: this.inputDraft, placeholder: this.copy().sendCommandPlaceholder })
             .placeholderColor(this.palette.faint)

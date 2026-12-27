@@ -181,6 +181,7 @@ test('Update All rechecks each available plugin before sending it', async () => 
     loadInstalled: async () => {}, strings: { language: 'en' },
     store: {
       hostPlugins: () => cache,
+      verifyPluginBatch: async () => undefined,
       applyHostPluginUpdate: async (host, plugin) => {
         applied.push([host, plugin.id]);
         cache = cache.map((p) => p.id === plugin.id ? { ...p, revision: 'r2', availableUpdate: undefined } : p.id === 'second'
@@ -577,7 +578,7 @@ test('H-12 & H-14: string tables have translated ZH copy, key parity, and aligne
   const enOwn = yuyuUiCopy('en');
   const zhOwn = yuyuUiCopy('zh-CN');
   assert.deepEqual(Object.keys(enOwn).sort(), Object.keys(zhOwn).sort());
-  assert.equal(Object.keys(enOwn).length, 108);
+  assert.equal(Object.keys(enOwn).length, 111);
   for (const key of Object.keys(enOwn)) {
     const enVal = enOwn[key];
     const zhVal = zhOwn[key];

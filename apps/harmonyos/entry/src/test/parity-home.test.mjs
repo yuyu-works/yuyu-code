@@ -414,6 +414,34 @@ test('approvals take precedence over running in sessions, chats and individual b
   assert.match(textOn(makePage({ input: source })), /Helper 1 running .*1 needs you .*2 sessions chevron-right/);
 });
 
+test('project tails count waiting sessions inside a hidden batch and keep the first request visible', () => {
+  const work = { origin: 'bot_work', bot: { botId: bot.id, role: 'work' } };
+  const first = session('a', 'First', { phase: 'needs_you', updatedAt: now + 1 });
+  const source = input({
+    bots: [bot], shownBotIds: [bot.id],
+    sessions: [first, session('a', 'Next', { pendingRequestCount: 3, updatedAt: now - 1 })],
+    botSessions: [
+      session('a', 'Review', { ...work, pendingRequestCount: 2 }),
+      session('a', 'Question', { ...work, phase: 'needs_you' }),
+      session('a', 'Build', { ...work, phase: 'running' }),
+    ],
+  });
+  const folder = model.homeView(source).sections[0].blocks.find(block => block.kind === 'project');
+  assert.equal(folder.waiting, 4);
+  for (const [mode, max] of [['short', 5], ['full', 1]]) {
+    const choice = model.homeSelection(folder, mode, max, 1);
+    assert.deepEqual(choice.visible.map(line => model.homeTarget(folder, line).sessionId), [first.id]);
+    const tail = model.homeStack(folder, choice);
+    assert.deepEqual([tail.waiting, tail.running, tail.total], [3, 1, 5]);
+  }
+  const opened = [];
+  const page = makePage({ input: source, onReadMode: () => 'short',
+    onOpenProjectList: (...args) => opened.push(args) });
+  assert.match(textOn(page), /First.*All 5 sessions 1 more running .*3 need you/);
+  controls(page).find(c => c.label.includes('All 5 sessions')).press();
+  assert.deepEqual(opened, [['a', '/code']]);
+});
+
 test('a project with only Bot work still opens, counting running sessions inside its one batch', () => {
   const work = [1, 2, 3].map(i => session('a', 'w' + i, { origin: 'bot_work',
     bot: { botId: bot.id, role: 'work' }, phase: i === 3 ? 'idle' : 'running' }));

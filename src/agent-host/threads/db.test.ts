@@ -1722,6 +1722,68 @@ describe('the thread database', () => {
     raw.close()
   })
 
+  it('distinguishes an unreadable history row from a missing thread', () => {
+    const file = tempFile()
+    const db = open(file)
+    db.write('s1', { head, entries: turns(2, 1) })
+    db.close()
+    const raw = new DatabaseSync(file)
+    raw.prepare('UPDATE entries SET json = ? WHERE entry_id = ?').run('{bad', 't0.0')
+    const rows = () => raw.prepare('SELECT * FROM entries ORDER BY pos').all()
+    const before = rows()
+    const again = open(file)
+    expect(again.loadEncoded('missing', undefined, true)).toBeNull()
+    expect(() => again.loadEncoded('s1', undefined, true)).toThrow(ThreadDbError)
+    expect(rows()).toStrictEqual(before)
+    raw.close()
+    again.close()
+  })
+
+  it('moves saved rows intact and rolls back a conflicting history insert', () => {
+    const file = tempFile()
+    const db = open(file)
+    const saved = turns(2, 1)
+    db.write('s1', { head, entries: saved })
+    db.setOutlineTitles('s1', [{ pos: 4, title: 'Saved title' }])
+    const raw = new DatabaseSync(file)
+    const rows = () => raw.prepare('SELECT entry_id, json FROM entries ORDER BY pos').all()
+    const before = rows()
+    const additions = [user('missing'), agent('answer')]
+    const entries = [...saved.map(({ entry }) => entry)]
+    entries.splice(4, 0, ...additions)
+    const change = {
+      head,
+      insertOnly: true,
+      entries: entries.map((entry, pos) => ({ pos, entry })),
+    }
+    db.write('s1', change)
+    expect(rows().filter((row) => !ids(additions).includes(String(row.entry_id)))).toEqual(before)
+    expect(db.load('s1')?.entries).toEqual(change.entries)
+    const after = rows()
+    const title = () =>
+      raw.prepare('SELECT pos FROM outline_titles WHERE title = ?').get('Saved title')?.pos
+    expect(title()).toBe(6)
+    const hash = 'ab'.repeat(32)
+    raw.exec(
+      "CREATE TRIGGER full BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    )
+    expect(() =>
+      db.write('s1', {
+        ...change,
+        entries: [user('new'), ...entries].map((entry, pos) => ({ entry, pos })),
+        blobs: [{ hash, mime: 'image/png', data: new Uint8Array([1, 2]) }],
+      }),
+    ).toThrow()
+    expect(db.blob('s1', hash)).toBeNull()
+    expect(title()).toBe(6)
+    expect(rows()).toStrictEqual(after)
+    raw.exec('DROP TRIGGER full')
+    expect(() => db.write('s1', { ...change, entries: saved })).toThrow(ThreadDbError)
+    expect(rows()).toStrictEqual(after)
+    raw.close()
+    db.close()
+  })
+
   it('treats a thread with an entry that does not parse as not stored, and says so', () => {
     const file = tempFile()
     const db = open(file)

@@ -520,16 +520,18 @@ export async function installPlans(
 }
 
 /**
- * The folder a route installs the agent's program into, named when it is still not found on
- * PATH afterwards. `npmPrefix` is `npm prefix -g`, asked only for the npm route.
+ * The folder to name when the installer finished but the program is still missing from PATH.
+ * On Windows, use the installer's LOCALAPPDATA, which may change when the environment reloads.
  */
 export async function installedFolder(
   plan: InstallPlan | ReinstallPlan,
   installs: BinaryInstalls,
-  ctx: { platform: Platform; home: string; npmPrefix(): Promise<string | null> },
+  ctx: { platform: Platform; home: string; env: Env; npmPrefix(): Promise<string | null> },
 ): Promise<string | null> {
+  const { platform, home, env } = ctx
+  const localAppData = getEnv(env, 'LOCALAPPDATA', platform)
   const npmPrefix = plan.id === 'npm' && !plan.npmPrefix ? await ctx.npmPrefix() : null
-  return routeFolder(plan, installs, { ...ctx, npmPrefix })
+  return routeFolder(plan, installs, { platform, home, localAppData, npmPrefix })
 }
 
 /** The default user directory of a portable package from the WinGet source. */

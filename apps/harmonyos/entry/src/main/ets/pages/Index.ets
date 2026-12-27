@@ -1092,12 +1092,8 @@ struct Index {
     const roleDraft: SessionRoleDraft = { owner: this.store.workflowOwner(), revision: this.store.newDraftRevision };
     // A folder launch must not pick up a draft or attachments meant for another project.
     const fromFolder = !!projectPath && this.topRoute()?.kind === 'host_files' && !shareId;
-    // A project on another computer gets its own composer, even for a text-only draft.
-    const saved = hostId && projectPath !== undefined && !fromFolder && !initialPrompt && !shareId
-      ? this.store.draftOptions(this.store.newSessionDraftId) : undefined;
-    const separate = fromFolder || (!!saved?.agentId && !!saved.hostId && saved.hostId !== hostId);
-    if (separate) roleDraft.options = { hostId, projectPath: projectPath ?? undefined, noProject: projectPath === null };
-    if ((initialPrompt || separate) && !shareId) {
+    if (fromFolder) roleDraft.options = { hostId, projectPath: projectPath ?? undefined };
+    if ((initialPrompt || fromFolder) && !shareId) {
       roleDraft.trial = { id, text: initialPrompt ?? '' };
       this.trialRoutes.set(id, roleDraft.trial);
     }
@@ -1536,9 +1532,10 @@ struct Index {
     this.navStack = (shown ? this.navStack.slice(0, this.navStack.length - 1) : this.navStack).concat([route]);
   }
 
-  private reviseArtifact(target: RevisionTarget, prompt: string): void {
+  private reviseArtifact(target: RevisionTarget, prompt: string, fromRequest: boolean = false): void {
     this.store.prependRevision(target.sessionId, prompt);
-    this.popRoute();
+    if (fromRequest) this.store.closeRequestSheet();
+    else this.popRoute();
     if (target.botId && target.chatId) {
       this.openBotChat(target.hostId, target.botId, target.chatId);
     } else {
@@ -4035,7 +4032,7 @@ struct Index {
             onDismiss: (): void => { this.store.closeRequestSheet(); },
             onOpenItem: (item: NeedItem): void => this.openNeedItem(item),
             onOpenSession: (fullSessionId: string): void => this.openSessionWithExternalPlan(fullSessionId),
-            onOpenArtifactLink: (rawUrl: string, hId: string): void => { void this.openArtifactLink(rawUrl, hId); },
+            onRevise: (target: RevisionTarget, prompt: string): void => this.reviseArtifact(target, prompt, true),
           });
         }
 

@@ -87,6 +87,12 @@ function setup(server = defaultAccountInstanceConfig()) {
 
 function platformSetup(options = {}) {
   const f = setup();
+  f.lockCount = 0;
+  f.relock = () => {
+    f.locked = true;
+    f.lockCount++;
+    f.locked = false;
+  };
   f.preference = 'system';
   f.systemLanguage = 'zh-Hans';
   f.destroyed = 0;
@@ -111,7 +117,10 @@ function platformSetup(options = {}) {
     '\nreturn { FALLBACK_APP_VERSION, FALLBACK_APP_VERSION_CODE, readAppBundleVersion, getAppBundleVersion, getAppVersionName, getAppVersionCode };');
   f.version = versionFactory(bundleManager);
   const bindings = {
-    securityLock: { snapshot: () => ({ locked: f.locked === true }) },
+    securityLock: {
+      snapshot: () => ({ locked: f.locked === true }),
+      get lockCount() { return f.lockCount; },
+    },
     AccountService, AccountSession, AccountError, ACCOUNT_ORIGIN,
     yuyuSiteUrl, yuyuShownName, YUYU_HOST, YUYU_CONTACT_EMAIL,
     SecureAccountVault: function () { return f.vault; },
@@ -943,6 +952,89 @@ test('platform sign-out asks once, uses valid button colors, honors cancellation
   ]);
   await assert.rejects(f.platform.openAccountDevices(undefined, true), (error) => error.code === 'browser');
   await assert.rejects(f.platform.openAccountManage(undefined, true), (error) => error.code === 'browser');
+});
+
+for (const dialog of ['prompt', 'alert']) {
+  test(`platform sign-out ignores the old ${dialog} after locking and unlocking`, async () => {
+    const f = platformSetup();
+    await f.login();
+    f.requests.length = 0;
+    const saved = f.vault.value;
+    const context = {
+      getPromptAction: () => ({
+        showDialog: async () => {
+          if (dialog === 'alert') throw new Error('Dialog unavailable');
+          f.relock();
+          return { index: 1 };
+        },
+      }),
+      showAlertDialog: (options) => {
+        f.relock();
+        options.secondaryButton.action();
+      },
+    };
+    assert.equal(await f.platform.confirmAccountSignOut(context, true), false);
+    assert.equal(f.lockCount, 1);
+    assert.equal(f.session.state.status, 'signedIn');
+    assert.equal(f.vault.value, saved);
+    assert.equal(f.requests.length, 0);
+
+    const fresh = { getPromptAction: () => ({ showDialog: async () => ({ index: 1 }) }) };
+    assert.equal(await f.platform.confirmAccountSignOut(fresh, true), true);
+    assert.deepEqual(f.requests.map((request) => request.path), ['/api/oauth/revoke']);
+  });
+}
+
+test('platform sign-out rechecks the lock after the dialog returns its answer', async () => {
+  const f = platformSetup();
+  await f.login();
+  const answer = gate();
+  const pending = f.platform.confirmAccountSignOut({
+    getPromptAction: () => ({ showDialog: () => answer.promise }),
+  }, true);
+  answer.resolve({ index: 1 });
+  // The dialog handles its result before the account session resumes.
+  queueMicrotask(f.relock);
+  assert.equal(await pending, false);
+  assert.equal(f.session.state.status, 'signedIn');
+});
+
+test('platform sign-out never opens a fallback for a stale prompt', async () => {
+  for (const change of ['relock', 'replace sign-in']) {
+    const f = platformSetup();
+    await f.login();
+    let alerts = 0;
+    const failed = gate();
+    const pending = f.platform.confirmAccountSignOut({
+      getPromptAction: () => ({
+        showDialog: async () => { await failed.promise; throw new Error('Dialog unavailable'); },
+      }),
+      showAlertDialog: (options) => { alerts++; options.cancel(); },
+    }, true);
+    if (change === 'relock') f.relock();
+    else {
+      await f.session.signOut();
+      await f.login();
+    }
+    failed.resolve();
+    assert.equal(await pending, false);
+    assert.equal(alerts, 0, change);
+    assert.equal(f.session.state.status, 'signedIn');
+  }
+});
+
+test('platform sign-out discards an older confirmation even if the newer one was cancelled', async () => {
+  const f = platformSetup();
+  await f.login();
+  const first = gate();
+  const pending = f.platform.confirmAccountSignOut({
+    getPromptAction: () => ({ showDialog: () => first.promise }),
+  }, true);
+  const newer = { getPromptAction: () => ({ showDialog: async () => ({ index: 0 }) }) };
+  assert.equal(await f.platform.confirmAccountSignOut(newer, true), false);
+  first.resolve({ index: 1 });
+  assert.equal(await pending, false);
+  assert.equal(f.session.state.status, 'signedIn');
 });
 
 test('platform sign-out treats showDialog cancel dismissal as cancel, and falls back to showAlertDialog on API errors', async () => {
