@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonElement
 import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.share.PendingBotShare
 import com.anzhiyu.yuyucode.android.share.PendingBotShareDeliveryResult
@@ -494,6 +495,8 @@ class AppModel(val context: Context) {
     val lock = AppLockController(context)
     val themeStore = ThemeStore.getInstance(context)
     val notifications = YuyuNotificationManager(context, soundManager = themeStore.soundManager)
+    internal val subscriptionAlerts =
+        if (subscriptionPlansEnabled) SubscriptionAlerts(notifications::updateSubscription) else null
     val liveUpdates = LiveUpdatesController(
         context = context,
         scope = scope,
@@ -842,6 +845,24 @@ class AppModel(val context: Context) {
         scope.launch {
             lock.obscured.drop(1).collect {
                 updateReadAheadEligibility()
+            }
+        }
+    }
+
+    internal fun onSubscriptionAttention(host: HostModel, event: JsonElement?) {
+        val alerts = subscriptionAlerts ?: return
+        val epoch = host.state.value.onlineEpoch ?: return
+        val login = account.sessionGeneration
+        val owner = host.currentKnownHost.accountId
+        fun current() = hostModels[host.id] === host && !host.isDeviceForgotten &&
+            host.state.value.onlineEpoch == epoch && account.sessionGeneration == login &&
+            host.currentKnownHost.accountId == owner && (owner == null || owner == currentSignedInAccountId())
+        if (!current()) return
+        scope.launch {
+            alerts.receive(host.id, event, host::notificationChoices) {
+                // Reading preferences can suspend and may also supply a new signing key.
+                if (!current()) return@receive null
+                PushHosts.fromKnownHosts(hostModels.values.filterNot { it.isDeviceForgotten }.map { it.currentKnownHost })
             }
         }
     }

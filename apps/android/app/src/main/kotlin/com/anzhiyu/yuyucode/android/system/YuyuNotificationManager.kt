@@ -30,6 +30,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionWork
 import com.anzhiyu.yuyucode.kit.model.work
 import com.anzhiyu.yuyucode.kit.push.HostAttention
+import com.anzhiyu.yuyucode.kit.push.PushPresentation
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.util.concurrent.ConcurrentHashMap
 import com.anzhiyu.yuyucode.android.ui.requests.saysRequestWhole
@@ -905,6 +906,36 @@ class YuyuNotificationManager(
         shown.remove(key(hostId, sessionId))
         PendingWidgetApprovalCache.remove(hostId, sessionId)
         NotificationManagerCompat.from(context).cancel(notificationId(hostId, sessionId))
+    }
+
+    /** A tagged notification cannot replace or withdraw a session's untagged notification. */
+    internal fun updateSubscription(hostId: String, alert: PushPresentation?): Boolean {
+        val tag = "subscription-expiry:$hostId"
+        val manager = NotificationManagerCompat.from(context)
+        if (alert == null) return runCatching { manager.cancel(tag, 0) }.isSuccess
+        if (!enabled || !hasPermission() || !manager.areNotificationsEnabled()) return false
+        ensureChannels()
+        val intent = Intent(context, MainActivity::class.java).apply {
+            action = tag
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            alert.notice.toUserInfo().forEach { (key, value) -> putExtra(key, value) }
+        }
+        val tap = openAppPendingIntent(context, 0, intent)
+        val channel = if (alert.immediate) CHANNEL_ATTENTION else CHANNEL_UPDATES
+        val title = YuyuStrings.t("Subscription expiry")
+        val body = YuyuStrings.t("A subscription needs your attention.")
+        val details = showLockScreenDetails
+        val notification = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_notification_icon)
+            .setContentTitle(if (details) alert.title else title)
+            .setSubText(if (details) alert.subtitle else alert.notice.hostName)
+            .setContentText(if (details) alert.body else body)
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(lockScreenVersion(channel, title, body, tap))
+            .build()
+        return runCatching { manager.notify(tag, 0, notification) }.isSuccess
     }
 
     /** Posts a high-priority notification for a same-account discovery pairing request. */
