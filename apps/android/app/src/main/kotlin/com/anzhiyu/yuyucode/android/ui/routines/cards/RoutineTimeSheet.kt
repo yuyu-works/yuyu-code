@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -365,7 +366,7 @@ private fun ChoiceStrip(
         val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
         val width = if (joined) maxWidth / labels.size else 54.dp * scale
         val scroll = width < 48.dp * scale || !joined
-        Row(Modifier.fillMaxWidth().then(if (joined) Modifier.background(colors.subtle, shape) else Modifier)
+        Row(Modifier.fillMaxWidth().then(if (joined) Modifier.background(colors.selected, shape) else Modifier)
             .then(if (scroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
             horizontalArrangement = Arrangement.SpaceEvenly) {
             labels.forEachIndexed { i, label ->
@@ -375,11 +376,21 @@ private fun ChoiceStrip(
                         if (last(i)) contentDescription = label + ", " + t("Select at least one day")
                     }.clip(shape).clickable(enabled = !last(i), role = Role.RadioButton) { choose(i) }
                     .padding(3.dp), contentAlignment = Alignment.Center) {
-                    val fill = if (active && !joined) colors.control else colors.card
+                    val fill = when {
+                        !joined -> if (active) colors.control else colors.card
+                        !active -> Color.Transparent
+                        colors.isDark -> colors.selected
+                        else -> colors.card
+                    }
                     Text(label, Modifier.then(if (joined) Modifier.fillMaxWidth() else Modifier.widthIn(min = 42.dp * scale))
-                        .background(if (joined && !active) colors.subtle else fill, shape).padding(horizontal = 6.dp, vertical = 10.dp),
+                        .background(fill, shape).padding(horizontal = 6.dp, vertical = 10.dp),
                         textAlign = TextAlign.Center, style = YuyuType.facts,
-                        color = if (active && !joined) colors.onFill else colors.ink)
+                        fontWeight = if (active && joined) FontWeight.SemiBold else null,
+                        color = when {
+                            active && !joined -> colors.onFill
+                            !active && joined -> colors.ink2
+                            else -> colors.ink
+                        })
                 }
             }
         }

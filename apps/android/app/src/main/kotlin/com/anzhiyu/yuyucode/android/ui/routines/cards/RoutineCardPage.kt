@@ -592,14 +592,15 @@ private fun NextCard(routine: Routine, clock: RoutineClock, offset: Long, enable
 private fun RoutineTabs(settings: Boolean, fresh: Int, select: (Boolean) -> Unit) {
     val colors = Palette.colors
     val height = if (LocalDensity.current.fontScale > 1.25f) 56.dp else 48.dp
+    val selectedFill = if (colors.isDark) colors.selected else colors.card
     Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.Center) {
-        Box(Modifier.fillMaxWidth().height(height - 8.dp).background(colors.subtle, CircleShape))
+        Box(Modifier.fillMaxWidth().height(height - 8.dp).background(colors.selected, CircleShape))
         Row(Modifier.fillMaxWidth()) {
             listOf(false, true).forEach { tab ->
                 val active = settings == tab
                 Row(Modifier.weight(1f).heightIn(min = height).clip(CircleShape).semantics { selected = active }
                     .clickable(role = Role.Tab) { select(tab) }.padding(horizontal = 3.dp, vertical = 7.dp)
-                    .then(if (active) Modifier.background(colors.card, CircleShape) else Modifier)
+                    .then(if (active) Modifier.background(selectedFill, CircleShape) else Modifier)
                     .padding(vertical = 6.dp), horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically) {
                     Text(t(if (tab) "Settings" else "Results"), color = if (active) colors.ink else colors.ink2,
