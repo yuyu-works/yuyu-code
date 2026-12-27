@@ -107,6 +107,7 @@ export interface ChannelInboundHost {
     text: string,
     from: FromSession,
     undoSource: () => boolean,
+    checkSender: () => void,
   ): Promise<unknown>
   /** Whether answers to this sender stay in Kettu or wait for the owner, so nothing is said yet. */
   answersLater(bot: Bot, message: ChannelInboundMessage): boolean
@@ -652,6 +653,20 @@ export class ChannelInbound {
     const { host } = this
     const before = { source: request.source, level: request.level, scope: request.scope }
     const source = { ...request.source, ...turn.source }
+    const { sessionId, targetHostId } = request
+    const checkSender = () => {
+      if (
+        host.requests.get(request.id) !== request ||
+        request.sessionId !== sessionId ||
+        request.targetHostId !== targetHostId ||
+        request.source !== source ||
+        request.archivedAt !== null ||
+        request.status === 'cancelled' ||
+        request.status === 'expired'
+      ) {
+        throw new Error('The channel work changed before the message could be sent.')
+      }
+    }
     const undoSource = () => {
       if (host.requests.get(request.id) !== request || request.source !== source) return false
       request.source = before.source
@@ -664,6 +679,7 @@ export class ChannelInbound {
     host.setLevel(request, turn.level)
     try {
       await host.persistRequests()
+      checkSender()
       const { role, access } = message
       const from = {
         ...host.workFrom(bot, request, turn.level),
@@ -671,7 +687,13 @@ export class ChannelInbound {
         access,
         channelMessage: message.dedupId,
       }
-      await host.sendToWork(request.id, `${turn.sender}\n\n${message.text}`, from, undoSource)
+      await host.sendToWork(
+        request.id,
+        `${turn.sender}\n\n${message.text}`,
+        from,
+        undoSource,
+        checkSender,
+      )
       // It leaves the line only once its session has it for good.
       if (request.targetHostId === null) await host.sessions.messagesKept?.()
       request.updatedAt = Math.max(request.updatedAt, host.now())

@@ -227,6 +227,44 @@ describe('requests saved before the database', () => {
     expect(loaded.find(({ id }) => id === 'req-1')?.title).toBe('Later')
   })
 
+  it.each(['fallback', 'changed', 'legacy'])(
+    'recovers an equal-time correction only against the original database row (%s)',
+    async (kind) => {
+      const dir = await tempFolder('kettu-bot-storage-')
+      const records = flakyRecords(dir)
+      const store = openStorage(dir, records)
+      const running = request(1, { status: 'running', endedAt: null, updatedAt: 200 })
+      const restored = request(1, { summary: 'Original result', endedAt: 100, updatedAt: 200 })
+      const other = request(2, { updatedAt: 200 })
+      expect(await store.saveRequests([running, other])).toBe(true)
+      if (kind === 'legacy') {
+        writeOlderRequests(dir, [restored, other])
+      } else {
+        records.down = true
+        expect(await store.saveRequests([restored, other])).toBe(false)
+        records.down = false
+        await store.leaveForOlder([], [restored, other], new Set())
+      }
+      expect(JSON.parse(readFileSync(requestsFile(dir), 'utf8'))).toMatchObject({
+        requests: [restored, other],
+      })
+      await store.close()
+      const changed = { ...running, title: 'Changed after fallback' }
+      const independent = { ...other, title: 'Independent edit' }
+      const writer = openStorage(dir)
+      await writer.saveRequests(kind === 'changed' ? [changed, independent] : [independent])
+      await writer.close()
+      const expected = kind === 'fallback' ? restored : kind === 'legacy' ? running : changed
+      for (let i = 0; i < 2; i++) {
+        const next = openStorage(dir)
+        const loaded = await next.loadRequests()
+        expect.soft(loaded.find((r) => r.id === expected.id)).toMatchObject(expected)
+        expect.soft(loaded.find((r) => r.id === independent.id)).toMatchObject(independent)
+        await next.close()
+      }
+    },
+  )
+
   it('leave the newest and the open ones for an older version, whose texts come back whole', async () => {
     const dir = await tempFolder('kettu-bot-storage-')
     const prompt = 'long '.repeat(4_000)

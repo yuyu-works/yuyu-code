@@ -106,11 +106,14 @@ export interface BotChatTitleRollback {
 export interface BotRequestReworkBoundary {
   rearmedAt: number
   priorTurnEndedAt: number | null
-  remote: boolean
+  remote?: boolean
+  /** A new remote resume seen while this rearm was pending. */
+  resumedAt?: number
 }
 
 /** Where the session of work stands, as the session itself or its computer tells. */
 export interface WorkSessionUpdate {
+  resumedAt?: number
   agentId?: AgentId
   status: string
   permissionCount: number
@@ -123,6 +126,23 @@ export interface WorkSessionUpdate {
   lastTurnReason?: StopReason | 'failed' | 'limit' | null
   interrupted?: SessionInterrupted | null
   received?: TurnOrigin
+}
+
+/** A remote resume is an increasing marker, even when the actual turn clock goes back. */
+export function completedAfterBoundary(
+  boundary: BotRequestReworkBoundary,
+  update: Pick<WorkSessionUpdate, 'resumedAt' | 'lastTurnEndedAt'>,
+): boolean {
+  const { lastTurnEndedAt: ended, resumedAt } = update
+  if (typeof ended !== 'number') return false
+  const { priorTurnEndedAt: prior } = boundary
+  if (!boundary.remote) return ended >= boundary.rearmedAt && (prior === null || ended > prior)
+  if (boundary.resumedAt !== undefined && resumedAt !== undefined) {
+    // A queued message can advance the marker before the session drops its previous result.
+    if (resumedAt !== boundary.resumedAt) return false
+    return prior === null ? ended >= resumedAt : ended !== prior
+  }
+  return prior !== null && ended > prior
 }
 
 /** Sets work error text and its localized error template, clearing stale errorCause on reset. */
@@ -160,6 +180,7 @@ export interface BotRequestReworkSnapshot extends ErrorTemplate {
   archivedAt: BotRequest['archivedAt']
   updatedAt: BotRequest['updatedAt']
   delivery: BotRequest['delivery']
+  interruptions: BotRequest['interruptions']
   cutAt: BotRequest['cutAt']
   reconnectedAt: BotRequest['reconnectedAt']
   releasedAt: BotRequest['releasedAt']

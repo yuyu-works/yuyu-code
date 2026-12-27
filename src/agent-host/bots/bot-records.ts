@@ -1,6 +1,7 @@
 // The host's side of the Bots' database: what of memory is saved there already, so a change writes
 // only its own row, and what could not be saved, which the JSON files keep until it can.
 
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { BotPageCursor } from '@shared/bot-paging'
 import {
@@ -68,14 +69,17 @@ export function isOpenBotRequest(request: BotRequest): boolean {
 interface SavedRequest {
   fields: Record<string, unknown>
   nested: string
+  digest: string
 }
 
-function snapshotOf(request: BotRequest): SavedRequest {
+function snapshotOf(request: BotRequest, json: string): SavedRequest {
   const nested: unknown[] = []
   for (const value of Object.values(request)) {
     if (typeof value === 'object' && value !== null) nested.push(value)
   }
-  return { fields: { ...request }, nested: JSON.stringify(nested) }
+  // Match the actual row on restart, before parsing fills in defaults or normalizes fields.
+  const digest = createHash('sha256').update(json).digest('hex')
+  return { fields: { ...request }, nested: JSON.stringify(nested), digest }
 }
 
 function isSaved(saved: SavedRequest | undefined, request: BotRequest): boolean {
@@ -282,6 +286,7 @@ export class BotRecords {
   private parseRequestRows(
     rows: readonly StoredRequest[],
     skipped?: StoredRequest[],
+    adopt = false,
   ): BotRequest[] {
     const values: BotRequest[] = []
     const unreadable: unknown[] = []
@@ -291,6 +296,7 @@ export class BotRecords {
         raw = JSON.parse(row.json)
         const request = this.parseRequest(raw)
         if (request && request.id === row.id) {
+          if (adopt) this.savedRequests.set(request.id, snapshotOf(request, row.json))
           values.push(request)
           continue
         }
@@ -317,9 +323,12 @@ export class BotRecords {
   }
 
   private adopt(rows: readonly StoredRequest[]): BotRequest[] {
-    const requests = this.parseRequestRows(rows)
-    for (const request of requests) this.savedRequests.set(request.id, snapshotOf(request))
-    return requests
+    return this.parseRequestRows(rows, undefined, true)
+  }
+
+  /** Which database row a failed save would have replaced. */
+  savedRequestDigest(id: string): string | undefined {
+    return this.savedRequests.get(id)?.digest
   }
 
   /** Saves the requests that changed and removes those deleted; false when it failed. */
@@ -331,8 +340,9 @@ export class BotRecords {
     const snapshots: [string, SavedRequest][] = []
     for (const request of requests) {
       if (isSaved(this.savedRequests.get(request.id), request)) continue
-      put.push(requestRow(request))
-      snapshots.push([request.id, snapshotOf(request)])
+      const row = requestRow(request)
+      put.push(row)
+      snapshots.push([request.id, snapshotOf(request, row.json)])
     }
     if (put.length === 0 && removed.length === 0) return true
     if (!(await this.call('saveRequests', { put, remove: [...removed] }))) return false

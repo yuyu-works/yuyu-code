@@ -6710,6 +6710,70 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     expect(remoteCalls.filter((c) => c.kind === 'dispatch_session')).toHaveLength(1)
   })
 
+  it.each(['only', 'stale', 'known', 'late wake'])(
+    'settles interrupted work after a clock rollback (%s)',
+    async (kind) => {
+      clock = 1
+      online = true
+      const manager = makeManager()
+      await manager.load()
+      const bot = await makeBot(manager)
+      const req = await dispatchRemote(manager, bot.id)
+      const current = async () => (await manager.workOf(bot.id, req.id))[0]!
+      for (const [off, on] of [
+        [10, 20],
+        [50, 60],
+        [100, kind === 'late wake' ? 190 : 120],
+        [200, 150],
+      ] as const) {
+        clock = off
+        online = false
+        await manager.onRemoteEvent({ kind: 'host_offline', hostId: 'devbox' })
+        clock = on
+        online = true
+        remoteState = {
+          status: 'closed',
+          permissionCount: 0,
+          error: null,
+          workPending: false,
+          lastTurnEndedAt: off === 200 && kind === 'known' ? 180 : null,
+        }
+        await manager.onRemoteEvent({ kind: 'host_online', hostId: 'devbox', hostName: 'DevBox' })
+      }
+      expect(remoteCalls.filter((c) => c.kind === 'send_session')).toHaveLength(3)
+      expect(await current()).toMatchObject({
+        status: 'waiting_user',
+        interruptions: 4,
+        updatedAt: 200,
+      })
+      const ready = async (lastTurnEndedAt: number | null) => {
+        remoteState = {
+          status: 'ready',
+          permissionCount: 0,
+          error: null,
+          workPending: false,
+          lastTurnEndedAt,
+        }
+        await manager.onRemoteEvent({
+          kind: 'session_update',
+          hostId: 'devbox',
+          sessionId: req.sessionId!,
+          ...remoteState,
+        })
+      }
+      const stale = kind === 'known' ? [180] : kind === 'stale' ? [null, 149, 150] : []
+      for (const ended of stale) {
+        await ready(ended)
+        expect.soft((await current()).status).toBe('waiting_user')
+      }
+      clock = 160
+      await ready(160)
+      const delivered = { id: req.id, status: 'delivered', endedAt: 160, updatedAt: 200 }
+      expect(await current()).toMatchObject(delivered)
+      expect(await storedRequests(tmpDir)).toMatchObject([delivered])
+    },
+  )
+
   it('resumes work its computer cut off three times, then waits for the user', async () => {
     online = true
     const manager = makeManager()
@@ -8275,7 +8339,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
     })
   }
 
-  async function remoteWork(delivery = false) {
+  async function remoteWork(delivery = false, resumedAt?: number) {
     clock = 1
     const bot = await makeBot()
     const { id, sessionId } = await manager.dispatch({
@@ -8320,6 +8384,7 @@ describe('Bot terminal and archived request guard (#3681)', () => {
       ...session,
       status: 'ready',
       lastTurnEndedAt: clock,
+      ...(resumedAt === undefined ? {} : { resumedAt }),
       ...(delivery ? { deliveryAt: clock } : {}),
     })
     expect(published.at(-1)).toMatchObject({
@@ -8408,6 +8473,134 @@ describe('Bot terminal and archived request guard (#3681)', () => {
       const running = { id, status: 'running', updatedAt: 200, summary: null, endedAt: null }
       expect.soft(published.slice(count)).toMatchObject([running])
       for (const record of await workCopies(botId, id)) expect.soft(record).toMatchObject(running)
+    },
+  )
+
+  it('settles interrupted work after a clock rollback through a local query', async () => {
+    const { id, sessionId, botId } = await localWork()
+    let ended: number | null = null
+    sessions.bridge.workState = () => ({
+      status: 'ready',
+      permissionCount: 0,
+      error: null,
+      workPending: false,
+      lastTurnEndedAt: ended,
+    })
+    for (const [off, on] of [
+      [10, 20],
+      [50, 60],
+      [100, 120],
+      [200, 150],
+    ] as const) {
+      clock = off
+      await manager.power('suspend')
+      clock = on
+      if (off === 200) ended = 180
+      await manager.power('resume')
+    }
+    const waiting = { id, status: 'waiting_user', updatedAt: 200, interruptions: 4 }
+    expect(await manager.workOf(botId, id)).toMatchObject([waiting])
+    vi.mocked(sessions.bridge.sendMessage).mockRejectedValueOnce(new Error('Session closed'))
+    await expect(manager.sendToWorkSession(id, 'Retry')).rejects.toThrow('Session closed')
+    expect(await manager.workOf(botId, id)).toMatchObject([waiting])
+    sessions.repliesBySession.set(sessionId, 'Finished')
+    clock = 160
+    ended = clock
+    const result = { id, status: 'delivered', summary: 'Finished', endedAt: 160, updatedAt: 200 }
+    expect(await manager.workOf(botId, id)).toMatchObject([result])
+    expect(await storedRequests(tmpDir)).toMatchObject([result])
+  })
+
+  it.each(['only', 'residual', 'empty', 'missing', 'old', 'running', 'late'])(
+    'settles a second remote resume after a clock rollback (%s)',
+    async (kind) => {
+      const { id, botId, session } = await remoteWork(false, 95)
+      expect(published.at(-1)).toMatchObject({ remoteResumedAt: 95, endedAt: 100 })
+      const ready = (resumedAt: number, lastTurnEndedAt?: number | null) =>
+        manager.onRemoteEvent({
+          ...session,
+          status: 'ready',
+          resumedAt,
+          lastTurnEndedAt,
+          lastTurnReason: lastTurnEndedAt == null ? null : 'end_turn',
+        })
+      const previous = remoteHandler
+      let reply = 'Remote reply'
+      remoteHandler = async (call) =>
+        call.kind === 'read_session_reply' ? { ok: true, data: reply } : previous(call)
+      const count = published.length
+      failRemoteSend(async () => {
+        if (kind === 'late') {
+          await ready(96, 100)
+          return
+        }
+        if (kind === 'residual') await ready(96, 100)
+        if (kind === 'empty') await ready(96, null)
+        if (kind === 'missing') await ready(96)
+        if (kind === 'old') await ready(95, 100)
+        if (kind === 'running') {
+          await manager.onRemoteEvent({ ...session, status: 'running', resumedAt: 96 })
+        }
+        if (kind !== 'only') {
+          expect.soft((await manager.workOf(botId, id))[0]).toMatchObject({
+            status: 'running',
+            summary: null,
+            endedAt: null,
+          })
+        }
+        reply = 'Second reply'
+        await ready(96, 90)
+      })
+      await expect(manager.sendToWorkSession(id, 'Old send')).rejects.toThrow('Send failed')
+      if (kind === 'late') {
+        await ready(95, 101)
+        expect((await manager.workOf(botId, id))[0]).toMatchObject({
+          status: 'running',
+          summary: null,
+        })
+        reply = 'Second reply'
+        await ready(96, 90)
+      }
+      const expected = {
+        id,
+        status: 'delivered',
+        remoteResumedAt: 96,
+        summary: 'Second reply',
+        endedAt: 200,
+        updatedAt: 200,
+      }
+      for (const record of await workCopies(botId, id)) expect.soft(record).toMatchObject(expected)
+      expect(
+        published.slice(count).filter((r) => r.id === id && r.status === 'delivered'),
+      ).toMatchObject([expected])
+    },
+  )
+
+  it.each([false, true])(
+    'preserves a visibility change during a failed send (new turn: %s)',
+    async (started) => {
+      const { id, sessionId, botId } = await localWork()
+      clock = 100
+      await finishWork(sessionId)
+      expect(published.at(-1)).toMatchObject({ status: 'delivered', visibility: 'bot_private' })
+      const count = published.length
+      vi.mocked(sessions.bridge.sendMessage).mockImplementationOnce(async () => {
+        clock = 210
+        manager.onWorkVisibilityChanged(sessionId, 'project')
+        if (started) {
+          await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
+        }
+        clock = 150
+        throw new Error('Session closed')
+      })
+      clock = 200
+      await expect(manager.sendToWorkSession(id, 'Continue')).rejects.toThrow('Session closed')
+      const running = { id, status: 'running', visibility: 'project', updatedAt: 210 }
+      const restored = { ...running, status: 'delivered', summary: 'Original result', endedAt: 100 }
+      expect.soft(published.slice(count)).toMatchObject(started ? [running] : [running, restored])
+      for (const record of await workCopies(botId, id)) {
+        expect.soft(record).toMatchObject(started ? running : restored)
+      }
     },
   )
 
@@ -8610,7 +8803,15 @@ describe('Bot terminal and archived request guard (#3681)', () => {
     expect(await storedRequests(tmpDir)).toMatchObject([newer])
   })
 
-  it.each(['archive', 'cancel', 'archive before send', 'archive during failed save'])(
+  const senderChanges = [
+    'archive',
+    'cancel',
+    'archive before send',
+    'archive during failed save',
+    'cancel before send',
+    'cancel during recall',
+  ]
+  it.each(senderChanges)(
     'restores the original channel sender after a concurrent %s',
     async (action) => {
       clock = 1
@@ -8664,16 +8865,33 @@ describe('Bot terminal and archived request guard (#3681)', () => {
         workPending: false,
         lastTurnEndedAt: 100,
       })
-      let archived: BotRequest | undefined
+      const cancelled = action.startsWith('cancel')
+      let concurrent: BotRequest | undefined
       if (beforeSend) {
         vi.spyOn(manager.channels, 'roleLevel').mockReturnValue('commands')
-        const inside = manager as unknown as { persistRequests(): Promise<void> }
+        const inside = manager as unknown as {
+          persistRequests(): Promise<void>
+          requests: { recall(ids: string[]): Promise<void> }
+        }
         const save = inside.persistRequests.bind(manager)
+        const interrupt = async () => {
+          clock = 250
+          concurrent = structuredClone(
+            cancelled
+              ? await manager.cancelRequest(id)
+              : (await manager.archiveRequests([id])).requests[0],
+          )
+          clock = 150
+        }
         vi.spyOn(inside, 'persistRequests').mockImplementationOnce(async () => {
           await save()
-          clock = 250
-          archived = structuredClone((await manager.archiveRequests([id])).requests[0])
-          clock = 150
+          if (action === 'cancel during recall') {
+            const recall = inside.requests.recall.bind(inside.requests)
+            vi.spyOn(inside.requests, 'recall').mockImplementationOnce(async (ids) => {
+              await recall(ids)
+              await interrupt()
+            })
+          } else await interrupt()
           if (action === 'archive during failed save') throw new Error('Could not save sender')
         })
       } else {
@@ -8692,10 +8910,12 @@ describe('Bot terminal and archived request guard (#3681)', () => {
         })
       }
       clock = 200
-      expect(await send('Bob', 'Another question')).toMatchObject({ accepted: false })
+      const sent = sessions.sent.length
+      const count = published.length
+      expect.soft(await send('Bob', 'Another question')).toMatchObject({ accepted: false })
       const restored = {
         id,
-        ...(action === 'cancel'
+        ...(cancelled
           ? { status: 'cancelled', summary: null, endedAt: 250 }
           : { status: 'delivered', summary: 'Original result', archivedAt: 250 }),
         updatedAt: 250,
@@ -8706,19 +8926,24 @@ describe('Bot terminal and archived request guard (#3681)', () => {
       if (beforeSend) {
         const bob = {
           id,
-          status: 'delivered',
-          endedAt: 100,
-          archivedAt: 250,
+          ...(cancelled
+            ? { status: 'cancelled', endedAt: 250 }
+            : { status: 'delivered', endedAt: 100, archivedAt: 250 }),
           updatedAt: 250,
           level: 'commands',
           scope: { level: 'commands' },
           source: { senderLabel: 'Bob', access: 'act' },
         }
         expect(first.level).toBe('read')
-        expect(archived).toMatchObject(bob)
-        expect.soft(published.at(-2)).toMatchObject(bob)
+        expect(concurrent).toMatchObject(bob)
+        expect.soft(sessions.sent.slice(sent).filter((s) => s.sessionId === sessionId)).toEqual([])
+        expect
+          .soft(published.slice(count).filter((r) => r.id === id))
+          .toMatchObject([bob, restored])
         for (const record of await workCopies(bot.id, id)) {
-          expect.soft(record).toMatchObject({ ...restored, endedAt: 100 })
+          expect.soft(record).toMatchObject({ ...restored, endedAt: cancelled ? 250 : 100 })
+          expect.soft(record?.source).toEqual(first.source)
+          expect.soft(record?.scope).toEqual(first.scope)
         }
         return
       }

@@ -403,6 +403,7 @@ import {
   type MainTurnSlot,
   CoalescedWriter,
   type BotRequestReworkBoundary,
+  completedAfterBoundary,
   type WorkStallMonitor,
   type BotChatTitleRollback,
   type BotRequestReworkSnapshot,
@@ -613,6 +614,7 @@ interface WorkSendOptions {
   from?: FromSession
   now?: boolean
   webhookSend?: WebhookWaitingCall['send']
+  checkSender?: () => void
   /** Undo only fields this send still owns, before saving or showing the result. */
   undoSend?: (restored: boolean, snapshot: BotRequestReworkSnapshot) => void
 }
@@ -756,7 +758,7 @@ export class BotManager {
   /** Only the latest rearm can roll back. A concurrent action can show it before the send ends. */
   private readonly reworkRearmTokens = new WeakMap<
     BotRequest,
-    { token: symbol; published: boolean; pushed: boolean }
+    { token: symbol; published: boolean; pushed: boolean; rollbackAt: number }
   >()
   /** A query can see a choice or sender before rearm, or alongside a concurrent cancellation. */
   private readonly exposedDetails = new WeakSet<
@@ -773,6 +775,10 @@ export class BotManager {
   private readonly wakeBoundaries = new Map<
     string,
     { wokeAt: number; priorTurnEndedAt: number | null }
+  >()
+  private readonly interruptedWaits = new WeakMap<
+    BotRequest,
+    { since: number; priorTurnEndedAt: number | null }
   >()
   /** Local request IDs currently being reconciled against live session state to prevent overlap. */
   private readonly reconcilingRequestIds = new Set<string>()
@@ -8185,8 +8191,12 @@ export class BotManager {
   onWorkVisibilityChanged(sessionId: string, visibility: BotWorkVisibility): void {
     const req = this.findLatestRequestForSession(null, sessionId)
     if (!req || req.visibility === visibility) return
+    const rearm = this.reworkRearmTokens.get(req)
+    const before = req.updatedAt
     req.visibility = visibility
     this.touchRequest(req)
+    // A visibility edit publishes the pending send without taking ownership of its turn.
+    if (rearm?.rollbackAt === before) rearm.rollbackAt = req.updatedAt
     void this.persistRequests()
     this.emitRequest(req)
   }
@@ -15333,7 +15343,7 @@ export class BotManager {
   /** 将任务原地重新武装为运行中状态，并返回用于发送失败时恢复的完整快照。 */
   private applyReworkRearm(
     request: BotRequest,
-    options: { clearArchived: boolean; byUser?: boolean },
+    options: { clearArchived: boolean; byUser?: boolean; resumedAt?: number },
   ): BotRequestReworkSnapshot {
     const token = Symbol('bot-rework-rearm')
     const hadFolderReported = this.folderReported.delete(request.id)
@@ -15373,6 +15383,7 @@ export class BotManager {
       archivedAt: request.archivedAt,
       updatedAt: request.updatedAt,
       delivery: request.delivery,
+      interruptions: request.interruptions,
       cutAt: request.cutAt,
       reconnectedAt: request.reconnectedAt,
       releasedAt: request.releasedAt,
@@ -15424,13 +15435,19 @@ export class BotManager {
     this.touchRequest(request, rearmedAt)
     snapshot.rearmedUpdatedAt = request.updatedAt
     snapshot.rearmedDelivery = request.delivery
-    this.reworkRearmTokens.set(request, { token, published: false, pushed: false })
+    this.reworkRearmTokens.set(request, {
+      token,
+      published: false,
+      pushed: false,
+      rollbackAt: request.updatedAt,
+    })
     this.clearWorkStallMonitor(request.id)
     if (!wasRunningUnarchived) {
       this.pendingRework.set(request.id, {
         rearmedAt,
         priorTurnEndedAt,
         remote: request.targetHostId !== null,
+        resumedAt: options.resumedAt,
       })
     }
     return snapshot
@@ -15443,12 +15460,13 @@ export class BotManager {
     options: { clearArchived: boolean },
   ): boolean {
     if (this.requests.get(request.id) !== request) return false
-    if (this.reworkRearmTokens.get(request)?.token !== snapshot.token) return false
+    const rearm = this.reworkRearmTokens.get(request)
+    if (rearm?.token !== snapshot.token) return false
     if (request.status !== 'running') return false
     // A concurrent archive advances the time but still belongs to this send.
     if (request.archivedAt !== null) {
       if (options.clearArchived || snapshot.archivedAt !== null) return false
-    } else if (request.updatedAt !== snapshot.rearmedUpdatedAt) return false
+    } else if (request.updatedAt !== rearm.rollbackAt) return false
     if (request.cutAt !== undefined || request.reconnectedAt !== undefined) return false
     if (request.delivery !== snapshot.rearmedDelivery) return false
     return true
@@ -15470,6 +15488,8 @@ export class BotManager {
         : snapshot.updatedAt
     if (snapshot.delivery === undefined) delete request.delivery
     else request.delivery = snapshot.delivery
+    if (snapshot.interruptions === undefined) delete request.interruptions
+    else request.interruptions = snapshot.interruptions
     if (snapshot.cutAt === undefined) delete request.cutAt
     else request.cutAt = snapshot.cutAt
     if (snapshot.reconnectedAt === undefined) delete request.reconnectedAt
@@ -15518,6 +15538,7 @@ export class BotManager {
     sessionId: string,
     options: {
       byUser?: boolean
+      resumedAt?: number
       sentBy?: { origin: TurnOrigin | undefined; ceiling: BotGrantLevel | undefined }
     } = {},
   ): Promise<BotReworkRearmHandle | null> {
@@ -15546,6 +15567,7 @@ export class BotManager {
 
     const snapshot = this.applyReworkRearm(request, {
       clearArchived: true,
+      resumedAt: options.resumedAt,
       ...(options.byUser ? { byUser: true } : {}),
     })
     if (targetHostId === null) this.deps.sessions.refreshRelease?.(sessionId)
@@ -15664,11 +15686,13 @@ export class BotManager {
     if (request.archivedAt !== null) {
       throw new HostError('conflict', `Request ${requestId} is archived.`)
     }
+    options.checkSender?.()
     const { access, bot: by } = options.from ?? {}
     const asks = (access ? levelOfTurnAccess(access) : by?.level) === 'read'
     if (asks && request.targetHostId !== null && effectiveBotRequestLevel(request) !== 'read') {
       request.askedByOthers = true
       await this.persistRequests()
+      options.checkSender?.()
     }
     const snapshot = this.applyReworkRearm(request, { clearArchived: false })
     let delivery: ToolDelivery
@@ -17683,8 +17707,8 @@ export class BotManager {
         request.scope = scopeOfLevel(level === 'full' ? 'commands' : level)
       },
       workFrom: (bot, request, level) => this.buildWorkFrom(bot, request, level),
-      sendToWork: (requestId, text, from, undoSend) =>
-        this.sendToWorkSession(requestId, text, { from, undoSend }),
+      sendToWork: (requestId, text, from, undoSend, checkSender) =>
+        this.sendToWorkSession(requestId, text, { from, undoSend, checkSender }),
       answersLater: (bot, message) =>
         this.channelReplies.sendOf(bot, message.channelKey, message, { threadWork: true }) !==
         'auto',
@@ -18275,23 +18299,21 @@ export class BotManager {
     request: BotRequest,
     event: Extract<BotRemoteEvent, { kind: 'session_update' }>,
   ): Promise<void> {
-    const { resumedAt, lastTurnEndedAt } = event
+    const { resumedAt } = event
     if (resumedAt === undefined || resumedAt <= (request.remoteResumedAt ?? 0)) return
     // The remote turn owns the request before the first await, even on a clock rollback.
     const publishStart = this.reworkRearmTokens.get(request)?.pushed === false
     this.reworkRearmTokens.delete(request)
     request.remoteResumedAt = resumedAt
-    // A single remote summary can carry both the resume and the end of the new turn.
-    const finished = typeof lastTurnEndedAt === 'number' && lastTurnEndedAt >= resumedAt
     if (!BOT_TERMINAL_STATUSES.has(request.status) && request.archivedAt === null) {
-      if (finished) this.pendingRework.delete(request.id)
+      const pending = this.pendingRework.get(request.id)
+      if (pending) pending.resumedAt = resumedAt
       if (publishStart) this.touchRequest(request)
       await this.persistRequests()
       if (publishStart && request.status === 'running') await this.showRework(request)
       return
     }
-    await this.rearmForRework(request.targetHostId, event.sessionId, { byUser: true })
-    if (finished) this.pendingRework.delete(request.id)
+    await this.rearmForRework(request.targetHostId, event.sessionId, { byUser: true, resumedAt })
   }
 
   /** The computer slept or woke: work running here is cut off until it is seen again. */
@@ -18384,6 +18406,7 @@ export class BotManager {
         }
         if (verdict.kind === 'wait_user') {
           await this.interrupt(request, {
+            priorTurnEndedAt: probe.state.lastTurnEndedAt,
             requireUser: verdict.requireUser,
             waitingBackground: verdict.waitingBackground,
             interruptedReason: verdict.interruptedReason,
@@ -18723,18 +18746,12 @@ export class BotManager {
     }
   }
 
-  /** Returns whether `lastTurnEndedAt` proves a turn completed after a rework or wake boundary. */
-  private isCompletedAfterBoundary(
-    boundary: { rearmedAt: number; priorTurnEndedAt: number | null; remote?: boolean },
-    lastTurnEndedAt: number | null | undefined,
-  ): boolean {
-    if (typeof lastTurnEndedAt !== 'number') return false
-    if (boundary.remote) {
-      return boundary.priorTurnEndedAt !== null && lastTurnEndedAt > boundary.priorTurnEndedAt
-    }
+  private completedAfterWait(request: BotRequest, ended: number | null | undefined): boolean {
+    const wait = this.interruptedWaits.get(request)
     return (
-      lastTurnEndedAt >= boundary.rearmedAt &&
-      (boundary.priorTurnEndedAt !== null ? lastTurnEndedAt > boundary.priorTurnEndedAt : true)
+      typeof ended === 'number' &&
+      ended > (wait?.since ?? request.updatedAt) &&
+      ended !== wait?.priorTurnEndedAt
     )
   }
 
@@ -18836,7 +18853,7 @@ export class BotManager {
 
       const rework = this.pendingRework.get(request.id)
       if (rework) {
-        if (activeInState || this.isCompletedAfterBoundary(rework, state.lastTurnEndedAt)) {
+        if (activeInState || completedAfterBoundary(rework, state)) {
           await this.applySessionState(request, state)
         }
         return
@@ -18845,9 +18862,9 @@ export class BotManager {
       if (wake) {
         if (
           activeInState ||
-          this.isCompletedAfterBoundary(
+          completedAfterBoundary(
             { rearmedAt: wake.wokeAt, priorTurnEndedAt: wake.priorTurnEndedAt },
-            state.lastTurnEndedAt,
+            state,
           )
         ) {
           await this.applySessionState(request, state)
@@ -18863,7 +18880,7 @@ export class BotManager {
           state.interrupted == null &&
           (state.lastTurnReason === 'cancelled' ||
             (state.lastTurnEndedAt !== null &&
-              (!isLeftToUser(request) || state.lastTurnEndedAt > request.updatedAt)))
+              (!isLeftToUser(request) || this.completedAfterWait(request, state.lastTurnEndedAt))))
         const cut = cutByRestart(state)
         // The agent that asked stopped with the host, and its card with it. Work that had given its
         // slot up needs none: it carries on from a prompt.
@@ -19213,6 +19230,7 @@ export class BotManager {
         return true
       }
       await this.interrupt(request, {
+        priorTurnEndedAt: ended,
         requireUser: continuesOnlyByUser(sessionInterrupted),
         waitingBackground: sessionInterrupted?.waitingBackground === true,
         interruptedReason: sessionInterrupted?.reason ?? null,
@@ -19244,6 +19262,7 @@ export class BotManager {
       interruptedReason?: SessionInterruptedReason | null
       /** What to tell the user, who alone can say whether the work goes on there already. */
       unsure?: string
+      priorTurnEndedAt?: number | null
     } = {},
   ): Promise<void> {
     const bot = this.bots.get(request.botId)
@@ -19274,7 +19293,17 @@ export class BotManager {
       if (options.requireUser !== true && !bot.paused) {
         request.interruptions = (request.interruptions ?? 0) + 1
       }
-      this.touchRequest(request)
+      const since = this.now()
+      if (isLeftToUser(request)) {
+        // The last automatic wake is over. Neither it nor the publication time dates this wait.
+        this.wakeBoundaries.delete(request.id)
+        this.interruptedWaits.set(request, {
+          since,
+          priorTurnEndedAt:
+            options.priorTurnEndedAt ?? this.lastWorkTurnEndedAt.get(request.id) ?? null,
+        })
+      }
+      this.touchRequest(request, since)
       request.status = 'waiting_user'
       this.deps.log(
         'info',
@@ -19618,6 +19647,7 @@ export class BotManager {
           if (verdict.kind === 'wait_user') {
             this.resumingInFlight.delete(next.id)
             await this.interrupt(next, {
+              priorTurnEndedAt: probe.state.lastTurnEndedAt,
               requireUser: verdict.requireUser,
               waitingBackground: verdict.waitingBackground,
               interruptedReason: verdict.interruptedReason,
@@ -20250,9 +20280,9 @@ export class BotManager {
       if (wake) {
         if (
           enteredWakeTurn ||
-          this.isCompletedAfterBoundary(
+          completedAfterBoundary(
             { rearmedAt: wake.wokeAt, priorTurnEndedAt: wake.priorTurnEndedAt },
-            update.lastTurnEndedAt,
+            update,
           )
         ) {
           this.wakeBoundaries.delete(request.id)
@@ -20288,7 +20318,7 @@ export class BotManager {
         if (enteredActiveTurn) {
           this.pendingRework.delete(request.id)
         } else {
-          const completedAfterRearm = this.isCompletedAfterBoundary(rework, update.lastTurnEndedAt)
+          const completedAfterRearm = completedAfterBoundary(rework, update)
           if (completedAfterRearm) {
             this.reworkRearmTokens.delete(request)
             this.pendingRework.delete(request.id)
@@ -20320,14 +20350,9 @@ export class BotManager {
         request.status === 'waiting_user' &&
         idle &&
         turnFailure === null &&
-        ((isLeftToUser(request) &&
-          !(
-            update.interrupted == null &&
-            typeof update.lastTurnEndedAt === 'number' &&
-            update.lastTurnEndedAt > request.updatedAt
-          )) ||
-          update.interrupted != null ||
-          update.lastTurnEndedAt === null)
+        (update.interrupted != null ||
+          update.lastTurnEndedAt === null ||
+          (isLeftToUser(request) && !this.completedAfterWait(request, update.lastTurnEndedAt)))
       if (interruptedIdle) {
         if (cutByRestart(update) && update.permissionCount === 0) {
           const assistant = this.assistantAsking(request)
