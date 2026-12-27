@@ -163,7 +163,7 @@ private fun CardProjectPage(
     val workRows = remember(dispatch, item.id, grouped) {
         (if (grouped) dispatch.projectRows(item) else work).associateBy { it.node.stableListKey }
     }
-    val rows = remember(item.nodes, workRows) { item.nodes + workRows.values.map { it.node } }
+    val rows = remember(item, dispatch, workRows) { dispatch.projectNodes(item) + workRows.values.map { it.node } }
     val sections = remember(rows, workRows, questions, item.currentSessionSort, project, state.noProject, query, filter, now) {
         val visible = rows.filter { node ->
             node.matches(query) && filter.matches(node, questions)

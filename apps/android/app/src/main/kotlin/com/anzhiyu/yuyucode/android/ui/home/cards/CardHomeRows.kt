@@ -10,6 +10,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.system.BackgroundWords
 import com.anzhiyu.yuyucode.android.ui.bots.chatDisplayTitle
 import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
+import com.anzhiyu.yuyucode.android.ui.home.HomeChild
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
 import com.anzhiyu.yuyucode.android.ui.home.HomeProject
 import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
@@ -25,6 +26,7 @@ import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.ProjectOrderItem
 import com.anzhiyu.yuyucode.kit.model.ProjectSessionOrder
+import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
@@ -59,26 +61,29 @@ internal fun SessionSummary.currentWorkText(): String? =
         ?: activity?.title?.trim()?.takeIf { it.isNotEmpty() }?.let { McpCall.displayTitle(it) }
         ?: plan?.current?.text?.takeIf { it.isNotBlank() }
 
+// A locally answered or forwarded approval can still block its session without a request on this card.
+private val SessionSummary.blockedOnApproval: Boolean
+    get() = isWaitingUser || status == SessionStatus.AWAITING_PERMISSION
+
+private fun activeAgent(parent: SessionSummary?, agents: List<SessionSummary>) =
+    parent?.waitsForTasks != true && agents.any { it.isWorking && !it.blockedOnApproval }
+
+private val HomeChild.cardRunning: Boolean
+    get() = when {
+        !running -> false
+        step?.state == StepState.RUNNING && !waits && session?.blockedOnApproval != true -> true
+        session != null && session.isWorking && !session.blockedOnApproval -> true
+        else -> activeAgent(session, subagents)
+    }
+
+private val HomeNode.ownCardRun: Boolean
+    get() = ownRuns && !(session?.blockedOnApproval ?: ownWaits)
+
 /** An open turn includes time spent waiting for approval. Other branches can still be working. */
 internal fun HomeNode.cardRunning(waiting: Boolean): Boolean {
     if (!running) return false
-    // A dispatched job can still be blocked when its approval is counted in another Bot's chat.
-    val workWaits = session?.isBotWork == true && ownWaits
-    if (!waiting && !workWaits) return true
-
-    fun activeAgent(parent: SessionSummary?, agents: List<SessionSummary>) =
-        parent?.waitsForTasks != true && agents.any { it.isWorking && !it.isWaitingUser }
-
-    if (ownRuns && !ownWaits && (askingSubagent != null || children.any { it.waits })) return true
-    if (activeAgent(session, subagents)) return true
-    return children.any { child ->
-        when {
-            !child.running -> false
-            !child.waits -> true
-            child.session?.let { it.isWorking && !it.isWaitingUser } == true -> true
-            else -> activeAgent(child.session, child.subagents)
-        }
-    }
+    if (ownCardRun && (!waiting || askingSubagent != null || children.any { it.waits })) return true
+    return activeAgent(session, subagents) || children.any { it.cardRunning }
 }
 
 internal data class CardHomeRow(
@@ -107,8 +112,11 @@ internal data class CardHomeRow(
     }
 
     fun subtitle(nowMs: Long): String {
-        val session = node.runningSession ?: node.session
+        val session = if (running > 0) node.runningSession?.takeUnless { it.blockedOnApproval } else node.session
         val time = formatCardTime(session?.updatedAt ?: chat?.updatedAt ?: node.updatedAt, nowMs)
+        val runningChildren = if (running > 0 && waiting == 0 && !node.ownCardRun && batch.isEmpty()) {
+            node.children.count { it.cardRunning }
+        } else 0
         return when {
             batch.isNotEmpty() -> listOfNotNull(
                 if (running > 0) YuyuStrings.tf("%lld running", running) else null,
@@ -122,8 +130,7 @@ internal data class CardHomeRow(
                 YuyuStrings.t(if (node.isTask) "Needs you" else "Waiting for approval (Home)"),
                 request?.takeIf { it.isNotBlank() },
             ).distinct().joinToString(" · ")
-            running > 0 && !node.ownRuns && node.children.any { it.running } ->
-                YuyuStrings.tf("^[%lld sub-session](inflect: true) running", node.children.count { it.running })
+            runningChildren > 0 -> YuyuStrings.tf("^[%lld sub-session](inflect: true) running", runningChildren)
             running > 0 -> listOfNotNull(
                 YuyuStrings.t("Running"),
                 session?.currentWorkText()
@@ -176,7 +183,21 @@ internal class Questions(entries: List<WaitingRequestEntry>) {
         "${it.host.id}/${(it.needItem.kind as NeedItem.Kind.BotMain).bot.id}"
     }
 
-    fun forNode(node: HomeNode) = byNode[node.stableListKey] ?: sessions[node.id].orEmpty()
+    fun forNode(node: HomeNode): List<WaitingRequestEntry> {
+        val own = byNode[node.stableListKey] ?: sessions[node.id].orEmpty()
+        if (sessions.isEmpty() || node.session?.isBotWork != true || node.children.isEmpty()) return own
+        // RequestStore reports ordinary children under their own project roots, including nested asks.
+        return buildList {
+            addAll(own)
+            for (child in node.children) {
+                val session = child.session ?: continue
+                if (session.projectPath != node.projectPath || session.scratch != node.scratch) continue
+                addAll(sessions["${node.host.id}/${session.id}"].orEmpty())
+                for (agent in child.subagents) addAll(sessions["${node.host.id}/${agent.id}"].orEmpty())
+            }
+        }.distinctBy { it.id }.sortedByDescending { it.askedAt }
+    }
+
     fun forChat(item: HomeBotItem, chat: BotChat, main: Boolean): List<WaitingRequestEntry> =
         chat.sessionId?.let { sessions["${item.host.id}/$it"] }
             ?: if (main) bots[item.key].orEmpty() else emptyList()
@@ -198,7 +219,9 @@ internal fun cardHomeRows(
     val dispatch = CardHomeDispatch(snapshot, bots, questions)
     val pinned = mutableListOf<CardHomeRow>()
     val hiddenWithWork = snapshot.allFlatEditableItems.filter { it.id in dispatch.byProject && it.nodes.isEmpty() }
-    val projects = (snapshot.allDisplayedItems + hiddenWithWork).distinctBy { it.id }.map { project ->
+    val projects = (snapshot.allDisplayedItems + hiddenWithWork).distinctBy { it.id }.map { item ->
+        val roots = dispatch.projectNodes(item)
+        val project = if (roots === item.nodes) item else item.copy(nodes = roots)
         val rows = project.orderedTreeNodes.mapNotNull { node ->
             val asks = questions.forNode(node)
             val row = CardHomeRow(

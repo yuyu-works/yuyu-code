@@ -152,6 +152,81 @@ class CardWorkIndexTest {
         }
     }
 
+    @Test fun projectWorkOwnsItsOrdinaryChildAfterTheParentFinishes() = runBlocking {
+        val parent = work("parent").copy(status = SessionStatus.READY)
+        val child = work("child").copy(origin = SessionOrigin.USER, bot = null, parentId = parent.id)
+        val store = RequestStore(this)
+        for (status in listOf(SessionStatus.RUNNING, SessionStatus.AWAITING_PERMISSION, SessionStatus.READY)) {
+            val waiting = if (status == SessionStatus.AWAITING_PERMISSION) 1 else 0
+            val running = if (status == SessionStatus.RUNNING) 1 else 0
+            val snapshot = snapshot(listOf(parent, child.copy(status = status, permissionCount = waiting)))
+            val project = snapshot.allFlatEditableItems.single()
+            val state = project.hostState
+            val states = mapOf(host.id to state)
+            val entries = store.collectEntries(listOf(host), states, emptyMap())
+            assertEquals(waiting, entries.size)
+            val bots = listOf(HomeBotItem(host, state, bot))
+            val section = cardHomeRows(snapshot, bots, entries).projects.single()
+            val row = section.rows.single()
+            assertEquals(parent.id, row.node.parentId)
+            assertEquals(child.id, row.node.children.single().sessionId)
+            assertEquals(1, section.count)
+            assertEquals(waiting, section.waiting)
+            assertEquals(running, section.running)
+            val questions = Questions(entries)
+            val index = CardWorkIndex(
+                CardHomeDispatch(snapshot, bots, questions), questions, states, mapOf(project.id to project), project.id,
+            )
+            assertEquals(1, index.homeSessionCount(project))
+            val work = index.projectRows(project).single()
+            assertEquals(entries, questions.forNode(work.node))
+            assertEquals(waiting > 0, RowFilter.Waiting.matches(work.node, questions))
+            assertEquals(running > 0, RowFilter.Running.matches(work.node, questions))
+            assertEquals(row.subtitle(0L), work.subtitle(0L))
+            if (waiting > 0) assertEquals(YuyuStrings.t("1 sub-session needs you"), row.subtitle(0L))
+        }
+    }
+
+    @Test fun workCombinesParentAndChildRequestsWithoutHidingARunningSibling() = runBlocking {
+        val parent = work("parent").copy(permissionCount = 1)
+        val child = work("child").copy(origin = SessionOrigin.USER, bot = null, parentId = parent.id)
+        val asking = child.copy(id = "asking", permissionCount = 1)
+        val snapshot = snapshot(listOf(parent, child, asking))
+        val state = snapshot.allFlatEditableItems.single().hostState
+        val entries = RequestStore(this).collectEntries(listOf(host), mapOf(host.id to state), emptyMap())
+        val bots = listOf(HomeBotItem(host, state, bot))
+        val section = cardHomeRows(snapshot, bots, entries).projects.single()
+        val node = section.rows.single().node
+        val questions = Questions(entries)
+        assertEquals(setOf(parent.id, asking.id), questions.forNode(node).map { it.sessionId }.toSet())
+        assertEquals(2, section.waiting)
+        assertEquals(1, section.running)
+        assertTrue(RowFilter.Waiting.matches(node, questions))
+        assertTrue(RowFilter.Running.matches(node, questions))
+    }
+
+    @Test fun onlyIndependentlyRunningChildrenContributeWhenAnApprovalIsHidden() {
+        val parent = work("parent").copy(status = SessionStatus.READY)
+        val blocked = work("blocked").copy(
+            origin = SessionOrigin.USER, bot = null, parentId = parent.id,
+            status = SessionStatus.AWAITING_PERMISSION, permissionCount = 1,
+        )
+        val active = blocked.copy(id = "active", status = SessionStatus.RUNNING, permissionCount = 0)
+        for (sibling in listOf(null, active)) {
+            val snapshot = snapshot(listOfNotNull(parent, blocked, sibling))
+            val state = snapshot.allFlatEditableItems.single().hostState
+            val bots = listOf(HomeBotItem(host, state, bot))
+            val section = cardHomeRows(snapshot, bots, emptyList()).projects.single()
+            val row = section.rows.single()
+            assertEquals(0, section.waiting)
+            assertEquals(if (sibling == null) 0 else 1, section.running)
+            assertEquals(sibling != null, RowFilter.Running.matches(row.node, Questions(emptyList())))
+            if (sibling != null) {
+                assertEquals(YuyuStrings.tf("^[%lld sub-session](inflect: true) running", 1), row.subtitle(0L))
+            }
+        }
+    }
+
     @Test fun dispatchCountsOnlyAnIndependentlyRunningAgent() {
         val parent = work("parent").copy(permissionCount = 1)
         val agent = work("agent").copy(origin = SessionOrigin.SUBAGENT, bot = null, parentId = parent.id)
@@ -187,17 +262,22 @@ class CardWorkIndexTest {
     @Test fun searchKeepsTheHomeTotalWhenPrivateWorkIsActiveInTheProject() {
         val regular = work("regular").copy(origin = SessionOrigin.USER, bot = null)
         val extra = work("private").copy(bot = BotSessionRef(bot.id, visibility = BotWorkVisibility.BOT_PRIVATE))
-        val snapshot = snapshot(listOf(regular, work("first"), work("second"), extra))
+        val parent = extra.copy(id = "finished", status = SessionStatus.READY)
+        val child = regular.copy(id = "child", parentId = parent.id)
+        val snapshot = snapshot(listOf(regular, work("first"), work("second"), extra, parent, child))
         val project = snapshot.allFlatEditableItems.single()
         val state = project.hostState
         val bots = listOf(HomeBotItem(host, state, bot))
-        val home = cardHomeRows(snapshot, bots, emptyList()).projects.single()
+        val rows = cardHomeRows(snapshot, bots, emptyList())
+        val home = rows.projects.single()
         val questions = Questions(emptyList())
         val index = CardWorkIndex(
             CardHomeDispatch(snapshot, bots, questions), questions, mapOf(host.id to state), mapOf(project.id to project),
             activeProjectId = project.id,
         )
         assertTrue(index.byProject.getValue(project.id).any { it.node.parentId == extra.id })
+        assertTrue(index.byProject.getValue(project.id).any { it.node.parentId == parent.id && it.running == 1 })
+        assertEquals(2, rows.bots.single().running)
         assertEquals(3, home.count)
         assertEquals(home.count, index.homeSessionCount(project))
     }
