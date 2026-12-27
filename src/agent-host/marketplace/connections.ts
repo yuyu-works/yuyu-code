@@ -97,7 +97,7 @@ export class MarketConnectionsService {
   /** Sign-ins cleared here that main may not have dropped yet, by when. */
   private readonly cleared = new Map<string, number>()
   private readonly errors = new Map<string, string>()
-  private readonly logins = new Map<string, ActiveLogin>()
+  private readonly logins = new Map<string, ActiveLogin | { serverId: string; kind: 'open' }>()
   private readonly renewing = new Map<string, Promise<void>>()
   /** When a renewal that failed on the way may be tried again, by server id. */
   private readonly retryAt = new Map<string, number>()
@@ -206,7 +206,10 @@ export class MarketConnectionsService {
       if (asked.kind === 'open') {
         const sign: SignIn = { v: 1, url, savedAt: this.stamp(), kind: 'open', account: null }
         // After the answer, so the window knows the login this closes.
-        setImmediate(() => this.save(serverId, sign, loginId))
+        this.logins.set(loginId, { serverId, kind: 'open' })
+        setImmediate(() => {
+          if (this.logins.delete(loginId)) this.save(serverId, sign, loginId)
+        })
         return { loginId, kind: 'open' }
       }
       const login = await browserLogin({
@@ -266,7 +269,9 @@ export class MarketConnectionsService {
     const held = this.logins.get(loginId)
     if (!held) return
     this.logins.delete(loginId)
-    held.login.cancel()
+    if (held.kind !== 'open') held.login.cancel()
+    // The device poll may still be asleep when the next login finishes.
+    this.reportLoginError(held.serverId, loginId)
   }
 
   /** Forgets a server's sign-in, here and with main; its agents lose it with their next attach. */
@@ -368,21 +373,23 @@ export class MarketConnectionsService {
         this.save(serverId, { ...sign, savedAt: this.stamp() }, loginId)
       },
       (error: unknown) => {
-        this.logins.delete(loginId)
-        const server = this.deps.servers().find((item) => item.id === serverId)
-        const connection: MarketConnection = server
-          ? this.connection(server)
-          : { state: 'disconnected' }
-        if (isCancelled(error)) {
-          this.deps.changed(serverId, connection, loginId)
-          return
-        }
-        const message = (error as Error).message
-        this.deps.log('warn', `Signing in to ${serverId} failed: ${logText(error)}`)
-        this.errors.set(serverId, message)
-        this.deps.changed(serverId, server ? this.connection(server) : connection, loginId, message)
+        if (this.logins.delete(loginId)) this.reportLoginError(serverId, loginId, error)
       },
     )
+  }
+
+  private reportLoginError(serverId: string, loginId: string, error?: unknown): void {
+    const cancelled = error === undefined || isCancelled(error)
+    const message = cancelled
+      ? t('marketConnect.landing.headingCancelled')
+      : (error as Error).message
+    if (!cancelled) {
+      this.deps.log('warn', `Signing in to ${serverId} failed: ${logText(error)}`)
+      this.errors.set(serverId, message)
+    }
+    // Older clients treat "connected" as success even with an error. Report this attempt's
+    // result without borrowing or clearing a previously saved connection.
+    this.deps.changed(serverId, { state: 'error', message }, loginId, message)
   }
 
   /** Keeps a sign-in here and with main, and tells the clients. */
