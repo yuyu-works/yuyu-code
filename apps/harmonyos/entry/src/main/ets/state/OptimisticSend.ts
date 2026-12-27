@@ -9,7 +9,7 @@ export interface SentMark {
   after?: string;
   /** True when the thread was loaded and held no non-optimistic entries before this send. */
   wasEmpty?: boolean;
-  /** Queue items already present when Send now was pressed cannot be its target. */
+  /** Visible or acknowledged queue items from before Send now cannot be its target. */
   queueBefore?: string[];
   /** Earlier copies that can acquire a new entry ID when they leave the queue. */
   matchingQueueBefore?: string[];
@@ -240,16 +240,30 @@ export function isOwnEcho(entry: WireEntry, ownDeviceId: string): boolean {
   return entry.kind === 'user' && isOwnUserItem(entry, ownDeviceId);
 }
 
-export function recordQueueBefore(mark: SentMark, queue: WireEntry[], content: WireEntry[], ownDeviceId: string): void {
-  mark.queueBefore = [];
-  mark.matchingQueueBefore = [];
+export function recordQueueBefore(
+  mark: SentMark,
+  queue: WireEntry[],
+  content: WireEntry[],
+  ownDeviceId: string,
+  unseen?: Map<string, WireEntry[]>,
+): void {
+  const ids = new Set<string>();
+  const matching: string[] = [];
   for (const item of queue) {
     const id = asString(item.id);
-    mark.queueBefore.push(id);
+    ids.add(id);
     if (isOwnUserItem(item, ownDeviceId) && sameContent(content, item.content as WireEntry[])) {
-      mark.matchingQueueBefore.push(id);
+      matching.push(id);
     }
   }
+  // A queue reply can overtake its patch. Prefer the visible content if the item was edited.
+  unseen?.forEach((parts: WireEntry[], id: string): void => {
+    if (ids.has(id)) return;
+    ids.add(id);
+    if (sameContent(content, parts)) matching.push(id);
+  });
+  mark.queueBefore = Array.from(ids);
+  mark.matchingQueueBefore = matching;
 }
 
 /** Only a fresh snapshot can rule out a prior copy. Live queue and entry patches can arrive separately. */

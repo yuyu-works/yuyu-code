@@ -3,7 +3,7 @@ import type { HeldMessage, RawSessionThreadState, SessionDraft, SessionSwitchPic
 import { handoverMessageOf } from './DraftTypes';
 import { HostCallError } from './HostSessions';
 import { couldBePriorEcho, createSentMark, locateSentDelivery, messageContent, recordQueueBefore } from './OptimisticSend';
-import type { OptimisticReceipt } from './OptimisticSend';
+import type { OptimisticReceipt, WireEntry } from './OptimisticSend';
 import { afterFailure, cannotCheck, mayHaveArrived } from './PendingSend';
 import type { PendingSend } from './PendingSend';
 import { withSessionChanges } from './SessionUpdates';
@@ -131,6 +131,8 @@ export class SessionSendCoordinator {
   private readonly flushing: Set<string> = new Set();
   private readonly inFlightIds: Set<string> = new Set();
   private readonly receipts: Map<string, OptimisticReceipt> = new Map();
+  // Bridge the gap between a queue receipt and its patch. Only IDs go into later sent marks.
+  private readonly unseenQueue = new Map<string, Map<string, WireEntry[]>>();
   private readonly lateTimers: Map<string, LateTimerEntry> = new Map();
 
   constructor(adapter: SessionSendAdapter) {
@@ -524,6 +526,15 @@ export class SessionSendCoordinator {
   ): void {
     if (isLiveSnapshot) {
       this.pendingResync.delete(sessionId);
+      this.unseenQueue.delete(sessionId);
+    } else {
+      const unseen = this.unseenQueue.get(sessionId);
+      if (unseen) {
+        for (const item of this.adapter.rawThread(sessionId)?.queue ?? []) {
+          if (typeof item.id === 'string') unseen.delete(item.id);
+        }
+        if (unseen.size === 0) this.unseenQueue.delete(sessionId);
+      }
     }
     const draft = this.adapter.loadDraft(sessionId);
     if (settledBubbleIds.length > 0 && draft.held.length > 0) {
@@ -567,6 +578,7 @@ export class SessionSendCoordinator {
 
   discardSession(sessionId: string): void {
     this.sessionEpoch.set(sessionId, (this.sessionEpoch.get(sessionId) ?? 0) + 1);
+    this.unseenQueue.delete(sessionId);
     this.switchedSessions.delete(sessionId);
     this.pendingResync.delete(sessionId);
     this.lateTimers.forEach((entry: LateTimerEntry, itemId: string): void => {
@@ -579,6 +591,9 @@ export class SessionSendCoordinator {
 
   discardHost(hostId: string): void {
     const prefix = `${hostId}/`;
+    for (const sessionId of this.unseenQueue.keys()) {
+      if (sessionId.startsWith(prefix)) this.discardSession(sessionId);
+    }
     this.switchedSessions.forEach((sessionId: string): void => {
       if (sessionId.startsWith(prefix)) this.discardSession(sessionId);
     });
@@ -594,6 +609,7 @@ export class SessionSendCoordinator {
     for (const entry of this.lateTimers.values()) clearTimeout(entry.timer);
     this.lateTimers.clear();
     this.pendingResync.clear();
+    this.unseenQueue.clear();
   }
 
   private async deliverItem(
@@ -620,8 +636,9 @@ export class SessionSendCoordinator {
     const bubbleId = showBubble ? `optimistic:${item.id}` : undefined;
     const attachments = item.attachments ?? [];
     const refs = item.refs ?? [];
-    if (steered && raw && raw.queue.length > 0 && mark !== item.sent) {
-      recordQueueBefore(mark, raw.queue, messageContent(item.text, attachments, refs), this.adapter.ownDeviceId(sessionId));
+    if (steered && mark !== item.sent && ((raw?.queue.length ?? 0) > 0 || this.unseenQueue.has(sessionId))) {
+      recordQueueBefore(mark, raw?.queue ?? [], messageContent(item.text, attachments, refs),
+        this.adapter.ownDeviceId(sessionId), this.unseenQueue.get(sessionId));
     }
 
     if (bubbleId !== undefined) {
@@ -698,6 +715,11 @@ export class SessionSendCoordinator {
           return false;
         }
         if (itemId !== null) {
+          if (!queuedItemId && !this.adapter.rawThread(sessionId)?.queue.some((entry: WireEntry): boolean => entry.id === itemId)) {
+            const unseen = this.unseenQueue.get(sessionId) ?? new Map<string, WireEntry[]>();
+            unseen.set(itemId, messageContent(item.text, attachments, refs));
+            this.unseenQueue.set(sessionId, unseen);
+          }
           if (steered) {
             if (!queuedItemId && pendingSend) {
               // A restart during the second call must never queue the body again.
