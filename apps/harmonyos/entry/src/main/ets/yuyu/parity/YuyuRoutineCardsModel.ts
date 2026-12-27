@@ -2,7 +2,7 @@ import {
   isBatchSafePermission, isRunActive, isRunFailed, markdownPlainText, mcpToolOfTitle, permissionFitsLine, permissionNotice,
   permissionTarget, routineActivity, routineRunTime, waitingOpenRequests,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
-import type { HostSummary, PermissionRequest, Routine, RoutineRun, ThreadEntry } from '../../../../../../yuyu_kit/src/main/ets/index';
+import type { HostSummary, PermissionRequest, Routine, RoutineRun, SessionSummary, ThreadEntry } from '../../../../../../yuyu_kit/src/main/ets/index';
 import { routineDay, routineListPlan } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineListPlan';
 import type {
   RoutineAsk, RoutineListItem, RoutineListRow,
@@ -175,6 +175,7 @@ export interface RoutineGallery {
   routines: Routine[];
   needs: NeedItem[];
   failures: RoutineRun[];
+  sessions: SessionSummary[];
 }
 
 function exampleHost(studio: boolean, offline: boolean, zh: boolean): HostSummary {
@@ -242,7 +243,7 @@ function exampleAsk(id: string, name: string, minutes: number, data: RoutineGall
 
 export function routineGallery(scene: string, language: string): RoutineGallery {
   const zh = language === 'zh-CN';
-  const data: RoutineGallery = { hosts: [], routines: [], needs: [], failures: [] };
+  const data: RoutineGallery = { hosts: [], routines: [], needs: [], failures: [], sessions: [] };
   if (scene === 'nohost') return data;
   data.hosts.push(exampleHost(false, false, zh));
   if (scene === 'empty' || scene === 'bones' || scene === 'broken') return data;
@@ -259,6 +260,13 @@ export function routineGallery(scene: string, language: string): RoutineGallery 
   const loop = exampleRoutine('loop', zh ? '议题闭环' : 'Issue follow-up', 60, 0, '');
   loop.activeRun = exampleRun('loop', 'running', 6);
   loop.botId = 'Loop';
+  data.sessions.push({
+    id: 'mac/loop', hostId: 'mac', hostName: 'MacBook Pro', origin: 'routine', title: loop.name,
+    projectName: '', projectPath: '', agentId: loop.agentId, agentName: 'Codex', model: '', effort: 'medium',
+    permissionMode: 'default', phase: 'running', pendingRequestCount: 0, contextPercent: 0, unread: false,
+    updatedAt: routineGalleryTime(), routine: { routineId: loop.id, runId: loop.activeRun.id, trigger: 'schedule' },
+    activity: { title: '', detail: zh ? '正在看 #1866 的检查结果' : 'Checking results for #1866', toolKind: 'other' },
+  });
   const monitor = exampleRoutine('monitor', zh ? '监工' : 'Monitor', 7, 9,
     zh ? '9 个会话都在跑，都没停。' : 'All nine sessions are running.');
   monitor.agentId = 'codex';

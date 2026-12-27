@@ -20,6 +20,8 @@ class GalleryStore {
   pendingAsksBySession = {};
   unreadableHostIds = [];
   routineRunsByKey = {};
+  routineSessions = new Map();
+  findRoutineSession(id) { return this.routineSessions.get(id); }
   bots = [];
   isHostConnected(id) { return this.hosts.find(h => h.id === id)?.connection === 'direct'; }
   routineRunsFor(host, id) { return this.routineRunsByKey[host + '/' + id] ?? []; }
@@ -71,7 +73,7 @@ function fixture(t) {
   const store = {
     hosts: [{ id: 'a', name: 'Studio' }], unreadableHostIds: [], routines: [routine],
     routinesLoadedByHost: { a: true }, routinesErrorByHost: {}, routineRunsFor: () => [],
-    pendingAsksBySession: { 'a/s': pending }, overviewResolvedRecords: [], findSession() {}, workflowSuggestionsFor: () => [],
+    pendingAsksBySession: { 'a/s': pending }, overviewResolvedRecords: [], findRoutineSession() {}, workflowSuggestionsFor: () => [],
     agentNameForHost: () => 'Codex', overviewResolutionScope: () => 'scope',
     isCurrentOverviewResolution: choice => choice.resolutionScope === 'scope',
     isHostConnected: () => true, globalNeedItems: () => pending.requests.map(req => ({
@@ -428,4 +430,39 @@ test('a hidden suggestion, empty failure or changed execution input also blocks 
   page.update();
   assert.notEqual(page.list.entries[0].source.identity, identity);
   assert.deepEqual(sent, []);
+});
+
+test('live routine sessions are addressable by full id without adding them to existing lists', t => {
+  const { store: live } = openApp();
+  const { page, store, routine } = fixture(t);
+  store.findRoutineSession = id => live.findRoutineSession(id);
+  const receive = (id, sessions) => {
+    const wire = new LiveSessions(id, 'Mac');
+    const update = wire.receive({ type: 'response', id: wire.listSessions().id, result: sessions });
+    for (const key of ['sessions', 'subSessions', 'botSessions', 'taskSessions', 'archivedSessions']) {
+      assert.deepEqual(update[key], []);
+    }
+    live.receiveUpdate(id, { routineSessions: update.routineSessions });
+  };
+  const run = { origin: 'routine', id: 's', status: 'running', agentId: 'codex',
+    activity: { title: 'Inspect', detail: 'Inspecting two builds', toolKind: 'other' },
+    routine: { routineId: 'r', runId: 'run' }, updatedAt: 10 };
+  receive('a', [run]);
+  receive('b', [{ ...run, permissionCount: 3 }]);
+  assert.equal(live.findSession('a/s'), undefined);
+  assert.equal(live.findRoutineSession('a/s').id, 'a/s');
+  assert.equal(live.findRoutineSession('b/s').pendingRequestCount, 3);
+  routine.activeRun.status = 'running';
+  page.update();
+  assert.match(textOn(page), /Inspecting two builds/);
+  routine.activeRun.status = 'waiting';
+  receive('a', [{ ...run, permissionCount: 2 }]);
+  page.update();
+  assert.equal(page.list.entries[0].row.card, 'open');
+  receive('a', [{ ...run, permissionCount: 1 }]);
+  page.update();
+  assert.equal(page.list.entries[0].row.card, 'answer');
+  receive('a', []);
+  assert.equal(live.findRoutineSession('a/s'), undefined);
+  assert.equal(live.findRoutineSession('b/s').id, 'b/s');
 });

@@ -200,7 +200,7 @@ export struct RoutineChecklist {
   private canAnswer(card: RoutineCard, items: NeedItem[]): boolean {
     if (!routineQuickTarget(items, this.store.pendingAsksBySession[card.sessionId])) return false;
     if (this.store.workflowSuggestionsFor(card.sessionId).some(isWorkflowSuggestionWaiting)) return false;
-    const session = this.store.findSession(card.sessionId);
+    const session = this.store.findRoutineSession(card.sessionId);
     if ((session?.pendingRequestCount ?? 0) > 1) return false;
     if (session?.routine && (session.routine.routineId !== card.routine.id ||
       session.routine.runId !== card.routine.activeRun?.id)) return false;
@@ -454,8 +454,7 @@ export struct RoutineChecklist {
     const last = source.last;
     switch (entry.row.line) {
       case 'doing':
-        if (this.scene && entry.row.id === 'loop') return this.language === 'zh-CN' ? '正在看 #1866 的检查结果' : 'Checking results for #1866';
-        return yuyuActivityTitle(this.store.findSession(card.sessionId)?.activity, this.language === 'zh-CN') ||
+        return yuyuActivityTitle(this.store.findRoutineSession(card.sessionId)?.activity, this.language === 'zh-CN') ||
           routineCopy(this.language).runStatusRunning;
       case 'starting':
       case 'waiting':
@@ -1012,6 +1011,7 @@ export struct YuyuRoutineCardsGallery {
     const store = new AppStore();
     store.hosts = data.hosts;
     store.routines = data.routines;
+    for (const session of data.sessions) store.routineSessions.set(session.id, session);
     store.routinesLoadedByHost['mac'] = scene !== 'bones' && scene !== 'broken';
     store.routinesLoadedByHost['studio'] = true;
     if (scene === 'broken') store.routinesErrorByHost['mac'] = 'unavailable';

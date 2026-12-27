@@ -523,6 +523,7 @@ export interface LiveSessionUpdate {
   archivedSessions?: SessionSummary[];
   botSessions?: SessionSummary[];
   taskSessions?: SessionSummary[];
+  routineSessions?: SessionSummary[];
   tasks?: TaskSummary[];
   taskChanged?: TaskSummary;
   taskView?: TaskViewSummary;
@@ -5176,6 +5177,7 @@ export class LiveSessions {
             archivedSessions: lists.archivedSessions,
             botSessions: lists.botSessions,
             taskSessions: lists.taskSessions,
+            routineSessions: lists.routineSessions,
             removedSessionId,
             removedSessionIds: [removedSessionId],
           };
@@ -5200,6 +5202,7 @@ export class LiveSessions {
           archivedSessions: lists.archivedSessions,
           botSessions: lists.botSessions,
           taskSessions: lists.taskSessions,
+          routineSessions: lists.routineSessions,
           summary: prepared === undefined ? this.mapSummary(summary) : undefined,
           preparedSessionId: prepared === undefined ? undefined : identifier(summary.id),
           preparedConfig: prepared === undefined ? undefined : configOptions(prepared.config),
@@ -5727,6 +5730,7 @@ export class LiveSessions {
         subSessions: lists.subSessions,
         archivedSessions: lists.archivedSessions,
         taskSessions: lists.taskSessions,
+        routineSessions: lists.routineSessions,
       };
     }
     if (request.method === 'bots.list') {
@@ -6086,6 +6090,7 @@ export class LiveSessions {
         archivedSessions: lists.archivedSessions,
         botSessions: lists.botSessions,
         taskSessions: lists.taskSessions,
+        routineSessions: lists.routineSessions,
         listedSessionIds: Array.from(summaries.keys()),
         ...(sessionListRemovedIds === undefined ? {} : { sessionListRemovedIds }),
       };
@@ -6151,6 +6156,7 @@ export class LiveSessions {
         archivedSessions: lists.archivedSessions,
         botSessions: lists.botSessions,
         taskSessions: lists.taskSessions,
+        routineSessions: lists.routineSessions,
       };
     }
     if (request.method === 'sessions.create' || request.method === 'sessions.fork' ||
@@ -6173,6 +6179,7 @@ export class LiveSessions {
         archivedSessions: lists.archivedSessions,
         botSessions: lists.botSessions,
         taskSessions: lists.taskSessions,
+        routineSessions: lists.routineSessions,
       };
     }
     if (request.method === 'sessions.requests') {
@@ -6515,6 +6522,7 @@ export class LiveSessions {
       archivedSessions: lists.archivedSessions,
       botSessions: lists.botSessions,
       taskSessions: lists.taskSessions,
+      routineSessions: lists.routineSessions,
     };
   }
 
@@ -6564,6 +6572,7 @@ export class LiveSessions {
     archivedSessions: SessionSummary[];
     botSessions: SessionSummary[];
     taskSessions: SessionSummary[];
+    routineSessions: SessionSummary[];
   } {
     const all: SessionSummary[] = [];
     const byId = new Map<string, SessionSummary>();
@@ -6581,6 +6590,7 @@ export class LiveSessions {
     const archivedSessions: SessionSummary[] = [];
     const botSessions: SessionSummary[] = [];
     const taskSessions: SessionSummary[] = [];
+    const routineSessions: SessionSummary[] = [];
     for (const s of all) {
       if (s.archivedAt !== undefined && s.origin !== 'subagent' && s.origin !== 'bot_main') {
         archivedSessions.push(s);
@@ -6595,6 +6605,10 @@ export class LiveSessions {
         continue;
       }
       if (this.isArchived(s.id, byId)) continue;
+      if (s.origin === 'routine') {
+        routineSessions.push(s);
+        continue;
+      }
       if (s.origin === 'subagent') {
         subSessions.push(s);
         continue;
@@ -6612,7 +6626,7 @@ export class LiveSessions {
       if (ta !== tb) return tb - ta;
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     });
-    return { topLevel, subSessions, archivedSessions, botSessions, taskSessions };
+    return { topLevel, subSessions, archivedSessions, botSessions, taskSessions, routineSessions };
   }
 
   private mapSummary(raw: WireObject, registerSideEffects: boolean = true): SessionSummary {
