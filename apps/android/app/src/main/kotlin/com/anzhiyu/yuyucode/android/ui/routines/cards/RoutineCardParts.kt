@@ -1,7 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.routines.cards
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -151,6 +150,7 @@ internal fun RoutineCardActions(
     buttonHeight: Dp = 38.dp,
     firstStyle: RoutineActionStyle = RoutineActionStyle.SECONDARY,
     secondStyle: RoutineActionStyle = RoutineActionStyle.PRIMARY,
+    secondaryFill: Color = Palette.colors.card,
 ) {
     val colors = Palette.colors
     val radii = Palette.radii
@@ -168,8 +168,7 @@ internal fun RoutineCardActions(
         ) {
             Box(
                 Modifier.fillMaxWidth().heightIn(min = buttonHeight)
-                    .background(if (primary) colors.control else colors.card, shape)
-                    .then(if (primary) Modifier else Modifier.border(0.5.dp, colors.line, shape))
+                    .background(if (primary) colors.control else secondaryFill, shape)
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -193,7 +192,7 @@ internal fun RoutineCardActions(
             val units = maxOf(visualTextUnits(firstLabel), visualTextUnits(secondLabel))
             val width = (units * 8 * LocalDensity.current.fontScale).dp + 24.dp
             if (width * 2 + 10.dp > maxWidth) {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Action(firstLabel, firstStyle, Modifier.fillMaxWidth(), onFirst)
                     Action(secondLabel, secondStyle, Modifier.fillMaxWidth(), onSecond)
                 }

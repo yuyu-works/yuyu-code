@@ -424,7 +424,7 @@ internal fun LazyListScope.routineResults(
                                 if (open != null) stop else null, { onStop(run.id) },
                                 enabled = actions.canStop(run.id, online, results.stopping), buttonHeight = 44.dp,
                                 firstStyle = if (open == null) RoutineActionStyle.DANGER else RoutineActionStyle.SECONDARY,
-                                secondStyle = RoutineActionStyle.DANGER,
+                                secondStyle = RoutineActionStyle.DANGER, secondaryFill = colors.subtle,
                             )
                         } else if (!long) {
                             val body = remember(run, clock.zh) { run.bodyText() }
@@ -680,9 +680,6 @@ internal fun AttentionResult(
     if (quick != null && sid != null) {
         key(sid, quick) { RoutineAnswerButtons(app, host, sid, quick, enabled = online, buttonHeight = 44.dp) }
     } else {
-        RoutineCardActions(
-            t("Review (routine)"), open ?: {}, enabled = online && open != null, buttonHeight = 44.dp,
-            firstStyle = RoutineActionStyle.PRIMARY,
-        )
+        RoutineCardActions(t("Review (routine)"), open ?: {}, enabled = online && open != null, buttonHeight = 44.dp)
     }
 }
