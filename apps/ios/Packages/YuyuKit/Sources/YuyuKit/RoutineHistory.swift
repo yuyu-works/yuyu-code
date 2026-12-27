@@ -73,6 +73,7 @@ public struct RoutineHistory: Sendable {
 
     private var newestReadID: String?
     private var next = 0
+    private var latestPublished = 0
     private var active: [Int: RunRead] = [:]
 
     public init() {}
@@ -91,8 +92,12 @@ public struct RoutineHistory: Sendable {
       for id in active.keys { active[id]?.events[run.id] = run }
     }
 
+    /// Starting another read is not enough: it could fail before its first page.
+    public func isSuperseded(_ id: Int) -> Bool { id < latestPublished }
+
     public mutating func publish(_ page: RunPage, for id: Int) -> RunPage? {
-      guard let read = active[id] else { return nil }
+      guard !isSuperseded(id), let read = active[id] else { return nil }
+      latestPublished = id
       newestReadID = page.runs.first?.id
       return RoutineHistory.pageForDisplay(
         page, keeping: read.cached, newestReadID: read.newestReadID, events: read.events)
@@ -149,9 +154,10 @@ public struct RoutineHistory: Sendable {
 
   /// Only pages read during this pass can authorize the host's all-or-nothing mark.
   /// Publish each page immediately, including when the following read fails.
+  /// A rejected page ends this read without authorizing a mark.
   public static func readUnseen(
     isolation: isolated (any Actor)? = #isolation,
-    _ unseen: Routine.Unseen, read: (Double?) async throws -> RunPage, publish: (RunPage) -> Void
+    _ unseen: Routine.Unseen, read: (Double?) async throws -> RunPage, publish: (RunPage) -> Bool
   ) async throws -> Bool {
     var before: Double?
     var ids = Set<String>()
@@ -162,7 +168,7 @@ public struct RoutineHistory: Sendable {
       try Task.checkCancellation()
       let added = page.runs.filter { ids.insert($0.id).inserted }
       runs.append(contentsOf: added)
-      publish(RunPage(runs: runs, older: page.older))
+      guard publish(RunPage(runs: runs, older: page.older)) else { return false }
       if !hasMoreUnseen(runs, unseen: unseen) { return true }
       guard let cursor = page.older, !added.isEmpty, before.map({ cursor < $0 }) ?? true else { return false }
       before = cursor

@@ -373,9 +373,17 @@ final class RoutinesStore {
 
   func older(_ hostId: String, _ routineId: String) -> Double? { runs["\(hostId)/\(routineId)"]?.older }
 
+  enum RunLoad { case published, superseded, failed }
+
   /// Reads a routine's latest runs, keeping the earlier ones already read.
-  func loadRuns(_ host: HostModel, _ routineId: String) async {
-    _ = try? await readRuns(host, routineId, unseen: .init(failed: 0, ended: 0)) { _ in }
+  @discardableResult
+  func loadRuns(_ host: HostModel, _ routineId: String) async -> RunLoad {
+    do {
+      let published = try await readRuns(host, routineId, unseen: .init(failed: 0, ended: 0)) { _ in }
+      return published ? .published : .superseded
+    } catch {
+      return .failed
+    }
   }
 
   func readRuns(
@@ -384,12 +392,18 @@ final class RoutinesStore {
     let key = "\(host.id)/\(routineId)"
     let read = runReads[key, default: .init()].begin(keeping: runs[key])
     defer { runReads[key]?.end(read) }
-    return try await RoutineHistory.readUnseen(unseen) { cursor in
-      try await host.client.runs(routineId, before: cursor)
-    } publish: { page in
-      guard let shown = runReads[key]?.publish(page, for: read) else { return }
-      runs[key] = shown
-      remember(page.runs)
+    do {
+      return try await RoutineHistory.readUnseen(unseen) { cursor in
+        try await host.client.runs(routineId, before: cursor)
+      } publish: { page in
+        guard let shown = runReads[key]?.publish(page, for: read) else { return false }
+        runs[key] = shown
+        remember(page.runs)
+        return true
+      }
+    } catch {
+      if runReads[key]?.isSuperseded(read) == true { return false }
+      throw error
     }
   }
 

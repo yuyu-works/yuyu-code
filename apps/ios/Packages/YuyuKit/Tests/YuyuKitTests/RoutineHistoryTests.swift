@@ -91,6 +91,7 @@ import YuyuKit
       throw Offline()
     } publish: {
       shown = $0.runs
+      return true
     }
     #expect((complete == true) == (successfulPages == 2))
     #expect(shown.count == [0, 50, 51][successfulPages])
@@ -111,6 +112,7 @@ import YuyuKit
     } publish: { page in
       read = page.runs
       shown = RoutineHistory.pageForDisplay(page, keeping: shown, newestReadID: first.id)
+      return true
     }
     #expect(complete == nil)
     #expect(cursors == [nil, 5])
@@ -131,6 +133,7 @@ import YuyuKit
       return RunPage(runs: [last], older: nil)
     } publish: { page in
       shown.append(RoutineHistory.pageForDisplay(page, keeping: nil, newestReadID: nil, events: events))
+      return true
     }
     #expect(complete)
     #expect(shown.first?.runs == first)
@@ -165,6 +168,7 @@ import YuyuKit
       RunPage(runs: [first], older: nil)
     } publish: { page in
       shown = RoutineHistory.pageForDisplay(page, keeping: nil, newestReadID: nil, events: [newer.id: newer]).runs
+      return true
     }
     #expect(shown == [newer, first])
     #expect(!complete)
@@ -234,6 +238,7 @@ import YuyuKit
       cursor == nil ? first : next
     } publish: { page in
       shown.append(RoutineHistory.pageForDisplay(page, keeping: cached, newestReadID: boundary.id))
+      return true
     }
     #expect(complete)
     let joined = RunPage(runs: first.runs + next.runs + [tail], older: cached.older)
@@ -245,11 +250,13 @@ import YuyuKit
     let complete = try await RoutineHistory.readUnseen(.init(failed: 2, ended: 2)) { cursor in
       RunPage(runs: [first], older: 1)
     } publish: { _ in
+      true
     }
     #expect(!complete)
     let missing = try await RoutineHistory.readUnseen(.init(failed: 2, ended: 2)) { _ in
       RunPage(runs: [first], older: nil)
     } publish: { _ in
+      true
     }
     #expect(!missing)
   }
