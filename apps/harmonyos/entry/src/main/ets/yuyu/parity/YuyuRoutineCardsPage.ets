@@ -1,9 +1,10 @@
+import BuildProfile from 'BuildProfile';
 import { i18n } from '@kit.LocalizationKit';
 import {
   AccountViewState, initialAccountState, isDestructivePermission, isRunFailed,
   permissionTarget, routineExamples, routineRunTime, yuyuActivityTitle,
 } from '@yuyu/kit';
-import type { HostSummary, Routine, RoutineExample, RoutineRun } from '@yuyu/kit';
+import type { BotAvatar, HostSummary, Routine, RoutineExample } from '@yuyu/kit';
 import { AccountAvatar } from '../../components/AccountParts';
 import { GlassButton, GlassGroup, GlassGroupIcon } from '../../components/GlassParts';
 import { HostIcon } from '../../components/HostIcon';
@@ -12,12 +13,14 @@ import { openRequestHeadline } from '../../components/RequestCopy';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import { NewSessionPage } from '../../pages/NewSessionPage';
 import { ACCOUNT_STATE_KEY } from '../../state/AccountState';
-import type { AppStore } from '../../state/AppStore';
+import { parseBotView } from '../../state/BotProtocol';
+import { AppStore } from '../../state/AppStore';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../../state/InstanceStore';
 import { backSteps } from '../../state/BackSteps';
 import type { NeedItem } from '../../state/RequestStore';
 import { answerColors } from '../../theme/AnswerColors';
 import { BarSize, HomeSize } from '../../theme/Metrics';
+import { DARK_PALETTE, LIGHT_PALETTE } from '../../theme/Palette';
 import type { ThemePalette } from '../../theme/Palette';
 import type { PopAnchor } from '../../theme/PopPlace';
 import { projectStrings } from '../../theme/ProjectStrings';
@@ -32,13 +35,15 @@ import { partsWords } from '../YuyuParityText';
 import { answerChoices, choosePermissions } from './YuyuNeedActions';
 import { batchIdentity } from './YuyuNeedModel';
 import { needWords } from './YuyuNeedText';
+import { YuyuBotRoutinesPage } from './YuyuBotRoutinesPage';
 import { routineAt, routineRevision } from './YuyuRoutineActions';
 import {
-  RoutineCardAvatar, RoutineCardButtons, RoutineCardLine, RoutineCardSide, RoutineCardSwitch, routineLargeText,
+  RoutineCardAvatar, RoutineCardButtons, RoutineCardLine, RoutineCardSide, RoutineCardSwitch, routineCadence, routineLargeText,
 } from './YuyuRoutineCardParts';
-import { RoutineCardSize, routineCardWords, routineFresh } from './YuyuRoutineCards';
+import { RoutineCardSize, routineCardWords, routineFresh, routineGalleryScene } from './YuyuRoutineCards';
 import {
-  resultLine, routineCardList, routineClock, routineDate, routineElapsed, routineHeading, routineQuickTarget, routineSource,
+  resultLine, routineCardList, routineClock, routineDate, routineElapsed, routineGallery, routineGalleryTime,
+  routineHeading, routineQuickTarget, routineScenes, routineSource,
 } from './YuyuRoutineCardsModel';
 import type { RoutineCardEntry, RoutineCardList, RoutineCardSource } from './YuyuRoutineCardsModel';
 import { routinesView } from './YuyuRoutinesModel';
@@ -50,17 +55,10 @@ import { youProfile } from './YuyuYouModel';
 import type { YouProfile } from './YuyuYouModel';
 import { routinesWords } from './YuyuRoutinesText';
 
-export function routineCadence(r: Routine, language: AppLanguage): string {
-  const schedule = r.trigger.schedule;
-  if (schedule.kind === 'once') return routineCardWords(language).once;
-  const label = formatRoutineSchedule(schedule, language);
-  if (schedule.kind !== 'weekly') return label;
-  const days = label.replace(/ (at )?\d{1,2}:\d{2}$/, '');
-  return language === 'zh-CN' && days.startsWith('周') && days !== '周末' ? '每' + days : days;
-}
-
 @Component
-export struct YuyuRoutineCardsPage {
+export struct RoutineChecklist {
+  @Prop scene: string = '';
+  @Prop previewNeeds: NeedItem[] = [];
   @ObjectLink @Watch('update') store: AppStore;
   @Prop @Watch('update') support: RoutineReading[] = [];
   @Prop palette: ThemePalette;
@@ -112,7 +110,7 @@ export struct YuyuRoutineCardsPage {
     this.visit++;
     this.answering = '';
     this.update();
-    this.timer = setInterval((): void => this.update(), 30000);
+    if (!this.scene) this.timer = setInterval((): void => this.update(), 30000);
   }
 
   aboutToDisappear(): void {
@@ -139,8 +137,8 @@ export struct YuyuRoutineCardsPage {
   }
 
   private select(id: string): void {
-    this.now = Date.now();
-    this.hour24 = i18n.System.is24HourClock();
+    this.now = this.scene ? routineGalleryTime() : Date.now();
+    this.hour24 = this.scene ? true : i18n.System.is24HourClock();
     const previous = this.view.selected;
     const hosts = this.store.hosts.filter(h => !this.onlyHostId || this.onlyHostId === h.id)
       .map((h: HostSummary): RoutineComputer => {
@@ -155,7 +153,7 @@ export struct YuyuRoutineCardsPage {
       if (this.store.routinesUnsupportedByHost?.[row.hostId]) return { hostId: row.hostId, missing: ['routines.list'] };
       return row;
     });
-    const needs = this.store.globalNeedItems();
+    const needs = this.scene ? this.previewNeeds : this.store.globalNeedItems();
     this.view = routinesView(hosts, this.store.routines, id, support, needs, this.hostsFailed());
     if (previous !== this.view.selected) {
       this.requested.clear();
@@ -170,7 +168,9 @@ export struct YuyuRoutineCardsPage {
       const history = this.support.find(r => r.hostId === card.host.id)?.history?.find(h => h.routineId === card.routine.id);
       const runs = card.history ? history?.runs ?? this.store.routineRunsFor(card.host.id, card.routine.id) : [];
       const asks = this.requests(card, needs);
-      const source = routineSource(card, runs, asks, this.canAnswer(card, asks));
+      const quick = this.scene ? !!routineQuickTarget(asks, this.store.pendingAsksBySession[card.sessionId]) :
+        this.canAnswer(card, asks);
+      const source = routineSource(card, runs, asks, quick);
       source.identity = this.identity(card, asks);
       sources.push(source);
     }
@@ -219,7 +219,7 @@ export struct YuyuRoutineCardsPage {
   }
 
   private async answer(source: RoutineCardSource, allow: boolean): Promise<void> {
-    if (this.answering || !source.quick) return;
+    if (this.scene || this.answering || !source.quick) return;
     const visit = this.visit;
     const active = (): boolean => this.visit === visit;
     const guard = (id: string): () => boolean => (): boolean => active() && id === source.card.host.id && this.stillWaiting(source);
@@ -237,6 +237,7 @@ export struct YuyuRoutineCardsPage {
   }
 
   private open(card: RoutineCard): void {
+    // The destination marks runs seen after capturing their unread state.
     this.onOpenRoutine(card.host.id, card.routine.id);
   }
 
@@ -247,6 +248,7 @@ export struct YuyuRoutineCardsPage {
   }
 
   private fix(source: RoutineCardSource): void {
+    if (this.scene) return;
     const r = source.card.routine;
     const current = routineAt(this.store, r.hostId, r.id);
     if (!current || !this.store.isHostConnected(r.hostId) || current.activeRun ||
@@ -272,7 +274,7 @@ export struct YuyuRoutineCardsPage {
   }
 
   private readHistory(row: RoutineCard): void {
-    if (!row.history || !row.host.online || this.requested.has(row.key)) return;
+    if (this.scene || !row.history || !row.host.online || this.requested.has(row.key)) return;
     this.requested.add(row.key);
     this.onReadHistory(row.host.id, row.routine.id);
   }
@@ -298,7 +300,7 @@ export struct YuyuRoutineCardsPage {
 
   private contextChanged(): void {
     this.dismissMenu();
-    this.closeOverlay();
+    if (this.repair) this.closeOverlay();
     this.update();
   }
 
@@ -329,7 +331,7 @@ export struct YuyuRoutineCardsPage {
     const c = routineCopy(this.language);
     const enabled = row.routine.enabled;
     const generation = this.actionGeneration;
-    return row.actions.map((action: RoutineAction): PopEntry => {
+    const entries = row.actions.map((action: RoutineAction): PopEntry => {
       const tap = (): void => {
         if (generation === this.actionGeneration) this.perform(row.key, action, enabled);
       };
@@ -338,6 +340,24 @@ export struct YuyuRoutineCardsPage {
       if (action === 'duplicate') return PopEntry.row(c.duplicate, 'copy', tap).enabled(row.host.online);
       return PopEntry.row(c.deleteEllipsis, 'trash', tap).dangerous().enabled(row.host.online);
     });
+    const project = row.routine.projectPath?.split(/[\\/]/).filter(part => !!part).pop();
+    entries.unshift(PopEntry.head(project ? project + ' · ' + row.host.name : row.host.name));
+    if (row.sessionId) {
+      entries.splice(1, 0, PopEntry.row(c.openRun, 'routines', (): void => {
+        if (generation === this.actionGeneration && this.current()?.sessionId === row.sessionId) {
+          this.onOpenSession(row.host.id, row.sessionId);
+        }
+      }));
+    }
+    if (row.need?.request) {
+      const id = row.need.request.id;
+      entries.splice(1, 0, PopEntry.row(routineCardWords(this.language).review, 'open', (): void => {
+        if (generation === this.actionGeneration && this.current()?.need?.request?.id === id) {
+          this.onOpenRequest(row.host.id, id);
+        }
+      }));
+    }
+    return entries;
   }
 
   private note(note: RoutineNote): string {
@@ -432,6 +452,7 @@ export struct YuyuRoutineCardsPage {
     const last = source.last;
     switch (entry.row.line) {
       case 'doing':
+        if (this.scene && entry.row.id === 'loop') return this.language === 'zh-CN' ? '正在看 #1866 的检查结果' : 'Checking results for #1866';
         return yuyuActivityTitle(this.store.findSession(card.sessionId)?.activity, this.language === 'zh-CN') ||
           routineCopy(this.language).runStatusRunning;
       case 'starting':
@@ -472,6 +493,7 @@ export struct YuyuRoutineCardsPage {
 
   private agent(entry: RoutineCardEntry): string {
     const r = entry.source.card.routine;
+    if (this.scene) return r.agentId === 'codex' ? 'Codex' : 'Claude Code';
     return this.store.agentNameForHost(r.hostId, r.agentId) || r.agentId;
   }
 
@@ -644,7 +666,7 @@ export struct YuyuRoutineCardsPage {
   }
 
   private canCreate(): boolean {
-    return this.view.canCreate && !this.view.notes.some(note => note.state === 'failed' && !this.view.rows.length);
+    return this.view.canCreate && (this.view.rows.length > 0 || !this.view.notes.some(note => note.state === 'failed'));
   }
 
   private hostName(): string {
@@ -680,7 +702,7 @@ export struct YuyuRoutineCardsPage {
             palette: this.palette, isDark: this.isDark, onTap: this.onLeave });
         } else {
           Stack() {
-            if (this.profile().id) {
+            if (!this.scene && this.profile().id) {
               AccountAvatar({ accountId: this.profile().id, name: this.profile().name,
                 url: this.profile().avatar, avatarSize: BarSize.avatar });
             } else {
@@ -793,7 +815,7 @@ export struct YuyuRoutineCardsPage {
         Text(routinesWords(this.language).connect).fontSize(scaledFont(15, this.textSizeIndex))
           .fontColor(this.palette.ink2).textAlign(TextAlign.Center);
         Button(projectStrings(this.language).addComputer).width('100%').constraintSize({ minHeight: 44 })
-          .backgroundColor(this.palette.primaryBg).fontColor(this.palette.primaryInk).onClick(this.onAddComputer);
+          .backgroundColor(this.palette.control).fontColor(this.palette.onFill).onClick(this.onAddComputer);
       }.padding(24).margin({ top: 24 }).borderRadius(24).backgroundColor(this.palette.card).width('100%');
     } else if (this.view.empty && this.canCreate()) {
       this.Section(routinesWords(this.language).start);
@@ -803,7 +825,7 @@ export struct YuyuRoutineCardsPage {
         }, (example: RoutineExample): string => this.language + example.id);
       }.width('100%');
       Button(routinesWords(this.language).write).width('100%').constraintSize({ minHeight: 52 })
-        .backgroundColor(this.palette.primaryBg).fontColor(this.palette.primaryInk)
+        .backgroundColor(this.palette.control).fontColor(this.palette.onFill)
         .onClick((): void => this.onNewRoutine(this.scope()));
     } else if (this.query && !this.list.entries.length) {
       Text(routineCardWords(this.language).noMatch).fontColor(this.palette.ink2).padding(16);
@@ -816,7 +838,7 @@ export struct YuyuRoutineCardsPage {
       Text(label).fontSize(scaledFont(16, this.textSizeIndex)).fontWeight(600).fontColor(this.palette.ink);
       if (retry) {
         Button(stringsFor(this.language).retry).width('100%').constraintSize({ minHeight: 44 })
-          .backgroundColor(this.palette.primaryBg).fontColor(this.palette.primaryInk)
+          .backgroundColor(this.palette.control).fontColor(this.palette.onFill)
           .onClick((): void => this.onRefresh(this.scope()));
       }
     }.width('100%').padding(16).margin({ top: 16 }).borderRadius(24)
@@ -902,5 +924,149 @@ export struct YuyuRoutineCardsPage {
       }
     }.id('routines-stage').width('100%').height('100%').backgroundColor(this.palette.desk)
     .onSizeChange((_, next): void => { this.narrow = (next.width ?? 400) < 355; this.dismissMenu(); });
+  }
+}
+
+@Component
+export struct YuyuRoutineCardsPage {
+  @ObjectLink store: AppStore;
+  @Prop support: RoutineReading[] = [];
+  @Prop palette: ThemePalette;
+  @Prop language: AppLanguage = 'en';
+  @Prop isDark: boolean = false;
+  @Prop textSizeIndex: number = 2;
+  @Prop topInset: number = 0;
+  @Prop bottomInset: number = 0;
+  @Prop reduceMotion: boolean = false;
+  onLeave: () => void = () => {};
+  onRefresh: (hostId: string) => void = () => {};
+  onAddComputer: () => void = () => {};
+  onNewRoutine: (hostId: string, example?: RoutineExample) => void = () => {};
+  onOpenRoutine: (hostId: string, routineId: string) => void = () => {};
+  onScopeChange: (hostId: string) => void = () => {};
+  onReadHistory: (hostId: string, routineId: string) => void = () => {};
+  onOpenSession: (hostId: string, sessionId: string) => void = () => {};
+  onOpenRequest: (hostId: string, requestId: string) => void = () => {};
+  onRunNow: (hostId: string, routineId: string) => void = () => {};
+  onToggle: (hostId: string, routineId: string, enabled: boolean) => void = () => {};
+  onDuplicate: (hostId: string, routineId: string) => void = () => {};
+  onConfirmDelete: (hostId: string, routineId: string) => void = () => {};
+  @Prop actionGeneration: number = 0;
+
+  @Prop onlyHostId: string = '';
+
+  build() {
+    if (BuildProfile.DEBUG === true && routineGalleryScene(AppStorage.get<string>('kettu_demo_launch'))) {
+      YuyuRoutineCardsGallery({
+        palette: this.palette, language: this.language, isDark: this.isDark, textSizeIndex: this.textSizeIndex,
+        topInset: this.topInset, bottomInset: this.bottomInset, reduceMotion: this.reduceMotion, onLeave: this.onLeave,
+        initialScene: routineGalleryScene(AppStorage.get<string>('kettu_demo_launch')),
+      });
+    } else {
+      RoutineChecklist({
+        store: this.store, support: this.support, palette: this.palette, language: this.language, isDark: this.isDark,
+        textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion, topInset: this.topInset, bottomInset: this.bottomInset,
+        actionGeneration: this.actionGeneration, onlyHostId: this.onlyHostId, onLeave: this.onLeave,
+        onRefresh: this.onRefresh, onScopeChange: this.onScopeChange, onReadHistory: this.onReadHistory,
+        onAddComputer: this.onAddComputer, onNewRoutine: this.onNewRoutine, onOpenRoutine: this.onOpenRoutine,
+        onOpenSession: this.onOpenSession, onOpenRequest: this.onOpenRequest, onRunNow: this.onRunNow,
+        onToggle: this.onToggle, onDuplicate: this.onDuplicate, onConfirmDelete: this.onConfirmDelete,
+      });
+    }
+  }
+}
+
+interface GalleryBot {
+  id: string;
+  name: string;
+  avatar: BotAvatar;
+}
+
+// The gallery owns a disconnected store. No route actions, host client or drafts are passed to the samples.
+@Preview
+@Component
+export struct YuyuRoutineCardsGallery {
+  @Prop palette: ThemePalette = LIGHT_PALETTE;
+  @Prop language: AppLanguage = 'zh-CN';
+  @Prop isDark: boolean = false;
+  @Prop textSizeIndex: number = 2;
+  @Prop reduceMotion: boolean = true;
+  @Prop topInset: number = 0;
+  @Prop bottomInset: number = 0;
+  @Prop initialScene: string = '';
+  onLeave: () => void = () => {};
+
+  @State private scene: string = '';
+  @State private sample: AppStore = new AppStore();
+  @State private needs: NeedItem[] = [];
+
+  aboutToAppear(): void {
+    if (routineScenes.includes(this.initialScene)) this.show(this.initialScene);
+  }
+
+  private show(scene: string): void {
+    const data = routineGallery(scene, this.language);
+    const store = new AppStore();
+    store.hosts = data.hosts;
+    store.routines = data.routines;
+    store.routinesLoadedByHost['mac'] = scene !== 'bones' && scene !== 'broken';
+    store.routinesLoadedByHost['studio'] = true;
+    if (scene === 'broken') store.routinesErrorByHost['mac'] = 'unavailable';
+    if (data.failures.length) store.routineRunsByKey['mac/docs'] = data.failures;
+    for (const item of data.needs) {
+      if (!item.sessionId || !item.request) continue;
+      const state = store.pendingAsksBySession[item.sessionId];
+      if (state) state.requests.push(item.request);
+      else store.pendingAsksBySession[item.sessionId] = {
+        readKey: item.sessionId, answeredHere: false, loading: false, requests: [item.request], resolutionScope: '',
+      };
+    }
+    for (const name of [this.bot(), 'Loop']) {
+      const avatar: BotAvatar = { kind: 'preset', preset: name === 'Loop' ? 'penguin' : 'fox',
+        palette: name === 'Loop' ? 'slate' : 'fox' };
+      const bot: GalleryBot = { id: name, name, avatar };
+      const parsed = parseBotView(bot, 'mac');
+      if (parsed) store.bots.push(parsed);
+    }
+    this.sample = store;
+    this.needs = data.needs;
+    this.scene = scene;
+  }
+
+  private bot(): string {
+    return this.language === 'zh-CN' ? '发版协调' : 'Release coordinator';
+  }
+
+  private dark(): boolean {
+    return this.isDark || this.scene === 'dark' || this.scene === 'asksd';
+  }
+
+  build() {
+    if (!this.scene) {
+      Scroll() {
+        Column({ space: 8 }) {
+          Button(stringsFor(this.language).back).onClick(this.onLeave);
+          ForEach(routineScenes, (name: string) => {
+            Button('a-' + name).width('100%').height(44).backgroundColor(this.palette.card).fontColor(this.palette.ink)
+              .onClick((): void => this.show(name));
+          }, (name: string): string => name);
+        }.width('100%').constraintSize({ maxWidth: RoutineCardSize.width })
+        .padding({ left: 12, right: 12, top: this.topInset + 12, bottom: this.bottomInset + 16 });
+      }.width('100%').height('100%').backgroundColor(this.palette.desk);
+    } else if (this.scene === 'bot') {
+      YuyuBotRoutinesPage({
+        store: this.sample, hostId: 'mac', botId: this.bot(), palette: this.palette, previewOnly: true,
+        language: this.language, isDark: this.isDark, textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion,
+        topInset: this.topInset, bottomInset: this.bottomInset, onLeave: (): void => { this.scene = ''; },
+        onAllRoutines: (): void => this.show('two'),
+      });
+    } else {
+      RoutineChecklist({
+        store: this.sample, scene: this.scene, previewNeeds: this.needs, language: this.language,
+        palette: this.dark() && !this.isDark ? DARK_PALETTE : this.palette, isDark: this.dark(),
+        onlyHostId: this.scene === 'only' ? 'mac' : '', textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion,
+        topInset: this.topInset, bottomInset: this.bottomInset, onLeave: (): void => { this.scene = ''; },
+      });
+    }
   }
 }

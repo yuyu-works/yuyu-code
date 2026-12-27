@@ -1,16 +1,34 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as model from '../main/ets/yuyu/parity/YuyuRoutineCardsModel.ts';
 import * as cards from '../main/ets/yuyu/parity/YuyuRoutineCards.ts';
 import * as routines from '../main/ets/yuyu/parity/YuyuRoutinesModel.ts';
 import * as text from '../main/ets/yuyu/parity/YuyuRoutinesText.ts';
 import * as need from '../main/ets/yuyu/parity/YuyuNeedModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuNeedText.ts';
+import { openApp } from './app-store.mjs';
+import { buildGlobalNeedItems } from '../main/ets/state/RequestStore.ts';
+import { parseBotView } from '../main/ets/state/BotProtocol.ts';
 import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 
+class GalleryStore {
+  routinesLoadedByHost = {};
+  routinesErrorByHost = {};
+  pendingAsksBySession = {};
+  unreadableHostIds = [];
+  routineRunsByKey = {};
+  bots = [];
+  isHostConnected(id) { return this.hosts.find(h => h.id === id)?.connection === 'direct'; }
+  routineRunsFor(host, id) { return this.routineRunsByKey[host + '/' + id] ?? []; }
+  botById(host, id) { return this.bots.find(bot => bot.hostId === host && bot.id === id); }
+  botAvatarUrl() { return ''; }
+  globalNeedItems() { throw new Error('Gallery requests must be local'); }
+}
+
 const scope = {
+  AppStore: GalleryStore, parseBotView, BuildProfile: { DEBUG: true }, AppStorage: { get: () => '' },
   ...kit, ...model, ...cards, ...routines, ...text, ...need, ...words, partsWords,
   backSteps: { close() {}, open() { return 1; } }, emptyInstanceSnapshot: () => ({ activeInstance: {} }),
   i18n: { System: { is24HourClock: () => true } }, youProfile: () => ({}),
@@ -20,10 +38,11 @@ const scope = {
 for (const path of ['theme/Strings', 'theme/OverviewStrings', 'theme/ProjectStrings', 'theme/RequestStrings',
   'theme/SessionStrings', 'theme/BotStrings', 'theme/RoutineStrings', 'theme/AnswerColors',
   'components/RequestCopy', 'components/OverviewReviewTypes', 'yuyu/parity/YuyuRoutineActions',
-  'yuyu/parity/YuyuNeedActions', 'yuyu/parity/YuyuRoutineCardParts', 'yuyu/parity/YuyuRoutineCardsPage']) {
+  'yuyu/parity/YuyuNeedActions', 'yuyu/parity/YuyuRoutineCardParts', 'theme/Palette',
+  'yuyu/parity/YuyuBotRoutinesPage', 'yuyu/parity/YuyuRoutineCardsPage']) {
   Object.assign(scope, load(path + '.ets', scope));
 }
-const { LIGHT_PALETTE } = load('theme/Palette.ets', scope);
+const { LIGHT_PALETTE } = scope;
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function request(overrides = {}) {
@@ -68,7 +87,7 @@ function fixture(t) {
   const when = Date.now();
   const read = store.globalNeedItems;
   store.globalNeedItems = () => read().map(row => ({ ...row, askedAt: when - 60000 }));
-  const page = open(scope.YuyuRoutineCardsPage, { store, palette: LIGHT_PALETTE });
+  const page = open(scope.RoutineChecklist, { store, palette: LIGHT_PALETTE });
   t.after(() => page.aboutToDisappear());
   return { page, pending, sent, alerts, routine, store };
 }
@@ -123,7 +142,7 @@ test('missing, incomplete, destructive, lasting and multiple choices all need re
   for (const requests of [
     [], [request({ risk: 'destructive' })], [request({ command: 'git status && git diff' })],
     [request({ command: 'x'.repeat(200) })], [request({ command: undefined })],
-    [request({ toolKind: 'edit', command: undefined, path: '/tmp/file' })],
+    [request({ toolKind: 'edit', command: undefined, filePath: '/tmp/file' })],
     [request({ toolKind: 'delete' })], [request({ toolKind: 'move' })],
     [request({ options: [{ kind: 'allow_always', optionId: 'yes' }, { kind: 'reject_once', optionId: 'no' }] })],
     [request(), request({ requestId: 'second' })],
@@ -134,6 +153,25 @@ test('missing, incomplete, destructive, lasting and multiple choices all need re
     assert.match(textOn(page), /Review/);
     assert.doesNotMatch(textOn(page), /Allow once/);
   }
+});
+
+test('a complete URL and even a notification-eligible file open the waiting run for review', t => {
+  const { page, pending, sent } = fixture(t);
+  const opened = [];
+  page.onOpenSession = (...args) => opened.push(args);
+  const url = request({ toolKind: 'fetch', title: 'Fetch', command: undefined, rawInput: '{"url":"https://example.com/a"}' });
+  const file = request({ toolKind: 'edit', title: 'Edit', command: undefined, filePath: '/repo/app/a.ts' });
+  assert.ok(kit.permissionFitsLine(url.entry.permission));
+  assert.equal(kit.permissionNotice(url.entry.permission, '', false).allowOnce, false);
+  assert.ok(kit.permissionNotice(file.entry.permission, '', false).allowOnce);
+  for (const requests of [[url], [file], []]) {
+    pending.requests = requests;
+    page.update();
+    assert.doesNotMatch(textOn(page), /Allow once/);
+    controls(page).find(c => c.label.includes('Review')).press();
+  }
+  assert.deepEqual(opened, Array(3).fill(['a', 'a/s']));
+  assert.deepEqual(sent, []);
 });
 
 test('only ended counts, even when some of those runs failed', t => {
@@ -230,4 +268,93 @@ test('the Bot page uses only ended, scopes by host and Bot, and keeps the switch
   assert.deepEqual(calls, [['a', 'r'], 'all']);
   store.isHostConnected = () => false;
   assert.equal(all(page, 'Toggle')[0].enabled[0], false);
+});
+
+test('the demo gallery renders all states without reading live requests or sending replies', async () => {
+  const samples = new Map();
+  for (const scene of model.routineScenes) {
+    const page = open(scope.YuyuRoutineCardsGallery, { initialScene: scene, language: 'zh-CN' });
+    samples.set(scene, textOn(page));
+    if (scene === 'two') {
+      controls(page).find(c => c.label.includes('允许一次')).press();
+      await tick();
+      assert.ok(mountedComponent(page, scope.RoutineChecklist));
+    }
+  }
+  assert.match(samples.get('two'), /pnpm up --latest/);
+  assert.match(samples.get('two'), /连着 3 次没跑成/);
+  assert.match(samples.get('two'), /4 条新/);
+  assert.match(samples.get('bot'), /所有定时任务/);
+  assert.match(samples.get('asks'), /破坏性/);
+  assert.match(samples.get('asks'), /有 3 件事/);
+  assert.match(samples.get('asks'), /问你/);
+  assert.match(samples.get('once'), /等待套餐额度/);
+  assert.match(samples.get('states'), /以后/);
+  assert.match(samples.get('off'), /工作室离线了/);
+  assert.match(samples.get('bones'), /读取中/);
+  assert.match(samples.get('empty'), /自己写一个/);
+  assert.match(samples.get('broken'), /没读到/);
+  assert.match(samples.get('nohost'), /添加电脑/);
+});
+
+test('the old route stays selected in release and in a normal debug launch', () => {
+  const key = 'kettu_demo_launch';
+  const launch = JSON.stringify({ enabled: true, route: 'routines' });
+  for (const [debug, json, expected] of [[false, launch, false], [true, '', false], [true, launch, true]]) {
+    const picked = [];
+    const { YuyuRoutinesRoute } = load('yuyu/parity/YuyuRoutinesRoute.ets', {
+      ...scope, BuildProfile: { DEBUG: debug }, AppStorage: { get: name => name === key ? json : '' },
+      YuyuRoutinesPage: () => picked.push(false), YuyuRoutineCardsPage: () => picked.push(true),
+    });
+    const page = new YuyuRoutinesRoute.struct();
+    textOn(page);
+    assert.deepEqual(picked, [expected]);
+  }
+});
+
+test('a live routine request goes through the app lock and identity check before permissions.respond', async t => {
+  const alerts = [];
+  let attempts = 0;
+  let verified = false;
+  const lock = {
+    lockCount: 0, isLocked: true,
+    verifySensitiveAction: async () => { attempts++; return verified ? 'success' : 'canceled'; },
+  };
+  const { store, calls } = openApp(new Map(), {
+    buildGlobalNeedItems, securityLock: lock,
+    notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: true } }) },
+  });
+  store.workflowOwner = () => 'owner';
+  store.hostPairingKey = id => JSON.stringify([id, 1]);
+  store.botWorkApprovalRouteFor = () => undefined;
+  store.agentNameForHost = () => 'Codex';
+  store.showToast = message => alerts.push(message);
+  store.refreshPendingAsks = () => {};
+  store.routines = [{
+    id: 'daily', name: 'Daily', agentId: 'codex', hostId: 'h1', state: 'on', enabled: true,
+    activeRun: { id: 'run', routineId: 'daily', sessionId: 's', status: 'waiting', startedAt: 100, workingMs: 0 },
+    unseen: { ended: 0, failed: 0 }, trigger: { schedule: kit.standardRoutineSchedule() },
+  }];
+  store.pendingAsksBySession['h1/s'] = {
+    resolutionScope: store.overviewResolutionScope('h1'), requests: [request()], readKey: 'read',
+  };
+  const page = open(scope.RoutineChecklist, { store, palette: LIGHT_PALETTE });
+  t.after(() => page.aboutToDisappear());
+  const tap = () => controls(page).find(c => c.label.includes('Allow once')).press();
+  tap();
+  await tick();
+  assert.equal(attempts, 0);
+  assert.equal(calls.length, 0);
+  assert.match(alerts.at(-1), /unlock/i);
+  lock.isLocked = false;
+  tap();
+  await tick();
+  assert.equal(attempts, 1);
+  assert.equal(calls.length, 0);
+  assert.match(alerts.at(-1), /verif/i);
+  verified = true;
+  tap();
+  await tick();
+  assert.equal(attempts, 2);
+  assert.deepEqual(calls.map(c => [c.method, c.params.optionId]), [['permissions.respond', 'yes']]);
 });

@@ -14,16 +14,16 @@ import { stringsFor } from '../../theme/Strings';
 import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { performRoutineAction, routineAt, routineRevision } from './YuyuRoutineActions';
-import { RoutineCardLine, RoutineCardSwitch, routineLargeText } from './YuyuRoutineCardParts';
+import { RoutineCardLine, RoutineCardSwitch, routineCadence, routineLargeText } from './YuyuRoutineCardParts';
 import { RoutineCardSize, routineCardWords, routineFresh } from './YuyuRoutineCards';
 import { routineClock, routineUnread } from './YuyuRoutineCardsModel';
-import { routineCadence } from './YuyuRoutineCardsPage';
 import { routinesWords } from './YuyuRoutinesText';
 
 @Component
 export struct YuyuBotRoutinesPage {
   @ObjectLink store: AppStore;
   @Prop hostId: string = '';
+  @Prop previewOnly: boolean = false;
   @Prop botId: string = '';
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
@@ -62,6 +62,7 @@ export struct YuyuBotRoutinesPage {
   }
 
   private async toggle(row: Routine, value: boolean): Promise<void> {
+    if (this.previewOnly) return;
     const current = routineAt(this.store, this.hostId, row.id);
     if (!current || current.hostId !== row.hostId || current.botId !== this.botId || current.state === 'done' ||
       routineRevision(current) !== routineRevision(row) || !this.online() || this.busy.includes(row.id)) return;

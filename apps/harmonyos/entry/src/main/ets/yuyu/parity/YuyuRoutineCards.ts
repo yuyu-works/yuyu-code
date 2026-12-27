@@ -11,9 +11,22 @@ export function routineCardsEnabled(launch: string = ''): boolean {
   if (!launch) return false;
   try {
     const demo = JSON.parse(launch) as RoutineLaunch;
-    return demo.enabled === true && (demo.route === 'routines' || demo.route === 'routine-cards');
+    return demo.enabled === true && (demo.route === 'routines' || !!routineGalleryScene(launch));
   } catch {
     return false;
+  }
+}
+
+export function routineGalleryScene(launch: string = ''): string {
+  if (!launch) return '';
+  try {
+    const demo = JSON.parse(launch) as RoutineLaunch;
+    const route = demo.route ?? '';
+    if (!demo.enabled) return '';
+    if (route === 'routine-cards') return 'two';
+    return route.startsWith('routine-cards-') ? route.substring('routine-cards-'.length) : '';
+  } catch {
+    return '';
   }
 }
 

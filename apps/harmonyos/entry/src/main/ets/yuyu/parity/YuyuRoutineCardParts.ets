@@ -1,3 +1,5 @@
+import type { Routine } from '@yuyu/kit';
+import { formatRoutineSchedule } from '../../theme/RoutineStrings';
 import { AgentBubble } from '../../components/AgentMark';
 import { BotAvatarView } from '../../components/BotAvatarView';
 import { SoftSwitch } from '../../components/SoftSwitch';
@@ -144,11 +146,11 @@ export struct RoutineCardButtons {
   private Action(primary: boolean, paired: boolean) {
     Button({ type: ButtonType.Normal }) {
       Text(this.title(primary)).fontWeight(600).fontSize(scaledFont(15, this.textSizeIndex))
-        .fontColor(primary ? this.palette.primaryInk : this.palette.ink).textAlign(TextAlign.Center);
+        .fontColor(primary ? this.palette.onFill : this.palette.ink).textAlign(TextAlign.Center);
     }
     .layoutWeight(paired ? 1 : 0).width(paired ? '50%' : '100%').constraintSize({ minHeight: 38 })
     .padding({ left: 8, right: 8, top: 6, bottom: 6 }).borderRadius(24)
-    .backgroundColor(primary ? this.palette.primaryBg : this.palette.card)
+    .backgroundColor(primary ? this.palette.control : this.palette.card)
     .border({ width: primary ? 0 : 0.5, color: this.palette.line })
     .responseRegion({ x: 0, y: -3, width: '100%', height: '116%' })
     .enabled(!this.busy && (primary || this.kind !== 'failed' || this.canRun))
@@ -170,4 +172,13 @@ export struct RoutineCardButtons {
       }.width('100%');
     }
   }
+}
+
+export function routineCadence(r: Routine, language: AppLanguage): string {
+  const schedule = r.trigger.schedule;
+  if (schedule.kind === 'once') return routineCardWords(language).once;
+  const label = formatRoutineSchedule(schedule, language);
+  if (schedule.kind !== 'weekly') return label;
+  const days = label.replace(/ (at )?\d{1,2}:\d{2}$/, '');
+  return language === 'zh-CN' && days.startsWith('周') && days !== '周末' ? '每' + days : days;
 }
