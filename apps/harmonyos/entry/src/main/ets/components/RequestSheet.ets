@@ -15,6 +15,7 @@ import {
 } from '@yuyu/kit';
 import type {
   AnswerCheck,
+  ArtifactSummary,
   DecisionEntry,
   ElicitationFormValue,
   GenUiStateMap,
@@ -24,6 +25,8 @@ import type {
   TaskViewSummary,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import type { RevisionTarget } from '../state/ArtifactRevision';
+import { backSteps } from '../state/BackSteps';
 import type { NeedItem, PendingSessionAskState } from '../state/RequestStore';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
@@ -35,6 +38,8 @@ import { stringsFor } from '../theme/Strings';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { EmbeddedArtifactViewer } from './ArtifactLinkHosts';
+import type { LinkedArtifact } from './ArtifactLinkHosts';
 import { BotChannelReplyCard, BotDeliveryCard, BotWorkRequestCard } from './BotThreadCardsV2';
 import { DecisionCompareSheet } from './DecisionCards';
 import { ElicitationCard } from './ElicitationCards';
@@ -90,10 +95,17 @@ export struct RequestSheet {
   private compareItem: NeedItem | undefined = undefined;
   private compareCheck: AnswerCheck | undefined = undefined;
   private secondTap: SecondTap = new SecondTap();
+  @State private preview: LinkedArtifact | undefined = undefined;
+  @State private previewOpen: boolean = false;
+  private pendingLink: number | undefined = undefined;
   onDismiss: () => void = () => {};
   onOpenItem: (item: NeedItem) => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
-  onOpenArtifactLink?: (rawUrl: string, hostId: string) => void;
+  onRevise?: (target: RevisionTarget, prompt: string) => void;
+
+  aboutToDisappear(): void {
+    if (this.pendingLink !== undefined) this.store.dropArtifactLink(this.pendingLink);
+  }
 
   aboutToAppear(): void {
     this.store.refreshPendingAsks();
@@ -180,7 +192,14 @@ export struct RequestSheet {
 
   /** Names the item together with what it asks; the title drawn for it carries this. */
   private answerIdOf(item: NeedItem): string {
-    return `${item.id}\u0001${requestAnswerId(this.activeRequestOf(item))}`;
+    const request = this.activeRequestOf(item);
+    const id = `${item.id}\u0001${requestAnswerId(request)}`;
+    const work = request?.entry?.botWorkRequest;
+    const form = request?.entry?.genUi;
+    if (work?.step?.permission?.plan === undefined && form === undefined) return id;
+    // A replacement step or form can reuse the outer entry while its preview is open.
+    return JSON.stringify([this.store.workflowOwner(), item.hostId, item.sessionId, id,
+      work?.workHostId, work?.workSessionId, work?.step?.id, work?.step?.permission?.planVersion, form?.id]);
   }
 
   private shownAnswerId(): string {
@@ -194,12 +213,17 @@ export struct RequestSheet {
    */
   private revisionOf(item: NeedItem): string {
     const state = this.askStateFor(item);
+    const entry = this.activeRequestOf(item)?.entry;
+    const step = entry?.botWorkRequest?.step?.permission;
+    const plan = step?.plan !== undefined ? step : undefined;
+    // A refresh keeps the current request visible. Rebuilding it would cancel an edit in progress.
+    const reading = plan !== undefined || entry?.genUi !== undefined ? undefined : state;
     return [
       `${this.redraws}`, this.answerIdOf(item), item.title, item.projectName, item.hostName, `${item.hostOnline}`,
-      `${state?.loading === true}`, `${state?.failure !== undefined}`,
+      `${reading?.loading === true}`, `${reading?.failure !== undefined}`,
       needItemSummary(item, state, this.taskViewFor(item), this.lang),
       // Its changes, plan and answers may change while the line that names it stays.
-      JSON.stringify(this.activeRequestOf(item)?.entry?.permission) ?? '',
+      JSON.stringify(entry?.permission ?? plan) ?? '',
     ].join('\u0001');
   }
 
@@ -269,13 +293,41 @@ export struct RequestSheet {
     }
   }
 
-  private artifactOpener(hostId: string): ((url: string, workHostId?: string) => void) | undefined {
-    const open = this.onOpenArtifactLink;
-    if (open === undefined || hostId.length === 0) return undefined;
+  private artifactOpener(item: NeedItem): ((url: string, workHostId?: string) => void) | undefined {
+    if (item.hostId.length === 0) return undefined;
+    const id = this.answerIdOf(item);
     return (url: string, workHostId?: string): void => {
-      this.onDismiss();
-      open(url, workHostId ?? hostId);
+      if (id !== this.shownAnswerId()) return;
+      this.pendingLink = this.store.openArtifactLink(url, workHostId || item.hostId,
+        (art: ArtifactSummary, inTrash: boolean, place: string): void => {
+          if (id !== this.shownAnswerId()) return;
+          this.preview = { art, inTrash, place };
+          this.previewOpen = true;
+        });
     };
+  }
+
+  // Leave the request mounted so its local feedback and pending form save survive the preview.
+  @Builder
+  private ArtifactPreview() {
+    if (this.preview !== undefined) {
+      EmbeddedArtifactViewer({
+        store: this.store,
+        art: this.preview.art,
+        inTrash: this.preview.inTrash,
+        initialPlace: this.preview.place,
+        openLatest: true,
+        palette: this.palette,
+        language: this.lang,
+        isDark: this.isDark,
+        onClose: (): void => { this.previewOpen = false; },
+        onOpenSession: (sessionId: string): void => {
+          this.onDismiss();
+          this.onOpenSession(sessionId);
+        },
+        onRevise: this.onRevise,
+      });
+    }
   }
 
   private jumpLabel(item: NeedItem): string {
@@ -381,7 +433,7 @@ export struct RequestSheet {
             this.compareHostId = item.hostId;
             this.compareSessionId = item.sessionId ?? '';
           },
-          onOpenArtifactLink: this.artifactOpener(item.hostId),
+          onOpenArtifactLink: this.artifactOpener(item),
         });
       } else if (req.kind === 'questions' && req.entry?.question !== undefined && item.sessionId !== undefined) {
         QuestionCard({
@@ -428,7 +480,7 @@ export struct RequestSheet {
         item.sessionId !== undefined) {
         BotWorkRequestCard({
           store: this.store,
-          onOpenArtifactLink: this.artifactOpener(item.hostId),
+          onOpenArtifactLink: this.artifactOpener(item),
           hostId: item.hostId,
           sessionId: item.sessionId,
           entry: req.entry.botWorkRequest,
@@ -461,7 +513,7 @@ export struct RequestSheet {
       } else if (req.kind === 'genui' && req.entry?.genUi !== undefined && item.sessionId !== undefined) {
         GenUiCard({
           entry: req.entry.genUi,
-          onOpenArtifactLink: this.artifactOpener(item.hostId),
+          onOpenArtifactLink: this.artifactOpener(item),
           online: item.hostOnline,
           palette: this.approvalPalette(),
           lang: this.lang,
@@ -792,6 +844,12 @@ export struct RequestSheet {
       }
     }
     .width('100%')
-    .height('100%');
+    .height('100%')
+    .bindSheet($$this.previewOpen, this.ArtifactPreview, {
+      height: SheetSize.LARGE,
+      showClose: false,
+      backgroundColor: this.palette.card,
+      onWillAppear: (): void => backSteps.notifyCover(),
+    });
   }
 }

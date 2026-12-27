@@ -1,20 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as inlineMath from '../main/ets/state/InlineMathCache.ts';
 import * as hostSessions from '../main/ets/state/HostSessions.ts';
 import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
+import { botAsksText } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { resolvePlanOptionLabel } from '../main/ets/yuyu/YuyuServerCopy.ts';
 
 const url = 'yuyu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/frame/prototype';
 const markdown = '[See prototype](' + url + ')';
 const parts = {
   ...kit, ...inlineMath, ...hostSessions, PendingActionTracker, inlineMathStore: { ensureStorageInitialized() {} },
-  $r: name => name, LengthMetrics: { vp: value => value }, ANSWER_WAIT_OPACITY: 0.5,
+  $r: name => name, LengthMetrics: { vp: value => value }, ANSWER_WAIT_OPACITY: 0.5, resolvePlanOptionLabel,
   ...load('theme/Typography.ets'), ...load('theme/Palette.ets', kit), showsAskedAccess: () => false,
 };
 for (const file of ['theme/Strings', 'theme/RequestStrings', 'theme/ArtifactStrings', 'theme/BotV2Strings',
-  'components/MarkdownText', 'components/PlanApprovalCard',
+  'components/MarkdownText', 'components/RequestCardParts', 'components/PlanApprovalCard',
   'components/BotThreadCardsV2', 'components/ThreadEntryView']) {
   Object.assign(parts, load(file + '.ets', parts));
 }
@@ -47,22 +49,17 @@ test('a Bot work plan opens its link on the work computer, with the chat compute
   assert.deepEqual(calls, [[url, 'worker'], [url, 'chat']]);
 });
 
-test('the request sheet dismisses before following a work plan on its remote computer', () => {
-  const { RequestSheet } = load('components/RequestSheet.ets', parts);
-  const permission = { requestId: 'plan', title: 'Plan', summary: '', options: [], plan: { markdown } };
+function planEntry(step = 'step') {
+  const options = [
+    { optionId: 'one', kind: 'allow_once', label: 'First mode' },
+    { optionId: 'two', kind: 'allow_once', label: 'Second mode' },
+    { optionId: 'feedback', kind: 'reject_once', takesNote: true, label: 'Keep planning' },
+  ];
+  const permission = { requestId: 'plan', title: 'Plan', summary: '', options, plan: { markdown } };
   const botWorkRequest = { id: 'ask', workSessionTitle: 'Design', workSessionId: 'work', workHostId: 'worker',
-    permission, step: { id: 'step', kind: 'permission', permission }, locations: [] };
-  const [request] = kit.waitingOpenRequests([{ id: 'ask', kind: 'bot_work_request', botWorkRequest }]);
-  const item = { id: 'need', sessionId: 'chat/bot', hostId: 'chat', hostOnline: true, request };
-  const calls = [];
-  const page = Object.assign(new RequestSheet.struct(), {
-    ...ui, store: { textSizeIndex: 2, isHostConnected: () => true },
-    onDismiss: () => calls.push('close'), onOpenArtifactLink: (...args) => calls.push(args),
-    build() { this.ResolvedRequestBody(item, request); },
-  });
-  link(page).press();
-  assert.deepEqual(calls, ['close', [url, 'worker']]);
-});
+    permission, step: { id: step, kind: 'permission', permission }, locations: [] };
+  return { id: 'ask', kind: 'bot_work_request', botWorkRequest };
+}
 
 function interactiveCard() {
   // The page loader collects top-level declarations, including these names inside the web script string.
@@ -74,6 +71,124 @@ function interactiveCard() {
     for (const name of embedded) delete globalThis[name];
   }
 }
+
+function requestPanel(entry) {
+  let viewer;
+  const scope = { ...parts, botAsksText, GenUiCard: interactiveCard(),
+    ArtifactViewerPage: props => { viewer = props; } };
+  for (const file of ['theme/ProjectStrings', 'theme/BotStrings', 'components/RequestCopy',
+    'components/ArtifactLinkHosts', 'components/RequestSheet']) Object.assign(scope, load(file + '.ets', scope));
+  const [request] = kit.waitingOpenRequests([entry]);
+  const item = { id: 'need', title: 'Design', sessionId: 'chat/bot', hostId: 'chat', hostName: 'Chat',
+    hostOnline: true, projectName: 'Design', askedAt: 0, request };
+  const links = [];
+  const saves = [];
+  const dropped = [];
+  const store = {
+    textSizeIndex: 2, isHostConnected: () => true, pendingAsksBySession: {}, refreshPendingAsks() {},
+    globalNeedItems: () => [item], workflowOwner: () => 'owner',
+    genUiSaveState: async (...args) => { saves.push(args); },
+    openArtifactLink: (raw, host, show) => links.push({ raw, host, show }),
+    dropArtifactLink: id => dropped.push(id),
+  };
+  // Redraw without the cards if the parent dismisses the panel, just as Index does.
+  let visible = true;
+  const page = open(scope.RequestSheet, {
+    ...ui, store, onDismiss: () => { visible = false; }, onOpenArtifactLink: store.openArtifactLink,
+    build() { if (visible) scope.RequestSheet.struct.prototype.build.call(this); },
+  });
+  function follow(whileOpen) {
+    link(page).press();
+    textOn(page);
+    const { host, show } = links.at(-1);
+    if (show) {
+      show({ hostId: host, id: 'preview' }, false, 'frame/prototype');
+      textOn(page);
+      assert.deepEqual([viewer.art.hostId, viewer.initialPlace, viewer.openLatest], [host, 'frame/prototype', true]);
+      whileOpen?.();
+      viewer.onClose();
+    }
+    visible = true;
+    textOn(page);
+  }
+  return { page, item, store, links, saves, dropped, follow, scope, viewer: () => viewer };
+}
+
+test('the request sheet keeps plan feedback and mode while previewing a work link', () => {
+  const f = requestPanel(planEntry());
+  controls(f.page).find(c => c.label.includes('Second mode')).press();
+  all(f.page, 'TextArea')[0].onChange[0]('Check the layout');
+  f.follow();
+  const plan = mountedComponent(f.page, parts.PlanApprovalCard);
+  assert.deepEqual([plan.feedbackText, plan.selectedOptionId], ['Check the layout', 'two']);
+  assert.deepEqual([f.links[0].raw, f.links[0].host], [url, 'worker']);
+  [f.item.request] = kit.waitingOpenRequests([planEntry('another-step')]);
+  assert.equal(mountedComponent(f.page, parts.PlanApprovalCard).feedbackText, '');
+});
+
+test('a late or unavailable plan link leaves the current request alone', () => {
+  const f = requestPanel(planEntry());
+  all(f.page, 'TextArea')[0].onChange[0]('Review first');
+  link(f.page).press();
+  assert.equal(mountedComponent(f.page, parts.PlanApprovalCard)?.feedbackText, 'Review first');
+  f.store.workflowOwner = () => 'other owner';
+  f.links[0].show({ hostId: 'worker', id: 'late' }, false, '');
+  assert.equal(mountedComponent(f.page, parts.PlanApprovalCard).feedbackText, '');
+  assert.equal(f.viewer(), undefined);
+  link(f.page).press();
+  f.page.aboutToDisappear();
+  assert.deepEqual(f.dropped, [2]);
+});
+
+test('the request sheet saves the last form edit on its original session while previewing', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const genUi = { id: 'form', title: 'Choose', status: 'waiting', stateJson: '{}', mode: 'spec',
+    specBody: [{ type: 'input', bind: 'user' }, { type: 'markdown', text: markdown }] };
+  const f = requestPanel({ id: 'entry', kind: 'genui', genUi });
+  const change = all(f.page, 'TextInput')[0].onChange[0];
+  change('first');
+  change('latest');
+  f.follow(() => {
+    f.store.pendingAsksBySession = { 'chat/bot': { loading: true, requests: [f.item.request] } };
+    textOn(f.page);
+    t.mock.timers.tick(350);
+  });
+  t.mock.timers.tick(400);
+  assert.deepEqual(f.saves, [['chat/bot', 'form', { user: 'latest' }]]);
+  assert.equal(f.links[0].host, 'chat');
+  assert.deepEqual(JSON.parse(mountedComponent(f.page, f.scope.GenUiCard).stateJson), { user: 'latest' });
+  f.item.sessionId = 'chat/other';
+  assert.equal(mountedComponent(f.page, f.scope.GenUiCard).stateJson, '{}');
+  all(f.page, 'TextInput')[0].onChange[0]('other input');
+  [f.item.request] = kit.waitingOpenRequests([{ id: 'entry', kind: 'genui', genUi: { ...genUi, id: 'next' } }]);
+  assert.equal(mountedComponent(f.page, f.scope.GenUiCard).stateJson, '{}');
+  t.mock.timers.tick(400);
+  assert.equal(f.saves.length, 1);
+});
+
+test('session document links follow the deliverable source, falling back to the chat computer', () => {
+  let viewer;
+  const { artifactOfDeliverable } = load('components/BotDeliverableList.ets', parts);
+  const { SessionDetailPage } = load('pages/SessionDetailPage.ets', {
+    ...parts, ArtifactViewerPage: props => { viewer = props; },
+  });
+  const links = [];
+  const store = { botTargetsByHost: {}, hostById: name => ({ name }),
+    openArtifactLink: (raw, host) => links.push([raw, host]) };
+  const page = Object.assign(Object.create(SessionDetailPage.struct.prototype), {
+    ...ui, store, getUIContext: () => ({ getFocusController: () => ({ clearFocus() {} }) }),
+  });
+  for (const hostId of ['worker', 'chat']) {
+    const art = artifactOfDeliverable(store, 'chat', {
+      hostId, artifactId: 'document', artifactType: 'document', title: 'Design', version: 1,
+    }, 'chat/bot');
+    page.openArtifactViewer(art);
+    page.ActiveSheet();
+    assert.equal(viewer.art.hostId, 'chat');
+    viewer.onOpenArtifactLink(url);
+  }
+  assert.deepEqual(links, [[url, 'worker'], [url, 'chat']]);
+});
 
 test('both a card markdown node and its fallback open links on the original session computer', () => {
   const links = [];

@@ -3742,7 +3742,8 @@ export struct SessionDetailPage {
         openLatest: this.viewingArtifactOpenLatest,
         onClose: (): void => { this.sheetOpen = false; },
         onRevise: (target: RevisionTarget, prompt: string): void => this.reviseArtifact(target, prompt),
-        onOpenArtifactLink: (rawUrl: string): void => this.openArtifactLink(rawUrl, this.viewingArtifact?.hostId),
+        onOpenArtifactLink: (rawUrl: string): void => this.openArtifactLink(rawUrl,
+          this.viewingArtifact?.deliverableSourceHostId || this.viewingArtifact?.hostId),
       });
     }
   }
