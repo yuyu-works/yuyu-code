@@ -168,16 +168,19 @@ public enum MarketConnection: Hashable, Sendable, Codable {
   case disconnected
   /// The token expired and could not be renewed.
   case needsReconnect(reason: String)
-  case error(message: String)
+  case error(message: String, superseded: Bool = false)
 
-  private enum Keys: String, CodingKey { case state, account, reason, message }
+  private enum Keys: String, CodingKey { case state, account, reason, message, superseded }
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: Keys.self)
     switch try c.decode(String.self, forKey: .state) {
     case "connected": self = .connected(account: try c.decodeIfPresent(String.self, forKey: .account))
     case "needs-reconnect": self = .needsReconnect(reason: try c.decodeIfPresent(String.self, forKey: .reason) ?? "")
-    case "error": self = .error(message: try c.decodeIfPresent(String.self, forKey: .message) ?? "")
+    case "error":
+      self = .error(
+        message: try c.decodeIfPresent(String.self, forKey: .message) ?? "",
+        superseded: try c.decodeIfPresent(Bool.self, forKey: .superseded) ?? false)
     default: self = .disconnected
     }
   }
@@ -192,9 +195,10 @@ public enum MarketConnection: Hashable, Sendable, Codable {
     case .needsReconnect(let reason):
       try c.encode("needs-reconnect", forKey: .state)
       try c.encode(reason, forKey: .reason)
-    case .error(let message):
+    case .error(let message, let superseded):
       try c.encode("error", forKey: .state)
       try c.encode(message, forKey: .message)
+      if superseded { try c.encode(true, forKey: .superseded) }
     }
   }
 }
@@ -764,6 +768,12 @@ public struct MarketConnectionChange: Hashable, Sendable, Decodable {
   public var loginId: String?
   public var error: String?
 
+  /// The error ends this attempt only. Another client is still signing in.
+  public var superseded: Bool {
+    if case .error(_, true) = connection { return true }
+    return false
+  }
+
   /// A failed sign-in can leave an older account connected.
   public var signedIn: Bool {
     guard error == nil, case .connected = connection else { return false }
@@ -786,11 +796,15 @@ public final class MarketLogin {
   public let serverId: String
   // A retry inherits both the outstanding settings edit and any uncertainty about old receipts.
   fileprivate final class ServerState {
-    var installation: MarketServer?
+    struct Installation: Equatable {
+      let entry: MarketServer
+      let id: String?
+    }
+    var installation: Installation?
     var interruptedLegacy = false
 
     func observe(_ settings: MarketSettings) {
-      if let installation, !settings.mcp.contains(installation) {
+      if let installation, !settings.mcp.contains(installation.entry) {
         self.installation = nil
       }
     }
@@ -837,6 +851,23 @@ public final class MarketLogin {
       before = try? await client.marketConnections()[serverId]
     }
     begin()
+  }
+
+  public func connect(on client: HostClient, openOnHost: Bool) async throws -> ConnectStart {
+    guard case .starting = phase else { throw CancellationError() }
+    do {
+      return try await client.marketConnect(
+        serverId: serverId, openOnHost: openOnHost, installId: server.installation?.id)
+    } catch let error as HostRequestError where error.code == "conflict" {
+      // A replacement before the start reply has no login ID to match. A late
+      // reply must not release an installation now owned by a local retry.
+      if case .starting = phase {
+        server.installation = nil
+        phase = .ended
+        clearEarly()
+      }
+      throw error
+    }
   }
 
   public func receive(
@@ -919,7 +950,7 @@ public final class MarketLogin {
     phase = .ended
     unconfirmed = nil
     succeeded = change.signedIn
-    if succeeded { server.installation = nil }
+    if succeeded || change.superseded { server.installation = nil }
     return change
   }
 
@@ -974,6 +1005,7 @@ public final class MarketLogins {
   /// A failed sign-in receipt may be delayed past a successful retry. Ordinary changes
   /// (including a disconnect on another device) still update the server list.
   public func acceptsUpdate(_ change: MarketConnectionChange) -> Bool {
+    if change.superseded { return false }
     guard latest[change.serverId]?.succeeded == true, !change.signedIn else { return true }
     return change.loginId == nil && change.error == nil
   }
@@ -998,9 +1030,23 @@ public final class MarketLogins {
       else {
         return current
       }
-      let saved = try await client.editMarketServers(put: [entry], kept: current.mcp)
+      let id = UUID().uuidString.lowercased()
+      let saved: MarketSettings
+      let installId: String?
+      do {
+        saved = try await client.installForConnect(entry, installId: id)
+        installId = id
+      } catch let error as HostRequestError where error.code == "invalid_params" {
+        // Older hosts reject the additional field before applying the edit.
+        guard isCurrent(login), login.preparing else { return nil }
+        let latest = try await client.marketplace()
+        guard isCurrent(login), login.preparing else { return nil }
+        guard !latest.mcp.contains(where: { $0.id == entry.id }) else { return latest }
+        saved = try await client.editMarketServers(put: [entry], kept: latest.mcp)
+        installId = nil
+      }
       // A retry queued behind this write owns its cleanup, even if it too was dismissed.
-      if saved.mcp.contains(entry) { login.server.installation = entry }
+      if saved.mcp.contains(entry) { login.server.installation = .init(entry: entry, id: installId) }
       guard isCurrent(login) else { return nil }
       return saved
     }
@@ -1012,13 +1058,17 @@ public final class MarketLogins {
       let current = try await client.marketplace()
       guard isCurrent(login), login.server.installation == installed else { return nil }
       defer { login.server.installation = nil }
-      if !current.mcp.contains(where: { $0.id == login.serverId }) { return installed }
-      guard current.mcp.contains(installed) else { return nil }
-      let saved = try await client.editMarketServers(remove: [login.serverId], kept: current.mcp)
+      if !current.mcp.contains(where: { $0.id == login.serverId }) { return installed.entry }
+      // An identical entry can already belong to another sign-in. A host without
+      // install IDs cannot check that, so never remove by server ID alone.
+      guard current.mcp.contains(installed.entry), let id = installed.id else { return nil }
+      try await client.rollbackInstall(serverId: login.serverId, installId: id)
+      guard isCurrent(login) else { return nil }
+      let saved = try await client.marketplace()
       guard isCurrent(login), login.server.installation == installed,
         !saved.mcp.contains(where: { $0.id == login.serverId })
       else { return nil }
-      return installed
+      return installed.entry
     }
   }
 

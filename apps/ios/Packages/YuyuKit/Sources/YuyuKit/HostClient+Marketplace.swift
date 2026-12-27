@@ -80,10 +80,23 @@ extension HostClient {
       "marketplace.setKeys", ["patch": ["serverId": .string(serverId), "values": .object(values)]])
   }
 
+  func installForConnect(_ server: MarketServer, installId: String) async throws -> MarketSettings {
+    let edit: JSONObject = ["put": try JSONValue(encoding: [server]), "installId": .string(installId)]
+    return try await updateMarketplace(["mcpEdit": .object(edit)])
+  }
+
+  /// Only the host can order a rollback after a competing sign-in's claim.
+  func rollbackInstall(serverId: String, installId: String) async throws {
+    try await send("market.cancelConnect", ["serverId": .string(serverId), "installId": .string(installId)])
+  }
+
   /// 向宿主发起 OAuth 登录；`openOnHost: true` 时宿主会尝试直接在宿主机浏览器中打开授权页。
-  public func marketConnect(serverId: String, openOnHost: Bool = false) async throws -> ConnectStart {
+  public func marketConnect(
+    serverId: String, openOnHost: Bool = false, installId: String? = nil
+  ) async throws -> ConnectStart {
     var params: JSONObject = ["serverId": .string(serverId)]
     if openOnHost { params["openOnHost"] = .bool(true) }
+    if let installId { params["installId"] = .string(installId) }
     return try await call("market.connect", .object(params))
   }
 

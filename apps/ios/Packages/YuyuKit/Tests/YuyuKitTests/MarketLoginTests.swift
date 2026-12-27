@@ -15,6 +15,153 @@ import Testing
     return try #require(MarketConnectionChange(event: .object(event)))
   }
 
+  private func failure(_ id: String, superseded: Bool) throws -> MarketConnectionChange {
+    var connection: JSONObject = ["state": "error", "message": "Stopped"]
+    if superseded { connection["superseded"] = true }
+    let event: JSONValue = [
+      "type": "market.connectionChanged", "serverId": "notes", "loginId": .string(id),
+      "connection": .object(connection), "error": "Stopped",
+    ]
+    return try #require(MarketConnectionChange(event: event))
+  }
+
+  @Test func replacementEndsOnlyTheMatchingLoginAndKeepsItsServer() async throws {
+    let notes = server("notes")
+    for early in [true, false] {
+      for replaced in [true, false] {
+        let host = LoginHost()
+        let client = HostClient(channel: host)
+        let logins = MarketLogins(hostId: "A")
+        let login = logins.makeAttempt(serverId: notes.id)
+        _ = try await logins.prepare(login, on: client) { _ in notes }
+        login.begin()
+        let start = try await login.connect(on: client, openOnHost: false)
+        let stale = try failure("previous", superseded: true)
+        let event = try failure(start.loginId, superseded: replaced)
+        if !early { #expect(login.started(start) == nil) }
+        #expect(login.receive(stale, from: "A") == nil)
+        #expect(login.receive(event, from: "other") == nil)
+        #expect(login.fresh)
+        let received = login.receive(event, from: "A")
+        let result = early ? login.started(start) : received
+        #expect(result == event)
+        #expect(result?.signedIn == false)
+        #expect(login.fresh == !replaced)
+        #expect(!login.needsConfirmation)
+        #expect(login.receive(try receipt(start.loginId), from: "A") == nil)
+        #expect(!logins.acceptsUpdate(stale))
+        login.cancel()
+        _ = await logins.discard(login, on: client)
+        let saved = try await client.marketplace()
+        #expect(saved.mcp == (replaced ? [notes] : []))
+        #expect(await host.rollbacks == (replaced ? 0 : 1))
+        let retry = logins.makeAttempt(serverId: notes.id)
+        #expect(!retry.fresh)
+      }
+    }
+  }
+
+  @Test func conflictBeforeLoginIDDoesNotRollBackTheInstallation() async throws {
+    let notes = server("notes")
+    for code in ["conflict", "unavailable"] {
+      let host = LoginHost(startError: code)
+      let client = HostClient(channel: host)
+      let logins = MarketLogins(hostId: "A")
+      let login = logins.makeAttempt(serverId: notes.id)
+      _ = try await logins.prepare(login, on: client) { _ in notes }
+      login.begin()
+      do {
+        _ = try await login.connect(on: client, openOnHost: false)
+        Issue.record("Expected a failed start")
+      } catch let error as HostRequestError {
+        #expect(error.code == code)
+      }
+      #expect(login.fresh == (code != "conflict"))
+      login.cancel()
+      #expect(login.started(.open(loginId: "late")) == nil)
+      #expect(login.receive(try receipt("late"), from: "A") == nil)
+      _ = await logins.discard(login, on: client)
+      let saved = try await client.marketplace()
+      #expect(saved.mcp == (code == "conflict" ? [notes] : []))
+      #expect(await host.rollbacks == (code == "conflict" ? 0 : 1))
+      let retry = logins.makeAttempt(serverId: notes.id)
+      #expect(!retry.fresh)
+    }
+  }
+
+  @Test func lateConflictCannotReleaseTheInstallationOfARetry() async throws {
+    let notes = server("notes")
+    let gate = RequestGate()
+    let host = LoginHost(startError: "conflict", startGate: gate)
+    let client = HostClient(channel: host)
+    let logins = MarketLogins(hostId: "A")
+    let first = logins.makeAttempt(serverId: notes.id)
+    _ = try await logins.prepare(first, on: client) { _ in notes }
+    first.begin()
+    let pending = Task {
+      defer { gate.sent.continuation.finish() }
+      return try await first.connect(on: client, openOnHost: false)
+    }
+    try await gate.waitForRequest()
+    let retry = logins.makeAttempt(serverId: notes.id)
+    gate.release()
+    do {
+      _ = try await pending.value
+      Issue.record("Expected a late conflict")
+    } catch let error as HostRequestError {
+      #expect(error.code == "conflict")
+    }
+    #expect(retry.fresh)
+    #expect(logins.current(notes.id) === retry)
+    _ = await logins.discard(first, on: client)
+    #expect(await host.rollbacks == 0)
+  }
+
+  @Test func dismissalBeforeTheReplacementReceiptUsesTheInstallID() async throws {
+    let notes = server("notes")
+    for replaced in [false, true] {
+      let host = LoginHost()
+      let client = HostClient(channel: host)
+      let logins = MarketLogins(hostId: "A")
+      let login = logins.makeAttempt(serverId: notes.id)
+      _ = try await logins.prepare(login, on: client) { _ in notes }
+      login.begin()
+      let start = try await login.connect(on: client, openOnHost: false)
+      _ = login.started(start)
+      login.cancel()
+      if replaced { await host.takeOver(notes.id) }
+      try await client.cancelConnect(start.loginId)
+      let removed = await logins.discard(login, on: client)
+      #expect(removed == (replaced ? nil : notes))
+      #expect(await host.rollbacks == 1)
+      #expect(login.receive(try failure(start.loginId, superseded: replaced), from: "A") == nil)
+      let saved = try await client.marketplace()
+      #expect(saved.mcp == (replaced ? [notes] : []))
+    }
+  }
+
+  @Test func hostWithoutInstallIDsCanSignInButCannotProveOwnership() async throws {
+    let notes = server("notes")
+    for success in [false, true] {
+      let host = LoginHost(guarded: false)
+      let client = HostClient(channel: host)
+      let logins = MarketLogins(hostId: "A")
+      let login = logins.makeAttempt(serverId: notes.id)
+      _ = try await logins.prepare(login, on: client) { _ in notes }
+      login.begin()
+      let start = try await login.connect(on: client, openOnHost: false)
+      #expect(start.loginId.isEmpty)
+      let event = try receipt(nil, error: success ? nil : "Stopped")
+      #expect(login.receive(event, from: "A") == nil)
+      #expect(login.started(start)?.signedIn == success)
+      login.cancel()
+      _ = await logins.discard(login, on: client)
+      let saved = try await client.marketplace()
+      #expect(saved.mcp == [notes])
+      #expect(await host.rollbacks == 0)
+    }
+  }
+
   @Test func cancellationBeforeStartWinsOverSavedConnection() throws {
     let login = MarketLogin(hostId: "A", serverId: "notes")
     login.begin()
@@ -534,10 +681,23 @@ private struct RequestGate: Sendable {
 }
 
 private actor LoginHost: HostChannel {
+  private let guarded: Bool
+  private let startError: String?
+  private let startGate: RequestGate?
+  private var installs: [String: String] = [:]
+  private(set) var rollbacks = 0
   private var settings = MarketSettings()
   private var connection: MarketConnection? = .disconnected
   private var nextEdit: RequestGate?
   private var nextRead: RequestGate?
+
+  init(guarded: Bool = true, startError: String? = nil, startGate: RequestGate? = nil) {
+    self.guarded = guarded
+    self.startError = startError
+    self.startGate = startGate
+  }
+
+  func takeOver(_ serverId: String) { installs[serverId] = nil }
 
   func keep(_ server: MarketServer) { settings.mcp = [server] }
   func setConnection(_ value: MarketConnection?) { connection = value }
@@ -545,10 +705,46 @@ private actor LoginHost: HostChannel {
   func pauseNextRead(_ gate: RequestGate) { nextRead = gate }
 
   func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+    if method == "market.connect" {
+      #expect(params["serverId"]?.stringValue == "notes")
+      #expect(params["installId"]?.stringValue == installs["notes"])
+      await startGate?.pause()
+      if let startError { throw HostRequestError(code: startError, message: "Stopped") }
+      if !guarded { return ["kind": "open"] }
+      return ["kind": "open", "loginId": "current"]
+    }
+    if method == "market.cancelConnect" {
+      if let id = params["loginId"]?.stringValue {
+        #expect(id == "current")
+        #expect(params["installId"] == nil)
+      } else {
+        rollbacks += 1
+        let id = try #require(params["installId"]?.stringValue)
+        let server = try #require(params["serverId"]?.stringValue)
+        if let gate = nextEdit {
+          nextEdit = nil
+          await gate.pause()
+        }
+        if id == installs[server] {
+          installs[server] = nil
+          settings.mcp.removeAll { $0.id == server }
+        }
+      }
+      return .null
+    }
     if method == "settings.update" {
       let edit = try #require(params["patch"]?["marketplace"]?["mcpEdit"])
       let put: [MarketServer] = try edit["put"]?.decode() ?? []
       let remove: [String] = try edit["remove"]?.decode() ?? []
+      if let id = edit["installId"]?.stringValue {
+        guard guarded else { throw HostRequestError(code: "invalid_params", message: "Unsupported field") }
+        #expect(id.count == 36 && id == id.lowercased())
+        let server = try #require(put.first)
+        installs[server.id] = id
+      } else if guarded {
+        Issue.record("Unexpected unguarded settings edit")
+      }
+      #expect(remove.isEmpty)
       if let gate = nextEdit {
         nextEdit = nil
         await gate.pause()

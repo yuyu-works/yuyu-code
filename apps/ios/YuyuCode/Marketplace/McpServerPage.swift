@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A library server's page: its head with the state, a failed check's fix, and five tabs, Overview,
 /// Tools, Calls, Logs for a command server, and Settings. The rest of what it could do is in •••.
@@ -450,7 +450,7 @@ struct McpServerPage: View {
       return String(localized: "Connected")
     case .needsReconnect(let reason)?:
       return reason.isEmpty ? String(localized: "Sign in expired") : reason
-    case .error(let message)?:
+    case .error(let message, _)?:
       return message
     default:
       if check == .needsSignIn { return String(localized: "Not signed in") }

@@ -1,6 +1,6 @@
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// What a tool a card names still needs before Start.
 enum SuggestedToolState {
@@ -98,7 +98,7 @@ final class SuggestionCards {
       case .event(let json):
         if let card = YuyuKit.WorkflowSuggestion(event: json), card.sessionId == sessionId {
           receive(card)
-        } else if let change = MarketConnectionChange(event: json) {
+        } else if let change = MarketConnectionChange(event: json), !change.superseded {
           connections[change.serverId] = change.connection
         } else if json["type"]?.stringValue == "settings.changed",
           let settings = try? (json["settings"]?["marketplace"] ?? .null).decode(as: MarketSettings.self)

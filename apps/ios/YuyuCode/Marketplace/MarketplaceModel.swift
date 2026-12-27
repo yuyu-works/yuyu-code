@@ -144,7 +144,7 @@ struct ConnectFlow: Equatable {
 
   var serverId: String
   var title: String
-  /// Added to the settings by this Connect, so taken out again if it does not finish.
+  /// Added by this Connect and hidden from the installed list until it ends.
   var fresh: Bool
   /// Keeps the sheet open in the ready state after sign-in completes.
   var showReady = true
@@ -888,7 +888,7 @@ final class MarketplaceModel {
     await attempt.begin(on: host.client)
     guard activeLogin === attempt else { return }
     do {
-      start = try await host.client.marketConnect(serverId: id, openOnHost: openOnHost)
+      start = try await attempt.connect(on: host.client, openOnHost: openOnHost)
     } catch {
       return await fail(attempt, error.localizedDescription)
     }
@@ -929,7 +929,7 @@ final class MarketplaceModel {
 
   private func finishConnect(_ change: MarketConnectionChange, for attempt: MarketLogin) async {
     guard activeLogin === attempt, let flow = connecting else { return }
-    connections[change.serverId] = change.connection
+    if !change.superseded { connections[change.serverId] = change.connection }
     if change.signedIn, case .connected(let account) = change.connection {
       activeLogin = nil
       if flow.showReady {
@@ -943,7 +943,7 @@ final class MarketplaceModel {
     } else {
       let why: String =
         switch change.connection {
-        case .error(let message): message
+        case .error(let message, _): message
         case .needsReconnect(let reason): reason
         default: change.error ?? String(localized: "The sign-in did not finish.")
         }
@@ -987,7 +987,7 @@ final class MarketplaceModel {
     }
   }
 
-  /// Stops a Connect under way; a server it added goes again.
+  /// Stops a Connect and asks the host to undo an installation it still owns.
   func cancelConnect(serverId: String) {
     guard let flow = connecting, flow.serverId == serverId else { return }
     let revision = accountRevision
