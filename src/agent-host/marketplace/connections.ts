@@ -68,13 +68,15 @@ export interface ConnectionsDeps {
 
 interface ActiveLogin {
   serverId: string
+  superseded?: true
   /** Until connect returns an ID, cancellation belongs to the pending request. */
   cancelStart?: () => void
   login?: BrowserLogin | DeviceLogin
 }
 
-function cancelledStart(): HostError {
-  return new HostError('unavailable', t('marketConnect.landing.headingCancelled'))
+function cancelledStart(superseded = false): HostError {
+  const code = superseded ? 'conflict' : 'unavailable'
+  return new HostError(code, t('marketConnect.landing.headingCancelled'))
 }
 
 /** 仅允许通过系统默认浏览器打开 http/https 协议的授权链接。 */
@@ -189,7 +191,9 @@ export class MarketConnectionsService {
     const server = oauthServer(this.deps.servers().find((item) => item.id === serverId))
     if (!server) throw new HostError('not_found', t('marketConnect.noServer'))
     for (const [loginId, held] of this.logins) {
-      if (held.serverId === serverId) this.cancel(loginId)
+      if (held.serverId !== serverId) continue
+      held.superseded = true
+      this.cancel(loginId)
     }
     const loginId = randomUUID()
     const { url } = server.spec
@@ -208,7 +212,7 @@ export class MarketConnectionsService {
       setImmediate(() => {
         if (!this.logins.has(loginId)) return
         if (held.login) {
-          this.follow(loginId, serverId, held.login)
+          this.follow(loginId, held, held.login)
         } else {
           this.logins.delete(loginId)
           const sign: SignIn = { v: 1, url, savedAt: this.stamp(), kind: 'open', account: null }
@@ -217,7 +221,7 @@ export class MarketConnectionsService {
       })
       return start
     } catch (error) {
-      if (!this.logins.delete(loginId)) throw cancelledStart()
+      if (!this.logins.delete(loginId)) throw cancelledStart(held.superseded)
       const message = (error as Error).message
       this.errors.set(serverId, message)
       this.deps.changed(serverId, this.connection(server))
@@ -305,7 +309,7 @@ export class MarketConnectionsService {
     held.login?.cancel()
     if (held.cancelStart) return held.cancelStart()
     // The device poll may still be asleep when the next login finishes.
-    this.reportLoginError(held.serverId, loginId)
+    this.reportLoginError(held, loginId)
   }
 
   /** Forgets a server's sign-in, here and with main; its agents lose it with their next attach. */
@@ -398,19 +402,20 @@ export class MarketConnectionsService {
     }
   }
 
-  private follow(loginId: string, serverId: string, login: BrowserLogin | DeviceLogin): void {
+  private follow(loginId: string, held: ActiveLogin, login: BrowserLogin | DeviceLogin): void {
     login.done.then(
       (sign) => {
         if (!this.logins.delete(loginId)) return
-        this.save(serverId, { ...sign, savedAt: this.stamp() }, loginId)
+        this.save(held.serverId, { ...sign, savedAt: this.stamp() }, loginId)
       },
       (error: unknown) => {
-        if (this.logins.delete(loginId)) this.reportLoginError(serverId, loginId, error)
+        if (this.logins.delete(loginId)) this.reportLoginError(held, loginId, error)
       },
     )
   }
 
-  private reportLoginError(serverId: string, loginId: string, error?: unknown): void {
+  private reportLoginError(held: ActiveLogin, loginId: string, error?: unknown): void {
+    const { serverId, superseded } = held
     const cancelled = error === undefined || isCancelled(error)
     const message = cancelled
       ? t('marketConnect.landing.headingCancelled')
@@ -421,7 +426,9 @@ export class MarketConnectionsService {
     }
     // Older clients treat "connected" as success even with an error. Report this attempt's
     // result without borrowing or clearing a previously saved connection.
-    this.deps.changed(serverId, { state: 'error', message }, loginId, message)
+    const connection: MarketConnection = { state: 'error', message }
+    if (superseded) connection.superseded = true
+    this.deps.changed(serverId, connection, loginId, message)
   }
 
   /** Keeps a sign-in here and with main, and tells the clients. */

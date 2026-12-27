@@ -15666,6 +15666,105 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
     })
 
+    async function freshInstallFixture(phase: string) {
+      const market = await import('./marketplace')
+      const actions = await import('@renderer/features/marketplace/actions')
+      const { applyListEdit } = await import('@shared/settings')
+      const server = makeOAuthCatalogServer()
+      const serverId = server.id
+      const marketplace = { mcp: [] as import('@shared/marketplace').MarketServer[] }
+      const update = vi.fn(async (patch: import('@shared/settings').SettingsPatch) => {
+        const edit = patch.marketplace?.mcpEdit
+        if (edit) marketplace.mcp = applyListEdit(marketplace.mcp, edit)
+      })
+      const client = () => {
+        const start = deferred<import('@shared/marketplace').ConnectStart>()
+        const request = vi.fn((method: string) => {
+          if (method === 'market.connect') return start.promise
+          if (method === 'market.connections') return Promise.resolve({})
+          return Promise.resolve(undefined)
+        })
+        const store = market.createMarketplaceStore(
+          request as unknown as import('@renderer/lib/host').HostRequest,
+          vi.fn().mockResolvedValue({}),
+        )
+        const scope = {
+          hostId: 'remote',
+          request,
+          useMarketplaceStore: store,
+          useSettingsStore: { getState: () => ({ settings: { marketplace }, update }) },
+        } as unknown as import('./host-scope').HostScope
+        return {
+          start,
+          request,
+          store,
+          connect: () => actions.connectServer(scope, server, 'all', { silentToast: true }),
+          cancel: () => actions.cancelConnect(scope, serverId, server.title),
+        }
+      }
+      const first = client()
+      const next = client()
+      type Result = Omit<import('./marketplace').ConnectionEvent, 'type' | 'serverId'>
+      const broadcast = (result: Result) => {
+        const event = { type: 'market.connectionChanged', serverId, ...result } as const
+        for (const { store } of [first, next]) {
+          market.marketConnectionChanged(event, store)
+        }
+      }
+      const installing = first.connect()
+      await flushMicrotasks()
+      if (phase === 'waiting') {
+        first.start.resolve({ loginId: 'first', kind: 'open' })
+        await flushMicrotasks()
+      }
+      expect(first.store.getState().connecting[serverId]).toMatchObject({ phase, fresh: true })
+      expect(marketplace.mcp.map((s) => s.id)).toEqual([serverId])
+      return { first, next, installing, serverId, marketplace, update, broadcast }
+    }
+
+    it.each(['starting', 'waiting'])(
+      'keeps a fresh install when another client takes over while %s',
+      async (phase) => {
+        const { first, next, installing, serverId, marketplace, update, broadcast } =
+          await freshInstallFixture(phase)
+        const replacement = next.connect()
+        const error = 'Cancelled'
+        if (phase === 'starting') {
+          first.start.reject(Object.assign(new Error(error), { code: 'conflict' }))
+        } else {
+          broadcast({
+            loginId: 'first',
+            error,
+            connection: { state: 'error', message: error, superseded: true },
+          })
+        }
+        next.start.resolve({ loginId: 'next', kind: 'open' })
+        expect(await installing).toBe(false)
+        expect(first.store.getState().connecting[serverId]).toMatchObject({
+          phase: 'failed',
+          error,
+        })
+        await first.cancel()
+        expect(update).toHaveBeenCalledTimes(1)
+        expect(marketplace.mcp.map((s) => s.id)).toEqual([serverId])
+        broadcast({ loginId: 'next', connection: { state: 'connected', account: null } })
+        expect(await replacement).toBe(true)
+        expect(next.request).toHaveBeenCalledWith('market.checkMcp', { serverId })
+      },
+    )
+
+    it.each(['starting', 'waiting'])(
+      'removes an exclusive fresh install on explicit cancellation while %s',
+      async (phase) => {
+        const { first, installing, marketplace } = await freshInstallFixture(phase)
+        await first.cancel()
+        if (phase === 'starting') first.start.resolve({ loginId: 'first', kind: 'open' })
+        expect(await installing).toBe(false)
+        expect(marketplace.mcp).toEqual([])
+        expect(first.request).toHaveBeenCalledWith('market.cancelConnect', { loginId: 'first' })
+      },
+    )
+
     async function reconnectFixture() {
       const market = await import('./marketplace')
       const actions = await import('@renderer/features/marketplace/actions')

@@ -40,7 +40,7 @@ import type { InstalledYuyuPlugin } from '@shared/plugins'
 import { applyListEdit, type ListEdit } from '@shared/settings'
 import { botToolOf, type BotToolItem } from '@shared/bot-tools'
 import { toast } from '@renderer/components/ui/toast'
-import { errorMessage } from '@renderer/lib/host'
+import { errorCode, errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import {
   busyKey,
@@ -833,16 +833,17 @@ async function dropFresh(scope: HostScope, serverId: string, title: string): Pro
   }
 }
 
-/** Ends a Connect as failed: the popover shows why, and a server it added goes again. */
+/** Another client can take over the install without changing this window's flow. */
 async function failConnect(
   scope: HostScope,
-  serverId: string,
+  flow: ConnectFlow,
   title: string,
   error: string,
+  superseded = false,
 ): Promise<void> {
-  const flow = flowOf(scope, serverId)
-  if (!flow) return
-  if (flow.fresh) await dropFresh(scope, serverId, title)
+  const { serverId } = flow
+  if (flowOf(scope, serverId) !== flow) return
+  if (flow.fresh && !superseded) await dropFresh(scope, serverId, title)
   if (flowOf(scope, serverId) !== flow) return
   setConnectFlow(scope.useMarketplaceStore, serverId, {
     serverId,
@@ -872,7 +873,8 @@ export function opensBrowserOnHost(scope: Pick<HostScope, 'hostId'>, spec?: McpS
  * since connecting is installing; a kept one only signs in again. The browser page opens at once
  * (locally for this desktop, or on the target host when connecting remotely); the device code
  * shows in the popover. A Connect that fails, is cancelled or takes longer than five minutes takes
- * a server it added out again. A caller that signs in on several computers says its own toast.
+ * a server it added out again unless another sign-in took over. A caller that signs in on several
+ * computers says its own toast.
  * Answers whether the server ended connected.
  */
 export async function connectServer(
@@ -936,8 +938,7 @@ export async function connectServer(
       openOnHost ? { serverId, openOnHost: true } : { serverId },
     )
   } catch (e) {
-    if (flowOf(scope, serverId) !== starting) return false
-    await failConnect(scope, serverId, server.title, errorMessage(e))
+    await failConnect(scope, starting, server.title, errorMessage(e), errorCode(e) === 'conflict')
     return false
   }
   const flow = flowOf(scope, serverId)
@@ -950,15 +951,17 @@ export async function connectServer(
     if (start.kind === 'browser' && !openOnHost) openPage(start.url)
   })
   // Cancelled, or another Connect began meanwhile.
-  if (flowOf(scope, serverId)?.start?.loginId !== start.loginId) return false
+  const waiting = flowOf(scope, serverId)
+  if (waiting?.start?.loginId !== start.loginId) return false
   if (!end) {
     cancelLogin(scope, start.loginId)
-    await failConnect(scope, serverId, server.title, t('connect.timedOut'))
+    await failConnect(scope, waiting, server.title, t('connect.timedOut'))
     return false
   }
   if (end.error !== undefined || end.connection.state !== 'connected') {
     const why = end.error ?? connectionProblem(end.connection) ?? t('connect.notConnected')
-    await failConnect(scope, serverId, server.title, why)
+    const superseded = end.connection.state === 'error' && end.connection.superseded
+    await failConnect(scope, waiting, server.title, why, superseded)
     return false
   }
   const added = !kept.some((s) => s.id === serverId)
@@ -968,8 +971,9 @@ export async function connectServer(
     try {
       await giveToBot(scope, [own])
     } catch (e) {
-      if (flowOf(scope, serverId)?.start?.loginId !== start.loginId) return false
-      await failConnect(scope, serverId, server.title, errorMessage(e))
+      const latest = flowOf(scope, serverId)
+      if (latest?.start?.loginId !== start.loginId) return false
+      await failConnect(scope, latest, server.title, errorMessage(e))
       return false
     }
     if (flowOf(scope, serverId)?.start?.loginId !== start.loginId) return false

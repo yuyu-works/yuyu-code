@@ -892,7 +892,12 @@ describe('deviceLogin', () => {
     expect(next.loginId).not.toBe(first.loginId)
     const cancelled = expect.stringMatching(/cancelled/i)
     expect(changed.mock.calls).toEqual([
-      [server.id, { state: 'error', message: cancelled }, first.loginId, cancelled],
+      [
+        server.id,
+        { state: 'error', message: cancelled, superseded: true },
+        first.loginId,
+        cancelled,
+      ],
     ])
     expect(service.view()[server.id]).toEqual({ state: 'connected', account: null })
     expect(keep).not.toHaveBeenCalled()
@@ -924,7 +929,12 @@ describe('deviceLogin', () => {
     const cancelled = expect.stringMatching(/cancelled/i)
     const denied = expect.stringMatching(/denied/i)
     expect(changed.mock.calls).toEqual([
-      [server.id, { state: 'error', message: cancelled }, first.loginId, cancelled],
+      [
+        server.id,
+        { state: 'error', message: cancelled, superseded: true },
+        first.loginId,
+        cancelled,
+      ],
       [server.id, { state: 'error', message: denied }, next.loginId, denied],
     ])
     expect(service.view()[server.id]).toEqual({ state: 'connected', account: null })
@@ -940,7 +950,12 @@ describe('deviceLogin', () => {
 
     const cancelled = expect.stringMatching(/cancelled/i)
     expect(changed.mock.calls).toEqual([
-      [server.id, { state: 'error', message: cancelled }, first.loginId, cancelled],
+      [
+        server.id,
+        { state: 'error', message: cancelled, superseded: true },
+        first.loginId,
+        cancelled,
+      ],
       [server.id, { state: 'connected', account: null }, next.loginId],
     ])
     expect(keep).toHaveBeenCalledTimes(1)
@@ -966,7 +981,7 @@ describe('deviceLogin', () => {
 
     expect(keep).toHaveBeenCalledTimes(1)
     expect(changed.mock.calls).toEqual([[server.id, service.view()[server.id], next.loginId]])
-    expect(result).toMatchObject({ message: expect.stringMatching(/cancelled/i) })
+    expect(result).toMatchObject({ code: 'conflict', message: expect.stringMatching(/cancelled/i) })
   })
 
   it.each([200, 503])('ignores a late probe (%i) after disconnect', async (status) => {
@@ -982,7 +997,10 @@ describe('deviceLogin', () => {
     expect(keep.mock.calls).toEqual([[server.id, null]])
     expect(changed.mock.calls).toEqual([[server.id, { state: 'disconnected' }]])
     expect(service.view()[server.id]).toEqual({ state: 'disconnected' })
-    expect(result).toMatchObject({ message: expect.stringMatching(/cancelled/i) })
+    expect(result).toMatchObject({
+      code: 'unavailable',
+      message: expect.stringMatching(/cancelled/i),
+    })
   })
 
   it('retires a device login created after disconnect without polling or saving it', async () => {
