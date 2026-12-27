@@ -1162,7 +1162,7 @@ import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
 import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-settings'
 import { endsCall, StepMessages, steerOptions } from './sessions/step-messages'
-import { levelLeft, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
+import { aboveCodexPlan, levelLeft, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
 import { Sends } from './sends'
 import { SESSION_CREATE_SCOPE } from '@shared/pending-send'
 import { withoutIdleActivity } from './sessions/activity-time'
@@ -46086,9 +46086,8 @@ export class SessionManager {
     }
     const matches = matchesBotMode(live, plan, this.changing(live) !== null)
     const now = mayGoFirst(live, item, () => matches)
-    if (now && working) {
-      // Only steer directly when no mode lowering is needed; otherwise interrupt and run a fresh
-      // lowered-mode Bot turn so the Bot never executes inside the user's wider permission mode.
+    // Let the wider Codex turn finish before opening a read-only turn for the Bot.
+    if (now && working && !aboveCodexPlan(live)) {
       if (matches && this.canSteerInterSession(live, true)) {
         this.enqueueInterSession(live, item, true)
         live.deliveringInterSession = true

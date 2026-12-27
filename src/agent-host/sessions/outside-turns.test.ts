@@ -2554,6 +2554,9 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
   const own = { origin: 'user' as const, bot: undefined, botModeChosen: undefined }
 
   it.each([
+    ['agent-full-access', 'plan', 'commands', 'readOnly', 'user'],
+    ['workspace-write', 'plan during check', 'write', 'readOnly', 'user'],
+    ['agent-full-access', 'plan at dispatch', 'commands', 'readOnly', 'user'],
     ['agent-full-access', 'read-only', 'write', 'readOnly', 'user'],
     ['agent-full-access', 'agent', 'commands', 'workspaceWrite', 'auto_review'],
     ['agent-full-access', 'workspace-write', 'commands', 'workspaceWrite', 'user'],
@@ -2584,7 +2587,17 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
         },
       })
       server.notify('turn/started', { threadId: ACP, turn: turn('turn-1') })
-      if (start !== next) await h.sessions.setConfigOption(CHAT, 'mode', next)
+      const enterPlan = () => h.sessions.setConfigOption(CHAT, 'collaboration_mode', 'plan')
+      if (next === 'plan') await enterPlan()
+      else if (next === 'plan during check') {
+        check.mockImplementationOnce(async () => {
+          await enterPlan()
+          return true
+        })
+      } else if (next === 'plan at dispatch') {
+        await h.sessions.setConfigOption(CHAT, 'mode', 'workspace-write')
+        vi.spyOn(h.inside.runningTurns, 'give').mockImplementationOnce(enterPlan)
+      } else if (start !== next) await h.sessions.setConfigOption(CHAT, 'mode', next)
       const result = await h.sessions.sendFromBot(
         CHAT,
         'Check the build',
@@ -2600,6 +2613,7 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
       expect(server.sent('turn/steer')).toHaveLength(joins ? 1 : 0)
       expect(server.sent('turn/interrupt')).toEqual([])
       expect(result.delivered).toBe(joins ? 'steered' : 'queued')
+      expect(h.sessions.pendingInterSessionOf(CHAT)).toHaveLength(joins ? 0 : 1)
       expect(server.sent('turn/start')).toHaveLength(1)
       expect(server.sent('turn/settings/update')).toHaveLength(start === 'agent' && !joins ? 1 : 0)
       if (level === 'full') expect(check).not.toHaveBeenCalled()
@@ -2609,10 +2623,20 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
         expect(server.sent('turn/start')[1]).toMatchObject({
           sandboxPolicy: { type: sandbox },
           approvalsReviewer: reviewer,
+          ...(next.startsWith('plan') && { collaborationMode: { mode: 'plan' } }),
         })
         server.notify('turn/completed', { threadId: ACP, turn: turn('turn-2', 'completed') })
       }
       await h.idle()
+      expect(h.sessions.pendingInterSessionOf(CHAT)).toEqual([])
+      if (next.startsWith('plan')) {
+        await vi.waitFor(() =>
+          expect(server.sent('thread/settings/update').at(-1)).toMatchObject({
+            sandboxPolicy: { type: next === 'plan' ? 'dangerFullAccess' : 'workspaceWrite' },
+            collaborationMode: { mode: 'plan' },
+          }),
+        )
+      }
       const deliveries = [...server.sent('turn/start'), ...server.sent('turn/steer')]
       expect(
         deliveries.filter(({ input }) => JSON.stringify(input).includes('Check the build')),

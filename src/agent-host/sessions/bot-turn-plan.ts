@@ -12,6 +12,7 @@ import { t } from '../i18n'
 import { canSend } from './agent-tasks'
 import { nextModeOf, ownModeOf } from './bot-levels'
 import type { Live } from './live'
+import { aboveCodexPlan } from './outside-turns'
 import { interSessionBatch } from './prompt-queue'
 
 /** As the session is, or in `mode` with Kettu answering inside `scope`. */
@@ -43,6 +44,11 @@ export function planBotTurn(
     // usual approval behavior when no downgrade is needed.
     if (!option) return { mode: null }
     if (own === null) return null
+    if (aboveCodexPlan(live, own)) {
+      const mode = askingModeForScope(agentId, 'read')
+      if (!mode || !option.choices?.some((choice) => choice.value === mode)) return null
+      return { optionId: option.id, mode, scope: null }
+    }
     const current = { optionId: option.id, mode: own, scope: live.routineScope }
     const pending = nextModeOf(live)
     if (pending === null) return current
@@ -69,6 +75,7 @@ export function matchesBotMode(live: Live, plan: BotTurnPlan, changing: boolean)
   if (plan.mode === null) return true
   return (
     !changing &&
+    !aboveCodexPlan(live, plan.mode) &&
     nextModeOf(live) === null &&
     live.thread.session.config.some(
       (option) => option.id === plan.optionId && option.value === plan.mode,
