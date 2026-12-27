@@ -37,7 +37,7 @@ function surfaceParts(options) {
   const { SurfacesPage } = load('pages/SurfacesPage.ets', {
     ...kit, ...protocol, ...prefs, hasNoDeviceAuth, terminalPageText, ...load('theme/TerminalDevicesStrings.ets'),
     securityLock, emptySecuritySnapshot: () => security, parseMobileDeviceWireEvent, deviceDisconnectLabel,
-    SurfaceTabPill, ListScroller: class { scrollToIndex(index) { options.scrolled?.push(index); } },
+    SurfaceTabPill, ...options.parts, ListScroller: class { scrollToIndex(index) { options.scrolled?.push(index); } },
     formatLiveCopy: (t, k, v) => t.replace('{' + k + '}', v),
   });
   const store = {
@@ -546,6 +546,82 @@ test('revoking terminal permission does not dismiss a session device', async () 
   view.page.selectedKind = 'device';
   view.event('terminal', { allowed: false });
   assert.equal(view.page.selectedKind, 'device');
+});
+
+test('terminal status follows the selected id when ArkUI updates props separately', () => {
+  const { TerminalPage } = load('pages/TerminalPage.ets', { ...kit, ...protocol });
+  const ended = { ...info('ended'), exitCode: 0 };
+  const running = { ...info('running'), busy: true };
+  const page = Object.assign(new TerminalPage.struct(), {
+    initialInfo: ended, terminalId: ended.id, info: ended, attachNow() {},
+  });
+  const set = (field, value) => {
+    page[field] = value;
+    for (const [key, watch] of TerminalPage.struct.watches) if (key === field) page[watch]();
+  };
+  set('terminalId', running.id);
+  assert.notEqual(page.info?.id, ended.id);
+  set('initialInfo', running);
+  assert.equal(page.isEnded(), false);
+  set('initialInfo', ended);
+  assert.equal(page.info.id, running.id);
+  set('terminalId', ended.id);
+  assert.equal(page.isEnded(), true);
+});
+
+test('switching terminal tabs keeps the menu and input in sync and ignores late restarts', async t => {
+  const { TerminalPage } = load('pages/TerminalPage.ets', {
+    ...kit, ...protocol, ...load('theme/TerminalDevicesStrings.ets'), terminalPageText,
+    themeCodeFontFamily: () => 'mono', $ctrlActive: false, $ctrlLocked: false, $altActive: false,
+  });
+  const ended = { ...info('ended'), exitCode: 0 };
+  const running = { ...info('running'), busy: true };
+  const { page, store, toasts } = surfaces({
+    session: 'h/s', list: () => [ended, running], parts: { TerminalPage },
+  });
+  t.after(() => page.aboutToDisappear());
+  const restart = Promise.withResolvers();
+  const attached = [], restarted = [];
+  Object.assign(store, {
+    hostPairingKey: () => 'demo',
+    terminalAttach: async (_host, id) => { attached.push(id); return id; },
+    terminalResize: async () => {},
+    terminalRestart: (_host, id) => { restarted.push(id); return restart.promise; },
+  });
+  await tick();
+  const check = (id, exited) => {
+    const child = mountedComponent(page, TerminalPage);
+    assert.equal(child.info.id, id);
+    assert.equal(all(child, 'TextInput').length, exited ? 0 : 1);
+    assert.equal(controls(child).some(c => c.label === 'Restart'), exited);
+    assert.equal(controls(page).filter(c => c.label === 'Restart').length, exited ? 2 : 0);
+    return child;
+  };
+  const select = id => controls(page).find(c => c.label.endsWith(id)).press();
+  const first = check('ended', true);
+  const menuRestart = page.terminalTabMenu(ended).find(item => item.value === 'Restart');
+  const oldRestart = controls(first).find(c => c.label === 'Restart');
+  oldRestart.press();
+  select('running');
+  check('running', false);
+  first.onInfoChange({ ...running, exitCode: 1 });
+  check('running', false);
+  select('ended');
+  check('ended', true);
+  first.onInfoChange({ ...ended, exitCode: undefined });
+  menuRestart.action();
+  oldRestart.press();
+  restart.resolve({ ...ended, exitCode: undefined });
+  await tick();
+  check('ended', true);
+  assert.deepEqual(restarted, ['ended']);
+  assert.deepEqual(attached, ['ended', 'running', 'ended']);
+  select('running');
+  check('running', false);
+  page.replaceTerminals([ended, { ...running, exitCode: 1 }]);
+  check('running', true);
+  assert.deepEqual(attached, ['ended', 'running', 'ended', 'running']);
+  assert.deepEqual(toasts, []);
 });
 
 test('an old attach reply cannot replace the active terminal replay', async () => {

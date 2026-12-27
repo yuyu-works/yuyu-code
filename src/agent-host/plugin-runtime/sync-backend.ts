@@ -215,10 +215,7 @@ export class PluginSyncBackendDispatcher {
       }
       // 优先取首个非 null 对象；若所有监听器均返回 null（且至少有一个监听器运行），代表对象不存在。
       const found = reply.answers.find((item) => item !== null && item !== undefined) ?? null
-      return parsePluginSyncGetItem(found, {
-        domain: call.payload.domain,
-        itemId: call.payload.itemId,
-      })
+      return parsePluginSyncGetItem(found, call.payload)
     }
 
     const answer = reply.answers.find((item) => item !== null && item !== undefined)

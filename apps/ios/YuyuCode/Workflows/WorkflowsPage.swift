@@ -42,7 +42,7 @@ struct WorkflowsPage: View {
     .toolbar {
       ToolbarItem(placement: .principal) { title(host) }
       ToolbarItem(placement: .topBarTrailing) {
-        PopButton(items: { adds }) { Image(icon: .plus) }
+        PopButton(items: { adds }) { PlusLabel.toolbar }
           .disabled(!host.state.isConnected)
           .accessibilityLabel("Add a workflow")
       }

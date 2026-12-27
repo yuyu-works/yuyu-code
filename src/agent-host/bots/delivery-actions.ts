@@ -59,7 +59,7 @@ export interface DeliveryActionsHost {
   readonly pendingRework: Map<string, BotRequestReworkBoundary>
   readonly wakeBoundaries: Map<string, { wokeAt: number; priorTurnEndedAt: number | null }>
   readonly deliveryCleaning: Set<string>
-  readonly finishingRequests: Set<string>
+  readonly finishingRequests: ReadonlyMap<string, symbol>
   readonly reportingRequests: Map<string, number>
   readonly autoArchivingWork: Set<string>
   readonly cleanedUndeliveredWorktrees: Set<string>

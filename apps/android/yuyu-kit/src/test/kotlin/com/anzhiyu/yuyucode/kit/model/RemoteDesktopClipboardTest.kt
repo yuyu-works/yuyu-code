@@ -47,6 +47,51 @@ class RemoteDesktopClipboardTest {
     }
 
     @Test
+    fun `locked pastes are typed until unlock`() {
+        phone.copy("phone")
+        share.notice("screen_locked")
+        assertTrue(share.paste())
+        share.notice("encoder_fallback")
+        assertTrue(share.paste())
+        assertTrue(sent.isEmpty())
+        assertEquals(List(2) { RemoteDesktopInputEvent.Text("phone") }, typed)
+
+        share.notice("screen_unlocked")
+        assertTrue(share.paste())
+        assertEquals(RemoteDesktopClipboardPart.of(0, "phone", paste = true), sent)
+        assertFalse(share.paste())
+    }
+
+    @Test
+    fun `locking forgets shared and incomplete copies`() {
+        share.receive(RemoteDesktopClipboardPart(0, 0, 1, "shared"))
+        share.receive(RemoteDesktopClipboardPart(1, 0, 2, "start"))
+        share.notice("screen_locked")
+        share.receive(RemoteDesktopClipboardPart(2, 0, 1, "late"))
+        share.notice("screen_unlocked")
+        share.receive(RemoteDesktopClipboardPart(1, 1, 2, "end"))
+        assertEquals("shared", phone.held?.text)
+        assertTrue(share.paste())
+        assertEquals(RemoteDesktopClipboardPart.of(0, "shared", paste = true), sent)
+    }
+
+    @Test
+    fun `a locked paste fits text events and unlock sends all parts`() {
+        val text = "界".repeat(1_299) + "\uD83D\uDE00" + "界".repeat(9_000)
+        phone.copy(text)
+        share.notice("screen_locked")
+        assertTrue(share.paste())
+        assertTrue(sent.isEmpty())
+        val pieces = typed.map { (it as RemoteDesktopInputEvent.Text).text }
+        assertEquals(text, pieces.joinToString(""))
+        assertTrue(pieces.all { it.toByteArray().size <= 4_096 })
+
+        share.notice("screen_unlocked")
+        assertTrue(share.paste())
+        assertEquals(RemoteDesktopClipboardPart.of(0, text, paste = true), sent)
+    }
+
+    @Test
     fun `what was copied there is here, and does not go back`() {
         share.receive(RemoteDesktopClipboardPart(7, 0, 2, "from "))
         assertNull(phone.held)
@@ -63,6 +108,15 @@ class RemoteDesktopClipboardTest {
         share.reset()
         assertTrue(share.paste())
         assertEquals(2, sent.size)
+    }
+
+    @Test
+    fun `a new connection starts unlocked`() {
+        share.notice("screen_locked")
+        share.reset()
+        phone.copy("phone")
+        assertTrue(share.paste())
+        assertEquals(RemoteDesktopClipboardPart.of(0, "phone", paste = true), sent)
     }
 
     @Test

@@ -1270,9 +1270,7 @@ struct BotTaskDetailView: View {
 private struct BotTaskProgressTimeline: View {
   let request: BotRequest
 
-  private enum StepState {
-    case done, active, failed, pending
-  }
+  private typealias StepState = BotRequest.StepState
 
   private struct Step: Identifiable {
     let id: String
@@ -1282,24 +1280,7 @@ private struct BotTaskProgressTimeline: View {
   }
 
   private var steps: [Step] {
-    let receivedState: StepState = .done
-    let worktreeDone = request.startedAt != nil || request.status == .running || request.status.isTerminal
-    let worktreeState: StepState =
-      if request.status == .waitingHost || request.status == .queued || request.status == .received {
-        .active
-      } else if worktreeDone {
-        .done
-      } else {
-        .pending
-      }
-
-    let workState: StepState =
-      switch request.status {
-      case .delivered: .done
-      case .running, .waitingUser: .active
-      case .failed, .approvalTimeout, .expired, .cancelled: .failed
-      default: .pending
-      }
+    let progress = request.executionProgress
 
     let checks = request.delivery?.checks ?? []
     let selfCheckState: StepState =
@@ -1343,22 +1324,29 @@ private struct BotTaskProgressTimeline: View {
       Step(
         id: "received", title: "Received",
         detail: request.createdAt > 0 ? BotV2Labels.relativeTime(request.createdAt) : nil,
-        state: receivedState
+        state: .done
       ),
       Step(
         id: "worktree", title: "Worktree",
-        detail: request.branch
-          ?? (request.worktree ? String(localized: "Isolated branch") : String(localized: "In place")),
-        state: worktreeState
+        detail: worktreeDetail,
+        state: progress.worktree
       ),
       Step(
         id: "work", title: "Work",
         detail: request.workedMs.map { $0 > 0 ? BotV2Labels.durationText($0) : nil } ?? nil,
-        state: workState
+        state: progress.work
       ),
       Step(id: "self-check", title: "Self-check", detail: checkDetail, state: selfCheckState),
       Step(id: "deliver", title: "Deliver", detail: request.delivery?.summary, state: deliveryState),
     ]
+  }
+
+  private var worktreeDetail: String {
+    guard request.worktree else { return String(localized: "In place") }
+    guard request.startedAt != nil, let branch = request.branch, !branch.isEmpty else {
+      return String(localized: "Isolated branch")
+    }
+    return branch
   }
 
   var body: some View {

@@ -359,14 +359,32 @@ struct SendFace: View {
   }
 }
 
-/// The composer's + button (`.cbtn`): the icon alone, in the composer's muted ink.
-struct PlusLabel: View {
-  var body: some View {
-    Image(icon: .plus)
-      .font(Typography.icon(20))
-      .foregroundStyle(Palette.threadMuted)
-      .frame(width: 34, height: 34)
-      .contentShape(Rectangle().inset(by: -4))
+/// The same face appears over the menu glass while the button keeps its tap target.
+enum PlusLabel: View {
+  case composer
+  case home(height: CGFloat)
+  case memory
+  case toolbar
+
+  init() { self = .composer }
+
+  var body: some View { face(covered: false) }
+
+  @ViewBuilder func face(covered: Bool) -> some View {
+    let icon = Image(icon: .plus).opacity(covered ? 0 : 1)
+    switch self {
+    case .composer:
+      icon.font(Typography.icon(20)).foregroundStyle(Palette.threadMuted)
+        .frame(width: 34, height: 34)
+        .contentShape(Rectangle().inset(by: -4))
+    case .home(let height):
+      icon.font(Typography.icon(17)).foregroundStyle(Palette.ink3)
+        .frame(width: 44, height: height).contentShape(Rectangle())
+    case .memory:
+      icon.font(Typography.icon(19)).frame(width: 30, height: 30).contentShape(Rectangle())
+    case .toolbar:
+      icon.contentShape(Rectangle())
+    }
   }
 }
 

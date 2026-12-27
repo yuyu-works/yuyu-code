@@ -1,5 +1,6 @@
 import { EditorState } from '@codemirror/state'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AccountStatus } from '@shared/account'
 import type {
   AgentStatus,
   ArchivedSessionItem,
@@ -17231,6 +17232,66 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const listOf = (bot: BotView): BotList => ({ bots: [bot], requests: [], channels: [] })
       type BotsState = ReturnType<(typeof import('./bots'))['useBotsStore']['getState']>
 
+      it.each(['archive detail', 'later batch item'])(
+        'keeps the second account stash in place after a switch during restore (%s)',
+        async (source) => {
+          const { unarchiveSession } = await import('../app/actions')
+          const { useAccountStore } = await import('./account')
+          const { useSessionsStore } = await import('./sessions')
+          const { useBotsStore } = await import('./bots')
+          const stash = await import('./prompt-stash')
+          const switchTo = (id: string) =>
+            useAccountStore.setState({
+              status: { state: 'signed-in', account: { id } } as AccountStatus,
+            })
+          const summary = {
+            id: SIDE.sessionId!,
+            origin: 'bot_main',
+            bot: { botId: BOT_ID, role: 'main' },
+            archivedAt: 2_000,
+          } as SessionSummary
+          const bots = useBotsStore.getState()
+          const before = makeBot({ id: BOT_ID, chats: [{ ...SIDE, archived: true }] })
+          bots.receiveBotList(listOf(before))
+          const scopeKey = stash.botEmptyPromptStashScopeKey(BOT_ID)
+          switchTo('second')
+          stash.stashPrompt({
+            scopeKey,
+            text: 'Keep here',
+            attachments: [],
+            mentions: [],
+            quotes: [],
+            artifacts: [],
+            browserAnnotations: [],
+          })
+          switchTo('first')
+          const owner = stash.botStashAccountId()
+          const pending = deferred<void>()
+          hostMock.mockReturnValueOnce(pending.promise)
+          const detail = source === 'archive detail'
+          if (detail) useSessionsStore.setState({ byId: { [summary.id]: summary } })
+          const restoring = unarchiveSession(detail ? summary.id : 'other')
+          switchTo('second')
+          pending.resolve()
+          await restoring
+          if (detail) {
+            const after = botAt(3_000, [SIDE], {
+              mainSessionId: summary.id,
+              defaultChatId: SIDE.id,
+            })
+            bots.receiveBot(after, null, { pushed: true })
+          } else {
+            await expect(unarchiveSession(summary, owner)).rejects.toThrow()
+          }
+          expect(hostMock).toHaveBeenCalledTimes(1)
+          stash.reloadStashedPrompts()
+          const [entry] = stash.stashedPromptsForScope(scopeKey)
+          expect(entry).toMatchObject({ botAccountId: 'second', scopeKey, text: 'Keep here' })
+          expect(entry?.botRestore).toBeUndefined()
+          expect(stash.stashedPromptsForScope(summary.id)).toEqual([])
+        },
+      )
+
       const openBotPage = async (chats: BotChat[] = [MAIN, SIDE]) => {
         const { followBotHosts, useBotsStore } = await import('./bots')
         const drafts = await import('@renderer/features/session/composer/drafts')
@@ -17704,6 +17765,257 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       type: 'ref',
       ref: { kind: 'attachment', attachment },
     })
+
+    it.each([null, 'a'.repeat(32)])(
+      'applies a late attachments.held reply from %s only to its own draft',
+      async (hostId) => {
+        const { restoreDraftAttachments } =
+          await import('@renderer/features/session/composer/attachments')
+        const { readDraftAttachments, writeDraftAttachments } =
+          await import('@renderer/features/session/composer/drafts')
+        const { draftAttachments } = await import('./attachments')
+        const id = 'shared-id'
+        const missing = {
+          attachment: makeAttachment(id, 'missing.png'),
+          pixels: null,
+          scaled: null,
+          ...(hostId === null ? {} : { hostId }),
+        }
+        const kept = { ...missing, attachment: makeAttachment(id, 'kept.png'), hostId: REMOTE_HOST }
+        writeDraftAttachments('draft-a', [missing])
+        writeDraftAttachments('draft-b', [kept])
+        const late = deferred<string[]>()
+        hostMock.mockReturnValue(late.promise)
+        hostAtMock.mockImplementation((host: string) =>
+          host === REMOTE_HOST ? Promise.resolve([id]) : late.promise,
+        )
+
+        const restoring = restoreDraftAttachments()
+        const params = { ids: [id] }
+        if (hostId === null) expect(hostMock).toHaveBeenCalledWith('attachments.held', params)
+        else expect(hostAtMock).toHaveBeenCalledWith(hostId, 'attachments.held', params)
+        expect(hostAtMock).toHaveBeenCalledWith(REMOTE_HOST, 'attachments.held', params)
+        await flushMicrotasks()
+        late.resolve([])
+        await restoring
+
+        expect(draftAttachments('draft-a')[0]).toMatchObject({
+          status: 'failed',
+          attachment: null,
+          gone: true,
+          error: { code: 'unavailableLong' },
+        })
+        expect(readDraftAttachments('draft-a')).toEqual([])
+        expect(draftAttachments('draft-b')[0]).toMatchObject({
+          status: 'ready',
+          attachment: kept.attachment,
+        })
+        expect(readDraftAttachments('draft-b')).toEqual([kept])
+      },
+    )
+
+    async function reloadAttachments() {
+      vi.resetModules()
+      attachmentHosts.clear()
+      hostMock.mockClear()
+      hostAtMock.mockClear()
+      const { restoreDraftAttachments } =
+        await import('@renderer/features/session/composer/attachments')
+      await restoreDraftAttachments()
+      return import('./attachments')
+    }
+
+    it.each([
+      { first: 'a', move: false, local: false },
+      { first: 'b', move: false, local: false },
+      { first: 'a', move: true, local: false },
+      { first: 'b', move: true, local: false },
+      { first: 'a', move: true, local: true },
+    ])(
+      'keeps the surviving attachment on its host ($first first, move $move, local $local)',
+      async ({ first, move, local }) => {
+        const { restoreDraftAttachments } =
+          await import('@renderer/features/session/composer/attachments')
+        const drafts = await import('@renderer/features/session/composer/drafts')
+        const { draftAttachments } = await import('./attachments')
+        const { transferNewSessionDraft } =
+          await import('@renderer/features/session/new-session/draft-transfer')
+        const hostA = local ? null : 'a'.repeat(32)
+        const kept = {
+          attachment: makeAttachment('x', 'kept.png'),
+          pixels: null,
+          scaled: null,
+          ...(hostA === null ? {} : { hostId: hostA }),
+        }
+        const missing = { ...kept, attachment: makeAttachment('y', 'missing.png') }
+        const other = { ...kept, attachment: makeAttachment('x', 'other.png'), hostId: REMOTE_HOST }
+        drafts.writeDraftAttachments('a', [kept, missing])
+        drafts.writeDraftAttachments('b', [other])
+        const a = deferred<string[]>()
+        const b = deferred<string[]>()
+        hostMock.mockReturnValue(a.promise)
+        hostAtMock.mockImplementation((id: string) => (id === REMOTE_HOST ? b.promise : a.promise))
+        const restoring = restoreDraftAttachments()
+        const target = move ? 'moved' : 'a'
+        if (move) {
+          const result = transferNewSessionDraft({
+            fromDraftKey: 'a',
+            fromHostId: hostA,
+            toDraftKey: target,
+            toHostId: hostA,
+          })
+          expect(result.transferred).toBe(true)
+          expect(drafts.readDraftAttachments('a')).toEqual([])
+        }
+        if (first === 'a') {
+          a.resolve(['x'])
+          await flushMicrotasks()
+          expect.soft(drafts.readDraftAttachments(target)).toEqual([kept])
+          b.resolve([])
+        } else {
+          b.resolve([])
+          await flushMicrotasks()
+          expect.soft(drafts.readDraftAttachments(target)).toEqual([kept, missing])
+          a.resolve(['x'])
+        }
+        await restoring
+        expect.soft(draftAttachments(target)).toMatchObject([
+          { status: 'ready', attachment: kept.attachment },
+          { status: 'failed', attachment: null, gone: true },
+        ])
+        expect(draftAttachments('b')[0]).toMatchObject({ status: 'failed', gone: true })
+        expect(drafts.readDraftAttachments('b')).toEqual([])
+        drafts.flushDraft(target)
+        drafts.flushDraft('b')
+
+        const restarted = await reloadAttachments()
+        expect(restarted.draftAttachments(target)).toMatchObject([
+          { status: 'ready', attachment: kept.attachment },
+        ])
+        expect(restarted.draftAttachments('b')).toEqual([])
+        if (move) expect(restarted.draftAttachments('a')).toEqual([])
+        const params = { ids: ['x'] }
+        if (local) expect(hostMock).toHaveBeenCalledWith('attachments.held', params)
+        else expect(hostAtMock).toHaveBeenCalledWith(hostA, 'attachments.held', params)
+        expect(hostAtMock).not.toHaveBeenCalledWith(REMOTE_HOST, 'attachments.held', params)
+      },
+    )
+
+    it('keeps a local attachment when switching to a host with the same id', async () => {
+      const { restoreAttachments } = await import('@renderer/features/session/composer/attachments')
+      const { transferNewSessionDraft } =
+        await import('@renderer/features/session/new-session/draft-transfer')
+      const { draftAttachments } = await import('./attachments')
+      const local = makeAttachment('x', 'local.png')
+      restoreAttachments('local', [attachmentRef(local)], null)
+      restoreAttachments('other', [attachmentRef(makeAttachment('x', 'remote.png'))], REMOTE_HOST)
+      const result = transferNewSessionDraft({
+        fromDraftKey: 'local',
+        fromHostId: null,
+        toDraftKey: 'target',
+        toHostId: REMOTE_HOST,
+      })
+      expect(result).toMatchObject({ transferred: false, keptInOriginForOtherHost: true })
+      expect(draftAttachments('local')[0]?.attachment).toEqual(local)
+      expect(draftAttachments('target')).toEqual([])
+    })
+
+    it('checks duplicate ids in one draft on their respective hosts', async () => {
+      const { restoreDraftAttachments, restoreSavedAttachments } =
+        await import('@renderer/features/session/composer/attachments')
+      const { readDraftAttachments } = await import('@renderer/features/session/composer/drafts')
+      const { draftAttachments } = await import('./attachments')
+      const local = { attachment: makeAttachment('x', 'local.png'), pixels: null, scaled: null }
+      const remote = {
+        ...local,
+        attachment: makeAttachment('x', 'remote.png'),
+        hostId: REMOTE_HOST,
+      }
+      await restoreDraftAttachments()
+      hostMock.mockResolvedValue(['x'])
+      hostAtMock.mockResolvedValue([])
+      restoreSavedAttachments('mixed', [local, remote], REMOTE_HOST)
+      await flushMicrotasks()
+      expect(hostMock).toHaveBeenCalledWith('attachments.held', { ids: ['x'] })
+      expect(hostAtMock).toHaveBeenCalledWith(REMOTE_HOST, 'attachments.held', { ids: ['x'] })
+      expect(draftAttachments('mixed')).toMatchObject([
+        { status: 'ready', attachment: local.attachment },
+        { status: 'failed', attachment: null, gone: true },
+      ])
+      expect(readDraftAttachments('mixed')).toEqual([local])
+    })
+
+    it('keeps an attachment until its disconnected host confirms it is missing', async () => {
+      const { restoreDraftAttachments } =
+        await import('@renderer/features/session/composer/attachments')
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const { draftAttachments } = await import('./attachments')
+      const saved = {
+        attachment: makeAttachment('x', 'offline.png'),
+        pixels: null,
+        scaled: null,
+        hostId: REMOTE_HOST,
+      }
+      drafts.writeDraftAttachments('offline', [saved])
+      drafts.flushDraft('offline')
+      hostAtMock.mockRejectedValueOnce(new Error('Disconnected')).mockResolvedValueOnce([])
+      await restoreDraftAttachments()
+      expect(draftAttachments('offline')[0]?.status).toBe('ready')
+      expect(drafts.readDraftAttachments('offline')).toEqual([saved])
+
+      const restarted = await reloadAttachments()
+      expect(restarted.draftAttachments('offline')[0]).toMatchObject({
+        status: 'failed',
+        attachment: null,
+        gone: true,
+      })
+      const reloadedDrafts = await import('@renderer/features/session/composer/drafts')
+      expect(reloadedDrafts.readDraftAttachments('offline')).toEqual([])
+    })
+
+    it.each([REMOTE_HOST, 'b'.repeat(32)])(
+      'ignores a late attachments.held reply after replacement on %s with the same id',
+      async (hostId) => {
+        const { restoreDraftAttachments, restoreSavedAttachments } =
+          await import('@renderer/features/session/composer/attachments')
+        const drafts = await import('@renderer/features/session/composer/drafts')
+        const { draftAttachments } = await import('./attachments')
+        const id = 'reused-id'
+        const old = {
+          attachment: makeAttachment(id, 'old.png'),
+          pixels: null,
+          scaled: null,
+          hostId: REMOTE_HOST,
+        }
+        const replacement = { ...old, attachment: makeAttachment(id, 'new.png'), hostId }
+        const late = deferred<string[]>()
+        await restoreDraftAttachments()
+        hostAtMock.mockReturnValueOnce(late.promise).mockResolvedValue([id])
+        restoreSavedAttachments('draft', [old], REMOTE_HOST)
+        drafts.flushDraft('draft')
+        expect(drafts.readDraftAttachments('draft')).toEqual([old])
+        restoreSavedAttachments('draft', [replacement], hostId)
+        const params = { ids: [id] }
+        expect(hostAtMock).toHaveBeenNthCalledWith(1, REMOTE_HOST, 'attachments.held', params)
+        expect(hostAtMock).toHaveBeenNthCalledWith(2, hostId, 'attachments.held', params)
+        await flushMicrotasks()
+        late.resolve([])
+        await flushMicrotasks()
+
+        expect(draftAttachments('draft')[0]).toMatchObject({
+          status: 'ready',
+          attachment: replacement.attachment,
+        })
+        drafts.flushDraft('draft')
+        const restarted = await reloadAttachments()
+        expect(restarted.draftAttachments('draft')[0]).toMatchObject({
+          status: 'ready',
+          name: 'new.png',
+          attachment: replacement.attachment,
+        })
+        expect(hostAtMock).toHaveBeenCalledWith(hostId, 'attachments.held', params)
+      },
+    )
 
     it('learns remote hostId in restoreAttachments, keeps what is over the limit, routes remove to remote host, and survives restart', async () => {
       const attachmentsMod = await import('@renderer/features/session/composer/attachments')

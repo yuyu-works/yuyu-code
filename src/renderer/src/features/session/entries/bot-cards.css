@@ -396,7 +396,7 @@ button.ks-botrow:focus-visible {
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.ks-botdl__step svg {
+.ks-botdl__step > svg {
   flex: none;
   color: var(--success);
 }
@@ -408,7 +408,7 @@ button.ks-botrow:focus-visible {
   color: var(--text-tertiary);
 }
 .ks-botdl__step[data-s='failed'],
-.ks-botdl__step[data-s='failed'] svg {
+.ks-botdl__step[data-s='failed'] > svg {
   color: var(--danger);
 }
 .ks-botdl__line {

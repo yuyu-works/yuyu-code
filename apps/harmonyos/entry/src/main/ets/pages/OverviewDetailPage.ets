@@ -311,6 +311,8 @@ export struct OverviewDetailPage {
     this.submitting = true;
     try {
       await send(this.checkFor(item));
+      // A new form can occupy the same row before the previous receipt arrives.
+      if (item.needItem?.request?.kind === 'mcp_ask' && this.queueItems().some(row => row.key === item.key)) return;
       this.advanceAfterResolve(item.key);
     } catch (err) {
       if (!(err instanceof AnswerNotShown)) throw err as Error;
@@ -1591,13 +1593,15 @@ export struct OverviewDetailPage {
         isDark: this.isDark,
         onSubmitForm: (requestId: string, values: Record<string, ElicitationFormValue>): Promise<void> =>
           this.answerOnCard(item, async (check: AnswerCheck): Promise<void> => {
+            const original = this.store.pendingAsksBySession[need.sessionId!];
             await this.store.submitElicitationForm(need.sessionId!, requestId, values, check);
-            this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id);
+            this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id, requestId, original);
           }),
         onRespondOption: (requestId: string, optionId: string): Promise<void> =>
           this.answerOnCard(item, async (check: AnswerCheck): Promise<void> => {
+            const original = this.store.pendingAsksBySession[need.sessionId!];
             await this.store.resolvePermission(need.sessionId!, requestId, optionId, undefined, check);
-            this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id);
+            this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id, requestId, original);
           }),
       });
     } else if (req !== undefined && req.kind === 'bot_channel_reply' && req.entry?.botChannelReply !== undefined) {

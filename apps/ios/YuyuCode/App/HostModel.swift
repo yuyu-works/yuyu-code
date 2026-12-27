@@ -65,6 +65,8 @@ final class HostModel: Identifiable {
   private(set) var tasks: [String: TaskSummary] = [:]
   /// The host's Bots, dispatch requests, and installed plugin Bot channels; empty on older hosts.
   private(set) var bots: [BotView] = []
+  /// A real empty "main" can disappear from the cache before its archive or delete is confirmed.
+  var removingEmptyMainChats = Set<String>()
   /// Each Bot observed on its own so views reading `bot(_:)` redraw only when that Bot changes.
   @ObservationIgnored private let botById = ObservedByKey<String, BotView>()
   /// Last published Bot snapshot by id, used to diff changed Bots into `botById`.
@@ -705,6 +707,10 @@ final class HostModel: Identifiable {
   /// The session's draft as this device kept it.
   func savedDraft(_ sessionId: String) -> SessionDraft? {
     drafts?.draft(sessionId, on: id)
+  }
+
+  func isolateHeldShares(for accountId: String?) {
+    for model in sessionModels.values { model.isolateHeldShares(for: accountId) }
   }
 
   func keepDraft(_ draft: SessionDraft, for sessionId: String, immediate: Bool = false) {
@@ -1647,9 +1653,19 @@ final class HostModel: Identifiable {
   ) async throws -> BotSendMainResult {
     let result = try await client.sendBotChat(
       botId: botId, chatId: chatId, text: text, content: content, start: start, requestId: requestId)
+    applyBotSend(result)
+    return result
+  }
+
+  func ownsBotSend(_ gate: ShareRequestGate?) -> Bool {
+    guard let gate else { return true }
+    return !wasRemoved && app?.ownsShareRequest(gate) == true
+  }
+
+  private func applyBotSend(_ result: BotSendMainResult) {
+    guard ownsBotSend(ShareRequestGate.current) else { return }
     cache.applyBotAnswer(result.bot)
     saveLists()
-    return result
   }
 
   /// Archives a Bot chat, shown so before the host answers; a refusal brings that chat back.
@@ -1986,8 +2002,7 @@ final class HostModel: Identifiable {
     let result = try await client.sendBotMain(
       botId: botId, text: text, content: content,
       sourceSessionId: sourceSessionId, sourceHostId: sourceHostId, start: start)
-    cache.applyBotAnswer(result.bot)
-    saveLists()
+    applyBotSend(result)
     return result
   }
 
