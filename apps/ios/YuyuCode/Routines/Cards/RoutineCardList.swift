@@ -346,7 +346,7 @@ private struct RoutineListBar: ViewModifier {
 
 // MARK: - Snapshot
 
-private struct RoutineSnapshot {
+struct RoutineSnapshot {
   typealias Plan = RoutineListPlan
 
   struct Entry {
@@ -395,6 +395,23 @@ private struct RoutineSnapshot {
       } else {
         quick = nil
       }
+    }
+
+    /// Both cards keep their buttons stable during a refresh. Join that read and
+    /// authorize only the exact request, run and project that were on this card.
+    func answer(
+      _ action: RequestAnswer, host: HostModel, routine: Routine, store: RoutinesStore, asks: PendingAsks
+    ) async {
+      guard let request, quick != nil,
+        let source = RoutineNeeds.sources(RoutineNeeds.waiting([(host, routine)])).first,
+        await asks.waitUntilCurrent(source), let current = store.routine(host.id, routine.id),
+        current.activeRun?.id == routine.activeRun?.id, current.activeRun?.sessionId == source.sessionId,
+        current.projectPath == routine.projectPath,
+        let latest = RoutineNeeds.sources(RoutineNeeds.waiting([(host, current)])).first,
+        asks.isCurrent(latest), let wait = Wait(host: host, routine: current, asks: asks),
+        wait.quick != nil, wait.request == request
+      else { return }
+      action.action()
     }
   }
 
@@ -837,20 +854,11 @@ private struct RoutineAttention: View {
   }
 
   private func answer(_ action: RequestAnswer) {
-    guard !checking, let source = RoutineNeeds.sources(RoutineNeeds.waiting([(host, routine)])).first
-    else { return }
+    guard !checking, let wait = entry.wait else { return }
     checking = true
     Task {
       defer { checking = false }
-      let asks = app.requests.asks
-      guard await asks.waitUntilCurrent(source), let current = store.routine(host.id, routine.id),
-        current.activeRun?.id == routine.activeRun?.id, current.activeRun?.sessionId == source.sessionId,
-        current.projectPath == routine.projectPath,
-        let latest = RoutineNeeds.sources(RoutineNeeds.waiting([(host, current)])).first,
-        asks.isCurrent(latest), let wait = RoutineSnapshot.Wait(host: host, routine: current, asks: asks),
-        wait.quick != nil, wait.request == entry.wait?.request
-      else { return }
-      action.action()
+      await wait.answer(action, host: host, routine: routine, store: store, asks: app.requests.asks)
     }
   }
 

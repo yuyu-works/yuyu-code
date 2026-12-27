@@ -425,7 +425,7 @@ private struct RoutineWaitingResult<Header: View>: View {
   let header: Header
   let open: () -> Void
   @Environment(AppModel.self) private var app
-  @State private var loadedKey: String?
+  @State private var checking = false
 
   private var asks: PendingAsks { app.requests.asks }
 
@@ -437,7 +437,7 @@ private struct RoutineWaitingResult<Header: View>: View {
     let key = asks.key(sources)
     VStack(alignment: .leading, spacing: 4) {
       if let item = waiting.first {
-        request(item.sessionId, loaded: key == loadedKey)
+        request(item.sessionId)
       } else {
         details { Text("Waiting for you", tableName: "Yuyu") }
         review
@@ -446,7 +446,6 @@ private struct RoutineWaitingResult<Header: View>: View {
     .task(id: key) {
       guard !sources.isEmpty else { return }
       await asks.refresh(sources)
-      if !Task.isCancelled { loadedKey = key }
     }
   }
 
@@ -464,7 +463,7 @@ private struct RoutineWaitingResult<Header: View>: View {
     .disabled(run.sessionId == nil)
   }
 
-  @ViewBuilder private func request(_ session: String, loaded: Bool) -> some View {
+  @ViewBuilder private func request(_ session: String) -> some View {
     let requests = asks.asks(for: host, session)
     let suggestions = asks.suggestions(for: host, session)
     let count = max(requests.count + suggestions.count, host.summary(session)?.permissionCount ?? 0)
@@ -480,14 +479,15 @@ private struct RoutineWaitingResult<Header: View>: View {
       details { Text("\(count) requests need your OK", tableName: "Yuyu") }
       review
     } else if let ask = requests.first {
-      let quick = loaded ? quickAnswer(ask, session: session) : nil
+      let wait = RoutineSnapshot.Wait(host: host, routine: routine, asks: asks)
       VStack(alignment: .leading, spacing: 4) {
-        if let quick, let target = quick.subject.text {
+        if let wait, wait.request == ask, let quick = wait.quick, let target = quick.subject.text {
           details { subjectLine(quick.subject, target: target) }
           RoutineCardButtons(
-            first: .init(title: quick.deny.title) { quickAnswer(ask, session: session)?.deny.action() },
-            second: .init(title: quick.allow.title) { quickAnswer(ask, session: session)?.allow.action() }, height: 44
+            first: .init(title: quick.deny.title) { answer(quick.deny, wait: wait) },
+            second: .init(title: quick.allow.title) { answer(quick.allow, wait: wait) }, height: 44
           )
+          .disabled(checking)
           .padding(.top, 8)
         } else {
           details { summary(ask) }
@@ -512,19 +512,13 @@ private struct RoutineWaitingResult<Header: View>: View {
     }
   }
 
-  /// Check the same session and request again at the tap, before the answerer's own checks.
-  private func quickAnswer(_ ask: OpenRequest, session: String) -> RoutineQuickAnswer? {
-    guard host.state.isConnected, let current = app.requests.routines.routine(host.id, routine.id),
-      current.activeRun?.status == .waiting, current.activeRun?.id == run.id, current.activeRun?.sessionId == session,
-      current.projectPath == routine.projectPath, (host.summary(session)?.permissionCount ?? 0) <= 1,
-      !asks.answeredHere(host, session), asks.askerName(host, session, entryId: ask.id) == nil,
-      loadedKey == asks.key(RoutineNeeds.sources(RoutineNeeds.waiting([(host, current)])))
-    else { return nil }
-    let requests = asks.asks(for: host, session)
-    guard requests.first == ask else { return nil }
-    return RoutineQuickAnswer(
-      requests, suggestions: asks.suggestions(for: host, session).count, folder: current.projectPath,
-      answerer: asks.answerer(host, session, entryId: ask.id))
+  private func answer(_ action: RequestAnswer, wait: RoutineSnapshot.Wait) {
+    guard !checking, run.id == routine.activeRun?.id, run.sessionId == routine.activeRun?.sessionId else { return }
+    checking = true
+    Task {
+      defer { checking = false }
+      await wait.answer(action, host: host, routine: routine, store: app.requests.routines, asks: asks)
+    }
   }
 
   @ViewBuilder private func summary(_ ask: OpenRequest) -> some View {
