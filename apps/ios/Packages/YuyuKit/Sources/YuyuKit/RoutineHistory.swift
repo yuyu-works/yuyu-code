@@ -106,11 +106,21 @@ public struct RoutineHistory: Sendable {
     /// A page requested from All Runs may arrive after returning to the detail.
     /// Extend each matching snapshot independently of the currently visible page.
     public mutating func appendEarlier(_ page: RunPage, before cursor: Double, to current: RunPage?) -> RunPage? {
+      var earlierIDs = Set<String>()
+      let earlier = page.runs.filter { earlierIDs.insert($0.id).inserted }
+
       func extended(_ base: RunPage?) -> RunPage? {
         guard let base, base.older == cursor else { return nil }
-        var seen = Set(base.runs.map(\.id))
-        let more = page.runs.filter { seen.insert($0.id).inserted }
-        return RunPage(runs: base.runs + more, older: page.older)
+        // An event may have prepended a run from this page. Keep its newer
+        // contents at the position supplied by the host's paging order.
+        var updates: [String: RoutineRun] = [:]
+        var runs = base.runs.filter { run in
+          guard earlierIDs.contains(run.id) else { return true }
+          updates[run.id] = run
+          return false
+        }
+        runs.append(contentsOf: earlier.map { updates[$0.id] ?? $0 })
+        return RunPage(runs: runs, older: page.older)
       }
 
       for (id, read) in active {

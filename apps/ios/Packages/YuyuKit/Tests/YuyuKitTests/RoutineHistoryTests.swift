@@ -275,6 +275,32 @@ import YuyuKit
     #expect(shown == RunPage(runs: [waiting] + fresh.runs + earlier.runs, older: earlier.older))
   }
 
+  @Test func earlierPageRestoresAnUpdatedRunToItsPagedPosition() {
+    var reads = RoutineHistory.Reads()
+    let first = page(51...100, older: 51)
+    let initial = reads.begin(keeping: nil)
+    var shown = reads.publish(first, for: initial)
+    reads.end(initial)
+
+    // The host cleared the session after preparing the older page.
+    var earlier = page(1...50, older: nil)
+    earlier.runs[0].sessionId = "removed"
+    let cleared = run("50", .succeeded, 50)
+    shown?.runs.insert(cleared, at: 0)
+    let returning = reads.begin(keeping: shown)
+    shown = reads.appendEarlier(earlier, before: 51, to: shown)
+    let expected = page(1...100, older: nil)
+    #expect(shown == expected)
+    #expect(shown?.runs.filter { $0.id == "50" } == [cleared])
+
+    shown = reads.publish(first, for: returning)
+    reads.end(returning)
+    #expect(shown == expected)
+    let refresh = reads.begin(keeping: shown)
+    let refreshed = reads.publish(first, for: refresh)
+    #expect(refreshed == expected)
+  }
+
   @Test func secondPageCanStillJoinASnapshotWithTheOriginalCursor() {
     var reads = RoutineHistory.Reads()
     let initial = reads.begin(keeping: nil)
