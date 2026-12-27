@@ -5,16 +5,18 @@
 // - Navigates into HostAgentDetailPage & HostHarnessesPage
 
 import type { RichAgentStatus } from '@yuyu/kit';
+import type { FileCommand } from '../state/ComposerInput';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
-import { scaledFont } from '../theme/Typography';
+import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { AddAgentSheet, AgentSwitch } from '../components/AgentSettingsControls';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuAgentText } from '../yuyu/YuyuAgentText';
 
 @Component
@@ -29,6 +31,7 @@ export struct HostAgentsPage {
   onOpenAgent: (agentId: string) => void = () => {};
   onOpenHarnesses: () => void = () => {};
 
+  @State private commandsOpen: boolean = false;
   @State checking: boolean = false;
   @State showAddSheet: boolean = false;
 
@@ -62,6 +65,93 @@ export struct HostAgentsPage {
     } finally {
       this.checking = false;
     }
+  }
+
+  private readCommands(): void {
+    if (this.store.isHostConnected(this.hostId)) void this.store.refreshCommands(this.hostId);
+  }
+
+  private commandFailure(): string {
+    const language = this.strings.language;
+    const failure = this.store.commandLoadsByHost[this.hostId]?.error;
+    const fallback = yuyuAgentText(language).commandsUnread;
+    return failure ? rpcFailureWords(failure, language, fallback) : fallback;
+  }
+
+  private commands(fromPlugin: boolean): FileCommand[] {
+    const files = this.store.commandsByHost[this.hostId] ?? [];
+    return files.filter((file: FileCommand): boolean => (file.pluginId !== undefined) === fromPlugin);
+  }
+
+  @Builder
+  private CommandGroup(fromPlugin: boolean) {
+    if (this.commands(fromPlugin).length > 0) {
+      Text((fromPlugin ? yuyuAgentText(this.strings.language).pluginCommands :
+        yuyuAgentText(this.strings.language).yourCommands) + ' · ' + this.commands(fromPlugin).length)
+        .fontSize(scaledFont(13, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.ink3).margin({ top: 6 });
+      ForEach(this.commands(fromPlugin), (file: FileCommand) => {
+        Column({ space: 3 }) {
+          Text('/' + file.name)
+            .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+          if (file.inputHint) {
+            Text(file.inputHint)
+              .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontFamily(MONO_FONT_FAMILY)
+              .fontColor(this.palette.ink3);
+          }
+          if (file.description.length > 0) {
+            Text(file.description)
+              .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+          }
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start);
+      }, (file: FileCommand, index: number): string => JSON.stringify([index, file]));
+    }
+  }
+
+  @Builder
+  private ComputerCommands() {
+    Column({ space: 10 }) {
+      Row({ space: 10 }) {
+        YuyuIcon({ icon: 'terminal', iconSize: 18, tint: this.palette.control });
+        Text(yuyuAgentText(this.strings.language).commands)
+          .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink).layoutWeight(1);
+        YuyuIcon({ icon: this.commandsOpen ? 'chevron-down' : 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
+      }
+      .width('100%')
+      .height(44)
+      .onClick((): void => {
+        this.commandsOpen = !this.commandsOpen;
+        if (this.commandsOpen) this.readCommands();
+      });
+
+      if (this.commandsOpen) {
+        if (!this.store.isHostConnected(this.hostId)) {
+          Text(hostAdminStrings(this.strings.language).offline).fontColor(this.palette.ink2);
+        } else {
+          if (this.store.commandLoadsByHost[this.hostId]?.loading) {
+            TurnDots({ phase: 'read', color: this.palette.fox, dotGridSize: 20 });
+          } else if (this.store.commandLoadsByHost[this.hostId]?.error || this.store.commandsByHost[this.hostId] === undefined) {
+            Text(this.commandFailure()).fontColor(this.palette.ink2);
+            Button(hostAdminStrings(this.strings.language).retry)
+              .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+              .onClick((): void => this.readCommands());
+          } else if (this.store.commandsByHost[this.hostId].length === 0) {
+            Text(yuyuAgentText(this.strings.language).noCommands).fontColor(this.palette.ink2);
+          }
+          this.CommandGroup(false);
+          this.CommandGroup(true);
+        }
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+    .padding({ left: 14, right: 14, bottom: this.commandsOpen ? 14 : 0 })
+    .borderRadius(14)
+    .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.line });
   }
 
   @Builder
@@ -184,6 +274,8 @@ export struct HostAgentsPage {
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
           .width('100%');
+
+          this.ComputerCommands();
         }
         .padding({ left: 16, right: 16, top: 12, bottom: 32 + this.bottomInset })
         .width('100%');

@@ -18,6 +18,7 @@ import type { PluginRecallList } from '@shared/plugin-recalls'
 // and so are its direct connections.
 
 import type { HostEvent } from '@shared/agent-host'
+import { isMappedDriveRoot, type MappedDriveRoot } from '@shared/mapped-drive'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import {
   DEVICE_CALL_TIMEOUT_MS,
@@ -395,6 +396,7 @@ export class Hosts {
   private wantsHostBridgeEvents = false
   private wantsBotRemoteEvents = false
   private projects: string[] = []
+  private mappedRoots: MappedDriveRoot[] = []
   private authCommands: string[] = []
   private agentProcesses: TreeRoot[] = []
   private remoteStatus: RemoteHostStatus | null = null
@@ -591,6 +593,7 @@ export class Hosts {
         settings: terminalSettings(options.settings()),
         proxy: options.settings().proxy,
         projects: this.projects,
+        ...(this.mappedRoots.length > 0 ? { mappedRoots: this.mappedRoots } : {}),
         authCommands: this.authCommands,
         socketPath: socketPath ?? undefined,
       }),
@@ -2726,8 +2729,16 @@ export class Hosts {
         break
       case 'host:projects':
         if (isStringList(message.paths)) {
+          const mappedRoots = Array.isArray(message.mappedRoots)
+            ? message.mappedRoots.filter(isMappedDriveRoot)
+            : []
           this.projects = message.paths
-          this.terminal.post({ type: 'terminal-host:projects', paths: message.paths })
+          this.mappedRoots = mappedRoots
+          this.terminal.post({
+            type: 'terminal-host:projects',
+            paths: message.paths,
+            ...(mappedRoots.length > 0 ? { mappedRoots } : {}),
+          })
         }
         break
       case 'host:market-oauth':

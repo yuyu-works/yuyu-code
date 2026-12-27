@@ -4,6 +4,7 @@
 //   per-host Whole computer toggle + project list, and Extra folder path validator (store.checkBotFolder).
 // - SSH Servers: Managed SSH servers loaded via store.refreshSshServers(hostId) with ssh level picker.
 
+import { showAppAlert } from '../state/AppAlert';
 import {
   BOT_GRANT_LEVELS,
   BOT_SSH_GRANT_LEVELS,
@@ -45,6 +46,7 @@ type ResourcePickerTab = 'local' | 'ssh';
 
 @Component
 export struct BotAddResourceSheet {
+  private closed: boolean = false;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop hostId: string;
@@ -64,6 +66,10 @@ export struct BotAddResourceSheet {
 
   onDismiss: () => void = () => {};
   onAddGrants: (grants: BotGrant[]) => void = () => {};
+
+  aboutToDisappear(): void {
+    this.closed = true;
+  }
 
   aboutToAppear(): void {
     void this.store.refreshBotTargets(this.hostId);
@@ -189,11 +195,16 @@ export struct BotAddResourceSheet {
   }
 
   private commitSelection(): void {
-    if (this.selectedGrants.length === 0) return;
-    const hasFull = this.selectedGrants.some((g: BotGrant): boolean => botGrantIsFullAccess(g));
+    if (this.closed || !this.store.isHostConnected(this.hostId) || this.selectedGrants.length === 0 ||
+      this.selectedGrants.some((grant: BotGrant): boolean => this.isAlreadyGranted(grant))) return;
+    // The parent names the Bot, home computer and exact SSH endpoint before accepting execution.
+    const hasFull = this.selectedGrants.some((g: BotGrant): boolean => g.kind !== 'ssh' && botGrantIsFullAccess(g));
     if (hasFull) {
       const s = botV2Strings(this.lang);
-      this.getUIContext().showAlertDialog({
+      const hostId = this.hostId;
+      const grants = this.selectedGrants.slice();
+      const add = this.onAddGrants;
+      showAppAlert(this.getUIContext(), {
         title: s.fullAccessConfirmTitle,
         message: s.fullAccessConfirmBody,
         primaryButton: { value: s.cancel, action: (): void => {} },
@@ -201,11 +212,14 @@ export struct BotAddResourceSheet {
           value: s.grantFullAccessAction,
           fontColor: this.palette.dangerStrong,
           action: (): void => {
-            this.onAddGrants(this.selectedGrants);
+            add(grants);
             this.onDismiss();
           },
         },
-      });
+      }, (): boolean => !this.closed && this.hostId === hostId && this.store.isHostConnected(hostId) &&
+        this.selectedGrants.length === grants.length &&
+        grants.every((grant: BotGrant, i: number): boolean => grant === this.selectedGrants[i] && !this.isAlreadyGranted(grant)),
+        (): void => this.commitSelection());
       return;
     }
     this.onAddGrants(this.selectedGrants);
@@ -402,6 +416,7 @@ export struct BotAddResourceSheet {
                     text: this.extraFolderPath,
                     placeholder: '/path/to/folder',
                   })
+                    .placeholderColor(this.palette.faint)
                     .layoutWeight(1)
                     .height(40)
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex))

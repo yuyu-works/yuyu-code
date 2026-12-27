@@ -238,6 +238,62 @@ import Testing
     func drained(below limit: Int) async {}
   }
 
+  @Test func aStalledTokenCannotHoldTheWinningSocketOpen() async throws {
+    let own = RelayEndpoint(origin: ownRelay, sendsToken: false, tier: 1)
+    let service = Latch()
+    service.shut()
+    defer { service.open() }
+    let joined = Mutex(false)
+    let dial = Task {
+      let result = try await Relay.dial(
+        relays: [RelayEndpoint(origin: mainRelay, tier: 0), own], id: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        token: {
+          await service.pass()
+          return "token-a"
+        }, timeout: .seconds(5), mode: .priority, tierStagger: .milliseconds(100),
+        open: { _, _ in
+          ScriptedRelaySocket(origin: own.origin, behavior: .join) { text in
+            #expect(text == Relay.connectMessage(token: nil))
+          }
+        })
+      if case .joined(let socket, let winner) = result {
+        joined.withLock { $0 = winner == own.origin }
+        socket.close()
+      }
+    }
+    try await waitFor { joined.withLock { $0 } }
+    #expect(service.held == 1)
+    service.open()
+    try await dial.value
+  }
+
+  @Test func skipsOfficialCredentialsForAnOwnFirstWinAndSharesAMissingAnswer() async throws {
+    let own = RelayEndpoint(origin: "https://own.example.com", sendsToken: false)
+    let official = [RelayEndpoint(origin: mainRelay), RelayEndpoint(origin: regionRelay)]
+    for ownFirst in [true, false] {
+      let calls = Mutex(0)
+      let result = try await Relay.dial(
+        relays: ownFirst ? [own] + official : official + [own], id: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        token: {
+          calls.withLock { $0 += 1 }
+          return nil
+        }, timeout: .seconds(5), stagger: .seconds(30),
+        open: { url, _ in
+          #expect(url.host() == "own.example.com")
+          return ScriptedRelaySocket(origin: own.origin, behavior: .join) { text in
+            #expect(text == Relay.connectMessage(token: nil))
+          }
+        })
+      guard case .joined(let socket, let winner) = result else {
+        Issue.record("Own relay did not join")
+        return
+      }
+      socket.close()
+      #expect(winner == own.origin)
+      #expect(calls.withLock { $0 } == (ownFirst ? 0 : 1))
+    }
+  }
+
   @Test func priorityDialAdvancesAt0msOnTierRefusalAndStaggersOnSilenceWithoutLeakingTokens() async throws {
     let hostId = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
     let sentTokens = Mutex<[String: String?]>([:])
@@ -253,7 +309,7 @@ import Testing
     let result = try await Relay.dial(
       relays: endpoints,
       id: hostId,
-      token: "kr1.secret-account-token.sig",
+      token: { "kr1.secret-account-token.sig" },
       timeout: .seconds(5),
       mode: .priority,
       tierStagger: .seconds(2),
@@ -288,7 +344,7 @@ import Testing
         RelayEndpoint(origin: "https://own-backup.example.com", sendsToken: false, tier: 1),
       ],
       id: hostId,
-      token: "kr1.must-never-leak.sig",
+      token: { "kr1.must-never-leak.sig" },
       timeout: .seconds(3),
       mode: .priority,
       tierStagger: .milliseconds(120),
@@ -317,7 +373,7 @@ import Testing
         RelayEndpoint(origin: "https://own-healthy.example.com", sendsToken: false, tier: 1, coolingDown: false),
       ],
       id: hostId,
-      token: nil,
+      token: { nil },
       timeout: .seconds(2),
       mode: .priority,
       tierStagger: .seconds(2),
@@ -920,6 +976,48 @@ import Testing
     }
     #expect(recorder.reaches.last == HostReach.relay(origin: ownPrimary, region: nil, regionNames: [:], own: true))
 
+    await channel.stop()
+  }
+
+  @Test func dataLaneAdvancesPastAnOfficialTierWaitingForItsToken() async throws {
+    let hostKey = NoiseKeyPair()
+    let device = NoiseKeyPair()
+    let own = RelayEndpoint(origin: "https://own.example.com", sendsToken: false, tier: 1)
+    let pro = RelayEndpoint(origin: "https://pro.relay.kettu.sh", tier: 0, group: .official)
+    let host = KnownHost(
+      name: "Studio", publicKey: hostKey.publicKey, addresses: [],
+      relay: HostRelay(id: Relay.hostId(publicKey: hostKey.publicKey), urls: [pro.origin]))
+    let service = Latch()
+    service.shut()
+    defer { service.open() }
+    let access = RemoteChannel.RelayAccess(
+      token: { _ in
+        await service.pass()
+        return "token-a"
+      },
+      open: { url, _ in
+        #expect(url.host() == "own.example.com")
+        return DataLaneRelaySocket(hostKey: hostKey)
+      })
+    let client = ClientInfo(version: "1.0.0", platform: "ios")
+    let channel = RemoteChannel(host: host, client: client, deviceKey: { device }, relay: access)
+    let context = RemoteChannel.DataLaneContext(
+      host: host, client: client, deviceKey: { device }, addresses: [], connect: { _ in throw TransportError.closed },
+      relay: access, ownRelay: own, ownRelays: [own], allowedRdRelays: [pro, own], rdRelayMode: .priority,
+      currentReach: nil, isOnOfficialRelay: false, isOnBlockedRdRelay: false, controlConnection: 0,
+      hostFeatures: ["data-lane"], hasLocalPeers: false, isConnected: true, clock: .continuous,
+      network: 0, punchFailed: false)
+    let stages = try ClientDataLane.Stages(via: channel, context: context, policy: .noCommunity)
+    let joined = Mutex(false)
+    let dial = Task {
+      let lane = try await stages.open(.dialingRelay)
+      joined.withLock { $0 = lane?.routeKind == .ownRelay }
+      lane?.close()
+    }
+    try await waitFor { joined.withLock { $0 } }
+    #expect(service.held == 1)
+    service.open()
+    try await dial.value
     await channel.stop()
   }
 

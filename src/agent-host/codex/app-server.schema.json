@@ -37,6 +37,7 @@
         "type": "string",
         "enum": ["read-only", "workspace-write", "danger-full-access"]
       },
+      "ThreadSource": { "type": "string" },
       "ThreadStartParams": {
         "type": "object",
         "properties": {
@@ -58,11 +59,14 @@
           "modelProvider": { "type": ["string", "null"] },
           "permissions": { "type": ["string", "null"] },
           "sandbox": { "anyOf": [{ "$ref": "#/definitions/v2/SandboxMode" }, { "type": "null" }] },
-          "serviceTier": { "type": ["string", "null"] }
+          "serviceTier": { "type": ["string", "null"] },
+          "threadSource": {
+            "anyOf": [{ "$ref": "#/definitions/v2/ThreadSource" }, { "type": "null" }]
+          }
         }
       },
       "ReasoningEffort": { "type": "string" },
-      "NetworkAccess": { "type": "string" },
+      "NetworkAccess": { "type": "string", "enum": ["enabled"] },
       "SandboxPolicy": {
         "oneOf": [
           {
@@ -102,6 +106,38 @@
           }
         ]
       },
+      "ThreadExtra": { "type": "object" },
+      "AgentPath": { "type": "string" },
+      "ThreadId": { "type": "string" },
+      "SubAgentSource": {
+        "oneOf": [
+          { "type": "string", "enum": ["review", "compact"] },
+          {
+            "type": "object",
+            "properties": {
+              "thread_spawn": {
+                "type": "object",
+                "properties": {
+                  "agent_nickname": { "type": ["string", "null"] },
+                  "agent_path": {
+                    "anyOf": [{ "$ref": "#/definitions/v2/AgentPath" }, { "type": "null" }]
+                  },
+                  "agent_role": { "type": ["string", "null"] },
+                  "depth": { "type": "integer" },
+                  "parent_thread_id": { "$ref": "#/definitions/v2/ThreadId" }
+                },
+                "required": ["depth", "parent_thread_id"]
+              }
+            },
+            "required": ["thread_spawn"]
+          },
+          {
+            "type": "object",
+            "properties": { "other": { "type": "string" } },
+            "required": ["other"]
+          }
+        ]
+      },
       "SessionSource": {
         "oneOf": [
           { "type": "string", "enum": ["cli", "vscode", "exec", "appServer", "unknown"] },
@@ -110,7 +146,11 @@
             "properties": { "custom": { "type": "string" } },
             "required": ["custom"]
           },
-          { "type": "object", "properties": {} }
+          {
+            "type": "object",
+            "properties": { "subAgent": { "$ref": "#/definitions/v2/SubAgentSource" } },
+            "required": ["subAgent"]
+          }
         ]
       },
       "ThreadActiveFlag": { "type": "string" },
@@ -146,7 +186,10 @@
       },
       "CodexErrorInfo": {
         "anyOf": [
-          { "type": "string", "enum": ["unauthorized", "other"] },
+          {
+            "type": "string",
+            "enum": ["sessionBudgetExceeded", "usageLimitExceeded", "unauthorized", "other"]
+          },
           { "type": "object", "properties": {} },
           { "type": "object", "properties": {} },
           { "type": "object", "properties": {} },
@@ -167,7 +210,7 @@
         "required": ["message"]
       },
       "TextElement": { "type": "object", "properties": {} },
-      "ImageDetail": { "type": "string", "enum": ["auto"] },
+      "ImageDetail": { "type": "string", "enum": ["auto", "low"] },
       "UserInput": {
         "oneOf": [
           {
@@ -276,6 +319,28 @@
               "type": { "type": "string", "enum": ["input_text"] }
             },
             "required": ["text", "type"]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "detail": {
+                "anyOf": [{ "$ref": "#/definitions/v2/ImageDetail" }, { "type": "null" }]
+              },
+              "type": { "type": "string", "enum": ["input_image"] }
+            },
+            "required": ["type"],
+            "anyOf": [
+              { "type": "object", "properties": {} },
+              { "type": "object", "properties": {} }
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "encrypted_content": { "type": "string" },
+              "type": { "type": "string", "enum": ["encrypted_content"] }
+            },
+            "required": ["encrypted_content", "type"]
           }
         ]
       },
@@ -475,7 +540,19 @@
           }
         ]
       },
-      "ImageGenerationFailure": { "oneOf": [] },
+      "ImageGenerationFailure": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "limitId": { "type": "string" },
+              "resetsAt": { "type": ["integer", "null"] },
+              "type": { "type": "string", "enum": ["usageLimitExceeded"] }
+            },
+            "required": ["limitId", "type"]
+          }
+        ]
+      },
       "ThreadItem": {
         "type": "object",
         "properties": {
@@ -524,6 +601,7 @@
             "properties": {
               "id": { "type": "string" },
               "name": { "type": "string" },
+              "namespace": { "type": ["string", "null"] },
               "output": { "$ref": "#/definitions/v2/FunctionCallOutputBody" },
               "type": { "type": "string", "enum": ["functionCallOutput"] }
             },
@@ -611,6 +689,7 @@
               },
               "durationMs": { "type": ["integer", "null"] },
               "id": { "type": "string" },
+              "namespace": { "type": ["string", "null"] },
               "status": { "$ref": "#/definitions/v2/DynamicToolCallStatus" },
               "tool": { "type": "string" },
               "type": { "type": "string", "enum": ["dynamicToolCall"] }
@@ -669,6 +748,7 @@
               },
               "id": { "type": "string" },
               "query": { "type": "string" },
+              "results": { "type": ["array", "null"], "items": true },
               "type": { "type": "string", "enum": ["webSearch"] }
             },
             "required": ["id", "query", "type"]
@@ -780,6 +860,7 @@
           "createdAt": { "type": "integer" },
           "cwd": { "allOf": [{ "$ref": "#/definitions/v2/AbsolutePathBuf" }] },
           "ephemeral": { "type": "boolean" },
+          "extra": { "anyOf": [{ "$ref": "#/definitions/v2/ThreadExtra" }, { "type": "null" }] },
           "historyMode": { "allOf": [{ "$ref": "#/definitions/v2/ThreadHistoryMode" }] },
           "id": { "type": "string" },
           "model": { "type": ["string", "null"] },
@@ -794,6 +875,9 @@
           "sessionId": { "type": "string" },
           "source": { "allOf": [{ "$ref": "#/definitions/v2/SessionSource" }] },
           "status": { "allOf": [{ "$ref": "#/definitions/v2/ThreadStatus" }] },
+          "threadSource": {
+            "anyOf": [{ "$ref": "#/definitions/v2/ThreadSource" }, { "type": "null" }]
+          },
           "turns": { "type": "array", "items": { "$ref": "#/definitions/v2/Turn" } },
           "updatedAt": { "type": "integer" }
         },
@@ -929,7 +1013,10 @@
           "permissions": { "type": ["string", "null"] },
           "sandbox": { "anyOf": [{ "$ref": "#/definitions/v2/SandboxMode" }, { "type": "null" }] },
           "serviceTier": { "type": ["string", "null"] },
-          "threadId": { "type": "string" }
+          "threadId": { "type": "string" },
+          "threadSource": {
+            "anyOf": [{ "$ref": "#/definitions/v2/ThreadSource" }, { "type": "null" }]
+          }
         },
         "required": ["threadId"]
       },
@@ -958,22 +1045,50 @@
           "thread"
         ]
       },
+      "ThreadSampleParams": {
+        "type": "object",
+        "properties": {
+          "effort": {
+            "anyOf": [{ "$ref": "#/definitions/v2/ReasoningEffort" }, { "type": "null" }]
+          },
+          "expectedTurnId": { "type": "string" },
+          "prompt": { "type": "string" },
+          "responsesapiClientMetadata": {
+            "type": ["object", "null"],
+            "additionalProperties": { "type": "string" }
+          },
+          "threadId": { "type": "string" },
+          "threadSource": {
+            "anyOf": [{ "$ref": "#/definitions/v2/ThreadSource" }, { "type": "null" }]
+          },
+          "turnTrigger": { "type": ["string", "null"] }
+        },
+        "required": ["expectedTurnId", "prompt", "threadId"]
+      },
+      "ThreadSampleResponse": {
+        "type": "object",
+        "properties": {
+          "cachedInputTokens": { "type": ["integer", "null"] },
+          "inputTokens": { "type": ["integer", "null"] },
+          "outputTokens": { "type": ["integer", "null"] },
+          "responseId": { "type": "string" },
+          "sourceTurnId": { "type": "string" },
+          "text": { "type": ["string", "null"] }
+        },
+        "required": ["responseId", "sourceTurnId"]
+      },
+      "ThreadSampleCancelParams": {
+        "type": "object",
+        "properties": { "requestId": { "$ref": "#/definitions/v2/RequestId" } },
+        "required": ["requestId"]
+      },
+      "ThreadSampleCancelResponse": { "type": "object" },
       "ThreadArchiveParams": {
         "type": "object",
         "properties": { "threadId": { "type": "string" } },
         "required": ["threadId"]
       },
       "ThreadArchiveResponse": { "type": "object" },
-      "ThreadUnarchiveParams": {
-        "type": "object",
-        "properties": { "threadId": { "type": "string" } },
-        "required": ["threadId"]
-      },
-      "ThreadUnarchiveResponse": {
-        "type": "object",
-        "properties": { "thread": { "$ref": "#/definitions/v2/Thread" } },
-        "required": ["thread"]
-      },
       "ThreadDeleteParams": {
         "type": "object",
         "properties": { "threadId": { "type": "string" } },
@@ -997,6 +1112,7 @@
         "required": ["name", "threadId"]
       },
       "ThreadSetNameResponse": { "type": "object" },
+      "ThreadGoalMutationOrigin": { "type": "string", "enum": ["user"] },
       "ThreadGoalStatus": {
         "type": "string",
         "enum": ["active", "paused", "blocked", "usageLimited", "budgetLimited", "complete"]
@@ -1005,6 +1121,9 @@
         "type": "object",
         "properties": {
           "objective": { "type": ["string", "null"] },
+          "origin": {
+            "anyOf": [{ "$ref": "#/definitions/v2/ThreadGoalMutationOrigin" }, { "type": "null" }]
+          },
           "status": {
             "anyOf": [{ "$ref": "#/definitions/v2/ThreadGoalStatus" }, { "type": "null" }]
           },
@@ -1030,7 +1149,12 @@
       },
       "ThreadGoalClearParams": {
         "type": "object",
-        "properties": { "threadId": { "type": "string" } },
+        "properties": {
+          "origin": {
+            "anyOf": [{ "$ref": "#/definitions/v2/ThreadGoalMutationOrigin" }, { "type": "null" }]
+          },
+          "threadId": { "type": "string" }
+        },
         "required": ["threadId"]
       },
       "ThreadGoalClearResponse": { "type": "object", "properties": {} },
@@ -1070,12 +1194,51 @@
         "required": ["threadId"]
       },
       "ThreadSettingsUpdateResponse": { "type": "object" },
+      "ThreadUnarchiveParams": {
+        "type": "object",
+        "properties": { "threadId": { "type": "string" } },
+        "required": ["threadId"]
+      },
+      "ThreadUnarchiveResponse": {
+        "type": "object",
+        "properties": { "thread": { "$ref": "#/definitions/v2/Thread" } },
+        "required": ["thread"]
+      },
       "ThreadCompactStartParams": {
         "type": "object",
         "properties": { "threadId": { "type": "string" } },
         "required": ["threadId"]
       },
       "ThreadCompactStartResponse": { "type": "object" },
+      "ThreadBackgroundTerminalsListParams": {
+        "type": "object",
+        "properties": {
+          "cursor": { "type": ["string", "null"] },
+          "limit": { "type": ["integer", "null"] },
+          "threadId": { "type": "string" }
+        },
+        "required": ["threadId"]
+      },
+      "ThreadBackgroundTerminal": {
+        "type": "object",
+        "properties": {
+          "command": { "type": "string" },
+          "cwd": { "$ref": "#/definitions/v2/LegacyAppPathString" },
+          "itemId": { "type": "string" }
+        },
+        "required": ["command", "cwd", "itemId"]
+      },
+      "ThreadBackgroundTerminalsListResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": { "$ref": "#/definitions/v2/ThreadBackgroundTerminal" }
+          },
+          "nextCursor": { "type": ["string", "null"] }
+        },
+        "required": ["data"]
+      },
       "ThreadRevertParams": {
         "type": "object",
         "properties": { "beforeTurnId": { "type": "string" }, "threadId": { "type": "string" } },
@@ -1097,11 +1260,13 @@
       "ThreadListParams": {
         "type": "object",
         "properties": {
+          "archived": { "type": ["boolean", "null"] },
           "cursor": { "type": ["string", "null"] },
           "cwd": {
             "anyOf": [{ "$ref": "#/definitions/v2/ThreadListCwdFilter" }, { "type": "null" }]
           },
           "limit": { "type": ["integer", "null"] },
+          "modelProviders": { "type": ["array", "null"], "items": { "type": "string" } },
           "parentThreadId": { "type": ["string", "null"] },
           "sortDirection": {
             "anyOf": [{ "$ref": "#/definitions/v2/SortDirection" }, { "type": "null" }]
@@ -1256,35 +1421,6 @@
         "required": ["extraRoots"]
       },
       "SkillsExtraRootsSetResponse": { "type": "object" },
-      "MarketplaceAddParams": {
-        "type": "object",
-        "properties": { "source": { "type": "string" } },
-        "required": ["source"]
-      },
-      "MarketplaceAddResponse": {
-        "type": "object",
-        "properties": {
-          "alreadyAdded": { "type": "boolean" },
-          "installedRoot": { "$ref": "#/definitions/v2/AbsolutePathBuf" },
-          "marketplaceName": { "type": "string" }
-        },
-        "required": ["alreadyAdded", "installedRoot", "marketplaceName"]
-      },
-      "MarketplaceRemoveParams": {
-        "type": "object",
-        "properties": { "marketplaceName": { "type": "string" } },
-        "required": ["marketplaceName"]
-      },
-      "MarketplaceRemoveResponse": {
-        "type": "object",
-        "properties": {
-          "installedRoot": {
-            "anyOf": [{ "$ref": "#/definitions/v2/AbsolutePathBuf" }, { "type": "null" }]
-          },
-          "marketplaceName": { "type": "string" }
-        },
-        "required": ["marketplaceName"]
-      },
       "PluginListMarketplaceKind": { "type": "string", "enum": ["local"] },
       "PluginListParams": {
         "type": "object",
@@ -1317,6 +1453,7 @@
           { "type": "string", "enum": ["AVAILABLE"] }
         ]
       },
+      "PluginDisabledReason": { "type": "string", "enum": ["unknown"] },
       "PluginInstallPolicy": {
         "type": "string",
         "enum": ["NOT_AVAILABLE", "AVAILABLE", "INSTALLED_BY_DEFAULT"]
@@ -1376,6 +1513,9 @@
         "type": "object",
         "properties": {
           "availability": { "allOf": [{ "$ref": "#/definitions/v2/PluginAvailability" }] },
+          "disabledReason": {
+            "anyOf": [{ "$ref": "#/definitions/v2/PluginDisabledReason" }, { "type": "null" }]
+          },
           "enabled": { "type": "boolean" },
           "id": { "type": "string" },
           "installPolicy": { "$ref": "#/definitions/v2/PluginInstallPolicy" },
@@ -1417,78 +1557,6 @@
         },
         "required": ["marketplaces"]
       },
-      "PluginReadParams": {
-        "type": "object",
-        "properties": {
-          "marketplacePath": {
-            "anyOf": [{ "$ref": "#/definitions/v2/AbsolutePathBuf" }, { "type": "null" }]
-          },
-          "pluginName": { "type": "string" }
-        },
-        "required": ["pluginName"]
-      },
-      "HookEventName": { "type": "string" },
-      "PluginHookSummary": {
-        "type": "object",
-        "properties": {
-          "eventName": { "$ref": "#/definitions/v2/HookEventName" },
-          "key": { "type": "string" }
-        },
-        "required": ["eventName", "key"]
-      },
-      "SkillSummary": {
-        "type": "object",
-        "properties": {
-          "description": { "type": "string" },
-          "enabled": { "type": "boolean" },
-          "interface": {
-            "anyOf": [{ "$ref": "#/definitions/v2/SkillInterface" }, { "type": "null" }]
-          },
-          "name": { "type": "string" },
-          "path": {
-            "anyOf": [{ "$ref": "#/definitions/v2/LegacyAppPathString" }, { "type": "null" }]
-          },
-          "shortDescription": { "type": ["string", "null"] }
-        },
-        "required": ["description", "enabled", "name"]
-      },
-      "PluginDetail": {
-        "type": "object",
-        "properties": {
-          "description": { "type": ["string", "null"] },
-          "hooks": { "type": "array", "items": { "$ref": "#/definitions/v2/PluginHookSummary" } },
-          "marketplaceName": { "type": "string" },
-          "marketplacePath": {
-            "anyOf": [{ "$ref": "#/definitions/v2/AbsolutePathBuf" }, { "type": "null" }]
-          },
-          "mcpServers": { "type": "array", "items": { "type": "string" } },
-          "skills": { "type": "array", "items": { "$ref": "#/definitions/v2/SkillSummary" } },
-          "summary": { "$ref": "#/definitions/v2/PluginSummary" }
-        },
-        "required": ["hooks", "marketplaceName", "mcpServers", "skills", "summary"]
-      },
-      "PluginReadResponse": {
-        "type": "object",
-        "properties": { "plugin": { "$ref": "#/definitions/v2/PluginDetail" } },
-        "required": ["plugin"]
-      },
-      "PluginInstallParams": {
-        "type": "object",
-        "properties": {
-          "marketplacePath": {
-            "anyOf": [{ "$ref": "#/definitions/v2/AbsolutePathBuf" }, { "type": "null" }]
-          },
-          "pluginName": { "type": "string" }
-        },
-        "required": ["pluginName"]
-      },
-      "PluginInstallResponse": { "type": "object", "properties": {} },
-      "PluginUninstallParams": {
-        "type": "object",
-        "properties": { "pluginId": { "type": "string" } },
-        "required": ["pluginId"]
-      },
-      "PluginUninstallResponse": { "type": "object" },
       "TurnStartParams": {
         "type": "object",
         "properties": {
@@ -1508,6 +1576,10 @@
           "input": { "type": "array", "items": { "$ref": "#/definitions/v2/UserInput" } },
           "model": { "type": ["string", "null"] },
           "permissions": { "type": ["string", "null"] },
+          "responsesapiClientMetadata": {
+            "type": ["object", "null"],
+            "additionalProperties": { "type": "string" }
+          },
           "rootTurnId": { "type": ["string", "null"] },
           "sandboxPolicy": {
             "anyOf": [{ "$ref": "#/definitions/v2/SandboxPolicy" }, { "type": "null" }]
@@ -1516,7 +1588,8 @@
           "summary": {
             "anyOf": [{ "$ref": "#/definitions/v2/ReasoningSummary" }, { "type": "null" }]
           },
-          "threadId": { "type": "string" }
+          "threadId": { "type": "string" },
+          "turnTrigger": { "type": ["string", "null"] }
         },
         "required": ["input", "threadId"]
       },
@@ -1525,11 +1598,45 @@
         "properties": { "turn": { "$ref": "#/definitions/v2/Turn" } },
         "required": ["turn"]
       },
+      "TurnSettingsUpdateParams": {
+        "type": "object",
+        "properties": {
+          "approvalsReviewer": {
+            "anyOf": [{ "$ref": "#/definitions/v2/ApprovalsReviewer" }, { "type": "null" }]
+          },
+          "effort": {
+            "anyOf": [{ "$ref": "#/definitions/v2/ReasoningEffort" }, { "type": "null" }]
+          },
+          "model": { "type": ["string", "null"] },
+          "serviceTier": { "type": ["string", "null"] },
+          "summary": {
+            "anyOf": [{ "$ref": "#/definitions/v2/ReasoningSummary" }, { "type": "null" }]
+          },
+          "threadId": { "type": "string" },
+          "turnId": { "type": "string" }
+        },
+        "required": ["threadId", "turnId"]
+      },
+      "TurnSettingsUpdateStatus": {
+        "oneOf": [
+          { "type": "string", "enum": ["applied"] },
+          { "type": "string", "enum": ["targetUnavailable"] }
+        ]
+      },
+      "TurnSettingsUpdateResponse": {
+        "type": "object",
+        "properties": { "status": { "$ref": "#/definitions/v2/TurnSettingsUpdateStatus" } },
+        "required": ["status"]
+      },
       "TurnSteerParams": {
         "type": "object",
         "properties": {
           "expectedTurnId": { "type": "string" },
           "input": { "type": "array", "items": { "$ref": "#/definitions/v2/UserInput" } },
+          "responsesapiClientMetadata": {
+            "type": ["object", "null"],
+            "additionalProperties": { "type": "string" }
+          },
           "threadId": { "type": "string" }
         },
         "required": ["expectedTurnId", "input", "threadId"]
@@ -1603,6 +1710,7 @@
         "type": "object",
         "properties": {
           "cursor": { "type": ["string", "null"] },
+          "includeHidden": { "type": ["boolean", "null"] },
           "limit": { "type": ["integer", "null"] }
         }
       },
@@ -1628,6 +1736,7 @@
         "properties": {
           "additionalSpeedTiers": { "type": "array", "items": { "type": "string" } },
           "defaultReasoningEffort": { "$ref": "#/definitions/v2/ReasoningEffort" },
+          "defaultServiceTier": { "type": ["string", "null"] },
           "description": { "type": "string" },
           "displayName": { "type": "string" },
           "hidden": { "type": "boolean" },
@@ -1729,6 +1838,25 @@
         "required": ["data"]
       },
       "GetAccountRateLimitsParams": { "type": "object", "properties": {} },
+      "CreditsSnapshot": {
+        "type": "object",
+        "properties": {
+          "balance": { "type": ["string", "null"] },
+          "hasCredits": { "type": "boolean" },
+          "unlimited": { "type": "boolean" }
+        },
+        "required": ["hasCredits", "unlimited"]
+      },
+      "SpendControlLimitSnapshot": {
+        "type": "object",
+        "properties": {
+          "limit": { "type": "string" },
+          "remainingPercent": { "type": "integer" },
+          "resetsAt": { "type": "integer" },
+          "used": { "type": "string" }
+        },
+        "required": ["limit", "remainingPercent", "resetsAt", "used"]
+      },
       "PlanType": { "type": "string", "enum": ["unknown"] },
       "RateLimitWindow": {
         "type": "object",
@@ -1739,23 +1867,43 @@
         },
         "required": ["usedPercent"]
       },
+      "RateLimitReachedType": {
+        "type": "string",
+        "enum": [
+          "workspace_owner_credits_depleted",
+          "workspace_member_credits_depleted",
+          "workspace_owner_usage_limit_reached",
+          "workspace_member_usage_limit_reached"
+        ]
+      },
       "RateLimitSnapshot": {
         "type": "object",
         "properties": {
+          "credits": {
+            "anyOf": [{ "$ref": "#/definitions/v2/CreditsSnapshot" }, { "type": "null" }]
+          },
+          "individualLimit": {
+            "anyOf": [{ "$ref": "#/definitions/v2/SpendControlLimitSnapshot" }, { "type": "null" }]
+          },
           "limitId": { "type": ["string", "null"] },
           "limitName": { "type": ["string", "null"] },
           "planType": { "anyOf": [{ "$ref": "#/definitions/v2/PlanType" }, { "type": "null" }] },
           "primary": {
             "anyOf": [{ "$ref": "#/definitions/v2/RateLimitWindow" }, { "type": "null" }]
           },
+          "rateLimitReachedType": {
+            "anyOf": [{ "$ref": "#/definitions/v2/RateLimitReachedType" }, { "type": "null" }]
+          },
           "secondary": {
             "anyOf": [{ "$ref": "#/definitions/v2/RateLimitWindow" }, { "type": "null" }]
-          }
+          },
+          "spendControlReached": { "type": ["boolean", "null"] }
         }
       },
       "GetAccountRateLimitsResponse": {
         "type": "object",
         "properties": {
+          "ordinaryUsageAllowed": { "type": ["boolean", "null"] },
           "rateLimits": { "allOf": [{ "$ref": "#/definitions/v2/RateLimitSnapshot" }] },
           "rateLimitsByLimitId": {
             "type": ["object", "null"],
@@ -1764,10 +1912,102 @@
         },
         "required": ["rateLimits"]
       },
-      "MergeStrategy": { "type": "string", "enum": ["upsert"] },
+      "ConfigReadParams": {
+        "type": "object",
+        "properties": {
+          "cwd": { "type": ["string", "null"] },
+          "includeLayers": { "type": "boolean" }
+        }
+      },
+      "AppsConfig": { "type": "object", "properties": {} },
+      "ComputerUseWindowsConfig": { "type": "object", "properties": {} },
+      "ComputerUseConfig": {
+        "type": "object",
+        "properties": {
+          "windows": {
+            "anyOf": [{ "$ref": "#/definitions/v2/ComputerUseWindowsConfig" }, { "type": "null" }]
+          }
+        }
+      },
+      "ToolsV2": { "type": "object", "properties": {} },
+      "Config": {
+        "type": "object",
+        "properties": {
+          "approval_policy": {
+            "anyOf": [{ "$ref": "#/definitions/v2/AskForApproval" }, { "type": "null" }]
+          },
+          "approvals_reviewer": {
+            "anyOf": [{ "$ref": "#/definitions/v2/ApprovalsReviewer" }, { "type": "null" }]
+          },
+          "apps": { "anyOf": [{ "$ref": "#/definitions/v2/AppsConfig" }, { "type": "null" }] },
+          "computer_use": {
+            "anyOf": [{ "$ref": "#/definitions/v2/ComputerUseConfig" }, { "type": "null" }]
+          },
+          "developer_instructions": { "type": ["string", "null"] },
+          "instructions": { "type": ["string", "null"] },
+          "model": { "type": ["string", "null"] },
+          "model_auto_compact_token_limit": { "type": ["integer", "null"] },
+          "model_context_window": { "type": ["integer", "null"] },
+          "model_provider": { "type": ["string", "null"] },
+          "sandbox_mode": {
+            "anyOf": [{ "$ref": "#/definitions/v2/SandboxMode" }, { "type": "null" }]
+          },
+          "service_tier": { "type": ["string", "null"] },
+          "tools": { "anyOf": [{ "$ref": "#/definitions/v2/ToolsV2" }, { "type": "null" }] }
+        }
+      },
+      "ConfigLayerSource": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "file": { "allOf": [{ "$ref": "#/definitions/v2/AbsolutePathBuf" }] },
+              "type": { "type": "string", "enum": ["system"] }
+            },
+            "required": ["file", "type"]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "file": { "allOf": [{ "$ref": "#/definitions/v2/AbsolutePathBuf" }] },
+              "profile": { "type": ["string", "null"] },
+              "type": { "type": "string", "enum": ["user"] }
+            },
+            "required": ["file", "type"]
+          },
+          {
+            "type": "object",
+            "properties": { "type": { "type": "string", "enum": ["project"] } },
+            "required": ["type"]
+          }
+        ]
+      },
+      "ConfigLayer": {
+        "type": "object",
+        "properties": {
+          "config": true,
+          "disabledReason": { "type": ["string", "null"] },
+          "name": { "$ref": "#/definitions/v2/ConfigLayerSource" },
+          "version": { "type": "string" }
+        },
+        "required": ["config", "name", "version"]
+      },
+      "ConfigReadResponse": {
+        "type": "object",
+        "properties": {
+          "config": { "$ref": "#/definitions/v2/Config" },
+          "layers": {
+            "type": ["array", "null"],
+            "items": { "$ref": "#/definitions/v2/ConfigLayer" }
+          }
+        },
+        "required": ["config"]
+      },
+      "MergeStrategy": { "type": "string", "enum": ["replace"] },
       "ConfigValueWriteParams": {
         "type": "object",
         "properties": {
+          "filePath": { "type": ["string", "null"] },
           "keyPath": { "type": "string" },
           "mergeStrategy": { "$ref": "#/definitions/v2/MergeStrategy" },
           "value": true
@@ -1814,11 +2054,87 @@
         },
         "required": ["requiresOpenaiAuth"]
       },
-      "FileSystemPath": { "oneOf": [] },
+      "FileSystemAccessMode": { "type": "string", "enum": ["read", "write", "deny"] },
+      "FileSystemSpecialPath": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": { "kind": { "type": "string", "enum": ["root"] } },
+            "required": ["kind"]
+          },
+          {
+            "type": "object",
+            "properties": { "kind": { "type": "string", "enum": ["minimal"] } },
+            "required": ["kind"]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": { "type": "string", "enum": ["project_roots"] },
+              "subpath": {
+                "anyOf": [{ "$ref": "#/definitions/v2/LegacyAppPathString" }, { "type": "null" }]
+              }
+            },
+            "required": ["kind"]
+          },
+          {
+            "type": "object",
+            "properties": { "kind": { "type": "string", "enum": ["tmpdir"] } },
+            "required": ["kind"]
+          },
+          {
+            "type": "object",
+            "properties": { "kind": { "type": "string", "enum": ["slash_tmp"] } },
+            "required": ["kind"]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": { "type": "string", "enum": ["unknown"] },
+              "path": { "type": "string" },
+              "subpath": {
+                "anyOf": [{ "$ref": "#/definitions/v2/LegacyAppPathString" }, { "type": "null" }]
+              }
+            },
+            "required": ["kind", "path"]
+          }
+        ]
+      },
+      "FileSystemPath": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "path": { "$ref": "#/definitions/v2/LegacyAppPathString" },
+              "type": { "type": "string", "enum": ["path"] }
+            },
+            "required": ["path", "type"]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "pattern": { "type": "string" },
+              "type": { "type": "string", "enum": ["glob_pattern"] }
+            },
+            "required": ["pattern", "type"]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": { "type": "string", "enum": ["special"] },
+              "value": { "$ref": "#/definitions/v2/FileSystemSpecialPath" }
+            },
+            "required": ["type", "value"]
+          }
+        ]
+      },
       "FileSystemSandboxEntry": {
         "type": "object",
-        "properties": { "path": { "$ref": "#/definitions/v2/FileSystemPath" } },
-        "required": ["path"]
+        "properties": {
+          "access": { "$ref": "#/definitions/v2/FileSystemAccessMode" },
+          "path": { "$ref": "#/definitions/v2/FileSystemPath" }
+        },
+        "required": ["access", "path"]
       },
       "AdditionalFileSystemPermissions": {
         "type": "object",
@@ -1827,6 +2143,7 @@
             "type": ["array", "null"],
             "items": { "$ref": "#/definitions/v2/FileSystemSandboxEntry" }
           },
+          "globScanMaxDepth": { "type": ["integer", "null"] },
           "read": {
             "type": ["array", "null"],
             "items": { "$ref": "#/definitions/v2/LegacyAppPathString" }
@@ -1930,10 +2247,41 @@
         "properties": { "threadId": { "type": "string" } },
         "required": ["threadId"]
       },
+      "ThreadSettings": {
+        "type": "object",
+        "properties": {
+          "approvalPolicy": { "$ref": "#/definitions/v2/AskForApproval" },
+          "approvalsReviewer": { "$ref": "#/definitions/v2/ApprovalsReviewer" },
+          "collaborationMode": { "$ref": "#/definitions/v2/CollaborationMode" },
+          "cwd": { "$ref": "#/definitions/v2/AbsolutePathBuf" },
+          "effort": {
+            "anyOf": [{ "$ref": "#/definitions/v2/ReasoningEffort" }, { "type": "null" }]
+          },
+          "model": { "type": "string" },
+          "modelProvider": { "type": "string" },
+          "sandboxPolicy": { "$ref": "#/definitions/v2/SandboxPolicy" },
+          "serviceTier": { "type": ["string", "null"] },
+          "summary": {
+            "anyOf": [{ "$ref": "#/definitions/v2/ReasoningSummary" }, { "type": "null" }]
+          }
+        },
+        "required": [
+          "approvalPolicy",
+          "approvalsReviewer",
+          "collaborationMode",
+          "cwd",
+          "model",
+          "modelProvider",
+          "sandboxPolicy"
+        ]
+      },
       "ThreadSettingsUpdatedNotification": {
         "type": "object",
-        "properties": { "threadId": { "type": "string" } },
-        "required": ["threadId"]
+        "properties": {
+          "threadId": { "type": "string" },
+          "threadSettings": { "$ref": "#/definitions/v2/ThreadSettings" }
+        },
+        "required": ["threadId", "threadSettings"]
       },
       "TokenUsageBreakdown": {
         "type": "object",
@@ -2220,12 +2568,33 @@
       },
       "DeprecationNoticeNotification": {
         "type": "object",
-        "properties": { "summary": { "type": "string" } },
+        "properties": {
+          "details": { "type": ["string", "null"] },
+          "summary": { "type": "string" }
+        },
         "required": ["summary"]
+      },
+      "TextPosition": {
+        "type": "object",
+        "properties": { "column": { "type": "integer" }, "line": { "type": "integer" } },
+        "required": ["column", "line"]
+      },
+      "TextRange": {
+        "type": "object",
+        "properties": {
+          "end": { "$ref": "#/definitions/v2/TextPosition" },
+          "start": { "$ref": "#/definitions/v2/TextPosition" }
+        },
+        "required": ["end", "start"]
       },
       "ConfigWarningNotification": {
         "type": "object",
-        "properties": { "path": { "type": ["string", "null"] }, "summary": { "type": "string" } },
+        "properties": {
+          "details": { "type": ["string", "null"] },
+          "path": { "type": ["string", "null"] },
+          "range": { "anyOf": [{ "$ref": "#/definitions/v2/TextRange" }, { "type": "null" }] },
+          "summary": { "type": "string" }
+        },
         "required": ["summary"]
       }
     },
@@ -2312,9 +2681,9 @@
           "type": "object",
           "properties": {
             "id": { "$ref": "#/definitions/v2/RequestId" },
-            "method": { "type": "string", "enum": ["thread/archive"] },
-            "params": { "$ref": "#/definitions/v2/ThreadArchiveParams" },
-            "result": { "$ref": "#/definitions/v2/ThreadArchiveResponse" }
+            "method": { "type": "string", "enum": ["thread/sample"] },
+            "params": { "$ref": "#/definitions/v2/ThreadSampleParams" },
+            "result": { "$ref": "#/definitions/v2/ThreadSampleResponse" }
           },
           "required": ["id", "method", "params"]
         },
@@ -2322,9 +2691,19 @@
           "type": "object",
           "properties": {
             "id": { "$ref": "#/definitions/v2/RequestId" },
-            "method": { "type": "string", "enum": ["thread/unarchive"] },
-            "params": { "$ref": "#/definitions/v2/ThreadUnarchiveParams" },
-            "result": { "$ref": "#/definitions/v2/ThreadUnarchiveResponse" }
+            "method": { "type": "string", "enum": ["thread/sample/cancel"] },
+            "params": { "$ref": "#/definitions/v2/ThreadSampleCancelParams" },
+            "result": { "$ref": "#/definitions/v2/ThreadSampleCancelResponse" }
+          },
+          "required": ["id", "method", "params"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "#/definitions/v2/RequestId" },
+            "method": { "type": "string", "enum": ["thread/archive"] },
+            "params": { "$ref": "#/definitions/v2/ThreadArchiveParams" },
+            "result": { "$ref": "#/definitions/v2/ThreadArchiveResponse" }
           },
           "required": ["id", "method", "params"]
         },
@@ -2392,9 +2771,29 @@
           "type": "object",
           "properties": {
             "id": { "$ref": "#/definitions/v2/RequestId" },
+            "method": { "type": "string", "enum": ["thread/unarchive"] },
+            "params": { "$ref": "#/definitions/v2/ThreadUnarchiveParams" },
+            "result": { "$ref": "#/definitions/v2/ThreadUnarchiveResponse" }
+          },
+          "required": ["id", "method", "params"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "#/definitions/v2/RequestId" },
             "method": { "type": "string", "enum": ["thread/compact/start"] },
             "params": { "$ref": "#/definitions/v2/ThreadCompactStartParams" },
             "result": { "$ref": "#/definitions/v2/ThreadCompactStartResponse" }
+          },
+          "required": ["id", "method", "params"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "#/definitions/v2/RequestId" },
+            "method": { "type": "string", "enum": ["thread/backgroundTerminals/list"] },
+            "params": { "$ref": "#/definitions/v2/ThreadBackgroundTerminalsListParams" },
+            "result": { "$ref": "#/definitions/v2/ThreadBackgroundTerminalsListResponse" }
           },
           "required": ["id", "method", "params"]
         },
@@ -2482,26 +2881,6 @@
           "type": "object",
           "properties": {
             "id": { "$ref": "#/definitions/v2/RequestId" },
-            "method": { "type": "string", "enum": ["marketplace/add"] },
-            "params": { "$ref": "#/definitions/v2/MarketplaceAddParams" },
-            "result": { "$ref": "#/definitions/v2/MarketplaceAddResponse" }
-          },
-          "required": ["id", "method", "params"]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "id": { "$ref": "#/definitions/v2/RequestId" },
-            "method": { "type": "string", "enum": ["marketplace/remove"] },
-            "params": { "$ref": "#/definitions/v2/MarketplaceRemoveParams" },
-            "result": { "$ref": "#/definitions/v2/MarketplaceRemoveResponse" }
-          },
-          "required": ["id", "method", "params"]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "id": { "$ref": "#/definitions/v2/RequestId" },
             "method": { "type": "string", "enum": ["plugin/list"] },
             "params": { "$ref": "#/definitions/v2/PluginListParams" },
             "result": { "$ref": "#/definitions/v2/PluginListResponse" }
@@ -2512,39 +2891,19 @@
           "type": "object",
           "properties": {
             "id": { "$ref": "#/definitions/v2/RequestId" },
-            "method": { "type": "string", "enum": ["plugin/read"] },
-            "params": { "$ref": "#/definitions/v2/PluginReadParams" },
-            "result": { "$ref": "#/definitions/v2/PluginReadResponse" }
-          },
-          "required": ["id", "method", "params"]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "id": { "$ref": "#/definitions/v2/RequestId" },
-            "method": { "type": "string", "enum": ["plugin/install"] },
-            "params": { "$ref": "#/definitions/v2/PluginInstallParams" },
-            "result": { "$ref": "#/definitions/v2/PluginInstallResponse" }
-          },
-          "required": ["id", "method", "params"]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "id": { "$ref": "#/definitions/v2/RequestId" },
-            "method": { "type": "string", "enum": ["plugin/uninstall"] },
-            "params": { "$ref": "#/definitions/v2/PluginUninstallParams" },
-            "result": { "$ref": "#/definitions/v2/PluginUninstallResponse" }
-          },
-          "required": ["id", "method", "params"]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "id": { "$ref": "#/definitions/v2/RequestId" },
             "method": { "type": "string", "enum": ["turn/start"] },
             "params": { "$ref": "#/definitions/v2/TurnStartParams" },
             "result": { "$ref": "#/definitions/v2/TurnStartResponse" }
+          },
+          "required": ["id", "method", "params"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "#/definitions/v2/RequestId" },
+            "method": { "type": "string", "enum": ["turn/settings/update"] },
+            "params": { "$ref": "#/definitions/v2/TurnSettingsUpdateParams" },
+            "result": { "$ref": "#/definitions/v2/TurnSettingsUpdateResponse" }
           },
           "required": ["id", "method", "params"]
         },
@@ -2621,6 +2980,16 @@
             "result": { "$ref": "#/definitions/v2/GetAccountRateLimitsResponse" }
           },
           "required": ["id", "method"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "#/definitions/v2/RequestId" },
+            "method": { "type": "string", "enum": ["config/read"] },
+            "params": { "$ref": "#/definitions/v2/ConfigReadParams" },
+            "result": { "$ref": "#/definitions/v2/ConfigReadResponse" }
+          },
+          "required": ["id", "method", "params"]
         },
         {
           "type": "object",
@@ -2910,11 +3279,15 @@
         { "$ref": "#/definitions/McpElicitationLegacyTitledEnumSchema" }
       ]
     },
+    "McpElicitationStringFormat": { "type": "string" },
     "McpElicitationStringSchema": {
       "type": "object",
       "properties": {
         "default": { "type": ["string", "null"] },
         "description": { "type": ["string", "null"] },
+        "format": {
+          "anyOf": [{ "$ref": "#/definitions/McpElicitationStringFormat" }, { "type": "null" }]
+        },
         "title": { "type": ["string", "null"] },
         "type": { "$ref": "#/definitions/McpElicitationStringType" }
       },

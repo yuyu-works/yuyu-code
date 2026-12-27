@@ -2,6 +2,7 @@ import { memo } from 'react'
 import { DashboardSquare01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ComputerAppAnswer } from '@shared/computer-use'
+import { markHidden } from '@shared/hidden-text'
 import { host } from '@renderer/lib/host'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
@@ -64,7 +65,7 @@ export const ComputerAppEntry = memo(function ComputerAppEntry({
       words={{
         allow: {
           session: t('computerApp.decision.session'),
-          always: t('computerApp.decision.always', { app }),
+          always: t('computerApp.decision.always', { app: markHidden(app) }),
         },
         deny: t('computerApp.decision.deny'),
         answer: (a) => t(ANSWER_TEXT[a as ComputerAppAnswer] ?? ANSWER_TEXT.deny),

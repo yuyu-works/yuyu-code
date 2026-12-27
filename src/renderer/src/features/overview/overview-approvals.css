@@ -1,0 +1,66 @@
+/* Review-before-allow approval warnings, foldable facts, and batch actions for Overview. */
+
+.k-ov-queue-batch__acts {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.k-ov-callout-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-bottom: 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--tone-amber-edge);
+  border-radius: 10px;
+  background: var(--warning-tint);
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+.k-ov-callout-warn > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--warning);
+}
+
+.k-ov-fact-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.k-ov-fact-toggle {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 2px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  font-family: var(--font-sans);
+  font-size: calc(11.5px * var(--ui-scale));
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.k-ov-fact-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.k-ov-inline-extra__danger {
+  color: var(--danger);
+}
+
+.k-ov-inline-extra__danger:hover {
+  background: var(--danger-tint);
+  color: var(--danger);
+}

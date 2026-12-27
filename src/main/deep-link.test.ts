@@ -279,6 +279,33 @@ describe('a link to a Marketplace listing', () => {
     }
   })
 
+  it('queues a public listing on startup and reports bad links without forwarding them', () => {
+    const { links, commands, logs } = dispatcher()
+    const url = 'yuyu://marketplace/%40alex/weekly%2Dreport'
+    expect(links.handle(findYuyuDeepLinkInArgv(['Yuyu', url])!)).toBe(true)
+    expect(commands).toEqual([])
+    links.markReady()
+    expect(links.handle('yuyu://marketplace/@alex/report')).toBe(true)
+    expect(commands).toEqual([
+      { kind: 'open-marketplace-listing', address: '@alex/weekly-report' },
+      { kind: 'open-marketplace-listing', address: '@alex/report' },
+    ])
+    for (const bad of [
+      'yuyu://marketplace',
+      'yuyu://marketplace/@alex',
+      'yuyu://marketplace/@alex/%',
+      'yuyu://marketplace/@alex/report?install=secret',
+      'yuyu://marketplace/@alex/report#enable',
+      'yuyu://user@marketplace/@alex/report',
+      'yuyu://marketplace:80/@alex/report',
+    ]) {
+      expect(links.handle(bad), bad).toBe(true)
+      expect(commands.pop()).toEqual({ kind: 'marketplace-link-invalid' })
+    }
+    expect(logs.join()).not.toContain('secret')
+    expect(links.handle('yuyu://marketplace.example/@alex/report')).toBe(false)
+  })
+
   it('is ignored in any other form', () => {
     const { links, commands, logs } = dispatcher()
     links.markReady()

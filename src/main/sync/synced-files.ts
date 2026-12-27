@@ -541,6 +541,12 @@ export async function lossesOf(dataPath: string): Promise<SyncedFilesLoss[]> {
       const [, stem, ms, hour, minute, second, rest] = CORRUPT_RE.exec(file) ?? []
       const name = `${folder}${stem}.json`
       if (!(SYNCED_FILES as readonly string[]).includes(name)) continue
+      // A rewritten list still has a baseline for its readable rows. Its ledger covers the rest.
+      if (
+        (name === 'state/routines.json' || name === 'remote/hosts.json') &&
+        (await exists(join(dataPath, name)))
+      )
+        continue
       losses.push({
         at: ms ? Number(ms) : Date.parse(`${hour}:${minute}:${second}.${rest}Z`),
         files: { gone: [name], replaced: [] },

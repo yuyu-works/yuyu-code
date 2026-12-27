@@ -10,6 +10,7 @@ import {
   resolvePlanCardNoteKey,
   resolveSearchEnterNavigationDelta,
   shouldBlurFieldOnEscape,
+  isRepeatedApprovalEnter,
   shouldSubmitOnEnterKeyDown,
 } from './ime-guard'
 
@@ -253,6 +254,38 @@ describe('shouldSubmitOnEnterKeyDown', () => {
     expect(shouldSubmitOnEnterKeyDown({ key: 'Enter', shiftKey: true }, { allowShift: true })).toBe(
       true,
     )
+    expect(shouldSubmitOnEnterKeyDown({ key: 'Enter', repeat: true })).toBe(false)
+    expect(shouldSubmitOnEnterKeyDown({ key: 'Enter', defaultPrevented: true })).toBe(false)
+  })
+
+  it('guards repeated Enter on approval surfaces while letting plain Enter repeat in textareas', () => {
+    expect(isRepeatedApprovalEnter({ key: 'Enter', repeat: false })).toBe(false)
+    expect(isRepeatedApprovalEnter({ key: 'ArrowDown', repeat: true })).toBe(false)
+    expect(
+      isRepeatedApprovalEnter({ key: 'Enter', repeat: true, target: { tagName: 'BUTTON' } }),
+    ).toBe(true)
+    expect(
+      isRepeatedApprovalEnter({ key: 'Enter', repeat: true, target: { tagName: 'INPUT' } }),
+    ).toBe(true)
+    expect(
+      isRepeatedApprovalEnter({ key: 'Enter', repeat: true, target: { tagName: 'TEXTAREA' } }),
+    ).toBe(false)
+    expect(
+      isRepeatedApprovalEnter({
+        key: 'Enter',
+        repeat: true,
+        metaKey: true,
+        target: { tagName: 'TEXTAREA' },
+      }),
+    ).toBe(true)
+    expect(
+      isRepeatedApprovalEnter({
+        key: 'Enter',
+        repeat: true,
+        ctrlKey: true,
+        target: { tagName: 'TEXTAREA' },
+      }),
+    ).toBe(true)
   })
 })
 
@@ -312,6 +345,11 @@ describe('resolveApprovalCardKey', () => {
     guard.onCompositionEnd(400)
     expect(resolveApprovalCardKey(modEnter, { imeGuard: guard, now: 410 })).toBe('none')
     expect(resolveApprovalCardKey(modEnter, { imeGuard: guard, now: 430 })).toBe('approve')
+  })
+
+  it('ignores repeated Cmd/Ctrl+Enter keydown events', () => {
+    expect(resolveApprovalCardKey({ ...modEnter, repeat: true })).toBe('none')
+    expect(resolveApprovalCardKey({ key: 'Enter', ctrlKey: true, repeat: true })).toBe('none')
   })
 
   it('approves on Cmd/Ctrl+Enter, denies on Escape, and respects disabled/defaultPrevented', () => {
@@ -394,6 +432,18 @@ describe('resolvePermissionRequestKey', () => {
     expect(
       resolvePermissionRequestKey(plainEscape, { targetTagName: 'DIV', imeGuard: guard, now: 420 }),
     ).toBe('deny')
+  })
+
+  it('ignores repeated Enter and Cmd/Ctrl+Enter allow events', () => {
+    expect(
+      resolvePermissionRequestKey({ ...plainEnter, repeat: true }, { targetTagName: 'DIV' }),
+    ).toBe('none')
+    expect(
+      resolvePermissionRequestKey(
+        { ...modEnter, repeat: true },
+        { targetTagName: 'DIV', destructive: true },
+      ),
+    ).toBe('none')
   })
 
   it('preserves non-composing allow, destructive modifier guard, button exclusion, and Escape deny', () => {

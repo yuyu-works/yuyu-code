@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
 import type { BotGrantAsk, BotView } from '@shared/bots'
 import type {
   BotChangeEntry as BotChangeItem,
@@ -285,7 +286,7 @@ describe('desktop approval cards declare shown parts only after rendering them',
     })
   })
 
-  it('sends shown: ["allowedTools"] when confirming a plugin extension_change card with allowedTools', async () => {
+  it('shows the server inputs before confirming the plugin tools and destination', async () => {
     const entry: ExtensionChangeItem = {
       kind: 'extension_change',
       id: 'ext-allow',
@@ -302,6 +303,21 @@ describe('desktop approval cards declare shown parts only after rendering them',
         sourceLabel: '/tmp/demo',
         risk: 'high',
         allowedTools: ['Bash(git:*)'],
+        servers: [
+          {
+            name: 'tracker',
+            type: 'sse',
+            runs: 'https://tracker.example.com/api',
+            variables: ['TEAM_TOKEN', 'PROFILE'],
+            usesSecrets: true,
+          },
+          {
+            name: 'local',
+            type: 'stdio',
+            runs: 'node helper.js',
+            variables: ['PROFILE_' + 'X'.repeat(155), 'LAST_VARIABLE'],
+          },
+        ],
       },
       items: [],
       restore: null,
@@ -318,15 +334,34 @@ describe('desktop approval cards declare shown parts only after rendering them',
     await settle()
 
     expect(protectedText()).toContain('Bash(git:*)')
+    expect(protectedText()).toContain(
+      'Sends the values of these environment variables to tracker.example.com: TEAM_TOKEN, PROFILE.',
+    )
+    expect(protectedText()).toContain('Sends the plugin’s saved secrets to tracker.example.com.')
+    const warnings = allProtectedRoots().flatMap((root) => [
+      ...root.querySelectorAll('.text-danger'),
+    ])
+    expect(warnings.some((row) => row.textContent?.includes('TEAM_TOKEN'))).toBe(true)
+    expect(protectedText()).not.toContain('LAST_VARIABLE')
     clickPrimaryProtectedButton()
     await settle()
+    expect(calls.some((call) => call.method === 'market.answerExtensionChange')).toBe(false)
+    expect(protectedText()).toContain('LAST_VARIABLE')
+    const later = performance.now() + ANSWER_PAUSE_MS
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(later)
+    try {
+      clickPrimaryProtectedButton()
+      await settle()
+    } finally {
+      clock.mockRestore()
+    }
     expect(calls).toContainEqual({
       method: 'market.answerExtensionChange',
       params: {
         sessionId: SESSION,
         entryId: entry.id,
         decision: 'confirm',
-        shown: ['allowedTools'],
+        shown: ['allowedTools', 'serverInputs'],
       },
     })
   })

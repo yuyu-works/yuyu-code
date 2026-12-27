@@ -363,6 +363,64 @@ export class HostFeed {
     if (summary) this.follow(summary)
   }
 
+  /**
+   * Fetches the latest pending requests for `sessionId` right before allowing an island card,
+   * updating the cached list and notifying the view so stale cards refresh immediately.
+   * Returns `null` on read failure, disconnect, or timeout.
+   */
+  async refreshRequests(
+    sessionId: string,
+    timeoutMs: number,
+  ): Promise<readonly PendingRequest[] | null> {
+    const initial = this.sessions.get(sessionId)
+    if (!initial) return null
+    const count = userWaitingCount(initial)
+    if (!count) return null
+    const requestGeneration = this.requestGeneration
+    const token = ++this.readToken
+    this.reading.set(sessionId, token)
+    let timer: ReturnType<typeof setTimeout> | null = null
+    try {
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Timed out refreshing requests')), timeoutMs)
+      })
+      const { entries, askedAt } = await Promise.race([
+        this.deps.request('sessions.requests', { sessionId }),
+        timeout,
+      ])
+      const summary = this.sessions.get(sessionId)
+      if (
+        requestGeneration !== this.requestGeneration ||
+        this.reading.get(sessionId) !== token ||
+        !summary ||
+        userWaitingCount(summary) !== count
+      )
+        return null
+      this.readAt.set(sessionId, count)
+      const visibleEntries =
+        summary.origin === 'bot_work' ? entries.filter((entry) => entry.kind !== 'tool') : entries
+      const requests = pendingRequests(visibleEntries)
+      this.requests.set(sessionId, { requests, askedAt: askedAt ?? {} })
+      this.deps.changed()
+      return requests
+    } catch (error) {
+      if (requestGeneration === this.requestGeneration) {
+        this.deps.warn(`Could not refresh the requests of ${sessionId}: ${errorLog(error)}`)
+      }
+      return null
+    } finally {
+      if (timer !== null) clearTimeout(timer)
+      if (this.reading.get(sessionId) === token) {
+        this.reading.delete(sessionId)
+        const latest = this.sessions.get(sessionId)
+        if (latest && userWaitingCount(latest) !== count) {
+          this.readAt.delete(sessionId)
+          this.follow(latest)
+        }
+      }
+    }
+  }
+
   private follow(summary: SessionSummary): void {
     // bot_work 工具权限统一在 bot_main 上报呈现；此处仅拉取无法上报的直审非工具等待项（站点/应用/控制等）。
     const count = userWaitingCount(summary)

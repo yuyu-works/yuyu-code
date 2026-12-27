@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react'
 import { Cancel01Icon, File02Icon, ServerStack01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { BOT_SSH_GRANT_LEVELS, type BotGrant } from '@shared/bots'
+import { markHidden } from '@shared/hidden-text'
 import type { ManagedSshServer } from '@shared/ssh-vault'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { SystemLogo } from '@renderer/components/system-logo'
@@ -47,6 +48,9 @@ export function SshGrantRow({
   // When the row opened, for how long ago a server was last checked.
   const [now] = useState(() => Date.now())
   const name = server?.alias ?? grant.name ?? grant.serverId
+  const shownName = markHidden(name)
+  const shownBotName = markHidden(botName)
+  const shownAddress = server ? markHidden(formatServerAddress(server)) : null
   const logo = server ? serverOsLogo(server.remoteOs) : null
   return (
     <div className="k-row ss-server">
@@ -62,15 +66,15 @@ export function SshGrantRow({
           <span className="ui-sg-label k-lines">
             <b className="k-row-title">
               <span className="k-host-title">
-                <span className="k-name">{name}</span>
+                <span className="k-name">{shownName}</span>
                 {server?.tier === 'production' && (
                   <span className="ss-prod">{t('grants.production')}</span>
                 )}
               </span>
             </b>
             <small>
-              {server ? (
-                <span className="ss-addr">{formatServerAddress(server)}</span>
+              {shownAddress !== null ? (
+                <span className="ss-addr">{shownAddress}</span>
               ) : (
                 t('grants.sshGone')
               )}
@@ -87,7 +91,7 @@ export function SshGrantRow({
             />
           )}
           <LevelMenu
-            label={t('grants.levelLabel', { name })}
+            label={t('grants.levelLabel', { name: shownName })}
             value={grant.level}
             levels={BOT_SSH_GRANT_LEVELS}
             words={words.ssh}
@@ -95,7 +99,7 @@ export function SshGrantRow({
           />
           <span className="ss-tools">
             <IconAction
-              label={t('grants.sshRemove', { name, bot: botName })}
+              label={t('grants.sshRemove', { name: shownName, bot: shownBotName })}
               icon={Cancel01Icon}
               danger
               onClick={onRemove}
@@ -149,7 +153,7 @@ export function SshAuditRow({ home, botName }: { home: string | null; botName: s
           openHostSettingsItem(home, 'ssh-servers', 'audit')
         }}
       >
-        <ItemLine>{t('manage.sshAuditHint', { name: botName })}</ItemLine>
+        <ItemLine>{t('manage.sshAuditHint', { name: markHidden(botName) })}</ItemLine>
       </ItemRow>
     </div>
   )

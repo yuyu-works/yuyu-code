@@ -97,11 +97,12 @@ private func effort(_ value: String, _ levels: [String]) -> ConfigOption {
 
   private func candidate(
     _ id: String, _ config: [ConfigOption], used: Double? = nil, signIn: String = "signed-in",
-    officialDisabled: Bool = false
+    subscription: JSONValue? = nil, officialDisabled: Bool = false
   ) throws -> LimitBackupAccount.Candidate {
     LimitBackupAccount.Candidate(
       agent: try JSONValue.object([
         "id": .string(id), "name": .string(id), "state": "ready", "signIn": .string(signIn), "limits": [],
+        "subscription": subscription ?? .null,
       ]).decode(),
       options: AgentOptions(agentId: id, config: config, remembered: [:], observedAt: now),
       limits: used.map { [limit("five_hour", used: $0, state: $0 < 100 ? .ok : .reached)] } ?? [],
@@ -135,6 +136,11 @@ private func effort(_ value: String, _ levels: [String]) -> ConfigOption {
     #expect(try best([opus], among: [candidate("claude-code~a", [opus], used: 100)]) == nil)
     #expect(try best([opus], among: [candidate("claude-code~a", [opus], signIn: "required")]) == nil)
     #expect(try best([opus], among: [candidate("claude-code~a", [opus], officialDisabled: true)]) == nil)
+    // #1484: a subscription past its day still runs until the vendor refuses it.
+    let past: JSONObject = ["date": ["day": "2020-01-31", "source": "user"], "renews": false]
+    let stopped = past.merging(["stopped": ["at": 1_798_000_000_000]]) { $1 }
+    #expect(try best([opus], among: [candidate("claude-code~a", [opus], subscription: .object(past))]) != nil)
+    #expect(try best([opus], among: [candidate("claude-code~a", [opus], subscription: .object(stopped))]) == nil)
   }
 
   @Test func aModelKnownOnlyAsTheDefaultHasNoBackup() throws {

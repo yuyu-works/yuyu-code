@@ -2,7 +2,6 @@
 // 并通过控制套接字驱动配对链接、同账号发现（含 --reverse 双向互加）以及 SSH 添加交互流程。
 
 import { DEVICE_LIMIT_MESSAGE } from '@shared/yuyu/strings'
-import { PAID_PLANS } from '@shared/yuyu/features'
 import { platformName } from '@shared/platform'
 import { addressText } from '@shared/remote/address'
 import type { DiscoveredHosts } from '@shared/remote/discovery'
@@ -36,9 +35,7 @@ const FAILURES: Record<HostPairingFailure, string> = {
   host_offline: 'The host is offline or not discoverable right now.',
   other_account: 'The host is signed in to another Kettu account.',
   other_host: 'That pairing link belongs to a different host.',
-  device_limit: PAID_PLANS
-    ? 'Your Kettu plan has reached its device limit. Remove an unused device or upgrade your plan before adding another host.'
-    : DEVICE_LIMIT_MESSAGE.en,
+  device_limit: DEVICE_LIMIT_MESSAGE.en,
   request_revoked: 'The previous sign-in request was revoked.',
   conflict: 'The sign-in request conflicts with an existing request.',
   unconfirmed: 'Sign-in was not confirmed.',

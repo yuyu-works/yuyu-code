@@ -82,6 +82,7 @@ import com.anzhiyu.yuyucode.kit.client.setPluginSecret
 import com.anzhiyu.yuyucode.kit.client.setPluginSetting
 import com.anzhiyu.yuyucode.kit.client.setPluginToolAgents
 import com.anzhiyu.yuyucode.kit.client.uninstallPlugin
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.CommandsAndRolesResult
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.MarketAgents
@@ -99,6 +100,17 @@ import com.anzhiyu.yuyucode.kit.model.PluginViewResult
 // ============================================================================
 // PluginHomeScreen：插件单一家园（一页到底，无页内标签，覆盖设置/通知/Bot 渠道/工具分配/子项/权限/卸载）
 // ============================================================================
+
+/** An update requiring the full desktop review cannot be applied by id alone. */
+internal fun InstalledYuyuPlugin.updateNeedsComputer(): Boolean {
+    val update = held ?: return false
+    if (source is PluginSource.GitHub || update.contents != null ||
+        update.native == true || update.servers.isNotEmpty() || update.allows.isNotEmpty()
+    ) return true
+    return (contents.permissions + update.permissions + update.declared.orEmpty()).any {
+        PluginPermission.parse(it).risk == PluginRisk.HIGH
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -423,6 +435,14 @@ fun PluginHomeScreen(
                                 color = colors.ink,
                             )
                         }
+                        if (held.script) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = YuyuStrings.t("Now runs a script"),
+                                style = YuyuType.facts,
+                                color = colors.warning,
+                            )
+                        }
                         if (held.permissions.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))
                             PluginPermission.listed(held.permissions).forEach { perm ->
@@ -476,26 +496,43 @@ fun PluginHomeScreen(
                         }
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            YuyuButton(
-                                text = YuyuStrings.t("Apply update"),
-                                compact = true,
-                                enabled = !busy,
-                                onClick = {
-                                    busy = true
-                                    scope.launch {
-                                        if (!host.answers.verifyAllow(allows = true, grantsFullAccess = false)) {
+                            if (current.updateNeedsComputer()) {
+                                Text(
+                                    YuyuStrings.t("Update on your computer"),
+                                    modifier = Modifier.weight(1f),
+                                    style = YuyuType.facts,
+                                    color = colors.ink2,
+                                )
+                            } else {
+                                YuyuButton(
+                                    text = YuyuStrings.t("Apply update"),
+                                    compact = true,
+                                    enabled = !busy,
+                                    onClick = {
+                                        busy = true
+                                        scope.launch {
+                                            if (!host.answers.verifyAllow(allows = true, grantsFullAccess = false)) {
+                                                busy = false
+                                                return@launch
+                                            }
+                                            error = null
+                                            runCatching {
+                                                plugin = host.client.applyPluginUpdate(current.id, held.updateToken)
+                                                host.marketplaceState.markInstalledDirty()
+                                                app.showToast(YuyuStrings.t("Plugin updated"))
+                                            }.onFailure { failure ->
+                                                if (failure is HostRpcException && failure.code == "conflict") {
+                                                    plugin = null
+                                                    host.marketplaceState.markInstalledDirty()
+                                                    reload()
+                                                }
+                                                if (error == null) error = failure.message
+                                            }
                                             busy = false
-                                            return@launch
                                         }
-                                        runCatching {
-                                            plugin = host.client.applyPluginUpdate(current.id)
-                                            host.marketplaceState.markInstalledDirty()
-                                            app.showToast(YuyuStrings.t("Plugin updated"))
-                                        }.onFailure { error = it.message }
-                                        busy = false
-                                    }
-                                },
-                            )
+                                    },
+                                )
+                            }
                             YuyuButton(
                                 text = YuyuStrings.t("Decline"),
                                 style = YuyuButtonStyle.Subtle,

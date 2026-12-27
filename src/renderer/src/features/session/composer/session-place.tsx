@@ -161,7 +161,12 @@ export function BotChatLevelMenu({
         render={
           <button
             type="button"
-            className="ui-as-tray-link kettu-tray-link--level"
+            className={
+              level === 'full'
+                ? 'ui-as-tray-link kettu-tray-link--level text-danger'
+                : 'ui-as-tray-link kettu-tray-link--level'
+            }
+            data-danger={level === 'full' || undefined}
             aria-label={t('chats.levelTitle')}
           />
         }
@@ -172,23 +177,33 @@ export function BotChatLevelMenu({
       <DropdownMenuContent side="top" align="start" sideOffset={6} className="w-80">
         <DropdownMenuGroup>
           <DropdownMenuLabel>{t('chats.levelTitle')}</DropdownMenuLabel>
-          {CHAT_LEVELS.map((item) => (
-            <DropdownMenuItem
-              key={item}
-              disabled={CHAT_LEVELS.indexOf(item) > CHAT_LEVELS.indexOf(ceiling)}
-              onClick={() => pick(item)}
-            >
-              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="truncate text-primary">{t(`grants.levels.${item}`)}</span>
-                <span className="text-[calc(11.5px*var(--ui-scale))] text-tertiary">
-                  {t(`chats.levelHints.${item}`)}
-                </span>
-              </div>
-              {item === level && (
-                <Glyph icon={Tick02Icon} size={14} className="shrink-0 text-primary" />
-              )}
-            </DropdownMenuItem>
-          ))}
+          {CHAT_LEVELS.map((item) => {
+            const isFull = item === 'full'
+            return (
+              <DropdownMenuItem
+                key={item}
+                variant={isFull ? 'destructive' : 'default'}
+                disabled={CHAT_LEVELS.indexOf(item) > CHAT_LEVELS.indexOf(ceiling)}
+                onClick={() => pick(item)}
+              >
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className={isFull ? 'truncate text-danger' : 'truncate text-primary'}>
+                    {t(`grants.levels.${item}`)}
+                  </span>
+                  <span className="text-[calc(11.5px*var(--ui-scale))] text-tertiary">
+                    {t(`chats.levelHints.${item}`)}
+                  </span>
+                </div>
+                {item === level && (
+                  <Glyph
+                    icon={Tick02Icon}
+                    size={14}
+                    className={isFull ? 'shrink-0 text-danger' : 'shrink-0 text-primary'}
+                  />
+                )}
+              </DropdownMenuItem>
+            )
+          })}
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <p className="px-2 pt-1 pb-1.5 text-[calc(11.5px*var(--ui-scale))] leading-4 text-tertiary">

@@ -185,6 +185,7 @@ const GROUPED_MAIN_LIMIT: number = 6;
 @Component
 export struct ModelMenuCard {
   @Prop options: SessionConfig[] = [];
+  @Prop refreshError: string = '';
   @Prop agents: LiveAgent[] = [];
   @Prop agentId: string = '';
   @Prop hostName: string = '';
@@ -582,6 +583,10 @@ export struct ModelMenuCard {
 
   build() {
     Column() {
+      if (this.refreshError.length > 0) {
+        Text(this.refreshError).fontSize(scaledFont(13, this.textSizeIndex))
+          .fontColor(this.palette.danger).padding(8);
+      }
       if (this.level === 'main') {
         this.MainLevel();
       } else if (this.level === 'more') {

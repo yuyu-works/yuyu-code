@@ -137,7 +137,7 @@ export async function prepareSharedFile(uri: string, source: AttachmentSource): 
   }
 }
 
-async function readBytes(fd: number, size: number, limit: number): Promise<Uint8Array> {
+export async function readBytes(fd: number, size: number, limit: number): Promise<Uint8Array> {
   if (size > limit) {
     throw new Error('This file is too large to send.');
   }

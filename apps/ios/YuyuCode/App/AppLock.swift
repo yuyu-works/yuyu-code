@@ -3,6 +3,7 @@ import LocalAuthentication
 import Observation
 import SwiftUI
 import YuyuKit
+import os
 
 /// Face ID or the passcode when the user turned it on: before Kettu shows, before an answer that
 /// allows an agent's request, and before choosing Full access in the composer.
@@ -17,8 +18,13 @@ final class AppLock {
 
   typealias Cover = AppLockState.Cover
 
-  private var state: AppLockState
-  private(set) var unlocking = false
+  @ObservationIgnored private(set) var shareRequests = ShareRequestGate()
+  private var state: AppLockState {
+    didSet { shareRequests.setReady(canProcessShares) }
+  }
+  private(set) var unlocking = false {
+    didSet { shareRequests.setReady(canProcessShares) }
+  }
   var failure: String?
   @ObservationIgnored private let window = LockCoverWindow()
 
@@ -30,9 +36,28 @@ final class AppLock {
       if UserDefaults.standard.string(forKey: "KettuGallery") != nil { initialLocked = false }
     #endif
     state = AppLockState(isEnabled: enabled, locked: initialLocked)
+    shareRequests.setReady(canProcessShares)
   }
 
   var locked: Bool { state.locked }
+  var canProcessShares: Bool { state.canProcessShares && !unlocking }
+
+  func bindShareRequests(to owner: PairingAccount) {
+    guard shareRequests.owner !== owner else { return }
+    shareRequests.invalidate()
+    shareRequests = ShareRequestGate(owner: owner)
+    shareRequests.setReady(canProcessShares)
+  }
+
+  static func publishShareLock(_ enabled: Bool) {
+    guard let container = AppGroup.container else { return }
+    do {
+      try ShareSheetAccess.publish(
+        enabled: enabled, delaySeconds: UserDefaults.standard.integer(forKey: delayKey), in: container)
+    } catch {
+      Logger.appGroup.error("Could not update App Lock for sharing")
+    }
+  }
 
   /// Whether the user asked for Face ID before Kettu shows.
   var isOn: Bool { UserDefaults.standard.bool(forKey: Self.unlockKey) }
@@ -61,6 +86,7 @@ final class AppLock {
   /// The scene moved: Kettu locks on its way to the background, or once back after longer than the
   /// chosen delay, and asks for Face ID as it comes to the front.
   func sceneChanged(from old: ScenePhase, to new: ScenePhase) {
+    if new == .active { Self.publishShareLock(isOn) }
     let effect = state.sceneChanged(
       from: AppLockState.ScenePhase(old),
       to: AppLockState.ScenePhase(new),
@@ -90,6 +116,19 @@ final class AppLock {
       failure = message
       state.didDeclineUnlock()
     }
+  }
+
+  nonisolated struct ExternalActionLocked: Error {}
+
+  /// Check again after connecting or refreshing a request, just before the external action.
+  static func checkExternal(questionOption: Bool = false) throws {
+    let enabled = UserDefaults.standard.bool(forKey: unlockKey)
+    let blocked =
+      questionOption
+      ? AppLockState.blocksExternalQuestionOption(appLockEnabled: enabled)
+      : AppLockState.blocksExternalQuestionTextReply(
+        appLockEnabled: enabled, requireBeforeAllowing: UserDefaults.standard.bool(forKey: allowKey))
+    if blocked { throw ExternalActionLocked() }
   }
 
   /// Whether an answer that allows a request may go: at once, unless the user asked for Face ID first.

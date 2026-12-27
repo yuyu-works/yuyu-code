@@ -1,5 +1,6 @@
+import type { RemoteDesktopClipboardPart } from './RemoteDesktopClipboard';
 import type { ViewerTrace } from './ViewerTrace';
-import type { RdNode } from '../protocol/RdCatalog';
+import type { RdNode, RdSwitch } from '../protocol/RdCatalog';
 import { encodeHex } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import { ClientDataLane, DataLaneCancelled, DataLaneFailure, DataLaneForbidden, DataLaneUnsupported } from './ClientDataLane';
@@ -75,6 +76,7 @@ export interface RemoteDesktopSink {
   canReclaim?: (ready: DesktopEvent) => boolean;
   keepViewOnly?: () => void;
   preferred?: RdNode;
+  switchTo?: RdSwitch;
   decoderQueueDepth: () => number;
   nowUs: () => number;
   pluginVersion?: string;
@@ -274,7 +276,7 @@ export class RemoteDesktopBinarySession {
     };
     await ClientDataLane.dial(options, {
       viewerId: newViewerId(), freshId: newViewerId, consent: sink.consent, withdraw: sink.withdraw,
-      language: sink.language, preferred: sink.preferred, hostAnswers, attach,
+      language: sink.language, preferred: sink.preferred, switchTo: sink.switchTo, hostAnswers, attach,
     });
     if (!session) throw new DataLaneCancelled();
     session.activate();
@@ -307,7 +309,7 @@ export class RemoteDesktopBinarySession {
       const viewerId = this.viewerId;
       const pluginId = REMOTE_DESKTOP_PLUGIN_ID;
       const control = await this.lane.openStream({ kind: 'plugin', pluginId, channel: 'rd/control' },
-        { initWindow: 256 * 1024, meta: { ...params, viewerId } });
+        { initWindow: 256 * 1024, meta: { ...params, viewerId, clipboard: true } });
       this.sink.trace?.mark('control');
       this.control = control;
       this.watch(control, bytes => this.receiveControl(bytes));
@@ -441,6 +443,11 @@ export class RemoteDesktopBinarySession {
     this.gate.lost();
     this.decoderDrained();
     this.requestRecovery();
+  }
+
+  clipboard(part: RemoteDesktopClipboardPart): Promise<void> {
+    if (this.mode !== 'control') return Promise.reject(new Error('Desktop is view-only'));
+    return this.send(part);
   }
 
   input(value: RemoteDesktopInputEvent): Promise<void> {

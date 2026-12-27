@@ -54,6 +54,8 @@ export const BRIDGE_ORIGIN_CHANGED_REASON = 'protocol bridge origin changed'
 
 export const PROVIDER_LEVELS_CHANGED_REASON = 'effort levels of its model changed'
 
+export const PROVIDER_ACCESS_CHANGED_REASON = 'key or address of its model provider changed'
+
 export const PI_PERMISSION_MODES_CHANGED_REASON = 'pi permission modes changed'
 
 export const TOOL_PLUGINS_CHANGED_REASON = 'a plugin looks at tools before they run'

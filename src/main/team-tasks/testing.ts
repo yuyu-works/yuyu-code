@@ -545,6 +545,21 @@ export class TaskWorld {
     }
     if (!active(this.project, this.team, account)) refuse(404, 'not_found')
     if (path === '/api/v1/teams/inbox') return ok({ updatedAt: this.iso(), items: this.inbox(me) })
+    if (method === 'POST' && path === `/api/v1/teams/${this.teamId}/tasks/read`) {
+      strict(input, ['tasks'])
+      const refs = input.tasks as Array<{ projectId: string; taskId: string }>
+      if (!refs.length || refs.length > 20) refuse(400, 'invalid_request')
+      const seen = new Set<string>()
+      const tasks = refs.flatMap((ref) => {
+        strict(ref, ['projectId', 'taskId'])
+        const key = `${ref.projectId}/${ref.taskId}`
+        if (seen.has(key)) refuse(400, 'invalid_request')
+        seen.add(key)
+        const task = ref.projectId === this.projectId && this.tasks.get(ref.taskId)
+        return task ? [{ projectId: ref.projectId, ...this.detail(task) }] : []
+      })
+      return ok({ tasks })
+    }
     if (!path.startsWith(project)) refuse(404, 'not_found')
     const [area, id, part, ref, last] = path.slice(project.length + 1).split('/')
     if (area === 'presence') {

@@ -1,6 +1,7 @@
 // Settings > Harnesses: the programs agents run on, how each is installed and updated, the program
 // that runs and the agents that use it. Accounts and sign-in are Settings > Agents'.
 
+import { Badge } from '@renderer/components/ui/badge'
 import { useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
@@ -740,7 +741,7 @@ function VersionRow({ status }: { status: AgentStatus }) {
     status.update?.adapterVersion ??
     null
   const skipped = skippedAgentVersion(status)
-  // A stale check does not make a missing program current, so it gets no green dot.
+  // A stale check does not make a missing program current, so do not mark it as up to date.
   const current = !next && !status.update && showsCurrent(status)
   const stated = !!next || !!status.update || current
   const line: ReactNode = !checks ? (
@@ -749,31 +750,32 @@ function VersionRow({ status }: { status: AgentStatus }) {
     t('agents.update.updating')
   ) : (
     <>
-      {stated && !skipped && (
-        <span aria-hidden className="k-dot" data-tone={next || status.update ? 'new' : 'ok'} />
-      )}
       {skipped
         ? t('updates:version.skippedNote')
-        : next
-          ? t('agents.update.released', { version: next })
-          : status.update && status.automatic?.back
-            ? t(SWITCH_BACK_LINE[status.automatic.backReason ?? 'registry'], {
-                version: status.update.adapterVersion,
-              })
-            : status.update
-              ? t(
-                  status.package?.isSdk
-                    ? 'agents.update.sdkReleased'
-                    : status.package
-                      ? 'agents.update.adapterReleased'
-                      : 'agents.update.released',
-                  {
-                    version: status.update.adapterVersion,
-                  },
-                )
-              : current
-                ? t('agents.update.upToDate')
-                : null}
+        : stated && (
+            <Badge variant={current ? 'success' : 'info'} className="h-auto whitespace-normal">
+              {next
+                ? t('agents.update.released', { version: next })
+                : status.update && status.automatic?.back
+                  ? t(SWITCH_BACK_LINE[status.automatic.backReason ?? 'registry'], {
+                      version: status.update.adapterVersion,
+                    })
+                  : status.update
+                    ? t(
+                        status.package?.isSdk
+                          ? 'agents.update.sdkReleased'
+                          : status.package
+                            ? 'agents.update.adapterReleased'
+                            : 'agents.update.released',
+                        {
+                          version: status.update.adapterVersion,
+                        },
+                      )
+                    : current
+                      ? t('agents.update.upToDate')
+                      : null}
+            </Badge>
+          )}
       <span>
         {stated && ' · '}
         {checkedAt

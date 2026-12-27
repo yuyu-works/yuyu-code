@@ -10,7 +10,7 @@ import {
   type BotTargetAccessDecision,
   type BotTargetAccessOutcome,
 } from '@shared/bots'
-import { minGrantLevel } from '@shared/bot-grants'
+import { botTargetAccessRegisterOutcome, minGrantLevel } from '@shared/bot-grants'
 import type { BotSshAnswer } from '../ssh/tools'
 import type {
   FromDevice,
@@ -104,10 +104,6 @@ export class BotTargetCards {
 
     let changed = false
     let updatedEntries = false
-    const resolves: Array<{
-      resolve: (answer: BotTargetAccessAnswer) => void
-      decision: 'ended' | 'expired'
-    }> = []
 
     for (const entryId of candidates) {
       const waitKey = this.host.botTargetWaitKey(live.id, entryId)
@@ -124,24 +120,9 @@ export class BotTargetCards {
       const decision: 'ended' | 'expired' =
         force === 'expired' || expired ? 'expired' : (force ?? 'ended')
 
-      if (wait) {
-        clearTimeout(wait.timer)
-        this.host.botTargetWaits.delete(waitKey)
-        resolves.push({ resolve: wait.resolve, decision })
+      if (this.finish(live, entryId, { decision })) {
         changed = true
-      }
-      if (live.origins.delete(`bot-target:${entryId}`)) changed = true
-      if (live.lateCards.delete(entryId)) changed = true
-      if (openEntry) {
-        this.host.emit(live, [
-          {
-            op: 'entry.update',
-            id: entryId,
-            changes: { outcome: { decision } },
-          },
-        ])
-        changed = true
-        updatedEntries = true
+        if (openEntry) updatedEntries = true
       }
     }
 
@@ -154,7 +135,6 @@ export class BotTargetCards {
     if (updatedEntries && options.persistNow !== false && !this.host.stopped()) {
       this.host.checkpoint(live)
     }
-    for (const item of resolves) item.resolve({ decision: item.decision })
     return true
   }
 
@@ -259,10 +239,9 @@ export class BotTargetCards {
     // 先注册活跃 waiter 并将条目写入线程，再登记 live.origins 与触发 touch/badge，
     // 保证任意时刻 live.origins 中存在 bot-target:* 时，thread 条目与 botTargetWaits 均已就绪。
     const answer = new Promise<BotTargetAccessAnswer>((resolve) => {
-      const timer = setTimeout(
-        () => this.settleBotTargetAccess(sessionId, entry.id, { decision: 'expired' }),
-        waitMs,
-      )
+      const timer = setTimeout(() => {
+        this.settleBotTargetAccess(sessionId, entry.id, { decision: 'expired' })
+      }, waitMs)
       this.host.botTargetWaits.set(waitKey, {
         sessionId,
         entryId: entry.id,
@@ -301,7 +280,8 @@ export class BotTargetCards {
     registerProject?: boolean,
     unregisterProject?: boolean,
     shown?: readonly ShownPart[],
-  ): void {
+    grantRevision?: number,
+  ): void | Promise<void> {
     const record = this.host.recordOf(sessionId)
     const live = this.host.live.get(sessionId)
     if (!live) {
@@ -315,6 +295,9 @@ export class BotTargetCards {
     }
     const waitKey = this.host.botTargetWaitKey(sessionId, entryId)
     const wait = this.host.botTargetWaits.get(waitKey)
+    if (wait?.committing || wait?.committed || (wait?.applying && decision !== 'decline')) {
+      throw new HostError('busy', t('session.waiting.botTarget.answered'))
+    }
     const expired = this.host.now() >= entry.expiresAt
     if (entry.outcome === null && (!wait || expired)) {
       // 卡片已无活跃 waiter 或已过超时时间：立刻收敛为终态并清除 needsYou，避免界面残留可点击按钮。
@@ -338,6 +321,9 @@ export class BotTargetCards {
     if (decision === 'decline') {
       this.settleBotTargetAccess(sessionId, entryId, { decision: 'decline' }, device)
       return
+    }
+    if (grantRevision !== entry.grantRevision) {
+      throw new HostError('conflict', t('permission.botGrantsChanged'))
     }
     if (!hasAllShownParts(shown, partsOf(entry))) {
       throw new HostError('restricted', t('hostError.cardNeedsUpdate'))
@@ -407,22 +393,127 @@ export class BotTargetCards {
         )
       }
     }
-    // The user may lower the level the card asked for, never raise it. The grant it adds is kept
-    // as read or write, while this run stays within what was asked.
+    // The user may lower the level the card asked for, never raise it.
     const asked = entry.level ?? 'read'
     const allowed = level ? minGrantLevel(asked, level) : asked
-    this.settleBotTargetAccess(
-      sessionId,
-      entryId,
-      {
-        decision,
-        projectMode: resolvedMode,
-        projectPaths: resolvedPaths,
-        ...(unregister ? { unregisteredProjects: true as const } : { level: allowed }),
-        ...(promote ? { promotedProject: true as const } : {}),
-      },
-      device,
+    const answer: BotTargetAccessAnswer = {
+      decision,
+      projectMode: resolvedMode,
+      projectPaths: resolvedPaths,
+      ...(unregister ? { unregisteredProjects: true as const } : { level: allowed }),
+      ...(promote ? { promotedProject: true as const } : {}),
+    }
+    const migration =
+      !folder && !unregister && (entry.existingFolderGrantLevel || wait.reviewingProject)
+    const apply = this.host.deps.applyBotTargetGrant
+    if (decision !== 'allow_permanent' || !(promote || migration) || !apply) {
+      this.settleBotTargetAccess(sessionId, entryId, answer, device)
+      return
+    }
+    const path = entry.requestedProjectPath
+    if (
+      !path ||
+      resolvedMode !== 'selected_projects' ||
+      resolvedPaths.length !== 1 ||
+      resolvedPaths[0] !== path
+    ) {
+      throw invalidParams('Only the project shown on the card may be authorized.')
+    }
+    const expected = botTargetAccessRegisterOutcome(
+      allowed,
+      entry.existingFolderGrantLevel,
+      entry.existingComputerGrantLevel,
     )
+    const checkActive = () => {
+      if (
+        this.host.botTargetWaits.get(waitKey) !== wait ||
+        !this.host.isActiveBotTargetWait(live, entryId) ||
+        live.closing ||
+        live.removing ||
+        this.host.stopped()
+      ) {
+        throw notFound(t('session.waiting.botTarget.gone'))
+      }
+    }
+    wait.applying = true
+    return apply({
+      botId: entry.botId,
+      sessionId,
+      hostId: entry.hostId,
+      decision,
+      projectMode: resolvedMode,
+      projectPaths: resolvedPaths,
+      level: allowed,
+      ...(promote
+        ? { registerProject: true, folder: { path, name: entry.requestedProjectName ?? path } }
+        : {}),
+      review: {
+        check: (plan) => {
+          checkActive()
+          if (
+            plan.effectiveLevel !== expected.targetLevel ||
+            plan.inheritedByComputer !== expected.inheritedByComputer ||
+            plan.snapshot.existingFolderGrantLevel !== entry.existingFolderGrantLevel ||
+            plan.snapshot.existingComputerGrantLevel !== entry.existingComputerGrantLevel
+          ) {
+            // Replace the same entry so a revoked grant disappears on JSON transports too.
+            const refreshed = { ...entry, grantRevision: (entry.grantRevision ?? 0) + 1 }
+            if (entry.registerProjectOnly) refreshed.level = plan.effectiveLevel
+            delete refreshed.existingFolderGrantLevel
+            delete refreshed.existingComputerGrantLevel
+            wait.reviewingProject = true
+            this.host.emit(live, [{ op: 'entry.add', entry: { ...refreshed, ...plan.snapshot } }])
+            this.host.touch(sessionId)
+            this.host.checkpoint(live)
+            this.host.deps.botTargetCardChanged?.(entry.botId)
+            throw new HostError('conflict', t('permission.botGrantsChanged'))
+          }
+        },
+        commit: async (applied, publish) => {
+          checkActive()
+          // Only the final file replacement is irreversible. Card teardown waits for its result.
+          const committed: NonNullable<BotTargetWait['committed']> = {
+            answer: { ...answer, decision, level: applied.level, applied },
+            device,
+          }
+          if (!publish) {
+            wait.committed = committed
+            return
+          }
+          wait.committing = publish()
+            .then(() => {
+              wait.committed = committed
+            })
+            .finally(() => {
+              delete wait.committing
+              if (wait.ending)
+                this.settleBotTargetAccess(sessionId, entryId, { decision: wait.ending })
+            })
+          await wait.committing
+        },
+      },
+    })
+      .then((applied) => {
+        if (this.host.botTargetWaits.get(waitKey) !== wait) return
+        this.settleBotTargetAccess(
+          sessionId,
+          entryId,
+          {
+            ...answer,
+            decision,
+            level: applied.level,
+            applied,
+          },
+          device,
+        )
+      })
+      .finally(() => {
+        delete wait.applying
+        if (this.host.botTargetWaits.get(waitKey) !== wait) return
+        if (wait.committed)
+          this.settleBotTargetAccess(sessionId, entryId, wait.committed.answer, device)
+        else this.reconcileBotTargetAccess(live)
+      })
   }
 
   /** Records an explicit settled outcome on a Bot target authorization card entry. */
@@ -431,21 +522,9 @@ export class BotTargetCards {
     entryId: string,
     outcome: BotTargetAccessOutcome,
   ): void {
-    const live = this.host.live.get(sessionId)
-    if (live?.thread.byId[entryId]?.kind !== 'bot_target_access') return
-    const waitKey = this.host.botTargetWaitKey(sessionId, entryId)
-    const wait = this.host.botTargetWaits.get(waitKey)
-    if (wait) {
-      clearTimeout(wait.timer)
-      this.host.botTargetWaits.delete(waitKey)
-    }
-    live.origins.delete(`bot-target:${entryId}`)
-    live.lateCards.delete(entryId)
-    this.host.emit(live, [{ op: 'entry.update', id: entryId, changes: { outcome } }])
-    this.host.stopWaiting(live)
-    this.host.touch(live.id)
-    this.host.updateBadge()
-    if (!this.host.stopped() && !live.closing) this.host.checkpoint(live)
+    const entry = this.host.live.get(sessionId)?.thread.byId[entryId]
+    if (entry?.kind !== 'bot_target_access' || entry.outcome !== null) return
+    this.settleBotTargetAccess(sessionId, entryId, outcome)
   }
 
   /** The grant cards still waiting in a Bot's live sessions. */
@@ -467,6 +546,9 @@ export class BotTargetCards {
           level: entry.level ?? 'read',
           expiresAt: entry.expiresAt,
           ...(entry.handoff ? { handoff: entry.handoff } : {}),
+          ...(entry.grantsChecked ? { grantsChecked: true as const } : {}),
+          ...(entry.grantRevision !== undefined ? { grantRevision: entry.grantRevision } : {}),
+          ...(entry.requestedFolder ? { requestedFolder: true } : {}),
           ...(entry.registerProjectOnly ? { registerProjectOnly: true as const } : {}),
           ...(entry.unregisterProjectOnly
             ? {
@@ -476,6 +558,9 @@ export class BotTargetCards {
             : {}),
           ...(entry.existingFolderGrantLevel
             ? { existingFolderGrantLevel: entry.existingFolderGrantLevel }
+            : {}),
+          ...(entry.existingComputerGrantLevel
+            ? { existingComputerGrantLevel: entry.existingComputerGrantLevel }
             : {}),
         })
       }
@@ -497,54 +582,90 @@ export class BotTargetCards {
     return asks.sort((a, b) => a.expiresAt - b.expiresAt)
   }
 
+  /** Wait only for replacements already issued to the filesystem. */
+  async drainCommits(sessionId?: string): Promise<void> {
+    const pending = []
+    for (const wait of this.host.botTargetWaits.values()) {
+      if (wait.committing && (!sessionId || wait.sessionId === sessionId)) {
+        pending.push(wait.committing)
+      }
+    }
+    await Promise.allSettled(pending)
+  }
+
+  private finish(
+    live: Live,
+    entryId: string,
+    answer: BotTargetAccessAnswer,
+    device?: FromDevice,
+  ): boolean {
+    const waitKey = this.host.botTargetWaitKey(live.id, entryId)
+    const wait = this.host.botTargetWaits.get(waitKey)
+    if (wait?.committing) {
+      if (answer.decision === 'expired' || answer.decision === 'ended') {
+        wait.ending ??= answer.decision
+      }
+      return false
+    }
+    if (wait?.committed && (answer.decision !== 'allow_permanent' || !answer.applied)) {
+      answer = wait.committed.answer
+      device = wait.committed.device
+    }
+    if (wait) {
+      clearTimeout(wait.timer)
+      this.host.botTargetWaits.delete(waitKey)
+    }
+    const origin = live.origins.delete(`bot-target:${entryId}`)
+    const late = live.lateCards.delete(entryId)
+    const entry = live.thread.byId[entryId]
+    const open = entry?.kind === 'bot_target_access' && entry.outcome === null
+    if (open) {
+      const outcome: BotTargetAccessOutcome =
+        answer.decision === 'allow_once' || answer.decision === 'allow_permanent'
+          ? {
+              decision: answer.decision,
+              projectMode: answer.projectMode,
+              projectPaths: answer.projectPaths,
+              ...(answer.level ? { level: answer.level } : {}),
+              ...(answer.promotedProject ? { promotedProject: true as const } : {}),
+              ...(answer.unregisteredProjects ? { unregisteredProjects: true as const } : {}),
+            }
+          : { decision: answer.decision }
+      this.host.emit(live, [
+        {
+          op: 'entry.update',
+          id: entryId,
+          changes: { outcome, ...(device ? { device } : {}) },
+        },
+      ])
+    }
+    wait?.resolve(answer)
+    return !!wait || origin || late || open
+  }
+
   settleBotTargetAccess(
     sessionId: string,
     entryId: string,
     answer: BotTargetAccessAnswer,
     device?: FromDevice,
   ): void {
-    const waitKey = this.host.botTargetWaitKey(sessionId, entryId)
-    const wait = this.host.botTargetWaits.get(waitKey)
-    if (wait) {
-      clearTimeout(wait.timer)
-      this.host.botTargetWaits.delete(waitKey)
-    }
     const live = this.host.live.get(sessionId)
     if (live) {
-      live.origins.delete(`bot-target:${entryId}`)
-      live.lateCards.delete(entryId)
-      const entry = live.thread.byId[entryId]
-      let updated = false
-      if (entry?.kind === 'bot_target_access' && entry.outcome === null) {
-        const outcome: BotTargetAccessOutcome =
-          answer.decision === 'allow_once' || answer.decision === 'allow_permanent'
-            ? {
-                decision: answer.decision,
-                projectMode: answer.projectMode,
-                projectPaths: answer.projectPaths,
-                ...(answer.level ? { level: answer.level } : {}),
-                ...(answer.promotedProject ? { promotedProject: true as const } : {}),
-                ...(answer.unregisteredProjects ? { unregisteredProjects: true as const } : {}),
-              }
-            : { decision: answer.decision }
-        this.host.emit(live, [
-          {
-            op: 'entry.update',
-            id: entryId,
-            changes: { outcome, ...(device ? { device } : {}) },
-          },
-        ])
-        updated = true
-      }
+      if (!this.finish(live, entryId, answer, device)) return
       this.host.stopWaiting(live)
       this.host.touch(live.id)
       this.host.updateBadge()
-      // 终态变更立刻落盘，避免在 checkpoint 防抖窗口内进程强杀导致 SQLite 残留 outcome=null。
-      if (updated && !this.host.stopped() && !live.closing) this.host.checkpoint(live)
+      if (this.host.stopped()) this.host.checkpoint(live, { afterShutdown: true, final: true })
+      else if (!live.closing) this.host.checkpoint(live)
     } else {
+      const key = this.host.botTargetWaitKey(sessionId, entryId)
+      const wait = this.host.botTargetWaits.get(key)
+      if (!wait) return
+      clearTimeout(wait.timer)
+      this.host.botTargetWaits.delete(key)
+      wait.resolve(wait.committed?.answer ?? answer)
       const record = this.host.records.get(sessionId)
       if (record) void this.persistStaleBotTargetCards(record)
     }
-    wait?.resolve(answer)
   }
 }

@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 
+import { TerminalLockMachine } from '../../../yuyu_kit/src/main/ets/model/TerminalModels.ts';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as securityModel from '../main/ets/state/SecurityLockModel.ts';
 import {
   LOCK_TIMEOUT_15_MIN,
@@ -135,7 +137,7 @@ test('HarmonyOS manifest, EntryAbility, Index, Settings and Search wire native s
 
   const ability = source('ets/entryability/EntryAbility.ets');
   assert.match(ability, /securityLock\.initialize\(this\.context\)/);
-  assert.match(ability, /securityLock\.attachWindow\(win\)/);
+  assert.match(ability, /securityLock\.attachWindow\(win, new AppLockWindow\(win, windowStage\)\)/);
   assert.match(ability, /securityLock\.onForeground\(\)/);
   assert.match(ability, /securityLock\.onBackground\(\)/);
 
@@ -235,30 +237,6 @@ test('changing auto-lock timeout or PIN fallback requires identity verification 
 });
 
 
-test('backgrounding during an active authentication prompt records backgroundedAt and auth success clears it', () => {
-  const storeSrc = readFileSync(new URL('../main/ets/state/SecurityLockStore.ets', import.meta.url), 'utf8');
-
-  const bgStart = storeSrc.indexOf('  onBackground(): void {');
-  assert.ok(bgStart >= 0, 'onBackground() found');
-  const bgEnd = storeSrc.indexOf('\n  /**\n   * Locks the app', bgStart);
-  assert.ok(bgEnd > bgStart, 'onBackground() block bounded');
-  const bgBlock = storeSrc.slice(bgStart, bgEnd);
-  assert.match(bgBlock, /if \(this\.config\.enabled && !this\.locked\)\s*\{\s*this\.backgroundedAt = this\.monotonicMs\(\);/);
-  assert.doesNotMatch(bgBlock, /!this\.authenticating/, 'onBackground must still record backgroundedAt while authenticating');
-
-  const authStart = storeSrc.indexOf('  private authenticate(');
-  assert.ok(authStart >= 0, 'authenticate() found');
-  const authEnd = storeSrc.indexOf('  private toUserAuthTypes(', authStart);
-  assert.ok(authEnd > authStart, 'authenticate() block bounded');
-  const authBlock = storeSrc.slice(authStart, authEnd);
-  assert.match(
-    authBlock,
-    /const outcome = mapUserAuthResultCode\(code\);\s*if \(outcome === 'success' && mayUnlockAppLock\)\s*\{\s*this\.backgroundedAt = null;[\s\S]*?this\.locked = false;/,
-    'successful authentication must clear backgroundedAt and unlock if backgrounded during auth',
-  );
-});
-
-
 function createSecurityLockHarness(initialPrefs = { lockEnabled: true, lockTimeoutMs: LOCK_TIMEOUT_IMMEDIATE }) {
   const raw = readFileSync(new URL('../main/ets/state/SecurityLockStore.ets', import.meta.url), 'utf8');
   const withoutImports = raw
@@ -276,6 +254,8 @@ function createSecurityLockHarness(initialPrefs = { lockEnabled: true, lockTimeo
 
   const preferences = {
     getPreferencesSync: () => ({
+      hasSync: (k) => prefMap.has(k),
+      deleteSync: (k) => prefMap.delete(k),
       getSync: (k, fallback) => (prefMap.has(k) ? prefMap.get(k) : fallback),
       putSync: (k, v) => { prefMap.set(k, v); },
       flush: async () => {},
@@ -302,10 +282,8 @@ function createSecurityLockHarness(initialPrefs = { lockEnabled: true, lockTimeo
         off: () => { cb = null; },
         start: () => { pendingCallback = cb; },
         cancel: () => {
-          const active = cb;
+          // The platform can deliver a result already in its queue.
           cb = null;
-          pendingCallback = null;
-          active?.onResult({ result: USER_AUTH_CANCELED });
         },
       };
     },
@@ -347,7 +325,7 @@ function createSecurityLockHarness(initialPrefs = { lockEnabled: true, lockTimeo
   });
   store.initialize({});
   return {
-    store,
+    store, userAuth, preferences, prefMap,
     advance(ms) { now += ms; },
     emitAuthResult(code, authType) {
       assert.ok(pendingCallback, 'expected active userAuth prompt callback');
@@ -367,30 +345,24 @@ async function unlockFreshStore(h) {
   assert.equal(h.store.snapshot().locked, false);
 }
 
-test('immediate lock: foreground before auth success unlocks and clears backgroundedAt', async () => {
-  const h = createSecurityLockHarness();
-  await unlockFreshStore(h);
-
-  const authPromise = h.store.confirmIdentity('Confirm');
-  assert.equal(h.store.snapshot().authenticating, true);
-
-  // System auth sheet backgrounds the app, then foregrounds BEFORE auth result arrives.
-  h.store.onBackground();
-  h.advance(200);
-  h.store.onForeground();
-  assert.equal(h.store.snapshot().locked, true, 'immediate lock engages on foreground while auth result is pending');
-
-  // Auth succeeds right after foreground -> must unlock and leave backgroundedAt cleared.
-  h.emitAuthResult(USER_AUTH_SUCCESS);
-  assert.equal(await authPromise, 'success');
-  assert.equal(h.store.snapshot().locked, false, 'successful auth must undo the lock caused by system auth prompt');
-  assert.equal(h.store.snapshot().authenticating, false);
-
-  // A later real background -> foreground without auth still locks immediately.
-  h.store.onBackground();
-  h.advance(50);
-  h.store.onForeground();
-  assert.equal(h.store.snapshot().locked, true, 'subsequent real backgrounding must still lock immediately');
+test('The lock screen covers every page (11)', async () => {
+  for (const manual of [true, false]) {
+    const h = createSecurityLockHarness();
+    await unlockFreshStore(h);
+    const result = h.store.confirmIdentity('Confirm');
+    if (manual) {
+      h.store.lockNow();
+    } else {
+      h.store.onBackground();
+      h.advance(200);
+      h.store.onForeground();
+    }
+    h.emitAuthResult(USER_AUTH_SUCCESS);
+    assert.notEqual(await result, 'success');
+    assert.equal(h.store.snapshot().locked, true);
+    assert.equal(h.store.snapshot().authenticating, false);
+    await unlockFreshStore(h);
+  }
 });
 
 test('immediate lock: auth success before foreground keeps app unlocked', async () => {
@@ -421,7 +393,7 @@ test('immediate lock: auth failure leaves lock engaged regardless of foreground 
   h1.store.onForeground();
   assert.equal(h1.store.snapshot().locked, true);
   h1.emitAuthResult(USER_AUTH_FAIL);
-  assert.equal(await p1, 'failed');
+  assert.equal(await p1, 'canceled');
   assert.equal(h1.store.snapshot().locked, true, 'failed auth must not unlock');
 
   // Ordering 2: failure before onForeground
@@ -462,125 +434,79 @@ test('immediate lock: auth cancel leaves lock engaged regardless of foreground o
 });
 
 
-test('pairing confirmIdentity with PIN fallback disabled does not unlock App Lock after background timeout', async () => {
-  const h = createSecurityLockHarness({
-    lockEnabled: true,
-    lockTimeoutMs: LOCK_TIMEOUT_1_MIN,
-    allowPinFallback: false,
-  });
-  await unlockFreshStore(h);
-
-  // Pairing confirmation allows PIN fallback even when App Lock forbids PIN fallback.
-  const authPromise = h.store.confirmIdentity('Confirm pairing');
-  assert.equal(h.store.snapshot().authenticating, true);
-
-  // Background, exceed timeout, foreground -> App Lock engages.
-  h.store.onBackground();
-  h.advance(LOCK_TIMEOUT_1_MIN + 500);
-  h.store.onForeground();
-  assert.equal(h.store.snapshot().locked, true);
-
-  // Passing the PIN-relaxed pairing check must NOT unlock App Lock.
-  h.emitAuthResult(USER_AUTH_SUCCESS);
-  assert.equal(await authPromise, 'success');
-  assert.equal(h.store.snapshot().locked, true, 'App Lock must stay locked when allowPinFallback is false');
+test('The lock screen covers every page (12)', async () => {
+  for (const allowPinFallback of [true, false]) {
+    for (const method of [1, 2, 4, undefined]) {
+      const h = createSecurityLockHarness({ lockEnabled: true, lockTimeoutMs: LOCK_TIMEOUT_1_MIN, allowPinFallback });
+      await unlockFreshStore(h);
+      const result = h.store.confirmIdentity('Confirm');
+      h.store.onBackground();
+      h.advance(LOCK_TIMEOUT_1_MIN + 500);
+      h.store.onForeground();
+      assert.equal(h.store.snapshot().locked, true);
+      h.emitAuthResult(USER_AUTH_SUCCESS, method);
+      assert.notEqual(await result, 'success');
+      assert.equal(h.store.snapshot().locked, true);
+    }
+  }
 });
 
-test('pairing confirmIdentity with PIN fallback enabled still unlocks App Lock after background timeout', async () => {
-  const h = createSecurityLockHarness({
-    lockEnabled: true,
-    lockTimeoutMs: LOCK_TIMEOUT_1_MIN,
-    allowPinFallback: true,
-  });
-  await unlockFreshStore(h);
-
-  const authPromise = h.store.confirmIdentity('Confirm pairing');
-  h.store.onBackground();
-  h.advance(LOCK_TIMEOUT_1_MIN + 500);
-  h.store.onForeground();
-  assert.equal(h.store.snapshot().locked, true);
-
-  h.emitAuthResult(USER_AUTH_SUCCESS);
-  assert.equal(await authPromise, 'success');
-  assert.equal(h.store.snapshot().locked, false, 'App Lock should unlock when allowPinFallback is enabled');
+test('The lock screen covers every page (13)', async () => {
+  for (const method of [1, 2, 4, undefined]) {
+    const h = createSecurityLockHarness({ lockEnabled: true, lockTimeoutMs: LOCK_TIMEOUT_1_MIN, allowPinFallback: false });
+    await unlockFreshStore(h);
+    const result = h.store.confirmIdentity('Confirm');
+    h.store.onBackground();
+    h.advance(LOCK_TIMEOUT_1_MIN + 500);
+    h.emitAuthResult(USER_AUTH_SUCCESS, method);
+    assert.equal(await result, 'success');
+    h.store.onForeground();
+    assert.equal(h.store.snapshot().locked, method !== 2 && method !== 4);
+  }
 });
 
+test('The lock screen covers every page (14)', async () => {
+  const h = createSecurityLockHarness();
+  assert.equal(await h.store.mayChooseFullAccess('Grant'), false);
+  assert.equal(await h.store.confirmIdentity('Confirm'), 'canceled');
+  assert.equal(await h.store.setEnabled(false, 'Disable'), 'canceled');
+  assert.equal(h.store.snapshot().locked, true);
+});
 
-test('pairing confirmIdentity with PIN fallback disabled unlocks App Lock when completed with biometrics, but stays locked for PIN or unknown authType', async () => {
-  // UserAuthType constants matching HarmonyOS SDK: PIN = 1, FACE = 2, FINGERPRINT = 4.
-  const PIN = 1;
-  const FACE = 2;
-  const FINGERPRINT = 4;
+for (const [index, change] of [
+  (store) => store.setTimeoutMs(LOCK_TIMEOUT_5_MIN, 'Change'),
+  (store) => store.setAllowPinFallback(false, 'Change'),
+  (store) => store.setEnabled(false, 'Change'),
+  (store) => store.setConfirmFullAccess(true, 'Change'),
+].entries()) {
+  test(`The lock screen covers every page (${index + 15})`, async () => {
+    for (const early of [true, false]) {
+      const h = createSecurityLockHarness();
+      await unlockFreshStore(h);
+      const result = change(h.store);
+      assert.equal(h.store.snapshot().authenticating, true);
+      if (early) h.emitAuthResult(USER_AUTH_SUCCESS);
+      h.store.lockNow();
+      if (!early) h.emitAuthResult(USER_AUTH_SUCCESS);
+      assert.notEqual(await result, 'success');
+      assert.equal(h.store.snapshot().locked, true);
+      h.store.initialize({});
+      const prefs = h.store.snapshot();
+      assert.equal(prefs.enabled, true);
+      assert.equal(prefs.timeoutMs, LOCK_TIMEOUT_IMMEDIATE);
+      assert.equal(prefs.allowPinFallback, true);
+      assert.equal(prefs.confirmFullAccess, false);
+    }
+  });
+}
 
-  // 1. Completed via fingerprint after locking during prompt -> unlocks without a second biometric prompt.
-  for (const [label, authType] of [['fingerprint', FINGERPRINT], ['face', FACE]]) {
-    const h = createSecurityLockHarness({
-      lockEnabled: true,
-      lockTimeoutMs: LOCK_TIMEOUT_1_MIN,
-      allowPinFallback: false,
-    });
-    await unlockFreshStore(h);
-
-    const authPromise = h.store.confirmIdentity('Confirm pairing');
-    h.store.onBackground();
-    h.advance(LOCK_TIMEOUT_1_MIN + 500);
-    h.store.onForeground();
-    assert.equal(h.store.snapshot().locked, true, `${label}: should lock on foreground timeout`);
-
-    h.emitAuthResult(USER_AUTH_SUCCESS, authType);
-    assert.equal(await authPromise, 'success');
-    assert.equal(h.store.snapshot().locked, false, `${label}: biometric pairing confirmation should unlock App Lock without a second prompt`);
-  }
-
-  // 2. Completed via fingerprint BEFORE onForeground -> clears backgroundedAt so returning to foreground stays unlocked.
-  {
-    const h = createSecurityLockHarness({
-      lockEnabled: true,
-      lockTimeoutMs: LOCK_TIMEOUT_1_MIN,
-      allowPinFallback: false,
-    });
-    await unlockFreshStore(h);
-
-    const authPromise = h.store.confirmIdentity('Confirm pairing');
-    h.store.onBackground();
-    h.advance(LOCK_TIMEOUT_1_MIN + 500);
-    h.emitAuthResult(USER_AUTH_SUCCESS, FINGERPRINT);
-    assert.equal(await authPromise, 'success');
-    h.store.onForeground();
-    assert.equal(h.store.snapshot().locked, false, 'biometric completion before foreground should not re-lock');
-  }
-
-  // 3. Completed via PIN (or omitted authType) while allowPinFallback is false -> stays locked in both orderings.
-  for (const [label, authType] of [['PIN', PIN], ['unknown authType', undefined]]) {
-    const h1 = createSecurityLockHarness({
-      lockEnabled: true,
-      lockTimeoutMs: LOCK_TIMEOUT_1_MIN,
-      allowPinFallback: false,
-    });
-    await unlockFreshStore(h1);
-    const p1 = h1.store.confirmIdentity('Confirm pairing');
-    h1.store.onBackground();
-    h1.advance(LOCK_TIMEOUT_1_MIN + 500);
-    h1.store.onForeground();
-    assert.equal(h1.store.snapshot().locked, true);
-    h1.emitAuthResult(USER_AUTH_SUCCESS, authType);
-    assert.equal(await p1, 'success');
-    assert.equal(h1.store.snapshot().locked, true, `${label}: must stay locked when allowPinFallback is false`);
-
-    const h2 = createSecurityLockHarness({
-      lockEnabled: true,
-      lockTimeoutMs: LOCK_TIMEOUT_1_MIN,
-      allowPinFallback: false,
-    });
-    await unlockFreshStore(h2);
-    const p2 = h2.store.confirmIdentity('Confirm pairing');
-    h2.store.onBackground();
-    h2.advance(LOCK_TIMEOUT_1_MIN + 500);
-    h2.emitAuthResult(USER_AUTH_SUCCESS, authType);
-    assert.equal(await p2, 'success');
-    h2.store.onForeground();
-    assert.equal(h2.store.snapshot().locked, true, `${label}: must still lock on foreground when allowPinFallback is false`);
-  }
+test('The lock screen covers every page (19)', async () => {
+  const h = createSecurityLockHarness();
+  const pending = h.store.unlock('Unlock');
+  h.store.lockNow();
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  assert.notEqual(await pending, 'success');
+  await unlockFreshStore(h);
 });
 
 test('verification settings default off and Full access still honors app lock', async () => {
@@ -618,7 +544,7 @@ test('sensitive switches are independent and require verification to change', as
   const { SecuritySettings } = load('pages/SecuritySettings.ets', {
     ...securityModel, securityLock: h.store, yuyuSecurityText,
     emptyNotificationSnapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }),
-    notificationController: { setRequireAuthBeforeAllow: (on) => updates.push(on) },
+    notificationController: { setRequireAuthBeforeAllow: async (on) => { updates.push(on); return true; } },
     providersThemesStrings: () => ({}), scaledFont: (size) => size,
   });
   const page = open(SecuritySettings, {
@@ -638,4 +564,298 @@ test('sensitive switches are independent and require verification to change', as
   await allowed;
   assert.deepEqual(updates, [true]);
   assert.equal(h.store.snapshot().confirmFullAccess, false);
+});
+
+test('The lock screen covers every page (25)', async () => {
+  const h = createSecurityLockHarness();
+  const pending = h.store.unlock('Unlock');
+  h.store.cancelAuthentication();
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  assert.notEqual(await pending, 'success');
+  await unlockFreshStore(h);
+});
+
+test('The lock button retries a pending credential check quietly', async () => {
+  const { load, open } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const h = createSecurityLockHarness();
+  h.userAuth.getAvailableStatus = (type) => {
+    throw Object.assign(new Error('status'), { code: type === 1 ? USER_AUTH_BUSY : USER_AUTH_NOT_ENROLLED });
+  };
+  h.store.refreshCapability();
+  const { AppLockOverlay } = load('components/AppLockOverlay.ets', {
+    ...securityModel, securityLock: h.store, securityOutcomeMessage: () => 'Error',
+  });
+  const overlay = open(AppLockOverlay, { security: h.store.snapshot(), strings: { retry: 'Retry', secPromptUnlock: 'Unlock' } });
+  assert.equal(overlay.unlockHint(), 'Retry');
+  overlay.requestUnlock();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(overlay.statusNote, '');
+  assert.equal(h.store.snapshot().locked, true);
+  h.userAuth.getAvailableStatus = () => {};
+  overlay.requestUnlock();
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.store.snapshot().locked, false);
+});
+
+test('Keep the selected biometric policy until the device reports its methods', async () => {
+  const cap = { face: 'unknown', fingerprint: 'notEnrolled', pin: 'available' };
+  assert.deepEqual(selectAuthMethods(cap, false), []);
+  assert.deepEqual(selectAuthMethods(cap, true), ['pin']);
+  const h = createSecurityLockHarness();
+  await unlockFreshStore(h);
+  h.userAuth.getAvailableStatus = () => { throw Object.assign(new Error('status'), { code: USER_AUTH_TIMEOUT }); };
+  assert.notEqual(await h.store.setEnabled(false, 'Disable'), 'success');
+  assert.equal(h.store.snapshot().enabled, true);
+});
+
+test('lock settings distinguish first launch, saved choices and a retryable read', async () => {
+  const h = createSecurityLockHarness({});
+  assert.equal(h.store.snapshot().locked, false);
+  const open = h.preferences.getPreferencesSync;
+  h.preferences.getPreferencesSync = () => { throw new Error('open'); };
+  h.store.initialize({});
+  assert.equal(h.store.snapshot().locked, true);
+  assert.equal(h.store.snapshot().readFailed, true);
+  h.preferences.getPreferencesSync = open;
+  h.prefMap.set('lockEnabled', false);
+  assert.equal(await h.store.unlock('Retry'), 'success');
+  assert.equal(h.store.snapshot().readFailed, false);
+  assert.equal(h.store.snapshot().enabled, false);
+
+  const prefs = open();
+  h.preferences.getPreferencesSync = () => ({
+    ...prefs, getSync(key, fallback) {
+      if (key === 'lockEnabled') throw new Error('read');
+      return prefs.getSync(key, fallback);
+    },
+  });
+  h.store.initialize({});
+  assert.equal(h.store.snapshot().locked, true);
+  h.prefMap.set('lockEnabled', true);
+  h.prefMap.set('lockTimeoutMs', LOCK_TIMEOUT_5_MIN);
+  h.preferences.getPreferencesSync = open;
+  const retry = h.store.unlock('Retry');
+  assert.equal(h.store.snapshot().locked, true);
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  assert.equal(await retry, 'success');
+  assert.equal(h.store.snapshot().timeoutMs, LOCK_TIMEOUT_5_MIN);
+  assert.equal(h.store.snapshot().readFailed, false);
+});
+
+test('tools open after device verification while App Lock settings are still unavailable', async () => {
+  const h = createSecurityLockHarness();
+  h.preferences.getPreferencesSync = () => { throw new Error('unavailable'); };
+  h.userAuth.getAvailableStatus = type => {
+    if (type !== h.userAuth.UserAuthType.PIN) throw Object.assign(new Error('none'), { code: USER_AUTH_NOT_ENROLLED });
+  };
+  h.store.initialize({});
+  const { deviceDisconnectLabel } = load('components/LiveSurfaceParts.ets');
+  const { SurfacesPage } = load('pages/SurfacesPage.ets', {
+    securityLock: h.store, emptySecuritySnapshot, TerminalLockMachine, deviceDisconnectLabel,
+  });
+  let opened = 0;
+  const page = Object.assign(new SurfacesPage.struct(), { terminalPresent: true, openFirst() { opened++; } });
+  page.securityChanged();
+  const retry = h.store.unlock('Retry');
+  page.securityChanged();
+  assert.equal(opened, 0);
+  h.emitAuthResult(USER_AUTH_SUCCESS, h.userAuth.UserAuthType.PIN);
+  assert.equal(await retry, 'success');
+  assert.equal(h.store.snapshot().readFailed, true);
+  assert.equal(h.store.snapshot().enabled, true);
+  page.securityChanged();
+  assert.equal(opened, 1);
+});
+
+test('persistent read errors allow device verification or confirmed absence of credentials', async () => {
+  const h = createSecurityLockHarness();
+  h.preferences.getPreferencesSync = () => { throw new Error('unavailable'); };
+  h.userAuth.getAvailableStatus = (type) => {
+    if (type !== 1) throw Object.assign(new Error('none'), { code: USER_AUTH_NOT_ENROLLED });
+  };
+  h.store.initialize({});
+  const retry = h.store.unlock('Retry');
+  h.emitAuthResult(USER_AUTH_CANCELED);
+  assert.equal(await retry, 'canceled');
+  await unlockFreshStore(h);
+  assert.equal(h.store.snapshot().readFailed, true);
+  h.store.onBackground();
+  h.store.onForeground();
+  assert.equal(h.store.snapshot().locked, true);
+  h.userAuth.getAvailableStatus = () => { throw Object.assign(new Error('busy'), { code: USER_AUTH_BUSY }); };
+  assert.equal(await h.store.unlock('Retry'), 'canceled');
+  assert.equal(h.store.snapshot().locked, true);
+  h.userAuth.getAvailableStatus = () => { throw Object.assign(new Error('none'), { code: USER_AUTH_NOT_ENROLLED }); };
+  h.store.onForeground();
+  assert.equal(h.store.snapshot().locked, true);
+  assert.equal(await h.store.unlock('Retry'), 'success');
+  assert.equal(h.store.snapshot().locked, false);
+  assert.equal(h.store.snapshot().readFailed, true);
+});
+
+test('lock settings reflect only flushed values, including when disabling without credentials', async () => {
+  for (const [initial, key, field, next, change] of [
+    [false, 'lockEnabled', 'enabled', true, (s) => s.setEnabled(true, 'Enable')],
+    [true, 'lockEnabled', 'enabled', false, (s) => s.setEnabled(false, 'Disable')],
+    [true, 'lockTimeoutMs', 'timeoutMs', LOCK_TIMEOUT_5_MIN, (s) => s.setTimeoutMs(LOCK_TIMEOUT_5_MIN, 'Delay')],
+    [true, 'allowPinFallback', 'allowPinFallback', false, (s) => s.setAllowPinFallback(false, 'PIN')],
+  ]) {
+    for (const failure of ['put', 'flush', 'none']) {
+      const h = createSecurityLockHarness({ lockEnabled: initial });
+      if (initial) await unlockFreshStore(h);
+      const old = h.store.snapshot()[field];
+      const previous = h.prefMap.get(key);
+      const prefs = h.store.prefs;
+      const pending = Promise.withResolvers();
+      const flushing = Promise.withResolvers();
+      if (failure === 'put') prefs.putSync = () => { throw new Error('put'); };
+      prefs.flush = () => { flushing.resolve(); return pending.promise; };
+      const result = change(h.store);
+      h.emitAuthResult(USER_AUTH_SUCCESS);
+      if (failure !== 'put') {
+        await flushing.promise;
+        assert.equal(h.store.snapshot()[field], old);
+        if (failure === 'flush') pending.reject(new Error('flush'));
+        else pending.resolve();
+      }
+      assert.equal(await result, failure === 'none' ? 'success' : 'saveFailed');
+      assert.equal(h.store.snapshot()[field], failure === 'none' ? next : old);
+      assert.equal(h.prefMap.get(key), failure === 'none' ? next : previous);
+    }
+  }
+  const h = createSecurityLockHarness();
+  h.userAuth.getAvailableStatus = () => { throw Object.assign(new Error('none'), { code: USER_AUTH_NOT_ENROLLED }); };
+  h.store.refreshCapability();
+  h.store.prefs.flush = async () => { throw new Error('flush'); };
+  assert.equal(await h.store.setEnabled(false, 'Disable'), 'saveFailed');
+  assert.equal(h.store.snapshot().enabled, true);
+});
+
+test('the approval switch explains a failed read, retries it, and reports a rejected write', async () => {
+  const { controls, load, open, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const { yuyuSecurityText } = await import('../main/ets/yuyu/YuyuSecurityText.ts');
+  const h = createSecurityLockHarness({});
+  let retries = 0;
+  const notificationController = {
+    retryApprovalPreference() { retries++; },
+    async setRequireAuthBeforeAllow() { return false; },
+  };
+  const { SecuritySettings } = load('pages/SecuritySettings.ets', {
+    ...securityModel, securityLock: h.store, yuyuSecurityText, notificationController,
+    emptyNotificationSnapshot: () => ({ approvalReadFailed: true, prefs: { requireAuthBeforeAllow: true }, rev: 1 }),
+    providersThemesStrings: () => ({}), scaledFont: size => size,
+  });
+  const page = open(SecuritySettings, {
+    store: { textSizeIndex: 1 }, palette: {}, strings: { language: 'en', retry: 'Retry' }, security: h.store.snapshot(),
+  });
+  assert.match(textOn(page), /could not read.*verification/i);
+  controls(page).find(it => it.label === 'Retry').press();
+  assert.equal(retries, 1);
+  page.notifState = { approvalReadFailed: false, prefs: { requireAuthBeforeAllow: true }, rev: 2 };
+  const messages = [];
+  page.toast = text => messages.push(text);
+  const pending = page.changeVerification(false, false);
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  await pending;
+  assert.equal(page.notifState.prefs.requireAuthBeforeAllow, true);
+  assert.deepEqual(messages, [yuyuSecurityText('en').saveFailed]);
+});
+
+test('window privacy waits for the system, reports an unapplied choice and retries without another preference write', async () => {
+  const { load, open, controls, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const { yuyuSecurityText } = await import('../main/ets/yuyu/YuyuSecurityText.ts');
+  const h = createSecurityLockHarness({});
+  const pending = Promise.withResolvers();
+  const modes = [];
+  let supported = false;
+  h.store.attachWindow({
+    async setWindowPrivacyMode(on) {
+      modes.push(on);
+      if (on && !supported) await pending.promise;
+    },
+  });
+  await new Promise(setImmediate);
+  assert.equal(h.store.snapshot().enabled, false);
+  const settled = [];
+  const saving = h.store.setHideInRecents(true).then(result => settled.push(result));
+  await new Promise(setImmediate);
+  assert.deepEqual(modes, [false, true]);
+  assert.deepEqual(settled, [], 'success waits for the active window');
+  pending.reject(new Error('unavailable'));
+  await saving;
+  assert.deepEqual(settled, ['privacyFailed']);
+  assert.equal(h.prefMap.get('hideInRecents'), true);
+  assert.equal(h.store.snapshot().hideInRecents, true);
+  assert.equal(h.store.snapshot().windowPrivacyApplied, false);
+  const { SecuritySettings } = load('pages/SecuritySettings.ets', {
+    ...securityModel, securityLock: h.store, yuyuSecurityText,
+    emptyNotificationSnapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }),
+    providersThemesStrings: () => ({}), scaledFont: size => size,
+  });
+  const page = open(SecuritySettings, {
+    store: { textSizeIndex: 1 }, palette: {}, strings: { language: 'zh-CN', retry: '重试' }, security: h.store.snapshot(),
+  });
+  await new Promise(setImmediate);
+  page.security = h.store.snapshot();
+  assert.match(textOn(page), /这项还没生效/);
+  supported = true;
+  h.store.prefs.putSync = () => assert.fail('retry should use the saved choice');
+  controls(page).find(c => c.label === '重试').press();
+  await new Promise(setImmediate);
+  page.security = h.store.snapshot();
+  assert.equal(page.security.windowPrivacyApplied, true);
+  assert.equal(page.security.windowPrivacyFailed, false);
+  assert.doesNotMatch(textOn(page), /这项还没生效/);
+});
+
+test('a detached window cannot mark the current window as protected', async () => {
+  const h = createSecurityLockHarness({ hideInRecents: true });
+  const previous = Promise.withResolvers();
+  h.store.attachWindow({ setWindowPrivacyMode: () => previous.promise });
+  h.store.detachWindow();
+  h.store.attachWindow({ setWindowPrivacyMode: async () => { throw new Error('not supported'); } });
+  await new Promise(setImmediate);
+  previous.resolve();
+  await new Promise(setImmediate);
+  assert.equal(h.store.snapshot().windowPrivacyFailed, true);
+  assert.equal(h.store.snapshot().windowPrivacyApplied, false);
+});
+
+test('a rejected privacy change keeps the last confirmed window mode separate from the choice', async () => {
+  const h = createSecurityLockHarness({ hideInRecents: true });
+  h.store.attachWindow({
+    setWindowPrivacyMode(on) {
+      if (!on) throw new Error('unavailable');
+      return Promise.resolve();
+    },
+  });
+  await new Promise(setImmediate);
+  assert.equal(h.store.snapshot().windowPrivacyApplied, true);
+  assert.equal(await h.store.setHideInRecents(false), 'privacyFailed');
+  assert.equal(h.store.snapshot().hideInRecents, false);
+  assert.equal(h.store.snapshot().windowPrivacyApplied, true);
+  assert.equal(h.store.snapshot().windowPrivacyFailed, true);
+});
+
+test('sharing waits for foreground and any unlock due on return', async () => {
+  const h = createSecurityLockHarness({ lockEnabled: true, lockTimeoutMs: LOCK_TIMEOUT_1_MIN });
+  assert.equal(h.store.canProcessShares, false);
+  await unlockFreshStore(h);
+  assert.equal(h.store.canProcessShares, true);
+  h.store.onBackground();
+  h.advance(100);
+  assert.equal(h.store.canProcessShares, false);
+  h.store.onForeground();
+  assert.equal(h.store.canProcessShares, true);
+  h.store.onBackground();
+  h.advance(LOCK_TIMEOUT_1_MIN);
+  h.store.lockIfDue();
+  h.store.onForeground();
+  assert.equal(h.store.canProcessShares, false);
+  await unlockFreshStore(h);
+  assert.equal(h.store.canProcessShares, true);
+  const off = createSecurityLockHarness({ lockEnabled: false });
+  off.store.onBackground();
+  assert.equal(off.store.canProcessShares, true);
 });

@@ -1,3 +1,4 @@
+import { Badge } from '@renderer/components/ui/badge'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
@@ -455,12 +456,7 @@ export const GenUiCardView = memo(function GenUiCardView({
           )}
         </div>
         <div className="ks-genui__header-right">
-          {isWaiting && (
-            <span className="ks-genui__wait">
-              <span className="ks-genui__wait-dot" aria-hidden />
-              <span>{t('genui.waiting')}</span>
-            </span>
-          )}
+          {isWaiting && <Badge variant="attention">{t('genui.waiting')}</Badge>}
           {showPromote && (
             <button
               type="button"

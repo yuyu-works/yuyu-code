@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Shield01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import { Trans } from '@renderer/components/trans'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
@@ -44,7 +45,7 @@ export function Added({
   const mainRelayUrl = mainRelayOrigin(relayNodes)
   const selfName = useComputerName()
   const access = useHostAccess(host, updated, discoveredAccount)
-  const displayName = hostDisplayName(host)
+  const displayName = markHidden(hostDisplayName(host))
   const dualRelay = hostHasDualRelay(host, mainRelayUrl, relayNodes)
   const [name, setName] = useState(host.deviceName)
   const [busy, setBusy] = useState(false)

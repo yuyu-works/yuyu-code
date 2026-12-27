@@ -2,6 +2,7 @@ import { memo } from 'react'
 import { Globe02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { originLabel, type BrowserOriginAnswer } from '@shared/browser'
+import { markHidden } from '@shared/hidden-text'
 import { host } from '@renderer/lib/host'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { AccessCard } from './access-card'
@@ -30,7 +31,7 @@ export const BrowserOriginEntry = memo(function BrowserOriginEntry({
   const entry = useEntry(sessionId, entryId, 'browser_origin')
   const animation = useEntryAnimation(sessionId, entryId)
   if (!entry) return null
-  const site = originLabel(entry.origin)
+  const site = markHidden(originLabel(entry.origin))
   const answer = entry.decision === 'project' ? 'always' : entry.decision
   return (
     <AccessCard

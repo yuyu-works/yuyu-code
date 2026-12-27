@@ -13,7 +13,9 @@ import type {
   SshVaultSnapshot,
 } from '@shared/ssh-vault'
 import type { SshExecEntry } from '@shared/thread'
-import { formatHostKeyFingerprint } from '../../main/ssh-secrets'
+import { createLogger } from '../../main/log'
+import { formatHostKeyFingerprint, type SshSecretsStore } from '../../main/ssh-secrets'
+import { SshVault, sshVaultFile } from '../../main/ssh-vault'
 import {
   probeManagedSshServer,
   probeManagedSshServers,
@@ -320,6 +322,89 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     while (closers.length > 0) {
       await closers.pop()!()
     }
+  })
+
+  it.each([1, 2])('keeps the destination key on a route with %i jump hosts', async (count) => {
+    const servers: ManagedSshServer[] = []
+    for (let i = 0; i < count; i++) {
+      const hop = await startMockSshd({
+        hostKeyPem: generateEd25519Key().pair.private,
+        allowedUser: 'deploy',
+        allowedPassword: 'test',
+        allowTcpipForward: true,
+        execHandler: () => ({ code: 0 }),
+      })
+      closers.push(() => hop.close())
+      servers.push({
+        id: `hop-${i}`,
+        alias: `relay-${i}`,
+        host: '127.0.0.1',
+        port: hop.port,
+        username: 'deploy',
+        groups: [],
+        tier: 'standard',
+        note: '',
+        updatedAt: 1,
+        credentialId: 'cred',
+        jumpServerId: servers.at(-1)?.id,
+        hostKey: {
+          algorithm: hop.algorithm,
+          fingerprint: i === count - 1 ? 'SHA256:previous' : hop.fingerprint,
+          verifiedAt: 1,
+        },
+      })
+    }
+    const jump = servers.at(-1)!
+    const target = {
+      ...jump,
+      id: 'target',
+      alias: 'destination',
+      jumpServerId: jump.id,
+      hostKey: { ...jump.hostKey!, fingerprint: 'SHA256:destination' },
+    }
+    servers.push(target)
+    const credentials: SshCredentialMeta[] = [
+      { id: 'cred', name: 'test', authType: 'managed_password', updatedAt: 1 },
+    ]
+    const result = await probeManagedSshServer(target, servers, credentials, {
+      byId: { cred: { password: 'test' } },
+      plainText: false,
+    })
+    expect(result).toMatchObject({
+      serverId: target.id,
+      status: 'unreachable',
+      errorCode: 'jump_host_failed',
+      jumpAlias: jump.alias,
+    })
+    expect(result.error).toContain(jump.alias)
+    expect(result.error).toMatch(/key.*changed/i)
+    expect(result.fingerprint).toBeUndefined()
+    expect(result.expectedFingerprint).toBeUndefined()
+
+    const dir = await mkdtemp(join(tmpdir(), 'ssh-probe-'))
+    closers.push(() => rm(dir, { recursive: true, force: true }))
+    const file = sshVaultFile(dir)
+    await writeFile(
+      file,
+      JSON.stringify({
+        version: 1,
+        enabled: true,
+        configSignInMigrated: true,
+        servers,
+        credentials,
+      }),
+    )
+    const vault = await SshVault.load({
+      file,
+      secrets: { isPlainText: () => false } as SshSecretsStore,
+      changed: () => {},
+      log: createLogger('ssh-probe-test'),
+    })
+    const saved = (await vault.applyProbeResults([result])).servers.find((s) => s.id === target.id)!
+    expect(saved.hostKey).toEqual(target.hostKey)
+    expect(saved.lastCheck?.status).toBe('unreachable')
+    expect(saved.lastCheck?.offeredKey).toBeUndefined()
+    expect(saved.lastCheck?.jumpKey).toEqual({ alias: jump.alias, reason: 'changed' })
   })
 
   it('resolves SSH agent endpoints for 1Password, system SSH_AUTH_SOCK, and custom paths across platforms', async () => {
@@ -1007,6 +1092,9 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
       secrets,
     )
     expect(jumpRes.status).toBe('unreachable')
+    expect(jumpRes.errorCode).toBe('jump_host_failed')
+    expect(jumpRes.jumpKey).toEqual({ alias: jumpHost.alias, reason: 'unverified' })
+    expect(jumpRes.fingerprint).toBeUndefined()
     expect(jumpRes.error).toMatch(/no trusted host fingerprint/i)
     expect(authAttempts).toEqual([])
     expect(execCommands).toEqual([])

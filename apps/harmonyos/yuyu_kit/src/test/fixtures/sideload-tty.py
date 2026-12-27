@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import termios
+import time
 
 
 # The tool stops first and the CLI itself never gets the signal, so its handler cannot win the race.
@@ -24,6 +25,12 @@ CHILD_FIRST = {
     'sign-int-first': signal.SIGINT,
     'sign-exit-first': signal.SIGINT,
 }
+
+
+def wait_for_signals():
+    # A signal just before pause() can leave its Python handler pending until the next signal.
+    while True:
+        time.sleep(0.02)
 
 
 def fake(tool, args):
@@ -53,8 +60,7 @@ def fake(tool, args):
 
             signal.signal(signal.SIGINT, refuse)
             subprocess.Popen([sys.executable, '-I', str(Path(__file__).resolve()), 'grandchild', 'stuck'])
-            while True:
-                signal.pause()
+            wait_for_signals()
     elif tool == 'grandchild':
         mode = args[0]
 
@@ -77,8 +83,7 @@ def fake(tool, args):
                 os.dup2(devnull, fd)
         finally:
             os.close(devnull)
-        while True:
-            signal.pause()
+        wait_for_signals()
     elif tool == 'unzip':
         print('{"app":{"bundleName":"com.anzhiyu.yuyucode.harmonyos","minAPIVersion":60100023}}')
     elif tool == 'java':
@@ -130,8 +135,7 @@ def fake(tool, args):
         # The CLI captures hdc output. Signal readiness on the controlling terminal.
         with open('/dev/tty', 'w') as tty:
             print('Installing fixture', file=tty)
-        while True:
-            signal.pause()
+        wait_for_signals()
 
 
 def timeout(*_):

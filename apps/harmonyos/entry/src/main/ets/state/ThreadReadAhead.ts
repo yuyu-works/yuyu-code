@@ -239,7 +239,7 @@ function isAwayError(error: unknown): boolean {
     return error.code === 'offline' || error.code === 'host_restarted';
   }
   if (error instanceof Error) {
-    return error.message === 'offline' || error.message === 'host_restarted';
+    return error.message === 'offline' || error.message === 'host_restarted' || error.message === 'transport';
   }
   return false;
 }

@@ -21,6 +21,8 @@
     "sessions": {
       "entries_one": "{{count}} session could not be read",
       "entries_other": "{{count}} sessions could not be read",
+      "named_one": "Could not read the session “{{names}}”",
+      "named_other": "Could not read {{count}} sessions, including {{names}}",
       "whole": "The session list could not be read"
     },
     "botRequests": {

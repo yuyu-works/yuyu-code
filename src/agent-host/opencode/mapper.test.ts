@@ -111,6 +111,14 @@ describe('tool calls', () => {
     expect(root.lines).toEqual(['tool pending edit Edit file'])
   })
 
+  it('keeps extra shell arguments for approval', () => {
+    const args = { command: 'ls', workdir: '/other', env: { MODE: 'test' } }
+    expect(toolFacts('shell', args, CWD)).toMatchObject({
+      rawInput: 'ls',
+      commandInput: JSON.stringify(args),
+    })
+  })
+
   it('titles each kind of call by what it does', () => {
     expect(toolFacts('shell', { command: 'ls -la', description: 'List files' }, CWD)).toMatchObject(
       {

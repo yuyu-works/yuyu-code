@@ -720,8 +720,10 @@ describe("A Bot main chat's permissions in its workspace", () => {
     it.each([
       ['main', 'owner'],
       ['routine', 'routine'],
+      ['main', 'report'],
+      ['main', 'continued'],
     ] as const)(
-      'answers its tool requests for work from %s, and leaves other gates alone',
+      'answers its tool requests and honors the local tier for work from %s sent in %s',
       async (sourceKind, sentIn) => {
         const work = await startWork({ sourceKind, sentIn })
         expect(await answerOf(work)).toEqual({ optionId: 'allow-once' })
@@ -733,7 +735,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
           }),
         ).toEqual({ optionId: 'allow-once' })
         expect(work.sessions.isSessionFullAccess(work.id)).toBe(false)
-        expect(work.sessions.accessTier(work.id)).toBe('ask')
+        expect(work.sessions.accessTier(work.id)).toBe('full')
       },
     )
 
@@ -752,7 +754,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       expect(await answerOf(work, request)).toBe('waits')
     })
 
-    it.each(['report', 'unattended', 'owner_channel', 'outside', null] as const)(
+    it.each(['unattended', 'owner_channel', 'outside', null] as const)(
       'asks in work that a turn of the origin %s sent out',
       async (sentIn) => {
         const work = await startWork({ sentIn })
@@ -820,16 +822,53 @@ describe("A Bot main chat's permissions in its workspace", () => {
     })
 
     it.each([
-      ["the user's private chat", fromBot('full', 'owner_channel')],
       ['a turn that a report set off', fromBot('full', 'report')],
+      ['a verified continuation', fromBot('full', 'continued')],
+    ])('goes on without asking once it heard from %s', async (_name, from) => {
+      const work = await startWork()
+      expect(await answerOf(work)).toEqual({ optionId: 'allow-once' })
+      await follow(work, from)
+      expect(await answerOf(work, makeToolPermissionRequest('edit-2', 'edit', ['b.md']))).toEqual({
+        optionId: 'allow-once',
+      })
+    })
+
+    it.each([
+      ["the user's private chat", fromBot('full', 'owner_channel')],
       ['a turn that nobody wrote', fromBot('full', 'unattended')],
       ['a message that does not say who set it off', fromBot('full', null)],
       ['a turn beside something from outside', { ...fromBot('full', 'outside'), ceiling: null }],
-      ['another session', { sessionId: 's-2', title: 'Other' }],
+      ['another session without a turn origin', { sessionId: 's-2', title: 'Other' }],
     ])('asks from then on once it heard from %s', async (_name, from) => {
       const work = await startWork()
       expect(await answerOf(work)).toEqual({ optionId: 'allow-once' })
       await follow(work, from)
+      expect(await answerOf(work, makeToolPermissionRequest('edit-2', 'edit', ['b.md']))).toBe(
+        'waits',
+      )
+      await follow(work, fromBot('full'))
+      expect(await answerOf(work, makeToolPermissionRequest('edit-3', 'edit', ['c.md']))).toBe(
+        'waits',
+      )
+    })
+
+    it.each([
+      ['a plugin', 'plugin'],
+      ['PR auto-fix', 'auto_fix'],
+      ['a chat channel', 'channel'],
+      ['an unnamed source', undefined],
+    ] as const)('asks from then on once %s writes to it', async (_name, source) => {
+      const work = await startWork()
+      expect(await answerOf(work)).toEqual({ optionId: 'allow-once' })
+      await work.sessions.queue(
+        work.id,
+        [{ type: 'text', text: 'Go on' }],
+        undefined,
+        undefined,
+        undefined,
+        source ? { source } : {},
+      )
+      await vi.waitFor(() => expect(work.sessions.summary(work.id).status).toBe('ready'))
       expect(await answerOf(work, makeToolPermissionRequest('edit-2', 'edit', ['b.md']))).toBe(
         'waits',
       )
@@ -926,9 +965,18 @@ describe("A Bot main chat's permissions in its workspace", () => {
         const { record } = (
           work.sessions as unknown as { live: Map<string, { record: Partial<SessionRecord> }> }
         ).live.get(work.id)!
+        record.received = 'continued'
+        const continued = await work.sessions.requests(work.id)
+        expect([continued.fullAccess, continued.received]).toEqual([fullAccess, 'continued'])
         record.received = 'unattended'
-        const after = await work.sessions.requests(work.id)
-        expect([after.fullAccess, after.received]).toEqual([undefined, 'unattended'])
+        const unattended = await work.sessions.requests(work.id)
+        expect([unattended.fullAccess, unattended.received]).toEqual([undefined, 'unattended'])
+        record.received = 'owner_channel'
+        const channel = await work.sessions.requests(work.id)
+        expect([channel.fullAccess, channel.received]).toEqual([undefined, 'owner_channel'])
+        delete record.received
+        const unknown = await work.sessions.requests(work.id)
+        expect([unknown.fullAccess, unknown.received]).toEqual([undefined, undefined])
         record.received = 'owner'
         record.turnOrigin = 'outside'
         expect((await work.sessions.requests(work.id)).fullAccess).toBeUndefined()
@@ -1033,7 +1081,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
       expect(sessions.surfaceAccessOf(id).fullAccess).toBe(true)
       expect(sessions.sshSessionMode(id)).toMatchObject({
-        mode: 'ask',
+        mode: sourceKind === 'standalone routine' ? 'full_access' : 'ask',
         unattended: true,
       })
       if (sourceKind !== 'standalone routine') {

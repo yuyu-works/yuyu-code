@@ -1,3 +1,4 @@
+import { Badge } from '@renderer/components/ui/badge'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -11,6 +12,8 @@ import {
   resolveSwarmFocus,
   type SwarmLaneTask,
 } from '@shared/swarm'
+import { markHidden } from '@shared/hidden-text'
+import { markHiddenLines } from '@renderer/features/session/entries/approval-text'
 import { plainLine } from '@shared/plain-line'
 import {
   AgentLanes,
@@ -24,12 +27,25 @@ import {
   type StreamAgent,
   type StreamMessage,
 } from '@renderer/components/affect/collaboration-stream'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { botChats } from '@shared/bots'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { isNarrowWindow, isPhoneWindow } from '@renderer/features/shell/narrow'
+import { AnswerPause, movedElsewhere, pauseHandlers } from '@renderer/lib/answer-pause'
+import { entryKey, isOwnAnswer, requestKey } from '@renderer/lib/own-answers'
 import { cn } from '@renderer/lib/utils'
+import { closeBotSwarm } from '@renderer/stores/bot-panel'
+import { useBotsStore } from '@renderer/stores/bots'
 import { revealMessage } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { openSession, panelSession } from '@renderer/stores/view'
+import {
+  closeSidePanel,
+  openBot,
+  openSession,
+  panelSession,
+  useViewStore,
+} from '@renderer/stores/view'
 import { BoardText } from './board-text'
 import { SwarmMemberAvatar, SwarmYouAvatar } from './swarm-avatar'
 import { swarmMemberColorVar } from './swarm-model'
@@ -58,13 +74,13 @@ function SwarmAsk({ title, command, ask }: { title?: string; command?: string; a
     <div className="ksw-ask scroll-fade-y" data-selectable="">
       {title && (
         <span className="ui-alc__ask-title" dir="auto">
-          {title}
+          {markHidden(title)}
         </span>
       )}
-      {command && <pre className="ksw-ask__command">{command}</pre>}
+      {command && <pre className="ksw-ask__command">{markHiddenLines(command)}</pre>}
       {ask && (
         <span className="ui-alc__ask-text ksw-ask__why" dir="auto">
-          {ask}
+          {markHiddenLines(ask)}
         </span>
       )}
     </div>
@@ -79,7 +95,15 @@ const boardText = (message: StreamMessage, open: boolean) => (
  * Unified Swarm side pane: member lanes timeline on top, with a collapsible shared collaboration
  * board below that shares one focused member with the lanes.
  */
-export function SwarmPane({ panel, maximized = false }: { panel: string; maximized?: boolean }) {
+export function SwarmPane({
+  panel,
+  maximized = false,
+  onOpenSession,
+}: {
+  panel: string
+  maximized?: boolean
+  onOpenSession?: () => void
+}) {
   const { t } = useTranslation('session')
   const lanesPanelId = useId()
   const boardPanelId = useId()
@@ -227,19 +251,70 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
     }))
   }, [lanes])
 
+  const lanesWrapRef = useRef<HTMLDivElement>(null)
+  const [pause] = useState(() => new AnswerPause())
+  const pauseProps = useMemo(
+    () => pauseHandlers((target) => Boolean(target.closest('.ui-alc__ask')), pause),
+    [pause],
+  )
+  const approvalKeys = useMemo(
+    () =>
+      approvals.map((approval) =>
+        approval.requestId
+          ? requestKey(approval.requestId)
+          : entryKey(approval.sessionId, approval.entryId),
+      ),
+    [approvals],
+  )
+  const prevApprovalKeysRef = useRef(approvalKeys)
+  const openedApprovalKey = useMemo(() => {
+    if (!effectiveOpenedTaskId) return null
+    const approval = taskById.get(effectiveOpenedTaskId)?.approval
+    if (!approval) return null
+    return approval.requestId
+      ? requestKey(approval.requestId)
+      : entryKey(approval.sessionId, approval.entryId)
+  }, [effectiveOpenedTaskId, taskById])
+  const prevOpenedApprovalKeyRef = useRef(openedApprovalKey)
+
+  useLayoutEffect(() => {
+    const moved = movedElsewhere(prevApprovalKeysRef.current, approvalKeys, isOwnAnswer)
+    prevApprovalKeysRef.current = approvalKeys
+    const prevOpened = prevOpenedApprovalKeyRef.current
+    prevOpenedApprovalKeyRef.current = openedApprovalKey
+    const swappedInPlace =
+      prevOpened !== null &&
+      openedApprovalKey !== null &&
+      prevOpened !== openedApprovalKey &&
+      !isOwnAnswer(prevOpened)
+    if (moved.clicks || swappedInPlace) pause.start(lanesWrapRef.current)
+  }, [approvalKeys, openedApprovalKey, pause])
+
+  useLayoutEffect(() => () => pause.end(), [pause])
+
   const laneTasks = useMemo<LaneTask[]>(() => {
     if (!lanes) return []
-    return lanes.tasks.map((task) => ({
-      id: task.id,
-      agentId: task.agentId,
-      title: task.title,
-      status: task.status,
-      start: task.start,
-      ...(task.end !== undefined ? { end: task.end } : {}),
-      ...(task.handoffTo !== undefined ? { handoffTo: task.handoffTo } : {}),
-      ...(task.ask ? { ask: task.ask } : {}),
-      ...(task.summary ? { summary: task.summary } : {}),
-    }))
+    return lanes.tasks.map((task) => {
+      const approval = task.approval
+      const isWaiting = task.status === 'waiting'
+      return {
+        id: task.id,
+        agentId: task.agentId,
+        title: isWaiting ? markHidden(task.title) : task.title,
+        status: task.status,
+        start: task.start,
+        ...(task.end !== undefined ? { end: task.end } : {}),
+        ...(task.handoffTo !== undefined ? { handoffTo: task.handoffTo } : {}),
+        ...(task.ask ? { ask: isWaiting ? markHiddenLines(task.ask) : task.ask } : {}),
+        ...(task.summary ? { summary: task.summary } : {}),
+        ...(task.status === 'waiting'
+          ? {
+              canApprove: Boolean(approval?.requestId && approval?.approveOptionId),
+              canReject: Boolean(approval?.requestId && approval?.rejectOptionId),
+            }
+          : {}),
+      }
+    })
   }, [lanes])
 
   const streamAgents = useMemo<StreamAgent[]>(() => {
@@ -314,13 +389,37 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
       void answerSwarmApproval(approval, approve, () => {
         const target = useSessionsStore.getState().byId[approval.sessionId]
         if (!target) return
-        openSession(target.id, target.projectPath)
+        onOpenSession?.()
+        const bots = useBotsStore.getState()
+        let botTarget: { botId: string; chatId: string | null } | null = null
+        for (const bot of Object.values(bots.byId)) {
+          const chat = botChats(bot).find((item) => item.sessionId === target.id)
+          if (chat) {
+            botTarget = { botId: bot.id, chatId: chat.id }
+            break
+          }
+        }
+        if (!botTarget && target.origin === 'bot_main' && target.bot?.botId) {
+          botTarget = { botId: target.bot.botId, chatId: null }
+        }
+        if (botTarget) {
+          openBot(botTarget.botId)
+          if (botTarget.chatId) bots.showChat(botTarget.botId, botTarget.chatId)
+          closeBotSwarm(target.id, { markDismissed: true })
+        } else {
+          openSession(target.id, target.projectPath)
+        }
+        useViewStore.setState({ sidePaneMaximized: false })
+        if (isNarrowWindow() || isPhoneWindow()) {
+          closeSidePanel(target.id)
+          closeSidePanel(panel)
+        }
         if (approval.entryId && approval.entryId !== 'pending') {
           revealMessage({ sessionId: target.id, entryId: approval.entryId, pos: null })
         }
       })
     },
-    [taskById],
+    [onOpenSession, panel, taskById],
   )
 
   const laneLabels = useMemo<Partial<AgentLanesLabels>>(
@@ -333,6 +432,7 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
       needsYouTag: t('swarm.lanes.needsYouTag'),
       now: t('swarm.lanes.now'),
       approve: t('swarm.lanes.approve'),
+      openSession: t('swarm.lanes.openSession'),
       reject: t('swarm.lanes.reject'),
       state: {
         done: t('swarm.lanes.state.done'),
@@ -403,7 +503,7 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
       data-board-open={boardOpen ? 'true' : 'false'}
     >
       <div className="ksw-combo">
-        <div className="ksw-combo__lanes">
+        <div className="ksw-combo__lanes" ref={lanesWrapRef} {...pauseProps}>
           {lanesOpen ? (
             <AgentLanes
               key={swarmId}
@@ -424,6 +524,11 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
                 const title = command ? approval?.heading : task.title
                 return <SwarmAsk title={title} command={command} ask={task.ask} />
               }}
+              wrapAsk={(_task, content) => (
+                <ProtectedSurface surface="permission" elevated>
+                  {content}
+                </ProtectedSurface>
+              )}
               onOpen={(task) => {
                 handleOpenedChange(null)
                 handleFocusChange(task.agentId)
@@ -465,10 +570,9 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
               </span>
               <span className="ksw-board-toggle__meta">
                 {lanesSummary.needsYouCount > 0 && (
-                  <span className="ksw-lanes-toggle__status" data-kind="needs">
-                    <span className="ksw-lanes-toggle__dot" aria-hidden />
+                  <Badge variant="attention">
                     {t('swarm.lanes.needsYou', { count: lanesSummary.needsYouCount })}
-                  </span>
+                  </Badge>
                 )}
                 {lanesSummary.workingCount > 0 && (
                   <span className="ksw-lanes-toggle__status" data-kind="running">
@@ -477,10 +581,7 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
                   </span>
                 )}
                 {lanesSummary.status === 'done' && (
-                  <span className="ksw-lanes-toggle__status" data-kind="done">
-                    <span className="ksw-lanes-toggle__dot" aria-hidden />
-                    {t('swarm.lanes.done')}
-                  </span>
+                  <Badge variant="success">{t('swarm.lanes.done')}</Badge>
                 )}
               </span>
             </button>

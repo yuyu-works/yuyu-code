@@ -243,6 +243,7 @@ import com.anzhiyu.yuyucode.kit.model.HostCache
 import com.anzhiyu.yuyucode.kit.model.HostDetails
 import com.anzhiyu.yuyucode.kit.model.HostDiagnosticsStatus
 import com.anzhiyu.yuyucode.kit.model.HostEventMessage
+import com.anzhiyu.yuyucode.kit.model.HostAppIssue
 import com.anzhiyu.yuyucode.kit.model.HostLoad
 import com.anzhiyu.yuyucode.kit.model.HostLoadProtocol
 import com.anzhiyu.yuyucode.kit.model.HostSettings
@@ -422,6 +423,7 @@ data class HostUiState(
      */
     val botOrder: List<String>? = null,
     val sshServers: List<ManagedSshServer> = emptyList(),
+    val sshServersRevision: Long = 0L,
     /** 主机当前活跃的托管 SSH 会话访问租约列表（来自 `ssh.listLeases` / `ssh.leases` 事件）。 */
     val sshLeases: List<SshAccessLease> = emptyList(),
     val botMemoryProposals: Map<String, List<BotMemoryProposal>> = emptyMap(),
@@ -453,6 +455,7 @@ data class HostUiState(
     val browserTabsBySession: Map<String, List<SessionBrowserTab>> = emptyMap(),
     /** Other connected windows/devices currently viewing each session (from `session.viewers` events). */
     val sessionViewers: Map<String, List<SessionViewer>> = emptyMap(),
+    val appIssue: HostAppIssue? = null,
     /** Confirmed two-way pairing map (`device.id -> device.twoWayHostId`) reported via `remote.status`. */
     val pairedDeviceHostIds: Map<String, String> = emptyMap(),
     val loaded: Boolean = false,
@@ -1499,6 +1502,18 @@ class HostModel(
         answered = { sessionId -> app?.notifications?.cancelForSession(id, sessionId) },
         changed = { sessionId, answers -> sessionModels[sessionId]?.applyAnswers(answers) },
         gone = { sessionId -> app?.onRequestGone(this, sessionId) },
+        currentHost = { _state.value },
+        currentRequest = { sessionId, requestId ->
+            // Read the underlying requests even while an optimistic answer hides a card.
+            val model = sessionModels[sessionId]
+            val waiting = if (model?.isOnScreen == true) {
+                model.flushPendingPatches()
+                model.state.value.waitingRequests
+            } else {
+                app?.requests?.state?.value?.waitingRequestsFor(id, sessionId, botRequests = state.value.botRequests)
+            }
+            waiting?.firstOrNull { it.answerKey == requestId }
+        },
     )
 
     val isOnline: Boolean
@@ -1907,6 +1922,7 @@ class HostModel(
                         prepared = null,
                         browserTabsBySession = emptyMap(),
                         sessionViewers = emptyMap(),
+                        appIssue = null,
                         connectionEpoch = it.connectionEpoch + 1L,
                         marketRoutes = MarketRouteCache(),
                     )
@@ -2180,6 +2196,7 @@ class HostModel(
                             supportsBrowserControl = false,
                             browserTabsBySession = emptyMap(),
                             sessionViewers = emptyMap(),
+                            appIssue = null,
                             sshServers = emptyList(),
                             pairedDeviceHostIds = emptyMap(),
                         )
@@ -2280,7 +2297,9 @@ class HostModel(
                     _state.update { it.copy(browserTabsBySession = browserTabsTracker.snapshot()) }
                 }
                 if (parsed is HostEventMessage.SshVaultChanged) {
-                    _state.update { it.copy(sshServers = parsed.snapshot.activeServers) }
+                    _state.update {
+                        it.copy(sshServers = parsed.snapshot.activeServers, sshServersRevision = it.sshServersRevision + 1)
+                    }
                 }
                 if (parsed is HostEventMessage.SshLeases) {
                     _state.update { it.copy(sshLeases = parsed.leases) }
@@ -2467,6 +2486,9 @@ class HostModel(
                 if (parsed is HostEventMessage.Other) {
                     if (parsed.type == "devices.restarted") {
                         deviceListWatcher.onDevicesRestarted()
+                    }
+                    if (parsed.type == "host.app") {
+                        _state.update { it.copy(appIssue = HostAppIssue.fromEvent(parsed.json)) }
                     }
                     val hostLoad = HostLoad.fromEvent(parsed.json)
                     if (hostLoad != null) {
@@ -5184,9 +5206,13 @@ class HostModel(
 
     /** Refreshes the safe read-only managed SSH server list (`sshVault.get`). */
     suspend fun refreshSshServers(): Result<List<ManagedSshServer>> = runCatching {
+        val revision = _state.value.sshServersRevision
         val servers = client.sshVault().activeServers
-        _state.update { it.copy(sshServers = servers) }
-        servers
+        _state.update {
+            if (it.sshServersRevision != revision) it
+            else it.copy(sshServers = servers, sshServersRevision = revision + 1)
+        }
+        _state.value.sshServers
     }
 
     /** 拉取主机当前活跃的托管 SSH 访问租约（`ssh.listLeases`），按需合并到本地状态。 */
@@ -5539,8 +5565,9 @@ class HostModel(
         sessionId: String,
         entryId: String,
         remember: Boolean,
+        digest: String? = null,
     ): Result<Unit> = runCatching {
-        client.answerBotMemoryProposal(botId, sessionId, entryId, remember)
+        client.answerBotMemoryProposal(botId, sessionId, entryId, remember, digest)
         val remaining = hostCache.botMemoryProposals[botId].orEmpty()
             .filterNot { it.sessionId == sessionId && it.entryId == entryId }
         hostCache.loadBotMemoryProposals(botId, remaining)

@@ -15,6 +15,8 @@ import {
   RemoteDesktopKeyTracker,
   RemoteDesktopOpenEventBuffer,
   remoteDesktopNoticeAfter,
+  repeatedRemoteDesktopModifier,
+  supportsRemoteDesktopInput,
   type RemoteDesktopAgentOperator,
   type RemoteDesktopBinaryViewerHandle,
   type RemoteDesktopBinaryViewerOpenParams,
@@ -39,6 +41,10 @@ import { RemoteDesktopComeback, remoteDesktopReturnsAfter } from '@shared/remote
 import { writesElsewhere, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
 import { ViewerClipboard, type ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
 import { PointerMoves, roundedPosition } from '@shared/remote-desktop-moves'
+import {
+  attachRemoteWheel,
+  type WheelPlatforms,
+} from '@renderer/features/remote-desktop/remote-wheel'
 import { FrameMetrics } from '@renderer/features/remote-desktop/frame-metrics'
 import { DesktopCursor, type WatchedCursor } from '@renderer/features/remote-desktop/desktop-cursor'
 import { errorMessage } from '@renderer/lib/host'
@@ -184,6 +190,7 @@ interface ManagedSession {
   moves: PointerMoves
   pointer: DesktopCursor
   keyTracker: RemoteDesktopKeyTracker
+  wheel?: ReturnType<typeof attachRemoteWheel>
   clipboard: ViewerClipboard
   snapshot: RemoteDesktopSessionSnapshot
 }
@@ -334,7 +341,16 @@ function commitSnapshot(
   patch: Partial<RemoteDesktopSessionSnapshot>,
   options?: { setLastActive?: boolean },
 ): void {
-  if (patch.mode === 'view' || (patch.phase && patch.phase !== 'live')) entry.moves.clear()
+  if (patch.mode === 'view' || (patch.phase && patch.phase !== 'live')) {
+    entry.wheel?.stop()
+    entry.moves.clear()
+    if (patch.mode === 'view') entry.keyTracker.clear()
+  } else if (
+    patch.activeDisplayIndex !== undefined &&
+    patch.activeDisplayIndex !== entry.snapshot.activeDisplayIndex
+  ) {
+    entry.wheel?.stop()
+  }
   if (patch.mode && patch.mode !== entry.snapshot.mode && !patch.cursor) {
     const cursor = patch.mode === 'view' ? entry.pointer.watched() : undefined
     patch.cursor = cursor ?? { x: 0.5, y: 0.5, visible: false, shape: 'arrow' }
@@ -589,6 +605,7 @@ function clipboardOf(entry: () => ManagedSession): ViewerClipboard {
 }
 
 function releaseEntryInputs(entry: ManagedSession): void {
+  entry.wheel?.stop()
   if (entry.snapshot.phase !== 'live' || entry.snapshot.mode !== 'control') {
     entry.keyTracker.clear()
     return
@@ -902,6 +919,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
 }
 
 function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): void {
+  entry.wheel?.stop()
   entry.moves.clear()
   entry.pointer.attach(undefined)
   entry.pointer = new DesktopCursor()
@@ -1128,7 +1146,6 @@ function startConnection(
           break
         case 'remoteDesktop.modeChanged':
           if (event.viewerId !== entry.snapshot.viewerId) return
-          if (event.mode !== 'control') entry.keyTracker.clear()
           commitSnapshot(entry, {
             mode: event.mode,
             activeController: event.activeController,
@@ -1246,7 +1263,6 @@ function startConnection(
         break
       }
       case 'mode.changed':
-        if (msg.mode !== 'control') entry.keyTracker.clear()
         commitSnapshot(entry, {
           mode: msg.mode,
           activeController: msg.activeController,
@@ -1694,12 +1710,42 @@ export function remoteDesktopTakesClicks(hostId: string | null): boolean {
   return entry?.snapshot.capabilities.includes(REMOTE_DESKTOP_CLICKS_CAPABILITY) ?? false
 }
 
+export function remoteDesktopTakesSideButtons(hostId: string | null): boolean {
+  return controlled(hostId)?.snapshot.capabilities.includes('input.sideButtons') ?? false
+}
+
+/** Tie the canvas to the same release paths as keys, before a mode change or disconnect. */
+export function attachRemoteDesktopWheel(
+  hostId: string | null,
+  canvas: HTMLCanvasElement,
+  platforms: WheelPlatforms,
+): (() => void) | undefined {
+  const entry = controlled(hostId)
+  if (!entry) return
+  entry.wheel?.detach()
+  const wheel = attachRemoteWheel(canvas, {
+    ...platforms,
+    canZoom: () => entry.snapshot.capabilities.includes('input.zoom'),
+    keys: entry.keyTracker,
+    reconcile: (flags) => reconcileRemoteDesktopModifiers(hostId, flags),
+    send: (event) => sendRemoteDesktopInput(hostId, event),
+  })
+  entry.wheel = wheel
+  return () => {
+    if (entry.wheel !== wheel) return
+    wheel.detach()
+    entry.wheel = undefined
+  }
+}
+
 export function sendRemoteDesktopInput(
   hostId: string | null,
   event: RemoteDesktopInputEvent,
 ): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry || entry.snapshot.phase !== 'live' || entry.snapshot.mode !== 'control') return
+  if (!supportsRemoteDesktopInput(entry.snapshot.capabilities, event)) return
+  if (event.kind === 'mouseButton' || event.kind === 'text') entry.wheel?.finish()
   entry.keyTracker.recordEvent(event)
   sendInputToEntry(entry, event)
 }
@@ -1712,6 +1758,7 @@ function controlled(hostId: string | null): ManagedSession | null {
 /** The user pasted `text` on the computer's screen. */
 export function pasteIntoRemoteDesktop(hostId: string | null, text: string): void {
   const entry = controlled(hostId)
+  entry?.wheel?.finish()
   void entry?.clipboard.paste(text, entry.binary !== null && entry.snapshot.sharesClipboard)
 }
 
@@ -1743,6 +1790,7 @@ export function sendRemoteDesktopKeyEvent(
 ): boolean {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry || entry.snapshot.phase !== 'live' || entry.snapshot.mode !== 'control') return false
+  if (action !== 'down' || !repeatedRemoteDesktopModifier(key)) entry.wheel?.finish()
   const plan = entry.keyTracker.plan(action, key, {
     mode: entry.snapshot.mode,
     captureShortcuts: options?.captureShortcuts,

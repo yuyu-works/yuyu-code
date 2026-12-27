@@ -47,6 +47,9 @@ private struct PairingDeviceReview: ViewModifier {
     } message: {
       if app.pairingSaveFailed {
         Text("The pairing could not be stored on this device.", tableName: "Yuyu")
+        if app.knownHosts.needsSpace {
+          Text("Free up space on this device and try again.", tableName: "Yuyu")
+        }
       }
       Text(
         "Pairing didn’t finish. In your computer’s device list, remove this device only if you just added it.",

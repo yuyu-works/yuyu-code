@@ -20,6 +20,12 @@ export interface DesktopStrings {
   rdBadge: string;
   rdHint: string;
   rdNode: string;
+  switchNode: string;
+  automatic: string;
+  nodeInUse: string;
+  directNoNode: string;
+  switchFailed: string;
+  returnNode: string;
   title: string;
   entry: string;
   offline: string;
@@ -99,6 +105,12 @@ const EN_DESKTOP: DesktopStrings = {
   rdBadge: 'Sponsor · Remote Desktop',
   rdHint: 'Available to signed-in users when direct and P2P connections fail.',
   rdNode: 'Eligible desktop node',
+  switchNode: 'Switch node',
+  automatic: 'Automatic',
+  nodeInUse: 'In use',
+  directNoNode: 'Connected directly. No node is needed.',
+  switchFailed: 'Couldn’t switch nodes.',
+  returnNode: 'Return to %s',
   title: 'Remote Desktop',
   entry: 'View and control this computer',
   offline: 'Reconnect to this computer before opening its desktop.',
@@ -178,6 +190,12 @@ const ZH_DESKTOP: DesktopStrings = {
   rdBadge: '赞助 · 可传远程桌面',
   rdHint: '直连和 P2P 失败后使用，登录即可。',
   rdNode: '获批画面节点',
+  switchNode: '切换节点',
+  automatic: '自动',
+  nodeInUse: '使用中',
+  directNoNode: '现在是直连，用不上节点',
+  switchFailed: '未能切换节点。',
+  returnNode: '返回%s',
   title: '远程桌面',
   entry: '查看和控制这台电脑',
   offline: '请先重新连接这台电脑，再打开远程桌面。',
@@ -256,6 +274,11 @@ export interface DesktopControlsStrings {
   disconnect: string;
   rotate: string;
   viewOnly: string;
+  voice: string;
+  voicePreview: string;
+  voiceRetry: string;
+  voiceSend: string;
+  voiceCheck: string;
   display: string;
   fit: string;
   touch: string;
@@ -276,6 +299,8 @@ export interface DesktopControlsStrings {
   pastePhone: string;
   noText: string;
   pasteFailed: string;
+  clipboardTooLong: string;
+  clipboardWriteFailed: string;
   release: string;
   released: string;
   hide: string;
@@ -303,6 +328,11 @@ const EN_CONTROLS: DesktopControlsStrings = {
   disconnect: 'Disconnect',
   rotate: 'Rotate screen',
   viewOnly: 'View only',
+  voice: 'Voice input',
+  voicePreview: 'Preview before sending to computer',
+  voiceRetry: 'Retry',
+  voiceSend: 'Send',
+  voiceCheck: 'Check the computer before sending again. Some text may have arrived.',
   display: 'Switch display',
   fit: 'Fit screen',
   touch: 'Touch',
@@ -323,6 +353,8 @@ const EN_CONTROLS: DesktopControlsStrings = {
   pastePhone: 'Paste the phone’s text',
   noText: 'No plain text to paste',
   pasteFailed: 'Couldn’t paste text',
+  clipboardTooLong: 'This text is too long to share. The limit is one million characters.',
+  clipboardWriteFailed: 'Couldn’t copy the computer’s text to this device’s clipboard.',
   release: 'Release all keys',
   released: 'All keys released',
   hide: 'Hide keyboard',
@@ -351,6 +383,11 @@ const ZH_CONTROLS: DesktopControlsStrings = {
   disconnect: '断开',
   rotate: '旋转屏幕',
   viewOnly: '仅观看',
+  voice: '说话',
+  voicePreview: '发送到电脑前预览',
+  voiceRetry: '重录',
+  voiceSend: '发送',
+  voiceCheck: '文字可能已部分输入，请先查看电脑再决定是否重发。',
   display: '换显示器',
   fit: '适合屏幕',
   touch: '屏幕触控',
@@ -371,6 +408,8 @@ const ZH_CONTROLS: DesktopControlsStrings = {
   pastePhone: '粘贴手机上的文字',
   noText: '没有可粘贴的纯文本',
   pasteFailed: '无法粘贴文字',
+  clipboardTooLong: '文字太长，最多可传送 100 万个字符。',
+  clipboardWriteFailed: '无法将电脑上的文字写入本机剪贴板。',
   release: '松开所有按键',
   released: '已松开所有按键',
   hide: '收起键盘',

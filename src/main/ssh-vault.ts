@@ -999,6 +999,7 @@ export class SshVault {
         ...(result.unreachableCause ? { unreachableCause: result.unreachableCause } : {}),
         ...(result.authReason ? { authReason: result.authReason } : {}),
         ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+        ...(result.jumpKey ? { jumpKey: result.jumpKey } : {}),
         ...(sanitizedError ? { error: sanitizedError } : {}),
         ...((status === 'new_host_key' || status === 'host_key_changed') &&
         result.algorithm &&
@@ -1027,7 +1028,11 @@ export class SshVault {
       if (result.remoteOs) server.remoteOs = result.remoteOs
       if (result.remoteOsLabel) server.remoteOsLabel = result.remoteOsLabel
 
-      if (serverSignInMode(server) === 'ssh_config') {
+      // A failed read says nothing about the endpoint or key of a live connection.
+      if (
+        serverSignInMode(server) === 'ssh_config' &&
+        result.errorCode !== 'known_hosts_unreadable'
+      ) {
         if (result.resolvedHost && isValidSshHost(result.resolvedHost)) {
           server.host = result.resolvedHost
         }

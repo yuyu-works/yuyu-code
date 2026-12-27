@@ -26,7 +26,11 @@ const frame = (seq, displayIndex = 0, kind = 'jpeg') => ({
 function fixture(t, route = 'direct', version = '1.1.1', choices = new DesktopChoices()) {
   const f = { calls: [], states: [], cursors: [], packets: [], disposed: 0, depth: 0, now: 1000, choices };
   f.logs = [];
+  f.writes = [];
+  f.notices = [];
   f.viewer = new RemoteDesktopViewer({
+    async writeClipboard(text) { f.writes.push(text); await f.write?.(text); },
+    clipboardNotice(notice) { f.notices.push(notice); },
     network: 'vpn', log: line => f.logs.push(line),
     update(state) { f.state = state; f.states.push(state); },
     cursor(...args) { f.cursors.push(args); },
@@ -44,6 +48,7 @@ function fixture(t, route = 'direct', version = '1.1.1', choices = new DesktopCh
   };
   const hostId = 'fixture-host';
   f.binding = {
+    allowed: () => true,
     link: {
       hostId, route, features: [],
       async request(method, params) {
@@ -323,7 +328,7 @@ function offerLane(t, connect) {
 }
 
 // Keep the real binary session, packet decoders and input gate. Replace only the dialed lane.
-async function binary(t, choices, modern = false, hostAnswers, route = 'p2p') {
+async function binary(t, choices, modern = false, hostAnswers, route = 'p2p', node) {
   const f = fixture(t, 'cloud', '1.1.1', choices);
   f.binding.link.features = [DATA_LANE_FEATURE, ...(modern ? ['remote-desktop-replaces'] : [])];
   f.binding.link.hostAnswers = hostAnswers;
@@ -335,6 +340,7 @@ async function binary(t, choices, modern = false, hostAnswers, route = 'p2p') {
     options.onStage('direct');
     options.onStage(route);
     return {
+      node,
       async openStream(target, config) {
         const channel = target.channel;
         if (channel === 'rd/control') {
@@ -351,6 +357,8 @@ async function binary(t, choices, modern = false, hostAnswers, route = 'p2p') {
             const result = decoder.push(bytes);
             assert.ok(result.ok);
             f.messages.push(...result.messages);
+            if (result.messages[0]?.type === 'clipboard') await f.hold;
+            if (result.messages[0]?.type === 'input' && f.inputHold) await f.inputHold;
           },
         };
       },
@@ -358,6 +366,7 @@ async function binary(t, choices, modern = false, hostAnswers, route = 'p2p') {
     };
   });
   await f.start(true);
+  f.request = dial.mock.calls[0].arguments[1];
   assert.equal(dial.mock.calls[0].arguments[0].bypassPeerBackoff, true);
   assert.deepEqual([...streams.keys()], ['rd/control', 'rd/video']);
   assert.equal(f.state.route, route);
@@ -1059,6 +1068,164 @@ test('an old host that answers after closing a stream ended it, on any route', a
   }
 });
 
+test('a direct stream lost before presentation keeps the last displayed node for the next attempt', async t => {
+  const node = { id: 'a' };
+  const first = await binary(t, undefined, true, undefined, 'rdRelay', node);
+  first.ready();
+  first.presented();
+  first.viewer.lose();
+  const direct = await binary(t, first.choices, true, undefined, 'direct');
+  direct.ready();
+  direct.video(1);
+  direct.viewer.lose();
+  direct.presented();
+  const retry = await binary(t, direct.choices, true, undefined, 'direct');
+  assert.equal(retry.request.preferred, node, 'keep A until a different picture is presented');
+  assert.equal(retry.choices.lastRoute, 'rdRelay');
+  retry.ready();
+  retry.presented();
+  assert.equal(retry.choices.lastRoute, 'direct');
+  assert.equal(retry.choices.node, undefined);
+});
+
+test('declining a node with no other route ends automatic retries until the user retries', async t => {
+  const r = reconnecting(t);
+  r.rule.pictureCame();
+  const choices = new DesktopChoices();
+  const start = () => {
+    const f = fixture(t, 'cloud', undefined, choices);
+    f.binding.link.features = [DATA_LANE_FEATURE];
+    f.binding.options.rd = {};
+    return f;
+  };
+  t.mock.method(ClientDataLane, 'dial', async (options, request) => {
+    if (options.rd) await request.consent('South');
+    throw new DataLaneFailure('unreachable', { kind: 'unsupported' }, options.rd ? 'declined' : 'unavailable');
+  });
+  const first = start();
+  const waiting = first.start(true);
+  await setImmediate();
+  assert.equal(first.state.approval, 'South');
+  first.viewer.answer(false);
+  await waiting;
+  assert.equal(first.state.failure.relay, 'declined');
+  assert.equal(r.rule.stopped(first.state, false), false, 'cancel must stop the reconnect loop');
+  r.wait(30000);
+  assert.equal(r.opened, 0);
+  choices.openedByUser();
+  const retry = start();
+  const again = retry.start(true);
+  await setImmediate();
+  assert.equal(retry.state.approval, 'South');
+  retry.viewer.answer(false);
+  await again;
+});
+
+test('a prior decline is still explained when the remaining routes fail on reconnect', async t => {
+  const r = reconnecting(t);
+  r.rule.pictureCame();
+  const f = fixture(t, 'cloud');
+  f.choices.declined = true;
+  f.binding.link.features = [DATA_LANE_FEATURE];
+  f.binding.options.rd = {};
+  t.mock.method(ClientDataLane, 'dial', async options => {
+    assert.equal(options.rd, undefined);
+    throw new DataLaneFailure('unreachable', { kind: 'unsupported' }, 'unavailable');
+  });
+  await f.start(true);
+  assert.equal(f.state.failure.relay, 'declined');
+  assert.equal(r.rule.stopped(f.state, false), false);
+});
+
+test('a switch preserves the display, quality and control claim and commits only on presentation', async t => {
+  for (const mode of ['view', 'control']) {
+    const first = await binary(t, undefined, true, undefined, 'rdRelay', { id: 'old' });
+    first.control('session.ready', { mode, activeDisplayIndex: 1, displays });
+    first.presented();
+    first.viewer.setQuality('crisp');
+    const target = { node: { id: 'new' }, authorization: {} };
+    let saves = 0;
+    first.viewer.switchNode(target, () => saves++, () => true);
+    first.viewer.close('paused');
+    const next = await binary(t, first.choices, true, undefined, 'rdRelay', target.node);
+    assert.equal(next.request.switchTo, target);
+    assert.equal(next.meta.replaces, first.id);
+    assert.equal('takeOver' in next.meta, false);
+    assert.equal(next.meta.mode, mode);
+    assert.equal(next.meta.quality, 'crisp');
+    assert.equal(next.meta.displayIndex, 1);
+    next.control('session.ready', { mode, activeDisplayIndex: 1, displays });
+    next.video(1, 1);
+    assert.equal(saves, 0);
+    next.presented();
+    assert.equal(saves, 1);
+    assert.equal(next.state.control, mode === 'control');
+    next.viewer.lose();
+    const retry = await binary(t, next.choices, true, undefined, 'rdRelay', target.node);
+    assert.equal(retry.request.switchTo, undefined);
+    assert.equal(retry.request.preferred, target.node);
+    assert.equal(saves, 1);
+  }
+});
+
+test('a switch cannot dial a new session after consent or while checking desktop status', async t => {
+  for (const when of ['before restart', 'during status']) {
+    const first = await binary(t, undefined, true, undefined, 'rdRelay', { id: 'old' });
+    first.ready();
+    first.presented();
+    let current = true;
+    const target = { node: { id: 'new' }, authorization: {} };
+    assert.equal(first.viewer.switchNode(target, assert.fail, () => current), true);
+    first.viewer.close('paused');
+    const next = fixture(t, 'cloud', undefined, first.choices);
+    next.binding.link.features = [DATA_LANE_FEATURE];
+    const dial = t.mock.method(ClientDataLane, 'dial', async () => { throw new Error('unexpected dial'); });
+    if (when === 'before restart') current = false;
+    next.answers.status = () => { current = false; return ready; };
+    await next.start(true);
+    assert.equal(dial.mock.callCount(), 0, 'stale consent must never reach the data lane');
+    assert.equal(next.sent('status').length, when === 'before restart' ? 0 : 1);
+    assert.equal(next.state.previousNode.id, 'old');
+    assert.equal(next.choices.change, undefined);
+  }
+});
+
+test('a failed switch offers the previous route without automatic or legacy fallback', async t => {
+  const previous = { id: 'old' };
+  const target = { node: { id: 'new' }, authorization: {} };
+  for (const failure of ['offline', 'legacy', 'lost', 'replaced', 'denied']) {
+    const first = await binary(t, undefined, true, undefined, 'rdRelay', previous);
+    first.ready();
+    first.presented();
+    first.viewer.switchNode(target, assert.fail, () => true);
+    first.viewer.close('paused');
+    const next = !['offline', 'legacy'].includes(failure)
+      ? await binary(t, first.choices, true, undefined, 'rdRelay', failure === 'replaced' ? previous : target.node)
+      : fixture(t, 'direct', undefined, first.choices);
+    if (next.ready) {
+      next.ready();
+      if (failure === 'denied') next.binding.allowed = () => false;
+      if (failure === 'lost') next.viewer.lose();
+      next.presented();
+    } else if (failure === 'offline') await next.viewer.start(undefined, first.choices, true);
+    else await next.start(true);
+    assert.equal(next.sent('open').length, 0);
+    if (failure === 'legacy') {
+      assert.equal(next.state.failure.direct, undefined);
+      assert.equal(next.state.failure.peer, undefined);
+      assert.equal(next.state.failure.relay, 'unsupported');
+    }
+    assert.equal(next.state.previousNode, previous);
+    assert.equal(next.viewer.switchNode(target, assert.fail, () => true), false);
+    const back = { node: previous, authorization: {} };
+    assert.equal(next.viewer.switchNode(back, () => {}, () => true), true);
+    assert.equal(next.choices.change.target, back);
+    const retry = new DesktopReconnect(assert.fail, assert.fail, () => {}, () => 0);
+    retry.pictureCame();
+    assert.equal(retry.stopped(next.state, false), false);
+  }
+});
+
 test('automatic replacements name the last viewer without asking for control, a user retry starts fresh', async t => {
   const first = await binary(t, undefined, true, assert.fail);
   first.ready();
@@ -1394,3 +1561,552 @@ for (const [scenario, controller, demoted, modern, expected] of [
     assert.equal(next.messages.some(message => message.type === 'session.takeOver'), expected === 'control');
   });
 }
+
+// Replace only the system pasteboard. The lane still encodes and decodes each control message.
+async function clipboardLane(t, choices, clipboard = true) {
+  const f = await binary(t, choices);
+  f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays, clipboard });
+  f.video(1);
+  f.presented();
+  f.paste = (text, shareable = true, platform = 'darwin') =>
+    f.viewer.paste(platform, async () => ({ text, shareable }));
+  f.receive = (id, part, parts, text) => f.control('clipboard', { id, part, parts, text });
+  f.actions = () => f.messages.filter(m => m.type === 'input' || m.type === 'clipboard');
+  return f;
+}
+
+test('clipboard paste holds later keys through the read and the last part, then uses only a shortcut', async t => {
+  const f = await clipboardLane(t);
+  const read = Promise.withResolvers();
+  const sent = Promise.withResolvers();
+  const text = '字'.repeat(50000);
+  f.hold = sent.promise;
+  f.viewer.paste('darwin', () => read.promise);
+  f.viewer.input({ kind: 'key', action: 'press', code: 'Enter' });
+  assert.equal(f.actions().length, 0);
+  read.resolve({ text, shareable: true });
+  await setImmediate();
+  assert.deepEqual(f.actions().map(m => m.type), ['clipboard']);
+  sent.resolve();
+  await setImmediate();
+  assert.deepEqual(f.actions().map(m => m.part ?? m.event.code), [0, 1, 2, 3, 4, 'Enter']);
+  assert.equal(f.actions().slice(0, 5).map(m => m.text).join(''), text);
+  assert.ok(f.actions().slice(0, 5).every(m => m.paste === true));
+  f.paste(text);
+  await setImmediate();
+  assert.deepEqual(f.actions().slice(6), [
+    { type: 'input', event: { kind: 'key', code: 'KeyV', action: 'press', modifiers: ['meta'] } },
+  ]);
+});
+
+test('only a successful phone write confirms shared text and failures reveal no clipboard content', async t => {
+  const f = await clipboardLane(t);
+  f.receive(1, 0, 2, 'from ');
+  assert.deepEqual(f.writes, []);
+  f.receive(1, 1, 2, 'desktop');
+  await setImmediate();
+  assert.deepEqual(f.writes, ['from desktop']);
+  f.paste('from desktop', true, 'win32');
+  await setImmediate();
+  assert.deepEqual(f.actions(), [
+    { type: 'input', event: { kind: 'key', code: 'KeyV', action: 'press', modifiers: ['ctrl'] } },
+  ]);
+  f.write = async () => { throw new Error('unavailable'); };
+  f.receive(2, 0, 1, 'other');
+  await setImmediate();
+  assert.deepEqual(f.notices, ['writeFailed']);
+  f.paste('other');
+  await setImmediate();
+  assert.equal(f.actions().at(-1).type, 'clipboard');
+  f.control('clipboard.long');
+  f.paste('other');
+  await setImmediate();
+  assert.deepEqual(f.notices, ['writeFailed', 'tooLong']);
+  assert.equal(f.actions().at(-1).type, 'clipboard');
+  assert.equal(f.state.phase, 'live');
+  assert.doesNotMatch(f.logs.join(' '), /from desktop|other|unavailable/);
+});
+
+test('only explicit sharing carries text and local-only data always uses typing', async t => {
+  const f = await clipboardLane(t);
+  f.paste('local', false);
+  for (const clipboard of [false, undefined, 'true', 1]) {
+    await setImmediate();
+    f.control('session.ready', { activeDisplayIndex: 0, mode: 'control', clipboard });
+    f.control('mode.changed', { mode: 'control', clipboard: true });
+    f.receive(1, 0, 1, 'ignored');
+    f.control('clipboard.long');
+    f.paste('local');
+  }
+  await setImmediate();
+  assert.deepEqual(f.actions().map(m => m.event?.text), Array(5).fill('local'));
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.notices, []);
+  const old = fixture(t);
+  old.answers.open = () => ({ ...opened, clipboard: true });
+  await old.start();
+  old.frame(1);
+  old.presented();
+  const text = '中'.repeat(4000);
+  old.viewer.paste('darwin', async () => ({ text, shareable: true }));
+  await setImmediate();
+  assert.equal(old.sent('open')[0].clipboard, undefined);
+  assert.equal(old.sent('input').map(m => m.event.text).join(''), text);
+});
+
+test('a long paste sends nothing, even through the typing fallback', async t => {
+  const f = await clipboardLane(t);
+  for (const shareable of [true, false]) f.paste('a'.repeat(1000001), shareable);
+  await setImmediate();
+  assert.deepEqual(f.notices, ['tooLong', 'tooLong']);
+  assert.equal(f.actions().length, 0);
+});
+
+test('losing control cancels pending reads, keys and remaining parts even if control comes back', async t => {
+  const f = await clipboardLane(t);
+  const read = Promise.withResolvers();
+  f.viewer.paste('darwin', () => read.promise);
+  f.viewer.input(move);
+  f.control('mode.changed', { mode: 'view' });
+  f.receive(1, 0, 1, 'ignored');
+  let reads = 0;
+  f.viewer.paste('darwin', async () => { reads++; });
+  f.viewer.setMode('control');
+  f.control('mode.changed', { mode: 'control' });
+  assert.equal(f.state.control, true);
+  read.resolve({ text: 'late', shareable: true });
+  await setImmediate();
+  assert.equal(reads, 0);
+  assert.equal(f.actions().length, 0);
+  assert.deepEqual(f.writes, []);
+  const sent = Promise.withResolvers();
+  f.hold = sent.promise;
+  f.paste('x'.repeat(10001));
+  await setImmediate();
+  f.control('mode.changed', { mode: 'view' });
+  f.viewer.setMode('control');
+  f.control('mode.changed', { mode: 'control' });
+  assert.equal(f.state.control, true);
+  sent.resolve();
+  await setImmediate();
+  assert.deepEqual(f.actions().map(m => m.part), [0]);
+});
+
+test('a reopened desktop forgets confirmed text, partial transfers and late pasteboard work', async t => {
+  const f = await clipboardLane(t);
+  const writing = Promise.withResolvers();
+  f.write = () => writing.promise;
+  f.receive(1, 0, 1, 'first');
+  await setImmediate();
+  assert.deepEqual(f.writes, ['first']);
+  f.receive(2, 0, 1, 'queued');
+  f.receive(3, 0, 2, 'partial');
+  f.viewer.close('paused');
+  writing.reject(new Error('unavailable'));
+  await setImmediate();
+  assert.deepEqual(f.writes, ['first']);
+  assert.deepEqual(f.notices, []);
+  const next = await clipboardLane(t, f.choices);
+  next.receive(3, 1, 2, 'tail');
+  f.receive(3, 1, 2, 'late');
+  next.paste('first');
+  await setImmediate();
+  assert.deepEqual(next.writes, []);
+  assert.equal(next.actions()[0].type, 'clipboard');
+  next.viewer.close('paused');
+  const last = await clipboardLane(t, next.choices);
+  last.paste('first');
+  await setImmediate();
+  assert.equal(last.actions()[0].type, 'clipboard');
+});
+
+test('a slow phone write never confirms an older copy over a newer one', async t => {
+  const f = await clipboardLane(t);
+  const writing = Promise.withResolvers();
+  f.write = () => writing.promise;
+  f.receive(1, 0, 1, 'old');
+  await setImmediate();
+  f.receive(2, 0, 1, 'second');
+  f.receive(3, 0, 1, 'last');
+  await setImmediate();
+  assert.deepEqual(f.writes, ['old']);
+  writing.resolve();
+  await setImmediate();
+  assert.deepEqual(f.writes, ['old', 'last']);
+  f.paste('last');
+  await setImmediate();
+  assert.equal(f.actions()[0].event?.code, 'KeyV');
+});
+
+test('an unfinished phone write cannot turn a paste into a shortcut', async t => {
+  const f = await clipboardLane(t);
+  const writing = Promise.withResolvers();
+  f.write = () => writing.promise;
+  f.control('clipboard', { viewerId: 'other', id: 0, part: 0, parts: 1, text: 'ignored' });
+  f.receive(1, 0, 1, 'pending');
+  assert.deepEqual(f.writes, ['pending']);
+  f.paste('pending');
+  await setImmediate();
+  assert.equal(f.actions()[0].type, 'clipboard');
+  f.paste('new');
+  await setImmediate();
+  writing.resolve();
+  await setImmediate();
+  f.paste('new');
+  await setImmediate();
+  assert.equal(f.actions().at(-1).event?.code, 'KeyV');
+});
+
+const enterKey = { kind: 'key', action: 'press', code: 'Enter' };
+const keyEvent = (code, action) => ({ kind: 'key', action, code });
+const buttonEvent = action => ({ kind: 'mouseButton', action, button: 'left' });
+
+async function heldPaste(t, size = 50000) {
+  const f = await clipboardLane(t);
+  const sent = Promise.withResolvers();
+  f.hold = sent.promise;
+  f.paste('a'.repeat(size));
+  await setImmediate();
+  assert.deepEqual(f.actions().map(m => m.part), [0]);
+  f.resume = async () => { sent.resolve(); await setImmediate(); };
+  return f;
+}
+
+test('dictation uses literal keyboard pieces on both transports without clipboard or trace text', async t => {
+  const text = 'private words\n\t\u0001' + '字'.repeat(1359) + '🦊';
+  const f = await clipboardLane(t);
+  assert.equal(await f.viewer.sendLiteralText(text, () => true), true);
+  const pieces = f.actions().map(m => m.event);
+  assert.equal(pieces.length, 2);
+  assert.ok(pieces.every(e => e.kind === 'text' && Buffer.byteLength(e.text) <= 4096));
+  assert.equal(pieces.map(e => e.text).join(''), text);
+  assert.deepEqual(f.writes, []);
+  assert.doesNotMatch(JSON.stringify([f.logs, f.states, f.notices]), /private words/);
+  const old = fixture(t);
+  await old.start();
+  assert.equal(await old.viewer.sendLiteralText(text, () => true), false);
+  old.frame(1);
+  old.presented();
+  old.answers.input = () => ({ ok: true });
+  assert.equal(await old.viewer.sendLiteralText(text, () => true), true);
+  assert.deepEqual(old.sent('input').map(p => p.event), pieces);
+  old.answers.input = () => ({});
+  assert.equal(await old.viewer.sendLiteralText(text, () => true), false);
+  old.answers.input = () => { throw new Error('private words'); };
+  assert.equal(await old.viewer.sendLiteralText(text, () => true), false);
+  assert.doesNotMatch(JSON.stringify([old.logs, old.states, old.notices]), /private words/);
+});
+
+test('dictation never waits behind a paste or continues a partial write on another picture', async t => {
+  const f = await heldPaste(t);
+  const send = () => f.viewer.sendLiteralText('x'.repeat(4097), () => true);
+  assert.equal(await send(), false);
+  await f.resume();
+  assert.ok(f.actions().every(m => m.type === 'clipboard'));
+  assert.equal(await f.viewer.sendLiteralText('\ud800', () => true), false);
+  assert.equal(await f.viewer.sendLiteralText('x', () => false), false);
+  f.control('notice', { code: 'screen_locked' });
+  assert.equal(await send(), false);
+  f.control('notice', { code: 'screen_unlocked' });
+  const gate = Promise.withResolvers();
+  f.inputHold = gate.promise;
+  const pending = send();
+  f.viewer.selectDisplay(1);
+  f.control('displays.changed', { activeDisplayIndex: 1, displays });
+  f.video(2, 1);
+  f.presented();
+  gate.resolve();
+  assert.equal(await pending, false);
+  assert.equal(f.actions().filter(m => m.type === 'input').length, 1);
+  f.control('mode.changed', { mode: 'view' });
+  assert.equal(await send(), false);
+});
+
+test('releasing the keyboard preserves a paste and keeps Enter behind all five parts', async t => {
+  const f = await heldPaste(t);
+  f.viewer.release();
+  f.viewer.input(enterKey);
+  await f.resume();
+  assert.deepEqual(f.actions().map(m => m.part ?? m.event.code), [0, 1, 2, 3, 4, 'Enter']);
+});
+
+test('release drops waiting key and mouse downs without dropping the paste or a press', async t => {
+  const f = await heldPaste(t);
+  f.viewer.input(keyEvent('KeyA', 'down'));
+  f.viewer.input(buttonEvent('down'));
+  f.viewer.input(enterKey);
+  f.viewer.release();
+  await f.resume();
+  assert.deepEqual(f.actions().filter(m => m.event).map(m => m.event), [enterKey]);
+  assert.equal(f.actions().filter(m => m.type === 'clipboard').length, 5);
+});
+
+for (const end of ['view', 'local display change', 'remote display change', 'close']) {
+  test('a paste stops at the first part on ' + end, async t => {
+    const f = await heldPaste(t);
+    f.viewer.input(enterKey);
+    if (end === 'view') f.viewer.setMode('view');
+    else if (end === 'close') f.viewer.close('paused');
+    else {
+      if (end === 'local display change') f.viewer.selectDisplay(1);
+      f.control('displays.changed', { activeDisplayIndex: 1, displays });
+      f.video(2, 1);
+      f.presented();
+      assert.equal(f.state.phase, 'live');
+    }
+    await f.resume();
+    assert.deepEqual(f.actions().map(m => m.part), [0]);
+  });
+}
+
+test('a display change preserves an incoming copy and the shared text', async t => {
+  const f = await clipboardLane(t);
+  f.receive(1, 0, 2, 'first');
+  f.viewer.selectDisplay(1);
+  f.control('displays.changed', { activeDisplayIndex: 1, displays });
+  f.receive(1, 1, 2, 'second');
+  await setImmediate();
+  assert.deepEqual(f.writes, ['firstsecond']);
+  f.control('displays.changed', { activeDisplayIndex: 0, displays });
+  f.video(2);
+  f.presented();
+  f.paste('firstsecond');
+  await setImmediate();
+  assert.equal(f.actions()[0].event?.code, 'KeyV');
+});
+
+test('held Shift and mouse buttons go up immediately while new pairs stay behind the read', async t => {
+  const f = await clipboardLane(t);
+  const read = Promise.withResolvers();
+  f.viewer.input(keyEvent('ShiftLeft', 'down'));
+  f.viewer.input(buttonEvent('down'));
+  f.viewer.paste('darwin', () => read.promise);
+  f.viewer.input(keyEvent('ShiftLeft', 'up'));
+  f.viewer.input(buttonEvent('up'));
+  const pairs = [keyEvent('KeyA', 'down'), buttonEvent('down'), keyEvent('KeyA', 'up'), buttonEvent('up')];
+  for (const event of pairs) f.viewer.input(event);
+  assert.deepEqual(f.actions().map(m => m.event.action), ['down', 'down', 'up', 'up']);
+  read.resolve({ text: 'paste', shareable: true });
+  await setImmediate();
+  assert.equal(f.actions()[4].type, 'clipboard');
+  assert.deepEqual(f.actions().slice(5).map(m => m.event), pairs);
+});
+
+test('a ten-second pasteboard timeout frees Enter and a new paste, ignoring the late text', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await clipboardLane(t);
+  const read = Promise.withResolvers();
+  f.viewer.paste('darwin', () => read.promise);
+  f.viewer.input(enterKey);
+  t.mock.timers.tick(9999);
+  await setImmediate();
+  assert.deepEqual(f.notices, []);
+  assert.equal(f.actions().length, 0);
+  t.mock.timers.tick(1);
+  await setImmediate();
+  assert.deepEqual(f.notices, ['readFailed']);
+  assert.deepEqual(f.actions().map(m => m.event), [enterKey]);
+  f.paste('fresh');
+  await setImmediate();
+  read.resolve({ text: 'late', shareable: true });
+  await setImmediate();
+  assert.deepEqual(f.actions().map(m => m.text ?? m.event.code), ['Enter', 'fresh']);
+});
+
+test('a million-unit paste coalesces 300 moves before the click and Enter', async t => {
+  const f = await heldPaste(t, 1000000);
+  for (let i = 1; i <= 300; i++) f.viewer.input({ kind: 'mouseMove', x: i / 300, y: 0 });
+  const click = buttonEvent('click');
+  f.viewer.input(click);
+  f.viewer.input(enterKey);
+  await f.resume();
+  const actions = f.actions();
+  assert.equal(actions.length, 103);
+  assert.deepEqual(actions.slice(0, 100).map(m => m.part), Array.from({ length: 100 }, (_, i) => i));
+  assert.deepEqual(actions.slice(100).map(m => m.event), [{ kind: 'mouseMove', x: 1, y: 0 }, click, enterKey]);
+  assert.equal(f.state.phase, 'live');
+});
+
+test('queued relative moves and wheels preserve totals, limits and click boundaries', async t => {
+  const f = await heldPaste(t);
+  for (let i = 0; i < 300; i++) f.viewer.input({ kind: 'mouseMoveRel', dx: 91, dy: -3 });
+  f.viewer.input(buttonEvent('click'));
+  f.viewer.input({ kind: 'mouseMoveRel', dx: 5, dy: 1 });
+  for (let i = 1; i <= 300; i++) f.viewer.input({ kind: 'wheel', deltaX: 1, deltaY: -42, x: i / 300, y: 0 });
+  f.viewer.input(enterKey);
+  f.viewer.input({ kind: 'wheel', deltaX: 8, deltaY: 9 });
+  await f.resume();
+  const events = f.actions().slice(5).map(m => m.event);
+  assert.equal(events.length, 9);
+  assert.deepEqual(events.map(e => e.kind), ['mouseMoveRel', 'mouseMoveRel', 'mouseMoveRel', 'mouseButton',
+    'mouseMoveRel', 'wheel', 'wheel', 'key', 'wheel']);
+  const sum = (batch, key) => batch.reduce((total, event) => {
+    assert.ok(Math.abs(event[key]) <= 10000);
+    return total + event[key];
+  }, 0);
+  assert.equal(sum(events.slice(0, 3), 'dx'), 27300);
+  assert.equal(sum(events.slice(0, 3), 'dy'), -900);
+  assert.equal(sum(events.slice(5, 7), 'deltaX'), 300);
+  assert.equal(sum(events.slice(5, 7), 'deltaY'), -12600);
+  assert.equal(events[6].x, 1);
+  assert.equal(events[8].deltaY, 9);
+  assert.equal(f.state.phase, 'live');
+});
+
+test('waiting input drains one write at a time and preserves the next paste position', async t => {
+  const f = await heldPaste(t);
+  const gate = Promise.withResolvers();
+  f.inputHold = gate.promise;
+  f.viewer.input(keyEvent('KeyA', 'press'));
+  f.viewer.input(keyEvent('KeyB', 'press'));
+  f.paste('next');
+  await f.resume();
+  assert.equal(f.actions().length, 6);
+  f.viewer.input(enterKey);
+  gate.resolve();
+  await setImmediate();
+  assert.deepEqual(f.actions().slice(5).map(m => m.event?.code ?? m.text), ['KeyA', 'KeyB', 'next', 'Enter']);
+});
+
+test('a full paste queue retains accepted input and suppresses both halves of rejected holds', async t => {
+  const f = await heldPaste(t);
+  for (let i = 0; i < 128; i++) f.viewer.input(enterKey);
+  f.viewer.input(keyEvent('KeyB', 'down'));
+  f.viewer.input(buttonEvent('down'));
+  f.viewer.input(keyEvent('KeyB', 'up'));
+  await f.resume();
+  f.viewer.input(buttonEvent('up'));
+  const events = f.actions().slice(5).map(m => m.event);
+  assert.equal(events.length, 128);
+  assert.ok(events.every(e => e.code === 'Enter'));
+  assert.equal(f.state.phase, 'live');
+});
+
+test('a waiting down reserves room for its up when the queue fills', async t => {
+  const f = await heldPaste(t);
+  f.viewer.input(keyEvent('KeyA', 'down'));
+  for (let i = 0; i < 130; i++) f.viewer.input(enterKey);
+  f.viewer.input(keyEvent('KeyA', 'up'));
+  await f.resume();
+  const events = f.actions().slice(5).map(m => m.event);
+  assert.equal(events.length, 128);
+  assert.deepEqual([events[0].action, events.at(-1).action], ['down', 'up']);
+});
+
+test('a repeated key during a paste cannot remain down after the physical release', async t => {
+  const f = await clipboardLane(t);
+  const read = Promise.withResolvers();
+  f.viewer.input(keyEvent('KeyA', 'down'));
+  f.viewer.paste('darwin', () => read.promise);
+  f.viewer.input(keyEvent('KeyA', 'down'));
+  f.viewer.input(keyEvent('KeyA', 'up'));
+  assert.equal(f.actions().at(-1).event.action, 'up');
+  read.resolve({ text: 'paste', shareable: true });
+  await setImmediate();
+  assert.equal(f.actions().filter(m => m.event).at(-1).event.action, 'up');
+});
+
+test('closing cancels both active and queued pasteboard reads without later notices', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await clipboardLane(t);
+  const active = [];
+  const held = Promise.withResolvers();
+  const read = valid => { active.push(valid); return held.promise; };
+  f.viewer.paste('darwin', read);
+  f.viewer.paste('darwin', read);
+  assert.ok(active.length === 2 && active.every(valid => valid()));
+  f.viewer.close('paused');
+  assert.ok(active.every(valid => !valid()));
+  t.mock.timers.tick(10000);
+  held.resolve({ text: 'late', shareable: true });
+  await setImmediate();
+  assert.deepEqual(f.notices, []);
+  assert.equal(f.actions().length, 0);
+});
+
+test('locking the computer stops the rest of a paste even after a quick unlock', async t => {
+  const f = await heldPaste(t);
+  f.viewer.input(enterKey);
+  f.control('notice', { code: 'screen_locked' });
+  f.control('notice', { code: 'screen_unlocked' });
+  await f.resume();
+  assert.deepEqual(f.actions().map(m => m.part), [0]);
+});
+
+test('a locked computer gets typing despite other notices and a fresh transfer on unlock', async t => {
+  const f = await clipboardLane(t);
+  f.paste('shared');
+  await setImmediate();
+  f.control('notice', { code: 'screen_locked' });
+  f.control('notice', { code: 'encoder_fallback' });
+  f.paste('shared');
+  await setImmediate();
+  f.paste('new');
+  await setImmediate();
+  assert.deepEqual(f.actions().slice(1).map(m => m.event?.kind), ['text', 'text']);
+  assert.deepEqual(f.actions().slice(1).map(m => m.event.text), ['shared', 'new']);
+  f.control('notice', { code: 'screen_unlocked' });
+  f.paste('new');
+  await setImmediate();
+  assert.equal(f.actions().at(-1).type, 'clipboard');
+  f.paste('new');
+  await setImmediate();
+  assert.equal(f.actions().at(-1).event.code, 'KeyV');
+});
+
+test('a tap while locked stays local to the keyboard even if the read finishes after unlock', async t => {
+  const f = await clipboardLane(t);
+  const read = Promise.withResolvers();
+  f.control('notice', { code: 'screen_locked' });
+  f.viewer.paste('darwin', () => read.promise);
+  f.control('notice', { code: 'screen_unlocked' });
+  read.resolve({ text: 'late', shareable: true });
+  await setImmediate();
+  assert.equal(f.actions()[0].event?.kind, 'text');
+  f.paste('late');
+  await setImmediate();
+  assert.equal(f.actions()[1].type, 'clipboard');
+});
+
+test('a screen lock forgets partial and confirmed copies without stopping a phone write', async t => {
+  const f = await clipboardLane(t);
+  const writing = Promise.withResolvers();
+  const finished = [];
+  f.write = async text => { await writing.promise; finished.push(text); };
+  f.receive(1, 0, 1, 'whole');
+  f.receive(2, 0, 2, 'old');
+  f.control('notice', { code: 'screen_locked' });
+  writing.resolve();
+  await setImmediate();
+  assert.deepEqual(finished, ['whole']);
+  f.control('notice', { code: 'screen_unlocked' });
+  f.receive(2, 1, 2, 'tail');
+  await setImmediate();
+  assert.deepEqual(f.writes, ['whole']);
+  f.paste('whole');
+  await setImmediate();
+  assert.equal(f.actions().at(-1).type, 'clipboard');
+  f.control('notice', { code: 'screen_locked' });
+  f.control('notice', { code: 'screen_unlocked' });
+  f.paste('whole');
+  await setImmediate();
+  assert.equal(f.actions().at(-1).type, 'clipboard');
+});
+
+test('release sends a held mouse up during a paste on plugins without releaseAll', async t => {
+  const f = fixture(t, 'direct', '1.1.0');
+  await f.start();
+  f.frame(1);
+  f.presented();
+  const read = Promise.withResolvers();
+  f.viewer.input(buttonEvent('down'));
+  f.viewer.paste('darwin', () => read.promise);
+  f.viewer.release();
+  assert.deepEqual(f.sent('input').map(p => p.event.action), ['down', 'up']);
+  f.viewer.input(buttonEvent('up'));
+  f.viewer.input(enterKey);
+  read.resolve({ text: 'paste', shareable: true });
+  await setImmediate();
+  assert.deepEqual(f.sent('input').map(p => p.event.kind), ['mouseButton', 'mouseButton', 'text', 'key']);
+  assert.equal(f.sent('releaseAll').length, 0);
+});

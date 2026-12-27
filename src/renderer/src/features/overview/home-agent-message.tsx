@@ -2,7 +2,7 @@
 // `default_chosen`, `report`, `failed`), inline Sent confirmation with Undo hold,
 // and enlarged visual pick comparison (`F`).
 
-import type { CSSProperties, ReactNode, RefObject } from 'react'
+import { useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import {
   Alert02Icon,
   Archive03Icon,
@@ -16,12 +16,12 @@ import {
 import { useTranslation } from 'react-i18next'
 import type {
   AgentInboxArtifact,
-  AgentInboxFact,
   AgentInboxItem,
   AgentInboxOption,
   AgentInboxOptionPreview,
 } from '@shared/agent-inbox'
 import type { DecisionOption } from '@shared/decision'
+import { markHidden } from '@shared/hidden-text'
 import { homeMessageViewModeOf, resolveHomeMessagePrimary } from '@shared/home-inbox'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
@@ -39,8 +39,9 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
 import { localizeAutoFailedInboxItem } from '@renderer/lib/turn-failure'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import type { MessageDraft } from './home-helpers'
+import type { BlockingFact, MessageDraft } from './home-helpers'
 import { StageActionDock } from './home-blocking-detail'
+import { useRegisterRequestFold } from '@renderer/features/session/entries/request-folds'
 
 /** Converts an `AgentInboxOption` with preview into the shape `DecisionPreviewMedia` expects. */
 function toDecisionPreviewOption(
@@ -101,23 +102,100 @@ export function HomeContextMarkdown({
   )
 }
 
+function HomeFactRow({ fact, markHiddenText }: { fact: BlockingFact; markHiddenText: boolean }) {
+  const { t: ts } = useTranslation('session')
+  const rowRef = useRef<HTMLDivElement>(null)
+  const items = fact.items
+  const limit = fact.previewLimit ?? 0
+  const foldable = Boolean(items && limit > 0 && items.length > limit)
+  const [expanded, setExpanded] = useState(false)
+  const [seenValue, setSeenValue] = useState(fact.value)
+  if (seenValue !== fact.value) {
+    setSeenValue(fact.value)
+    setExpanded(false)
+  }
+
+  useRegisterRequestFold(foldable && !expanded, () => setExpanded(true), {
+    element: () => rowRef.current,
+    contentKey: fact.value,
+  })
+
+  const show = (text: string) => (markHiddenText ? markHidden(text) : text)
+
+  if (!foldable || !items) {
+    const shown = show(fact.value)
+    return (
+      <div ref={rowRef} className="k-ov-fact-row">
+        <dt className="k-ov-fact-row__k">{fact.label}</dt>
+        <dd
+          className="k-ov-fact-row__v"
+          dir="auto"
+          title={shown}
+          data-mono={fact.mono || undefined}
+        >
+          {shown}
+        </dd>
+      </div>
+    )
+  }
+
+  const hiddenCount = items.length - limit
+  return (
+    <div ref={rowRef} className="k-ov-fact-row">
+      <dt className="k-ov-fact-row__k">{fact.label}</dt>
+      <dd className="k-ov-fact-row__v" dir="auto" data-mono={fact.mono || undefined}>
+        {expanded ? (
+          <>
+            <ul className="k-ov-fact-list">
+              {items.map((entry, idx) => {
+                const shown = show(entry)
+                return (
+                  <li key={`${idx}:${entry}`} title={shown}>
+                    {shown}
+                  </li>
+                )
+              })}
+            </ul>
+            <button
+              type="button"
+              className="k-ov-fact-toggle"
+              aria-expanded={true}
+              onClick={() => setExpanded(false)}
+            >
+              {ts('permission.card.showLess')}
+            </button>
+          </>
+        ) : (
+          <>
+            <span>{items.slice(0, limit).map(show).join(', ')}</span>{' '}
+            <button
+              type="button"
+              className="k-ov-fact-toggle"
+              aria-expanded={false}
+              onClick={() => setExpanded(true)}
+            >
+              {ts('permission.card.more', { count: hiddenCount })}
+            </button>
+          </>
+        )}
+      </dd>
+    </div>
+  )
+}
+
 /** Flat hairline key-value facts table (zero nested card borders). */
-export function HomeFacts({ facts }: { facts: readonly AgentInboxFact[] }) {
+export function HomeFacts({
+  facts,
+  markHiddenText = false,
+}: {
+  facts: readonly BlockingFact[]
+  markHiddenText?: boolean
+}) {
   if (facts.length === 0) return null
   return (
     <dl className="k-ov-facts">
       {facts.map((fact, idx) => (
-        <div key={`${fact.label}:${idx}`} className="k-ov-fact-row">
-          <dt className="k-ov-fact-row__k">{fact.label}</dt>
-          <dd
-            className="k-ov-fact-row__v"
-            dir="auto"
-            title={fact.value}
-            data-mono={fact.mono || undefined}
-          >
-            {fact.value}
-          </dd>
-        </div>
+        <HomeFactRow key={`${fact.label}:${idx}`} fact={fact} markHiddenText={markHiddenText} />
       ))}
     </dl>
   )
@@ -345,7 +423,6 @@ export function HomeAgentMessageBody({
   const isDecision = mode === 'decision' && Boolean(displayItem.options?.length)
   const isApproval = mode === 'approval'
   const isReport = mode === 'report'
-  const shortcut = formatShortcut('Mod+Enter')
 
   const primary = resolveHomeMessagePrimary(displayItem, draft)
   const primaryLabel =
@@ -510,7 +587,7 @@ export function HomeAgentMessageBody({
           onClick={onSend}
         >
           <span>{primaryLabel}</span>
-          <kbd className="k-ov-kbd">{shortcut}</kbd>
+          <kbd className="k-ov-kbd">↵</kbd>
         </Button>
       </StageActionDock>
     </div>

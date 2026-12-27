@@ -409,7 +409,13 @@ export interface SystemMessage {
   type: 'system'
   subtype: string
   session_id: string
+  task_id?: string
   [key: string]: unknown
+}
+
+export interface BackgroundTasksChangedMessage extends SystemMessage {
+  subtype: 'background_tasks_changed'
+  tasks: { task_id: string; start_time?: number }[]
 }
 
 /**
@@ -467,6 +473,7 @@ export interface CommandLifecycleMessage {
   type: 'command_lifecycle'
   command_uuid: string
   state: string
+  wakeup_source?: string
   session_id: string
 }
 

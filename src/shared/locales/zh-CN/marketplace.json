@@ -926,6 +926,10 @@
       "connects": "连接到哪里",
       "server": "MCP 服务器 {{name}}",
       "connectsTo": "连接到 {{host}}",
+      "sendsVariables": "会把这些环境变量的值发给 {{host}}：{{variables}}。",
+      "localVariables": "会把这些环境变量的值交给本机程序：{{variables}}。",
+      "sendsSecrets": "会把插件存着的密钥发给 {{host}}。",
+      "localSecrets": "会把插件存着的密钥交给本机程序。",
       "runs": "运行 {{command}}"
     },
     "script": {
@@ -5698,6 +5702,7 @@
     "takenDown": "它已从鱼鱼 Code 市场下架，已经装了的照常能用。",
     "goneTitle": "找不到这个条目",
     "gone": "链接可能不完整，或者作者不再分享它了。",
+    "invalidLink": "市场链接无效，请检查作者和条目名。",
     "waitsForDialog": "关掉这个对话框后，会打开市场条目"
   }
 }

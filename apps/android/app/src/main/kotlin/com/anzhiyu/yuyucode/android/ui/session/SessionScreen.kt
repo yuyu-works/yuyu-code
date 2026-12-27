@@ -253,6 +253,7 @@ import com.anzhiyu.yuyucode.kit.model.lastUserEntryId
 import com.anzhiyu.yuyucode.kit.model.plainText
 import com.anzhiyu.yuyucode.kit.model.sessionTitle
 import com.anzhiyu.yuyucode.kit.model.visibleUserText
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
 import com.anzhiyu.yuyucode.kit.yuyu.shownTitle
 import java.io.File
@@ -865,6 +866,21 @@ fun SessionScreen(
             headerCount = topHeaderCount,
         )
 
+    val memoryEntry by sessionModel.memoryEntryToReveal.collectAsState()
+    var memoryPageAsked by remember(sessionModel, memoryEntry) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(memoryEntry, initialScrollDone, sessionState.loading, sessionState.olderCursor, sessionState.loadingOlder, isOnline) {
+        val entryId = memoryEntry ?: return@LaunchedEffect
+        if (!initialScrollDone || sessionState.loading || sessionState.loadingOlder) return@LaunchedEffect
+        val target = findTimelineIndexForEntry(entryId)
+        if (target >= 0) {
+            jumpToWaitingCard(target, entryId, animated = false)
+        } else if (isOnline && sessionState.olderCursor != memoryPageAsked) {
+            memoryPageAsked = sessionState.olderCursor
+            if (sessionModel.loadOlderPage() != null) return@LaunchedEffect
+        }
+        sessionModel.memoryEntryToReveal.compareAndSet(entryId, null)
+    }
+
     // In-session find state (host sessions.find with offline local fallback).
     var findMatchIds by remember(scrollStateKey) { mutableStateOf<List<String>>(emptyList()) }
     var findMatchIndex by rememberSaveable(scrollStateKey) { mutableIntStateOf(0) }
@@ -1334,7 +1350,8 @@ fun SessionScreen(
 
         val hasMultipleHosts = app.state.collectSliceAsState { it.hosts.size > 1 }.value
         val staleThread = sessionState.error?.takeIf { isOnline && sessionState.thread != null }
-        if (!isOnline || staleThread != null || elsewhereNames.isNotEmpty()) {
+        val appIssue = hostState.appIssue.takeIf { isOnline }
+        if (!isOnline || appIssue != null || staleThread != null || elsewhereNames.isNotEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1379,6 +1396,13 @@ fun SessionScreen(
                             onClick = { showDelegateSheet = true },
                         )
                     }
+                }
+                if (appIssue != null) {
+                    Text(
+                        text = YuyuServiceText.appIssue(YuyuStrings.isChinese(), appIssue),
+                        style = YuyuType.facts,
+                        color = colors.warning,
+                    )
                 }
                 if (staleThread != null) {
                     SessionGlassHeaderPill(

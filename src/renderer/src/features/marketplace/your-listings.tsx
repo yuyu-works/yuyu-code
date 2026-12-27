@@ -1,6 +1,7 @@
 // Marketplace › Your listings: who publishes, how the listings are doing, what needs the
 // publisher, and the listings themselves by who can see them. Publishing starts here too.
 
+import { Badge } from '@renderer/components/ui/badge'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
@@ -168,51 +169,44 @@ function StatusLine({ listing, drafts }: { listing: MineListing; drafts: Publish
     (draft) => draft.listingId === listing.id && draft.error !== null,
   )
   const current = listing.current
-  const dot = (tone: Tone | undefined) => (
-    <i className="pf-dot" data-tone={tone} aria-hidden="true" />
-  )
 
   if (listing.takenDown) {
     return (
-      <>
-        {dot('bad')}
+      <Badge variant="error" className="h-auto max-w-full whitespace-normal">
         {t('published.state.takenDown')}
-      </>
+      </Badge>
     )
   }
   if (refused || refusedDraft) {
     const version = refused?.version ?? refusedDraft!.manifest.version
     return (
-      <>
-        {dot('warn')}
+      <Badge variant="warning" className="h-auto max-w-full whitespace-normal">
         {[
           t('redesign.you.verNotApproved', { version }),
           current ? t('publishFlow.listings.listed', { version: current }) : null,
         ]
           .filter(Boolean)
           .join(' · ')}
-      </>
+      </Badge>
     )
   }
   if (held) {
     return (
-      <>
-        {dot('warn')}
+      <Badge variant="warning" className="h-auto max-w-full whitespace-normal">
         {[
           t('publishFlow.listings.inReview', { version: held.version }),
           current ? t('publishFlow.listings.listed', { version: current }) : null,
         ]
           .filter(Boolean)
           .join(' · ')}
-      </>
+      </Badge>
     )
   }
   if (isWithdrawn(listing)) {
     return (
-      <>
-        {dot(undefined)}
+      <Badge variant="neutral" className="h-auto max-w-full whitespace-normal">
         {t('published.listing.withdrawn')}
-      </>
+      </Badge>
     )
   }
   if (listing.visibility === 'private') {
@@ -231,8 +225,7 @@ function StatusLine({ listing, drafts }: { listing: MineListing; drafts: Publish
     )
   }
   return (
-    <>
-      {dot('ok')}
+    <Badge variant="success" className="h-auto max-w-full whitespace-normal">
       {[
         current ?? t('publishFlow.listings.noVersion'),
         listing.visibility === 'unlisted' ? t('publishFlow.listings.unlistedWord') : null,
@@ -243,7 +236,7 @@ function StatusLine({ listing, drafts }: { listing: MineListing; drafts: Publish
       ]
         .filter(Boolean)
         .join(' · ')}
-    </>
+    </Badge>
   )
 }
 

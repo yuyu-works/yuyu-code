@@ -4,6 +4,7 @@
 // stable `dismissedTaskIds` anti-bounce state with an undoable toast, and direct routing into the
 // global `Settings › Updates` section with pulse-focus.
 
+import { Badge } from '@renderer/components/ui/badge'
 import {
   useEffect,
   useRef,
@@ -72,7 +73,12 @@ import {
   registerUpdateListSurface,
   useUpdatesStore,
 } from '@renderer/stores/updates'
-import { deriveFleetViewModel, type FleetTaskItem, type FleetViewModel } from './fleet-view-model'
+import {
+  FLEET_TASK_BADGE,
+  deriveFleetViewModel,
+  type FleetTaskItem,
+  type FleetViewModel,
+} from './fleet-view-model'
 import {
   retryFleetHarnessUpdate,
   skipFailedFleetHarness,
@@ -88,12 +94,6 @@ const DONE_AUTO_HIDE_MS = 3500
 const DISMISS_TOAST_MS = 3500
 const MINUTE = 60_000
 const WATER_WIDTH = 254
-
-const TASK_DOT_TONE: Record<FleetTaskItem['tone'], string> = {
-  bad: 'bg-danger',
-  warn: 'bg-(--attention-dot)',
-  new: 'bg-(--control-on)',
-}
 
 /** Single sidebar card for cross-computer updates, opening a details & tasks popover beside it. */
 export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
@@ -386,16 +386,17 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
                 {icon}
               </span>
               <span className="flex min-w-0 flex-1 items-center gap-1.5 text-control leading-4.5 font-medium text-(--shell-ink)">
-                {view.sidebarDotTone && (
-                  <span
-                    aria-hidden
-                    className={cn(
-                      'size-1.75 shrink-0 rounded-full',
-                      TASK_DOT_TONE[view.sidebarDotTone],
-                    )}
-                  />
+                {view.sidebarTone ? (
+                  <Badge
+                    variant={FLEET_TASK_BADGE[view.sidebarTone]}
+                    className="min-w-0 shrink"
+                    title={view.sidebarTitle}
+                  >
+                    <span className="truncate">{view.sidebarTitle}</span>
+                  </Badge>
+                ) : (
+                  <span className="truncate">{view.sidebarTitle}</span>
                 )}
-                <span className="truncate">{view.sidebarTitle}</span>
                 {hasBetaKettuNode && <BetaMiniPill />}
               </span>
               {onClose && (
@@ -597,17 +598,13 @@ function FleetReviewPopover({
             return (
               <li key={task.id} className="flex flex-col gap-2 px-3 py-2.5 text-control">
                 <div className="flex items-start gap-2.5">
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      'mt-1.5 size-1.5 shrink-0 rounded-full',
-                      TASK_DOT_TONE[task.tone],
-                    )}
-                  />
                   <div className="min-w-0 flex-1">
-                    <div className="text-control leading-4 font-medium text-primary">
+                    <Badge
+                      className="h-auto whitespace-normal"
+                      variant={FLEET_TASK_BADGE[task.tone]}
+                    >
                       {task.title}
-                    </div>
+                    </Badge>
                     <div
                       title={task.sub}
                       className="mt-0.5 line-clamp-2 text-caption leading-4 text-tertiary"

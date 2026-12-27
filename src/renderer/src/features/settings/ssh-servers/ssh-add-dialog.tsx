@@ -384,6 +384,7 @@ function SshAddDialogBody({
       status: result.status === 'auth_failed' ? 'signin_failed' : 'unreachable',
       checkedAt: 0,
       ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+      ...(result.jumpKey ? { jumpKey: result.jumpKey } : {}),
       ...(result.authReason ? { authReason: result.authReason } : {}),
       ...(result.unreachableCause ? { unreachableCause: result.unreachableCause } : {}),
       ...(result.error ? { error: result.error } : {}),

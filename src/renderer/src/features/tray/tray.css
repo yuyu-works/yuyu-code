@@ -165,14 +165,6 @@ html[data-theme='dark'] {
 .tray-tile.is-on .tray-sw-icon {
   color: var(--tray-accent);
 }
-.tray-tile .tray-sw-dot {
-  background: var(--tray-ink-3);
-  opacity: 0.38;
-}
-.tray-tile.is-on .tray-sw-dot {
-  background: var(--tray-accent);
-  opacity: 1;
-}
 
 .tray-tile.is-warn {
   background: var(--tray-warn-bg);
@@ -184,10 +176,6 @@ html[data-theme='dark'] {
 .tray-tile.is-warn .tray-sw-note {
   color: var(--tray-warn-ink);
 }
-.tray-tile.is-warn .tray-sw-dot {
-  background: var(--tray-warn-ink);
-  opacity: 1;
-}
 
 .tray-tile.is-danger {
   background: var(--tray-danger-bg);
@@ -198,10 +186,6 @@ html[data-theme='dark'] {
 .tray-tile.is-danger .tray-sw-icon,
 .tray-tile.is-danger .tray-sw-note {
   color: var(--tray-danger);
-}
-.tray-tile.is-danger .tray-sw-dot {
-  background: var(--tray-danger);
-  opacity: 1;
 }
 
 .tray-tile.is-busy {
@@ -219,13 +203,6 @@ html[data-theme='dark'] {
   place-items: center;
   flex-shrink: 0;
   transition: color var(--duration-xs) ease;
-}
-
-.tray-sw-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  flex-shrink: 0;
 }
 
 .tray-sw-text {

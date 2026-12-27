@@ -1,0 +1,9 @@
+{
+  "color": [
+    {"name": "card_ink", "value": "#FAF7F5"},
+    {"name": "card_secondary", "value": "#D6CFCA"},
+    {"name": "card_fill", "value": "#342F2C"},
+    {"name": "card_attention", "value": "#FFD0A1"},
+    {"name": "card_attention_fill", "value": "#4A301C"}
+  ]
+}

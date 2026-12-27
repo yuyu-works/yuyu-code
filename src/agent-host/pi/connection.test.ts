@@ -40,6 +40,7 @@ import {
   type SessionTarget,
   type ToolStop,
 } from '../connection'
+import { MappedDriveResolver } from '../mapped-paths'
 import type { HostedSpawnOptions } from '../driver'
 import { newTurnScope, type MapperEffect } from '../session-updates'
 import {
@@ -492,6 +493,17 @@ describe('starting a session', () => {
     await connection.removeHidden(sideWithSkills.sessionId, () => {})
   })
 
+  it('uses the canonical session directory for a mapped Pi launch', async () => {
+    const { connection, spawned } = await connect({ platform: 'win32' })
+    const canonicalCwd = '\\\\server\\share\\repo'
+    await connection.newSession('Z:\\repo', { canonicalCwd })
+    const { args, cwd } = spawned[0]!.options
+    expect(cwd).toBe('Z:\\repo')
+    expect(path.win32.basename(args[args.indexOf('--session-dir') + 1]!)).toBe(
+      folderName(canonicalCwd),
+    )
+  })
+
   it('unwraps transparent Windows pi.cmd shims and guards legacy --skill argv length (#7456)', async () => {
     const piCmd = 'C:\\Users\\alice\\AppData\\Roaming\\npm\\pi.cmd'
     const piJs =
@@ -922,6 +934,39 @@ describe('a turn', () => {
       images: [{ type: 'image', data: 'AAAA', mimeType: 'image/png' }],
     })
   })
+
+  it.each([true, false])(
+    'rechecks the mapped drive when Pi restarts after exit (valid: %s)',
+    async (valid) => {
+      const setup = await connect({ platform: 'win32' })
+      const { connection, spawned } = setup
+      const cwd = 'Z:\\repo'
+      const canonicalCwd = '\\\\server\\share\\repo'
+      const { sessionId } = await connection.newSession(cwd, { canonicalCwd })
+      await sessionFile({ ...setup, cwd: canonicalCwd }, sessionId)
+      const first = spawned[0]!
+      first.handlers.prompt = () => {
+        setImmediate(() => first.exit(1))
+        return { disposition: 'started' }
+      }
+      await expect(connection.prompt(sessionId, text('one'))).rejects.toMatchObject({
+        kind: 'closed',
+      })
+      const check = vi
+        .spyOn(MappedDriveResolver.prototype, 'verifyMapping')
+        .mockResolvedValue(valid)
+      try {
+        const next = connection.prompt(sessionId, text('two'))
+        await until(() => spawned[1]?.sent('prompt').length === 1)
+        spawned[1]!.send({ type: 'agent_start' }, { type: 'agent_settled', aborted: false })
+        await expect(next).resolves.toMatchObject({ stopReason: 'end_turn' })
+        expect(spawned[1]!.options.cwd).toBe(valid ? cwd : canonicalCwd)
+        expect(check).toHaveBeenCalledWith(expect.anything(), cwd, canonicalCwd)
+      } finally {
+        check.mockRestore()
+      }
+    },
+  )
 
   it('rejects when pi exits mid-turn, and starts pi again for the next prompt', async () => {
     const setup = await connect()
@@ -1510,6 +1555,51 @@ describe('sessions pi keeps', () => {
     await tick()
     expect(spawned[0]!.exitCode).toBe(0)
   })
+
+  it('reports the live prompt reference alongside its Pi file id on reread', async () => {
+    const setup = await connect()
+    const file = await sessionFile(setup, 'pi-session-1')
+    await appendFile(
+      file,
+      JSON.stringify({
+        type: 'message',
+        id: 'p1',
+        parentId: null,
+        message: { role: 'user', timestamp: 123, content: text('Continue') },
+      }) + '\n',
+    )
+    const seen = watch()
+    const aliases = new Map<string, string>()
+    await setup.connection.replayHistory('pi-session-1', setup.cwd, seen.target, {
+      promptAlias: (id, ref) => aliases.set(id, ref),
+    })
+    expect(seen.entries()).toMatchObject([{ kind: 'user', agentRef: 'p1' }])
+    expect(aliases.get('p1')).toBe('ts:123')
+  })
+
+  it.each(['bad line', 'missing parent', 'missing leaf'])(
+    'refuses to reread a Pi branch with a %s',
+    async (fault) => {
+      const setup = await connect()
+      const file = await sessionFile(setup, 'pi-session-1', 'Saved')
+      const next = {
+        type: 'message',
+        id: 'b',
+        parentId: fault === 'missing parent' ? 'gone' : 'a1',
+        message: { role: 'user', content: text('Later') },
+      }
+      if (fault === 'bad line') await appendFile(file, '{broken\n')
+      await appendFile(file, JSON.stringify(next) + '\n')
+      const seen = watch()
+      const before = JSON.stringify(seen.entries())
+      await expect(
+        setup.connection.replayHistory('pi-session-1', setup.cwd, seen.target, {
+          branchLeafId: fault === 'missing leaf' ? 'gone' : 'b',
+        }),
+      ).rejects.toThrow()
+      expect(JSON.stringify(seen.entries())).toBe(before)
+    },
+  )
 
   it('replays the active branch of a session it loads', async () => {
     const setup = await connect({

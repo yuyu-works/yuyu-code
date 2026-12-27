@@ -56,6 +56,7 @@ export interface CommandListsHost {
   ): void
   withToolSkillsForRecord(record: SessionRecord, commands: readonly SlashCommand[]): SlashCommand[]
   skillGenOf(agentId: AgentId): number
+  resolveProbeCwd?(canonicalCwd: string, projectPath?: string): Promise<string>
   removeUnlisted(sessionId: string, runtime: AgentRuntime, acpSessionId: string): Promise<void>
 }
 
@@ -265,9 +266,14 @@ export class CommandLists {
         ...(providerLaunch ? { providerLaunch } : {}),
         ...(officialProviderIsolation ? { officialProviderIsolation } : {}),
       }
-      const setup = await runtime.connection.newSession(projectPath, probeAttach)
+      const launchCwd = this.host.resolveProbeCwd
+        ? await this.host.resolveProbeCwd(projectPath, draftRecord.projectOwner ?? projectPath)
+        : projectPath
+      if (this.host.stopped() || runtime.connection.isClosed) return fallback()
+      if (launchCwd !== projectPath) probeAttach.canonicalCwd = projectPath
+      const setup = await runtime.connection.newSession(launchCwd, probeAttach)
       openedSessionId = setup.sessionId
-      this.host.deps.prepared?.add({ agentId, acpSessionId: openedSessionId, cwd: projectPath })
+      this.host.deps.prepared?.add({ agentId, acpSessionId: openedSessionId, cwd: launchCwd })
 
       const probeThread = threadFromSnapshot({
         session: { ...this.host.closedView(draftRecord), status: 'starting' },

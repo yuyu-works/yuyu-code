@@ -17,6 +17,7 @@ import type { SessionToolsDeps } from '../session-tools/types'
 import { SessionManager } from '../sessions'
 import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
+import { sshCommand } from '../testing/ssh-command'
 import type { WorktreeManager } from '../worktrees/manager'
 
 const FULL_ACCESS = 'bypassPermissions'
@@ -448,6 +449,10 @@ describe('what a session moved to the top level may do', () => {
 
     const before = new Map<string, ReturnType<typeof rights>>()
     for (const [kind, id] of Object.entries(children)) {
+      if (kind === 'byAgent') {
+        expect(app.sessions.workOrigin(id)).toBeUndefined()
+        await sshCommand(app.sessions)(id, 'lease')
+      }
       app.lastPrompt(id)?.end()
       await vi.waitFor(() => expect(app.sessions.summary(id).status).toBe('ready'))
       await app.ask(id, `A message of the user's to ${kind}`)
@@ -455,11 +460,14 @@ describe('what a session moved to the top level may do', () => {
       expect(before.get(kind), kind).toMatchObject({
         changesSettings: false,
         skipsConfirmation: false,
-        ssh: 'ask',
+        ssh: 'full_access',
         derived: true,
         stopsParent: false,
       })
+      const check = sshCommand(app.sessions)
+      await check(id, 'run')
       app.sessions.setTopLevel(id, true)
+      await check(id, 'run')
       expect(rights(app, id, parent), kind).toEqual(before.get(kind))
     }
 
@@ -469,6 +477,51 @@ describe('what a session moved to the top level may do', () => {
       await again.ask(id, `Another message to ${kind}`)
       expect(again.sessions.summary(id).parentId, kind).toBeNull()
       expect(rights(again, id, parent), kind).toEqual(before.get(kind))
+      await sshCommand(again.sessions)(id, 'run')
+    }
+  })
+
+  it('rechecks the starter after moving a session', async () => {
+    const app = await start()
+    const { sessions } = app
+    const { id: parent } = await sessions.create({ agentId: 'claude-code', projectPath: repo })
+    await app.ask(parent, 'Coordinate')
+    const byAgent = await sessions.startFromTool(parent, {
+      prompt: 'Check',
+      options: {},
+      report: false,
+      turnOrigin: sessions.workOrigin(parent),
+    })
+    await vi.waitFor(() => expect(app.lastPrompt(byAgent)).toBeDefined())
+    expect(sessions.workOrigin(byAgent)).toBe('continued')
+    const check = sshCommand(app.sessions)
+    await check(byAgent, 'run')
+    app.sessions.setTopLevel(byAgent, true)
+    await app.sessions.setConfigOption(parent, 'mode', 'default')
+    expect(sessions.sshSessionMode(byAgent)).toMatchObject({ mode: 'ask', tier: 'ask' })
+    await check(byAgent, 'lease')
+    const again = await restart(app)
+    await again.ask(byAgent, 'Check again')
+    expect(again.sessions.isSessionFullAccess(byAgent)).toBe(false)
+    await sshCommand(again.sessions)(byAgent, 'lease')
+  })
+
+  it('needs a local grant at every hop after a restart', async () => {
+    const full = { config: { mode: FULL_ACCESS }, workOrigin: 'owner' } as const
+    const app = await start({
+      records: [
+        record('root', full),
+        record('middle', { ...full, startedBy: 'root', config: { mode: 'default' } }),
+        record('leaf', { ...full, startedBy: 'middle' }),
+        record('remote', { ...full, remoteStartedBy: { hostId: 'other', sessionId: 'source' } }),
+        record('orphan', { ...full, startedBy: 'missing' }),
+        record('loop', { ...full, startedBy: 'loop' }),
+      ],
+    })
+    for (const id of ['leaf', 'remote', 'orphan', 'loop']) {
+      await app.ask(id, 'Check')
+      expect(app.sessions.sshSessionMode(id).tier, id).toBe('ask')
+      await sshCommand(app.sessions)(id, 'lease')
     }
   })
 
@@ -493,7 +546,7 @@ describe('what a session moved to the top level may do', () => {
 
 describe('moving a sub-session to the top level', () => {
   it('only takes sub-sessions of the user, not what belongs to an agent, a workflow or a Bot', async () => {
-    const task = { taskId: 't1', stepId: 's1' } as unknown as NonNullable<SessionRecord['task']>
+    const task = { taskId: 't1', stepId: 's1', roundId: 'r1' }
     const app = await start({
       records: [
         record('parent'),

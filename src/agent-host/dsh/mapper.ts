@@ -20,6 +20,7 @@ import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
 import {
   addEntry,
   commandDescription,
+  commandInputOf,
   compactionEntryId,
   findActiveToolEntryId,
   findToolEntryId,
@@ -108,7 +109,7 @@ export function mcpTool(name: string): { server: string; tool: string } | null {
 }
 
 type ToolFacts = Pick<ToolEntry, 'title' | 'toolKind' | 'locations' | 'content'> &
-  Pick<Partial<ToolEntry>, 'rawInput' | 'description' | 'question'>
+  Pick<Partial<ToolEntry>, 'rawInput' | 'commandInput' | 'description' | 'question'>
 
 /** What the thread shows of a call before its result: its title, kind, files and input. */
 export function toolFacts(name: string, args: Record<string, unknown>, cwd: string): ToolFacts {
@@ -123,12 +124,14 @@ export function toolFacts(name: string, args: Record<string, unknown>, cwd: stri
   if (SHELL_TOOLS.has(name)) {
     const command = toLf(str(args.command) ?? '')
     const description = commandDescription(args)
+    const commandInput = commandInputOf(args, cwd)
     return {
       title: command || t('codex.tool.runCommand'),
       toolKind: 'execute',
       locations: [],
       content: [],
       ...(command ? { rawInput: command } : {}),
+      ...(commandInput ? { commandInput } : {}),
       ...(description ? { description } : {}),
     }
   }

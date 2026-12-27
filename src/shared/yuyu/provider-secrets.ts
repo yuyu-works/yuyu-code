@@ -41,7 +41,7 @@ export function withoutKeys(text: string): string {
 
 export type ProviderFields = Pick<
   ProviderTestInput,
-  'headers' | 'endpoints' | 'baseUrl' | 'balanceSpec'
+  'headers' | 'endpoints' | 'baseUrl' | 'balanceSpec' | 'quotaSpec'
 > & {
   status?: ProviderStatus
 }
@@ -68,6 +68,7 @@ export function providerSecrets(provider: ProviderFields, forName = false): Set<
   const urls = [
     provider.baseUrl,
     provider.balanceSpec?.url,
+    provider.quotaSpec?.url,
     ...Object.values(provider.endpoints ?? {}),
     ...Object.values(provider.status?.protocols ?? {}).map((result) => result?.url),
   ]

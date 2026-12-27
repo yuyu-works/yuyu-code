@@ -49,6 +49,7 @@ import {
   PORTABLE_SETTINGS_KEYS,
 } from './sync/provider'
 import { setLocale } from './i18n'
+import { heldKeys, mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { SettingsStore } from './settings'
 import { pathIssue, prepareInstallLocation } from './agent-install-location'
 import { installRoots, ownsInstallRoot, readableRoots } from '../agent-host/agent-install-roots'
@@ -63,6 +64,7 @@ import {
   reachesHost,
   terminalSettings,
   validateSettingsPatch,
+  withConfirmedServer,
   withAddedAgent,
   withAgentBinary,
   withAgentColor,
@@ -1420,6 +1422,27 @@ describe("a plugin's items in a patch", () => {
     agents: 'all',
     on: true,
   }
+
+  it('keeps confirmed plugin variables across settings edits and reloads', () => {
+    const add = (value: string) => {
+      // Only environment values expand. The same syntax in an argument stays literal.
+      const spec = { ...server.spec, args: ['${LITERAL}'], env: [{ name: 'ACCOUNT', value }] }
+      return validateSettingsPatch({ marketplace: { mcpEdit: { put: [{ ...server, spec }] } } })
+    }
+    const base = mergeSettings(DEFAULT_SETTINGS, add('${PROFILE}'), { plugins: true })
+    const item = base.marketplace.mcp[0]!
+    expect(heldKeys(item, undefined)).toEqual(['${PROFILE}'])
+    const accepted = withConfirmedServer(base, item.id, mcpTargetOf(item))
+    const saved = parseSettingsFile(JSON.parse(JSON.stringify(accepted))).settings
+    const again = mergeSettings(saved, add('${PROFILE}'), { plugins: true })
+    expect(again.marketplace.mcp[0]!.spec).toMatchObject({
+      args: ['${LITERAL}'],
+      env: [{ name: 'ACCOUNT', value: '${PROFILE}' }],
+    })
+    expect(heldKeys(again.marketplace.mcp[0]!, undefined)).toEqual([])
+    const changed = mergeSettings(again, add('${TEAM}'), { plugins: true })
+    expect(heldKeys(changed.marketplace.mcp[0]!, undefined)).toEqual(['${TEAM}'])
+  })
 
   it('keeps a skill and a server by the plugin that brought them', () => {
     expect(validateSettingsPatch({ marketplace: { skillsEdit: { put: [skill] } } })).toEqual({

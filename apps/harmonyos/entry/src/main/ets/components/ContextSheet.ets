@@ -4,7 +4,7 @@
 
 import { firstTokenAverageMs, generationSpeed, isBooleanOption, shownEffortName } from '@yuyu/kit';
 import type {
-  ConfigChoice, OutputSpeed, OutputSpeedReading, OutputSpeedTotals, PromptCacheDrop, SessionConfig,
+  ConfigChoice, McpLibraryServer, OutputSpeed, OutputSpeedReading, OutputSpeedTotals, PromptCacheDrop, SessionConfig,
   SessionTokenTotals, SessionUsage,
 } from '@yuyu/kit';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
@@ -95,6 +95,7 @@ export struct ContextSheet {
   @State private reviewSheetOpen: boolean = false;
   @State private connectServerId: string = '';
   @State private connectServerName: string = '';
+  @State private connectFlow: string = '';
   @State private connectSheetOpen: boolean = false;
   @State private nowMs: number = Date.now();
   private cacheTimer: number = -1;
@@ -258,6 +259,21 @@ export struct ContextSheet {
     this.estimates = parseContextEstimates(results[0]);
     this.autoCompact = parseAutoCompactSettings(results[1]);
     this.overview = parseModelRequestsOverview(results[2]);
+  }
+
+  private async openSignIn(server: SessionMcpServer): Promise<void> {
+    const hostId = this.hostId();
+    const servers = await this.store.fetchMcpLibraryServers(hostId).catch((): McpLibraryServer[] => []);
+    if (!this.alive || this.hostId() !== hostId) return;
+    const saved = servers.find((s: McpLibraryServer): boolean => s.id === server.serverId);
+    if (!saved?.spec.oauthFlow || saved.spec.type === 'stdio') {
+      this.onOpenMcpServer(hostId, server.serverId);
+      return;
+    }
+    this.connectServerId = server.serverId;
+    this.connectServerName = server.title || server.name;
+    this.connectFlow = saved.spec.oauthFlow;
+    this.connectSheetOpen = true;
   }
 
   private async loadMcpServers(): Promise<void> {
@@ -1073,9 +1089,7 @@ export struct ContextSheet {
                         .borderRadius(8)
                         .enabled(this.connected())
                         .onClick((): void => {
-                          this.connectServerId = server.serverId;
-                          this.connectServerName = server.title || server.name;
-                          this.connectSheetOpen = true;
+                          void this.openSignIn(server);
                         });
                     } else {
                       Button() {
@@ -1674,6 +1688,7 @@ export struct ContextSheet {
       hostId: this.hostId(),
       serverId: this.connectServerId,
       serverName: this.connectServerName,
+      oauthFlow: this.connectFlow,
       palette: this.palette,
       lang: this.strings.language,
       textSizeIndex: this.store.textSizeIndex,

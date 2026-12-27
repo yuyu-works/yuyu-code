@@ -1,3 +1,4 @@
+import { Badge } from '@renderer/components/ui/badge'
 import { useCallback, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { DashboardSquare01Icon, Layers01Icon, UnfoldMoreIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -5,7 +6,7 @@ import { workspaceFilterOf } from '@shared/host-workspaces'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { connectionText, routeName } from '@renderer/features/settings/host-text'
-import { HostIcon, OnlineDot } from '@renderer/features/settings/remote-parts'
+import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
   activityOf,
@@ -237,7 +238,6 @@ function HostMenu({
       <span className="kettu-host-menu__acts">
         {waiting > 0 && (
           <span className="kettu-host-menu__act" data-tone="wait">
-            <i aria-hidden />
             {t('hostBar.waiting', { count: waiting })}
           </span>
         )}
@@ -283,17 +283,9 @@ function HostMenu({
       const end = indicator.away ? (
         connectionText(ts, host, now)
       ) : indicator.connecting ? (
-        <span className="kettu-host-menu__route">
-          <i aria-hidden className="kettu-host-menu__conn" />
-          {ts('hosts.state.connecting')}
-        </span>
+        <Badge variant="neutral">{ts('hosts.state.connecting')}</Badge>
       ) : (
-        (acts(host.id) ?? (
-          <span className="kettu-host-menu__route">
-            <OnlineDot />
-            {routeName(ts, host, relayNodes)}
-          </span>
-        ))
+        (acts(host.id) ?? <Badge variant="success">{routeName(ts, host, relayNodes)}</Badge>)
       )
       rows.push(
         <MenuRow

@@ -1,16 +1,24 @@
 import { pasteboard } from '@kit.BasicServicesKit';
-import type { RemoteDesktopInputEvent, RemoteDesktopQuality } from '@yuyu/kit';
+import type { RdNode, RemoteDesktopInputEvent, RemoteDesktopQuality } from '@yuyu/kit';
 import { SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
 import {
   DESKTOP_PANEL_SIDE, DESKTOP_TILE_GAP, desktopTextScale, desktopTileWidth,
 } from '../state/RemoteDesktopLayout';
-import { toolbarMacro, toolbarText } from '../state/RemoteDesktopToolbarInput';
+import { toolbarMacro } from '../state/RemoteDesktopToolbarInput';
 import type { ToolbarMacro } from '../state/RemoteDesktopToolbarInput';
+import type { DesktopPaste, DesktopPasteReader } from '../state/RemoteDesktopViewer';
 import type { ThemePalette } from '../theme/Palette';
 import { desktopControlsStrings, desktopStrings } from '../yuyu/RemoteDesktopStrings';
 import type { DesktopControlsStrings } from '../yuyu/RemoteDesktopStrings';
 import { showAppToast } from './ToastOverlay';
 import { YuyuIcon } from './YuyuIcon';
+
+export interface DesktopNodeRow {
+  node: RdNode;
+  name: string;
+  detail: string;
+  selected: boolean;
+}
 
 export interface DesktopFact {
   label: string;
@@ -43,7 +51,11 @@ struct DesktopTile {
 
   build() {
     Column({ space: 7 }) {
-      YuyuIcon({ icon: this.icon, iconSize: 26, tint: this.ink() });
+      if (this.icon === 'mic') {
+        SymbolGlyph($r('sys.symbol.mic')).fontSize(26).fontColor([this.ink()]);
+      } else {
+        YuyuIcon({ icon: this.icon, iconSize: 26, tint: this.ink() });
+      }
       Text(this.label).fontSize(12).maxFontScale(1.3).maxLines(2).textAlign(TextAlign.Center).fontColor(this.ink());
     }
     .width(this.wide).height(80).padding({ left: 3, right: 3 }).justifyContent(FlexAlign.Center)
@@ -114,6 +126,12 @@ export struct RemoteDesktopPanel {
   @Prop zoomed: boolean;
   @Prop canRotate: boolean;
   @Prop canSwitch: boolean;
+  @Prop canSpeak: boolean = false;
+  onVoice: () => void = () => {};
+  @Prop nodes: DesktopNodeRow[] = [];
+  @Prop automatic: boolean = false;
+  onNode: (node?: RdNode) => void = () => {};
+  onPaste: (read: DesktopPasteReader) => void = () => {};
   onInput: (event: RemoteDesktopInputEvent) => void = () => {};
   onLeave: () => void = () => {};
   onRotate: () => void = () => {};
@@ -130,6 +148,7 @@ export struct RemoteDesktopPanel {
   onClose: () => void = () => {};
   @StorageProp(SYSTEM_FONT_SCALE_KEY) textScale: number = 1;
   @State private details: boolean = false;
+  @State private showNodes: boolean = false;
   @State private pull: number = 0;
   private pulling: boolean = false;
   // A finger holds the slider, which goes the same way as the panel does.
@@ -153,24 +172,27 @@ export struct RemoteDesktopPanel {
     let count = 1;
     if (this.canRotate) count++;
     if (this.live) count += this.canSwitch ? 2 : 1;
+    if (this.live && this.control && this.canSpeak) count++;
+    if (this.live && this.nodes.length > 0) count++;
     if (this.zoomed) count++;
     return desktopTileWidth(this.room, count, this.textScale);
   }
 
   // Only called by the system PasteButton, after a tap on it.
-  private async paste(): Promise<void> {
-    let text = '';
+  private async readPaste(active: () => boolean): Promise<DesktopPaste | undefined> {
     try {
       const data = await pasteboard.getSystemPasteboard().getData();
-      if (data.hasType(pasteboard.MIMETYPE_TEXT_PLAIN)) text = data.getPrimaryText();
+      if (!active() || !this.open || !this.control || !this.live) return undefined;
+      const text = data.hasType(pasteboard.MIMETYPE_TEXT_PLAIN) ? data.getPrimaryText() : '';
+      if (!text) {
+        showAppToast(this.copy().noText);
+        return undefined;
+      }
+      return { text, shareable: data.getProperty().shareOption === pasteboard.ShareOption.CROSSDEVICE };
     } catch {
-      if (this.open) showAppToast(this.copy().pasteFailed);
-      return;
+      if (active() && this.open) showAppToast(this.copy().pasteFailed);
+      return undefined;
     }
-    if (!this.open || !this.control) return;
-    const events = toolbarText(text);
-    if (events.length === 0) showAppToast(this.copy().noText);
-    for (const event of events) this.onInput(event);
   }
 
   // Pulls the panel back to where it came from, once what is in it cannot scroll that way.
@@ -247,10 +269,22 @@ export struct RemoteDesktopPanel {
             active: !this.control, onTap: (): void => this.onControl(),
           });
         }
+        if (this.live && this.control && this.canSpeak) {
+          DesktopTile({
+            palette: this.palette, wide: this.tileWidth(), icon: 'mic', label: this.copy().voice,
+            onTap: (): void => this.onVoice(),
+          });
+        }
         if (this.live && this.canSwitch) {
           DesktopTile({
             palette: this.palette, wide: this.tileWidth(), icon: 'switch-display', label: this.copy().display,
             onTap: (): void => this.onSwitch(),
+          });
+        }
+        if (this.live && this.nodes.length > 0) {
+          DesktopTile({
+            palette: this.palette, wide: this.tileWidth(), icon: 'relay', label: desktopStrings(this.language).switchNode,
+            active: this.showNodes, onTap: (): void => { this.showNodes = !this.showNodes; },
           });
         }
         if (this.zoomed) {
@@ -263,6 +297,35 @@ export struct RemoteDesktopPanel {
     }
     .width('100%').align(Alignment.Start).margin({ top: 8 })
     .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off);
+  }
+
+  @Builder
+  private Nodes() {
+    Column() {
+      Row({ space: 10 }) {
+        Text(desktopStrings(this.language).automatic).layoutWeight(1).fontSize(15).fontColor(this.palette.ink);
+        if (this.automatic) {
+          YuyuIcon({ icon: 'check', iconSize: 18, tint: this.palette.control });
+        }
+      }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 14, right: 14 })
+        .accessibilityGroup(true).accessibilitySelected(this.automatic)
+        .onClick((): void => this.onNode());
+      ForEach(this.nodes, (row: DesktopNodeRow) => {
+        Divider().color(this.palette.line);
+        Row({ space: 10 }) {
+          Column({ space: 3 }) {
+            Text(row.name).fontSize(15).fontColor(this.palette.ink).maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+            Text(row.detail).fontSize(13).fontColor(this.palette.ink2);
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+          if (row.selected) {
+            YuyuIcon({ icon: 'check', iconSize: 18, tint: this.palette.control });
+          }
+        }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 14, right: 14, top: 6, bottom: 6 })
+          .accessibilityGroup(true).accessibilitySelected(row.selected)
+          .onClick((): void => this.onNode(row.node));
+      }, (row: DesktopNodeRow): string => JSON.stringify(row));
+    }.width('100%').margin({ top: 8 }).borderRadius(13).backgroundColor(this.palette.raised);
   }
 
   // Four Chinese characters stay on one line. "Switch App" may take two.
@@ -294,7 +357,9 @@ export struct RemoteDesktopPanel {
           .fontSize(14).maxFontScale(1.3).fontColor(this.palette.primaryInk).backgroundColor(this.palette.primaryBg)
           .constraintSize({ minHeight: 48 }).padding({ left: 16, right: 16 }).borderRadius(13)
           .onClick((_event: ClickEvent, result: PasteButtonOnClickResult): void => {
-            if (result === PasteButtonOnClickResult.SUCCESS) void this.paste();
+            if (result === PasteButtonOnClickResult.SUCCESS && this.open && this.live && this.control) {
+              this.onPaste((active: () => boolean): Promise<DesktopPaste | undefined> => this.readPaste(active));
+            }
           });
       }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 14, right: 2 });
       Divider().color(this.palette.line);
@@ -377,6 +442,9 @@ export struct RemoteDesktopPanel {
           }.width('100%').padding({ left: DESKTOP_PANEL_SIDE, right: DESKTOP_PANEL_SIDE });
           this.Tiles();
           Column() {
+            if (this.live && this.showNodes && this.nodes.length > 0) {
+              this.Nodes();
+            }
             Column() {
               this.Mode();
             }.width('100%').margin({ top: 14 });

@@ -6,6 +6,7 @@ import { defineConfig, globalIgnores } from 'eslint/config'
 import globals from 'globals'
 import tseslint from 'typescript-eslint'
 import yuyu from './tools/lint/eslint-plugin.mjs'
+import testWaits from './tools/lint/test-waits.json' with { type: 'json' }
 
 const LAZY_MESSAGE =
   'Use lazyPart from @renderer/components/lazy-part: React keeps the fallback of its own lazy for 300 ms.'
@@ -242,6 +243,11 @@ export default defineConfig([
     ],
     plugins: { yuyu },
     rules: { 'yuyu/no-bare-watch': 'error' },
+  },
+  {
+    files: ['**/*.test.{ts,tsx,mjs}'],
+    plugins: { yuyu },
+    rules: { 'yuyu/no-fixed-waits': ['error', testWaits] },
   },
   {
     // Where the shared parts themselves are drawn, and affectUI's own. A sheet's charts are the file's.

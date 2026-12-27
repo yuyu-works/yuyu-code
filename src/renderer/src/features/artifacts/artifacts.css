@@ -259,9 +259,6 @@
   color: var(--text);
   animation: k-arts-line var(--duration-fast) var(--ease-standard) both;
 }
-.k-arts__line .k-art__dot {
-  margin: 0 8px 0 2px;
-}
 .k-arts__line .k-arts__link {
   margin-left: 8px;
 }

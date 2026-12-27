@@ -3,6 +3,7 @@
 // update controls, group-level batch triggers, permanent Check for updates, and inline command
 // disclosure for legacy daemons that cannot self-update remotely.
 
+import { Badge } from '@renderer/components/ui/badge'
 import { useContext, useEffect, useState } from 'react'
 import { ComputerTerminal01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
@@ -85,6 +86,7 @@ import {
   deriveFleetViewModel,
   fleetErrorCause,
   fleetWaitingText,
+  FLEET_TASK_BADGE,
   type FleetTaskItem,
 } from './fleet-view-model'
 import {
@@ -411,8 +413,12 @@ export function FleetUpdateCard() {
               <div className="ui-sg-row k-fleet-task">
                 <div className="ui-sg-label">
                   <b>
-                    <span className="k-dot" data-tone={task.tone} aria-hidden="true" />
-                    <span>{task.title}</span>
+                    <Badge
+                      className="h-auto whitespace-normal"
+                      variant={FLEET_TASK_BADGE[task.tone]}
+                    >
+                      {task.title}
+                    </Badge>
                   </b>
                   <small>{task.sub}</small>
                 </div>

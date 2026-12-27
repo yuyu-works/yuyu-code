@@ -298,7 +298,7 @@ export interface AdminRemote {
 
 /** Publishing artifacts, whose methods check their own arguments. */
 export interface AdminSharing {
-  status(): SharingStatus
+  remoteStatus(status?: SharingStatus): SharingStatus
   refresh(): Promise<SharingStatus>
   connect(token: unknown, accountId: unknown): Promise<SharingConnectResult>
   remove(): SharingStatus
@@ -307,7 +307,8 @@ export interface AdminSharing {
     version: unknown,
     target: unknown,
     access: unknown,
-    code?: unknown,
+    code: unknown,
+    source: 'remote',
   ): Promise<SharingResult>
   update(id: unknown, version: unknown): Promise<SharingResult>
   setAccess(id: unknown, access: unknown, code?: unknown): Promise<SharingResult>
@@ -653,7 +654,7 @@ export class HostAdmin {
   }
 
   sharingChanged(status: SharingStatus): void {
-    this.deps.send({ type: 'sharing.changed', status }, null)
+    this.deps.send({ type: 'sharing.changed', status: this.sharing().remoteStatus(status) }, null)
   }
 
   updatesChanged(status: UpdateStatus): void {
@@ -698,6 +699,7 @@ export class HostAdmin {
         level,
         key,
         usedPercent,
+        observedAt: message.observedAt,
         title,
         body,
         ...(sessionId ? { sessionId } : {}),
@@ -805,6 +807,14 @@ export class HostAdmin {
   private sharing(): AdminSharing {
     if (!this.deps.sharing) throw new AdminError('unavailable', t('hostAdmin.noPublish'))
     return this.deps.sharing
+  }
+
+  /** A write can finish while another change to the same page is still queued. */
+  private async sharingResult(
+    call: Promise<SharingConnectResult> | SharingResult,
+  ): Promise<SharingConnectResult> {
+    const result = await call
+    return 'status' in result ? { status: this.sharing().remoteStatus() } : result
   }
 
   private updates(): AdminUpdates {
@@ -1129,45 +1139,47 @@ export class HostAdmin {
         return null
       }
       case 'sharing.status':
-        return this.sharing().status()
+        return this.sharing().remoteStatus()
       case 'sharing.refresh':
-        return this.sharing().refresh()
+        await this.sharing().refresh()
+        return this.sharing().remoteStatus()
       case 'sharing.connect': {
         const { token, accountId } = fields(params)
-        return this.sharing().connect(token, accountId)
+        return this.sharingResult(this.sharing().connect(token, accountId))
       }
       case 'sharing.remove':
-        return this.sharing().remove()
+        return this.sharing().remoteStatus(this.sharing().remove())
       case 'sharing.publish': {
         const { id, version, target, access, code } = fields(params)
-        return this.sharing().publish(id, version, target, access, code)
+        const call = this.sharing().publish(id, version, target, access, code, 'remote')
+        return this.sharingResult(call)
       }
       case 'sharing.update': {
         const { id, version } = fields(params)
-        return this.sharing().update(id, version)
+        return this.sharingResult(this.sharing().update(id, version))
       }
       case 'sharing.setAccess': {
         const { id, access, code } = fields(params)
-        return this.sharing().setAccess(id, access, code)
+        return this.sharingResult(this.sharing().setAccess(id, access, code))
       }
       case 'sharing.setCode': {
         const { id, code } = fields(params)
-        return this.sharing().setCode(id, code)
+        return this.sharingResult(this.sharing().setCode(id, code))
       }
       case 'sharing.newCode':
-        return this.sharing().newCode(fields(params).id)
+        return this.sharingResult(this.sharing().newCode(fields(params).id))
       case 'sharing.openLink':
         return this.sharing().openLink(fields(params).id)
       case 'sharing.visitors':
         return this.sharing().visitors(fields(params).id)
       case 'sharing.unpublish':
-        return this.sharing().unpublish(fields(params).id)
+        return this.sharingResult(this.sharing().unpublish(fields(params).id))
       case 'sharing.openPage':
         return this.sharing().openPage(fields(params).ref)
       case 'sharing.stopPage':
-        return this.sharing().stopPage(fields(params).ref)
+        return this.sharingResult(this.sharing().stopPage(fields(params).ref))
       case 'sharing.setAuto':
-        return this.sharing().setAuto(fields(params).enabled)
+        return this.sharingResult(this.sharing().setAuto(fields(params).enabled))
       case 'updates.status': {
         const updates = this.updates()
         if (updates.getStatus().phase === 'awaiting_confirmation' && updates.refreshConfirmation) {

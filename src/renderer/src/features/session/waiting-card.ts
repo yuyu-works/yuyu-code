@@ -1,7 +1,12 @@
 import type { ThreadEntry } from '@shared/thread'
 import type { PermissionConfirmKey } from '@renderer/components/affect/permission-request'
-import type { AnswerPause } from '@renderer/lib/answer-pause'
-import { queryProtectedEntryControl } from '@renderer/lib/protected-surface'
+import { ANSWER_PAUSE_MS, type AnswerPause } from '@renderer/lib/answer-pause'
+import {
+  collectAncestorClipRects,
+  findHiddenProtectedEntry,
+  queryProtectedEntryControl,
+} from '@renderer/lib/protected-surface'
+import { resolveClippedVisibleRect } from '@renderer/lib/protected-surface-core'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSuggestion } from './entries/workflow-tools'
 
@@ -53,6 +58,7 @@ export function firstWaiting(sessionId: string): string | null {
 }
 
 const keyPauses = new Map<string, Set<AnswerPause>>()
+const revealPauses = new Map<string, { entryId: string; until: number }>()
 
 /** Has the session's card keys follow `pause` until the returned function is called. */
 export function pauseCardKeys(sessionId: string, pause: AnswerPause): () => void {
@@ -102,6 +108,27 @@ export function waitingCardConfirmKey(
   return kind === 'project_mcp' || kind === 'project_hooks' ? 'mod-enter' : 'enter'
 }
 
+function findOffscreenEntry(entryId: string, target: HTMLElement): HTMLElement | null {
+  const hidden = findHiddenProtectedEntry(entryId)
+  if (hidden) return hidden
+  if (target.getRootNode() !== document) return null
+  const anchor = target.closest<HTMLElement>(`[data-entry-id="${CSS.escape(entryId)}"]`) ?? target
+  const rect = anchor.getBoundingClientRect()
+  if (rect.width <= 0 && rect.height <= 0) return null
+  const viewport = { width: window.innerWidth, height: window.innerHeight }
+  if (viewport.width <= 0 || viewport.height <= 0) return null
+  const box = {
+    left: rect.left,
+    top: rect.top,
+    right: rect.right,
+    bottom: rect.bottom,
+    width: rect.width,
+    height: rect.height,
+  }
+  const clips = collectAncestorClipRects(anchor).filter((clip) => clip.width > 0 || clip.height > 0)
+  return resolveClippedVisibleRect(box, clips, viewport) === null ? anchor : null
+}
+
 /**
  * Answers the first waiting card with a key, through the card's own control so a failure shows
  * where the answer was given: Esc denies, Enter allows a request or takes the highlighted option,
@@ -111,14 +138,13 @@ export function waitingCardConfirmKey(
 export function pressWaitingCard(sessionId: string, key: CardKey, repeat: boolean): boolean {
   const id = firstWaiting(sessionId)
   if (!id) return false
+  // Holding Enter or Mod+Enter down must never approve a waiting card, and stays swallowed so
+  // the composer does not fall through to sending a queued message behind it.
+  if (repeat && (key === 'enter' || key === 'confirm')) return true
   const dropped = [...(keyPauses.get(sessionId) ?? [])].filter((pause) =>
     pause.dropsKey(String(key), repeat),
   )
   if (dropped.length > 0) return true
-  const entry = useThreadsStore.getState().replicas[sessionId]?.state?.byId[id]
-  if (key === 'enter' && waitingCardConfirmKey(entry?.kind) === 'mod-enter') {
-    return false
-  }
   const scope = `[data-entry-id="${CSS.escape(id)}"]`
   const controlSelector =
     key === 'escape'
@@ -133,12 +159,29 @@ export function pressWaitingCard(sessionId: string, key: CardKey, repeat: boolea
     [...document.querySelectorAll<HTMLElement>(selector)].find((el) => !el.closest('[inert]')) ??
     queryProtectedEntryControl(id, controlSelector)
   if (!target) return false
+  // Any primary control marked `data-confirm-key="mod-enter"` refuses bare Enter.
+  if (key === 'enter' && target.getAttribute('data-confirm-key') === 'mod-enter') {
+    return false
+  }
   // A card busy with an answer takes the key and does nothing more.
   if (
     (target instanceof HTMLButtonElement && target.disabled) ||
     target.getAttribute('aria-disabled') === 'true'
   ) {
     return true
+  }
+  if (key === 'enter' || key === 'confirm') {
+    const hiddenAnchor = findOffscreenEntry(id, target)
+    if (hiddenAnchor) {
+      hiddenAnchor.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+      revealPauses.set(sessionId, { entryId: id, until: performance.now() + ANSWER_PAUSE_MS })
+      return true
+    }
+    const revealPause = revealPauses.get(sessionId)
+    if (revealPause) {
+      if (revealPause.entryId === id && performance.now() < revealPause.until) return true
+      revealPauses.delete(sessionId)
+    }
   }
   // The row of the user's own answer is a field to type in.
   const field = target.matches('input, textarea')

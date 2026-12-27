@@ -988,7 +988,6 @@ span[data-slot='spinner'] {
   & .ui-ts__spin,
   & .k-ov-dot,
   & .ksw-board-toggle__pulse,
-  & .ksw-lanes-toggle__status[data-kind='needs'] .ksw-lanes-toggle__dot,
   & .kettu-host-mark__dot[data-state='connecting'],
   & .kettu-wave__front,
   & .kettu-wave__back,
@@ -998,7 +997,6 @@ span[data-slot='spinner'] {
   & .kp-load::after,
   & .kp-device-state > span[data-live],
   & .kp-cph__live i,
-  & .ks-genui__wait-dot,
   & .kb-trail-btn--autofix.is-fixing,
   & .kb-proj__name-track,
   & .fa-tag__dots i,
@@ -2656,52 +2654,13 @@ body > div[id^='dkettu-mermaid-'] {
   background: var(--status-dot-idle);
 }
 
-.command-run-state__dot {
-  position: relative;
-  flex: none;
-  width: calc(var(--status-dot-size) + 1px);
-  height: calc(var(--status-dot-size) + 1px);
-  margin: 0 2px;
-  border-radius: var(--status-dot-radius);
-  background: var(--status-dot-live);
-}
-/* The pulse: a disc under the dot growing from its 3.5px radius to 9.5px as it fades, as a
-   box-shadow spread from 0 to 6px would draw it, but scaled on the compositor instead of
-   repainted every frame. */
-.command-run-state__dot::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  background: color-mix(in srgb, var(--status-dot-live) 45%, transparent);
-  animation: command-run-pulse calc(1.6s * var(--motion-scale)) ease-out infinite;
-}
-@keyframes command-run-pulse {
-  from {
-    opacity: 1;
-    transform: scale(1);
-  }
-  to {
-    opacity: 0;
-    transform: scale(calc(19 / 7));
-  }
-}
 @media (prefers-reduced-motion: reduce) {
-  .command-run,
-  .command-run-state__dot::before {
+  .command-run {
     animation: none;
   }
-  .command-run-state__dot::before {
-    opacity: 0;
-  }
 }
-:root[data-reduce-motion='always'] .command-run,
-:root[data-reduce-motion='always'] .command-run-state__dot::before {
+:root[data-reduce-motion='always'] .command-run {
   animation: none;
-}
-:root[data-reduce-motion='always'] .command-run-state__dot::before {
-  opacity: 0;
 }
 .command-run-action {
   display: inline-flex;

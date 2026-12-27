@@ -47,7 +47,6 @@ export interface DeepLinkDispatcher {
 const MAX_PENDING_COMMANDS = 4
 const LEGACY_URL_PREFIX = 'kettu://'
 const YUYU_URL_PREFIX = `${YUYU_URL_SCHEME}://`
-const MARKETPLACE_YUYU_PREFIX = `${YUYU_URL_PREFIX}marketplace/`
 
 function isSupportedDeepLink(raw: string): boolean {
   return isYuyuDeepLink(raw) || raw.trim().toLowerCase().startsWith(LEGACY_URL_PREFIX)
@@ -59,17 +58,6 @@ function normalizeDeepLinkScheme(raw: string): string {
     return `${YUYU_URL_PREFIX}${trimmed.slice(LEGACY_URL_PREFIX.length)}`
   }
   return trimmed
-}
-
-function parseSupportedMarketplaceLink(raw: string): string | null {
-  const direct = parseMarketplaceLink(raw)
-  if (direct !== null) return direct
-  if (raw.startsWith(MARKETPLACE_YUYU_PREFIX)) {
-    return parseMarketplaceLink(
-      `${LEGACY_URL_PREFIX}marketplace/${raw.slice(MARKETPLACE_YUYU_PREFIX.length)}`,
-    )
-  }
-  return null
 }
 
 /**
@@ -198,10 +186,19 @@ export function createDeepLinkDispatcher(options: DeepLinkDispatcherOptions): De
         }
       }
 
-      const listing = parseSupportedMarketplaceLink(rawUrl)
+      const listing = parseMarketplaceLink(rawUrl)
       if (listing !== null) {
         options.log.info('Received Marketplace listing deep link', { url: safeUrl })
         dispatch({ kind: 'open-marketplace-listing', address: listing })
+        return true
+      }
+
+      if (
+        rawUrl.toLowerCase().startsWith(YUYU_URL_PREFIX) &&
+        (URL.parse(rawUrl)?.hostname.toLowerCase() === 'marketplace' ||
+          /^yuyu:\/\/marketplace[:/?#]/i.test(rawUrl))
+      ) {
+        dispatch({ kind: 'marketplace-link-invalid' })
         return true
       }
 

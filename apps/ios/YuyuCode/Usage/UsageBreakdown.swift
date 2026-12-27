@@ -1,10 +1,11 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Where the metric went: by model, project, agent or kind of token, as a ring and a table. A row
 /// keeps the whole page to it, and another tap takes that back.
 struct UsageBreakdownCard: View {
   let board: UsageBoard
+  let names: UsageNames
   @Binding var group: UsageGroup
   let drill: (UsageGroup, UsageBoard.Row) -> Void
   @State private var all = false
@@ -110,23 +111,25 @@ struct UsageBreakdownCard: View {
       )
       .frame(width: 104, height: 104)
       VStack(alignment: .leading, spacing: 0) {
-        Text(verbatim: UsageWords.value(value, kind, currency: board.currency))
+        Text(verbatim: UsageWords.value(value, kind, currency: board.currency, symbols: board.currencySymbols))
           .font(Typography.scaled(26, .semibold, relativeTo: .title2))
           .tracking(-0.78).foregroundStyle(Palette.ink)
         Group {
           if chosen {
-            Text("of \(UsageWords.value(total, kind, currency: board.currency))")
+            Text("of \(UsageWords.value(total, kind, currency: board.currency, symbols: board.currencySymbols))")
           } else {
             count(rows.count)
           }
           if kind == .cost {
             Text("\(Text.figure(UsageFormat.figure(Double(tokens)))) tokens")
           } else if group == .type {
-            if let costText = UsageWords.costSummary(board.allParts.pricedCurrencies, fallback: board.allParts.cost) {
+            if let costText = UsageWords.costSummary(
+              board.allParts.pricedCurrencies, fallback: board.allParts.cost, symbols: board.currencySymbols)
+            {
               Text("\(Text.figure(costText)) at API prices")
             }
           } else if let costText = UsageWords.costSummary(
-            mergedCurrencies, fallback: costs.isEmpty ? nil : costs.reduce(0, +))
+            mergedCurrencies, fallback: costs.isEmpty ? nil : costs.reduce(0, +), symbols: board.currencySymbols)
           {
             Text("\(Text.figure(costText)) at API prices")
           }
@@ -160,7 +163,8 @@ struct UsageBreakdownCard: View {
       (kind == .requests ? Text("Requests") : kind == .turns ? Text("Turns") : Text("Tokens"))
         .frame(minWidth: amountWidth, alignment: .trailing).fixedSize()
       if showsCost { Text("Cost").frame(width: amountWidth + 2, alignment: .trailing) }
-      Text(LocalizedStringResource("Usage share", defaultValue: "Share").shown).frame(width: shareWidth, alignment: .trailing)
+      Text(LocalizedStringResource("Usage share", defaultValue: "Share").shown).frame(
+        width: shareWidth, alignment: .trailing)
     }
     .font(Typography.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3)
     .lineLimit(1).minimumScaleFactor(0.7)
@@ -178,8 +182,12 @@ struct UsageBreakdownCard: View {
         color: color, tokens: row.tokens, requests: row.requests, cost: row.cost,
         currencyCosts: row.currencyCosts, share: row.value / total
       ) {
-        let name = row.name ?? (group == .model ? String(localized: "Unknown model") : String(localized: "No project"))
-        Text(verbatim: name)
+        let name =
+          group == .agent
+          ? names.agentName(row.id)
+          : row.name.map(names.safe)
+            ?? (group == .model ? String(localized: "Unknown model") : String(localized: "No project"))
+        Text(verbatim: name).contentTransition(.opacity)
           .font(
             group == .model && row.name != nil
               ? Typography.mono(13, relativeTo: .footnote)
@@ -232,9 +240,9 @@ struct UsageBreakdownCard: View {
     let amount = kind == .requests || kind == .turns ? requests : tokens
     let costText: String =
       if kind == .cost {
-        cost.map { UsageWords.costShort($0, board.currency) } ?? "–"
+        cost.map { UsageWords.costShort($0, board.currency, symbols: board.currencySymbols) } ?? "–"
       } else {
-        UsageWords.costShortSummary(currencyCosts, fallback: cost) ?? "–"
+        UsageWords.costShortSummary(currencyCosts, fallback: cost, symbols: board.currencySymbols) ?? "–"
       }
     return HStack(spacing: 9) {
       RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 9, height: 9)

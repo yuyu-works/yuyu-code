@@ -2,6 +2,7 @@ import { asset } from '@kit.AssetStoreKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { fileIo } from '@kit.CoreFileKit';
+import type { RelayVault } from '@yuyu/kit';
 import { AccountError, AccountVault, decodeBase64Url, encodeBase64Url, SessionSecret, SessionVault, utf8Decode, utf8Encode } from '@yuyu/kit';
 
 function safeScope(scopeKey: string): string {
@@ -67,6 +68,42 @@ export class SecureSessionVault implements SessionVault {
 }
 
 export class SecureAccountVault implements AccountVault {
+  /** A disposable, device-only cache. The sign-in binding is authenticated, never written. */
+  static relayVault(cacheDir: string): RelayVault {
+    const path = `${cacheDir}/relay-v1.sealed`;
+    const alias = 'yuyu-relay-key-v1';
+    const bound = (binding: string): SecureAccountVault => {
+      const record = new SecureAccountVault();
+      record.path = path;
+      record.keyAlias = alias;
+      record.aad = 'yuyu-relay-v1:' + binding;
+      return record;
+    };
+    return {
+      read: (binding: string): string | null => bound(binding).read(),
+      write: (binding: string, value: string): void => bound(binding).write(value),
+      remove: (): void => {
+        // Destroy the key independently: an undeletable file must not revive a refused token.
+        const query: asset.AssetMap = new Map();
+        query.set(asset.Tag.ALIAS, utf8Encode(alias));
+        let removedKey = false;
+        try {
+          asset.removeSync(query);
+          removedKey = true;
+        } catch {
+          // Still remove the sealed files if Asset Store is unavailable.
+        }
+        for (const file of [path, path + '.tmp']) {
+          try {
+            if (fileIo.accessSync(file)) fileIo.unlinkSync(file);
+          } catch {
+            if (!removedKey && file === path) throw new AccountError('storage');
+          }
+        }
+      },
+    };
+  }
+
   private path: string = '';
   private scopeDir: string = '';
   private keyAlias: string = 'kettu-account-key-v1';

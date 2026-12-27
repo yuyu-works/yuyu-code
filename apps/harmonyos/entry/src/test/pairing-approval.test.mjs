@@ -12,9 +12,11 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
+import { all, controls, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
+import { effectiveAppLanguageTag } from '../main/ets/state/LanguagePreferenceSync.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
@@ -24,6 +26,7 @@ import {
   pairFailConfirmationTitleText,
   pairFailGenericTagText,
 } from '../main/ets/yuyu/YuyuPairingText.ts';
+import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const pairVectors = JSON.parse(
@@ -130,9 +133,12 @@ test('AppStore wires pendingDiscovery on connect, live events, PairGroup batchin
 
   const Store = new Function(
     ...Object.keys(kit),
+    'securityLock',
     'HostCallError',
     'HostSessions',
     'normalizeLoadedDraft',
+    'effectiveAppLanguageTag',
+    'rpcFailureWords',
     'SessionSendCoordinator',
     'accountSession',
     'relayRegions',
@@ -146,9 +152,12 @@ test('AppStore wires pendingDiscovery on connect, live events, PairGroup batchin
     source + '\nreturn AppStore;',
   )(
     ...Object.values(kit),
+    { isLocked: false },
     HostCallError,
     HostSessions,
     normalizeLoadedDraft,
+    effectiveAppLanguageTag,
+    rpcFailureWords,
     SessionSendCoordinator,
     { state: { status: 'signedIn', reading: { account: { id: 'acct-1' } } }, relayToken: async () => null },
     {
@@ -339,7 +348,7 @@ test('SecurityLockModel approvalAuthDecision strictly gates enrolled and real de
 test('HarmonyOS ArkUI sheets, Index, SecurityLockStore, and Strings uphold design and security invariants', () => {
   const indexSrc = readMain('ets/pages/Index.ets');
   assert.match(indexSrc, /import \{ PairingRequestSheet \} from '\.\.\/components\/PairingRequestSheet'/);
-  assert.match(indexSrc, /if \(this\.store\.frontPairingRequest !== null && !this\.store\.pairingRequestDismissed && !this\.security\.locked\)/);
+
   assert.match(indexSrc, /this\.store\.dismissPairingRequestSheet\(\)/);
   assert.match(indexSrc, /PairingRequestSheet\(/);
   assert.ok(
@@ -407,4 +416,47 @@ test('pairing failure copy stays outside upstream tables and preserves the unrea
   assert.doesNotMatch(upstreamTable, /\bpairFailConfirmationTitle\b|\bpairFailConfirmationDetail\b/);
   assert.match(upstreamTable, /pairFailUnreachableTag: 'No connection in 15 s'/);
   assert.match(upstreamTable, /pairFailUnreachableTag: '15 秒内未连上'/);
+});
+
+test('locking hides pairing controls and unlocking presents the current request', async () => {
+  const sent = [];
+  const parts = {
+    ...kit, scaledFont: (n) => n, YuyuType: { button: { size: 14 } },
+    setInterval: () => 1, clearInterval() {},
+    securityLock: { confirmIdentity: async () => 'success' },
+  };
+  const { PairingRequestSheet } = load('components/PairingRequestSheet.ets', parts);
+  const { Index } = load('pages/Index.ets', { ...parts, PairingRequestSheet });
+  const strings = {
+    language: 'en', discAllow: 'Allow', discDontAdd: 'Decline', discLater: 'Later',
+    discTitleSingle: '{device} on {host}', discExpiresInMinSec: '{min}:{sec}',
+    discOneWayNotice: '{device} to {host}',
+  };
+  const card = (key) => ({
+    ...confirmEvent(1, { deviceConfirmed: true, deviceName: key }).request,
+    key, ready: true, expectedHosts: ['h1'], targets: [{ hostName: 'Mac', platform: 'darwin' }],
+  });
+  const store = {
+    frontPairingRequest: card('First'), pendingPairingCount: 1,
+    async answerPairingRequest(...args) { sent.push(args); return { settled: true }; },
+    dismissPairingRequestSheet() {},
+  };
+  const page = Object.assign(Object.create(Index.struct.prototype), {
+    store, security: { locked: false }, protectedPalette: () => ({}), strings: () => strings,
+    build: Index.struct.prototype.PairingRequestOverlay, onSecurityChange() {}, syncStatusBar() {},
+  });
+  const allow = () => controls(page).find((control) => control.label === 'Allow');
+  assert.ok(allow());
+  assert.match(textOn(page), /First on Mac/);
+  page.security.locked = true;
+  store.frontPairingRequest = card('Second');
+  assert.equal(all(page, 'Stack')[0].visibility?.[0], 'Visibility.Hidden');
+  assert.deepEqual(controls(page), []);
+  assert.deepEqual(sent, []);
+  page.security.locked = false;
+  assert.equal(all(page, 'Stack')[0].visibility?.[0], 'Visibility.Visible');
+  assert.match(textOn(page), /Second on Mac/);
+  allow().press();
+  await until(() => sent.length > 0);
+  assert.deepEqual(sent, [['Second', true, 'Second']]);
 });

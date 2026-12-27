@@ -11,6 +11,13 @@ import type { Platform } from '@shared/platform'
 
 const MAX_ANCESTOR_DEPTH = 256
 
+function stripWindowsPrefix(target: string, isWin: boolean): string {
+  if (!isWin) return target
+  if (/^\\\\\?\\UNC\\/i.test(target)) return `\\\\${target.slice(8)}`
+  if (target.startsWith('\\\\?\\')) return target.slice(4)
+  return target
+}
+
 function stripTrailingSeparators(target: string, isWin: boolean): string {
   const pathApi = isWin ? path.win32 : path.posix
   const root = pathApi.parse(target).root
@@ -52,7 +59,7 @@ export async function realpathWithMissingTail(
   // Guard against malformed or cyclic parent chains.
   for (let depth = 0; depth < MAX_ANCESTOR_DEPTH; depth++) {
     try {
-      const resolved = await realpath(current)
+      const resolved = stripWindowsPrefix(await realpath(current), isWin)
       return tail.length > 0 ? pathApi.join(resolved, ...tail.reverse()) : resolved
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
@@ -95,7 +102,7 @@ export function realpathWithMissingTailSync(
   const tail: string[] = []
   for (let depth = 0; depth < MAX_ANCESTOR_DEPTH; depth++) {
     try {
-      const resolved = realpathSync.native(current)
+      const resolved = stripWindowsPrefix(realpathSync.native(current), isWin)
       return tail.length > 0 ? pathApi.join(resolved, ...tail.reverse()) : resolved
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code

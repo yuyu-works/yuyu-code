@@ -37,6 +37,7 @@ export type SyncBackendErrorCode =
   | 'key_mismatch'
   | 'quota_exceeded'
   | 'blob_missing'
+  | 'blob_pending'
   | 'unavailable'
   | 'http_error'
   | 'network'
@@ -360,9 +361,13 @@ export class YuyuCloudSyncBackend implements SyncStorageBackend {
 
   private failure(action: string, response: SyncResponse, body: ParsedBody | null): Error {
     if (isProRequired(response.status, errorTag(body))) {
-      return new SyncBackendError('pro_required', body?.message ?? 'Pro subscription required', {
-        status: 403,
-      })
+      return new SyncBackendError(
+        'pro_required',
+        body?.message ?? 'Cloud sync is unavailable for this account.',
+        {
+          status: 403,
+        },
+      )
     }
     return new SyncBackendError(
       'http_error',

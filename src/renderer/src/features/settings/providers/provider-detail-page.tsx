@@ -1,7 +1,7 @@
 // One provider's page: its name and master switch, what is wrong with it, its models and how it is
 // reached.
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft01Icon, MoreHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { pluginProvider } from '@shared/plugin-additions'
@@ -26,6 +26,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
+import { isWeb } from '@renderer/lib/platform'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
@@ -42,6 +43,7 @@ import { hostOfEndpoints, presetConsoleName, providerErrorKindOf } from './helpe
 import { ProviderErrorAlert, ProviderKeyHeldAlert, UnconfirmedKeyAlert } from './provider-alert'
 import { ProviderConnectionSection } from './provider-connection-section'
 import {
+  CopyProviderLinkDialog,
   EditEndpointsDialog,
   RemoveProviderConfirmDialog,
   UpdateKeyDialog,
@@ -70,11 +72,6 @@ export function ProviderDetailPage({ providerId }: { providerId: string }) {
   }, [actions, providerId])
 
   const provider = state.providers.find((item) => item.id === providerId) ?? null
-  const presetId = provider?.presetId ?? null
-  const preset = useMemo(
-    () => (presetId ? (state.presets?.presets.find((p) => p.id === presetId) ?? null) : null),
-    [state.presets, presetId],
-  )
 
   if (!state.loaded && state.loading) return <PendingCard label={t('sections.providers')} />
 
@@ -96,7 +93,7 @@ export function ProviderDetailPage({ providerId }: { providerId: string }) {
       key={provider.id}
       provider={provider}
       others={state.providers}
-      preset={preset}
+      presets={state.presets?.presets}
       actions={actions}
       windowRevoked={windowRevoked}
     />
@@ -134,11 +131,13 @@ function HeroStatus({ provider, testing }: { provider: ModelProvider; testing: b
 function MoreMenu({
   provider,
   onTest,
+  onCopyLink,
   onFollowPreset,
   onRemove,
 }: {
   provider: ModelProvider
   onTest: () => void
+  onCopyLink?: () => void
   onFollowPreset: (follow: boolean) => void
   onRemove: () => void
 }) {
@@ -161,6 +160,11 @@ function MoreMenu({
         >
           {t('providers.detail.testConnection')}
         </DropdownMenuItem>
+        {onCopyLink && (
+          <DropdownMenuItem onClick={onCopyLink}>
+            {t('providers.detail.copyLink.action')}
+          </DropdownMenuItem>
+        )}
         {provider.presetId !== null && (
           <DropdownMenuCheckboxItem
             checked={provider.followPresetUpdates}
@@ -185,25 +189,28 @@ function MoreMenu({
 function ProviderDetailBody({
   provider,
   others,
-  preset,
+  presets,
   actions,
   windowRevoked,
 }: {
   provider: ModelProvider
   others: readonly ModelProvider[]
-  preset: ProviderPreset | null
+  presets: readonly ProviderPreset[] | undefined
   actions: ProvidersScopeActions
   windowRevoked: boolean
 }) {
   const { t } = useTranslation('settings')
+  const preset = presets?.find((p) => p.id === provider.presetId) ?? null
   const { run: runTest, phase: testPhase } = useRefresh()
   const [error, setError] = useState<string | null>(null)
   const [keyOpen, setKeyOpen] = useState(false)
   const [connectionOpen, setConnectionOpen] = useState(false)
+  const [copyOpen, setCopyOpen] = useState(false)
   const [removeOpen, setRemoveOpen] = useState(false)
   // A plugin sets its own provider's name, key and address, so its page is where they change.
   const { hostId } = useHostScope()
   const ofPlugin = pluginProvider(provider.id) !== null
+  const canCopyLink = !isWeb && !windowRevoked && !ofPlugin && provider.kind !== 'plugin'
   const changeKey = () => {
     if (!openProviderPlugin(provider.id, hostId)) setKeyOpen(true)
   }
@@ -307,6 +314,7 @@ function ProviderDetailBody({
           <MoreMenu
             provider={provider}
             onTest={test}
+            onCopyLink={canCopyLink ? () => setCopyOpen(true) : undefined}
             onFollowPreset={(followPresetUpdates) =>
               guard(actions.updateProvider(provider.id, { followPresetUpdates }))
             }
@@ -420,6 +428,15 @@ function ProviderDetailBody({
           }
         }}
       />
+
+      {canCopyLink && (
+        <CopyProviderLinkDialog
+          provider={provider}
+          presets={presets}
+          open={copyOpen}
+          onOpenChange={setCopyOpen}
+        />
+      )}
 
       <RemoveProviderConfirmDialog
         provider={provider}

@@ -13,6 +13,7 @@ import android.net.NetworkCapabilities
 import android.os.SystemClock
 import android.util.Log
 import com.anzhiyu.yuyucode.kit.remote.RdDesktopTrace
+import com.anzhiyu.yuyucode.kit.remote.RelayPreference
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
@@ -602,6 +603,19 @@ fun RemoteDesktopScreen(
                     .padding(top = if (delayText == null || panelOpen) 0.dp else 48.dp),
             )
 
+            val region by app.regionSnapshot.collectAsState()
+            val settings by app.state.collectAsState()
+            val account by app.account.status.collectAsState()
+            val nodes = if ((panelOpen || session.previousNode != null) &&
+                account is AccountStatus.SignedIn && !settings.localMode && settings.relayEnabled &&
+                !settings.officialNodesOnly && controller.allowsNodes()
+            ) {
+                region.rdRegionIds.mapNotNull { id ->
+                    region.regions.singleOrNull { it.id == id && it.isSponsor }
+                        ?.takeIf { app.regions.desktopNode(id) != null }
+                }
+            } else emptyList()
+
             // 4. Connecting / P2P / Paused / Restricted / Error / Closed overlays, beside the toolbar.
             // The panel would cover part of them, and its first line says the same.
             ChromeVisibility(!panelOpen) {
@@ -611,6 +625,19 @@ fun RemoteDesktopScreen(
                     hostName = hostUi.name,
                     onClose = ::closeSessionAndExit,
                     onReconnect = { controller.reconnect(bypassBackoff = true) },
+                    switchFailure = {
+                        session.previousNode?.let { previous ->
+                            Text(YuyuStrings.t("Couldn’t switch nodes."), style = YuyuType.facts, color = HudInk)
+                            val node = nodes.singleOrNull { it.id == previous.id }
+                            if (node != null && previous.sameRoute(app.regions.desktopNode(node.id))) {
+                                val name = node.localizedName(RelayDisplay.activeRegionLanguageTag())
+                                YuyuButton(
+                                    text = YuyuStrings.tf("Return to %@", name),
+                                    onClick = { controller.selectNode(app.regions, previous) {} },
+                                )
+                            }
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxSize()
                         .absolutePadding(right = besideToolbar.dp, bottom = aboveToolbar.dp),
@@ -643,7 +670,6 @@ fun RemoteDesktopScreen(
                         .pointerInput(Unit) { detectTapGestures { panelOpen = false } },
                 )
             }
-            val region by app.regionSnapshot.collectAsState()
             RemoteDesktopControlsPanel(
                 open = panelOpen,
                 layout = layout,
@@ -651,6 +677,12 @@ fun RemoteDesktopScreen(
                 state = RemoteDesktopPanelState(
                     session = session,
                     controlRoute = RelayDisplay.formatHostDetailCurrentRoute(hostUi, region, app.regions.main),
+                    nodes = if (session.phase is RemoteDesktopSessionUiState.Phase.Live &&
+                        session.hasRenderedVideo && !session.reconnecting
+                    ) nodes else emptyList(),
+                    roundTrips = region.roundTrips,
+                    currentNodeId = controller.currentNodeId,
+                    preference = settings.preferredRelay,
                     canControl = canControl,
                     viewOnly = localTouchLocked || (session.isActiveSession && session.mode == RemoteDesktopMode.VIEW),
                     touchMode = touchMode,
@@ -686,6 +718,19 @@ fun RemoteDesktopScreen(
                         voice.startOrAsk(context)
                     },
                     onFitScreen = { viewport = viewport.resetZoom() },
+                    onSelectNode = { id ->
+                        panelOpen = false
+                        val regions = app.regions
+                        val target = (id ?: nodes.firstOrNull()?.id)?.let(regions::desktopNode)
+                        val original = settings.preferredRelay
+                        if (target != null) {
+                            controller.selectNode(regions, target) {
+                                if (app.regions === regions && app.state.value.preferredRelay == original) {
+                                    app.setPreferredRelay(id?.let { RelayPreference.Official(it) } ?: RelayPreference.Automatic)
+                                }
+                            }
+                        } else app.showToast(YuyuStrings.t("Couldn’t switch nodes."))
+                    },
                     onSelectDisplay = { index ->
                         panelOpen = false
                         controller.selectDisplay(index)
@@ -1057,6 +1102,7 @@ private fun PhaseOverlay(
     hostName: String,
     onClose: () -> Unit,
     onReconnect: () -> Unit,
+    switchFailure: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier, contentAlignment = Alignment.Center) {
@@ -1108,6 +1154,7 @@ private fun PhaseOverlay(
                     },
                     onClose = onClose,
                     onRetry = onReconnect,
+                    switchFailure = switchFailure,
                 )
             }
 
@@ -1118,6 +1165,7 @@ private fun PhaseOverlay(
                     detail = localizedClosedReason(phase.reason, hostName),
                     onClose = onClose,
                     onReconnect = onReconnect,
+                    switchFailure = switchFailure,
                 )
 
             is RemoteDesktopSessionUiState.Phase.Failed ->
@@ -1127,6 +1175,7 @@ private fun PhaseOverlay(
                     detail = phase.message,
                     onClose = onClose,
                     onReconnect = onReconnect,
+                    switchFailure = switchFailure,
                 )
         }
     }
@@ -1220,6 +1269,7 @@ private fun OfficialRelayRestrictedCard(
     localBlock: LocalRelayBlock?,
     onClose: () -> Unit,
     onRetry: () -> Unit,
+    switchFailure: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -1285,6 +1335,7 @@ private fun OfficialRelayRestrictedCard(
             }
         }
         Spacer(Modifier.height(4.dp))
+        switchFailure()
         CardButtons(onClose = onClose, action = YuyuStrings.t("Retry"), onAction = onRetry)
     }
 }
@@ -1334,6 +1385,7 @@ private fun SessionEndedCard(
     detail: String,
     onClose: () -> Unit,
     onReconnect: () -> Unit,
+    switchFailure: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
@@ -1344,6 +1396,7 @@ private fun SessionEndedCard(
             .clip(RoundedCornerShape(20.dp))
             .background(CardBackground)
             .border(0.75.dp, HudGlassBorder, RoundedCornerShape(20.dp))
+            .verticalScroll(rememberScrollState())
             .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1368,6 +1421,7 @@ private fun SessionEndedCard(
             )
         }
         Spacer(Modifier.height(4.dp))
+        switchFailure()
         CardButtons(onClose = onClose, action = YuyuStrings.t("Reconnect"), onAction = onReconnect)
     }
 }

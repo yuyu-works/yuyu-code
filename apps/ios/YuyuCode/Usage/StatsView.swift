@@ -6,22 +6,27 @@ import YuyuKit
 struct StatsView: View {
   let model: UsagePageModel
   let hosts: [HostModel]
+  let names: UsageNames
   @Environment(AppModel.self) private var app
+  @Environment(\.quotaCurrencySymbols) private var currencySymbols
 
   var body: some View {
-    LazyVStack(alignment: .leading, spacing: 0) {
+    var board = model.board
+    board?.currencySymbols = currencySymbols
+    return LazyVStack(alignment: .leading, spacing: 0) {
       if model.isImporting { UsageReadingRow(model: model) }
-      if let board = model.board, !(model.isImporting && model.neverCounted) {
+      if let board, !(model.isImporting && model.neverCounted) {
         if board.empty {
           empty
         } else {
           Group {
             UsageFigureGrid(board: board, metric: model.metric) { model.choose(metric: $0) }
             UsageTrendCard(
-              board: board, rangeText: rangeText(board), currencies: board.currencies, currency: board.currency,
+              board: board, names: names, rangeText: rangeText(board), currencies: board.currencies,
+              currency: board.currency,
               onChooseCurrency: { model.choose(currency: $0) })
             UsageBreakdownCard(
-              board: board, group: Binding(get: { model.group }, set: { model.group = $0 }), drill: drill)
+              board: board, names: names, group: Binding(get: { model.group }, set: { model.group = $0 }), drill: drill)
             UsageActivityCard(board: board)
             if let hours = board.hours {
               UsageHoursCard(hours: hours, board: board, rangeText: periodText(board))
@@ -36,7 +41,8 @@ struct StatsView: View {
       } else {
         UsageNothing(
           icon: .chartLine, title: model.error == nil ? Text("No computer is online") : Text("Couldn’t read usage"),
-          note: model.error.map { Text(verbatim: $0) } ?? Text("Usage shows here once one of them is back.")
+          note: model.error.map { Text(verbatim: names.failure($0)) }
+            ?? Text("Usage shows here once one of them is back.")
         ) {
           if model.error != nil { UsageAction(title: Text("Try again")) { model.load() } }
         }
@@ -73,7 +79,7 @@ struct StatsView: View {
     case .model: model.choose(model: row.id)
     case .project: model.choose(project: row.id)
     case .agent:
-      model.choose(focus: row.on ? nil : UsageFocus.agent(row.id, name: row.name ?? row.id, hosts: hosts))
+      model.choose(focus: row.on ? nil : UsageFocus.agent(row.id, hosts: hosts))
     case .type: break
     }
   }
@@ -119,7 +125,6 @@ struct StatsView: View {
     } else {
       parts.append(String(localized: "Costs are estimates at API prices."))
     }
-    let names = UsageNames(hosts: hosts)
     let logs = names.order.filter { board.sources[$0] == .log }.map(names.agentName)
     if board.ask.scope == .kettu {
       parts.append(String(localized: "Only turns run in Kettu."))
@@ -143,18 +148,18 @@ struct StatsView: View {
 
 extension UsageFocus {
   /// One agent on every computer that has it.
-  static func agent(_ id: String, name: String, hosts: [HostModel]) -> UsageFocus {
+  static func agent(_ id: String, hosts: [HostModel]) -> UsageFocus {
     UsageFocus(
-      agentId: id, name: name,
+      agentId: id,
       tier: hosts.lazy.flatMap(\.agents).first { $0.id == id }?.account?.planTier, card: nil,
       places: Dictionary(uniqueKeysWithValues: hosts.map { ($0.id, [id]) }))
   }
 
   /// The agents signed in to one account.
-  static func account(_ card: PlanCard, name: String) -> UsageFocus {
+  static func account(_ card: PlanCard) -> UsageFocus {
     var places: [String: Set<String>] = [:]
     for place in card.places { places[place.hostId, default: []].insert(place.agentId) }
-    return UsageFocus(agentId: card.agentId, name: name, tier: card.tier, card: card.key, places: places)
+    return UsageFocus(agentId: card.agentId, tier: card.tier, card: card.key, places: places)
   }
 }
 
@@ -189,9 +194,11 @@ struct UsageRangeBar: View {
         selection: Binding(
           get: { model.window == nil ? model.range : .custom(from: 0, to: 0) }, set: { model.choose(range: $0) }),
         options: UsageRange.segments, height: 34
-      ) { Text(verbatim: UsageWords.segment($0)) }
-      // Six ranges share one line, so they stop growing before the words are cut.
-      .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+      ) { range in
+        // All six labels must fit. Cap the font where UIKit scales it, before each label shrinks independently.
+        Text(verbatim: UsageWords.segment(range))
+          .yuyuFont(.scaled(14, .medium, relativeTo: .subheadline, largest: 1))
+      }
       Button(action: dates) {
         Image(icon: .calendar).font(Typography.icon(19))
           .foregroundStyle(custom ? Palette.primaryInk : Palette.ink2)
@@ -219,6 +226,8 @@ struct UsageRangeBar: View {
 struct UsageTools: View {
   let model: UsagePageModel
   let hosts: [HostModel]
+  let names: UsageNames
+  let accountName: String?
   /// The chosen account's windows under way.
   let windows: [UsageWindow]
   let export: (UsageExport.Format) -> Void
@@ -235,7 +244,8 @@ struct UsageTools: View {
             model.choose(focus: nil)
           } label: {
             AgentMark(focus.agentId, size: 15)
-            Text(verbatim: focus.name).fontWeight(.medium)
+            Text(verbatim: accountName ?? names.agentName(focus.agentId)).contentTransition(.opacity).fontWeight(
+              .medium)
             if let tier = focus.tier { Text(verbatim: tier).opacity(0.75) }
           }
           .layoutPriority(1)
@@ -268,13 +278,14 @@ struct UsageTools: View {
 
   private var agentPick: some View {
     PopButton {
-      let names = UsageNames(hosts: hosts)
       let used = Set(model.used.values.flatMap(\.self))
       let ids = names.order.filter(used.contains) + used.subtracting(names.order).sorted()
       return [.row(String(localized: "All agents"), icon: .layers, on: true) {}, .line]
         + ids.map { id in
-          let focus = UsageFocus.agent(id, name: names.agentName(id), hosts: hosts)
-          return .row(focus.name, art: AgentMark(id, size: 18), value: focus.tier) { model.choose(focus: focus) }
+          let focus = UsageFocus.agent(id, hosts: hosts)
+          return .row(names.agentName(id), art: AgentMark(id, size: 18), value: focus.tier) {
+            model.choose(focus: focus)
+          }
         }
     } label: {
       UsagePick(icon: .filter, text: Text("All agents"))
@@ -319,7 +330,7 @@ struct UsageTools: View {
           model.choose(model: id)
         } label: {
           Text("Model")
-          Text(verbatim: id.isEmpty ? String(localized: "Unknown model") : id).fontWeight(.medium)
+          Text(verbatim: id.isEmpty ? String(localized: "Unknown model") : names.safe(id)).fontWeight(.medium)
         }
       }
       if let path = model.projectFilter {
@@ -327,7 +338,7 @@ struct UsageTools: View {
           model.choose(project: path)
         } label: {
           Text("Project")
-          Text(verbatim: path.isEmpty ? String(localized: "No project") : UsageNames(hosts: hosts).projectName(path))
+          Text(verbatim: path.isEmpty ? String(localized: "No project") : names.projectName(path))
             .fontWeight(.medium)
         }
       }
@@ -434,11 +445,13 @@ struct UsageFigureGrid: View {
     let kind = its.kind(board.ask.scope)
     let shownValue: String =
       if let bar {
-        UsageWords.value(bar.value, kind, currency: board.currency)
+        UsageWords.value(bar.value, kind, currency: board.currency, symbols: board.currencySymbols)
       } else if its == .cost {
-        UsageWords.costSummary(board.allParts.pricedCurrencies, fallback: figure?.value) ?? "–"
+        UsageWords.costSummary(board.allParts.pricedCurrencies, fallback: figure?.value, symbols: board.currencySymbols)
+          ?? "–"
       } else {
-        figure?.value.map { UsageWords.value($0, kind, currency: board.currency) } ?? "–"
+        figure?.value.map { UsageWords.value($0, kind, currency: board.currency, symbols: board.currencySymbols) }
+          ?? "–"
       }
     return Button {
       // Lifting the finger that read a bar is not a tap on the card.
@@ -506,11 +519,11 @@ struct UsageFigureGrid: View {
         let count = Double(board.ask.scope == .kettu ? single.parts.turns : single.parts.requests)
         let denom = count > 0 ? count : requests
         guard denom > 0 else { return Text("No prices known") }
-        let each = Text.figure(UsageFormat.cost(cost / denom, single.currency))
+        let each = Text.figure(UsageFormat.cost(cost / denom, single.currency, symbols: board.currencySymbols))
         return board.ask.scope == .kettu ? Text("\(each) a turn") : Text("\(each) a request")
       }
       guard let cost = board.parts.cost, requests > 0 else { return Text("No prices known") }
-      let each = Text.figure(UsageFormat.cost(cost / requests, board.currency))
+      let each = Text.figure(UsageFormat.cost(cost / requests, board.currency, symbols: board.currencySymbols))
       return board.ask.scope == .kettu ? Text("\(each) a turn") : Text("\(each) a request")
     }
   }
@@ -525,7 +538,9 @@ struct UsageFigureGrid: View {
       HStack(alignment: .lastTextBaseline, spacing: 6) {
         value(UsageFormat.percent(share))
         Spacer(minLength: 0)
-        if let saved = UsageWords.savedSummary(parts.pricedCurrencies, fallback: parts.cacheSaved) {
+        if let saved = UsageWords.savedSummary(
+          parts.pricedCurrencies, fallback: parts.cacheSaved, symbols: board.currencySymbols)
+        {
           // It stands on the number's line without pushing it down.
           Text("\(saved)\nsaved")
             .font(Typography.scaled(12.5, .medium, relativeTo: .caption)).tracking(-0.25)

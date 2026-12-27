@@ -888,13 +888,9 @@ const BotRow = memo(function BotRow({
     >
       <span className="kettu-bot-row__avatar-wrap">{avatar}</span>
       <span className="kettu-bot-row__text">
-        <span className="kettu-bot-row__head">
+        <span className="kettu-bot-row__head" data-personal={isPersonal || undefined}>
           <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
-          {isPersonal && (
-            <span className="kpa-tag" data-personal-badge="">
-              {t('yuyu:personalAgent.badge')}
-            </span>
-          )}
+          {isPersonal && <span className="sr-only">{t('yuyu:personalAgent.badge')}</span>}
           <RowHostName hostId={home} />
           <span className="kettu-bot-row__agent" title={modelShort}>
             <AgentMark agent={bot.agentId} hostId={home} size={12} className="shrink-0" />

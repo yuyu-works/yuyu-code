@@ -20,6 +20,7 @@ describe('session failure allowlist and retry sanitization', () => {
     expect(isSessionFailureReason('out_of_credit')).toBe(true)
     expect(isSessionFailureReason('rate_limit')).toBe(true)
     expect(isSessionFailureReason('auth_required')).toBe(true)
+    expect(isSessionFailureReason('subscription_stopped')).toBe(true)
 
     expect(isSessionFailureReason('')).toBe(false)
     expect(isSessionFailureReason('unknown')).toBe(false)

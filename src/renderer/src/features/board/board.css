@@ -529,24 +529,19 @@
     transform var(--duration-sm) ease-out;
 }
 
-.kb-rollup-dot {
-  flex-shrink: 0;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
+.kb-rollup-text[data-tone] {
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--warning-tint);
+  color: var(--warning);
 }
-
-.kb-rollup-dot--live {
-  background: var(--attention-dot);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--attention-dot) 20%, transparent);
+.kb-rollup-text[data-tone='green'] {
+  background: var(--success-tint);
+  color: var(--success);
 }
-
-.kb-rollup-dot--green {
-  background: var(--code-success);
-}
-
-.kb-rollup-dot--danger {
-  background: var(--danger);
+.kb-rollup-text[data-tone='danger'] {
+  background: var(--danger-tint);
+  color: var(--danger);
 }
 
 /* 分区主体折叠：非对称呼吸曲线（展开 320ms 舒展 + 内容微延迟淡入上浮；收起先 120ms 淡出，再 240ms 合拢）。 */
@@ -4006,13 +4001,6 @@
 .kl-fpill--danger[data-active='true'] {
   background: var(--danger-tint);
   color: var(--danger);
-}
-
-.kl-fpill-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--danger);
 }
 
 .kl-tool-right {

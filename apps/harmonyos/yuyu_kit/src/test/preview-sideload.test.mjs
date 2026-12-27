@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { previewFiles, sideload } from '../../../tools/preview.mjs';
+import { previewFiles, sideload, signalProcess } from '../../../tools/preview.mjs';
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'preview ✨ (build) $&; '));
@@ -146,6 +146,14 @@ test('sideload does not report a maxBuffer error as an hdc timeout', async t => 
 });
 
 const preview = fileURLToPath(new URL('../../../tools/preview.mjs', import.meta.url));
+
+test('EPERM keeps a preview process group present but still fails for a single process', t => {
+  const denied = Object.assign(new Error('Operation not permitted'), { code: 'EPERM' });
+  t.mock.method(process, 'kill', () => { throw denied; });
+  assert.equal(signalProcess(123, true, 0), true);
+  assert.equal(signalProcess(123, true, 'SIGTERM'), true);
+  assert.throws(() => signalProcess(123, false, 'SIGTERM'), { code: 'EPERM' });
+});
 
 test('preview build extracts source.tar by relative name and cleans up', {
   skip: process.platform === 'win32' && 'Requires POSIX shell stubs',

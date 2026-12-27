@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { encodeRemoteDesktopVideoFrame, frameKindToByte } from '@shared/remote-desktop'
 import { decodeFeedback, encodeFeedback, type Feedback, WHOLE } from './feedback'
 import { decodePing, decodeShard, encodePing, encodeShard, MAX_FRAME, MTU, PING } from './packet'
@@ -31,6 +31,8 @@ function pair() {
     random: () => 0xfffffffe / 2 ** 32,
     send: (p) => packets.push(p),
   })
+  // Keep packet counts deterministic in the repair tests by starting at the cap.
+  sender.setLimits({ bps: 2_000_000, fps: 30 })
   const receiver = new MediaReceiver({
     now,
     send: (p) => reports.push(decodeFeedback(p)!),
@@ -45,6 +47,227 @@ function pair() {
   }
   return { sender, receiver, shown, reports, now, advance }
 }
+
+// A lossless link with a 60 ms round trip and a serialized forward queue.
+function desktop(mbps = 50, tickMs = 3) {
+  const { timer, advance } = clock()
+  const { now } = timer
+  const frames: Uint8Array[] = []
+  const shown: Uint8Array[] = []
+  const repeats: number[] = []
+  const stats = { peak: 0, bytes: 0, fills: 0, probeTicks: 0, requests: 0, keyEnd: 0, deltaEnd: 0 }
+  const path = { mbps }
+  let free = 0
+  const sender = new MediaSender({
+    now,
+    random: timer.random,
+    send(packet) {
+      const shard = decodeShard(packet)
+      // Keys here exceed the four-packet limit for a routine idle repeat.
+      if (shard?.key) {
+        if (shard.resent) stats.fills++
+        else stats.keyEnd = now()
+      } else if (shard) {
+        if (shard.resent) repeats.push(now())
+        else stats.deltaEnd = now()
+      }
+      stats.bytes += packet.length
+      free = Math.max(free, now()) + ((packet.length + 64) * 8) / (path.mbps * 1000)
+      stats.peak = Math.max(stats.peak, free - now())
+      timer.after(30 + free - now(), () => receiver.receive(packet))
+    },
+  })
+  sender.setLimits({ bps: 12_000_000, fps: 60 })
+  const receiver = new MediaReceiver({
+    now,
+    send(packet) {
+      const report = decodeFeedback(packet)!
+      stats.requests += report.requests.length + Number(report.key !== null)
+      stats.bytes += packet.length
+      timer.after(30, () => sender.receive(packet))
+    },
+    show: (frame) => shown.push(frame),
+  })
+  function capture(size: number) {
+    const frame = video(size, !frames.length, frames.length + 1)
+    if (!sender.enqueue(frame, now())) throw new Error('Rejected picture')
+    frames.push(frame)
+  }
+  function run(ms: number) {
+    const end = now() + ms
+    while (now() < end) {
+      advance(1)
+      if (now() % tickMs === 0) {
+        sender.tick()
+        if (sender.probing) stats.probeTicks++
+      }
+      if (now() % 8 === 0) receiver.tick()
+    }
+  }
+  function motion(duration: number) {
+    let next = 0
+    for (let ms = 0; ms < duration; ms++) {
+      if (ms >= next) {
+        const { bps, fps } = sender.target
+        capture(Math.round(bps / 8 / fps))
+        next += 1000 / fps
+      }
+      run(1)
+    }
+  }
+  return {
+    sender,
+    capture,
+    run,
+    motion,
+    frames,
+    shown,
+    repeats,
+    path,
+    stats,
+    queued: () => Math.max(0, free - now()),
+  }
+}
+
+describe('still desktop probes', () => {
+  it('reaches the cap and 60 fps in the first second of motion', () => {
+    const d = desktop()
+    for (const size of [6000, 500, 800, 500]) {
+      d.capture(size)
+      d.run(750)
+    }
+    d.motion(1000)
+    expect(d.sender.target).toMatchObject({ bps: 12_000_000, fps: 60 })
+    expect(d.shown.length - 4).toBeGreaterThan(55)
+  })
+
+  it('reaches 60 fps within two seconds when the first probe catches only the key tail', () => {
+    const d = desktop()
+    d.run(150)
+    d.capture(60_000)
+    d.run(1850)
+    expect(d.stats.keyEnd).toBeGreaterThan(200)
+    expect(d.stats.keyEnd).toBeLessThan(400)
+    expect(d.sender.target.fps).toBe(60)
+  })
+
+  it('stops filling at the cap and stays quiet between small updates', () => {
+    const d = desktop()
+    d.capture(6000)
+    for (let ms = 0; ms < 3000 && d.sender.target.bps < 12_000_000; ms++) d.run(1)
+    expect(d.sender.target.bps).toBe(12_000_000)
+    const { bytes, fills } = d.stats
+    d.capture(500)
+    d.run(1000)
+    expect(d.stats.fills).toBe(fills)
+    // 25 reports, one small update with parity and a repeat, and idle pings.
+    expect(d.stats.bytes - bytes).toBeLessThan(10_000)
+  })
+
+  it('keeps the queue below 250 ms on a 3 Mbps path and lets it drain', () => {
+    const d = desktop(3)
+    d.capture(6000)
+    d.run(1000)
+    expect(d.stats.fills).toBeGreaterThan(0)
+    expect(d.stats.peak).toBeLessThanOrEqual(250)
+    expect(d.queued()).toBe(0)
+  })
+
+  it('delivers every picture once without requesting repairs during probes', () => {
+    const d = desktop()
+    d.capture(12_000)
+    d.run(250)
+    for (const size of [500, 2000, 8000, 600]) {
+      d.capture(size)
+      d.run(30)
+    }
+    d.run(500)
+    expect(d.stats.fills).toBeGreaterThan(0)
+    expect(d.shown).toEqual(d.frames)
+    expect(d.stats.requests).toBe(0)
+  })
+
+  it('reaches 60 fps within two seconds at an 8 Mbps cap', () => {
+    const d = desktop(50)
+    d.sender.setLimits({ bps: 8_000_000, fps: 60 })
+    d.motion(2000)
+    expect(d.sender.target.fps).toBe(60)
+  })
+
+  it('stops filling while draining after a drop from 20 to 3 Mbps', () => {
+    // A 6 ms tick puts the first congestion report just inside a probe.
+    const d = desktop(20, 6)
+    d.capture(60_000)
+    d.run(900)
+    d.path.mbps = 3
+    d.capture(24_000)
+    d.run(100)
+    const rate = d.sender['rate']
+    let sawDrain = false
+    let fillsWhileDraining = 0
+    for (let ms = 0; ms < 1000; ms++) {
+      if (ms % 33 === 0) d.capture(1000)
+      const before = d.stats.fills
+      d.run(1)
+      if (rate.congested) {
+        sawDrain = true
+        fillsWhileDraining += d.stats.fills - before
+      }
+    }
+    expect(sawDrain).toBe(true)
+    expect(rate.congested).toBe(false)
+    expect(d.stats.requests).toBe(0)
+    expect(fillsWhileDraining).toBe(0)
+  })
+
+  it.each([
+    [3, 300],
+    [2, 500],
+  ])('bounds the queue on a %i Mbps path when a large picture follows the key', (mbps, limit) => {
+    const d = desktop(mbps)
+    d.capture(6000)
+    d.run(330)
+    d.capture(120_000)
+    d.run(1670)
+    expect(d.stats.peak).toBeLessThanOrEqual(limit)
+  })
+
+  it('stops probing after three seconds without a picture and resumes on motion', () => {
+    const d = desktop(5)
+    d.capture(6000)
+    d.run(3500)
+    const { bps } = d.sender.target
+    const { fills, probeTicks } = d.stats
+    expect(fills).toBeGreaterThan(0)
+    d.run(6500)
+    expect(d.stats.fills).toBe(fills)
+    expect(d.stats.probeTicks).toBe(probeTicks)
+    expect(d.stats.requests).toBe(0)
+    d.motion(2000)
+    expect(d.stats.probeTicks).toBeGreaterThan(probeTicks)
+    expect(d.sender.target.bps).toBeGreaterThanOrEqual(0.8 * bps)
+  })
+
+  it('never probes before the first picture', () => {
+    const d = desktop()
+    d.run(3500)
+    expect(d.stats.probeTicks).toBe(0)
+  })
+
+  it('repeats the last small picture after 40 ms even during a probe', () => {
+    const d = desktop(50, 1)
+    d.capture(6000)
+    d.run(250)
+    expect(d.sender.probing).toBe(true)
+    d.capture(500)
+    d.run(1)
+    const { fills, deltaEnd } = d.stats
+    d.run(250)
+    expect(d.stats.fills).toBeGreaterThan(fills)
+    expect(d.stats.requests).toBe(0)
+    expect(d.repeats).toEqual([deltaEnd + 40])
+  })
+})
 
 it('paces a multi-block key frame, repairs actual bytes and ignores duplicates and reordered parity', () => {
   const { sender, receiver, shown, reports, advance } = pair()
@@ -240,7 +463,8 @@ it('keeps the repair queue bounded when a peer repeats a whole-frame request', (
   }
   const sent = advance(990)
   const resent = sent.filter((packet) => packet[0] !== PING)
-  expect(sent.slice(256)).toEqual([encodePing(1), encodePing(1)])
+  expect(sent.slice(256)).toEqual([encodePing(1)])
+  expect(advance(160)).toEqual([encodePing(1)])
   expect(resent).toHaveLength(256)
   expect(resent.every((packet) => decodeShard(packet)?.resent)).toBe(true)
 })
@@ -360,6 +584,8 @@ it.each([500, 4100, 30_000])(
         receiver.tick()
       }
     }
+    // Isolate the last picture's repeat and pings from startup probes.
+    sender.setLimits({ bps: 2_000_000, fps: 30 })
     sender.enqueue(video(6000), now())
     run(500)
     const last = video(size, false, 3)

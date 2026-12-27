@@ -674,6 +674,11 @@ export interface ReviewStartResponse {
   reviewThreadId: string
 }
 
+/** The commands that outlived their turns. */
+export interface ThreadBackgroundTerminalsListResponse {
+  data: unknown[]
+}
+
 export type ThreadGoalStatus =
   'active' | 'paused' | 'blocked' | 'usageLimited' | 'budgetLimited' | 'complete'
 
@@ -725,6 +730,9 @@ export interface CommandExecutionRequestApprovalParams {
   threadId: string
   turnId: string
   itemId: string
+  kind?: string | null
+  startedAtMs?: number | null
+  environmentId?: string | null
   reason?: string | null
   networkApprovalContext?: { host: string; protocol: string } | null
   command?: string | null

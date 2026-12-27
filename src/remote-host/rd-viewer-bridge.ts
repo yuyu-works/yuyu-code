@@ -13,6 +13,7 @@ import type {
 } from '@shared/remote-desktop'
 import { writeFileAtomic, type LogFn } from '../agent-host/storage'
 import type { HostClient, HostRouteInfo } from './client'
+import type { MediaConnection } from './rd-media/line'
 import type { DataLaneRouteKind } from './data-lane'
 import { ViewerSession, viewerRouteKind, type ViewerConsent } from './rd-viewer-session'
 
@@ -33,6 +34,7 @@ export function attachRemoteDesktopViewerPort(
   port: PortChannel<RemoteDesktopViewerInbound>,
   log: LogFn,
   userDataPath?: string,
+  media?: MediaConnection | null,
 ): void {
   let closed = false
   let session: ViewerSession | null = null
@@ -113,6 +115,7 @@ export function attachRemoteDesktopViewerPort(
   const comesBack = params?.lastRoute === 'rd-relay'
   session = new ViewerSession({
     params: params ?? {},
+    media,
     relayed: info.routeKind?.endsWith('-relay') === true,
     punchFailed: info.punchFailed === true,
     consent,

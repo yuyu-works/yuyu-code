@@ -1703,7 +1703,7 @@ private fun SshAuditLogSubPage(
 }
 
 @Composable
-private fun JumpHostFact(server: SshVaultServer) {
+internal fun JumpHostFact(server: SshVaultServer) {
     val colors = Palette.colors
     val title = server.name?.takeIf { it.isNotBlank() } ?: server.alias
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {

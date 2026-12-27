@@ -31,14 +31,19 @@ public struct PendingSend: Codable, Hashable, Sendable {
     return PendingSend(scope: scope, message: message, options: options)
   }
 
+  /// A cold start while waiting for a reply must check the send before treating its draft as unsent.
+  public var awaitingReply: PendingSend {
+    var kept = self
+    kept.unsure = true
+    return kept
+  }
+
   /// What to keep of the send after it failed with `error`, for the message sent again; nil once
   /// the host refused it, since it did not run. One that may have arrived before is kept whatever
   /// the next try ends with: the host can refuse that one and still have run the first.
   public func failed(with error: any Error) -> PendingSend? {
     if Self.mayHaveArrived(error) {
-      var kept = self
-      kept.unsure = true
-      return kept
+      return awaitingReply
     }
     return unsure ? self : nil
   }

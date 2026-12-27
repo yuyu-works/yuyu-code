@@ -2,9 +2,10 @@
 // Used whenever Kettu modifies an agent's terminal config files so secrets in backed-up
 // configs are never written in plaintext alongside the original file.
 
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
 import {
   chmod,
+  lstat,
   mkdir,
   readFile,
   realpath,
@@ -59,7 +60,25 @@ export function backupKey(text: unknown): Buffer | null {
 
 /** A text file written atomically to its real target when symlinked, preserving its file mode. */
 export async function writeInPlace(file: string, text: string): Promise<void> {
-  const target = await realpath(file).catch(() => file)
+  return writeTarget(await realpath(file).catch(() => file), text)
+}
+
+// Resolve the existing parent too when creating a config under a linked directory.
+async function configTarget(file: string): Promise<string> {
+  try {
+    return await realpath(file)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    const info = await lstat(file).catch((cause: NodeJS.ErrnoException) => {
+      if (cause.code !== 'ENOENT') throw cause
+      return null
+    })
+    if (info || path.dirname(file) === file) throw error
+    return path.join(await configTarget(path.dirname(file)), path.basename(file))
+  }
+}
+
+async function writeTarget(target: string, text: string): Promise<void> {
   const mode = await stat(target).then(
     (info) => info.mode & 0o777,
     () => 0o600,
@@ -192,7 +211,16 @@ export interface SealedConfigBackupSummary {
   files: string[]
 }
 
+export interface ConfigTakeover {
+  own: Record<string, unknown>
+  wrote: Record<string, unknown>
+}
+
+type ConfigEdit = string | null | { text: string | null; takeover: ConfigTakeover | null }
+
 interface AgentBackupBucket {
+  /** One sealed record per config outside the rotating history. Null means released. */
+  takeovers?: Record<string, string | null>
   backups: SealedConfigBackupRecord[]
 }
 
@@ -226,7 +254,10 @@ function isAgentBackupBucket(value: unknown): value is AgentBackupBucket {
   return (
     isRecord(value) &&
     Array.isArray(value.backups) &&
-    value.backups.every(isSealedConfigBackupRecord)
+    value.backups.every(isSealedConfigBackupRecord) &&
+    (value.takeovers === undefined ||
+      (isRecord(value.takeovers) &&
+        Object.values(value.takeovers).every((item) => item === null || typeof item === 'string')))
   )
 }
 
@@ -297,68 +328,128 @@ export class SealedConfigBackups {
     return this.ledger
   }
 
-  private async save(ledger: SealedConfigBackupLedger): Promise<void> {
+  private async save(ledger: SealedConfigBackupLedger): Promise<boolean> {
     this.ledger = ledger
     this.deps.ledger.save(ledger)
-    await this.deps.ledger.flush()
+    return this.deps.ledger.flushWritten()
   }
 
-  private async requireKey(): Promise<void> {
-    if (this.deps.key()) return
-    if (this.deps.ensureKey) await this.deps.ensureKey()
-    if (!this.deps.key()) {
+  private async requireKey(): Promise<Buffer> {
+    if (!this.deps.key()) await this.deps.ensureKey?.()
+    const key = this.deps.key()
+    if (!key) {
       throw new Error(`${PRODUCT_NAME} cannot keep a sealed backup on this computer now`) // yuyu: ours
+    }
+    return key
+  }
+
+  /** A changed target is released. Treat an unreadable record as missing. */
+  private takeover(
+    key: Buffer,
+    sealed: string | null | undefined,
+    target: string,
+    currentHash: string | null,
+  ): ConfigTakeover | null | undefined {
+    if (sealed == null) return sealed
+    try {
+      const record: unknown = JSON.parse(unseal(key, Buffer.from(sealed, 'base64')))
+      if (!isRecord(record) || typeof record.target !== 'string') {
+        throw new Error('Invalid config takeover record')
+      }
+      if (record.target !== target) return null
+      // The ledger can reach disk before the config is replaced.
+      const active = record.beforeHash === currentHash ? record.previous : record
+      if (active == null) return active
+      if (!isRecord(active) || !isRecord(active.own) || !isRecord(active.wrote)) {
+        throw new Error('Invalid config takeover record')
+      }
+      return { own: active.own, wrote: active.wrote }
+    } catch {
+      this.deps.log('warn', 'Could not read the terminal config takeover record')
+      return undefined
     }
   }
 
-  /**
-   * Computes `nextText(before)`, seals the current file contents before writing, atomically
-   * replaces the file, and records the encrypted backup under `agentId`.
-   */
+  /** Seals the current contents before writing and keeps the takeover with the same agent. */
   writeFile(params: {
     agentId: string
     file: string
     reason: Exclude<ConfigBackupReason, 'restore'>
     claudeLock?: boolean
-    nextText: (before: string | null) => string | null | Promise<string | null>
+    /** A missing record can belong to an older version only for an active binding. */
+    legacyIfMissing?: boolean
+    nextText: (
+      before: string | null,
+      takeover: ConfigTakeover | null | undefined,
+    ) => ConfigEdit | Promise<ConfigEdit>
   }): Promise<{ written: boolean; backupId: string | null }> {
     return this.run(async () => {
-      await this.requireKey()
-      const before = await readTextIfExists(params.file)
-      const after = await params.nextText(before)
-      if (after === null || after === before) {
+      const key = await this.requireKey()
+      const ledger = await this.load()
+      const bucket = ledger.agents[params.agentId] ?? { backups: [] }
+      const target = await configTarget(params.file)
+      const before = await readTextIfExists(target)
+      const beforeHash = before === null ? null : createHash('sha256').update(before).digest('hex')
+      const stored = bucket.takeovers?.[params.file]
+      let previous = this.takeover(key, stored, target, beforeHash)
+      if (previous === undefined && params.legacyIfMissing === false) previous = null
+      const edit = await params.nextText(before, previous)
+      const managed = edit !== null && typeof edit === 'object'
+      const after = managed ? edit.text : edit
+      const unchanged = after === null || after === before
+      const next = { ...bucket }
+      if (managed) {
+        // An omitted previous record means legacy handling. Null means user settings.
+        const base = unchanged ? {} : { beforeHash, previous }
+        const sealed = edit.takeover
+          ? seal(key, JSON.stringify({ target, ...edit.takeover, ...base })).toString('base64')
+          : null
+        next.takeovers = { ...bucket.takeovers, [params.file]: sealed }
+      }
+      const takeover = managed && edit.takeover !== null
+      const save = async (blob?: string | null) => {
+        const agents = { ...ledger.agents, [params.agentId]: next }
+        const written = await this.save({ ...ledger, agents })
+        if (takeover && (!written || this.deps.ledger.readOnly)) {
+          // Replace the failed snapshot in memory and in the pending retry.
+          await this.save(ledger)
+          await this.blobs.drop(blob)
+          throw new Error('Could not save the terminal config takeover')
+        }
+      }
+      if (unchanged) {
+        if (managed && next.takeovers?.[params.file] !== stored) await save()
         return { written: false, backupId: null }
       }
 
       const blob = before !== null ? await this.blobs.sealText(before) : null
-      const put = () => writeInPlace(params.file, after)
-      try {
-        await (params.claudeLock ? withClaudeLock(params.file, put) : put())
-      } catch (error) {
-        await this.blobs.drop(blob)
-        throw error
-      }
-
-      const ledger = await this.load()
-      const existing = ledger.agents[params.agentId]?.backups ?? []
       const record: SealedConfigBackupRecord = {
         id: randomUUID(),
         at: Date.now(),
         reason: params.reason,
-        first: !existing.some((item) => item.first),
+        first: !bucket.backups.some((item) => item.first),
         files: [{ path: params.file, blob }],
       }
-      const { kept, dropped } = pruneSealedBackups([...existing, record], this.maxBackups)
+      const { kept, dropped } = pruneSealedBackups([...bucket.backups, record], this.maxBackups)
+      next.backups = kept
+
+      // Persist the takeover and its backup together before replacing the config.
+      if (takeover) await save(blob)
+      const put = async () => {
+        if ((await configTarget(params.file)) !== target) throw new Error('Config target changed')
+        await writeTarget(target, after)
+      }
+      try {
+        await (params.claudeLock ? withClaudeLock(params.file, put) : put())
+      } catch (error) {
+        if (takeover) await this.save(ledger)
+        await this.blobs.drop(blob)
+        throw error
+      }
+      if (!takeover) await save()
       for (const old of dropped) {
         for (const entry of old.files) await this.blobs.drop(entry.blob)
       }
-      await this.save({
-        ...ledger,
-        agents: {
-          ...ledger.agents,
-          [params.agentId]: { backups: kept },
-        },
-      })
       return { written: true, backupId: record.id }
     })
   }
@@ -388,7 +479,8 @@ export class SealedConfigBackups {
     return this.run(async () => {
       await this.requireKey()
       const ledger = await this.load()
-      const existing = ledger.agents[agentId]?.backups ?? []
+      const bucket = ledger.agents[agentId]
+      const existing = bucket?.backups ?? []
       const target = existing.find((item) => item.id === backupId)
       if (!target) throw new Error('No such backup')
 
@@ -433,11 +525,13 @@ export class SealedConfigBackups {
       for (const old of dropped) {
         for (const entry of old.files) await this.blobs.drop(entry.blob)
       }
+      const takeovers = { ...bucket?.takeovers }
+      for (const file of toRestore) takeovers[file.path] = null
       await this.save({
         ...ledger,
         agents: {
           ...ledger.agents,
-          [agentId]: { backups: kept },
+          [agentId]: { backups: kept, takeovers },
         },
       })
     })

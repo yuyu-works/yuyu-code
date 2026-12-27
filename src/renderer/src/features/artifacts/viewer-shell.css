@@ -191,13 +191,6 @@
   color: var(--muted);
   white-space: nowrap;
 }
-.avs-pill__dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--warning);
-}
 .avs-pill__text {
   min-width: 0;
   margin-right: 4px;

@@ -28,6 +28,7 @@ import {
   type PluginSource,
 } from '@shared/plugins'
 import { allowanceRows, allowanceText } from '@shared/plugin-allowances'
+import { partsOf } from '@shared/yuyu/shown-parts'
 import { pluginOfCaller } from '@shared/plugin-caller'
 import type { ThemeMarketplaceInstallResult } from '@shared/themes'
 import type {
@@ -1415,6 +1416,8 @@ export class ExtensionTools {
               name: s.name,
               type: s.type,
               runs: s.runs,
+              ...(s.variables?.length ? { variables: s.variables } : {}),
+              ...(s.usesSecrets ? { usesSecrets: true } : {}),
             })),
           }
         : {}),
@@ -1445,7 +1448,10 @@ export class ExtensionTools {
       },
       apply: async (asked) => {
         consumed = true
-        const installed = await this.deps.installPlugin(plan.token)
+        const installed = await this.deps.installPlugin(
+          plan.token,
+          asked ? partsOf({ kind: 'extension_change', install: preview }) : undefined,
+        )
         const workflowIds = installed.kept.workflows
         const { approved: approvedWorkflows, held } =
           workflowIds.length > 0

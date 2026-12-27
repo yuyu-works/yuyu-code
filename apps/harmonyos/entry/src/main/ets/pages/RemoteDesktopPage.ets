@@ -1,19 +1,21 @@
 import { connection } from '@kit.NetworkKit';
+import { call, observer } from '@kit.TelephonyKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
-import { systemDateTime } from '@kit.BasicServicesKit';
-import { hostMessage, hostMessageText, REMOTE_DESKTOP_PLUGIN_ID, RemoteDesktopStickyModifiers, yuyuShownName } from '@yuyu/kit';
+import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
+import { localizedRegionName, sameRdNode, hostMessage, hostMessageText, REMOTE_DESKTOP_PLUGIN_ID, RemoteDesktopStickyModifiers, yuyuShownName } from '@yuyu/kit';
 import type {
   DesktopEnd, DesktopEvent, InstalledYuyuPlugin, RemoteDesktopInputEvent, RemoteDesktopMouseButton, RemoteDesktopQuality,
-  RemoteDesktopVideoPacket, ViewerNetwork,
+  RdNode, RelayPreference, RemoteDesktopVideoPacket, ViewerNetwork,
 } from '@yuyu/kit';
 import { RemoteDesktopCanvas } from '../components/RemoteDesktopCanvas';
 import { desktopHaptic, RemoteDesktopControls } from '../components/RemoteDesktopControls';
 import { RemoteDesktopKeyRow } from '../components/RemoteDesktopKeyRow';
-import { DesktopFact, RemoteDesktopPanel } from '../components/RemoteDesktopPanel';
+import { DesktopFact, DesktopNodeRow, RemoteDesktopPanel } from '../components/RemoteDesktopPanel';
 import { RemoteDesktopVideoController } from '../components/RemoteDesktopVideoSurface';
 import { showAppToast } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
+import { VoiceRecordingBar } from '../components/VoiceRecordingBar';
 import { YuyuIcon } from '../components/YuyuIcon';
 import {
   APP_INACTIVE_PRIVACY_KEY, BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY, MAIN_WINDOW_KEY, SIDE_INSET_KEY,
@@ -24,7 +26,9 @@ import {
   APPEARANCE_KEY_DESKTOP_POINTER_SPEED, APPEARANCE_KEY_DESKTOP_TOUCH_BUTTONS, loadStoredBooleanPref, loadStoredNumberPref, writeAppearancePref,
 } from '../state/AppearancePrefs';
 import type { AppStore } from '../state/AppStore';
+import { backSteps } from '../state/BackSteps';
 import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
+import { emptyRelaySnapshot, relayRegions, RelayRegionSnapshot, RELAY_REGION_STATE_KEY } from '../state/RelayRegionStore';
 import type { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
 import { desktopHeight, desktopLayout, overlaps } from '../state/RemoteDesktopLayout';
 import type { DesktopLayout, DesktopRect, DesktopSize } from '../state/RemoteDesktopLayout';
@@ -34,10 +38,15 @@ import type { ToolbarView } from '../state/RemoteDesktopToolbarInput';
 import {
   DesktopChoices, DesktopOutput, DesktopReconnect, DesktopViewState, RemoteDesktopViewer,
 } from '../state/RemoteDesktopViewer';
+import type { DesktopClipboardNotice, DesktopPasteReader } from '../state/RemoteDesktopViewer';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
+import { supportsVoiceInput } from '../state/SystemVoiceInput';
+import type { VoiceDraft } from '../state/VoiceInputController';
+import { VOLCENGINE_SELECTED, voiceVault } from '../state/VoiceVault';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
 import { desktopControlsStrings, desktopStrings, DesktopStrings } from '../yuyu/RemoteDesktopStrings';
+import { voiceText } from '../yuyu/YuyuVoiceText';
 import {
   p2pAcrossNetworksText,
   rdApprovalRetryText,
@@ -145,7 +154,7 @@ export struct RemoteDesktopPage {
 @Component
 struct DesktopStage {
   @ObjectLink store: AppStore;
-  @Prop hostId: string;
+  @Prop @Watch('closeVoice') hostId: string;
   @Prop @Watch('onLanguageChanged') language: string;
   @Prop palette: ThemePalette;
   @Prop phone: boolean;
@@ -164,7 +173,12 @@ struct DesktopStage {
   @StorageProp(HOST_FOREGROUND_KEY) @Watch('checkVisibility') foreground: boolean = true;
   @StorageProp(APP_INACTIVE_PRIVACY_KEY) @Watch('checkVisibility') inactive: boolean = false;
   @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('checkVisibility') security: SecurityLockSnapshot = emptySecuritySnapshot();
+  @StorageProp(RELAY_REGION_STATE_KEY) regions: RelayRegionSnapshot = emptyRelaySnapshot();
+  @StorageProp(VOLCENGINE_SELECTED) @Watch('closeVoice') cloudVoice: boolean = false;
   @State private info: DesktopViewState = new DesktopViewState();
+  @State private switchPrompt: string = '';
+  private askingSwitch: boolean = false;
+  private answerSwitch?: (accept: boolean, timeout?: boolean) => void;
   @State private showsLatency: boolean = true;
   @State private trackpad: boolean = true;
   @State private pointerSpeed: number = 1;
@@ -174,6 +188,18 @@ struct DesktopStage {
   @State private chrome: boolean = true;
   @State private ime: boolean = false;
   @State private panel: boolean = false;
+  @State private voiceStep: number = 0;
+  @State private preview: string | null = null;
+  @State private voiceError: string = '';
+  @State private sendingVoice: boolean = false;
+  @State private checkVoice: boolean = false;
+  private voiceViewer?: RemoteDesktopViewer;
+  private voiceHost: string = '';
+  private voiceGeneration: number = 0;
+  private stopRecording?: () => void;
+  private unwatchVoice?: () => void;
+  private unwatchGrant?: () => void;
+  private callChanged?: (state: call.TelCallState) => void;
   @State private areaWidth: number = 0;
   @State private areaHeight: number = 0;
   @State private fullHeight: number = 0;
@@ -226,6 +252,7 @@ struct DesktopStage {
   private reopen(): void {
     if (!this.visible || !this.foreground || this.inactive || this.security.locked ||
       this.choices.allowed?.() === false) return;
+    this.closeVoice();
     this.desktopOutput = undefined;
     this.viewer?.close('paused');
     this.openViewer(true);
@@ -235,10 +262,23 @@ struct DesktopStage {
     this.streamed = false;
     const output: DesktopOutput = {
       network: desktopNetwork(),
+      writeClipboard: (text: string): Promise<void> => {
+        const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+        return pasteboard.getSystemPasteboard().setData(data);
+      },
+      clipboardNotice: (notice: DesktopClipboardNotice): void => {
+        const copy = desktopControlsStrings(this.language);
+        if (notice === 'readFailed') showAppToast(copy.pasteFailed);
+        else showAppToast(notice === 'tooLong' ? copy.clipboardTooLong : copy.clipboardWriteFailed);
+      },
       log: (line: string): void => { hilog.info(0x0000, 'YuyuCode', '%{public}s', line); },
       language: this.language,
       update: (state: DesktopViewState): void => {
         if (!this.visible || this.desktopOutput !== output) return;
+        if (!state.control || state.phase !== 'live' || state.screenLocked || state.askingHost || state.approval ||
+          this.info.screen !== state.screen || this.info.route !== state.route || this.info.nodeName !== state.nodeName) {
+          this.closeVoice();
+        }
         if (this.info.screen !== state.screen || (this.info.control && !state.control) ||
           (this.info.phase === 'live' && state.phase === 'opening')) {
           this.ime = false;
@@ -247,12 +287,14 @@ struct DesktopStage {
           this.cursorX = -1;
           this.cursorY = -1;
         }
+        if (state.phase !== 'live') this.answerSwitch?.(false);
         this.info = state;
         if (state.phase === 'live' && !this.streamed) {
           this.streamed = true;
           this.reconnect?.pictureCame();
         }
         if (state.phase === 'stopped') {
+          if (state.previousNode) this.cancelResume();
           if (this.reconnect?.stopped(state, this.streamed)) this.video.holdPicture();
           else this.video.close();
         }
@@ -285,6 +327,7 @@ struct DesktopStage {
     };
     this.video.onHardwareDecoderUnavailable = (): void => {
       viewer.close('disconnected');
+      if (this.info.previousNode) return;
       if (this.visible && !this.choices.jpeg && this.foreground && !this.security.locked && !this.inactive) {
         this.choices.jpeg = true;
         this.onRetry(false);
@@ -299,7 +342,7 @@ struct DesktopStage {
       if (!this.choices.allowed) this.choices.allowed = binding.allowed;
       this.unwatch?.();
       this.unwatch = binding.observe(network => {
-        if (this.paused) this.checkVisibility();
+        if (this.paused || this.info.previousNode) this.checkVisibility();
         else if (network) this.reconnect?.networkChanged();
         else this.reconnect?.sessionConnected();
       });
@@ -309,6 +352,8 @@ struct DesktopStage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.closeVoice();
+    this.answerSwitch?.(false);
     this.cancelResume();
     this.unwatch?.();
     this.choices.reopen = undefined;
@@ -317,6 +362,7 @@ struct DesktopStage {
   }
 
   private pause(): void {
+    this.closeVoice();
     if (this.security.locked) this.cancelResume();
     else if (this.info.phase !== 'stopped' || this.reconnect?.isActive) this.paused = true;
     this.reconnect?.stop();
@@ -325,14 +371,24 @@ struct DesktopStage {
   }
 
   private checkVisibility(): void {
+    if (this.security.locked || !this.foreground || this.inactive) this.answerSwitch?.(false);
     if (this.security.locked || !this.foreground) this.pause();
-    else if (this.inactive) this.release();
-    else if (this.visible && this.paused && this.resumeTimer === -1) {
+    else if (this.inactive) {
+      // The recording bar distinguishes a microphone permission dialog from an interruption.
+      if (this.preview !== null || this.voiceError) this.closeVoice();
+      this.release();
+    } else if (this.visible && (this.paused || this.info.previousNode) && this.resumeTimer === -1) {
       // EntryAbility publishes foreground before the relay store and security state are ready.
       this.resumeTimer = setTimeout((): void => {
         this.resumeTimer = -1;
-        if (!this.visible || !this.paused || !this.foreground || this.inactive || this.security.locked ||
+        if (!this.visible || !this.foreground || this.inactive || this.security.locked ||
           this.choices.allowed?.() === false) return;
+        if (this.info.previousNode) {
+          // The interrupted switch waits for a new decision, even after grants return.
+          void relayRegions.refreshDesktopNodes(this.info.previousNode).catch((): void => {});
+          return;
+        }
+        if (!this.paused) return;
         this.paused = false;
         this.video = new RemoteDesktopVideoController();
         if (this.streamed || this.choices.lastRoute !== undefined) this.reconnect?.resume();
@@ -351,6 +407,7 @@ struct DesktopStage {
   }
 
   private leave(): void {
+    this.closeVoice();
     this.cancelResume();
     this.reconnect?.stop();
     this.viewer?.close('paused');
@@ -383,12 +440,12 @@ struct DesktopStage {
   }
 
   private canSendInput(): boolean {
-    return this.visible && this.foreground && !this.inactive && !this.security.locked &&
+    return this.visible && this.foreground && !this.inactive && !this.security.locked && !this.switchPrompt &&
       this.info.phase === 'live' && this.info.control;
   }
 
   private input(event: RemoteDesktopInputEvent, canvas: boolean): void {
-    if (!this.canSendInput()) return;
+    if (this.voiceStep || !this.canSendInput()) return;
     // Typing ends a glide. The system keyboard does not tell of its touches.
     if (!canvas) this.gestures?.stopGlide();
     if (canvas && this.sticky.attach(event)) this.stickyRevision++;
@@ -396,6 +453,87 @@ struct DesktopStage {
   }
 
   private ready(): boolean { return this.info.phase === 'live' && this.info.control; }
+
+  private canSpeak(): boolean {
+    return this.canSendInput() && !this.info.screenLocked && !this.info.askingHost && !this.info.approval &&
+      !this.askingSwitch && !this.reconnecting && this.choices.allowed?.() !== false &&
+      (this.cloudVoice || supportsVoiceInput());
+  }
+
+  private voiceCurrent(step: number): boolean {
+    return this.voiceStep === step && this.viewer === this.voiceViewer && this.canSpeak() && !backSteps.covered &&
+      this.hostId === this.voiceHost && this.store.hostConnectionGeneration(this.hostId) === this.voiceGeneration &&
+      AppStorage.get<boolean>(HOST_FOREGROUND_KEY) === true &&
+      AppStorage.get<boolean>(APP_INACTIVE_PRIVACY_KEY) === false &&
+      AppStorage.get<SecurityLockSnapshot>(SECURITY_LOCK_STATE_KEY)?.locked === false;
+  }
+
+  private closeVoice(): void {
+    if (!this.voiceStep) return;
+    backSteps.close(this.voiceStep);
+    this.voiceStep = 0;
+    this.voiceViewer = undefined;
+    this.preview = null;
+    this.voiceError = '';
+    this.sendingVoice = false;
+    this.checkVoice = false;
+    this.unwatchVoice?.();
+    this.unwatchVoice = undefined;
+    this.unwatchGrant?.();
+    this.unwatchGrant = undefined;
+    if (this.callChanged) {
+      try { observer.off('callStateChangeEx', this.callChanged); } catch { /* Service already gone. */ }
+      this.callChanged = undefined;
+    }
+    this.stopRecording?.();
+    this.stopRecording = undefined;
+  }
+
+  private speak(): void {
+    if (this.voiceStep || !this.viewer || !this.canSpeak() || backSteps.covered) return;
+    this.panel = false;
+    this.ime = false;
+    this.gestures?.stopGlide();
+    this.release();
+    backSteps.notifyCover();
+    const step = backSteps.open((): void => this.closeVoice());
+    this.voiceViewer = this.viewer;
+    this.voiceHost = this.hostId;
+    this.voiceGeneration = this.store.hostConnectionGeneration(this.hostId);
+    this.voiceStep = step;
+    this.unwatchVoice = backSteps.watchCover((): void => this.closeVoice());
+    this.unwatchGrant = voiceVault.watch((): void => this.closeVoice());
+    try {
+      if (canIUse('SystemCapability.Telephony.StateRegistry')) {
+        this.callChanged = (state: call.TelCallState): void => {
+          if (this.voiceStep === step && state > call.TelCallState.TEL_CALL_STATE_IDLE) this.closeVoice();
+        };
+        observer.on('callStateChangeEx', this.callChanged);
+      }
+      if (canIUse('SystemCapability.Telephony.CallManager') && call.hasCallSync()) {
+        this.closeVoice();
+        showAppToast(voiceText(this.language).failed);
+      }
+    } catch {
+      this.closeVoice();
+      showAppToast(voiceText(this.language).failed);
+    }
+  }
+
+  private async sendVoice(step: number): Promise<void> {
+    const text = this.preview?.trim();
+    const viewer = this.voiceViewer;
+    if (this.voiceStep !== step || !viewer || !text || this.sendingVoice) return;
+    if (!this.voiceCurrent(step)) { this.closeVoice(); return; }
+    this.sendingVoice = true;
+    const sent = await viewer.sendLiteralText(text, (): boolean => this.voiceCurrent(step));
+    if (this.voiceStep !== step) return;
+    if (sent || !this.voiceCurrent(step)) this.closeVoice();
+    else {
+      this.sendingVoice = false;
+      this.checkVoice = true;
+    }
+  }
 
   // Says why the keys do nothing.
   private blocked(): boolean {
@@ -429,6 +567,98 @@ struct DesktopStage {
       this.trackpad ? APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS : APPEARANCE_KEY_DESKTOP_TOUCH_BUTTONS, shown);
   }
 
+  private openPanel(): void {
+    this.closeVoice();
+    this.panel = true;
+    // A fast direct connection may have won before any node was considered.
+    if (this.info.phase === 'live' && this.viewer?.allowsNodes()) {
+      void relayRegions.refreshDesktopNodes().catch((): void => {});
+    }
+  }
+
+  private availableNodes(): RdNode[] {
+    if (this.reconnecting || !this.regions.relayOn || this.regions.officialOnly ||
+      this.regions.rdNodes.length === 0 || this.choices.allowed?.() === false) return [];
+    if (!this.info.previousNode && (this.info.phase !== 'live' || !this.viewer?.allowsNodes())) return [];
+    return relayRegions.desktopNodes();
+  }
+
+  private nodeRows(): DesktopNodeRow[] {
+    const current = this.info.route === 'rdRelay' ? this.choices.node : undefined;
+    return this.availableNodes().map((node: RdNode): DesktopNodeRow => {
+      const rtt = relayRegions.rttForOrigin(node.ordinary);
+      const latency = rtt === null ? '—' : Math.round(rtt).toString() + ' ms';
+      return {
+        node, name: localizedRegionName(node.name, node.names, this.language),
+        detail: current && sameRdNode(current, node) ? latency + ' · ' + this.copy().nodeInUse : latency,
+        selected: this.regions.preference === 'official:' + node.id,
+      };
+    });
+  }
+
+  private returnLabel(): string {
+    const previous = this.info.previousNode;
+    if (!previous) return '';
+    const node = this.availableNodes().find((item: RdNode): boolean => sameRdNode(previous, item));
+    return node ? this.copy().returnNode.replace('%s', () => localizedRegionName(node.name, node.names, this.language)) : '';
+  }
+
+  private async selectNode(selected?: RdNode, returning: boolean = false): Promise<void> {
+    const viewer = this.viewer;
+    if (!viewer || this.askingSwitch || !this.visible || !this.foreground || this.inactive ||
+      this.security.locked || returning !== !!this.info.previousNode) return;
+    this.closeVoice();
+    this.panel = false;
+    const nodes = this.availableNodes();
+    const target = selected ? nodes.find((item: RdNode): boolean => sameRdNode(selected, item)) : nodes[0];
+    if (!target) { showAppToast(this.copy().switchFailed); return; }
+    const original = relayRegions.preference;
+    const choice: RelayPreference = selected ? { kind: 'official', id: target.id } : { kind: 'auto' };
+    const save = (): void => {
+      if (!returning && relayRegions.preference === original) relayRegions.setPreference(choice);
+    };
+    if (!returning && (this.info.route !== 'rdRelay' ||
+      (this.choices.node && sameRdNode(this.choices.node, target)))) {
+      save();
+      if (this.info.route === 'direct' || this.info.route === 'p2p') showAppToast(this.copy().directNoNode);
+      return;
+    }
+    const store = this.store;
+    const hostId = this.hostId;
+    const generation = store.hostConnectionGeneration(hostId);
+    const sameSession = (): boolean => store.hostConnectionGeneration(hostId) === generation;
+    const allowed = (): boolean => sameSession() && this.visible && this.viewer === viewer && this.foreground &&
+      returning === !!this.info.previousNode &&
+      !this.security.locked && !this.inactive && this.store.desktopReachable(this.hostId) &&
+      this.availableNodes().some((item: RdNode): boolean => sameRdNode(target, item));
+    this.askingSwitch = true;
+    let declined = false;
+    try {
+      const approved = await relayRegions.confirmDesktopSwitch(target, allowed, (): Promise<boolean> =>
+        new Promise<boolean>((resolve: (accept: boolean) => void) => {
+          const timer = setTimeout((): void => this.answerSwitch?.(false, true), 120000);
+          this.answerSwitch = (accept: boolean, timeout: boolean = false): void => {
+            declined = !accept && !timeout;
+            clearTimeout(timer);
+            this.answerSwitch = undefined;
+            this.switchPrompt = '';
+            resolve(accept);
+          };
+          this.release();
+          this.switchPrompt = localizedRegionName(target.name, target.names, this.language);
+        })).catch((): undefined => undefined);
+      if (!this.visible || this.viewer !== viewer || declined) return;
+      if (!approved || !allowed() || !viewer.switchNode(approved, save, sameSession)) {
+        showAppToast(this.copy().switchFailed);
+        return;
+      }
+      viewer.close('paused');
+      this.onRetry(false);
+    } finally {
+      this.askingSwitch = false;
+    }
+  }
+
   private nextDisplay(): void {
     const screens = this.info.screens;
     this.clearModifiers();
@@ -436,6 +666,7 @@ struct DesktopStage {
   }
 
   private toggleChrome(): void {
+    if (this.voiceStep) return;
     this.chrome = !this.chrome;
     this.ime = false;
     this.panel = false;
@@ -483,6 +714,10 @@ struct DesktopStage {
     return '';
   }
 
+  private nodeOnlyFailure(): boolean {
+    return !!this.info.previousNode || (!this.info.failure?.direct && !this.info.failure?.peer);
+  }
+
   private statusText(): string {
     const copy = this.copy();
     const issue = this.info.issue;
@@ -497,6 +732,7 @@ struct DesktopStage {
     if (issue === 'resolution') return copy.resolution;
     if (issue === 'paused') return copy.paused;
     if (issue === 'restricted') {
+      if (this.nodeOnlyFailure()) return this.relayReason();
       return this.info.failure?.relay === 'approval-timeout'
         ? rdApprovalRetryText(this.language)
         : copy.help;
@@ -589,16 +825,22 @@ struct DesktopStage {
     Scroll() {
       Column({ space: 18 }) {
         YuyuIcon({ icon: 'relay', iconSize: 32, tint: this.palette.control });
-        Text(this.copy().rdAsk.replace('%s', () => this.info.approval))
+        Text(this.copy().rdAsk.replace('%s', () => this.switchPrompt || this.info.approval))
           .fontSize(21).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center).fontColor(this.palette.ink);
         Text(this.copy().rdPrivacy).fontSize(15).fontColor(this.palette.ink2).lineHeight(23);
         Button(this.copy().rdAllow).height(48).width('100%')
           .backgroundColor(this.palette.primaryBg).fontColor(this.palette.primaryInk)
           .onClick((): void => {
-            if (this.visible && this.foreground && !this.security.locked && !this.inactive) this.viewer?.answer(true);
+            if (this.visible && this.foreground && !this.security.locked && !this.inactive) {
+              if (this.answerSwitch) this.answerSwitch(true);
+              else this.viewer?.answer(true);
+            }
           });
         Button(this.copy().rdDecline).height(48).width('100%')
-          .backgroundColor(this.palette.card).fontColor(this.palette.ink).onClick((): void => this.viewer?.answer(false));
+          .backgroundColor(this.palette.card).fontColor(this.palette.ink).onClick((): void => {
+            if (this.answerSwitch) this.answerSwitch(false);
+            else this.viewer?.answer(false);
+          });
       }.width('100%').constraintSize({ maxWidth: 460 }).padding(26);
     }.width('100%').height('100%').backgroundColor(this.palette.app);
   }
@@ -616,7 +858,7 @@ struct DesktopStage {
           Text(this.statusTitle()).fontSize(23).fontWeight(FontWeight.Bold).fontColor(this.palette.ink)
             .textAlign(TextAlign.Center);
         }.width('100%');
-        if (this.info.issue === 'restricted') {
+        if (this.info.issue === 'restricted' && !this.nodeOnlyFailure()) {
           Column() {
             this.StageReason(this.copy().direct, this.directReason());
             Divider().color(this.palette.line);
@@ -626,6 +868,14 @@ struct DesktopStage {
           }.backgroundColor(this.palette.card).borderRadius(18).border({ width: 0.5, color: this.palette.line });
         }
         Text(this.statusText()).fontSize(15).fontColor(this.palette.ink2).lineHeight(23).textAlign(TextAlign.Center);
+        if (this.info.previousNode) {
+          Text(this.copy().switchFailed).fontSize(15).fontColor(this.palette.ink2);
+          if (this.returnLabel()) {
+            Button(this.returnLabel()).height(48).width('100%')
+              .backgroundColor(this.palette.primaryBg).fontColor(this.palette.primaryInk)
+              .onClick((): void => { void this.selectNode(this.info.previousNode, true); });
+          }
+        }
         Row({ space: 12 }) {
           Button(this.copy().leave).backgroundColor(this.palette.card).fontColor(this.palette.ink)
             .height(48).layoutWeight(1).onClick((): void => this.leave());
@@ -670,7 +920,7 @@ struct DesktopStage {
       .onClick((): void => {
         this.ime = false;
         this.chrome = true;
-        this.panel = true;
+        this.openPanel();
       });
   }
 
@@ -704,6 +954,69 @@ struct DesktopStage {
     }
   }
 
+  private voiceWidth(): number { return Math.min(480, this.plan.free.width - 24); }
+
+  private voiceBottom(): number {
+    return Math.min(this.areaHeight, this.plan.free.y + this.plan.free.height) - 8;
+  }
+
+  @Builder
+  private VoiceCard(step: number) {
+    Scroll() {
+      Column({ space: 8 }) {
+        if (this.preview === null && !this.voiceError) {
+          VoiceRecordingBar({
+            palette: this.dark, language: this.language, target: step.toString(),
+            original: { target: step.toString(), text: '', caret: 0 },
+            draft: (): VoiceDraft => ({ target: this.voiceCurrent(step) ? step.toString() : '', text: '', caret: 0 }),
+            onReady: (stop: () => void): void => { if (this.voiceStep === step) this.stopRecording = stop; },
+            insert: (text: string): void => { if (this.voiceCurrent(step)) this.preview = text; },
+            onCloudFailure: (message: string): void => { if (this.voiceCurrent(step)) this.voiceError = message; },
+            onClose: (): void => {
+              if (this.voiceStep !== step) return;
+              this.stopRecording = undefined;
+              if (this.preview === null && !this.voiceError) this.closeVoice();
+            },
+          });
+        } else {
+          Text(this.checkVoice ? desktopControlsStrings(this.language).voiceCheck :
+            this.voiceError || desktopControlsStrings(this.language).voicePreview)
+            .fontSize(13).maxFontScale(1.3).fontColor(this.checkVoice || this.voiceError ? this.dark.warning : this.dark.ink2)
+            .width('100%');
+          if (this.preview !== null) {
+            TextArea({ text: this.preview })
+              .width('100%').constraintSize({ minHeight: 48, maxHeight: 112 }).fontSize(16).maxFontScale(1.3)
+              .fontColor(this.dark.ink).backgroundColor(this.dark.raised)
+              .enableAutoFill(false).enablePreviewText(false).enabled(!this.sendingVoice)
+              .accessibilityText(desktopControlsStrings(this.language).voicePreview)
+              .onChange((text: string): void => {
+                if (this.voiceStep === step && !this.sendingVoice) this.preview = text;
+              });
+          }
+          Row({ space: 8 }) {
+            Button(voiceText(this.language).cancel).height(44).layoutWeight(1).fontSize(14).maxFontScale(1.3)
+              .padding({ left: 4, right: 4 }).fontColor(this.dark.ink).backgroundColor(this.dark.raised)
+              .onClick((): void => { if (this.voiceStep === step) this.closeVoice(); });
+            Button(desktopControlsStrings(this.language).voiceRetry).height(44).layoutWeight(1)
+              .fontSize(14).maxFontScale(1.3).fontColor(this.dark.ink).backgroundColor(this.dark.raised)
+              .padding({ left: 4, right: 4 }).enabled(!this.sendingVoice)
+              .onClick((): void => {
+                if (this.voiceCurrent(step) && !this.sendingVoice) { this.closeVoice(); this.speak(); }
+              });
+            Button(desktopControlsStrings(this.language).voiceSend).height(44).layoutWeight(1)
+              .fontSize(14).maxFontScale(1.3).fontColor(this.dark.primaryInk).backgroundColor(this.dark.primaryBg)
+              .padding({ left: 4, right: 4 }).enabled(!this.sendingVoice && !!this.preview?.trim())
+              .onClick((): void => { void this.sendVoice(step); });
+          }.width('100%');
+        }
+      }.width('100%').padding(12);
+    }
+    .width(this.voiceWidth()).constraintSize({ maxHeight: Math.max(1, this.voiceBottom() - this.plan.free.y) })
+    .position({ x: this.plan.free.x + (this.plan.free.width - this.voiceWidth()) / 2, y: this.voiceBottom() })
+    .markAnchor({ y: '100%' }).backgroundColor(this.dark.card).borderRadius(18).clip(true)
+    .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY);
+  }
+
   @Builder
   private Keys() {
     Column() {
@@ -732,7 +1045,13 @@ struct DesktopStage {
         this.arrange();
       },
       zoomed: this.zoomed, canRotate: this.phone, canSwitch: this.info.screens.length > 1,
+      canSpeak: this.canSpeak(), onVoice: (): void => this.speak(),
       onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
+      onPaste: (read: DesktopPasteReader): void => {
+        if (!this.canSendInput()) return;
+        this.gestures?.stopGlide();
+        this.viewer?.paste(this.platform(), read);
+      },
       onLeave: (): void => this.leave(),
       onRotate: (): void => {
         this.panel = false;
@@ -743,6 +1062,8 @@ struct DesktopStage {
         else this.viewer?.setMode('control', !!this.info.owner || this.info.operator);
       },
       onSwitch: (): void => this.nextDisplay(),
+      nodes: this.nodeRows(), automatic: this.regions.preference === 'auto',
+      onNode: (node?: RdNode): void => { void this.selectNode(node); },
       onFit: (): void => { this.resetId++; },
       onPointer: (pointer: boolean): void => this.choosePointer(pointer),
       onPointerSpeed: (speed: number): void => this.chooseSpeed(speed),
@@ -765,17 +1086,22 @@ struct DesktopStage {
     } else {
       RemoteDesktopControls({
         palette: this.dark, language: this.language, plan: this.plan, ready: this.ready(),
-        buttons: this.buttons() && this.info.control, zoomed: this.zoomed, shaded: this.shaded,
+        buttons: !this.voiceStep && this.buttons() && this.info.control, zoomed: this.zoomed, shaded: this.shaded,
         panelOpen: this.panel, motion: this.motion(),
         onView: (view: ToolbarView): void => {
+          this.closeVoice();
           if (!this.blocked()) this.input(toolbarView(this.platform(), view), false);
         },
         onKeyboard: (): void => {
           if (this.blocked()) return;
+          this.closeVoice();
           this.panel = false;
           this.ime = true;
         },
-        onPanel: (): void => { this.panel = !this.panel; },
+        onPanel: (): void => {
+          if (this.panel) this.panel = false;
+          else this.openPanel();
+        },
         onPress: (button: RemoteDesktopMouseButton, down: boolean): void => this.gestures?.press(button, down),
         onScroll: (deltaY: number): void => this.gestures?.scroll(deltaY),
       });
@@ -798,11 +1124,14 @@ struct DesktopStage {
     Stack({ alignContent: Alignment.TopStart }) {
       if (this.info.phase === 'stopped' && !this.reconnecting) {
         this.StatusPanel();
+        if (this.switchPrompt) {
+          this.RelayNotice();
+        }
       } else {
         RemoteDesktopCanvas({
           controller: this.video, videoSize: this.videoSize, free: this.plan.free,
           trackpad: this.trackpad, pointerSpeed: this.pointerSpeed, countsClicks: this.info.countsClicks,
-          canControl: this.canSendInput(), imeOpen: this.ime, buttons: this.buttons(),
+          canControl: !this.voiceStep && this.canSendInput(), imeOpen: this.ime, buttons: this.buttons(),
           mac: toolbarIsMac(this.platform()), screenWidth: this.info.screenWidth,
           cursorX: this.cursorX, cursorY: this.cursorY, rtt: this.info.rtt, controlling: this.info.control,
           cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible, resetId: this.resetId,
@@ -817,7 +1146,7 @@ struct DesktopStage {
           },
           onGestures: (gestures: RemoteDesktopGestures): void => { this.gestures = gestures; },
         });
-        if (this.info.approval) {
+        if (this.info.approval || this.switchPrompt) {
           this.RelayNotice();
         } else {
           this.Notices();
@@ -826,6 +1155,11 @@ struct DesktopStage {
           }
           if (this.latencyWords()) {
             this.Latency();
+          }
+          if (this.voiceStep && !this.security.locked && this.foreground) {
+            ForEach([this.voiceStep], (step: number) => {
+              this.VoiceCard(step);
+            }, (step: number): string => step.toString());
           }
         }
       }

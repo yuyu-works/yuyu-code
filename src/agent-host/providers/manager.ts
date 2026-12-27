@@ -55,10 +55,11 @@ import {
   type SessionProviderLaunchSpec,
   type TerminalConfigContext,
 } from './adapters'
+import { providerAccess } from './access'
 import { noteLightLaunch, runLightLaunch, type LightLaunchParams } from './light-launches'
 import type { ProviderUserContext } from './acp-launch'
 import { leaseForMarker, sendsHeaders, type RequestMarker } from '../letter/marker' // yuyu: ours
-import { managedProviderKey, validateModelId } from './backup'
+import { managedProviderKey, validateBaseUrl, validateModelId, validateSecretToken } from './backup'
 import { clientDiscovery, clientProvider } from './client-view'
 import { geminiProviderHome } from './gemini-home'
 import type { CodexTerminalCatalogs } from './codex-terminal-catalog'
@@ -338,7 +339,7 @@ export class AgentProviderManager {
   }
 
   /** What the providers list now, and when that changes. */
-  get library(): Pick<ProviderLibraryPort, 'getProviderSync' | 'onProvidersChanged'> {
+  get library(): Pick<ProviderLibraryPort, 'getProviderSync' | 'accessOf' | 'onProvidersChanged'> {
     return this.port
   }
 
@@ -506,11 +507,12 @@ export class AgentProviderManager {
     agentId: AgentId,
     next: AgentProvidersConfig,
     meta?: AgentProvidersChangeMeta,
+    syncAddedCodex = true,
   ): Promise<void> {
     await this.deps.persistence.write(agentId, next)
     if (this.deps.agents.harnessOf(agentId) === 'opencode') {
       await this.refreshOpenCodeCacheForAgent(agentId, true)
-    } else if (this.isAddedCodexAgent(agentId)) {
+    } else if (syncAddedCodex && this.isAddedCodexAgent(agentId)) {
       await this.syncAddedCodexConfigForAgent(agentId)
     }
     this.deps.onChange?.(agentId, next, meta)
@@ -1211,13 +1213,13 @@ export class AgentProviderManager {
   private async applyUpdateBinding(
     agentId: AgentId,
     input: AgentProviderBindingUpdateInput,
+    current = this.getConfig(agentId),
   ): Promise<AgentProvidersConfig> {
     const ctx = this.terminalContext(agentId)
     const provider = await this.port.getProvider(input.providerId)
     if (!provider) throw new Error(`Unknown provider: ${input.providerId}`)
     resolveRequiredProviderRoute(ctx.harnessId, provider, { convert: true })
 
-    const current = this.getConfig(agentId)
     const existing = current.bindings.find((b) => b.providerId === input.providerId)
     // Changing a setting never turns a provider on: the agent's switch and an import do.
     if (!existing) throw new Error(`Provider is not enabled for this agent: ${input.providerId}`)
@@ -1254,12 +1256,6 @@ export class AgentProviderManager {
       if (input.terminal.enabled) {
         if (effectiveRoute.kind !== 'direct') {
           throw new Error('Converted providers cannot be written to terminal configuration')
-        }
-        // Only one provider binding per agent may own top-level terminal config keys at a time.
-        for (const other of current.bindings) {
-          if (other.providerId !== input.providerId && other.terminal?.enabled) {
-            await this.disableTerminalForBinding(ctx, other)
-          }
         }
         nextTerminal = await this.enableTerminalForBinding(
           ctx,
@@ -1419,17 +1415,24 @@ export class AgentProviderManager {
         const moved = moveProviderRefs(current, fromId, toId)
         if (moved === current) return
         const next = { ...moved, bindings: mergeProviderBindings(moved.bindings) }
-        const terminal = current.bindings.find(
-          (b) => b.providerId === fromId && b.terminal?.enabled,
-        )
+        const terminal = current.bindings.find((b) => b.providerId === fromId)?.terminal
         const harnessId = this.deps.agents.harnessOf(agentId)
-        const writesTerminal = terminal && harnessId && supportsModelProviders(harnessId)
-        if (writesTerminal) {
-          await this.disableTerminalForBinding(this.terminalContext(agentId), terminal)
+        if (!terminal?.enabled || !harnessId || !supportsModelProviders(harnessId)) {
+          await this.saveConfig(agentId, next)
+          return
         }
-        await this.saveConfig(agentId, next)
-        if (writesTerminal) {
-          await this.applyUpdateBinding(agentId, { providerId: toId, terminal: { enabled: true } })
+        try {
+          await this.applyUpdateBinding(
+            agentId,
+            { providerId: toId, terminal: { enabled: true } },
+            next,
+          )
+        } catch {
+          this.deps.log?.('warn', `Could not update the terminal config for ${agentId}`)
+          // A binding already using the new id may have won the merge. Keep the switch
+          // and save the references without retrying the terminal write.
+          next.bindings = next.bindings.map((b) => (b.providerId === toId ? { ...b, terminal } : b))
+          await this.saveConfig(agentId, next, undefined, false)
         }
       }).catch((error: unknown) => {
         this.deps.log?.(
@@ -1732,6 +1735,7 @@ export class AgentProviderManager {
     if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) {
       throw new Error(`No API key is stored for ${provider.name}`)
     }
+    const access = providerAccess(provider, protocol, apiKey)
 
     const piUserCompat =
       harnessId === 'pi'
@@ -1793,7 +1797,7 @@ export class AgentProviderManager {
       }
 
       return {
-        launch,
+        launch: { ...launch, access },
         providerId: params.providerId,
         protocol,
         model: resolvedModel,
@@ -1924,6 +1928,7 @@ export class AgentProviderManager {
       launch: {
         ...launch,
         bridgeLease,
+        access,
       },
       providerId: params.providerId,
       protocol: route.upstreamProtocol,
@@ -2182,6 +2187,16 @@ export class AgentProviderManager {
     if (!provider.isLocal && provider.authKind !== 'none' && !directKey) {
       throw new Error(`No API key is stored for ${provider.name}`)
     }
+    const { bindings } = this.getConfig(ctx.agentId)
+    // Claude Code replaces the same fields in one edit. Other configs name the old provider.
+    if (ctx.harnessId !== 'claude-code') {
+      for (const other of bindings) {
+        if (other.providerId === provider.id || !other.terminal?.enabled) continue
+        validateBaseUrl(endpoint, protocol)
+        if (directKey) validateSecretToken(directKey)
+        await this.disableTerminalForBinding(ctx, other)
+      }
+    }
     const { backupId, written } = await this.writeTerminal({
       ...ctx,
       provider,
@@ -2189,6 +2204,7 @@ export class AgentProviderManager {
       protocol,
       baseUrl: endpoint,
       token: directKey,
+      terminalEnabled: bindings.some((b) => b.terminal?.enabled),
       backups: this.deps.backups,
     })
     if (written) {

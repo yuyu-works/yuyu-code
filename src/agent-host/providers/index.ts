@@ -8,6 +8,7 @@ import type {
   ProviderEndpoints,
   ProviderPreset,
   ProviderPresetsState,
+  ProviderProtocol,
   ProviderRefreshBalancesInput,
   ProviderRefreshModelsInput,
   ProviderRefreshModelsResult,
@@ -64,6 +65,8 @@ export interface ProviderLibraryService {
   findPreset(presetId: string): ProviderPreset | null
   /** Internal host-only secret lookup; never exposed over RPC. */
   getSecretKey(providerId: string): string | null
+  /** A print of what requests reach the provider with now, for memory only; null without it. */
+  accessOf(providerId: string, protocol: ProviderProtocol): string | null
   /** Internal price lookup for usage cost calculation. */
   getModelPrice(providerId: string, modelId: string): ModelPrice | null
   onChange(listener: () => void): () => void

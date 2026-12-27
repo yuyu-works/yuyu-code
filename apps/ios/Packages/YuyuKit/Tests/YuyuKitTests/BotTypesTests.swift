@@ -5,6 +5,69 @@ import Testing
 @testable import YuyuKit
 
 @Suite struct BotTypesTests {
+  @Test func dispatchFailureLeavesWorktreeAndWorkPending() throws {
+    let data = Data(
+      """
+      {"id":"req","botId":"bot","worktree":true,"status":"failed","error":"Dispatch refused",
+       "startedAt":null,"sessionId":null,"branch":null,"endedAt":20}
+      """.utf8)
+    let request = try JSONDecoder().decode(BotRequest.self, from: data)
+    #expect(request.status == .failed)
+    #expect(request.error == "Dispatch refused")
+    #expect(request.executionProgress.worktree == .pending)
+    #expect(request.executionProgress.work == .pending)
+  }
+
+  @Test func requestsWithoutAStartHaveNoWorkProgress() {
+    for status in [
+      BotRequestStatus.received, .queued, .waitingHost, .waitingUser, .approvalTimeout, .cancelled, .expired,
+    ] {
+      let request = BotRequest(id: "req", botId: "bot", title: "", worktree: true, status: status)
+      #expect(request.executionProgress.worktree == .pending)
+      #expect(request.executionProgress.work == .pending)
+    }
+
+    // A restart clears the start time but can leave the old branch behind.
+    let retry = BotRequest(
+      id: "req", botId: "bot", title: "", worktree: true, branch: "old", sessionId: "", status: .failed)
+    #expect(retry.executionProgress.worktree == .pending)
+    #expect(retry.executionProgress.work == .pending)
+  }
+
+  @Test func remoteFailureAfterSessionCreationKeepsTheStart() {
+    var request = BotRequest(
+      id: "req", botId: "bot", title: "", targetHostId: "remote", worktree: true,
+      branch: "topic", sessionId: "session", status: .failed, error: "Dispatch refused", startedAt: 10)
+    #expect(request.executionProgress.worktree == .done)
+    #expect(request.executionProgress.work == .failed)
+
+    request.sessionId = nil
+    request.branch = nil
+    #expect(request.executionProgress.worktree == .done)
+    #expect(request.executionProgress.work == .failed)
+  }
+
+  @Test func releasedWorkKeepsItsProgressWhileWaitingToResume() {
+    var request = BotRequest(
+      id: "req", botId: "bot", title: "", worktree: true, sessionId: "session", status: .waitingUser, startedAt: 10)
+    for status in [BotRequestStatus.waitingUser, .approvalTimeout, .queued] {
+      request.status = status
+      request.releasedAt = status == .waitingUser ? nil : 20
+      #expect(request.executionProgress.worktree == .done)
+      #expect(request.executionProgress.work == .active)
+    }
+    request.status = .expired
+    #expect(request.executionProgress.work == .failed)
+  }
+
+  @Test func workInPlaceCanRunAndDeliverWithoutABranch() {
+    var request = BotRequest(
+      id: "req", botId: "bot", title: "", worktree: false, status: .running, startedAt: 10, inPlace: true)
+    #expect(request.executionProgress.work == .active)
+    request.status = .delivered
+    #expect(request.executionProgress.work == .done)
+  }
+
   @Test func countsOpenRoutineApprovalAfterTimeoutOnce() {
     var request = BotRequest(
       id: "run", botId: "bot", title: "Triage", source: .init(kind: .routine),
@@ -345,6 +408,23 @@ import Testing
 
     func value(for key: String, lang: String) -> String? {
       strings[key]?.localizations?[lang]?.stringUnit?.value
+    }
+  }
+
+  @Test func workSessionDraftUsesLocalizedQuotesWithoutAnInternalId() throws {
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let source = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Bots/BotThreadCardsV2.swift"), encoding: .utf8)
+    let catalog = try JSONDecoder().decode(
+      StringCatalog.self, from: Data(contentsOf: iosRoot.appendingPathComponent("YuyuCode/Resources/Yuyu.xcstrings")))
+    #expect(!source.contains("session.title ?? model.id"))
+    #expect(source.contains(#"String(localized: "About “\(title)”: ", table: "Yuyu")"#))
+    #expect(source.contains(#"String(localized: "About this session: ", table: "Yuyu")"#))
+    for (key, zh) in [("About “%@”: ", "关于“%@”："), ("About this session: ", "关于本会话：")] {
+      #expect(catalog.value(for: key, lang: "zh-Hans") == zh)
+      #expect((catalog.value(for: key, lang: "en") ?? key) == key)
     }
   }
 

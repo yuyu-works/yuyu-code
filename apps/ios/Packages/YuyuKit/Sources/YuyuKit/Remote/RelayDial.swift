@@ -47,6 +47,146 @@ public enum RelayAttempt: Sendable {
   case refusedNodeToken
 }
 
+/// Only time spent fetching a credential pauses the dial, including a refresh after a refusal.
+struct RelayTokenWait {
+  private(set) var began: ContinuousClock.Instant?
+  private var elapsed: Duration = .zero
+
+  mutating func update(_ waiting: Bool, at now: ContinuousClock.Instant) {
+    if waiting {
+      began = now
+    } else if let began {
+      elapsed += now - began
+      self.began = nil
+    }
+  }
+
+  func deadline(
+    from start: ContinuousClock.Instant, limit: Duration, at now: ContinuousClock.Instant
+  ) -> ContinuousClock.Instant {
+    start + limit + elapsed + (began.map { now - $0 } ?? .zero)
+  }
+}
+
+/// All official attempts in a dial share one lookup, including a negative answer. The
+/// attempts are cancelled together, so the first cancellation can end the shared wait.
+private actor DialToken {
+  let timeout: Duration?
+  private let start = ContinuousClock.now
+  private let waiting: (@Sendable (Bool) async -> Void)?
+  private var waits = RelayTokenWait()
+  private var pending: Task<String?, Never>?
+  private(set) var given: String?
+  private var receivedAt: ContinuousClock.Instant?
+  private var waitedTogether = false
+
+  init(timeout: Duration?, waiting: (@Sendable (Bool) async -> Void)?) {
+    self.timeout = timeout
+    self.waiting = waiting
+  }
+
+  func waitForTimeout(_ limit: Duration) async {
+    while true {
+      let now = ContinuousClock.now
+      let end = waits.deadline(from: start, limit: limit, at: now)
+      guard end > now, (try? await Task.sleep(until: end)) != nil else { return }
+    }
+  }
+
+  func value(_ fetch: @escaping @Sendable () async -> String?, refresh: Bool = false) async -> String? {
+    guard !Task.isCancelled else { return nil }
+    if refresh {
+      pending = nil
+      receivedAt = nil
+      waitedTogether = false
+    } else if pending != nil, receivedAt == nil {
+      waitedTogether = true
+    }
+    let request = pending ?? Task { await wait(for: fetch) }
+    pending = request
+    return await withTaskCancellationHandler {
+      await request.value
+    } onCancel: {
+      request.cancel()
+    }
+  }
+
+  /// A missing node grant or concurrent waiters tell us the lookup held up the dial.
+  /// Otherwise even an immediate answer arrives after the first attempt was scheduled.
+  func sponsorStart(
+    scheduled: ContinuousClock.Instant, mixed: Bool, needsGrant: Bool
+  ) -> ContinuousClock.Instant? {
+    if let receivedAt, receivedAt > scheduled, needsGrant || waitedTogether {
+      return receivedAt + Relay.sponsorStartDelay
+    }
+    return mixed ? scheduled + Relay.sponsorStartDelay : nil
+  }
+
+  /// The service may keep working for another dial. Losing this race must not wait for it.
+  private func wait(for fetch: @escaping @Sendable () async -> String?) async -> String? {
+    guard !Task.isCancelled else { return nil }
+    waits.update(true, at: .now)
+    await waiting?(true)
+    let (answers, answer) = AsyncStream<String?>.makeStream()
+    Task {
+      answer.yield(await fetch())
+      answer.finish()
+    }
+    var iterator = answers.makeAsyncIterator()
+    let token = await iterator.next() ?? nil
+    let now = ContinuousClock.now
+    if let token {
+      given = token
+      receivedAt = now
+    }
+    waits.update(false, at: now)
+    await waiting?(false)
+    return token
+  }
+}
+
+extension RemoteChannel.RelayAccess {
+  /// Try the same routes again with one fresh credential only on an official auth refusal.
+  /// A renewal can also change the permitted regions and their individual node tokens.
+  func dial(
+    id: String, timeout: Duration?, stagger: Duration,
+    plan: @Sendable () async -> (endpoints: [RelayEndpoint], mode: RelayRoutingMode),
+    waiting: (@Sendable (Bool) async -> Void)? = nil,
+    attempted: @escaping @Sendable (String, RelayAttempt, Bool) -> Void = { _, _, _ in }
+  ) async throws -> (result: RelayDialResult, endpoints: [RelayEndpoint], hadToken: Bool) {
+    @Sendable func credential() async -> String? {
+      guard canUseOfficial else { return nil }
+      return await token(nil)
+    }
+
+    let shared = DialToken(timeout: timeout, waiting: waiting)
+    var refreshed = false
+    while true {
+      try Task.checkCancellation()
+      let (endpoints, mode) = await plan()
+      let official = Set(endpoints.filter(\.sendsToken).map(\.origin))
+      let result = try await Relay.dial(
+        relays: endpoints, id: id, token: credential, shared: shared, stagger: stagger, mode: mode,
+        allowed: { canUseOfficial }, regions: regions, open: open,
+        attempted: { origin, attempt in attempted(origin, attempt, official.contains(origin)) })
+      if result.isOfficialAuthRefusal, !refreshed, canUseOfficial, let current = await shared.given,
+        let fresh = await shared.value({ await token(current) }, refresh: true), fresh != current
+      {
+        refreshed = true
+        continue
+      }
+      // The official-only switch may have barred a sponsor while its socket was opening.
+      if case .joined(let socket, let origin) = result, official.contains(origin),
+        let regions, await regions.isBarred(origin)
+      {
+        socket.close()
+        continue
+      }
+      return (result, endpoints, await shared.given != nil)
+    }
+  }
+}
+
 extension Relay {
   /// Asks a host's relays to join this device to the host, keeping the first that joins and closing
   /// the rest. In `.auto` mode, dials sequentially with `stagger`; in `.priority` mode, dials
@@ -56,18 +196,34 @@ extension Relay {
   /// - Parameters:
   ///   - relays: the relays, in the order to try them.
   ///   - id: the host's relay id.
-  ///   - token: this device's relay token, or its access token where the relays take no other;
-  ///     nil for a relay the host's owner runs, which takes none.
-  ///   - timeout: how long the whole try has.
+  ///   - token: asks for this device's credential once, only for official relays.
+  ///   - timeout: time to join excluding token waits, or nil when the caller manages the deadline.
   ///   - stagger: delay between sequential starts in `.auto` mode.
   ///   - mode: `.auto` (sequential stagger) or `.priority` (tiered staggered failover).
   ///   - tierStagger: delay before dialing the next tier on silence in `.priority` mode.
   ///   - attempted: a relay's try ended, unless the dial ended first.
   public static func dial(
-    relays: [RelayEndpoint], id: String, token: String?, timeout: Duration, stagger: Duration = Relay.stagger,
+    relays: [RelayEndpoint], id: String, token: @escaping @Sendable () async -> String?,
+    timeout: Duration?, stagger: Duration = Relay.stagger,
     mode: RelayRoutingMode = .auto, tierStagger: Duration? = nil,
+    allowed: @escaping @Sendable () -> Bool = { true }, regions: RelayRegionService? = nil,
+    waiting: (@Sendable (Bool) async -> Void)? = nil,
     open: @escaping @Sendable (URL, _ pin: String?) throws -> any RelaySocket,
     attempted: @escaping @Sendable (String, RelayAttempt) -> Void = { _, _ in }
+  ) async throws -> RelayDialResult {
+    try await dial(
+      relays: relays, id: id, token: token, shared: DialToken(timeout: timeout, waiting: waiting),
+      stagger: stagger, mode: mode, tierStagger: tierStagger, allowed: allowed, regions: regions,
+      open: open, attempted: attempted)
+  }
+
+  /// A retry with a fresh token keeps the first try's deadline and its accumulated waits.
+  fileprivate static func dial(
+    relays: [RelayEndpoint], id: String, token: @escaping @Sendable () async -> String?,
+    shared: DialToken, stagger: Duration, mode: RelayRoutingMode, tierStagger: Duration? = nil,
+    allowed: @escaping @Sendable () -> Bool, regions: RelayRegionService?,
+    open: @escaping @Sendable (URL, _ pin: String?) throws -> any RelaySocket,
+    attempted: @escaping @Sendable (String, RelayAttempt) -> Void
   ) async throws -> RelayDialResult {
     struct SettledRefusal: Sendable {
       let refusal: RelayRefusal
@@ -83,8 +239,40 @@ extension Relay {
       case timeout
     }
 
-    @Sendable func attempt(_ endpoint: RelayEndpoint, tierIndex: Int) async -> Event {
+    @Sendable func attempt(
+      _ endpoint: RelayEndpoint, tierIndex: Int, mixed: Bool, scheduled: ContinuousClock.Instant
+    ) async -> Event {
       let relay = endpoint.origin
+      let credential: String?
+      let nodeToken: String?
+      if endpoint.sendsToken {
+        guard allowed(), let token = await shared.value(token) else {
+          return .settled(nil, tierIndex: tierIndex)
+        }
+        if endpoint.isSponsor, endpoint.proPool != .premium,
+          let start = await shared.sponsorStart(
+            scheduled: scheduled, mixed: mixed, needsGrant: regions != nil && endpoint.token == nil)
+        {
+          do {
+            try await Task.sleep(until: start)
+          } catch {
+            return .settled(nil, tierIndex: tierIndex)
+          }
+        }
+        guard !Task.isCancelled, allowed() else { return .settled(nil, tierIndex: tierIndex) }
+        if let regions {
+          guard let current = await regions.authorizedForDial(endpoint), !Task.isCancelled, allowed() else {
+            return .settled(nil, tierIndex: tierIndex)
+          }
+          nodeToken = current.token
+        } else {
+          nodeToken = endpoint.token
+        }
+        credential = nodeToken ?? token
+      } else {
+        nodeToken = nil
+        credential = nil
+      }
       guard let url = socketURL(relay, path: connectPath(id)), let socket = try? open(url, endpoint.pin) else {
         attempted(relay, .unreachable)
         return .settled(nil, tierIndex: tierIndex)
@@ -96,7 +284,11 @@ extension Relay {
         if !Task.isCancelled { attempted(relay, .unreachable) }
         return .settled(nil, tierIndex: tierIndex)
       }
-      socket.send(.text(connectMessage(token: endpoint.sendsToken ? endpoint.token ?? token : nil)))
+      guard !Task.isCancelled, !endpoint.sendsToken || allowed() else {
+        socket.close()
+        return .settled(nil, tierIndex: tierIndex)
+      }
+      socket.send(.text(connectMessage(token: credential)))
       do {
         while true {
           if case .text(let text) = try await socket.receive(), isJoined(text) {
@@ -108,7 +300,7 @@ extension Relay {
         // A relay that closed without a reason answered, but said nothing of the host.
         var refusal = closed.code.flatMap(RelayRefusal.init(closeCode:)) ?? .offline
         // What a node says of its own token says nothing of the account or the host.
-        let nodeRefused = endpoint.token != nil && (refusal == .unauthorized || refusal == .forbidden)
+        let nodeRefused = nodeToken != nil && (refusal == .unauthorized || refusal == .forbidden)
         if !Task.isCancelled { attempted(relay, nodeRefused ? .refusedNodeToken : .answered) }
         if nodeRefused { refusal = .offline }
         return .settled(SettledRefusal(refusal: refusal, sendsToken: endpoint.sendsToken), tierIndex: tierIndex)
@@ -164,16 +356,10 @@ extension Relay {
         nextBatch += 1
         let started = nextBatch
         let mixed = batch.contains { !$0.isSponsor }
+        let scheduled = ContinuousClock.now
         for endpoint in batch {
           group.addTask {
-            if endpoint.isSponsor, endpoint.proPool != .premium, mixed {
-              do {
-                try await Task.sleep(for: Relay.sponsorStartDelay)
-              } catch {
-                return .settled(nil, tierIndex: batchIndex)
-              }
-            }
-            return await attempt(endpoint, tierIndex: batchIndex)
+            await attempt(endpoint, tierIndex: batchIndex, mixed: mixed, scheduled: scheduled)
           }
         }
         if nextBatch < batches.count {
@@ -207,9 +393,11 @@ extension Relay {
         return result
       }
 
-      group.addTask {
-        try? await Task.sleep(for: timeout)
-        return .timeout
+      if let timeout = shared.timeout {
+        group.addTask {
+          await shared.waitForTimeout(timeout)
+          return .timeout
+        }
       }
       startNextBatch()
       while let event = await group.next() {

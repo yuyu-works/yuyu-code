@@ -2,10 +2,13 @@
 // Hero + Turned on switch, Held update approval banner, D4 Commands & Roles section,
 // What it adds, Plugin settings (boolean / select / secret / text), Permissions, Details, and Uninstall.
 
+import { PluginRiskLabel } from '../components/PluginRiskLabel';
 import {
+  PLUGIN_NOTICE_KINDS,
   formatMemoryLayerList,
   groupPluginAllowances,
   listPluginPermissions,
+  pluginUpdateNeedsComputer,
   pickMemoryBackendText,
   pickPluginText,
   pluginSettingDescription,
@@ -15,6 +18,7 @@ import {
 import type {
   InstalledYuyuPlugin,
   MemoryLayer,
+  PluginChannelDecl,
   PluginAllowanceRow,
   PluginItem,
   PluginMemoryBackendDecl,
@@ -23,6 +27,9 @@ import type {
   PluginSetting,
   PluginSettingOption,
 } from '@yuyu/kit';
+import { HostCallError } from '../state/HostSessions';
+import { parseInstalledPlugin } from '../state/HostAdminProtocol';
+import { marketNotices, noticeKindTitle } from '../yuyu/YuyuMarketText';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { MarketItemTile, MarketStatusPill, MarketWarnTag } from '../components/MarketplaceTiles';
 import { TurnDots } from '../components/TurnDots';
@@ -39,6 +46,7 @@ import {
   yuyuPluginAllowsHeading,
   yuyuPluginAllowsUnknown,
   yuyuPluginHighRisk,
+  yuyuPluginUpdateOnComputer,
   yuyuPluginNativeHeading,
   yuyuPluginNativeNote,
 } from '../yuyu/YuyuMarketText';
@@ -54,13 +62,29 @@ function setDraftMap(src: Record<string, string>, key: string, val: string): Rec
   return next;
 }
 
+interface NoticeWrite {
+  confirmed: string[];
+  desired: string[];
+}
+
+interface ChannelKindsParams {
+  pluginId: string;
+  channel: string;
+  kinds: string[];
+}
+
 @Component
 export struct MarketplacePluginPage {
+  @State private noticeRevision: number = 0;
+  private noticeWrites: Map<string, NoticeWrite> = new Map();
+  private unconfirmedNotices: Set<string> = new Set();
+  private unsupportedNotices: Set<string> = new Set();
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
+  private checkGeneration: number = 0;
+  @Prop @Watch('invalidateCheck') hostId: string = '';
   @Prop hostName: string = '';
-  @Prop pluginId: string = '';
+  @Prop @Watch('invalidateCheck') pluginId: string = '';
   @Prop palette: ThemePalette = DARK_PALETTE;
   @Prop strings: YuyuStrings;
   @Prop textSizeIndex: number = 2;
@@ -76,6 +100,14 @@ export struct MarketplacePluginPage {
 
   aboutToAppear(): void {
     void this.loadPlugin();
+  }
+
+  aboutToDisappear(): void {
+    this.invalidateCheck();
+  }
+
+  private invalidateCheck(): void {
+    this.checkGeneration++;
   }
 
   private ms(): MarketplaceStrings {
@@ -99,6 +131,106 @@ export struct MarketplacePluginPage {
     const list = this.store.hostPluginsByHost[this.hostId] ?? [];
     for (let i = 0; i < list.length; i++) {
       if (list[i].id === this.pluginId) return list[i];
+    }
+    return null;
+  }
+
+  private noticeKey(id: string): string {
+    return JSON.stringify([this.hostId, this.pluginId, id]);
+  }
+
+  private noticeChannels(): PluginChannelDecl[] {
+    const revision = this.noticeRevision;
+    void revision;
+    if (this.unsupportedNotices.has(this.hostId)) return [];
+    return this.currentPlugin()?.contents.channels ?? [];
+  }
+
+  private channelKinds(id: string): string[] {
+    const revision = this.noticeRevision;
+    void revision;
+    return this.noticeWrites.get(this.noticeKey(id))?.desired ?? this.currentPlugin()?.channelKinds[id] ?? [];
+  }
+
+  private async setChannelKind(channel: string, kind: string, on: boolean): Promise<void> {
+    if (!this.noticeChannels().some((c: PluginChannelDecl): boolean => c.id === channel)) return;
+    const key = this.noticeKey(channel);
+    const host = this.hostId;
+    const pluginId = this.pluginId;
+    const previous = this.noticeWrites.get(key);
+    const stored = this.channelKinds(channel);
+    const desired = PLUGIN_NOTICE_KINDS.filter((k: string): boolean => k === kind ? on : stored.includes(k));
+    if (desired.join() === stored.join()) return;
+    if (previous !== undefined) {
+      previous.desired = desired;
+      this.noticeRevision++;
+      return;
+    }
+    if (this.unconfirmedNotices.has(key)) {
+      // Never send a full selection based on an uncertain previous write.
+      await this.readNoticeChoice(host, pluginId, channel, key);
+      this.noticeRevision++;
+      return;
+    }
+    const write: NoticeWrite = { confirmed: stored, desired };
+    this.noticeWrites.set(key, write);
+    this.noticeRevision++;
+    while (true) {
+      const kinds = write.desired;
+      try {
+        const before = this.currentPlugin();
+        const params: ChannelKindsParams = { pluginId, channel, kinds };
+        const updated = parseInstalledPlugin(await this.store.requestHost(host, 'plugins.setChannelKinds', params));
+        if (!updated || updated.id !== pluginId || !Array.isArray(updated.channelKinds[channel])) {
+          throw new Error('Invalid channel selection');
+        }
+        // A full plugin from another channel's earlier request may arrive last.
+        write.confirmed = updated.channelKinds[channel];
+        if (key !== this.noticeKey(channel)) break;
+        if (before === null || before !== this.currentPlugin()) {
+          const actual = await this.readNoticeChoice(host, pluginId, channel, key);
+          if (actual === null || key !== this.noticeKey(channel) || kinds === write.desired) break;
+          // Replay only edits made since the request, keeping other changes from the refreshed list.
+          const pending = write.desired;
+          write.confirmed = actual;
+          write.desired = PLUGIN_NOTICE_KINDS.filter((k: string): boolean =>
+            kinds.includes(k) === pending.includes(k) ? actual.includes(k) : pending.includes(k));
+        } else {
+          before.channelKinds[channel] = write.confirmed;
+        }
+      } catch (err) {
+        if (err instanceof HostCallError && err.code === 'unknown_method') {
+          this.unsupportedNotices.add(host);
+          break;
+        }
+        if (key !== this.noticeKey(channel)) break;
+        const actual = await this.readNoticeChoice(host, pluginId, channel, key);
+        if (actual !== null && key === this.noticeKey(channel) && actual.join() !== write.desired.join()) {
+          this.store.showToast(marketNotices(this.strings.language).failed, '', undefined, 'alert');
+        }
+        break;
+      }
+      if (kinds === write.desired || write.desired.join() === write.confirmed.join()) break;
+    }
+    this.noticeWrites.delete(key);
+    this.noticeRevision++;
+  }
+
+  private async readNoticeChoice(host: string, pluginId: string, channel: string, key: string): Promise<string[] | null> {
+    try {
+      const list = await this.store.refreshHostPlugins(host, true);
+      const plugin = list.find((p: InstalledYuyuPlugin): boolean => p.id === pluginId);
+      const actual = plugin?.channelKinds[channel];
+      if (actual !== undefined) {
+        this.unconfirmedNotices.delete(key);
+        return actual;
+      }
+    } catch {
+      // No reply and no fresh list. Keep the channel out of further writes until a read succeeds.
+    }
+    this.unconfirmedNotices.add(key);
+    if (key === this.noticeKey(channel)) {
+      this.store.showToast(marketNotices(this.strings.language).unconfirmed, '', undefined, 'alert');
     }
     return null;
   }
@@ -143,7 +275,7 @@ export struct MarketplacePluginPage {
     if (p.scriptState === 'disabled' || (p.updateError !== undefined && p.updateError.length > 0)) {
       return ms.installedStatusError;
     }
-    if (p.held !== undefined) return ms.installedStatusUpdateAvailable;
+    if (p.held !== undefined || p.availableUpdate !== undefined) return ms.installedStatusUpdateAvailable;
     if (p.scriptState === 'active') return ms.installedStatusRunning;
     return ms.installedStatusReady;
   }
@@ -153,7 +285,7 @@ export struct MarketplacePluginPage {
     if (p.scriptState === 'disabled' || (p.updateError !== undefined && p.updateError.length > 0)) {
       return this.palette.danger;
     }
-    if (p.held !== undefined) return this.palette.control;
+    if (p.held !== undefined || p.availableUpdate !== undefined) return this.palette.control;
     return this.palette.success;
   }
 
@@ -162,7 +294,7 @@ export struct MarketplacePluginPage {
     if (p.scriptState === 'disabled' || (p.updateError !== undefined && p.updateError.length > 0)) {
       return this.palette.dangerTint;
     }
-    if (p.held !== undefined) return this.palette.controlTint;
+    if (p.held !== undefined || p.availableUpdate !== undefined) return this.palette.controlTint;
     return this.palette.successTint;
   }
 
@@ -189,7 +321,7 @@ export struct MarketplacePluginPage {
     if (this.busyAction) return;
     this.busyAction = true;
     try {
-      await this.store.applyHostPluginUpdate(this.hostId, p.id);
+      await this.store.applyHostPluginUpdate(this.hostId, p);
       this.onChanged();
       this.store.showToast(this.ms().installedUpdatedToast);
     } catch (err) {
@@ -229,27 +361,34 @@ export struct MarketplacePluginPage {
   private async runCheckUpdates(): Promise<void> {
     if (this.busyAction) return;
     this.busyAction = true;
-    const beforeVer = this.currentPlugin()?.contents.version ?? '';
+    const host = this.hostId;
+    const id = this.pluginId;
+    const generation = ++this.checkGeneration;
+    const current = (): boolean => generation === this.checkGeneration && host === this.hostId && id === this.pluginId;
+    const before = this.currentPlugin();
     try {
-      await this.store.checkHostPluginUpdates(this.hostId);
+      const plugins = await this.store.checkHostPluginUpdates(host);
+      if (!current()) return;
       this.onChanged();
-      const after = this.currentPlugin();
-      const heldVer = after?.held?.version ?? '';
-      const afterVer = after?.contents.version ?? '';
-      if (heldVer.length > 0) {
-        this.store.showToast(
-          this.ms().installedUpdateFoundToast.replace('{version}', heldVer),
-          '',
-          undefined,
-          'sparkles',
-        );
-      } else if (afterVer.length > 0 && beforeVer.length > 0 && afterVer !== beforeVer) {
-        this.store.showToast(this.ms().installedUpdatedToast, '', undefined, 'check');
+      const after = plugins.find((p: InstalledYuyuPlugin): boolean => p.id === id);
+      const ms = this.ms();
+      if (!after || after.updateError) {
+        this.store.showToast(after?.updateError || ms.installedUpdateCheckFailedToast, '', undefined, 'alert');
+      } else if (after.held) {
+        const text = pluginUpdateNeedsComputer(after) ? yuyuPluginUpdateOnComputer(this.strings.language) : ms.pluginHeldUpdateTitle;
+        this.store.showToast(text, '', undefined, 'alert');
+      } else if (after.availableUpdate) {
+        const version = after.availableUpdate.version;
+        this.store.showToast(version ? ms.installedUpdateFoundToast.replace('{version}', version) :
+          ms.installedStatusUpdateAvailable, '', undefined, 'sparkles');
+      } else if ((before?.revision && after.revision && before.revision !== after.revision) ||
+        (before?.contents.version && after.contents.version && before.contents.version !== after.contents.version)) {
+        this.store.showToast(ms.installedUpdatedToast, '', undefined, 'check');
       } else {
-        this.store.showToast(this.ms().installedUpToDateToast, '', undefined, 'check');
+        this.store.showToast(ms.installedUpToDateToast, '', undefined, 'check');
       }
-    } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
+    } catch {
+      if (current()) this.store.showToast(this.ms().installedUpdateCheckFailedToast, '', undefined, 'alert');
     } finally {
       this.busyAction = false;
     }
@@ -392,6 +531,7 @@ export struct MarketplacePluginPage {
             text: this.secretDrafts[setting.key] ?? '',
             placeholder: hostAdminStrings(this.strings.language).pluginsSecretPlaceholder,
           })
+            .placeholderColor(this.palette.faint)
             .type(InputType.Password)
             .height(38)
             .borderRadius(12)
@@ -435,6 +575,7 @@ export struct MarketplacePluginPage {
             text: this.textDrafts[setting.key] ?? p.values[setting.key]?.textValue ?? setting.defaultText ?? '',
             placeholder: setting.defaultText ?? '',
           })
+            .placeholderColor(this.palette.faint)
             .height(38)
             .borderRadius(12)
             .backgroundColor(this.palette.subtle)
@@ -568,7 +709,12 @@ export struct MarketplacePluginPage {
       } else if (this.currentPlugin() !== null) {
         Scroll() {
           Column({ space: 16 }) {
-            this.PluginDetailBody(this.currentPlugin() as InstalledYuyuPlugin);
+            ForEach([this.currentPlugin() as InstalledYuyuPlugin], (plugin: InstalledYuyuPlugin) => {
+              this.PluginDetailBody(plugin);
+            }, (plugin: InstalledYuyuPlugin): string => JSON.stringify([
+              this.hostId, plugin.id, plugin.updatedAt, plugin.enabled, plugin.held, plugin.contents.permissions,
+              plugin.revision, plugin.contents.version, plugin.availableUpdate, plugin.updateError, pluginUpdateNeedsComputer(plugin),
+            ]));
           }
           .width('100%')
           .padding({ left: 16, right: 16, top: 4, bottom: 32 + this.bottomInset });
@@ -587,6 +733,38 @@ export struct MarketplacePluginPage {
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette.desk);
+  }
+
+  @Builder
+  private NoticeChannels() {
+    ForEach(this.noticeChannels(), (channel: PluginChannelDecl) => {
+      Column({ space: 10 }) {
+        Text(pickPluginText(channel.title, channel.id, this.strings.language))
+          .fontSize(scaledFont(15, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink);
+        Text(pickPluginText(channel.description, marketNotices(this.strings.language).description, this.strings.language))
+          .fontSize(scaledFont(13, this.textSizeIndex))
+          .fontColor(this.palette.ink2);
+        ForEach(PLUGIN_NOTICE_KINDS, (kind: string) => {
+          Row({ space: 10 }) {
+            Text(noticeKindTitle(kind, this.strings.language))
+              .fontSize(scaledFont(14, this.textSizeIndex))
+              .fontColor(this.palette.ink)
+              .layoutWeight(1);
+            Toggle({ type: ToggleType.Switch, isOn: this.channelKinds(channel.id).includes(kind) })
+              .selectedColor(this.palette.control)
+              .accessibilityText(noticeKindTitle(kind, this.strings.language))
+              .onChange((on: boolean): void => { void this.setChannelKind(channel.id, kind, on); });
+          }.width('100%');
+        }, (kind: string): string => kind);
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding(16)
+      .borderRadius(20)
+      .backgroundColor(this.palette.card);
+    }, (channel: PluginChannelDecl): string => JSON.stringify([this.noticeKey(channel.id), channel, this.strings.language]));
   }
 
   @Builder
@@ -664,15 +842,10 @@ export struct MarketplacePluginPage {
                   .fontFamily(MONO_FONT_FAMILY)
                   .fontColor(this.permRiskColor(perm))
                   .layoutWeight(1);
-                if (perm.risk === 'high') {
-                  Text(yuyuPluginHighRisk(this.strings.language))
-                    .fontSize(scaledFont(11, this.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.dangerStrong)
-                    .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                    .borderRadius(6)
-                    .backgroundColor(this.palette.dangerTint);
-                }
+                PluginRiskLabel({
+                  risk: perm.risk, language: this.strings.language,
+                  palette: this.palette, textSizeIndex: this.textSizeIndex,
+                });
               }
               .width('100%')
               .alignItems(VerticalAlign.Center);
@@ -746,18 +919,24 @@ export struct MarketplacePluginPage {
           .alignItems(HorizontalAlign.Start);
         }
         Row({ space: 10 }) {
-          Button(this.ms().pluginApproveUpdate)
-            .type(ButtonType.Capsule)
-            .height(36)
-            .layoutWeight(1)
-            .fontSize(scaledFont(14, this.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .backgroundColor(this.palette.control)
-            .enabled(!this.busyAction)
-            .onClick((): void => {
-              void this.runApproveUpdate(p);
-            });
+          if (pluginUpdateNeedsComputer(p)) {
+            Text(yuyuPluginUpdateOnComputer(this.strings.language))
+              .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2)
+              .layoutWeight(1);
+          } else {
+            Button(this.ms().pluginApproveUpdate)
+              .type(ButtonType.Capsule)
+              .height(36)
+              .layoutWeight(1)
+              .fontSize(scaledFont(14, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .backgroundColor(this.palette.control)
+              .enabled(!this.busyAction)
+              .onClick((): void => {
+                void this.runApproveUpdate(p);
+              });
+          }
           Button(this.ms().pluginDeclineUpdate)
             .type(ButtonType.Capsule)
             .height(36)
@@ -960,6 +1139,8 @@ export struct MarketplacePluginPage {
       .alignItems(HorizontalAlign.Start);
     }
 
+    this.NoticeChannels();
+
     // 6. Permissions card
     if (p.contents.permissions.length > 0) {
       Column({ space: 6 }) {
@@ -976,15 +1157,10 @@ export struct MarketplacePluginPage {
                 .fontFamily(MONO_FONT_FAMILY)
                 .fontColor(this.permRiskColor(perm))
                 .layoutWeight(1);
-              if (perm.risk === 'high') {
-                Text(yuyuPluginHighRisk(this.strings.language))
-                  .fontSize(scaledFont(11, this.textSizeIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.dangerStrong)
-                  .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                  .borderRadius(6)
-                  .backgroundColor(this.palette.dangerTint);
-              }
+              PluginRiskLabel({
+                risk: perm.risk, language: this.strings.language,
+                palette: this.palette, textSizeIndex: this.textSizeIndex,
+              });
             }
             .width('100%')
             .alignItems(VerticalAlign.Center);

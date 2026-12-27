@@ -35,7 +35,7 @@ export struct BotPanelPage {
   @Prop topInset: number = 0;
 
   onBack: () => void = () => {};
-  onOpenSession: (fullSessionId: string) => void = () => {};
+  onOpenSession: (fullSessionId: string, entryId?: string) => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
   onOpenChat: (hostId: string, botId: string, chatId: string) => void = () => {};
   onOpenWorkRecord: (hostId: string, botId: string) => void = () => {};
@@ -325,7 +325,7 @@ export struct BotPanelPage {
             onOpenHostMemory: (hId: string): void => this.onOpenHostMemory(hId),
             onOpenPlugin: (hId: string, pId: string): void => this.onOpenPlugin(hId, pId),
             onBrowseMemoryPlugins: (hId: string): void => this.onBrowseMemoryPlugins(hId),
-            onOpenSession: (fid: string): void => this.onOpenSession(fid),
+            onOpenSession: (fid: string, entryId: string): void => this.onOpenSession(fid, entryId),
             onWriteCapabilityChanged: (canWrite: boolean): void => { this.botMemoryWritable = canWrite; },
             onOpenArtifactLink: (rawUrl: string): void => {
               if (this.onOpenArtifactLink !== undefined) this.onOpenArtifactLink(rawUrl, this.hostId);

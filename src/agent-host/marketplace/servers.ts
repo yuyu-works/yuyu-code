@@ -140,6 +140,7 @@ export function heldKeyState(
   servers: readonly MarketServer[],
   keys: MarketKeys,
   isHere = false,
+  confirmPlugins = false,
 ): Record<string, HeldMarketKeys> {
   return Object.fromEntries(
     servers.flatMap((server) => {
@@ -147,6 +148,7 @@ export function heldKeyState(
       const waiting = waitingKeys(server, own)
       if (waiting.length === 0) return []
       const held: HeldMarketKeys = {
+        ...(confirmPlugins && server.source === 'plugin' ? { confirmOnHost: true } : {}),
         names: waiting.map(({ name }) => name),
         now: shownTarget(server, isHere ? own : undefined),
         given: shownTargets(waiting.map(({ targets }) => targets)),

@@ -4,6 +4,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as kit from '@yuyu/kit';
+import { blankComments, closing } from '../../../yuyu_kit/src/test/host-contract.mjs';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { gitFileDiffNoticeText, yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 
@@ -339,13 +340,17 @@ test('DiffBlock and diff pages cache gutter width, current batch, and resolved G
       1,
       `${rel} should call resolveGitFileDiffView exactly once in its diff setter, found ${calls.length}`,
     );
-    const pageBuildIdx = pageSrc.lastIndexOf('build()');
-    assert.ok(pageBuildIdx > 0, `${rel} must define build()`);
-    assert.doesNotMatch(
-      pageSrc.slice(pageBuildIdx),
-      /\bresolveGitFileDiffView\s*\(/,
-      `${rel} must not call resolveGitFileDiffView inside build()`,
-    );
+    const source = blankComments(pageSrc);
+    const builds = [...source.matchAll(/^ {2}build\(\)\s*\{/gm)];
+    assert.ok(builds.length > 0, `${rel} must define build()`);
+    for (const build of builds) {
+      const start = build.index + build[0].length - 1;
+      assert.doesNotMatch(
+        source.slice(start, closing(source, start)),
+        /\bresolveGitFileDiffView\s*\(/,
+        `${rel} must not call resolveGitFileDiffView inside build()`,
+      );
+    }
     assert.doesNotMatch(
       pageSrc,
       /private\s+(?:selectedDiffView|resolvedDiffView)\s*\(\s*\)\s*:\s*GitFileDiffView\s*\|\s*null\s*\{[\s\S]*?resolveGitFileDiffView\s*\(/,
@@ -382,4 +387,41 @@ test('every DiffBlock call site passes language explicitly so Show more stays lo
     }
   }
   assert.ok(totalCalls >= 10, `expected at least 10 DiffBlock call sites, found ${totalCalls}`);
+});
+
+test('a full file keeps long unchanged runs between edits, even after inserted lines shift the second edit', () => {
+  const middle = Array.from({ length: 5000 }, (_, i) => 'middle' + i);
+  const head = Array(24).fill('head');
+  const tail = Array(9).fill('tail');
+  const view = kit.resolveGitFileDiffView({
+    path: 'a', binary: false, tooLarge: false,
+    oldText: [...head, 'before', ...middle, 'last', ...tail].join('\r\n'),
+    newText: [...head, 'after', 'extra', ...middle, 'final', ...tail].join('\n'),
+  }, true);
+  assert.equal(view.kind, 'full');
+  assert.equal(view.diff.removed, 2);
+  assert.equal(view.diff.added, 3);
+  assert.equal(view.diff.lines.length, 5038);
+  assert.deepEqual(view.diff.lines[27], { kind: 'context', oldLine: 26, newLine: 27, text: 'middle0' });
+  assert.deepEqual(view.diff.lines.at(-1), { kind: 'context', oldLine: 5035, newLine: 5036, text: 'tail' });
+});
+
+test('large replacements do not swallow unchanged blocks in the middle', () => {
+  const block = Array.from({ length: 1500 }, (_, i) => 'keep' + i);
+  const old = [...Array(140).fill('old'), ...block, 'last'];
+  const next = [...Array(190).fill('changed'), ...block, 'end'];
+  const diff = kit.buildFullDiffFile('file', old.join('\n'), next.join('\n'), true);
+  assert.deepEqual([diff.removed, diff.added], [141, 191]);
+  assert.deepEqual(diff.lines.filter(l => l.kind !== 'add').map(l => l.text), old);
+  assert.deepEqual(diff.lines.filter(l => l.kind !== 'remove').map(l => l.text), next);
+});
+
+test('dense changes can match the same unchanged passage more than once', () => {
+  const repeated = Array(120).fill('shared');
+  const old = [...Array(80).fill('a'), ...repeated, ...Array(80).fill('b'), ...repeated, 'c'];
+  const next = [...Array(90).fill('x'), ...repeated, ...Array(90).fill('y'), ...repeated, 'z'];
+  const diff = kit.buildFullDiffFile('file', old.join('\n'), next.join('\n'), true);
+  assert.deepEqual([diff.removed, diff.added], [161, 181]);
+  assert.deepEqual(diff.lines.filter(l => l.kind !== 'add').map(l => l.text), old);
+  assert.deepEqual(diff.lines.filter(l => l.kind !== 'remove').map(l => l.text), next);
 });

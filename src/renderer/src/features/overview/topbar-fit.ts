@@ -26,19 +26,22 @@ export function useTopbarFit(buttons: string): RefObject<HTMLElement | null> {
   const ref = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
     const bar = ref.current
+    const left = bar?.querySelector<HTMLElement>('.k-ov-topbar__left')
     const tabs = bar?.querySelector<HTMLElement>('.k-ov-topbar__center')
     const tools = bar?.querySelector<HTMLElement>('.k-ov-topbar__right')
-    if (!bar || !tabs || !tools) return
+    if (!bar || !left || !tabs || !tools) return
     const fit = (): void => {
       // Always judged from the full row, so a width has one result and nothing flickers.
       for (let count = 0; count <= FOLD_STEPS.length; count++) {
         bar.dataset.fold = FOLD_STEPS.slice(0, count).join(' ')
-        if (!overflows(tabs) && !overflows(tools)) break
+        // The grid lets the left track shrink below the title's unbreakable text.
+        if (left.scrollWidth <= left.clientWidth && !overflows(tabs) && !overflows(tools)) break
       }
     }
     fit()
     const observer = new ResizeObserver(fit)
-    for (const el of [bar, ...tabs.children, ...tools.children]) observer.observe(el)
+    for (const el of [bar, left, ...left.children, ...tabs.children, ...tools.children])
+      observer.observe(el)
     return () => observer.disconnect()
   }, [buttons])
   return ref

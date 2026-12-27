@@ -28,6 +28,7 @@ import {
   type ProjectMoveCounts,
   type ProjectMoveRefusal,
 } from '@shared/project-move'
+import { deriveMappedDriveRoot, mappedPathField, toMappedDrivePath } from '../mapped-paths'
 import { isDiskFullError } from '../disk-full'
 import { t } from '../i18n'
 import {
@@ -58,6 +59,7 @@ export interface MoveRequest {
   id: string
   from: string
   to: string
+  mappedPath?: string
   at: number
 }
 
@@ -171,7 +173,10 @@ async function jsonFiles(userDataPath: string): Promise<string[]> {
 }
 
 /** The project's name follows its folder unless the user chose it. */
-function withOwnFolder(before: unknown, after: unknown, move: PathMove): unknown {
+export function movedProjects(before: unknown, move: PathMove, mappedPath?: string): unknown {
+  const after = moveJson(before, move)
+  if (after === before) return before
+  const mapping = mappedPath ? deriveMappedDriveRoot(mappedPath, move.to, move.platform) : null
   if (!isJson(before) || !isJson(after) || !Array.isArray(after.projects)) return after
   const old = Array.isArray(before.projects) ? (before.projects as unknown[]) : []
   const projects = (after.projects as unknown[]).map((project, index) => {
@@ -183,9 +188,14 @@ function withOwnFolder(before: unknown, after: unknown, move: PathMove): unknown
     }
     const derived =
       project.customName !== true && project.name === folderName(was.path, move.platform)
-    const next = {
+    const next: Json = {
       ...project,
       ...(derived ? { name: folderName(project.path, move.platform) } : {}),
+    }
+    if (move.platform === 'win32') {
+      const selected = mapping && toMappedDrivePath(project.path, mapping)
+      if (selected) next.mappedPath = selected
+      else delete next.mappedPath
     }
     return withoutExtra(next, project.path, move.platform)
   })
@@ -233,11 +243,11 @@ function withMovedFolders(before: unknown, after: unknown): unknown {
   return { ...after, sessions }
 }
 
-function movedFile(name: string, value: unknown, move: PathMove): unknown {
+function movedFile(name: string, value: unknown, move: PathMove, mappedPath?: string): unknown {
+  if (name === 'projects.json') return movedProjects(value, move, mappedPath)
   if (holdsAnswers(name)) return movedAnswers(name, value, move)
   const moved = moveJson(value, move)
   if (moved === value) return value
-  if (name === 'projects.json') return withOwnFolder(value, moved, move)
   if (name === 'sessions.json') return withMovedFolders(value, moved)
   return moved
 }
@@ -427,7 +437,7 @@ async function memoryOps(folders: readonly MemoryFolder[], move: PathMove): Prom
 /** Every file a move replaces, worked out before anything is written; the databases come last. */
 async function opsFor(
   userDataPath: string,
-  { id, from, to, at }: MoveRequest,
+  { id, from, to, at, mappedPath }: MoveRequest,
   { platform, log }: MoveOptions,
 ): Promise<JournalOp[]> {
   const move: PathMove = { from, to, platform }
@@ -438,7 +448,7 @@ async function opsFor(
   for (const file of await jsonFiles(userDataPath)) {
     const read = await readJson(file)
     if (!read) continue
-    const value = movedFile(path.basename(file), read.value, move)
+    const value = movedFile(path.basename(file), read.value, move, mappedPath)
     if (value !== read.value) ops.push(writeOp(file, formatted(value, read.text)))
   }
   append(ops, await memoryOps(await memoryFolders(userDataPath, move), move))
@@ -692,7 +702,9 @@ function requestOf(value: unknown): MoveRequest | null {
   if (!isJson(value)) return null
   const { id, from, to, at } = value
   if (typeof id !== 'string' || typeof from !== 'string' || typeof to !== 'string') return null
-  return typeof at === 'number' ? { id, from, to, at } : null
+  return typeof at === 'number'
+    ? { id, from, to, at, ...mappedPathField(value.mappedPath, to) }
+    : null
 }
 
 /** How the last move ended, for the clients that asked for it; null when there was none. */

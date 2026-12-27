@@ -113,8 +113,13 @@ struct PairingFailureView: View {
   private var detail: Text {
     switch error {
     case .storage:
-      Text(
-        "The list of paired computers couldn't be read or updated. Check Computers, then try again.", tableName: "Yuyu")
+      if model.app.knownHosts.needsSpace {
+        Text("Free up space on this device, then try again with a new pairing code.", tableName: "Yuyu")
+      } else {
+        Text(
+          "The list of paired computers couldn't be read or updated. Check Computers, then try again.",
+          tableName: "Yuyu")
+      }
     case .conflict:
       Text(
         "Get a new pairing code from your computer to retry the same sign-in request.", tableName: "Yuyu")
@@ -149,16 +154,12 @@ struct PairingFailureView: View {
     case .wrongAccount:
       Text("The relay connects this \(device) only while it is signed in to the same Kettu account as the computer.")
     case .deviceLimit(let devices, let maxDevices):
-      if !YuyuBrand.PAID_PLANS {
-        Text("Device limit reached. Remove an unused device to add this computer.", tableName: "Yuyu")
-      } else if let devices, let maxDevices {
+      if let devices, let maxDevices {
         Text(
-          "Your plan allows up to \(maxDevices) signed-in devices (\(devices) used). Sign out an unused device or upgrade your plan to add this host."
-        )
+          "Device limit reached (\(devices) of \(maxDevices) devices used). Remove an unused device to add this computer.",
+          tableName: "Yuyu")
       } else {
-        Text(
-          "Your Kettu account has reached its signed-in device limit. Sign out an unused device or upgrade your plan to add this host."
-        )
+        Text("Device limit reached. Remove an unused device to add this computer.", tableName: "Yuyu")
       }
     }
   }

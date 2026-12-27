@@ -1,5 +1,25 @@
 // Pure draft normalization, loading guards, dirty tracking, and validation for Bot memory editor.
 
+import { longer } from './artifacts'
+import type { BotMemoryProposal } from './bots'
+import { MEMORY_BODY_CHARS } from './memory'
+
+/** Keep the session draft intact or direct the reader to its original card. */
+export function botProposalBody(
+  body: unknown,
+  incomplete?: unknown,
+): Pick<BotMemoryProposal, 'body' | 'bodyIncomplete'> {
+  if (
+    (incomplete !== undefined && incomplete !== false) ||
+    typeof body !== 'string' ||
+    longer(body, MEMORY_BODY_CHARS) ||
+    !body.trim()
+  ) {
+    return { bodyIncomplete: true }
+  }
+  return { body }
+}
+
 export interface BotMemoryDraftFields {
   title: string
   description: string

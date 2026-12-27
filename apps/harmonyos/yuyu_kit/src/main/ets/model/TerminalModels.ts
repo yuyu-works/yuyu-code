@@ -1,6 +1,9 @@
 // 1:1 port of Kettu for iOS TerminalTypes.swift, TerminalLockState.swift, TerminalPalette.swift,
 // KeyBar.swift escape sequences, plus a pure-TS VT100/ANSI screen buffer emulator (`Vt100Emulator`).
 
+import type { Project } from './DomainModels';
+import { parseHttpOrigin } from '../protocol/Relay';
+
 export const TERMINAL_ACK_CHARS: number = 5_000;
 export const TERMINAL_HIGH_WATERMARK: number = 100_000;
 export const TERMINAL_LOW_WATERMARK: number = 5_000;
@@ -109,30 +112,98 @@ export function formatDurationMinuteSecond(totalSeconds: number): string {
   return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
 }
 
+function terminalProjectPath(path: string): string {
+  const trimmed = path.trim();
+  if (/^\\+$/.test(trimmed)) return trimmed.slice(0, 2);
+  if (/^[\\/]+$/.test(trimmed)) return trimmed.slice(0, 1);
+  if (/^[a-zA-Z]:[\\/]+$/.test(trimmed)) return trimmed.slice(0, 3);
+  return trimmed.replace(/[\\/]+$/, '');
+}
+
+/** Always send the path as registered on the computer, even when home has a trailing slash. */
+export function terminalStartFolder(home: string | undefined, projects: Project[], keeping?: string): string | undefined {
+  const preferred = terminalProjectPath(home ?? '');
+  const previous = terminalProjectPath(keeping ?? '');
+  let kept: string | undefined;
+  let latest: Project | undefined;
+  for (const project of projects) {
+    if (project.missing) continue;
+    const path = terminalProjectPath(project.path);
+    if (path.length === 0) continue;
+    if (path === preferred) return project.path;
+    if (path === previous && kept === undefined) kept = project.path;
+    if (project.archivedAt !== undefined) continue;
+    if (latest === undefined || project.lastOpenedAt > latest.lastOpenedAt ||
+      (project.lastOpenedAt === latest.lastOpenedAt && project.path < latest.path)) {
+      latest = project;
+    }
+  }
+  return kept ?? latest?.path;
+}
+
+export const TERMINAL_FONT_SIZES: number[] = [10, 11, 12, 13, 14, 16, 18];
+
+export function terminalFontSize(value: number): number {
+  return TERMINAL_FONT_SIZES.includes(value) ? value : 12;
+}
+
 /** 5-minute away lock state machine mirroring iOS `TerminalLockState`. */
 export class TerminalLockMachine {
-  private leftAt: number | null = null;
+  private away: number | null;
   private lockedState: boolean = false;
+  private foreground: boolean = false;
+  private generation: number = 0;
+  private attempt: number | undefined;
+  private declined: boolean = false;
+
+  constructor(storedLeftAt: number | null = null) {
+    this.away = storedLeftAt;
+  }
 
   get locked(): boolean {
     return this.lockedState;
   }
 
+  get leftAt(): number | null {
+    return this.away;
+  }
+
   onBackground(nowMs: number = Date.now()): void {
-    if (this.leftAt === null) this.leftAt = nowMs;
+    this.foreground = false;
+    this.generation++;
+    this.declined = false;
+    if (this.away === null) this.away = nowMs;
   }
 
   onForeground(nowMs: number = Date.now()): boolean {
-    if (this.leftAt !== null && nowMs - this.leftAt >= TERMINAL_LOCK_AWAY_MS) {
+    this.foreground = true;
+    if (this.away !== null && (nowMs < this.away || nowMs - this.away >= TERMINAL_LOCK_AWAY_MS)) {
       this.lockedState = true;
     }
-    this.leftAt = null;
+    if (!this.lockedState) this.away = null;
     return this.lockedState;
+  }
+
+  beginUnlock(automatic: boolean, appLocked: boolean): number | undefined {
+    if (!this.foreground || !this.lockedState || appLocked || this.attempt !== undefined) return undefined;
+    if (automatic && this.declined) return undefined;
+    this.attempt = ++this.generation;
+    return this.attempt;
+  }
+
+  finishUnlock(attempt: number, confirmed: boolean): boolean {
+    if (this.attempt !== attempt) return false;
+    this.attempt = undefined;
+    if (!this.foreground || attempt !== this.generation) return false;
+    if (confirmed) this.unlock();
+    else this.declined = true;
+    return true;
   }
 
   unlock(): void {
     this.lockedState = false;
-    this.leftAt = null;
+    this.away = null;
+    this.declined = false;
   }
 }
 
@@ -232,6 +303,33 @@ function rgbToHex(r: number, g: number, b: number): string {
 
 type ParserState = 'ground' | 'esc' | 'csi' | 'osc' | 'osc_esc';
 
+// Bound work on a tap even when a command printed megabytes without a newline.
+const LINK_SCAN_LIMIT = 8192;
+
+function terminalLinkAt(line: string, position: number): string | null {
+  const links = /(?:^|[\s<({[="'\x60|,;：，、（【「“])(https?:\/\/[^\s<>"'\x60|，。；！？、（）【】「」“”]+)/gi;
+  let match = links.exec(line);
+  while (match !== null) {
+    const raw = match[1];
+    const start = links.lastIndex - raw.length;
+    if (position < start) return null;
+    if (position < links.lastIndex) {
+      // Keep balanced brackets in paths and IPv6 addresses, dropping surrounding prose.
+      let url = raw.replace(/[.,;:!?]+$/, '');
+      for (const pair of ['()', '[]', '{}']) {
+        const excess = url.split(pair[1]).length - url.split(pair[0]).length;
+        for (let i = 0; i < excess && url.endsWith(pair[1]); i++) url = url.slice(0, -1);
+      }
+      if (position >= start + url.length || /[\\\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/.test(url)) {
+        return null;
+      }
+      return parseHttpOrigin(url) !== null ? url : null;
+    }
+    match = links.exec(line);
+  }
+  return null;
+}
+
 interface ResizedGrid {
   grid: TerminalCell[][];
   cursorRow: number;
@@ -250,6 +348,9 @@ export class Vt100Emulator {
 
   private grid: TerminalCell[][] = [];
   private scrollback: TerminalCell[][] = [];
+  // Pair only the cells on either side of a soft wrap. Rows move between buffers,
+  // and replacing either cell must break the join, even on a full-width line.
+  private wrapFrom: WeakMap<TerminalCell, TerminalCell> = new WeakMap();
   private savedMainGrid: TerminalCell[][] | null = null;
   private savedMainCursorRow: number = 0;
   private savedMainCursorCol: number = 0;
@@ -391,16 +492,62 @@ export class Vt100Emulator {
     return this.grid[row];
   }
 
+  private viewportIndex(row: number, scrollOffset: number): number {
+    if (this.usingAltScreen) return row;
+    return row - Math.max(0, Math.min(this.scrollback.length, Math.floor(scrollOffset)));
+  }
+
+  private bufferRow(index: number): TerminalCell[] | undefined {
+    if (index >= 0) return this.grid[index];
+    return this.usingAltScreen ? undefined : this.scrollback[this.scrollback.length + index];
+  }
+
   /** Returns a viewport row when scrolled back by `scrollOffset` lines (0 = live bottom). */
   getViewportRow(row: number, scrollOffset: number): TerminalCell[] {
-    const clampedOffset = Math.max(0, Math.min(this.scrollback.length, Math.floor(scrollOffset)));
-    if (clampedOffset === 0 || this.usingAltScreen) {
-      return this.getScreenRow(row);
+    return this.bufferRow(this.viewportIndex(row, scrollOffset)) ?? makeBlankRow(this.cols);
+  }
+
+  private wrappedWidth(previous: TerminalCell[], next: TerminalCell[]): number {
+    const end = this.wrapFrom.get(next[0]);
+    if (end === undefined) return 0;
+    const width = previous.indexOf(end) + 1;
+    // A wider viewport pads a formerly wrapped row. Do not skip newly printed text.
+    for (let i = width; i < previous.length; i++) {
+      if (previous[i].ch !== ' ') return 0;
     }
-    const combinedIdx = this.scrollback.length - clampedOffset + row;
-    if (combinedIdx < 0) return makeBlankRow(this.cols);
-    if (combinedIdx < this.scrollback.length) return this.scrollback[combinedIdx];
-    return this.getScreenRow(combinedIdx - this.scrollback.length);
+    return width;
+  }
+
+  /** Resolve just the tapped logical line, including portions outside the viewport. */
+  webLinkAt(row: number, column: number, scrollOffset: number): string | null {
+    if (!Number.isInteger(row) || row < 0 || row >= this.rows || !Number.isInteger(column) || column < 0) return null;
+    const target = this.viewportIndex(row, scrollOffset);
+    const cells = this.bufferRow(target);
+    if (!cells || column >= cells.length || cells[column].ch === ' ') return null;
+    let first = target;
+    let current = cells;
+    let position = column;
+    while (true) {
+      const previous = this.bufferRow(first - 1);
+      if (!previous) break;
+      const width = this.wrappedWidth(previous, current);
+      if (width === 0) break;
+      position += width;
+      if (position >= LINK_SCAN_LIMIT) return null;
+      first--;
+      current = previous;
+    }
+    let text = '';
+    for (let index = first; ; index++) {
+      const next = this.bufferRow(index + 1);
+      const width = next ? this.wrappedWidth(current, next) : 0;
+      const length = width || current.length;
+      if (text.length + length > LINK_SCAN_LIMIT) return null;
+      for (let col = 0; col < length; col++) text += current[col].ch;
+      if (!next || width === 0) break;
+      current = next;
+    }
+    return terminalLinkAt(text, position);
   }
 
   /** Extracts plain trimmed lines of the visible screen (great for copy & unit tests). */
@@ -502,7 +649,9 @@ export class Vt100Emulator {
   }
 
   private putChar(ch: string): void {
+    let wrapped: TerminalCell | undefined;
     if (this.cursorCol >= this.cols) {
+      wrapped = this.grid[this.cursorRow][this.cols - 1];
       this.cursorCol = 0;
       this.lineFeed();
     }
@@ -517,6 +666,7 @@ export class Vt100Emulator {
       inverse: this.inverse,
       strike: this.strike,
     };
+    if (wrapped !== undefined) this.wrapFrom.set(this.grid[this.cursorRow][0], wrapped);
     this.cursorCol++;
   }
 
@@ -578,6 +728,8 @@ export class Vt100Emulator {
         return Number.isFinite(v) ? Math.floor(v) : 0;
       });
     const p1 = nums.length > 0 && nums[0] > 0 ? nums[0] : 1;
+    // A single line operation cannot move more than a screenful of rows.
+    const lines = Math.min(p1, this.rows);
     const p2 = nums.length > 1 && nums[1] > 0 ? nums[1] : 1;
 
     if (isPrivate) {
@@ -627,19 +779,19 @@ export class Vt100Emulator {
       const mode = nums.length > 0 ? nums[0] : 0;
       this.eraseLine(mode);
     } else if (cmd === 'L') {
-      for (let i = 0; i < p1; i++) {
+      for (let i = 0; i < lines; i++) {
         this.grid.splice(this.scrollBottom, 1);
         this.grid.splice(this.cursorRow, 0, makeBlankRow(this.cols));
       }
     } else if (cmd === 'M') {
-      for (let i = 0; i < p1; i++) {
+      for (let i = 0; i < lines; i++) {
         this.grid.splice(this.cursorRow, 1);
         this.grid.splice(this.scrollBottom, 0, makeBlankRow(this.cols));
       }
     } else if (cmd === 'S') {
-      this.scrollUp(p1);
+      this.scrollUp(lines);
     } else if (cmd === 'T') {
-      this.scrollDown(p1);
+      this.scrollDown(lines);
     } else if (cmd === 'r') {
       const top = Math.max(0, (nums[0] > 0 ? nums[0] : 1) - 1);
       const bottom = Math.min(this.rows - 1, (nums.length > 1 && nums[1] > 0 ? nums[1] : this.rows) - 1);

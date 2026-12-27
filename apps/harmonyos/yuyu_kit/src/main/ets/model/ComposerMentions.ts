@@ -1,6 +1,11 @@
 // Pure composer `@` mention query parsing, replacement, and inline GitHub PR/Issue link detection,
 // ported 1:1 from Kettu for iOS ComposerMentions.swift and ComposerChips.swift.
 
+import { gitHubReferencesIn } from './GitHubReference';
+import type { GitHubReference } from './GitHubReference';
+import type { GitHubRepoSlug } from './GitFilesModels';
+import { parseMarkdown } from './Markdown';
+
 export interface MentionQuery {
   start: number;
   query: string;
@@ -11,14 +16,7 @@ export interface MentionReplacement {
   caret: number;
 }
 
-export interface ComposerLinkChip {
-  url: string;
-  kind: 'pr' | 'issue' | 'web';
-  label: string;
-  owner?: string;
-  repo?: string;
-  number?: number;
-}
+export type ComposerLinkChip = GitHubReference;
 
 function isWhitespaceChar(code: number): boolean {
   return code === 32 || code === 9 || code === 10 || code === 13 || code === 0x3000;
@@ -62,44 +60,9 @@ export function insertMentionSign(text: string, caret: number): MentionReplaceme
   };
 }
 
-/** Extracts HTTP/HTTPS links in `draft`, classifying GitHub PR and Issue URLs for inline chip pills. */
-export function extractComposerLinkChips(draft: string): ComposerLinkChip[] {
-  const matches = draft.match(/https?:\/\/[^\s<>()]+/gi);
-  if (matches === null) return [];
-  const seen = new Set<string>();
-  const chips: ComposerLinkChip[] = [];
-  for (let i = 0; i < matches.length; i++) {
-    let raw = matches[i];
-    while (raw.length > 0 && /[.,;:!?\]}'"]$/.test(raw)) {
-      raw = raw.slice(0, raw.length - 1);
-    }
-    if (raw.length === 0 || seen.has(raw)) continue;
-    seen.add(raw);
-    const ghPr = /^https?:\/\/(?:www\.)?github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i.exec(raw);
-    if (ghPr !== null) {
-      chips.push({
-        url: raw,
-        kind: 'pr',
-        label: `${ghPr[2]}#${ghPr[3]}`,
-        owner: ghPr[1],
-        repo: ghPr[2],
-        number: Number(ghPr[3]),
-      });
-      continue;
-    }
-    const ghIssue = /^https?:\/\/(?:www\.)?github\.com\/([^/\s]+)\/([^/\s]+)\/issues\/(\d+)(?:[/?#].*)?$/i.exec(raw);
-    if (ghIssue !== null) {
-      chips.push({
-        url: raw,
-        kind: 'issue',
-        label: `${ghIssue[2]}#${ghIssue[3]}`,
-        owner: ghIssue[1],
-        repo: ghIssue[2],
-        number: Number(ghIssue[3]),
-      });
-    }
-  }
-  return chips;
+export function extractComposerLinkChips(draft: string, project?: GitHubRepoSlug): ComposerLinkChip[] {
+  if (!draft.includes('#') && !draft.includes('github.com/')) return [];
+  return gitHubReferencesIn(parseMarkdown(draft), project);
 }
 
 export interface NamedSlashCommand {

@@ -1,7 +1,10 @@
 // Pure security & biometric app-lock model shared between the HarmonyOS native store and Node tests.
 // Kept free of HarmonyOS kit imports so timeout, capability, and error-code rules are unit-testable.
 
-export type BiometricStatus = 'available' | 'notEnrolled' | 'unsupported';
+import { appLockLaunch } from '../../../../../yuyu_kit/src/main/ets/model/AppLockLaunch';
+export { appLockLaunch };
+
+export type BiometricStatus = 'available' | 'notEnrolled' | 'unsupported' | 'unknown';
 
 export type AuthMethodKind = 'face' | 'fingerprint' | 'pin';
 
@@ -9,7 +12,7 @@ export type PrimaryAuthKind = 'face' | 'fingerprint' | 'faceAndFingerprint' | 'p
 
 export type AuthAttemptOutcome =
   'success' | 'canceled' | 'failed' | 'timeout' | 'lockedOut' | 'notEnrolled' | 'unsupported' | 'busy' | 'pinExpired' |
-  'error';
+  'saveFailed' | 'privacyFailed' | 'error';
 
 export type ApprovalAuthDecision = 'authenticate' | 'fallback_unavailable' | 'not_enrolled';
 
@@ -55,6 +58,7 @@ export interface SecurityLockPrefs {
 
 export interface SecurityLockSnapshot {
   loaded: boolean;
+  readFailed: boolean;
   confirmFullAccess: boolean;
   enabled: boolean;
   locked: boolean;
@@ -62,6 +66,8 @@ export interface SecurityLockSnapshot {
   timeoutMs: number;
   allowPinFallback: boolean;
   hideInRecents: boolean;
+  windowPrivacyApplied: boolean;
+  windowPrivacyFailed: boolean;
   capability: BiometricCapability;
   lastErrorCode: number;
   /** Increments on every published change so ArkUI toggles resync after cancelled prompts. */
@@ -89,6 +95,7 @@ export function emptySecuritySnapshot(): SecurityLockSnapshot {
   const prefs = defaultSecurityPrefs();
   return {
     loaded: false,
+    readFailed: false,
     confirmFullAccess: false,
     enabled: prefs.enabled,
     locked: false,
@@ -96,6 +103,8 @@ export function emptySecuritySnapshot(): SecurityLockSnapshot {
     timeoutMs: prefs.timeoutMs,
     allowPinFallback: prefs.allowPinFallback,
     hideInRecents: prefs.hideInRecents,
+    windowPrivacyApplied: false,
+    windowPrivacyFailed: false,
     capability: emptyCapability(),
     lastErrorCode: 0,
     rev: 0,
@@ -119,6 +128,10 @@ export function hasAnyEnrolledAuth(cap: BiometricCapability): boolean {
   return hasBiometricAvailable(cap) || cap.pin === 'available';
 }
 
+export function hasNoDeviceAuth(cap: BiometricCapability): boolean {
+  return !hasAnyEnrolledAuth(cap) && cap.face !== 'unknown' && cap.fingerprint !== 'unknown' && cap.pin !== 'unknown';
+}
+
 export function isAuthUnavailable(cap: BiometricCapability): boolean {
   return cap.face === 'unsupported' && cap.fingerprint === 'unsupported' && cap.pin === 'unsupported';
 }
@@ -139,13 +152,7 @@ export function approvalAuthDecision(cap: BiometricCapability): ApprovalAuthDeci
   return 'not_enrolled';
 }
 
-/**
- * Whether a successful auth result may also unlock App Lock when the app locked during the prompt:
- * - If the prompt did not relax to PIN, or App Lock itself allows PIN, any success unlocks.
- * - If the prompt allowed PIN while App Lock forbids PIN (e.g. pairing confirmIdentity),
- *   unlock only when the system explicitly reports biometric verification (face or fingerprint).
- *   PIN completion or an omitted/unknown authType stays locked (fail closed).
- */
+/** Whether a completed prompt met the app lock policy before the app returned to the foreground. */
 export function authResultMayUnlockAppLock(
   promptAllowedPin: boolean,
   appLockAllowsPin: boolean,
@@ -165,7 +172,8 @@ export function selectAuthMethods(cap: BiometricCapability, allowPinFallback: bo
   if (cap.fingerprint === 'available') {
     methods.push('fingerprint');
   }
-  if (cap.pin === 'available' && (allowPinFallback || methods.length === 0)) {
+  const onlyPin = methods.length === 0 && cap.face !== 'unknown' && cap.fingerprint !== 'unknown';
+  if (cap.pin === 'available' && (allowPinFallback || onlyPin)) {
     methods.push('pin');
   }
   return methods;
@@ -195,7 +203,7 @@ export function primaryAuthKind(cap: BiometricCapability, allowPinFallback: bool
 }
 
 export function shouldLockOnLaunch(prefs: SecurityLockPrefs, cap: BiometricCapability): boolean {
-  return prefs.enabled && hasAnyEnrolledAuth(cap);
+  return appLockLaunch(prefs.enabled, hasNoDeviceAuth(cap)).locked;
 }
 
 export function shouldLockOnForeground(
@@ -205,7 +213,7 @@ export function shouldLockOnForeground(
   timeoutMs: number,
   cap: BiometricCapability,
 ): boolean {
-  if (!enabled || backgroundedAt === null || !hasAnyEnrolledAuth(cap)) {
+  if (!enabled || backgroundedAt === null || hasNoDeviceAuth(cap)) {
     return false;
   }
   const normalized = normalizeTimeoutMs(timeoutMs);

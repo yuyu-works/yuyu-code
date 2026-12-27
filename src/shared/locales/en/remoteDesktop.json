@@ -30,6 +30,7 @@
     "controlling": "Controlling",
     "captureShortcuts": "Capture shortcuts",
     "captureShortcutsHint": "Forward system shortcuts such as Cmd/Ctrl+W, Tab, and Escape to the remote computer",
+    "shortcutAccess": "Allow Accessibility access in System Settings to send shortcuts like ⌘Tab to the remote computer.",
     "more": "More",
     "fullscreen": "Full screen",
     "exitFullscreen": "Exit full screen",

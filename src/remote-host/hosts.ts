@@ -12,10 +12,11 @@ import {
   type KnownHost,
 } from '@shared/remote/hosts'
 import type { DirectAddress } from '@shared/remote/protocol'
+import { DamagedRecords } from '../agent-host/damaged-records'
 import { JsonFile, type LogFn, type Migration } from '../agent-host/storage'
 import { publicKeyBytes } from './devices'
 
-const HOSTS_VERSION = 1
+export const HOSTS_VERSION = 1
 const HOSTS_MIGRATIONS: Readonly<Record<number, Migration>> = {}
 const MAX_HOSTS = 100
 
@@ -28,12 +29,21 @@ interface HostsFile {
   revoking?: string[]
 }
 
-function parseHostsFile(data: Record<string, unknown>): HostsFile | string {
+async function parseHostsFile(
+  data: Record<string, unknown>,
+  damaged: (record: unknown) => void,
+): Promise<HostsFile | string> {
   if (!Array.isArray(data.hosts) || data.hosts.length > MAX_HOSTS) return 'hosts is not a list'
   const hosts: KnownHost[] = []
-  for (const [index, item] of data.hosts.entries()) {
+  for (const item of data.hosts) {
     const host = parseKnownHost(item)
-    if (!host || !publicKeyBytes(host.publicKey)) return `host ${index} is malformed`
+    const key = publicKeyBytes(item?.publicKey)
+    const mismatch = key && (await deviceId(key)) !== item.id
+    if (!host || !key || mismatch) {
+      // A conflicting id cannot tell sync which computer went missing.
+      damaged(mismatch ? null : item)
+      continue
+    }
     hosts.push(host)
   }
   const revoking = data.revoking ?? []
@@ -70,6 +80,7 @@ export class HostStore {
   private constructor(
     private readonly file: JsonFile<HostsFile>,
     hosts: KnownHost[],
+    private readonly damaged: DamagedRecords,
     private readonly now: () => number,
   ) {
     for (const host of hosts) this.byId.set(host.id, host)
@@ -87,29 +98,31 @@ export class HostStore {
   }
 
   static async load(userDataPath: string, log: LogFn, now = Date.now): Promise<HostStore> {
+    const ledger = new DamagedRecords(userDataPath, log, 'hosts')
+    await ledger.load()
     const file = new JsonFile<HostsFile>({
       file: path.join(userDataPath, ...HOSTS_FILE),
       version: HOSTS_VERSION,
       migrations: HOSTS_MIGRATIONS,
       parse: parseHostsFile,
+      onDamaged: (damage) => ledger.note('hosts', damage),
       empty: () => ({ version: 1, hosts: [] }),
       log,
       stamp: true,
     })
     const { hosts, revoking, pendingReturn } = await file.load()
-    // An id is derived from the key; an entry whose id is not is dropped rather than trusted.
-    const checked = await Promise.all(
-      hosts.map(async (host) =>
-        (await deviceId(publicKeyBytes(host.publicKey)!)) === host.id ? host : null,
-      ),
-    )
-    const kept = checked.filter((host): host is KnownHost => host !== null)
-    if (kept.length !== hosts.length) log('warn', 'Dropped hosts whose id is not their key')
-    const store = new HostStore(file, kept, now)
+    const store = new HostStore(file, hosts, ledger, now)
     for (const id of revoking ?? []) store.revoking.add(id)
     // Never dial an interrupted return candidate. Its device link will be undone before serving.
-    if (kept.length !== hosts.length || pendingReturn) store.save()
+    if (pendingReturn) store.save()
+    // A partial list still supplied a valid revocation list.
+    if (revoking && file.status === 'corrupt') store.written = await file.flushWritten()
     return store
+  }
+
+  mayBeDamaged(id: string): boolean {
+    // Even the id on a damaged row may be wrong.
+    return !this.byId.has(id) && this.damaged.has('hosts')
   }
 
   list(): KnownHost[] {

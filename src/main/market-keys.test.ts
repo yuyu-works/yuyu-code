@@ -2008,3 +2008,116 @@ describe('model provider API keys', () => {
     expect(reloaded.contentsForHost().providerKeysPlainText).toBe(true)
   })
 })
+
+describe('removing a Bot manual MCP server and clicking Undo', () => {
+  it('restores secrets and key targets when a Bot-only manual server is uninstalled and undone', async () => {
+    const { botToolOf } = await import('@shared/bot-tools')
+    const { BotLibrary } = await import('../agent-host/host/bot-library')
+    const { installDiscoveredMcp } = await import('./mcp-install')
+    const { SettingsStore } = await import('./settings')
+
+    const settings = await SettingsStore.load(dir)
+    servers = settings.get().marketplace.mcp
+    const keys = await load()
+    await keys.flush()
+    settings.onChange((current, changed) => {
+      servers = current.marketplace.mcp
+      if (changed.has('marketplace')) keys.prune()
+    })
+
+    const manual: MarketServer = {
+      id: 'manual:11111111-2222-4333-8444-555555555555',
+      name: 'bot-secret',
+      title: 'bot-secret',
+      source: 'manual',
+      version: null,
+      agents: [],
+      on: true,
+      spec: {
+        type: 'stdio',
+        command: 'node',
+        args: ['bot-server.js'],
+        env: [{ name: 'API_KEY', input: true, secret: true, required: true }],
+      },
+    }
+    expect(
+      await installDiscoveredMcp(settings, keys, [
+        { server: manual, secrets: { API_KEY: 'sk-bot-only-secret' } },
+      ]),
+    ).toBeNull()
+    await keys.flush()
+    expect(keys.values()).toEqual({ [manual.id]: { API_KEY: 'sk-bot-only-secret' } })
+
+    // Bot removes the tool with uninstall: true -> BotLibrary.released removes it from settings.
+    const library = new BotLibrary({
+      library: () => settings.get().marketplace,
+      change: async (marketplace) => {
+        settings.update({ marketplace })
+      },
+    })
+    await library.released([botToolOf('mcp', manual)], [])
+    await keys.flush()
+    expect(settings.get().marketplace.mcp).toEqual([])
+    expect(keys.values()).toEqual({})
+
+    // Undo puts the same manual server back into settings; keys and targets return unheld.
+    settings.update({ marketplace: { mcpEdit: { put: [manual] } } })
+    await keys.flush()
+    expect(keys.values()).toEqual({ [manual.id]: { API_KEY: 'sk-bot-only-secret' } })
+    const pushedNow = keys.contentsForHost()
+    expect(
+      heldKeys(manual, parseMarketKeys(pushedNow.values, pushedNow.keyTargets)?.get(manual.id)),
+    ).toEqual([])
+  })
+
+  it('still holds secrets for reconfirmation when install() updates an existing server without secrets', async () => {
+    const keys = await load()
+    await keys.flush()
+    const before: MarketServer = {
+      id: 'manual:22222222-3333-4444-8555-666666666666',
+      name: 'endpoint-server',
+      title: 'endpoint-server',
+      source: 'manual',
+      version: null,
+      agents: [],
+      on: true,
+      spec: {
+        type: 'stdio',
+        command: 'node',
+        args: ['server.js'],
+        env: [
+          { name: 'API_KEY', input: true, secret: true, required: true },
+          { name: 'ENDPOINT', input: true, secret: false, required: true },
+        ],
+      },
+    }
+    await keys.install(
+      [{ server: before, secrets: { API_KEY: 'sk-existing', ENDPOINT: 'https://a.example' } }],
+      () => {
+        servers = [...servers, before]
+      },
+    )
+    keys.prune()
+    await keys.flush()
+
+    // Removing the non-secret ENDPOINT input must still hold API_KEY for reconfirmation on prune().
+    const changed: MarketServer = {
+      ...before,
+      spec: {
+        type: 'stdio',
+        command: 'node',
+        args: ['server.js'],
+        env: [{ name: 'API_KEY', input: true, secret: true, required: true }],
+      },
+    }
+    await keys.install([{ server: changed, secrets: {} }], () => {
+      servers = servers.map((s) => (s.id === changed.id ? changed : s))
+    })
+    keys.prune()
+    await keys.flush()
+    const pushedNow = keys.contentsForHost()
+    expect(
+      heldKeys(changed, parseMarketKeys(pushedNow.values, pushedNow.keyTargets)?.get(changed.id)),
+    ).toEqual(['API_KEY'])
+  })
+})

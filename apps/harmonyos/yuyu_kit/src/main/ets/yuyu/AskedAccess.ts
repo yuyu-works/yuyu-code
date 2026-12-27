@@ -76,3 +76,13 @@ function linesOf(raw: string): string[] {
     .map((line: string): string => line.trim().replace(/^- /, ''))
     .filter((line: string): boolean => line.length > 0);
 }
+
+// Pending permission cards can only account for the parsed Markdown and diffs.
+export function hasOtherRequestContent(content: unknown): boolean {
+  if (!Array.isArray(content)) return content !== undefined && content !== null;
+  return content.some((value: unknown): boolean => {
+    if (!value || typeof value !== 'object') return true;
+    const item = value as Record<string, unknown>;
+    return item.type !== 'diff' && (item.type !== 'markdown' || typeof item.markdown !== 'string');
+  });
+}

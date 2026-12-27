@@ -39,11 +39,23 @@ const QUOTA_TEXT = new RegExp(
 /** `data` of the error of a request the gateway refused for its key, or for no reason it tells. */
 export const PROVIDER_KEY_DATA = { reason: 'provider_key' } as const
 
-/** Whether the gateway refused the request in a way that its key is the first thing to check. */
-export function isProviderKeyError(error: unknown): boolean {
+/**
+ * `data` of the error of a request Anthropic refused since the account's subscription has ended or
+ * waits for a payment. It is the kind of error the CLI names; its words change and are not read.
+ */
+const SUBSCRIPTION_STOPPED_DATA = { reason: 'oauth_org_not_allowed' } as const
+
+const hasReason = (error: unknown, { reason }: { reason: string }): boolean => {
   const data = error instanceof AgentRequestError ? error.data : null
-  return (data as { reason?: unknown } | null | undefined)?.reason === PROVIDER_KEY_DATA.reason
+  return (data as { reason?: unknown } | null | undefined)?.reason === reason
 }
+
+/** Whether the gateway refused the request in a way that its key is the first thing to check. */
+export const isProviderKeyError = (error: unknown): boolean => hasReason(error, PROVIDER_KEY_DATA)
+
+/** Whether the request was refused since the account's subscription has stopped. */
+export const isSubscriptionStoppedError = (error: unknown): boolean =>
+  error instanceof AgentRequestError && error.data === SUBSCRIPTION_STOPPED_DATA
 
 /** Reads the escapes a JSON body may keep its words in. */
 const unescaped = (text: string): string =>
@@ -79,6 +91,10 @@ export interface FailedRequest {
 /** The error a turn fails with. `code` is the JSON-RPC code when it is no sign-in. */
 export function claudeRequestError(request: FailedRequest, code?: number): AgentRequestError {
   const { failure, text, notice, gateway, kettuProvider } = request
+  // Some of its words ask for a sign-in, which would not bring the subscription back.
+  if (failure === SUBSCRIPTION_STOPPED_DATA.reason && !gateway && !kettuProvider) {
+    return new AgentRequestError('agent_error', text, code, SUBSCRIPTION_STOPPED_DATA)
+  }
   const signIn = isClaudeSignInError(failure, text, notice)
   if (gateway) {
     const said = unescaped(notice && notice !== text ? `${text}\n${notice}` : text)

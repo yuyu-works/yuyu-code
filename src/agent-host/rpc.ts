@@ -271,7 +271,7 @@ function downgradeResponseDiffs(method: string, result: unknown): unknown {
   if (typeof result !== 'object' || result === null) return result
   if (method === 'sessions.entry') {
     const entry = result as ThreadEntry
-    if (entry.kind !== 'tool') return result
+    if (entry.kind !== 'tool' && entry.kind !== 'bot_work_request') return result
     return downgradeEntryDiffs(entry)
   }
   if (!ENTRY_LIST_METHODS.has(method)) return result

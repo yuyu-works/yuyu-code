@@ -816,10 +816,13 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   // The page holds its looping animations while another app has the focus.
   window.webContents.on('focus', () => focusTracker.onWebContentsFocus(window))
   window.webContents.on('did-finish-load', () => focusTracker.onWindowLoaded(window))
-  attachWindowHistoryNavigation(window, (direction) => {
+  attachWindowHistoryNavigation(window, (direction, source) => {
     if (window.isDestroyed() || panels.has(window)) return
     if (windowHistoryHandler?.(window, direction)) return
-    tell(window, { kind: direction === 'back' ? 'go-back' : 'go-forward' })
+    tell(window, {
+      kind: direction === 'back' ? 'go-back' : 'go-forward',
+      appCommand: source === 'app-command',
+    })
   })
   window.on('closed', () => {
     clearPendingThemeSync(window)

@@ -68,14 +68,6 @@
   font-weight: var(--weight-medium);
   color: var(--text-primary);
 }
-.ctl-pill__dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--pane-agent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--pane-agent) 20%, transparent);
-}
 .ctl-pill__mark {
   display: grid;
   flex: none;

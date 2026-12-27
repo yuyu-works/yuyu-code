@@ -185,6 +185,89 @@ describe('readProviderQuotas and probeProviderQuota', () => {
     expect(res.error).not.toContain('sk-topsecret-token-value')
   })
 
+  it('masks provider credentials in quota errors and card details', async () => {
+    const provider = makeProvider({
+      headers: { 'X-Account': 'sample-header', 'X-Custom': 'opaque' },
+      quotaSpec: { mode: 'kettu-v1', url: `${baseUrl}/quotas?key=sample%2Bquery` },
+    })
+    const error = 'Unavailable: sample-header sample+query sample%2Bquery opaque'
+    const failed = await readProviderQuotas(provider, null, async () => {
+      throw new Error(error)
+    })
+    expect(failed).toMatchObject({ ok: false, error: expect.stringContaining('Unavailable') })
+    expect(JSON.stringify(failed)).not.toContain('sample')
+    expect(JSON.stringify(failed)).not.toContain('opaque')
+
+    const result = await readProviderQuotas(provider, null, async () =>
+      Response.json({
+        version: 1,
+        cards: [
+          { id: 'one', title: 'One', state: 'error', error },
+          {
+            id: 'two',
+            title: 'Two',
+            state: 'error',
+            error: 'x'.repeat(EXTERNAL_QUOTA_LIMITS.maxErrorChars - 7) + 'sample-header',
+          },
+        ],
+      }),
+    )
+    expect(result?.ok && result.cards[0]?.error).toContain('Unavailable')
+    expect(result?.ok && result.cards[0]?.error).not.toContain('sample')
+    expect(result?.ok && result.cards[1]?.error).not.toContain('sample')
+  })
+
+  it('reports only the quota origin and path for successful and failed probes', async () => {
+    const url = `${baseUrl}/quotas?appKey=sample&sk=extra#tab`
+    const provider = makeProvider({ quotaSpec: { mode: 'kettu-v1', url } })
+    for (const status of [200, 401]) {
+      const result = await probeProviderQuota(provider, null, async (input) => {
+        expect(String(input)).toBe(url)
+        return Response.json({ version: 1, cards: [] }, { status })
+      })
+      expect(result?.url).toBe(`${baseUrl}/quotas`)
+      expect(result?.ok).toBe(status === 200)
+    }
+    expect(provider.quotaSpec?.url).toBe(url)
+  })
+
+  it('masks all quota parameter values in request and card errors', async () => {
+    const url = `${baseUrl}/quotas?appKey=sample%2Bquery&ak=unit+data&ak=xyz&sk=example%3D`
+    const provider = makeProvider({ quotaSpec: { mode: 'kettu-v1', url } })
+    const error =
+      'Unavailable: sample+query sample%2Bquery unit+data unit data xyz example%3D example='
+    const failed = await readProviderQuotas(provider, null, async () => {
+      throw new Error(error)
+    })
+    const result = await readProviderQuotas(provider, null, async () =>
+      Response.json({ version: 1, cards: [{ id: 'one', title: 'One', state: 'error', error }] }),
+    )
+    for (const text of [
+      failed && !failed.ok && failed.error,
+      result?.ok && result.cards[0]?.error,
+    ]) {
+      expect(text).toContain('Unavailable')
+      expect(text).not.toMatch(/sample|unit|xyz|example/)
+    }
+  })
+
+  it('reads quotas after removing one trailing slash with the same query', async () => {
+    const provider = makeProvider({
+      quotaSpec: { mode: 'kettu-v1', url: `${baseUrl}/usage/?unit=usd` },
+    })
+    const calls: string[] = []
+    const result = await readProviderQuotas(provider, 'test-key', async (input, init) => {
+      calls.push(String(input))
+      if (calls.length === 1) {
+        return new Response(null, { status: 308, headers: { location: '/usage?unit=usd' } })
+      }
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-key')
+      return Response.json({ version: 1, cards: [{ id: 'one', title: 'One', state: 'error' }] })
+    })
+    expect(calls).toEqual([`${baseUrl}/usage/?unit=usd`, `${baseUrl}/usage?unit=usd`])
+    expect(result?.ok).toBe(true)
+  })
+
   it('probes quota endpoint during provider connection test', async () => {
     const okProbe = await probeProviderQuota(
       {

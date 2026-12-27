@@ -11,7 +11,13 @@ function show(hostId: string | null, notice: UnreadableNotice): void {
   const title =
     entries === null
       ? i18n.t(`unreadable.${kind}.whole`, { ns: 'shell' })
-      : i18n.t(`unreadable.${kind}.entries`, { ns: 'shell', count: entries })
+      : kind === 'sessions' && Array.isArray(notice.sessionNames) && notice.sessionNames.length
+        ? i18n.t('unreadable.sessions.named', {
+            ns: 'shell',
+            count: entries,
+            names: notice.sessionNames.join(', '),
+          })
+        : i18n.t(`unreadable.${kind}.entries`, { ns: 'shell', count: entries })
   const local = hostId === null && !isWeb
   // The toast cuts a long path before the file's name, which its button makes up for.
   const kept = local

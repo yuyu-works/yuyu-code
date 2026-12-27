@@ -4,7 +4,9 @@ import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.applyPluginUpdate
 import com.anzhiyu.yuyucode.kit.client.inspectPlugin
+import java.io.File
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -12,6 +14,22 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class PluginPermissionAndPlanTest {
+
+    @Test
+    fun fixedPermissionRisksMatchHost() {
+        val source = generateSequence(File("").absoluteFile) { it.parentFile }
+            .map { File(it, "src/shared/plugin-permissions.ts") }.first { it.isFile }.readText()
+        val rows = source.substringAfter("export const PERMISSION_TABLE = {").substringBefore("} as const")
+            .lineSequence().map { it.trim() }.filterNot { it.isEmpty() || it.startsWith("//") }.toList()
+        assertTrue(rows.isNotEmpty())
+        val row = Regex("""'?([a-z0-9.*:_-]+)'?: *\{ *risk: '([a-z]+)',.*""")
+        for (line in rows) {
+            val (raw, risk) = requireNotNull(row.matchEntire(line)) { line }.destructured
+            val parsed = PluginPermission.parse(raw)
+            assertEquals(PluginRisk.valueOf(risk.uppercase()), parsed.risk, raw)
+            assertFalse(parsed.kind == PluginPermission.Kind.OTHER, raw)
+        }
+    }
 
     @Test
     fun `unknown permissions and wildcard network are HIGH risk while known safe permissions keep their tier`() {
@@ -23,6 +41,8 @@ class PluginPermissionAndPlanTest {
             "future.unknown",
             "network:*",
             "network:",
+            "network:*.invalid",
+            "network:bad/domain.test",
             "sessions.content",
             "requests.answer",
             "sessions.start",
@@ -146,6 +166,12 @@ class PluginPermissionAndPlanTest {
 
         client.applyPluginUpdate("plug-1")
         val applyParams = channel.recorded.last { it.method == "plugins.applyUpdate" }.params
+        assertNull(applyParams["updateToken"])
         assertNull(applyParams["shown"], "Android must not declare shown access on applyUpdate")
+        val token = "aB09".repeat(16)
+        client.applyPluginUpdate("plug-1", updateToken = token)
+        val reviewed = channel.recorded.last().params
+        assertEquals(JsonPrimitive(token), reviewed["updateToken"])
+        assertNull(reviewed["shown"])
     }
 }

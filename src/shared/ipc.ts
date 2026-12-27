@@ -368,12 +368,13 @@ export type AppCommand =
   | { kind: 'open-marketplace' }
   /** A `kettu://marketplace/...` link: shows that listing's page and installs nothing. */
   | { kind: 'open-marketplace-listing'; address: string }
+  | { kind: 'marketplace-link-invalid' }
   /** What a plugin's line outside the window leads to, by its entry and the line's id. */
   | { kind: 'open-plugin-line'; entry: PluginSlotKey; item?: string }
   /** The sidebar's update card, with its list when it has one. */
   | { kind: 'open-updates' }
-  | { kind: 'go-back' }
-  | { kind: 'go-forward' }
+  | { kind: 'go-back'; appCommand?: boolean }
+  | { kind: 'go-forward'; appCommand?: boolean }
   | { kind: 'show-history' }
   /** The first Mod+Q (Cmd+Q on macOS, Ctrl+Q on Windows/Linux): say a second one quits. */
   | { kind: 'quit-hint'; countdown: { expiresAt: number; duration: number } | null }

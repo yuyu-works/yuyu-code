@@ -1,4 +1,5 @@
 import type { ProgramMethod } from '@shared/agent-host'
+import { isCalendarDay } from '@shared/agent-subscription'
 import { MAX_CODEX_CALLBACK_LENGTH } from '@shared/codex-login'
 import {
   none,
@@ -262,6 +263,22 @@ export function agentsValidators(
         throw invalidParams('change.site must be international, china or automatic')
       }
       return { agentId: agentId(o), change: { site: change.site } }
+    },
+    'agents.setSubscription': (params) => {
+      const o = fields(params)
+      const { day, renews } = o
+      if (day === undefined && renews === undefined) throw invalidParams('day or renews is missing')
+      if (day !== undefined && day !== null && !isCalendarDay(day)) {
+        throw invalidParams('day must be null or a day of the calendar, as YYYY-MM-DD')
+      }
+      if (renews !== undefined && renews !== null && typeof renews !== 'boolean') {
+        throw invalidParams('renews must be true, false or null')
+      }
+      return {
+        agentId: agentId(o),
+        ...(day === undefined ? {} : { day }),
+        ...(renews === undefined ? {} : { renews }),
+      }
     },
     'agents.refreshAccount': (params) => {
       const o = fields(params)

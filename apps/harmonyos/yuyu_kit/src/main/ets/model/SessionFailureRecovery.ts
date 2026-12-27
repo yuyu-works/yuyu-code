@@ -90,6 +90,7 @@ export interface SwitchAgentCandidate {
   hidden?: boolean;
   signIn?: string;
   credentialExpired?: boolean;
+  subscriptionStopped?: boolean;
   cliTooOld?: boolean;
   accountEmail?: string;
 }
@@ -677,7 +678,8 @@ export function resolveSwitchAgentTargets(input: ResolveSwitchAgentTargetsInput)
       const cfg = input.agentProviders[agent.id];
       const official = !isOfficialDisabledFor(agent.id, cfg) &&
         agent.signIn !== 'required' &&
-        agent.credentialExpired !== true;
+        agent.credentialExpired !== true &&
+        agent.subscriptionStopped !== true;
       const customProvider: SessionProviderView | null = defaultProviderViewFor(agent.id, cfg, input.providers);
       if (!official && customProvider === null) continue;
       seen.add(agent.id);

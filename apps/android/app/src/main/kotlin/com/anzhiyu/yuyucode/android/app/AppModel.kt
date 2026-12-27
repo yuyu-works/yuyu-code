@@ -103,12 +103,15 @@ import com.anzhiyu.yuyucode.android.ui.files.FilePreviewPreferencesStore
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.tasks.TaskScreenStateBackend
 import com.anzhiyu.yuyucode.android.ui.tasks.TaskScreenStateStore
+import com.anzhiyu.yuyucode.kit.model.planUnavailable
+import com.anzhiyu.yuyucode.kit.model.subscriptionPlansEnabled
 import com.anzhiyu.yuyucode.android.widget.WidgetPlanHostInput
 import com.anzhiyu.yuyucode.android.widget.WidgetRequest
 import com.anzhiyu.yuyucode.android.widget.WidgetSessionItem
 import com.anzhiyu.yuyucode.android.widget.WidgetSessionsSnapshot
 import com.anzhiyu.yuyucode.android.widget.WidgetSnapshotStore
 import com.anzhiyu.yuyucode.android.widget.buildWidgetPlanHostInput
+import com.anzhiyu.yuyucode.android.widget.carryInvalidations
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionDrafts
 import com.anzhiyu.yuyucode.android.widget.resolveWidgetRequest
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarStore
@@ -218,6 +221,9 @@ import com.anzhiyu.yuyucode.kit.teams.ScannedDevice
 import com.anzhiyu.yuyucode.kit.teams.TeamStanding
 import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import com.anzhiyu.yuyucode.kit.voice.VolcenginePolishOptions
+import com.anzhiyu.yuyucode.kit.push.PushHosts
+import com.anzhiyu.yuyucode.kit.push.PushNotice
+import com.anzhiyu.yuyucode.kit.push.PushPresentation
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
@@ -529,6 +535,12 @@ class AppModel(val context: Context) {
     val accountService: AccountService get() = activeScope.accountService
     val account: YuyuAccount get() = activeScope.account
     val regions: RelayRegionService get() = activeScope.regions
+    @Volatile
+    private var lastCellularOnly: Boolean? = null
+        set(value) {
+            field = value
+            regions.cellularOnly = value
+        }
     private val peerSystem: P2PPeerSystem = WebRtcPeerSystem(context.applicationContext) {
         if (currentInstancePolicy().allowPublicStun) regions.stunServers() else emptyList()
     }
@@ -657,6 +669,7 @@ class AppModel(val context: Context) {
     init {
         YuyuStrings.currentLocale = _state.value.language
         HostMessage.showsChinese = YuyuStrings::isChinese
+        if (subscriptionPlansEnabled) PushPresentation.translate = YuyuStrings::t
         lastEffectiveLanguageKey = resolveEffectiveLanguageKey(_state.value.language, Locale.getDefault())
         syncExternalLinkPolicy()
         SiteIconRegistry.attach(siteIcons)
@@ -670,9 +683,9 @@ class AppModel(val context: Context) {
         notifications.ensureChannels()
         wireNotificationQuickAnswer()
         wireLiveUpdatesHooks()
+        observeNetworkChanges()
         attachScopeObservers(activeScope)
         followActiveServer(hasJustAnswered = false)
-        observeNetworkChanges()
         observeManagedSettings()
         // 冷启动后延迟 2.5 秒静默检查 Android 新版本（6 小时内自动节流，不拖慢首屏绘制；私有实例严禁发官方更新请求）
         scope.launch {
@@ -1377,6 +1390,7 @@ class AppModel(val context: Context) {
 
         val nextScope = prepared ?: instanceManager.createScope(target)
         activeScope = nextScope
+        nextScope.regions.cellularOnly = lastCellularOnly
         nextScope.account.setForeground(foregroundState.isInForeground())
         pendingBotShareDispatcher = shareDispatcherFor(nextScope)
         // Leaving a company server also signs out of it, unseen here, so another account may be the one back on it.
@@ -1548,7 +1562,7 @@ class AppModel(val context: Context) {
                     // Use elapsedRealtime() so Doze sleep counts toward host silence detection.
                     nowMonotonicMs = { SystemClock.elapsedRealtime() },
                     peers = peerSystem,
-                ).apply { setCellularOnly(lastCellularOnly) }
+                )
                 hostModels[known.id] = HostModel(known, ch, deviceCache, this, drafts = drafts, pictures = activeScope.pictures.of(known.id))
                 // After the model listens: a computer on the same network is online within milliseconds.
                 ch.start()
@@ -1568,15 +1582,16 @@ class AppModel(val context: Context) {
             )
         }
         visibleHostsInitialized = true
+        pendingExpiry?.let { notice ->
+            pendingExpiry = null
+            openSubscriptionNotice(notice)
+        }
         syncOwnRelays((toRemove + removedHostIds).distinct())
         syncWidgetsAndLiveNotifications()
     }
 
     fun buildRelayAccess(): RemoteChannel.RelayAccess =
         activeScope.relayAccess { !_state.value.localMode && _state.value.relayEnabled }
-
-    @Volatile
-    private var lastCellularOnly: Boolean = false
 
     /** 根据当前默认网络能力判断是否处于仅蜂窝移动网络（无 Wi-Fi / 以太网 / VPN）。 */
     private fun isCellularOnlyCapabilities(caps: NetworkCapabilities?): Boolean {
@@ -1631,14 +1646,28 @@ class AppModel(val context: Context) {
     private fun handleNetworkTransition(
         decision: NetworkTransitionFilter.Decision,
         nextReadAheadNetwork: ThreadReadAhead.Network?,
+        capabilitiesKnown: Boolean = true,
     ) {
+        val previous = lastCellularOnly
+        lastCellularOnly = when {
+            decision.transition == NetworkTransitionFilter.Transition.LOST -> null
+            capabilitiesKnown -> decision.cellularOnly
+            decision.transition == NetworkTransitionFilter.Transition.NONE -> previous
+            else -> null
+        }
+        if (previous != lastCellularOnly) scope.launch {
+            val cellular = lastCellularOnly
+            pairingOwners.values.forEach { it.setCellularOnly(cellular) }
+            if (decision.transition == NetworkTransitionFilter.Transition.NONE) {
+                hostModels.values.forEach { it.remote?.setCellularOnly(cellular) }
+            }
+        }
         when (readAheadNetworkTracker.onNetworkTransition(nextReadAheadNetwork, decision.transition)) {
             ReadAheadNetworkTracker.Action.NONE -> Unit
             ReadAheadNetworkTracker.Action.UPDATE_ELIGIBILITY -> scope.launch { updateReadAheadEligibility() }
             ReadAheadNetworkTracker.Action.NETWORK_CHANGED -> scope.launch { notifyReadAheadNetworkChanged() }
         }
         if (decision.transition == NetworkTransitionFilter.Transition.NONE) return
-        lastCellularOnly = decision.cellularOnly
         val recoveredOrChanged = decision.transition == NetworkTransitionFilter.Transition.RECOVERED ||
             decision.transition == NetworkTransitionFilter.Transition.CHANGED
         // ConnectivityManager 回调运行在 binder 线程，需切回主线程读取 hostModels，并在 IO 线程清理旧连接池
@@ -1656,7 +1685,7 @@ class AppModel(val context: Context) {
         }
         scope.launch {
             companyServerMonitor.checkNow()
-            hostModels.values.toList().forEach { it.remote?.networkChanged(cellularOnly = decision.cellularOnly) }
+            hostModels.values.toList().forEach { it.remote?.networkChanged(cellularOnly = lastCellularOnly) }
             if (recoveredOrChanged) {
                 if (foregroundState.isInForeground()) scope.launch { account.wake() }
                 lastAutoHealAtMs = 0L
@@ -1675,7 +1704,7 @@ class AppModel(val context: Context) {
         val initialCellular = runCatching {
             initialCapabilities?.let { isCellularOnlyCapabilities(it) } ?: false
         }.getOrDefault(false)
-        lastCellularOnly = initialCellular
+        lastCellularOnly = initialCellular.takeIf { initialCapabilities != null }
         readAheadNetworkTracker.onNetworkTransition(
             next = snapshotReadAheadNetwork(cm, initialNetwork, initialCapabilities),
             transition = NetworkTransitionFilter.Transition.NONE,
@@ -1714,8 +1743,7 @@ class AppModel(val context: Context) {
                             cellularOnly = cellular,
                             nowMs = SystemClock.elapsedRealtime(),
                         )
-                        lastCellularOnly = decision.cellularOnly
-                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, caps))
+                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, caps), caps != null)
                     }
 
                     override fun onLost(network: Network) {
@@ -1725,7 +1753,6 @@ class AppModel(val context: Context) {
                             cellularOnly = cellular,
                             nowMs = SystemClock.elapsedRealtime(),
                         )
-                        lastCellularOnly = decision.cellularOnly
                         val nextReadAhead = if (decision.transition == NetworkTransitionFilter.Transition.LOST) {
                             null
                         } else {
@@ -1741,7 +1768,7 @@ class AppModel(val context: Context) {
                                 readAheadNetworkTracker.current
                             }
                         }
-                        handleNetworkTransition(decision, nextReadAhead)
+                        handleNetworkTransition(decision, nextReadAhead, capabilitiesKnown = false)
                     }
 
                     override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -1752,7 +1779,6 @@ class AppModel(val context: Context) {
                             cellularOnly = cellular,
                             nowMs = SystemClock.elapsedRealtime(),
                         )
-                        lastCellularOnly = decision.cellularOnly
                         handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, networkCapabilities))
                     }
 
@@ -1768,8 +1794,7 @@ class AppModel(val context: Context) {
                             cellularOnly = cellular,
                             nowMs = SystemClock.elapsedRealtime(),
                         )
-                        lastCellularOnly = decision.cellularOnly
-                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, caps))
+                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, caps), caps != null)
                     }
                 },
             )
@@ -2617,6 +2642,27 @@ class AppModel(val context: Context) {
         }
     }
 
+    private var pendingExpiry: PushNotice? = null
+
+    fun openSubscriptionNotice(notice: PushNotice) {
+        if (!subscriptionPlansEnabled || notice.kind != PushNotice.Kind.SUBSCRIPTION_EXPIRY) return
+        if (!visibleHostsInitialized) {
+            pendingExpiry = notice
+            return
+        }
+        // Push identifies the signing key. Routes identify the paired connection instead.
+        val paired = hostModels.values.filterNot { it.isDeviceForgotten }.map { it.currentKnownHost }
+        val target = PushHosts.fromKnownHosts(paired).hosts.singleOrNull { it.id == notice.host } ?: return
+        val host = hostModels[target.appId] ?: return
+        val agent = notice.agentId
+        val route = when {
+            agent == null -> AppRoute.Usage(host.id)
+            agent.isBlank() || agent.length > 200 -> return
+            else -> AppRoute.AgentDetail(host.id, agent)
+        }
+        _externalNavQueue.value = ExternalNavCommand(section = AppSection.Usage, stack = listOf(route))
+    }
+
     /** Opens Usage tab (pushing a host-scoped page when the active computer filter points elsewhere). */
     fun openExternalUsage(hostId: String? = null) {
         if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) {
@@ -3107,6 +3153,11 @@ class AppModel(val context: Context) {
      * App Shortcut URIs, and `kettu://session/...`).
      */
     fun handleIncomingUri(uri: Uri, preferredHostId: String? = null, fromHistory: Boolean = false) {
+        // A Marketplace link cannot be a callback, even if a slug says "callback" or a query carries a code.
+        if (YuyuLink.isMarketplaceUri(uri.toString())) {
+            if (!fromHistory) handleYuyuDeepLink(uri.toString(), preferredHostId)
+            return
+        }
         val isInvitation = uri.scheme.equals(YuyuBrand.URL_SCHEME, ignoreCase = true) && uri.host == "team" &&
             uri.pathSegments.firstOrNull() == "invite"
         if (YuyuBrand.TEAM_INSTANCES && isInvitation) {
@@ -3168,13 +3219,16 @@ class AppModel(val context: Context) {
         }
         incomingLinkJob?.cancel()
         incomingLinkJob = scope.launch {
+            val instance = activeScope
             val hosts = { hostModels.values.map(::HostModelLinkHandle) }
             var opening: YuyuToast? = null
-            val onWait = {
+            val onWait: () -> Unit = wait@{
+                if (opening != null) return@wait
                 val toast = YuyuToast(
                     message = when (parsed) {
                         is YuyuLink.Artifact -> YuyuStrings.t("Opening artifact…")
                         is YuyuLink.Session -> YuyuStrings.t("Opening session…")
+                        is YuyuLink.Marketplace -> YuyuStrings.t("Opening Marketplace listing…")
                         else -> YuyuStrings.t("Connecting…")
                     },
                     actionLabel = YuyuStrings.t("Cancel"),
@@ -3185,7 +3239,14 @@ class AppModel(val context: Context) {
                 _state.update { it.copy(toast = toast) }
             }
             val resolution = try {
-                awaitLinkHosts(parsed, hosts, onWait)
+                awaitLinkHosts(parsed, hosts, hostsInitialized = { visibleHostsInitialized }, onWait = onWait)
+                if (parsed is YuyuLink.Marketplace) {
+                    if (activeScope !== instance) return@launch
+                    if (!currentInstancePolicy().allowPublicMarketplace) {
+                        showToast(YuyuInstanceStrings.t("Marketplace isn’t available here"))
+                        return@launch
+                    }
+                }
                 resolveYuyuLink(
                     rawUri = rawUri,
                     hosts = hosts,
@@ -3197,6 +3258,10 @@ class AppModel(val context: Context) {
             } finally {
                 // Another notice may have taken its place.
                 if (opening != null && _state.value.toast == opening) dismissToast()
+            }
+            currentCoroutineContext().ensureActive()
+            if (parsed is YuyuLink.Marketplace && (activeScope !== instance || !currentInstancePolicy().allowPublicMarketplace)) {
+                return@launch
             }
             when (resolution) {
                 is YuyuLinkResolution.OAuth -> completeOAuthCallbackUri(resolution.rawUri)
@@ -4290,6 +4355,10 @@ class AppModel(val context: Context) {
                 taskWidgetItems.filterNot { it.waiting }
             ).take(3)
 
+        val unavailableAccounts = if (!subscriptionPlansEnabled) emptySet() else allHosts
+            .flatMap { it.state.value.agents }
+            .filter { it.isListed && it.planUnavailable }
+            .mapNotNull { it.accountKey }.toSet()
         val planHostInputs = allHosts.map { h ->
             buildWidgetPlanHostInput(
                 hostId = h.id,
@@ -4297,6 +4366,7 @@ class AppModel(val context: Context) {
                 authoritative = h.hasAuthoritativeAgents || h.isDeviceForgotten,
                 nowMs = nowMs,
                 formatResetCountdown = ::formatResetCountdown,
+                unavailableAccounts = unavailableAccounts,
             )
         }
         val planDisplayMode = _state.value.planLimitDisplayMode.rawValue
@@ -4338,12 +4408,15 @@ class AppModel(val context: Context) {
     /** Serializes widget snapshot writes on IO with latest-wins conflation so rapid syncs cannot reorder. */
     private fun enqueueWidgetSync(pending: PendingWidgetSync) {
         synchronized(widgetSyncLock) {
-            val preserveForceRefresh = pendingWidgetSync?.forcePlanWidgetRefresh == true
-            pendingWidgetSync = if (preserveForceRefresh && !pending.forcePlanWidgetRefresh) {
-                pending.copy(forcePlanWidgetRefresh = true)
-            } else {
-                pending
-            }
+            val previous = pendingWidgetSync
+            val inputs = if (subscriptionPlansEnabled && previous != null) {
+                val byHost = previous.planHosts.associateBy { it.hostId }
+                pending.planHosts.map { it.carryInvalidations(byHost[it.hostId]) }
+            } else pending.planHosts
+            pendingWidgetSync = pending.copy(
+                forcePlanWidgetRefresh = pending.forcePlanWidgetRefresh || previous?.forcePlanWidgetRefresh == true,
+                planHosts = inputs,
+            )
             if (widgetSyncJob?.isActive == true) return
             widgetSyncJob = scope.launch(Dispatchers.IO) {
                 try {

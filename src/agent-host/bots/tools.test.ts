@@ -1240,6 +1240,90 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
       },
     ])
   })
+
+  it('attaches widerGrantIndices without createdBy on update_bot when grants change', async () => {
+    const devBot = makeBotView({ id: 'bot-dev-1', name: 'Dev', handle: 'dev' })
+    const targetBot = makeBotView({ id: 'bot-docs-1', name: 'Docs', handle: 'docs', grants: [] })
+    const asks: BotAsk[] = []
+    let resolveCard: ((answer: BotAnswer) => void) | null = null
+    const createProposer = vi.fn<NonNullable<BotToolsDeps['createProposer']>>(
+      async (_sessionId, grants) => ({
+        grants: grants.map((g) => ({ ...g, name: g.kind === 'project' ? 'website' : undefined })),
+        proposer: {
+          botId: devBot.id,
+          botName: devBot.name,
+          avatar: devBot.avatar,
+          widerGrantIndices: [0],
+          createdBy: {
+            kind: 'bot' as const,
+            at: 1_700_000_000_000,
+            botId: devBot.id,
+            botName: devBot.name,
+          },
+        },
+      }),
+    )
+    const deps: BotToolsDeps = {
+      list: async () => ({ bots: [devBot, targetBot], requests: [], channels: [] }),
+      get: async (id) => (id === targetBot.id ? targetBot : devBot),
+      findByHandle: (h) => (h === 'docs' ? targetBot : h === 'dev' ? devBot : null),
+      create: vi.fn(),
+      update: vi.fn(async () => targetBot),
+      delete: vi.fn(),
+      workOf: async () => [],
+      handoff: vi.fn(),
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => devBot.id,
+      canCreateBot: () => true,
+      createProposer,
+      sessionAgent: () => 'claude-code',
+      agents: () => [makeAgent('claude-code')],
+      ask: (_sid, ask) => {
+        asks.push(ask)
+        return {
+          entryId: `card-update-${asks.length}`,
+          answer: new Promise<BotAnswer>((resolve) => {
+            resolveCard = resolve
+          }),
+        }
+      },
+      settle: vi.fn(),
+    }
+
+    const tools = new BotTools(deps)
+    const pendingGrant = tools.call({ sessionId: 'main-dev', project: '/tmp/ws' }, UPDATE_BOT, {
+      bot: '@docs',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/website', level: 'write' }],
+    })
+    await vi.waitFor(() => expect(asks).toHaveLength(1))
+    expect(createProposer).toHaveBeenCalledTimes(1)
+    expect(asks[0]!.action).toBe('update')
+    expect(asks[0]!.proposer).toEqual({
+      botId: devBot.id,
+      botName: devBot.name,
+      avatar: devBot.avatar,
+      widerGrantIndices: [0],
+    })
+    expect(asks[0]!.proposer).not.toHaveProperty('createdBy')
+    resolveCard!({ decision: 'decline' })
+    await pendingGrant
+
+    // Non-grant updates skip createProposer and attach no widerGrantIndices.
+    const pendingName = tools.call({ sessionId: 'main-dev', project: '/tmp/ws' }, UPDATE_BOT, {
+      bot: '@docs',
+      name: 'Docs 2',
+    })
+    await vi.waitFor(() => expect(asks).toHaveLength(2))
+    expect(createProposer).toHaveBeenCalledTimes(1)
+    expect(asks[1]!.proposer).toEqual({
+      botId: devBot.id,
+      botName: devBot.name,
+      avatar: devBot.avatar,
+    })
+    resolveCard!({ decision: 'decline' })
+    await pendingName
+  })
 })
 
 describe('request_bot_target_access 权限等级比对与升级流程 (#4272)', () => {
@@ -2768,6 +2852,80 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     expect(asked).toHaveBeenCalledTimes(grants ? 1 : 0)
     expect(grant).toHaveBeenCalledTimes(grants ? 0 : 1)
   })
+
+  it.each(['grant', 'inherited', 'cleanup', 'revoked', 'sidebar revoked', 'failed'])(
+    'reviews direct project registration through commit (%s)',
+    async (phase) => {
+      const h = createHarness()
+      const sidebarOnly = phase === 'inherited' || phase === 'sidebar revoked'
+      const inherited = sidebarOnly || phase === 'cleanup'
+      let forUser = !inherited
+      let full = true
+      const asked = vi.fn(() => ({
+        entryId: 'card',
+        answer: Promise.resolve({ decision: 'decline' as const }),
+      }))
+      const recorded = vi.fn()
+      const prepared = vi.fn()
+      const publish = vi.fn(async () => {
+        if (phase === 'failed') throw new Error('write failed')
+      })
+      const path = OTHER_FOLDER.requestedProjectPath!
+      const tools = new BotTools({
+        ...h.deps,
+        botIdOfSession: () => OTHER_FOLDER.botId,
+        gate: (_id, action) => gateFor(full ? 'full' : 'ask', action, forUser),
+        inspectRegisterProject: async () => ({
+          kind: 'ask',
+          grants: !inherited,
+          card: OTHER_FOLDER,
+        }),
+        askTargetAccess: asked,
+        recordTargetAccessApplied: recorded,
+        applyTargetAccessGrant: async ({ review }) => {
+          if (!review) throw new Error('Expected a registration review')
+          review.check({
+            inheritedByComputer: inherited,
+            effectiveLevel: 'full',
+            snapshot: {
+              grantsChecked: true,
+              ...(inherited ? { existingComputerGrantLevel: 'full' as const } : {}),
+              ...(phase === 'cleanup' ? { existingFolderGrantLevel: 'read' as const } : {}),
+            },
+          })
+          prepared()
+          const applied = {
+            host: {
+              hostId: null,
+              name: 'This Mac',
+              platform: 'darwin' as const,
+              self: true,
+              online: true,
+              agents: [],
+              projects: [],
+              load: { cpuPct: null, memPct: null, workingSessions: 0 },
+            },
+            projectMode: 'selected_projects' as const,
+            unlockedProjects: [{ path, name: 'other' }],
+            level: 'full' as const,
+          }
+          if (phase === 'revoked') forUser = false
+          if (phase === 'sidebar revoked') full = false
+          await review.commit(applied, sidebarOnly ? undefined : publish)
+          return applied
+        },
+      })
+      const result = await tools.call(h.caller, REGISTER_PROJECT, { path, reason: 'Check it' })
+      const needsCard = phase === 'revoked' || phase === 'sidebar revoked' || phase === 'cleanup'
+      expect(prepared).toHaveBeenCalledTimes(phase === 'cleanup' ? 0 : 1)
+      expect(asked).toHaveBeenCalledTimes(needsCard ? 1 : 0)
+      expect(publish).toHaveBeenCalledTimes(phase === 'grant' || phase === 'failed' ? 1 : 0)
+      expect(recorded).toHaveBeenCalledTimes(needsCard || phase === 'failed' ? 0 : 1)
+      if (phase === 'failed') expect(result.isError).toBe(true)
+      else if (needsCard) expect(result.structuredContent).toMatchObject({ outcome: 'decline' })
+      else expect(result.structuredContent).toMatchObject({ appliedDirectly: true })
+    },
+  )
 
   it.each(['full', 'ask'] as const)(
     'always shows a create_bot confirmation card when mustConfirmCreateBot is true in %s, even with Strict permissions off (#5226)',

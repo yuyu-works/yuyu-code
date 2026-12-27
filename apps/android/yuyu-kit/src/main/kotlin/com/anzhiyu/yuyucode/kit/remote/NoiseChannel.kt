@@ -30,6 +30,8 @@ class NoiseChannel(
     private val rekeyBytes: Long = DEFAULT_REKEY_BYTES,
     private val rekeyIntervalMs: Long = DEFAULT_REKEY_INTERVAL_MS,
     private val nowMs: () -> Long = System::currentTimeMillis,
+    /** The first round trip on this connection, still available when it stands by. */
+    internal val handshakeMs: Double = 0.0,
 ) {
     /** 通道上承载的应用层消息。 */
     sealed class Message {
@@ -78,6 +80,15 @@ class NoiseChannel(
         }
     }
 
+    /** Received ciphertext, including the padding and tag of each frame. */
+    @Volatile
+    internal var received = 0L
+        private set
+
+    /** Relays can split even a small answer into 8 KiB frames. */
+    internal var longPart = false
+        private set
+
     private var sentOnKey: Long = 0L
     private var keySinceMs: Long = nowMs()
     private var partialKind: Int = -1
@@ -115,7 +126,7 @@ class NoiseChannel(
     fun open(sealed: ByteArray): Message? {
         if (ended) throw Failure(Failure.Reason.ENDED, message = "Channel has ended")
         return try {
-            readFrame(sealed)
+            readFrame(sealed).also { received += sealed.size }
         } catch (e: Throwable) {
             ended = true
             throw e
@@ -187,6 +198,7 @@ class NoiseChannel(
             throw Failure(Failure.Reason.TOO_LONG, message = "Assembled message exceeds 32 MiB limit")
         }
         bodyStream.write(frame, HEADER, payloadLen)
+        longPart = (currentBody != null || (flags and MORE_FLAG) != 0) && bodyStream.size() >= MAX_PAYLOAD - 4
         if ((flags and MORE_FLAG) != 0) {
             partialBody = bodyStream
             return null

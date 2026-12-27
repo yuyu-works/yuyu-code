@@ -5,6 +5,7 @@ import { Layers01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentInboxItem } from '@shared/agent-inbox'
 import type { BotRequest } from '@shared/bots'
+import { markHidden } from '@shared/hidden-text'
 import type { HomeTagTone } from '@shared/home-inbox'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -77,6 +78,7 @@ export const QueueBlockingRow = memo(function QueueBlockingRow({
   item,
   selected,
   checked,
+  picking = false,
   sending,
   tagLabel,
   tagTone,
@@ -89,6 +91,7 @@ export const QueueBlockingRow = memo(function QueueBlockingRow({
   item: InboxRequestItem
   selected: boolean
   checked: boolean
+  picking?: boolean
   sending: boolean
   tagLabel: string
   tagTone: HomeTagTone
@@ -101,6 +104,9 @@ export const QueueBlockingRow = memo(function QueueBlockingRow({
   const batchable = item.source === 'entry' && isBatchEligible(item)
   const botId = item.source !== 'task' ? (item.summary.bot?.botId ?? null) : null
   const dotTone = tagTone === 'danger' ? 'danger' : 'waiting'
+  const shownTitle = markHidden(item.title)
+  const shownProject = markHidden(projectLabel)
+  const shownHost = remoteHost ? markHidden(remoteHost) : null
 
   return (
     <OverviewRow
@@ -112,18 +118,19 @@ export const QueueBlockingRow = memo(function QueueBlockingRow({
             ? 'approval'
             : 'question'
       }
-      title={item.title}
+      title={shownTitle}
       code={item.monoTitle === true}
       status={tagLabel}
       tone={dotTone}
-      project={projectLabel}
-      host={remoteHost}
+      project={shownProject}
+      host={shownHost}
       time={shortAgo(item.askedAt, now)}
       selected={selected}
       chosen={checked}
       busy={sending}
       onCheck={batchable ? () => onToggleBatch(item.key) : undefined}
       onOpen={() => onSelect(item.key)}
+      ignoreEnter={picking}
       mark={
         item.source === 'task' ? (
           <HomeMark size={16} task={item.task} />
@@ -143,10 +150,10 @@ export const QueueBlockingRow = memo(function QueueBlockingRow({
         data-checked={checked || undefined}
         data-sending={sending || undefined}
         className="k-ov-q-row"
-        title={item.title}
+        title={shownTitle}
         onClick={() => onSelect(item.key)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
+          if (e.key === ' ' || (e.key === 'Enter' && !picking)) {
             e.preventDefault()
             onSelect(item.key)
           }
@@ -181,7 +188,7 @@ export const QueueBlockingRow = memo(function QueueBlockingRow({
             <span
               role="checkbox"
               aria-checked={checked}
-              aria-label={item.title}
+              aria-label={shownTitle}
               className="k-ov-q-row__check"
               data-checked={checked || undefined}
             >
@@ -193,7 +200,7 @@ export const QueueBlockingRow = memo(function QueueBlockingRow({
         <div className="k-ov-q-row__content">
           <div className="k-ov-q-row__top">
             <span className="k-ov-q-row__title" data-mono={item.monoTitle || undefined} dir="auto">
-              {item.title}
+              {shownTitle}
             </span>
             <span className="k-ov-q-row__time k-ov-mono k-ov-num">
               {shortAgo(item.askedAt, now)}
@@ -212,13 +219,13 @@ export const QueueBlockingRow = memo(function QueueBlockingRow({
               {item.source === 'task' && item.task.error ? (
                 <StuckTaskLine row={item.row} />
               ) : (
-                projectLabel
+                shownProject
               )}
             </span>
-            {remoteHost && (
+            {shownHost && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="truncate">{remoteHost}</span>
+                <span className="truncate">{shownHost}</span>
               </>
             )}
           </div>
@@ -232,6 +239,7 @@ export const QueueBotDeliveryRow = memo(function QueueBotDeliveryRow({
   rowKey,
   request,
   selected,
+  picking = false,
   remoteHost,
   now,
   onSelect,
@@ -239,6 +247,7 @@ export const QueueBotDeliveryRow = memo(function QueueBotDeliveryRow({
   rowKey: string
   request: BotRequest
   selected: boolean
+  picking?: boolean
   remoteHost: string | null
   now: number
   onSelect: (key: string) => void
@@ -259,6 +268,7 @@ export const QueueBotDeliveryRow = memo(function QueueBotDeliveryRow({
       time={shortAgo(askedAt, now)}
       selected={selected}
       onOpen={() => onSelect(rowKey)}
+      ignoreEnter={picking}
       mark={
         <HomeMark
           size={16}
@@ -279,7 +289,7 @@ export const QueueBotDeliveryRow = memo(function QueueBotDeliveryRow({
         title={title}
         onClick={() => onSelect(rowKey)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
+          if (e.key === ' ' || (e.key === 'Enter' && !picking)) {
             e.preventDefault()
             onSelect(rowKey)
           }
@@ -329,6 +339,7 @@ export const QueueMessageRow = memo(function QueueMessageRow({
   msg,
   msgHostId,
   selected,
+  picking = false,
   sending,
   tagLabel,
   tagTone,
@@ -340,6 +351,7 @@ export const QueueMessageRow = memo(function QueueMessageRow({
   msg: AgentInboxItem
   msgHostId: string | null
   selected: boolean
+  picking?: boolean
   sending: boolean
   tagLabel: string
   tagTone: HomeTagTone
@@ -363,6 +375,7 @@ export const QueueMessageRow = memo(function QueueMessageRow({
       selected={selected}
       busy={sending}
       onOpen={() => onSelect(rowKey)}
+      ignoreEnter={picking}
       mark={
         <HomeMark
           size={14}
@@ -385,7 +398,7 @@ export const QueueMessageRow = memo(function QueueMessageRow({
         title={msg.title}
         onClick={() => onSelect(rowKey)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
+          if (e.key === ' ' || (e.key === 'Enter' && !picking)) {
             e.preventDefault()
             onSelect(rowKey)
           }

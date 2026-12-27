@@ -350,6 +350,23 @@ export function applyAgentProxy(
   return ensureLoopbackNoProxy(env, platform, extra)
 }
 
+/** Some child programs read only one spelling. An empty value can explicitly disable a proxy. */
+function withHttpProxyAliases(env: Env): Env {
+  let out = env
+  for (const upper of ['HTTP_PROXY', 'HTTPS_PROXY']) {
+    const lower = upper.toLowerCase()
+    const missing = env[upper] === undefined ? upper : lower
+    if (env[missing] !== undefined) continue
+    // In CGI, HTTP_PROXY can come from a request header.
+    if (missing === 'http_proxy' && env.REQUEST_METHOD !== undefined) continue
+    const value = env[upper] ?? env[lower]
+    if (!value || !/^https?:\/\/\S+$/i.test(value.trim()) || !URL.canParse(value)) continue
+    if (out === env) out = { ...env }
+    out[missing] = value
+  }
+  return out
+}
+
 /** An agent's own configuration folder, which wins over the same variable from the shell. */
 export function applyConfigFolder(
   env: Env,
@@ -1089,8 +1106,10 @@ export class EnvironmentService {
 
   private childEnv(agentId: AgentId | undefined, socks: boolean): Env {
     const base = this.baseEnv()
-    const follows = this.system !== null && this.followsSystemProxy(agentId)
-    return this.withProxy(follows ? this.system!.apply(base, { socks }) : base, agentId)
+    const follows = this.followsSystemProxy(agentId)
+    const env = follows && this.system ? this.system.apply(base, { socks }) : base
+    const child = this.withProxy(env, agentId)
+    return follows && this.deps.platform !== 'win32' ? withHttpProxyAliases(child) : child
   }
 
   private baseEnv(): Env {

@@ -1,3 +1,4 @@
+import { Badge } from '@renderer/components/ui/badge'
 import { Fragment } from 'react'
 import {
   ArrowLeft01Icon,
@@ -889,15 +890,9 @@ export function ProjectSessionMentionItem({
             {t('mentions.sessionsOffline')}
           </span>
         ) : row.needsApproval ? (
-          <span className="inline-flex shrink-0 items-center gap-1 text-caption text-warning whitespace-nowrap">
-            <span aria-hidden className="size-1.5 rounded-full bg-warning" />
-            <span>{t('mentions.sessionNeedsApproval')}</span>
-          </span>
+          <Badge variant="warning">{t('mentions.sessionNeedsApproval')}</Badge>
         ) : row.running ? (
-          <span className="inline-flex shrink-0 items-center gap-1 text-caption text-success whitespace-nowrap">
-            <span aria-hidden className="size-1.5 rounded-full bg-success" />
-            <span>{t('mentions.sessionRunning')}</span>
-          </span>
+          <Badge variant="success">{t('mentions.sessionRunning')}</Badge>
         ) : (
           <span className="shrink-0 text-caption text-tertiary tabular-nums whitespace-nowrap">
             {compactAgo(row.updatedAt, now)}

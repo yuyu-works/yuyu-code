@@ -624,7 +624,7 @@ class YuyuAccount(
         dropPending()
     }
 
-    /** 登出当前账号：立即原子清空本地登录态并递增 generation，避免与并发刷新竞态导致登出失效；旧令牌与在途新令牌均异步吊销。 */
+    /** 登出当前账号：立即原子清空本地登录态并递增 generation，避免与并发刷新竞态导致登出失效；旧令牌与在途新令牌均异步吊销；服务连不上或出错（5xx）时在后台再试一次，不让调用方等。 */
     suspend fun signOut() {
         val revoking = withStoredLock {
             attempt = null
@@ -646,13 +646,36 @@ class YuyuAccount(
             forgetStateLocked(null)
             // On its own, so leaving the page that signed out does not leave the token valid.
             when {
-                renewed != null -> backgroundScope.launch { renewed.giveBack(service) }
-                currentRefresh != null -> backgroundScope.launch { runCatching { service.revoke(currentRefresh) } }
-                currentAccess != null -> backgroundScope.launch { runCatching { service.revokeAccessToken(currentAccess) } }
+                renewed != null -> endAtService { renewed.tryGiveBack(service) }
+                currentRefresh != null -> endAtService { revokeFailure { service.revoke(currentRefresh) } }
+                currentAccess != null -> endAtService { revokeFailure { service.revokeAccessToken(currentAccess) } }
                 else -> null
             }
         }
         revoking?.join()
+    }
+
+    /**
+     * Runs [revoke], which returns why it did not get through, and once more when the service was away or failed. The
+     * returned job is over after the first try. [revoke] holds on to the token of the sign-in that ended, so the
+     * second try never meets the next one.
+     */
+    private fun endAtService(revoke: suspend () -> Throwable?): Job = backgroundScope.launch {
+        val failure = revoke()
+        val isAway = failure is AccountNetworkException || (failure is AccountServiceException && failure.status >= 500)
+        if (isAway) backgroundScope.launch {
+            delay(REVOKE_RETRY_DELAY_MS)
+            revoke()
+        }
+    }
+
+    private suspend fun revokeFailure(revoke: suspend () -> Unit): Throwable? = try {
+        revoke()
+        null
+    } catch (e: Exception) {
+        currentCoroutineContext().ensureActive()
+        log("Signed out here, but not at the account service: ${(e as? AccountServiceException)?.forLog ?: "no answer"}")
+        e
     }
 
     /** 刷新并同步最新账号档案（`/api/v1/me`）；若登录态已被服务端结束则更新为对应的 `SignedOutReason`。 */
@@ -1487,6 +1510,9 @@ class YuyuAccount(
     }
 
     companion object {
+        /** How long a sign-out waits before it asks a service that was away once more. */
+        internal const val REVOKE_RETRY_DELAY_MS = 1_500L
+
         /** The first value of each name. */
         internal fun parseQueryParams(url: String): Map<String, String> {
             val out = LinkedHashMap<String, String>()

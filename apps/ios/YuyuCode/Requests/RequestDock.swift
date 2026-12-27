@@ -256,6 +256,11 @@ struct RequestDock: View {
     case .botChange(let entry):
       DockScroll(scrollKey: request.scrollKey) { BotChangeDock(entry: entry, host: answerer.host) }
         .id(request.scrollKey)
+    case .botTargetAccess(let entry) where entry.unregisterProjectOnly:
+      DockScroll(scrollKey: request.scrollKey) {
+        RequestAsk(request: request, host: answerer.host, computer: computer, folder: folder, drafts: drafts)
+      }
+      .id(request.scrollKey)
     case .botTargetAccess(let entry):
       RequestAsk(
         request: .botTargetAccess(entry), host: answerer.host, computer: computer, folder: folder, drafts: drafts)
@@ -316,12 +321,12 @@ struct RequestDock: View {
   }
 
   private var openWorkSessionAction: (() -> Void)? {
-    guard case .botWorkUnshownEdit(let entry) = request, !entry.workSessionId.isEmpty, let app else {
-      return nil
-    }
+    guard case .botWorkUnshownEdit(let entry) = request, let app,
+      entry.workSessionHost(local: answerer.host, paired: app.pairedBotHomeHost) != nil
+    else { return nil }
     return {
-      let targetHostId = entry.workHostId.flatMap { app.host($0)?.id } ?? answerer.host.id
-      app.open(SessionRef(hostId: targetHostId, sessionId: entry.workSessionId), regular: splitCanDockColumns)
+      guard let host = entry.workSessionHost(local: answerer.host, paired: app.pairedBotHomeHost) else { return }
+      app.open(SessionRef(hostId: host.id, sessionId: entry.workSessionId), regular: splitCanDockColumns)
     }
   }
 

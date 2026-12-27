@@ -424,6 +424,10 @@ describe('commands', () => {
       aggregatedOutput: null,
       exitCode: null,
     }
+    expect(run([started(item)]).entries[0]).toMatchObject({
+      rawInput: item.command,
+      commandInput: JSON.stringify({ command: item.command, cwd: item.cwd }),
+    })
     const { entries } = run([
       started(item),
       ['item/commandExecution/outputDelta', { ...at, itemId: 'x', delta: 'y\n'.repeat(40_000) }],

@@ -83,6 +83,17 @@ describe('waiting to change a project folder', () => {
     })
   })
 
+  it('carries the selected mapped drive through restart separately from the UNC target', async () => {
+    const { change, restarts, run } = setup()
+    const to = '\\\\server\\share\\repo'
+    const mappedPath = 'Z:\\repo'
+    run([])
+    const state = await change.start('1', 'C:\\old', to, mappedPath)
+    expect(state.current?.to).toBe(to)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(restarts).toEqual([{ id: '1', from: 'C:\\old', to, mappedPath }])
+  })
+
   it('answers before it restarts when nothing runs', async () => {
     const { change, restarts, run } = setup()
     run([])

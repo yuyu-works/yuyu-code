@@ -92,7 +92,7 @@ abstract class BufferedTransport implements FrameTransport {
  * verifies the leaf certificate's SPKI against the pin the signed region list carries before a
  * byte of payload is sent — the pin is the only trust anchor, as in Kettu for iOS RelayPin.
  */
-class PinnedSocket {
+export class PinnedSocket {
   private readonly tls: socket.TLSSocket = socket.constructTLSSocketInstance();
   private released: boolean = false;
   private listenersAttached: boolean = false;
@@ -157,9 +157,10 @@ class PinnedSocket {
         hilog.warn(0x0000, 'YuyuCode', 'pinned TLS error %{public}d %{public}s', err?.code ?? -1, err?.message ?? '');
         this.die(new Error('pinned TLS failed'));
       });
+      const secureOptions: socket.TLSSecureOptions = { protocols: [socket.Protocol.TLSv12, socket.Protocol.TLSv13] };
       const connectOptions: socket.TLSConnectOptions = {
         address,
-        secureOptions: { protocols: [socket.Protocol.TLSv12, socket.Protocol.TLSv13] },
+        secureOptions,
         ALPNProtocols: ['http/1.1'],
         // System validation is off deliberately: the node is at a bare IP with a self-signed
         // certificate, so the SPKI pin checked right after connecting is the only trust anchor.
@@ -170,7 +171,7 @@ class PinnedSocket {
       if (this.closed) throw new Error('pinned TLS closed');
       // The TLS layer answered no certificate or the wrong one: nothing was sent yet, so
       // closing here leaks nothing but a TCP connection.
-      const raw = await tls.getRemoteCertificate();
+      const raw: socket.X509CertRawData = await tls.getRemoteCertificate();
       if (this.closed) throw new Error('pinned TLS closed');
       if (!await certificateMatchesPin(raw.data, pin)) {
         throw new Error('pinned relay certificate mismatch');
@@ -193,9 +194,12 @@ class PinnedSocket {
     target: PinnedTarget,
     timeoutMs: number,
     skipRemoteValidation: boolean = true,
+    useHostname: boolean = false,
   ): Promise<Uint8Array> {
     const tls = this.tls;
-    const address = await socketAddress(target.host, target.port);
+    // Keep the DNS name for SNI when using the system trust store on a public service.
+    const address: socket.NetAddress = useHostname ? { address: target.host, port: target.port, family: 1 } :
+      await socketAddress(target.host, target.port);
     if (this.closed) throw new Error('pinned TLS closed');
     const ipv6 = address.family === 2;
     await tls.bind({ address: ipv6 ? '::' : '0.0.0.0', family: ipv6 ? 2 : 1, port: 0 });
@@ -210,19 +214,20 @@ class PinnedSocket {
       this.die(null);
     });
     tls.on('error', (err: BusinessError): void => {
-      hilog.warn(0x0000, 'YuyuCode', 'instance TLS error %{public}d %{public}s', err?.code ?? -1, err?.message ?? '');
+      if (!useHostname) hilog.warn(0x0000, 'YuyuCode', 'instance TLS error %{public}d %{public}s', err?.code ?? -1, err?.message ?? '');
       this.die(new Error('instance TLS failed'));
     });
+    const secureOptions: socket.TLSSecureOptions = { protocols: [socket.Protocol.TLSv12, socket.Protocol.TLSv13] };
     const connectOptions: socket.TLSConnectOptions = {
       address,
-      secureOptions: { protocols: [socket.Protocol.TLSv12, socket.Protocol.TLSv13] },
+      secureOptions,
       ALPNProtocols: ['http/1.1'],
       skipRemoteValidation,
       timeout: timeoutMs,
     };
     await tls.connect(connectOptions);
     if (this.closed) throw new Error('pinned TLS closed');
-    const raw = await tls.getRemoteCertificate();
+    const raw: socket.X509CertRawData = await tls.getRemoteCertificate();
     if (this.closed) throw new Error('pinned TLS closed');
     return raw.data.slice();
   }
@@ -684,7 +689,7 @@ interface SplitFrame {
   rest: Uint8Array;
 }
 
-function readFrame(bytes: Uint8Array): SplitFrame | null {
+export function readFrame(bytes: Uint8Array, limit: number = MAX_RELAY_MESSAGE): SplitFrame | null {
   if (bytes.length < 2) {
     return null;
   }
@@ -705,13 +710,13 @@ function readFrame(bytes: Uint8Array): SplitFrame | null {
     length = view.getUint32(6);
     offset = 10;
   }
-  if (length > MAX_RELAY_MESSAGE) throw new Error('relay frame too large');
+  if (length > limit) throw new Error('relay frame too large');
   if (bytes.length < offset + length) return null;
   const payload = bytes.slice(offset, offset + length);
   return { frame: { opcode, final, payload }, rest: bytes.slice(offset + length) };
 }
 
-async function writeFrame(stream: PinnedSocket, opcode: number, payload: Uint8Array,
+export async function writeFrame(stream: PinnedSocket, opcode: number, payload: Uint8Array,
   beforeWrite?: () => void): Promise<void> {
   // Clients must mask every frame.
   const mask = currentCryptoPrimitives().randomBytes(4);
@@ -827,6 +832,7 @@ class PinnedRelayTransport extends BufferedTransport implements RdTransport {
         transport.drainHandler = onDrain !== undefined ? onDrain : null;
         await transport.handshake(desktop ? '/v1/rd/hosts/' + hostId + '/connect' : connectSocketPath(hostId));
         transport.upgraded = true;
+        if (options?.canSend?.() === false) throw new Error('Relay credential no longer valid');
         await transport.awaitJoin(token);
         if (desktop) {
           checkRdAccess(desktop, desktop.grant);
@@ -1113,6 +1119,10 @@ class HarmonyRelayTransport extends BufferedTransport {
         }
         opened = true;
         this.opened = true;
+        if (options?.canSend?.() === false) {
+          fail('Relay credential no longer valid');
+          return;
+        }
         const safeToken = trustedRelay(relayOrigin, RELAY_URL) ? token : null;
         try {
           ws.send(JSON.stringify(connectMessage(safeToken))).then((sent: boolean): void => {
@@ -1416,7 +1426,7 @@ export class HarmonyTransportDialer implements TransportDialer {
     if (signal?.aborted) {
       throw new Error('Direct connection cancelled');
     }
-    const tcp = socket.constructTCPSocketInstance();
+    const tcp: socket.TCPSocket = socket.constructTCPSocketInstance();
     const transport = new HarmonyDirectTcpTransport(tcp);
     let unsub: (() => void) | null = signal !== undefined
       ? signal.onCancel((): void => transport.close()) : null;

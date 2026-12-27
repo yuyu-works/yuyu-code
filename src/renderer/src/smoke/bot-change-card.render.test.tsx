@@ -279,6 +279,7 @@ describe('BotChangeEntry update details', () => {
     expect(dlChanged).not.toBeNull()
     expect(dlChanged!.querySelector('del')?.textContent).toContain('Skills catalog')
     expect(dlChanged!.querySelector('ins')?.textContent).toContain('GitHub')
+    expect(dlChanged!.textContent).not.toMatch(/uninstall/i)
 
     cleanup()
     for (const el of document.documentElement.querySelectorAll('[data-kettu-protected]')) {

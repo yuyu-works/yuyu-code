@@ -25,6 +25,7 @@ import {
 import type { HostSummary } from '@yuyu/kit';
 import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
 import { connectionSponsorStrings } from '../yuyu/ConnectionStrings';
+import { accountUnreachableText } from '../yuyu/YuyuRemoteText';
 import { ACCOUNT_STATE_KEY } from '../state/AccountState';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
 import { formatInstanceTemplate, yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
@@ -231,6 +232,9 @@ export struct ConnectionSettings {
     if (!this.regions.relayOn && relayStatus !== null && relayStatus.usesOfficial && relayStatus.ownOrigin === null) {
       return this.strings.connPausedLanOnly;
     }
+    if (host.signal === 'unreachable' && host.connectionReason === 'account_unreachable') {
+      return accountUnreachableText(this.strings.language);
+    }
     return this.strings.connectionOffline;
   }
 
@@ -240,6 +244,10 @@ export struct ConnectionSettings {
     const relayed = hosts.some((host: HostSummary): boolean => host.connection === 'relay');
     if (relayed) {
       return strings.connStatusConnected;
+    }
+    if (snapshot.relayOn && account.status === 'signedIn' && hosts.some((host: HostSummary): boolean =>
+      host.connection === 'offline' && host.signal === 'unreachable' && host.connectionReason === 'account_unreachable')) {
+      return accountUnreachableText(strings.language);
     }
     const unreachable = hosts.some((host: HostSummary): boolean => {
       if (host.connection !== 'offline' || host.signal !== 'unreachable') {

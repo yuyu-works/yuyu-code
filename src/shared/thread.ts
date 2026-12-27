@@ -46,6 +46,7 @@ import { parseFromChannel, type FromChannel } from './from-channel'
 import type { HandoffReply } from './bot-handoff-reply'
 import { isWorktreeUnreadable, type SessionWorktree } from './git'
 import type { Platform } from './platform'
+import type { PluginServer } from './plugins'
 import type { PluginItemRef } from './plugin-item-ref'
 import {
   isPluginApproval,
@@ -691,8 +692,12 @@ export interface QueuedPrompt {
   interSessionKind?: InterSessionKind
   /** What sent it, as the host's code that did says; only the host uses it. */
   source?: TurnSource
+  /** Local creation time of the card this answers, for the host alone. */
+  madeAt?: number
   /** Sent with `now`, so it may stop what the agent does. */
   now?: true
+  /** A steer held back by the running turn's permission check. */
+  nextTurn?: true
   /** The entry it had in a turn that was cut off before the agent read it. */
   steeredEntry?: string
   /**
@@ -1284,6 +1289,8 @@ export interface PendingConfig {
 
 export interface ConfigOption {
   id: string
+  /** A Codex relay default must be revalidated on resume, never replayed as a user choice. */
+  inheritedServiceTier?: true
   name: string
   description?: string
   /** What Kettu wrote, for a viewer in another language; an agent's own words have none. */
@@ -1973,6 +1980,8 @@ export interface ComputerSetupEntry {
 export interface FileAccessEntry {
   kind: 'file_access'
   id: string
+  /** Local creation time; absent on older cards. */
+  at?: number
   source: 'tool' | 'fallback'
   /** Host wait id for blocking tool calls; 0 for non-blocking fallback cards. */
   requestId: number
@@ -2523,7 +2532,7 @@ export interface ExtensionInstallPreview {
     themes?: number
     templates?: number
   }
-  servers?: { name: string; type: 'stdio' | 'streamable-http' | 'sse'; runs: string }[]
+  servers?: PluginServer[]
   hasScript?: boolean
   permissions?: { permission: string; risk: 'normal' | 'caution' | 'high' }[]
   hasHooks?: boolean
@@ -2621,6 +2630,10 @@ export interface BotTargetAccessEntry {
   requestedProjectName: string | null
   /** The requested path is a plain folder, not a registered project; the grant is that folder. */
   requestedFolder?: boolean
+  /** The host checked both path and computer grants, including when neither exists. */
+  grantsChecked?: true
+  /** Revision of the grant preview, present after the host refreshes it. */
+  grantRevision?: number
   /** True when the card specifically proposes registering an unregistered local folder as a sidebar project. */
   registerProjectOnly?: true
   /** True when the card specifically proposes unregistering one or more local sidebar projects. */
@@ -2631,6 +2644,8 @@ export interface BotTargetAccessEntry {
    * carrying that folder grant's level so the card can offer one-click migration to a project grant.
    */
   existingFolderGrantLevel?: BotGrantLevel
+  /** Existing local whole-computer grant level when registering a local folder as a project. */
+  existingComputerGrantLevel?: BotGrantLevel
   /** Registered projects on the target computer loaded by Home Host for local UI picking only. */
   availableProjects: { path: string; name: string }[]
   /** Project paths already authorized on this computer prior to this request. */
@@ -2703,6 +2718,7 @@ export interface BotWorkRequestEntry {
   toolKind: ToolKind
   locations: { path: string; line?: number }[]
   rawInput?: string
+  commandInput?: string
   /** The lists of the access it asks for; absent when it asks for none or its host sent no list. */
   content?: ToolContent[]
   permission: PendingPermission | null
@@ -3022,6 +3038,7 @@ export interface SshAlertEntry {
   kind: 'ssh_alert'
   id: string
   alertKind: 'host_key_mismatch' | 'unverified_host'
+  knownHostsError?: string
   serverId: string
   alias: string
   endpoint: string
@@ -3146,6 +3163,8 @@ export interface ToolEntry {
     | 'withdrawn'
     | null
   rawInput?: string // the command or input as text, when the agent sent one
+  /** Structured arguments when the command text alone omits part of the call. */
+  commandInput?: string | null
   description?: string // what a command does, in the agent's words (Claude Code's Bash)
   /** The agent's own name for the work this call is part of; the work line shows it. */
   label?: string
@@ -3282,6 +3301,8 @@ export interface PendingPermission {
   reason?: string
   /** Upstream auto-review escalation metadata attached to this permission request. */
   autoReview?: ToolAutoReview
+  /** Tool identity for display only. Never used to grant lasting access. */
+  displayMcpTool?: { server: string; tool: string }
   /** Resolved concrete MCP tool identity `(server, tool)` when Bot-level MCP authorization applies. */
   mcpTool?: { server: string; tool: string }
 }
@@ -4697,6 +4718,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         isListOf(value.content, isToolContent) &&
         isListOf(value.locations, isRecord) &&
         (value.description === undefined || typeof value.description === 'string') &&
+        (value.commandInput == null || typeof value.commandInput === 'string') &&
         (value.undone === undefined || typeof value.undone === 'boolean') &&
         (value.autoReview === undefined || isToolAutoReview(value.autoReview)) &&
         (value.permission == null ||
@@ -4704,6 +4726,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
             isListOf(value.permission.options, isRecord) &&
             (value.permission.autoReview === undefined ||
               isToolAutoReview(value.permission.autoReview)) &&
+            (value.permission.displayMcpTool === undefined ||
+              isPendingPermissionMcpTool(value.permission.displayMcpTool)) &&
             (value.permission.mcpTool === undefined ||
               isPendingPermissionMcpTool(value.permission.mcpTool))))
       )
@@ -4995,11 +5019,15 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.requestedProjectPath === null || typeof value.requestedProjectPath === 'string') &&
         (value.requestedProjectName === null || typeof value.requestedProjectName === 'string') &&
         (value.requestedFolder === undefined || typeof value.requestedFolder === 'boolean') &&
+        (value.grantsChecked === undefined || value.grantsChecked === true) &&
+        (value.grantRevision === undefined || isPositiveSafeInt(value.grantRevision)) &&
         (value.registerProjectOnly === undefined || value.registerProjectOnly === true) &&
         (value.unregisterProjectOnly === undefined || value.unregisterProjectOnly === true) &&
         !(value.registerProjectOnly === true && value.unregisterProjectOnly === true) &&
         (value.existingFolderGrantLevel === undefined ||
           isBotGrantLevel(value.existingFolderGrantLevel)) &&
+        (value.existingComputerGrantLevel === undefined ||
+          isBotGrantLevel(value.existingComputerGrantLevel)) &&
         Array.isArray(value.availableProjects) &&
         value.availableProjects.every(
           (item) =>
@@ -5046,12 +5074,15 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.toolTitle === 'string' &&
         typeof value.toolKind === 'string' &&
         isListOf(value.locations, isRecord) &&
+        (value.commandInput === undefined || typeof value.commandInput === 'string') &&
         (value.content === undefined || isListOf(value.content, isToolContent)) &&
         (value.permission == null ||
           (isRecord(value.permission) &&
             isListOf(value.permission.options, isRecord) &&
             (value.permission.autoReview === undefined ||
               isToolAutoReview(value.permission.autoReview)) &&
+            (value.permission.displayMcpTool === undefined ||
+              isPendingPermissionMcpTool(value.permission.displayMcpTool)) &&
             (value.permission.mcpTool === undefined ||
               isPendingPermissionMcpTool(value.permission.mcpTool)))) &&
         (value.permissionResult === null ||
@@ -5247,6 +5278,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
     case 'ssh_alert':
       return (
         (value.alertKind === 'host_key_mismatch' || value.alertKind === 'unverified_host') &&
+        (value.knownHostsError === undefined || typeof value.knownHostsError === 'string') &&
         typeof value.serverId === 'string' &&
         typeof value.alias === 'string' &&
         typeof value.endpoint === 'string' &&
@@ -5554,7 +5586,11 @@ function isExtensionInstallPreview(value: unknown): value is ExtensionInstallPre
           isRecord(s) &&
           typeof s.name === 'string' &&
           (s.type === 'stdio' || s.type === 'streamable-http' || s.type === 'sse') &&
-          typeof s.runs === 'string',
+          typeof s.runs === 'string' &&
+          (s.variables === undefined ||
+            (Array.isArray(s.variables) &&
+              s.variables.every((name) => typeof name === 'string'))) &&
+          (s.usesSecrets === undefined || typeof s.usesSecrets === 'boolean'),
       ))
   ) {
     return false

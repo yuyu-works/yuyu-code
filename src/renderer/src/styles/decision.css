@@ -48,15 +48,6 @@
   flex: 1;
 }
 
-.ks-dec__verdict {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(6px * var(--spacing-scale));
-  font-size: var(--text-small);
-  font-weight: var(--weight-medium);
-  color: var(--attention);
-}
-
 .ks-dec__verdict-dot {
   width: 7px;
   height: 7px;

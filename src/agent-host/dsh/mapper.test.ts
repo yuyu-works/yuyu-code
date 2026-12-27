@@ -325,6 +325,14 @@ describe('dsh output speed', () => {
 })
 
 describe('dsh mapper', () => {
+  it('keeps extra shell arguments for approval', () => {
+    const args = { command: 'ls', workdir: '/other', env: { MODE: 'test' } }
+    expect(toolFacts('bash', args, CWD)).toMatchObject({
+      rawInput: 'ls',
+      commandInput: JSON.stringify(args),
+    })
+  })
+
   it('shows a committed message as its thought and its reply', () => {
     const { entries } = run([
       assistant('m1', [

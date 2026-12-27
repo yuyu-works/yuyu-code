@@ -87,15 +87,17 @@ export function SurfacePill({
         >
           {readOnly ? (
             <>
-              {mark ?? <span className="ctl-pill__dot" aria-hidden />}
-              <span className="ctl-pill__text">
+              {mark}
+              <span className="ctl-pill__text rounded-md bg-info-tint px-1.5">
                 {t('pill.watchOnly', { agent: agentName, scope })}
               </span>
             </>
           ) : control.kind === 'agent' ? (
             <>
-              {mark ?? <span className="ctl-pill__dot" aria-hidden />}
-              <span className="ctl-pill__text">{t('pill.agent', { agent: agentName, scope })}</span>
+              {mark}
+              <span className="ctl-pill__text rounded-md bg-info-tint px-1.5">
+                {t('pill.agent', { agent: agentName, scope })}
+              </span>
               <button
                 type="button"
                 data-slot="button"

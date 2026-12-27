@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Cancel01Icon, File01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import type { InboxAsk } from '@shared/remote/inbox'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { PermissionRequest } from '@renderer/components/affect/permission-request'
@@ -63,7 +64,7 @@ function Ask({ ask, waiting }: { ask: InboxAsk; waiting: number }) {
       <ProtectedSurface surface="permission" scope="thread" elevated>
         <PermissionRequest
           className="ks-permission ks-inbox-ask"
-          agent={{ name: ask.deviceName }}
+          agent={{ name: markHidden(ask.deviceName) }}
           action=""
           risk="safe"
           scopes={['once']}

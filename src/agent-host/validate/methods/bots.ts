@@ -512,13 +512,13 @@ export function botsValidators(
     'bots.workRetry': (params) => {
       const o = fields(params)
       const action = o.action
-      if (action !== 'check' && action !== 'begin' && action !== 'rollback')
-        throw invalidParams('Invalid work retry action')
-      return {
-        sessionId: sessionId(o),
-        action,
-        ...(action === 'check' ? {} : { attempt: string(o, 'attempt', ID_CHARS) }),
-      }
+      const id = sessionId(o)
+      if (action === 'check') return { sessionId: id, action }
+      const attempt = string(o, 'attempt', ID_CHARS)
+      if (action === 'confirm' || action === 'start')
+        return { sessionId: id, action, attempt, level: grantLevel(o.level) }
+      if (action === 'prepare' || action === 'rollback') return { sessionId: id, action, attempt }
+      throw invalidParams('Invalid work retry action')
     },
     'bots.retryPending': (params) => ({ requestId: string(fields(params), 'requestId', ID_CHARS) }),
     'bots.cancelRequest': (params) => ({
@@ -980,6 +980,7 @@ export function botsValidators(
         sessionId: sessionId(o),
         entryId: string(o, 'entryId', ID_CHARS),
         decision: memoryDecision(o),
+        ...(typeof o.digest === 'string' && o.digest.length === 64 ? { digest: o.digest } : {}),
       }
     },
     'control.answerAsk': (params) => {

@@ -483,14 +483,6 @@ struct WorkflowCreatedCard: View {
               .padding(.top, -6)
           }
           steps(workflow)
-          ForEach(Array(workflow.backArrows.enumerated()), id: \.offset) { _, arrow in
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
-              Image(icon: .undo).font(Typography.icon(13))
-                .foregroundStyle(WorkflowInk.amber)
-              Text(verbatim: workflow.backLine(arrow) + ".").foregroundStyle(.secondary)
-            }
-            .threadFont(13.5, relativeTo: .footnote)
-          }
           CardRule()
           facts(workflow)
           if let file = entry.file {
@@ -570,10 +562,7 @@ struct WorkflowCreatedCard: View {
               ForEach(step.tools.skills, id: \.self) { TaskChip(text: Text(verbatim: $0), icon: .book) }
             }
             .threadFont(15, relativeTo: .callout)
-            if let line = step.prompt.split(whereSeparator: \.isNewline).first {
-              Text(verbatim: String(line)).threadFont(13.5, relativeTo: .footnote).foregroundStyle(.secondary)
-                .lineLimit(1)
-            }
+            WorkflowStepReview(workflow: workflow, step: step)
           }
           .padding(.bottom, last ? 0 : 9)
           Spacer(minLength: 0)

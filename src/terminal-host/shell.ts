@@ -26,6 +26,30 @@ export interface ShellSpec {
   env?: Record<string, string>
 }
 
+// A Windows shell can silently replace an unsupported UNC cwd with the system directory.
+// The shell must enter the share or exit before it can read any queued terminal input.
+export function uncShellArgs(shell: ShellSpec, cwd: string, env: Record<string, string>): string[] {
+  if (/["\r\n]/.test(cwd) || cwd.includes('\0')) throw new Error('Invalid UNC directory')
+  if (/^cmd$/i.test(shell.name)) {
+    // Keep quotes in the environment value: node-pty escapes argv quotes for the CRT, not cmd.
+    env.KETTU_TERMINAL_CWD = '"' + cwd + '"'
+    return ['/d', '/e:on', '/v:off', '/s', '/k', 'pushd %KETTU_TERMINAL_CWD% || exit 1']
+  }
+  if (/^(?:pwsh(?:-preview)?|powershell)$/i.test(shell.name)) {
+    env.KETTU_TERMINAL_CWD = cwd
+    return [
+      '-NoExit',
+      '-Command',
+      'try { Set-Location -LiteralPath $env:KETTU_TERMINAL_CWD -ErrorAction Stop } catch { Write-Error $_ -ErrorAction Continue; exit 1 }',
+    ]
+  }
+  if (/^bash$/i.test(shell.name) && !isWslBashPath(shell.file)) {
+    env.KETTU_TERMINAL_CWD = cwd.replace(/\\/g, '/')
+    return ['--login', '-c', 'cd -- "$KETTU_TERMINAL_CWD" || exit 1; exec "$BASH" -i']
+  }
+  throw new Error('This shell cannot reliably start in a UNC directory')
+}
+
 export interface ResolveShellOptions {
   /** Overrides file existence checks (used in unit tests across platforms). */
   isFile?: (filePath: string) => Promise<boolean>

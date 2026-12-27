@@ -37,6 +37,7 @@ export function PlainRow({
   line,
   lead,
   dim,
+  className,
   children,
 }: {
   name: ReactNode
@@ -44,10 +45,11 @@ export function PlainRow({
   lead?: ReactNode
   /** An entry that is off for now, such as every outside entry of a private Bot. */
   dim?: boolean
+  className?: string
   children?: ReactNode
 }) {
   return (
-    <div className="k-row">
+    <div className={className ? `k-row ${className}` : 'k-row'}>
       <div className={lead ? 'ui-sg-row kbg-row' : 'ui-sg-row'} data-dim={dim || undefined}>
         {lead && (
           <span className="kbg-row__lead" aria-hidden>

@@ -457,6 +457,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
         val ports = mutableListOf<FakeBinaryPort>()
         val openedParams = mutableListOf<RemoteDesktopBinaryOpenParams>()
         val transport = object : RemoteDesktopRemoteTransport {
+            override val sessions = MutableStateFlow<Int?>(null)
             override val reachState: Flow<HostReach?> = MutableStateFlow(null)
             override fun isOnBlockedRdRelay(): Boolean = false
             override fun closeP2pConnections() = Unit

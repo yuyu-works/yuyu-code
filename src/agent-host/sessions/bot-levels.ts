@@ -262,10 +262,12 @@ export class BotLevels {
       if (wanted === null || !option.choices?.some((choice) => choice.value === wanted)) {
         return false
       }
-      await this.host.setConfigOptionInternal(sessionId, option.id, wanted, {
-        remember: false,
-        fromBotLevel: true,
-      })
+      await this.host.outsideTurns.applyLate(live, () =>
+        this.host.setConfigOptionInternal(sessionId, option.id, wanted, {
+          remember: false,
+          fromBotLevel: true,
+        }),
+      )
     }
     const held = ownScopeOf(live)
     const narrower =

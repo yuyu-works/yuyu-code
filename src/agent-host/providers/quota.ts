@@ -8,7 +8,6 @@ import {
   providerQuotaSourceKey,
   type ExternalQuotaCard,
 } from '@shared/external-quotas'
-import { createRedactor } from '@shared/log/redact'
 import {
   resolveProviderQuotaUrl,
   type ModelProvider,
@@ -21,6 +20,8 @@ import { keyOriginsOf } from '@shared/yuyu/key-origins'
 import { hostFetch } from '../network'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
+import { providerErrorRedactor } from './headers'
+import { readProviderEndpoint } from './read-endpoint'
 
 function hasHeader(headers: Record<string, string>, name: string): boolean {
   const target = name.toLowerCase()
@@ -46,12 +47,12 @@ function buildQuotaHeaders(
   return headers
 }
 
-function validateSafeQuotaUrl(raw: string): string | null {
+function validateSafeQuotaUrl(raw: string): URL | null {
   try {
     const parsed = new URL(raw)
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
     if (parsed.username || parsed.password) return null
-    return parsed.toString()
+    return parsed
   } catch {
     return null
   }
@@ -73,23 +74,13 @@ export type ProviderQuotaReadResult =
       latencyMs: number | null
     }
 
-/**
- * Fetches and validates external quota cards from a Model Provider with an explicit `quotaSpec`
- * (`mode: 'auto' | 'kettu-v1'`). Never runs when `quotaSpec` is absent or `'off'`.
- */
-export async function readProviderQuotas(
-  provider: Pick<ModelProvider, 'id' | 'name' | 'headers' | 'endpoints' | 'authKind'> & {
-    quotaSpec?: ProviderQuotaSpec | null
-  },
-  apiKey: string | null,
-  fetchFn: Fetch = hostFetch,
-  now = Date.now(),
+/** Sync keeps a custom URL only when the quota reader could use it with these endpoints. */
+export function checkQuotaUrl(
+  spec: ProviderQuotaSpec,
+  endpoints: ProviderEndpoints,
   fallbackBaseUrl?: string,
-): Promise<ProviderQuotaReadResult | null> {
-  const spec = provider.quotaSpec
-  if (!spec || spec.mode === 'off') return null
-
-  const resolvedUrl = resolveProviderQuotaUrl(spec, provider.endpoints, fallbackBaseUrl)
+): { ok: true; url: URL } | Extract<ProviderQuotaReadResult, { ok: false }> {
+  const resolvedUrl = resolveProviderQuotaUrl(spec, endpoints, fallbackBaseUrl)
   if (!resolvedUrl) {
     return {
       ok: false,
@@ -109,9 +100,9 @@ export async function readProviderQuotas(
   }
 
   // A custom quota path can use the provider's credentials only on a configured origin.
-  const origins = keyOriginsOf(provider.endpoints)
+  const origins = keyOriginsOf(endpoints)
   if (fallbackBaseUrl) origins.push(...keyOriginsOf({ chat: fallbackBaseUrl }))
-  if (!origins.includes(new URL(safeUrl).origin)) {
+  if (!origins.includes(safeUrl.origin)) {
     return {
       ok: false,
       url: null,
@@ -119,23 +110,56 @@ export async function readProviderQuotas(
       latencyMs: null,
     }
   }
+  return { ok: true, url: safeUrl }
+}
+
+/**
+ * Fetches and validates external quota cards from a Model Provider with an explicit `quotaSpec`
+ * (`mode: 'auto' | 'kettu-v1'`). Never runs when `quotaSpec` is absent or `'off'`.
+ */
+export async function readProviderQuotas(
+  provider: Pick<ModelProvider, 'id' | 'name' | 'headers' | 'endpoints' | 'authKind'> & {
+    quotaSpec?: ProviderQuotaSpec | null
+  },
+  apiKey: string | null,
+  fetchFn: Fetch = hostFetch,
+  now = Date.now(),
+  fallbackBaseUrl?: string,
+): Promise<ProviderQuotaReadResult | null> {
+  const spec = provider.quotaSpec
+  if (!spec || spec.mode === 'off') return null
+  const checked = checkQuotaUrl(spec, provider.endpoints, fallbackBaseUrl)
+  if (!checked.ok) return checked
+  const safeUrl = checked.url
   const headers = buildQuotaHeaders(provider.headers, provider.authKind, apiKey)
-  const redact = createRedactor({ secrets: () => (apiKey ? [apiKey] : []) })
+  // An endpoint can use any parameter name. Cover both the wire spelling and the decoded value.
+  const queryValues = new Set(safeUrl.searchParams.values())
+  for (const pair of safeUrl.search.slice(1).split('&')) {
+    const separator = pair.indexOf('=')
+    if (separator >= 0) queryValues.add(pair.slice(separator + 1))
+  }
+  const redact = providerErrorRedactor(
+    apiKey,
+    { ...provider, baseUrl: fallbackBaseUrl },
+    true,
+    queryValues,
+  )
+  const url = safeUrl.origin + safeUrl.pathname
   const startedAt = Date.now()
 
   try {
-    const response = await fetchFn(safeUrl, {
-      method: 'GET',
+    const response = await readProviderEndpoint(
+      fetchFn,
+      safeUrl.href,
       headers,
-      redirect: 'error',
-      signal: AbortSignal.timeout(EXTERNAL_QUOTA_LIMITS.readDeadlineMs),
-    })
+      AbortSignal.timeout(EXTERNAL_QUOTA_LIMITS.readDeadlineMs),
+    )
     const latencyMs = Math.max(0, Date.now() - startedAt)
     if (!response.ok) {
       void response.body?.cancel()
       return {
         ok: false,
-        url: safeUrl,
+        url,
         error: `Quota request failed (HTTP ${response.status}).`,
         latencyMs,
       }
@@ -144,7 +168,7 @@ export async function readProviderQuotas(
     if (text === null) {
       return {
         ok: false,
-        url: safeUrl,
+        url,
         error: 'Quota response exceeded the 128 KiB limit.',
         latencyMs,
       }
@@ -156,7 +180,7 @@ export async function readProviderQuotas(
     } catch {
       return {
         ok: false,
-        url: safeUrl,
+        url,
         error: 'Quota response was not valid JSON.',
         latencyMs,
       }
@@ -175,7 +199,7 @@ export async function readProviderQuotas(
     if (!parsed.ok) {
       return {
         ok: false,
-        url: safeUrl,
+        url,
         error: redact(parsed.error).slice(0, EXTERNAL_QUOTA_LIMITS.maxErrorChars),
         latencyMs,
       }
@@ -183,7 +207,7 @@ export async function readProviderQuotas(
 
     return {
       ok: true,
-      url: safeUrl,
+      url,
       cards: parsed.value.cards,
       ...(parsed.value.nextRefreshSeconds !== undefined
         ? { nextRefreshSeconds: parsed.value.nextRefreshSeconds }
@@ -196,7 +220,7 @@ export async function readProviderQuotas(
     const message = error instanceof Error ? error.message : String(error)
     return {
       ok: false,
-      url: safeUrl,
+      url,
       error: redact(message).slice(0, EXTERNAL_QUOTA_LIMITS.maxErrorChars),
       latencyMs,
     }

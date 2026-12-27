@@ -282,7 +282,12 @@ export function BotSwarmDrawer({
 
         <div className="kp-pane kbp-browser__pane" data-pane="swarm">
           <PartBoundary fallback={<div className="min-h-0 flex-1" />}>
-            <SwarmPane key={sessionId} panel={sessionId} maximized={maximized} />
+            <SwarmPane
+              key={sessionId}
+              panel={sessionId}
+              maximized={maximized}
+              onOpenSession={onClose}
+            />
           </PartBoundary>
         </div>
       </section>

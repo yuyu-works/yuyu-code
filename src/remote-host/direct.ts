@@ -21,6 +21,7 @@ import {
   type Interfaces,
 } from './addresses'
 import { CLOSE_GRACE_MS, HandshakeLimits, sourceOf } from './limits'
+import { observeNetwork } from './network-print'
 import type { RemoteServer } from './server'
 import { streamTransport } from './stream-transport'
 import { WebServer } from './web'
@@ -415,12 +416,15 @@ export class DirectListener {
   }
 
   private readInterfaces(): Interfaces {
+    let interfaces: Interfaces
     try {
-      return (this.options.interfaces ?? networkInterfaces)()
+      interfaces = (this.options.interfaces ?? networkInterfaces)()
     } catch (error) {
       this.options.log('warn', `Could not read the network interfaces: ${(error as Error).message}`)
-      return {}
+      interfaces = {}
     }
+    observeNetwork(interfaces)
+    return interfaces
   }
 }
 

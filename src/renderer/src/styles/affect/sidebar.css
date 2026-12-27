@@ -126,14 +126,6 @@
   color: var(--thread-fox);
   font-variant-numeric: tabular-nums;
 }
-.kettu-nav-running__dot {
-  flex: none;
-  width: var(--status-dot-size);
-  height: var(--status-dot-size);
-  border-radius: var(--status-dot-radius);
-  background: var(--status-dot-active);
-  box-shadow: 0 0 0 2px var(--thread-fox-halo);
-}
 .kettu-nav-running__count {
   line-height: 1;
 }

@@ -12,8 +12,8 @@ const (
 	maxRevocations = 16_384
 	// MaxRevocationResponse bounds the full response, including heartbeat metadata.
 	MaxRevocationResponse = 1 << 20
-	// Account-issued relay and access tokens last one hour.
-	revocationWindow = time.Hour + TokenGrace
+	// Keep the last valid snapshot for the longest token lifetime plus grace if updates stop.
+	revocationWindow = MaxTokenTTL + TokenGrace
 )
 
 // Revocations is a bounded snapshot for one relay, signed over the compact

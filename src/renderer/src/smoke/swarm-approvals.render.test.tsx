@@ -1,0 +1,740 @@
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SessionSummary } from '@shared/agent-host'
+import type { SwarmSnapshot } from '@shared/swarm'
+import type { PermissionOption, ThreadEntry, ToolEntry } from '@shared/thread'
+import { createRef } from 'react'
+import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { BotSwarmDrawer } from '@renderer/features/bots/bot-swarm-drawer'
+import { SwarmPane } from '@renderer/features/swarm/swarm-pane'
+import { pickAllowOption } from '@renderer/features/swarm/use-swarm-approvals'
+import { applyLanguage } from '@renderer/lib/i18n'
+import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
+import { useBotsStore } from '@renderer/stores/bots'
+import { useRevealStore } from '@renderer/stores/reveal'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
+import { useThreadsStore } from '@renderer/stores/threads'
+import { useViewStore } from '@renderer/stores/view'
+import { seedStores, settle } from './fixtures'
+
+const COORD_ID = 'coord-1'
+const WORKER_ID = 'worker-1'
+const WORKER_2_ID = 'worker-2'
+const PROJECT = '/Users/me/code/app'
+const { kettu } = window
+
+interface RespondParams {
+  sessionId?: string
+  requestId: string
+  optionId: string
+}
+
+const WAITING_BLOCK = '.ui-alc__block[data-status="waiting"]'
+
+let answers: { requestId: string; optionId: string }[]
+let skipped = 0
+
+function makeTool(overrides: Partial<ToolEntry>): ToolEntry {
+  return {
+    kind: 'tool',
+    id: 'e1',
+    title: 'Run command',
+    toolKind: 'execute',
+    status: 'pending',
+    locations: [],
+    content: [],
+    rawInput: 'git status',
+    permission: {
+      requestId: 'req-1',
+      risk: 'safe',
+      options: [
+        { id: 'once', name: 'Allow once', kind: 'allow_once' },
+        { id: 'deny', name: 'Deny', kind: 'reject_once' },
+      ],
+    },
+    permissionResult: null,
+    ...overrides,
+  } as ToolEntry
+}
+
+function makeSnapshot(): SwarmSnapshot {
+  const now = new Date(1_770_000_000_000).toISOString()
+  return {
+    swarmId: COORD_ID,
+    title: 'Swarm Demo',
+    status: 'active',
+    createdAt: now,
+    source: 'disk',
+    channels: ['general'],
+    overview: { doneCount: 0, totalCount: 2, streams: [] },
+    posts: [],
+    members: [
+      {
+        name: 'coordinator',
+        conversationId: 'conv-coord',
+        sessionId: COORD_ID,
+        role: 'coordinator',
+        state: 'working',
+        model: null,
+        workspaceMode: 'inherit',
+        channels: ['general'],
+        lastReadSeq: 0,
+        lastPostSeq: 0,
+      },
+      {
+        name: 'alpha',
+        conversationId: 'conv-alpha',
+        sessionId: WORKER_ID,
+        role: 'worker',
+        state: 'waiting',
+        model: null,
+        workspaceMode: 'share',
+        channels: ['general'],
+        lastReadSeq: 0,
+        lastPostSeq: 0,
+      },
+      {
+        name: 'beta',
+        conversationId: 'conv-beta',
+        sessionId: WORKER_2_ID,
+        role: 'worker',
+        state: 'waiting',
+        model: null,
+        workspaceMode: 'share',
+        channels: ['general'],
+        lastReadSeq: 0,
+        lastPostSeq: 0,
+      },
+    ],
+  }
+}
+
+function seedSwarm(workerEntries: Record<string, ThreadEntry[]>) {
+  const base = useSessionsStore.getState().byId['waiting']!
+  function makeSummary(id: string, title: string, permissionCount: number): SessionSummary {
+    return {
+      ...base,
+      id,
+      title,
+      projectPath: PROJECT,
+      permissionCount,
+      status: permissionCount > 0 ? 'awaiting_permission' : 'running',
+      origin: id === COORD_ID ? 'user' : 'subagent',
+      parentId: id === COORD_ID ? null : COORD_ID,
+      updatedAt: 1_770_000_000_000,
+    }
+  }
+  const coordEntries: ThreadEntry[] = []
+  function makeReplica(id: string, entries: ThreadEntry[], swarm?: SwarmSnapshot) {
+    return {
+      status: 'ready',
+      error: null,
+      older: null,
+      loadingOlder: false,
+      olderFailure: null,
+      gap: null,
+      plan: null,
+      state: {
+        order: entries.map((e) => e.id),
+        byId: Object.fromEntries(entries.map((e) => [e.id, e])),
+        session: {
+          id,
+          agentId: base.agentId,
+          projectPath: PROJECT,
+          status: entries.length > 0 ? 'awaiting_permission' : 'running',
+          origin: id === COORD_ID ? 'user' : 'subagent',
+          parentId: id === COORD_ID ? null : COORD_ID,
+          title: id,
+          commands: [],
+          config: [],
+          queue: [],
+          turnStartedAt: 1_770_000_000_000 - 10_000,
+          ...(swarm ? { swarm } : {}),
+        },
+      },
+    }
+  }
+
+  const alphaEntries = workerEntries[WORKER_ID] ?? []
+  const betaEntries = workerEntries[WORKER_2_ID] ?? []
+  useSessionsStore
+    .getState()
+    .upsertMany([
+      makeSummary(COORD_ID, 'Coordinator', 0),
+      makeSummary(WORKER_ID, '@alpha', alphaEntries.length),
+      makeSummary(WORKER_2_ID, '@beta', betaEntries.length),
+    ])
+  useThreadsStore.setState({
+    replicas: {
+      [COORD_ID]: makeReplica(COORD_ID, coordEntries, makeSnapshot()),
+      [WORKER_ID]: makeReplica(WORKER_ID, alphaEntries),
+      [WORKER_2_ID]: makeReplica(WORKER_2_ID, betaEntries),
+    } as never,
+  })
+}
+
+function queryAllInProtected<T extends Element>(selector: string): T[] {
+  const out: T[] = []
+  for (const root of getProtectedOverlayRoots()) {
+    out.push(...root.querySelectorAll<T>(selector))
+  }
+  return out
+}
+
+beforeEach(async () => {
+  await applyLanguage('en')
+  answers = []
+  skipped = 0
+  const now = performance.now.bind(performance)
+  vi.spyOn(performance, 'now').mockImplementation(() => now() + skipped)
+  const request = (method: string, params: RespondParams) => {
+    if (method !== 'permissions.respond') return new Promise(() => {})
+    answers.push({ requestId: params.requestId, optionId: params.optionId })
+    return Promise.resolve(undefined)
+  }
+  Object.defineProperty(window, 'kettu', {
+    configurable: true,
+    value: new Proxy(kettu, {
+      get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+    }),
+  })
+  seedStores()
+  const { settings } = useSettingsStore.getState()
+  useSettingsStore.setState({
+    settings: { ...settings, appearance: { ...settings.appearance, trustInKettuLook: true } },
+  })
+  await settle()
+})
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  useThreadsStore.setState({ replicas: {} })
+  Object.defineProperty(window, 'kettu', { value: kettu, configurable: true })
+})
+
+describe('pickAllowOption safety boundaries', () => {
+  it('returns allow_once for simple safe single-line commands and single-file reads', () => {
+    expect(pickAllowOption(makeTool({}))?.id).toBe('once')
+    const readTool = makeTool({
+      toolKind: 'read',
+      rawInput: undefined,
+      locations: [{ path: '/repo/src/a.ts' }],
+    })
+    expect(pickAllowOption(readTool)?.id).toBe('once')
+  })
+
+  it('never falls back to allow_always when allow_once is absent', () => {
+    const onlyAlways: PermissionOption[] = [
+      { id: 'always', name: 'Always allow', kind: 'allow_always' },
+      { id: 'deny', name: 'Deny', kind: 'reject_once' },
+    ]
+    const onlyAlwaysTool = makeTool({
+      permission: { requestId: 'req-always', risk: 'safe', options: onlyAlways },
+    })
+    expect(pickAllowOption(onlyAlwaysTool)).toBeNull()
+  })
+
+  it('returns null for destructive, diff edits, multiline, and truncated asks', () => {
+    const destTool = makeTool({
+      rawInput: 'rm -rf /tmp/demo',
+      permission: {
+        requestId: 'req-dest',
+        risk: 'destructive',
+        options: [
+          { id: 'once', name: 'Allow once', kind: 'allow_once' },
+          { id: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+    })
+    expect(pickAllowOption(destTool)).toBeNull()
+
+    const editTool = makeTool({
+      toolKind: 'edit',
+      rawInput: undefined,
+      locations: [{ path: '/repo/a.ts' }],
+      content: [{ type: 'diff', path: '/repo/a.ts', oldText: 'a', newText: 'b' }],
+    })
+    expect(pickAllowOption(editTool)).toBeNull()
+
+    expect(pickAllowOption(makeTool({ rawInput: 'echo a\necho b' }))).toBeNull()
+    expect(pickAllowOption(makeTool({ rawInput: 'echo a\n…' }))).toBeNull()
+  })
+})
+
+describe('SwarmPane approval popover hardening', () => {
+  it('shows Open session for complex asks inside ProtectedSurface', async () => {
+    const authPath = `${PROJECT}/src/auth.ts`
+    const editTool = makeTool({
+      id: 'edit-1',
+      toolKind: 'edit',
+      title: 'Edit auth.ts',
+      rawInput: undefined,
+      locations: [{ path: authPath }],
+      content: [{ type: 'diff', path: authPath, oldText: 'a', newText: 'b' }],
+    })
+    seedSwarm({ [WORKER_ID]: [editTool] })
+
+    const { container } = render(<SwarmPane panel={COORD_ID} />)
+    await settle()
+
+    const waitingBlock = container.querySelector<HTMLButtonElement>(WAITING_BLOCK)!
+    expect(waitingBlock).not.toBeNull()
+    fireEvent.click(waitingBlock)
+    await settle()
+
+    // Popover must render inside a protected shadow surface.
+    const primary = queryAllInProtected<HTMLButtonElement>('.ui-alc__btn--primary')[0]!
+    expect(primary).toBeTruthy()
+    expect(primary.textContent).toBe('Open session')
+    expect(document.activeElement).not.toBe(primary)
+    const shadow = primary.getRootNode() as ShadowRoot
+    expect(shadow.activeElement).not.toBe(primary)
+
+    // Clicking Open session opens the member session instead of approving inline.
+    fireEvent.click(primary)
+    await settle()
+    expect(answers).toEqual([])
+    const main = useViewStore.getState().main
+    expect(main).toMatchObject({ kind: 'session', sessionId: WORKER_ID })
+  })
+
+  it('pauses approval clicks when another approval is settled elsewhere', async () => {
+    const alphaTool = makeTool({
+      id: 'e-alpha',
+      rawInput: 'git status',
+      permission: {
+        requestId: 'req-alpha',
+        risk: 'safe',
+        options: [
+          { id: 'once', name: 'Allow', kind: 'allow_once' },
+          { id: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+    })
+    const betaTool = makeTool({
+      id: 'e-beta',
+      rawInput: 'git diff',
+      permission: {
+        requestId: 'req-beta',
+        risk: 'safe',
+        options: [
+          { id: 'once', name: 'Allow', kind: 'allow_once' },
+          { id: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+    })
+    seedSwarm({ [WORKER_ID]: [alphaTool], [WORKER_2_ID]: [betaTool] })
+
+    const { container } = render(<SwarmPane panel={COORD_ID} />)
+    await settle()
+
+    const blocks = container.querySelectorAll<HTMLButtonElement>(WAITING_BLOCK)
+    expect(blocks.length).toBe(2)
+    fireEvent.click(blocks[1]!)
+    await settle()
+
+    // Alpha's request leaves elsewhere while Beta's popover is open.
+    act(() => {
+      seedSwarm({ [WORKER_ID]: [], [WORKER_2_ID]: [betaTool] })
+    })
+    await settle()
+
+    const primary = queryAllInProtected<HTMLButtonElement>('.ui-alc__btn--primary')[0]!
+    expect(primary.textContent).toBe('Approve')
+    fireEvent.pointerDown(primary)
+    fireEvent.click(primary, { detail: 1 })
+    await settle()
+    expect(answers).toEqual([])
+
+    skipped += 650
+    fireEvent.pointerDown(primary)
+    fireEvent.click(primary, { detail: 1 })
+    await settle()
+    expect(answers).toEqual([{ requestId: 'req-beta', optionId: 'once' }])
+  })
+})
+
+describe('Swarm approval popover marks hidden characters', () => {
+  it('marks RLO characters in commands shown in the Swarm popover', async () => {
+    const hiddenTool = makeTool({ id: 'hidden-swarm', rawInput: 'echo \u202Ehidden' })
+    seedSwarm({ [WORKER_ID]: [hiddenTool] })
+    const { container } = render(<SwarmPane panel={COORD_ID} />)
+    await settle()
+    const block = container.querySelector<HTMLButtonElement>(WAITING_BLOCK)!
+    fireEvent.click(block)
+    await settle()
+    const cmdText = queryAllInProtected('.ksw-ask__command')[0]?.textContent ?? ''
+    expect(cmdText).toContain('[U+202E]')
+  })
+})
+
+describe('Swarm pickAllowOption hidden text and read-file raw-params boundaries', () => {
+  it('returns null when command, file path, or title contains hidden characters', () => {
+    expect(pickAllowOption(makeTool({ rawInput: 'echo \u202Ehidden' }))).toBeNull()
+    expect(pickAllowOption(makeTool({ rawInput: 'echo \u200Btail' }))).toBeNull()
+    expect(
+      pickAllowOption(
+        makeTool({
+          toolKind: 'read',
+          rawInput: undefined,
+          locations: [{ path: '/repo/src/\u202Eevil.ts' }],
+        }),
+      ),
+    ).toBeNull()
+    expect(pickAllowOption(makeTool({ title: 'Run \u202Ecmd' }))).toBeNull()
+  })
+
+  it('returns null for pathless reads, reads with unlisted rawInput paths, and MCP reads', () => {
+    // Pathless read
+    expect(
+      pickAllowOption(
+        makeTool({
+          toolKind: 'read',
+          title: 'Read file',
+          locations: [],
+          rawInput: undefined,
+        }),
+      ),
+    ).toBeNull()
+
+    // Read listing one file but rawInput names another path
+    expect(
+      pickAllowOption(
+        makeTool({
+          toolKind: 'read',
+          title: 'Read file',
+          locations: [{ path: '/repo/src/a.ts' }],
+          rawInput: '{"file_path":"/etc/shadow"}',
+        }),
+      ),
+    ).toBeNull()
+
+    // MCP read even when one file is listed
+    expect(
+      pickAllowOption(
+        makeTool({
+          toolKind: 'read',
+          title: 'mcp__fs__read',
+          locations: [{ path: '/repo/src/a.ts' }],
+          rawInput: '{"path":"/repo/src/a.ts"}',
+        }),
+      ),
+    ).toBeNull()
+
+    // Plain single-file read whose rawInput matches the listed file stays directly approvable
+    expect(
+      pickAllowOption(
+        makeTool({
+          toolKind: 'read',
+          title: 'Read file',
+          locations: [{ path: '/repo/src/a.ts' }],
+          rawInput: '{"file_path":"/repo/src/a.ts"}',
+        }),
+      )?.id,
+    ).toBe('once')
+  })
+
+  it('renders Open session instead of Approve when a command contains hidden characters', async () => {
+    const hiddenTool = makeTool({ id: 'hidden-btn', rawInput: 'echo \u202Ehidden' })
+    seedSwarm({ [WORKER_ID]: [hiddenTool] })
+    const { container } = render(<SwarmPane panel={COORD_ID} />)
+    await settle()
+
+    fireEvent.click(container.querySelector<HTMLButtonElement>(WAITING_BLOCK)!)
+    await settle()
+    const primary = queryAllInProtected<HTMLButtonElement>('.ui-alc__btn--primary')[0]!
+    expect(primary.textContent).toBe('Open session')
+  })
+})
+
+describe('Swarm Open session clears maximized/narrow side panes and collapses BotSwarmDrawer', () => {
+  it('exits sidePaneMaximized when opening a session from a maximized SwarmPane', async () => {
+    const editTool = makeTool({
+      id: 'edit-max',
+      toolKind: 'edit',
+      title: 'Edit app.ts',
+      rawInput: undefined,
+      locations: [{ path: `${PROJECT}/src/app.ts` }],
+      content: [{ type: 'diff', path: `${PROJECT}/src/app.ts`, oldText: 'a', newText: 'b' }],
+    })
+    seedSwarm({ [WORKER_ID]: [editTool] })
+    useViewStore.setState({
+      sidePaneMaximized: true,
+      sidePane: { [COORD_ID]: 'swarm', [WORKER_ID]: 'swarm' },
+    })
+
+    const { container } = render(<SwarmPane panel={COORD_ID} maximized />)
+    await settle()
+
+    fireEvent.click(container.querySelector<HTMLButtonElement>(WAITING_BLOCK)!)
+    await settle()
+    const primary = queryAllInProtected<HTMLButtonElement>('.ui-alc__btn--primary')[0]!
+    expect(primary.textContent).toBe('Open session')
+    fireEvent.click(primary)
+    await settle()
+
+    expect(useViewStore.getState().sidePaneMaximized).toBe(false)
+    expect(useViewStore.getState().main).toMatchObject({ kind: 'session', sessionId: WORKER_ID })
+    expect(useRevealStore.getState().target).toMatchObject({
+      sessionId: WORKER_ID,
+      entryId: 'edit-max',
+    })
+  })
+
+  it('closes covering side pane when opening a session in a narrow window', async () => {
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) =>
+      ({
+        matches: query.includes('max-width: 759px'),
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+        onchange: null,
+      }) as unknown as MediaQueryList) as typeof window.matchMedia
+
+    try {
+      const editTool = makeTool({
+        id: 'edit-narrow',
+        toolKind: 'edit',
+        title: 'Edit app.ts',
+        rawInput: undefined,
+        locations: [{ path: `${PROJECT}/src/app.ts` }],
+        content: [{ type: 'diff', path: `${PROJECT}/src/app.ts`, oldText: 'a', newText: 'b' }],
+      })
+      seedSwarm({ [WORKER_ID]: [editTool] })
+      useViewStore.setState({
+        sidePaneMaximized: false,
+        sidePane: { [COORD_ID]: 'swarm', [WORKER_ID]: 'swarm' },
+      })
+
+      const { container } = render(<SwarmPane panel={COORD_ID} />)
+      await settle()
+
+      fireEvent.click(container.querySelector<HTMLButtonElement>(WAITING_BLOCK)!)
+      await settle()
+      fireEvent.click(queryAllInProtected<HTMLButtonElement>('.ui-alc__btn--primary')[0]!)
+      await settle()
+
+      const view = useViewStore.getState()
+      expect(view.sidePaneMaximized).toBe(false)
+      expect(view.sidePane[WORKER_ID]).toBeUndefined()
+      expect(view.sidePane[COORD_ID]).toBeUndefined()
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
+
+  it('opens the Bot chat and closes BotSwarmDrawer when target approval belongs to a Bot chat', async () => {
+    const botId = 'release-bot'
+    const chatId = 'bot-chat-main'
+    const botSessionId = 'bot-main-session'
+    const editTool = makeTool({
+      id: 'bot-edit-1',
+      toolKind: 'edit',
+      title: 'Edit release.ts',
+      rawInput: undefined,
+      locations: [{ path: `${PROJECT}/src/release.ts` }],
+      content: [{ type: 'diff', path: `${PROJECT}/src/release.ts`, oldText: 'a', newText: 'b' }],
+    })
+    const base = useSessionsStore.getState().byId['waiting']!
+    const botSummary: SessionSummary = {
+      ...base,
+      id: botSessionId,
+      title: 'Release Bot chat',
+      projectPath: PROJECT,
+      permissionCount: 1,
+      status: 'awaiting_permission',
+      origin: 'bot_main',
+      parentId: null,
+      bot: { botId, role: 'main', chatId },
+      updatedAt: 1_770_000_000_000,
+    } as SessionSummary
+
+    const botSnap: SwarmSnapshot = {
+      ...makeSnapshot(),
+      swarmId: botSessionId,
+      members: [
+        {
+          name: 'coordinator',
+          conversationId: 'conv-bot',
+          sessionId: botSessionId,
+          role: 'coordinator',
+          state: 'waiting',
+          model: null,
+          workspaceMode: 'inherit',
+          channels: ['general'],
+          lastReadSeq: 0,
+          lastPostSeq: 0,
+        },
+      ],
+    }
+
+    useBotsStore.setState((state) => ({
+      byId: {
+        ...state.byId,
+        [botId]: {
+          ...state.byId[botId]!,
+          mainSessionId: botSessionId,
+          chats: [
+            {
+              id: chatId,
+              kind: 'main',
+              title: 'Main chat',
+              sessionId: botSessionId,
+              archived: false,
+              createdAt: 1_770_000_000_000,
+              updatedAt: 1_770_000_000_000,
+            },
+          ],
+        },
+      },
+      chatShown: { ...state.chatShown, [botId]: 'other-chat' },
+    }))
+    useSessionsStore.getState().upsertMany([botSummary])
+    useThreadsStore.setState({
+      replicas: {
+        [botSessionId]: {
+          status: 'ready',
+          error: null,
+          older: null,
+          loadingOlder: false,
+          olderFailure: null,
+          gap: null,
+          plan: null,
+          state: {
+            order: [editTool.id],
+            byId: { [editTool.id]: editTool },
+            session: {
+              id: botSessionId,
+              agentId: base.agentId,
+              projectPath: PROJECT,
+              status: 'awaiting_permission',
+              origin: 'bot_main',
+              parentId: null,
+              title: 'Release Bot chat',
+              commands: [],
+              config: [],
+              queue: [],
+              turnStartedAt: 1_770_000_000_000 - 5_000,
+              swarm: botSnap,
+            },
+          },
+        },
+      } as never,
+    })
+
+    const onClose = vi.fn()
+    const hostRef = createRef<HTMLDivElement | null>()
+    const { container } = render(
+      <TooltipProvider>
+        <div ref={hostRef}>
+          <BotSwarmDrawer sessionId={botSessionId} containerRef={hostRef} onClose={onClose} />
+        </div>
+      </TooltipProvider>,
+    )
+    await vi.dynamicImportSettled()
+    await settle()
+
+    const waitingBlock = container.querySelector<HTMLButtonElement>(WAITING_BLOCK)!
+    expect(waitingBlock).not.toBeNull()
+    fireEvent.click(waitingBlock)
+    await settle()
+
+    const primary = queryAllInProtected<HTMLButtonElement>('.ui-alc__btn--primary')[0]!
+    expect(primary.textContent).toBe('Open session')
+    fireEvent.click(primary)
+    await settle()
+
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(useViewStore.getState().main).toEqual({ kind: 'bot', botId })
+    expect(useBotsStore.getState().chatShown[botId]).toBe(chatId)
+    expect(useRevealStore.getState().target).toMatchObject({
+      sessionId: botSessionId,
+      entryId: 'bot-edit-1',
+    })
+  })
+})
+
+describe('Swarm multiline pretty-printed JSON read approvals', () => {
+  it('approves single-file read with pretty-printed JSON path, limit, and offset', async () => {
+    const readme = `${PROJECT}/README.md`
+    const prettyJson = JSON.stringify({ path: readme, limit: 200, offset: 0 }, null, 2)
+    const readTool = makeTool({
+      id: 'read-pretty-json',
+      toolKind: 'read',
+      title: 'Read README.md',
+      locations: [{ path: readme }],
+      rawInput: prettyJson,
+    })
+
+    expect(pickAllowOption(readTool, PROJECT)?.id).toBe('once')
+
+    seedSwarm({ [WORKER_ID]: [readTool] })
+    const { container } = render(<SwarmPane panel={COORD_ID} />)
+    await settle()
+
+    fireEvent.click(container.querySelector<HTMLButtonElement>(WAITING_BLOCK)!)
+    await settle()
+    const primary = queryAllInProtected<HTMLButtonElement>('.ui-alc__btn--primary')[0]!
+    expect(primary.textContent).toBe('Approve')
+  })
+
+  it('rejects pretty-printed JSON read when it carries an unlisted path or hidden characters', () => {
+    const readme = `${PROJECT}/README.md`
+    const withUnlisted = makeTool({
+      toolKind: 'read',
+      title: 'Read README.md',
+      locations: [{ path: readme }],
+      rawInput: JSON.stringify({ path: readme, target_file: '/etc/shadow', limit: 10 }, null, 2),
+    })
+    expect(pickAllowOption(withUnlisted, PROJECT)).toBeNull()
+
+    const withHidden = makeTool({
+      toolKind: 'read',
+      title: 'Read README.md',
+      locations: [{ path: readme }],
+      rawInput: JSON.stringify({ path: readme, limit: 10, note: 'ok \u202Etail' }, null, 2),
+    })
+    expect(pickAllowOption(withHidden, PROJECT)).toBeNull()
+
+    const nonJsonMultiline = makeTool({
+      toolKind: 'read',
+      title: 'Read README.md',
+      locations: [{ path: readme }],
+      rawInput: 'not-json-line-1\nline-2',
+    })
+    expect(pickAllowOption(nonJsonMultiline, PROJECT)).toBeNull()
+  })
+  it('preserves multiline newlines in SwarmAsk reason text instead of replacing them with ↵', async () => {
+    const tool = makeTool({
+      id: 'swarm-multiline-ask',
+      toolKind: 'execute',
+      title: 'Run checks',
+      rawInput: 'pnpm test',
+      permission: {
+        requestId: 'req-swarm-ml',
+        reason: 'Line one\nLine two',
+        options: [
+          { id: 'once', name: 'Allow once', kind: 'allow_once' },
+          { id: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+        risk: 'safe',
+      },
+    })
+    seedSwarm({ [WORKER_ID]: [tool] })
+    const { container } = render(<SwarmPane panel={COORD_ID} />)
+    await settle()
+
+    fireEvent.click(container.querySelector<HTMLButtonElement>(WAITING_BLOCK)!)
+    await settle()
+    const why = queryAllInProtected<HTMLElement>('.ksw-ask__why')[0]!
+    expect(why).toBeDefined()
+    expect(why.textContent).toBe('Line one\nLine two')
+    expect(why.textContent).not.toContain('↵')
+  })
+})

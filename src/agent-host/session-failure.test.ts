@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { agentError } from './agent-manager/errors'
+import { claudeRequestError } from './claude/request-errors'
 import { AgentRequestError } from './connection'
 import { HostError } from './errors'
 import {
@@ -146,6 +147,28 @@ describe('classifySessionFailure allowlisted categories', () => {
         now: NOW,
       }),
     ).toEqual({ reason: 'rate_limit', retryAt: NOW + 30_000 })
+  })
+
+  it('keeps a stopped subscription apart from a sign-in, credit and a used-up limit', () => {
+    const stopped = claudeRequestError({
+      failure: 'oauth_org_not_allowed',
+      text: 'API Error: 403 Your credit balance is too low. Please run /login.',
+      gateway: false,
+      kettuProvider: false,
+    })
+    const lastTurn = {
+      reason: 'limit' as const,
+      error: stopped.message,
+      limit: { window: 'weekly', label: 'Weekly', account: 'Claude Max', resetsAt: RESETS_AT },
+    }
+    expect(
+      classifySessionFailure({ error: stopped, mapped: agentError(stopped), lastTurn, now: NOW }),
+    ).toEqual({ reason: 'subscription_stopped' })
+
+    const worded = new AgentRequestError('agent_error', 'oauth_org_not_allowed: plan has ended')
+    expect(
+      classifySessionFailure({ error: worded, mapped: agentError(worded), now: NOW }),
+    ).toBeNull()
   })
 
   it('classifies auth_required, context_overflow, agent_stopped, service_unavailable, timeout, and network_error', () => {

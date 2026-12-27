@@ -6,8 +6,10 @@ import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
 import { template } from '@shared/message-templates'
 import { cutText } from '@shared/whole-text'
 import {
+  askedAccessOf,
   type FromYuyuEvent,
   type FromWorkAsk,
+  type ToolContent,
   type ToolEntry,
   FROM_EVENT_LABEL_CHARS,
 } from '@shared/thread'
@@ -38,6 +40,17 @@ export interface TrackedWorkPermission {
 }
 
 export const SETTLED_WORK_PERMISSIONS_KEPT = 512
+
+/** Keep display arguments alongside the original command through both snapshot and card copies. */
+export function workRequestInput(
+  tool: Pick<ToolEntry, 'locations' | 'rawInput' | 'commandInput'> | undefined,
+) {
+  return {
+    locations: tool?.locations ?? [],
+    ...(tool?.rawInput !== undefined ? { rawInput: tool.rawInput } : {}),
+    ...(tool?.commandInput ? { commandInput: tool.commandInput } : {}),
+  }
+}
 
 export function workPermissionKey(workSessionId: string, requestId: string): string {
   return `${workSessionId}:${requestId}`
@@ -139,4 +152,41 @@ export function titleMcpToolTarget(
     toolKind: snapshot.toolKind,
     rawInput: snapshot.rawInput,
   })
+}
+
+/** Maximum combined UTF-8 byte size of diffs carried onto an escalated `bot_work_request` card. */
+export const WORK_REQUEST_DIFF_MAX_BYTES = 256 * 1024
+
+function diffPayloadBytes(diff: Extract<ToolContent, { type: 'diff' }>): number {
+  let total = 0
+  if (diff.oldText !== null) total += Buffer.byteLength(diff.oldText, 'utf8')
+  total += Buffer.byteLength(diff.newText, 'utf8')
+  if (diff.hunks) {
+    for (const hunk of diff.hunks) {
+      total += Buffer.byteLength(hunk.oldText, 'utf8')
+      total += Buffer.byteLength(hunk.newText, 'utf8')
+    }
+  }
+  return total
+}
+
+/**
+ * Content carried onto an escalated `bot_work_request` card: asked access lists plus file diffs
+ * when their combined UTF-8 payload fits within `WORK_REQUEST_DIFF_MAX_BYTES`; otherwise diffs are
+ * omitted so the user opens the work session for the full edit.
+ */
+export function workRequestContent(
+  permission: NonNullable<ToolEntry['permission']>,
+  content: readonly ToolContent[] | undefined,
+): ToolContent[] {
+  const access = askedAccessOf({ permission, content }) ?? []
+  const diffs = (content ?? []).filter(
+    (item): item is Extract<ToolContent, { type: 'diff' }> => item.type === 'diff',
+  )
+  let totalBytes = 0
+  for (const diff of diffs) {
+    totalBytes += diffPayloadBytes(diff)
+    if (totalBytes > WORK_REQUEST_DIFF_MAX_BYTES) return [...access]
+  }
+  return [...access, ...diffs]
 }

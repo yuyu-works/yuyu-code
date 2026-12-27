@@ -2,6 +2,7 @@ import { memo } from 'react'
 import { ComputerTerminal01Icon, GlobalIcon, PencilEdit02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SurfaceAccessAnswer } from '@shared/control'
+import { markHidden } from '@shared/hidden-text'
 import { bytes } from '@renderer/lib/format'
 import { host } from '@renderer/lib/host'
 import { useEntry, useEntryAnimation } from '../use-thread'
@@ -83,10 +84,11 @@ export const SurfaceAccessEntry = memo(function SurfaceAccessEntry({
       )}
       target={entry.targetName}
       glyph={page ? GlobalIcon : rename === undefined ? ComputerTerminal01Icon : PencilEdit02Icon}
+      hiddenCheck={browserUpload ? [browserUpload.url] : rename ? [rename] : undefined}
       reason={
         browserUpload
           ? t('browserUploadAccess.where', {
-              url: browserUpload.url,
+              url: markHidden(browserUpload.url),
               count: browserUpload.files.length,
             })
           : browserTarget
@@ -102,7 +104,7 @@ export const SurfaceAccessEntry = memo(function SurfaceAccessEntry({
                         : 'terminalAccess.where',
                   )
                 : rename
-                  ? t('terminalRename.to', { name: rename })
+                  ? t('terminalRename.to', { name: markHidden(rename) })
                   : t('terminalRename.toAuto')
       }
       preview={uploadPreview}

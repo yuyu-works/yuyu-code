@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +55,11 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.ui.requests.ExpandableRequestText
+import com.anzhiyu.yuyucode.android.ui.requests.RequestFolds
+import com.anzhiyu.yuyucode.android.ui.requests.RequestFoldsScope
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
 import com.anzhiyu.yuyucode.android.app.HostManagePage
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -335,6 +341,10 @@ fun BotMemoryView(
             items(LazyListKeyUtils.deduplicateByKey(proposals) { it.id }, key = { "prop_${it.id}" }) { prop ->
                 BotMemoryProposalCard(
                     proposal = prop,
+                    onOpenSession = {
+                        host.sessionModel(prop.sessionId).memoryEntryToReveal.value = prop.entryId
+                        onNavigate(AppRoute.Session(SessionRef(host.id, prop.sessionId)))
+                    },
                     busy = answeringProposalId == prop.id,
                     canRemember = canWrite && answeringProposalId == null,
                     canSkip = isOnline && answeringProposalId == null,
@@ -346,6 +356,7 @@ fun BotMemoryView(
                                 sessionId = prop.sessionId,
                                 entryId = prop.entryId,
                                 remember = rememberIt,
+                                digest = prop.digest,
                             ).onSuccess {
                                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                                 reload()
@@ -810,8 +821,9 @@ fun BotMemoryView(
 }
 
 @Composable
-private fun BotMemoryProposalCard(
+internal fun BotMemoryProposalCard(
     proposal: BotMemoryProposal,
+    onOpenSession: () -> Unit,
     busy: Boolean,
     canRemember: Boolean,
     canSkip: Boolean,
@@ -842,17 +854,47 @@ private fun BotMemoryProposalCard(
                     modifier = Modifier.weight(1f),
                 )
             }
+            val target = proposal.targetTitle
+            if (!target.isNullOrBlank() && (proposal.action == "update" || proposal.action == "forget")) {
+                val title = "“${visibleRequestText(target)}”"
+                Text(
+                    text = if (proposal.action == "update") YuyuStrings.tf("Change %@ in Bot memory", title)
+                           else YuyuStrings.tf("Forget %@ from Bot memory", title),
+                    style = YuyuType.facts,
+                    color = colors.ink,
+                )
+            }
             Text(
-                text = proposal.title.ifBlank { YuyuStrings.t("Memory proposal") },
+                text = visibleRequestText(proposal.title).ifBlank { YuyuStrings.t("Memory proposal") },
                 style = YuyuType.rowTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                 color = colors.ink,
             )
             if (proposal.description.isNotBlank()) {
                 Text(
-                    text = proposal.description,
+                    text = visibleRequestText(proposal.description),
                     style = YuyuType.facts,
                     color = colors.ink2,
                 )
+            }
+            val body = proposal.reviewBody
+            val folds = remember(proposal) { RequestFolds() }
+            if (body != null) {
+                key(proposal) {
+                    RequestFoldsScope(folds) {
+                        ExpandableRequestText(
+                            text = body,
+                            maxLines = 4,
+                            style = YuyuType.facts,
+                            color = colors.ink,
+                            onExpand = folds::openAll,
+                        )
+                    }
+                }
+                if (folds.any) {
+                    val lines = body.lineSequence().count()
+                    val size = BotV2Labels.formatBytes(body.toByteArray().size.toLong())
+                    Text(YuyuStrings.tf("%lld lines · %@", lines, size), style = YuyuType.tag, color = colors.ink3)
+                }
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -866,15 +908,27 @@ private fun BotMemoryProposalCard(
                     modifier = Modifier.weight(1f),
                     onClick = { onAnswer(false) },
                 )
-                YuyuButton(
-                    text = if (busy) YuyuStrings.t("Saving…") else YuyuStrings.t("Remember"),
-                    icon = YuyuIcon.Check,
-                    style = YuyuButtonStyle.Primary,
-                    compact = true,
-                    enabled = canRemember,
-                    modifier = Modifier.weight(1.2f),
-                    onClick = { onAnswer(true) },
-                )
+                if (body == null) {
+                    YuyuButton(
+                        text = YuyuStrings.t("Open in session"),
+                        style = YuyuButtonStyle.Primary,
+                        compact = true,
+                        modifier = Modifier.weight(1.2f),
+                        onClick = onOpenSession,
+                    )
+                } else if (canRemember || busy) {
+                    YuyuButton(
+                        text = if (busy) YuyuStrings.t("Saving…") else YuyuStrings.t("Remember"),
+                        icon = YuyuIcon.Check,
+                        style = YuyuButtonStyle.Primary,
+                        compact = true,
+                        enabled = canRemember,
+                        modifier = Modifier.weight(1.2f),
+                        onClick = {
+                            if (!folds.interceptAllow(allows = true)) onAnswer(true)
+                        },
+                    )
+                }
             }
         }
     }

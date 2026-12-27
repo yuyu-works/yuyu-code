@@ -44,6 +44,10 @@ export type LaneTask = {
   summary?: string[];
   /** Small logos of the tools it works in, shown before the title – up to three */
   tools?: ReactNode[];
+  /** Whether inline approval is allowed; false turns the primary action into "Open session". */
+  canApprove?: boolean;
+  /** Whether inline rejection is available; false hides the Reject button. */
+  canReject?: boolean;
 };
 
 export type AgentLanesLabels = {
@@ -55,6 +59,7 @@ export type AgentLanesLabels = {
   needsYouTag: string;
   now: string;
   approve: string;
+  openSession?: string;
   reject: string;
   state: Record<LaneTaskStatus, string>;
   decideLabel: (title: string) => string;
@@ -72,6 +77,7 @@ const defaultLabels: AgentLanesLabels = {
   needsYouTag: "Needs you",
   now: "now",
   approve: "Approve",
+  openSession: "Open session",
   reject: "Reject",
   state: { done: "Done", running: "Running", waiting: "Needs you", failed: "Stalled" },
   decideLabel: (title) => `Decide: ${title}`,
@@ -91,6 +97,8 @@ export type AgentLanesProps = {
   onReject?: (task: LaneTask) => void;
   /** Draws what a waiting task asks, instead of its title and `ask` */
   renderAsk?: (task: LaneTask) => ReactNode;
+  /** Optional wrapper around the waiting decision popover (e.g. a protected trust surface). */
+  wrapAsk?: (task: LaneTask, content: ReactNode) => ReactNode;
   /** Shows "Open" in a block's tooltip */
   onOpen?: (task: LaneTask) => void;
   /** The tooltip button's label – "Open" when left out */
@@ -163,6 +171,7 @@ export function AgentLanes({
   onApprove,
   onReject,
   renderAsk,
+  wrapAsk,
   onOpen,
   openLabel = "Open",
   opened: openedProp,
@@ -287,7 +296,13 @@ export function AgentLanes({
   useEffect(() => {
     if (!opened) return;
     const away = (e: PointerEvent) => {
-      if (!(e.target as HTMLElement).closest?.(`[data-task="${opened}"], .ui-alc__pop`)) setOpened(null);
+      const path = typeof e.composedPath === "function" ? e.composedPath() : [e.target];
+      const inside = path.some(
+        (node) =>
+          node instanceof Element &&
+          Boolean(node.closest?.(`[data-task="${opened}"], .ui-alc__pop, .ui-alc__ask`)),
+      );
+      if (!inside) setOpened(null);
     };
     document.addEventListener("pointerdown", away);
     return () => document.removeEventListener("pointerdown", away);
@@ -465,17 +480,12 @@ export function AgentLanes({
                   const up = lane * ROW >= minUpOffset && lane * ROW + ROW / 2 - viewTop >= viewHeight / 2;
                   const end = openTask.end === undefined ? now : ms(openTask.end);
                   const a = agents[lane];
-                  if (openTask.status === "waiting")
-                    return (
-                      <div
-                        ref={reveal}
-                        className="ui-alc__pop ui-alc__ask"
-                        id={`${uid}-${openTask.id}`}
-                        role="dialog"
-                        aria-label={labels.decideLabel(openTask.title)}
-                        data-up={up ? "" : undefined}
-                        style={{ [up ? "top" : "marginTop"]: up ? lane * ROW + 6 : (lane + 1) * ROW - 6, right: `${100 - x(end)}%` }}
-                      >
+                  if (openTask.status === "waiting") {
+                    const approveLabel =
+                      openTask.canApprove === false ? (labels.openSession ?? "Open session") : labels.approve;
+                    const showReject = openTask.canReject !== false;
+                    const body = (
+                      <>
                         {renderAsk ? (
                           renderAsk(openTask)
                         ) : (
@@ -491,15 +501,44 @@ export function AgentLanes({
                           </>
                         )}
                         <span className="ui-alc__ask-actions">
-                          <button type="button" className="ui-alc__btn" onClick={() => decide(openTask, false)}>
-                            {labels.reject}
-                          </button>
-                          <button type="button" className="ui-alc__btn ui-alc__btn--primary" autoFocus onClick={() => decide(openTask, true)}>
-                            {labels.approve}
+                          {showReject && (
+                            <button type="button" className="ui-alc__btn" onClick={() => decide(openTask, false)}>
+                              {labels.reject}
+                            </button>
+                          )}
+                          <button type="button" className="ui-alc__btn ui-alc__btn--primary" onClick={() => decide(openTask, true)}>
+                            {approveLabel}
                           </button>
                         </span>
+                      </>
+                    );
+                    return (
+                      <div
+                        ref={reveal}
+                        className={wrapAsk ? "ui-alc__pop ui-alc__pop--wrapped" : "ui-alc__pop ui-alc__ask"}
+                        id={`${uid}-${openTask.id}`}
+                        role={wrapAsk ? undefined : "dialog"}
+                        aria-label={wrapAsk ? undefined : labels.decideLabel(openTask.title)}
+                        data-up={up ? "" : undefined}
+                        style={{ [up ? "top" : "marginTop"]: up ? lane * ROW + 6 : (lane + 1) * ROW - 6, right: `${100 - x(end)}%` }}
+                      >
+                        {wrapAsk ? (
+                          wrapAsk(
+                            openTask,
+                            <div
+                              className="ui-alc ui-alc__ask-surface"
+                              role="dialog"
+                              aria-label={labels.decideLabel(openTask.title)}
+                            >
+                              <div className="ui-alc__ask ui-alc__ask--protected">{body}</div>
+                            </div>,
+                          )
+                        ) : (
+                          body
+                        )}
                       </div>
                     );
+                  }
                   // A small dark tooltip under (or over) the visible part of the block
                   const mid = (Math.max(0, x(ms(openTask.start))) + x(end)) / 2;
                   return (
@@ -683,6 +722,10 @@ const css = /* css */ `
 /* Decide in place */
 .ui-alc__ask { display: grid; gap: 2px; width: calc(280px * var(--ui-scale)); padding: 12px; border-radius: var(--aui-radius-lg, 10px); background: var(--aui-overlay, var(--ui-alc-card)); box-shadow: var(--ui-alc-pop); max-width: calc(100cqw - 24px); overflow-wrap: anywhere; scroll-margin: 12px; }
 .ui-alc__ask:not([data-up]) { position: relative; place-self: start end; }
+.ui-alc__pop--wrapped { width: calc(280px * var(--ui-scale)); max-width: calc(100cqw - 24px); scroll-margin: 12px; }
+.ui-alc__pop--wrapped:not([data-up]) { position: relative; place-self: start end; }
+.ui-alc__ask-surface { width: 100%; max-width: none; }
+.ui-alc__ask--protected { width: 100%; max-width: none; }
 /* What got done: a small dark tooltip */
 .ui-alc__tip { display: grid; gap: 4px; width: max-content; max-width: min(calc(100cqw - 24px), 220px); padding: 8px 10px; border-radius: 8px; background: rgba(24, 24, 27, 0.92); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.35); font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: rgba(255, 255, 255, 0.86); translate: -50% 0; overflow-wrap: anywhere; }
 .ui-alc__tip-head { display: flex; gap: 4px; min-width: 0; font-size: calc(11px * var(--ui-scale)); color: rgba(255, 255, 255, 0.55); white-space: nowrap; }

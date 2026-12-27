@@ -1,11 +1,76 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
+import com.anzhiyu.yuyucode.kit.model.PluginHeldUpdate
+import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
+import com.anzhiyu.yuyucode.kit.model.PluginContents
+import com.anzhiyu.yuyucode.kit.model.PluginSource
+import org.junit.jupiter.api.Assertions.assertFalse
+import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
 
 class PluginConsentGuardTest {
+
+    @Test
+    fun ordinaryUpdatesWorkWithOlderAndCurrentPermissionLists() {
+        val plugin = InstalledYuyuPlugin(
+            id = "example", source = PluginSource.Yuyu("example"),
+            contents = PluginContents(name = "Demo", permissions = listOf("git.read")),
+        )
+        val held = Json.decodeFromString<PluginHeldUpdate>("""{"revision":"next","permissions":["system.notify"]}""")
+        assertFalse(plugin.copy(held = held).updateNeedsComputer())
+        assertFalse(plugin.copy(held = held.copy(declared = listOf("git.read", "system.notify"))).updateNeedsComputer())
+        assertTrue(plugin.copy(held = held.copy(permissions = listOf("future.permission"))).updateNeedsComputer())
+        assertTrue(plugin.copy(held = held.copy(declared = listOf("git.write"))).updateNeedsComputer())
+    }
+
+    @Test
+    fun scriptOnlyUpdateDisclosesExecutionBeforeApply() {
+        val held = Json.decodeFromString<PluginHeldUpdate>(
+            """{"revision":"next","script":true,"permissions":[],"updateToken":"review"}""",
+        )
+        val plugin = InstalledYuyuPlugin(
+            id = "example", source = PluginSource.Yuyu("example"),
+            contents = PluginContents(name = "Demo"), held = held,
+        )
+        assertTrue(held.script && held.permissions.isEmpty() && held.contents == null)
+        assertFalse(plugin.updateNeedsComputer())
+
+        val source = File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/PluginHomeScreen.kt").readText()
+        val card = source.substringAfter("item(key = \"plugin_held_update\")", "")
+        val review = card.substringBefore("YuyuStrings.t(\"Apply update\")", "")
+        val script = review.substringBefore("if (held.permissions.isNotEmpty())")
+            .substringAfter("if (held.script) {", "").substringBefore("}")
+        assertTrue("YuyuStrings.t(\"Now runs a script\")" in script, "Disclose the script even without new permissions")
+    }
+
+    @Test
+    fun heldUpdateRetainsDesktopReviewRequirement() {
+        val json = Json { ignoreUnknownKeys = true }
+        val held = json.decodeFromString<PluginHeldUpdate>("""{"revision":"next","updateToken":"review"}""")
+        val ordinary = InstalledYuyuPlugin(
+            id = "example",
+            source = PluginSource.Yuyu("example"),
+            contents = PluginContents(name = "Demo", permissions = listOf("sessions.summary")),
+            held = PluginHeldUpdate(revision = "next"),
+        )
+        assertFalse(ordinary.updateNeedsComputer())
+        assertFalse(ordinary.copy(held = held).updateNeedsComputer())
+        val review = json.decodeFromString<PluginHeldUpdate>(
+            """{"revision":"next","contents":{"name":"Demo"},"updateToken":"review"}""",
+        )
+        assertTrue(ordinary.copy(held = review).updateNeedsComputer())
+        assertTrue(ordinary.copy(held = review.copy(updateToken = null)).updateNeedsComputer())
+        assertTrue(ordinary.copy(source = PluginSource.GitHub("example")).updateNeedsComputer())
+        val high = listOf("process.run")
+        assertTrue(ordinary.copy(contents = ordinary.contents.copy(permissions = high)).updateNeedsComputer())
+        assertTrue(ordinary.copy(held = PluginHeldUpdate(revision = "next", permissions = high)).updateNeedsComputer())
+        assertTrue(ordinary.copy(held = PluginHeldUpdate(revision = "next", declared = high)).updateNeedsComputer())
+        assertTrue(ordinary.copy(held = PluginHeldUpdate(revision = "next", native = true)).updateNeedsComputer())
+        assertFalse(ordinary.copy(held = null).updateNeedsComputer())
+    }
 
     @Test
     fun `plugin install sheet displays blocked reason, allows, native programs, and MCP servers`() {

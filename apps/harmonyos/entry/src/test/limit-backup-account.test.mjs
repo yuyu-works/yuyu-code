@@ -129,6 +129,11 @@ test('#792: an account that could not run the turn now is never offered', async 
   assert.equal(await pick(account(id, [used(97, { state: 'reached', resetsAt: null })], OFFER)), null);
   assert.equal(await pick(account(id, [used(20)], OFFER, { signIn: 'required' })), null);
   assert.equal(await pick(account(id, [used(20)], OFFER, { disabled: true })), null);
+  // #1484: a subscription past its day still runs until the vendor refuses it.
+  const past = { date: { day: '2020-01-31', source: 'user' }, renews: false };
+  assert.equal(await pick(account(id, [used(20)], OFFER, { subscription: past })), id);
+  const stopped = { ...past, stopped: { at: NOW } };
+  assert.equal(await pick(account(id, [used(20)], OFFER, { subscription: stopped })), null);
   assert.equal(await pick(account('codex', [used(20)], OFFER)), null);
   assert.equal(await pick(account(id, [used(20)], [model('sonnet', SONNET)])), null);
   assert.equal(await pick(account(id, [used(20)], [])), null);

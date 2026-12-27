@@ -242,6 +242,7 @@ export interface Settings {
   effort: string | null
   /** Selected non-standard service tier id (e.g. `priority`, `fast`, `ultrafast`), or null for Standard. */
   serviceTier: string | null
+  inheritedServiceTier?: boolean
 }
 
 const FAST_TIER_ALIASES = new Set(['fast', 'priority'])
@@ -782,7 +783,10 @@ export function buildConfig(
     options.push(buildCustomEffortOption(resolvedEfforts.levels, resolvedEffort))
   }
   const speedOption = buildSpeedOption(current, settings.serviceTier)
-  if (speedOption) options.push(speedOption)
+  if (speedOption) {
+    if (settings.inheritedServiceTier) speedOption.inheritedServiceTier = true
+    options.push(speedOption)
+  }
   return options
 }
 
@@ -801,6 +805,9 @@ export function applyOption(
   value: string | boolean,
   customEffortLevels?: readonly string[],
 ): Settings {
+  if (settings.inheritedServiceTier && (optionId === FAST_ID || optionId === SERVICE_TIER_ID)) {
+    settings = { ...settings, inheritedServiceTier: false }
+  }
   switch (optionId) {
     case MODE_ID:
       if (typeof value !== 'string' || !modeOf(value)) throw new ConfigValueError(optionId, value)

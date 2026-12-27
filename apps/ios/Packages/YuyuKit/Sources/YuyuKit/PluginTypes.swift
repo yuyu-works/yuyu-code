@@ -814,6 +814,24 @@ public struct PluginHeldUpdate: Hashable, Sendable, Codable {
   public var declared: [String]?
   public var foundAt: Double
 
+  /// Echo the token for the exact update shown. A full package review stays on the desktop.
+  public var updateToken: String?
+  public var contents: JSONValue?
+  public var native: Bool?
+  public var servers: [JSONValue]?
+  public var allows: [JSONValue]?
+
+  public var requiresDesktopUpdate: Bool {
+    if contents != nil || native == true || servers?.isEmpty == false || allows?.isEmpty == false {
+      return true
+    }
+    // Hosts without package tokens still check the access details for newer permissions.
+    let legacy: Set<String> = [
+      "sessions.content", "requests.answer", "sessions.start", "bots.bridge", "network.custom", "kettu.connector",
+    ]
+    return permissions.contains { !legacy.contains($0) && PluginPermission($0).risk == .high }
+  }
+
   /// What the installed version asks for too, which the update keeps.
   public var unchanged: [String] { (declared ?? []).filter { !permissions.contains($0) } }
 }
@@ -869,6 +887,13 @@ public struct InstalledYuyuPlugin: Hashable, Sendable, Codable, Identifiable {
   public var botChannels: [PluginBotChannelDecl]?
   /// Memory layers currently routed to this plugin's `memoryBackend` (for uninstall impact notices).
   public var activeMemoryLayers: [MemoryLayer]?
+
+  /// Compare the reviewed package and its installed baseline, ignoring live status updates.
+  public func matchesReviewedUpdate(_ current: InstalledYuyuPlugin?) -> Bool {
+    guard let current, let held else { return false }
+    return current.id == id && current.source == source && current.installedAt == installedAt
+      && current.revision == revision && current.contents == contents && current.held == held
+  }
 
   /// Kettu 判定的插件运行状态，与桌面端 `pluginState` 规则完全一致。
   public enum State: String, Hashable, Sendable {

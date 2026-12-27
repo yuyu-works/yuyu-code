@@ -1,6 +1,7 @@
 // The command, file, address or tool a permission request is about, the same wherever a request is
 // shown: cut with a sign and whole on a tap, with the agent's own words marked beside it.
 
+import { showAppAlert } from '../state/AppAlert';
 import {
   agentWordsText,
   mayAllowPermission,
@@ -11,6 +12,7 @@ import {
   permissionOpenKey,
   previewText,
   requestTitleText,
+  shownTargetName,
   SIGHT_STEPS,
   TargetSight,
   visibleText,
@@ -29,9 +31,10 @@ export function confirmAllowUnseen(
   permission: PermissionRequest,
   lang: AppLanguage,
   onAllow: () => void,
+  current: () => boolean = (): boolean => true,
 ): void {
   const s = requestStrings(lang);
-  context.showAlertDialog({
+  showAppAlert(context, {
     title: missingTargetText(permissionTarget(permission), lang === 'zh-CN'),
     message: s.allowUnseenBody,
     primaryButton: {
@@ -42,7 +45,7 @@ export function confirmAllowUnseen(
       value: s.allowAnyway,
       action: onAllow,
     },
-  });
+  }, current, (): void => confirmAllowUnseen(context, permission, lang, onAllow, current));
 }
 
 /**
@@ -52,6 +55,7 @@ export function confirmAllowUnseen(
 @Component
 export struct ExpandableCode {
   @Prop content: string = '';
+  @Prop displayContent: string = '';
   @Prop open: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -60,6 +64,13 @@ export struct ExpandableCode {
 
   private isCut(): boolean {
     return previewText(this.content).cut;
+  }
+
+  private shownContent(): string {
+    if (this.displayContent.length === 0 || this.displayContent === this.content) {
+      return this.open ? visibleText(this.content) : previewText(this.content).text;
+    }
+    return this.open || !this.isCut() ? visibleText(this.displayContent) : previewText(this.displayContent).text;
   }
 
   /** Marks stand in the drawn text, so it is copied as it was sent by a button and not by selecting it. */
@@ -76,7 +87,7 @@ export struct ExpandableCode {
 
   build() {
     Column({ space: 6 }) {
-      Text(this.open ? visibleText(this.content) : previewText(this.content).text)
+      Text(this.shownContent())
         .fontSize(scaledFont(13, this.textSizeIndex))
         .fontFamily(MONO_FONT_FAMILY)
         .fontColor(this.palette.ink)
@@ -151,6 +162,11 @@ export struct PermissionTargetBox {
     return permissionNotes(this.request, this.target());
   }
 
+  private inputText(): string {
+    const target = this.target();
+    return target.repeatedInput ?? target.detail;
+  }
+
   private label(): string {
     const s = requestStrings(this.lang);
     const target = this.target();
@@ -190,6 +206,7 @@ export struct PermissionTargetBox {
         } else {
           ExpandableCode({
             content: this.target().text,
+            displayContent: shownTargetName(this.target(), this.isZh()),
             open: this.open,
             onOpenChange: (open: boolean): void => this.onOpenChange(open),
             palette: this.palette,
@@ -203,10 +220,10 @@ export struct PermissionTargetBox {
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontColor(this.palette.dangerStrong)
             .width('100%');
-        } else if (this.target().detail.length > 0) {
+        } else if (this.inputText().length > 0) {
           this.Label('input');
           ExpandableCode({
-            content: this.target().detail,
+            content: this.inputText(),
             open: this.open,
             onOpenChange: (open: boolean): void => this.onOpenChange(open),
             palette: this.palette,

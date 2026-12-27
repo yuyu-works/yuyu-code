@@ -38,10 +38,27 @@ const BODY = Buffer.from('{"status":"failed","run":42}')
 const NOW = 1_800_000_000_000
 const SECONDS = Math.floor(NOW / 1000)
 
-function kettuHeaders(timestamp: number, body = BODY, secret = SECRET): Record<string, string> {
+function forwarded(headers: Record<string, string>, query?: string): WebhookCall {
+  const frame = parseConnectorFrame(
+    JSON.stringify({
+      type: 'webhook',
+      deliveryId: 'wh_1',
+      entryId: 'Abcdefghijklmnop1234',
+      method: 'POST',
+      headers,
+      query,
+      bodyBase64: BODY.toString('base64'),
+      receivedAt: NOW,
+    }),
+  )
+  if (frame?.type !== 'webhook') throw new Error('Expected a forwarded webhook')
+  return frame.call
+}
+
+function signedHeaders(timestamp: number, brand = 'kettu'): Record<string, string> {
   return {
-    'x-kettu-timestamp': String(timestamp),
-    'x-kettu-signature': signWebhookBody(secret, timestamp, body),
+    [`x-${brand}-timestamp`]: String(timestamp),
+    [`x-${brand}-signature`]: signWebhookBody(SECRET, timestamp, BODY),
   }
 }
 
@@ -49,9 +66,13 @@ function githubSignature(body: Buffer, secret = SECRET): string {
   return `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`
 }
 
-describe('webhook signatures', () => {
-  it("takes Kettu's signature over the timestamp and the raw body", () => {
-    const headers = kettuHeaders(SECONDS)
+describe.each(['yuyu', 'kettu'])('%s webhook calls', (brand) => {
+  const signed = (timestamp: number) => forwarded(signedHeaders(timestamp, brand)).headers
+  const withToken = (headers: Record<string, string>, query?: string) =>
+    checkWebhookAuth(forwarded(headers, query), SECRET, NOW, { authMode: 'token' })
+
+  it('takes a signature over the timestamp and the raw body', () => {
+    const headers = signed(SECONDS)
     expect(headers['x-kettu-signature']).toBe(
       `sha256=${createHmac('sha256', SECRET).update(`${SECONDS}.`).update(BODY).digest('hex')}`,
     )
@@ -59,21 +80,30 @@ describe('webhook signatures', () => {
   })
 
   it('refuses a wrong secret, a changed body and a malformed signature', () => {
-    expect(checkWebhookSignature(kettuHeaders(SECONDS), BODY, 'whsec_other', NOW)).toBeNull()
+    expect(checkWebhookSignature(signed(SECONDS), BODY, 'whsec_other', NOW)).toBeNull()
     expect(
-      checkWebhookSignature(kettuHeaders(SECONDS), Buffer.from('{"status":"ok"}'), SECRET, NOW),
+      checkWebhookSignature(signed(SECONDS), Buffer.from('{"status":"ok"}'), SECRET, NOW),
     ).toBeNull()
+    const headers = { ...signedHeaders(SECONDS, brand), [`x-${brand}-signature`]: 'sha256=abc' }
+    expect(withToken({ ...headers, 'x-codeup-token': SECRET })).toBeNull()
+  })
+
+  it('does not fall back to a valid token when half the signature is missing', () => {
+    const token = { 'x-codeup-token': SECRET }
+    expect(withToken({ ...token, [`x-${brand}-timestamp`]: String(SECONDS) })).toBeNull()
+    expect(
+      withToken({ ...token, [`x-${brand}-signature`]: signWebhookBody(SECRET, SECONDS, BODY) }),
+    ).toBeNull()
+  })
+
+  it('refuses a timestamp more than five minutes from now, either way', () => {
+    expect(checkWebhookSignature(signed(SECONDS - 299), BODY, SECRET, NOW)).toBe('kettu')
+    expect(checkWebhookSignature(signed(SECONDS - 301), BODY, SECRET, NOW)).toBeNull()
+    expect(checkWebhookSignature(signed(SECONDS + 301), BODY, SECRET, NOW)).toBeNull()
     expect(
       checkWebhookSignature(
-        { 'x-kettu-timestamp': String(SECONDS), 'x-kettu-signature': 'sha256=abc' },
-        BODY,
-        SECRET,
-        NOW,
-      ),
-    ).toBeNull()
-    expect(
-      checkWebhookSignature(
-        { 'x-kettu-signature': kettuHeaders(SECONDS)['x-kettu-signature']! },
+        forwarded({ ...signedHeaders(SECONDS, brand), [`x-${brand}-timestamp`]: `${SECONDS}.5` })
+          .headers,
         BODY,
         SECRET,
         NOW,
@@ -81,18 +111,46 @@ describe('webhook signatures', () => {
     ).toBeNull()
   })
 
-  it('refuses a timestamp more than five minutes from now, either way', () => {
-    expect(checkWebhookSignature(kettuHeaders(SECONDS - 299), BODY, SECRET, NOW)).toBe('kettu')
-    expect(checkWebhookSignature(kettuHeaders(SECONDS - 301), BODY, SECRET, NOW)).toBeNull()
-    expect(checkWebhookSignature(kettuHeaders(SECONDS + 301), BODY, SECRET, NOW)).toBeNull()
-    expect(
-      checkWebhookSignature(
-        { ...kettuHeaders(SECONDS), 'x-kettu-timestamp': `${SECONDS}.5` },
-        BODY,
-        SECRET,
-        NOW,
-      ),
-    ).toBeNull()
+  it('takes a static token in a header or query parameter', () => {
+    expect(withToken({ [`X-${brand}-Token`]: SECRET })).toMatchObject({
+      kind: 'token',
+      source: 'header',
+    })
+    expect(withToken({}, `${brand}_token=${SECRET}`)).toMatchObject({
+      kind: 'token',
+      source: 'query',
+    })
+  })
+
+  it('keeps signatures, timestamps and credentials out of the Bot data', () => {
+    const call = forwarded(
+      { ...signedHeaders(SECONDS, brand), [`x-${brand}-token`]: SECRET, 'x-event': 'deploy' },
+      `${brand}_token=${SECRET}&${brand}_key=private&stage=build`,
+    )
+    const data = webhookData(call, null)
+    expect(data).toContain('deploy')
+    expect(data).toContain('build')
+    expect(data).not.toMatch(/token|timestamp|signature|sha256|private/i)
+    expect(data).not.toContain(SECRET)
+    expect(data).not.toContain(String(SECONDS))
+  })
+})
+
+describe('webhook signatures', () => {
+  const auth = (headers: Record<string, string>) =>
+    checkWebhookAuth(forwarded(headers), SECRET, NOW, { authMode: 'signature' })
+
+  it('accepts a valid new signature even when the old one is wrong', () => {
+    const headers = { ...signedHeaders(SECONDS, 'yuyu'), ...signedHeaders(SECONDS - 600) }
+    expect(auth(headers)).toEqual({ kind: 'kettu' })
+  })
+
+  it.each<Record<string, string>>([
+    { 'x-yuyu-signature': 'invalid', 'x-yuyu-timestamp': String(SECONDS) },
+    { 'x-yuyu-timestamp': String(SECONDS) },
+    { 'x-yuyu-signature': signWebhookBody(SECRET, SECONDS, BODY) },
+  ])('never completes or replaces invalid new headers %j with a valid old pair', (headers) => {
+    expect(auth({ ...signedHeaders(SECONDS), ...headers })).toBeNull()
   })
 
   it("takes GitHub's X-Hub-Signature-256 over the body", () => {
@@ -111,7 +169,7 @@ describe('webhook signatures', () => {
 
   it("holds a call carrying Kettu's headers to them, whatever GitHub's says", () => {
     const headers = {
-      ...kettuHeaders(SECONDS - 600),
+      ...signedHeaders(SECONDS - 600),
       'x-hub-signature-256': githubSignature(BODY),
     }
     expect(checkWebhookSignature(headers, BODY, SECRET, NOW)).toBeNull()
@@ -125,7 +183,7 @@ describe('webhook signatures', () => {
 
   it('compares signatures in constant time, never comparing ones of another length', () => {
     compared.calls = 0
-    expect(checkWebhookSignature(kettuHeaders(SECONDS), BODY, SECRET, NOW)).toBe('kettu')
+    expect(checkWebhookSignature(signedHeaders(SECONDS), BODY, SECRET, NOW)).toBe('kettu')
     expect(compared.calls).toBe(1)
     compared.calls = 0
     expect(
@@ -203,7 +261,7 @@ describe('webhook auth modes and parameter passthrough', () => {
     expect(
       checkWebhookAuth(
         {
-          headers: { ...kettuHeaders(SECONDS - 600), 'x-codeup-token': SECRET },
+          headers: { ...signedHeaders(SECONDS - 600), 'x-codeup-token': SECRET },
           body: BODY,
         },
         SECRET,
@@ -214,7 +272,7 @@ describe('webhook auth modes and parameter passthrough', () => {
 
     // Token mode still accepts valid HMAC signatures.
     expect(
-      checkWebhookAuth({ headers: kettuHeaders(SECONDS), body: BODY }, SECRET, NOW, {
+      checkWebhookAuth({ headers: signedHeaders(SECONDS), body: BODY }, SECRET, NOW, {
         authMode: 'token',
       }),
     ).toEqual({ kind: 'kettu' })
@@ -265,6 +323,42 @@ describe('webhook auth modes and parameter passthrough', () => {
 describe('connector frames', () => {
   const ENTRY = 'Abcdefghijklmnop1234'
 
+  it('prefers each new name, preserving repeated values and unrelated headers', () => {
+    const call = forwarded(
+      {
+        'X-Yuyu-Key': 'current',
+        'x-kettu-key': 'old',
+        'x-kettu-delivery': 'old-id',
+        'X-YuYu-Delivery': 'current-id',
+        'X-Yuyu-Token': 'wrong',
+        'X-Kettu-Token': SECRET,
+        'X-Yuyu-Other': 'extra',
+      },
+      `?yuyu_key=a&kettu_key=b&yuyu_key=c&kettu_token=${SECRET}&%79uyu_token=bad&tag=one&tag=two`,
+    )
+    expect(call.headers).toEqual({
+      'x-kettu-key': 'current',
+      'x-kettu-delivery': 'current-id',
+      'x-kettu-token': 'wrong',
+      'x-yuyu-other': 'extra',
+    })
+    const params = new URLSearchParams(call.query)
+    expect(params.getAll('kettu_key')).toEqual(['a', 'c'])
+    expect(params.getAll('kettu_token')).toEqual(['bad'])
+    expect(params.getAll('tag')).toEqual(['one', 'two'])
+    expect(checkWebhookAuth(call, SECRET, NOW, { authMode: 'token' })).toBeNull()
+  })
+
+  it('uses the configured header alias for redaction even if another header authenticated', () => {
+    const call = forwarded({ 'X-Yuyu-Delivery': 'hidden', 'x-codeup-token': SECRET })
+    expect(webhookData(call, null, { authHeader: 'x-yuyu-delivery' })).not.toContain('hidden')
+  })
+
+  it('leaves the raw query alone when no new parameter is present', () => {
+    const query = 'kettu_key=a%20b&&flag&x=%2f&tag=~&tag=yuyu_key'
+    expect(forwarded({}, query).query).toBe(query)
+  })
+
   it('reads a forwarded call with its raw body and optional query string', () => {
     const frame = parseConnectorFrame(
       JSON.stringify({
@@ -295,6 +389,26 @@ describe('connector frames', () => {
     ['a body past what the connector forwards', { bodyBase64: 'A'.repeat(100 * 1024) }],
     ['a query string past what the connector forwards', { query: 'a'.repeat(5 * 1024) }],
     ['a non-string query', { query: 123 }],
+    [
+      'too many headers before folding aliases',
+      {
+        headers: {
+          ...Object.fromEntries(Array.from({ length: 63 }, (_, i) => [`h${i}`, ''])),
+          'x-yuyu-key': 'a',
+          'x-kettu-key': 'b',
+        },
+      },
+    ],
+    [
+      'too many header characters before folding aliases',
+      {
+        headers: { 'x-yuyu-key': 'a', 'x-kettu-key': 'b'.repeat(8180) },
+      },
+    ],
+    [
+      'too many query characters before folding aliases',
+      { query: `yuyu_key=a&kettu_key=${'b'.repeat(4090)}` },
+    ],
     ['headers that are not text', { headers: { a: 1 } }],
   ])('drops a call with %s', (_, change) => {
     const frame = {

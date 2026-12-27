@@ -6,16 +6,21 @@ import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as artifactsProtocol from '../main/ets/state/ArtifactsProtocol.ts';
-import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import { HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
 import * as mobileDeviceProblems from '../main/ets/state/MobileDeviceProblems.ts';
 import * as mobileDeviceProtocol from '../main/ets/state/MobileDeviceProtocol.ts';
 import * as providerEdits from '../main/ets/state/ProviderEdits.ts';
 import * as providersProtocol from '../main/ets/state/ProvidersProtocol.ts';
+import * as sshVaultEdits from '../main/ets/state/SshVaultEdits.ts';
 import * as sshVaultProtocol from '../main/ets/state/SshVaultProtocol.ts';
+import * as marketText from '../main/ets/yuyu/YuyuMarketText.ts';
 import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
+import { subscriptionExpiryTitle } from '../main/ets/yuyu/YuyuSoundText.ts';
 import * as sshText from '../main/ets/yuyu/YuyuSshText.ts';
+import { computerWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { openApp } from './app-store.mjs';
 
@@ -30,17 +35,23 @@ afterEach(async () => {
 });
 
 const parts = {
+  tabComputers,
+  SUBSCRIPTION_DATES: false, subscriptionExpiryTitle,
+  HostRequestNotStarted, isUnsentHostRequest,
   ...kit,
-  ...serverCopy,
+  ...serverCopy, ...marketText,
   ...artifactsProtocol,
   ...mobileDeviceProblems,
   ...mobileDeviceProtocol,
   ...providerEdits,
   ...providersProtocol,
+  ...sshVaultEdits,
   ...sshVaultProtocol,
   ...sshText,
+  computerWaitingCount,
   yuyuUiCopy,
   scaledFont: (size) => size,
+  LengthMetrics: { vp: n => n },
   setTimeout: () => 0,
   clearTimeout() {},
   AppStorage: { setOrCreate: () => {}, get: () => undefined },
@@ -59,6 +70,8 @@ const { HostArtifactsPermissionsPage } = load('pages/HostArtifactsPermissionsPag
 const { HostDevicesSettingsPage } = load('pages/HostDevicesSettingsPage.ets', parts);
 const { HostNotificationsSettingsPage } = load('pages/HostNotificationsSettingsPage.ets', parts);
 const { HostSharingSettingsPage } = load('pages/HostSharingSettingsPage.ets', parts);
+Object.assign(parts, load('state/SshConfigImport.ets', parts));
+Object.assign(parts, load('components/SshConfigImportSheet.ets', parts));
 const { SshServersPage } = load('pages/SshServersPage.ets', parts);
 Object.assign(parts, load('components/ProviderAgents.ets', parts));
 const { ModelProvidersPage } = load('pages/ModelProvidersPage.ets', parts);
@@ -135,8 +148,9 @@ const PROVIDER = {
   models: [{ id: 'm1', name: 'Model One', enabled: true }],
 };
 
-function paired(handlers = {}, { online = true } = {}) {
+function paired(handlers = {}, { online = true, subscriptionDates = false } = {}) {
   const { store } = openApp(new Map(), {
+    SUBSCRIPTION_DATES: subscriptionDates,
     rpcFailureWords: serverCopy.rpcFailureWords,
     ...artifactsProtocol,
     ...mobileDeviceProtocol,
@@ -158,14 +172,14 @@ function paired(handlers = {}, { online = true } = {}) {
   setOnline(online);
   const mac = { store, asked: [], handlers: { ...handlers }, setOnline };
   const client = new HostSessions('h1', 'Studio Mac', async (raw) => {
-    const { id, method } = JSON.parse(raw);
+    const { id, method, params } = JSON.parse(raw);
     mac.asked.push(method);
     const reply = (rest) => client.receive(JSON.parse(JSON.stringify({ id, ...rest })));
     const handler = mac.handlers[method];
     if (handler === undefined) {
       return reply({ type: 'error', error: { code: 'unknown_method', message: `Unknown method "${method}"` } });
     }
-    const outcome = typeof handler === 'function' ? await handler() : handler;
+    const outcome = typeof handler === 'function' ? await handler(params) : handler;
     if (outcome && outcome.__error !== undefined) {
       return reply({ type: 'error', error: outcome.__error });
     }
@@ -456,6 +470,1046 @@ test('SshServersPage shows error + Retry instead of empty list, keeps prior list
   });
   const emptyPage = await openPage(SshServersPage, emptyMac, 'en');
   assert.ok(textOn(emptyPage).includes(pt.sshEmptyServers), textOn(emptyPage));
+});
+
+const SSH_WEB = {
+  alias: 'web', username: 'user', host: 'web.example', port: 2222, jumpAlias: 'gateway',
+  source: 'ssh_config', configFile: 'config.d/web', future: { extra: true },
+};
+
+const SSH_DB = { ...SSH_VAULT.servers[0], id: 'db', alias: 'db', host: 'db.example', groups: [], note: '' };
+const SSH_LOGIN = { id: 'login', name: 'Build', authType: 'managed_password', updatedAt: 123 };
+const SSH_LIST = { ...SSH_VAULT, servers: [...SSH_VAULT.servers, SSH_DB], credentials: [SSH_LOGIN] };
+
+test('SSH tier filters can grow to fit Production at large text sizes', async () => {
+  const page = await openPage(SshServersPage, paired({ 'sshVault.get': SSH_LIST }));
+  page.textScaleIndex = 5;
+  const filters = all(page, 'Button').filter(b => b.borderRadius?.[0] === 999 && b.border);
+  assert.equal(filters.length, 3);
+  for (const filter of filters) {
+    assert.equal(filter.layoutWeight, undefined);
+    assert.equal(filter.height, undefined);
+    assert.ok(filter.constraintSize[0].minHeight >= 32);
+  }
+  await press(page, 'Production');
+  assert.equal(page.tierFilter, 'production');
+});
+
+const SSH_ADDED = { ...SSH_DB, id: 'app', alias: 'app', host: 'app.example' };
+
+function startServer(page) {
+  page.openAddServer();
+  page.srvHost = SSH_ADDED.host;
+}
+
+test('a locked memory switch is retryable without checking a receipt', async () => {
+  const { store, asked } = paired();
+  const client = store.clients.get('h1');
+  client.isAppLocked = () => true;
+  await assert.rejects(store.setMemoryEnabled('h1', true), /Unlock the app|请先解锁应用/);
+  assert.equal(store.hostSwitchStatus('h1', 'memory'), '');
+  assert.deepEqual(asked, []);
+});
+
+test('SSH keeps a server edit ready to save again after an app lock', async () => {
+  const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertServer': SSH_ADDED });
+  const page = await openPage(SshServersPage, mac);
+  const client = mac.store.clients.get('h1');
+  startServer(page);
+  client.isAppLocked = () => true;
+  await page.saveServer();
+  assert.equal(mac.asked.includes('sshVault.upsertServer'), false);
+  assert.equal(page.srvHost, SSH_ADDED.host);
+  assert.equal(page.canSave(), true);
+  assert.match(textOn(page), /not sent/i);
+  client.isAppLocked = () => false;
+  await page.saveServer();
+  assert.equal(mac.asked.filter(method => method === 'sshVault.upsertServer').length, 1);
+  assert.equal(page.viewMode, 'main');
+});
+
+test('SSH retains the import selection when the app locks before submission', async () => {
+  const { mac, page } = await chooseSshServer();
+  const client = mac.store.clients.get('h1');
+  const selected = [...page.importer.selected];
+  client.isAppLocked = () => true;
+  await press(page, 'Import 1');
+  assert.equal(mac.asked.includes('sshVault.importServers'), false);
+  assert.equal(page.importer.uncertain, false);
+  assert.deepEqual(page.importer.selected, selected);
+  assert.match(textOn(page), /Import request was not sent/);
+});
+
+test('SSH server edits clear the saved credential when None is selected', async () => {
+  let record = { ...SSH_DB, credentialId: SSH_LOGIN.id };
+  const mac = paired({
+    'sshVault.get': () => ({ ...SSH_LIST, servers: [record] }),
+    'sshVault.upsertServer': ({ input }) => {
+      if (input.credentialId !== undefined) record.credentialId = input.credentialId || undefined;
+      return record;
+    },
+  });
+  const page = await openPage(SshServersPage, mac);
+  page.openServerDetail(page.activeServers()[0]);
+  assert.equal(page.srvCredentialId, SSH_LOGIN.id);
+  await press(page, parts.providersThemesStrings('en').sshNoCredential);
+  await page.saveServer();
+  assert.equal(page.activeServers()[0].credentialId, undefined);
+});
+
+test('SSH server edits keep every group and only replace the first group when requested', async () => {
+  const groups = ['team', 'prod', 'east'];
+  let record = { ...SSH_DB, groups };
+  const mac = paired({
+    'sshVault.get': () => ({ ...SSH_VAULT, servers: [record] }),
+    'sshVault.upsertServer': ({ input }) => {
+      record = { ...record, ...input, groups: input.groups ?? [] };
+      return record;
+    },
+  });
+  const page = await openPage(SshServersPage, mac);
+  for (const [field, value] of [['srvUsername', 'admin'], ['srvNote', 'updated'], ['srvGroup', 'new']]) {
+    page.openServerDetail(page.activeServers()[0]);
+    page[field] = value;
+    await page.saveServer();
+    const expected = field === 'srvGroup' ? ['new', 'prod', 'east'] : groups;
+    assert.deepEqual(record.groups, expected);
+    assert.equal('group' in record, false);
+    assert.deepEqual(page.activeServers()[0].groups, expected);
+  }
+});
+
+function startLogin(page, name = 'Deploy') {
+  page.viewMode = 'credentials';
+  page.openAddCredential();
+  page.credAuthType = 'password';
+  page.credLabel = name;
+  page.credSecret = 'synthetic-input';
+}
+
+test('SSH reconnect checks a pending new login before another save and edits only its new id', async () => {
+  const ids = [];
+  const write = Promise.withResolvers();
+  const read = Promise.withResolvers();
+  const added = { ...SSH_LOGIN, id: 'new' };
+  const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertCredential': ({ input }) => {
+    ids.push(input.id);
+    return ids.length === 1 ? write.promise : added;
+  } });
+  const page = await openPage(SshServersPage, mac);
+  startLogin(page, SSH_LOGIN.name);
+  const before = page.saveCredential();
+  await settled();
+  mac.setOnline(false);
+  mac.handlers['sshVault.get'] = () => read.promise;
+  mac.setOnline(true);
+  const duplicate = page.saveCredential();
+  await settled();
+  const warning = textOn(page).match(/refresh/i) !== null;
+  const retained = page.credSheetOpen && page.credSecret.length > 0;
+  write.resolve(added);
+  read.resolve({ ...SSH_LIST, credentials: [SSH_LOGIN, added] });
+  await Promise.all([before, duplicate]);
+  await settled();
+  assert.deepEqual(ids, [undefined]);
+  assert.ok(retained && warning);
+  assert.equal(page.editingCredId, added.id);
+  assert.equal(page.credSheetOpen, true);
+  await page.saveCredential();
+  assert.deepEqual(ids, [undefined, added.id]);
+});
+
+test('SSH an uncertain server save waits for a fresh list, including after a failed refresh', async () => {
+  const ids = [];
+  const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertServer': ({ input }) => {
+    ids.push(input.id);
+    return ids.length === 1 ? null : SSH_ADDED;
+  } });
+  const page = await openPage(SshServersPage, mac);
+  startServer(page);
+  page.srvAlias = SSH_ADDED.alias;
+  const stale = Promise.withResolvers();
+  mac.handlers['sshVault.get'] = () => stale.promise;
+  const earlier = page.reloadAll();
+  await page.saveServer();
+  stale.resolve(SSH_LIST);
+  await earlier;
+  await page.saveServer();
+  assert.deepEqual(ids, [undefined]);
+  mac.handlers['sshVault.get'] = { servers: [] };
+  await press(page, 'Refresh');
+  assert.equal(page.viewMode, 'server');
+  await page.saveServer();
+  assert.deepEqual(ids, [undefined]);
+  mac.handlers['sshVault.get'] = { ...SSH_LIST, servers: [...SSH_LIST.servers, SSH_ADDED] };
+  await press(page, 'Refresh');
+  assert.equal(page.editingServerId, SSH_ADDED.id);
+  await page.saveServer();
+  assert.deepEqual(ids, [undefined, SSH_ADDED.id]);
+});
+
+test('SSH a lost login reply permits another create only if a fresh list has no match', async () => {
+  const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertCredential': rpcError('timeout', 'timeout') });
+  const page = await openPage(SshServersPage, mac);
+  startLogin(page);
+  const saves = () => mac.asked.filter(m => m === 'sshVault.upsertCredential').length;
+  await page.saveCredential();
+  await page.saveCredential();
+  assert.equal(saves(), 1);
+  await press(page, 'Refresh');
+  assert.equal(page.editingCredId, '');
+  assert.equal(saves(), 1);
+  await page.saveCredential();
+  assert.equal(saves(), 2);
+});
+
+for (const [code, en, zh] of [
+  ['invalid_params', /declined|rejected/i, /拒绝/],
+  ['unknown_method', /doesn.t support/i, /不支持/],
+  ['timeout', /confirm.*refresh/i, /确认.*刷新/],
+]) {
+  test(`SSH both editors explain ${code} inline without repeating the host message`, async () => {
+    const marker = 'private host detail';
+    const failure = rpcError(code, marker);
+    const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertCredential': failure, 'sshVault.upsertServer': failure });
+    const page = await openPage(SshServersPage, mac);
+    const notices = [];
+    mac.store.showToast = message => notices.push(message);
+    for (const kind of ['credential', 'server']) {
+      page.lang = 'en';
+      if (kind === 'credential') {
+        startLogin(page);
+        await page.saveCredential();
+        assert.equal(page.credSheetOpen, true);
+      } else {
+        startServer(page);
+        await page.saveServer();
+        assert.equal(page.viewMode, 'server');
+      }
+      assert.ok(textOn(page).match(en), code);
+      assert.ok(!textOn(page).includes(marker) && !notices.some(s => s.includes(marker)));
+      page.lang = 'zh-CN';
+      assert.ok(textOn(page).match(zh), code);
+      if (kind === 'credential') await dismissLogin(page);
+    }
+  });
+}
+
+async function dismissLogin(page) {
+  const options = sshSheetOptions(page);
+  options.onWillDisappear?.();
+  page.credSheetOpen = false;
+  options.onDisappear?.();
+  await settled();
+}
+
+test('SSH dismiss and page exit both erase credential inputs', async () => {
+  const page = await openPage(SshServersPage, paired({ 'sshVault.get': SSH_LIST }));
+  for (const exit of [false, true]) {
+    startLogin(page);
+    page.credAuthType = 'key';
+    page.credPassphrase = 'synthetic-phrase';
+    if (exit) page.aboutToDisappear();
+    else await dismissLogin(page);
+    assert.ok(page.credSecret.length === 0 && page.credPassphrase.length === 0);
+  }
+});
+
+for (const kind of ['server', 'password', 'key', 'agent']) {
+  test(`SSH freezes the ${kind} form until a failed save releases the original fields`, async () => {
+    const answer = Promise.withResolvers();
+    const mac = paired({ 'sshVault.get': SSH_LIST,
+      'sshVault.upsertCredential': () => answer.promise, 'sshVault.upsertServer': () => answer.promise });
+    const page = await openPage(SshServersPage, mac);
+    const server = kind === 'server';
+    if (server) {
+      page.openServerDetail(page.activeServers()[1]);
+      page.srvNote = 'Initial note';
+    } else {
+      startLogin(page);
+      page.credAuthType = kind;
+      if (kind === 'key') page.credPassphrase = 'synthetic-phrase';
+      if (kind === 'agent') page.credSecret = '';
+    }
+    const fields = () => server
+      ? [page.srvAlias, page.srvHost, page.srvPort, page.srvUsername, page.srvGroup, page.srvNote,
+        page.srvTier, page.srvCredentialId]
+      : [page.credLabel, page.credAuthType, page.credAgentProvider, page.credSecret, page.credPassphrase];
+    const original = fields();
+    const inputs = () => [...all(page, 'TextInput'), ...all(page, 'TextArea')];
+    const choices = server ? ['Production', 'Build', 'Delete'] : ['Password', 'Private key', 'SSH agent'];
+    if (kind === 'agent') choices.push(...page.agentProviders());
+    const buttons = controls(page).filter(c => choices.includes(c.label));
+    assert.equal(buttons.length, choices.length);
+    const saving = server ? page.saveServer() : page.saveCredential();
+    await settled();
+    const pending = inputs();
+    const clickable = controls(page).map(c => c.label);
+    for (const input of pending) input.onChange[0]('late input');
+    for (const button of buttons) button.press();
+    answer.resolve(rpcError('invalid_params', REASON));
+    await saving;
+    assert.ok(pending.length > 0 && pending.every(input => input.enabled?.[0] === false));
+    assert.ok(choices.every(label => !clickable.includes(label)));
+    assert.equal(page.deleteServerConfirmOpen, false);
+    assert.deepEqual(fields(), original);
+    assert.ok(inputs().every(input => input.enabled?.[0] !== false));
+    const enabled = controls(page).map(c => c.label);
+    assert.ok(choices.every(label => enabled.includes(label)));
+  });
+}
+
+for (const kind of ['credential', 'server']) {
+  test(`SSH a late ${kind} save refreshes the list without closing the next editor`, async () => {
+    const answer = Promise.withResolvers();
+    const mac = paired({ 'sshVault.get': SSH_LIST,
+      'sshVault.upsertCredential': () => answer.promise, 'sshVault.upsertServer': () => answer.promise });
+    const page = await openPage(SshServersPage, mac);
+    const added = { ...SSH_LOGIN, id: 'new', name: 'Deploy' };
+    let saving;
+    if (kind === 'credential') {
+      startLogin(page);
+      saving = page.saveCredential();
+      await dismissLogin(page);
+      startLogin(page, 'Second');
+      page.credAuthType = 'key';
+      page.credPassphrase = 'synthetic-phrase';
+    } else {
+      startServer(page);
+      saving = page.saveServer();
+      page.goBack();
+      page.openServerDetail(page.activeServers()[1]);
+    }
+    mac.handlers['sshVault.get'] = { ...SSH_LIST, servers: [SSH_ADDED], credentials: [added] };
+    answer.resolve(kind === 'credential' ? added : SSH_ADDED);
+    await saving;
+    if (kind === 'credential') {
+      assert.equal(page.credSheetOpen, true);
+      assert.equal(page.credLabel, 'Second');
+      assert.ok(page.credSecret.length > 0 && page.credPassphrase.length > 0);
+    } else {
+      assert.equal(page.viewMode, 'server');
+      assert.equal(page.editingServerId, SSH_DB.id);
+    }
+    assert.equal(page.activeCredentials()[0].id, added.id);
+    assert.equal(page.activeServers()[0].id, SSH_ADDED.id);
+  });
+}
+
+for (const action of ['add server', 'edit server', 'add credential']) {
+  test(`SSH ${action} reads the complete list once after a single-item reply`, async () => {
+    const mac = paired({ 'sshVault.get': SSH_LIST });
+    const page = await openPage(SshServersPage, mac);
+    const credential = action === 'add credential';
+    const editing = action === 'edit server';
+    const method = credential ? 'sshVault.upsertCredential' : 'sshVault.upsertServer';
+    const saved = credential ? { ...SSH_LOGIN, id: 'second', name: 'Deploy', authType: 'ssh_agent' }
+      : editing ? { ...SSH_DB, host: 'edited.example' } : SSH_ADDED;
+    const servers = editing ? [SSH_LIST.servers[0], saved] : credential ? SSH_LIST.servers : [...SSH_LIST.servers, saved];
+    const credentials = credential ? [SSH_LOGIN, saved] : [SSH_LOGIN];
+    mac.handlers[method] = saved;
+    mac.handlers['sshVault.get'] = { vault: { enabled: false, servers, credentials } };
+    const before = mac.asked.length;
+    if (credential) {
+      page.viewMode = 'credentials';
+      page.openAddCredential();
+      page.credLabel = saved.name;
+      page.credAuthType = 'agent';
+      await page.saveCredential();
+      assert.equal(page.credSheetOpen, false);
+    } else {
+      if (editing) page.openServerDetail(page.vault.servers[1]);
+      else startServer(page);
+      page.srvHost = saved.host;
+      await page.saveServer();
+      assert.equal(page.viewMode, 'main');
+    }
+    assert.deepEqual(mac.asked.slice(before), [method, 'sshVault.get']);
+    assert.equal(page.vault.enabled, false);
+    assert.deepEqual(page.activeServers().map(s => s.host), servers.map(s => s.host));
+    assert.deepEqual(page.activeCredentials().map(c => c.label), credentials.map(c => c.name));
+    assert.ok(textOn(page).includes(credential ? saved.name : saved.host));
+  });
+}
+
+for (const [kind, result] of [['server', null], ['credential', SSH_DB]]) {
+  test(`SSH keeps the editor and both lists when the ${kind} reply cannot confirm the save`, async () => {
+    const method = kind === 'server' ? 'sshVault.upsertServer' : 'sshVault.upsertCredential';
+    const mac = paired({ 'sshVault.get': SSH_LIST, [method]: result });
+    const messages = [];
+    mac.store.showToast = message => messages.push(message);
+    const page = await openPage(SshServersPage, mac);
+    const previous = page.vault;
+    const before = mac.asked.length;
+    if (kind === 'server') {
+      startServer(page);
+      await page.saveServer();
+      assert.equal(page.viewMode, 'server');
+    } else {
+      page.openEditCredential(page.vault.credentials[0]);
+      await page.saveCredential();
+      assert.equal(page.credSheetOpen, true);
+    }
+    assert.equal(page.vault, previous);
+    assert.deepEqual(mac.asked.slice(before), [method]);
+    assert.match(messages.join(' '), /refresh/i);
+    assert.doesNotMatch(messages.join(' '), /^Saved/i);
+  });
+}
+
+for (const [reason, response] of [['timeout', rpcError('timeout', 'Timed out')], ['missing table', { servers: [] }]]) {
+  test(`SSH confirmed save followed by ${reason} keeps the list and retries only the read`, async () => {
+    const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertServer': SSH_ADDED, 'sshVault.upsertCredential': SSH_LOGIN });
+    const page = await openPage(SshServersPage, mac);
+    const previous = page.vault;
+    mac.handlers['sshVault.get'] = response;
+    const before = mac.asked.length;
+    if (reason === 'timeout') {
+      startServer(page);
+      await page.saveServer();
+      assert.equal(page.viewMode, 'main');
+    } else {
+      page.viewMode = 'credentials';
+      page.openEditCredential(page.vault.credentials[0]);
+      await page.saveCredential();
+      assert.equal(page.credSheetOpen, false);
+    }
+    assert.equal(page.vault, previous);
+    assert.equal(page.loading, false);
+    assert.match(textOn(page), /Saved.*[Rr]efresh/);
+    page.lang = 'zh-CN';
+    assert.match(textOn(page), /已保存.*刷新/);
+    mac.handlers['sshVault.get'] = { ...SSH_LIST, servers: [SSH_ADDED] };
+    await press(page, parts.hostAdminStrings(page.lang).retry);
+    assert.deepEqual(mac.asked.slice(before).filter(m => m.startsWith('sshVault.upsert')),
+      [reason === 'timeout' ? 'sshVault.upsertServer' : 'sshVault.upsertCredential']);
+    assert.equal(page.activeServers()[0].id, SSH_ADDED.id);
+    assert.equal(page.loadFailure, null);
+    assert.doesNotMatch(textOn(page), /已保存/);
+  });
+}
+
+test('SSH file keys stay on the computer and renaming an agent keeps its socket and key filter', async () => {
+  const agent = { ...SSH_LOGIN, authType: 'ssh_agent', agentProvider: 'custom',
+    agentSocketPath: '/example/socket', agentPublicKey: 'example-filter' };
+  const file = { ...SSH_LOGIN, id: 'file', authType: 'key_file' };
+  const mac = paired({ 'sshVault.get': { ...SSH_LIST, credentials: [file, agent] } });
+  const page = await openPage(SshServersPage, mac);
+  page.viewMode = 'credentials';
+  page.openEditCredential(page.vault.credentials[0]);
+  assert.equal(page.credSheetOpen, false);
+  page.openEditCredential(page.vault.credentials[1]);
+  page.credLabel = 'Renamed';
+  let preserved = false;
+  mac.handlers['sshVault.upsertCredential'] = ({ input }) => {
+    preserved = input.agentSocketPath === agent.agentSocketPath && input.agentPublicKey === agent.agentPublicKey;
+    return { ...agent, name: 'Renamed' };
+  };
+  await page.saveCredential();
+  assert.ok(preserved);
+});
+
+test('SSH a rejected credential write keeps the editor and never echoes raw host details', async () => {
+  const marker = 'untrusted host detail';
+  const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertCredential': rpcError('invalid', marker) });
+  let safe = false;
+  mac.store.showToast = message => { safe = message.length > 0 && !message.includes(marker); };
+  const page = await openPage(SshServersPage, mac);
+  page.openEditCredential(page.vault.credentials[0]);
+  page.credSecret = 'synthetic-test-value';
+  const before = mac.asked.length;
+  await page.saveCredential();
+  assert.ok(safe);
+  assert.equal(page.credSheetOpen, true);
+  assert.deepEqual(mac.asked.slice(before), ['sshVault.upsertCredential']);
+});
+
+for (const action of ['delete', 'import', 'toggle', 'trust']) {
+  test(`SSH ${action} supersedes a refresh waiting for leases`, async () => {
+    const { mac, page } = await chooseSshServer();
+    const leases = Promise.withResolvers();
+    mac.handlers['ssh.listLeases'] = () => leases.promise;
+    const old = page.reloadAll();
+    await settled();
+    assert.equal(mac.asked.at(-1), 'ssh.listLeases');
+    const changed = { ...SSH_LIST, enabled: false };
+    if (action === 'import') {
+      page.tierFilter = 'production';
+      mac.handlers['sshVault.importServers'] = () => {
+        mac.handlers['sshVault.get'] = { ...SSH_LIST, servers: [{ ...SSH_WEB, id: 'w' }] };
+        return { imported: [SSH_WEB], skipped: [] };
+      };
+      await press(page, 'Import 1');
+      assert.equal(page.tierFilter, 'all');
+      assert.equal(page.activeServers()[0].id, 'w');
+    } else if (action === 'delete') {
+      mac.handlers['sshVault.deleteServers'] = { ...SSH_VAULT, servers: [] };
+      page.openServerDetail(page.vault.servers[0]);
+      await page.confirmDeleteServer();
+      assert.equal(page.activeServers().length, 0);
+    } else if (action === 'toggle') {
+      mac.handlers['sshVault.setEnabled'] = changed;
+      all(page, 'Toggle')[0].onChange[0](false);
+      await settled();
+      assert.equal(page.vault.enabled, false);
+    } else {
+      mac.handlers['sshVault.trustHostKeys'] = SSH_LIST;
+      page.probeResults = [{ serverId: 'srv-1', status: 'unverified', receivedFingerprint: 'SHA256:example' }];
+      await page.commitTrustKeys();
+      assert.equal(page.activeServers().length, 2);
+    }
+    const applied = page.vault;
+    const loading = page.loading;
+    leases.resolve([]);
+    await old;
+    assert.equal(page.vault, applied);
+    assert.equal(loading, false);
+    assert.equal(page.loadFailure, null);
+  });
+}
+
+test('SSH credential deletion asks by name, allows cancellation and waits for the result', async () => {
+  for (const lang of ['en', 'zh-CN']) {
+    const answer = Promise.withResolvers();
+    const ids = [];
+    const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.deleteCredential': ({ id }) => {
+      ids.push(id);
+      return answer.promise;
+    } });
+    const page = await openPage(SshServersPage, mac, lang);
+    page.viewMode = 'credentials';
+    const dialogs = [];
+    page.getUIContext = () => ({ showAlertDialog: dialog => dialogs.push(dialog) });
+    const words = parts.providersThemesStrings(lang);
+    await press(page, words.deleteLabel);
+    assert.deepEqual(ids, []);
+    assert.ok(dialogs[0].title.includes(SSH_LOGIN.name));
+    assert.ok(dialogs[0].title.includes(words.deleteLabel));
+    dialogs[0].primaryButton.action();
+    dialogs[0].secondaryButton.action();
+    await press(page, words.deleteLabel);
+    assert.deepEqual(ids, []);
+    dialogs[1].secondaryButton.action();
+    dialogs[1].secondaryButton.action();
+    await settled();
+    assert.deepEqual(ids, [SSH_LOGIN.id]);
+    assert.ok(!controls(page).some(c => c.label === words.deleteLabel));
+    answer.resolve(rpcError('internal', REASON));
+    await settled();
+    await press(page, words.deleteLabel);
+    assert.equal(dialogs.length, 3);
+  }
+});
+
+test('SSH a changed credential or connection invalidates a pending deletion', async () => {
+  const mac = paired({ 'sshVault.get': SSH_LIST });
+  const page = await openPage(SshServersPage, mac);
+  page.viewMode = 'credentials';
+  let dialog;
+  page.getUIContext = () => ({ showAlertDialog: value => { dialog = value; } });
+  await press(page, 'Delete');
+  mac.handlers['sshVault.get'] = { ...SSH_LIST, credentials: [{ ...SSH_LOGIN, updatedAt: 124 }] };
+  await page.reloadAll();
+  dialog.secondaryButton.action();
+  await press(page, 'Delete');
+  mac.setOnline(false);
+  mac.setOnline(true);
+  await settled();
+  dialog.secondaryButton.action();
+  await settled();
+  assert.ok(!mac.asked.includes('sshVault.deleteCredential'));
+});
+
+test('SSH deleting the last login and server leaves an empty list despite an older read failing', async () => {
+  const mac = paired({ 'sshVault.get': { ...SSH_VAULT, credentials: [SSH_LOGIN] },
+    'sshVault.deleteServers': { ...SSH_VAULT, servers: [], credentials: [SSH_LOGIN] },
+    'sshVault.deleteCredential': { ...SSH_VAULT, servers: [] } });
+  const page = await openPage(SshServersPage, mac);
+  page.openServerDetail(page.vault.servers[0]);
+  await page.confirmDeleteServer();
+  assert.equal(page.activeCredentials().length, 1);
+  const read = Promise.withResolvers();
+  mac.handlers['sshVault.get'] = () => read.promise;
+  const old = page.reloadAll();
+  await page.removeCredential(SSH_LOGIN.id);
+  read.resolve(rpcError('internal', REASON));
+  await old;
+  assert.equal(page.loadFailure, null);
+  assert.equal(page.loading, false);
+  assert.equal(page.activeCredentials().length, 0);
+  assert.ok(textOn(page).includes(parts.providersThemesStrings('en').sshEmptyServers));
+});
+
+test('SSH a delayed read after saving cannot undo a later deletion', async () => {
+  const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertServer': SSH_ADDED,
+    'sshVault.deleteServers': { ...SSH_LIST, servers: [SSH_ADDED] } });
+  const page = await openPage(SshServersPage, mac);
+  const read = Promise.withResolvers();
+  mac.handlers['sshVault.get'] = () => read.promise;
+  startServer(page);
+  const save = page.saveServer();
+  await settled();
+  assert.equal(page.viewMode, 'main');
+  assert.equal(mac.asked.at(-1), 'sshVault.get');
+  page.openServerDetail(SSH_DB);
+  await page.confirmDeleteServer();
+  read.resolve(SSH_LIST);
+  await save;
+  assert.deepEqual(page.activeServers().map(s => s.id), [SSH_ADDED.id]);
+  assert.equal(page.loading, false);
+});
+
+for (const action of ['reconnect', 'reopen', 'change host']) {
+  test(`SSH ignores a late write reply after ${action}`, async () => {
+    const answer = Promise.withResolvers();
+    const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertServer': () => answer.promise });
+    const page = await openPage(SshServersPage, mac);
+    startServer(page);
+    const save = page.saveServer();
+    mac.handlers['sshVault.get'] = SSH_VAULT;
+    if (action === 'reconnect') {
+      mac.setOnline(false);
+      mac.setOnline(true);
+    } else if (action === 'reopen') {
+      page.aboutToDisappear();
+      page.aboutToAppear();
+    } else {
+      mac.store.clients.set('h2', mac.store.clients.get('h1'));
+      page.hostId = 'h2';
+      page.changeHost();
+    }
+    await settled();
+    const count = mac.asked.length;
+    answer.resolve(SSH_ADDED);
+    await save;
+    assert.equal(page.activeServers()[0]?.id, 'srv-1');
+    assert.equal(mac.asked.length, count);
+    assert.equal(page.savingServer, false);
+  });
+}
+
+test('SSH import stays hidden on old computers and distinguishes timeouts, unreadable and empty configs', async () => {
+  const title = 'Import from SSH config';
+  const mac = paired({ 'sshVault.get': SSH_VAULT });
+  const page = await openPage(SshServersPage, mac);
+  assert.ok(!textOn(page).includes(title));
+  mac.handlers['sshVault.discoverConfig'] = rpcError('timeout', 'Unknown method');
+  await page.reloadAll();
+  await settled();
+  const beforeOpen = mac.asked.length;
+  await press(page, title);
+  assert.deepEqual(mac.asked.slice(beforeOpen), ['sshVault.discoverConfig']);
+  mac.handlers['sshVault.discoverConfig'] = { state: 'failed', reason: 'denied' };
+  await press(page, 'Retry');
+  assert.match(textOn(page), /denied/);
+  mac.handlers['sshVault.discoverConfig'] = { state: 'ok', candidates: [] };
+  await press(page, 'Retry');
+  assert.match(textOn(page), /No servers in/);
+  page.lang = 'zh-CN';
+  assert.match(textOn(page), /没有服务器/);
+});
+
+test('SSH imports a filtered selection unchanged once, closes and shows the updated vault', async () => {
+  const answer = Promise.withResolvers();
+  let sent;
+  const mac = paired({
+    'sshVault.get': { ...SSH_VAULT, enabled: false },
+    'sshVault.discoverConfig': { state: 'ok', candidates: [
+      SSH_WEB, { ...SSH_WEB, alias: 'old', alreadyAdded: true },
+      { ...SSH_WEB, alias: 'repo', gitOnly: true }, { ...SSH_WEB, alias: 'other', jumpAlias: 'elsewhere' }],
+      nonAsciiHosts: ['主机'] },
+    'sshVault.importServers': params => { sent = params; return answer.promise; },
+  });
+  const page = await openPage(SshServersPage, mac, 'zh-CN');
+  await press(page, '从 SSH 配置导入');
+  for (const word of ['user@web.example:2222', 'gateway', '已添加', '只用来收发代码', '主机', '名字里有中文等字符，导不进来']) {
+    assert.ok(textOn(page).includes(word), word);
+  }
+  assert.ok(!controls(page).some(c => c.label.startsWith('old ')));
+  assert.ok(!textOn(page).includes(SSH_WEB.configFile));
+  all(page, 'TextInput')[0].onChange[0]('gate');
+  assert.ok(!textOn(page).includes('elsewhere'));
+  await press(page, '全选');
+  const submit = controls(page).find(c => c.label === '导入 1 台');
+  assert.ok(submit, textOn(page));
+  submit.press();
+  submit.press();
+  await settled();
+  assert.deepEqual(sent, { candidates: [SSH_WEB] });
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 1);
+  const added = { ...SSH_WEB, id: 'w', alias: 'new-web' };
+  mac.handlers['sshVault.get'] = { ...SSH_VAULT, servers: [added] };
+  answer.resolve({ imported: [added], skipped: [] });
+  await settled();
+  assert.equal(all(page, 'TextInput').length, 0);
+  assert.match(textOn(page), /new-web/);
+});
+
+async function chooseSshServer() {
+  const mac = paired({
+    'sshVault.get': SSH_VAULT,
+    'sshVault.discoverConfig': { state: 'ok', candidates: [SSH_WEB] },
+  });
+  const page = await openPage(SshServersPage, mac);
+  await press(page, 'Import from SSH config');
+  await press(page, 'Select all');
+  return { mac, page };
+}
+
+function sshSheetOptions(page) {
+  return all(page, 'Column').find(c => c.bindSheet?.[0]).bindSheet[2];
+}
+
+function startSshSwipe(page) {
+  const options = sshSheetOptions(page);
+  assert.equal(options.onWillDismiss, undefined);
+  options.onWillDisappear?.();
+  // A swipe writes back the binding and unmounts the sheet when the animation ends.
+  return () => {
+    page.importOpen = false;
+    assert.equal(all(page, 'SshConfigImportSheet').length, 0);
+  };
+}
+
+async function closeSshSheet(page) {
+  const options = sshSheetOptions(page);
+  await press(page, 'Close');
+  assert.equal(page.importOpen, false);
+  options.onWillDisappear?.();
+}
+
+test('SSH swipe cancels a check that answers before the sheet unmounts', async () => {
+  const { mac, page } = await chooseSshServer();
+  const check = Promise.withResolvers();
+  mac.handlers['sshVault.get'] = () => check.promise;
+  await press(page, 'Import 1');
+  assert.equal(page.importer.phase, 'checking');
+  const finishSwipe = startSshSwipe(page);
+  check.resolve(SSH_VAULT);
+  await settled();
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 0);
+  finishSwipe();
+});
+
+test('SSH swipe preserves skips that arrive before the sheet unmounts', async () => {
+  const { mac, page } = await chooseSshServer();
+  const answer = Promise.withResolvers();
+  mac.handlers['sshVault.importServers'] = () => answer.promise;
+  await press(page, 'Import 1');
+  assert.equal(page.importer.phase, 'sending');
+  const finishSwipe = startSshSwipe(page);
+  answer.resolve({ imported: [], skipped: ['web'] });
+  await settled();
+  assert.deepEqual(page.importer.skipped.map(row => row.alias), ['web']);
+  finishSwipe();
+  await press(page, 'Import from SSH config');
+  assert.match(textOn(page), /Skipped servers.*web.*rejected/);
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 1);
+});
+
+test('SSH swipe keeps an uncertain outcome received during the exit animation', async () => {
+  const { mac, page } = await chooseSshServer();
+  const answer = Promise.withResolvers();
+  mac.handlers['sshVault.importServers'] = () => answer.promise;
+  await press(page, 'Import 1');
+  assert.equal(page.importer.phase, 'sending');
+  const finishSwipe = startSshSwipe(page);
+  answer.resolve(rpcError('timeout', 'timeout'));
+  await settled();
+  assert.equal(page.importer.uncertain, true);
+  finishSwipe();
+  await press(page, 'Import from SSH config');
+  assert.match(textOn(page), /The import may have gone through/);
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 1);
+});
+
+test('SSH Close cancels the check before the write even if the sheet is still disappearing', async () => {
+  const { mac, page } = await chooseSshServer();
+  const check = Promise.withResolvers();
+  mac.handlers['sshVault.get'] = () => check.promise;
+  await press(page, 'Import 1');
+  assert.equal(page.importer.phase, 'checking');
+  await closeSshSheet(page);
+  check.resolve(SSH_VAULT);
+  await settled();
+  assert.ok(!mac.asked.includes('sshVault.importServers'));
+});
+
+test('SSH Close leaves a sent import running and the late reply updates the page', async () => {
+  const { mac, page } = await chooseSshServer();
+  const answer = Promise.withResolvers();
+  mac.handlers['sshVault.importServers'] = () => answer.promise;
+  await press(page, 'Import 1');
+  assert.equal(page.importer.phase, 'sending');
+  await closeSshSheet(page);
+  assert.equal(all(page, 'SshConfigImportSheet').length, 0);
+  const added = { ...SSH_WEB, id: 'new' };
+  mac.handlers['sshVault.get'] = { ...SSH_VAULT, servers: [added] };
+  answer.resolve({ imported: [added], skipped: [] });
+  await settled();
+  assert.match(textOn(page), /web.example/);
+  await press(page, 'Import from SSH config');
+  assert.equal(all(page, 'TextInput').length, 1);
+});
+
+test('SSH swipe and reopen show the same import, then show background skips once', async () => {
+  const { mac, page } = await chooseSshServer();
+  const answer = Promise.withResolvers();
+  mac.handlers['sshVault.importServers'] = () => answer.promise;
+  await press(page, 'Import 1');
+  const finishSwipe = startSshSwipe(page);
+  finishSwipe();
+  const requests = mac.asked.length;
+  await press(page, 'Import from SSH config');
+  assert.match(textOn(page), /Importing/);
+  assert.equal(mac.asked.length, requests);
+  assert.ok(!controls(page).some(c => c.label === 'Import 1'));
+  await closeSshSheet(page);
+  answer.resolve({ imported: [], skipped: ['web'] });
+  await settled();
+  assert.equal(all(page, 'SshConfigImportSheet').length, 0);
+  const beforeResults = mac.asked.length;
+  await press(page, 'Import from SSH config');
+  assert.deepEqual(mac.asked.slice(beforeResults), ['sshVault.discoverConfig']);
+  assert.match(textOn(page), /Skipped servers.*web.*rejected/);
+  await closeSshSheet(page);
+  await press(page, 'Import from SSH config');
+  assert.doesNotMatch(textOn(page), /Skipped servers/);
+  assert.equal(all(page, 'TextInput').length, 1);
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 1);
+});
+
+test('SSH closing during refresh preserves the receipt and retries only the failed read', async () => {
+  const { mac, page } = await chooseSshServer();
+  const refresh = Promise.withResolvers();
+  mac.handlers['sshVault.importServers'] = () => {
+    mac.handlers['sshVault.get'] = () => refresh.promise;
+    return { imported: [], skipped: ['web'] };
+  };
+  await press(page, 'Import 1');
+  assert.equal(page.importer.phase, 'refreshing');
+  await closeSshSheet(page);
+  assert.equal(all(page, 'SshConfigImportSheet').length, 0);
+  const count = mac.asked.length;
+  await press(page, 'Import from SSH config');
+  assert.equal(page.importer.phase, 'refreshing');
+  refresh.resolve(rpcError('timeout', 'timeout'));
+  await settled();
+  await closeSshSheet(page);
+  await press(page, 'Import from SSH config');
+  assert.match(textOn(page), /refresh the server list/);
+  assert.equal(mac.asked.length, count);
+  mac.handlers['sshVault.get'] = SSH_VAULT;
+  await press(page, 'Retry');
+  assert.deepEqual(mac.asked.slice(count), ['sshVault.get']);
+  assert.match(textOn(page), /Skipped servers.*web/);
+});
+
+test('SSH shows background skips even when discovery fails', async () => {
+  const { mac, page } = await chooseSshServer();
+  const answer = Promise.withResolvers();
+  mac.handlers['sshVault.importServers'] = () => answer.promise;
+  await press(page, 'Import 1');
+  await closeSshSheet(page);
+  assert.equal(all(page, 'SshConfigImportSheet').length, 0);
+  answer.resolve({ imported: [], skipped: ['web'] });
+  await settled();
+  mac.handlers['sshVault.discoverConfig'] = { state: 'failed', reason: 'denied' };
+  await press(page, 'Import from SSH config');
+  assert.match(textOn(page), /Skipped servers.*web/);
+  assert.equal(page.importer.phase, 'failed');
+  await closeSshSheet(page);
+  await press(page, 'Import from SSH config');
+  assert.match(textOn(page), /denied/);
+  assert.doesNotMatch(textOn(page), /Skipped servers/);
+});
+
+test('SSH first open after deleting an added server lets the user pick it again', async () => {
+  const saved = { ...SSH_WEB, id: 'w' };
+  const mac = paired({
+    'sshVault.get': { ...SSH_VAULT, servers: [saved] },
+    'sshVault.discoverConfig': { state: 'ok', candidates: [{ ...SSH_WEB, alreadyAdded: true }] },
+    'sshVault.deleteServers': { ...SSH_VAULT, servers: [] },
+  });
+  const page = await openPage(SshServersPage, mac);
+  assert.ok(page.importer.added(0));
+  page.openServerDetail(page.vault.servers[0]);
+  await page.confirmDeleteServer();
+  assert.equal(page.vault.servers.length, 0);
+  mac.handlers['sshVault.discoverConfig'] = { state: 'ok', candidates: [SSH_WEB] };
+  await press(page, 'Import from SSH config');
+  await press(page, 'Select all');
+  assert.ok(controls(page).some(c => c.label === 'Import 1'));
+  assert.deepEqual(mac.asked.slice(-2), ['sshVault.deleteServers', 'sshVault.discoverConfig']);
+});
+
+test('SSH reopening during discovery waits for the same read without showing stale candidates', async () => {
+  const mac = paired({
+    'sshVault.get': SSH_VAULT,
+    'sshVault.discoverConfig': { state: 'ok', candidates: [SSH_WEB] },
+  });
+  const page = await openPage(SshServersPage, mac);
+  const discovery = Promise.withResolvers();
+  mac.handlers['sshVault.discoverConfig'] = () => discovery.promise;
+  const count = mac.asked.length;
+  await press(page, 'Import from SSH config');
+  assert.doesNotMatch(textOn(page), /web.example/);
+  await closeSshSheet(page);
+  await press(page, 'Import from SSH config');
+  assert.deepEqual(mac.asked.slice(count), ['sshVault.discoverConfig']);
+  discovery.resolve({ state: 'ok', candidates: [{ ...SSH_WEB, host: 'fresh.example' }] });
+  await settled();
+  assert.match(textOn(page), /fresh.example/);
+});
+
+test('SSH closing and reopening reads a fresh configuration and clears the old selection', async () => {
+  const mac = paired({
+    'sshVault.get': SSH_VAULT,
+    'sshVault.discoverConfig': { state: 'ok', candidates: [SSH_WEB] },
+  });
+  const page = await openPage(SshServersPage, mac);
+  await press(page, 'Import from SSH config');
+  await press(page, 'Select all');
+  await closeSshSheet(page);
+  textOn(page);
+  mac.handlers['sshVault.discoverConfig'] = { state: 'ok', candidates: [{ ...SSH_WEB, host: 'new.example' }] };
+  await press(page, 'Import from SSH config');
+  assert.match(textOn(page), /new.example/);
+  assert.ok(!controls(page).some(c => c.label === 'Import 1'));
+});
+
+test('SSH keeps skipped hosts and their reasons on the sheet', async () => {
+  const mac = paired({
+    'sshVault.get': SSH_VAULT,
+    'sshVault.discoverConfig': { state: 'ok', candidates: [SSH_WEB, { ...SSH_WEB, alias: 'invalid', port: -1 }] },
+    'sshVault.importServers': () => {
+      mac.handlers['sshVault.get'] = { ...SSH_VAULT, servers: [{ ...SSH_WEB, id: 'w' }] };
+      return { imported: [], skipped: ['web', 'invalid'] };
+    },
+  });
+  const page = await openPage(SshServersPage, mac, 'zh-CN');
+  await press(page, '从 SSH 配置导入');
+  await press(page, '全选');
+  await press(page, '导入 2 台');
+  assert.match(textOn(page), /web.*已经有了.*invalid.*名字、地址或端口电脑不收/);
+  page.lang = 'en';
+  assert.match(textOn(page), /Already added/);
+});
+
+test('SSH distinguishes a local refusal from a lost import reply', async () => {
+  const { mac, page } = await chooseSshServer();
+  const client = mac.store.clients.get('h1');
+  const send = client.send;
+  client.send = async raw => {
+    if (JSON.parse(raw).method === 'sshVault.importServers') throw new Error('offline');
+    return send(raw);
+  };
+  await press(page, 'Import 1');
+  assert.equal(mac.asked.includes('sshVault.importServers'), false);
+  assert.match(textOn(page), /Import request was not sent/);
+  assert.doesNotMatch(textOn(page), /may have gone through/);
+  page.lang = 'zh-CN';
+  assert.match(textOn(page), /导入请求没有发出去/);
+  assert.doesNotMatch(textOn(page), /不知道导进去没有/);
+  client.send = send;
+  mac.handlers['sshVault.importServers'] = () => { throw new Error('Request cancelled'); };
+  await press(page, '导入 1 台');
+  assert.match(textOn(page), /不知道导进去没有/);
+  assert.doesNotMatch(textOn(page), /导入请求没有发出去/);
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 1);
+});
+
+for (const timing of ['before disconnect', 'while offline', 'after reload']) {
+  test('SSH recovers only unchanged unsent picks when refusal arrives ' + timing, async () => {
+    const changed = { ...SSH_WEB, alias: 'changed' };
+    const existing = { ...SSH_WEB, alias: 'saved' };
+    const mac = paired({
+      'sshVault.get': SSH_VAULT,
+      'sshVault.discoverConfig': { state: 'ok', candidates: [SSH_WEB, changed, existing] },
+    });
+    const page = await openPage(SshServersPage, mac);
+    await press(page, 'Import from SSH config');
+    await press(page, 'Select all');
+    const client = mac.store.clients.get('h1');
+    const send = client.send;
+    const refused = Promise.withResolvers();
+    client.send = raw => JSON.parse(raw).method === 'sshVault.importServers' ? refused.promise : send(raw);
+    await press(page, 'Import 3');
+    assert.equal(page.importer.phase, 'sending');
+    if (timing === 'before disconnect') {
+      refused.reject(new Error('offline'));
+      await settled();
+    }
+    mac.setOnline(false);
+    if (timing === 'while offline') {
+      refused.reject(new Error('offline'));
+      await settled();
+    }
+    mac.handlers['sshVault.get'] = { ...SSH_VAULT, servers: [{ ...existing, id: 'saved-1' }] };
+    mac.handlers['sshVault.discoverConfig'] = { state: 'ok', candidates: [
+      existing, { ...changed, jumpAlias: 'other' }, SSH_WEB,
+    ] };
+    mac.setOnline(true);
+    await settled();
+    if (timing === 'after reload') {
+      refused.reject(new Error('offline'));
+      await settled();
+    }
+    assert.match(textOn(page), /Import request was not sent/);
+    assert.doesNotMatch(textOn(page), /may have gone through/);
+    assert.deepEqual(page.importer.selected, [2]);
+    assert.equal(mac.asked.includes('sshVault.importServers'), false);
+    await page.importer.load(page.rpc());
+    assert.equal(page.importer.notSent, false);
+  });
+}
+
+test('a delayed SSH refusal cannot clear uncertainty for the next submission', async () => {
+  const { mac, page } = await chooseSshServer();
+  const client = mac.store.clients.get('h1');
+  const send = client.send;
+  const old = Promise.withResolvers();
+  client.send = raw => JSON.parse(raw).method === 'sshVault.importServers' ? old.promise : send(raw);
+  await press(page, 'Import 1');
+  mac.setOnline(false);
+  mac.setOnline(true);
+  await settled();
+  client.send = send;
+  mac.handlers['sshVault.importServers'] = () => { throw new Error('Request cancelled'); };
+  await press(page, 'Select all');
+  await press(page, 'Import 1');
+  old.reject(new Error('offline'));
+  await settled();
+  assert.equal(page.importer.notSent, false);
+  assert.equal(page.importer.uncertain, true);
+  assert.deepEqual(page.importer.selected, []);
+});
+
+test('SSH shows the uncertain outcome and reloads the config on reconnect without replay', async () => {
+  const answer = Promise.withResolvers();
+  const mac = paired({
+    'sshVault.get': SSH_VAULT,
+    'sshVault.discoverConfig': { state: 'ok', candidates: [SSH_WEB] },
+    'sshVault.importServers': () => answer.promise,
+  });
+  const page = await openPage(SshServersPage, mac, 'zh-CN');
+  const discoveries = () => mac.asked.filter(m => m === 'sshVault.discoverConfig').length;
+  assert.equal(discoveries(), 1);
+  await press(page, '从 SSH 配置导入');
+  assert.equal(discoveries(), 2);
+  await press(page, '全选');
+  await press(page, '导入 1 台');
+  mac.setOnline(false);
+  assert.match(textOn(page), /不知道导进去没有/);
+  mac.handlers['sshVault.discoverConfig'] = { state: 'ok', candidates: [
+    { ...SSH_WEB, alreadyAdded: true }, { ...SSH_WEB, alias: 'next', host: 'next.example' }] };
+  mac.setOnline(true);
+  answer.resolve({ imported: [SSH_WEB], skipped: [] });
+  await settled();
+  assert.match(textOn(page), /已添加.*next.example/);
+  assert.equal(mac.asked.filter(m => m === 'sshVault.importServers').length, 1);
+  assert.equal(discoveries(), 3);
+  assert.ok(!controls(page).some(c => c.label.startsWith('导入 ')));
 });
 
 test('ModelProvidersPage shows error + Retry without empty card, keeps prior list, handles older host', async () => {
@@ -871,4 +1925,181 @@ test('ModelProvidersPage refreshes clean detail drafts when endpoints change bef
     'reconnect reload must update untouched endpointResponses to the new server value',
   );
   assert.equal(page.apiKeyDraft, '');
+});
+
+test('post-pairing setup dismisses silently only when notification settings are unsupported', async () => {
+  const notices = [];
+  const { HostAddedSetupSheet } = load('pages/HostsView.ets', {
+    ...parts, showAppToast: message => notices.push(message),
+  });
+  for (const code of ['unknown_method', 'method_not_found', 'permission_denied']) {
+    notices.length = 0;
+    const mac = paired({ 'notifications.set': rpcError(code, 'unknown_method') });
+    const page = await openPage(HostAddedSetupSheet, mac);
+    let dismissed = false;
+    page.onDismiss = () => { dismissed = true; };
+    await page.finish();
+    assert.deepEqual(mac.asked, ['notifications.set']);
+    assert.equal(dismissed, code !== 'permission_denied', code);
+    assert.equal(notices.length, code === 'permission_denied' ? 1 : 0);
+    assert.equal(page.saving, false);
+  }
+});
+
+test('post-pairing notification failures restore the choices and allow retry', async () => {
+  const notices = [];
+  const { HostAddedSetupSheet } = load('pages/HostsView.ets', {
+    ...parts, showAppToast: message => notices.push(message),
+  });
+  const choices = { permission: true, turnEnded: false, errors: true };
+  let dismissed = false;
+  const store = {
+    hostById: () => ({ name: 'Studio' }),
+    hostNotificationsByHost: { h1: { choices } },
+    updateHostNotifications: async () => { throw new Error('offline'); },
+  };
+  const page = open(HostAddedSetupSheet, {
+    store, hostId: 'h1', strings: { language: 'en' }, palette: {}, onDismiss: () => { dismissed = true; },
+  });
+  for (const pending of [false, true]) {
+    if (pending) store.updateHostNotifications = async () => undefined;
+    Object.assign(page, { notifyPermission: false, notifyTurnEnded: true, notifyErrors: false });
+    await page.finish();
+    assert.equal(dismissed, false);
+    assert.match(notices.at(-1), /notification/i);
+    assert.deepEqual([page.notifyPermission, page.notifyTurnEnded, page.notifyErrors], [true, false, true]);
+    assert.equal(page.saving, false);
+  }
+  assert.equal(notices.length, 2);
+  store.updateHostNotifications = async () => ({ choices });
+  await page.finish();
+  assert.equal(dismissed, true);
+});
+
+test('subscription expiry is gated, follows the host and rolls back on disconnect before a retry', async () => {
+  const Page = load('pages/HostNotificationsSettingsPage.ets', { ...parts, SUBSCRIPTION_DATES: true })
+    .HostNotificationsSettingsPage;
+  const state = { ...NOTIF_STATE, choices: { ...NOTIF_STATE.choices, subscriptionExpiry: false } };
+  const mac = paired({ 'notifications.get': state }, { subscriptionDates: true });
+  assert.doesNotMatch(textOn(await openPage(HostNotificationsSettingsPage, mac)), /Subscription expiry/);
+  const older = paired({ 'notifications.get': NOTIF_STATE }, { subscriptionDates: true });
+  assert.doesNotMatch(textOn(await openPage(Page, older)), /Subscription expiry/);
+  const page = await openPage(Page, mac);
+  assert.match(textOn(page), /Plan limits Subscription expiry/);
+  const toggle = () => all(page, 'Toggle').find(row => row.accessibilityText[0] === 'Subscription expiry');
+  const writes = [];
+  mac.handlers['notifications.set'] = ({ choices }) => {
+    writes.push(choices);
+    return { ...state, choices: { ...state.choices, ...choices } };
+  };
+  mac.setOnline(false);
+  toggle().onChange[0](true);
+  await settled();
+  assert.deepEqual(writes, []);
+  mac.setOnline(true);
+  toggle().onChange[0](true);
+  await settled();
+  assert.deepEqual(writes, [{ subscriptionExpiry: true }]);
+  assert.equal(mac.store.hostNotificationsByHost.h1.choices.subscriptionExpiry, true);
+  assert.equal(mac.store.hostNotificationsByHost.h1.choices.planLimits, false);
+  assert.match(textOn(await openPage(Page, mac, 'zh-CN')), /套餐限额提醒 订阅到期/);
+});
+
+test('post-pairing retry reads back an uncertain save on the same connection before writing', async () => {
+  const { HostAddedSetupSheet } = load('pages/HostsView.ets', { ...parts, showAppToast() {} });
+  for (const applied of [true, false]) {
+    const mac = paired({
+      'notifications.set': {},
+      'notifications.get': rpcError('internal', REASON),
+    });
+    const page = await openPage(HostAddedSetupSheet, mac);
+    let dismissed = 0;
+    page.onDismiss = () => { dismissed++; };
+    page.notifyPermission = false;
+    await page.finish();
+    assert.equal(dismissed, 0);
+    assert.deepEqual(mac.asked, ['notifications.set', 'notifications.get']);
+    assert.ok(mac.store.hostSwitchStatus('h1', 'notifications'));
+    page.notifyPermission = false;
+    await page.finish();
+    assert.equal(dismissed, 0);
+    assert.deepEqual(mac.asked.splice(2), ['notifications.get']);
+    const desired = { ...NOTIF_STATE, choices: { ...NOTIF_STATE.choices, permission: false } };
+    mac.handlers['notifications.get'] = applied ? desired : NOTIF_STATE;
+    mac.handlers['notifications.set'] = desired;
+    page.notifyPermission = false;
+    await page.finish();
+    assert.deepEqual(mac.asked.slice(2), applied ? ['notifications.get'] : ['notifications.get', 'notifications.set']);
+    assert.equal(mac.store.hostSwitchStatus('h1', 'notifications'), '');
+    assert.equal(mac.store.hostNotificationsByHost.h1.choices.permission, false);
+    assert.equal(dismissed, 1);
+  }
+});
+
+test('the computer name stays disabled while either post-pairing save is waiting', async () => {
+  const { HostAddedSetupSheet } = load('pages/HostsView.ets', { ...parts, showAppToast() {} });
+  const renamed = Promise.withResolvers();
+  const saved = Promise.withResolvers();
+  const mac = paired({ 'notifications.set': () => saved.promise });
+  mac.store.renameHost = () => renamed.promise;
+  const page = await openPage(HostAddedSetupSheet, mac);
+  const name = () => all(page, 'TextInput')[0];
+  page.nameDraft = 'Desk';
+  const saving = page.finish();
+  assert.equal(name().enabled?.[0], false);
+  name().onChange[0]('Late change');
+  assert.equal(page.nameDraft, 'Desk');
+  renamed.resolve('computer');
+  await settled();
+  assert.deepEqual(mac.asked, ['notifications.set']);
+  assert.equal(name().enabled?.[0], false);
+  saved.resolve(rpcError('internal', REASON));
+  await saving;
+  assert.equal(name().enabled[0], true);
+  name().onChange[0]('New name');
+  assert.equal(page.nameDraft, 'New name');
+});
+
+test('a pairing notification read that finishes offline cannot authorize another write', async () => {
+  const { HostAddedSetupSheet } = load('pages/HostsView.ets', { ...parts, showAppToast() {} });
+  const mac = paired({ 'notifications.set': {}, 'notifications.get': rpcError('internal', REASON) });
+  const page = await openPage(HostAddedSetupSheet, mac);
+  let dismissed = false;
+  page.onDismiss = () => { dismissed = true; };
+  page.notifyErrors = false;
+  await page.finish();
+  const read = Promise.withResolvers();
+  mac.handlers['notifications.get'] = () => read.promise;
+  page.notifyErrors = false;
+  const saving = page.finish();
+  await settled();
+  mac.setOnline(false);
+  read.resolve(NOTIF_STATE);
+  await saving;
+  assert.deepEqual(mac.asked, ['notifications.set', 'notifications.get', 'notifications.get']);
+  assert.equal(dismissed, false);
+  assert.ok(mac.store.hostSwitchStatus('h1', 'notifications'));
+});
+
+test('a panel link opens just its settings, survives retry and reports a removed plugin', async () => {
+  const board = { ...PLUGIN, id: 'board', contents: { ...PLUGIN.contents, title: 'Board', description: '',
+    settings: [{ key: 'summary', title: 'Show summary', type: 'boolean' }] } };
+  for (const language of ['en', 'zh-CN']) {
+    const missing = language === 'en' ? 'This plugin isn’t installed on this computer.' : '这台电脑上没有安装这个插件。';
+    const mac = paired({ 'plugins.list': rpcError('internal', REASON) });
+    const page = open(HostPluginsSettingsPage, {
+      store: mac.store, hostId: 'h1', pluginId: 'board', palette: {}, strings: { language },
+    });
+    await settled();
+    assert.ok(textOn(page).includes(REASON));
+    assert.ok(!textOn(page).includes(missing));
+    mac.handlers['plugins.list'] = [PLUGIN, board];
+    await press(page, parts.hostAdminStrings(language).retry);
+    assert.match(textOn(page), /Board.*Show summary/);
+    assert.doesNotMatch(textOn(page), /Linear/);
+    mac.handlers['plugins.list'] = [PLUGIN];
+    await page.load();
+    assert.ok(textOn(page).includes(missing));
+    assert.doesNotMatch(textOn(page), /Linear|Show summary/);
+  }
 });

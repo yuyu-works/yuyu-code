@@ -12,11 +12,14 @@ import {
   type SessionActivity,
   type SessionSummary,
 } from '@shared/agent-host'
+import { isFullAccessMode } from '@shared/agents'
 import { commandOf, filesOf, howShown } from '@shared/asked-text'
 import { botSessionTitle } from '@shared/bots'
 import type { BrowserOriginDecision } from '@shared/browser'
 import type { ComputerAppDecision } from '@shared/computer-use'
+import { hidesText } from '@shared/hidden-text'
 import type { PendingRequest, PendingTool } from '@shared/pending-requests'
+import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { LimitView } from '@shared/plan-limits'
 import type { PlacedEntry } from '@shared/plugin-placed'
 import { endingWindow, expiryOf, knownExpiry } from '@shared/prompt-cache'
@@ -35,13 +38,13 @@ import { askedAccessOf, type AgentId, type PermissionKind, type ToolKind } from 
 import { cutText } from '@shared/whole-text'
 import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
 import type { StepState } from '@shared/workflow'
-import { KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
+import { isMcpToolDisplay, KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
 import type { MessageTemplate } from '@shared/message-templates'
 import { templateText } from '@shared/template-text'
 import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import type { UpdateStatus } from '@shared/updates'
-import { islandT, kettuToolT, locale } from '../i18n'
-import { fitsCard } from './card-text'
+import { islandT, kettuToolT, locale, t } from '../i18n'
+import { fitsCard, fitsTitle } from './card-text'
 import { buildNotices, type NoticeAction } from './notices'
 import { limitLabel, limitPhrase } from './windows'
 import type {
@@ -127,10 +130,17 @@ export interface SentRequest {
   answers: ReadonlyMap<string, HostAnswer>
   /** What paths are shown relative to. */
   projectPath: string
+  /** The title it was sent with, which an answer that allows it is about. */
+  title: string
   /** The text it was sent with, which an answer that allows it is about. */
   lines: readonly string[]
   /** The `whole` it was sent with; null for a request that was not sent whole. */
   whole: string | null
+  /** The plan's version and content hash when the request is a plan; null otherwise. */
+  plan?: { version: number | null; digest: string } | null
+  /** Original approval facts, including fields hidden by localized or shortened labels. */
+  original: string
+  granting: ReadonlySet<string>
 }
 
 export interface BuiltView {
@@ -180,15 +190,28 @@ const OPTION_STYLE: Record<PermissionKind, IslandOptionStyle> = {
   reject_always: 'deny',
 }
 
+/** Whether an option switches the whole session into Full access (never offered on the island). */
+function switchesToFullAccess(option: { id: string; kind: PermissionKind }): boolean {
+  return (
+    option.kind === 'allow_always' &&
+    (option.id === KETTU_ALLOW_SESSION_OPTION_ID || isFullAccessMode(option.id))
+  )
+}
+
 /**
  * The permission card's answers, as the window's card has them: its first denial, then one allow
  * of each kind, once first. Anything else is answered in Kettu.
  */
-function permissionChoices<T extends { kind: PermissionKind }>(options: readonly T[]): T[] {
+function permissionChoices<T extends { id: string; kind: PermissionKind }>(
+  options: readonly T[],
+  { allowOnce = true, allowAlways = true }: { allowOnce?: boolean; allowAlways?: boolean } = {},
+): T[] {
   const deny =
     options.find((o) => o.kind === 'reject_once') ?? options.find((o) => o.kind === 'reject_always')
-  const once = options.find((o) => o.kind === 'allow_once')
-  const always = options.find((o) => o.kind === 'allow_always')
+  const once = allowOnce ? options.find((o) => o.kind === 'allow_once') : undefined
+  const always = allowAlways
+    ? options.find((o) => o.kind === 'allow_always' && !switchesToFullAccess(o))
+    : undefined
   return [deny, once, always].filter((o) => o !== undefined)
 }
 
@@ -248,9 +271,33 @@ function shownPath(path: string, projectPath: string): string {
   return inside && !inside.startsWith('..') && !isAbsolute(inside) ? inside : path
 }
 
+/** The island lists paths only. Any other read arguments need the window. */
+function onlyListedRead(raw: string | undefined, files: string[], shown: string[]): boolean {
+  const input = commandOf(raw)
+  if (!input) return true
+  const listed = (value: unknown) =>
+    typeof value === 'string' && (files.includes(value) || shown.includes(value))
+  if (listed(input)) return true
+  try {
+    const args: unknown = JSON.parse(input)
+    if (typeof args === 'string') return listed(args)
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return false
+    const entries = Object.entries(args)
+    return (
+      entries.length === 1 &&
+      entries.every(([key, value]) => /^(?:path|file|file_?path)$/i.test(key) && listed(value))
+    )
+  } catch {
+    return false
+  }
+}
+
 /** An MCP tool as the thread names it: Kettu's own by what it does, another's as `server: tool`. */
-function mcpName(title: string): string | null {
-  const call = mcpCallOf(title)
+function mcpName(title: string, mcpTool?: { server: string; tool: string } | null): string | null {
+  const call =
+    mcpTool && mcpTool.server.trim() && mcpTool.tool.trim()
+      ? { server: mcpTool.server, tool: mcpTool.tool }
+      : mcpCallOf(title)
   if (!call) {
     const display = displayToolTitle(title, locale())
     return display === title ? null : display
@@ -262,15 +309,41 @@ function mcpName(title: string): string | null {
 }
 
 /**
- * The command an MCP tool's call runs, for the tools that run one. The hosts keep a call's input as
- * its JSON, or as the command alone when it has one.
+ * Whether an `execute` tool's `rawInput` is a JSON argument object/array without a single
+ * `command` string (e.g. generic ACP / MCP tool calls that should show their own tool title
+ * and formatted arguments rather than a generic "Wants to run" shell command).
+ */
+function isJsonExecuteArgs(rawInput: string | null | undefined): boolean {
+  const raw = commandOf(rawInput)
+  if (raw === null) return false
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (typeof parsed !== 'object' || parsed === null) return false
+    if (Array.isArray(parsed)) return true
+    const keys = Object.keys(parsed)
+    if (keys.length === 1 && keys[0] === 'command') {
+      const { command } = parsed as { command?: unknown }
+      if (typeof command === 'string' && command.trim()) return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The command an MCP tool's call runs, for the tools that run one alone. The hosts keep a call's
+ * input as its JSON, or as the command alone when it has one. A JSON object with other fields
+ * beside `command` falls through to `formatInputLines` so no argument is hidden.
  */
 function mcpCommand(rawInput: string | null | undefined): string | null {
-  const raw = rawInput?.trim()
-  if (!raw) return null
+  const raw = commandOf(rawInput)
+  if (raw === null) return null
   try {
     const input = JSON.parse(raw) as unknown
-    if (typeof input !== 'object' || input === null) return null
+    if (typeof input !== 'object' || input === null || Array.isArray(input)) return null
+    const keys = Object.keys(input)
+    if (keys.length !== 1 || keys[0] !== 'command') return null
     const { command } = input as { command?: unknown }
     return typeof command === 'string' && command.trim() ? command : null
   } catch {
@@ -278,12 +351,41 @@ function mcpCommand(rawInput: string | null | undefined): string | null {
   }
 }
 
+/** Tool parameters listed line by line so the island can check whether every argument shows. */
+function formatInputLines(
+  rawInput: string | null | undefined,
+): { text: string; lines: string[] } | null {
+  const raw = commandOf(rawInput)
+  if (raw === null) return null
+  let text = raw
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      const entries = Object.entries(parsed)
+      if (!entries.length) return null
+      // Keep strings distinct from numbers, booleans, null and nested objects.
+      if (raw === JSON.stringify(parsed) || raw === JSON.stringify(parsed, null, 2)) {
+        text = entries.map(([key, value]) => key + ': ' + JSON.stringify(value)).join('\n')
+      }
+    } else if (Array.isArray(parsed) && !parsed.length) return null
+  } catch {
+    // Plain text and commands already have their original spelling.
+  }
+  if (!text.trim()) return null
+  const splitLines = text.split(/\r\n|\n|\r/)
+  const lines = splitLines.map((line) =>
+    line.length > MAX_LINE_CHARS ? `${cutText(line, MAX_LINE_CHARS - 1)}…` : line.trimEnd(),
+  )
+  return { text, lines }
+}
+
 /** A call as one line: "Run pnpm test", "Edit src/app.ts", or its title. */
 function toolLine(
   tool: { toolKind: ToolKind; title: string; detail: string | null },
   projectPath: string,
+  mcpTool?: { server: string; tool: string } | null,
 ): string {
-  const mcp = mcpName(tool.title)
+  const mcp = mcpName(tool.title, mcpTool)
   if (mcp) return tool.detail ? `${mcp} · ${clip(tool.detail)}` : mcp
   const { toolKind, detail } = tool
   if (toolKind === 'execute') {
@@ -299,18 +401,26 @@ function toolLine(
   return clip(tool.title)
 }
 
-function pendingToolLine(tool: PendingTool, projectPath: string): string {
-  if (tool.toolKind === 'execute' && !mcpName(tool.title)) {
+function pendingToolLine(
+  tool: PendingTool,
+  projectPath: string,
+  mcpTool?: { server: string; tool: string } | null,
+): string {
+  const mcp = mcpName(tool.title, mcpTool)
+  if (tool.toolKind === 'execute' && !mcp && !isJsonExecuteArgs(tool.rawInput)) {
     const lines = shortLines(commandOf(tool.rawInput) ?? '')
     if (lines.length === 0) return islandT('line.runUnsaid')
     const command = clip(lines[0]!)
     return islandT('line.run', { command: lines.length > 1 ? `${command} …` : command })
   }
+  if (tool.toolKind === 'execute' && !mcp) {
+    return clip(titleOf(tool))
+  }
   const detail =
     tool.toolKind === 'execute'
       ? (tool.rawInput?.split('\n').find((l) => l.trim()) ?? null)
       : (tool.locations[0]?.path ?? null)
-  return toolLine({ toolKind: tool.toolKind, title: titleOf(tool), detail }, projectPath)
+  return toolLine({ toolKind: tool.toolKind, title: titleOf(tool), detail }, projectPath, mcpTool)
 }
 
 /** `text` in the language shown here where its computer sent the words of what Kettu wrote. */
@@ -341,11 +451,83 @@ function allows(
   return kind === 'allow_once' || kind === 'allow_always'
 }
 
-/**
- * Whether an answer to a request as it was sent may still allow what waits now: the request may
- * have changed since the island drew it, and one sent whole is allowed only with word that all of
- * it was on screen. An answer that allows nothing always may.
- */
+function planSignature(
+  pending: Extract<PendingRequest, { kind: 'tool' }>,
+): { version: number | null; digest: string } | null {
+  if (!pending.permission.plan) return null
+  const { requestId, plan } = pending.permission
+  const version =
+    'planVersion' in pending.tool && typeof pending.tool.planVersion === 'number'
+      ? pending.tool.planVersion
+      : null
+  const digest = createHash('sha256')
+    .update(JSON.stringify([requestId, plan.markdown, plan.previous]))
+    .digest('hex')
+    .slice(0, 32)
+  return { version, digest }
+}
+
+function approvalFacts(pending: PendingRequest): string {
+  if (pending.kind === 'origin') return pending.origin
+  if (pending.kind === 'app') return pending.app
+  if (pending.kind !== 'tool') return ''
+  const { tool, permission } = pending
+  // Do not retain a reference into the live thread or depend on how the helper formats the call.
+  return JSON.stringify([
+    pending.workSessionId,
+    tool.toolKind,
+    tool.title,
+    tool.titleTemplate,
+    tool.rawInput,
+    tool.locations,
+    permission.requestId,
+    permission.options,
+    permission.mcpTool,
+    permission.displayMcpTool,
+    permission.risk,
+  ])
+}
+
+function sameHostAnswer(a: HostAnswer, b: HostAnswer | undefined): boolean {
+  if (!b || a.method !== b.method) return false
+  if (a.method === 'permissions.respond' && b.method === 'permissions.respond') {
+    return (
+      a.params.sessionId === b.params.sessionId &&
+      a.params.requestId === b.params.requestId &&
+      a.params.optionId === b.params.optionId
+    )
+  }
+  if (a.method === 'browser.answerOrigin' && b.method === 'browser.answerOrigin') {
+    return (
+      a.params.sessionId === b.params.sessionId &&
+      a.params.entryId === b.params.entryId &&
+      a.params.decision === b.params.decision
+    )
+  }
+  if (a.method === 'computer.answerApp' && b.method === 'computer.answerApp') {
+    return (
+      a.params.sessionId === b.params.sessionId &&
+      a.params.entryId === b.params.entryId &&
+      a.params.decision === b.params.decision
+    )
+  }
+  return false
+}
+
+/** Whether `answer` grants/allows `pending` (as opposed to denying or answering a question). */
+function answerAllowsRequest(answer: HostAnswer, pending: PendingRequest): boolean {
+  if (pending.kind === 'origin') {
+    return answer.method === 'browser.answerOrigin' && answer.params.decision !== 'deny'
+  }
+  if (pending.kind === 'app') {
+    return answer.method === 'computer.answerApp' && answer.params.decision !== 'deny'
+  }
+  if (pending.kind === 'tool') {
+    return allows(pending.permission.options, answer)
+  }
+  return false
+}
+
 export function mayStillAnswer(
   sent: SentRequest,
   optionId: string,
@@ -353,17 +535,35 @@ export function mayStillAnswer(
   seen?: string,
 ): boolean {
   const answer = sent.answers.get(optionId)
-  if (!answer) return false
-  if (pending.kind !== 'tool' || pending.permission.plan) return true
-  if (!allows(pending.permission.options, answer)) return true
-  if (sent.whole !== null && seen !== sent.whole) return false
-  const room = sent.whole === null ? 0 : MAX_WHOLE_CHARS
-  const now = buildRequest(pending, sent.sessionId, '', sent.projectPath, null, room)
-  return (
-    now.answers.has(optionId) &&
+  if (!answer || pending.entryId !== sent.entryId) return false
+  // Only the card that was sent can say which button granted access.
+  if (!sent.granting.has(optionId)) return !answerAllowsRequest(answer, pending)
+  if (!answerAllowsRequest(answer, pending)) return false
+  if (sent.original !== approvalFacts(pending)) return false
+  const matchesSent = (now: BuiltRequest): boolean =>
+    sameHostAnswer(answer, now.answers.get(optionId)) &&
+    now.request.title === sent.title &&
     now.request.lines.length === sent.lines.length &&
     now.request.lines.every((line, i) => line === sent.lines[i])
-  )
+  if (pending.kind !== 'tool') {
+    return matchesSent(buildRequest(pending, sent.sessionId, '', sent.projectPath, null, 0))
+  }
+  if (pending.permission.plan) {
+    const nowPlan = planSignature(pending)
+    if (
+      !sent.plan ||
+      !nowPlan ||
+      sent.plan.version !== nowPlan.version ||
+      sent.plan.digest !== nowPlan.digest
+    ) {
+      return false
+    }
+    return matchesSent(buildRequest(pending, sent.sessionId, '', sent.projectPath, null, 0))
+  }
+  if (sent.plan) return false
+  if (sent.whole !== null && seen !== sent.whole) return false
+  const room = sent.whole === null ? 0 : MAX_WHOLE_CHARS
+  return matchesSent(buildRequest(pending, sent.sessionId, '', sent.projectPath, null, room))
 }
 
 interface BuiltRequest {
@@ -433,11 +633,38 @@ function buildRequest(
       // A plan's answers that go with a note are written in the window, and a request for access,
       // which the island does not list, is answered there.
       const forAccess = askedAccessOf({ permission, content: tool.content }) !== null
+      const isDestructive = permission.risk === 'destructive'
+      const isFileChange =
+        CHANGE_KINDS.has(tool.toolKind) ||
+        (tool.content?.some((item) => item.type === 'diff') ?? false)
+      const identity = permission.mcpTool ?? permission.displayMcpTool
+      const hasBlankMcpTool =
+        identity !== undefined && (!identity.server.trim() || !identity.tool.trim())
+      const mcp = hasBlankMcpTool ? null : mcpName(tool.title, identity)
+      const unresolvedMcp = !identity && !mcpCallOf(tool.title) && isMcpToolDisplay(tool)
+      const mcpCmd = mcp ? mcpCommand(tool.rawInput) : null
+      const executeJsonArgs =
+        !hasBlankMcpTool &&
+        mcp === null &&
+        tool.toolKind === 'execute' &&
+        isJsonExecuteArgs(tool.rawInput)
+      const isArgsOnly =
+        (mcp !== null && mcpCmd === null) ||
+        executeJsonArgs ||
+        (mcp === null && tool.toolKind !== 'execute' && !FILE_KINDS.has(tool.toolKind))
       const choices = forAccess
         ? []
         : permission.plan
-          ? permission.options.filter((o) => !o.note)
-          : permissionChoices(permission.options)
+          ? permission.options.filter(
+              (o) =>
+                !o.note &&
+                !switchesToFullAccess(o) &&
+                (!isDestructive || (o.kind !== 'allow_once' && o.kind !== 'allow_always')),
+            )
+          : permissionChoices(permission.options, {
+              allowOnce: !isDestructive && !isFileChange,
+              allowAlways: !isDestructive && !isFileChange && !isArgsOnly,
+            })
       // Use short internal option keys (p0, p1, ...) so long provider-specific option IDs never
       // cross the helper boundary and always resolve back to the exact original optionId.
       const options = choices.map((option, i) => {
@@ -453,14 +680,36 @@ function buildRequest(
         return { id: optionKey, label: name, style }
       })
       if (permission.plan) {
-        const lines = permission.plan.markdown
+        const rawLines = permission.plan.markdown
           .split('\n')
-          .map((line) => clip(line.replace(/^\s*(#+|[-*]|\d+\.)\s*/, '')))
+          .map((line) => line.replace(/^\s*(#+|[-*]|\d+\.)\s*/, '').trim())
           .filter(Boolean)
-        return make('plan', islandT('request.plan'), lines, false, options)
+        const lines = rawLines.map((line) => clip(line))
+        const fits = rawLines.length <= MAX_REQUEST_LINES && fitsCard(rawLines, false)
+        const shown = howShown(rawLines.length > 0 ? permission.plan.markdown : null, fits)
+        if (shown === 'whole') return make('plan', islandT('request.plan'), lines, false, options)
+        for (const [key, answer] of answers) {
+          if (allows(permission.options, answer)) answers.delete(key)
+        }
+        return make(
+          'plan',
+          islandT(`request.notWhole.${shown}`, { title: islandT('request.plan') }),
+          lines,
+          false,
+          options.filter((option) => answers.has(option.id)),
+        )
       }
       const kind = forAccess ? 'kettu' : 'permission'
       options.sort((a, b) => CARD_ORDER[a.style] - CARD_ORDER[b.style])
+      const hasAllow = options.some((option) => {
+        const answer = answers.get(option.id)
+        return answer !== undefined && allows(permission.options, answer)
+      })
+      const titleIssueOf = (value: string): 'hidden' | 'part' | null => {
+        if (hidesText(value)) return 'hidden'
+        if (!fitsTitle(value.trim())) return 'part'
+        return null
+      }
       // The same rule as a notification's Allow once, for what this card draws: without all of
       // the request to read, only its denial stays, beside the card's link to open it in Kettu.
       const permit = (
@@ -468,22 +717,30 @@ function buildRequest(
         text: string | null,
         lines: string[],
         code: boolean,
+        titleIssue: 'hidden' | 'part' | null = null,
       ): BuiltRequest => {
-        if (text !== null && text.length <= room && howShown(text, true) === 'whole') {
+        if (tool.rawInput?.endsWith('\n…')) titleIssue = 'part'
+        if (
+          hasAllow &&
+          titleIssue === null &&
+          text !== null &&
+          text.length <= room &&
+          howShown(text, true) === 'whole'
+        ) {
           const built = make(kind, title, [], code, options)
           const all = wholeLines(text)
           const whole = createHash('sha256').update(all.join('\n')).digest('hex').slice(0, 32)
           return { ...built, request: { ...built.request, lines: all, whole } }
         }
         const fits = lines.length <= MAX_REQUEST_LINES && fitsCard(lines, code)
-        const shown = howShown(text, fits)
+        const shown = titleIssue ?? howShown(text, fits)
         if (shown === 'whole') return make(kind, title, lines, code, options)
         for (const [key, answer] of answers) {
           if (allows(permission.options, answer)) answers.delete(key)
         }
         return make(
           kind,
-          islandT(`request.notWhole.${shown}`, { title }),
+          islandT(`request.notWhole.${shown}`, { title: clip(title) }),
           lines,
           code,
           options.filter((option) => answers.has(option.id)),
@@ -495,28 +752,61 @@ function buildRequest(
         const lines = words ? [islandT('request.agentSays', { words })] : []
         return permit(title, null, lines, false)
       }
-      const mcp = mcpName(tool.title)
+      const inWindow = (title: string, lines: string[] = []) => {
+        const denials = options.filter((o) => o.style === 'deny')
+        for (const key of answers.keys()) {
+          if (!denials.some((o) => o.id === key)) answers.delete(key)
+        }
+        return make(kind, clip(title), [t('island.openToAllow'), ...lines], false, denials)
+      }
+      const toolTitle = titleOf(tool).trim()
+      if (hasBlankMcpTool || unresolvedMcp || (!mcp && !toolTitle && isArgsOnly)) {
+        return inWindow(toolTitle || islandT('request.tool.other'))
+      }
       if (mcp) {
-        const command = mcpCommand(tool.rawInput)
-        if (command === null) return make(kind, mcp, [], false, options)
-        return permit(mcp, command, shortLines(command), true)
+        const mcpIssue = titleIssueOf(mcp)
+        if (mcpCmd !== null) return permit(mcp, mcpCmd, shortLines(mcpCmd), true, mcpIssue)
+        const formatted = formatInputLines(tool.rawInput)
+        if (formatted === null) return permit(mcp, null, [], false, mcpIssue)
+        return permit(mcp, formatted.text, formatted.lines, true, mcpIssue)
       }
       const title = islandT(`request.tool.${TOOL_KEY[tool.toolKind]}`)
-      if (tool.toolKind === 'execute') {
+      if (tool.toolKind === 'execute' && !executeJsonArgs) {
         const command = commandOf(tool.rawInput)
         return command === null ? unsaid(title) : permit(title, command, shortLines(command), true)
       }
-      const files = FILE_KINDS.has(tool.toolKind) ? filesOf(tool) : []
-      if (files.length === 0) {
-        return CHANGE_KINDS.has(tool.toolKind)
-          ? unsaid(title)
-          : permit(title, titleOf(tool), [clip(titleOf(tool))], false)
+      if (FILE_KINDS.has(tool.toolKind)) {
+        const files = filesOf(tool)
+        if (files.length === 0) return unsaid(title)
+        const paths = files.map((file) => shownPath(file, projectPath))
+        if (tool.toolKind === 'read' && !onlyListedRead(tool.rawInput, files, paths)) {
+          return inWindow(title, paths)
+        }
+        return permit(title, paths.join('\n'), paths, false)
       }
-      const paths = files.map((file) => shownPath(file, projectPath))
-      return permit(title, paths.join('\n'), paths, false)
+      const rawToolTitle = titleOf(tool)
+      // Even a shell test can parse as JSON. Show the actual input, including its delimiters.
+      if (executeJsonArgs && tool.rawInput) {
+        // A legacy host may supply only a friendly label for unrelated tools.
+        return inWindow(toolTitle || title, shortLines(tool.rawInput))
+      }
+      const formatted = formatInputLines(tool.rawInput)
+      if (formatted === null) {
+        const words = clip(rawToolTitle)
+        return permit(title, null, words ? [words] : [], false)
+      }
+      const namedTitle = rawToolTitle.trim()
+      const cardTitle = namedTitle || title
+      const cardTitleIssue = namedTitle ? titleIssueOf(rawToolTitle) : null
+      return permit(cardTitle, formatted.text, formatted.lines, true, cardTitleIssue)
     }
     case 'origin': {
-      const options = ORIGIN_DECISIONS.map((decision) => {
+      const text = pending.origin.trim() ? pending.origin : null
+      const lines = shortLines(pending.origin)
+      const fits = lines.length <= MAX_REQUEST_LINES && fitsCard(lines, false)
+      const shown = howShown(text, fits)
+      const allowedDecisions = shown === 'whole' ? ORIGIN_DECISIONS : (['deny'] as const)
+      const options = allowedDecisions.map((decision) => {
         answers.set(decision, {
           method: 'browser.answerOrigin',
           params: { sessionId, entryId: pending.entryId, decision },
@@ -524,10 +814,19 @@ function buildRequest(
         const style: IslandOptionStyle = decision === 'deny' ? 'deny' : 'normal'
         return { id: decision, label: islandT(`request.originDecision.${decision}`), style }
       })
-      return make('origin', islandT('request.origin'), [pending.origin], false, options)
+      const title =
+        shown === 'whole'
+          ? islandT('request.origin')
+          : islandT(`request.notWhole.${shown}`, { title: islandT('request.origin') })
+      return make('origin', title, lines.length > 0 ? lines : [pending.origin], false, options)
     }
     case 'app': {
-      const options = APP_DECISIONS.map((decision) => {
+      const text = pending.app.trim() ? pending.app : null
+      const lines = shortLines(pending.app)
+      const fits = lines.length <= MAX_REQUEST_LINES && fitsCard(lines, false)
+      const shown = howShown(text, fits)
+      const allowedDecisions = shown === 'whole' ? APP_DECISIONS : (['deny'] as const)
+      const options = allowedDecisions.map((decision) => {
         answers.set(decision, {
           method: 'computer.answerApp',
           params: { sessionId, entryId: pending.entryId, decision },
@@ -536,7 +835,11 @@ function buildRequest(
         const label = islandT(`request.appDecision.${decision}`, { app: pending.app })
         return { id: decision, label, style }
       })
-      return make('app', islandT('request.app'), [pending.app], false, options)
+      const title =
+        shown === 'whole'
+          ? islandT('request.app')
+          : islandT(`request.notWhole.${shown}`, { title: islandT('request.app') })
+      return make('app', title, lines.length > 0 ? lines : [pending.app], false, options)
     }
     case 'setup':
       return make('kettu', islandT('request.setup'), [], false)
@@ -575,7 +878,11 @@ function waitingLine(pending: PendingRequest | undefined, projectPath: string): 
         const { server, kind } = pending.permission.elicitation
         return islandT(kind === 'form' ? 'request.form' : 'request.page', { server })
       }
-      return pendingToolLine(pending.tool, projectPath)
+      return pendingToolLine(
+        pending.tool,
+        projectPath,
+        pending.permission.mcpTool ?? pending.permission.displayMcpTool,
+      )
     }
     case 'origin':
       return islandT('line.origin', { origin: pending.origin })
@@ -1000,8 +1307,16 @@ export function buildView(
         entryId: pending.entryId,
         answers: built.answers,
         projectPath: requestProject,
+        title: built.request.title,
         lines: built.request.lines,
         whole: built.request.whole ?? null,
+        plan: pending.kind === 'tool' ? planSignature(pending) : null,
+        original: approvalFacts(pending),
+        granting: new Set(
+          [...built.answers]
+            .filter(([, answer]) => answerAllowsRequest(answer, pending))
+            .map(([id]) => id),
+        ),
       })
       requestOwners.set(built.request.key, {
         hostKey: state.key,

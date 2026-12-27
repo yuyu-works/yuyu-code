@@ -342,6 +342,7 @@ export interface TestHostOptions {
   migratorPinned?: HostOptions['migratorPinned']
   /** Whether the test host models a desktop app with its own local main browser. */
   hasMainBrowser?: boolean
+  computer?: HostOptions['computer']
   /** The limits on the sessions agents start, the defaults unless given. */
   startedSessions?: HostSettings['startedSessions']
   /** 可选跨主机桥接回调，用于双主机端到端集成测试。 */
@@ -460,6 +461,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
     fakeAgentPath: FAKE_AGENT_MAIN,
     settings: initialSettings,
     baseEnv: { ...process.env, ...options.agentEnv },
+    ...(options.computer ? { computer: options.computer } : {}),
     ...(options.hasMainBrowser !== undefined ? { hasMainBrowser: options.hasMainBrowser } : {}),
     ...(options.resolveSystemProxy ? { resolveSystemProxy: options.resolveSystemProxy } : {}),
     ...(options.migratorFetch ? { migratorFetch: options.migratorFetch } : {}),

@@ -1,6 +1,7 @@
 // 30-day Idle Bots Cleanup Sheet — 1:1 port of Kettu for iOS IdleBotsCleanupSheet in HomeBotsSection.swift:
 // Lets the user dismiss (remind in 30 days via store.dismissIdleBots), Pause, Open, or Delete idle Bots.
 
+import { showAppAlert } from '../state/AppAlert';
 import { botLastWorkTimestamp } from '@yuyu/kit';
 import type { BotView } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
@@ -13,6 +14,7 @@ import { YuyuIcon } from './YuyuIcon';
 
 @Component
 export struct IdleBotsCleanupSheet {
+  private closed: boolean = false;
   @ObjectLink store: AppStore;
   @Prop idleBots: BotView[] = [];
   @Prop palette: ThemePalette;
@@ -22,6 +24,10 @@ export struct IdleBotsCleanupSheet {
 
   onDismiss: () => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
+
+  aboutToDisappear(): void {
+    this.closed = true;
+  }
 
   private async dismissAll(): Promise<void> {
     const byHost = new Map<string, string[]>();
@@ -61,7 +67,10 @@ export struct IdleBotsCleanupSheet {
 
   private confirmDeleteOne(bot: BotView): void {
     const s = botV2Strings(this.lang);
-    this.getUIContext().showAlertDialog({
+    const hostId = bot.hostId;
+    const id = bot.id;
+    const current = (): BotView | undefined => this.idleBots.find((b: BotView): boolean => b.hostId === hostId && b.id === id);
+    showAppAlert(this.getUIContext(), {
       title: s.deleteBotTitle.replace('{name}', bot.name),
       message: s.idleDeleteConfirmBody,
       primaryButton: { value: s.cancel, action: (): void => {} },
@@ -69,10 +78,14 @@ export struct IdleBotsCleanupSheet {
         value: s.deletePermanently,
         fontColor: this.palette.dangerStrong,
         action: (): void => {
-          void this.store.deleteBot(bot.hostId, bot.id, true).catch(() => {});
+          void this.store.deleteBot(hostId, id, true).catch(() => {});
         },
       },
-    });
+    }, (): boolean => !this.closed && current() !== undefined,
+      (): void => {
+        const next = current();
+        if (next !== undefined) this.confirmDeleteOne(next);
+      });
   }
 
   private idleSubtitle(bot: BotView): string {

@@ -421,10 +421,25 @@ Group local and remote computers into saved workspaces.
       ['Sync', '同步', 'sync'],
       ['Usage', '用量', 'usage'],
       ['Web client', '网页版', 'web-client'],
+      ['Plugins', '插件', 'plugins'],
+      ['Files & Terminal', '文件与终端', 'files-terminal'],
+      ['MCP', 'MCP', 'mcp'],
+      ['Connections', '连接', 'connections'],
+      ['Account', '账号', 'account'],
+      ['Lock', '锁定', 'lock'],
+      ['Personal Assistant', '个人助理', 'personal-assistant'],
+      ['Android', '安卓', 'android'],
+      ['iPhone', 'iPhone', 'iphone'],
+      ['Install', '安装', 'install'],
+      ['Inbox', '收件箱', 'inbox'],
     ] as const) {
       expect(resolveReleaseAreaId(en)).toBe(id)
       expect(resolveReleaseAreaId(zh)).toBe(id)
     }
     expect(resolveReleaseAreaId('Custom Area')).toBeNull()
+  })
+
+  it('keeps inherited object keys out of the area aliases', () => {
+    expect(resolveReleaseAreaId('constructor')).toBeNull()
   })
 })

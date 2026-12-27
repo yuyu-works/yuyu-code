@@ -100,12 +100,14 @@ const signals = ['SIGINT', 'SIGTERM', 'SIGHUP']
 
 class InterruptedError extends Error {}
 
-function signalProcess(pid, group, signal) {
+export function signalProcess(pid, group, signal) {
   try {
     process.kill(group ? -pid : pid, signal)
     return true
   } catch (error) {
     if (error?.code === 'ESRCH') return false
+    // macOS can report EPERM until the last exited tool in our group is reaped.
+    if (group && error?.code === 'EPERM') return true
     throw error
   }
 }

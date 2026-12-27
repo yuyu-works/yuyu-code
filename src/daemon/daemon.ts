@@ -1274,6 +1274,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       settingsCall: (call) =>
         answerSettingsCall(call, {
           settings,
+          marketKeys,
           desktop: false,
           facts: () => ({
             'remote.devices': hosts?.remoteAccess().devices.length ?? null,

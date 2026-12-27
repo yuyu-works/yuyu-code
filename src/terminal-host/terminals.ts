@@ -26,6 +26,7 @@ import type {
 } from '@shared/terminal-host'
 import { newMoves, type ProjectFolderMove } from '@shared/project-move'
 import { MAX_TERMINAL_NAME, TERMINAL_FLOW, terminalName } from '@shared/terminal-host'
+import { isWindowsUncPath } from '../agent-host/mapped-paths'
 import { movePath } from '../agent-host/project-move/rule'
 import { BlockFiles } from './command-block'
 import { commandTitle, typedTitle } from './command-title'
@@ -49,6 +50,7 @@ import {
   shellEnvironment,
   type ShellLog,
   type ShellSpec,
+  uncShellArgs,
 } from './shell'
 import {
   EMPTY_LINE_LIMIT_MS,
@@ -209,6 +211,8 @@ function hasUserKeystroke(data: string): boolean {
 
 interface Terminal {
   info: TerminalInfo
+  /** Canonical directory kept for restart re-verification when a Windows mapped drive changes. */
+  canonicalCwd: string
   cwd: string
   shell: ShellSpec
   cols: number
@@ -468,11 +472,11 @@ export class TerminalManager {
       if (!project) {
         throw new TerminalError('restricted', t('terminal.unknownProject'))
       }
-      const cwd =
+      const canonicalCwd =
         params.folder === undefined
           ? project.cwd
           : await this.options.projects.folderIn(project, params.folder)
-      if (cwd === null) {
+      if (canonicalCwd === null) {
         throw new TerminalError('restricted', t('terminal.outsideProject'))
       }
       const shell = await this.resolveShellSpec()
@@ -500,7 +504,8 @@ export class TerminalManager {
           localUrl: null,
           ...(naming.home ? { signIn: true as const } : {}),
         },
-        cwd,
+        canonicalCwd,
+        cwd: canonicalCwd,
         shell,
         cols: params.cols,
         rows: params.rows,
@@ -730,7 +735,7 @@ export class TerminalManager {
         case 'rename':
           return { result: this.agentRename(call) }
         case 'read': {
-          const terminal = this.owned(call.sessionId, call.terminalId)
+          const terminal = this.owned(call.sessionId, call.terminalId, call.allowOnce)
           if (this.controls.state(terminal.info.id).kind === 'you') {
             return {
               result: {
@@ -1039,7 +1044,7 @@ export class TerminalManager {
     terminalId: string,
     name: string | null,
   ): Promise<TerminalCallAnswer> {
-    const target = this.owned(call.sessionId, terminalId)
+    const target = this.owned(call.sessionId, terminalId, call.allowOnce)
     if (call.readOnly && target.info.owner === null) {
       return failure(
         'not_allowed',
@@ -1083,6 +1088,7 @@ export class TerminalManager {
         kind: 'run',
         sessionId: call.sessionId,
         terminalId,
+        allowOnce: call.allowOnce,
         readOnly: call.readOnly,
         passwords: call.passwords,
       },
@@ -1341,7 +1347,7 @@ export class TerminalManager {
     let tracked: Terminal | null = null
     try {
       for (;;) {
-        const terminal = this.owned(call.sessionId, call.terminalId)
+        const terminal = this.owned(call.sessionId, call.terminalId, call.allowOnce)
         if (tracked !== terminal) {
           if (tracked) tracked.waiters = Math.max(0, tracked.waiters - 1)
           tracked = terminal
@@ -1435,6 +1441,7 @@ export class TerminalManager {
   private async agentAct(
     call: {
       kind: 'input' | 'stop' | 'run'
+      allowOnce?: true
       sessionId: string
       terminalId: string
       readOnly?: boolean
@@ -1443,7 +1450,7 @@ export class TerminalManager {
     act: (terminal: Terminal) => Extract<TerminalCallAnswer, { result: unknown }>['result'],
   ): Promise<TerminalCallAnswer> {
     const { sessionId, terminalId: id } = call
-    if (call.readOnly && this.owned(sessionId, id).info.owner === null) {
+    if (call.readOnly && this.owned(sessionId, id, call.allowOnce).info.owner === null) {
       return failure(
         'not_allowed',
         "The session plans, so it may only read the user's terminal, not type into or stop it",
@@ -1454,7 +1461,7 @@ export class TerminalManager {
       if (this.now() >= deadline) return { result: { kind: 'password' } }
       await new Promise((resolve) => setTimeout(resolve, WAIT_POLL_MS))
     }
-    this.owned(sessionId, id)
+    this.owned(sessionId, id, call.allowOnce)
     let end: () => void
     try {
       end = await this.controls.begin(id, { deadline })
@@ -1473,7 +1480,7 @@ export class TerminalManager {
       return failure('stopped', 'The turn ended before the user handed the terminal back')
     }
     try {
-      return { result: act(this.owned(sessionId, id)) }
+      return { result: act(this.owned(sessionId, id, call.allowOnce)) }
     } finally {
       end()
     }
@@ -1484,12 +1491,14 @@ export class TerminalManager {
    * it. One of its session's the user has not allowed yet throws AskFirst; any other reads as
    * missing.
    */
-  private owned(sessionId: string, id: string): Terminal {
+  private owned(sessionId: string, id: string, allowOnce = false): Terminal {
     const terminal = this.terminals.get(id)
     if (!terminal || sessionOf(terminal) !== sessionId) {
       throw new TerminalError('not_found', t('terminal.noSuchTerminal', { id }))
     }
-    if (terminal.info.owner === null && !terminal.info.agentAllowed) throw new AskFirst(terminal)
+    if (terminal.info.owner === null && !terminal.info.agentAllowed && allowOnce !== true) {
+      throw new AskFirst(terminal)
+    }
     return terminal
   }
 
@@ -1551,6 +1560,10 @@ export class TerminalManager {
       const previousExitCode = terminal.info.exitCode
       this.stopWindowsBusyWatch(terminal)
       this.stopPty(terminal)
+      if (!terminal.info.signIn) {
+        terminal.cwd = await this.options.projects.resolveLaunchCwd(terminal.canonicalCwd)
+        this.ensureOpen(terminal)
+      }
       let pty: PtyProcess
       try {
         pty = this.spawnPtyProcess(terminal, spawnPty, shell, false)
@@ -1783,7 +1796,11 @@ export class TerminalManager {
       const env = authCommand
         ? applyTerminalProxy(shellEnv, this.proxy, this.options.platform)
         : shellEnv
-      return spawnPty(shell.file, shell.args, {
+      const args =
+        this.options.platform === 'win32' && isWindowsUncPath(terminal.cwd)
+          ? uncShellArgs(shell, terminal.cwd, env)
+          : shell.args
+      return spawnPty(shell.file, args, {
         name: 'xterm-256color',
         cols: terminal.cols,
         rows: terminal.rows,
@@ -1822,6 +1839,9 @@ export class TerminalManager {
 
   private async spawn(terminal: Terminal): Promise<void> {
     const spawnPty = await this.loadPty()
+    if (!terminal.info.signIn) {
+      terminal.cwd = await this.options.projects.resolveLaunchCwd(terminal.canonicalCwd)
+    }
     if (this.disposed || terminal.closed) {
       throw new TerminalError('not_found', t('terminal.terminalGone', { id: terminal.info.id }))
     }

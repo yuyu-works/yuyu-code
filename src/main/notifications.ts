@@ -1,5 +1,6 @@
 import { Notification, type BrowserWindow } from 'electron'
 import type { HostEvent } from '@shared/agent-host'
+import { hidesText } from '@shared/hidden-text'
 import type { HostToMain } from '@shared/host-control'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import {
@@ -176,9 +177,12 @@ export function notifyAttention(
   const { command } = target
   // Agent ids repeat across hosts, so a pause on one never replaces another's.
   const key = host ? `${host.id}:${target.key}` : target.key
-  const answer = message.kind === 'permission' ? validAnswer(message.allowOnce) : null
   const reminder = attentionReminder(message)
   const text = attentionText({ ...message, title })
+  const answer =
+    message.kind === 'permission' && !text.body.split('\n').some(hidesText)
+      ? validAnswer(message.allowOnce)
+      : null
   const background = attentionBackgroundTasks(message)
   shown.get(key)?.close()
   const notification = new Notification({
@@ -257,6 +261,8 @@ function validAnswer(value: unknown): { requestId: string; optionId: string } | 
   const { requestId, optionId } = value as Record<string, unknown>
   return typeof requestId === 'string' &&
     typeof optionId === 'string' &&
+    requestId.length > 0 &&
+    optionId.length > 0 &&
     requestId.length <= 200 &&
     optionId.length <= 200
     ? { requestId, optionId }
@@ -429,14 +435,29 @@ const REPEAT_MS = 30 * 60_000
  * account across hosts; this computer says each window's notice once.
  */
 export class RepeatedNotices {
-  private readonly seen = new Map<string, number>()
+  private readonly seen = new Map<string, { receivedAt: number; observedAt?: number }>()
 
   repeated(message: HostAttention, now = Date.now()): boolean {
     if (message.kind !== 'plan-limit' || typeof message.key !== 'string') return false
-    for (const [key, at] of this.seen) if (now - at >= REPEAT_MS) this.seen.delete(key)
+    for (const [key, { receivedAt }] of this.seen) {
+      if (now - receivedAt >= REPEAT_MS) this.seen.delete(key)
+    }
     const key = `${message.key}:${message.level}`
     if (this.seen.has(key)) return true
-    this.seen.set(key, now)
+    const observedAt = Number.isFinite(message.observedAt) ? message.observedAt : undefined
+    // A reset starts a new period for this window. Only reaching the limit again
+    // makes another reset distinct from a second host's copy.
+    if (message.level === 'reset') {
+      this.seen.delete(`${message.key}:near`)
+      this.seen.delete(`${message.key}:reached`)
+    } else if (message.level === 'reached') {
+      // A host delays exhaustion notices, so one from the previous period can arrive late.
+      const resetKey = `${message.key}:reset`
+      const resetAt = this.seen.get(resetKey)?.observedAt
+      if (resetAt !== undefined && observedAt !== undefined && observedAt < resetAt) return true
+      this.seen.delete(resetKey)
+    }
+    this.seen.set(key, { receivedAt: now, observedAt })
     return false
   }
 }

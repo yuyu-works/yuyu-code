@@ -5,6 +5,7 @@ import YuyuKit
 /// writes the bar's values into the title and the legend; a legend row hides its agent.
 struct UsageTrendCard: View {
   let board: UsageBoard
+  let names: UsageNames
   let rangeText: String
   var currencies: [String] = []
   var currency: String? = nil
@@ -25,7 +26,8 @@ struct UsageTrendCard: View {
   }
 
   private func valueText(_ value: Double) -> String {
-    trend.kind == .cost ? UsageFormat.cost(value, activeCurrency) : UsageFormat.figure(value)
+    trend.kind == .cost
+      ? UsageFormat.cost(value, activeCurrency, symbols: board.currencySymbols) : UsageFormat.figure(value)
   }
 
   var body: some View {
@@ -49,7 +51,9 @@ struct UsageTrendCard: View {
         .buttonStyle(.plain)
         .padding(.top, 6)
       }
-      UsagePlotView(plot: plot, picked: picked, labels: labels, currency: activeCurrency) { index, tapped in
+      UsagePlotView(
+        plot: plot, picked: picked, labels: labels, currency: activeCurrency, currencySymbols: board.currencySymbols
+      ) { index, tapped in
         guard trend.bars.indices.contains(index), !trend.bars[index].later else { return }
         picked = tapped && picked == index ? nil : index
       }
@@ -81,7 +85,7 @@ struct UsageTrendCard: View {
           HStack(spacing: 0) {
             RoundedRectangle(cornerRadius: 3).fill(Palette.usageAgent(series.color)).frame(width: 9, height: 9)
               .padding(.trailing, 7)
-            Text(verbatim: series.name).lineLimit(1)
+            Text(verbatim: names.agentName(series.id)).contentTransition(.opacity).lineLimit(1)
             Spacer(minLength: 6)
             Text(verbatim: valueText(value)).fontWeight(.medium).strikethrough(off)
               .foregroundStyle(Palette.ink).lineLimit(1).layoutPriority(1)
@@ -318,6 +322,7 @@ struct UsagePlotView: View {
   let picked: Int?
   let labels: [Label]
   var currency: String = "USD"
+  var currencySymbols: UsageCurrencySymbols
   let at: (Int, Bool) -> Void
   @ScaledMetric(relativeTo: .caption2) private var scaledText: CGFloat = 11
   @State private var width: CGFloat = 0
@@ -325,7 +330,9 @@ struct UsagePlotView: View {
   private let tall: CGFloat = 150
   private let head: CGFloat = 8
   private var text: CGFloat { min(scaledText, 17) }
-  private var gutter: CGFloat { 36 * max(1, text / 11) }
+  private var gutter: CGFloat {
+    (plot.trend.kind == .cost && currencySymbols.qualifiedSymbol(currency) != nil ? 56 : 36) * max(1, text / 11)
+  }
 
   var body: some View {
     Canvas { context, size in draw(context, size) }
@@ -367,7 +374,11 @@ struct UsagePlotView: View {
       line.move(to: CGPoint(x: gutter, y: y(value)))
       line.addLine(to: CGPoint(x: size.width, y: y(value)))
       context.stroke(line, with: .color(part == 0 ? Palette.line : Palette.lineSubtle), lineWidth: 1)
-      let name = part == 0 ? "0" : trend.kind == .cost ? Self.costShort(value, currency) : UsageFormat.figure(value)
+      let name =
+        part == 0
+        ? "0"
+        : trend.kind == .cost
+          ? UsageFormat.compactCost(value, currency, symbols: currencySymbols) : UsageFormat.figure(value)
       context.draw(label(name), at: CGPoint(x: gutter - 7, y: y(value)), anchor: .trailing)
     }
 
@@ -428,17 +439,4 @@ struct UsagePlotView: View {
     }
   }
 
-  private static func costShort(_ amount: Double, _ currency: String) -> String {
-    if currency == "USD" { return UsageFormat.usdShort(amount) }
-    let safe = GeometrySafety.finite(amount)
-    let code = currency.isEmpty ? "USD" : currency
-    guard abs(safe) >= 10_000 else {
-      return safe == safe.rounded() && safe < 100
-        ? safe.formatted(.currency(code: code).presentation(.narrow).precision(.fractionLength(0)))
-        : UsageFormat.cost(safe, code)
-    }
-    let sign = 0.formatted(.currency(code: code).presentation(.narrow).precision(.fractionLength(0))).replacing(
-      "0", with: "")
-    return sign.trimmingCharacters(in: .whitespaces) + UsageFormat.figure(safe)
-  }
 }

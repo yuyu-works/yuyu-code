@@ -1,7 +1,7 @@
 import Foundation
-import YuyuKit
 import Synchronization
 import UIKit
+import YuyuKit
 
 /// Executes a host RPC for interactive Live Activity and notification actions without waiting for
 /// SwiftUI's `WindowGroup` scene or `AppModel` to mount.
@@ -89,6 +89,7 @@ enum BackgroundResponder {
         // Any answer, a refusal too, says the host is reached.
         _ = try? await client.checkSend(requestId, to: scope)
         try Task.checkCancellation()
+        try await AppLock.checkExternal()
         went.mark()
         return try await operation(client, requestId)
       }

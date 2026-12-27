@@ -86,17 +86,19 @@
 }
 .ks-pub-line__top {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
+  align-items: baseline;
   gap: calc(7px * var(--spacing-scale));
   min-width: 0;
 }
 .ks-pub-line__top b {
   min-width: 0;
-  overflow: hidden;
+  overflow: visible;
   font-size: calc(13.5px * var(--ui-scale));
   font-weight: var(--weight-medium);
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  white-space: normal;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
 }
 .ks-pub-line__version {
   flex: none;
@@ -105,11 +107,12 @@
   font-size: var(--text-small);
 }
 .ks-pub-line small {
-  overflow: hidden;
+  overflow: visible;
   font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   color: var(--thread-muted);
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  white-space: normal;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
 }
 .ks-pub-kind {
   display: inline-flex;

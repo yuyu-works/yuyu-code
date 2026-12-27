@@ -20,6 +20,7 @@ interface HostOptions {
   requestKey(): void
   limits?: MediaLimits
   clock?: MediaClock
+  side?(data: Uint8Array): void
   back?(reason: BackReason): void
 }
 
@@ -45,6 +46,10 @@ export class MediaHost {
     this.ticks = new MediaTicks(this.clock, 3, () => this.tick())
   }
 
+  get onMedia(): boolean {
+    return !this.closed && this.route === 'media'
+  }
+
   connect(stream: MediaStream, connection: MediaConnection): void {
     if (this.closed) return void stream.cancel().catch(() => {})
     if (this.line) {
@@ -64,6 +69,7 @@ export class MediaHost {
           if (this.limits) this.sender.setLimits(this.limits)
           this.ticks.wake()
         },
+        side: this.options.side,
         packet: (bytes) => {
           const sender = this.sender
           if (!sender) return
@@ -80,6 +86,10 @@ export class MediaHost {
     )
     this.line = line
     line.start('host', stream)
+  }
+
+  sendSide(data: Uint8Array): boolean {
+    return this.line?.sendSide(data) ?? false
   }
 
   setLimits(limits: MediaLimits): void {
@@ -160,7 +170,7 @@ export class MediaHost {
     }
     sender.tick()
     this.update()
-    return sender.queuedMs > 0
+    return sender.queuedMs > 0 || sender.probing
   }
 
   private update(): void {

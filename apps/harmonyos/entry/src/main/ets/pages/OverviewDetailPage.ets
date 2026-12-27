@@ -30,6 +30,7 @@ import {
   homeMessageViewModeOf,
   isDestructivePermission,
   isSessionApproval,
+  permissionAnswerKey,
   parseArtifactLink,
   parseMarkdown,
   botWorkEditMissing,
@@ -83,6 +84,7 @@ import type {
   PendingOverviewNote,
   PermissionResolveResult,
 } from '../state/OverviewDecisionNote';
+import { needWords } from '../yuyu/parity/YuyuNeedText';
 import { overviewNoteStrings } from '../yuyu/YuyuOverviewNoteStrings';
 import type { NeedItem } from '../state/RequestStore';
 import { discardQuestion } from '../state/WorktreeQuestions';
@@ -112,6 +114,7 @@ import {
   basenameOfFolder,
   buildUnifiedReviewItems,
   filterReviewItems,
+  overviewAlreadyAnswered,
   reviewItemAnswerId,
   reviewItemArtifacts,
   reviewItemFullSessionId,
@@ -148,6 +151,7 @@ function dockBlurOptions(dark: boolean, fallback: string): BackgroundBlurStyleOp
 
 @Component
 export struct OverviewDetailPage {
+  private closed: boolean = false;
   @ObjectLink @Watch('onQueueChanged') store: AppStore;
   /** Before `rowId`, which is looked up in it, since ArkUI hands changed props over in this order. */
   @Prop @Watch('onQueueChanged') hostScope: string | null = null;
@@ -213,6 +217,7 @@ export struct OverviewDetailPage {
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     clearTimeout(this.refreshTimer);
   }
 
@@ -286,7 +291,8 @@ export struct OverviewDetailPage {
   /** Goes along with an answer of `item` to where it is sent, and stops it there. */
   private checkFor(item: UnifiedReviewItem): AnswerCheck {
     return (sentTo: string): void => {
-      if (this.desk.maySend(item, this.drawn.id, sentTo)) return;
+      if (this.desk.maySend(item, this.drawn.id, sentTo) && this.store.isCurrentOverviewResolution(item) &&
+        (!item.needItem || !overviewAlreadyAnswered(this.store, item.needItem))) return;
       this.reloadItem();
       throw new AnswerNotShown(overviewStrings(this.lang).detailItemChanged);
     };
@@ -305,6 +311,8 @@ export struct OverviewDetailPage {
     this.submitting = true;
     try {
       await send(this.checkFor(item));
+      // A new form can occupy the same row before the previous receipt arrives.
+      if (item.needItem?.request?.kind === 'mcp_ask' && this.queueItems().some(row => row.key === item.key)) return;
       this.advanceAfterResolve(item.key);
     } catch (err) {
       if (!(err instanceof AnswerNotShown)) throw err as Error;
@@ -614,6 +622,8 @@ export struct OverviewDetailPage {
       return;
     }
     const inlineNote = permissionAnswerNote(note, option.takesNote);
+    const original = this.store.pendingAsksBySession[need.sessionId];
+    const answerKey = permissionAnswerKey(need.sessionId, need.request) ?? item.key;
     try {
       const res: PermissionResolveResult = await this.store.resolvePermissionOutcome(
         need.sessionId,
@@ -622,13 +632,16 @@ export struct OverviewDetailPage {
         inlineNote,
         this.checkFor(item),
       );
+      if (!this.store.isCurrentOverviewResolution(item)) return;
       if (res.status === 'failed') {
         const err = res.error !== undefined && res.error.length > 0 ? res.error : yuyuUiCopy(this.lang).requestFailed;
         this.store.showToast(pendingErrorMessage(new Error(err), false, this.lang));
         return;
       }
-      this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id);
+      this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id, perm.requestId, original);
       if (res.status === 'already_answered') {
+        this.store.refreshPendingAsks([need.sessionId], true);
+        this.store.showToast(needWords(this.lang).elsewhere);
         this.advanceAfterResolve(item.key);
         return;
       }
@@ -642,8 +655,9 @@ export struct OverviewDetailPage {
         ? permissionOptionLabel(option, this.lang)
         : (isDeny ? s.detailAnsweredDenied : s.detailAnsweredAllowed);
       this.store.recordOverviewResolved({
-        key: item.key,
+        key: answerKey,
         hostId: item.hostId,
+        resolutionScope: item.resolutionScope,
         hostName: item.hostName,
         title: reviewItemTitle(item, this.lang),
         answerLabel,
@@ -708,6 +722,8 @@ export struct OverviewDetailPage {
       (option: PermissionOption): boolean => option.optionId === optionId,
     );
     const inlineNote = permissionAnswerNote(note, selectedOption?.takesNote);
+    const original = this.store.pendingAsksBySession[need.sessionId];
+    const answerKey = permissionAnswerKey(need.sessionId, need.request) ?? item.key;
     try {
       const res: PermissionResolveResult = await this.store.resolvePermissionOutcome(
         need.sessionId,
@@ -716,13 +732,16 @@ export struct OverviewDetailPage {
         inlineNote,
         this.checkFor(item),
       );
+      if (!this.store.isCurrentOverviewResolution(item)) return;
       if (res.status === 'failed') {
         const err = res.error !== undefined && res.error.length > 0 ? res.error : yuyuUiCopy(this.lang).requestFailed;
         this.store.showToast(pendingErrorMessage(new Error(err), false, this.lang));
         return;
       }
-      this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id);
+      this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id, perm.requestId, original);
       if (res.status === 'already_answered') {
+        this.store.refreshPendingAsks([need.sessionId], true);
+        this.store.showToast(needWords(this.lang).elsewhere);
         this.advanceAfterResolve(item.key);
         return;
       }
@@ -734,8 +753,9 @@ export struct OverviewDetailPage {
         : undefined;
       const label = approve ? s.detailApprovePlan : s.detailRequestChanges;
       this.store.recordOverviewResolved({
-        key: item.key,
+        key: answerKey,
         hostId: item.hostId,
+        resolutionScope: item.resolutionScope,
         hostName: item.hostName,
         title: reviewItemTitle(item, this.lang),
         answerLabel: label,
@@ -798,7 +818,8 @@ export struct OverviewDetailPage {
           return;
         }
         confirmBotDiscard(this.getUIContext(), this.approvalPalette(), this.lang,
-          (): void => { void this.sendBotDeliveryAction(item, req, 'discard'); });
+          (): void => { void this.sendBotDeliveryAction(item, req, 'discard'); },
+          (): boolean => !this.closed && this.mayAnswer(item));
         return;
       }
       await this.store.botDeliveryAction(req.hostId, req.id, action, undefined, this.checkFor(item));
@@ -830,10 +851,12 @@ export struct OverviewDetailPage {
   }
 
   private finishBotDelivery(item: UnifiedReviewItem, req: BotRequest, action: BotDeliveryAction, toast: string): void {
+    if (!this.store.isCurrentOverviewResolution(item)) return;
     const actionLabel = this.botDeliveryActionLabel(req, action);
     this.store.recordOverviewResolved({
       key: item.key,
       hostId: item.hostId,
+      resolutionScope: item.resolutionScope,
       hostName: item.hostName,
       title: reviewItemTitle(item, this.lang),
       answerLabel: actionLabel,
@@ -1512,10 +1535,12 @@ export struct OverviewDetailPage {
         onOpenRequest: (): void => { if (need.sessionId !== undefined) this.onOpenSession(need.sessionId); },
         check: this.checkFor(item),
         onAnswered: (): void => {
+          if (!this.store.isCurrentOverviewResolution(item)) return;
           this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id);
           this.store.recordOverviewResolved({
-            key: item.key,
+            key: permissionAnswerKey(need.sessionId, req) ?? item.key,
             hostId: item.hostId,
+            resolutionScope: item.resolutionScope,
             hostName: item.hostName,
             title: reviewItemTitle(item, this.lang),
             answerLabel: overviewStrings(this.lang).detailAnsweredDone,
@@ -1568,13 +1593,15 @@ export struct OverviewDetailPage {
         isDark: this.isDark,
         onSubmitForm: (requestId: string, values: Record<string, ElicitationFormValue>): Promise<void> =>
           this.answerOnCard(item, async (check: AnswerCheck): Promise<void> => {
+            const original = this.store.pendingAsksBySession[need.sessionId!];
             await this.store.submitElicitationForm(need.sessionId!, requestId, values, check);
-            this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id);
+            this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id, requestId, original);
           }),
         onRespondOption: (requestId: string, optionId: string): Promise<void> =>
           this.answerOnCard(item, async (check: AnswerCheck): Promise<void> => {
+            const original = this.store.pendingAsksBySession[need.sessionId!];
             await this.store.resolvePermission(need.sessionId!, requestId, optionId, undefined, check);
-            this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id);
+            this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id, requestId, original);
           }),
       });
     } else if (req !== undefined && req.kind === 'bot_channel_reply' && req.entry?.botChannelReply !== undefined) {
@@ -1593,6 +1620,7 @@ export struct OverviewDetailPage {
       need.sessionId !== undefined) {
       BotWorkRequestCard({
         store: this.store,
+        onOpenArtifactLink: this.onOpenArtifactLink,
         hostId: need.hostId,
         sessionId: need.sessionId,
         entry: req.entry.botWorkRequest,
@@ -1606,6 +1634,8 @@ export struct OverviewDetailPage {
     } else if (req !== undefined && req.kind === 'genui' && req.entry?.genUi !== undefined && need.sessionId !== undefined) {
       GenUiCard({
         entry: req.entry.genUi,
+        onOpenArtifactLink: this.onOpenArtifactLink !== undefined && need.hostId.length > 0
+          ? (url: string): void => this.onOpenArtifactLink?.(url, need.hostId) : undefined,
         online: need.hostOnline,
         palette: this.approvalPalette(),
         lang: this.lang,

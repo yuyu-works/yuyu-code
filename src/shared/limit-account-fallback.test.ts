@@ -1249,6 +1249,38 @@ describe('selectLimitBackupAccount', () => {
     expect(selected?.agentId).toBe('antigravity~ready')
   })
 
+  it('offers no account whose subscription stopped, and one past its day still (#1484)', () => {
+    const models: NonNullable<ConfigOption['choices']> = [
+      { value: 'claude-opus-5', name: 'Opus 5', modelId: 'claude-opus-5' },
+    ]
+    const account = (id: AgentId, subscription: LimitBackupAccountCandidate['subscription']) =>
+      candidate({
+        id,
+        name: id,
+        config: [modelOption('claude-opus-5', models)],
+        limits: [planLimit({ usedPercent: 0 })],
+        subscription,
+      })
+    const date = { day: '2026-12-01', source: 'user' } as const
+    const stopped = account('claude-code~stopped', {
+      date,
+      renews: false,
+      stopped: { at: NOW - DAY },
+    })
+    const pastItsDay = account('claude-code~past', { date, renews: false })
+    expect(isCandidateAccountReady(stopped)).toBe(false)
+    expect(isCandidateAccountReady(pastItsDay)).toBe(true)
+    const select = (candidates: LimitBackupAccountCandidate[]) =>
+      selectLimitBackupAccount({
+        currentAgentId: 'claude-code',
+        sourceConfig: [modelOption('claude-opus-5', models)],
+        now: NOW,
+        candidates,
+      })?.agentId
+    expect(select([stopped, pastItsDay])).toBe('claude-code~past')
+    expect(select([stopped])).toBeUndefined()
+  })
+
   it('ranks verified available-quota personal accounts ahead of unknown-quota Workspace Team accounts and falls back to Team when verified accounts are exhausted (#7411)', () => {
     const geminiOnlyModels: NonNullable<ConfigOption['choices']> = [
       { value: 'gemini-4-neon', name: 'Gemini 4 Neon', modelId: 'gemini-4-neon' },

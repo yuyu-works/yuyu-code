@@ -721,9 +721,12 @@ bytes of `yuyu-relay-revocations/1\n<region>\n<nonce>\n<families>` with the toke
 the signature with a configured key on the main relay. Nodes apply the token keys from the
 authenticated heartbeat before checking its snapshot, including on the first response after a key
 rotation. The full response is limited to 1 MiB. Missing, invalid or oversized responses leave the
-last valid snapshot in effect for up to 65 minutes from receipt.
+last valid snapshot in effect for up to 24 hours and 5 minutes from receipt. This local retention
+limit is the maximum token lifetime plus clock grace. A new valid snapshot replaces the previous
+one immediately.
 
-Each response covers the issued token lifetime plus clock grace (one hour plus five minutes).
+Each response from the account service covers the issued token lifetime plus clock grace
+(currently one hour plus five minutes).
 Account deletion and explicit removals take priority over replacements and routine expiry.
 Within each priority the newest entries win. Any omitted login still expires with its token.
 IDs match the verified `f` or `familyId`, including the per-node aliases on sponsored nodes.

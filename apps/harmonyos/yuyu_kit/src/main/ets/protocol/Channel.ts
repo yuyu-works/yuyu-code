@@ -77,11 +77,16 @@ export interface ChannelCompression {
   inflate(body: Uint8Array, limit: number): Promise<Uint8Array | null>;
 }
 
+/** True at the transport handoff, false when the message leaves the queue. */
+export type ChannelSendCheck = (writing: boolean) => boolean;
+
 export interface ChannelSendOptions {
   priority?: 'high' | 'normal';
+  canSend?: ChannelSendCheck;
 }
 
 interface PendingSend {
+  canSend?: ChannelSendCheck;
   kind: number;
   body: Uint8Array;
   resolve: () => void;
@@ -133,7 +138,7 @@ export class EncryptedChannel {
     const encoded = this.encodeMessage(message);
     return new Promise<void>((resolve, reject) => {
       const target = options?.priority === 'high' ? this.highQueue : this.normalQueue;
-      target.push({ kind: encoded.kind, body: encoded.body, resolve, reject });
+      target.push({ kind: encoded.kind, body: encoded.body, canSend: options?.canSend, resolve, reject });
       void this.drainSendQueue();
     });
   }
@@ -193,7 +198,7 @@ export class EncryptedChannel {
           continue;
         }
         try {
-          await this.transmit(next.kind, next.body);
+          await this.transmit(next.kind, next.body, next.canSend);
           next.resolve();
         } catch (err) {
           next.reject(err instanceof Error ? err : new Error(String(err)));
@@ -204,7 +209,7 @@ export class EncryptedChannel {
     }
   }
 
-  private async transmit(kind: number, body: Uint8Array): Promise<void> {
+  private async transmit(kind: number, body: Uint8Array, canSend?: ChannelSendCheck): Promise<void> {
     let actualKind = kind;
     let payloadBody = body;
     if (
@@ -215,16 +220,17 @@ export class EncryptedChannel {
       payloadBody = await this.compression.deflate(payloadBody);
       actualKind = DEFLATED_JSON_KIND;
     }
+    if (canSend?.(false) === false) throw new Error('Send cancelled');
     let offset = 0;
     do {
       const chunk = payloadBody.subarray(offset, offset + MAX_PAYLOAD);
       offset += chunk.length;
       const flags = actualKind | (offset < payloadBody.length ? MORE_FLAG : 0);
-      await this.writeFrame(flags, chunk);
+      await this.writeFrame(flags, chunk, canSend);
     } while (offset < payloadBody.length);
   }
 
-  private async writeFrame(flags: number, payload: Uint8Array): Promise<void> {
+  private async writeFrame(flags: number, payload: Uint8Array, canSend?: ChannelSendCheck): Promise<void> {
     if (this.error !== null) {
       throw this.error;
     }
@@ -246,6 +252,8 @@ export class EncryptedChannel {
       if (this.error !== null) {
         throw this.error;
       }
+      // Once sealed, dropping a frame must also end the channel to keep its counters in sync.
+      if (canSend?.(true) === false) throw new Error('Send cancelled');
       await this.handlers.write(sealed);
     } catch (err) {
       throw this.fail(err);

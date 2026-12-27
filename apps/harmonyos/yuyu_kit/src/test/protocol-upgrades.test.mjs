@@ -206,7 +206,7 @@ test('response.stream handles stream.cancel error and unsupported encoding grace
   for (let i = 0; i < 100 && !f.hostMessages.some(m => m.type === 'request'); i++) await new Promise(r => setTimeout(r, 5));
   const wireId1 = f.hostMessages.find(m => m.type === 'request').id;
   await f.sendJson({ type: 'response.stream', id: wireId1, stream: 6, size: 100 });
-  await f.sendJson({ type: 'stream.cancel', stream: 6, error: { code: 'aborted', message: 'Host cancelled stream' } });
+  await f.sendJson({ type: 'stream.cancel', stream: 6, error: { code: 'aborted', message: 'Host cancelled stream', data: { reason: 'test' } } });
   await req1;
   assert.equal(f.received[0].type, 'error');
   assert.equal(f.received[0].id, 20);
@@ -216,11 +216,48 @@ test('response.stream handles stream.cancel error and unsupported encoding grace
   for (let i = 0; i < 100 && f.hostMessages.filter(m => m.type === 'request').length < 2; i++) await new Promise(r => setTimeout(r, 5));
   const wireId2 = f.hostMessages.filter(m => m.type === 'request')[1].id;
   await f.sendJson({ type: 'response.stream', id: wireId2, stream: 8, size: 10, encoding: 'brotli' });
-  await req2;
-  assert.equal(f.received[1].type, 'error');
-  assert.equal(f.received[1].id, 21);
-  assert.equal(f.received[1].error.code, 'stream');
+  await assert.rejects(req2, { code: 'invalid_message' });
+  assert.equal(f.received.length, 1);
+  assert.deepEqual(f.received[0].error.data, { reason: 'test' });
 });
+
+for (const problem of ['short field', 'unfinished pair', 'field overflow', 'bad size', 'response overflow',
+  'too large', 'bad compression', 'bad JSON', 'unexplained cancel']) {
+  test('unreadable replies stay local: ' + problem, async t => {
+    const f = await createConnectedFixture(t);
+    const call = f.link.send(JSON.stringify({ type: 'request', id: 301, method: 'roles.save', params: {} }));
+    const outcome = call.then(() => 'answered', error => error.code);
+    for (let i = 0; i < 100 && !f.hostMessages.some(m => m.type === 'request'); i++) await new Promise(r => setTimeout(r, 5));
+    const id = f.hostMessages.find(m => m.type === 'request').id;
+    const downloads = f.link.connection.downloads;
+    if (['short field', 'unfinished pair', 'field overflow'].includes(problem)) {
+      await f.sendJson({ type: 'response', id, result: {
+        a: { $stream: 2, size: 2 }, b: { $stream: 4, size: 2 }, c: { $stream: 6 },
+      } });
+      await f.sendBytes(2, Buffer.from(problem === 'field overflow' ? 'abc' : problem === 'short field' ? 'a' : 'ab'));
+      await f.sendJson({ type: 'stream.end', stream: 2 });
+      if (problem === 'unfinished pair') await f.sendJson({ type: 'stream.end', stream: 4 });
+      await f.sendJson({ type: 'stream.end', stream: 6 });
+    } else {
+      const size = problem === 'bad size' ? -1 : problem === 'too large' ? 2 ** 32 : 2;
+      await f.sendJson({ type: 'response.stream', id, stream: 2, size,
+        encoding: problem === 'bad compression' ? 'deflate' : undefined });
+      await f.sendBytes(2, Buffer.from(problem === 'response overflow' ? 'abc' : 'xx'));
+      await f.sendJson({ type: problem === 'unexplained cancel' ? 'stream.cancel' : 'stream.end', stream: 2 });
+    }
+    assert.equal(await outcome, 'invalid_message');
+    assert.deepEqual(f.received, []);
+    assert.equal(downloads.allocated, 0);
+    assert.equal(downloads.active.size, 0);
+    assert.equal(downloads.rawResponseHandlers.size, 0);
+    assert.equal(f.link.requests.size, 0);
+    if (problem === 'unfinished pair') {
+      const cancelled = () => f.hostMessages.some(m => m.type === 'stream.cancel' && m.stream === 6);
+      for (let i = 0; i < 100 && !cancelled(); i++) await new Promise(r => setTimeout(r, 5));
+      assert.ok(cancelled());
+    }
+  });
+}
 
 test('host.renamed updates host name and notifies onConnected', async (t) => {
   const f = await createConnectedFixture(t);

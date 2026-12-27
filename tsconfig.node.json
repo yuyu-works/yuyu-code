@@ -42,9 +42,12 @@
   ],
   // The page runtime runs in an artifact's page, and the web project checks it with the DOM's types.
   // The shared package's own globals are for its own check alone; Node's types replace them here.
+  // The windows' text catalog is too large for the first `t()` checked here; src/main/i18next.d.ts
+  // has the part this code uses.
   "exclude": [
     "src/shared/artifact-runtime/runtime.ts",
     "src/shared/artifact-runtime/runtime.test.ts",
+    "src/shared/i18next.d.ts",
     "src/shared/runtime.d.ts",
     "src/shared/node_modules"
   ]

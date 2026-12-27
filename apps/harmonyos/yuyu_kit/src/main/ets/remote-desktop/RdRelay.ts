@@ -1,6 +1,6 @@
 import { sameRdRoute, validRdGrant } from '../protocol/RdCatalog';
 import type { ViewerAttempt } from './ViewerDial';
-import type { RdGrant, RdNode } from '../protocol/RdCatalog';
+import type { RdGrant, RdNode, RdSwitch } from '../protocol/RdCatalog';
 import { isRelayHostId } from '../protocol/Relay';
 import { localizedRegionName } from '../protocol/RelayRegions';
 import type { HostRelay } from '../protocol/ProtocolTypes';
@@ -39,6 +39,7 @@ interface Binding {
 
 export interface RdRequest {
   preferred?: RdNode;
+  switchTo?: RdSwitch;
   freshId?: () => string;
   hostAnswers?: () => Promise<boolean>;
   viewerId: string;
@@ -205,8 +206,11 @@ export class RdSession {
     this.unsubscribe = signal?.onCancel(() => this.close());
     this.check();
     const access = this.control.access;
-    const offered = await this.bounded(access.rdGrant(undefined, request.preferred), 15000);
-    if (!offered || !this.valid(offered)) throw new RdDenied('no-node');
+    const target = request.switchTo;
+    const offered = await this.bounded(access.rdGrant(undefined, target?.node ?? request.preferred), 15000);
+    if (!offered || !this.valid(offered) || (target && offered.authorization !== target.authorization)) {
+      throw new RdDenied('no-node');
+    }
     path?.trace?.mark('listed');
     this.grant = offered;
     this.unwatch = access.onRdChange(() => {
@@ -219,6 +223,8 @@ export class RdSession {
     const approval = access.rdApproval ? await access.rdApproval(this.account, node) : undefined;
     this.check();
     if (!approval?.approved()) {
+      // A switch already asked on the old picture. Never replace a lost approval during the dial.
+      if (target) throw new RdDenied('declined');
       if (path) await path.turn();
       this.check();
       if (!request.consent) throw new RdDenied('declined');

@@ -613,6 +613,8 @@ export interface PairingDevice {
   platform: string
   /** Its key is a paired device's already, which adding replaces. */
   known: boolean
+  /** Account discovery must not auto-approve while prior removals are uncertain. */
+  requiresConfirmation?: true
 }
 
 /** Domain separation label for out-of-band link/QR pairing verification codes. */

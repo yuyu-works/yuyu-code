@@ -385,6 +385,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   hasUsableBoundProvider?(agentId: AgentId): boolean
   /** Optional host-wide proxy reachability monitor guarding against false sign-out prompts. */
   proxyHealth?: ProxyHealthMonitor
+  /** Resolves a verified Windows mapped drive path for probing a project folder. */
+  resolveLaunchPath?(folder: string): Promise<string>
 }
 
 /** Read-only cached usage/quota snapshot of one configured agent slot (never triggers network I/O). */

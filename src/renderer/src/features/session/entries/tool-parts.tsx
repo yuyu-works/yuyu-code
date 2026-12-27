@@ -4,8 +4,11 @@ import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { singleLineCommandPreview } from '@shared/command-preview'
+import { markHidden } from '@shared/hidden-text'
+import { markHiddenLines } from './approval-text'
 import type { ToolContent } from '@shared/thread'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { isPathInsideProject } from '@renderer/features/overview/home-helpers'
 import { basename, dirname } from '@renderer/lib/format'
 import { toolText } from '@renderer/lib/host-words'
 import { Clamp } from '../clamp'
@@ -62,6 +65,46 @@ export function UnlistedAccess() {
   )
 }
 
+/** Warning banner shown when the host truncated a request's input at 64 KiB. */
+export function TruncatedInputNotice() {
+  const { t } = useTranslation('session')
+  return (
+    <p
+      data-truncated-input=""
+      className="flex min-w-0 items-start gap-2 rounded-xl bg-warning-tint px-2.75 py-2.25 text-small leading-normal text-primary"
+    >
+      <HugeiconsIcon
+        icon={Alert02Icon}
+        size={14}
+        strokeWidth={1.9}
+        aria-hidden
+        className="mt-0.5 shrink-0 text-warning"
+      />
+      <span className="min-w-0">{t('permission.card.truncated')}</span>
+    </p>
+  )
+}
+
+/** Warning banner shown when an approval card contains marked hidden or bidi characters. */
+export function HiddenTextNotice() {
+  const { t } = useTranslation('session')
+  return (
+    <p
+      data-hidden-text-notice=""
+      className="flex min-w-0 items-start gap-2 rounded-xl bg-warning-tint px-2.75 py-2.25 text-small leading-normal text-primary"
+    >
+      <HugeiconsIcon
+        icon={Alert02Icon}
+        size={14}
+        strokeWidth={1.9}
+        aria-hidden
+        className="mt-0.5 shrink-0 text-warning"
+      />
+      <span className="min-w-0">{t('permission.card.hiddenText')}</span>
+    </p>
+  )
+}
+
 /** The tallest an image shows in a tool call's details. */
 const MEDIA_IMAGE_HEIGHT = 160
 
@@ -74,6 +117,9 @@ export function ContentBlock({
   full = false,
   fullKey,
   forceOpenNonce = 0,
+  markHiddenText = false,
+  scratch = false,
+  gateOutsideDiffs = false,
 }: {
   sessionId: string
   entryId: string
@@ -84,6 +130,9 @@ export function ContentBlock({
   full?: boolean
   fullKey?: string
   forceOpenNonce?: number
+  markHiddenText?: boolean
+  scratch?: boolean
+  gateOutsideDiffs?: boolean
 }) {
   const { t } = useTranslation('session')
   switch (content.type) {
@@ -95,10 +144,14 @@ export function ContentBlock({
             more={t('tool.showAll')}
             defaultOpen={full}
             resetKey={fullKey}
+            contentKey={`${entryId}:${index}:${toolText(content)}`}
             forceOpenNonce={forceOpenNonce}
           >
             <div className="min-w-0">
-              <Markdown markdown={toolText(content)} className="markdown-compact" />
+              <Markdown
+                markdown={markHiddenText ? markHiddenLines(toolText(content)) : toolText(content)}
+                className="markdown-compact"
+              />
             </div>
           </Clamp>
         </div>
@@ -111,9 +164,12 @@ export function ContentBlock({
           full={full}
           fullKey={fullKey}
           forceOpenNonce={forceOpenNonce}
+          countInFolds={Boolean(
+            gateOutsideDiffs && !isPathInsideProject(content.path, projectPath, scratch),
+          )}
         />
       )
-    case 'ref':
+    case 'ref': {
       if (content.ref.kind === 'image') {
         return (
           <CarriedImage
@@ -135,20 +191,23 @@ export function ContentBlock({
           />
         )
       }
+      const refLabel =
+        content.ref.kind === 'link'
+          ? content.ref.name || content.ref.uri
+          : content.ref.kind === 'unsupported'
+            ? content.ref.label
+            : content.ref.kind === 'terminal' ||
+                content.ref.kind === 'page' ||
+                content.ref.kind === 'device' ||
+                content.ref.kind === 'plugin'
+              ? content.ref.name
+              : content.ref.attachment.name
       return (
         <div data-search-body="" className="text-xs text-muted-foreground">
-          {content.ref.kind === 'link'
-            ? content.ref.name || content.ref.uri
-            : content.ref.kind === 'unsupported'
-              ? content.ref.label
-              : content.ref.kind === 'terminal' ||
-                  content.ref.kind === 'page' ||
-                  content.ref.kind === 'device' ||
-                  content.ref.kind === 'plugin'
-                ? content.ref.name
-                : content.ref.attachment.name}
+          {markHiddenText ? markHidden(refLabel) : refLabel}
         </div>
       )
+    }
   }
 }
 

@@ -131,7 +131,8 @@ import type {
   RemoteDesktopViewerInbound,
 } from '@shared/remote-desktop'
 import { PairingCodes } from './pairing'
-import { loadPeers } from './peers'
+import type { MediaConnection } from './rd-media/line'
+import { loadMediaPeers, loadPeers } from './peers'
 import {
   attachPluginStreamBus,
   type PluginPermissionChecker,
@@ -406,14 +407,19 @@ export function startRemoteHost(
   let client: HostClient | null = null
   let clientDeviceId: string | null = null
   let rtcFactory: RtcFactory | null = null
-  const peersReady = loadPeers(log).then((factory) => {
+  let mediaPeers: MediaConnection['peers'] | null = null
+  const peersReady = Promise.all([loadPeers(log), loadMediaPeers(log)]).then(([factory, media]) => {
     rtcFactory = factory
+    mediaPeers = media
   })
+  const stun = () => selectStunServers(regions?.stun() ?? [])
+  const mediaConnection = (): MediaConnection | null =>
+    mediaPeers ? { peers: mediaPeers, stun: stun() } : null
   const peerSystem = (): PeerSystem | null =>
     rtcFactory
       ? {
           create: rtcFactory,
-          stun: () => selectStunServers(regions?.stun() ?? []),
+          stun,
         }
       : null
   const dataLaneRouter = new DataLaneRouter()
@@ -926,7 +932,13 @@ export function startRemoteHost(
   fileTransfer.register(dataLaneRouter)
   if (CLOUD_SYNC) syncRelay.register(dataLaneRouter)
   if (deps.openRemoteDesktopLanePort) {
-    bridgeRemoteDesktopDataLane(dataLaneRouter, deps.openRemoteDesktopLanePort, log)
+    bridgeRemoteDesktopDataLane(
+      dataLaneRouter,
+      deps.openRemoteDesktopLanePort,
+      log,
+      undefined,
+      mediaConnection,
+    )
   }
   const pluginStreamBus = attachPluginStreamBus(dataLaneRouter, {
     openDataStream,
@@ -1204,7 +1216,10 @@ export function startRemoteHost(
       openTerminalPort: (device) => deps.openTerminalPort(device),
       openDevicePort: (device) => deps.openDevicePort?.(device) ?? Promise.resolve(null),
       ...(deps.openRemoteDesktopLanePort
-        ? { openRemoteDesktopLanePort: deps.openRemoteDesktopLanePort }
+        ? {
+            openRemoteDesktopLanePort: deps.openRemoteDesktopLanePort,
+            remoteDesktopMedia: !!mediaPeers,
+          }
         : {}),
       prepareRdRelay: (binding, signal) => {
         if (!rdRelay || !relayId || !relayKey) return Promise.resolve('unavailable')
@@ -1213,8 +1228,14 @@ export function startRemoteHost(
           {
             id: relayId,
             key: relayKey,
-            accept: (transport, grant) =>
-              server.acceptRdRelay(transport, { regionId: grant.id, generation: grant.generation }),
+            accept: (transport, grant, register) => {
+              const media = register && mediaConnection()
+              server.acceptRdRelay(
+                transport,
+                { regionId: grant.id, generation: grant.generation },
+                media ? { ...media, register } : undefined,
+              )
+            },
             lost: (reason, code) => server.resetRdRelay(binding, registrationLost(reason, code)),
           },
           binding,
@@ -3128,13 +3149,18 @@ export function startRemoteHost(
       windowEvents.connectWindow(windowId, port)
     },
     openRemoteDesktopViewer: (hostId, params, port) => {
-      if (running) {
-        void running.then(() =>
-          attachRemoteDesktopViewerPort(client, hostId, params, port, log, init?.userDataPath),
+      const attach = (): void =>
+        attachRemoteDesktopViewerPort(
+          client,
+          hostId,
+          params,
+          port,
+          log,
+          init?.userDataPath,
+          mediaConnection(),
         )
-        return
-      }
-      attachRemoteDesktopViewerPort(client, hostId, params, port, log, init?.userDataPath)
+      if (running) void running.then(attach)
+      else attach()
     },
     dataLaneRouter,
     userForwards,

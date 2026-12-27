@@ -2,8 +2,14 @@
 // over a simulated relay before 0.2.8, which hands on one message after another whoever sent it, on
 // a clock of the tests' own.
 
+import os from 'node:os'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { STREAM_READ_BYTES, type Channel, type ChannelMessage } from '@shared/remote/channel'
+import {
+  STREAM_READ_BYTES,
+  streamBytesWithin,
+  type Channel,
+  type ChannelMessage,
+} from '@shared/remote/channel'
 import { REMOTE_DESKTOP_ID } from '@shared/remote-desktop'
 import { DATA_LANE_FEATURE, type LaneTarget } from '@shared/remote/data-lane'
 import type { DeviceChannel } from '@shared/remote/device-channel'
@@ -80,7 +86,11 @@ function line(relay: Relay, extraMs?: () => number): Pass {
 const frame = (bytes: number): number =>
   Math.min(65_519, 2 ** Math.max(8, Math.ceil(Math.log2(bytes)))) + 16
 
+let nextRelay = 0
+
 interface ConnectOptions {
+  relayUrl?: string
+  peer?: string
   observe?: (message: ChannelMessage, high: boolean) => void
   route?: DataLaneRouteKind
   /** The protocol of both ends. */
@@ -101,6 +111,7 @@ const cleanups: (() => void)[] = []
 
 function connect(relay: Relay, options: ConnectOptions = {}): Connection {
   const route = options.route ?? 'community-relay'
+  const relayUrl = options.relayUrl ?? `wss://relay-${++nextRelay}.test`
   const relayed = route.endsWith('-relay')
   const protocol = options.protocol ?? PROTOCOL_VERSION
   const up = line(relay, options.extraMs)
@@ -115,7 +126,7 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
 
   const host = new HostDataLane({
     device: {
-      id: 'device-1',
+      id: options.peer ?? 'device-1',
       publicKey: 'key-1',
       name: 'Laptop',
       kind: 'desktop',
@@ -126,6 +137,7 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
       account: null,
     },
     via: relayed ? 'relay' : 'direct',
+    relay: relayUrl,
     acceptVia: route,
     version: protocol,
     channel: {
@@ -147,7 +159,7 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
     onEnded: () => {},
   })
   const client = new ClientDataLane({
-    hostId: 'host-1',
+    hostId: options.peer ?? 'host-1',
     channel: {
       ...idle,
       handshakeHash: new Uint8Array(32),
@@ -167,7 +179,7 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
         up(frame(data.length + 7), () => host.receive({ kind: 'bytes', stream, data }))
       },
     } satisfies DeviceChannel,
-    via: relayed ? { relay: 'wss://relay.test' } : { address: { host: '127.0.0.1', port: 47821 } },
+    via: relayed ? { relay: relayUrl } : { address: { host: '127.0.0.1', port: 47821 } },
     routeKind: route,
     welcome: {
       type: 'welcome',
@@ -175,7 +187,7 @@ function connect(relay: Relay, options: ConnectOptions = {}): Connection {
       host: { name: 'BuildBox', platform: 'linux', version: '1.0.0-test' },
       features: [DATA_LANE_FEATURE],
       role: 'owner',
-      device: { id: 'device-1', name: 'Laptop' },
+      device: { id: options.peer ?? 'device-1', name: 'Laptop' },
       terminal: false,
       addresses: [],
     },
@@ -328,7 +340,206 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
+  vi.restoreAllMocks()
   vi.useRealTimers()
+})
+
+describe('reopening a paced lane', () => {
+  const network = (address: string) => ({
+    en0: [{ address, family: 'IPv4', internal: false } as os.NetworkInterfaceInfo],
+  })
+
+  for (const way of ['pull', 'push'] as const) {
+    it(`starts the next ${way} faster with small pieces through the first round trip`, async () => {
+      const interfaces = vi.spyOn(os, 'networkInterfaces').mockReturnValue(network('192.0.2.1'))
+      const relay = new Relay(30)
+      const relayUrl = `wss://${way}.test`
+      const first = transfer(relay, way, { relayUrl })
+      await run(700)
+      first.connection.client.close()
+      first.connection.host.end()
+      await run(1_000)
+
+      const opening = async (url: string, peer?: string): Promise<number> => {
+        const pieces: number[] = []
+        const file = transfer(relay, way, {
+          relayUrl: url,
+          peer,
+          observe(message) {
+            if (message.kind === 'bytes') pieces.push(message.data.length)
+          },
+        })
+        await run(way === 'pull' ? 85 : 115)
+        if (way === 'pull') expect(Math.max(...pieces)).toBeLessThanOrEqual(8192)
+        return file.connection.handed[way === 'pull' ? 'host' : 'client'].bytes
+      }
+
+      expect(await opening('wss://elsewhere.test')).toBeLessThanOrEqual(16_384)
+      expect(await opening(relayUrl, 'another')).toBeLessThanOrEqual(16_384)
+      const next = await opening(relayUrl)
+      expect(next).toBeGreaterThan(64_000)
+      if (way === 'push') interfaces.mockReturnValue(network('192.0.2.2'))
+      else vi.setSystemTime(Date.now() + 600_001)
+      expect(await opening(relayUrl)).toBeLessThanOrEqual(16_384)
+    })
+  }
+
+  it('delivers the first megabyte sooner after a large file', async () => {
+    vi.spyOn(os, 'networkInterfaces').mockReturnValue(network('192.0.2.1'))
+    const relay = new Relay(30)
+    const options = { relayUrl: 'https://large.test' }
+    const first = connect(relay, options)
+    serve(first)
+    const large = pull(first, 20_000_000)
+    await run(10_000)
+    await large
+    first.client.close()
+    first.host.end()
+    await run(1_000)
+    const next = connect(relay, options)
+    serve(next)
+    const start = performance.now()
+    const took = pull(next, 1_000_000).then(() => performance.now() - start)
+    await run(1_000)
+    expect(await took).toBeLessThan(500)
+  })
+
+  // Four answers 100 ms apart double the pace from 128 to 2048 kB/s. With the
+  // last answer 95 or 96 ms later the closing pace is just under or over 4000.
+  async function remember(
+    way: 'pull' | 'push',
+    relayUrl: string,
+    peer: string,
+    lastMs: number,
+  ): Promise<void> {
+    const pace = new RelayPace({
+      route: [way === 'pull' ? 'host' : 'client', relayUrl, peer],
+      ping: () => {},
+    })
+    const sending = Promise.all(Array.from({ length: 20 }, () => pace.acquire(PART)))
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    for (const ms of [100, 100, 100, 100, lastMs]) {
+      pace.pinged()
+      await run(ms)
+      pace.answered()
+    }
+    pace.close()
+    await sending
+  }
+
+  for (const way of ['pull', 'push'] as const) {
+    it(`forgets a ${way} that used another network and returned before closing`, async () => {
+      const home = network('192.0.2.1')
+      const interfaces = vi.spyOn(os, 'networkInterfaces').mockReturnValue(home)
+      const options = { relayUrl: `wss://return-${way}.test` }
+      const first = transfer(new Relay(30), way, options)
+      interfaces.mockReturnValue(network('192.0.2.2'))
+      await run(700)
+      interfaces.mockReturnValue(home)
+      first.connection.client.close()
+      first.connection.host.end()
+
+      const next = transfer(new Relay(30), way, options)
+      await run(way === 'pull' ? 85 : 115)
+      const sender = next.connection.handed[way === 'pull' ? 'host' : 'client']
+      expect(sender.bytes).toBe(2 * streamBytesWithin(8 * 1024))
+    })
+  }
+
+  it('forgets a lane closed on another network when the original network returns', async () => {
+    const home = network('192.0.2.1')
+    const interfaces = vi.spyOn(os, 'networkInterfaces').mockReturnValue(home)
+    const options = { relayUrl: 'wss://away.test' }
+    const first = transfer(new Relay(30), 'pull', options)
+    await run(700)
+    interfaces.mockReturnValue(network('192.0.2.2'))
+    first.connection.host.end()
+    interfaces.mockReturnValue(home)
+    first.connection.client.close()
+
+    const next = transfer(new Relay(30), 'pull', options)
+    await run(85)
+    expect(next.connection.handed.host.bytes).toBe(2 * streamBytesWithin(8 * 1024))
+  })
+
+  it('starts at 128 kB/s below 4 MB/s and reuses a pace just above it', async () => {
+    vi.spyOn(os, 'networkInterfaces').mockReturnValue(network('192.0.2.1'))
+    const relayUrl = 'https://threshold.test'
+    await remember('pull', relayUrl, 'slow', 95)
+    await remember('pull', relayUrl, 'fast', 96)
+    const slow = transfer(new Relay(34), 'pull', { relayUrl, peer: 'slow' })
+    const fast = transfer(new Relay(34), 'pull', { relayUrl, peer: 'fast' })
+    // Skip the initial burst and count 45 ms of sending before the first answer.
+    await run(40)
+    const before = fast.connection.handed.host.bytes
+    await run(45)
+    const piece = streamBytesWithin(8 * 1024)
+    expect(slow.connection.handed.host.bytes).toBe(2 * piece)
+    const expected = 4_014 * 0.75 * 45
+    const sent = fast.connection.handed.host.bytes - before
+    expect(sent).toBeGreaterThanOrEqual(expected - piece)
+    expect(sent).toBeLessThanOrEqual(expected + piece)
+  })
+
+  it('starts at 128 kB/s after closing while falling above 4 MB/s', async () => {
+    vi.spyOn(os, 'networkInterfaces').mockReturnValue(network('192.0.2.1'))
+    const options = { relayUrl: 'wss://falling.test', peer: 'fast' }
+    const pace = new RelayPace({
+      route: ['host', options.relayUrl, options.peer],
+      ping: () => {},
+    })
+    const sending = (async () => {
+      while (await pace.acquire(PART)) {
+        // Keep the sender busy until the lane closes.
+      }
+    })()
+    // Ten timely answers grow the pace. Six missing answers bring it down
+    // to the recent throughput times 0.9, still well above the reuse threshold.
+    for (let i = 0; i < 16; i++) {
+      pace.pinged()
+      await run(100)
+      if (i < 10) pace.answered()
+    }
+    pace.close()
+    await sending
+
+    const next = transfer(new Relay(100), 'pull', options)
+    await run(85)
+    expect(next.connection.handed.host.bytes).toBe(2 * streamBytesWithin(8 * 1024))
+  })
+
+  for (const mbps of [5, 34]) {
+    it(`leaves a tap room when twelve senders return together at ${mbps} Mbps`, async () => {
+      vi.spyOn(os, 'networkInterfaces').mockReturnValue(network('192.0.2.1'))
+      const people = both(12).map((way, i) => ({
+        way,
+        options: { relayUrl: `https://shared-${mbps}.test`, peer: `peer-${i}` },
+      }))
+      if (mbps === 5) {
+        const alone = people.map(({ way, options }) => transfer(new Relay(mbps), way, options))
+        await run(3_000)
+        for (const { connection } of alone) {
+          connection.host.end()
+          connection.client.close()
+        }
+      } else {
+        for (const { way, options } of people) {
+          await remember(way, options.relayUrl, options.peer, 96)
+        }
+      }
+      await run(1_000)
+      const relay = new Relay(mbps)
+      const files = people.map(({ way, options }) => transfer(relay, way, options))
+      const waits = taps(relay)
+      await run(115)
+      for (const { connection } of files) {
+        const { host, client } = connection.handed
+        expect(host.bytes + client.bytes > 64_000).toBe(mbps === 34)
+      }
+      await run(11_885)
+      expect(median(waits)).toBeLessThan(150)
+    })
+  }
 })
 
 it('queues the desktop control ack and bytes together ahead of video', async () => {

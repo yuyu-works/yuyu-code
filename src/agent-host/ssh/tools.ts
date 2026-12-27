@@ -965,13 +965,22 @@ export class SshTools {
     return lease
   }
 
-  /**
-   * Whether a lease lets the session read `server`. One Kettu gave out by itself in Full access
-   * stands for no answer of the user's, so it opens no production server in a turn below that.
-   */
+  /** A lease granted by Full access is not the user's confirmation after a downgrade. */
   private mayRead(sessionId: string, server: ManagedSshServer, tier: AccessTier): boolean {
-    const confirmed = tier !== 'full' && server.tier === 'production'
-    return this.leases.hasAccess(sessionId, [server.id], 'read', { confirmed })
+    return this.leases.hasAccess(sessionId, [server.id], 'read', { confirmed: tier !== 'full' })
+  }
+
+  private accessChanged(
+    sessionId: string,
+    before: ReturnType<SshToolsDeps['sessionMode']>,
+  ): boolean {
+    const now = this.deps.sessionMode(sessionId)
+    return (
+      now.unattended ||
+      now.mode !== before.mode ||
+      now.tier !== before.tier ||
+      now.outside !== before.outside
+    )
   }
 
   /** The session's mode and agent; a Bot's session is named after its Bot in the audit log. */
@@ -991,6 +1000,21 @@ export class SshTools {
   }
 
   async call(name: string, rawArgs: unknown, caller: Caller): Promise<CallToolResult> {
+    const generation = this.disconnects
+    try {
+      return await this.dispatch(name, rawArgs, caller)
+    } catch (error) {
+      if (!(error instanceof SshUnverifiedHostError)) throw error
+      if (generation !== this.disconnects) return turnedOff()
+      return this.handleConnectionError(
+        error,
+        caller.sessionId,
+        this.deps.sessionMode(caller.sessionId).agentName,
+      )
+    }
+  }
+
+  private async dispatch(name: string, rawArgs: unknown, caller: Caller): Promise<CallToolResult> {
     const vault = this.deps.vault()
     if (!vault.enabled) {
       return turnedOff()
@@ -1068,8 +1092,9 @@ export class SshTools {
         username: s.username,
         port: s.port,
         fingerprintVerified:
-          Boolean(s.hostKey) ||
-          (serverSignInMode(s) === 'ssh_config' && s.lastCheck?.status === 'ready'),
+          s.lastCheck?.errorCode !== 'known_hosts_unreadable' &&
+          (Boolean(s.hostKey) ||
+            (serverSignInMode(s) === 'ssh_config' && s.lastCheck?.status === 'ready')),
         activeLease: lease
           ? { leaseId: lease.id, level: lease.level, expiresAt: lease.expiresAt }
           : null,
@@ -1119,6 +1144,9 @@ export class SshTools {
     const generation = this.disconnects
     const trusted = await this.pool.isServerHostTrusted(server)
     if (generation !== this.disconnects) return turnedOff()
+    if (this.accessChanged(caller.sessionId, sessionInfo)) {
+      return failed('SSH permissions changed while checking the host.')
+    }
     if (!trusted) {
       this.deps.recordAlert(caller.sessionId, {
         alertKind: 'unverified_host',
@@ -1296,6 +1324,9 @@ export class SshTools {
       matched.map(async (s) => ({ server: s, trusted: await this.pool.isServerHostTrusted(s) })),
     )
     if (generation !== this.disconnects) return turnedOff()
+    if (this.accessChanged(caller.sessionId, sessionInfo)) {
+      return failed('SSH permissions changed while checking the host.')
+    }
     const unverified = trustChecks.filter((c) => !c.trusted).map((c) => c.server)
     if (unverified.length > 0) {
       for (const server of unverified.slice(0, 3)) {
@@ -1445,6 +1476,9 @@ export class SshTools {
         const generation = this.disconnects
         const trusted = await this.pool.isServerHostTrusted(server)
         if (generation !== this.disconnects) return turnedOff()
+        if (this.accessChanged(caller.sessionId, sessionInfo)) {
+          return failed('SSH permissions changed while checking the host.')
+        }
         if (!trusted) {
           this.deps.recordAlert(caller.sessionId, {
             alertKind: 'unverified_host',
@@ -1587,6 +1621,7 @@ export class SshTools {
         caller.sessionId,
         matched.map((s) => s.id),
         'exec',
+        { confirmed: sessionInfo.tier !== 'full' },
       )
     // Production servers and risky commands get their own card below, so they need no lease first.
     const direct = gateFor(sessionInfo.tier, 'ssh.access') === 'allow'
@@ -1602,6 +1637,9 @@ export class SshTools {
       matched.map(async (s) => ({ server: s, trusted: await this.pool.isServerHostTrusted(s) })),
     )
     if (generation !== this.disconnects) return turnedOff()
+    if (this.accessChanged(caller.sessionId, sessionInfo)) {
+      return failed('SSH permissions changed while checking the host.')
+    }
     const unverified = execTrustChecks.filter((c) => !c.trusted).map((c) => c.server)
     if (unverified.length > 0) {
       for (const s of unverified.slice(0, 3)) {
@@ -2294,8 +2332,12 @@ export class SshTools {
         serverId: error.server.id,
         alias: error.server.alias,
         endpoint: formatEndpoint(error.server),
+        ...(error.knownHostsError ? { knownHostsError: error.knownHostsError } : {}),
       })
-      return failed(error.message, { status: 'unverified_host', server: error.server.alias })
+      return failed(error.message, {
+        status: error.knownHostsError ? 'known_hosts_unreadable' : 'unverified_host',
+        server: error.server.alias,
+      })
     }
     if (error instanceof SshAccessRevokedError) {
       return failed(error.message, { status: 'access_revoked', server: error.alias })
@@ -2553,6 +2595,9 @@ export class SshTools {
     const generation = this.disconnects
     const trusted = await this.pool.isServerHostTrusted(server)
     if (generation !== this.disconnects) return turnedOff()
+    if (this.accessChanged(caller.sessionId, sessionInfo)) {
+      return failed('SSH permissions changed while checking the host.')
+    }
     if (!trusted) {
       this.deps.recordAlert(caller.sessionId, {
         alertKind: 'unverified_host',
@@ -2700,6 +2745,9 @@ export class SshTools {
     const generation = this.disconnects
     const trusted = await this.pool.isServerHostTrusted(server)
     if (generation !== this.disconnects) return turnedOff()
+    if (this.accessChanged(caller.sessionId, sessionInfo)) {
+      return failed('SSH permissions changed while checking the host.')
+    }
     if (!trusted) {
       this.deps.recordAlert(caller.sessionId, {
         alertKind: 'unverified_host',

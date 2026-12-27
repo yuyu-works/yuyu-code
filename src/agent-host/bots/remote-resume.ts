@@ -2,6 +2,7 @@
 // so the work keeps its session, and the prompt goes again with the same id, which runs once there.
 
 import { randomUUID } from 'node:crypto'
+import { isAgentId } from '@shared/agents'
 import type { BotRemoteAnswer, BotRemoteCall, BotRequest, BotWorkSessionState } from '@shared/bots'
 import type { FromSession } from '@shared/thread'
 import { HostError } from '../errors'
@@ -114,5 +115,18 @@ export function parseResume(raw: unknown): Pick<BotRequest, 'resume'> {
         : {}),
       ...(arrived === true ? { arrived: true as const } : {}),
     },
+  }
+}
+
+/** Only a turn observed on this session survives restart. Never restore permission to start. */
+export function parseRemoteRetry(row: Record<string, unknown>): Pick<BotRequest, 'remoteRetry'> {
+  if (typeof row.targetHostId !== 'string' || typeof row.sessionId !== 'string') return {}
+  if (!row.remoteRetry || typeof row.remoteRetry !== 'object') return {}
+  const { sessionId, from, priorEnd, completedAt } = row.remoteRetry as Record<string, unknown>
+  const time = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+  if (sessionId !== row.sessionId || !isAgentId(from) || !(priorEnd === null || time(priorEnd)))
+    return {}
+  return {
+    remoteRetry: { sessionId, from, priorEnd, ...(time(completedAt) ? { completedAt } : {}) },
   }
 }

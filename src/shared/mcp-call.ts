@@ -57,6 +57,9 @@ export function parseJsonToolInput(raw: string | undefined): Record<string, unkn
   }
 }
 
+// An agy call with no usable flat name. The suffix, if present, is for display only.
+export const UNRESOLVED_MCP_TITLE = 'MCP (?)'
+
 const RUN_PREFIX = /^run\s+/i
 const AGY_FLAT_MCP = /^mcp_([^_\s]+)_(\S+)$/
 const AGY_ANY_MCP_TITLE = /^(?:run\s+)?(?:call_mcp_tool|mcp_\S+)$/i
@@ -146,9 +149,12 @@ export function displayMcpCallsOf(title: string, rawInput?: string): DisplayMcpC
 
 /** Whether a tool entry represents an MCP tool call for icon/command classification. */
 export function isMcpToolDisplay(entry: { title: string; rawInput?: string }): boolean {
+  const title = entry.title.trim()
   return (
-    displayMcpCallsOf(entry.title, entry.rawInput) !== null ||
-    AGY_ANY_MCP_TITLE.test(entry.title.trim())
+    title === UNRESOLVED_MCP_TITLE ||
+    title.startsWith(`${UNRESOLVED_MCP_TITLE} `) ||
+    displayMcpCallsOf(title, entry.rawInput) !== null ||
+    AGY_ANY_MCP_TITLE.test(title)
   )
 }
 

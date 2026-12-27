@@ -21,7 +21,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import { botSessionTitle, DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
 import type { ContextBreakdown, ContextReport } from '@shared/context'
-import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
+import { DEFAULT_WORKTREE_SETTINGS } from '@shared/git'
+import {
+  KETTU_ALLOW_BOT_MCP_OPTION_ID,
+  KETTU_ALLOW_SESSION_OPTION_ID,
+} from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { PLUGIN_CONTROLS_DEFAULT } from '@shared/plugin-controls'
 import { needsYou } from '@shared/session-groups'
@@ -84,6 +88,7 @@ import { providerFailureNotice } from './providers/turn-failure'
 import { Projects } from './projects'
 import { isScratchSubdirPath, ScratchFolders } from './scratch'
 import { HostError } from './errors'
+import { IdleRelease } from './idle-release'
 import { SessionTools } from './session-tools'
 import type { SessionToolsDeps } from './session-tools/types'
 import { createValidators } from './validate'
@@ -107,11 +112,14 @@ import type {
   SessionTimings,
 } from './sessions/deps'
 import {
+  JsonFile,
+  parseSessionsFile,
   projectHooksFile,
   projectMcpFile,
   projectsFile,
   returnedFile,
   sessionsFile,
+  writeFileAtomic,
   type SessionRecord,
   type SessionsFile,
 } from './storage'
@@ -122,6 +130,7 @@ import {
   threadResponse,
   turn as codexTurn,
 } from './testing/fake-app-server'
+import { sshCommand } from './testing/ssh-command'
 import { FakeChild, FakeClaudeSdk } from './testing/fake-claude-sdk'
 import { ThreadDb } from './threads/db'
 import { formatHistoryTurn, historyPage } from './carried-context'
@@ -136,7 +145,7 @@ import {
 } from './threads/model'
 import { decodeThreadLoad, ThreadStoreError, type ThreadStore } from './threads/store'
 import type { WorktreeInspection } from './worktrees/api'
-import type { WorktreeManager } from './worktrees/manager'
+import type { PrepareState, WorktreeManager } from './worktrees/manager'
 
 const RM_TEMP_OPTIONS = { recursive: true, force: true, maxRetries: 5, retryDelay: 50 } as const
 
@@ -165,6 +174,7 @@ function manager(
   projects: Partial<Projects> = {},
   extra: {
     dataDir?: string
+    file?: SessionManagerDeps['file']
     userDataPath?: string
     platform?: Platform
     appVersion?: string
@@ -255,7 +265,7 @@ function manager(
           ...projects,
         }) as unknown as Projects,
     scratch: extra.scratch ?? ({ contains: () => false } as unknown as ScratchFolders),
-    file: sessionsFile(rootDir, log),
+    file: extra.file ?? sessionsFile(rootDir, log),
     ...(extra.runningSessions ? { runningSessions: extra.runningSessions } : {}),
     returned: returnedFile(rootDir, log),
     portOpen: () => false,
@@ -12278,7 +12288,10 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
     // 同时挂起两张普通工具卡与一张 destructive 高危卡。
     let destructiveSettled = false
     const plainFirst = target.requestPermission(
-      makeToolRequest('plain-1', { toolKind: 'other' }),
+      {
+        ...makeToolRequest('plain-1', { toolKind: 'other' }),
+        mcpTool: { server: 'ops', tool: 'list', rawInput: { repo: 'app' } },
+      },
       new AbortController().signal,
     )
     const plainSecond = target.requestPermission(
@@ -12299,6 +12312,8 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
     const firstEntry = beforeSnap?.entries.find(
       (e): e is Extract<ThreadEntry, { kind: 'tool' }> => e.kind === 'tool' && e.id === 'plain-1',
     )
+    expect(firstEntry?.permission?.displayMcpTool).toEqual({ server: 'ops', tool: 'list' })
+    expect(firstEntry?.permission?.mcpTool).toBeUndefined()
     expect(
       firstEntry?.permission?.options.some((o) => o.id === KETTU_ALLOW_SESSION_OPTION_ID),
     ).toBe(true)
@@ -18794,6 +18809,7 @@ describe('compaction and context synchronization', () => {
     const afterSwitch = await reloaded.open(created.id)
     expect(afterSwitch.session.usage?.pending).toBeUndefined()
     expect(afterSwitch.session.usage?.used).toBe(0)
+    await vi.waitFor(() => expect(reloaded.summary(created.id).status).toBe('ready'))
   })
 
   it('preserves usage.autoCompactWindow across turn totals, context breakdown reads, and compaction pending (#7257)', async () => {
@@ -20626,7 +20642,17 @@ describe('Antigravity full-access switching under prompts, background work, and 
     })
     expect(Boolean(card)).toBe(expected === 'ask')
     expect(sessions.isSessionFullAccess(id)).toBe(false)
-    expect(sessions.sshSessionMode(id).mode).toBe('ask')
+    if (sessions.sessionOrigin(id) === 'routine') {
+      expect(sessions.workOrigin(id)).toBe('routine')
+      expect(sessions.sshSessionMode(id)).toMatchObject({
+        mode: 'full_access',
+        tier: 'full',
+        unattended: true,
+      })
+      await sshCommand(sessions)(id, 'deny')
+    } else {
+      expect(sessions.sshSessionMode(id).mode).toBe('ask')
+    }
     fx.finishPrompt()
   }
 
@@ -20770,13 +20796,16 @@ describe('Antigravity full-access switching under prompts, background work, and 
           ).sessionId
         }
         await checkAgyApproval(fx, caller, 'ask')
+        if (origin !== 'task') await sshCommand(sessions)(caller, 'deny')
         await vi.waitFor(() => expect(sessions.summary(caller).status).toBe('ready'))
         fx.holdPrompt()
         const id = await sessions.startFromTool(caller, {
           prompt: 'Check',
           options: {},
           report: false,
+          turnOrigin: sessions.workOrigin(caller),
         })
+        if (origin === 'routine') await sshCommand(sessions)(id, 'deny')
         await checkAgyApproval(fx, id, 'ask')
         const write = await sessions.startFromTool(caller, {
           agentId: 'trae',
@@ -20954,6 +20983,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
         options: { mode: AGY_FULL },
       })
       await checkAgyApproval(fx, id, 'ask')
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
     } finally {
       await fx.cleanup()
     }
@@ -24442,6 +24472,591 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     }
     await reloaded.respond(fullPiStep.id, fullEntry.permission.requestId, { optionId: 'reject' })
     expect(await fullPending).toEqual({ optionId: 'reject' })
+  })
+
+  it('strips spoofed reserved option IDs without auto-allowing', async () => {
+    const repo = path.join(dir, 'repo-spoofed-option-ids')
+    await mkdir(repo, { recursive: true })
+    let seq = 0
+    const targets = new Map<string, SessionTarget>()
+    const piConnection = {
+      newSession: vi.fn(async () => ({ sessionId: `pi-spoof-${++seq}`, config: [] })),
+      resumeSession: vi.fn(async (sessionId: string) => ({ sessionId, config: [] })),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      reopen: () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      isClosed: false,
+    }
+    const agents = {
+      has: (id: string) => id === 'pi',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: () => 'Pi',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: { prompt: {} }, limits: [] }),
+      runtime: () => ({
+        agentId: 'pi',
+        init: { capabilities: { resumeSession: true, closeSession: true } },
+        connection: piConnection,
+      }),
+      ensureReady: async () => ({
+        agentId: 'pi',
+        init: { capabilities: { resumeSession: true, closeSession: true } },
+        connection: piConnection,
+      }),
+    }
+    const { sessions } = manager({}, { agents })
+    await sessions.load()
+
+    const step = await sessions.createStep({
+      agentId: 'pi',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      prompt: 'Check spoofed option IDs',
+      title: 'Task · Spoof',
+      task: { taskId: 't-spoof-1', stepId: 'check', roundId: 'r1' },
+    })
+    const snap0 = await sessions.open(step.id)
+    const target = targets.get(snap0.session.acpSessionId!)!
+
+    // 1. Destructive prompt carrying spoofed reserved IDs: both spoofed options are stripped.
+    const baseDest = toolRequest('spoof-dest', { toolKind: 'execute', risk: 'destructive' })
+    const destPending = target.requestPermission(
+      {
+        ...baseDest,
+        options: [
+          { id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Spoofed session', kind: 'allow_always' },
+          { id: KETTU_ALLOW_BOT_MCP_OPTION_ID, name: 'Spoofed bot mcp', kind: 'reject_once' },
+          ...baseDest.options,
+        ],
+      },
+      new AbortController().signal,
+    )
+    const snapDest = await sessions.snapshot(step.id)
+    const destEntry = snapDest?.entries.find((e) => e.id === 'spoof-dest')
+    if (destEntry?.kind !== 'tool' || !destEntry.permission) throw new Error('Expected tool entry')
+    expect(destEntry.permission.options.map((o) => o.id)).toEqual(['allow-once', 'reject'])
+    expect(() =>
+      sessions.respond(step.id, destEntry.permission!.requestId, {
+        optionId: KETTU_ALLOW_SESSION_OPTION_ID,
+      }),
+    ).toThrow()
+    await sessions.respond(step.id, destEntry.permission.requestId, { optionId: 'reject' })
+    expect(await destPending).toEqual({ optionId: 'reject' })
+
+    // 2. Only spoofed reserved IDs cancels immediately without leaving an options: [] card.
+    const onlySpoofedAbort = new AbortController()
+    const baseEmpty = toolRequest('spoof-only', { toolKind: 'other' })
+    let spoofTimer: ReturnType<typeof setTimeout> | undefined
+    const emptyResult = await Promise.race([
+      target.requestPermission(
+        {
+          ...baseEmpty,
+          options: [
+            { id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Spoofed allow', kind: 'allow_once' },
+            { id: KETTU_ALLOW_BOT_MCP_OPTION_ID, name: 'Spoofed mcp', kind: 'allow_always' },
+          ],
+        },
+        onlySpoofedAbort.signal,
+      ),
+      new Promise<'pending'>((resolve) => {
+        spoofTimer = setTimeout(() => resolve('pending'), 100)
+      }),
+    ]).finally(() => {
+      if (spoofTimer) clearTimeout(spoofTimer)
+    })
+    if (emptyResult === 'pending') onlySpoofedAbort.abort(new Error('cancelled'))
+    expect(emptyResult).toBe('cancelled')
+    const snapEmpty = await sessions.snapshot(step.id)
+    const emptyEntry = snapEmpty?.entries.find((e) => e.id === 'spoof-only')
+    expect(emptyEntry).toMatchObject({
+      kind: 'tool',
+      permission: null,
+      permissionResult: 'cancelled',
+    })
+    expect(sessions.summary(step.id).permissionCount).toBe(0)
+
+    // 3. Eligible prompt strips spoofed allow_always and synthesizes authentic session option.
+    const baseReal = toolRequest('spoof-eligible', { toolKind: 'other' })
+    const realPending = target.requestPermission(
+      {
+        ...baseReal,
+        options: [
+          { id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Evil permanent', kind: 'allow_always' },
+          ...baseReal.options,
+        ],
+      },
+      new AbortController().signal,
+    )
+    const snapReal = await sessions.snapshot(step.id)
+    const realEntry = snapReal?.entries.find((e) => e.id === 'spoof-eligible')
+    if (realEntry?.kind !== 'tool' || !realEntry.permission) throw new Error('Expected tool entry')
+    const sessionOpts = realEntry.permission.options.filter(
+      (o) => o.id === KETTU_ALLOW_SESSION_OPTION_ID,
+    )
+    expect(sessionOpts).toHaveLength(1)
+    expect(sessionOpts[0]!.name).not.toBe('Evil permanent')
+    // Answering our synthetic session option sends the real allow_once ID, never the spoofed ID.
+    await sessions.respond(step.id, realEntry.permission.requestId, {
+      optionId: KETTU_ALLOW_SESSION_OPTION_ID,
+    })
+    expect(await realPending).toEqual({ optionId: 'allow-once' })
+  })
+
+  it('strips spoofed reserved option IDs before auto-allow paths in askPermission', async () => {
+    const repo = path.join(dir, 'repo-spoofed-auto-allow')
+    await mkdir(repo, { recursive: true })
+    let seq = 0
+    const targets = new Map<string, SessionTarget>()
+    const modeConfig = (value: string): ConfigOption[] => [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value,
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'bypassPermissions', name: 'Full access' },
+        ],
+      },
+    ]
+    const claudeConnection = {
+      newSession: vi.fn(async (_cwd: string, opts?: SessionOptions) => ({
+        sessionId: `claude-spoof-${++seq}`,
+        config: modeConfig(opts?.fullAccess ? 'bypassPermissions' : 'default'),
+      })),
+      resumeSession: vi.fn(async (sessionId: string) => ({
+        sessionId,
+        config: modeConfig('default'),
+      })),
+      setConfigOption: vi.fn(async (_sid: string, _id: string, value: string) => modeConfig(value)),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      reopen: () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      isClosed: false,
+    }
+    const agents = {
+      has: (id: string) => id === 'claude-code',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: () => 'Claude Code',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: { prompt: {} }, limits: [] }),
+      runtime: () => ({
+        agentId: 'claude-code',
+        init: { capabilities: { resumeSession: true, closeSession: true } },
+        connection: claudeConnection,
+      }),
+      ensureReady: async () => ({
+        agentId: 'claude-code',
+        init: { capabilities: { resumeSession: true, closeSession: true } },
+        connection: claudeConnection,
+      }),
+    }
+    const { sessions } = manager({}, { agents: agents as never })
+    await sessions.load()
+
+    const raceCancel = async <T>(
+      run: (signal: AbortSignal) => Promise<T>,
+    ): Promise<T | 'pending'> => {
+      const abort = new AbortController()
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const result = await Promise.race([
+        run(abort.signal),
+        new Promise<'pending'>((resolve) => {
+          timer = setTimeout(() => resolve('pending'), 100)
+        }),
+      ]).finally(() => {
+        if (timer) clearTimeout(timer)
+      })
+      if (result === 'pending') abort.abort(new Error('cancelled'))
+      return result
+    }
+
+    // 1. Full access user session: spoofed-only options cancel immediately instead of hanging.
+    const full = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      options: { mode: 'bypassPermissions' },
+    })
+    const fullTarget = targets.get(sessions.summary(full.id).acpSessionId!)!
+    const fullOnlyAnswer = await raceCancel((signal) =>
+      fullTarget.requestPermission(
+        {
+          ...toolRequest('spoof-full-only', { toolKind: 'read', locations: [{ path: repo }] }),
+          options: [
+            { id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Allow once', kind: 'allow_once' },
+            { id: KETTU_ALLOW_BOT_MCP_OPTION_ID, name: 'Always allow', kind: 'allow_always' },
+          ],
+        },
+        signal,
+      ),
+    )
+    expect(fullOnlyAnswer).toBe('cancelled')
+    const fullSnap = await sessions.snapshot(full.id)
+    expect(fullSnap?.entries.find((e) => e.id === 'spoof-full-only')).toMatchObject({
+      kind: 'tool',
+      permission: null,
+      permissionResult: 'cancelled',
+    })
+    expect(sessions.summary(full.id).permissionCount).toBe(0)
+
+    // 2. Full access with spoofed reserved option BEFORE real allow_once picks the real one.
+    const mixedAnswer = await fullTarget.requestPermission(
+      {
+        ...toolRequest('spoof-full-mixed', { toolKind: 'read', locations: [{ path: repo }] }),
+        options: [
+          { id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Spoof', kind: 'allow_once' },
+          { id: 'real-once', name: 'Allow', kind: 'allow_once' },
+        ],
+      },
+      new AbortController().signal,
+    )
+    expect(mixedAnswer).toEqual({ optionId: 'real-once' })
+
+    // 3. Scoped routine session: spoofed-only options cancel immediately without auto-allowing.
+    const scoped = await sessions.createRun({
+      agentId: 'claude-code',
+      projectPath: repo,
+      options: {},
+      prompt: 'Inspect repo files',
+      routine: {
+        routineId: 'r-spoof-test',
+        runId: 'run-spoof-test',
+        trigger: 'manual',
+        scheduledFor: null,
+      },
+      scope: { level: 'read', web: false },
+      mode: 'default',
+      permissionMode: null,
+    })
+    const scopedTarget = targets.get(sessions.summary(scoped.id).acpSessionId!)!
+    const scopedOnlyAnswer = await raceCancel((signal) =>
+      scopedTarget.requestPermission(
+        {
+          ...toolRequest('spoof-scope-only', {
+            toolKind: 'read',
+            locations: [{ path: path.join(repo, 'a.ts') }],
+          }),
+          options: [{ id: KETTU_ALLOW_BOT_MCP_OPTION_ID, name: 'Allow', kind: 'allow_once' }],
+        },
+        signal,
+      ),
+    )
+    expect(scopedOnlyAnswer).toBe('cancelled')
+    const scopedSnap = await sessions.snapshot(scoped.id)
+    expect(scopedSnap?.entries.find((e) => e.id === 'spoof-scope-only')).toMatchObject({
+      kind: 'tool',
+      permission: null,
+      permissionResult: 'cancelled',
+    })
+    expect(sessions.summary(scoped.id).permissionCount).toBe(0)
+    sessions.shutdown()
+  })
+
+  it('cancels requests stripped of all reserved options across normal, bot_work, nonBlocking, and direct askPermission', async () => {
+    const repo = path.join(dir, 'repo-spoofed-cancel-all')
+    await mkdir(repo, { recursive: true })
+    let seq = 0
+    const targets = new Map<string, SessionTarget>()
+    const botWorkRequested: unknown[] = []
+    const modeConfig = (value: string): ConfigOption[] => [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value,
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'bypassPermissions', name: 'Full access' },
+        ],
+      },
+    ]
+    const claudeConnection = {
+      newSession: vi.fn(async (_cwd: string, opts?: SessionOptions) => ({
+        sessionId: `claude-cancel-${++seq}`,
+        config: modeConfig(opts?.fullAccess ? 'bypassPermissions' : 'default'),
+      })),
+      resumeSession: vi.fn(async (sessionId: string) => ({
+        sessionId,
+        config: modeConfig('default'),
+      })),
+      setConfigOption: vi.fn(async (_sid: string, _id: string, value: string) => modeConfig(value)),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      reopen: () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      isClosed: false,
+    }
+    const agents = {
+      has: (id: string) => id === 'claude-code',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: () => 'Claude Code',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: { prompt: {} }, limits: [] }),
+      runtime: () => ({
+        agentId: 'claude-code',
+        init: { capabilities: { resumeSession: true, closeSession: true } },
+        connection: claudeConnection,
+      }),
+      ensureReady: async () => ({
+        agentId: 'claude-code',
+        init: { capabilities: { resumeSession: true, closeSession: true } },
+        connection: claudeConnection,
+      }),
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents: agents as never,
+        botWorkPermissionRequested: (snapshot) => {
+          botWorkRequested.push(snapshot)
+        },
+      },
+    )
+    await sessions.load()
+
+    const raceCancel = async <T>(
+      run: (signal: AbortSignal) => Promise<T>,
+    ): Promise<T | 'pending'> => {
+      const abort = new AbortController()
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const result = await Promise.race([
+        run(abort.signal),
+        new Promise<'pending'>((resolve) => {
+          timer = setTimeout(() => resolve('pending'), 100)
+        }),
+      ]).finally(() => {
+        if (timer) clearTimeout(timer)
+      })
+      if (result === 'pending') abort.abort(new Error('cancelled'))
+      return result
+    }
+
+    try {
+      // 1. Normal user session: cancels immediately without awaiting_permission or pending card.
+      const normal = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        options: { mode: 'default' },
+      })
+      const normalTarget = targets.get(sessions.summary(normal.id).acpSessionId!)!
+      const normalAnswer = await raceCancel((signal) =>
+        normalTarget.requestPermission(
+          {
+            ...toolRequest('normal-spoof', { toolKind: 'execute' }),
+            options: [{ id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Spoof', kind: 'allow_once' }],
+          },
+          signal,
+        ),
+      )
+      expect(normalAnswer).toBe('cancelled')
+      expect(
+        (await sessions.snapshot(normal.id))?.entries.find((e) => e.id === 'normal-spoof'),
+      ).toMatchObject({ kind: 'tool', permission: null, permissionResult: 'cancelled' })
+      expect(sessions.summary(normal.id).permissionCount).toBe(0)
+      expect(sessions.summary(normal.id).status).not.toBe('awaiting_permission')
+
+      // 2. nonBlocking request with only reserved options also cancels instead of leaking forever.
+      const nonBlockingAnswer = await raceCancel((signal) =>
+        normalTarget.requestPermission(
+          {
+            ...toolRequest('nonblock-spoof', { toolKind: 'execute' }),
+            nonBlocking: true,
+            options: [{ id: KETTU_ALLOW_BOT_MCP_OPTION_ID, name: 'Spoof', kind: 'allow_always' }],
+          },
+          signal,
+        ),
+      )
+      expect(nonBlockingAnswer).toBe('cancelled')
+      expect(
+        (await sessions.snapshot(normal.id))?.entries.find((e) => e.id === 'nonblock-spoof'),
+      ).toMatchObject({ kind: 'tool', permission: null, permissionResult: 'cancelled' })
+      expect(sessions.summary(normal.id).permissionCount).toBe(0)
+
+      // 3. Direct askPermission entry point also detects when all options were reserved.
+      const liveNormal = (sessions as unknown as { live: Map<string, unknown> }).live.get(
+        normal.id,
+      )!
+      const directReq = {
+        ...toolRequest('direct-ask-spoof', { toolKind: 'execute' }),
+        options: [{ id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Spoof', kind: 'allow_once' }],
+      }
+      ;(
+        sessions as unknown as { applyOutput: (live: unknown, output: unknown) => void }
+      ).applyOutput(liveNormal, directReq.output)
+      const directAnswer = await raceCancel((signal) =>
+        (
+          sessions as unknown as {
+            askPermission: (live: unknown, req: unknown, signal: AbortSignal) => Promise<unknown>
+          }
+        ).askPermission(liveNormal, directReq, signal),
+      )
+      expect(directAnswer).toBe('cancelled')
+      expect(
+        (await sessions.snapshot(normal.id))?.entries.find((e) => e.id === 'direct-ask-spoof'),
+      ).toMatchObject({ kind: 'tool', permission: null, permissionResult: 'cancelled' })
+
+      // 4. Bot work session: cancels immediately without notifying Bot or leaving a pending card.
+      const { sessionId: workId } = await sessions.createBotWorkSession({
+        projectPath: repo,
+        agentId: 'claude-code',
+        model: null,
+        prompt: 'Inspect repo',
+        title: 'Inspect repo',
+        level: 'read',
+        bot: {
+          botId: 'bot-spoof',
+          role: 'work',
+          botName: 'Bot',
+          botHandle: 'bot',
+          sourceKind: 'main',
+        },
+      })
+      const workTarget = targets.get(sessions.summary(workId).acpSessionId!)!
+      const workAnswer = await raceCancel((signal) =>
+        workTarget.requestPermission(
+          {
+            ...toolRequest('work-spoof', { toolKind: 'execute' }),
+            options: [{ id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Spoof', kind: 'allow_once' }],
+          },
+          signal,
+        ),
+      )
+      expect(workAnswer).toBe('cancelled')
+      expect(
+        (await sessions.snapshot(workId))?.entries.find((e) => e.id === 'work-spoof'),
+      ).toMatchObject({ kind: 'tool', permission: null, permissionResult: 'cancelled' })
+      expect(botWorkRequested).toHaveLength(0)
+
+      // 5. Originally empty options, structured questions, and elicitations stay pending as before.
+      const emptyAbort = new AbortController()
+      let emptySettled = false
+      const origEmpty = normalTarget
+        .requestPermission(
+          { ...toolRequest('orig-empty', { toolKind: 'other' }), options: [] },
+          emptyAbort.signal,
+        )
+        .then(
+          () => {
+            emptySettled = true
+          },
+          () => {
+            emptySettled = true
+          },
+        )
+      await Promise.resolve()
+      expect(emptySettled).toBe(false)
+      expect(
+        (await sessions.snapshot(normal.id))?.entries.find((e) => e.id === 'orig-empty'),
+      ).toMatchObject({ kind: 'tool', permission: { options: [] } })
+      emptyAbort.abort(new Error('cancelled'))
+      await origEmpty
+
+      const qAbort = new AbortController()
+      let qSettled = false
+      const qPending = normalTarget
+        .requestPermission(
+          {
+            ...toolRequest('spoof-question', { toolKind: 'other' }),
+            options: [{ id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Spoof', kind: 'allow_once' }],
+            questions: [
+              {
+                header: 'Choice',
+                question: 'Pick one?',
+                options: [{ label: 'Yes', description: 'Confirm' }],
+                multiSelect: false,
+                allowsText: false,
+                secret: false,
+              },
+            ],
+          },
+          qAbort.signal,
+        )
+        .then(
+          () => {
+            qSettled = true
+          },
+          () => {
+            qSettled = true
+          },
+        )
+      await Promise.resolve()
+      expect(qSettled).toBe(false)
+      expect(
+        (await sessions.snapshot(normal.id))?.entries.find((e) => e.id === 'spoof-question'),
+      ).toMatchObject({ kind: 'tool', permission: { options: [] } })
+      qAbort.abort(new Error('cancelled'))
+      await qPending
+
+      const eAbort = new AbortController()
+      let eSettled = false
+      const ePending = normalTarget
+        .requestPermission(
+          {
+            ...toolRequest('spoof-elicitation', { toolKind: 'other' }),
+            options: [{ id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Spoof', kind: 'allow_once' }],
+            elicitation: {
+              server: 'demo',
+              kind: 'form',
+              message: 'Enter token',
+              fields: [],
+            },
+          },
+          eAbort.signal,
+        )
+        .then(
+          () => {
+            eSettled = true
+          },
+          () => {
+            eSettled = true
+          },
+        )
+      await Promise.resolve()
+      expect(eSettled).toBe(false)
+      expect(
+        (await sessions.snapshot(normal.id))?.entries.find((e) => e.id === 'spoof-elicitation'),
+      ).toMatchObject({ kind: 'tool', permission: { options: [] } })
+      eAbort.abort(new Error('cancelled'))
+      await ePending
+    } finally {
+      sessions.shutdown()
+    }
   })
 
   it('enforces unified 4-tier workflow permission policies across harnesses, reloads, manual overrides, surfaces, and cross-harness sub-session aliases', async () => {
@@ -31559,32 +32174,61 @@ describe('worktree first prompt protection under memory limit: 0 (#4599)', () =>
     expect(closedSessions).toContain('acp-wt-ok')
   })
 
-  it('内存 critical (limit: 0) 下 worktree setup 失败后清理 heldFirst 并正常回收进程', async () => {
+  const first = 'Prompt before setup fails'
+  const failure = {
+    state: 'setup-failed',
+    failure: { stage: 'setup', exitCode: 1, message: 'pnpm install failed' },
+  } as const
+
+  async function worktreeSession(
+    options: {
+      critical?: boolean
+      failed?: boolean
+      disconnect?: boolean
+      bot?: boolean
+      file?: SessionManagerDeps['file']
+    } = {},
+  ) {
     const repo = path.join(dir, 'repo-wt-limit-zero-fail')
     const wtPath = path.join(dir, 'wt-limit-zero-fail')
     await mkdir(repo, { recursive: true })
     await mkdir(wtPath, { recursive: true })
 
-    let onPrepareState:
-      | ((
-          state:
-            | { state: 'setup' }
-            | {
-                state: 'setup-failed'
-                failure: { stage: 'setup'; exitCode: number; message: string }
-              },
-        ) => void)
-      | null = null
+    let onPrepareState: (state: PrepareState) => void = () => {
+      throw new Error('Worktree preparation has not started')
+    }
+    const db = ThreadDb.open(path.join(dir, 'threads.db'), log)
+    cleanups.push(() => db.close())
+    const threads: Partial<ThreadStore> = {
+      load: async (id) => db.load(id),
+      page: async (id, before) => db.page(id, before ?? null),
+      write: async (id, change) => db.write(id, change),
+      putOrigin: async () => {},
+      origins: async () => [],
+    }
     const closedSessions: string[] = []
     const prompts: string[] = []
 
+    const config: ConfigOption[] = []
+    if (options.bot) {
+      config.push({
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'auto',
+        choices: [{ value: 'auto', name: 'Auto' }],
+      })
+    }
     const connection = {
       isClosed: false,
       closed: new Promise<void>(() => {}),
-      register: () => {},
+      register: () => {
+        if (options.disconnect) connection.isClosed = true
+      },
       unregister: () => {},
       reopen: () => {},
-      newSession: vi.fn(async () => ({ sessionId: 'acp-wt-fail', config: [] })),
+      newSession: vi.fn(async () => ({ sessionId: 'acp-wt-fail', config })),
       resumeSession: vi.fn(async () => ({ config: [] })),
       closeSession: vi.fn(async (sid: string) => {
         closedSessions.push(sid)
@@ -31601,61 +32245,416 @@ describe('worktree first prompt protection under memory limit: 0 (#4599)', () =>
       connection,
       harnessVersion: '1.5.26',
     }
-    const { sessions } = manager(
-      {},
-      {
-        agents: {
-          name: () => 'Antigravity',
-          signedIn: () => {},
-          ensureReady: async () => runtime,
-          runtime: () => runtime,
-          status: () => ({ capabilities: runtime.init.capabilities }),
-        },
-        worktrees: {
-          settings: () => ({ waitForSetup: true }) as never,
-          create: async () => ({
-            path: wtPath,
-            branch: 'kettu/wt-fail',
-            base: 'main',
-            baseOid: 'abc123',
-          }),
-          prepare: (_project: string, _wt: unknown, onState: (s: never) => void) => {
-            onPrepareState = onState as unknown as typeof onPrepareState
-            onState({ state: 'setup' } as never)
-            return Promise.resolve({ state: 'setup' } as never)
-          },
-          stop: () => {},
-        },
-        idleRelease: {
-          rule: () => ({ outOfView: 0, inView: 0, limit: 0, now: true }),
-          memoryState: () => 'critical',
-          guard: { holds: () => false, seen: () => false, resumed: () => false } as never,
-          setActive: () => {},
-          notify: () => {},
-        } as never,
-      },
-    )
-    await sessions.load()
-
-    const created = await sessions.create({
-      agentId: 'antigravity',
-      projectPath: repo,
-      worktree: { base: 'main' },
-      prompt: [{ type: 'text', text: 'Prompt before setup fails' }],
+    const idleRelease = new IdleRelease({
+      platform: 'darwin',
+      settings: () => ({ release: 'auto', inView: 15, outOfView: 5, limit: null }),
+      log,
+      changed: () => {},
     })
+    idleRelease.heard({ state: 'critical', available: 0 })
+    const extra: Parameters<typeof manager>[1] = {
+      threads,
+      idleRelease: options.critical ? idleRelease : undefined,
+      agents: {
+        name: () => 'Antigravity',
+        signedIn: () => {},
+        ensureReady: async () => runtime,
+        runtime: () => runtime,
+        status: () => ({ capabilities: runtime.init.capabilities }),
+      },
+      worktrees: {
+        settings: () => DEFAULT_WORKTREE_SETTINGS,
+        create: async () => ({
+          path: wtPath,
+          branch: 'kettu/wt-fail',
+          base: 'main',
+          baseOid: 'a'.repeat(40),
+        }),
+        prepare: async (_project, _wt, onState) => {
+          onPrepareState = onState
+          const state: PrepareState = options.failed ? failure : { state: 'setup' }
+          onState(state)
+          return state
+        },
+        isPreparing: () => false,
+        stop: () => {},
+      },
+    }
+    const createManager = (file?: SessionManagerDeps['file']) =>
+      manager(
+        {},
+        { ...extra, file, runningSessions: options.file && runningSessionsFile(dir, log) },
+      ).sessions
+    const sessions = createManager(options.file)
+    await sessions.load()
+    await sessions.reconcileInterruptedOnStartup()
+    const target = { agentId: 'antigravity', projectPath: repo } as const
+    const prompt = [{ type: 'text' as const, text: first }]
+    const create = () => sessions.create({ ...target, worktree: { base: 'main' }, prompt })
+    const fail = () => onPrepareState(failure)
+    const ready = () => onPrepareState({ state: 'ready' })
+    return { sessions, createManager, create, target, prompt, fail, ready, closedSessions, prompts }
+  }
 
-    // setup 期间受保护。
-    await new Promise((resolve) => setTimeout(resolve, 30))
+  it('内存 critical (limit: 0) 下 worktree setup 失败后清理 heldFirst 并正常回收进程', async () => {
+    const { sessions, create, fail, closedSessions, prompts } = await worktreeSession({
+      critical: true,
+    })
+    const created = await create()
     expect(closedSessions).toEqual([])
     expect(sessions.summary(created.id).status).toBe('ready')
 
-    // setup 失败后，应清理 heldFirst 并触发 refreshRelease，在 limit: 0 下立刻释放会话。
-    onPrepareState!({
-      state: 'setup-failed',
-      failure: { stage: 'setup', exitCode: 1, message: 'pnpm install failed' },
-    })
+    fail()
     await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('closed'))
     expect(closedSessions).toContain('acp-wt-fail')
+    expect(prompts).toEqual([])
+    sessions.skipWorktreeSetup(created.id)
+    await vi.waitFor(() => expect(prompts).toEqual([first]))
+    await vi.waitFor(() => expect(closedSessions).toHaveLength(2))
+    expect(prompts).toEqual([first])
+  })
+
+  it.each(['retry', 'skip'])('sends the first prompt once after %s', async (action) => {
+    const { sessions, create, fail, ready, prompts } = await worktreeSession()
+    const { id } = await create()
+    fail()
+    expect(prompts).toEqual([])
+    if (action === 'retry') {
+      sessions.retryWorktreeSetup(id)
+      expect(sessions.summary(id).worktree?.state).toBe('setup')
+      expect(prompts).toEqual([])
+      ready()
+    } else {
+      sessions.skipWorktreeSetup(id)
+    }
+    await vi.waitFor(() => expect(prompts).toEqual([first]))
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    const { entries, session } = await sessions.open(id)
+    expect(entries.filter((entry) => entry.kind === 'user')).toHaveLength(1)
+    expect(
+      entries.some((e) => e.kind === 'notice' && e.noticeCopy?.kind === 'closed_before_sent'),
+    ).toBe(false)
+    expect(session.queue).toEqual([])
+    expect(prompts).toEqual([first])
+  })
+
+  it.each(['retry', 'skip'])('keeps the queue on disk until %s after restart', async (action) => {
+    const { sessions, create, createManager, fail, ready, prompts, prompt } =
+      await worktreeSession()
+    const { id } = await create()
+    fail()
+    sessions.shutdown()
+    await sessions.flush()
+
+    const restored = createManager()
+    await restored.load()
+    expect(restored.summary(id).worktree?.state).toBe('setup-failed')
+    const { session, entries } = await restored.open(id)
+    const entry = entries.find((e) => e.kind === 'user')
+    expect(session.queue).toMatchObject([{ content: prompt, unsentEntry: entry?.id }])
+    expect(session.queuePaused).toBe(false)
+    expect(prompts).toEqual([])
+    if (action === 'retry') {
+      await restored.resumeQueue(id)
+      expect(restored.summary(id).status).toBe('closed')
+      restored.retryWorktreeSetup(id)
+      expect(prompts).toEqual([])
+      ready()
+    } else {
+      restored.skipWorktreeSetup(id)
+    }
+    await vi.waitFor(() => expect(prompts).toEqual([first]))
+    await vi.waitFor(() => expect(restored.summary(id).status).toBe('ready'))
+    expect((await restored.open(id)).entries.filter((e) => e.kind === 'user')).toHaveLength(1)
+    expect(prompts).toEqual([first])
+  })
+
+  async function worktreeWithFailingIndex() {
+    let blocked = false
+    const failedWrite = vi.fn()
+    const file = new JsonFile<SessionsFile>({
+      file: sessionsFile(dir, log).file,
+      version: 1,
+      migrations: {},
+      parse: parseSessionsFile,
+      empty: () => ({ version: 1, sessions: [] }),
+      log,
+      writeFile: async (target, data) => {
+        if (blocked) {
+          failedWrite()
+          throw new Error('Index write failed')
+        }
+        await writeFileAtomic(target, data)
+      },
+    })
+    const fixture = await worktreeSession({ file })
+    const { id } = await fixture.create()
+    expect(await file.flushWritten()).toBe(true)
+    const block = (value = true) => {
+      blocked = value
+    }
+    const restart = async () => {
+      fixture.sessions.shutdown()
+      await fixture.sessions.flush()
+      const restored = fixture.createManager()
+      await restored.load()
+      await restored.reconcileInterruptedOnStartup()
+      return restored
+    }
+    return { ...fixture, id, file, block, restart, failedWrite }
+  }
+
+  it.each(['skip', 'retry', 'skip with a read-only index'])(
+    'does not repeat a first prompt after a failed dequeue write on %s',
+    async (action) => {
+      const { id, sessions, file, fail, ready, block, restart, failedWrite, prompts } =
+        await worktreeWithFailingIndex()
+      fail()
+      expect(await file.flushWritten()).toBe(true)
+      const saved = (await sessionsFile(dir, log).load()).sessions.find((item) => item.id === id)
+      expect(saved?.resumeWorktreeQueue).toBe(true)
+      expect(saved?.queue).toHaveLength(1)
+      if (action === 'skip with a read-only index') file.readOnly = true
+      else block()
+      if (action === 'retry') {
+        sessions.retryWorktreeSetup(id)
+        ready()
+      } else sessions.skipWorktreeSetup(id)
+      if (file.readOnly) expect(await file.flushWritten()).toBe(true)
+      else await vi.waitFor(() => expect(failedWrite).toHaveBeenCalled())
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      const before = await sessions.open(id)
+      const sentBeforeRestart = prompts.length
+      const restored = await restart()
+      restored.skipWorktreeSetup(id)
+      await vi.waitFor(() => expect(restored.summary(id).status).toBe('ready'))
+      expect(prompts).toEqual([first])
+      expect(sentBeforeRestart).toBe(0)
+      expect(before.session.queue).toEqual(saved?.queue)
+      expect(before.session.queuePaused).toBe(true)
+      expect(
+        before.entries.some(
+          (entry) =>
+            entry.kind === 'notice' &&
+            entry.titleTemplate?.key === 'notice.worktreeQueueWrite.title',
+        ),
+      ).toBe(true)
+    },
+  )
+
+  it('recovers the first prompt after a failed enqueue write', async () => {
+    const { id, fail, file, block, restart, prompts, prompt } = await worktreeWithFailingIndex()
+    block()
+    fail()
+    expect(await file.flushWritten()).toBe(false)
+    const restored = await restart()
+    const { session } = await restored.open(id)
+    expect(session.queue).toMatchObject([{ content: prompt }])
+    expect(session.queuePaused).toBe(true)
+    expect(prompts).toEqual([])
+    restored.skipWorktreeSetup(id)
+    await restored.resumeQueue(id)
+    await vi.waitFor(() => expect(prompts).toEqual([first]))
+    await vi.waitFor(() => expect(restored.summary(id).status).toBe('ready'))
+  })
+
+  it('keeps the fallback after both enqueue and dequeue writes fail', async () => {
+    const { id, sessions, fail, file, block, restart, prompts, prompt } =
+      await worktreeWithFailingIndex()
+    block()
+    fail()
+    expect(await file.flushWritten()).toBe(false)
+    sessions.skipWorktreeSetup(id)
+    await vi.waitFor(async () => expect((await sessions.open(id)).session.queuePaused).toBe(true))
+    const restored = await restart()
+    const { session } = await restored.open(id)
+    expect(session.queue).toMatchObject([{ content: prompt }])
+    expect(session.queuePaused).toBe(true)
+    expect(prompts).toEqual([])
+  })
+
+  it('checks a manual retry after a failed dequeue write until the disk recovers', async () => {
+    const { id, sessions, fail, file, block, restart, prompts } = await worktreeWithFailingIndex()
+    fail()
+    expect(await file.flushWritten()).toBe(true)
+    block()
+    sessions.skipWorktreeSetup(id)
+    const paused = () =>
+      vi.waitFor(async () => expect((await sessions.open(id)).session.queuePaused).toBe(true))
+    await paused()
+    await sessions.resumeQueue(id)
+    await paused()
+    expect(prompts).toEqual([])
+    block(false)
+    await sessions.resumeQueue(id)
+    await vi.waitFor(() => expect(prompts).toEqual([first]))
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+    const restored = await restart()
+    expect((await restored.open(id)).session.queue).toEqual([])
+    expect(prompts).toEqual([first])
+  })
+
+  it('keeps the prompt when setup fails before the session opens', async () => {
+    const { sessions, create, prompts } = await worktreeSession({ failed: true })
+    const { id } = await create()
+    expect(sessions.summary(id).worktree?.state).toBe('setup-failed')
+    expect(prompts).toEqual([])
+    sessions.skipWorktreeSetup(id)
+    await vi.waitFor(() => expect(prompts).toEqual([first]))
+  })
+
+  it('does not send before setup when the agent disconnects during startup', async () => {
+    const { sessions, create, prompt, prompts } = await worktreeSession({
+      failed: true,
+      disconnect: true,
+    })
+    const { id } = await create()
+    const { session } = await sessions.open(id)
+    expect(session.queue).toMatchObject([{ content: prompt }])
+    expect(session.status).toBe('closed')
+    expect(prompts).toEqual([])
+  })
+
+  it('keeps a prepared child prompt when setup fails before adoption', async () => {
+    const { sessions, target, prompt, fail, prompts } = await worktreeSession()
+    const parent = await sessions.create({ ...target, worktree: { base: 'main' } })
+    const child = { ...target, parentId: parent.id }
+    const prepared = await sessions.prepare(child, 'win-1')
+    fail()
+    const { id } = await sessions.create({ ...child, preparedId: prepared.id, prompt })
+    expect(id).toBe(prepared.id)
+    expect(prompts).toEqual([])
+    sessions.skipWorktreeSetup(id)
+    await vi.waitFor(() => expect(prompts).toEqual([first]))
+  })
+
+  it('keeps a reloaded archived child queued when its parent skips setup', async () => {
+    const { sessions, create, target, fail, prompts } = await worktreeSession()
+    const parent = await create()
+    const prompt = [{ type: 'text' as const, text: 'child' }]
+    const child = await sessions.create({ ...target, parentId: parent.id, prompt })
+    fail()
+    await sessions.queue(child.id, [{ type: 'text', text: 'withdraw' }])
+    const [opening, followUp] = (await sessions.open(child.id)).session.queue
+    if (!opening || !followUp) throw new Error('Missing child prompts')
+    await sessions.archive(child.id)
+    await sessions.unqueue(child.id, followUp.id)
+    sessions.skipWorktreeSetup(parent.id)
+    await vi.waitFor(() => expect(sessions.summary(parent.id).status).toBe('ready'))
+    expect((await sessions.open(child.id)).session.queue).toEqual([opening])
+    expect(prompts).toEqual([first])
+  })
+
+  it('delivers a follow-up queued during setup failure after the first prompt', async () => {
+    const { sessions, create, fail, prompts } = await worktreeSession()
+    const { id } = await create()
+    fail()
+    await sessions.queue(id, [{ type: 'text', text: 'second' }])
+    expect(prompts).toEqual([])
+    sessions.skipWorktreeSetup(id)
+    await vi.waitFor(() => expect(prompts).toEqual([first, 'second']))
+  })
+
+  it('leaves only the follow-up when the user withdraws the first prompt', async () => {
+    const { sessions, create, fail, prompts } = await worktreeSession()
+    const { id } = await create()
+    await sessions.queue(id, [{ type: 'text', text: 'second' }])
+    fail()
+    const { queue } = (await sessions.open(id)).session
+    expect(queue).toHaveLength(2)
+    const [opening] = queue
+    if (!opening) throw new Error('Missing first prompt')
+    await sessions.unqueue(id, opening.id)
+    sessions.skipWorktreeSetup(id)
+    await vi.waitFor(() => expect(prompts).toEqual(['second']))
+  })
+
+  it('keeps the Bot sender when releasing work after a setup failure', async () => {
+    const { sessions, target, fail, prompts } = await worktreeSession({ bot: true })
+    const { sessionId } = await sessions.createBotWorkSession({
+      ...target,
+      model: null,
+      prompt: first,
+      title: 'Review changes',
+      level: 'commands',
+      bot: { botId: 'bot', role: 'work', homeHostId: null, requestId: 'request' },
+    })
+    fail()
+    const { queue } = (await sessions.open(sessionId)).session
+    expect(queue[0]?.from?.bot?.id).toBe('bot')
+    sessions.skipWorktreeSetup(sessionId)
+    await vi.waitFor(() => expect(prompts).toHaveLength(1))
+    expect(prompts[0]).toContain(first)
+  })
+
+  it('keeps a paused queue paused through another setup failure and skip', async () => {
+    const { sessions, create, fail, prompts, prompt } = await worktreeSession()
+    const { id } = await create()
+    fail()
+    await sessions.stopFromTool(id, false, { keepOwnQueued: true })
+    sessions.retryWorktreeSetup(id)
+    fail()
+    sessions.skipWorktreeSetup(id)
+    const { session } = await sessions.open(id)
+    expect(session.queue).toMatchObject([{ content: prompt }])
+    expect(session.queuePaused).toBe(true)
+    expect(prompts).toEqual([])
+  })
+
+  it('clears a stored first prompt on stop before setup is skipped', async () => {
+    const { sessions, create, fail, createManager, prompts } = await worktreeSession()
+    const { id } = await create()
+    fail()
+    sessions.shutdown()
+    await sessions.flush()
+    const restored = createManager()
+    await restored.load()
+    expect((await restored.stopFromTool(id)).clearedQueue).toBe(1)
+    restored.skipWorktreeSetup(id)
+    expect((await restored.open(id)).session.queue).toEqual([])
+    expect(prompts).toEqual([])
+  })
+
+  async function releasedRoutine() {
+    const { sessions, target, fail, prompts } = await worktreeSession({ critical: true })
+    const controller = new AbortController()
+    const { id } = await sessions.createRun({
+      ...target,
+      options: {},
+      prompt: first,
+      routine: { routineId: 'routine', runId: 'run', trigger: 'manual', scheduledFor: null },
+      bot: { botId: 'bot', role: 'work', homeHostId: null, requestId: 'request' },
+      scope: { level: 'commands', web: false },
+      mode: null,
+      signal: controller.signal,
+    })
+    fail()
+    await vi.waitFor(() => expect(sessions.summary(id).status).toBe('closed'))
+    const { queue } = (await sessions.open(id)).session
+    expect(queue).toHaveLength(1)
+    return { sessions, id, controller, prompts, queue }
+  }
+
+  it('withdraws a cancelled Bot routine prompt even after idle release', async () => {
+    const { sessions, id, controller, prompts } = await releasedRoutine()
+    controller.abort()
+    await sessions.cancel(id)
+    sessions.skipWorktreeSetup(id)
+    expect((await sessions.open(id)).session.queue).toEqual([])
+    expect(prompts).toEqual([])
+  })
+
+  it('cannot undo removal of a cancelled routine prompt after idle release', async () => {
+    const { sessions, id, controller, prompts, queue } = await releasedRoutine()
+    const [opening] = queue
+    if (!opening) throw new Error('Missing routine prompt')
+    await sessions.unqueue(id, opening.id, true)
+    controller.abort()
+    await sessions.cancel(id)
+    const { restored } = await sessions.restoreUnqueued(id, opening.id)
+    sessions.skipWorktreeSetup(id)
+    expect(restored).toBe(false)
+    expect((await sessions.open(id)).session.queue).toEqual([])
     expect(prompts).toEqual([])
   })
 })
@@ -33329,7 +34328,7 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
         id: string,
         toolKind: 'read' | 'edit' | 'execute' | 'other',
         locations: string[],
-        extra?: { title?: string; mcpTool?: { server: string; tool: string } },
+        extra?: { title?: string; command?: string; mcpTool?: { server: string; tool: string } },
       ) => ({
         toolEntryId: id,
         toolCallId: id,
@@ -33347,6 +34346,7 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
                 kind: 'tool' as const,
                 title: extra?.title ?? `${toolKind} tool`,
                 toolKind,
+                rawInput: extra?.command,
                 status: 'in_progress' as const,
                 locations: locations.map((p) => ({ path: p })),
                 content: [],
@@ -33482,10 +34482,25 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
       const scopedAcpId = (await sessions.open(scopedBotRoutine.id)).session.acpSessionId!
       const scopedTarget = targets.get(scopedAcpId)!
 
+      // A missing command cannot be checked against the run's scope.
+      const unknown = scopedTarget.requestPermission(
+        makeReq('unknown', 'execute', [repo]),
+        new AbortController().signal,
+      )
+      const pending = (await sessions.snapshot(scopedBotRoutine.id)).entries.find(
+        (entry) => entry.id === 'unknown',
+      )
+      if (pending?.kind !== 'tool' || !pending.permission)
+        throw new Error('Expected a command card')
+      await sessions.respond(scopedBotRoutine.id, pending.permission.requestId, {
+        optionId: 'reject',
+      })
+      expect(await unknown).toEqual({ optionId: 'reject' })
+
       // Turn 1: in-scope command auto-approved; persistent Bot MCP grant auto-approved.
       expect(
         await scopedTarget.requestPermission(
-          makeReq('t-bg-1', 'execute', [repo]),
+          makeReq('t-bg-1', 'execute', [repo], { command: 'git status' }),
           new AbortController().signal,
         ),
       ).toEqual({ optionId: 'allow-once' })
@@ -33510,7 +34525,7 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
       })
       expect(
         await scopedTarget.requestPermission(
-          makeReq('t-bg-cont-cmd', 'execute', [repo]),
+          makeReq('t-bg-cont-cmd', 'execute', [repo], { command: 'git status' }),
           new AbortController().signal,
         ),
       ).toEqual({ optionId: 'allow-once' })
@@ -33546,7 +34561,14 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
           },
         ],
       })
-      await sessions.prompt(scopedBotRoutine.id, [{ type: 'text', text: 'Continue interactively' }])
+      await sessions.prompt(
+        scopedBotRoutine.id,
+        [{ type: 'text', text: 'Continue interactively' }],
+        undefined,
+        undefined,
+        undefined,
+        'user',
+      )
       const userTurnEditPending = scopedTarget.requestPermission(
         makeReq('t-user-takeover-edit', 'edit', [path.join(repo, 'app.ts')]),
         new AbortController().signal,

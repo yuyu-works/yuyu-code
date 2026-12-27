@@ -210,6 +210,23 @@ it.each(ids)('%s never launches with a waiting key', async (agentId) => {
   expect(leases).not.toHaveBeenCalled()
 })
 
+it.each(ids)('%s says what its launch reaches the provider with', async (agentId) => {
+  const { id, library, protocol, start } = await fixture(agentId, { withHeader: true })
+  const isCurrent = async (changed: () => Promise<unknown>) => {
+    const { access } = (await start()).launch
+    await changed()
+    return library.accessOf(id, access!.protocol) === access!.print
+  }
+  const { models } = library.getForHost(id)!
+  expect(await isCurrent(async () => {})).toBe(true)
+  expect(await isCurrent(() => library.update(id, { name: 'Renamed', models }))).toBe(true)
+  expect(await isCurrent(() => library.setKey(id, 'replacement-key'))).toBe(false)
+  expect(await isCurrent(() => library.update(id, { headers: {} }))).toBe(false)
+  const endpoints = { [protocol]: `${oldHost}/other` }
+  expect(await isCurrent(() => library.update(id, { endpoints }))).toBe(false)
+  expect(await isCurrent(() => library.clearKey(id))).toBe(false)
+})
+
 it('CodeBuddy keeps the selected model, key and headers in its own run', async () => {
   const { snapshot } = await fixture('codebuddy', { withHeader: true })
   const { child, converted } = await snapshot()

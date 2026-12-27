@@ -29,6 +29,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { BotAvatarView } from './BotAvatarView';
 import { HostIcon } from './HostIcon';
+import { backSteps } from '../state/BackSteps';
 import { IdleBotsCleanupSheet } from './IdleBotsCleanupSheet';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
@@ -540,6 +541,7 @@ export struct HomeBotsStrip {
     }
     .width('100%')
     .bindSheet($$this.idleSheetOpen, this.IdleCleanupSheetBuilder(), {
+      onWillAppear: (): void => backSteps.notifyCover(),
       detents: [SheetSize.MEDIUM, SheetSize.LARGE],
       showClose: false,
       dragBar: false,

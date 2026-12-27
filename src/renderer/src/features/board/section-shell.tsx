@@ -18,7 +18,6 @@ import { SortableGroup } from '@renderer/features/sidebar/sortable-list'
 import { opens, type ThemedTrigger } from '@renderer/features/theme-components/active'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { Themed } from '@renderer/features/theme-components/themed'
-import { cn } from '@renderer/lib/utils'
 import { Fold } from './row-parts'
 
 // Every row of a section, live or ended, and the bar that unfolds the ended ones.
@@ -228,10 +227,9 @@ export function BoardSection({
                 <PaneIcon icon={ArrowRight01Icon} size={12} className="kb-sec-caret" />
                 {rollup && (
                   <span className="kb-rollup" aria-hidden={open}>
-                    {rollupDot && (
-                      <span className={cn('kb-rollup-dot', `kb-rollup-dot--${rollupDot}`)} />
-                    )}
-                    <span className="kb-rollup-text">{rollup}</span>
+                    <span className="kb-rollup-text" data-tone={rollupDot ?? undefined}>
+                      {rollup}
+                    </span>
                   </span>
                 )}
               </button>

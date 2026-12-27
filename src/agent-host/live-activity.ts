@@ -22,7 +22,8 @@ import type {
 } from '@shared/host-control'
 import { template, type MessageTemplate } from '@shared/message-templates'
 import { formatStepTitle, type RoundView, type TaskNeed, type TaskView } from '@shared/workflow'
-import { translate, type HostMessage } from './i18n'
+import { displayActivityText } from '@shared/yuyu/tool-labels'
+import { currentLocale, translate, type HostMessage } from './i18n'
 import { WORKING } from './workflow/views'
 
 /** 失败状态在实时活动中的展示窗口（15 分钟）。 */
@@ -317,7 +318,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
     if (s.status === 'running' || s.status === 'awaiting_permission') {
       if (!runningIds.has(s.id)) {
         runningIds.add(s.id)
-        const activityBody = s.activity?.detail ? s.activity.detail : s.activity?.title || undefined
+        const activityBody = displayActivityText(s.activity, currentLocale())
         running.push({
           sessionId: s.id,
           agentId: s.agentId,
@@ -576,9 +577,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       } else if (focusStepSummary) {
         phase = focusStepSummary.phase || 'working'
         activityKind = focusStepSummary.activity?.toolKind || undefined
-        body = focusStepSummary.activity?.detail
-          ? focusStepSummary.activity.detail
-          : focusStepSummary.activity?.title || undefined
+        body = displayActivityText(focusStepSummary.activity, currentLocale())
         if (!body && (focusRound.asking || focusStepSummary.permissionCount > 0)) {
           state = template('tasks.liveAsking')
         }

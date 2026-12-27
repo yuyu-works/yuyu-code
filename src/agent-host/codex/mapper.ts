@@ -38,6 +38,7 @@ import {
   findToolEntryId,
   firstUserMessage,
   messageEntryId,
+  commandInputOf,
   rawInputText,
   repeatsFirstMessage,
   sanitizeModelRetryError,
@@ -689,6 +690,28 @@ export class ThreadMapper {
     return out
   }
 
+  /** Keep prompt identity local to one manual history read, across all of its pages. */
+  historyReplay(threadId: string) {
+    const prompted = new Set<string>()
+    return (
+      item: ThreadItem,
+      ctx: MapperContext,
+      turnId: string | null | undefined,
+    ): MapperOutput => {
+      const out = this.replay(item, ctx, threadId)
+      if (item.type !== 'userMessage') return out
+      // Only the opening prompt can rewind this turn. Count even prompts mapped to cards.
+      const opening = turnId && !prompted.has(turnId)
+      if (turnId) prompted.add(turnId)
+      for (const patch of out.patches) {
+        if (patch.op !== 'entry.add' || patch.entry.kind !== 'user') continue
+        if (opening) patch.entry.agentRef = turnId
+        else patch.entry.steered = true
+      }
+      return out
+    }
+  }
+
   /** A message Kettu writes as the agent's, such as the answer to a command. */
   say(ctx: MapperContext, markdown: string): MapperOutput {
     const out = output()
@@ -1153,8 +1176,15 @@ export class ThreadMapper {
     done: boolean,
   ): void {
     const facts = commandFacts(item.command, item.cwd, item.commandActions)
+    const commandInput = commandInputOf(
+      { command: item.command, cwd: item.cwd },
+      ctx.cwd ?? ctx.thread.session.projectPath,
+      ctx.platform,
+      facts.rawInput ?? null,
+    )
     const changes: ToolChanges = {
       ...facts,
+      ...(commandInput ? { commandInput } : {}),
       status: done ? toolStatus(item.status) : 'in_progress',
     }
     if (done) {
@@ -1218,6 +1248,7 @@ export class ThreadMapper {
       permission: null,
       permissionResult: null,
       ...(changes.rawInput !== undefined ? { rawInput: changes.rawInput } : {}),
+      ...(changes.commandInput ? { commandInput: changes.commandInput } : {}),
       ...(changes.description !== undefined ? { description: changes.description } : {}),
       ...(changes.question !== undefined ? { question: changes.question } : {}),
       ...(changes.planVersion !== undefined ? { planVersion: changes.planVersion } : {}),

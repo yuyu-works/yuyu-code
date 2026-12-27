@@ -1,3 +1,4 @@
+import { Badge } from '@renderer/components/ui/badge'
 import {
   Alert02Icon,
   AlertCircleIcon,
@@ -178,12 +179,9 @@ function State({
   const now = useNow()
   if (status.waiting > 0) {
     return (
-      <span className="flex min-w-0 items-center gap-1.5">
-        <span className="mx-0.5 size-2 shrink-0 rounded-full bg-attention-dot shadow-[0_0_0_3px_var(--attention-halo)]" />
-        <span className="truncate font-medium text-secondary">
-          {t('indicator.waiting', { count: status.waiting })}
-        </span>
-      </span>
+      <Badge variant="attention" className="min-w-0 shrink">
+        <span className="truncate">{t('indicator.waiting', { count: status.waiting })}</span>
+      </Badge>
     )
   }
   if (status.background && !status.running) {
@@ -288,10 +286,5 @@ function CacheLeft({ cache, ending }: { cache: KnownExpiry; ending: boolean }) {
     left < HOUR
       ? t(cache.estimate ? 'card.minutesLeftAbout' : 'card.minutesLeft', { count: left / MINUTE })
       : t(cache.estimate ? 'card.timeLeftAbout' : 'card.timeLeft', { time: countdown(left) })
-  return (
-    <span className="inline-flex items-center gap-1.5">
-      {ending && <span aria-hidden className="size-2 rounded-full border-[1.5px] border-warning" />}
-      {text}
-    </span>
-  )
+  return ending ? <Badge variant="warning">{text}</Badge> : <span>{text}</span>
 }
