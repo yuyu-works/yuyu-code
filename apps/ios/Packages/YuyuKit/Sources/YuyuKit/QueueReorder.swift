@@ -404,12 +404,9 @@ public struct QueueDragSession: Equatable, Sendable {
   /// Latest vertical drag translation in deck coordinates.
   public private(set) var translationY: Double
 
-  private init(itemId: String, startIndex: Int, targetIndex: Int, translationY: Double) {
-    self.itemId = itemId
-    self.startIndex = startIndex
-    self.targetIndex = targetIndex
-    self.translationY = translationY
-  }
+  // The model can advance before the view displays a reconciled preview.
+  private let previewIds: [String]
+  private let previewLocks: Set<String>
 
   /// Begins a drag session for `itemId` in `itemIds` when `features` supports `queue-reorder`,
   /// `itemId` is host-confirmed and not locked, and it has at least one legal move destination.
@@ -428,7 +425,9 @@ public struct QueueDragSession: Equatable, Sendable {
       itemId: itemId,
       startIndex: startIndex,
       targetIndex: startIndex,
-      translationY: 0
+      translationY: 0,
+      previewIds: itemIds,
+      previewLocks: lockedItemIds
     )
   }
 
@@ -459,7 +458,9 @@ public struct QueueDragSession: Equatable, Sendable {
       itemId: itemId,
       startIndex: liveStart,
       targetIndex: nextTarget,
-      translationY: translationY
+      translationY: translationY,
+      previewIds: itemIds,
+      previewLocks: lockedItemIds
     )
     return (next, nextTarget != targetIndex)
   }
@@ -481,16 +482,16 @@ public struct QueueDragSession: Equatable, Sendable {
   }
 
   /// Re-validates the drop against the live `itemIds`, `features`, and `lockedItemIds` right
-  /// before committing, returning a freshly resolved `QueueMovePlan` (with current `beforeItemId`)
-  /// or `nil` when the dragged item disappeared, became locked, reordering is unavailable, or the
-  /// drop is now a no-op.
+  /// before committing. Only a preview already reconciled with this order and these locks
+  /// may move the item. A drop must never silently choose a different neighbor.
   public func commitPlan(
     in itemIds: [String],
     features: Set<String>,
     lockedItemIds: Set<String> = [],
     rowStep: Double = ComposerQueueStackLayout.rowStep
   ) -> QueueMovePlan? {
-    guard let live = reconciled(with: itemIds, features: features, lockedItemIds: lockedItemIds, rowStep: rowStep),
+    guard itemIds == previewIds, lockedItemIds == previewLocks,
+      let live = reconciled(with: itemIds, features: features, lockedItemIds: lockedItemIds, rowStep: rowStep),
       live.targetIndex != live.startIndex
     else { return nil }
     return QueueReorder.plan(
@@ -500,6 +501,60 @@ public struct QueueDragSession: Equatable, Sendable {
       features: features,
       lockedItemIds: lockedItemIds
     )
+  }
+}
+
+/// A row chooses one operation at recognition time. Only the recognizer that took the
+/// touch can update it or consume its release, even if the same row is lifted again.
+public struct QueueRowGesture: Equatable, Sendable {
+  public enum Start: Sendable { case hold, handle, pan }
+  public enum Owner: Sendable { case reorder, stack, swipe }
+  public enum Finish: Sendable { case drop, stack, remove }
+
+  public private(set) var itemId: String?
+  public private(set) var owner: Owner?
+  private var generation: UInt64 = 0
+
+  public init() {}
+
+  public mutating func begin(
+    _ start: Start, itemId: String, dx: Double, dy: Double, canReorder: Bool, canRemove: Bool
+  ) -> UInt64? {
+    guard owner == nil else { return nil }
+    switch start {
+    case .hold, .handle:
+      guard canReorder else { return nil }
+      owner = .reorder
+    case .pan:
+      if abs(dy) > abs(dx) * 1.25 {
+        owner = .stack
+      } else if canRemove && -dx > abs(dy) * 1.3 {
+        owner = .swipe
+      } else {
+        return nil
+      }
+    }
+    self.itemId = itemId
+    generation &+= 1
+    return generation
+  }
+
+  public func owns(_ token: UInt64) -> Bool { owner != nil && generation == token }
+
+  public mutating func finish(token: UInt64, dx: Double, dy: Double) -> Finish? {
+    guard owns(token) else { return nil }
+    defer { cancel() }
+    switch owner {
+    case .reorder: return .drop
+    case .stack: return abs(dy) > abs(dx) * 1.25 ? .stack : nil
+    case .swipe: return dx < -90 && -dx > abs(dy) * 1.3 ? .remove : nil
+    case nil: return nil
+    }
+  }
+
+  public mutating func cancel() {
+    owner = nil
+    itemId = nil
   }
 }
 
