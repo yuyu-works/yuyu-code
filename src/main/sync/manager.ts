@@ -729,6 +729,7 @@ interface PersistedItemState extends BesideItem, PendingApply, projectDeletes.Pr
   preservedLocalChecksum?: string
   /** What this computer made of the version it was given, which nobody changed here. */
   writtenChecksum?: string
+  pluginValuesChecksum?: string
   /** The version that took it knew fewer fields, so it is read once more. */
   reread?: true
   /** True while local record changes or deletions have not yet been confirmed by the backend. */
@@ -862,6 +863,7 @@ interface SyncRound {
 /** One reading of this computer's content, with what could not be read. */
 interface LocalRead {
   exported: ExportedSyncItems
+  plugins: LocalSyncInput['plugins']
   /** The settings as they are here, with what does not sync. */
   settings: Record<string, unknown>
   /** The settings whose value is a default that was never chosen or synced here. */
@@ -1621,6 +1623,7 @@ export class ConfigSyncManager {
       }
       const existingEncrypted = entry.encryptedValue
       const rest: PersistedItemState = { ...entry }
+      pluginIds.noteSecretValues(rest)
       delete rest.encryptedValue
       let encryptedValue: string | undefined
       if (entry.pendingApply && !entry.record.deleted) {
@@ -3295,6 +3298,7 @@ export class ConfigSyncManager {
     }
     return {
       exported,
+      plugins: raw.plugins,
       settings,
       unset,
       knownPrefs,
@@ -4086,6 +4090,7 @@ export class ConfigSyncManager {
     localValue: unknown,
   ): CollectionItemRecord | null {
     if (existing) {
+      if (localValue === undefined && pluginIds.isSecretRetry(existing)) return null
       // A deletion the cloud already has no longer competes with an item created again, and a
       // project that changed its key gave nothing up.
       if (existing.record.deleted && (!existing.pendingUpload || existing.moved)) return null
@@ -5498,7 +5503,10 @@ export class ConfigSyncManager {
           }
           continue
         }
-        if (!this.canUploadDeletion(domain, itemId)) continue
+        if (!this.canUploadDeletion(domain, itemId)) {
+          if (!includeUnknown) pluginIds.retrySecret(state, entry, local, this.options.adapter)
+          continue
+        }
         if (domain === 'optional' && isRemoteOwnedSingleHostBot(entry.record.value, local.owner)) {
           // A non-Home Host must never emit a DELETE tombstone for another host's single-host Bot.
           entry.pendingApply = 'deferred'
@@ -5783,6 +5791,8 @@ export class ConfigSyncManager {
     let rawChecksum: string | undefined
     const currentChecksum = (): string => (rawChecksum ??= computeSyncChecksum(value))
     const isOwn = existing?.record.deviceId === this.options.deviceId
+    if (domain === 'secrets' && existing && pluginIds.keepSecretSource(existing, local, isOwn))
+      return
     const checksum =
       existing &&
       ((domain === 'themes' && isDeepStrictEqual(value, existing.record.value)) ||

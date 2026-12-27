@@ -4,22 +4,89 @@ import { sanitizeUrlSecrets } from '@shared/left-out-values'
 import { canonicalPluginId, stablePluginSyncId, syncedGithubSource } from '@shared/plugin-sync-id'
 import type { PluginSource } from '@shared/plugins'
 import { wasUninstalled } from './deletions'
-import { computeSyncChecksum, createActiveRecord, type CollectionItemRecord } from './merge'
+import type { LocalSyncAdapter } from './manager'
+import {
+  computeSyncChecksum,
+  createActiveRecord,
+  withoutLaterFields,
+  type CollectionItemRecord,
+} from './merge'
 import { clearPendingApply, type PendingApply } from './pending-apply'
-import type { ExportedSyncItems } from './provider'
+import type { ExportedSyncItems, LocalSyncInput } from './provider'
 
 interface PluginEntry extends PendingApply {
   record: CollectionItemRecord
   revision: number
   pendingUpload?: boolean
+  pluginValuesChecksum?: string
+  reread?: true
 }
 
 type Tracked = Readonly<Record<string, PluginEntry>>
+
+interface LocalPlugins {
+  plugins: LocalSyncInput['plugins']
+  exported: ExportedSyncItems
+}
 
 /** The local id is already matched. Legacy GitHub ids omit the ref and fold the path. */
 export function matchesSecretSource(source: PluginSource, sourceId?: string): boolean {
   if (sourceId === undefined) return source.kind === 'kettu' || source.kind === 'local'
   return stablePluginSyncId(source) === sourceId
+}
+
+/** The full checksum includes the source. Keep the other comparison across redaction too. */
+export function noteSecretValues(entry: PluginEntry): void {
+  const item = entry.record.value as { kind?: string; sourceId?: string } | null
+  if (item === null && !entry.record.deleted) return
+  if (!entry.pendingApply && item?.kind === 'plugin_secret' && item.sourceId) {
+    entry.pluginValuesChecksum = computeSyncChecksum(withoutLaterFields(item))
+  } else {
+    delete entry.pluginValuesChecksum
+  }
+}
+
+/** A change of installation alone neither assigns another device's value nor removes its tag. */
+export function keepSecretSource(entry: PluginEntry, local: LocalPlugins, isOwn: boolean): boolean {
+  const { record } = entry
+  const item = local.exported.secrets[record.itemId]
+  if (item?.kind !== 'plugin_secret' || entry.pendingApply || record.deleted) return false
+  if (computeSyncChecksum(item) === record.checksum) return false
+  // Undo can hide the installation even on the first read after upgrading an older state file.
+  if (!item.sourceId && !local.plugins?.some(({ id }) => id === item.pluginId)) return true
+  const unbound = withoutLaterFields(item)
+  const checksum = computeSyncChecksum(unbound)
+  // Only the original writer can fill in a legacy record when its installation becomes visible.
+  if (checksum === record.checksum) {
+    if (isOwn) return false
+    // Merge a later tag from that writer against the actual legacy value, even after a restart.
+    record.value ??= unbound
+    return true
+  }
+  noteSecretValues(entry)
+  return checksum === entry.pluginValuesChecksum
+}
+
+export function isSecretRetry({ reread, record }: PluginEntry): boolean {
+  return (
+    reread === true && record.domain === 'secrets' && record.itemId.startsWith('plugin-secret:')
+  )
+}
+
+/** After uninstall cleanup, read the cloud copy again and let the adapter check the new install. */
+export function retrySecret(
+  state: { cursor: number },
+  entry: PluginEntry,
+  local: LocalPlugins,
+  adapter: LocalSyncAdapter,
+): void {
+  const { record, revision } = entry
+  if (!record.itemId.startsWith('plugin-secret:') || entry.pendingUpload || revision <= 0) return
+  const pluginId = record.itemId.slice('plugin-secret:'.length)
+  if (adapter.pluginClearState?.(pluginId)) return
+  if (!local.plugins?.some(({ id, source }) => id === pluginId && source?.kind === 'github')) return
+  entry.reread = true
+  state.cursor = Math.min(state.cursor, revision - 1)
 }
 
 function priority(entry: PluginEntry): number {

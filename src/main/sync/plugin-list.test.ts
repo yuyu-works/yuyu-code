@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
+import { pluginId } from '../../agent-host/plugins/plugin-id'
 import {
   PLAN_KIT,
   platformPackage,
@@ -14,14 +15,18 @@ import {
   REVIEW_KIT,
   SHIP_KIT,
 } from '../../agent-host/plugins/sync-fixture'
-import { CONFIG_SYNC_SCHEMA_VERSION, encodeSyncItemId } from '@shared/config-sync'
+import {
+  CONFIG_SYNC_SCHEMA_VERSION,
+  DEFAULT_SYNC_OPTIONAL_DOMAINS,
+  encodeSyncItemId,
+} from '@shared/config-sync'
 import { pluginQuotaSourceKey } from '@shared/external-quotas'
 import { decryptSyncJson, encryptSyncJson, syncKeyId } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
 import { createActiveRecord, sentItem } from './merge'
 import { sanitizePluginItem } from './provider'
 import { gatewayBackend, removeDevices } from './test-devices'
-import { pluginComputer } from './test-plugins'
+import { marketplacePluginHost, pluginComputer } from './test-plugins'
 
 afterEach(removeDevices)
 
@@ -265,25 +270,155 @@ it('syncs settings and removal under one id across GitHub spellings', async () =
 const KITS = 'https://github.com/example/kits'
 const FOLDER = `${KITS}/tree/main/plugins/foo`
 const MIXED = 'https://github.com/Example/Review-Kit'
+const BETA = `${REVIEW_KIT}/tree/beta`
 
-/** Hiding the sender's plugin list produces the same untagged value as a legacy export. */
-async function legacyCredential(url: string) {
+/** Keep the installations independent, even when a different branch has the same local id. */
+async function syncSecrets(sync: Computer['sync']) {
+  sync.updateDomainConfig(['secrets'], DEFAULT_SYNC_OPTIONAL_DOMAINS)
+  expect(await sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
+}
+
+async function credentialPair() {
   const gateway = new FakeSyncGateway()
   const repos = pluginRepos()
   const tokens: Record<string, Record<string, string>> = {}
   const received: typeof tokens = {}
   const a = await pluginComputer(gateway, repos, 'dev-a', undefined, tokens)
   const b = await pluginComputer(gateway, repos, 'dev-b', a, received)
+  return { a, b, tokens, received, gateway, repos }
+}
+
+/** Hiding the sender's plugin list produces the same untagged value as a legacy export. */
+async function legacyCredential(url: string) {
+  const pair = await credentialPair()
+  const { a, tokens, gateway } = pair
   const { id } = await a.host().install(url)
   tokens[id] = { token: 'fixture-token' }
   a.reads.as = (snapshot) => ({ ...snapshot, plugins: [] })
   expect(await a.sync.sync()).toMatchObject({ status: 'ok' })
   expect(gateway.live('acc', 'secrets')).toEqual([encodeSyncItemId(`plugin-secret:${id}`)])
-  return { a, b, id, received, gateway }
+  return { ...pair, id }
 }
 
+/** Keep only the metadata an older version recorded after saving the value locally. */
+async function legacySecretState(computer: Computer, id: string) {
+  const path = join(computer.list, '..', '..', 'sync', 'acc', 'state.json')
+  const state = JSON.parse(await readFile(path, 'utf8'))
+  const key = `secrets\0plugin-secret:${id}`
+  const { record, etag, revision, remoteItemId } = state.items[key]
+  expect(record).toMatchObject({ deviceId: 'dev-a', value: null })
+  state.items[key] = { record, etag, revision, remoteItemId }
+  await writeFile(path, JSON.stringify(state))
+}
+
+it.each(['sender', 'receiver'])(
+  'does not relabel a legacy credential before an update by the %s',
+  async (writer) => {
+    const { a, b, id, received, gateway, repos } = await legacyCredential(BETA)
+    await syncSecrets(b.sync)
+    await legacySecretState(b, id)
+    received[id] = { token: 'fixture-token' }
+
+    expect((await b.host().install(REVIEW_KIT)).id).toBe(id)
+    const writes = gateway.writes('acc', 'secrets')
+    await syncSecrets(b.open())
+    expect(gateway.writes('acc', 'secrets')).toEqual(writes)
+    expect(received[id]).toEqual({ token: 'fixture-token' })
+    const other: typeof received = {}
+    const c = await pluginComputer(gateway, repos, 'dev-c', a, other)
+    expect((await c.host().install(REVIEW_KIT)).id).toBe(id)
+    await syncSecrets(c.sync)
+    expect(other).toEqual({})
+
+    if (writer === 'sender') {
+      a.reads.as = (snapshot) => snapshot
+      await syncSecrets(a.open())
+      await syncSecrets(b.open())
+      await syncSecrets(c.open())
+      expect(other).toEqual({})
+      await c.host().plugins.uninstall(id)
+      expect((await c.host().install(BETA)).id).toBe(id)
+    } else {
+      received[id] = { token: 'new-local-value' }
+      await syncSecrets(b.open())
+    }
+    await syncSecrets(c.open())
+    expect(other).toEqual(received)
+    expect(gateway.writes('acc', 'secrets')).toHaveLength(writes.length + 1)
+  },
+)
+
+it.each(['live', 'restarted', 'upgraded'])(
+  'keeps a confirmed credential through undo and reinstall (%s)',
+  async (session) => {
+    const { a, b, tokens, received, gateway } = await credentialPair()
+    const { id } = await a.host().install(BETA)
+    tokens[id] = { token: 'beta-only' }
+    await syncSecrets(a.sync)
+    const writes = gateway.writes('acc', 'secrets')
+    if (session === 'upgraded') await legacySecretState(a, id)
+    await a.host().plugins.uninstall(id, { undoable: true })
+    await syncSecrets(session === 'live' ? a.sync : a.open())
+    expect(gateway.writes('acc', 'secrets')).toEqual(writes)
+    expect((await b.host().install(BETA)).id).toBe(id)
+    await syncSecrets(b.sync)
+    expect(received).toEqual(tokens)
+    await a.host().plugins.restore(id)
+    await syncSecrets(a.open())
+    expect(gateway.writes('acc', 'secrets')).toEqual(writes)
+
+    // Restart ends the undo period. Model the host's cleanup of the in-memory vault too.
+    await a.host().plugins.uninstall(id, { undoable: true })
+    await a.restart()
+    await a.host().plugins.cleanupPendingRemovals()
+    delete tokens[id]
+    expect((await a.host().install(REVIEW_KIT)).id).toBe(id)
+    await syncSecrets(a.open())
+    expect(tokens).toEqual({})
+    await a.host().plugins.uninstall(id)
+    expect((await a.host().install(BETA)).id).toBe(id)
+    await syncSecrets(a.open())
+    expect(tokens).toEqual(received)
+    expect(gateway.writes('acc', 'secrets')).toEqual(writes)
+  },
+)
+
+it('keeps the confirmed credential source when an id is reused before cleanup', async () => {
+  const { a, b, tokens, received, gateway } = await credentialPair()
+  const { id } = await a.host().install(BETA)
+  tokens[id] = { token: 'beta-only' }
+  await syncSecrets(a.sync)
+  const writes = gateway.writes('acc', 'secrets')
+  await a.host().plugins.uninstall(id)
+  expect((await a.host().install(REVIEW_KIT)).id).toBe(id)
+  await syncSecrets(a.open())
+  expect(gateway.writes('acc', 'secrets')).toEqual(writes)
+  expect((await b.host().install(REVIEW_KIT)).id).toBe(id)
+  await syncSecrets(b.sync)
+  expect(received).toEqual({})
+})
+
+it.each([
+  { kind: 'kettu', id: 'sample' },
+  { kind: 'local', path: '/plugins/sample' },
+  { kind: 'local', path: '/downloads/sample.zip', zip: 'sample' },
+] as const)('restores a legacy credential by id for %o', async (source) => {
+  const { a, b, tokens, received, gateway } = await credentialPair()
+  const id = pluginId(source)
+  tokens[id] = { token: 'fixture-token' }
+  const { plugins } = (await marketplacePluginHost(id).readSnapshot())!
+  a.reads.as = (snapshot) => ({ ...snapshot, plugins: [{ ...plugins[0]!, source }] })
+  b.reads.as = a.reads.as
+  await syncSecrets(a.sync)
+  const writes = gateway.writes('acc', 'secrets')
+  await syncSecrets(b.sync)
+  expect(received).toEqual(tokens)
+  await syncSecrets(b.open())
+  expect(gateway.writes('acc', 'secrets')).toEqual(writes)
+})
+
 it('never assigns a legacy credential to another GitHub branch with the same id', async () => {
-  const { b, id, received, gateway } = await legacyCredential(`${REVIEW_KIT}/tree/beta`)
+  const { b, id, received, gateway } = await legacyCredential(BETA)
   expect((await b.host().install(REVIEW_KIT)).id).toBe(id)
   const writes = gateway.writes('acc', 'secrets')
   for (const sync of [b.sync, b.open()]) {
@@ -301,6 +436,7 @@ it('waits for a matching GitHub source before applying a legacy credential', asy
   expect(await b.sync.sync()).toMatchObject({ status: 'ok' })
   expect(received).toEqual({})
   a.reads.as = (snapshot) => snapshot
+  b.sync = b.open()
   for (const each of [a, b, a, b]) {
     expect(await each.sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
   }
@@ -348,23 +484,21 @@ it('keeps the 0.2.13 folder credential and quota source on a new computer', asyn
   expect(gateway.writes('acc', 'secrets')).toEqual(writes)
 })
 
-it('keeps credentials off a different branch installed first on the other computer', async () => {
-  const gateway = new FakeSyncGateway()
-  const repos = pluginRepos()
-  const tokens: Record<string, Record<string, string>> = {}
-  const received: typeof tokens = {}
-  const a = await pluginComputer(gateway, repos, 'dev-a', undefined, tokens)
-  const b = await pluginComputer(gateway, repos, 'dev-b', a, received)
-  const beta = `${REVIEW_KIT}/tree/beta`
-  const { id } = await a.host().install(beta)
-  await a.host().install(REVIEW_KIT)
-  expect((await b.host().install(REVIEW_KIT)).id).toBe(id)
-  await b.host().install(beta)
-  tokens[id] = { token: 'beta-only' }
+it.each([
+  [BETA, REVIEW_KIT],
+  [REVIEW_KIT, BETA],
+])('keeps credentials for %s off a different branch installed first', async (first, other) => {
+  const { a, b, tokens, received, gateway } = await credentialPair()
+  const { id } = await a.host().install(first)
+  await a.host().install(other)
+  expect((await b.host().install(other)).id).toBe(id)
+  await b.host().install(first)
+  tokens[id] = { token: 'first-only' }
   for (const each of [a, b, b, a, b]) {
     expect(await each.sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
     expect(received[id]).toBeUndefined()
   }
+  expect(gateway.writes('acc', 'secrets')).toHaveLength(1)
 })
 
 /** An older app used the URL as entered, both in its sync state and in the vault. */
