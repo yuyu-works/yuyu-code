@@ -72,19 +72,21 @@ export struct GitHubReferenceChip {
         });
         Text(this.reference.label)
           .fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink2)
-          .maxLines(1).constraintSize({ maxWidth: 132 }).textOverflow({ overflow: TextOverflow.Ellipsis });
+          .maxLines(1).constraintSize({ maxWidth: this.detail ? '35%' : 132 })
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
         if (this.detail) {
           Text(this.detail.title)
             .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink)
-            .fontWeight(FontWeight.Medium).maxLines(1).flexShrink(1)
-            .constraintSize({ maxWidth: this.fallback ? 180 : '100%' })
+            .fontWeight(FontWeight.Medium).maxLines(1).layoutWeight(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis });
           Text(referenceStateLabel(this.detail.state, this.language))
-            .fontSize(scaledFont(11, this.textSizeIndex)).fontColor(this.tint()).maxLines(1)
+            .fontSize(scaledFont(11, this.textSizeIndex)).fontColor(this.tint()).maxLines(1).flexShrink(0)
             .padding({ left: 6, right: 6, top: 2, bottom: 2 })
             .borderRadius(8).backgroundColor(this.palette.subtle);
         }
       }
+      .width(this.detail ? '100%' : 'auto')
+      .constraintSize({ maxWidth: this.fallback ? 340 : '100%' })
       .margin({ top: this.fallback ? 0 : 6 })
       .padding({ left: 8, right: 8, top: 5, bottom: 5 })
       .backgroundColor(this.palette.card).borderRadius(9)

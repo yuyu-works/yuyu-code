@@ -148,19 +148,29 @@ export interface YuyuPersonalAgentCopy {
   shareSheetTitle: string;
   shareCancel: string;
   shareNewSession: string;
+  shareNewSessionIn: string;
+  shareAllProjects: string;
+  shareAgent: string;
   shareEdit: string;
   sharePickHost: string;
   shareChooseOther: string;
   shareNoProjects: string;
+  shareProjectsUnsupported: string;
   shareProjectsFailed: string;
   shareHostOffline: string;
   shareMissingProject: string;
   shareRetry: string;
   shareResume: string;
   shareDiscard: string;
+  shareDiscardEdited: string;
   shareImportFailed: string;
+  shareReupload: string;
+  shareReuploadFailed: string;
   shareUploadUnconfirmed: string;
   shareSendUnconfirmed: string;
+  shareDraftNotSent: string;
+  shareNotSent: string;
+  shareSendRejected: string;
   shareExtraFiles: string;
   shareOpening: string;
   shareTargetLabel: string;
@@ -184,6 +194,9 @@ export interface YuyuPersonalAgentCopy {
   shareNoBotsOnSupportedHostBody: string;
   shareDraftNeedsComputer: string;
   shareDraftFull: string;
+  shareDraftUnread: string;
+  draftInvalid: string;
+  draftOnOtherComputer: string;
   shareRecentSessionsLabel: string;
   shareCountItems: string;
   shareImagesCount: string;
@@ -206,13 +219,19 @@ export interface YuyuPersonalAgentCopy {
   shareAttachmentUncertain: string;
   shareAttachmentUncertainHint: string;
   shareQueueNotSent: string;
+  shareNotDelivered: string;
+  sharePairingChanged: string;
+  shareAccountChanged: string;
+  sharePairingUnknown: string;
   shareQueueCancel: string;
+  shareCancelFailed: string;
   shareQueueRemove: string;
   shareQueueRetry: string;
   shareQueueSendNow: string;
   shareQueueCopyText: string;
   shareQueueCopiedToast: string;
   shareQueueFull: string;
+  shareClaimChanged: string;
   shareNotStored: string;
   shareSignInFirst: string;
   shareFileMissing: string;
@@ -373,19 +392,29 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareSheetTitle: '交给鱼鱼 Code',
   shareCancel: '取消',
   shareNewSession: '新会话',
+  shareNewSessionIn: '新会话开在',
+  shareAllProjects: '全部项目',
+  shareAgent: '智能体',
   shareEdit: '去编辑草稿',
   sharePickHost: '选择电脑和项目',
   shareChooseOther: '返回选择其他去向',
   shareNoProjects: '这台电脑上没有可用项目。',
+  shareProjectsUnsupported: '请先更新这台电脑上的鱼鱼 Code，再选择项目。',
   shareProjectsFailed: '无法读取项目，请重试或换一台电脑。',
   shareHostOffline: '这台电脑已离线。连接后重试，或选择其他电脑。',
   shareMissingProject: '项目已不可用，请重新选择。',
   shareRetry: '重试',
   shareResume: '继续编辑分享',
   shareDiscard: '丢弃这次分享',
+  shareDiscardEdited: '要丢弃下面这份分享和你做的修改吗？丢弃后无法恢复。',
+  shareReupload: '重新上传 {name}',
+  shareReuploadFailed: '重新上传失败，原件已保留。请重试或重新选择文件。',
   shareImportFailed: '草稿未打开，原件已保留。请检查电脑上的附件后重试。',
   shareUploadUnconfirmed: '不知道电脑有没有收到附件。原件已保留，请先在电脑上核对，再决定要不要重新上传。',
-  shareSendUnconfirmed: '不知道电脑收到没有，先到会话列表看一眼，再决定要不要重发。',
+  shareSendUnconfirmed: '还不确定电脑有没有收到上次发的内容。请先查看会话列表，再决定是否重发。',
+  shareDraftNotSent: '这次没发出去，因为草稿没能保存。请检查设备存储空间后重试。',
+  shareNotSent: '这次没发出去。{reason}',
+  shareSendRejected: '电脑拒绝了这次请求。',
   shareExtraFiles: '请先在原电脑的草稿中移除后来添加的附件，再换电脑。',
   shareOpening: '正在准备草稿…',
   shareTargetLabel: '交给',
@@ -409,6 +438,9 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareNoBotsOnSupportedHostBody: '暂时没有可选的 Bot 和会话。可以先去 Bot 页建一个「我的助理」，再分享一次。',
   shareDraftNeedsComputer: '图片和文件要等电脑连上，才能放进草稿',
   shareDraftFull: '一份草稿最多放 20 个文件，这份草稿放不下了',
+  shareDraftUnread: '没能读到原来的草稿，请再试一次。',
+  draftInvalid: '原来的草稿打不开了，可以重新编辑。',
+  draftOnOtherComputer: '另一份草稿的附件在「{host}」上。切换到这台电脑就能查看。',
   shareRecentSessionsLabel: '选择要放入草稿的会话',
   shareCountItems: '共 {n} 项内容',
   shareImagesCount: '{n} 张图片',
@@ -430,13 +462,19 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareAttachmentUncertain: '不确定电脑是否收到了给 {name} 的附件',
   shareAttachmentUncertainHint: '文件还在这台设备上，不会自动重传。请先在电脑上核实，再决定是否重发。',
   shareQueueNotSent: '没交给 {name}',
+  shareNotDelivered: '没送到',
+  sharePairingChanged: '这台电脑重新配对过，请重新分享。',
+  shareAccountChanged: '这台电脑换了账号，请重新分享。',
+  sharePairingUnknown: '无法确认这台电脑原来的配对，请重新分享。',
   shareQueueCancel: '取消',
+  shareCancelFailed: '没能保存取消操作。请再试一次移除这条分享。',
   shareQueueRemove: '移除',
   shareQueueRetry: '再发一次',
   shareQueueSendNow: '立即发出',
   shareQueueCopyText: '复制文字',
   shareQueueCopiedToast: '已复制文字',
   shareQueueFull: '等着交出去的分享已经有 {n} 条了，先发出或移除几条再试。',
+  shareClaimChanged: '这份分享已按原来的选择提交。改动没有发送，请重新分享。',
   shareNotStored: '没能在这台设备上存下来，还没有交出去。请检查存储空间后再试。',
   shareSignInFirst: '登录好以后，再分享一次。',
   shareFileMissing: '这台设备上的文件读不出来了，请重新分享一次。',
@@ -598,19 +636,29 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareSheetTitle: 'Hand to Yuyu Code',
   shareCancel: 'Cancel',
   shareNewSession: 'New session',
+  shareNewSessionIn: 'New session in',
+  shareAllProjects: 'All projects',
+  shareAgent: 'Agent',
   shareEdit: 'Edit draft',
   sharePickHost: 'Choose a computer and project',
   shareChooseOther: 'Choose another destination',
   shareNoProjects: 'No available projects on this computer.',
+  shareProjectsUnsupported: 'Update Yuyu Code on this computer before choosing a project.',
   shareProjectsFailed: 'Couldn’t load projects. Try again or choose another computer.',
   shareHostOffline: 'This computer is offline. Reconnect and retry or choose another computer.',
   shareMissingProject: 'This project is unavailable. Choose another.',
   shareRetry: 'Retry',
   shareResume: 'Resume share',
   shareDiscard: 'Discard share',
+  shareDiscardEdited: 'Discard this share and your edits? This can’t be undone.',
+  shareReupload: 'Upload {name} again',
+  shareReuploadFailed: 'Couldn’t upload the file again. The original is still here. Retry or choose another file.',
   shareImportFailed: 'The draft didn’t open. Your files are still here. Check the attachments on the computer before retrying.',
   shareUploadUnconfirmed: 'The computer may have received the attachment. The original is still here. Check the computer before uploading again.',
-  shareSendUnconfirmed: 'The computer may have received your message. Check the session list before deciding whether to send again.',
+  shareSendUnconfirmed: 'The computer may have received your earlier message. Check the session list before sending it again.',
+  shareDraftNotSent: 'This message wasn’t sent because the draft couldn’t be saved. Check your device storage and try again.',
+  shareNotSent: 'This message wasn’t sent. {reason}',
+  shareSendRejected: 'The computer declined this request.',
   shareExtraFiles: 'Remove any files added in the editor on the original computer before switching.',
   shareOpening: 'Preparing draft…',
   shareTargetLabel: 'Hand to',
@@ -634,6 +682,9 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareNoBotsOnSupportedHostBody: 'No Bots or sessions to choose yet. You can create “My Assistant” in Bots, then share again.',
   shareDraftNeedsComputer: 'Images and files can go into a draft once this computer is connected.',
   shareDraftFull: 'A draft holds up to 20 files, and this one has no room for these.',
+  shareDraftUnread: 'Couldn’t read the existing draft. Please try again.',
+  draftInvalid: 'The previous draft couldn’t be opened. You can start a new draft.',
+  draftOnOtherComputer: 'Switch to {host} to see your other draft and its attachments.',
   shareRecentSessionsLabel: 'Pick a session for this draft',
   shareCountItems: '{n} shared items',
   shareImagesCount: '{n} images',
@@ -655,13 +706,19 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareAttachmentUncertain: 'The computer may have received the attachments for {name}',
   shareAttachmentUncertainHint: 'The files are still on this device and won’t upload again automatically. Check the computer before deciding whether to resend.',
   shareQueueNotSent: 'Couldn’t hand this to {name}',
+  shareNotDelivered: 'Not delivered',
+  sharePairingChanged: 'This computer was paired again. Please share this item again.',
+  shareAccountChanged: 'The account on this computer changed. Please share this item again.',
+  sharePairingUnknown: 'The original pairing could not be verified. Please share this item again.',
   shareQueueCancel: 'Cancel',
+  shareCancelFailed: 'The cancellation could not be saved. Try removing this share again.',
   shareQueueRemove: 'Remove',
   shareQueueRetry: 'Send again',
   shareQueueSendNow: 'Send now',
   shareQueueCopyText: 'Copy text',
   shareQueueCopiedToast: 'Copied text',
   shareQueueFull: '{n} shared items are waiting already. Send or remove some, then try again.',
+  shareClaimChanged: 'This share was submitted with your original choices. Share again to send your changes.',
   shareNotStored: 'This couldn’t be saved on this device, so it was not handed over. Check its storage, then try again.',
   shareSignInFirst: 'Sign in, then share again.',
   shareFileMissing: 'A file can no longer be read on this device. Share it again.',
@@ -692,6 +749,7 @@ export function personalAgentCopy(language: string): YuyuPersonalAgentCopy {
 export function shareFailureTitle(item: QueuedBotShare, botName: string, language: string): string {
   const c = personalAgentCopy(language);
   if (item.failure?.kind === 'attachment_uncertain') return c.shareAttachmentUncertain.replace('{name}', botName);
+  if (item.recipientChange && item.failure?.kind !== 'uncertain') return c.shareNotDelivered;
   const title = item.failure?.kind === 'uncertain' ? c.shareQueueUncertain : c.shareQueueNotSent;
   return title.replace('{name}', botName);
 }
@@ -701,8 +759,12 @@ export function shareFailureReason(item: QueuedBotShare, botName: string, langua
   const failure = item.failure;
   if (failure?.kind === 'attachment_uncertain') return c.shareAttachmentUncertainHint;
   if (failure?.kind === 'uncertain') return c.shareQueueUncertainHint;
+  if (item.recipientChange === 'pairing') return c.sharePairingChanged;
+  if (item.recipientChange === 'account') return c.shareAccountChanged;
+  if (item.recipientChange === 'legacy') return c.sharePairingUnknown;
   if (failure?.kind === 'file_missing') return c.shareFileMissing;
   if (failure?.kind === 'not_saved') return c.shareNotStored;
+  if (failure?.kind === 'cancel_failed') return c.shareCancelFailed;
   if (failure?.code === 'unsupported' && item.fileUris.length > 0) return c.shareUploadUnsupported;
   return botActionErrorText(
     failure?.code ?? '', failure?.reason, failure?.message ?? '', botName, c.shareFailedToast, language,

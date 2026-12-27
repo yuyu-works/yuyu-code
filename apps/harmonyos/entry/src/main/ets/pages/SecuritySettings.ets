@@ -44,6 +44,10 @@ export function securityOutcomeMessage(outcome: AuthAttemptOutcome, strings: Yuy
       return strings.secErrBusy;
     case 'pinExpired':
       return strings.secErrPinExpired;
+    case 'privacyFailed':
+      return yuyuSecurityText(strings.language).privacyFailed;
+    case 'saveFailed':
+      return yuyuSecurityText(strings.language).saveFailed;
     case 'error':
       return strings.secErrGeneric;
     default:
@@ -164,14 +168,28 @@ export struct SecuritySettings {
     });
   }
 
-  private async changeVerification(full: boolean, next: boolean): Promise<void> {
+  private async changeWindowPrivacy(on: boolean): Promise<void> {
     if (this.busy) return;
+    this.busy = true;
+    try {
+      const outcome = await securityLock.setHideInRecents(on);
+      this.toast(securityOutcomeMessage(outcome, this.strings));
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async changeVerification(full: boolean, next: boolean): Promise<void> {
+    if (this.busy || (!full && this.notifState.approvalReadFailed)) return;
     this.busy = true;
     try {
       const title = yuyuSecurityText(this.strings.language).promptChangeSecurity;
       const outcome = full ? await securityLock.setConfirmFullAccess(next, title)
         : await securityLock.verifySensitiveAction(title);
-      if (!full && outcome === 'success') notificationController.setRequireAuthBeforeAllow(next);
+      if (!full && outcome === 'success' && !await notificationController.setRequireAuthBeforeAllow(next)) {
+        this.toast(yuyuSecurityText(this.strings.language).saveFailed);
+        return;
+      }
       this.toast(securityOutcomeMessage(outcome, this.strings));
     } finally {
       this.busy = false;
@@ -195,15 +213,31 @@ export struct SecuritySettings {
         Toggle({ type: ToggleType.Switch,
           isOn: full ? this.security.confirmFullAccess : this.notifState.prefs.requireAuthBeforeAllow })
           .selectedColor(this.palette.switchOn)
-          .enabled(!this.busy && hasAnyEnrolledAuth(this.security.capability))
+          .enabled(!this.busy && (full || !this.notifState.approvalReadFailed) && hasAnyEnrolledAuth(this.security.capability))
           .onChange((on: boolean): void => { void this.changeVerification(full, on); });
-      }, (rev: number): string => `verify:${full}:${rev}`);
+      }, (rev: number): string => `verify:${full}:${rev}:${full ? 0 : this.notifState.rev}`);
     }
     .width('100%')
     .padding({ left: 14, right: 14, top: 13, bottom: 13 });
   }
 
   build() {
+    if (this.security.readFailed) {
+      Column({ space: 12 }) {
+        Text(yuyuSecurityText(this.strings.language).lockReadFailed)
+          .fontSize(scaledFont(15, this.store.textSizeIndex))
+          .fontColor(this.palette.ink);
+        Button(this.strings.retry)
+          .onClick((): void => { securityLock.retrySettings(); });
+      }
+      .width('100%');
+    } else {
+      this.Settings();
+    }
+  }
+
+  @Builder
+  private Settings() {
     Column({ space: 20 }) {
       // Primary App Lock toggle card.
       Column() {
@@ -355,6 +389,14 @@ export struct SecuritySettings {
         this.SectionHeader(yuyuSecurityText(this.strings.language).sensitiveActions);
         Column() {
           this.VerificationRow(false);
+          if (this.notifState.approvalReadFailed) {
+            Row({ space: 12 }) {
+              Text(yuyuSecurityText(this.strings.language).approvalReadFailed)
+                .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2).layoutWeight(1);
+              Button(this.strings.retry).enabled(!this.busy)
+                .onClick((): void => notificationController.retryApprovalPreference());
+            }.width('100%').padding({ left: 14, right: 14, bottom: 12 });
+          }
           this.RowDivider(14);
           this.VerificationRow(true);
         }
@@ -377,7 +419,8 @@ export struct SecuritySettings {
                 .fontSize(scaledFont(16, this.store.textSizeIndex))
                 .fontColor(this.palette.ink)
                 .maxLines(1);
-              Text(this.strings.secHideRecentsSub)
+              Text(this.security.hideInRecents && !this.security.windowPrivacyApplied && !this.security.windowPrivacyFailed
+                ? yuyuSecurityText(this.strings.language).privacyPending : this.strings.secHideRecentsSub)
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                 .lineHeight(scaledFont(17, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3)
@@ -385,14 +428,23 @@ export struct SecuritySettings {
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1);
-            Toggle({ type: ToggleType.Switch, isOn: this.security.hideInRecents })
-              .selectedColor(this.palette.switchOn)
-              .onChange((on: boolean) => {
-                securityLock.setHideInRecents(on);
-              });
+            ForEach([this.security.rev], (_rev: number) => {
+              Toggle({ type: ToggleType.Switch, isOn: this.security.hideInRecents })
+                .selectedColor(this.palette.switchOn)
+                .enabled(!this.busy)
+                .onChange((on: boolean): void => { void this.changeWindowPrivacy(on); });
+            }, (rev: number): string => `recents:${rev}`);
           }
           .width('100%')
           .padding({ left: 14, right: 14, top: 13, bottom: 13 });
+          if (this.security.windowPrivacyFailed) {
+            Row({ space: 12 }) {
+              Text(yuyuSecurityText(this.strings.language).privacyFailed)
+                .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2).layoutWeight(1);
+              Button(this.strings.retry).enabled(!this.busy)
+                .onClick((): void => { void this.changeWindowPrivacy(this.security.hideInRecents); });
+            }.width('100%').padding({ left: 14, right: 14, bottom: 12 });
+          }
         }
         .groupCard();
         this.SectionFooter(this.strings.secLocalOnlyFooter);

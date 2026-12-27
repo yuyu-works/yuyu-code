@@ -59,6 +59,7 @@ import type { SubscriptionNotice, SubscriptionNoticeSource } from './Subscriptio
 import { themeSoundPlayer } from '../theme/ThemeSoundPlayer';
 import { shouldRepublishNotificationForLanguage } from './LanguagePreferenceSync';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
+import { waitingNotification } from '../yuyu/YuyuWaitingText';
 
 export const NOTIFICATION_STATE_KEY: string = 'kettu_notification_state';
 export const NOTIFICATION_INLINE_REPLY_KEY: string = 'kettuReplyText';
@@ -99,6 +100,7 @@ export interface LocalNotificationPrefs extends NotificationApprovalPolicy {
 }
 
 export interface NotificationSnapshot {
+  approvalReadFailed: boolean;
   loaded: boolean;
   enabled: boolean;
   permissionRequested: boolean;
@@ -149,6 +151,7 @@ export function defaultLocalNotificationPrefs(): LocalNotificationPrefs {
 export function emptyNotificationSnapshot(): NotificationSnapshot {
   return {
     loaded: false,
+    approvalReadFailed: false,
     enabled: false,
     permissionRequested: false,
     activeWaitingCount: 0,
@@ -183,9 +186,14 @@ class NotificationController {
   private expiryEvents: Set<string> = new Set();
   private soundedAt: Map<NotificationSoundScenario, number> = new Map();
   private loaded: boolean = false;
+  private approvalReadFailed: boolean = false;
+  private savingApproval: boolean = false;
+  private deferredPrefs: Map<string, boolean | string> = new Map();
   private enabled: boolean = false;
   private permissionRequested: boolean = false;
   private activeWaitingCount: number = 0;
+  private waitingRevision: number = 0;
+  private waitingSync: Promise<void> = Promise.resolve();
   private rev: number = 0;
   private publishedWaitingIds: Map<string, number> = new Map();
   private publishedSessionKeys: Map<string, Set<string>> = new Map();
@@ -205,10 +213,7 @@ class NotificationController {
     } catch {
       this.prefsStore = undefined;
     }
-    this.prefs = this.readPrefs();
-    this.sounds = parseNotificationSounds(this.readText(KEY_SOUNDS), NOTIFICATION_SOUND_SCENARIOS);
-    this.permissionRequested = this.readBoolean(KEY_REQUESTED_ONCE, false);
-    this.restoreSubjects();
+    this.loadPreferences();
     this.loaded = true;
     this.syncEnabledSync();
     this.publishState();
@@ -218,6 +223,7 @@ class NotificationController {
   snapshot(): NotificationSnapshot {
     return {
       loaded: this.loaded,
+      approvalReadFailed: this.approvalReadFailed,
       enabled: this.enabled,
       permissionRequested: this.permissionRequested,
       activeWaitingCount: this.activeWaitingCount,
@@ -317,10 +323,50 @@ class NotificationController {
     this.onDetailsChanged?.();
   }
 
-  setRequireAuthBeforeAllow(on: boolean): void {
-    const next = this.clonePrefs();
-    next.requireAuthBeforeAllow = on;
-    this.updatePrefs(next);
+  retryApprovalPreference(): void {
+    if (!this.approvalReadFailed || this.savingApproval) return;
+    if (!this.prefsStore) {
+      if (!this.context) return;
+      try {
+        this.prefsStore = preferences.getPreferencesSync(this.context, { name: PREFS_NAME });
+      } catch {
+        return;
+      }
+      // Saving a sound or switch writes a group of values, so restore the full snapshot first.
+      this.loadPreferences();
+    } else {
+      this.prefs.requireAuthBeforeAllow = this.readApprovalPreference();
+    }
+    this.publishState();
+  }
+
+  async setRequireAuthBeforeAllow(on: boolean): Promise<boolean> {
+    const store = this.prefsStore;
+    if (!store || this.approvalReadFailed || this.savingApproval) return false;
+    this.savingApproval = true;
+    try {
+      const existed = store.hasSync(KEY_REQUIRE_AUTH_ALLOW);
+      const previous = this.prefs.requireAuthBeforeAllow;
+      store.putSync(KEY_REQUIRE_AUTH_ALLOW, on);
+      try {
+        await store.flush();
+      } catch {
+        // Restore the shared cache before any unrelated preference can flush it.
+        if (existed) store.putSync(KEY_REQUIRE_AUTH_ALLOW, previous);
+        else store.deleteSync(KEY_REQUIRE_AUTH_ALLOW);
+        await store.flush();
+        return false;
+      }
+      this.prefs.requireAuthBeforeAllow = on;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      this.savingApproval = false;
+      this.deferredPrefs.forEach((value: boolean | string, key: string): void => this.writePref(key, value));
+      this.deferredPrefs.clear();
+      this.publishState();
+    }
   }
 
   /**
@@ -347,7 +393,19 @@ class NotificationController {
       return;
     }
 
-    void this.syncBadgeNumber(totalWaiting);
+    // A new account can arrive while the system is still accepting the previous notification.
+    // Reconcile in order so the next pass can withdraw every completed publication.
+    const revision = ++this.waitingRevision;
+    const sync = this.waitingSync.then((): Promise<void> =>
+      this.reconcileWaiting(revision, items, totalWaiting, isForeground, language, activeSessionId));
+    this.waitingSync = sync.catch((): void => {});
+    await sync;
+  }
+
+  private async reconcileWaiting(revision: number, items: NeedItem[], totalWaiting: number,
+    isForeground: boolean, language: AppLanguage, activeSessionId: string | null): Promise<void> {
+    if (revision !== this.waitingRevision) return;
+    await this.syncBadgeNumber(totalWaiting);
 
     const activeKeys = new Set<string>();
     for (let i = 0; i < items.length; i++) {
@@ -357,6 +415,7 @@ class NotificationController {
     // Withdraw any notifications whose waiting request was already answered or dismissed.
     const existingEntries = Array.from(this.publishedWaitingIds.entries());
     for (let i = 0; i < existingEntries.length; i++) {
+      if (revision !== this.waitingRevision) return;
       const key = existingEntries[i][0];
       const notifId = existingEntries[i][1];
       if (!activeKeys.has(key)) {
@@ -375,6 +434,7 @@ class NotificationController {
 
     if (this.prefs.requests) {
       for (let i = 0; i < items.length; i++) {
+        if (revision !== this.waitingRevision) return;
         const item = items[i];
         const alreadyPublished = this.publishedWaitingIds.has(item.id);
         if (alreadyPublished && !languageChanged) {
@@ -387,11 +447,12 @@ class NotificationController {
         await this.publishWaitingItem(item, language, copy, alreadyPublished);
       }
     }
+    if (revision !== this.waitingRevision) return;
     this.lastPublishedLanguage = language;
 
     // Live summary notification groups waiting counts in the shade when >= 2 items wait (or liveUpdates enabled).
     if (this.prefs.liveUpdates && totalWaiting > 0 && !isForeground) {
-      await this.publishWaitingSummary(items, totalWaiting, copy, language === 'zh-CN');
+      await this.publishWaitingSummary(items, totalWaiting, copy, language);
     } else if (this.summaryPublished && (totalWaiting === 0 || isForeground || !this.prefs.liveUpdates)) {
       this.summaryPublished = false;
       await this.cancelById(SUMMARY_NOTIFICATION_ID);
@@ -773,6 +834,7 @@ class NotificationController {
     copy: SystemTabletStrings,
     silent: boolean = false,
   ): Promise<void> {
+    const revision = this.waitingRevision;
     const zh = language === 'zh-CN';
     const notifId = stableNotificationId(`need:${item.id}`);
     const openReq = item.request?.asks ?? item.request;
@@ -817,6 +879,7 @@ class NotificationController {
 
     const tapParams = this.deepLinkForNeedItem(item);
     const tapAgent = await this.createWantAgent(tapParams, notifId);
+    if (revision !== this.waitingRevision) return;
     const actionButtons: notificationManager.NotificationActionButton[] = [];
     const sessionPage: NotificationDeepLinkParams = item.sessionId !== undefined && item.sessionId.length > 0
       ? { kind: 'session', hostId: item.hostId, sessionId: item.sessionId, entryId: openReq?.entryId }
@@ -939,6 +1002,10 @@ class NotificationController {
       actionButtons: actionButtons.length > 0 ? actionButtons : undefined,
     };
 
+    if (revision !== this.waitingRevision) {
+      if (!this.publishedWaitingIds.has(item.id)) this.subjects.forget(notifId);
+      return;
+    }
     const scenario = resolveWaitingItemSoundScenario(item.kind, item.session?.origin);
     const ok = await this.publishWithSound(request, scenario, silent);
     if (ok) {
@@ -958,20 +1025,23 @@ class NotificationController {
     items: NeedItem[],
     totalWaiting: number,
     copy: SystemTabletStrings,
-    zh: boolean = false,
+    language: AppLanguage,
   ): Promise<void> {
-    const title = copy.notifNeedYouCount.replace('{n}', String(totalWaiting));
-    let body = copy.notifHiddenSummary.replace('{n}', String(totalWaiting));
+    const summary = waitingNotification(language, totalWaiting);
+    const title = summary.title;
+    let body = summary.hiddenBody;
     if (this.prefs.showDetails && items.length > 0) {
       const first = items[0];
       const firstReq = first.request?.asks ?? first.request;
       const firstPermission = firstReq?.kind === 'permission' ? firstReq.entry?.permission : undefined;
       const permCmd = firstPermission !== undefined
-        ? permissionHeadline(firstPermission, first.folder, zh)
+        ? permissionHeadline(firstPermission, first.folder, language === 'zh-CN')
         : firstReq?.entry?.question?.prompt ?? '';
       body = permCmd.length > 0 ? `${first.title} · ${permCmd}` : `${first.title} · ${first.hostName}`;
     }
+    const revision = this.waitingRevision;
     const overviewAgent = await this.createWantAgent({ kind: 'overview' }, SUMMARY_NOTIFICATION_ID);
+    if (revision !== this.waitingRevision) return;
     const buttons: notificationManager.NotificationActionButton[] = [];
     if (overviewAgent !== undefined) {
       buttons.push({ title: copy.notifActionViewAll, wantAgent: overviewAgent });
@@ -1175,8 +1245,14 @@ class NotificationController {
     this.writePref(KEY_ERRORS, next.errors);
     this.writePref(KEY_LIVE_UPDATES, next.liveUpdates);
     this.writePref(KEY_SHOW_DETAILS, next.showDetails);
-    this.writePref(KEY_REQUIRE_AUTH_ALLOW, next.requireAuthBeforeAllow);
     this.publishState();
+  }
+
+  private loadPreferences(): void {
+    this.prefs = this.readPrefs();
+    this.sounds = parseNotificationSounds(this.readText(KEY_SOUNDS), NOTIFICATION_SOUND_SCENARIOS);
+    this.permissionRequested = this.readBoolean(KEY_REQUESTED_ONCE, false);
+    this.restoreSubjects();
   }
 
   private readPrefs(): LocalNotificationPrefs {
@@ -1187,8 +1263,23 @@ class NotificationController {
       errors: this.readBoolean(KEY_ERRORS, d.errors),
       liveUpdates: this.readBoolean(KEY_LIVE_UPDATES, d.liveUpdates),
       showDetails: this.readBoolean(KEY_SHOW_DETAILS, d.showDetails),
-      requireAuthBeforeAllow: this.readBoolean(KEY_REQUIRE_AUTH_ALLOW, d.requireAuthBeforeAllow),
+      requireAuthBeforeAllow: this.readApprovalPreference(),
     };
+  }
+
+  private readApprovalPreference(): boolean {
+    if (this.savingApproval) return this.prefs.requireAuthBeforeAllow;
+    try {
+      const value = this.prefsStore?.getSync(KEY_REQUIRE_AUTH_ALLOW, false);
+      if (typeof value === 'boolean') {
+        this.approvalReadFailed = false;
+        return value;
+      }
+    } catch {
+      // A missing key defaults to off, but an unreadable setting must require verification.
+    }
+    this.approvalReadFailed = true;
+    return true;
   }
 
   private readBoolean(key: string, fallback: boolean): boolean {
@@ -1210,13 +1301,7 @@ class NotificationController {
   }
 
   private writeText(key: string, value: string): void {
-    if (this.prefsStore === undefined) return;
-    try {
-      this.prefsStore.putSync(key, value);
-      void this.prefsStore.flush().catch((): void => {});
-    } catch {
-      // Ignore transient preference flush failures.
-    }
+    this.writePref(key, value);
   }
 
   private restoreSubjects(): void {
@@ -1229,6 +1314,10 @@ class NotificationController {
   }
 
   private writePref(key: string, value: boolean | string): void {
+    if (this.savingApproval) {
+      this.deferredPrefs.set(key, value);
+      return;
+    }
     if (this.prefsStore === undefined) {
       return;
     }

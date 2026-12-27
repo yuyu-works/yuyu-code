@@ -77,11 +77,13 @@ import {
   sanitizeOutlineEntries,
   sessionContinuesAtOf,
   waitingOpenRequests,
+  waitingPermission,
 } from '@yuyu/kit';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import type { AttachmentSource } from '../state/AttachmentPicker';
 import { ATTACHMENT_COUNT } from '../state/AttachmentDraft';
+import type { RevisionTarget } from '../state/ArtifactRevision';
 import type { AppStore } from '../state/AppStore';
 import { inputHistory, mergeComposerCommands } from '../state/ComposerInput';
 import type { SentText } from '../state/ComposerInput';
@@ -117,7 +119,7 @@ import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import { scaledFont } from '../theme/Typography';
 import { botV2Strings } from '../theme/BotV2Strings';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
-import { connectionDroppedUnansweredText } from '../yuyu/YuyuSessionText';
+import { connectionDroppedUnansweredText, denyBlockedText, hostAppIssueText } from '../yuyu/YuyuSessionText';
 import { ArchivedBar } from '../components/ArchivedBar';
 import { PanelCover } from '../components/BackStep';
 import { EmptyReplyNotice } from '../components/EmptyReplyNotice';
@@ -268,6 +270,7 @@ export struct SessionDetailPage {
   @State viewingArtifact: ArtifactSummary | null = null;
   @State viewingArtifactPlace: string = '';
   @State viewingArtifactInTrash: boolean = false;
+  @State viewingResultSessionId: string = '';
   @State viewingArtifactOpenLatest: boolean = false;
   @State jobSheet: BotJobSheetRequest | null = null;
   @State jobSheetOpen: boolean = false;
@@ -339,14 +342,13 @@ export struct SessionDetailPage {
   onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
   onOpenMcpServer?: (hostId: string, serverId: string) => void;
   onManageMcp?: (hostId: string) => void;
-  onAskToRevise?: (prompt: string) => void;
-  onAskAssistantToRevise?: (hostId: string, botId: string, prompt: string) => void;
   onModeFooterAction: () => void = () => {};
   /** Integration hooks for H3 Workbench, Swarm panel, and Computer Use live panel. */
   onOpenWorkbench?: (panel?: SessionPanelKind) => void;
   onOpenSwarm?: () => void;
   onOpenSwarmApproval?: (approval: SwarmPendingApproval) => void;
   onOpenComputerPanel?: () => void;
+  onOpenVoiceSettings?: () => void;
 
   private isBotWorkSession(): boolean {
     return this.store.activeSummary?.origin === 'bot_work' || this.store.activeThread.origin === 'bot_work';
@@ -2300,7 +2302,9 @@ export struct SessionDetailPage {
     initialPlace: string = '',
     inTrash: boolean = false,
     openLatest: boolean = false,
+    resultSessionId: string = '',
   ): void {
+    this.viewingResultSessionId = resultSessionId;
     this.viewingArtifact = art;
     this.viewingArtifactPlace = initialPlace;
     this.viewingArtifactInTrash = inTrash;
@@ -2308,8 +2312,26 @@ export struct SessionDetailPage {
     this.openSheet('artifact');
   }
 
-  private openArtifactLink(rawUrl: string): void {
-    this.artifactLink = this.store.openArtifactLink(rawUrl, this.resolvedHostId(),
+  private reviseArtifact(target: RevisionTarget, prompt: string): void {
+    this.store.prependRevision(target.sessionId, prompt);
+    if (this.activeSheetKind === 'artifact') {
+      this.sheetOpen = false;
+      this.activeSheetKind = 'none';
+    }
+    if (target.sessionId === this.sessionId && this.store.activeSessionId === this.sessionId) {
+      try {
+        this.getUIContext().getFocusController().requestFocus('session-reply');
+      } catch { /* The composer may still be appearing. */ }
+    } else if (target.botId && target.chatId) {
+      this.onOpenBotChat(target.hostId, target.botId, target.chatId);
+    } else {
+      this.onOpenSession(target.sessionId);
+    }
+  }
+
+  private openArtifactLink(rawUrl: string, hostId: string = this.resolvedHostId()): void {
+    if (hostId.length === 0) return;
+    this.artifactLink = this.store.openArtifactLink(rawUrl, hostId,
       (art: ArtifactSummary, inTrash: boolean, placePath: string): void => {
         this.openArtifactViewer(art, placePath, inTrash, true);
       });
@@ -2593,19 +2615,14 @@ export struct SessionDetailPage {
                     onOpenRoutine: this.onOpenRoutine,
                     onOpenTask: this.onOpenTask,
                     onOpenTaskDocument: this.onOpenTaskDocument,
-                    onOpenArtifact: (art: ArtifactSummary): void => this.openArtifactViewer(art),
+                    onOpenArtifact: (art: ArtifactSummary, resultSessionId?: string): void =>
+                      this.openArtifactViewer(art, '', false, false, resultSessionId ?? ''),
                     onOpenBotChat: (hId: string, bId: string, chatId: string): void =>
                       this.onOpenBotChat(hId, bId, chatId),
-                    onAskToRevise: (prompt: string): void => {
-                      if (this.onAskToRevise !== undefined) {
-                        this.onAskToRevise(prompt);
-                      } else {
-                        this.store.addToDraft(this.sessionId, prompt);
-                      }
-                    },
+                    onAskToRevise: (target: RevisionTarget, prompt: string): void => this.reviseArtifact(target, prompt),
                     onShowEntry: (entryId: string): void => this.revealEntry(entryId),
                     onOpenJobSheet: (request: BotJobSheetRequest): void => this.openJobSheet(request),
-                    onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
+                    onOpenArtifactLink: (rawUrl: string, hostId?: string): void => this.openArtifactLink(rawUrl, hostId),
                     onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
                     onOpenMcpServer: this.onOpenMcpServer,
                     onOpenDecisionCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
@@ -2819,9 +2836,15 @@ export struct SessionDetailPage {
           .width('100%')
           .padding({ left: 12, right: 12, top: 4, bottom: 4 });
         }
+        if (this.store.hostOnline(this.resolvedHostId()) && this.store.appIssues[this.resolvedHostId()]) {
+          Text(hostAppIssueText(this.strings.language, this.store.appIssues[this.resolvedHostId()]))
+            .fontColor(this.palette.warning).fontSize(scaledFont(13, this.store.textSizeIndex))
+            .padding({ left: 16, right: 16, top: 6, bottom: 2 }).width('100%');
+        }
         if (this.store.sessionIssue.length > 0) {
           Text(this.store.sessionIssue === 'draft' ? sessionStrings(this.strings.language).draftFailed :
             this.store.sessionIssue === 'delivery' ? sessionStrings(this.strings.language).deliveryUnknown :
+            this.store.sessionIssue.startsWith('deny') ? denyBlockedText(this.strings.language, this.store.sessionIssue) :
             this.store.sessionIssue === 'unanswered'
               ? connectionDroppedUnansweredText(
                 this.strings.language,
@@ -3088,8 +3111,15 @@ export struct SessionDetailPage {
             .border({ width: { top: 0.5 }, color: this.palette.attRing });
           }
           ComposerBar({
+            onOpenVoiceSettings: this.onOpenVoiceSettings,
             currentSession: (): string => this.store.activeSessionId ?? '',
             currentPrompt: (): string => this.composerText(),
+            guardVoiceSend: (): () => boolean => {
+              const id = this.sessionId;
+              const current = this.store.hostWriteGuard(this.resolvedHostId());
+              return (): boolean => current() && this.store.activeSessionId === id && this.sessionId === id &&
+                this.store.canSend(id) && !waitingPermission(this.store.activeThread.entries);
+            },
             threadRefs: this.threadRefs,
             cardInset: this.splitDetail ? THREAD_HORIZONTAL_INSET_VP : 0,
             editor: this.editor,
@@ -3146,6 +3176,10 @@ export struct SessionDetailPage {
             onDraft: (text: string): void => this.editComposer(text, false),
             onTyped: (text: string): void => this.editComposer(text, true),
             onRefs: (refs: ContentRefItem[]): void => this.store.setDraftRefs(this.sessionId, refs),
+            onDeny: (requestId: string, text: string, refs: ContentRefItem[], compact: boolean): Promise<boolean> => {
+              this.followToEnd();
+              return this.store.sendMessage(this.sessionId, text, 'deny', refs, true, compact, requestId);
+            },
             onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft: boolean = true,
               compact: boolean = false): Promise<boolean> => {
               this.followToEnd();
@@ -3698,6 +3732,7 @@ export struct SessionDetailPage {
       ArtifactViewerPage({
         store: this.store,
         art: this.viewingArtifact,
+        resultSessionId: this.viewingResultSessionId,
         associatedBotId: this.store.activeSummary?.bot?.botId ?? '',
         inTrash: this.viewingArtifactInTrash,
         palette: this.palette,
@@ -3706,20 +3741,8 @@ export struct SessionDetailPage {
         initialPlace: this.viewingArtifactPlace,
         openLatest: this.viewingArtifactOpenLatest,
         onClose: (): void => { this.sheetOpen = false; },
-        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void => {
-          this.sheetOpen = false;
-          this.activeSheetKind = 'none';
-          if (this.onAskAssistantToRevise !== undefined) {
-            this.onAskAssistantToRevise(hId, bId, prompt);
-          } else if (this.resolvedHostId() === hId &&
-            this.store.botJobContext(hId, this.sessionId).chatBotId === bId) {
-            this.store.addToDraft(this.sessionId, prompt);
-          } else {
-            this.store.addRevisionToBotDraft(hId, bId, prompt);
-            this.onOpenBotChat(hId, bId, this.store.botDefaultChatId(hId, bId));
-          }
-        },
-        onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
+        onRevise: (target: RevisionTarget, prompt: string): void => this.reviseArtifact(target, prompt),
+        onOpenArtifactLink: (rawUrl: string): void => this.openArtifactLink(rawUrl, this.viewingArtifact?.hostId),
       });
     }
   }

@@ -6,18 +6,21 @@ import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as artifactsProtocol from '../main/ets/state/ArtifactsProtocol.ts';
-import { HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
+import { HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
 import * as mobileDeviceProblems from '../main/ets/state/MobileDeviceProblems.ts';
 import * as mobileDeviceProtocol from '../main/ets/state/MobileDeviceProtocol.ts';
 import * as providerEdits from '../main/ets/state/ProviderEdits.ts';
 import * as providersProtocol from '../main/ets/state/ProvidersProtocol.ts';
 import * as sshVaultEdits from '../main/ets/state/SshVaultEdits.ts';
 import * as sshVaultProtocol from '../main/ets/state/SshVaultProtocol.ts';
+import * as marketText from '../main/ets/yuyu/YuyuMarketText.ts';
 import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { subscriptionExpiryTitle } from '../main/ets/yuyu/YuyuSoundText.ts';
 import * as sshText from '../main/ets/yuyu/YuyuSshText.ts';
+import { computerWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { openApp } from './app-store.mjs';
 
@@ -32,10 +35,11 @@ afterEach(async () => {
 });
 
 const parts = {
+  tabComputers,
   SUBSCRIPTION_DATES: false, subscriptionExpiryTitle,
-  isUnsentHostRequest,
+  HostRequestNotStarted, isUnsentHostRequest,
   ...kit,
-  ...serverCopy,
+  ...serverCopy, ...marketText,
   ...artifactsProtocol,
   ...mobileDeviceProblems,
   ...mobileDeviceProtocol,
@@ -44,8 +48,10 @@ const parts = {
   ...sshVaultEdits,
   ...sshVaultProtocol,
   ...sshText,
+  computerWaitingCount,
   yuyuUiCopy,
   scaledFont: (size) => size,
+  LengthMetrics: { vp: n => n },
   setTimeout: () => 0,
   clearTimeout() {},
   AppStorage: { setOrCreate: () => {}, get: () => undefined },
@@ -474,12 +480,82 @@ const SSH_WEB = {
 const SSH_DB = { ...SSH_VAULT.servers[0], id: 'db', alias: 'db', host: 'db.example', groups: [], note: '' };
 const SSH_LOGIN = { id: 'login', name: 'Build', authType: 'managed_password', updatedAt: 123 };
 const SSH_LIST = { ...SSH_VAULT, servers: [...SSH_VAULT.servers, SSH_DB], credentials: [SSH_LOGIN] };
+
+test('SSH tier filters can grow to fit Production at large text sizes', async () => {
+  const page = await openPage(SshServersPage, paired({ 'sshVault.get': SSH_LIST }));
+  page.textScaleIndex = 5;
+  const filters = all(page, 'Button').filter(b => b.borderRadius?.[0] === 999 && b.border);
+  assert.equal(filters.length, 3);
+  for (const filter of filters) {
+    assert.equal(filter.layoutWeight, undefined);
+    assert.equal(filter.height, undefined);
+    assert.ok(filter.constraintSize[0].minHeight >= 32);
+  }
+  await press(page, 'Production');
+  assert.equal(page.tierFilter, 'production');
+});
+
 const SSH_ADDED = { ...SSH_DB, id: 'app', alias: 'app', host: 'app.example' };
 
 function startServer(page) {
   page.openAddServer();
   page.srvHost = SSH_ADDED.host;
 }
+
+test('a locked memory switch is retryable without checking a receipt', async () => {
+  const { store, asked } = paired();
+  const client = store.clients.get('h1');
+  client.isAppLocked = () => true;
+  await assert.rejects(store.setMemoryEnabled('h1', true), /Unlock the app|请先解锁应用/);
+  assert.equal(store.hostSwitchStatus('h1', 'memory'), '');
+  assert.deepEqual(asked, []);
+});
+
+test('SSH keeps a server edit ready to save again after an app lock', async () => {
+  const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertServer': SSH_ADDED });
+  const page = await openPage(SshServersPage, mac);
+  const client = mac.store.clients.get('h1');
+  startServer(page);
+  client.isAppLocked = () => true;
+  await page.saveServer();
+  assert.equal(mac.asked.includes('sshVault.upsertServer'), false);
+  assert.equal(page.srvHost, SSH_ADDED.host);
+  assert.equal(page.canSave(), true);
+  assert.match(textOn(page), /not sent/i);
+  client.isAppLocked = () => false;
+  await page.saveServer();
+  assert.equal(mac.asked.filter(method => method === 'sshVault.upsertServer').length, 1);
+  assert.equal(page.viewMode, 'main');
+});
+
+test('SSH retains the import selection when the app locks before submission', async () => {
+  const { mac, page } = await chooseSshServer();
+  const client = mac.store.clients.get('h1');
+  const selected = [...page.importer.selected];
+  client.isAppLocked = () => true;
+  await press(page, 'Import 1');
+  assert.equal(mac.asked.includes('sshVault.importServers'), false);
+  assert.equal(page.importer.uncertain, false);
+  assert.deepEqual(page.importer.selected, selected);
+  assert.match(textOn(page), /Import request was not sent/);
+});
+
+test('SSH server edits clear the saved credential when None is selected', async () => {
+  let record = { ...SSH_DB, credentialId: SSH_LOGIN.id };
+  const mac = paired({
+    'sshVault.get': () => ({ ...SSH_LIST, servers: [record] }),
+    'sshVault.upsertServer': ({ input }) => {
+      if (input.credentialId !== undefined) record.credentialId = input.credentialId || undefined;
+      return record;
+    },
+  });
+  const page = await openPage(SshServersPage, mac);
+  page.openServerDetail(page.activeServers()[0]);
+  assert.equal(page.srvCredentialId, SSH_LOGIN.id);
+  await press(page, parts.providersThemesStrings('en').sshNoCredential);
+  await page.saveServer();
+  assert.equal(page.activeServers()[0].credentialId, undefined);
+});
 
 test('SSH server edits keep every group and only replace the first group when requested', async () => {
   const groups = ['team', 'prod', 'east'];
@@ -638,6 +714,50 @@ test('SSH dismiss and page exit both erase credential inputs', async () => {
     assert.ok(page.credSecret.length === 0 && page.credPassphrase.length === 0);
   }
 });
+
+for (const kind of ['server', 'password', 'key', 'agent']) {
+  test(`SSH freezes the ${kind} form until a failed save releases the original fields`, async () => {
+    const answer = Promise.withResolvers();
+    const mac = paired({ 'sshVault.get': SSH_LIST,
+      'sshVault.upsertCredential': () => answer.promise, 'sshVault.upsertServer': () => answer.promise });
+    const page = await openPage(SshServersPage, mac);
+    const server = kind === 'server';
+    if (server) {
+      page.openServerDetail(page.activeServers()[1]);
+      page.srvNote = 'Initial note';
+    } else {
+      startLogin(page);
+      page.credAuthType = kind;
+      if (kind === 'key') page.credPassphrase = 'synthetic-phrase';
+      if (kind === 'agent') page.credSecret = '';
+    }
+    const fields = () => server
+      ? [page.srvAlias, page.srvHost, page.srvPort, page.srvUsername, page.srvGroup, page.srvNote,
+        page.srvTier, page.srvCredentialId]
+      : [page.credLabel, page.credAuthType, page.credAgentProvider, page.credSecret, page.credPassphrase];
+    const original = fields();
+    const inputs = () => [...all(page, 'TextInput'), ...all(page, 'TextArea')];
+    const choices = server ? ['Production', 'Build', 'Delete'] : ['Password', 'Private key', 'SSH agent'];
+    if (kind === 'agent') choices.push(...page.agentProviders());
+    const buttons = controls(page).filter(c => choices.includes(c.label));
+    assert.equal(buttons.length, choices.length);
+    const saving = server ? page.saveServer() : page.saveCredential();
+    await settled();
+    const pending = inputs();
+    const clickable = controls(page).map(c => c.label);
+    for (const input of pending) input.onChange[0]('late input');
+    for (const button of buttons) button.press();
+    answer.resolve(rpcError('invalid_params', REASON));
+    await saving;
+    assert.ok(pending.length > 0 && pending.every(input => input.enabled?.[0] === false));
+    assert.ok(choices.every(label => !clickable.includes(label)));
+    assert.equal(page.deleteServerConfirmOpen, false);
+    assert.deepEqual(fields(), original);
+    assert.ok(inputs().every(input => input.enabled?.[0] !== false));
+    const enabled = controls(page).map(c => c.label);
+    assert.ok(choices.every(label => enabled.includes(label)));
+  });
+}
 
 for (const kind of ['credential', 'server']) {
   test(`SSH a late ${kind} save refreshes the list without closing the next editor`, async () => {
@@ -847,6 +967,58 @@ for (const action of ['delete', 'import', 'toggle', 'trust']) {
     assert.equal(page.loadFailure, null);
   });
 }
+
+test('SSH credential deletion asks by name, allows cancellation and waits for the result', async () => {
+  for (const lang of ['en', 'zh-CN']) {
+    const answer = Promise.withResolvers();
+    const ids = [];
+    const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.deleteCredential': ({ id }) => {
+      ids.push(id);
+      return answer.promise;
+    } });
+    const page = await openPage(SshServersPage, mac, lang);
+    page.viewMode = 'credentials';
+    const dialogs = [];
+    page.getUIContext = () => ({ showAlertDialog: dialog => dialogs.push(dialog) });
+    const words = parts.providersThemesStrings(lang);
+    await press(page, words.deleteLabel);
+    assert.deepEqual(ids, []);
+    assert.ok(dialogs[0].title.includes(SSH_LOGIN.name));
+    assert.ok(dialogs[0].title.includes(words.deleteLabel));
+    dialogs[0].primaryButton.action();
+    dialogs[0].secondaryButton.action();
+    await press(page, words.deleteLabel);
+    assert.deepEqual(ids, []);
+    dialogs[1].secondaryButton.action();
+    dialogs[1].secondaryButton.action();
+    await settled();
+    assert.deepEqual(ids, [SSH_LOGIN.id]);
+    assert.ok(!controls(page).some(c => c.label === words.deleteLabel));
+    answer.resolve(rpcError('internal', REASON));
+    await settled();
+    await press(page, words.deleteLabel);
+    assert.equal(dialogs.length, 3);
+  }
+});
+
+test('SSH a changed credential or connection invalidates a pending deletion', async () => {
+  const mac = paired({ 'sshVault.get': SSH_LIST });
+  const page = await openPage(SshServersPage, mac);
+  page.viewMode = 'credentials';
+  let dialog;
+  page.getUIContext = () => ({ showAlertDialog: value => { dialog = value; } });
+  await press(page, 'Delete');
+  mac.handlers['sshVault.get'] = { ...SSH_LIST, credentials: [{ ...SSH_LOGIN, updatedAt: 124 }] };
+  await page.reloadAll();
+  dialog.secondaryButton.action();
+  await press(page, 'Delete');
+  mac.setOnline(false);
+  mac.setOnline(true);
+  await settled();
+  dialog.secondaryButton.action();
+  await settled();
+  assert.ok(!mac.asked.includes('sshVault.deleteCredential'));
+});
 
 test('SSH deleting the last login and server leaves an empty list despite an older read failing', async () => {
   const mac = paired({ 'sshVault.get': { ...SSH_VAULT, credentials: [SSH_LOGIN] },
@@ -1755,6 +1927,55 @@ test('ModelProvidersPage refreshes clean detail drafts when endpoints change bef
   assert.equal(page.apiKeyDraft, '');
 });
 
+test('post-pairing setup dismisses silently only when notification settings are unsupported', async () => {
+  const notices = [];
+  const { HostAddedSetupSheet } = load('pages/HostsView.ets', {
+    ...parts, showAppToast: message => notices.push(message),
+  });
+  for (const code of ['unknown_method', 'method_not_found', 'permission_denied']) {
+    notices.length = 0;
+    const mac = paired({ 'notifications.set': rpcError(code, 'unknown_method') });
+    const page = await openPage(HostAddedSetupSheet, mac);
+    let dismissed = false;
+    page.onDismiss = () => { dismissed = true; };
+    await page.finish();
+    assert.deepEqual(mac.asked, ['notifications.set']);
+    assert.equal(dismissed, code !== 'permission_denied', code);
+    assert.equal(notices.length, code === 'permission_denied' ? 1 : 0);
+    assert.equal(page.saving, false);
+  }
+});
+
+test('post-pairing notification failures restore the choices and allow retry', async () => {
+  const notices = [];
+  const { HostAddedSetupSheet } = load('pages/HostsView.ets', {
+    ...parts, showAppToast: message => notices.push(message),
+  });
+  const choices = { permission: true, turnEnded: false, errors: true };
+  let dismissed = false;
+  const store = {
+    hostById: () => ({ name: 'Studio' }),
+    hostNotificationsByHost: { h1: { choices } },
+    updateHostNotifications: async () => { throw new Error('offline'); },
+  };
+  const page = open(HostAddedSetupSheet, {
+    store, hostId: 'h1', strings: { language: 'en' }, palette: {}, onDismiss: () => { dismissed = true; },
+  });
+  for (const pending of [false, true]) {
+    if (pending) store.updateHostNotifications = async () => undefined;
+    Object.assign(page, { notifyPermission: false, notifyTurnEnded: true, notifyErrors: false });
+    await page.finish();
+    assert.equal(dismissed, false);
+    assert.match(notices.at(-1), /notification/i);
+    assert.deepEqual([page.notifyPermission, page.notifyTurnEnded, page.notifyErrors], [true, false, true]);
+    assert.equal(page.saving, false);
+  }
+  assert.equal(notices.length, 2);
+  store.updateHostNotifications = async () => ({ choices });
+  await page.finish();
+  assert.equal(dismissed, true);
+});
+
 test('subscription expiry is gated, follows the host and rolls back on disconnect before a retry', async () => {
   const Page = load('pages/HostNotificationsSettingsPage.ets', { ...parts, SUBSCRIPTION_DATES: true })
     .HostNotificationsSettingsPage;
@@ -1782,4 +2003,103 @@ test('subscription expiry is gated, follows the host and rolls back on disconnec
   assert.equal(mac.store.hostNotificationsByHost.h1.choices.subscriptionExpiry, true);
   assert.equal(mac.store.hostNotificationsByHost.h1.choices.planLimits, false);
   assert.match(textOn(await openPage(Page, mac, 'zh-CN')), /套餐限额提醒 订阅到期/);
+});
+
+test('post-pairing retry reads back an uncertain save on the same connection before writing', async () => {
+  const { HostAddedSetupSheet } = load('pages/HostsView.ets', { ...parts, showAppToast() {} });
+  for (const applied of [true, false]) {
+    const mac = paired({
+      'notifications.set': {},
+      'notifications.get': rpcError('internal', REASON),
+    });
+    const page = await openPage(HostAddedSetupSheet, mac);
+    let dismissed = 0;
+    page.onDismiss = () => { dismissed++; };
+    page.notifyPermission = false;
+    await page.finish();
+    assert.equal(dismissed, 0);
+    assert.deepEqual(mac.asked, ['notifications.set', 'notifications.get']);
+    assert.ok(mac.store.hostSwitchStatus('h1', 'notifications'));
+    page.notifyPermission = false;
+    await page.finish();
+    assert.equal(dismissed, 0);
+    assert.deepEqual(mac.asked.splice(2), ['notifications.get']);
+    const desired = { ...NOTIF_STATE, choices: { ...NOTIF_STATE.choices, permission: false } };
+    mac.handlers['notifications.get'] = applied ? desired : NOTIF_STATE;
+    mac.handlers['notifications.set'] = desired;
+    page.notifyPermission = false;
+    await page.finish();
+    assert.deepEqual(mac.asked.slice(2), applied ? ['notifications.get'] : ['notifications.get', 'notifications.set']);
+    assert.equal(mac.store.hostSwitchStatus('h1', 'notifications'), '');
+    assert.equal(mac.store.hostNotificationsByHost.h1.choices.permission, false);
+    assert.equal(dismissed, 1);
+  }
+});
+
+test('the computer name stays disabled while either post-pairing save is waiting', async () => {
+  const { HostAddedSetupSheet } = load('pages/HostsView.ets', { ...parts, showAppToast() {} });
+  const renamed = Promise.withResolvers();
+  const saved = Promise.withResolvers();
+  const mac = paired({ 'notifications.set': () => saved.promise });
+  mac.store.renameHost = () => renamed.promise;
+  const page = await openPage(HostAddedSetupSheet, mac);
+  const name = () => all(page, 'TextInput')[0];
+  page.nameDraft = 'Desk';
+  const saving = page.finish();
+  assert.equal(name().enabled?.[0], false);
+  name().onChange[0]('Late change');
+  assert.equal(page.nameDraft, 'Desk');
+  renamed.resolve('computer');
+  await settled();
+  assert.deepEqual(mac.asked, ['notifications.set']);
+  assert.equal(name().enabled?.[0], false);
+  saved.resolve(rpcError('internal', REASON));
+  await saving;
+  assert.equal(name().enabled[0], true);
+  name().onChange[0]('New name');
+  assert.equal(page.nameDraft, 'New name');
+});
+
+test('a pairing notification read that finishes offline cannot authorize another write', async () => {
+  const { HostAddedSetupSheet } = load('pages/HostsView.ets', { ...parts, showAppToast() {} });
+  const mac = paired({ 'notifications.set': {}, 'notifications.get': rpcError('internal', REASON) });
+  const page = await openPage(HostAddedSetupSheet, mac);
+  let dismissed = false;
+  page.onDismiss = () => { dismissed = true; };
+  page.notifyErrors = false;
+  await page.finish();
+  const read = Promise.withResolvers();
+  mac.handlers['notifications.get'] = () => read.promise;
+  page.notifyErrors = false;
+  const saving = page.finish();
+  await settled();
+  mac.setOnline(false);
+  read.resolve(NOTIF_STATE);
+  await saving;
+  assert.deepEqual(mac.asked, ['notifications.set', 'notifications.get', 'notifications.get']);
+  assert.equal(dismissed, false);
+  assert.ok(mac.store.hostSwitchStatus('h1', 'notifications'));
+});
+
+test('a panel link opens just its settings, survives retry and reports a removed plugin', async () => {
+  const board = { ...PLUGIN, id: 'board', contents: { ...PLUGIN.contents, title: 'Board', description: '',
+    settings: [{ key: 'summary', title: 'Show summary', type: 'boolean' }] } };
+  for (const language of ['en', 'zh-CN']) {
+    const missing = language === 'en' ? 'This plugin isn’t installed on this computer.' : '这台电脑上没有安装这个插件。';
+    const mac = paired({ 'plugins.list': rpcError('internal', REASON) });
+    const page = open(HostPluginsSettingsPage, {
+      store: mac.store, hostId: 'h1', pluginId: 'board', palette: {}, strings: { language },
+    });
+    await settled();
+    assert.ok(textOn(page).includes(REASON));
+    assert.ok(!textOn(page).includes(missing));
+    mac.handlers['plugins.list'] = [PLUGIN, board];
+    await press(page, parts.hostAdminStrings(language).retry);
+    assert.match(textOn(page), /Board.*Show summary/);
+    assert.doesNotMatch(textOn(page), /Linear/);
+    mac.handlers['plugins.list'] = [PLUGIN];
+    await page.load();
+    assert.ok(textOn(page).includes(missing));
+    assert.doesNotMatch(textOn(page), /Linear|Show summary/);
+  }
 });

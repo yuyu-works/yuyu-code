@@ -1,6 +1,6 @@
 import { activeSshVaultServers } from '@yuyu/kit';
 import type { SshVaultFullSnapshot } from '@yuyu/kit';
-import { isUnsentHostRequest } from './HostSessions';
+import { HostRequestNotStarted, isUnsentHostRequest } from './HostSessions';
 import { discoverSshConfig, fetchSshVault, importSshServers } from './SshVaultProtocol';
 import type { SshImportCandidate, SshVaultRpcCaller } from './SshVaultProtocol';
 import { isUnknownMethodError } from '../yuyu/YuyuServerCopy';
@@ -187,7 +187,7 @@ export class SshConfigImport {
       this.receipt = { before, submitted, skipped: result.skipped };
     } catch (error) {
       if (this.submissionId !== seq || this.submission === null) return false;
-      if (isUnsentHostRequest(error as Error)) {
+      if (error instanceof HostRequestNotStarted || isUnsentHostRequest(error as Error)) {
         this.notSent = true;
         this.uncertain = false;
         if (seq === this.requests.sequence) this.phase = 'ready';

@@ -26,6 +26,7 @@ import type {
   SessionSummary,
   StepPick,
   TaskStartInput,
+  UnreadableWorkflow,
   WorkflowEntry,
   WorkflowPace,
   WorkflowStep,
@@ -41,7 +42,6 @@ import {
   sanitizeDraftPicks,
   smartSwitchComputerSelection,
   startValues,
-  isWorkflowUsable,
   workflowEntryShownName,
   workflowStepDisplayName,
 } from '@yuyu/kit';
@@ -49,14 +49,16 @@ import type { AttachmentSource } from '../state/AttachmentPicker';
 import type { PendingSystemShare } from '@yuyu/kit';
 import type { AttachmentDraft, DraftTile } from '../state/AttachmentDraft';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { HostCallError } from '../state/HostSessions';
 import { ATTACHMENT_COUNT, attachmentsReady } from '../state/AttachmentDraft';
 import { buildGitProjectPathParams } from '../state/GitFilesProtocol';
 import { newSessionCommands } from '../state/ComposerInput';
-import { NEW_SESSION_DRAFT } from '../state/AppStore';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
+import type { DraftOptions } from '../state/ComposerDrafts';
 import { RolesProtocol, rolesUnsupported } from '../state/RolesProtocol';
 import {
-  chooseSessionRole, currentSessionRole, roleAgent, roleConfig, SessionRole, withManualOption,
+  chooseSessionRole, currentSessionRole, roleAgent, roleConfig, SessionRole, SessionRoleDraft, withManualOption,
 } from '../state/SessionRoles';
 import { roleText } from '../yuyu/YuyuRoleText';
 import type {
@@ -137,13 +139,25 @@ export struct NewSessionPage {
   @Prop initialProjectPath: string = '';
   @Prop initialNoProject: boolean = false;
   @Prop initialWorkflowId: string = '';
-  @Prop initialPrompt: string = '';
   @Prop shareId: string = '';
+  onShareAgentChange: (agentId: string) => boolean = () => false;
   @Prop inbox: PendingSystemShare[] = [];
   onResumeShare: (id: string, hostId?: string, path?: string) => void = () => {};
   @State sharedTiles: DraftTile[] = [];
   private shareBox?: AttachmentDraft;
-  private tilesChanged: () => void = (): void => { this.sharedTiles = this.shareBox?.items ?? []; };
+  @State retryableFiles: DraftTile[] = [];
+  @State reuploading: boolean = false;
+  private tilesChanged: (recoveredText?: string) => void = (recoveredText?: string): void => {
+    if (recoveredText !== undefined && this.visible && this.shareCurrent()) {
+      this.prompt = recoveredText;
+      const owner = this.shareId ? undefined : this.store.newSessionDraftHost();
+      if (owner && owner !== this.hostId) void this.chooseHost(owner, false);
+    }
+    if (!this.shareId) return;
+    this.sharedTiles = this.shareBox?.items ?? [];
+    this.retryableFiles = this.sharedTiles.filter((tile: DraftTile): boolean =>
+      !!tile.expired && this.store.canReuploadShare(this.shareId, tile.key));
+  };
   onBack: () => void = () => {};
   onCreated: (id: string) => void = () => {};
   onCreatedTask?: (hostId: string, taskId: string) => void;
@@ -162,7 +176,9 @@ export struct NewSessionPage {
   @State showProjectSheet: boolean = false;
   @State showAgentSheet: boolean = false;
   @State roles: YuyuRole[] = [];
-  @State selectedRole: SessionRole | null = null;
+  roleDraft?: SessionRoleDraft;
+  @State @Watch('keepOptions') selectedRole: SessionRole | null = null;
+  @State rolePending: boolean = false;
   @State roleFailed: boolean = false;
   private roleRequest: number = 0;
   private roleEvents: HostEventUnsubscribe | null = null;
@@ -196,6 +212,7 @@ export struct NewSessionPage {
   @State starting: boolean = false;
   @State failed: boolean = false;
   @State shareUnconfirmed: boolean = false;
+  @State private shareFailure: string = '';
   @State card: ComposerCardKind = 'none';
   @State geometry: ComposerGeometry = { controlsY: 0, trayItemY: 0, composerY: 0 };
 
@@ -209,6 +226,8 @@ export struct NewSessionPage {
 
   private visible: boolean = false;
   private explicitAgent: boolean = false;
+  // A pane can be recreated under the lock screen. Ignore input until its own draft is back.
+  @State private draftPending: boolean = false;
   // False while a computer's agents and projects load: what the page shows then was not chosen.
   private optionsReady: boolean = false;
   private initialWorkflowApplied: boolean = false;
@@ -216,22 +235,49 @@ export struct NewSessionPage {
   private hostOnline: boolean = false;
   private generation: number = 0;
 
+  private ownerDraftId?: string;
+  private ownerRevision?: number;
+
   private draftId(): string {
-    return this.shareId ? this.store.newDraftKey(this.shareId) : NEW_SESSION_DRAFT;
+    const trial = this.roleDraft?.trial;
+    if (trial) return this.hostId + '/trial/' + trial.id.toString();
+    return this.shareId ? this.store.newDraftKey(this.shareId) : this.ownerDraftId ?? this.store.newSessionDraftId;
   }
 
   private tiles(): DraftTile[] {
-    return this.shareId ? this.sharedTiles : this.store.newTiles;
+    return this.shareId || this.roleDraft?.trial ? this.sharedTiles : this.store.newTiles;
   }
 
+  private trialChanged: () => void = (): void => {
+    const trial = this.roleDraft?.trial;
+    if (!trial || !this.visible || !this.shareCurrent()) return;
+    this.prompt = trial.text;
+    this.starting = trial.starting === true;
+    this.sharedTiles = trial.box?.items ?? [];
+  };
+
   private shareCurrent(): boolean {
-    return !this.shareId || !!this.store.shareTarget(this.shareId, this.initialHostId, this.initialProjectPath);
+    return !this.draftPending && this.routeCurrent();
+  }
+
+  private routeCurrent(): boolean {
+    const draft = this.roleDraft;
+    if (draft?.trial?.closed || (draft?.revision !== undefined &&
+      !this.store.newSessionRouteCurrent(draft.owner, draft.revision))) return false;
+    if (this.shareId) return !!this.store.shareTarget(this.shareId, this.initialHostId, this.initialProjectPath);
+    return this.ownerRevision === undefined || (this.ownerRevision === this.store.newDraftRevision &&
+      this.ownerDraftId === this.store.newSessionDraftId);
   }
 
   aboutToAppear(): void {
     this.visible = true;
+    this.restoreDraft();
+  }
+
+  private restoreDraft(): void {
+    this.draftPending = !this.routeCurrent() || (!!this.shareId && !this.store.hasSharedDraft(this.shareId));
+    if (this.draftPending) return;
     if (this.shareId) {
-      if (!this.shareCurrent() || !this.store.hasSharedDraft(this.shareId)) return;
       this.prompt = this.store.draftText(this.draftId());
       this.shareUnconfirmed = this.store.sharedSendUnconfirmed(this.shareId);
       this.projectPath = this.initialProjectPath;
@@ -240,21 +286,35 @@ export struct NewSessionPage {
       void this.chooseHost(this.initialHostId, false);
       return;
     }
-    this.prompt = this.initialPrompt.length > 0 ? this.initialPrompt : this.store.newSessionText();
-    if (this.initialNoProject) {
+    const route = this.currentRoleDraft();
+    const saved = route?.options;
+    if (route?.trial) {
+      this.prompt = route.trial.text;
+    } else {
+      this.ownerDraftId = this.store.newSessionDraftId;
+      this.ownerRevision = this.store.newDraftRevision;
+      this.prompt = this.store.newSessionText(this.tilesChanged);
+    }
+    if (saved) {
+      this.noProject = saved.noProject === true;
+      this.projectPath = saved.projectPath ?? null;
+      this.initialWorkflowApplied = true;
+    } else if (this.initialNoProject) {
       this.noProject = true;
       this.projectPath = null;
     } else if (this.initialProjectPath.length > 0) {
       this.noProject = false;
       this.projectPath = this.initialProjectPath;
     }
-    if (this.initialWorkflowId.length > 0) {
+    if (!saved && this.initialWorkflowId.length > 0) {
       this.selectedWorkflowId = this.initialWorkflowId;
       this.modeTab = 'workflow';
     }
-    const draftHost = this.store.newSessionDraftHost();
+    // A route can still name the default computer chosen before its files could be read.
+    const draftHost = route?.trial ? undefined : this.store.newSessionDraftHost(!!saved);
     const owner = this.hosts.some((h: HostSummary): boolean => h.id === draftHost) ? draftHost : undefined;
-    const selected = (this.initialHostId.length > 0 ? this.initialHostId : undefined)
+    const selected = (saved ? draftHost ?? saved.hostId : undefined) ?? route?.selected?.hostId
+      ?? (this.initialHostId.length > 0 ? this.initialHostId : undefined)
       ?? owner ?? this.store.selectedHostId ?? this.onlineHosts()[0]?.id ?? this.hosts[0]?.id;
     if (selected !== undefined) void this.chooseHost(selected, false);
   }
@@ -273,8 +333,15 @@ export struct NewSessionPage {
     this.roleEvents?.();
     this.roleEvents = null;
     this.keepOptions();
-    if (this.shareId) this.store.closeDraftBox(this.draftId(), this.tilesChanged);
-    else this.store.flushDraft(this.draftId());
+    this.optionsReady = false;
+    const trial = this.roleDraft?.trial;
+    if (trial) {
+      if (trial.changed === this.trialChanged) trial.changed = undefined;
+    } else if (this.shareId && this.shareBox) {
+      this.store.closeDraftBox(this.draftId(), this.tilesChanged);
+    } else if (this.ownerDraftId !== undefined) {
+      this.store.closeDraftBox(this.ownerDraftId, this.tilesChanged);
+    }
     this.generation++;
     this.mentionGen++;
     this.discardCurrentPrepared(this.hostId);
@@ -284,14 +351,19 @@ export struct NewSessionPage {
     return this.strings.language;
   }
 
+  private currentRoleDraft(): SessionRoleDraft | undefined {
+    return this.roleDraft !== undefined && this.roleDraft.owner === this.store.workflowOwner() ? this.roleDraft : undefined;
+  }
+
   keepOptions(): void {
     if (!this.optionsReady || !this.shareCurrent()) return;
     const picks: Record<string, string | boolean> = {};
     this.picks.forEach((value: string | boolean, key: string): void => { picks[key] = value; });
-    this.store.setDraftOptions(this.draftId(), {
+    const draft = this.currentRoleDraft();
+    const options: DraftOptions = {
       hostId: this.hostId,
       agentId: this.agentId,
-      projectPath: this.project()?.path,
+      projectPath: this.projectPath ?? undefined,
       noProject: this.noProject,
       picks,
       provider: this.draftProviderSet ? this.draftProvider : undefined,
@@ -302,14 +374,32 @@ export struct NewSessionPage {
       workflowId: this.modeTab === 'workflow' ? this.selectedWorkflowId : undefined,
       pace: this.taskPace,
       pins: this.taskPins,
-    });
+    };
+    if (draft) {
+      draft.selected = this.selectedRole ?? undefined;
+      draft.options = options;
+      draft.needsProject = this.projectMissingOnSwitch;
+    }
+    if (!draft?.trial) this.store.setDraftOptions(this.draftId(), options);
+  }
+
+  private savedOptions(): DraftOptions | undefined {
+    const route = this.currentRoleDraft();
+    if (!this.shareId && (route?.options || route?.trial)) return route.options;
+    return this.store.draftOptions(this.draftId());
   }
 
   /** Puts back what was chosen for the draft, as far as this computer still offers it. */
-  private restoreOptions(): void {
-    const saved = this.initialPrompt.length > 0 ? undefined : this.store.draftOptions(this.draftId());
+  private restoreOptions(shareAgentId?: string): void {
+    const saved = this.savedOptions();
     if (saved === undefined || saved.hostId !== this.hostId) return;
-    if (!this.initialNoProject && this.initialProjectPath.length === 0) {
+    const route = this.currentRoleDraft();
+    if (!this.shareId && route?.options) {
+      this.noProject = saved.noProject === true;
+      this.projectPath = saved.projectPath ?? null;
+      this.projectMissingOnSwitch = route.needsProject === true || (!this.noProject && saved.projectPath !== undefined &&
+        !this.projects.some((p: LiveProject): boolean => p.path === saved.projectPath));
+    } else if (!this.initialNoProject && this.initialProjectPath.length === 0) {
       if (saved.noProject === true) {
         this.noProject = true;
         this.projectPath = null;
@@ -321,6 +411,8 @@ export struct NewSessionPage {
     if (saved.worktree !== undefined && saved.projectPath !== undefined && saved.projectPath === this.project()?.path) {
       this.worktreeChoice = { mode: saved.worktree.mode, base: saved.worktree.base, branch: saved.worktree.branch };
     }
+    // A new choice on the share sheet supersedes the previous agent and its provider and options.
+    if (shareAgentId && saved.agentId !== shareAgentId) return;
     if (saved.agentId === undefined || !this.agents.some((a: LiveAgent): boolean => a.id === saved.agentId)) return;
     this.explicitAgent = true;
     this.agentId = saved.agentId;
@@ -545,23 +637,54 @@ export struct NewSessionPage {
   }
 
   private canAttach(): boolean {
-    return !this.starting && this.host() !== undefined &&
+    return this.shareCurrent() && this.modeTab !== 'workflow' && !this.starting && this.host() !== undefined &&
       this.tiles().length < ATTACHMENT_COUNT && this.store.canUpload(this.hostId);
   }
 
+  private async reuploadSharedFile(key: string): Promise<void> {
+    if (this.reuploading || !this.visible || !this.shareCurrent() || !this.shareId) return;
+    this.reuploading = true;
+    try {
+      await this.store.reuploadSharedFile(this.shareId, this.initialHostId, this.initialProjectPath, key);
+    } catch (error) {
+      if (!this.visible || !this.shareCurrent()) return;
+      const message = (error as Error).message;
+      const copy = personalAgentCopy(this.lang());
+      this.store.showToast(message === 'share_upload_unconfirmed' ? copy.shareUploadUnconfirmed :
+        message === 'share_draft_write' ? copy.shareNotStored : copy.shareReuploadFailed);
+      this.tilesChanged();
+    } finally {
+      this.reuploading = false;
+    }
+  }
+
   private async pickAttachment(source: AttachmentSource): Promise<void> {
+    if (!this.canAttach()) return;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     try {
-      await this.store.pickFiles(this.draftId(), this.hostId, source, context, this.strings.language);
+      const trial = this.roleDraft?.trial;
+      if (trial) {
+        const box = trial.box;
+        if (box && this.shareCurrent()) await this.store.pickDraftFiles(box, source, context, this.strings.language,
+          (): boolean => this.shareCurrent() && trial.box === box);
+      } else {
+        await this.store.pickFiles(this.draftId(), this.hostId, source, context, this.strings.language);
+      }
     } catch (error) {
       this.getUIContext().getPromptAction().showToast({ message: (error as Error).message });
     }
   }
 
+  private removeFile(key: string): void {
+    if (!this.shareCurrent()) return;
+    if (this.roleDraft?.trial) this.roleDraft.trial.box?.remove(key);
+    else this.store.removeAttachment(this.draftId(), key);
+  }
+
   private clearAttachmentsOnHostSwitch(): void {
     const tiles = this.tiles().slice();
     for (let i = 0; i < tiles.length; i++) {
-      this.store.removeAttachment(this.draftId(), tiles[i].key);
+      this.removeFile(tiles[i].key);
     }
   }
 
@@ -573,7 +696,9 @@ export struct NewSessionPage {
       return;
     }
     const previousHost = this.hostId;
-    const isRealSwitch = userInitiated && previousHost.length > 0 && previousHost !== id;
+    const restored = !!this.ownerDraftId && this.store.selectNewDraftHost(id, userInitiated, !previousHost);
+    if (restored) this.prompt = this.store.draftText(this.draftId());
+    const isRealSwitch = !restored && userInitiated && previousHost.length > 0 && previousHost !== id;
     const prevProjectPath = this.noProject ? null : (this.project()?.path ?? this.projectPath);
     const prevProjectName = this.project()?.name ?? '';
     const prevAgentId = this.agentId;
@@ -588,7 +713,9 @@ export struct NewSessionPage {
     this.roleRequest++;
     if (previousHost !== id) {
       this.roles = [];
-      this.selectedRole = null;
+      const saved = !previousHost ? this.currentRoleDraft()?.selected : undefined;
+      this.selectedRole = saved?.hostId === id ? saved : null;
+      this.rolePending = this.selectedRole !== null;
       this.roleFailed = false;
       this.showAgentSheet = false;
     }
@@ -598,7 +725,23 @@ export struct NewSessionPage {
       this.clearAttachmentsOnHostSwitch();
       this.selectedWorkflowId = '';
       this.taskPins = {};
-    } else if (!this.shareId) {
+    }
+    const route = this.currentRoleDraft();
+    if (route && this.ownerDraftId && (restored || (!userInitiated && route.options && route.options.hostId !== id))) {
+      route.options = this.store.draftOptions(this.ownerDraftId) ?? { hostId: id };
+      route.selected = undefined;
+      route.needsProject = false;
+    } else if (isRealSwitch && route) {
+      route.options = { hostId: id, projectPath: prevProjectPath ?? undefined, noProject: this.noProject };
+      route.selected = undefined;
+      route.needsProject = false;
+    }
+    const trial = route?.trial;
+    if (trial) {
+      if (trial.box?.hostId !== id) trial.box = this.store.makeAttachmentDraft(id, [], (): void => trial.changed?.());
+      trial.changed = this.trialChanged;
+      this.trialChanged();
+    } else if (!isRealSwitch && !this.shareId) {
       this.store.restoreAttachments(this.draftId(), id);
     }
     this.agents = [];
@@ -616,7 +759,8 @@ export struct NewSessionPage {
     this.discardCurrentPrepared(previousHost);
     this.picks = new Map();
     this.worktreeChoice = { mode: 'local', base: '', branch: '' };
-    this.failed = false;
+    // A connection change can arrive just after the send failed.
+    if (!this.shareFailure) this.failed = false;
     this.loading = this.hostOnline;
     if (!this.hostOnline) return;
 
@@ -642,7 +786,7 @@ export struct NewSessionPage {
       }
       await providersLoad;
       await settings;
-      if (!this.visible || generation !== this.generation || this.hostId !== id) return;
+      if (!this.visible || generation !== this.generation || this.hostId !== id || !this.shareCurrent()) return;
       const activeProjects = projects.filter((p: LiveProject): boolean => !p.missing && p.archivedAt === undefined);
       this.agents = agents;
       this.projects = activeProjects;
@@ -653,9 +797,16 @@ export struct NewSessionPage {
           this.onResumeShare(this.shareId, id, this.initialProjectPath);
           return;
         }
-        const preferred = this.defaultAgentIdFor(id);
+        const picked = this.store.shareTarget(this.shareId, id, this.initialProjectPath)?.agentId;
+        const preferred = picked || this.defaultAgentIdFor(id);
         this.agentId = agents.find((a: LiveAgent): boolean => a.id === preferred)?.id ?? agents[0]?.id ?? '';
-        this.restoreOptions();
+        if (picked && picked !== this.agentId) {
+          const hs = homeNewSessionStrings(this.lang());
+          this.agentSwitchNote = (this.agentId ? hs.agentNotOnHostSwitched : hs.agentNotOnHostNone)
+            .replace('{prev}', picked).replace('{host}', this.host()?.name ?? id)
+            .replace('{next}', agents[0]?.name ?? this.agentId);
+        }
+        this.restoreOptions(picked);
         this.finishHostLoad();
         return;
       }
@@ -703,13 +854,15 @@ export struct NewSessionPage {
         this.restoreOptions();
       }
 
-      const saved = !isRealSwitch && !this.initialPrompt ? this.store.draftOptions(NEW_SESSION_DRAFT) : undefined;
+      const saved = !isRealSwitch ? this.savedOptions() : undefined;
       this.syncWorkflowOwner();
       const sameProject = saved !== undefined && saved.hostId === id && saved.projectPath === this.project()?.path;
       if (!this.initialWorkflowApplied && this.initialWorkflowId.length > 0 && !isRealSwitch) {
         this.applyWorkflow(this.initialWorkflowId);
-      } else if (sameProject && saved !== undefined && saved.workflowOwner === this.workflowOwner) {
+      } else if (saved !== undefined && (sameProject || route?.options === saved) &&
+        saved.workflowOwner === this.workflowOwner) {
         this.applyWorkflow(saved.workflowId ?? '');
+        if (route?.options && saved.workflowId === '') this.modeTab = 'workflow';
         this.taskPace = saved.pace ?? this.taskPace;
         this.taskPins = saved.pins ?? {};
       } else {
@@ -782,10 +935,12 @@ export struct NewSessionPage {
       this.roles = roles;
       this.roleFailed = false;
       this.selectedRole = currentSessionRole(this.selectedRole, hostId, roles);
+      this.rolePending = false;
     } catch (error) {
       if (!this.visible || request !== this.roleRequest || hostId !== this.hostId) return;
       this.roleFailed = !rolesUnsupported(error as Error);
       if (!this.roleFailed) {
+        this.rolePending = false;
         this.roles = [];
         this.selectedRole = null;
       }
@@ -793,8 +948,8 @@ export struct NewSessionPage {
   }
 
   private roleLabel(): string {
-    if (this.selectedRole !== null) return this.selectedRole.role.title;
     if (this.roleFailed) return roleText(this.lang()).retry;
+    if (this.selectedRole !== null) return this.selectedRole.role.title;
     return this.roles.length > 0 ? roleText(this.lang()).choose : '';
   }
 
@@ -807,7 +962,7 @@ export struct NewSessionPage {
     }
     const ordered = this.pickerAgents(this.agents, (a: LiveAgent): string => a.id);
     const agent = roleAgent(role.suggests.agent, ordered.map((a: LiveAgent): string => a.id));
-    if (agent !== undefined) void this.chooseAgent(agent);
+    if (agent !== undefined && !this.chooseAgent(agent)) return;
     this.selectedRole = chooseSessionRole(this.hostId, role);
   }
 
@@ -874,10 +1029,23 @@ export struct NewSessionPage {
     }
   }
 
-  private async chooseAgent(agentId: string): Promise<void> {
-    if (this.starting) return;
+  private chooseAgent(agentId: string): boolean {
+    if (this.starting) return false;
+    if (agentId === this.agentId) {
+      this.explicitAgent = true;
+      return true;
+    }
+    if (this.shareId) {
+      if (!this.visible || !this.shareCurrent() ||
+        !this.agents.some((a: LiveAgent): boolean => a.id === agentId)) return false;
+      if (!this.onShareAgentChange(agentId)) {
+        this.failed = true;
+        this.shareFailure = personalAgentCopy(this.lang()).shareNotStored;
+        return false;
+      }
+      this.clearStartFailure();
+    }
     this.explicitAgent = true;
-    if (agentId === this.agentId) return;
     this.selectedRole = null;
     this.discardCurrentPrepared(this.hostId);
     this.agentId = agentId;
@@ -886,11 +1054,12 @@ export struct NewSessionPage {
     this.draftProviderSet = false;
     this.draftProvider = null;
     void this.prepare();
+    return true;
   }
 
   private async chooseProject(path: string | null): Promise<void> {
     if (this.shareId) {
-      if (!this.starting && path !== this.projectPath) this.onResumeShare(this.shareId, this.hostId, path ?? '');
+      if (!this.starting && path && path !== this.projectPath) this.onResumeShare(this.shareId, this.hostId, path);
       return;
     }
     this.projectPath = path;
@@ -933,7 +1102,11 @@ export struct NewSessionPage {
   }
 
   workflowListChanged(): void {
-    if (!this.optionsReady || this.shareId) return;
+    if (this.draftPending) {
+      if (this.visible) this.restoreDraft();
+      return;
+    }
+    if (!this.optionsReady || this.shareId || !this.shareCurrent()) return;
     if (this.visible) this.syncAgentsFromStore();
     if (this.syncWorkflowOwner()) {
       this.restoreWorkflow();
@@ -946,36 +1119,31 @@ export struct NewSessionPage {
   private reconcileWorkflowChoice(): void {
     if (!this.selectedWorkflowId || !this.store.workflowsLoadedByHost[this.hostId] ||
       this.store.workflowsErrorByHost[this.hostId] || this.selectedWorkflow() !== undefined) return;
+    if (this.store.unreadableWorkflows.some((row: UnreadableWorkflow): boolean =>
+      row.hostId === this.hostId && (row.id === undefined || row.id === this.selectedWorkflowId))) return;
     const path = this.project()?.path ?? '';
     if (this.store.projectWorkflow(this.hostId, path) === this.selectedWorkflowId) {
       this.store.projectWorkflow(this.hostId, path, '');
     }
-    this.applyWorkflow('');
+    if (this.currentRoleDraft()?.options && this.modeTab === 'workflow') {
+      this.selectedWorkflowId = '';
+      this.taskPins = {};
+    } else {
+      this.applyWorkflow('');
+    }
   }
 
-  private usableWorkflow(id: string): WorkflowEntry | undefined {
-    if (!id || !this.hostId || !this.store.workflowsLoadedByHost[this.hostId] ||
-      this.store.workflowsErrorByHost[this.hostId]) return undefined;
-    const entry = this.store.workflowFor(this.hostId, id);
-    return entry !== undefined && entry.enabled !== false && isWorkflowUsable(entry) ? entry : undefined;
-  }
-
-  private chooseWorkflow(id: string): void {
-    if (id && this.usableWorkflow(id) === undefined) return;
+  private chooseWorkflow(id: string): boolean {
+    if (id && !this.store.startableWorkflows(this.hostId).some((wf: WorkflowEntry): boolean => wf.id === id)) return false;
     this.store.projectWorkflow(this.hostId, this.project()?.path ?? '', id);
     this.applyWorkflow(id);
+    return true;
   }
 
   private selectedWorkflow(): WorkflowEntry | undefined {
     if (this.workflowOwner.length > 0 && this.workflowOwner !== this.store.workflowOwner()) return undefined;
-    return this.usableWorkflow(this.selectedWorkflowId);
-  }
-
-  private hasUsableWorkflows(): boolean {
-    if (this.hostId.length === 0) return false;
-    return this.store.workflowsForHost(this.hostId).some((wf: WorkflowEntry): boolean =>
-      wf.enabled !== false && isWorkflowUsable(wf),
-    );
+    if (!this.selectedWorkflowId) return undefined;
+    return this.store.startableWorkflows(this.hostId).find((wf: WorkflowEntry): boolean => wf.id === this.selectedWorkflowId);
   }
 
   private setStepPin(stepId: string, pick: StepPick | null): void {
@@ -1058,35 +1226,75 @@ export struct NewSessionPage {
     }
   }
 
+  private editPrompt(text: string): void {
+    if (!this.visible || !this.shareCurrent() || (this.shareId && this.starting)) return;
+    this.clearStartFailure();
+    this.prompt = text;
+    const trial = this.roleDraft?.trial;
+    if (trial) trial.text = text;
+    else this.store.setDraft(this.draftId(), text);
+    if (this.shareId) this.shareUnconfirmed = this.store.sharedSendUnconfirmed(this.shareId);
+  }
+
   private insertMentionTrigger(): void {
     const next = insertMentionSign(this.prompt, this.prompt.length);
-    this.prompt = next.text;
-    this.store.setDraft(this.draftId(), next.text);
+    this.editPrompt(next.text);
     this.handleMentionQuery('');
     setTimeout((): void => this.editor.caretPosition(next.caret), 0);
   }
 
   private insertSlashTrigger(): void {
     const next = this.prompt.startsWith('/') ? this.prompt : `/${this.prompt}`;
-    this.prompt = next;
-    this.store.setDraft(this.draftId(), next);
+    this.editPrompt(next);
     setTimeout((): void => this.editor.caretPosition(1), 0);
   }
 
   // MARK: - Start Session / Workflow Task
 
+  private canStartSession(): boolean {
+    return !this.projectMissingOnSwitch && (this.selectedRole === null || !this.rolePending) &&
+      !this.hasNoModelSources();
+  }
+
+  private canStartWorkflow(): boolean {
+    const project = this.project();
+    return project !== undefined && project.path.trim().length > 0 && project.path === this.projectPath &&
+      this.tiles().length === 0 && this.prompt.trim().length > 0 && this.selectedWorkflow() !== undefined;
+  }
+
+  private clearStartFailure(): void {
+    this.failed = false;
+    this.shareFailure = '';
+  }
+
+  private shareFailureText(error: Error): string {
+    const copy = personalAgentCopy(this.lang());
+    if (error.message === 'share_draft_write') return copy.shareDraftNotSent;
+    let reason = this.strings.nsStartFailed;
+    if (error instanceof HostCallError) {
+      reason = rpcFailureWords(error, this.lang(), copy.shareSendRejected);
+    } else if (error.message === 'offline' || error.message === 'Host is offline' || !this.store.hostOnline(this.hostId)) {
+      reason = copy.shareHostOffline;
+    }
+    return copy.shareNotSent.replace('{reason}', reason);
+  }
+
   private async start(): Promise<void> {
-    if (this.shareId && (!this.visible || !this.optionsReady || !this.shareCurrent() || !this.project() ||
+    if (!this.shareCurrent() || this.starting || (this.roleDraft && !this.optionsReady)) return;
+    if (this.ownerDraftId && !this.store.prepareDraftSend(this.ownerDraftId)) return;
+    if (this.shareId && (!this.visible || !this.optionsReady || !this.project() ||
       this.modeTab !== 'session' || this.hostId !== this.initialHostId || this.projectPath !== this.initialProjectPath)) return;
-    if (!this.optionsReady || this.starting || !attachmentsReady(this.tiles()) ||
+    if (!this.optionsReady || !attachmentsReady(this.tiles()) ||
       (!this.prompt.trim() && this.tiles().length === 0)) return;
     this.syncAgentsFromStore();
     const host = this.host();
     const agent = this.agentId;
     if (host === undefined || agent.length === 0) return;
-    if (this.modeTab === 'workflow' ? this.selectedWorkflow() === undefined || !this.prompt.trim() : this.hasNoModelSources()) return;
+    if (this.modeTab === 'workflow' ? !this.canStartWorkflow() : !this.canStartSession()) return;
+    const trial = this.roleDraft?.trial;
+    if (trial) trial.starting = true;
     this.starting = true;
-    this.failed = false;
+    this.clearStartFailure();
     const text = this.prompt.trim();
     const options = startValues(this.effectiveConfig(), this.picks);
     const preparedId = this.currentPreparedConfig() !== undefined ? this.preparedId : '';
@@ -1110,8 +1318,8 @@ export struct NewSessionPage {
           pins: Object.keys(mergedPins).length > 0 ? mergedPins : undefined,
           worktree,
         };
-        const started = await this.store.startTask(host.id, input);
-        this.store.setDraft(NEW_SESSION_DRAFT, '');
+        const started = await this.store.startTask(host.id, input, trial ? undefined : this.draftId());
+        if (trial && trial.text.trim() === text) trial.text = '';
         if (this.visible) {
           if (this.onCreatedTask !== undefined) {
             this.onCreatedTask(host.id, started.summary.id);
@@ -1125,7 +1333,8 @@ export struct NewSessionPage {
       const current = (): boolean => this.selectionCurrent(host.id, agent);
       const id = await this.store.createSession(host.id, agent, projectPath, options,
         text.length > 0 ? text : undefined, preparedId.length > 0 ? preparedId : undefined, worktree,
-        this.providerArgForStart(), role, this.shareId, this.shareId ? undefined : current);
+        this.providerArgForStart(), role, this.shareId, trial, this.shareId ? undefined : current);
+      if (trial && trial.text.trim() === text) trial.text = '';
       // The host borrows options from a preparation but cannot adopt it when a role adds tools.
       if (role !== undefined && preparedId.length > 0) void this.store.discardSession(host.id, preparedId);
       if (this.hostId === host.id && this.preparedId === preparedId) this.preparedId = '';
@@ -1133,10 +1342,18 @@ export struct NewSessionPage {
         this.onCreated(id);
       }
     } catch (error) {
-      this.shareUnconfirmed = !!this.shareId && (error as Error).message === 'share_unconfirmed';
-      this.failed = !this.shareUnconfirmed;
+      const uncertain = !!this.shareId && (error as Error).message === 'share_unconfirmed';
+      this.failed = !uncertain;
+      if (this.shareId) {
+        this.shareUnconfirmed = uncertain || this.store.sharedSendUnconfirmed(this.shareId);
+        if (!uncertain) this.shareFailure = this.shareFailureText(error as Error);
+      }
     } finally {
       this.starting = false;
+      if (trial) {
+        trial.starting = false;
+        trial.changed?.();
+      }
     }
   }
 
@@ -1506,8 +1723,24 @@ export struct NewSessionPage {
               }
             }
 
-            if (this.shareUnconfirmed || this.failed) {
-              Text(this.shareUnconfirmed ? personalAgentCopy(this.lang()).shareSendUnconfirmed : this.strings.nsStartFailed)
+            ForEach(this.retryableFiles, (tile: DraftTile) => {
+              Button(personalAgentCopy(this.lang()).shareReupload.replace('{name}', tile.name))
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontColor(this.palette.control)
+                .backgroundColor(this.palette.controlTint)
+                .enabled(!this.reuploading && this.store.canUpload(this.initialHostId))
+                .onClick((): void => { void this.reuploadSharedFile(tile.key); });
+            }, (tile: DraftTile): string => tile.key);
+
+            if (this.failed) {
+              Text(this.shareFailure || this.strings.nsStartFailed)
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontColor(this.palette.dangerStrong)
+                .textAlign(TextAlign.Center)
+                .width('100%');
+            }
+            if (this.shareUnconfirmed) {
+              Text(personalAgentCopy(this.lang()).shareSendUnconfirmed)
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontColor(this.palette.dangerStrong)
                 .textAlign(TextAlign.Center)
@@ -1555,19 +1788,21 @@ export struct NewSessionPage {
           currentPrompt: (): string => this.prompt,
           editor: this.editor,
           text: this.prompt,
-          enabledState: (!this.shareId || (this.optionsReady && !!this.project())) && this.host() !== undefined && this.agentId.length > 0 &&
-            (this.modeTab === 'workflow' ? this.selectedWorkflow() !== undefined && this.prompt.trim().length > 0
-              : !this.hasNoModelSources()) &&
+          enabledState: this.shareCurrent() && this.optionsReady && (!this.shareId || !!this.project()) &&
+            this.host() !== undefined && this.agentId.length > 0 &&
+            (this.modeTab === 'workflow' ? this.canStartWorkflow()
+              : this.canStartSession()) &&
             (this.prompt.trim().length > 0 || this.tiles().length > 0),
           items: this.tiles(),
           draftHost: this.hostId, draftOwner: this.draftId(),
           readUnsupported: this.store.draftImageUnsupported[this.hostId] === true,
           readDraftImage: (host: string, id: string, open: () => boolean): Promise<string | undefined> =>
-            this.store.readDraftImage(this.draftId(), host, id, open),
+            this.store.readDraftImage(this.draftId(), host, id, open, this.roleDraft?.trial?.box),
+          workflowMode: this.modeTab === 'workflow',
           canAttach: this.canAttach(),
           onRemoveAttachment: (key: string): void => {
-            this.failed = false;
-            this.store.removeAttachment(this.draftId(), key);
+            this.clearStartFailure();
+            this.removeFile(key);
           },
           palette: this.palette,
           strings: this.strings,
@@ -1595,13 +1830,8 @@ export struct NewSessionPage {
           workflowName: this.modeTab === 'workflow' && this.selectedWorkflow() !== undefined
             ? workflowEntryShownName(this.selectedWorkflow()!, this.strings.language)
             : '',
-          hasWorkflows: !this.shareId && this.hasUsableWorkflows(),
-          onText: (text: string): void => {
-            if (this.shareId && (!this.visible || !this.shareCurrent() || this.starting)) return;
-            this.failed = false;
-            this.prompt = text;
-            this.store.setDraft(this.draftId(), text);
-          },
+          hasWorkflows: !this.shareId && this.store.startableWorkflows(this.hostId).length > 0,
+          onText: (text: string): void => this.editPrompt(text),
           onMentionQuery: (q: string | null): void => this.handleMentionQuery(q),
           onPickMention: (_payload: MentionPickPayload): void => {},
           onSend: (): void => { void this.start(); },
@@ -1619,7 +1849,7 @@ export struct NewSessionPage {
             this.showWorkflowSheet = true;
           },
           onGeometry: (geometry: ComposerGeometry): void => { this.geometry = geometry; },
-        });
+        }).enabled(!this.draftPending);
       }
       .width('100%')
       .height('100%')
@@ -1634,7 +1864,7 @@ export struct NewSessionPage {
         onPickAttachment: (source: AttachmentSource): void => { void this.pickAttachment(source); },
         onInsertMention: (): void => this.insertMentionTrigger(),
         onInsertSlash: (): void => this.insertSlashTrigger(),
-        card: this.card,
+        card: this.modeTab === 'workflow' && this.card === 'commands' ? 'none' : this.card,
         geometry: this.geometry,
         palette: this.palette,
         strings: this.strings,
@@ -1644,6 +1874,7 @@ export struct NewSessionPage {
         host: this.host(),
         onlineHosts: this.onlineHosts(),
         project: this.project(),
+        allowNoProject: !this.shareId,
         noProject: this.noProject,
         projectsList: this.pickerProjects(),
         agents: this.pickerAgents(this.agents, (agent: LiveAgent): string => agent.id),
@@ -1670,8 +1901,7 @@ export struct NewSessionPage {
         onChooseAgent: (agentId: string): void => { void this.chooseAgent(agentId); },
         onPickCommand: (cmd: SessionCommand): void => {
           const filled = `/${cmd.name} `;
-          this.prompt = filled;
-          this.store.setDraft(this.draftId(), filled);
+          this.editPrompt(filled);
           setTimeout((): void => this.editor.caretPosition(filled.length), 0);
         },
         onClose: (): void => this.closeCard(),
@@ -1695,6 +1925,7 @@ export struct NewSessionPage {
         NewSessionProjectSheet({
           projects: this.pickerProjects(),
           selectedPath: this.project()?.path ?? this.projectPath,
+          allowNoProject: !this.shareId,
           noProject: this.noProject,
           hostName: this.host()?.name ?? '',
           palette: this.palette,
@@ -1803,9 +2034,7 @@ export struct NewSessionPage {
           onPickChat: (): void => {
             this.chooseWorkflow('');
           },
-          onPickWorkflow: (wf: WorkflowEntry): void => {
-            this.chooseWorkflow(wf.id);
-          },
+          onPickWorkflow: (wf: WorkflowEntry): boolean => wf.hostId === this.hostId && this.chooseWorkflow(wf.id),
           onOpenLibrary: this.onOpenWorkflowLibrary !== undefined
             ? (): void => {
               if (this.onOpenWorkflowLibrary !== undefined) this.onOpenWorkflowLibrary(this.hostId);

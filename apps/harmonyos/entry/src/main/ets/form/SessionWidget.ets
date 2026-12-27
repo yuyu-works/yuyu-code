@@ -5,14 +5,19 @@ import type { AccountViewState, Project } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { notificationController } from '../state/NotificationController';
 import { securityLock } from '../state/SecurityLockStore';
+import type { SessionSnapshot } from './SessionSnapshot';
 import type { CardChoice, HomeSnapshot } from './HomeSnapshot';
 import { cardKey } from './HomeItems';
 import { SessionCardFeed, SessionCardSink } from './SessionCardFeed';
-import { formData, cardUsesChinese, snapshotPath, storedHome, selection, removeSelection, writeSelection } from './SessionCardData';
+import { formData, cardUsesChinese, snapshotPath, storedHome, storedSessions, selection, removeSelection, writeSelection } from './SessionCardData';
 
 class Launcher implements SessionCardSink {
   filesDir: string = '';
   scale: number = 1;
+
+  restoreSessions(): SessionSnapshot | null {
+    return storedSessions(this.filesDir);
+  }
 
   restore(name: string): HomeSnapshot | null {
     return storedHome(this.filesDir, name);
@@ -46,23 +51,23 @@ class Launcher implements SessionCardSink {
 
   async refresh(latest: (name?: string) => Object | null): Promise<void> {
     const forms = await formProvider.getPublishedRunningFormInfos();
-    const perForm: Map<string, CardChoice> = new Map();
+    const perForm: Map<string, CardChoice | null | undefined> = new Map();
     const choices: Map<string, CardChoice[]> = new Map();
     for (const form of forms) {
       const name = form.formName;
       if (name !== 'Bot' && name !== 'Project' && name !== 'Overview') continue;
-      const choice = selection(this.filesDir, form.formId);
-      if (!choice) continue;
+      const choice = selection(this.filesDir, form.formId, latest(name) as HomeSnapshot | null);
       perForm.set(form.formId, choice);
+      if (!choice) continue;
       const list: CardChoice[] = choices.get(name) ?? [];
-      list.push(choice);
+      list.push({ formId: form.formId, id: choice.id, ownerId: choice.ownerId });
       choices.set(name, list);
     }
     sessionCardFeed.setChoices(choices);
     const updates: Promise<void>[] = [];
     for (const form of forms) {
       const name = form.formName;
-      const choice = perForm.get(form.formId) ?? null;
+      const choice = perForm.has(form.formId) ? perForm.get(form.formId) : null;
       const data = formData(name, latest(name), form.dimension, this.scale, choice);
       if (data !== null) updates.push(formProvider.updateForm(form.formId, data));
     }
@@ -85,12 +90,17 @@ export function observeCardAccount(filesDir: string, scope: string, state: Accou
 
 function showCardDetails(): boolean {
   const lock = securityLock.snapshot();
-  return !lock.enabled && !lock.locked && notificationController.snapshot().prefs.showDetails;
+  return lock.loaded && !lock.enabled && !lock.locked && notificationController.snapshot().prefs.showDetails;
 }
 
 export function updateSessionCard(store: AppStore, freshHost?: string): void {
-  sessionCardFeed.update(store.sessionCardHosts(), store.sessions, showCardDetails(), freshHost, cardUsesChinese(), store.bots,
-    (id: string): Project[] => store.projectsForHost(id));
+  const hosts = store.sessionCardHosts();
+  for (const host of hosts) {
+    if (store.sessionCardListReady?.(host.id) === false) sessionCardFeed.waitForSessionList(host.id);
+  }
+  sessionCardFeed.update(hosts, store.sessions, showCardDetails(), freshHost, cardUsesChinese(), store.bots,
+    (id: string): Project[] => store.projectsForHost(id), store.failedListHosts, store.planLimitDisplayMode,
+    store.sessionCardHostsReady);
 }
 
 export async function readCardUsage(store: AppStore): Promise<void> {
@@ -123,7 +133,7 @@ export async function cardEditor(formId: string, owner: number): Promise<CardEdi
     for (const form of forms) {
       const name = form.formName;
       if (form.formId === formId && (name === 'Bot' || name === 'Project' || name === 'Overview')) {
-        const choice = selection(launcher.filesDir, formId);
+        const choice = selection(launcher.filesDir, formId, storedHome(launcher.filesDir, name));
         return { formId, name, owner, selected: choice?.id ?? '' };
       }
     }
@@ -131,9 +141,9 @@ export async function cardEditor(formId: string, owner: number): Promise<CardEdi
   return null;
 }
 
-export async function chooseCard(editor: CardEditor, id: string): Promise<boolean> {
+export async function chooseCard(editor: CardEditor, id: string, active: () => boolean = (): boolean => true): Promise<boolean> {
   const current = await cardEditor(editor.formId, editor.owner);
-  if (current === null || current.name !== editor.name || !sessionCardFeed.belongsTo(editor.owner) ||
+  if (!active() || current === null || current.name !== editor.name || !sessionCardFeed.belongsTo(editor.owner) ||
     securityLock.snapshot().locked) return false;
   const snapshot = sessionCardFeed.current(editor.name);
   if (!id) {

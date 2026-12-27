@@ -300,7 +300,7 @@ test('picking a custom model locks its account before a default push and on draf
   store.providerForHost = () => ({ id: 'custom' });
   store.setAgentDefaultProvider = async () => {};
   const page = composer(store);
-  store.setDraft('new-session', page.prompt);
+  store.setDraft(store.newSessionDraftId, page.prompt);
   page.agentId = A;
   page.handlePickProvider(provider);
   await turn();

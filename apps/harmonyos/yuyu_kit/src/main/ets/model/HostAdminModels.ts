@@ -166,7 +166,8 @@ export interface ReportDraft {
 // ---------------------------------------------------------------------------
 
 export interface HostLightModelConfig {
-  agent?: string;
+  mode: 'small' | 'session' | 'pinned';
+  agentId?: string;
   model?: string;
 }
 
@@ -176,7 +177,6 @@ export interface HostSettingsGeneral {
   locale: string;
   theme: string;
   themeId: string;
-  shellPath: string;
   /** Empty for an explicit null. Older computers omit the setting. */
   defaultAgent?: string;
   sessionSort: string;
@@ -217,6 +217,7 @@ export interface HostSettingsProxy {
 
 export interface HostSettingsTerminal {
   shell: string;
+  shellPath: string;
   fontSize: number;
 }
 
@@ -229,8 +230,7 @@ export interface HostSettingsGit {
   autoFixMaxFailures?: number;
   commitStyle: string;
   prStyle: string;
-  worktreeDirectory: string;
-  defaultBranch: string;
+  worktreeRoot: string;
 }
 
 export interface HostSettingsMcp {
@@ -346,6 +346,7 @@ export interface HostSettingsIdleSessions {
 
 export interface HostSettingsWorkflow {
   enabled: boolean;
+  maxWorkingSteps?: number;
 }
 
 export interface HostSettingsCloud {
@@ -390,11 +391,10 @@ export interface HostSettingsGeneralPatch {
   locale?: string;
   theme?: string;
   themeId?: string;
-  shellPath?: string;
-  defaultAgent?: string;
+  defaultAgent?: string | null;
   sessionSort?: string;
   showAgentInList?: boolean;
-  lightModel?: HostLightModelConfig | null;
+  lightModel?: HostLightModelConfig;
   promptSuggestions?: boolean;
   sessionTitles?: boolean;
 }
@@ -404,13 +404,16 @@ export interface HostSettingsProxyPatch {
   url?: string;
 }
 
+export interface HostSettingsTerminalPatch {
+  shellPath?: null;
+}
+
 export interface HostSettingsGitPatch {
   backgroundFetch?: boolean;
   autoFixMaxFailures?: number;
   commitStyle?: string;
   prStyle?: string;
-  worktreeDirectory?: string;
-  defaultBranch?: string;
+  worktreeRoot?: string | null;
 }
 
 export interface HostSettingsMcpPatch {
@@ -456,6 +459,7 @@ export interface HostSettingsIdleSessionsPatch {
 
 export interface HostSettingsWorkflowPatch {
   enabled?: boolean;
+  maxWorkingSteps?: number;
 }
 
 export interface HostSettingsCloudPatch {
@@ -477,6 +481,7 @@ export interface HostSettingsPatch {
   /** Replaces the host's whole list. */
   disabledAgents?: string[];
   proxy?: HostSettingsProxyPatch;
+  terminal?: HostSettingsTerminalPatch;
   git?: HostSettingsGitPatch;
   mcp?: HostSettingsMcpPatch;
   updates?: HostSettingsUpdatesPatch;
@@ -958,10 +963,8 @@ export interface HarnessUninstallPlan {
 }
 
 export interface LightAgentChoice {
-  id: string;
+  agentId: string;
   name: string;
-  available: boolean;
-  models: string[];
 }
 
 /** Claude Code's own settings that its agent page changes; auto-compact has its own request. */

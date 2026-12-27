@@ -8,6 +8,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { hostModule } from '../../../yuyu_kit/src/test/host-source.mjs';
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
+import * as accessText from '../main/ets/yuyu/YuyuNewBotText.ts';
 import { parseBotRequest, parseBotView } from '../main/ets/state/BotProtocol.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
@@ -17,9 +18,10 @@ import { notificationPermissionOption } from '../main/ets/state/NotificationActi
 import * as noticeAnswers from '../main/ets/state/NotificationAnswers.ts';
 import { movedBotChatsText } from '../main/ets/yuyu/YuyuBotMoveText.ts';
 import { botActionErrorWords, shareRefusal } from '../main/ets/yuyu/YuyuBotRefusalText.ts';
-import { personalAgentCopy, shareFailureText } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { personalAgentCopy, shareFailureReason, shareFailureText, shareFailureTitle } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { teamForPage, teamInFront } from '../main/ets/yuyu/YuyuTeamPageText.ts';
 import { teamOverviewRows } from '../main/ets/yuyu/YuyuTeamViewText.ts';
+import { waitingNotification } from '../main/ets/yuyu/YuyuWaitingText.ts';
 import { openApp } from './app-store.mjs';
 
 const { createValidators } = await hostModule('agent-host/validate.ts');
@@ -102,6 +104,7 @@ function paired({ signal = 'connected', personal = 'bot-assist', bots = [ASSISTA
   }, () => {});
   store.clients.set('h1', client);
   store.hosts = [{ id: 'h1', name: 'Mac', connection: signal === 'offline' ? 'offline' : 'direct', signal }];
+  store.hostAgentsByHost = { h1: [{ id: 'pi', name: 'Pi' }] };
   store.connections.set('h1', { carriesBytes: true, personalAgentSupported: supported });
   store.personalAgentSupportedByHost = { h1: supported };
   store.personalBotIdByHost = { h1: personal };
@@ -148,6 +151,128 @@ function sharing(mac, payload) {
 }
 
 const { sharePrimaryHandToIt: HAND, shareSecondaryDraft: DRAFT, shareCancel: CANCEL } = copy;
+
+test('an all-oversized share counts equal filenames from different folders', () => {
+  const files = pdfs(3).map((file, index) => ({
+    ...file, title: index < 2 ? 'same.pdf' : 'other.pdf', sizeBytes: 30 * 1024 * 1024,
+  }));
+  const payload = shared(files);
+  assert.deepEqual(payload.oversizedNames, ['same.pdf', 'same.pdf', 'other.pdf']);
+  const { page } = sharing(paired(), payload);
+  const text = textOn(page);
+  assert.ok(text.includes(copy.shareOversizedNotice.replace('{name}', 'same.pdf') + ' × 2'));
+  assert.ok(text.includes(copy.shareOversizedNotice.replace('{name}', 'other.pdf')));
+});
+
+test('discard names the edited share and only removes the version the user confirmed', async () => {
+  for (const change of ['none', 'note', 'text', 'files', 'unanswered', 'newer', 'owner']) {
+    const { store } = paired();
+    const payload = shared([note, ...pdfs(1)]);
+    const { page, ends } = sharing({ store }, payload);
+    let item = { payload, owner: 'one', note: '', newSession: true, hostId: 'h1', projectPath: '/p' };
+    page.saved = () => item;
+    page.newSession = true;
+    if (change === 'note') page.noteText = 'New instructions';
+    const key = store.newDraftKey(payload.id);
+    store.drafts.replace(key, {
+      shareSends: change === 'unanswered' ? [{ hostId: 'h1', projectPath: '/p' }] : undefined,
+      held: [], sharedFileIds: ['a'], text: change === 'text' ? 'Edited quote' : note.content,
+      attachments: change === 'files' ? [] : [{ id: 'a', name: 'f-0.pdf', type: 'application/pdf' }],
+    });
+    if (change === 'owner' || change === 'newer') store.setDraft(key, 'Edited quote');
+    const prompts = [];
+    let answer = Promise.withResolvers();
+    page.getUIContext = () => ({ getPromptAction: () => ({
+      showDialog: (options) => { prompts.push(options); return answer.promise; },
+    }) });
+    await press(page, copy.shareDiscard);
+    if (change === 'none') {
+      assert.deepEqual(ends, ['discarded']);
+      assert.deepEqual(prompts, []);
+      continue;
+    }
+    assert.deepEqual(ends, []);
+    assert.equal(prompts.length, 1);
+    assert.ok(prompts[0].message.includes(change === 'files' ? 'f-0.pdf' :
+      change === 'note' ? 'New instructions' : change === 'unanswered' ? note.content : 'Edited quote'));
+    answer.resolve({ index: 0 });
+    await settled();
+    assert.deepEqual(ends, []);
+    answer = Promise.withResolvers();
+    await press(page, copy.shareDiscard);
+    if (change === 'newer') store.setDraft(key, 'A later edit');
+    if (change === 'owner') item = { ...item, owner: 'two' };
+    answer.resolve({ index: 1 });
+    await settled();
+    assert.deepEqual(ends, ['newer', 'owner'].includes(change) ? [] : ['discarded']);
+  }
+});
+
+test('share errors stay above the draft button and reserve room as the message grows', () => {
+  const { page } = sharing(paired(), shared([note, ...pdfs(20)]));
+  page.saved = () => page.payload;
+  page.outerHeight = 490;
+  const header = all(page, 'Column').find(c => c.onAreaChange);
+  header.onAreaChange[0]({}, { height: 80 });
+  const height = () => all(page, 'Scroll')[0].constraintSize[0].maxHeight;
+  const before = height();
+  page.submitError = copy.shareNotStored;
+  const words = textOn(page);
+  assert.ok(words.includes(copy.shareDiscard));
+  assert.ok(words.indexOf(copy.shareDiscard) < words.indexOf(page.submitError));
+  assert.ok(words.indexOf(page.submitError) < words.lastIndexOf(DRAFT));
+  const warning = all(page, 'Row').find(row => row.onAreaChange);
+  warning.onAreaChange[0]({}, { height: 180 });
+  assert.equal(height(), before - 180);
+  page.submitError = '';
+  assert.equal(height(), before);
+});
+
+test('a failed draft write keeps the share open and retries without repeating text or uploads', async () => {
+  for (const bots of [[], [ASSISTANT], [WRITER]]) {
+    const mac = paired({ bots, personal: bots[0]?.id ?? null });
+    mac.store.sessions = [{ id: 'h1/s-1', hostId: 'h1', hostName: 'Mac', title: 'Draft', updatedAt: 1, origin: 'user' }];
+    const { page, ends } = sharing(mac, shared([note, ...pdfs(20)]));
+    const id = bots[0] === WRITER ? 'h1/bot:bot-writer' : 'h1/s-1';
+    mac.store.setDraft(id, 'Before');
+    const writes = [];
+    mac.store.draftStorage.write = async (key, data) => {
+      writes.push(JSON.parse(data));
+      if (writes.length === 1) throw new Error('Disk full');
+    };
+    await press(page, DRAFT);
+    assert.deepEqual(ends, []);
+    assert.equal(page.submitError, copy.shareNotStored);
+    assert.equal(writes.length, 1);
+    await press(page, DRAFT);
+    assert.equal(ends[0], 'drafted');
+    assert.equal(writes.length, 2);
+    assert.equal(writes[1].text, 'Before\n\nQuote for Li');
+    assert.equal(writes[1].attachments.length, 20);
+    assert.equal(mac.asked.filter(([method]) => method === 'attachments.add').length, 20);
+  }
+});
+
+test('a replaced computer offers removal and explains how to share again in both languages', async () => {
+  const mac = paired({ signal: 'offline' });
+  const { store } = mac;
+  store.savedHosts.set('h1', { id: 'h1' });
+  await sharing(mac, shared([note])).page.submitHandToIt();
+  store.hostPairingKey = () => JSON.stringify(['official', 'h1', 'repaired']);
+  await store.flushOfflineBotShares('h1');
+  const { BotShareQueueCard } = load('components/BotShareQueueCard.ets', { ...parts, shareFailureReason, shareFailureTitle });
+  for (const lang of ['en', 'zh']) {
+    const card = open(BotShareQueueCard, { store, palette: {}, lang, shares: store.offlineBotShares });
+    const words = personalAgentCopy(lang);
+    assert.match(textOn(card), lang === 'zh' ? /没送到/ : /not delivered/i);
+    assert.match(textOn(card), lang === 'zh' ? /这台电脑重新配对过，请重新分享/ : /paired again.*share/i);
+    assert.ok(!labels(card).includes(words.shareQueueRetry));
+    assert.ok(labels(card).includes(words.shareQueueRemove));
+    if (lang === 'zh') await press(card, words.shareQueueRemove);
+  }
+  assert.deepEqual(store.offlineBotShares, []);
+  assert.deepEqual(mac.asked, []);
+});
 
 test('a share goes to the assistant while its computer is there', async () => {
   const mac = paired();
@@ -282,9 +407,9 @@ test('a share that takes the place of another is the one on screen', () => {
 /** The app's root page on this store, with the system's notifications given by the test. */
 function phone(mac) {
   const published = [];
-  const muted = [];
   const system = {
-    ...parts, ...noticeAnswers, notificationPermissionOption, canIUse: () => true, hilog: { warn() {} }, AppStorage: { setOrCreate() {}, get() {} },
+    ...parts, ...noticeAnswers, waitingNotification, notificationPermissionOption,
+    canIUse: () => true, hilog: { warn() {} }, AppStorage: { setOrCreate() {}, get() {} },
     NOTIFICATION_STATE_KEY: 'n', NOTIFICATION_INLINE_REPLY_KEY: 'r',
     preferences: { getPreferencesSync: () => ({ getSync: (_, or) => or, putSync() {}, flush: async () => {} }) },
     util: { generateRandomUUID: () => `button-${published.length}` },
@@ -392,7 +517,7 @@ test('a finished job without an artifact opens its chat, also without an assista
 // The switches on the page as it was last drawn, each with what it was given.
 let switches = [];
 const { BotSettingsPage } = load('pages/BotSettingsPage.ets', {
-  securityLock: { mayChooseFullAccess: async () => true }, fullAccessVerifyPrompt: () => 'Verify',
+  securityLock: { mayChooseFullAccess: async () => true }, ...accessText,
   ...parts, HostSwitch: (props) => switches.push(props), saveBotExportZip: async () => 'saved',
   botHandoffState: botHelpers.botHandoffState, botHasDeliveryRules: () => false, movedBotChatsText,
 });
@@ -603,6 +728,90 @@ test('BotSettingsPage labels cancelled and expired handoffs distinctly instead o
   }
 });
 
+test('sharing shows three recent projects across online computers and rechecks the chosen path', async () => {
+  const mac = paired();
+  const { store } = mac;
+  store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Laptop' },
+    { id: 'h3', name: 'Offline', signal: 'offline', connection: 'offline' });
+  store.hostAgentsByHost.h2 = [];
+  const projects = [1, 3, 5, 7].map(lastOpenedAt => ({
+    name: 'App ' + lastOpenedAt, path: '/' + lastOpenedAt, lastOpenedAt,
+  }));
+  store.hostProjectsByHost = {
+    h1: [{ name: 'Also', path: '/1', lastOpenedAt: 6 }],
+    h2: [...projects, { ...projects[0], missing: true, lastOpenedAt: 9 },
+      { ...projects[1], archivedAt: 1, lastOpenedAt: 8 }],
+    h3: [{ name: 'Hidden', path: '/offline', lastOpenedAt: 10 }],
+  };
+  const reads = [];
+  store.listProjects = async (id, strict) => { reads.push([id, strict]); return projects; };
+  const { page } = sharing(mac, shared([note]));
+  const rows = () => labels(page).filter(label => label.includes(' · /'));
+  assert.deepEqual(rows(), ['App 7 Laptop · /7', 'Also Mac · /1', 'App 5 Laptop · /5']);
+  await press(page, 'All projects');
+  assert.deepEqual(rows().slice(3), ['App 3 Laptop · /3', 'App 1 Laptop · /1']);
+  assert.deepEqual(reads, []);
+  await press(page, 'App 1 Laptop · /1');
+  assert.deepEqual(reads, [['h2', true]]);
+  assert.equal(page.selectedHostId, 'h2');
+  assert.equal(page.projectPath, '/1');
+  assert.ok(rows().includes('App 1 Laptop · /1'));
+  assert.ok(labels(page).includes(copy.shareEdit));
+  assert.ok(!labels(page).includes(HAND));
+  assert.deepEqual(mac.asked, []);
+  await press(page, 'Laptop');
+  assert.equal(rows().length, 3);
+  page.lang = 'zh-CN';
+  await press(page, '全部项目');
+  assert.equal(rows().length, 4);
+});
+
+test('a share picks an agent per computer and ignores actions from the previous menu', async () => {
+  const mac = paired();
+  const { store } = mac;
+  store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Laptop' });
+  store.listProjects = async () => [{ name: 'App', path: '/app' }];
+  store.hostAgentsByHost = {
+    h1: [{ id: 'pi', name: 'Pi' }, { id: 'codex', name: 'Codex' }],
+    h2: [{ id: 'other', name: 'Other' }],
+  };
+  const payload = shared([note]);
+  let record = { owner: 'me', payload, note: '', hostId: '', projectPath: '', newSession: false };
+  const openShare = () => open(SystemShareSheet, {
+    store, palette: {}, lang: 'en', payload, saved: () => record,
+    save: next => { record = next; return true; },
+  });
+  const page = openShare();
+  const menu = () => all(page, 'Row').find(row => row.bindMenu)?.bindMenu[0];
+  await press(page, copy.shareNewSession);
+  await press(page, 'Mac');
+  assert.equal(menu(), undefined);
+  await press(page, 'App Mac · /app');
+  const choices = menu();
+  assert.deepEqual(choices?.map(item => item.value), ['Pi', 'Codex']);
+  choices[1].action();
+  assert.equal(record.agentId, 'codex');
+  assert.ok(textOn(page).includes('Codex'));
+  await press(page, 'Laptop');
+  await press(page, 'App Laptop · /app');
+  choices[0].action();
+  assert.equal(menu(), undefined);
+  assert.equal(record.agentId, 'other');
+  await press(page, 'Mac');
+  await press(page, 'App Mac · /app');
+  assert.equal(record.agentId, 'codex');
+  page.aboutToDisappear();
+  // The cached list can be older than the choice. It must not silently replace the agent on disk.
+  const available = store.hostAgentsByHost.h1;
+  store.hostAgentsByHost = { h1: available.slice(0, 1) };
+  const restored = openShare();
+  await settled();
+  assert.equal(record.agentId, 'codex');
+  store.hostAgentsByHost = { h1: available };
+  assert.ok(textOn(restored).includes('Codex'));
+  assert.deepEqual(mac.asked, []);
+});
+
 test('choosing New session with an assistant hides handoff until another destination is chosen', async () => {
   const mac = paired();
   const { page, ends } = sharing(mac, shared([note]));
@@ -616,4 +825,124 @@ test('choosing New session with an assistant hides handoff until another destina
   assert.deepEqual(mac.asked, []);
   await press(page, CANCEL);
   assert.deepEqual(ends, ['paused']);
+});
+
+test('an incoming share can choose a session even with a personal Bot', async () => {
+  const mac = paired();
+  mac.store.sessions = ['first', 'second'].map((id, updatedAt) => ({
+    id: `h1/${id}`, hostId: 'h1', hostName: 'Mac', title: id, updatedAt, origin: 'user',
+  }));
+  const { page, ends } = sharing(mac, shared([note]));
+  assert.ok(labels(page).includes(HAND));
+  await press(page, 'first Mac');
+  assert.ok(!labels(page).includes(HAND));
+  assert.equal(page.canSubmitNow(), false);
+  await press(page, 'Writer');
+  assert.ok(labels(page).includes(HAND));
+  await press(page, 'first Mac');
+  mac.store.sessions = mac.store.sessions.slice(1);
+  assert.equal(page.canSaveDraft(), false);
+  await press(page, 'second Mac');
+  await press(page, DRAFT);
+  assert.deepEqual(ends, ['drafted', 'h1/second']);
+  assert.equal(mac.store.loadDraft('h1/second').text, 'Quote for Li');
+  assert.deepEqual(mac.asked, []);
+});
+
+for (const action of ['handed_over', 'drafted']) {
+  test('a completed ' + action + ' share stays private when access changes', async () => {
+    const mac = paired({ signal: 'offline' });
+    const { page, ends } = sharing(mac, shared([note]));
+    mac.store.connections.get('h1').setDesktopLocked = () => {};
+    const complete = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const method = action === 'drafted' ? 'saveSharedToDraft' : 'handOverToBot';
+    mac.store[method] = () => { started.resolve(); return complete.promise; };
+    const submitting = action === 'drafted' ? page.submitSaveDraft() : page.submitHandToIt();
+    await started.promise;
+    mac.store.setDesktopLocked(true);
+    complete.resolve(true);
+    await submitting;
+    assert.deepEqual(ends, [action]);
+    assert.deepEqual(mac.told, []);
+    assert.equal(page.submitting, false);
+  });
+}
+
+for (const [bot, method] of [[ASSISTANT, 'bots.sendChat'], [WRITER, 'bots.sendMain']]) {
+  for (const fail of [false, true]) {
+    test('a rebuilt share sheet shares one ' + method + ' save' + (fail ? ' and can retry its failure' : ''), async () => {
+      const mac = paired({ personal: bot.id, bots: [bot] });
+      const payload = shared([note]);
+      const started = Promise.withResolvers();
+      const finish = Promise.withResolvers();
+      const writes = [];
+      mac.store.botShareQueue().io.save = async items => {
+        writes.push(structuredClone(items));
+        if (writes.length === 1) {
+          started.resolve();
+          await finish.promise;
+          if (fail) throw new Error('Disk full');
+        }
+      };
+      mac.store.connections.get('h1').setDesktopLocked = () => {};
+      const first = sharing(mac, payload);
+      const saving = first.page.submitHandToIt();
+      await started.promise;
+      mac.store.setDesktopLocked(true);
+      first.page.aboutToDisappear();
+      await mac.store.flushOfflineBotShares('h1');
+      mac.store.setDesktopLocked(false);
+      const second = sharing(mac, payload);
+      const repeated = second.page.submitHandToIt();
+      await settled();
+      const beforeSave = [writes.length, mac.asked.length, second.ends.length];
+      finish.resolve();
+      await Promise.all([saving, repeated]);
+      await settled();
+      assert.deepEqual(beforeSave, [1, 0, 0]);
+      if (fail) {
+        assert.equal(first.page.submitError, copy.shareNotStored);
+        assert.equal(second.page.submitError, copy.shareNotStored);
+        assert.deepEqual(mac.asked, []);
+        assert.deepEqual(mac.store.offlineBotShares, []);
+        await second.page.submitHandToIt();
+        await settled();
+      }
+      assert.deepEqual(second.ends, ['handed_over', 'h1/' + bot.id]);
+      await sharing(mac, payload).page.submitHandToIt();
+      await settled();
+      assert.deepEqual(mac.asked.map(([name]) => name), [method]);
+      await sharing(mac, shared([note], 'another')).page.submitHandToIt();
+      await settled();
+      assert.deepEqual(mac.asked.map(([name]) => name), [method, method]);
+    });
+  }
+}
+
+test('a changed Bot claim leaves the edited note open without navigating to the new Bot', async () => {
+  const mac = paired({ signal: 'offline' });
+  const payload = shared([note]);
+  await sharing(mac, payload).page.submitHandToIt();
+  const { page, ends } = sharing(mac, payload);
+  await press(page, 'Writer');
+  page.noteText = 'Keep these edits';
+  await page.submitHandToIt();
+  assert.deepEqual(ends, []);
+  assert.equal(page.noteText, 'Keep these edits');
+  assert.equal(page.submitError, copy.shareClaimChanged);
+  assert.equal(mac.store.offlineBotShares.length, 1);
+});
+
+test('a covered share sheet leaves its original item available', async () => {
+  const mac = paired();
+  const { page, ends } = sharing(mac, shared([note]));
+  mac.store.connections.get('h1').setDesktopLocked = () => {};
+  mac.store.setDesktopLocked(true);
+  await page.submitHandToIt();
+  await page.submitSaveDraft();
+  assert.deepEqual(ends, []);
+  assert.deepEqual(mac.store.offlineBotShares, []);
+  assert.deepEqual(mac.asked, []);
+  assert.deepEqual(mac.told, []);
 });

@@ -699,6 +699,17 @@ describe('createValidators', () => {
     }
   })
 
+  it('accepts an optional start time when stopping an MCP instance', () => {
+    const stop = posix['market.mcpStop']
+    const params = { serverId: 'manual:echo', instance: 'i1' }
+    expect(stop(params)).toEqual(params)
+    const timed = { ...params, startedAt: 1234 }
+    expect(stop(timed)).toEqual(timed)
+    for (const startedAt of ['1234', -1, 1.5, null]) {
+      rejects(() => stop({ ...params, startedAt }))
+    }
+  })
+
   it('takes a terminal takeover for an agent or a known app alone', () => {
     expect(posix['market.mcpTerminalPlan']({ target: 'codex~work' })).toEqual({
       target: 'codex~work',

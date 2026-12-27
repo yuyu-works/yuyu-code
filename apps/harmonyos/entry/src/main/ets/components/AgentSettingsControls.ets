@@ -168,6 +168,7 @@ export struct AgentCompactCard {
       }.width('100%');
       Row({ space: 8 }) {
         TextInput({ text: $$this.draft, placeholder: yuyuAgentText(this.language).compactInput })
+          .placeholderColor(this.palette.faint)
           .height(38).borderRadius(10).layoutWeight(1).backgroundColor(this.palette.subtle)
           .fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink)
           .onSubmit((): void => this.commitDraft(row.model));

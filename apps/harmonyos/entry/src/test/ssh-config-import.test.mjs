@@ -4,7 +4,7 @@ import * as vault from '../main/ets/state/SshVaultProtocol.ts';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
+import { HostRequestNotStarted, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
 import { isUnknownMethodError } from '../main/ets/yuyu/YuyuServerCopy.ts';
 
 function host(alias, extra = {}) {
@@ -40,7 +40,9 @@ test('SSH distinguishes unreadable and empty configs and rejects incomplete answ
 });
 
 function setup(candidates) {
-  const { SshConfigImport } = load('state/SshConfigImport.ets', { ...kit, ...vault, isUnknownMethodError, isUnsentHostRequest });
+  const { SshConfigImport } = load('state/SshConfigImport.ets', {
+    ...kit, ...vault, isUnknownMethodError, HostRequestNotStarted, isUnsentHostRequest,
+  });
   const model = new SshConfigImport();
   const calls = [];
   const handlers = {

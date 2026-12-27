@@ -10,10 +10,8 @@ struct NewSessionTarget: Identifiable, Hashable {
   var noProject = false
   /// The agent picked where the session was asked for, as in a share.
   var agentId: String?
-  /// What was shared to Kettu for this session: the first message, and pictures and files that go
-  /// with it once its host is connected.
+  /// A prompt supplied by another page. Inbox shares are already in the draft store.
   var draft = ""
-  var files: [SharedFile] = []
 
   static func == (a: NewSessionTarget, b: NewSessionTarget) -> Bool { a.id == b.id }
   func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -60,7 +58,6 @@ struct NewSessionView: View {
   @State private var drafts: DraftAttachments?
   /// Whether the box is kept on this device as New session's draft.
   @State private var keeping = Keeping.notYet
-  @State private var sharedAdded = false
   @State private var choosingPhotos = false
   @State private var takingPhoto = false
   @State private var choosingFiles = false
@@ -95,7 +92,7 @@ struct NewSessionView: View {
   @State private var ready = false
   @State private var settled = false
 
-  private enum Keeping { case notYet, on, sent }
+  private enum Keeping { case notYet, on, separate, sent }
 
   private var wide: Bool { sizeClass == .regular }
   private var hosts: [HostModel] { app.hosts.filter { $0.state.isConnected } }
@@ -362,6 +359,13 @@ struct NewSessionView: View {
   private func follow(_ page: some View) -> some View {
     follow2(page)
       .onChange(of: host?.id, initial: true) { followHost() }
+      .onDisappear {
+        guard app.waitingForNewSession else { return }
+        Task {
+          await app.draftStore.flushAndWait()
+          if app.draftStore.newSessionDraft() == nil { app.receiveShares() }
+        }
+      }
       .task(id: "\(host?.id ?? "")/\(project ?? "")") { await readBranch() }
       .task(id: startKey) { await followPrepared() }
       .task(id: host?.id) { await library?.follow() }
@@ -406,6 +410,7 @@ struct NewSessionView: View {
       .onChange(of: drafts?.saved.items) { keepDraft() }
       .onChange(of: explicitAgent) { if !isEmpty { keepDraft() } }
       .onChange(of: draftProvider) { if !isEmpty { keepDraft() } }
+      .onChange(of: drafts?.sharedFiles) { keepDraft() }
       .task(id: attachments.map(ObjectIdentifier.init)) { await attachments?.confirmRestored() }
       .onChange(of: covered) { _, covered in
         guard !covered else { return }
@@ -443,9 +448,17 @@ struct NewSessionView: View {
   private func opened() {
     guard !ready else { return }
     ready = true
-    if target.draft.isEmpty, target.files.isEmpty {
-      restoreDraft()
+    let saved = app.draftStore.newSessionDraft()
+    if let saved, saved.draft.hasSharedFiles,
+      !target.draft.isEmpty || (target.hostId != nil && target.hostId != saved.hostId)
+        || saved.hostId.flatMap(app.host) == nil
+    {
+      // A separate, explicitly targeted composer cannot change the saved share on another computer.
+      keeping = .separate
+      prompt = target.draft
+    } else if target.draft.isEmpty {
       keeping = .on
+      if let saved { restoreDraft(saved) }
     } else {
       prompt = target.draft
     }
@@ -480,7 +493,13 @@ struct NewSessionView: View {
   /// stays on the computer it was added on.
   private func switchHost(to next: HostModel) {
     let harness = agent.map(AgentMark.harness)
-    drafts?.removeAll()
+    if drafts?.items.contains(where: { $0.sharedFile != nil }) == true {
+      keepDraft()
+      keeping = .separate
+      prompt = ""
+    } else {
+      drafts?.removeAll()
+    }
     drafts = nil
     values = [:]
     picks = [:]
@@ -1230,8 +1249,7 @@ struct NewSessionView: View {
     return WorktreeChoice.shared.hold(host: host.id, project: project)
   }
 
-  private func restoreDraft() {
-    guard let saved = app.draftStore.newSessionDraft() else { return }
+  private func restoreDraft(_ saved: (draft: SessionDraft, hostId: String?)) {
     prompt = saved.draft.text
     if let id = saved.draft.newSessionAgent, let owner = saved.hostId.flatMap(app.host),
       target.hostId == nil || target.hostId == owner.id, target.agentId == nil || target.agentId == id {
@@ -1239,7 +1257,8 @@ struct NewSessionView: View {
       explicitAgent = id
       hostId = owner.id
     }
-    guard !saved.draft.items.isEmpty, let owner = saved.hostId.flatMap(app.host) else { return }
+    guard !saved.draft.items.isEmpty || !saved.draft.sharedFiles.isEmpty, let owner = saved.hostId.flatMap(app.host)
+    else { return }
     let restored = DraftAttachments(host: owner, kept: true)
     restored.restore(saved.draft)
     if let other = target.hostId, other != owner.id {
@@ -1252,27 +1271,24 @@ struct NewSessionView: View {
 
   private func keepDraft() {
     switch keeping {
-    case .sent: return
+    case .sent, .separate: return
     case .notYet:
       guard prompt != target.draft || !(drafts?.isEmpty ?? true) else { return }
       keeping = .on
     case .on: break
     }
     let items = drafts?.saved.items ?? []
-    var draft = SessionDraft(text: prompt, items: items)
+    let shared = drafts?.sharedFiles ?? []
+    var draft = SessionDraft(text: prompt, items: items, sharedFiles: shared)
     draft.newSessionAgent = explicitAgent
     draft.newSessionProvider = draftProvider
-    app.draftStore.saveNewSession(draft, on: items.isEmpty && explicitAgent == nil ? nil : hostId)
+    let owner = items.isEmpty && shared.isEmpty ? (explicitAgent == nil ? nil : hostId) : drafts?.host?.id
+    app.draftStore.saveNewSession(draft, on: owner)
   }
 
   private func followHost() {
     guard let host, drafts?.host !== host, drafts?.isEmpty ?? true || drafts?.host == nil else { return }
-    let made = DraftAttachments(host: host, kept: true)
-    drafts = made
-    if !sharedAdded && host.id == target.hostId && !target.files.isEmpty {
-      sharedAdded = true
-      made.addShared(target.files)
-    }
+    drafts = DraftAttachments(host: host, kept: keeping != .separate)
   }
 
   private func start() {
@@ -1308,8 +1324,8 @@ struct NewSessionView: View {
             preparedId: preparedSession?.id, worktree: worktree, role: role?.ref, provider: providerArg, picks: picked),
           on: host.id, client: host.client)
         if worktree != nil { WorktreeChoice.shared.slug = nil }
+        if keeping != .separate { app.draftStore.saveNewSession(SessionDraft(text: ""), on: nil) }
         keeping = .sent
-        app.draftStore.saveNewSession(SessionDraft(text: ""), on: nil)
         attachments?.sent()
         host.session(summary.id).started(summary, config: config, prompt: content)
         app.openStarted(SessionRef(hostId: host.id, sessionId: summary.id))

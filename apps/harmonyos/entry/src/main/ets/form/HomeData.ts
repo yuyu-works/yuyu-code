@@ -1,9 +1,12 @@
+import { shownPlanPercent } from '../state/UsageLimitsModel';
 import { cardDate, cardTime, sessionCardText } from '../yuyu/YuyuSessionCardText';
 import type { SessionCardText } from '../yuyu/YuyuSessionCardText';
+import { cardKey } from './HomeItems';
 import { tightest } from './HomeSnapshot';
 import type { HomeView, CardChoice, CardComputer, HomeRow, HomeSnapshot, ProjectRow } from './HomeSnapshot';
 
 interface DisplayLine {
+  key?: string;
   title: string;
   label: string;
   detail: string;
@@ -118,7 +121,7 @@ export function homeData(name: string, data: HomeSnapshot | null, zh: boolean, n
     if (choice.ownerId !== data.ownerId) return result;
     const computer = data.hosts.find((host: CardComputer): boolean => host.id === selected.split('/')[0]);
     if (!computer) {
-      if (!data.ready) result.hint = words.update;
+      if (!(data.hostsReady ?? data.ready)) result.hint = words.update;
       return result;
     }
     if (computer.offline || computer.loading) {
@@ -153,8 +156,15 @@ export function homeData(name: string, data: HomeSnapshot | null, zh: boolean, n
     const item = tightest(plan, now);
     const link = 'usage/' + plan.host;
     if (name === 'PlanLimits' && !plans.length) result.link = link;
-    plans.push({ title: plan.title || words.plan, label: item.percent.toString() + '%', link,
-      detail: item.reset ? words.resets + ' ' + cardTime(item.reset) : '', attention: item.percent >= 90 });
+    const mode = data.displayMode ?? 'used';
+    const stale = plan.windows.every(window => window.reset > 0 && window.reset <= now);
+    const label = stale ? words.awaitingRefresh : (mode === 'left' ? words.left : words.used) + ' ' +
+      shownPlanPercent(item.percent, mode, item.reached).toString() + '%';
+    const title = plan.title || words.plan;
+    const detail = item.reset ? words.resets + ' ' + cardTime(item.reset) : '';
+    const attention = item.reached || item.percent >= 90;
+    const key = cardKey(JSON.stringify([plan.key, title, label, detail, attention]));
+    plans.push({ key, title, label, link, detail, attention });
   }
   if (name === 'PlanLimits') result.rows = plans.slice(0, count);
   else {

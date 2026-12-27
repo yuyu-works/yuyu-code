@@ -3,6 +3,10 @@ import { parseUsageStatus, parseUsageSummary, parseUsageTotal } from './UsagePro
 import type { DayRange, ScanProgress, UsageHost, UsageHostState, UsagePage, UsageRange, UsageScope, UsageState,
   UsageStatus, UsageSummary, UsageTotal } from './UsageTypes';
 
+export interface UsageCacheHost extends UsageHostState {
+  cacheMiss?: UsageScope | DayRange;
+}
+
 interface SavedUsage { page: UsagePage; choice: UsageRange; readAt: number; }
 interface TodayUsage { day: number; offset: number; total: UsageTotal; }
 interface UsageQuery {
@@ -30,30 +34,33 @@ function sameChoice(a: UsageRange, b: UsageRange): boolean {
   return a.kind === b.kind && a.days === b.days && a.from === b.from && a.to === b.to;
 }
 
-/**
- * Re-slices a cached UsagePage (whose `days` span at least the 53-week heatmap window) to a newly
- * chosen range while the host is offline, preventing crashes or blank dashboards offline.
- */
-export function offlineCachedPage(cached: UsagePage, range: UsageRange): UsagePage {
-  let effective: UsageRange = range;
-  if (range.kind === 'days' && (range.days ?? 1) === 1 && cached.hours === null) {
-    effective = { kind: 'days', days: 7 };
+export function effectiveUsageRange(choice: UsageRange, page: UsagePage | null): UsageRange {
+  if (!page?.cached) return choice;
+  const today = page.calendar.day(Date.now());
+  const requested = page.calendar.range(choice, today, page.summary.first);
+  if (requested.from === page.range.from && requested.to === page.range.to) return choice;
+  if (page.range.to === page.calendar.add(1, today) && page.range.from === page.calendar.add(-6, today)) {
+    return { kind: 'days', days: 7 };
   }
-  let targetRange: DayRange;
+  // Custom filter bounds include the last day, while the page ends at the next midnight.
+  return { kind: 'custom', from: page.range.from, to: page.calendar.add(-1, page.range.to) };
+}
+
+/** Only show the selected days covered by the cached heatmap. Its last midnight is exclusive. */
+export function offlineCachedPage(cached: UsagePage, range: UsageRange, today: number = cached.today): UsagePage | null {
+  if (cached.starts.length < 2) return null;
+  let requested: DayRange;
   try {
-    targetRange = cached.calendar.range(effective, cached.today, cached.summary.first);
+    requested = cached.calendar.range(range, today, cached.summary.first);
   } catch {
-    targetRange = cached.range;
+    return null;
   }
-  if (cached.starts.length >= 2) {
-    const earliest = cached.starts[0];
-    const latest = cached.starts[cached.starts.length - 1];
-    const clampedFrom = Math.max(earliest, Math.min(targetRange.from, latest));
-    const clampedTo = Math.max(clampedFrom, Math.min(targetRange.to, latest));
-    if (clampedTo > clampedFrom) {
-      targetRange = { from: clampedFrom, to: clampedTo };
-    }
-  }
+  const to = Math.min(requested.to, cached.starts[cached.starts.length - 1]);
+  if (to <= Math.max(requested.from, cached.starts[0])) return null;
+  // The daily fallback is useful only if we actually read the requested day.
+  const week = range.kind === 'days' && (range.days ?? 1) === 1 && cached.hours === null;
+  const from = Math.max(week ? cached.calendar.add(-6, today) : requested.from, cached.starts[0]);
+  const targetRange: DayRange = { from, to };
   return {
     hostNames: cached.hostNames, hostIds: cached.hostIds,
     cached: true,
@@ -468,34 +475,29 @@ export class UsageFeed {
     const used: Record<string, string[]> = {};
     for (const host of this.hosts) {
       const saved = this.saved.get(host.id) ?? [];
-      let match = saved.find((item: SavedUsage): boolean => samePage(item.page, query));
+      const candidates = host.online ? saved : saved.filter((item: SavedUsage): boolean => item.page.scope === this.scope);
+      let match = candidates.find((item: SavedUsage): boolean => samePage(item.page, query));
       if (!host.online && match === undefined) {
-        const byChoice = this.range.kind === 'custom'
-          ? saved.slice().reverse().find((item: SavedUsage): boolean =>
-            item.page.scope === this.scope && sameChoice(item.choice, this.range))
-          : undefined;
-        if (byChoice !== undefined) {
-          match = byChoice;
-        } else {
-          const fallback = saved.slice().reverse().find((item: SavedUsage): boolean => item.page.scope === this.scope)
-            ?? saved[saved.length - 1];
-          if (fallback !== undefined) {
-            match = {
-              page: offlineCachedPage(fallback.page, this.range),
-              choice: this.range,
-              readAt: fallback.readAt,
-            };
-          }
+        if (this.range.kind === 'custom') {
+          match = candidates.slice().reverse().find((item: SavedUsage): boolean => sameChoice(item.choice, this.range));
+        }
+        for (let i = candidates.length - 1; match === undefined && i >= 0; i--) {
+          const page = offlineCachedPage(candidates[i].page, this.range, query.today);
+          if (page !== null) match = { page, choice: this.range, readAt: candidates[i].readAt };
         }
       }
-      const last = saved[saved.length - 1];
+      const last = candidates[candidates.length - 1];
       const status = this.statuses.get(host.id) ?? null;
       if (match !== undefined) found.push(match.page);
       if (host.online && fresh === undefined) fresh = match?.page;
       if (status !== null) statuses.push(status);
-      hosts.push({ id: host.id, name: host.name, online: host.online, readAt: match?.readAt ?? null,
-        error: this.failures.get(host.id) ?? null, status });
-      if (match !== undefined) contributors.set(match.page, hosts[hosts.length - 1]);
+      const state: UsageCacheHost = { id: host.id, name: host.name, online: host.online, readAt: match?.readAt ?? null,
+        error: this.failures.get(host.id) ?? null, status };
+      if (!host.online && match === undefined && (saved.length > 0 || status?.fromComputer || this.scope === 'kettu')) {
+        state.cacheMiss = candidates.length === 0 ? this.scope : query.range;
+      }
+      hosts.push(state);
+      if (match !== undefined) contributors.set(match.page, state);
       used[host.id] = last?.page.summary.agents ?? [];
     }
     for (const host of this.availableHosts) {

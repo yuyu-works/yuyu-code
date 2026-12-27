@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The workflows of one computer and how their steps run. With several computers the title says
 /// which one is shown and changes it.
@@ -106,7 +106,7 @@ struct WorkflowsPage: View {
 
   @ViewBuilder private func list(_ host: HostModel, _ library: WorkflowLibrary) -> some View {
     Section {
-      if library.entries.isEmpty {
+      if library.rows.isEmpty {
         if library.loaded {
           Text("A workflow is a task in steps, each done by the agent you choose. Add one with +.")
             .font(Typography.scaled(14.5, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
@@ -117,23 +117,32 @@ struct WorkflowsPage: View {
         }
       }
       let used = host.tasks.values.reduce(into: [String: Int]()) { $0[$1.workflowId, default: 0] += 1 }
-      ForEach(library.entries) { entry in
-        NavigationLink {
-          WorkflowPage(host: host, workflowId: entry.id)
-        } label: {
-          HStack(spacing: 12) {
-            Image(icon: .flow).font(Typography.icon(20)).foregroundStyle(Palette.iconInk).frame(width: 22)
-            VStack(alignment: .leading, spacing: 1) {
-              Text(verbatim: entry.shownName).foregroundStyle(Palette.ink).lineLimit(1)
-              note(entry, used: used[entry.id] ?? 0)
-                .font(Typography.scaled(13.5, relativeTo: .footnote)).foregroundStyle(Palette.ink3).lineLimit(1)
+      ForEach(library.rows) { row in
+        if let entry = row.entry {
+          NavigationLink {
+            WorkflowPage(host: host, workflowId: entry.id)
+          } label: {
+            HStack(spacing: 12) {
+              Image(icon: .flow).font(Typography.icon(20)).foregroundStyle(Palette.iconInk).frame(width: 22)
+              VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: entry.shownName).foregroundStyle(Palette.ink).lineLimit(1)
+                note(entry, used: used[entry.id] ?? 0)
+                  .font(Typography.scaled(13.5, relativeTo: .footnote)).foregroundStyle(Palette.ink3).lineLimit(1)
+              }
             }
+            .opacity(entry.isEnabled ? 1 : 0.6)
           }
-          .opacity(entry.isEnabled ? 1 : 0.6)
+        } else {
+          VStack(alignment: .leading, spacing: 1) {
+            if let name = row.name, !name.isEmpty {
+              Text(verbatim: VisibleText.singleLine(name)).lineLimit(1)
+            }
+            Text("This workflow couldn’t be read.", tableName: "Yuyu").foregroundStyle(Palette.danger)
+          }
         }
       }
     } header: {
-      CountedHeader(title: Text("On this computer"), count: library.entries.count)
+      CountedHeader(title: Text("On this computer"), count: library.rows.count)
     }
   }
 

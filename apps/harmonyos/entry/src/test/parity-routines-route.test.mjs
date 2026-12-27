@@ -1,0 +1,427 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { openApp } from './app-store.mjs';
+
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as protocol from '../main/ets/state/RoutineProtocol.ts';
+import * as model from '../main/ets/yuyu/parity/YuyuRoutinesModel.ts';
+import * as words from '../main/ets/yuyu/parity/YuyuRoutinesText.ts';
+import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
+
+const scope = {
+  ...kit, ...protocol, ...model, ...words, partsWords, scaledFont: n => n,
+  ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
+  HostCallError: class extends Error {}, accountSession: { sessionGeneration: 1 }, accountScopeKey: () => 'one',
+};
+for (const path of ['theme/Strings', 'theme/ProjectStrings', 'theme/RoutineStrings', 'theme/BotStrings',
+  'theme/RequestStrings', 'components/RequestCopy']) Object.assign(scope, load(path + '.ets', scope));
+scope.PopEntry = load('components/PopMenu.ets', scope).PopEntry;
+const { LIGHT_PALETTE } = load('theme/Palette.ets', scope);
+const { YuyuRoutinesPage } = load('yuyu/parity/YuyuRoutinesPage.ets', scope);
+Object.assign(scope, load('yuyu/parity/YuyuRoutineActions.ets', scope));
+const { YuyuRoutinesRoute } = load('yuyu/parity/YuyuRoutinesRoute.ets', { ...scope, YuyuRoutinesPage });
+
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const routine = (hostId, name, id = 'daily') => ({
+  hostId, id, name, agentId: 'agent', state: 'on', enabled: true, updatedAt: 5,
+  trigger: { schedule: kit.standardRoutineSchedule() }, unseen: { ended: 0, failed: 0 },
+});
+const run = (output, routineId = 'daily') => ({ id: 'last', routineId, status: 'succeeded', output });
+const refresh = page => mountedComponent(page, YuyuRoutinesPage).onRefresh('');
+
+function mount(t, data = {}, props = {}) {
+  const events = new Set();
+  const connections = new Set();
+  const watch = set => fn => { set.add(fn); return () => set.delete(fn); };
+  const calls = [];
+  const generation = { a: 1, b: 1, c: 1 };
+  const store = {
+    hosts: ['a', 'b', 'c'].map(id => ({ id, name: 'Mac ' + id, online: id !== 'c' })), selectedHostId: 'c',
+    unreadableHostIds: [], routines: [routine('a', 'Sunrise')], routinesLoadedByHost: { a: true },
+    routinesErrorByHost: {}, routineRunsByKey: { 'a/daily': [run('Saved run')] }, pendingAsksBySession: {},
+    routineRunsFor: (host, id) => store.routineRunsByKey[host + '/' + id] ?? [],
+    workflowOwner: () => 'first', hostConnectionGeneration: id => generation[id],
+    isHostConnected: id => store.hosts.some(h => h.id === id && h.online), hostOnline: id => store.isHostConnected(id),
+    onHostEvent: watch(events), onHostConnectionChange: watch(connections), globalNeedItems: () => [],
+    requestHost: async (host, method) => { calls.push([host, method]); throw new Error('timeout'); },
+    ...data,
+  };
+  const page = open(YuyuRoutinesRoute, { store, palette: LIGHT_PALETTE, ...props });
+  const child = mountedComponent(page, YuyuRoutinesPage);
+  const close = () => { child.aboutToDisappear?.(); page.aboutToDisappear(); };
+  t.after(close);
+  return { page, child, store, calls, events, connections, close, reconnect(id) {
+    generation[id]++;
+    for (const fn of connections) fn(id);
+  } };
+}
+
+test('cached runs remain visible beside one failed computer and an offline computer', async t => {
+  const { page, child, store, calls } = mount(t);
+  assert.equal(child.view.notes.find(n => n.host.id === 'b').state, 'reading');
+  await tick();
+  assert.match(textOn(page), /Sunrise/);
+  assert.match(textOn(page), /Saved run/);
+  assert.match(textOn(page), /Mac b · Couldn’t read routines/);
+  assert.match(textOn(page), /Mac c · Offline/);
+  assert.deepEqual(calls, [['b', 'routines.list']]);
+  assert.equal(store.selectedHostId, 'c');
+});
+
+test('retry reloads the failed list only, without changing the global selection or running a routine', async t => {
+  const actions = [];
+  const { page, child, store, calls } = mount(t, {}, { onOpenRoutine: (...args) => actions.push(args) });
+  await tick();
+  textOn(page);
+  store.requestHost = async (id, method, params) => {
+    calls.push([id, method]);
+    if (method === 'routines.runs') return { runs: [run('Evening run', params.routineId)] };
+    // LiveSessions installs the decoded list before resolving requestHost.
+    store.routines = store.routines.concat(routine(id, 'Sunset'));
+    store.routinesLoadedByHost = { a: true, b: true };
+    return { routines: [routine(id, 'Sunset')] };
+  };
+  refresh(page);
+  await tick();
+  textOn(page);
+  await tick();
+  assert.match(textOn(page), /Evening run/);
+  assert.doesNotMatch(textOn(page), /Couldn’t read/);
+  controls(page).find(c => c.hold && c.label.includes('Sunset')).press();
+  assert.deepEqual(actions, [['b', 'daily']]);
+  assert.deepEqual(calls, [['b', 'routines.list'], ['b', 'routines.list'], ['b', 'routines.runs']]);
+  assert.equal(child.view.rows.length, 2);
+});
+
+test('refresh retries only failed history on the selected computer until it arrives', async t => {
+  const history = [];
+  const rows = [routine('a', 'Sunrise'), routine('a', 'Noon', 'noon'), routine('b', 'Sunset')];
+  let attempts = 0;
+  const { page, child } = mount(t, {
+    routines: rows, routinesLoadedByHost: { a: true, b: true }, routineRunsByKey: {},
+    requestHost: async (host, method, params) => {
+      if (method === 'routines.list') return { routines: rows.filter(r => r.hostId === host) };
+      history.push([host, params.routineId]);
+      if (host !== 'a' || params.routineId !== 'daily') return { runs: [] };
+      if (++attempts < 3) throw new Error('timeout');
+      return { runs: [run('Morning report')] };
+    },
+  });
+  await tick();
+  assert.doesNotMatch(textOn(page), /Morning report/);
+  assert.deepEqual(history.sort(), [['a', 'daily'], ['a', 'noon'], ['b', 'daily']]);
+  history.length = 0;
+  child.onRefresh('b');
+  await tick();
+  assert.deepEqual(history, []);
+  refresh(page);
+  await tick();
+  assert.deepEqual(history, [['a', 'daily']]);
+  refresh(page);
+  await tick();
+  assert.match(textOn(page), /Morning report/);
+  refresh(page);
+  await tick();
+  assert.deepEqual(history, [['a', 'daily'], ['a', 'daily']]);
+});
+
+test('history refresh skips removed routines and unsupported computers', async t => {
+  const history = [];
+  const { page, store } = mount(t, {
+    routines: [routine('a', 'Sunrise'), routine('a', 'Noon', 'noon'), routine('b', 'Sunset')],
+    routinesLoadedByHost: { a: true, b: true }, routineRunsByKey: {},
+    requestHost: async (host, method, params) => {
+      if (method === 'routines.list') return { routines: store.routines.filter(r => r.hostId === host) };
+      history.push([host, params.routineId]);
+      if (host === 'b') throw new Error('method_not_found');
+      throw new Error('timeout');
+    },
+  });
+  await tick();
+  assert.equal(history.length, 3);
+  store.routines = store.routines.filter(r => r.name !== 'Sunrise');
+  textOn(page);
+  history.length = 0;
+  refresh(page);
+  await tick();
+  assert.deepEqual(history, [['a', 'noon']]);
+});
+
+test('a late list from a previous connection or owner cannot hide current routines', async t => {
+  const pending = [];
+  const { page, reconnect, store } = mount(t, { requestHost: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) });
+  reconnect('b');
+  store.workflowOwner = () => 'second';
+  textOn(page);
+  assert.equal(pending.length, 3);
+  pending[2].resolve({ routines: [] });
+  await tick();
+  pending[1].reject(new Error('unknown_method'));
+  pending[0].reject(new Error('timeout'));
+  await tick();
+  assert.doesNotMatch(textOn(page), /Mac b ·/);
+});
+
+test('history follows the routine id and is cancelled on removal and page exit', async t => {
+  const pending = [];
+  const cancelled = [];
+  const { page, store, close, events, connections } = mount(t, {
+    routinesLoadedByHost: { a: true, b: true }, routineRunsByKey: {},
+    requestHost: (id, method, params, onStart) => new Promise(resolve => {
+      onStart(() => cancelled.push(params.routineId));
+      pending.push(resolve);
+    }),
+  });
+  assert.equal(events.size, 1);
+  assert.equal(connections.size, 1);
+  store.routines = [routine('a', 'Noon', 'noon')];
+  textOn(page);
+  pending[0]({ runs: [run('Old run')] });
+  await tick();
+  assert.doesNotMatch(textOn(page), /Old run/);
+  close();
+  assert.deepEqual(cancelled, ['daily', 'noon']);
+  assert.equal(events.size + connections.size, 0);
+});
+
+test('a cached unsupported computer is distinct from a successful empty routine list', async t => {
+  const { store } = openApp();
+  store.refreshPendingAsks = () => {};
+  const client = store.clients.get('h1');
+  const { RoutinesTabView } = load('pages/RoutinesTabView.ets', { ...scope, Scroller: class {} });
+  const legacy = open(RoutinesTabView, { store, lang: 'zh-CN', palette: LIGHT_PALETTE });
+  const cached = () => mount(t, {
+    hosts: [{ id: 'h1', name: 'Mac', online: true }], routines: store.routines,
+    routinesLoadedByHost: store.routinesLoadedByHost, routinesErrorByHost: store.routinesErrorByHost,
+    routinesUnsupportedByHost: store.routinesUnsupportedByHost,
+  }, { language: 'zh-CN' });
+  for (const code of ['unknown_method', 'method_not_found']) {
+    client.call = async () => { throw new Error(code); };
+    await store.refreshRoutines('h1');
+    const { page, child, calls } = cached();
+    assert.match(textOn(page), /这台电脑的版本还不支持定时任务/);
+    assert.equal(child.view.empty, false);
+    assert.equal(child.view.canCreate, false);
+    assert.deepEqual(calls, []);
+    assert.match(textOn(legacy), /这台电脑的版本还不支持定时任务/);
+    assert.equal(all(legacy, 'RoutinesEmptyState').length, 0);
+    client.call = async () => ({ fullRoutines: [] });
+    await store.refreshRoutines('h1');
+    const upgraded = cached();
+    assert.equal(upgraded.child.view.empty, true);
+    assert.equal(upgraded.child.view.canCreate, true);
+    assert.doesNotMatch(textOn(legacy), /不支持定时任务/);
+    assert.equal(all(legacy, 'RoutinesEmptyState').length, 1);
+  }
+});
+
+test('an old connection cannot mark an upgraded computer unsupported', async () => {
+  const { store } = openApp();
+  store.refreshPendingAsks = () => {};
+  const old = Promise.withResolvers();
+  const client = store.clients.get('h1');
+  client.call = () => old.promise;
+  const first = store.refreshRoutines('h1');
+  store.connections.get('h1').connectionGeneration = 2;
+  client.call = async () => ({ fullRoutines: [] });
+  await store.refreshRoutines('h1');
+  old.reject(new Error('unknown_method'));
+  await first;
+  assert.equal(store.routinesLoadedByHost.h1, true);
+  assert.equal(store.routinesUnsupportedByHost.h1, undefined);
+});
+
+test('a missing list hides its actions and a missing history method leaves the routine usable', async t => {
+  const { page, child } = mount(t, { routineRunsByKey: {},
+    requestHost: async () => { throw new Error('method_not_found'); } });
+  await tick();
+  assert.match(textOn(page), /Mac b · This computer does not support routines/);
+  assert.equal(child.view.rows[0].history, false);
+  assert.equal(child.view.rows[0].canRun, true);
+});
+
+test('reconnection reloads visible history once and an event wins over an old response', async t => {
+  const pending = [];
+  const { page, reconnect, events } = mount(t, {
+    routinesLoadedByHost: { a: true, b: true }, routineRunsByKey: {},
+    requestHost: (id, method) => new Promise(resolve => pending.push({ method, resolve })),
+  });
+  reconnect('a');
+  textOn(page);
+  assert.deepEqual(pending.map(p => p.method), ['routines.runs', 'routines.runs']);
+  for (const send of events) send('a', { type: 'routine.run', raw: { run: run('Live run') } });
+  pending[1].resolve({ runs: [run('Earlier run')] });
+  pending[0].resolve({ runs: [run('Old connection')] });
+  await tick();
+  assert.match(textOn(page), /Live run/);
+  assert.doesNotMatch(textOn(page), /Earlier run|Old connection/);
+});
+
+function writes(t, data = {}) {
+  const saved = [];
+  const opened = [];
+  const notices = [];
+  const gate = Promise.withResolvers();
+  const write = action => async (hostId, id, arg) => {
+    saved.push([action, hostId, id, arg]);
+    return gate.promise;
+  };
+  const view = mount(t, {
+    routines: [{ ...routine('a', 'Sunrise'), sessions: 2 }, routine('b', 'Evening')],
+    routinesLoadedByHost: { a: true, b: true }, routineRunsByKey: { 'a/daily': [], 'b/daily': [] },
+    showToast: text => notices.push(text), fetchFreshRoutine: async () => view.store.routines[0],
+    runRoutineNow: write('run'), updateRoutine: write('toggle'), duplicateRoutine: write('duplicate'),
+    deleteRoutine: write('delete'), ...data,
+  }, { onOpenSession: (...args) => opened.push(args) });
+  const act = action => {
+    if (action === 'run') view.child.onRunNow('a', 'daily');
+    if (action === 'duplicate') view.child.onDuplicate('a', 'daily');
+    if (action === 'toggle') view.child.onToggle('a', 'daily', false);
+    if (action === 'delete') view.child.onConfirmDelete('a', 'daily');
+  };
+  return { ...view, saved, notices, opened, act, gate };
+}
+
+for (const action of ['run', 'toggle', 'duplicate', 'delete']) {
+  test(action + ' uses the selected computer once and reports failure', async t => {
+    for (const fail of [false, true]) {
+      const { act, page, saved, notices, opened, gate } = writes(t);
+      act(action);
+      act(action);
+      if (action === 'delete') {
+        assert.deepEqual(saved, []);
+        assert.match(textOn(page), /Delete Sunrise.*2 run sessions/);
+        const confirm = controls(page).find(c => c.label === 'Delete');
+        confirm.press();
+        confirm.press();
+      }
+      await tick();
+      assert.equal(saved.length, 1);
+      const [[kind, hostId, row, arg]] = saved;
+      assert.deepEqual([kind, hostId, action === 'duplicate' ? row.id : row], [action, 'a', 'daily']);
+      if (action === 'toggle') assert.deepEqual(arg, { enabled: false });
+      if (action === 'duplicate') assert.equal(arg, scope.routineCopy('en').copySuffix);
+      if (fail) gate.reject(new Error('computer busy'));
+      else gate.resolve(action === 'run' ? { ...run('OK'), sessionId: 's' } : undefined);
+      await tick();
+      assert.deepEqual(opened, action === 'run' && !fail ? [['a', 'a/s']] : []);
+      assert.deepEqual(notices, fail ? ['computer busy'] : []);
+      if (action === 'delete' && !fail) assert.doesNotMatch(textOn(page), /Delete Sunrise/);
+    }
+  });
+
+  test(action + ' stops at an offline or removed row and ignores stale results', async t => {
+    for (const change of ['offline', 'removed', 'owner', 'reconnect', 'exit']) {
+      const { act, page, gate, saved, notices, opened, store, reconnect, close } = writes(t);
+      if (change === 'offline') store.hosts[0].online = false;
+      if (change === 'removed') store.routines.shift();
+      act(action);
+      await tick();
+      if (change === 'offline' || change === 'removed') {
+        assert.deepEqual(saved, []);
+        assert.doesNotMatch(textOn(page), /Delete Sunrise/);
+        continue;
+      }
+      if (action !== 'delete') assert.equal(saved.length, 1);
+      if (change === 'owner') store.workflowOwner = () => 'other';
+      if (change === 'reconnect') reconnect('a');
+      if (change === 'exit') close();
+      if (action === 'delete') {
+        controls(page).find(c => c.label === 'Delete')?.press();
+        assert.deepEqual(saved, []);
+      } else if (action === 'run') gate.resolve({ ...run('OK'), sessionId: 's' });
+      else gate.reject(new Error('stale reply'));
+      await tick();
+      assert.deepEqual([opened, notices], [[], []]);
+    }
+  });
+}
+
+test('toggle reads the current setting and never writes after a change or reconnect', async t => {
+  for (const change of ['changed', 'offline', 'gone', 'reconnect', 'failed']) {
+    const read = Promise.withResolvers();
+    const { saved, act, store, reconnect, notices } = writes(t, { fetchFreshRoutine: () => read.promise });
+    act('toggle');
+    assert.deepEqual(saved, []);
+    if (change === 'offline') store.hosts[0].online = false;
+    if (change === 'gone') store.routines.shift();
+    if (change === 'reconnect') reconnect('a');
+    if (change === 'changed') store.routines[0].enabled = false;
+    if (change === 'failed') read.reject(new Error('cannot read'));
+    else read.resolve(store.routines[0]);
+    await tick();
+    assert.deepEqual(saved, []);
+    if (change === 'failed') assert.deepEqual(notices, ['cannot read']);
+  }
+});
+
+test('cancel or a changed run count invalidates an old delete confirmation', async t => {
+  for (const cancel of [true, false]) {
+    const { act, page, saved, store } = writes(t);
+    act('delete');
+    const confirm = controls(page).find(c => c.label === 'Delete');
+    if (cancel) controls(page).find(c => c.label === 'Cancel').press();
+    else store.routines[0].sessions++;
+    confirm.press();
+    await tick();
+    assert.deepEqual(saved, []);
+  }
+});
+
+test('routine links resolve a raw request only on its own computer or open that list', t => {
+  const opened = [];
+  const items = ['a', 'b'].map(hostId => ({
+    hostId, id: hostId + '/s/entry', request: { id: 'entry' },
+  }));
+  const { child, store } = mount(t, {
+    globalNeedItems: () => items, openRequestSheet: (...args) => opened.push(args), showToast() {},
+  });
+  child.onOpenRequest('a', 'entry');
+  child.onOpenRequest('a', 'entry');
+  items.push({ hostId: 'b', id: 'b/t/entry', request: { id: 'entry' } });
+  child.onOpenRequest('b', 'entry');
+  child.onOpenRequest('a', 'gone');
+  store.hosts[1].online = false;
+  child.onOpenRequest('b', 'gone');
+  assert.deepEqual(opened, [['a/s/entry', 'a'], ['', 'b'], ['', 'a']]);
+});
+
+test('adding a computer opens pairing once only while the empty page is active', t => {
+  let count = 0;
+  const { child, close } = mount(t, { hosts: [], routines: [], openPairingSheet: () => count++ });
+  child.onAddComputer();
+  child.onAddComputer();
+  assert.equal(count, 1);
+  close();
+  child.onAddComputer();
+  assert.equal(count, 1);
+});
+
+test('duplicate never changes a new connection after the first write', async () => {
+  const { store } = openApp();
+  const methods = [];
+  const gate = Promise.withResolvers();
+  store.hostOnline = () => true;
+  store.clients.get('h1').call = (request, upload, guard, mode) => {
+    methods.push([request.method, guard(), mode]);
+    return gate.promise;
+  };
+  const row = { ...routine('h1', 'Daily'), options: [], scope: { level: 'read' }, prompt: 'Review' };
+  let connected = true;
+  const pending = store.duplicateRoutine('h1', row, 'copy', () => connected);
+  connected = false;
+  gate.resolve({ routineChanged: { ...row, id: 'copy' } });
+  await assert.rejects(pending);
+  assert.deepEqual(methods, [['routines.create', true, 'noReplay']]);
+  assert.deepEqual(store.routines, []);
+});
+
+test('an unreadable computer list or a newly paired host invalidates the empty-state action', t => {
+  for (const change of ['unread', 'paired']) {
+    const { child, store } = mount(t, { hosts: [], routines: [], openPairingSheet: () => assert.fail('unexpected pairing') });
+    if (change === 'unread') store.hostsUnread = true;
+    else store.hosts = [{ id: 'other', name: 'Other' }];
+    child.onAddComputer();
+  }
+});
