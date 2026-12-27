@@ -179,10 +179,26 @@ enum ThreadListScrollPlan {
 ${between(read('../Packages/YuyuKit/Sources/YuyuKit/ThreadListScrollPlan'), '  public static func leadingRowCount', '  /// Validates a scroll target')}
 }
 typealias UICollectionView = ThreadListScroller
+// Fire the list's passive update callback after a size change, before SwiftUI reports geometry.
+final class UIUpdateLink {
+  var isEnabled = false
+  init(view: UICollectionView, actionHandler: @escaping (UIUpdateLink, Void) -> Void) {
+    view.update = { [weak self] in
+      if let self, self.isEnabled { actionHandler(self, ()) }
+    }
+  }
+}
 final class ThreadListScroller {
+  struct Pan {
+    enum State { case possible, began, changed }
+    var state = State.possible
+  }
+  var panGestureRecognizer = Pan()
+  var update: () -> Void = {}
+  var window: Int? = 1
   var isTracking = false, isDragging = false, isDecelerating = false
   var hasUncommittedUpdates = false, visible = false
-  var numberOfSections = 1, distance = 0.0, nearTop: Bool? = true
+  var numberOfSections = 1, distance: Double? = 0, nearTop: Bool? = true
   var requestGeneration: UInt64 = 0
   var added = 0, correction = 0.0, atTop = false
   func numberOfItems(inSection: Int) -> Int { 21 + added + (atTop ? 1 : 0) }
@@ -201,7 +217,10 @@ final class ThreadListScroller {
 ${between(scroller, '  var waitingAtTop:', '  /// Only a thread that still fits')}
   func resolveLiveCollectionView() -> UICollectionView? { self }
 ${scroller.match(/^  private static let (maxRetries|retryInterval|settleTolerance|requiredSettledChecks)\b.*$/gm).join('\n')}
-  func remainingToBottom(_ list: UICollectionView) -> Double { list.distance }
+  var gap: Double {
+    contentSize.height - bounds.height + adjustedContentInset.bottom - contentOffset.y
+  }
+  func remainingToBottom(_ list: UICollectionView) -> Double { list.distance ?? list.gap }
   var fitsViewport = false, isScrollAnimating = false
   var collectionView: UICollectionView? { self }
   var contentOffset = CGPoint.zero
@@ -215,7 +234,7 @@ ${scroller.match(/^  private var sent: .*$/m)[0]}
     animated: Bool, stopIfUserDragging: Bool, settle: Bool,
     onlyIf: () -> Bool, resolveTarget: () -> ThreadListScrollPlan.Target?
   ) {
-    guard onlyIf(), resolveTarget() != nil else { return }
+    guard onlyIf(), resolveTarget() != nil, !stopIfUserDragging || !(isTracking || isDragging) else { return }
     if settle { settles += 1 }
     scrollCollectionToBottom(self, animated: animated)
   }
@@ -279,7 +298,7 @@ ${method('Session/SessionScreen', 'finishedScrolling')}
       scroll = ThreadOutlineScroll(offset: 3200 - distance, toEnd: distance, viewportHeight: 800, contentHeight: 4000)
     }
     lastScroll = scroll
-    listScroller.distance = distance
+    listScroller.distance = top == nil ? distance : nil
 ${between(screen, '        let new = CGFloat(scroll.toEnd)', '        track.setFollowing(scrollState.following)')}
     reachUp()
   }
@@ -626,10 +645,16 @@ extension Replay {
     move(to: 38, top: 4000)
     list.visible = reason != "estimate"
     list.hasUncommittedUpdates = reason == "batch"
+    list.isTracking = reason == "tracking"
+    list.isDragging = list.isTracking || reason == "pan"
+    if reason == "pan" { list.panGestureRecognizer.state = .changed }
     // 2.3 pt rounds to 2 in the outline. A shrinking row can also make it read zero.
     move(to: reason == "near" ? 2.3 : 0, top: reason == "shrink" ? 4000 : 4038)
     if reason == "touch" { state.panned(0, began: true) }
     if reason == "leave" { state.endVisit() }
+    list.isTracking = false
+    list.isDragging = false
+    list.panGestureRecognizer.state = .possible
     list.isDecelerating = false
     list.hasUncommittedUpdates = false
     list.visible = true
@@ -642,7 +667,9 @@ extension Replay {
   }
 }
 await Replay().liveReturn()
-for reason in ["near", "shrink", "estimate", "batch", "touch", "leave"] { Replay().missedReturn(reason) }
+for reason in ["near", "shrink", "estimate", "batch", "tracking", "pan", "touch", "leave"] {
+  Replay().missedReturn(reason)
+}
 `)
   assert.deepEqual(results, [
     'remote page 1912 125',
@@ -654,7 +681,122 @@ for reason in ["near", "shrink", "estimate", "batch", "touch", "leave"] { Replay
     'shrink false 0',
     'estimate false 0',
     'batch false 0',
+    'tracking false 0',
+    'pan false 0',
     'touch false 0',
     'leave false 0',
+  ])
+})
+
+test('manual returns follow live rows through overlapping drag and deceleration', () => {
+  const results = replay(`
+extension Replay {
+  // Last swipe after one page and a short reversal. SwiftUI phase is inferred separately
+  // from the recorded UIKit flags. The last row is visible only at the actual crossing.
+  func phone(_ phase: ScrollPhase, _ release: (Double, Double), _ hit: (Double, Double),
+             _ rest: (Double, Double), _ final: (Double, Double), _ edit: Int) {
+    let state = scrollState, list = listScroller
+    state.landed = true
+    state.follow(false)
+    model.older = 1912
+    model.rowCount = 127
+    hiddenAbove = 0
+    list.added = 109
+    list.nearTop = nil
+    list.bounds.size.height = 874
+    list.adjustedContentInset = (116, 162)
+    state.panned(-315, began: true)
+    state.phase = phase
+    state.dragging = phase == .interacting
+    list.isTracking = false
+    list.isDragging = true
+    list.isDecelerating = true
+    move(to: release.1, top: release.0)
+    list.visible = true
+    move(to: hit.1, top: hit.0)
+    list.update()
+    let held = !state.following && list.contentOffset.y == hit.0 - 116
+    list.visible = false
+    move(to: rest.1, top: rest.0)
+    list.update()
+    let caughtGrowth = abs(list.gap) < 0.1
+    list.isDragging = false
+    list.isDecelerating = false
+    state.dragging = false
+    state.phase = .idle
+    finishedScrolling()
+    let landed = abs(list.gap) < 0.1
+    follows = 0
+    output(edit + 1)
+    model.rowCount = 130
+    move(to: final.1, top: final.0)
+    list.update()
+    stopped()
+    // The last row grows again after the running status goes away. No further edits.
+    move(to: list.gap + 52, top: list.contentOffset.y + 116)
+    list.update()
+    print("phone", held, caughtGrowth, landed, follows > 0, list.settles, (list.gap * 10).rounded() / 10)
+  }
+
+  func tablet() {
+    let state = scrollState, list = listScroller
+    state.landed = true
+    state.follow(false)
+    list.bounds.size.height = 1210
+    list.adjustedContentInset = (86, 162)
+    state.panned(-281, began: true)
+    state.phase = .interacting
+    list.isTracking = true
+    list.isDragging = true
+    list.isDecelerating = true
+    list.visible = true
+    move(to: -19.5, top: 8817)
+    state.phase = .decelerating
+    list.isTracking = false
+    list.isDragging = false
+    move(to: -37, top: 8834.5)
+    move(to: 33, top: 8820)
+    list.update()
+    let caughtGrowth = abs(list.gap) < 0.1
+    list.isDecelerating = false
+    state.phase = .idle
+    move(to: 0, top: 8749.5)
+    finishedScrolling()
+    list.update()
+    func grow(_ height: Double) -> Bool {
+      list.contentSize.height += height
+      list.update()
+      return abs(list.gap) < 0.1
+    }
+    // Measured gaps before the next geometry callback, including the history window trim.
+    let beforeTrim = [27.0, 10, 37.5, 37.5, 37.5, 37.5, 41].filter(grow).count
+    move(to: 0, top: 4491)
+    list.update()
+    let afterTrim = [146.5, 24, 10.5, 27, 10, 27, 40, 10, 26, 25.5].filter(grow).count
+    print("tablet", caughtGrowth, state.following, beforeTrim + afterTrim)
+    list.hasUncommittedUpdates = true
+    let movedDuringBatch = grow(27)
+    list.hasUncommittedUpdates = false
+    list.update()
+    let caughtBatch = abs(list.gap) < 0.1
+    list.isTracking = true
+    let movedOnTouch = grow(27)
+    list.isTracking = false
+    state.endVisit()
+    let movedAfterLeaving = grow(27)
+    print("guards", movedDuringBatch, caughtBatch, movedOnTouch, movedAfterLeaving)
+  }
+}
+Replay().phone(.decelerating, (9967.3, 4.7), (9974, -2), (10012.7, 70.7), (8277.7, 939), 66)
+Replay().phone(.interacting, (9968.3, 3.7), (9983, -11), (10031.3, 70.3), (8296.3, 920.3), 66)
+Replay().phone(.decelerating, (9964.3, 7.7), (9985.7, -13.7), (9992.3, 35.3), (8257.3, 959.3), 54)
+Replay().tablet()
+`)
+  assert.deepEqual(results, [
+    'phone true true true true 1 0.0',
+    'phone true true true true 1 0.0',
+    'phone true true true true 1 0.0',
+    'tablet true true 17',
+    'guards false true false false',
   ])
 })

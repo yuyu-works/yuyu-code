@@ -49,6 +49,7 @@ final class ThreadListScroller {
 
   isolated deinit {
     drag.follow(nil)
+    endUpdates?.isEnabled = false
     pendingTask?.cancel()
     pendingTask = nil
   }
@@ -178,11 +179,45 @@ final class ThreadListScroller {
     }
   }
 
+  // Dragging can stay true throughout deceleration. Only discount it after
+  // tracking and the pan itself have both ended.
+  private func hasActiveTouch(_ list: UICollectionView) -> Bool {
+    if list.isTracking || (list.isDragging && !list.isDecelerating) { return true }
+    let pan = list.panGestureRecognizer.state
+    return pan == .began || pan == .changed
+  }
+
   var coastingAtEnd: Bool {
-    guard let list = resolveLiveCollectionView(), list.isDecelerating, !list.isTracking, !list.isDragging,
+    guard let list = resolveLiveCollectionView(), list.isDecelerating, !hasActiveTouch(list),
       remainingToBottom(list) <= Self.settleTolerance
     else { return false }
     return showsEnd(list)
+  }
+
+  private var endUpdates: UIUpdateLink?
+
+  /// After a manual return a self-sizing reply can push the last row out for a frame
+  /// before SwiftUI reports the new geometry. Check growth on existing UI updates only.
+  func watchEndGrowth(while following: @escaping @MainActor () -> Bool) {
+    guard let list = resolveLiveCollectionView() else { return }
+    var height = list.contentSize.height
+    endUpdates?.isEnabled = false
+    let updates = UIUpdateLink(view: list) { [weak self, weak list] link, _ in
+      guard let self, let list, list === self.collectionView, list.window != nil, following() else {
+        link.isEnabled = false
+        return
+      }
+      guard list.contentSize.height != height, !self.hasActiveTouch(list),
+        !list.isScrollAnimating, !list.hasUncommittedUpdates,
+        list.bounds.width > 0, list.bounds.height > 0, list.contentSize.height > 0
+      else { return }
+      let previous = height
+      height = list.contentSize.height
+      guard height > previous, self.remainingToBottom(list) > Self.settleTolerance else { return }
+      self.scrollCollectionToBottom(list, animated: false)
+    }
+    endUpdates = updates
+    updates.isEnabled = true
   }
 
   private func showsEnd(_ list: UICollectionView) -> Bool {
@@ -219,6 +254,8 @@ final class ThreadListScroller {
   /// Cancels any pending scroll request, such as when the user begins dragging, the screen leaves
   /// the window, or the displayed session changes.
   func cancel() {
+    endUpdates?.isEnabled = false
+    endUpdates = nil
     sent = nil
     requestGeneration &+= 1
     pendingRequest = nil

@@ -69,6 +69,15 @@ private final class ScrollTracking {
       guard let self, self.visit == visit, self.phase == .idle, !self.dragging, !self.hurried, self.motion == nil
       else { return }
       self.follow(true)
+      self.watchEndGrowth(scroller)
+    }
+  }
+
+  func watchEndGrowth(_ scroller: ThreadListScroller) {
+    let visit = self.visit
+    scroller.watchEndGrowth { [weak self] in
+      guard let self, self.visit == visit, !self.hurried else { return false }
+      return self.following || self.motion == .reachedEnd
     }
   }
 
@@ -2951,11 +2960,13 @@ private struct SessionListScrollModifier: ViewModifier {
         #endif
         let coasting = scrollState.phase == .decelerating && !scrollState.following
         let coastingUp = coasting && scrollState.motion != .later && scrollState.motion != .reachedEnd
-        if coasting, scrollState.motion == .later, !scrollState.hurried, new <= 2, new < oldToEnd,
+        // UIKit can already be coasting while SwiftUI still reports interaction.
+        if !scrollState.following, scrollState.motion == .later, !scrollState.hurried, new <= 2, new < oldToEnd,
           scroll.offset > old.offset, listScroller.coastingAtEnd
         {
           // Remember the actual return until idle. A new pan cancels it like any other motion.
           scrollState.motion = .reachedEnd
+          scrollState.watchEndGrowth(listScroller)
         } else if driven || (coastingUp && !listScroller.waitingAtTop) {
           if scroll.movedUp(since: old) {
             scrollState.motion = .earlier
