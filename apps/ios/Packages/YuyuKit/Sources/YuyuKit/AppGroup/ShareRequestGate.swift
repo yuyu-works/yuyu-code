@@ -13,7 +13,20 @@ public final class ShareRequestGate: Sendable {
 
   private let state = Mutex(State())
 
-  public init() {}
+  public let owner: PairingAccount?
+
+  public init(owner: PairingAccount? = nil) {
+    self.owner = owner
+  }
+
+  /// Relocking pauses writes, but a receipt still belongs to this sign-in until it ends.
+  public var isValid: Bool {
+    owner?.isCurrent != false && state.withLock { $0.decision != .invalidated }
+  }
+
+  public func matches(_ accountId: String?) -> Bool {
+    owner?.id == accountId && isValid
+  }
 
   /// A connection probe started by a share can inherit the same task local.
   static func forRequest(_ method: String) -> ShareRequestGate? {
@@ -45,7 +58,8 @@ public final class ShareRequestGate: Sendable {
 
   /// Register once per channel under the same lock as the check, so an unlock cannot be missed.
   func decision(for channel: ObjectIdentifier, onChange: @escaping @Sendable () -> Void) -> Decision {
-    state.withLock { state in
+    guard owner?.isCurrent != false else { return .invalidated }
+    return state.withLock { state in
       if state.decision == .paused { state.waiting[channel] = onChange }
       return state.decision
     }

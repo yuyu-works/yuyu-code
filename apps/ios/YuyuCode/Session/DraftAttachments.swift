@@ -8,9 +8,20 @@ import YuyuKit
 /// session's composer holds one, and New session one for the host it starts on.
 @Observable
 final class DraftAttachments {
-  /// In the order they were added.
-  private(set) var items: [DraftAttachment] = [] {
+  private var storedItems: [DraftAttachment] = [] {
     didSet { changed?() }
+  }
+  /// A direct host and its composers may stay alive across a change of account.
+  private(set) var items: [DraftAttachment] {
+    get {
+      guard storedItems.contains(where: { $0.sharedFile != nil }) else { return storedItems }
+      let account = host?.app?.account
+      // Observe status for redraws, but use the same identity as the connection during a transition.
+      _ = account?.status
+      let accountId = account?.signedInId.value
+      return storedItems.filter { $0.sharedFile?.belongs(to: accountId) != false }
+    }
+    set { storedItems = newValue }
   }
   /// Weak, since a session's model holds these and the host holds the model.
   @ObservationIgnored private(set) weak var host: HostModel?
@@ -103,6 +114,10 @@ final class DraftAttachments {
 
     /// Nothing taken, for a message that leaves the attachments in the box.
     static var empty: Taken { Taken(items: [], surfaces: []) }
+
+    func belongs(to accountId: String?) -> Bool {
+      items.allSatisfy { $0.sharedFile?.belongs(to: accountId) != false }
+    }
 
     /// As the message's content, as `content` gives it.
     var content: [UserContent] {
@@ -269,13 +284,16 @@ final class DraftAttachments {
 
   /// Puts back what a saved draft held, each attachment as the host held it then, until
   /// `confirmRestored` asks whether it still does.
-  func restore(_ draft: SessionDraft) {
+  @discardableResult
+  func restore(_ saved: SessionDraft) -> SessionDraft {
+    let draft = saved.restoring(for: host?.app?.account.signedInId.value)
     previewMemory.didSendAll()
     let tiles = draft.items.map(DraftAttachment.init(saved:))
     unconfirmed = Set(tiles.map(\.id))
     items = tiles
     addShared(draft.sharedFiles)
     surfaces = draft.surfaces.map { ($0.token, $0.ref) }
+    return draft
   }
 
   /// Asks the connected host which of a saved draft's attachments it still holds, which keeps
@@ -463,8 +481,14 @@ final class DraftAttachments {
   /// Ready records keep their original in the saved item. Only pending files need a new upload.
   var sharedFiles: [SharedFile] { items.compactMap { $0.record == nil ? $0.sharedFile : nil } }
 
+  private func owns(_ file: SharedFile) -> Bool {
+    guard let app = host?.app else { return false }
+    return file.belongs(to: app.account.signedInId.value)
+  }
+
   func retryShared(_ id: UUID) {
-    guard let tile = items.first(where: { $0.id == id }), tile.sharedFile != nil, tile.failure != nil else { return }
+    guard let tile = items.first(where: { $0.id == id }), let file = tile.sharedFile, owns(file), tile.failure != nil
+    else { return }
     update(id) { $0.status = .adding }
     resumeShared(id)
   }
@@ -473,7 +497,7 @@ final class DraftAttachments {
   func addShared(_ files: [SharedFile]) {
     guard !files.isEmpty else { return }
     var added: [DraftAttachment] = []
-    for ref in files where !items.contains(where: { $0.sharedFile == ref }) {
+    for ref in files where owns(ref) && !items.contains(where: { $0.sharedFile == ref }) {
       let name = ref.file.name
       let image =
         ref.file.kind == .image
@@ -483,16 +507,19 @@ final class DraftAttachments {
       tile.sharedFile = ref
       added.append(tile)
     }
+    guard !added.isEmpty else { return }
     items += added
     for tile in added { resumeShared(tile.id) }
   }
 
   private func resumeShared(_ id: UUID, gate previous: ShareRequestGate? = nil) {
     guard let host, let app = host.app, !host.wasRemoved,
-      let tile = items.first(where: { $0.id == id }), let ref = tile.sharedFile, tile.failure == nil, !tile.isReady
+      let tile = items.first(where: { $0.id == id }), let ref = tile.sharedFile, owns(ref),
+      tile.failure == nil, !tile.isReady
     else { return }
     // Automatic retries still belong to the share that started waiting, even before its first request.
-    let gate = app.lock.shareRequests
+    let gate = app.shareGate
+    guard app.ownsShareRequest(gate) else { return }
     if let previous, previous !== gate { return fail(id, CocoaError(.userCancelled)) }
     guard host.state.isConnected && app.lock.canProcessShares else {
       withObservationTracking {
@@ -513,7 +540,7 @@ final class DraftAttachments {
           self.resumeShared(id, gate: gate)
         }
       }
-      guard gate === app.lock.shareRequests, self.mayUpload(id) else { return }
+      guard app.ownsShareRequest(gate), self.mayUpload(id) else { return }
       await ShareRequestGate.$current.withValue(gate) {
         await self.uploadFile(
           tileId: id, url: drafts.sharedURL(ref, on: host.id), name: tile.name, picture: tile.kind == .image,
@@ -527,8 +554,9 @@ final class DraftAttachments {
   /// The connection or App Lock may have changed while the bytes were being prepared.
   private func mayUpload(_ id: UUID) -> Bool {
     guard let tile = items.first(where: { $0.id == id }), let host else { return false }
-    return tile.sharedFile == nil
-      || (!host.wasRemoved && host.state.isConnected && host.app?.lock.canProcessShares == true)
+    guard let file = tile.sharedFile else { return true }
+    return owns(file) && ShareRequestGate.current?.isValid != false
+      && !host.wasRemoved && host.state.isConnected && host.app?.lock.canProcessShares == true
   }
 
   func remove(_ id: UUID) {
@@ -671,6 +699,7 @@ final class DraftAttachments {
 
   private func added(_ id: UUID, _ record: Attachment) {
     previewMemory.didUpload(id)
+    guard ShareRequestGate.current?.isValid != false else { return }
     // Removed while it was being added: the host's record goes too.
     guard items.contains(where: { $0.id == id }) else {
       if let client = host?.client { Task { try? await client.removeAttachment(record.id) } }

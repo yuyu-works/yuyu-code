@@ -332,8 +332,8 @@ final class SessionModel {
     mirrorSummary()
     // Here rather than when the screen appears, so its first frame is the saved thread.
     drawCached()
-    if let saved = host.savedDraft(id) {
-      attachments.restore(saved)
+    if let stored = host.savedDraft(id) {
+      let saved = attachments.restore(stored)
       draft = saved.text
       let options = runsWith
       held = saved.held.map { HeldMessage(saved: $0, in: id, options: options) }
@@ -1821,6 +1821,7 @@ final class SessionModel {
     then follow: Follow,
     afterEntryId: String?
   ) async throws -> Bool {
+    guard message.taken.belongs(to: host.app?.account.signedInId.value) else { throw CancellationError() }
     let content = message.content(on: host)
     let requestId = message.send.requestId
     let skipOptimistic = message.again || message.restored
@@ -2010,6 +2011,11 @@ final class SessionModel {
     host.removeAttachments(message.taken.records)
   }
 
+  func isolateHeldShares(for accountId: String?) {
+    guard held.contains(where: { !$0.taken.belongs(to: accountId) }) else { return }
+    held.removeAll { !$0.taken.belongs(to: accountId) }
+  }
+
   /// Sends what waits for the computer, oldest first. One whose answer was lost is looked for in
   /// the thread first, once that is read again, and goes only when it is not there.
   func sendHeld() {
@@ -2019,6 +2025,7 @@ final class SessionModel {
       defer { drainHeldTask = nil }
       var taken: Set<String> = []
       while !Task.isCancelled, host.state.isConnected, let thread, let next = held.first(where: \.isWaiting) {
+        guard next.taken.belongs(to: host.app?.account.signedInId.value) else { return }
         if let sent = next.sent {
           guard cachedAt == nil, !awaitingSnapshot, !needsRead else { return }
           switch sent.delivery(

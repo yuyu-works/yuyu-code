@@ -6,6 +6,62 @@ import Testing
 
 @Suite("App Lock covers sharing")
 struct ShareLockTests {
+  @Test func sharedDraftKeepsItsOwnerAfterTheInboxIsGone() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let inbox = PendingShareStore(folder: root.appending(path: "inbox"))
+    let source = root.appending(path: "sample")
+    try Data([1, 2, 3]).write(to: source)
+    let share = PendingShare(
+      destination: .session(hostId: "desk", sessionId: "s"), text: "",
+      files: [.init(name: "sample.txt", kind: .file)], accountId: "first")
+    try inbox.add(share, copying: [source])
+    let folder = root.appending(path: "drafts")
+    let store = DraftStore(folder: folder, inbox: inbox)
+    let ordinary = SessionDraft.Item(attachment: .init(id: "ordinary", type: "file", name: "note"))
+    let waiting = SessionDraft.Held(text: "waiting", items: [ordinary])
+    let original = SessionDraft(text: "note", items: [ordinary], held: [waiting])
+    var draft = original
+    draft.sharedFiles = share.draftFiles
+    store.save(draft, for: "s", on: "desk")
+    store.flushNow()
+    #expect(!inbox.contains(share.id))
+    let reopened = DraftStore(folder: folder, inbox: inbox)
+    let saved = try #require(reopened.draft("s", on: "desk"))
+    let file = try #require(saved.sharedFiles.first)
+    #expect(try Data(contentsOf: reopened.sharedURL(file, on: "desk")) == Data([1, 2, 3]))
+    #expect(saved.restoring(for: "first") == draft)
+    #expect(file.belongs(to: "first"))
+    #expect(!file.belongs(to: nil))
+    #expect(!file.belongs(to: "second"))
+    #expect(saved.restoring(for: nil) == original)
+    #expect(saved.restoring(for: "second") == original)
+
+    let uploaded = SessionDraft.Item(
+      attachment: .init(id: "uploaded", type: "file", name: "sample.txt"), sharedFile: file)
+    draft.sharedFiles = []
+    draft.items.append(uploaded)
+    draft.pending = PendingSend(scope: "s", message: "with file", options: "").awaitingReply
+    draft.held.append(.init(text: "with file", items: [uploaded]))
+    #expect(draft.restoring(for: "first") == draft)
+    #expect(draft.restoring(for: "second") == original)
+  }
+
+  @Test func unownedLegacyFileIsNotALocalShare() throws {
+    let data = Data(
+      #"{"shareId":"11111111-1111-1111-1111-111111111111","index":0,"file":{"name":"sample","kind":"file"}}"#.utf8)
+    let legacy = try JSONDecoder().decode(SessionDraft.SharedFile.self, from: data)
+    let local = PendingShare(destination: .bot(hostId: "desk", botId: "b"), text: "", files: [legacy.file])
+    let encoded = try JSONEncoder().encode(local.draftFiles)
+    let files = try JSONDecoder().decode([SessionDraft.SharedFile].self, from: encoded)
+    let file = try #require(files.first)
+    #expect(file.belongs(to: nil))
+    #expect(!file.belongs(to: "second"))
+    #expect(!legacy.belongs(to: nil))
+    #expect(!legacy.belongs(to: "second"))
+  }
+
   private func connect(_ setup: Setup) async throws -> (RemoteChannel, Recorder) {
     await setup.host.speak(2)
     await setup.host.onRequest { _, params, _ in .success(params) }
@@ -131,29 +187,57 @@ struct ShareLockTests {
     #expect(await host.uploaded.isEmpty)
   }
 
-  @Test("App Lock covers sharing on resume", arguments: [false, true])
-  func keepsShareReceipt(signOut: Bool) async throws {
+  @Test("App Lock covers sharing on resume", arguments: [false, true], ["bots.sendMain", "bots.sendChat"])
+  func keepsShareReceipt(signOut: Bool, method: String) async throws {
     let setup = await Setup()
     defer { try? FileManager.default.removeItem(at: setup.storeFile) }
     let (channel, recorder) = try await connect(setup)
-    let gate = ShareRequestGate()
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let pictures = PictureCache(diskFolder: PictureCache.diskFolder(for: "desk", under: root))
+    let client = HostClient(channel: channel, pictures: pictures)
+    let photo = YuyuKit.Attachment(id: "a", type: "image", name: "sample.jpg")
+    let bytes = Data([1, 2, 3])
+    pictures.keep(bytes, attachment: photo.id, since: pictures.clearing)
+    #expect(await pictures.bytes(attachment: photo.id) == bytes)
+    let bot = BotView(id: "b", name: "Bot", handle: "b")
+    let answer = try JSONValue(encoding: BotSendMainResult(sessionId: "s", bot: bot))
+    await setup.host.onRequest { call, params, _ in .success(call == method ? answer : params) }
+    let account = await AccountSetup().signedIn()
+    let gate = ShareRequestGate(owner: account.pairingAccount)
+    #expect(gate.matches("account-a"))
+    #expect(!gate.matches("account-b"))
     gate.setReady(true)
     await setup.host.mute(true)
     let pending = Task {
       try await ShareRequestGate.$current.withValue(gate) {
-        try await channel.request("bots.sendMain", ["text": "A"])
+        let content: [UserContent] = [.ref(.attachment(photo))]
+        if method == "bots.sendChat" {
+          return try await client.sendBotChat(botId: "b", chatId: "main", text: "A", content: content)
+        }
+        return try await client.sendBotMain(botId: "b", text: "A", content: content)
       }
     }
     try await waitFor { await setup.host.requests.count == 1 }
     gate.setReady(false)
-    if signOut { gate.invalidate() }
+    if signOut {
+      await account.signOut()
+      #expect(!gate.isValid)
+      gate.invalidate()
+    }
     await setup.host.mute(false)
     await setup.host.drop()
     try await recorder.until { $0.resumes == 1 }
-    #expect(try await pending.value == ["text": "A"])
+    #expect(try await pending.value.sessionId == "s")
+    #expect(gate.isValid == !signOut)
+    // Only an active receipt moves the unsent picture into the session's cache.
+    pictures.forget(sessions: ["s"])
+    let retained = await pictures.bytes(attachment: photo.id)
+    #expect(retained == (signOut ? bytes : nil))
     gate.setReady(true)
+    #expect(gate.isValid == !signOut)
     #expect(try await channel.request("echo", "live") == "live")
-    #expect(await setup.host.requests.map { $0["method"] } == ["bots.sendMain", "echo"])
+    #expect(await setup.host.requests.compactMap { $0["method"]?.stringValue } == [method, "echo"])
     await channel.stop()
   }
 

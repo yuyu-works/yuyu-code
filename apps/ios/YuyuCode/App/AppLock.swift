@@ -42,9 +42,10 @@ final class AppLock {
   var locked: Bool { state.locked }
   var canProcessShares: Bool { state.canProcessShares && !unlocking }
 
-  func resetShareRequests() {
+  func bindShareRequests(to owner: PairingAccount) {
+    guard shareRequests.owner !== owner else { return }
     shareRequests.invalidate()
-    shareRequests = ShareRequestGate()
+    shareRequests = ShareRequestGate(owner: owner)
     shareRequests.setReady(canProcessShares)
   }
 

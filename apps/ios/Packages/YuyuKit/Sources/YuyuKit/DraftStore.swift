@@ -97,6 +97,16 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     public let shareId: UUID
     public let index: Int
     public let file: PendingShare.File
+
+    /// A local share has an owner with no account. Older copies with no owner cannot be attributed.
+    struct Owner: Codable, Hashable, Sendable {
+      let accountId: String?
+    }
+    let owner: Owner?
+
+    public func belongs(to accountId: String?) -> Bool {
+      owner == Owner(accountId: accountId)
+    }
   }
 
   public var text: String
@@ -132,6 +142,18 @@ public struct SessionDraft: Codable, Hashable, Sendable {
   }
 
   public var hasSharedFiles: Bool { !localFiles.isEmpty }
+
+  /// A held message must never be replayed with only part of its original content.
+  public func restoring(for accountId: String?) -> SessionDraft {
+    var draft = self
+    draft.sharedFiles.removeAll { !$0.belongs(to: accountId) }
+    draft.items.removeAll { $0.sharedFile?.belongs(to: accountId) == false }
+    if draft.items.count != items.count || draft.sharedFiles.count != sharedFiles.count { draft.pending = nil }
+    draft.held.removeAll { message in
+      message.items.contains { $0.sharedFile?.belongs(to: accountId) == false }
+    }
+    return draft
+  }
 
   var localFiles: [SharedFile] {
     sharedFiles + items.compactMap(\.sharedFile) + held.flatMap { $0.items.compactMap(\.sharedFile) }
