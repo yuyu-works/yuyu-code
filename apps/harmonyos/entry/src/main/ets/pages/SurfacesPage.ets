@@ -22,7 +22,7 @@ import type {
 } from '@yuyu/kit';
 import { terminalPageText } from '../yuyu/YuyuProjectToolsText';
 import { YuyuBrowserTabs } from '../yuyu/YuyuBrowserTabs';
-import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
+import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import {
   APPEARANCE_KEY_TERMINAL_LEFT, APPEARANCE_KEY_TERMINAL_SIZE, loadStoredNumberPref, writeAppearancePref,
 } from '../state/AppearancePrefs';
@@ -87,6 +87,7 @@ export struct SurfacesPage {
   @Prop terminalOnly: boolean = false;
   fileTerminal?: FileTerminalRequest;
   @StorageProp(HOST_FOREGROUND_KEY) @Watch('syncTerminalLock') foreground: boolean = true;
+  @StorageProp(APP_INACTIVE_PRIVACY_KEY) inactive: boolean = false;
   @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('securityChanged') security: SecurityLockSnapshot = emptySecuritySnapshot();
   onRemoteAccess?: () => void;
   @Prop initialFocus: SurfacesFocusHint = 'auto';
@@ -116,6 +117,7 @@ export struct SurfacesPage {
   @State private killConfirmOpen: boolean = false;
   @State @Watch('syncDeviceListWatch') private addSheetOpen: boolean = false;
   private deviceRevision: number = 0;
+  private deviceOpenAttempt: number = 0;
   private pageGeneration: number = 0;
   private changingTarget: boolean = false;
   private deviceListWatchToken: string = '';
@@ -304,6 +306,10 @@ export struct SurfacesPage {
   private selectTab(kind: 'terminal' | 'device', id: string): void {
     this.selectedKind = kind;
     this.selectedId = id;
+    if (this.openingDeviceId) {
+      this.deviceOpenAttempt++;
+      this.openingDeviceId = '';
+    }
     if (kind === 'terminal' && this.unreadTerminals.includes(id)) {
       this.unreadTerminals = this.unreadTerminals.filter((item: string): boolean => item !== id);
     }
@@ -763,32 +769,48 @@ export struct SurfacesPage {
       (this.sessionId.includes('/') && !this.sessionId.startsWith(host + '/')) ||
       (device.sessionId && device.sessionId !== session)) return;
     const generation = this.pageGeneration;
+    const attempt = this.deviceOpenAttempt;
+    const allowed = this.store.deviceActionGuard(host);
+    const current = (): boolean => {
+      if (generation !== this.pageGeneration || attempt !== this.deviceOpenAttempt || !this.isOnScreen ||
+        this.changingTarget || this.hostId !== host || this.rawSessionId() !== session ||
+        !this.foreground || this.inactive || !allowed()) return false;
+      const owner = this.store.findSession(host + '/' + session);
+      return owner !== undefined && owner.hostId === host && !owner.archivedAt;
+    };
+    if (!current()) return;
     this.openingDeviceId = device.id;
     try {
       await this.refreshDevicesList();
-      if (generation !== this.pageGeneration || this.deviceLoad !== 'ready') return;
+      if (!current() || this.deviceLoad !== 'ready') return;
       this.addSheetOpen = false;
-      const current = this.devices.find((d: MobileDeviceInfo): boolean => d.id === device.id);
-      if (!current || current.state === 'unavailable' || (current.sessionId && current.sessionId !== session)) {
+      const latest = this.devices.find((d: MobileDeviceInfo): boolean => d.id === device.id);
+      if (!latest || latest.state === 'unavailable' || (latest.sessionId && latest.sessionId !== session)) {
         this.store.showToast(devicePreviewText(this.language).refreshOwner);
         return;
       }
-      const opened = current.sessionId === session && current.state !== 'shutdown'
-        ? current : await this.store.deviceOpen(host, device.id, session);
-      if (generation !== this.pageGeneration) return;
-      if (!opened || !deviceOpenMatches(current, opened, session, this.devices)) {
+      const canOpen = (): boolean => current() && this.deviceLoad === 'ready' && this.openingDeviceId === device.id &&
+        this.devices.some((d: MobileDeviceInfo): boolean =>
+          d.id === device.id && d.sessionId === latest.sessionId && d.state !== 'unavailable');
+      const before = this.devices;
+      const opened = latest.sessionId === session && latest.state !== 'shutdown'
+        ? latest : await this.store.deviceOpen(host, device.id, session, canOpen);
+      if (!current()) return;
+      if (!opened || !deviceOpenMatches(latest, opened, session, this.devices, before !== this.devices)) {
         this.store.showToast(devicePreviewText(this.language).refreshOwner);
         return;
       }
-      this.deviceRevision++;
-      this.deviceLoad = 'ready';
-      this.devices = this.devices.filter((d: MobileDeviceInfo): boolean =>
-        d.id !== device.id && d.id !== opened.id).concat([opened]);
+      if (before === this.devices) {
+        this.deviceRevision++;
+        this.deviceLoad = 'ready';
+        this.devices = this.devices.filter((d: MobileDeviceInfo): boolean =>
+          d.id !== device.id && d.id !== opened.id).concat([opened]);
+      }
       this.selectTab('device', opened.id);
     } catch (err) {
-      if (generation === this.pageGeneration) this.store.showToast(err instanceof Error ? err.message : String(err));
+      if (current()) this.store.showToast(err instanceof Error ? err.message : String(err));
     } finally {
-      if (generation === this.pageGeneration) this.openingDeviceId = '';
+      if (generation === this.pageGeneration && attempt === this.deviceOpenAttempt) this.openingDeviceId = '';
     }
   }
 
