@@ -17,8 +17,11 @@ import { openTaskOn } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openArtifactTab } from '@renderer/stores/view'
+import { agentName } from '@renderer/stores/agents'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { readDraft, writeDraft } from '../composer/drafts'
+
+import { WrittenWorkflow } from './written-workflow'
 
 interface Props {
   sessionId: string
@@ -26,17 +29,9 @@ interface Props {
   hostId: string | null
   suggestionId?: string
   delivery?: TaskDeliveryEntry
-  children?: React.ReactNode
 }
 
-export function WorkflowReturnCard({
-  sessionId,
-  taskId,
-  hostId,
-  suggestionId,
-  delivery,
-  children,
-}: Props) {
+export function WorkflowReturnCard({ sessionId, taskId, hostId, suggestionId, delivery }: Props) {
   const { t } = useTranslation('tasks')
   const session = useSessionsStore((s) => s.byId[sessionId])
   const summary = useTasksStore((s) => s.summaries[taskId])
@@ -85,14 +80,17 @@ export function WorkflowReturnCard({
   }
   if (running) {
     const quick = quickStop(task, view?.deliverables)
-    const stop = () =>
-      quick
-        ? void act(() =>
-            useTasksStore
-              .getState()
-              .request(hostId, () => hostAt(hostId, 'tasks.cancel', { taskId })),
-          )
-        : setConfirm(true)
+    const stop = () => {
+      if (!quick) return setConfirm(true)
+      void act(async () => {
+        // The first step may have delivered something since the card rendered.
+        const store = useTasksStore.getState()
+        const latest = await store.read(taskId)
+        if (latest.status !== 'running' || latest.from?.sessionId !== sessionId) return
+        if (!quickStop(latest, latest.deliverables)) return setConfirm(true)
+        await store.request(hostId, () => hostAt(hostId, 'tasks.cancel', { taskId }))
+      })
+    }
     return (
       <section className="flex min-w-0 flex-wrap items-center gap-2 rounded-xl border border-(--thread-line) px-3 py-2 text-small">
         <TaskRing task={task} size={16} />
@@ -197,7 +195,14 @@ export function WorkflowReturnCard({
           )
         )}
       </div>
-      {children}
+      {entry?.written && (
+        <WrittenWorkflow
+          sessionId={sessionId}
+          entry={entry}
+          hostId={hostId}
+          agent={agentName(entry.written.agentId, hostId)}
+        />
+      )}
     </section>
   )
 }

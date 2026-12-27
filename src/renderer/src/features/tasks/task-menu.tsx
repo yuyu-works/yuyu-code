@@ -133,8 +133,9 @@ export function CancelTaskDialog({
     if (source) openSession(source.id, source.projectPath)
   }
   const step =
-    task.steps.find((item) => item.state === 'running' || item.state === 'needs_you') ??
-    task.steps[(task.at ?? 1) - 1]
+    source &&
+    (task.steps.find((item) => item.state === 'running' || item.state === 'needs_you') ??
+      task.steps[(task.at ?? 1) - 1])
   const inFlightIdsRef = useRef<Set<string>>(new Set())
   const cancel = async () => {
     const target = task
