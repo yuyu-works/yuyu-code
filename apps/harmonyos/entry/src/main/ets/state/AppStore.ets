@@ -736,6 +736,7 @@ import {
   buildGlobalNeedItems,
   isSessionPending,
   pendingAskReadKey,
+  retainPlanDrafts,
 } from './RequestStore';
 import type { NeedItem, PendingSessionAskState } from './RequestStore';
 import { dismissAppToast, showAppToast } from '../components/ToastOverlay';
@@ -1647,7 +1648,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       search.firstHostId = this.selectedHostId;
     }
     const result = await resolveArtifactLinkOnHosts(rawUrl, search);
-    if (result.kind === 'cancelled') return;
+    if (link !== this.artifactLink || result.kind === 'cancelled') return;
     dismissAppToast(this.artifactLinkToast);
     if (result.kind === 'open' && result.artifact !== undefined) {
       if (result.switchedHost === true) this.showToast(artifactLinkSwitchedHostText(result.hostName ?? '', language));
@@ -1660,6 +1661,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       return;
     }
     this.artifactLinkToast = showAppToast(text, artifactLinkRetryText(language), (): void => {
+      if (link !== this.artifactLink) return;
       // By itself the app waits longer each time before it dials a computer again.
       for (const host of this.hosts) {
         if (this.connections.get(host.id)?.timeToDial !== 0) void this.reconnect(host.id);
@@ -2999,6 +3001,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private setPendingAskState(fullSessionId: string, state: PendingSessionAskState): void {
+    const previous = this.pendingAsksBySession[fullSessionId];
+    if (previous?.planDrafts && previous.resolutionScope === state.resolutionScope) {
+      retainPlanDrafts(previous.planDrafts, state);
+    }
     this.pendingAsksBySession = recordSet(this.pendingAsksBySession, fullSessionId, state);
     if (this.swarmCoordinatorIdFor(fullSessionId) !== null) {
       this.swarmRevision++;

@@ -4,7 +4,10 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as inlineMath from '../main/ets/state/InlineMathCache.ts';
 import * as hostSessions from '../main/ets/state/HostSessions.ts';
+import * as requests from '../main/ets/state/RequestStore.ts';
+import { openApp } from './app-store.mjs';
 import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
+import * as linkText from '../main/ets/yuyu/YuyuArtifactLinkText.ts';
 import { botAsksText } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { resolvePlanOptionLabel } from '../main/ets/yuyu/YuyuServerCopy.ts';
 
@@ -74,29 +77,41 @@ function interactiveCard() {
 
 function requestPanel(entry) {
   let viewer;
-  const scope = { ...parts, botAsksText, GenUiCard: interactiveCard(),
+  const scope = { ...parts, ...requests, botAsksText, GenUiCard: interactiveCard(),
     ArtifactViewerPage: props => { viewer = props; } };
-  for (const file of ['theme/ProjectStrings', 'theme/BotStrings', 'components/RequestCopy',
-    'components/ArtifactLinkHosts', 'components/RequestSheet']) Object.assign(scope, load(file + '.ets', scope));
-  const [request] = kit.waitingOpenRequests([entry]);
+  for (const file of ['theme/ProjectStrings', 'theme/BotStrings', 'theme/SessionStrings', 'components/RequestCopy',
+    'components/ArtifactLinkHosts', 'components/ReviewItemTitle', 'components/RequestDock',
+    'components/RequestSheet']) Object.assign(scope, load(file + '.ets', scope));
   const item = { id: 'need', title: 'Design', sessionId: 'chat/bot', hostId: 'chat', hostName: 'Chat',
-    hostOnline: true, projectName: 'Design', askedAt: 0, request };
+    hostOnline: true, projectName: 'Design', askedAt: 0 };
   const links = [];
   const saves = [];
   const dropped = [];
-  const store = {
-    textSizeIndex: 2, isHostConnected: () => true, pendingAsksBySession: {}, refreshPendingAsks() {},
+  const store = Object.assign(openApp(new Map(), requests).store, {
+    textSizeIndex: 2, isHostConnected: () => true, refreshPendingAsks() {},
+    swarmCoordinatorIdFor: () => null, scheduleNotificationSync() {},
+    overviewResolutionScope: id => id,
     globalNeedItems: () => [item], workflowOwner: () => 'owner',
     genUiSaveState: async (...args) => { saves.push(args); },
     openArtifactLink: (raw, host, show) => links.push({ raw, host, show }),
     dropArtifactLink: id => dropped.push(id),
-  };
+  });
+  function refresh(entry) {
+    [item.request] = kit.waitingOpenRequests([entry]);
+    store.setPendingAskState(item.sessionId, { resolutionScope: item.hostId, requests: [item.request],
+      readKey: 'current', answeredHere: false, loading: false });
+  }
+  refresh(entry);
   // Redraw without the cards if the parent dismisses the panel, just as Index does.
   let visible = true;
-  const page = open(scope.RequestSheet, {
+  const navigation = [];
+  const mount = () => open(scope.RequestSheet, {
     ...ui, store, onDismiss: () => { visible = false; }, onOpenArtifactLink: store.openArtifactLink,
+    onOpenSession: id => navigation.push(id),
+    onRevise: (target, prompt) => { visible = false; navigation.push([target, prompt]); },
     build() { if (visible) scope.RequestSheet.struct.prototype.build.call(this); },
   });
+  let page = mount();
   function follow(whileOpen) {
     link(page).press();
     textOn(page);
@@ -106,12 +121,18 @@ function requestPanel(entry) {
       textOn(page);
       assert.deepEqual([viewer.art.hostId, viewer.initialPlace, viewer.openLatest], [host, 'frame/prototype', true]);
       whileOpen?.();
-      viewer.onClose();
+      if (visible) viewer.onClose();
     }
-    visible = true;
+    if (!visible) {
+      textOn(page);
+      page.aboutToDisappear();
+      visible = true;
+      page = mount();
+    }
     textOn(page);
   }
-  return { page, item, store, links, saves, dropped, follow, scope, viewer: () => viewer };
+  return { get page() { return page; }, item, store, links, saves, dropped, follow, scope, refresh,
+    navigation, viewer: () => viewer };
 }
 
 test('the request sheet keeps plan feedback and mode while previewing a work link', () => {
@@ -126,6 +147,108 @@ test('the request sheet keeps plan feedback and mode while previewing a work lin
   assert.equal(mountedComponent(f.page, parts.PlanApprovalCard).feedbackText, '');
 });
 
+test('opening the artifact session or revising it keeps only edits for the pending plan', () => {
+  for (const direct of [false, true]) {
+    const entry = direct ? planEntry().botWorkRequest.step : planEntry();
+    const f = requestPanel(entry);
+    const component = direct ? f.scope.RequestDock : parts.PlanApprovalCard;
+    const values = () => {
+      const card = mountedComponent(f.page, component);
+      if (direct) {
+        assert.equal(card.planKeepMode, true);
+        return [card.planFeedback, card.planOptionId];
+      }
+      assert.equal(card.isBusy(), false);
+      return [card.feedbackText, card.selectedOptionId];
+    };
+    controls(f.page).find(c => c.label.includes('Second mode')).press();
+    if (direct) controls(f.page).find(c => c.label.includes('Keep planning')).press();
+    all(f.page, 'TextArea')[0].onChange[0]('Check the layout');
+    const before = f.page;
+    f.follow(() => {
+      f.viewer().onClose();
+      f.viewer().onOpenSession('worker/work');
+      f.refresh(structuredClone(entry));
+    });
+    assert.notEqual(f.page, before);
+    assert.deepEqual(f.navigation, ['worker/work']);
+    assert.deepEqual(values(), ['Check the layout', 'two']);
+    all(f.page, 'TextArea')[0].onChange[0]('More space');
+    const target = { hostId: 'worker', sessionId: 'worker/work' };
+    f.follow(() => f.viewer().onRevise(target, 'Revise'));
+    assert.deepEqual(f.navigation[1], [target, 'Revise']);
+    assert.deepEqual(values(), ['More space', 'two']);
+    assert.deepEqual(f.store.pendingAsksBySession['chat/bot'].requests.map(r => r.id), [entry.id]);
+  }
+});
+
+test('plan drafts stay with the original computer, pairing, request, step and version', () => {
+  const f = requestPanel(planEntry());
+  const pairingKey = f.store.hostPairingKey.bind(f.store);
+  for (const change of [
+    work => { work.workHostId = 'other'; },
+    work => { work.workSessionId = 'other'; },
+    work => { work.permission = { ...work.permission, requestId: 'another' }; },
+    work => { work.step.permission = { ...work.step.permission, requestId: 'another' }; },
+    work => { work.step.id = 'replacement'; },
+    work => { work.step.permission.planVersion = 2; },
+    () => { f.store.hostPairingKey = id => id === 'worker' ? 'replaced' : pairingKey(id); },
+  ]) {
+    f.refresh(planEntry());
+    controls(f.page).find(c => c.label.includes('Second mode')).press();
+    all(f.page, 'TextArea')[0].onChange[0]('Private');
+    f.follow(() => f.viewer().onOpenSession('worker/work'));
+    const next = planEntry();
+    change(next.botWorkRequest);
+    f.refresh(next);
+    const card = mountedComponent(f.page, parts.PlanApprovalCard);
+    assert.deepEqual([card.feedbackText, card.selectedOptionId], ['', 'one']);
+  }
+});
+
+test('a restored plan cannot select a hidden mode or bring back answered edits', () => {
+  const f = requestPanel(planEntry());
+  controls(f.page).find(c => c.label.includes('Second mode')).press();
+  all(f.page, 'TextArea')[0].onChange[0]('Keep these edits');
+  const next = planEntry();
+  next.botWorkRequest.permission.options[1].label = 'Bypass';
+  f.follow(() => {
+    f.viewer().onOpenSession('worker/work');
+    f.refresh(next);
+  });
+  let card = mountedComponent(f.page, parts.PlanApprovalCard);
+  assert.deepEqual([card.feedbackText, card.selectedOptionId], ['Keep these edits', 'one']);
+  const buildOnly = planEntry();
+  buildOnly.botWorkRequest.permission.options.pop();
+  f.refresh(buildOnly);
+  assert.equal(mountedComponent(f.page, parts.PlanApprovalCard).feedbackText, '');
+  f.store.markRequestAnsweredOptimistically('chat/bot', 'ask');
+  assert.equal(f.store.pendingAsksBySession['chat/bot'].planDrafts, undefined);
+  f.refresh(planEntry());
+  card = mountedComponent(f.page, parts.PlanApprovalCard);
+  assert.deepEqual([card.feedbackText, card.selectedOptionId], ['', 'one']);
+});
+
+test('changing a step or paging away cancels the link even if the original plan returns', () => {
+  const f = requestPanel(planEntry());
+  link(f.page).press();
+  f.refresh(planEntry('replacement'));
+  textOn(f.page);
+  assert.deepEqual(f.dropped, [1]);
+  f.refresh(planEntry());
+  f.links[0].show({ hostId: 'worker', id: 'late' }, false, '');
+  textOn(f.page);
+  assert.equal(f.viewer(), undefined);
+  f.store.globalNeedItems = () => [f.item, { ...f.item, id: 'next' }];
+  link(f.page).press();
+  f.page.step(1);
+  f.page.step(-1);
+  assert.deepEqual(f.dropped, [1, 2]);
+  f.links[1].show({ hostId: 'worker', id: 'late' }, false, '');
+  textOn(f.page);
+  assert.equal(f.viewer(), undefined);
+});
+
 test('a late or unavailable plan link leaves the current request alone', () => {
   const f = requestPanel(planEntry());
   all(f.page, 'TextArea')[0].onChange[0]('Review first');
@@ -137,7 +260,30 @@ test('a late or unavailable plan link leaves the current request alone', () => {
   assert.equal(f.viewer(), undefined);
   link(f.page).press();
   f.page.aboutToDisappear();
-  assert.deepEqual(f.dropped, [2]);
+  assert.deepEqual(f.dropped, [1, 2]);
+});
+
+test('a dismissed retry cannot reconnect or replace a newer link notice', async () => {
+  const retries = [];
+  const attempts = [];
+  const { store } = openApp(new Map(), {
+    ...linkText, dismissAppToast() {},
+    showAppToast: (_text, _label, retry) => retries.push(retry),
+    resolveArtifactLinkOnHosts: async raw => {
+      attempts.push(raw);
+      return { kind: 'notice', noticeCode: 'host_unanswered' };
+    },
+  });
+  store.reconnect = id => attempts.push(id);
+  const first = store.openArtifactLink('old', 'h1', assert.fail);
+  await new Promise(setImmediate);
+  store.dropArtifactLink(first);
+  store.openArtifactLink('new', 'h1', assert.fail);
+  await new Promise(setImmediate);
+  retries[0]();
+  await new Promise(setImmediate);
+  assert.deepEqual(attempts, ['old', 'new']);
+  assert.equal(retries.length, 2);
 });
 
 test('the request sheet saves the last form edit on its original session while previewing', t => {

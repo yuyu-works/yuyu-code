@@ -8,6 +8,8 @@ import {
   inboxFilterMatches,
   inboxNeedCategoryOf,
   pagerIndex,
+  planBuildOptions,
+  planFeedbackOption,
   requestAnswerId,
   requestTakes,
   SecondTap,
@@ -27,7 +29,8 @@ import type {
 import type { AppStore } from '../state/AppStore';
 import type { RevisionTarget } from '../state/ArtifactRevision';
 import { backSteps } from '../state/BackSteps';
-import type { NeedItem, PendingSessionAskState } from '../state/RequestStore';
+import { pendingPlanKey } from '../state/RequestStore';
+import type { NeedItem, PendingSessionAskState, RequestPlanDraft, RequestPlanEdit } from '../state/RequestStore';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
 import { overviewStrings } from '../theme/OverviewStrings';
@@ -98,13 +101,14 @@ export struct RequestSheet {
   @State private preview: LinkedArtifact | undefined = undefined;
   @State private previewOpen: boolean = false;
   private pendingLink: number | undefined = undefined;
+  private linkAnswerId: string = '';
   onDismiss: () => void = () => {};
   onOpenItem: (item: NeedItem) => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
   onRevise?: (target: RevisionTarget, prompt: string) => void;
 
   aboutToDisappear(): void {
-    if (this.pendingLink !== undefined) this.store.dropArtifactLink(this.pendingLink);
+    this.cancelLink();
   }
 
   aboutToAppear(): void {
@@ -124,7 +128,11 @@ export struct RequestSheet {
   /** Stays on the item shown, or takes the one in its place once it is gone. */
   onItemsChanged(): void {
     const index = this.safeIndex();
-    const id = this.items()[index]?.id ?? '';
+    const item = this.items()[index];
+    if (this.pendingLink !== undefined && (!item || this.linkAnswerId !== this.answerIdOf(item))) {
+      this.resetPreview();
+    }
+    const id = item?.id ?? '';
     if (this.activeIndex !== index) this.activeIndex = index;
     if (this.shownId === id) return;
     this.shownId = id;
@@ -163,6 +171,7 @@ export struct RequestSheet {
   private step(delta: number): void {
     const len = this.items().length;
     if (len <= 1) return;
+    this.resetPreview();
     const next = (this.safeIndex() + delta + len) % len;
     this.activeIndex = next;
     this.shownId = this.items()[next].id;
@@ -196,10 +205,43 @@ export struct RequestSheet {
     const id = `${item.id}\u0001${requestAnswerId(request)}`;
     const work = request?.entry?.botWorkRequest;
     const form = request?.entry?.genUi;
-    if (work?.step?.permission?.plan === undefined && form === undefined) return id;
+    const plan = work?.step?.permission ?? request?.entry?.permission;
+    if (plan?.plan === undefined && form === undefined) return id;
     // A replacement step or form can reuse the outer entry while its preview is open.
     return JSON.stringify([this.store.workflowOwner(), item.hostId, item.sessionId, id,
-      work?.workHostId, work?.workSessionId, work?.step?.id, work?.step?.permission?.planVersion, form?.id]);
+      this.store.hostPairingKey(item.hostId), work?.workHostId ? this.store.hostPairingKey(work.workHostId) : '',
+      work?.id, work?.workHostId, work?.workSessionId, work?.step?.id, plan?.requestId, plan?.planVersion, form?.id]);
+  }
+
+  private planEdit(item: NeedItem, request: OpenRequest): RequestPlanEdit | undefined {
+    const plan = request.entry?.botWorkRequest?.step?.permission ?? request.entry?.permission;
+    if (!plan?.plan || !item.sessionId) return undefined;
+    const key = pendingPlanKey(request);
+    if (!key) return undefined;
+    const scope = this.answerIdOf(item);
+    const original = this.askStateFor(item);
+    const resolutionScope = original?.resolutionScope;
+    if (!resolutionScope || original?.answeredHere) return undefined;
+    const saved = original?.planDrafts?.get(key);
+    const edit: RequestPlanEdit = {
+      save: (optionId: string, feedback: string, keepMode: boolean): void => {
+        const state = this.askStateFor(item);
+        if (this.drawn.id !== scope || !state || state.resolutionScope !== resolutionScope || state.answeredHere) return;
+        const current = state.requests.find(r => r.id === request.id);
+        if (!current || (current !== request && pendingPlanKey(current) !== key)) return;
+        if (!state.planDrafts) state.planDrafts = new Map<string, RequestPlanDraft>();
+        state.planDrafts.set(key, { scope, optionId, feedback, keepMode });
+      },
+    };
+    if (saved?.scope === scope) {
+      const valid = planBuildOptions(plan.options).some(option => option.optionId === saved.optionId);
+      const acceptsFeedback = planFeedbackOption(plan.options) !== undefined;
+      edit.draft = {
+        scope, optionId: valid ? saved.optionId : '', feedback: acceptsFeedback ? saved.feedback : '',
+        keepMode: acceptsFeedback && saved.keepMode,
+      };
+    }
+    return edit;
   }
 
   private shownAnswerId(): string {
@@ -217,7 +259,8 @@ export struct RequestSheet {
     const step = entry?.botWorkRequest?.step?.permission;
     const plan = step?.plan !== undefined ? step : undefined;
     // A refresh keeps the current request visible. Rebuilding it would cancel an edit in progress.
-    const reading = plan !== undefined || entry?.genUi !== undefined ? undefined : state;
+    const reading = plan !== undefined || entry?.permission?.plan !== undefined || entry?.genUi !== undefined
+      ? undefined : state;
     return [
       `${this.redraws}`, this.answerIdOf(item), item.title, item.projectName, item.hostName, `${item.hostOnline}`,
       `${reading?.loading === true}`, `${reading?.failure !== undefined}`,
@@ -293,17 +336,32 @@ export struct RequestSheet {
     }
   }
 
+  private cancelLink(): void {
+    if (this.pendingLink === undefined) return;
+    this.store.dropArtifactLink(this.pendingLink);
+    this.pendingLink = undefined;
+    this.linkAnswerId = '';
+  }
+
+  private resetPreview(): void {
+    this.cancelLink();
+    this.previewOpen = false;
+    this.preview = undefined;
+  }
+
   private artifactOpener(item: NeedItem): ((url: string, workHostId?: string) => void) | undefined {
     if (item.hostId.length === 0) return undefined;
     const id = this.answerIdOf(item);
     return (url: string, workHostId?: string): void => {
-      if (id !== this.shownAnswerId()) return;
-      this.pendingLink = this.store.openArtifactLink(url, workHostId || item.hostId,
+      if (id !== this.drawn.id || id !== this.shownAnswerId()) return;
+      const link = this.store.openArtifactLink(url, workHostId || item.hostId,
         (art: ArtifactSummary, inTrash: boolean, place: string): void => {
-          if (id !== this.shownAnswerId()) return;
+          if (link !== this.pendingLink || id !== this.shownAnswerId()) return;
           this.preview = { art, inTrash, place };
           this.previewOpen = true;
         });
+      this.linkAnswerId = id;
+      this.pendingLink = link;
     };
   }
 
@@ -411,6 +469,7 @@ export struct RequestSheet {
           agentName: item.session?.agentName ?? '',
           folder: item.folder,
           requests: [req],
+          planEdit: this.planEdit(item, req),
           online: item.hostOnline,
           palette: this.approvalPalette(),
           lang: this.lang,
@@ -480,6 +539,7 @@ export struct RequestSheet {
         item.sessionId !== undefined) {
         BotWorkRequestCard({
           store: this.store,
+          planEdit: this.planEdit(item, req),
           onOpenArtifactLink: this.artifactOpener(item),
           hostId: item.hostId,
           sessionId: item.sessionId,
