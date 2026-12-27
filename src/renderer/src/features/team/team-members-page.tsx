@@ -30,6 +30,7 @@ import {
 } from '@renderer/stores/teams'
 import { openTeamDevices } from '@renderer/stores/view'
 import { useConfirmDialog } from './confirm-dialog'
+import { LeaveMembership } from './leave-membership'
 import { TeamConnectionNotice } from './team-connection'
 import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
 import { TeamPausedNotice, TeamPeopleNotices, TeamWebNotice } from './team-notices'
@@ -909,6 +910,13 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                 }
               >
                 <div className="yy-team-buttons">
+                  {isSelf && !isWebShrinkOnly && (
+                    <LeaveMembership
+                      key={`${detail.summary.instanceId}/${teamId}`}
+                      detail={detail}
+                      disabled={away || busyKey !== null}
+                    />
+                  )}
                   {canEscalate && member.role !== 'owner' && !isSelf && (
                     <Button
                       size="sm"

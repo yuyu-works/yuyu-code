@@ -88,23 +88,26 @@ export function choosePermissions(
 
 export async function answerChoices(
   store: AppStore, picked: NeedChoice[], allow: boolean, language: AppLanguage, active: () => boolean,
-  stopOnChange: boolean = false,
+  stopOnChange: boolean = false, source: 'batch' | 'routine' = 'batch',
 ): Promise<void> {
   const strings = overviewStrings(language);
   const words = needWords(language);
   const label = allow ? strings.detailAnsweredAllowed : strings.detailAnsweredDenied;
   const lockCount = securityLock.lockCount;
+  if (!active()) return;
+  const needsVerification = allow && store.requiresApprovalVerification();
+  // A single routine choice authenticates in sendPermissionChoice, which also waits for a concurrent reread.
+  const verifyAtSend = needsVerification && source === 'routine' && picked.length === 1;
   let verified: VerifiedPermissionBatch | undefined = undefined;
   const confirmed = (): boolean => securityLock.lockCount === lockCount &&
-    (!allow || verified !== undefined || !store.requiresApprovalVerification());
+    (!allow || verifyAtSend || verified !== undefined || !store.requiresApprovalVerification());
   const sessions = new Set<string>();
   let failure = '';
   let skipped = false;
   let unconfirmed = false;
   let answered = 0;
   const elsewhere = new Set<string>();
-  if (!active()) return;
-  if (allow && store.requiresApprovalVerification()) {
+  if (needsVerification && !verifyAtSend) {
     try {
       const current = picked.filter(pick => currentChoice(store, pick, allow) !== undefined);
       verified = await store.verifyPermissionBatch(current.map(pick => pick.target));

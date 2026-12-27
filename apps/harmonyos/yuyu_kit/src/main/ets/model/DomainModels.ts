@@ -517,6 +517,7 @@ export interface PermissionRequest {
   risky?: boolean;
   reason?: string;
   texts?: RequestText[];
+  hasOtherContent?: boolean;
   diff?: DiffFile;
   diffs?: DiffFile[];
   toolOutput?: string;

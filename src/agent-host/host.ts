@@ -903,7 +903,7 @@ export class AgentHost {
   private readonly deviceCalls = new Map<number, (answer: DeviceCallAnswer) => void>()
   private sessionsLoaded = false
   private readonly terminalCalls = new Map<number, (answer: TerminalCallAnswer) => void>()
-  private readonly retryingBotWork = new Set<string>()
+  private readonly retryingBotWork = new Map<string, string>()
   /** Calls to paired computers through the parent, with what it answers after their limit. */
   private readonly bridgeCalls = new BridgeCalls({
     send: (message) => this.options.send(message),
@@ -1957,6 +1957,7 @@ export class AgentHost {
     this.teamIsolation = new TeamIsolationExecutor({
       platform: options.platform,
       isolationRoot: path.join(options.userDataPath, 'team-isolation'),
+      trash: (paths) => this.trash(paths),
       markRequests, // yuyu: ours
       hostHomeDir,
       forbiddenHostPaths: [options.userDataPath, path.join(hostHomeDir, YUYU_HOME_FOLDER)],
@@ -4530,12 +4531,16 @@ export class AgentHost {
         this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
       botWorkHasUnfinishedRequest: (sessionId) =>
         this.bots?.hasUnfinishedRequestForWorkSession(sessionId) ?? false,
-      checkRemoteWorkRetry: async (hostId, sessionId) => {
+      checkRemoteWorkRetry: async (hostId, sessionId, level, start) => {
+        const attempt = this.retryingBotWork.get(sessionId)
+        if (level && !attempt) return false
         const answer = await this.botRemoteCall({
           kind: 'work_retry',
           hostId,
           sessionId,
-          action: 'check',
+          ...(level && attempt
+            ? { action: start ? 'start' : 'confirm', level, attempt }
+            : { action: 'check' }),
         })
         return answer.ok && answer.data === true
       },
@@ -11101,13 +11106,16 @@ export class AgentHost {
     resolve(answer)
   }
 
-  private async rearmRemoteWork(hostId: string, sessionId: string) {
-    const attempt = mcpId()
-    const call = (action: 'begin' | 'rollback') =>
+  private async rearmRemoteWork(hostId: string, sessionId: string, attempt: string) {
+    // Older homes reopen the failed request on begin. Only a home that understands
+    // the staged retry can accept prepare, which leaves the failed request intact.
+    const call = (action: 'prepare' | 'rollback') =>
       this.botRemoteCall({ kind: 'work_retry', hostId, sessionId, action, attempt })
-    const answer = await call('begin')
+    const answer = await call('prepare')
     if (!answer.ok || answer.data !== true) {
-      if (!answer.ok) void call('rollback')
+      if (!answer.ok && (answer.code === 'offline' || answer.code === 'timeout')) {
+        void call('rollback')
+      }
       throw new HostError('restricted', t('session.botWork.readOnly'))
     }
     return {
@@ -12603,12 +12611,13 @@ export class AgentHost {
         if (sessions.isBotWork(sessionId)) {
           if (this.retryingBotWork.has(sessionId))
             throw new HostError('busy', t('session.botWork.readOnly'))
-          this.retryingBotWork.add(sessionId)
+          const attempt = mcpId()
+          this.retryingBotWork.set(sessionId, attempt)
           try {
             await sessions.assertUserRetryableBotWork(sessionId, !!switchAgent)
             // yuyu: another agent takes over only once the Bot's own computer agrees.
             const home = switchAgent ? sessions.botRefOf(sessionId)?.homeHostId : null
-            const rearm = home ? await this.rearmRemoteWork(home, sessionId) : null
+            const rearm = home ? await this.rearmRemoteWork(home, sessionId, attempt) : null
             try {
               const started = await this.userSends.run(sessionId, () =>
                 sessions.retryBotWork(sessionId, portId, switchAgent),
@@ -14841,14 +14850,14 @@ export class AgentHost {
           throw new HostError('unavailable', 'The folder could not be opened.')
         }
       },
-      'teamIsolation.cleanupWorktree': ({ runId, confirmed }, { device }) => {
+      'teamIsolation.cleanupWorktree': ({ runId, confirmed, expectedDigest }, { device }) => {
         if (device) {
           throw new HostError(
             'forbidden',
             'Team isolated execution controls are only available on the local desktop.',
           )
         }
-        return this.teamIsolation.cleanupWorktree(runId, confirmed)
+        return this.teamIsolation.cleanupWorktree(runId, confirmed, expectedDigest)
       },
       'teamIsolation.lockWorktree': ({ runId }, { device }) => {
         if (device) {

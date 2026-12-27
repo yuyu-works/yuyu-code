@@ -1506,6 +1506,24 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(asked).toEqual([HOST_ID])
   })
 
+  it('forwards the exact remote retry attempt and execution level for confirmation', async () => {
+    const params = {
+      sessionId: 'work-1',
+      action: 'confirm',
+      level: 'commands',
+      attempt: 'selected',
+    } as const
+    const callHost = vi.fn(async () => true)
+    await handleBotRemoteCall({
+      call: { kind: 'work_retry', hostId: HOST_ID, ...params },
+      hosts: [makeHost()],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'host-self', accessToken: null }),
+      callHost,
+    })
+    expect(callHost).toHaveBeenCalledWith(HOST_ID, 'bots.workRetry', params)
+  })
+
   it.each([true, false])(
     'returns the grant decision for the pending work check (%s)',
     async (holds) => {

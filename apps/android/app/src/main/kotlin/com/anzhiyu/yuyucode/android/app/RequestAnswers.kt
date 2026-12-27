@@ -269,6 +269,7 @@ class RequestAnswerer(
         onFailed: (String) -> Unit = {},
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
+        beforeSend: (() -> Boolean)? = null,
         onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
         val call = answerCall(sessionId, request, decision, payload) ?: return false
@@ -280,6 +281,7 @@ class RequestAnswerer(
             allows = answerAllows(request, decision, payload),
             grantsFullAccess = answerGrantsFullAccess(request, decision, payload),
             call = call,
+            beforeSend = beforeSend,
             skipVerification = skipVerification,
             fallbackOnRestricted = fallbackOnRestricted,
             onRestrictedFailure = onRestrictedFailure,
@@ -397,6 +399,7 @@ class RequestAnswerer(
         onFailed: (String) -> Unit = {},
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
+        beforeSend: (() -> Boolean)? = null,
         onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
         val key = sessionId to requestId
@@ -436,9 +439,14 @@ class RequestAnswerer(
                     val targets = change.sshTargets(host.id, host.sshServers) ?: return true
                     return targets != payload["sshTargets"]
                 }
-                if (changedWhileWaiting()) {
+                // Routine cards must still represent the complete request after authentication.
+                // Other surfaces keep their existing comparison of the approval subject.
+                val changed = changedWhileWaiting()
+                if (beforeSend?.invoke() == false || changed) {
                     // A side chat can still show a card fetched outside the main session cache.
-                    if (request is ThreadRequest.BotWorkRequest || (!batchAllow && request is ThreadRequest.Permission)) {
+                    if (beforeSend != null || request is ThreadRequest.BotWorkRequest ||
+                        (!batchAllow && request is ThreadRequest.Permission)
+                    ) {
                         val words = YuyuStrings.t("Couldn't send your answer")
                         edit(sessionId) { it.copy(failures = it.failures + (requestId to words)) }
                         onFailed(words)
@@ -460,8 +468,9 @@ class RequestAnswerer(
                     if (e is HostRpcException && e.code == "restricted") {
                         if (fallbackOnRestricted != null) {
                             try {
-                                if (changedWhileWaiting()) {
+                                if (changedWhileWaiting() || beforeSend?.invoke() == false) {
                                     edit(sessionId) { it.copy(hidden = it.hidden - requestId) }
+                                    if (beforeSend != null) onFailed(YuyuStrings.t("Couldn't send your answer"))
                                     return@launch
                                 }
                                 val fallbackResult = fallbackOnRestricted()
