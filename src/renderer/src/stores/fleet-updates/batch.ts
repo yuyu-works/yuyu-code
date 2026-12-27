@@ -118,6 +118,18 @@ function sameSnapshot(
   return before === status || canonicalJson(before) === canonicalJson(status)
 }
 
+/**
+ * Replaying the old snapshot would retire the request that overtook the read.
+ * A different reply can itself be the first report of a new request.
+ */
+export function isStaleStatusRead(
+  before: UpdateStatus | undefined,
+  current: UpdateStatus | undefined,
+  reply: UpdateStatus,
+): boolean {
+  return !sameSnapshot(before, current) && sameSnapshot(before, reply)
+}
+
 /** A host can broadcast another controller's transfer while our RPC is still in flight. */
 class RemoteBatchRequest {
   private readonly deviceId = useHostsStore.getState().status?.self?.deviceId

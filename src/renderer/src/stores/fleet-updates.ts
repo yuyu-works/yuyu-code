@@ -102,6 +102,7 @@ import {
   canAdoptDownload,
   canDownloadOnly,
   collectBatchStops,
+  isStaleStatusRead,
   stopErrorApplies,
 } from './fleet-updates/batch'
 import { checkRunningWork, readRunningWork, WORK_CHECK_ATTEMPTS } from './host-running-work'
@@ -1243,10 +1244,7 @@ function applyRemoteHostInfo(hostId: string, info: HostInfo): void {
   })
 }
 
-/**
- * Reads `host.info` and `updates.status` for one online remote host, triggers an initial/stale
- * `updates.check` when the remote updater is idle without a fresh check, and reconciles restarts.
- */
+/** Refresh one online host, check for updates if overdue, and reconcile restarts. */
 export async function syncRemoteHostUpdates(
   hostId: string,
   options?: {
@@ -1289,14 +1287,16 @@ export async function syncRemoteHostUpdates(
         autoRestartedVersions.delete(hostId)
       }
       if (info.updates) {
+        const before = useFleetUpdatesStore.getState().remoteStatuses[hostId]
         const status = await adminCall(hostId, 'updates.status')
+        const current = useFleetUpdatesStore.getState().remoteStatuses[hostId]
+        if (isStaleStatusRead(before, current, status)) return
         applyRemoteUpdateStatus(hostId, status)
         const now = Date.now()
-        const latestByChannel = latestKnownFleetVersionByChannel()
         if (
           skippedCheckDue(hostId, status, now) ||
           (needsRemoteUpdateCheck(status, now, {
-            fleetLatestByChannel: latestByChannel,
+            fleetLatestByChannel: latestKnownFleetVersionByChannel(),
             confirmedIdleVersion: confirmedIdleVersionOf(hostId, status),
           }) &&
             (options?.forceCheck || canAutoCheckRemoteHost(hostId, status, now)))
