@@ -5,6 +5,148 @@ import Testing
 
 @Suite("App Lock covers sharing")
 struct ShareLockTests {
+  private func connect(_ setup: Setup) async throws -> (RemoteChannel, Recorder) {
+    await setup.host.speak(2)
+    await setup.host.onRequest { _, params, _ in .success(params) }
+    let channel = setup.channel()
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    return (channel, recorder)
+  }
+
+  @Test("App Lock covers sharing on resume", arguments: ["bots.sendMain", "bots.sendChat", "attachments.add"])
+  func resumesShareOnce(method: String) async throws {
+    let setup = await Setup()
+    defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+    let (channel, recorder) = try await connect(setup)
+    var lock = AppLockState(isEnabled: true, locked: false)
+    let gate = ShareRequestGate()
+    gate.setReady(lock.canProcessShares)
+    let bytes = Data([1, 2, 3])
+    let params: JSONValue =
+      method == "attachments.add"
+      ? ["source": ["bytes": .bytes(bytes), "name": "sample.txt", "mimeType": "text/plain"]]
+      : ["botId": "b", "chatId": "main", "text": "A"]
+    await setup.host.deafen(true)
+    let pending = Task {
+      try await ShareRequestGate.$current.withValue(gate) {
+        try await channel.request(method, params)
+      }
+    }
+    try await waitFor { await setup.host.unheard.contains { $0["method"] == .string(method) } }
+    lock.sceneChanged(from: .active, to: .background, isEnabled: true, delaySeconds: 0)
+    lock.sceneChanged(from: .background, to: .active, isEnabled: true, delaySeconds: 0)
+    gate.setReady(lock.canProcessShares)
+    await setup.host.deafen(false)
+    await setup.host.drop()
+    try await recorder.until { $0.resumes == 1 }
+    // An unrelated round trip puts a barrier after the channel's resume work.
+    #expect(try await channel.request("echo", "live") == "live")
+    let beforeUnlock = await setup.host.requests.compactMap { $0["method"]?.stringValue }
+    #expect(beforeUnlock == ["echo"])
+    #expect(await setup.host.uploads.isEmpty)
+    #expect(await setup.host.uploaded.isEmpty)
+
+    lock.didUnlock()
+    gate.setReady(lock.canProcessShares)
+    gate.setReady(lock.canProcessShares)
+    try await waitFor { await setup.host.requests.contains { $0["method"] == .string(method) } }
+    #expect(try await channel.request("echo", "done") == "done")
+    let received = await setup.host.requests.compactMap { $0["method"]?.stringValue }
+    #expect(received == ["echo", method, "echo"])
+    if method == "attachments.add" {
+      #expect(await Array(setup.host.uploaded.values) == [bytes])
+    }
+    await channel.stop()
+    _ = try await pending.value
+  }
+
+  @Test("App Lock covers sharing on resume")
+  func keepsShareReceipt() async throws {
+    let setup = await Setup()
+    defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+    let (channel, recorder) = try await connect(setup)
+    let gate = ShareRequestGate()
+    gate.setReady(true)
+    await setup.host.mute(true)
+    let pending = Task {
+      try await ShareRequestGate.$current.withValue(gate) {
+        try await channel.request("bots.sendMain", ["text": "A"])
+      }
+    }
+    try await waitFor { await setup.host.requests.count == 1 }
+    gate.setReady(false)
+    await setup.host.mute(false)
+    await setup.host.drop()
+    try await recorder.until { $0.resumes == 1 }
+    #expect(try await pending.value == ["text": "A"])
+    gate.setReady(true)
+    #expect(try await channel.request("echo", "live") == "live")
+    #expect(await setup.host.requests.map { $0["method"] } == ["bots.sendMain", "echo"])
+    await channel.stop()
+  }
+
+  @Test("App Lock covers sharing on resume", arguments: [true, false])
+  func settlesPausedShare(cancel: Bool) async throws {
+    let setup = await Setup()
+    defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+    let (channel, recorder) = try await connect(setup)
+    let gate = ShareRequestGate()
+    gate.setReady(true)
+    await setup.host.deafen(true)
+    let pending = Task {
+      try await ShareRequestGate.$current.withValue(gate) {
+        try await channel.request("bots.sendChat", ["text": "A"])
+      }
+    }
+    try await waitFor { await setup.host.unheard.contains { $0["method"] == "bots.sendChat" } }
+    gate.setReady(false)
+    await setup.host.deafen(false)
+    await setup.host.drop()
+    try await recorder.until { $0.resumes == 1 }
+    #expect(try await channel.request("echo", "live") == "live")
+    if cancel {
+      pending.cancel()
+      await #expect(throws: CancellationError.self) { try await pending.value }
+    } else {
+      await setup.host.forgetSessions()
+      await setup.host.drop()
+      try await recorder.until { $0.states.filter { $0 == .connected }.count == 3 }
+      await #expect(throws: HostRequestError(code: "host_restarted", message: "The connection to the host dropped.")) {
+        try await pending.value
+      }
+    }
+    gate.setReady(true)
+    #expect(try await channel.request("echo", "done") == "done")
+    #expect(await setup.host.requests.map { $0["method"] } == ["echo", "echo"])
+    await channel.stop()
+  }
+
+  @Test("App Lock covers queued shares")
+  func resumesQueuedSharesInOrder() async throws {
+    let setup = await Setup()
+    defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+    let (channel, recorder) = try await connect(setup)
+    let gate = ShareRequestGate()
+    let pending = Task {
+      await ShareRequestGate.$current.withValue(gate) {
+        await channel.requests([("bots.sendMain", "A"), ("bots.sendChat", "B"), ("echo", "live")])
+      }
+    }
+    try await waitFor { await setup.host.requests.contains { $0["method"] == "echo" } }
+    #expect(await setup.host.requests.map { $0["params"] } == ["live"])
+    await setup.host.drop()
+    try await recorder.until { $0.resumes == 1 }
+    #expect(try await channel.request("echo", "back") == "back")
+    #expect(await setup.host.requests.map { $0["params"] } == ["live", "back"])
+    gate.setReady(true)
+    try await waitFor { await setup.host.requests.count >= 4 }
+    #expect(try await channel.request("echo", "done") == "done")
+    #expect(await setup.host.requests.map { $0["params"] } == ["live", "back", "A", "B", "done"])
+    await channel.stop()
+    #expect(try await pending.value.map { try $0.get() } == ["A", "B", "live"])
+  }
+
   @Test @MainActor func sharedUploadsBoundConcurrency() async {
     let queue = SharedUploadQueue()
     var active = 0

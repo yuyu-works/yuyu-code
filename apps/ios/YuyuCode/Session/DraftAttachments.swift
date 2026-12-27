@@ -511,9 +511,11 @@ final class DraftAttachments {
         }
       }
       guard self.mayUpload(id) else { return }
-      await self.uploadFile(
-        tileId: id, url: drafts.sharedURL(ref, on: host.id), name: tile.name, picture: tile.kind == .image,
-        video: tile.kind == .video, cleanupDirectory: nil)
+      await ShareRequestGate.$current.withValue(app.lock.shareRequests) {
+        await self.uploadFile(
+          tileId: id, url: drafts.sharedURL(ref, on: host.id), name: tile.name, picture: tile.kind == .image,
+          video: tile.kind == .video, cleanupDirectory: nil)
+      }
     }
   }
 

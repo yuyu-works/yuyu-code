@@ -18,8 +18,13 @@ final class AppLock {
 
   typealias Cover = AppLockState.Cover
 
-  private var state: AppLockState
-  private(set) var unlocking = false
+  let shareRequests = ShareRequestGate()
+  private var state: AppLockState {
+    didSet { shareRequests.setReady(canProcessShares) }
+  }
+  private(set) var unlocking = false {
+    didSet { shareRequests.setReady(canProcessShares) }
+  }
   var failure: String?
   @ObservationIgnored private let window = LockCoverWindow()
 
@@ -31,6 +36,7 @@ final class AppLock {
       if UserDefaults.standard.string(forKey: "KettuGallery") != nil { initialLocked = false }
     #endif
     state = AppLockState(isEnabled: enabled, locked: initialLocked)
+    shareRequests.setReady(canProcessShares)
   }
 
   var locked: Bool { state.locked }

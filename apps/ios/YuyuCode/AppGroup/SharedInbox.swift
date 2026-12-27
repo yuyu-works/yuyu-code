@@ -358,9 +358,11 @@ extension AppModel {
     guard !cancelledBotShareIds.contains(share.id) else { return }
     guard scheduledBotShareIds.insert(share.id).inserted else { return }
     let batch = botShareBatch
-    botShareSerialQueue.enqueue(hostId: host.id) { [weak self] in
-      await self?.performBotShareSend(
-        share, batch: batch, host: host, botId: botId, botName: botName, openChat: openChat)
+    botShareSerialQueue.enqueue(hostId: host.id) { [weak self, gate = lock.shareRequests] in
+      await ShareRequestGate.$current.withValue(gate) {
+        await self?.performBotShareSend(
+          share, batch: batch, host: host, botId: botId, botName: botName, openChat: openChat)
+      }
     }
   }
 
