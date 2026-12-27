@@ -38,7 +38,13 @@ function sameSchedule(a: RoutineSchedule, b: RoutineSchedule): boolean {
   return schedulesEqual(a, b) && routineZone(a) === routineZone(b);
 }
 
+interface SavingPrompt {
+  text: string;
+  result: Promise<boolean>;
+}
+
 interface RoutineEdits {
+  saving?: SavingPrompt;
   base?: Routine;
   prompt?: string;
   promptError?: string;
@@ -168,6 +174,10 @@ export struct YuyuRoutineCardPage {
         this.editingPrompt = pending.prompt;
         this.promptEdited = true;
         this.promptError = pending.promptError ?? '';
+        if (pending.saving) {
+          this.draft.saving = pending.saving;
+          this.promptSave = this.followPromptSave(pending.saving);
+        }
       }
       edits.set(this.draftId, this.draft);
     }
@@ -214,7 +224,15 @@ export struct YuyuRoutineCardPage {
       }
     }
     if (this.promptEdited) {
-      if (!this.promptSave && rt && rt.prompt !== this.promptBase?.prompt) {
+      const saving = this.draft.saving;
+      if (rt && this.promptBase && rt.createdAt === this.promptBase.createdAt &&
+        (rt.prompt === saving?.text ||
+          (rt.prompt === this.editingPrompt && (!saving || rt.prompt !== this.promptBase.prompt)))) {
+        this.setPromptBase(rt);
+        this.promptEdited = this.editingPrompt !== rt.prompt;
+        this.promptError = '';
+        this.rememberEdits();
+      } else if (!this.promptSave && rt && rt.prompt !== this.promptBase?.prompt) {
         this.promptError = yuyuRoutineText(this.lang).promptConflict;
       }
       return;
@@ -398,6 +416,21 @@ export struct YuyuRoutineCardPage {
     }
   }
 
+  // A new page may own the draft before the previous page receives its write receipt.
+  private async followPromptSave(saving: SavingPrompt): Promise<boolean> {
+    try {
+      const saved = await saving.result;
+      this.promptSave = undefined;
+      this.syncPrompt();
+      if (!saved && this.promptEdited && !this.promptError) this.promptError = yuyuRoutineText(this.lang).promptNotSaved;
+      return !this.promptEdited;
+    } finally {
+      this.draft.saving = undefined;
+      this.promptSave = undefined;
+      this.rememberEdits();
+    }
+  }
+
   // Match RoutinePage.flushPromptIfNeeded and savePrompt, including the receipt and connection checks.
   private async flushPromptIfNeeded(): Promise<boolean> {
     if (this.promptSave) return this.promptSave;
@@ -417,9 +450,12 @@ export struct YuyuRoutineCardPage {
     }
     this.promptError = '';
     this.promptSave = this.savePrompt(rt, this.editingPrompt);
+    this.draft.saving = { text: this.editingPrompt, result: this.promptSave };
+    this.rememberEdits();
     try {
       return await this.promptSave;
     } finally {
+      this.draft.saving = undefined;
       this.promptSave = undefined;
       this.rememberEdits();
     }

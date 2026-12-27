@@ -945,3 +945,46 @@ test('reconnecting checks the original prompt on the host before a restored draf
     }
   }
 });
+
+test('a prompt receipt after remount advances the base without losing newer input', async t => {
+  for (const later of [false, true]) {
+    const receipt = Promise.withResolvers();
+    const { page, mount, edit, writes } = await detail(t, { save: () => receipt.promise });
+    edit('prompt');
+    page.typePrompt('B');
+    await page.closeEditor();
+    await tick();
+    page.aboutToDisappear();
+    const next = mount();
+    next.edit('prompt', next.grantRevision);
+    if (later) next.typePrompt('B2');
+    receipt.resolve();
+    await tick();
+    textOn(next);
+    assert.equal(next.promptError, '');
+    assert.equal(next.draft.saving, undefined);
+    assert.equal(next.promptBase.prompt, 'B');
+    assert.equal(next.editingPrompt, later ? 'B2' : 'B');
+    assert.equal(next.promptEdited, later);
+    await next.closeEditor(true);
+    assert.deepEqual(writes.map(w => w.prompt), later ? ['B', 'B2'] : ['B']);
+  }
+});
+
+test('a failed write leaves no pending prompt on the replacement page', async t => {
+  const receipt = Promise.withResolvers();
+  const { page, mount, edit, refresh } = await detail(t, { save: () => receipt.promise });
+  edit('prompt');
+  page.typePrompt('B');
+  page.aboutToDisappear();
+  await tick();
+  const next = mount();
+  next.typePrompt('B2');
+  receipt.reject(Error('offline'));
+  await tick();
+  assert.equal(next.draft.saving, undefined);
+  assert.equal(next.promptEdited, true);
+  await refresh({ prompt: 'B' });
+  next.syncPrompt();
+  assert.equal(next.promptError, words.yuyuRoutineText('en').promptConflict);
+});
