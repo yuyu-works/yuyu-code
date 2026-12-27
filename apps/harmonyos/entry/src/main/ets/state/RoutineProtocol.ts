@@ -486,7 +486,7 @@ export function buildRoutineRunsParams(routineId: string, before?: number): Obje
 }
 
 export function encodeRoutineDraft(draft: RoutineDraft): WireObj {
-  return {
+  const params: WireObj = {
     name: draft.name,
     prompt: draft.prompt,
     agentId: draft.agentId,
@@ -502,6 +502,8 @@ export function encodeRoutineDraft(draft: RoutineDraft): WireObj {
     },
     timeLimitMinutes: draft.timeLimitMinutes,
   };
+  if (draft.enabled !== undefined) params.enabled = draft.enabled;
+  return params;
 }
 
 export function encodeRoutineUpdateChanges(patch: RoutineUpdatePatch): WireObj {
