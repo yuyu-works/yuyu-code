@@ -344,7 +344,7 @@ function ReportForm({ dialog }: { dialog: Opened }) {
             <p className="text-hint text-tertiary">{t('always')}</p>
           )}
         </Field>
-        {choice && (
+        {choice && !state.checkFeedback && (
           <DialogOption
             label={t('assistant')}
             hint={t('assistantHint')}
@@ -353,6 +353,7 @@ function ReportForm({ dialog }: { dialog: Opened }) {
             onCheckedChange={(selected) => setAssistant({ ...choice, selected })}
           />
         )}
+        {state.checkFeedback && <DialogNote tone="danger">{t('checkFeedback')}</DialogNote>}
         {errorText !== null && <DialogNote tone="danger">{errorText}</DialogNote>}
         {mustSignIn && (
           <p className="flex items-center gap-1.5 text-hint text-tertiary">
@@ -398,10 +399,25 @@ function ReportForm({ dialog }: { dialog: Opened }) {
               {state.busy === 'save' && <Spinner data-icon="inline-start" />}
               {t('save')}
             </Button>
-            <Button type="submit" size="md" disabled={!ready || locked || mustSignIn}>
-              {state.busy === 'submit' && <Spinner data-icon="inline-start" />}
-              {t('submit')}
-            </Button>
+            {state.checkFeedback ? (
+              <Button
+                type="button"
+                size="md"
+                disabled={locked || mustSignIn}
+                onClick={(event) => {
+                  event.preventDefault()
+                  if (choice) setAssistant({ ...choice, selected: false })
+                  controller.confirmReportMissing()
+                }}
+              >
+                {t('reportMissing')}
+              </Button>
+            ) : (
+              <Button type="submit" size="md" disabled={!ready || locked || mustSignIn}>
+                {state.busy === 'submit' && <Spinner data-icon="inline-start" />}
+                {t('submit')}
+              </Button>
+            )}
           </>
         ) : (
           <Button type="submit" size="md" className="sm:ml-auto" disabled={!ready || locked}>

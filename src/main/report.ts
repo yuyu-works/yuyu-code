@@ -218,8 +218,13 @@ export class Reports {
    */
   async submit(id: unknown, offer: string | null = null): Promise<ReportSubmitResult> {
     const kept = this.shelf.get(id)
-    if (!kept?.request) return { ok: false, reason: 'failed' }
-    const [bytes, about] = await Promise.all([readFile(kept.file), this.deps.about()])
+    if (!kept?.request) return { ok: false, reason: 'failed', notSent: true }
+    const ready = await Promise.all([readFile(kept.file), this.deps.about()]).catch((error) => {
+      if (offer === null) throw error
+      return null
+    })
+    if (!ready) return { ok: false, reason: 'failed', notSent: true }
+    const [bytes, about] = ready
     const result = await this.deps.submit(
       {
         bundle: new Uint8Array(bytes),

@@ -886,6 +886,16 @@ export class AccountApi {
   }
 }
 
+/** A timeout, a gateway error or an unreadable success can hide a completed upload. */
+export function isReportRefused(error: unknown): boolean {
+  return (
+    error instanceof AccountServiceError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408
+  )
+}
+
 /** Only a refused access token warrants another upload with a fresh token. */
 export function isReportTokenRefused(error: unknown): boolean {
   return (

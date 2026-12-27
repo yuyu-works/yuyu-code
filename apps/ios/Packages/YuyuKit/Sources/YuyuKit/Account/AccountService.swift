@@ -428,15 +428,24 @@ public struct AccountService: Sendable {
     request.setValue(language ?? Self.defaultLanguage, forHTTPHeaderField: "Accept-Language")
     request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
     var fields = [("description", description), ("version", version), ("platform", platform)]
-    if assistantConsent && canAskReportAssistant { fields.append(("assistantConsent", "v1")) }
+    let optedIn = assistantConsent && canAskReportAssistant
+    if optedIn { fields.append(("assistantConsent", "v1")) }
     request.httpBody = Self.multipart(
       boundary: boundary, fields: fields,
       file: (name: "bundle", filename: "report.zip", type: "application/zip", data: bundle))
-    let body = try await send(request, path: "/api/v1/reports")
-    guard let id = body?["id"]?.stringValue, id.wholeMatch(of: /KR-[0-9A-HJKMNP-TV-Z]{6}/) != nil else {
-      throw unexpected("/api/v1/reports")
+    do {
+      let body = try await send(request, path: "/api/v1/reports")
+      guard let id = body?["id"]?.stringValue, id.wholeMatch(of: /KR-[0-9A-HJKMNP-TV-Z]{6}/) != nil else {
+        throw unexpected("/api/v1/reports")
+      }
+      return id
+    } catch is AccountNetworkError where optedIn {
+      throw ReportUnconfirmed()
+    } catch let error as AccountServiceError
+      where optedIn && (!(400..<500).contains(error.status) || error.status == 408)
+    {
+      throw ReportUnconfirmed()
     }
-    return id
   }
 
   /// `multipart/form-data` (RFC 7578) with text fields and one file.
@@ -723,6 +732,9 @@ public struct AccountServiceError: Error, Hashable, Sendable, LocalizedError {
 
   public var errorDescription: String? { message }
 }
+
+/// The opted-in upload may already have created a report and granted permission.
+public struct ReportUnconfirmed: Error {}
 
 /// The service could not be reached, or did not answer in time.
 public struct AccountNetworkError: Error, Hashable, Sendable, LocalizedError {

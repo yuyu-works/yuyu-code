@@ -41,6 +41,7 @@ struct PhoneReportPage: View {
   @State private var packing = false
   @State private var assistantPreview: URL?
   @State private var assistantConsent = false
+  @State private var checkFeedback = false
   /// What goes once packed, for the user to look over.
   @State private var bundle: PhoneBundle?
   @State private var packed: [(host: HostModel, report: DeviceReport)] = []
@@ -436,7 +437,20 @@ struct PhoneReportPage: View {
         }
       }
     }
-    if canSend && assistantPreview == bundle.zip {
+    if checkFeedback {
+      Section {
+        Text(
+          "We didn’t receive a report ID. Check My account › Feedback on the website before sending again. If the report is there, you can stop AI there. Unchecking the option here won’t revoke earlier permission.",
+          tableName: "Yuyu"
+        )
+        Button {
+          checkFeedback = false
+        } label: {
+          Text("I checked and the report is missing", tableName: "Yuyu")
+        }
+        .disabled(sending || !canSend)
+      }
+    } else if canSend && assistantPreview == bundle.zip {
       Section {
         Toggle(isOn: $assistantConsent) {
           Text("Allow AI help for this report", tableName: "Yuyu")
@@ -454,7 +468,7 @@ struct PhoneReportPage: View {
     }
     Section {
       VStack(spacing: 10) {
-        if canSend && bundle.review.isCurrent() {
+        if canSend && bundle.review.isCurrent() && !checkFeedback {
           Button {
             send(bundle)
           } label: {
@@ -666,7 +680,8 @@ struct PhoneReportPage: View {
   }
 
   private func send(_ bundle: PhoneBundle) {
-    guard canSend, !sending, visible, self.bundle?.zip == bundle.zip, bundle.review.isCurrent() else { return }
+    guard canSend, !sending, !checkFeedback, visible, self.bundle?.zip == bundle.zip, bundle.review.isCurrent()
+    else { return }
     sending = true
     let allowAssistant = assistantPreview == bundle.zip && assistantConsent
     let account = app.account
@@ -707,6 +722,9 @@ struct PhoneReportPage: View {
         guard visible, current else { return }
         sent = receipt
         self.bundle = nil
+      } catch is ReportUnconfirmed {
+        assistantConsent = false
+        checkFeedback = true
       } catch {
         if visible, current { failure = Self.failure(error) }
       }

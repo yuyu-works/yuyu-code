@@ -780,6 +780,36 @@ class AccountTest {
     }
 
     @Test
+    fun reportAssistantLostReceiptNeedsFeedbackCheck() = runBlocking {
+        val server = FakeAccountServer().apply { baseUrl = AccountService.PRODUCTION_URL }
+        val account = account(server, MemorySecretStore())
+        assertTrue(account.signIn { server.approve(it) } is AccountStatus.SignedIn)
+        val owner = account.reportOwners.value
+        val bundle = byteArrayOf(0x50, 0x4b, 0x03, 0x04)
+        server.onReportResponse = { throw java.io.IOException("Lost receipt") }
+        assertThrows(ReportUnconfirmedException::class.java) {
+            runBlocking { account.submitReport(bundle, "sample", "1", "android", owner, true) }
+        }
+        assertEquals(1, server.reports.size)
+        assertThrows(AccountNetworkException::class.java) {
+            runBlocking { account.submitReport(bundle, "sample", "1", "android", owner, false) }
+        }
+        assertEquals(listOf("v1", null), server.reports.map { it["assistantConsent"]?.decodeToString() })
+    }
+
+    @Test
+    fun reportAssistantDoesNotTrustAnInvalidReceipt() {
+        for (status in listOf(201, 408, 504)) {
+            val service = AccountService(fetcher = {
+                AccountHttpResponse(status, """{"id":"invalid"}""".toByteArray())
+            })
+            assertThrows(ReportUnconfirmedException::class.java) {
+                runBlocking { service.submitReport("test", byteArrayOf(), "sample", "1", "android", assistantConsent = true) }
+            }
+        }
+    }
+
+    @Test
     fun reportAssistantIgnoresAChangedProfileDuringLookup() = runBlocking {
         val server = FakeAccountServer().apply { baseUrl = AccountService.PRODUCTION_URL }
         val account = account(server, MemorySecretStore())

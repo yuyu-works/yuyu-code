@@ -41,6 +41,7 @@ export interface ReportFormSnapshot {
   prepared: PreparedBundle | null
   viewing: boolean
   busy: ReportAction | null
+  checkFeedback: boolean
   error: ReportFormError | null
   submitted: Extract<ReportSubmitResult, { ok: true }> | null
 }
@@ -126,6 +127,7 @@ export interface ReportFormController {
   setExtra(extra: ReportExtra, checked: boolean): boolean
   applyAgentDraft(draft: string): boolean
   setViewing(viewing: boolean): void
+  confirmReportMissing(): void
   run(action: ReportAction, offer?: string): Promise<void>
 }
 
@@ -167,6 +169,7 @@ export function createReportFormController(
     prepared: null,
     viewing: false,
     busy: null,
+    checkFeedback: false,
     error: null,
     submitted: null,
   }
@@ -251,8 +254,12 @@ export function createReportFormController(
       if (snapshot.viewing === viewing) return
       update({ viewing })
     },
+    confirmReportMissing() {
+      if (canEdit() && snapshot.checkFeedback) update({ checkFeedback: false, error: null })
+    },
     async run(what, offer) {
       if (!isAlive() || snapshot.busy !== null || snapshot.submitted !== null) return
+      if (what === 'submit' && snapshot.checkFeedback) return
       if (snapshot.description.trim() === '') return
 
       settle()
@@ -304,7 +311,15 @@ export function createReportFormController(
             if (!isAlive()) return
             update({ submitted: result })
           } else if (isAlive()) {
-            update({ error: { kind: 'submit', reason: result.reason } })
+            if (
+              offer &&
+              !result.notSent &&
+              (result.reason === 'network' || result.reason === 'failed')
+            ) {
+              update({ checkFeedback: true })
+            } else {
+              update({ error: { kind: 'submit', reason: result.reason } })
+            }
           }
           return
         }
@@ -325,9 +340,11 @@ export function createReportFormController(
           options.onSaved?.(savedPath)
         }
       } catch (error) {
+        const lostReply = what === 'submit' && !!offer && inFlightReportId !== null
         inFlightReportId = null
         if (isAlive()) {
-          update({ error: { kind: 'unexpected', error } })
+          if (lostReply) update({ checkFeedback: true })
+          else update({ error: { kind: 'unexpected', error } })
         }
       } finally {
         inFlightReportId = null

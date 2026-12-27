@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { blockFileWrites, clearBlockedFileWrites } from '../testing/block-write'
 import { DAEMON_GRANT_TIMEOUT_MS, type DaemonTarget } from '@shared/host-control'
 import { reportSubmitResult } from '@shared/report'
+import { createReportFormController } from '@shared/report-dialog'
 import type { ProxySettings } from '@shared/settings'
 import type { Logger } from '../log'
 import { detectUnsupportedSocksProxyAuth } from '../proxy'
@@ -237,6 +238,64 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     version: '1',
     platform: 'test',
   }
+
+  it.each(['lost', 'invalid', 'timeout', 'gateway'])(
+    'checks feedback before retrying a consented report (%s receipt)',
+    async (receipt) => {
+      const accepted: FormData[] = []
+      let refused = false
+      const fetch: AccountFetch = async (url, init) => {
+        const path = new URL(url).pathname
+        if (path === '/api/oauth/token') {
+          return json({ access_token: 'access', refresh_token: 'next', expires_in: 3600 })
+        }
+        if (path === '/api/v1/reports/capabilities') return json({ assistantConsent: 'v1' })
+        expect(path).toBe('/api/v1/reports')
+        if (!refused) {
+          refused = true
+          return json({ error: 'invalid_request' }, 400)
+        }
+        accepted.push(init.body as FormData)
+        if (accepted.length === 1) {
+          if (receipt === 'lost') throw new Error('Connection closed after acceptance')
+          if (receipt === 'invalid') return json({ id: 'invalid' }, 201)
+          return json({}, receipt === 'timeout' ? 408 : 504)
+        }
+        return json({ id: 'KR-7F3K2Q' }, 201)
+      }
+      const account = await loadAccount(fetch, {
+        api: new AccountApi(ACCOUNT_URL, fetch, () => now),
+      })
+      const offer = (await account.reportAssistantOffer('acct-1'))!
+      expect(offer).toBeTruthy()
+      const form = createReportFormController({
+        dialogKey: 1,
+        initialDescription: upload.description,
+        initialRange: { kind: 'hour' },
+        initialExtras: [],
+        offeredExtras: [],
+        context: null,
+        isDialogActive: () => true,
+        closeDialog: () => true,
+        prepare: async () => ({ ok: true, report: { id: 'local', files: [], size: 4 }, ref: null }),
+        submit: async (bundle) => {
+          const result = await account.submitReport(upload, bundle.offer)
+          return result.ok ? { ...result, version: '1', system: 'test' } : result
+        },
+        save: async () => null,
+        discard: () => {},
+      })
+      await form.run('submit', offer)
+      expect(accepted).toHaveLength(0)
+      await form.run('submit', offer)
+      expect(accepted).toHaveLength(1)
+      await form.run('submit', offer)
+      await form.run('submit')
+      expect(accepted.map((body) => body.get('assistantConsent'))).toEqual(['v1'])
+      expect(form.getSnapshot().submitted).toBeNull()
+      expect(form.getSnapshot().checkFeedback).toBe(true)
+    },
+  )
 
   it('scopes report assistant consent to the selected upload and sign-in', async () => {
     const forms: FormData[] = []

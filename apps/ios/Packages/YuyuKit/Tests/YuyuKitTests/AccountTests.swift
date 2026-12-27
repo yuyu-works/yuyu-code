@@ -689,6 +689,43 @@ struct AccountSetup {
     #expect(fake.state.withLock { $0.reportAttempts } == 4)
   }
 
+  @Test func reportAssistantLostReceiptNeedsFeedbackCheck() async throws {
+    let fake = FakeAccountService()
+    let service = AccountService(fetch: { request in
+      let reply = try fake.answer(request)
+      if request.url?.path() == "/api/v1/reports", reply.1.statusCode == 201 {
+        throw URLError(.networkConnectionLost)
+      }
+      return reply
+    })
+    let account = YuyuAccount(
+      service: service, store: AccountStore(store: MemorySecrets()), client: client, language: { "en" })
+    _ = await account.signIn { url in fake.approve(url) }
+    let owner = account.pairingAccount
+    let bundle = Data([0x50, 0x4B, 0x03, 0x04])
+    await #expect(throws: ReportUnconfirmed.self) {
+      try await account.submitReport(
+        bundle: bundle, description: "sample", version: "1", platform: "ios", owner: owner, assistantConsent: true)
+    }
+    #expect(fake.state.withLock { $0.reports.count } == 1)
+    await #expect(throws: AccountNetworkError.self) {
+      try await account.submitReport(bundle: bundle, description: "sample", version: "1", platform: "ios", owner: owner)
+    }
+    #expect(fake.state.withLock { $0.reports.map { $0["assistantConsent"] } } == [Data("v1".utf8), nil])
+  }
+
+  @Test(arguments: [201, 408, 504])
+  func reportAssistantDoesNotTrustAnInvalidReceipt(_ status: Int) async {
+    let service = AccountService(fetch: { request in
+      let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+      return (Data(#"{"id":"invalid"}"#.utf8), response)
+    })
+    await #expect(throws: ReportUnconfirmed.self) {
+      try await service.submitReport(
+        "test", bundle: Data(), description: "sample", version: "1", platform: "ios", assistantConsent: true)
+    }
+  }
+
   @Test func reportAssistantRequiresExplicitSupport() async {
     for (status, body) in [(404, #"{"assistantConsent":"v1"}"#), (200, "{}"), (200, #"{"assistantConsent":true}"#)] {
       let service = AccountService(fetch: { request in

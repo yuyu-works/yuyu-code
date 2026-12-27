@@ -104,6 +104,7 @@ import com.anzhiyu.yuyucode.kit.account.AccountNetworkException
 import com.anzhiyu.yuyucode.kit.account.AccountNotSignedInException
 import com.anzhiyu.yuyucode.kit.account.AccountServiceException
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
+import com.anzhiyu.yuyucode.kit.account.ReportUnconfirmedException
 import com.anzhiyu.yuyucode.kit.client.buildReport
 import com.anzhiyu.yuyucode.kit.client.draftReport
 import com.anzhiyu.yuyucode.kit.client.submitReport
@@ -1144,6 +1145,10 @@ fun PhoneReportScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var submittedReportId by remember { mutableStateOf<String?>(null) }
     var submittedHostReportId by remember { mutableStateOf<String?>(null) }
+    val hostReceipts = remember(reportOwner, includeCrash) {
+        mutableMapOf<Triple<String, ReportRange, String>, String>()
+    }
+    var checkFeedback by remember(reportOwner, includeCrash) { mutableStateOf(false) }
 
     val canSubmit = signedIn && ui.instancePolicy.allowProblemReportUpload
     var assistantAvailable by remember(reportOwner, canSubmit, includeCrash) { mutableStateOf(false) }
@@ -1286,6 +1291,7 @@ fun PhoneReportScreen(
     }
 
     fun submitProblemReport() {
+        if (sending || checkFeedback || submittedReportId != null) return
         if (!ui.instancePolicy.allowProblemReportUpload) {
             errorMessage = YuyuInstanceStrings.t(
                 "Reports aren’t uploaded to the official service from a company server. Copy the diagnostic summary instead.",
@@ -1312,24 +1318,21 @@ fun PhoneReportScreen(
         }
         sending = true
         errorMessage = null
-        submittedHostReportId = null
         val allowAssistant = canSubmit && assistantAvailable && assistantConsent
         val hostVersions = hostPairs.mapNotNull { it.second.version }
         val hostTarget = if (useHost) chosenOnlineHost else null
+        val range = selectedRange
         val attachedScreenshots = screenshots.map { it.toDiagnosticScreenshot() }
         scope.launch {
             try {
-                var hostRefId: String? = null
-                if (hostTarget != null) {
-                    val built = hostTarget.first.client.buildReport(
-                        description = trimmed,
-                        range = selectedRange,
-                        extras = emptyList(),
-                    )
-                    val submitted = hostTarget.first.client.submitReport(built.ref)
-                    hostRefId = submitted.id
-                    submittedHostReportId = submitted.id
+                val hostRefId = hostTarget?.let { (host, _) ->
+                    // A missing phone receipt does not undo a successful computer upload.
+                    hostReceipts.getOrPut(Triple(host.id, range, trimmed)) {
+                        val built = host.client.buildReport(description = trimmed, range = range, extras = emptyList())
+                        host.client.submitReport(built.ref).id
+                    }
                 }
+                submittedHostReportId = hostRefId
 
                 if (signedIn) {
                     val bundleBytes = withContext(Dispatchers.IO) {
@@ -1342,7 +1345,7 @@ fun PhoneReportScreen(
                     }
                     val fullDesc = buildString {
                         append(trimmed)
-                        if (hostRefId != null && hostTarget != null) {
+                        if (hostTarget != null) {
                             append("\n\nLogs from ${hostTarget.second.name}: $hostRefId")
                         }
                     }
@@ -1361,6 +1364,11 @@ fun PhoneReportScreen(
                 } else if (hostRefId != null) {
                     submittedReportId = hostRefId
                 }
+            } catch (_: ReportUnconfirmedException) {
+                assistantConsent = false
+                checkFeedback = true
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (err: Throwable) {
                 errorMessage = formatReportFailure(err, hostName = hostTarget?.second?.name)
             } finally {
@@ -1684,7 +1692,19 @@ fun PhoneReportScreen(
                 }
             }
 
-            if (canSubmit && assistantAvailable) {
+            if (checkFeedback) {
+                item(key = "report_check_feedback") {
+                    Text(
+                        text = if (YuyuStrings.isChinese()) {
+                            "没收到报告编号。请先到官网「我的账号 › 反馈」核对。若已有这份报告，可在那里停止 AI 处理。在这里取消勾选不会撤回之前的授权。"
+                        } else {
+                            "We didn’t receive a report ID. Check My account › Feedback on the website before sending again. If the report is there, you can stop AI there. Unchecking the option here won’t revoke earlier permission."
+                        },
+                        style = YuyuType.facts,
+                        color = colors.ink2,
+                    )
+                }
+            } else if (canSubmit && assistantAvailable) {
                 item(key = "report_assistant") {
                     YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                         SettingsToggleRow(
@@ -1742,21 +1762,31 @@ fun PhoneReportScreen(
                             )
                         }
                     }
-                    YuyuButton(
-                        text = if (sending) {
-                            if (YuyuStrings.isChinese()) "正在打包并发送…" else "Packing & sending…"
-                        } else {
-                            YuyuStrings.t("Send report")
-                        },
-                        icon = if (sending) null else YuyuIcon.Send,
-                        style = YuyuButtonStyle.Primary,
-                        enabled = ui.instancePolicy.allowProblemReportUpload &&
-                            !sending &&
-                            loadingScreenshotUris.isEmpty() &&
-                            description.isNotBlank(),
-                        onClick = { submitProblemReport() },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    if (checkFeedback) {
+                        YuyuButton(
+                            text = if (YuyuStrings.isChinese()) "已核对，未找到这份报告" else "I checked and the report is missing",
+                            style = YuyuButtonStyle.Primary,
+                            enabled = canSubmit && !sending,
+                            onClick = { checkFeedback = false },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        YuyuButton(
+                            text = if (sending) {
+                                if (YuyuStrings.isChinese()) "正在打包并发送…" else "Packing & sending…"
+                            } else {
+                                YuyuStrings.t("Send report")
+                            },
+                            icon = if (sending) null else YuyuIcon.Send,
+                            style = YuyuButtonStyle.Primary,
+                            enabled = ui.instancePolicy.allowProblemReportUpload &&
+                                !sending &&
+                                loadingScreenshotUris.isEmpty() &&
+                                description.isNotBlank(),
+                            onClick = { submitProblemReport() },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),

@@ -23,6 +23,28 @@
         }
       }
     },
+    "We didn’t receive a report ID. Check My account › Feedback on the website before sending again. If the report is there, you can stop AI there. Unchecking the option here won’t revoke earlier permission.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没收到报告编号。请先到官网「我的账号 › 反馈」核对。若已有这份报告，可在那里停止 AI 处理。在这里取消勾选不会撤回之前的授权。"
+          }
+        }
+      }
+    },
+    "I checked and the report is missing": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已核对，未找到这份报告"
+          }
+        }
+      }
+    },
     "Manage subscription": {
       "extractionState": "manual",
       "localizations": {

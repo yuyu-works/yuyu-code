@@ -505,13 +505,14 @@ class AccountService(
         assistantConsent: Boolean = false,
     ): String {
         val boundary = "kettu-${UUID.randomUUID()}"
+        val optedIn = assistantConsent && canAskReportAssistant
         val multipartBody = buildMultipart(
             boundary = boundary,
             fields = buildList {
                 add("description" to description)
                 add("version" to version)
                 add("platform" to platform)
-                if (assistantConsent && canAskReportAssistant) add("assistantConsent" to "v1")
+                if (optedIn) add("assistantConsent" to "v1")
             },
             fileFieldName = "bundle",
             fileName = "report.zip",
@@ -523,22 +524,25 @@ class AccountService(
             put("Content-Type", "multipart/form-data; boundary=$boundary")
             language?.trim()?.takeIf { it.isNotEmpty() }?.let { put("Accept-Language", it) }
         }
-        val body = send(
-            AccountHttpRequest(
-                url = "$normalizedBase/api/v1/reports",
-                method = "POST",
-                headers = reportHeaders,
-                body = multipartBody,
-                contentType = "multipart/form-data; boundary=$boundary",
-                timeoutMs = REPORT_UPLOAD_TIMEOUT_MS,
-            ),
-            path = "/api/v1/reports",
+        val request = AccountHttpRequest(
+            url = "$normalizedBase/api/v1/reports",
+            method = "POST",
+            headers = reportHeaders,
+            body = multipartBody,
+            contentType = "multipart/form-data; boundary=$boundary",
+            timeoutMs = REPORT_UPLOAD_TIMEOUT_MS,
         )
-        val id = body.str("id")
-        if (id == null || !REPORT_ID_REGEX.matches(id)) {
-            throw unexpected("/api/v1/reports")
+        try {
+            val id = send(request, path = "/api/v1/reports").str("id")
+            if (id == null || !REPORT_ID_REGEX.matches(id)) throw unexpected("/api/v1/reports")
+            return id
+        } catch (e: AccountNetworkException) {
+            if (optedIn) throw ReportUnconfirmedException()
+            throw e
+        } catch (e: AccountServiceException) {
+            if (optedIn && (e.status !in 400..499 || e.status == 408)) throw ReportUnconfirmedException()
+            throw e
         }
-        return id
     }
 
     private suspend fun tokenRequest(fields: Map<String, String>): TokenSet {

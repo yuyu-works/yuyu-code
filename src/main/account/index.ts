@@ -29,6 +29,7 @@ import {
   DESKTOP_CLIENT,
   DEVICE_LIMIT,
   ACCOUNT_URL,
+  isReportRefused,
   isReportTokenRefused,
   isRevokedRefreshError,
   isTransientRefreshError,
@@ -1332,7 +1333,7 @@ export class Account {
   ): Promise<ReportUploadResult> {
     if (!this.stored || !this.options.cloud()) return { ok: false, reason: 'signed_out' }
     const generation = this.generation
-    const submit = (token: string): Promise<string> => {
+    const submit = async (token: string): Promise<ReportUploadResult> => {
       if (generation !== this.generation || !this.options.cloud()) throw new SignedOut()
       if (
         offer !== null &&
@@ -1340,16 +1341,24 @@ export class Account {
       ) {
         throw new SignedOut()
       }
-      return this.options.api.submitReport(token, upload, offer !== null)
+      try {
+        return { ok: true, id: await this.options.api.submitReport(token, upload, offer !== null) }
+      } catch (error) {
+        // Never replay an opted-in POST unless the service refused it.
+        if (offer !== null && !isReportRefused(error)) {
+          return { ok: false, reason: error instanceof AccountNetworkError ? 'network' : 'failed' }
+        }
+        throw error
+      }
     }
     try {
       const token = await this.accessToken(null)
       try {
-        return { ok: true, id: await submit(token) }
+        return await submit(token)
       } catch (error) {
         if (generation !== this.generation) throw new SignedOut()
         if (!isReportTokenRefused(error)) throw error
-        return { ok: true, id: await submit(await this.accessToken(token)) }
+        return await submit(await this.accessToken(token))
       }
     } catch (error) {
       if (error instanceof SignedOut || generation !== this.generation) {
@@ -1360,7 +1369,8 @@ export class Account {
       } else {
         this.options.log.warn(`Could not submit a problem report: ${(error as Error).message}`)
       }
-      return submitFailure(error)
+      const failure = submitFailure(error)
+      return offer === null ? failure : { ...failure, notSent: true }
     }
   }
 
