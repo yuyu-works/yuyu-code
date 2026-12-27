@@ -9,6 +9,7 @@ import com.anzhiyu.yuyucode.android.system.BackgroundWords
 import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
 import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestSource
 import com.anzhiyu.yuyucode.kit.model.BotRequestSourceKind
@@ -19,6 +20,7 @@ import com.anzhiyu.yuyucode.kit.model.BotWorkVisibility
 import com.anzhiyu.yuyucode.kit.model.HomeProjectLayout
 import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
 import com.anzhiyu.yuyucode.kit.model.LastTurn
+import com.anzhiyu.yuyucode.kit.model.OpenRequests
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
@@ -28,6 +30,8 @@ import com.anzhiyu.yuyucode.kit.model.StillRunning
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -109,6 +113,79 @@ class CardWorkIndexTest {
         assertEquals(1, batch.waiting)
         assertEquals(1, batch.running)
         assertEquals(home.subtitle(0L), batch.subtitle(0L))
+    }
+
+    @Test fun hiddenProjectBatchKeepsItsRequestAndRunningTotals() = runBlocking {
+        val waiting = work("first").copy(status = SessionStatus.AWAITING_PERMISSION, permissionCount = 1)
+        val visible = waiting.copy(id = "visible", origin = SessionOrigin.USER, bot = null)
+        val idle = visible.copy(id = "idle", status = SessionStatus.READY, permissionCount = 0)
+        val snapshot = snapshot(listOf(visible, idle, waiting, waiting.copy(id = "second"), work("running")))
+        val state = snapshot.allFlatEditableItems.single().hostState
+        val entries = RequestStore(this).collectEntries(listOf(host), mapOf(host.id to state), emptyMap())
+        val section = cardHomeRows(snapshot, listOf(HomeBotItem(host, state, bot)), entries).projects.single()
+        val first = section.rows.single { it.node.parentId == visible.id }
+        val previous = mapOf(first.key to 0)
+        val plan = section.plan(HomeListLimits(max = 5, short = 1), previous).plan
+        val stack = checkNotNull(plan.shortStack)
+        assertEquals(listOf(first.key), plan.short)
+        assertEquals(5, section.count)
+        assertEquals(3, section.waiting)
+        assertEquals(2, stack.waiting)
+        assertEquals(section.waiting, first.waiting + stack.waiting)
+        assertEquals(1, stack.running)
+        val limited = section.plan(HomeListLimits(max = 1, short = 1), previous).plan
+        assertEquals(stack, limited.fullStack)
+
+        val active = checkNotNull(section.activeOnly())
+        assertEquals(2, active.rows.size)
+        assertEquals(section.count, active.count)
+        assertEquals(section.waiting, active.waiting)
+    }
+
+    @Test fun dispatchStacksCountDistinctRequestsAndLeaveForwardedApprovalsInChat() = runBlocking {
+        val owner = bot.copy(
+            mainSessionId = "main",
+            chats = listOf(
+                BotChat("main", sessionId = "main"), BotChat("other", sessionId = "other"), BotChat("idle"),
+            ),
+        )
+        val pending = work("private").copy(
+            bot = BotSessionRef(bot.id, visibility = BotWorkVisibility.BOT_PRIVATE),
+            status = SessionStatus.AWAITING_PERMISSION, permissionCount = 2,
+        )
+        val forwarded = pending.copy(id = "forwarded", permissionCount = 1)
+        val chat = forwarded.copy(
+            id = "main", origin = SessionOrigin.BOT_MAIN, bot = BotSessionRef(bot.id, BotSessionRef.Role.MAIN),
+        )
+        val handoff = BotRequest(
+            id = "job", botId = bot.id, sessionId = forwarded.id,
+            source = BotRequestSource(kind = BotRequestSourceKind.Handoff), status = BotRequestStatus.WaitingUser,
+            escalatedSessionId = chat.id, escalatedEntryId = "card",
+        )
+        val snapshot = snapshot(
+            listOf(pending, forwarded, chat, chat.copy(id = "other")), listOf(owner), listOf(handoff),
+        )
+        val state = snapshot.allFlatEditableItems.single().hostState
+        val asks = OpenRequests(listOf("one", "one", "two").map { id ->
+            buildJsonObject {
+                put("kind", "project_mcp")
+                put("id", id)
+            }
+        })
+        val entries = RequestStore(this).collectEntries(
+            listOf(host), mapOf(host.id to state), emptyMap(),
+            RequestStore.Snapshot(asksByKey = mapOf("${host.id}/${pending.id}" to asks)),
+        )
+        assertEquals(listOf("main", "other", "private", "private"), entries.mapNotNull { it.sessionId }.sorted())
+        val section = cardHomeRows(snapshot, listOf(HomeBotItem(host, state, owner)), entries).bots.single()
+        assertEquals(0, section.dispatched.single { it.node.parentId == forwarded.id }.waiting)
+        assertEquals(entries.size, section.waiting)
+        val list = section.plan(HomeListLimits(max = 5, short = 1), emptyMap())
+        val dispatched = stackDetail(list.plan.fullStack, list, section.dispatched)
+        val combined = stackDetail(list.plan.shortStack, list, section.dispatched)
+        assertEquals(2, dispatched.waiting)
+        assertEquals(3, combined.waiting)
+        assertEquals(0, combined.running)
     }
 
     @Test fun approvalInAssistantChatDoesNotMakeDispatchedWorkRun() = runBlocking {
