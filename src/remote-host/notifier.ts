@@ -166,6 +166,11 @@ export type PushJob = {
     }
 )
 
+interface ExpiryDelivery {
+  job: PushJob
+  items: ExpiryItem[]
+}
+
 export interface NotifierDevice {
   id: string
   push: DevicePush
@@ -441,7 +446,7 @@ export class Notifier {
   private hostActivity: HostActivitySnapshot | null = null
   private readonly receipts: ExpiryReceipts
   private expiry?: Attention
-  private readonly expiryJobs = new Map<string, Map<string, ExpiryItem[]>>()
+  private readonly expiryJobs = new Map<string, Map<string, ExpiryDelivery>>()
   private readonly mergeMs: number
   private readonly runningUpdateMinIntervalMs: number
   private readonly now: () => number
@@ -841,7 +846,7 @@ export class Notifier {
       this.queued.delete(queued)
       const jobs = this.expiryJobs.get(device.id)
       if (jobs) {
-        for (const [tag, items] of jobs) {
+        for (const [tag, { items }] of jobs) {
           if (
             wants(device.push.choices, attention) &&
             items.every((item) => active.get(item.key) === item.agentId)
@@ -875,8 +880,8 @@ export class Notifier {
       this.options.notifiesItself?.(deviceId)
     )
       return
-    const jobs = this.expiryJobs.get(deviceId) ?? new Map<string, ExpiryItem[]>()
-    const pending = new Set([...jobs.values()].flat().map((item) => item.key))
+    const jobs = this.expiryJobs.get(deviceId) ?? new Map<string, ExpiryDelivery>()
+    const pending = new Set([...jobs.values()].flatMap(({ items }) => items.map((item) => item.key)))
     const items = this.receipts
       .unseen(deviceId, attention.items!)
       .filter((item) => !pending.has(item.key))
@@ -885,9 +890,7 @@ export class Notifier {
     const { kind, key, level, keys, agentId, title, body, titleTemplate, bodyTemplate } = message
     const subject = 'subscription:' + key
     const expiry: ExpiryEvent = { kind, key, level, ...(keys ? { keys } : { agentId }) }
-    jobs.set(subject, items)
-    this.expiryJobs.set(deviceId, jobs)
-    this.options.send({
+    const job: PushJob = {
       deviceId,
       subject,
       type: 'alert',
@@ -897,16 +900,18 @@ export class Notifier {
       titleTemplate,
       bodyTemplate,
       occurredAt,
-    })
+    }
+    jobs.set(subject, { job, items })
+    this.expiryJobs.set(deviceId, jobs)
+    this.options.send(job)
   }
 
   // A replacement profile can inherit the same event key. A late result for the old
   // route must neither remove nor acknowledge its replacement.
   private expiryItems(job: PushJob): ExpiryItem[] | undefined {
     if (job.type !== 'alert' || job.event.kind !== 'subscription-expiry') return
-    const items = this.expiryJobs.get(job.deviceId)?.get(job.subject)
-    if (items?.length === 1 && items[0]!.agentId !== job.event.agentId) return
-    return items
+    const delivery = this.expiryJobs.get(job.deviceId)?.get(job.subject)
+    return delivery?.job === job ? delivery.items : undefined
   }
 
   /** Release an unsent batch so a later change of presence or preferences can retry it. */

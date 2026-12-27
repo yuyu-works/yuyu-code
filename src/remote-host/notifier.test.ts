@@ -1300,6 +1300,39 @@ describe('subscription notifications', () => {
     vi.useRealTimers()
   })
 
+  it('isolates late failure and success from the replacement batch with the same subject', async () => {
+    vi.useFakeTimers()
+    const phone = makeDevice()
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => [phone],
+      showing: () => false,
+      mergeMs: 10,
+      send: (job) => jobs.push(job),
+    })
+    const one = { group: 'a'.repeat(32), key: 'b'.repeat(32), agentId: 'codex' as const }
+    const two = { group: 'c'.repeat(32), key: 'd'.repeat(32), agentId: 'codex~two' as const }
+    const tell = (item: ExpiryItem) =>
+      notifier.attention(parseAttention(expiryMessage([item, two], 'en'))!)
+    tell(one)
+    await vi.advanceTimersByTimeAsync(10)
+    tell({ ...one, agentId: 'codex~three' })
+    await vi.advanceTimersByTimeAsync(10)
+    const [old, withdraw, replacement] = jobs
+    expect(withdraw).toMatchObject({ type: 'background' })
+    expect(replacement).toMatchObject({ subject: old!.subject, type: 'alert' })
+    expect(notifier.isJobValid(replacement!)).toBe(true)
+    notifier.accepted(old!)
+    notifier.notSent(old!)
+    expect(notifier.isJobValid(replacement!)).toBe(true)
+    expect(notifier.isJobValid(old!)).toBe(false)
+    notifier.notSent(replacement!)
+    notifier.deviceChanged()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(jobs[3]).toMatchObject({ subject: old!.subject, type: 'alert' })
+    notifier.stop()
+  })
+
   it('releases a rejected delivery for a later retry', async () => {
     vi.useFakeTimers()
     const phone = makeDevice()
