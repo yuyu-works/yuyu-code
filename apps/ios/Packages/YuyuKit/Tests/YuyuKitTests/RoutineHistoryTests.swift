@@ -119,6 +119,57 @@ import YuyuKit
     #expect(shown.older == 2)
   }
 
+  @Test func secondPageKeepsANewWaitingRunAtTheFront() async throws {
+    let first = (71...120).reversed().map { run(String($0), .succeeded, Double($0)) }
+    let last = run("70", .succeeded, 70)
+    let waiting = run("121", .waiting, 121)
+    var events: [String: RoutineRun] = [:]
+    var shown: [RunPage] = []
+    let complete = try await RoutineHistory.readUnseen(.init(failed: 0, ended: 51)) { cursor in
+      if cursor == nil { return RunPage(runs: first, older: 71) }
+      events[waiting.id] = waiting
+      return RunPage(runs: [last], older: nil)
+    } publish: { page in
+      shown.append(RoutineHistory.pageForDisplay(page, keeping: nil, events: events))
+    }
+    #expect(complete)
+    #expect(shown.first?.runs == first)
+    #expect(shown.last?.runs == [waiting] + first + [last])
+  }
+
+  @Test func laterPagesUseTheLiveStatusOfAnAlreadyReadRun() {
+    let running = run("120", .running, 120)
+    let waiting = run("120", .waiting, 120)
+    let earlier = run("70", .succeeded, 70)
+    let page = RunPage(runs: [running, earlier], older: 70)
+    let shown = RoutineHistory.pageForDisplay(page, keeping: nil, events: [waiting.id: waiting])
+    #expect(shown == RunPage(runs: [waiting, earlier], older: 70))
+  }
+
+  @Test func firstPageKeepsNewArrivalsButDoesNotPromoteOlderResults() {
+    let latest = run("120", .succeeded, 120)
+    let newer = run("121", .succeeded, 121)
+    let active = run("119", .waiting, 119)
+    let older = run("20", .failed, 20)
+    let page = RunPage(runs: [latest], older: 120)
+    let shown = RoutineHistory.pageForDisplay(
+      page, keeping: nil, events: [newer.id: newer, active.id: active, older.id: older])
+    #expect(shown == RunPage(runs: [newer, active, latest], older: 120))
+  }
+
+  @Test func liveResultsDoNotAuthorizeAMark() async throws {
+    let first = run("120", .succeeded, 120)
+    let newer = run("121", .failed, 121)
+    var shown: [RoutineRun] = []
+    let complete = try await RoutineHistory.readUnseen(.init(failed: 1, ended: 2)) { _ in
+      RunPage(runs: [first], older: nil)
+    } publish: { page in
+      shown = RoutineHistory.pageForDisplay(page, keeping: nil, events: [newer.id: newer]).runs
+    }
+    #expect(shown == [newer, first])
+    #expect(!complete)
+  }
+
   @Test func refreshedPagesReplaceDuplicatesAndAdvancePastTheCachedTail() {
     let earlier = run("earlier", .failed, 4)
     let first = run("first", .succeeded, 6)

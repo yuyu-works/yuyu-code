@@ -62,9 +62,28 @@ public struct RoutineHistory: Sendable {
     return run.time ?? run.endedAt
   }
 
+  /// Events received during this read take precedence, but never decide where
+  /// pages meet or which runs count towards the host's unread total.
+  public static func pageForDisplay(
+    _ fresh: RunPage, keeping cached: RunPage?, events: [String: RoutineRun] = [:]
+  ) -> RunPage {
+    let page = joiningTail(fresh, keeping: cached)
+    guard !events.isEmpty else { return page }
+    let read = Set(fresh.runs.map(\.id))
+    let newest = fresh.runs.first.flatMap(time) ?? -.infinity
+    let added = events.values.filter { run in
+      !read.contains(run.id) && (run.status.isActive || (time(run) ?? -.infinity) > newest)
+    }.sorted { (time($0) ?? .infinity) > (time($1) ?? .infinity) }
+    let leading = Set(added.map(\.id))
+    let rest = page.runs.compactMap { run -> RoutineRun? in
+      leading.contains(run.id) ? nil : events[run.id] ?? run
+    }
+    return RunPage(runs: added + rest, older: page.older)
+  }
+
   /// Only the oldest freshly read run can join the cached tail. A live event
   /// may already have put the newest run in the cache despite a gap in between.
-  public static func pageForDisplay(_ fresh: RunPage, keeping cached: RunPage?) -> RunPage {
+  private static func joiningTail(_ fresh: RunPage, keeping cached: RunPage?) -> RunPage {
     guard fresh.older != nil, let oldest = fresh.runs.last, let cached,
       let boundary = cached.runs.firstIndex(where: { $0.id == oldest.id })
     else { return fresh }
