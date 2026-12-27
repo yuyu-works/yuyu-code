@@ -39,6 +39,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.saysRequestWhole
 import com.anzhiyu.yuyucode.android.ui.requests.visualTextUnits
 import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import com.anzhiyu.yuyucode.kit.model.BotView
+import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
@@ -235,6 +236,16 @@ private fun singleRoutineCommand(text: String): Boolean {
     return true
 }
 
+// Codex offers both decline and cancel as reject_once. Match the request dock's first choice.
+internal fun PendingPermission.routineAnswerOption(kind: PermissionKind): PendingPermission.Option? {
+    val option = when (kind) {
+        PermissionKind.REJECT_ONCE -> options.firstOrNull { it.kind == kind }
+        PermissionKind.ALLOW_ONCE -> options.singleOrNull { it.kind == kind }
+        else -> null
+    } ?: return null
+    return option.takeIf { option.id.isNotBlank() && options.count { it.id == option.id } == 1 }
+}
+
 // Use the notification's completeness check, with the in-app list's narrower set of actions.
 // Never substitute an always/session choice for either of the two one-time choices.
 internal fun routineQuickPermission(requests: List<ThreadRequest>): ThreadRequest.Permission? {
@@ -258,10 +269,8 @@ internal fun routineQuickPermission(requests: List<ThreadRequest>): ThreadReques
         return null
     }
     for (kind in listOf(PermissionKind.ALLOW_ONCE, PermissionKind.REJECT_ONCE)) {
-        val option = permission.options.singleOrNull { it.kind == kind } ?: return null
-        if (option.id.isBlank() || permission.options.count { it.id == option.id } != 1 ||
-            answerGrantsFullAccess(request, kind.rawValue, mapOf("optionId" to option.id))
-        ) return null
+        val option = permission.routineAnswerOption(kind) ?: return null
+        if (answerGrantsFullAccess(request, kind.rawValue, mapOf("optionId" to option.id))) return null
     }
     return request
 }
@@ -295,7 +304,7 @@ internal fun RoutineAnswerButtons(
             app.requests.rereadSession(host, sessionId)
             return
         }
-        val option = request.permission.options.single { it.kind == kind }
+        val option = request.permission.routineAnswerOption(kind) ?: return
         val accepted = host.answers.answer(
             sessionId = sessionId,
             request = request,

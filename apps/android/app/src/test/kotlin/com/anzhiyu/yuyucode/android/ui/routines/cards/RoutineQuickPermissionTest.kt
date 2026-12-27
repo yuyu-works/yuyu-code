@@ -78,6 +78,24 @@ class RoutineQuickPermissionTest {
     }
 
     @Test
+    fun codexDeclineComesBeforeCancelAndAllowMustStayUnambiguous() {
+        val options = listOf(
+            PendingPermission.Option("allow_once", "Allow", PermissionKind.ALLOW_ONCE),
+            PendingPermission.Option("allow_for_session", "Session", PermissionKind.ALLOW_ALWAYS),
+            PendingPermission.Option("decline", "Decline", PermissionKind.REJECT_ONCE),
+            PendingPermission.Option("cancel", "Cancel", PermissionKind.REJECT_ONCE),
+        )
+        val codex = permission.copy(options = options)
+        val approved = requireNotNull(quick(command, codex)).permission
+        assertEquals("decline", approved.routineAnswerOption(PermissionKind.REJECT_ONCE)?.id)
+        assertEquals("allow_once", approved.routineAnswerOption(PermissionKind.ALLOW_ONCE)?.id)
+        assertNull(approved.routineAnswerOption(PermissionKind.ALLOW_ALWAYS))
+        assertNull(quick(command, codex.copy(options = options + options.first().copy(id = "other"))))
+        assertNull(quick(command, codex.copy(options = options + options[2])))
+        assertNull(quick(command, codex.copy(options = options.take(2))))
+    }
+
+    @Test
     fun terminalEchoMustRepeatExactlyTheVisibleCommand() {
         for (text in listOf(
             "pnpm test", "  $ pnpm test\n", "`pnpm test`", "`$ pnpm test`", fenceToolOutput("pnpm test"),
