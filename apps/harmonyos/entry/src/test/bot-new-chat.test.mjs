@@ -509,23 +509,30 @@ test('first Bot receipt: switching away while saving a share leaves it only in t
 // Use the app's serial write queue. Only the preferences under it are in memory.
 function queuedDrafts(saved, flush, beforePut = () => {}) {
   let writing;
+  let pending;
   const prefs = {
     hasSync: key => saved.has(key),
     getSync: (key, fallback) => saved.get(key) ?? fallback,
     putSync(key, value) {
       beforePut(key);
       writing = key;
-      saved.set(key, value);
+      pending = value;
     },
-    deleteSync(key) { writing = key; saved.delete(key); },
-    flush: async () => flush?.(writing),
+    deleteSync(key) { writing = key; pending = null; },
+    async flush() {
+      const key = writing;
+      const value = pending;
+      await flush?.(key);
+      if (value === null) saved.delete(key);
+      else saved.set(key, value);
+    },
   };
   const storage = load('state/DraftStore.ets', { ...kit, preferences: { getPreferencesSync: () => prefs } });
   storage.initializeDrafts({}, 'official', { status: 'signedOut' });
   return { PreferencesDraftStorage: storage.PreferencesDraftStorage };
 }
 
-test('first Bot receipt: a new default session cannot take a share while main is saving it', async () => {
+async function switchWhileSavingShare(failFirst) {
   const chats = [EMPTY_MAIN, SENT];
   const current = { defaultChatId: 'blank', mainSessionId: SENT.sessionId };
   const target = 'h1/sess-blank';
@@ -537,28 +544,40 @@ test('first Bot receipt: a new default session cannot take a share while main is
   ]);
   const prepare = store => {
     store.sessions = [{ id: target, hostId: 'h1', title: 'One', agentId: 'claude-code' }];
+    store.connections.get('h1').setForeground = () => {};
   };
   const writing = Promise.withResolvers();
-  let blocked = false;
+  const closing = Promise.withResolvers();
+  let attempts = 0;
   const phone = await onPage(chats, store => {
     prepare(store);
     store.setBotFirstDraft('h1', 'bot-busy', 'Shared', [shared]);
   }, {}, queuedDrafts(saved, key => {
     if (key !== mainDraft) return;
-    blocked = true;
-    return writing.promise;
+    return ++attempts === 1 ? writing.promise : closing.promise;
   }));
   await settled();
-  assert.equal(blocked, true);
+  assert.equal(attempts, 1);
   assert.equal(phone.view().typed, 'Other\nShared');
   assert.deepEqual(phone.page.firstBox.records(), [shared]);
   assert.equal(JSON.parse(saved.get(botDraft)).text, 'Shared');
   phone.push(botAt(6000, chats, current));
   phone.show('blank');
   const during = { text: phone.store.activeDraft.text, files: phone.store.activeTiles.map(tile => tile.record) };
-  writing.resolve();
+  if (failFirst) writing.reject(new Error('Disk full'));
+  else writing.resolve();
   await settled();
+  assert.equal(attempts, 2);
+  if (failFirst) {
+    assert.equal(JSON.parse(saved.get(mainDraft)).text, 'Other');
+    assert.equal(JSON.parse(saved.get(botDraft)).text, 'Shared');
+    assert.deepEqual(JSON.parse(saved.get(botDraft)).attachments, [shared]);
+  }
+  closing.resolve();
+  await settled();
+  assert.equal(JSON.parse(saved.get(mainDraft)).text, 'Other\nShared');
   assert.equal(await phone.store.addToBotDraft('h1', 'bot-busy', 'Later', [later]), true);
+  phone.store.setForeground(false);
   phone.page.aboutToDisappear();
   await settled();
 
@@ -574,6 +593,45 @@ test('first Bot receipt: a new default session cannot take a share while main is
   assert.deepEqual(during, { text: 'Two', files: [] });
   assert.equal(saved.has(botDraft), false);
   assert.equal([...phone.asked, ...back.asked].some(call => call.method.startsWith('bots.send')), false);
+}
+
+test('first Bot receipt: a new default session cannot take a share while main is saving it', async () => {
+  await switchWhileSavingShare(false);
+});
+
+test('first Bot receipt: closing main saves its share after the first flush fails', async () => {
+  await switchWhileSavingShare(true);
+});
+
+test('first Bot receipt: a background retry keeps edits and retires only the saved share', async () => {
+  const saved = new Map();
+  const shared = { id: 'shared', name: 'shared.txt', type: 'text/plain' };
+  const later = { id: 'later', name: 'later.txt', type: 'text/plain' };
+  let attempts = 0;
+  const phone = await onPage([EMPTY_MAIN, BLANK], store => {
+    store.connections.get('h1').setForeground = () => {};
+    store.setBotFirstDraft('h1', 'bot-busy', 'Shared', [shared]);
+  }, {}, queuedDrafts(saved, key => {
+    if (key === mainDraft && ++attempts <= 2) throw new Error('Disk full');
+  }));
+  await settled();
+  phone.type('Edited');
+  await phone.store.addToBotDraft('h1', 'bot-busy', 'Later', [later]);
+  phone.page.aboutToDisappear();
+  await settled();
+  assert.equal(attempts, 2);
+  assert.equal(saved.has(mainDraft), false);
+  assert.equal(JSON.parse(saved.get(botDraft)).text, 'Shared\n\nLater');
+  assert.deepEqual(JSON.parse(saved.get(botDraft)).attachments, [shared, later]);
+
+  phone.store.setForeground(false);
+  await settled();
+  assert.equal(attempts, 3);
+  assert.equal(JSON.parse(saved.get(mainDraft)).text, 'Edited');
+  assert.deepEqual(JSON.parse(saved.get(mainDraft)).attachments, [shared]);
+  assert.equal(JSON.parse(saved.get(botDraft)).text, 'Later');
+  assert.deepEqual(JSON.parse(saved.get(botDraft)).attachments, [later]);
+  assert.equal(phone.asked.some(call => call.method.startsWith('bots.send')), false);
 });
 
 test('first Bot receipt: a failed save retries in main and leaves only the later share for the new default', async () => {

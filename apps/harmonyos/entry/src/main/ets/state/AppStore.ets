@@ -951,8 +951,11 @@ export interface PendingBotDraft {
 }
 
 interface BotDraftClaim {
+  hostId: string;
+  botId: string;
   owner: string;
   shown: PendingBotDraft;
+  retries: Promise<boolean>[];
   saving?: Promise<boolean>;
 }
 
@@ -1882,7 +1885,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (problem === 'draft' && this.tileWatchers.has(id)) {
         this.showToast(sessionStrings(this.effectiveAppLanguage()).draftFailed);
       }
-    }, undefined, (id: string, draft: SessionDraft): void => this.recoveredDraft(id, draft));
+    }, undefined, (id: string, draft: SessionDraft): void => this.recoveredDraft(id, draft),
+    (id: string, write: Promise<boolean>): void => this.trackBotShareRetry(id, write));
   private tileWatchers: Map<string, (recoveredText?: string) => void> = new Map();
   private heldTimer: number = -1;
   private knownDraftIds: Set<string> = new Set();
@@ -5955,25 +5959,35 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   /** The editor can disappear before its write finishes. Reserve the backup for the owning draft. */
   claimBotShare(hostId: string, botId: string, owner: string, shown: PendingBotDraft, missing: AttachmentRecord[]): void {
-    const claim: BotDraftClaim = { owner, shown };
+    const claim: BotDraftClaim = { hostId, botId, owner, shown, retries: [] };
     this.botDraftClaims.set(this.botFirstDraftId(hostId, botId), claim);
-    claim.saving = this.finishBotShareSave(hostId, botId, claim, this.addToSessionDraft(owner, '', missing));
+    claim.saving = this.finishBotShareSave(claim, this.addToSessionDraft(owner, '', missing));
   }
 
   /** After a failed write, retry the owning chat's current draft, including any edits made since. */
   pendingBotShareSave(hostId: string, botId: string, owner?: string): Promise<boolean> | undefined {
     const claim = this.botDraftClaims.get(this.botFirstDraftId(hostId, botId));
     if (!claim || (owner !== undefined && claim.owner !== owner)) return undefined;
-    if (!claim.saving) claim.saving = this.finishBotShareSave(hostId, botId, claim, this.persistDraft(claim.owner));
+    if (!claim.saving) claim.saving = this.finishBotShareSave(claim, this.persistDraft(claim.owner));
     return claim.saving;
   }
 
-  private async finishBotShareSave(hostId: string, botId: string, claim: BotDraftClaim,
-    write: Promise<boolean>): Promise<boolean> {
-    const saved = await write;
+  /** Closing the editor can queue another write before the first one reports failure. */
+  private trackBotShareRetry(id: string, write: Promise<boolean>): void {
+    for (const claim of this.botDraftClaims.values()) {
+      if (claim.owner !== id) continue;
+      if (claim.saving) claim.retries.push(write);
+      else claim.saving = this.finishBotShareSave(claim, write);
+      return;
+    }
+  }
+
+  private async finishBotShareSave(claim: BotDraftClaim, write: Promise<boolean>): Promise<boolean> {
+    let saved = await write;
+    while (!saved && claim.retries.length > 0) saved = await claim.retries.shift()!;
     claim.saving = undefined;
-    if (!saved || this.botDraftClaims.get(this.botFirstDraftId(hostId, botId)) !== claim) return false;
-    this.consumeBotShare(hostId, botId, claim.owner);
+    if (!saved || this.botDraftClaims.get(this.botFirstDraftId(claim.hostId, claim.botId)) !== claim) return false;
+    this.consumeBotShare(claim.hostId, claim.botId, claim.owner);
     return true;
   }
 

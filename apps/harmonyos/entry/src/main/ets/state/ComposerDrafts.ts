@@ -375,15 +375,18 @@ export class ComposerDrafts {
   private readonly deletingHosts: Set<string> = new Set();
   private readonly moves: Map<string, Promise<boolean>> = new Map();
   private readonly recovered?: (id: string, draft: SessionDraft) => void;
+  private readonly autoSaving?: (id: string, write: Promise<boolean>) => void;
   private readonly timers: Map<string, number> = new Map();
   private openId: string | null = null;
 
   constructor(storage: DraftStorage, problem: (id: string, problem: DraftProblem) => void, delay: number = 1000,
-    recovered?: (id: string, draft: SessionDraft) => void) {
+    recovered?: (id: string, draft: SessionDraft) => void,
+    autoSaving?: (id: string, write: Promise<boolean>) => void) {
     this.storage = storage;
     this.problem = problem;
     this.delay = delay;
     this.recovered = recovered;
+    this.autoSaving = autoSaving;
   }
 
   private read(id: string): SessionDraft | undefined {
@@ -600,10 +603,15 @@ export class ComposerDrafts {
     return undefined;
   }
 
+  private autoSave(id: string): void {
+    const write = this.save(id);
+    this.autoSaving?.(id, write);
+  }
+
   flush(id: string): void {
     if (this.deleting.has(id)) void this.discard(id);
     else if (this.dirty.has(id) || this.timers.has(id) ||
-      (this.unread.has(id) && draftHasContent(this.load(id)))) void this.save(id);
+      (this.unread.has(id) && draftHasContent(this.load(id)))) this.autoSave(id);
   }
 
   flushAll(): void {
@@ -675,6 +683,6 @@ export class ComposerDrafts {
 
   private schedule(id: string): void {
     clearTimeout(this.timers.get(id));
-    this.timers.set(id, setTimeout((): void => { void this.save(id); }, this.delay));
+    this.timers.set(id, setTimeout((): void => this.autoSave(id), this.delay));
   }
 }
