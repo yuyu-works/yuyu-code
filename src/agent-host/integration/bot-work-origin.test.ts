@@ -814,15 +814,31 @@ it("goes on asking about what the user's private chat sent out once it is delete
   for (const work of works) expect(await askedFor(h, work)).toEqual(BOTH)
 })
 
+async function finishQueuedWork(h: Computers, chat: string, target: { id: string; host?: string }) {
+  // Even an urgent message waits behind the Bot's earlier one.
+  const urgent = await tell(h.home, chat, { ...target, text: 'Check it' })
+  expect(urgent.delivered).toBe('queued')
+  const from = { sessionId: chat, bot: { id: h.botId, level: 'full' } }
+  expect((await kept(h, target.id)).waits).toMatchObject([
+    { from, content: [{ text: 'Fix it' }] },
+    { from, content: [{ text: 'Check it' }], now: true },
+  ])
+  // Another session ends /cancel. Its /requests turn asks nothing, then both Bot turns run.
+  const mine = await ownSession(h.home, h.window)
+  const interrupt = await tell(h.home, mine, { ...target, text: '/requests' })
+  expect(interrupt.delivered).toBe('interrupted')
+  expect(await askedFor(h, target.id, 4)).toEqual([])
+}
+
 it('takes nothing into work on the other computer from someone outside there', async () => {
   const h = await setUp()
   const chat = await h.say('Look at the queue')
   const work = await startWork(h, chat, 'there', { there: true, prompt: '/cancel' })
-  await tell(h.home, chat, { id: work, host: FAR, now: false })
+  const target = { id: work, host: FAR }
+  expect((await tell(h.home, chat, { ...target, now: false })).delivered).toBe('queued')
   const visitor = await visited(h.far, h.farWindow)
   await refused(h, work, () => tell(h.far, visitor, { id: work }))
-  await tell(h.home, chat, { id: work, host: FAR })
-  expect(await askedFor(h, work, 3)).toEqual([])
+  await finishQueuedWork(h, chat, target)
   expect(await reported(h, chat, 'there')).toBe('report')
 })
 
@@ -896,8 +912,8 @@ it.each([
   const h = await setUp()
   const chat = await h.say('Look at the queue')
   const work = await startWork(h, chat, 'work', { there, prompt: '/cancel' })
-  const mine = { id: work, ...(there ? { host: FAR } : {}) }
-  await tell(h.home, chat, { ...mine, now: false })
+  const target = { id: work, ...(there ? { host: FAR } : {}) }
+  expect((await tell(h.home, chat, { ...target, now: false })).delivered).toBe('queued')
   const answered = askTheUser(there ? h.far : h.home, work)
   if (there) h.tellHome(work)
   const requestId = await vi.waitFor(async () => {
@@ -915,8 +931,7 @@ it.each([
   await h.say('Go on')
   await answer()
   expect(await answered).toEqual({ answers })
-  await tell(h.home, chat, mine)
-  expect(await askedFor(h, work, 3)).toEqual([])
+  await finishQueuedWork(h, chat, target)
   expect(await reported(h, chat, 'work')).toBe('report')
 })
 
