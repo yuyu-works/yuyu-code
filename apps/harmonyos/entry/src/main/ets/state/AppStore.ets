@@ -1018,6 +1018,7 @@ export interface PairingPreview {
 
 export interface PairingFlowState {
   preview?: PairingPreview;
+  expiredLookupId?: number;
   members?: PairingMemberView[];
   retryAttempt?: number;
   active: boolean;
@@ -15316,7 +15317,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
             : redeemed.reason === 'invalid'
               ? 'invalid_link'
               : 'connection';
-        this.pairing = { active: true, kind: 'link', step: 'error', verificationCode: '', errorMessage: errKey, failure: '' };
+        this.pairing = { active: true, kind: 'link', step: 'error', verificationCode: '', errorMessage: errKey,
+          expiredLookupId: errKey === 'code_not_found' ? lookup.id : undefined, failure: '' };
         return false;
       }
       resolvedLink = redeemed.link;
