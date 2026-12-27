@@ -247,6 +247,35 @@ internal class DeviceRequestAnswer(
     }
 }
 
+/** Keep one slot for the leave itself so the last membership check never goes stale waiting to post. */
+internal class TeamRequestWindow(
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val pause: suspend (Long) -> Unit = { delay(it) },
+) {
+    private val recent = ArrayDeque<Long>()
+
+    fun record() = synchronized(recent) {
+        if (recent.size == REQUESTS_PER_MINUTE - 1) recent.removeFirst()
+        recent.addLast(nowMs())
+    }
+
+    suspend fun beforeLeaveRead() {
+        while (true) {
+            val remaining = synchronized(recent) {
+                if (recent.size < REQUESTS_PER_MINUTE - 1) return
+                recent.first() + WINDOW_MS - nowMs()
+            }
+            if (remaining <= 0) return
+            pause(remaining)
+        }
+    }
+
+    private companion object {
+        const val REQUESTS_PER_MINUTE = 120
+        const val WINDOW_MS = 60_000L
+    }
+}
+
 /**
  * The team service of one server, for one account. Reads only what this app needs, and takes an
  * answer for the service's own only when it has the service's form: a list that is missing is no
@@ -258,6 +287,8 @@ internal class TeamApi(
     private val signIn: TeamSignIn,
     /** How many requests may still go out. Null for as many as it takes. */
     private val left: AtomicInteger? = null,
+    private val window: TeamRequestWindow = TeamRequestWindow(),
+    private val leavingTeam: Boolean = false,
 ) {
     private val base = origin.trimEnd('/') + "/api/v1"
 
@@ -265,7 +296,10 @@ internal class TeamApi(
      * The same service for one reading of all teams. It stops short of the 120 requests that a sign-in has in a
      * minute for all parts of the app, and ends with [TeamCallException.Spent] from there on.
      */
-    fun forOneReading() = TeamApi(origin, fetcher, signIn, AtomicInteger(ONE_READING))
+    fun forOneReading() = TeamApi(origin, fetcher, signIn, AtomicInteger(ONE_READING), window)
+
+    /** Preview and confirmation are separate actions, with other reads possible in between. */
+    fun forTeamLeave() = TeamApi(origin, fetcher, signIn, window = window, leavingTeam = true)
 
     /** The teams this account is an active member of. */
     suspend fun teams(): List<TeamRow> = get("/teams") { answer ->
@@ -666,10 +700,15 @@ internal class TeamApi(
         headers: Map<String, String> = emptyMap(),
         read: (JsonObject) -> T,
     ): T {
-        var token = signIn.token() ?: throw noToken()
+        suspend fun accessToken(refused: String? = null): String {
+            // Check the account after any wait, including on a renewed read.
+            if (leavingTeam && method == "GET") window.beforeLeaveRead()
+            return signIn.token(refused) ?: throw noToken()
+        }
+        var token = accessToken()
         var response = send(path, method, body, headers, token)
-        if (response.statusCode == 401) {
-            token = signIn.token(refused = token) ?: throw noToken()
+        if (response.statusCode == 401 && (!leavingTeam || method == "GET")) {
+            token = accessToken(refused = token)
             response = send(path, method, body, headers, token)
         }
         val answer = try {
@@ -724,6 +763,8 @@ internal class TeamApi(
             throw cancelled
         } catch (e: Exception) {
             throw TeamCallException.Unreachable(cause = e)
+        } finally {
+            window.record()
         }
     }
 

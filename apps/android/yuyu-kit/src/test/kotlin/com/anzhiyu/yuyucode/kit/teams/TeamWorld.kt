@@ -73,6 +73,7 @@ internal class Gear(
 internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
     val instance: ByteArray = TeamSuite.hexDecode(UUID.randomUUID().toString().replace("-", ""))
     var now: Long = Instant.parse("2026-12-01T09:12:00Z").toEpochMilli()
+    var waitForLeave: suspend (Long) -> Unit = { now += it }
     val teams = LinkedHashMap<String, WorldTeam>()
 
     /** Who a token stands for. */
@@ -834,7 +835,7 @@ internal class WorldPhone(private val world: TeamWorld, val person: Person, val 
 
     private fun start() = TeamDirectory(
         account = person.account,
-        api = TeamApi(TeamWorld.ORIGIN, world, signIn),
+        api = TeamApi(TeamWorld.ORIGIN, world, signIn, window = TeamRequestWindow({ world.now }, { world.waitForLeave(it) })),
         store = TeamStore(folder, secrets),
         server = TeamServerSource(known) { world.saysItIs() },
         model = "Pixel 9",

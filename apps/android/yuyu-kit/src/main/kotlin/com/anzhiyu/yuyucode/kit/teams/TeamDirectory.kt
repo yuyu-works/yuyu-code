@@ -4,7 +4,9 @@ import com.anzhiyu.yuyucode.kit.teamcrypto.TeamCryptoException
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamSuite
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -515,14 +517,16 @@ class TeamDirectory internal constructor(
             if (project != null && (project in saved.leavingProjects || view.projects.none { it.id == project })) {
                 return@act TeamTrouble.CHANGED
             }
-            val checked = api.checkLeave(account, view, project, confirmation)
+            val through = if (project == null) api.forTeamLeave() else api
+            val checked = through.checkLeave(account, view, project, confirmation)
             if (checked !is TeamLeave.Confirmation || confirmation == null) {
                 session.leaveConfirmation = checked as? TeamLeave.Confirmation
                 answer = checked
                 return@act null
             }
 
-            session.sendLeave(api, store, account, project)
+            if (project == null) currentCoroutineContext().ensureActive()
+            session.sendLeave(through, store, account, project)
             val done = guarded(session) {
                 if (project == null) clear(session, TeamEnding.LEFT)
                 else session.clearProject(store, account, project)

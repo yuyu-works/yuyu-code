@@ -1,7 +1,14 @@
 package com.anzhiyu.yuyucode.kit.teams
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -10,6 +17,8 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
 import java.util.UUID
 
@@ -40,6 +49,132 @@ class TeamLeaveTest {
 
     private suspend fun preview(project: WorldProject? = null) =
         app.checkLeave(team.id, project?.id) as TeamLeave.Confirmation
+
+    /** Only the active grants are needed for the extra projects. */
+    private suspend fun prepareTeamLeave(count: Int): List<String> {
+        join()
+        app.refresh()
+        world.now += 60_000
+        world.asked.clear()
+        val ids = List(count) { UUID.randomUUID().toString() }
+        val projects = TeamWorld.answer {
+            putJsonArray("projects") {
+                for (id in ids) addJsonObject {
+                    put("id", id)
+                    put("code", "P")
+                    put("role", "member")
+                }
+            }
+        }
+        val members = TeamWorld.answer {
+            putJsonArray("members") {
+                addJsonObject {
+                    put("accountId", me.account)
+                    put("role", "member")
+                }
+                addJsonObject {
+                    put("accountId", owner.account)
+                    put("role", "lead")
+                }
+            }
+        }
+        val recent = ArrayDeque<Long>()
+        world.instead = { path ->
+            while (recent.isNotEmpty() && recent.first() <= world.now - 60_000) recent.removeFirst()
+            recent.addLast(world.now)
+            when {
+                recent.size > 120 -> TeamWorld.tooMany()
+                path.endsWith("/projects") -> projects
+                path.endsWith("/members") -> members
+                else -> null
+            }
+        }
+        return ids.map { "/teams/${team.id}/projects/$it/members" }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = [0, 3, 38, 39, 48, 49])
+    fun `team preview both rechecks and one submission share a rolling minute`(count: Int) = runTest {
+        val members = prepareTeamLeave(count)
+        val start = world.now
+        val question = preview()
+        val first = listOf("/teams", "/teams/${team.id}/projects") + members
+        assertEquals(first, world.asked)
+        assertEquals(TeamLeave.Left(false), app.confirmLeave(question))
+        assertEquals(first + first + "/teams/${team.id}/projects" + members.reversed() + "/teams/${team.id}/leave", world.asked)
+        assertEquals(if (count <= 38) 0L else 60_000L, world.now - start)
+    }
+
+    @Test
+    fun `a renewed read counts and time spent confirming reduces the wait`() = runTest {
+        val members = prepareTeamLeave(38)
+        val serve = world.instead
+        world.instead = { path ->
+            val answer = serve(path)
+            if (world.asked.size == 1) TeamWorld.refusal(401, "invalid_token") else answer
+        }
+        val question = preview()
+        world.now += 17_000
+        world.waitForLeave = { remaining ->
+            assertEquals(43_000L, remaining)
+            assertEquals(119, world.asked.size)
+            world.now += remaining
+        }
+        assertEquals(TeamLeave.Left(false), app.confirmLeave(question))
+        assertEquals(121, world.asked.size)
+        assertEquals(listOf(members.first(), "/teams/${team.id}/leave"), world.asked.takeLast(2))
+    }
+
+    @Test
+    fun `a wait never carries the previous sign-in to another account`() = runTest {
+        prepareTeamLeave(39)
+        val question = preview()
+        world.waitForLeave = { remaining ->
+            phone.signIn.isSignedIn = false
+            world.now += remaining
+        }
+        assertEquals(TeamLeave.Blocked(TeamTrouble.SIGN_IN), app.confirmLeave(question))
+        assertEquals(119, world.asked.size)
+        assertTrue(posts.isEmpty())
+        assertNotNull(phone.keys(team))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `cancelling a wait during the last recheck leaves no intent to recover`() = runTest {
+        prepareTeamLeave(39)
+        val question = preview()
+        world.waitForLeave = { awaitCancellation() }
+        val job = launch { app.confirmLeave(question) }
+        runCurrent()
+        assertTrue(job.isActive)
+        assertEquals(119, world.asked.size)
+        job.cancelAndJoin()
+        assertTrue(posts.isEmpty())
+        assertEquals(TeamLeave.Blocked(TeamTrouble.CHANGED), app.confirmLeave(question))
+        phone.restart()
+        app.load()
+        assertEquals(TeamStanding.APPROVED, view.standing)
+        assertNotNull(phone.keys(team))
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = [401, 429])
+    fun `a refused team submission is never replayed`(status: Int) = runTest {
+        join()
+        app.refresh()
+        val question = preview()
+        val before = phone.keys(team)!!.encoded()
+        world.instead = { path ->
+            if (!path.endsWith("/leave")) null
+            else if (status == 401) TeamWorld.refusal(401, "invalid_token") else TeamWorld.tooMany(1)
+        }
+        val reason = if (status == 401) TeamTrouble.SIGN_IN else TeamTrouble.TOO_OFTEN
+        assertEquals(TeamLeave.Blocked(reason), app.confirmLeave(question))
+        assertEquals(1, posts.size)
+        assertArrayEquals(before, phone.keys(team)!!.encoded())
+        assertEquals(TeamStanding.APPROVED, view.standing)
+    }
 
     @Test
     fun `project receipt clears only that project even offline after restart`() = runTest {
