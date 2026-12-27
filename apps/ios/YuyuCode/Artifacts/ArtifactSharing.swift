@@ -1,7 +1,5 @@
-import LinkPresentation
 import Observation
 import SwiftUI
-import UniformTypeIdentifiers
 import YuyuKit
 
 /// Capture identity at the tap. The retry uses the same client, version, title and RPC scope.
@@ -169,15 +167,18 @@ struct ArtifactExportRequest {
       popover.sourceView = owner.view
       popover.sourceRect = CGRect(x: bounds.midX, y: bounds.maxY - 44, width: 1, height: 1)
     }
-    sheet.completionWithItemsHandler = { [weak self, weak sheet] _, completed, _, error in
+    sheet.completionWithItemsHandler = { @Sendable [weak self, weak sheet] _, completed, _, error in
       ArtifactShareFile.retainAfterHandoff(files)
-      guard let self, let sheet, self.activity?.sheet === sheet else { return }
-      activity = nil
-      if error != nil {
-        failure = String(localized: "The receiving app couldn’t accept the file.", table: "Yuyu")
-      } else {
-        retry = nil
-        if completed { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+      let failed = error != nil
+      Task { @MainActor [weak self, weak sheet] in
+        guard let self, let sheet, self.activity?.sheet === sheet else { return }
+        activity = nil
+        if failed {
+          failure = String(localized: "The receiving app couldn’t accept the file.", table: "Yuyu")
+        } else {
+          retry = nil
+          if completed { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+        }
       }
     }
     activity = (sheet, files)
@@ -204,49 +205,6 @@ struct ArtifactExportRequest {
       ArtifactShareFile.retainAfterHandoff(activity.files)
       activity.sheet.dismiss(animated: false)
     }
-  }
-}
-
-/// One ready file URL, including for the placeholder. Metadata never carries an artifact address.
-private final class ArtifactActivityItem: NSObject, UIActivityItemSource {
-  let file: ArtifactShareFile
-  let image: UIImage?
-
-  init(_ file: ArtifactShareFile) {
-    self.file = file
-    image = file.thumbnail.flatMap { UIImage(data: $0) }
-    super.init()
-  }
-
-  func activityViewControllerPlaceholderItem(_ activityViewController: UIActivityViewController) -> Any { file.url }
-
-  func activityViewController(
-    _ activityViewController: UIActivityViewController, itemForActivityType activityType: UIActivity.ActivityType?
-  ) -> Any? { file.url }
-
-  func activityViewController(
-    _ activityViewController: UIActivityViewController,
-    dataTypeIdentifierForActivityType activityType: UIActivity.ActivityType?
-  ) -> String { file.type.identifier }
-
-  func activityViewController(
-    _ activityViewController: UIActivityViewController, subjectForActivityType activityType: UIActivity.ActivityType?
-  ) -> String { file.title }
-
-  func activityViewController(
-    _ activityViewController: UIActivityViewController,
-    thumbnailImageForActivityType activityType: UIActivity.ActivityType?,
-    suggestedSize size: CGSize
-  ) -> UIImage? { image }
-
-  func activityViewControllerLinkMetadata(_ activityViewController: UIActivityViewController) -> LPLinkMetadata? {
-    let metadata = LPLinkMetadata()
-    metadata.title = file.title
-    if let image {
-      metadata.imageProvider = NSItemProvider(object: image)
-      metadata.iconProvider = metadata.imageProvider
-    }
-    return metadata
   }
 }
 
