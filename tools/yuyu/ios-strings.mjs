@@ -14,7 +14,7 @@
 //
 //   node tools/yuyu/ios-strings.mjs           # write them
 //   node tools/yuyu/ios-strings.mjs --check   # exit 1 while one says Kettu or lacks our Chinese,
-//                                             # or two keys of a table would stop Xcode's build
+//                                             # a routine uses a retired key, or symbols clash
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -674,17 +674,24 @@ export function sameSymbolKeys(catalog) {
   return [...bySymbol.values()].filter((keys) => keys.length > 1)
 }
 
-/** Check generated Swift symbols, including manual entries without a name in our catalogs. */
-function symbolErrors() {
+/** Check Swift symbols and references to routine keys removed during catalog sync. */
+function catalogErrors() {
+  const paths = ['*.xcstrings', 'YuyuCode/Routines/*.swift']
   const listed = execFileSync(
     'git',
-    ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '*.xcstrings'],
+    ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...paths],
     { cwd: IOS, encoding: 'utf8' },
   )
   return listed.split('\0').flatMap((path) => {
     const file = join(IOS, path)
     if (!path || !existsSync(file)) return []
-    const catalog = JSON.parse(readFileSync(file, 'utf8'))
+    const source = readFileSync(file, 'utf8')
+    if (path.endsWith('.swift')) {
+      return OLD_ROUTINE_LIMIT_KEYS.filter((key) => source.includes(`"${key}"`)).map(
+        (key) => `${path}: retired routine time limit key ${JSON.stringify(key)}`,
+      )
+    }
+    const catalog = JSON.parse(source)
     const errors = sameSymbolKeys(catalog).map(
       (keys) => `${path}: same symbol for ${keys.map((key) => JSON.stringify(key)).join(', ')}`,
     )
@@ -702,14 +709,14 @@ function symbolErrors() {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const check = process.argv.includes('--check')
   const changed = brandCatalogs({ check })
-  const errors = check ? symbolErrors() : []
+  const errors = check ? catalogErrors() : []
   if (check && changed) {
     console.error(
       `${changed} strings in the iOS catalogs say Kettu or lack our Chinese: run node tools/yuyu/ios-strings.mjs`,
     )
   }
   if (errors.length) {
-    console.error(`Xcode cannot generate symbols for these keys:\n  ${errors.join('\n  ')}`)
+    console.error(`iOS string catalog errors:\n  ${errors.join('\n  ')}`)
   }
   if (check && (changed || errors.length)) process.exit(1)
   console.log(
