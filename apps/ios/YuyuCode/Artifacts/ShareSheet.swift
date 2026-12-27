@@ -32,14 +32,15 @@ struct ShareSheet: View {
       publishedAt: page.map { host.clock.local($0.publishedAt) }, cloudEnabled: host.cloudEnabled,
       visitors: visitors, doing: session.doing, failed: snapshot.failed, target: snapshot.destination,
       choice: session.choice, availability: state, destinationChanged: session.destinationChanged,
-      unmatched: session.unmatched)
+      unmatched: session.unmatched, refreshProblem: snapshot.plan.refreshProblem)
   }
 
   var body: some View {
     let snapshot = session.snapshot(input)
     SharePageView(
       data: data(snapshot), act: { act($0, confirmed: $1, from: snapshot) }, selectTarget: { session.select($0) },
-      open: open, settings: openSharingSettings, refresh: { reload += 1 }
+      open: open, settings: openSharingSettings, currentItem: { session.item(from: snapshot, now: input) },
+      publishID: snapshot.id, refresh: { reload += 1 }
     ) {
       if let summary = model.summary {
         ArtifactThumbnail(host: host, artifact: summary)
@@ -115,7 +116,8 @@ struct ShareSheet: View {
   /// A sharing call's failure, said for the user.
   static func failureText(_ failure: SharingFailure) -> String {
     switch failure.reason {
-    case "unconfirmed": yuyuText("The last publish is still unconfirmed. Try again to check its status.")
+    case "unconfirmed":
+      yuyuText("Tap “Try again” to check. If the page wasn’t published, we’ll retry once with the same settings.")
     case "network": String(localized: "The sharing service could not be reached. Check your connection and try again.")
     case "signed_out": String(localized: "Sign in to Kettu to publish.")
     case "other_account": String(localized: "This page was published with another account.")

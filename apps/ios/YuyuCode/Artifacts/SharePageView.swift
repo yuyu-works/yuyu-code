@@ -8,6 +8,8 @@ struct SharePageView<Thumbnail: View>: View {
   let selectTarget: (SharingTarget) -> Void
   let open: () -> Void
   let settings: () -> Void
+  let currentItem: () -> SharePage.Item?
+  var publishID: ShareSession.Snapshot.ID?
   var refresh: () -> Void = {}
   @ViewBuilder var thumbnail: Thumbnail
 
@@ -95,9 +97,10 @@ struct SharePageView<Thumbnail: View>: View {
       confirmation = nil
       copied = nil
     }
+    .onChange(of: plan.buttons.first) { copied = nil }
     .task(id: copied) {
       guard copied != nil else { return }
-      try? await Task.sleep(for: .seconds(plan.code ? 4 : 2))
+      try? await Task.sleep(for: .seconds(plan.buttons.first == .copyLinkAndCode ? 4 : 2))
       if !Task.isCancelled { copied = nil }
     }
   }
@@ -274,7 +277,9 @@ struct SharePageView<Thumbnail: View>: View {
         }
       }
       ShareSection(bottom: plan.buttons.isEmpty ? 0 : plan.code ? 18 : 22) {
-        if plan.code, let code = data.page?.code { password(code).id(code).padding(.top, 6) }
+        if plan.code, let page = data.page, let code = page.code, let item = plan.item(for: page) {
+          password(code, item: item).id(item).padding(.top, 6)
+        }
         if let note = plan.note, note != .cdn {
           data.explanation(note)
             .font(Typography.scaled(plan.link || plan.publishTo ? 15 : 16, relativeTo: .callout))
@@ -364,12 +369,12 @@ struct SharePageView<Thumbnail: View>: View {
       if type.isAccessibilitySize {
         VStack(alignment: .leading, spacing: 10) {
           content
-          noticeButton(notice)
+          noticeButtons(notice)
         }
       } else {
         HStack(spacing: 12) {
           content
-          noticeButton(notice)
+          noticeButtons(notice)
         }
       }
     }
@@ -379,27 +384,31 @@ struct SharePageView<Thumbnail: View>: View {
     .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 14))
   }
 
-  @ViewBuilder private func noticeButton(_ notice: SharePage.Notice) -> some View {
-    if notice == .accessUnconfirmed || data.serviceUnavailable {
-      Button("Refresh", action: refresh)
-        .buttonStyle(.ink(.small))
-        .fixedSize()
-        .disabled(data.doing != nil)
-    } else if notice == .newer || notice == .failed {
-      Button {
-        if notice == .newer { act(.update, false) } else { retry() }
-      } label: {
-        if data.doing == .update {
-          ProgressView().controlSize(.small)
-        } else if notice == .newer {
-          Text("Update")
-        } else {
-          Text("Try again", tableName: "Yuyu")
+  @ViewBuilder private func noticeButtons(_ notice: SharePage.Notice) -> some View {
+    let hasAction = notice == .newer || notice == .failed
+    if hasAction || plan.canRefresh {
+      VStack(spacing: 8) {
+        if hasAction {
+          Button {
+            if notice == .newer { act(.update, false) } else { retry() }
+          } label: {
+            if data.doing == .update {
+              ProgressView().controlSize(.small)
+            } else if notice == .newer {
+              Text("Update")
+            } else {
+              Text("Try again", tableName: "Yuyu")
+            }
+          }
+          .disabled(plan.unpublish != .on)
+        }
+        if plan.canRefresh {
+          Button("Refresh", action: refresh)
+            .disabled(data.doing != nil)
         }
       }
       .buttonStyle(.ink(.small))
       .fixedSize()
-      .disabled(plan.unpublish != .on)
     }
   }
 
@@ -538,11 +547,12 @@ struct SharePageView<Thumbnail: View>: View {
     }
   }
 
-  private func password(_ code: String) -> some View {
+  private func password(_ code: String, item: SharePage.Item) -> some View {
     let label = Text("Access code")
       .font(Typography.scaled(15, relativeTo: .subheadline))
       .foregroundStyle(Palette.ink2)
     let value = Button {
+      guard let code = item.code, currentItem() == item else { return }
       copy(code, expires: true)
     } label: {
       Text(verbatim: code.uppercased())
@@ -553,17 +563,18 @@ struct SharePageView<Thumbnail: View>: View {
         .privacySensitive()
     }
     .accessibilityLabel(Text("Access code \(code.map(String.init).joined(separator: " "))"))
-    .accessibilityHint("Copies the access code")
+    .accessibilityHint(item.code == nil ? Text(verbatim: "") : Text("Copies the access code"))
+    .disabled(item.code == nil)
     let change = Button {
       act(.newCode, false)
     } label: {
-      if data.doing == .newCode {
-        ProgressView().controlSize(.small)
-      } else {
-        Text("share.changeCode", tableName: "Yuyu")
-          .font(Typography.scaled(15, relativeTo: .subheadline))
-          .foregroundStyle(Palette.control)
-      }
+      Text("share.changeCode", tableName: "Yuyu")
+        .font(Typography.scaled(15, relativeTo: .subheadline))
+        .foregroundStyle(Palette.control)
+        .opacity(data.doing == .newCode ? 0 : 1)
+        .overlay {
+          if data.doing == .newCode { ProgressView().controlSize(.small) }
+        }
     }
     .disabled(plan.levels != .on)
     return ViewThatFits(in: .horizontal) {
@@ -604,34 +615,36 @@ struct SharePageView<Thumbnail: View>: View {
           Text("Publish")
         }
       }
-      // A press that began before the warning appeared must not finish as a new publish.
-      .id(data.unmatched)
+      // Cancel a held press when a different selection or retry takes its place.
+      .id(publishID)
       .buttonStyle(.ink(.large, fill: true))
       .disabled(
         data.doing != nil || data.head == nil
-          || (first == .publish && data.destination == .kettu && data.serviceUnavailable))
+          || (first == .publish && data.destination == .kettu && plan.refreshProblem == .unreached))
     case .openSharingSettings:
       Button(action: settings) {
         Text("Open Settings › Sharing", tableName: "Yuyu").lineLimit(2).multilineTextAlignment(.center)
       }
       .buttonStyle(.ink(.large, fill: true))
     case .copyLink, .copyLinkAndCode:
-      if let page = data.page {
-        // Cancel a press on an obsolete link or code as soon as the new snapshot arrives.
-        sharing(page, withCode: first == .copyLinkAndCode).id(page)
+      if let page = data.page, let item = plan.item(for: page) {
+        // The page itself stays unchanged until the computer answers.
+        sharing(item).id(item).id(page)
       }
     case .send: EmptyView()
     }
   }
 
-  @ViewBuilder private func sharing(_ page: PublishedArtifact, withCode: Bool) -> some View {
-    let item =
-      if withCode, let code = page.code {
-        String(localized: "\(page.url)\nAccess code: \(code)")
-      } else { page.url }
+  @ViewBuilder private func sharing(_ item: SharePage.Item) -> some View {
+    let withCode = item.code != nil
+    let text =
+      if let code = item.code {
+        String(localized: "\(item.url)\nAccess code: \(code)")
+      } else { item.url }
     let label = withCode ? yuyuText("Copy link and code") : String(localized: "Copy link")
     let primary = Button {
-      copy(item, expires: withCode)
+      guard currentItem() == item else { return }
+      copy(text, expires: withCode)
       copied = UUID()
     } label: {
       if copied != nil {
@@ -647,13 +660,14 @@ struct SharePageView<Thumbnail: View>: View {
       }
     }
     .buttonStyle(.ink(.large, fill: true))
-    let send = ShareLink(item: item) { Text("Send", tableName: "Yuyu") }
+    let send = ShareLink(item: text) { Text("Send", tableName: "Yuyu") }
       .buttonStyle(.quiet(.large, fill: true))
-      .disabled(!plan.canSend)
+      .disabled(!item.canSend)
     if plan.buttons.contains(.send) {
       let primaryWidth = max(0, width - 2 * inset - 10) * 5 / 9
       let font = Typography.system(16, .semibold, like: .callout)
-      let needed = (label as NSString).size(withAttributes: [.font: font]).width + 12
+      let fullLabel = plan.code ? yuyuText("Copy link and code") : label
+      let needed = (fullLabel as NSString).size(withAttributes: [.font: font]).width + 12
       if type.isAccessibilitySize || font.pointSize >= 20 || needed > primaryWidth {
         VStack(spacing: 10) {
           primary

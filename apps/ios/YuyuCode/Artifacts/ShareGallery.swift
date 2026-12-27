@@ -24,7 +24,7 @@
             selectTarget: {
               data.target = $0; data.failed = nil
             },
-            open: {}, settings: {}
+            open: {}, settings: {}, currentItem: { data.page.flatMap { data.plan.item(for: $0) } }
           ) {
             if let host, let artifact {
               ArtifactThumbnail(host: host, artifact: artifact)

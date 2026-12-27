@@ -19,12 +19,15 @@ struct SharePageData {
   var availability: ShareSession.Availability = .ready
   var destinationChanged = false
   var unmatched = false
+  var refreshProblem: SharePage.Notice?
 
   var checking: Bool { doing == .publish && failed?.what == .publish }
-  var serviceUnavailable: Bool { cloudEnabled && status?.kettu.serviceUnavailable == true && page == nil }
 
   private var serviceMessage: String {
-    yuyuText("Can’t reach the sharing service right now. Refresh to try again.")
+    if failed?.what == .publish, target == .kettu {
+      return yuyuText("Can’t reach the Yuyu Code sharing service to check the publish status.")
+    }
+    return yuyuText("Can’t reach the Yuyu Code sharing service right now.")
   }
 
   private var destinationMessage: String {
@@ -42,8 +45,16 @@ struct SharePageData {
     case .forbidden: yuyuText("You don’t have permission to share this page.")
     case .failed: yuyuText("Couldn’t read sharing settings from this computer.")
     case .unreached:
-      (unmatched ? unmatchedMessage + "\n" : destinationChanged ? destinationMessage + "\n" : "") + serviceMessage
-    case .pending: yuyuText("The last publish is still unconfirmed. Refresh to check again.")
+      [
+        unmatched ? unmatchedMessage : nil, destinationChanged ? destinationMessage : nil,
+        refreshProblem == .unreached
+          ? serviceMessage : yuyuText("Can’t reach the sharing service right now. Refresh to try again."),
+      ].compactMap { $0 }.joined(separator: "\n")
+    case .pending:
+      [
+        yuyuText("The last publish is still unconfirmed. Refresh to check again."),
+        destinationChanged ? destinationMessage : nil, refreshProblem == .unreached ? serviceMessage : nil,
+      ].compactMap { $0 }.joined(separator: "\n")
     }
   }
 
@@ -51,7 +62,7 @@ struct SharePageData {
     SharePage(
       page: page, status: status, head: head, cloudEnabled: cloudEnabled, visitors: visitors,
       doing: doing, failed: failed, target: target, choice: choice, unmatched: unmatched,
-      destinationChanged: destinationChanged)
+      destinationChanged: destinationChanged, checkFailed: refreshProblem == .checkFailed)
   }
 
   var destination: SharingTarget? {
@@ -100,6 +111,13 @@ struct SharePageData {
   }
 
   func notice(_ kind: SharePage.Notice) -> (title: String, detail: String?) {
+    let words = primaryNotice(kind)
+    guard let refreshProblem, refreshProblem != kind else { return words }
+    let detail = [words.detail, primaryNotice(refreshProblem).title].compactMap { $0 }.joined(separator: "\n")
+    return (words.title, detail)
+  }
+
+  private func primaryNotice(_ kind: SharePage.Notice) -> (title: String, detail: String?) {
     switch kind {
     case .accessUnconfirmed:
       let risk =
@@ -109,8 +127,8 @@ struct SharePageData {
         default: yuyuText("This page may still be online.")
         }
       return (risk, yuyuText("Refresh to check before sharing."))
-    case .unreached:
-      return (yuyuText("Can’t reach the Yuyu Code sharing service right now."), nil)
+    case .unreached: return (serviceMessage, nil)
+    case .checkFailed: return (yuyuText("Couldn’t check the publish status. Refresh to check again."), nil)
     case .destinationChanged: return (destinationMessage, nil)
     case .unmatched:
       return (

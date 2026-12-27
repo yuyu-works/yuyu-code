@@ -20,7 +20,7 @@ public final class ShareSession {
   }
 
   /// The actual audience and version, including an older version selected in the viewer.
-  fileprivate struct Selection: Equatable, Sendable {
+  fileprivate struct Selection: Hashable, Sendable {
     let page: PublishedArtifact?
     let target: SharingTarget?
     let account: String?
@@ -32,13 +32,17 @@ public final class ShareSession {
   }
 
   /// Bind the button to what was displayed, even if tapped before the next redraw.
-  public struct Snapshot: Sendable {
-    fileprivate let selection: Selection
-    fileprivate let connection: Int?
-    fileprivate let serial: Int
+  public struct Snapshot: Identifiable, Sendable {
+    public struct ID: Hashable, Sendable {
+      fileprivate let selection: Selection
+      fileprivate let connection: Int?
+      fileprivate let serial: Int
+    }
+
+    public let id: ID
     public let failed: SharePage.Failure?
     public let plan: SharePage
-    public var destination: SharingTarget? { selection.target }
+    public var destination: SharingTarget? { id.selection.target }
   }
 
   public enum Availability: Equatable, Sendable {
@@ -56,6 +60,7 @@ public final class ShareSession {
   public private(set) var choice = ShareAccess.private
   private var target: SharingTarget?
   private var failure: (selection: Selection, detail: SharePage.Failure)?
+  private var checkFailed = false
   private var serial = 0
   private var revision = 0
   private var requestNumber = 0
@@ -79,6 +84,11 @@ public final class ShareSession {
       destinationChanged = failure.detail.what == .publish && page == nil
     } else if wasUnmatched != unmatched {
       // An earlier button cannot authorize another page, even with the same audience.
+      resetFailure()
+    } else if doing == nil, failure?.detail.what == .publish, failure?.selection.target == .kettu,
+      !value.kettu.serviceUnavailable,
+      (wasPending && !pending) || wasUnreached
+    {
       resetFailure()
     } else if doing == nil,
       wasPending != pending || wasUncertain != (page?.unconfirmed != nil)
@@ -109,7 +119,8 @@ public final class ShareSession {
     guard read == .ready, let status else { return read }
     if page == nil {
       if pending, snapshot(input).failed == nil { return .pending }
-      if input.cloudEnabled, status.kettu.account != nil, !status.kettu.canShare, status.cloudflare == nil,
+      if failure == nil, input.cloudEnabled, status.kettu.account != nil, !status.kettu.canShare,
+        status.cloudflare == nil,
         status.kettu.offered == nil || status.kettu.serviceUnavailable
       {
         return pending ? .pending : .unreached
@@ -137,6 +148,12 @@ public final class ShareSession {
       let before = revision
       let loaded = try await load()
       guard turn == opening, !Task.isCancelled else { return }
+      // A read-only refresh settles the old attempt, even when the same unmatched record remains.
+      if loaded, failure?.detail.what == .publish,
+        failure?.selection.target != .kettu || status?.kettu.unreached != true
+      {
+        resetFailure()
+      }
       read = loaded || before != revision ? .ready : .failed
     } catch {
       guard turn == opening, !Task.isCancelled else { return }
@@ -185,6 +202,7 @@ public final class ShareSession {
     destinationChanged = false
     serial += 1
     failure = nil
+    checkFailed = false
   }
 
   public func discardStaleFailure(_ input: Input) {
@@ -206,13 +224,21 @@ public final class ShareSession {
     let plan = SharePage(
       page: page, status: status, head: input.head, cloudEnabled: input.cloudEnabled, visitors: nil,
       doing: doing, failed: failed, target: destination, choice: choice, unmatched: unmatched,
-      destinationChanged: destinationChanged)
-    return Snapshot(selection: selection, connection: input.connection, serial: serial, failed: failed, plan: plan)
+      destinationChanged: destinationChanged, checkFailed: failed?.what == .publish && checkFailed)
+    let id = Snapshot.ID(selection: selection, connection: input.connection, serial: serial)
+    return Snapshot(id: id, failed: failed, plan: plan)
+  }
+
+  /// A press can end before SwiftUI replaces the old control.
+  public func item(from button: Snapshot, now: Input) -> SharePage.Item? {
+    guard let page, availability(now) == .ready else { return nil }
+    let current = snapshot(now)
+    guard button.id == current.id else { return nil }
+    return current.plan.item(for: page)
   }
 
   private func permits(_ action: SharePage.Action, from button: Snapshot, now: Input) -> Bool {
-    guard now.allowed, now.connection != nil, now.connection == button.connection, status != nil,
-      serial == button.serial, button.selection == snapshot(now).selection
+    guard now.allowed, now.connection != nil, status != nil, button.id == snapshot(now).id
     else { return false }
     let plan = button.plan
     switch action {
@@ -220,7 +246,7 @@ public final class ShareSession {
       if button.failed == nil, button.destination == .kettu, status?.kettu.serviceUnavailable == true {
         return false
       }
-      return page == nil && button.destination != nil && button.selection.version != nil
+      return page == nil && button.destination != nil && button.id.selection.version != nil
         && (plan.buttons == [.publish] || button.failed?.what == .publish)
     case .update:
       return plan.unpublish == .on && plan.open && now.head != nil
@@ -240,10 +266,10 @@ public final class ShareSession {
     else { return }
     let selection: Selection
     if button.failed?.what == action {
-      guard let failure, failure.selection == button.selection else { return }
+      guard let failure, failure.selection == button.id.selection else { return }
       selection = failure.selection
     } else {
-      selection = button.selection
+      selection = button.id.selection
     }
     destinationChanged = false
     doing = action
@@ -254,10 +280,9 @@ public final class ShareSession {
     if action == .publish, button.failed?.what == .publish {
       let checked = (try? await load()) == true
       guard permits(action, from: button, now: current()), failure != nil else { return }
-      guard checked, !pending, selection.target != .kettu || status?.kettu.unreached != true else {
-        failure = (selection, .init(what: action, error: .init(reason: "unconfirmed", message: nil)))
-        return
-      }
+      // Only the publish or a matching unanswered record can establish a missing receipt.
+      checkFailed = !checked || (selection.target == .kettu && status?.kettu.unreached == true)
+      guard !checkFailed, !pending else { return }
       // A refused republish can leave the same unmatched record on the computer.
       if unmatched {
         resetFailure()
@@ -268,6 +293,7 @@ public final class ShareSession {
       action != .publish || !pending
     else { return }
     failure = nil
+    checkFailed = false
     requestNumber += 1
     let request = requestNumber
     let before = revision

@@ -18547,19 +18547,36 @@
         }
       }
     },
-    "The last publish is still unconfirmed. Try again to check its status.": {
+    "Tap “Try again” to check. If the page wasn’t published, we’ll retry once with the same settings.": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The last publish is still unconfirmed. Try again to check its status."
+            "value": "Tap “Try again” to check. If the page wasn’t published, we’ll retry once with the same settings."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次发布的结果还没确认。点「再试一次」重新核实。"
+            "value": "点「再试一次」会先核实。确认未发布后，才会按原设置再发一次。"
+          }
+        }
+      }
+    },
+    "Couldn’t check the publish status. Refresh to check again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t check the publish status. Refresh to check again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这次没能核实发布状态，点「刷新」可再查一次。"
           }
         }
       }
@@ -18917,6 +18934,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "请先刷新核实，再分享。"
+          }
+        }
+      }
+    },
+    "Can’t reach the Yuyu Code sharing service to check the publish status.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Can’t reach the Yuyu Code sharing service to check the publish status."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时连不上鱼鱼 Code 分享服务，未能核实发布状态。"
           }
         }
       }

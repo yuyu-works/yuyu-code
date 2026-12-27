@@ -29,7 +29,7 @@ public struct SharePage: Equatable, Decodable, Sendable {
 
   public enum Notice: String, Decodable, Sendable {
     case failed, closed, cloudOff, otherAccount, codeLocked, newer, nearlyFull, reason, unmatched
-    case accessUnconfirmed, destinationChanged, unreached
+    case accessUnconfirmed, destinationChanged, unreached, checkFailed
   }
 
   public enum Note: String, Decodable, Sendable {
@@ -48,6 +48,7 @@ public struct SharePage: Equatable, Decodable, Sendable {
   public private(set) var head: Head?
   public private(set) var sub: [[Sub]] = []
   public private(set) var notice: Notice?
+  public private(set) var refreshProblem: Notice?
   public private(set) var link = false
   public private(set) var open = false
   public private(set) var publishTo = false
@@ -59,7 +60,22 @@ public struct SharePage: Equatable, Decodable, Sendable {
   public private(set) var buttons: [Button] = []
   public private(set) var unpublish: Control = .none
 
-  public var canSend: Bool { buttons.contains(.send) && spinner == nil }
+  public var canSend: Bool {
+    buttons.contains(.send) && spinner == nil && (!code || buttons.first == .copyLinkAndCode)
+  }
+  public var canRefresh: Bool { notice == .accessUnconfirmed || refreshProblem != nil }
+
+  /// The code row can stay visible while only the address is safe to copy.
+  public struct Item: Hashable, Sendable {
+    public let url: String
+    public let code: String?
+    public let canSend: Bool
+  }
+
+  public func item(for page: PublishedArtifact) -> Item? {
+    guard buttons.first == .copyLink || buttons.first == .copyLinkAndCode else { return nil }
+    return Item(url: page.url, code: buttons.first == .copyLinkAndCode ? page.code : nil, canSend: canSend)
+  }
 
   /// A live page changes on the computer. Previewing an intermediate detent is a write.
   public func accessChange(to level: ShareAccess, ended: Bool) -> Action? {
@@ -89,9 +105,17 @@ public struct SharePage: Equatable, Decodable, Sendable {
   public init(
     page: PublishedArtifact?, status: SharingStatus?, head: Int?, cloudEnabled: Bool, visitors: Int?,
     doing: Action?, failed: Failure?, target: SharingTarget?, choice: ShareAccess, unmatched: Bool = false,
-    destinationChanged: Bool = false
+    destinationChanged: Bool = false, checkFailed: Bool = false
   ) {
     guard let status else { return }
+    if cloudEnabled, status.kettu.serviceUnavailable, page == nil || page?.target == .kettu {
+      refreshProblem = .unreached
+    } else if checkFailed {
+      refreshProblem = .checkFailed
+    }
+    defer {
+      if doing == nil, notice == nil { notice = refreshProblem }
+    }
     let closed = status.kettu.offered == false
     guard let page else {
       if unmatched, doing == nil, failed == nil { notice = .unmatched }
@@ -126,13 +150,7 @@ public struct SharePage: Equatable, Decodable, Sendable {
         if !unmatched { sub = [[.newHint]] }
         buttons = [.publish]
       }
-      if doing == nil, notice == nil {
-        if destinationChanged {
-          notice = .destinationChanged
-        } else if cloudEnabled && status.kettu.serviceUnavailable {
-          notice = .unreached
-        }
-      }
+      if doing == nil, notice == nil, destinationChanged { notice = .destinationChanged }
       return
     }
 
@@ -183,8 +201,10 @@ public struct SharePage: Equatable, Decodable, Sendable {
     } else {
       sub = [[.onCloudflare]]
     }
-    buttons = [code ? .copyLinkAndCode : .copyLink]
-    if access != .private && doing != .unpublish && doing != .newCode { buttons.append(.send) }
+    let changingAccess = spinner != nil || doing == .newCode || doing == .unpublish
+    buttons = [code && !changingAccess ? .copyLinkAndCode : .copyLink]
+    // Keep both buttons in place while the code row is visible, including at large text sizes.
+    if code || (access != .private && doing != .unpublish && doing != .newCode) { buttons.append(.send) }
 
     if let failed, failed.what != .publish, failed.what != .update {
       notice = .failed
