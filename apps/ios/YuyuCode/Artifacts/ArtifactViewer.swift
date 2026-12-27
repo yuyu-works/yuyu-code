@@ -53,13 +53,13 @@ final class ArtifactViewerModel {
   private(set) var threads: [CommentThread]?
   /// Whether the host publishes artifacts, and what it published.
   private var hostPublishes = false
-  private(set) var sharing: SharingStatus?
+  let sharing: ShareSession
 
   /// Older hosts update an existing page in place, even when asked to publish to Cloudflare. A company
   /// server may keep pages from going public.
   var publishes: Bool {
     guard hostPublishes, host.app?.instancePolicy.allowsPublicSharing != false else { return false }
-    guard !YuyuBrand.CLOUD_SHARING, let page = sharing?.page(id) else { return true }
+    guard !YuyuBrand.CLOUD_SHARING, let page = sharing.page else { return true }
     return page.target == .cloudflare
   }
 
@@ -106,6 +106,7 @@ final class ArtifactViewerModel {
     self.deliverable = deliverable
     self.host = host
     self.id = id
+    sharing = ShareSession(id: id, client: host.client)
     let scope = PersonalAgentHelpers.deliverableRPCScope(
       supportsPersonalAgent: host.supportsPersonalAgent,
       sourceHostId: deliverable?.sourceHostId,
@@ -228,7 +229,7 @@ final class ArtifactViewerModel {
     await loadVersions()
     await loadComments()
     hostPublishes = await ArtifactsModel.publishes(host)
-    if hostPublishes { sharing = try? await host.client.sharingStatus() }
+    if hostPublishes, sharing.status == nil { await sharing.load(refresh: false) }
     for await json in events {
       if json["type"]?.stringValue == "artifacts.runtime" {
         handler.receive(json)
@@ -245,7 +246,7 @@ final class ArtifactViewerModel {
         continue
       }
       if json["type"]?.stringValue == "sharing.changed" {
-        sharing = (try? (json["status"] ?? .null).decode(as: SharingStatus.self)) ?? sharing
+        if let status = try? json["status"]?.decode(as: SharingStatus.self) { sharing.receive(status) }
         continue
       }
       switch ArtifactEvent(json: json) {
@@ -272,26 +273,7 @@ final class ArtifactViewerModel {
   }
 
   /// Its page on Kettu, when it is published there.
-  var published: PublishedArtifact? { publishes ? sharing?.page(id) : nil }
-
-  /// Has the host ask the sharing service again, as the share sheet opens.
-  func refreshSharing() async {
-    guard publishes, let status = try? await host.client.refreshSharing() else { return }
-    sharing = status
-  }
-
-  /// Takes what a sharing call answered, or says why it failed.
-  func share(_ action: () async throws -> SharingStatus) async -> SharingFailure? {
-    guard publishes else { return SharingFailure(reason: "sharing_disabled", message: nil) }
-    do {
-      sharing = try await action()
-      return nil
-    } catch let failure as SharingFailure {
-      return failure
-    } catch {
-      return host.words(for: error).map { SharingFailure(reason: "failed", message: $0) }
-    }
-  }
+  var published: PublishedArtifact? { publishes ? sharing.page : nil }
 
   /// Runs a comment change and reports a failure; the host's `artifacts.comments` brings the rest.
   func comments(_ action: @escaping () async throws -> Void) async {

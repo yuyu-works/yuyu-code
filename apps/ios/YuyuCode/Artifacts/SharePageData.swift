@@ -24,9 +24,7 @@ struct SharePageData {
   }
 
   var destination: SharingTarget? {
-    let targets = SharePage.targets(status, cloudEnabled: cloudEnabled)
-    if let target, targets.contains(target) { return target }
-    return targets.first
+    SharePage.destination(target, status, cloudEnabled: cloudEnabled)
   }
 
   func heading(_ head: SharePage.Head) -> String {

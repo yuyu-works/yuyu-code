@@ -120,6 +120,7 @@ public struct SharingStatus: Codable, Hashable, Sendable {
     public var storage: Storage?
     /// Whether the sharing service takes the account's pages; nil until it said, and from older hosts.
     public var offered: Bool?
+    public var unreached: Bool?
 
     /// Whether publishing to it is offered at all: signed in, with a service that is open.
     public var canShare: Bool { account != nil && offered == true }
@@ -158,6 +159,13 @@ public struct SharingStatus: Codable, Hashable, Sendable {
     }
   }
 
+  /// Older computers omit this list, as do current ones when it is empty.
+  public struct Unanswered: Codable, Hashable, Sendable {
+    public var id: String
+    public var unmatched: Bool?
+  }
+
+  public var unanswered: [Unanswered]?
   public var kettu: Yuyu
   public var cloudflare: Cloudflare?
   public var published: [PublishedArtifact]
@@ -165,6 +173,7 @@ public struct SharingStatus: Codable, Hashable, Sendable {
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
+    unanswered = try c.decodeIfPresent([Unanswered].self, forKey: .unanswered)
     kettu = try c.decode(Yuyu.self, forKey: .kettu)
     cloudflare = try c.decodeIfPresent(Cloudflare.self, forKey: .cloudflare)
     // A page this app cannot read is left out rather than losing the list.

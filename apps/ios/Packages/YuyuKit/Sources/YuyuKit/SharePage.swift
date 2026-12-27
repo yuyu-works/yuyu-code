@@ -65,6 +65,14 @@ public struct SharePage: Equatable, Decodable, Sendable {
     return targets
   }
 
+  public static func destination(
+    _ selected: SharingTarget?, _ status: SharingStatus?, cloudEnabled: Bool
+  ) -> SharingTarget? {
+    let available = targets(status, cloudEnabled: cloudEnabled)
+    if let selected, available.contains(selected) { return selected }
+    return available.first
+  }
+
   public init(
     page: PublishedArtifact?, status: SharingStatus?, head: Int?, cloudEnabled: Bool, visitors: Int?,
     doing: Action?, failed: Failure?, target: SharingTarget?, choice: ShareAccess
@@ -73,7 +81,7 @@ public struct SharePage: Equatable, Decodable, Sendable {
     let closed = status.kettu.offered == false
     guard let page else {
       let targets = Self.targets(status, cloudEnabled: cloudEnabled)
-      guard let destination = target.flatMap({ targets.contains($0) ? $0 : nil }) ?? targets.first else {
+      guard let destination = Self.destination(target, status, cloudEnabled: cloudEnabled) else {
         scene = Scene.none
         self.head = .nowhere
         note = closed ? .closedOrCloudflare : cloudEnabled ? .signInOrCloudflare : .cloudOffOrCloudflare
@@ -95,7 +103,7 @@ public struct SharePage: Equatable, Decodable, Sendable {
         case .public: sub = [[.willBePublic]]
         }
         buttons = [.publishing]
-      } else if let failed, failed.what == .publish {
+      } else if let failed, failed.what == .publish, target == nil || target == destination {
         showFailure(failed.error, updating: false)
       } else {
         scene = .new

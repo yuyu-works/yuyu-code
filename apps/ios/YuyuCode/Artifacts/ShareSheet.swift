@@ -7,27 +7,32 @@ struct ShareSheet: View {
   @Environment(\.openURL) private var openURL
   @Environment(\.putAway) private var putAway
   @State private var openingSettings = false
-  @State private var choice: ShareAccess = .private
-  @State private var target: SharingTarget?
-  @State private var doing: SharePage.Action?
-  @State private var failed: SharePage.Failure?
   @State private var visitors: Int?
   @State private var refreshed = false
 
   private var host: HostModel { model.host }
+  private var session: ShareSession { model.sharing }
+  private var input: ShareSession.Input {
+    ShareSession.Input(
+      head: model.head, shown: model.shown?.version, cloudEnabled: host.cloudEnabled,
+      connection: host.state.isConnected ? host.welcomeGeneration : nil, allowed: model.publishes && refreshed)
+  }
   private var page: PublishedArtifact? { model.published }
-  private var status: SharingStatus? { model.publishes && refreshed ? model.sharing : nil }
+  private var status: SharingStatus? { input.allowed ? session.status : nil }
 
-  private var data: SharePageData {
+  private func data(_ snapshot: ShareSession.Snapshot) -> SharePageData {
     SharePageData(
       title: model.title, computer: host.displayName, page: page, status: status, head: model.head,
       publishedAt: page.map { host.clock.local($0.publishedAt) }, cloudEnabled: host.cloudEnabled,
-      visitors: visitors, doing: doing, failed: failed, target: target, choice: choice)
+      visitors: visitors, doing: session.doing, failed: snapshot.failed, target: snapshot.destination,
+      choice: session.choice)
   }
 
   var body: some View {
+    let snapshot = session.snapshot(input)
     SharePageView(
-      data: data, act: act, selectTarget: selectTarget, open: open, settings: openSharingSettings
+      data: data(snapshot), act: { act($0, from: snapshot) }, selectTarget: { session.select($0) },
+      open: open, settings: openSharingSettings
     ) {
       if let summary = model.summary {
         ArtifactThumbnail(host: host, artifact: summary)
@@ -36,74 +41,28 @@ struct ShareSheet: View {
       }
     }
     .onDisappear {
+      session.close()
       if openingSettings { host.app?.open(.hostSharing(host.id)) }
     }
     .task {
-      await model.refreshSharing()
+      if model.publishes { await session.load() }
       refreshed = true
     }
     .task(id: countedPage) { await followVisitors() }
-    .onChange(of: page) { failed = nil }
+    .onChange(of: input) { session.discardStaleFailure(input) }
     .onChange(of: model.publishes) { if !model.publishes { putAway() } }
   }
 
-  private func selectTarget(_ next: SharingTarget) {
-    guard doing == nil, page == nil, data.plan.publishTo else { return }
-    target = next
-    failed = nil
-  }
-
-  private func act(_ action: SharePage.Action) {
-    guard doing == nil, model.publishes, status != nil else { return }
-    let plan = data.plan
-    switch action {
-    case .access(let level):
-      guard plan.levels == .on, level != plan.selected else { return }
-      if page == nil {
-        choice = level
-        failed = nil
-        return
-      }
-    case .newCode: guard plan.levels == .on, plan.code else { return }
-    case .unpublish: guard plan.unpublish == .on else { return }
-    case .update: guard plan.unpublish == .on, plan.open, model.head != nil else { return }
-    case .publish: guard page == nil, data.destination != nil, model.head != nil else { return }
+  private func act(_ action: SharePage.Action, from snapshot: ShareSession.Snapshot) {
+    if case .access(let level) = action, !snapshot.plan.link {
+      guard snapshot.plan.levels == .on, page == nil else { return }
+      session.select(level)
+      return
     }
-
-    let current = page
-    let version = model.shown?.version ?? model.head
-    let head = model.head
-    let destination = data.destination
-    let access = choice
-    doing = action
-    failed = nil
     Task {
-      defer { doing = nil }
-      guard current == page, let status else { return }
-      if let current {
-        guard !current.otherAccount,
-          current.target != .kettu || (host.cloudEnabled && status.kettu.offered != false)
-        else { return }
-      }
-      let error = await model.share {
-        switch action {
-        case .access(let level): return try await host.client.setShareAccess(model.id, level)
-        case .newCode: return try await host.client.newShareCode(model.id)
-        case .unpublish: return try await host.client.unpublish(model.id)
-        case .update:
-          guard let head else { throw CancellationError() }
-          return try await host.client.updatePublished(model.id, version: head)
-        case .publish:
-          guard let version, let destination, destination == data.destination else { throw CancellationError() }
-          return try await host.client.publish(model.id, version: version, access: access, target: destination)
-        }
-      }
-      if let error, current == page {
-        failed = SharePage.Failure(what: action, error: error)
+      await session.perform(action, from: snapshot) { input }
+      if session.snapshot(input).failed != nil {
         UINotificationFeedbackGenerator().notificationOccurred(.error)
-      } else if error == nil, action == .unpublish {
-        target = nil
-        choice = .private
       }
     }
   }
@@ -150,6 +109,7 @@ struct ShareSheet: View {
   /// A sharing call's failure, said for the user.
   static func failureText(_ failure: SharingFailure) -> String {
     switch failure.reason {
+    case "unconfirmed": yuyuText("The last publish is still unconfirmed. Try again to check its status.")
     case "network": String(localized: "The sharing service could not be reached. Check your connection and try again.")
     case "signed_out": String(localized: "Sign in to Kettu to publish.")
     case "other_account": String(localized: "This page was published with another account.")

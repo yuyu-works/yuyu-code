@@ -18496,6 +18496,23 @@
         }
       }
     },
+    "The last publish is still unconfirmed. Try again to check its status.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The last publish is still unconfirmed. Try again to check its status."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次发布的结果还没确认。点「再试一次」重新核实。"
+          }
+        }
+      }
+    },
     "Only you can see it": {
       "extractionState": "manual",
       "localizations": {
