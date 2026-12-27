@@ -3962,14 +3962,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.routinesFallbackErrorByHost.delete(hostId);
   }
 
-  private async readRoutineList(hostId: string, client: HostSessions, current?: () => boolean): Promise<Routine[] | undefined> {
+  private async readRoutineList(hostId: string, client: HostSessions, current?: () => boolean,
+    onStart?: (cancel: () => void) => void): Promise<Routine[] | undefined> {
     const generation = this.hostConnectionGeneration(hostId);
     const changed = new Set<string>();
     this.routineReads.set(hostId, changed);
     const valid = (): boolean => this.routineReads.get(hostId) === changed && this.clients.get(hostId) === client &&
       this.hostConnectionGeneration(hostId) === generation && (!current || current());
     try {
-      const res = await client.call(client.wire.listRoutines(), undefined, current);
+      const request = client.wire.listRoutines();
+      onStart?.((): void => client.cancelRequest(request.id));
+      const res = await client.call(request, undefined, current);
       if (!valid()) return undefined;
       if (res.fullRoutines === undefined) throw new Error('Missing routines');
       const fresh = res.fullRoutines.filter((row: Routine): boolean => !changed.has(row.id));
@@ -3986,12 +3989,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  async refreshRoutines(hostId: string): Promise<void> {
+  async refreshRoutines(hostId: string, onStart?: (cancel: () => void) => void, current?: () => boolean): Promise<void> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) return;
     try {
-      await this.readRoutineList(hostId, client);
+      await this.readRoutineList(hostId, client, current, onStart);
     } catch (error) {
+      if (current && !current()) return;
       if (this.isMethodUnavailable(error)) {
         this.routinesUnsupportedByHost = recordSet(this.routinesUnsupportedByHost, hostId, true);
         this.routinesLoadedByHost = recordDropKey(this.routinesLoadedByHost, hostId);
