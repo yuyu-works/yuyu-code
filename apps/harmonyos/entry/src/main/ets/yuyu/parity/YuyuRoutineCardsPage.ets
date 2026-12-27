@@ -43,10 +43,10 @@ import {
 } from './YuyuRoutineCardParts';
 import { RoutineCardSize, routineCardWords, routineFresh, routineGalleryScene } from './YuyuRoutineCards';
 import {
-  resultLine, routineCardList, routineClock, routineDate, routineElapsed, routineGallery, routineGalleryTime,
+  routineCardList, routineClock, routineDate, routineElapsed, routineGallery, routineGalleryTime,
   routineHeading, routineQuickTarget, routineScenes, routineSource,
 } from './YuyuRoutineCardsModel';
-import type { RoutineCardEntry, RoutineCardList, RoutineCardSource } from './YuyuRoutineCardsModel';
+import type { RoutineCardEntry, RoutineCardList, RoutineCardSource, RoutineResult } from './YuyuRoutineCardsModel';
 import { routinesView } from './YuyuRoutinesModel';
 import type {
   RoutineAction, RoutineCard, RoutineComputer, RoutineNote, RoutineSupport, RoutinesView,
@@ -103,6 +103,7 @@ export struct RoutineChecklist {
   @State private hour24: boolean = true;
   @State private toggleRevision: number = 0;
   @State private narrow: boolean = false;
+  private results: Map<string, RoutineResult> = new Map();
   private timer: number = -1;
   private back: number = 0;
   private visit: number = 0;
@@ -163,6 +164,7 @@ export struct RoutineChecklist {
     if (this.menuOpen && this.menuKey && !this.current()?.host.online) this.dismissMenu();
     if (!this.view.notes.some(note => note.state === 'reading')) this.refreshing = false;
     const sources: RoutineCardSource[] = [];
+    const results = new Map<string, RoutineResult>();
     for (const card of this.view.rows) {
       if (!card.host.online || !card.history) this.requested.delete(card.key);
       if (this.query && !this.matches(card.routine)) continue;
@@ -171,10 +173,12 @@ export struct RoutineChecklist {
       const asks = this.requests(card, needs);
       const quick = this.scene ? !!routineQuickTarget(asks, this.store.pendingAsksBySession[card.sessionId]) :
         this.canAnswer(card, asks, true);
-      const source = routineSource(card, runs, asks, quick);
+      const source = routineSource(card, runs, asks, quick, this.results.get(card.key));
+      if (source.result) results.set(card.key, source.result);
       source.identity = this.identity(card, asks);
       sources.push(source);
     }
+    this.results = results;
     this.list = routineCardList(this.view, sources, this.now);
   }
 
@@ -408,8 +412,8 @@ export struct RoutineChecklist {
     const words = routineCardWords(this.language);
     if (!last) return words.never;
     if (last.status === 'skipped') return routineSkippedRunSummary(last, this.language);
-    if (last.status === 'succeeded') return resultLine(last.output ?? '') || words.noOutput;
-    if (isRunFailed(last.status)) return resultLine(last.error?.message || last.output || '') ||
+    if (last.status === 'succeeded') return source.result?.line || words.noOutput;
+    if (isRunFailed(last.status)) return source.result?.line ||
       routineRunStatusLabel(last.status, this.language);
     return routineRunStatusLabel(last.status, this.language);
   }

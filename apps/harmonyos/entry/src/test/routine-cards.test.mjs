@@ -533,3 +533,33 @@ test('result text starts at the first visible line and keeps literal punctuation
     ['---\n\n___\n', ''], ['# Heading\nbody', 'Heading'], ['-42\nbody', '-42'], ['#208\nbody', '#208'],
   ]) assert.equal(model.resultLine(input), expected);
 });
+
+test('result parsing and list keys stay bounded, with reuse by routine and run until the prefix changes', t => {
+  const { page, routine, store } = fixture(t);
+  delete routine.activeRun;
+  const row = () => page.list.entries[0];
+  routine.lastRun.output = 'x'.repeat(65536) + 'SECRET_TAIL';
+  page.update();
+  const cached = row().source.result;
+  assert.equal(cached.line, 'x'.repeat(512));
+  assert.equal(cached.sample.length, 512);
+  const key = page.itemKey(row());
+  assert.ok(key.length < 2048);
+  assert.doesNotMatch(key, /SECRET_TAIL/);
+  routine.lastRun = { ...routine.lastRun, output: routine.lastRun.output + 'more' };
+  page.update();
+  assert.equal(row().source.result, cached);
+  routine.lastRun.id = 'another run';
+  page.update();
+  assert.notEqual(row().source.result, cached);
+  routine.lastRun.output = '**updated**';
+  page.update();
+  assert.equal(page.line(row()), 'updated');
+  routine.lastRun = { ...routine.lastRun, status: 'failed', error: { message: 'y'.repeat(65536) } };
+  page.update();
+  assert.ok(page.itemKey(row()).length < 2048);
+  assert.equal(page.result(row().source), 'y'.repeat(512));
+  store.routines = [];
+  page.update();
+  assert.equal(page.results.size, 0);
+});

@@ -15,6 +15,7 @@ export interface RoutineCardSource {
   card: RoutineCard;
   needs: NeedItem[];
   last?: RoutineRun;
+  result?: RoutineResult;
   since?: number;
   failures: number;
   quick: boolean;
@@ -79,21 +80,43 @@ export function routineUnread(routine: Routine): number {
   return routine.unseen.ended;
 }
 
-export function routineSource(card: RoutineCard, history: RoutineRun[], needs: NeedItem[], quick: boolean): RoutineCardSource {
+export interface RoutineResult {
+  runId: string;
+  sample: string;
+  line: string;
+}
+
+function summarizeRun(run: RoutineRun, cached?: RoutineResult): RoutineResult {
+  const raw = isRunFailed(run.status) ? run.error?.message || run.output : run.output;
+  const sample = resultSample(raw ?? '');
+  if (cached && cached.runId === run.id && cached.sample === sample) return cached;
+  return { runId: run.id, sample, line: resultLine(sample) };
+}
+
+export function routineSource(card: RoutineCard, history: RoutineRun[], needs: NeedItem[], quick: boolean,
+  cached?: RoutineResult): RoutineCardSource {
   const routine = card.routine;
-  const ended = history.filter(run => !isRunActive(run.status) && run.routineId === routine.id);
   const latest = routine.lastRun;
-  const last = latest ? ended.find(run => run.id === latest.id) ?? latest : ended[0];
+  const first = history.findIndex(run => run.routineId === routine.id && !isRunActive(run.status));
+  const head = first < 0 ? undefined : history[first];
+  const last = !latest || head?.id === latest.id ? head :
+    history.find(run => run.id === latest.id && run.routineId === routine.id && !isRunActive(run.status)) ?? latest;
   let failures = 0;
   if (last && isRunFailed(last.status)) {
     failures = 1;
-    if (ended[0]?.id === last.id) {
-      for (let i = 1; i < ended.length && isRunFailed(ended[i].status); i++) failures++;
+    if (head?.id === last.id) {
+      for (let i = first + 1; i < history.length; i++) {
+        const run = history[i];
+        if (run.routineId !== routine.id || isRunActive(run.status)) continue;
+        if (!isRunFailed(run.status)) break;
+        failures++;
+      }
     }
   }
+  const result = last && (last.status === 'succeeded' || isRunFailed(last.status)) ? summarizeRun(last, cached) : undefined;
   const since = routine.activeRun?.status === 'waiting' ? needs[0]?.askedAt ?? routineActivity(routine).since :
     last?.endedAt ?? (last ? routineRunTime(last) : undefined);
-  return { card, last, needs, quick, since, failures, identity: '' };
+  return { card, last, result, needs, quick, since, failures, identity: '' };
 }
 
 function itemFor(source: RoutineCardSource): RoutineListItem {
@@ -124,8 +147,13 @@ export function routineCardList(view: RoutinesView, sources: RoutineCardSource[]
   return { on: plan.on, next: plan.next, entries };
 }
 
+// Runs may contain 64 KB. Keep only a short prefix, without splitting a surrogate pair.
+function resultSample(text: string): string {
+  return text.slice(0, 512).replace(/[\uD800-\uDBFF]$/, '');
+}
+
 export function resultLine(text: string): string {
-  return markdownPlainText(text).trim().split(/\r?\n/, 1)[0].trim();
+  return markdownPlainText(resultSample(text)).trim().split(/\r?\n/, 1)[0].trim();
 }
 
 export function routineClock(ms: number, language: string, hour24: boolean): string {
