@@ -188,8 +188,11 @@ internal class RoutinePageState(
                     failed(changedRoutineMessage())
                     return@launch
                 }
-                if (change is RoutineChange.ScheduleChange) {
-                    val problem = change.schedule.problem(System.currentTimeMillis().toDouble())
+                // Cron was already validated off the main thread. Only a one-off date
+                // can expire between the preview and the host re-read.
+                val once = (change as? RoutineChange.ScheduleChange)?.schedule as? Schedule.Once
+                if (once != null) {
+                    val problem = once.problem(System.currentTimeMillis().toDouble())
                     if (problem != null) {
                         failed(describeScheduleProblem(problem, YuyuStrings.isChinese()))
                         return@launch
@@ -343,8 +346,10 @@ private fun RoutinePageContent(
     val results = page.results
     val runs = remember(results.runs, routine?.lastRun, routine?.activeRun, results.loaded) {
         val cached = listOfNotNull(routine?.activeRun, routine?.lastRun)
-        if (results.loaded) results.runs + cached.filter { r -> results.runs.none { it.id == r.id } }
-        else cached + results.runs
+        // A changed summary can finish or replace the active run before its run event.
+        val current = results.runs.filterNot { it.status.isActive && it.id != routine?.activeRun?.id }
+        if (results.loaded) current + cached.filter { r -> current.none { it.id == r.id } }
+        else cached + current
     }
     val history = remember(runs, clock.zone) { routineHistory(runs, clock.zone) }
     var settings by remember { mutableStateOf(false) }
@@ -353,7 +358,7 @@ private fun RoutinePageContent(
     val safe = rememberClosedBottomSafeClearanceDp()
     val editable = online && !page.busy && page.loadError == null
     val showRun = routine != null && routine.activeRun?.status?.isActive != true &&
-        results.runs.none { it.status.isActive }
+        runs.none { it.status.isActive }
     Box(Modifier.fillMaxSize().background(colors.desk), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
             PageBar(page, scrolled, editable, back, navigate)
@@ -388,9 +393,13 @@ private fun RoutinePageContent(
                                 Text(routine.name.ifBlank { t("Routine") }, style = YuyuType.navTitle.copy(
                                     fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold),
                                     color = colors.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(listOfNotNull(bot?.name ?: state.agentName(routine.agentId),
-                                    routine.projectLabel(state), state.name).joinToString(" · "),
-                                    color = colors.ink2, style = YuyuType.facts.copy(fontSize = 14.sp))
+                                val subtitle = listOfNotNull(bot?.name ?: state.agentName(routine.agentId),
+                                    routine.projectLabel(state), state.name).joinToString(" · ")
+                                if (LocalDensity.current.fontScale >= 1.3f) {
+                                    Text(subtitle, color = colors.ink2, style = YuyuType.facts.copy(fontSize = 14.sp))
+                                } else {
+                                    RoutineSecondLine(subtitle, fresh = 0, isZh = clock.zh, color = colors.ink2)
+                                }
                             }
                         }
                     }
@@ -534,7 +543,7 @@ private fun NextCard(routine: Routine, clock: RoutineClock, offset: Long, enable
         .padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
-            Text(t("Next (routine)"), style = YuyuType.facts, color = colors.ink3)
+            if (!off && !paused && !done) Text(t("Next (routine)"), style = YuyuType.facts, color = colors.ink3)
             Text(value, style = YuyuType.navTitle.copy(fontSize = 30.sp, lineHeight = 36.sp, fontFeatureSettings = "tnum"),
                 color = if (paused) colors.att else colors.ink)
             Text(note, style = YuyuType.facts.copy(fontSize = 14.5.sp), color = colors.ink2)
@@ -547,22 +556,21 @@ private fun NextCard(routine: Routine, clock: RoutineClock, offset: Long, enable
 @Composable
 private fun RoutineTabs(settings: Boolean, fresh: Int, select: (Boolean) -> Unit) {
     val colors = Palette.colors
-    val height = if (LocalDensity.current.fontScale > 1.25f) 52.dp else 40.dp
-    Row(Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.fillMaxWidth().background(colors.subtle, CircleShape)) {
-            Row(Modifier.fillMaxWidth()) {
-                listOf(false, true).forEach { tab ->
-                    val active = settings == tab
-                    Row(Modifier.weight(1f).heightIn(min = height).clip(CircleShape).semantics { selected = active }
-                        .clickable(role = Role.Tab) { select(tab) }.padding(3.dp)
-                        .then(if (active) Modifier.background(colors.card, CircleShape) else Modifier)
-                        .padding(vertical = 6.dp), horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text(t(if (tab) "Settings" else "Results"), color = if (active) colors.ink else colors.ink2,
-                            style = YuyuType.body.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal))
-                        if (!tab && fresh > 0) Text(fresh.toString(), Modifier.padding(start = 6.dp),
-                            color = colors.control, style = YuyuType.facts)
-                    }
+    val height = if (LocalDensity.current.fontScale > 1.25f) 56.dp else 48.dp
+    Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth().height(height - 8.dp).background(colors.subtle, CircleShape))
+        Row(Modifier.fillMaxWidth()) {
+            listOf(false, true).forEach { tab ->
+                val active = settings == tab
+                Row(Modifier.weight(1f).heightIn(min = height).clip(CircleShape).semantics { selected = active }
+                    .clickable(role = Role.Tab) { select(tab) }.padding(horizontal = 3.dp, vertical = 7.dp)
+                    .then(if (active) Modifier.background(colors.card, CircleShape) else Modifier)
+                    .padding(vertical = 6.dp), horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(t(if (tab) "Settings" else "Results"), color = if (active) colors.ink else colors.ink2,
+                        style = YuyuType.body.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal))
+                    if (!tab && fresh > 0) Text(fresh.toString(), Modifier.padding(start = 6.dp),
+                        color = colors.control, style = YuyuType.facts)
                 }
             }
         }

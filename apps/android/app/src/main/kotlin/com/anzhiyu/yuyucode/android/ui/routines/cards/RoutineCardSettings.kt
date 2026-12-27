@@ -83,7 +83,7 @@ private class ModelOptions(val state: HostUiState, val routine: Routine) {
     val thought = chosen(effort)
     val available get() = models.isNotEmpty() || !effort?.choices.isNullOrEmpty()
     val label: String get() = listOfNotNull(
-        models.firstOrNull { it.value == model }?.name ?: model,
+        models.firstOrNull { it.value == model }?.name ?: state.formatModelChoiceLabel(agent, model),
         effort?.choices?.firstOrNull { it.value == thought }?.name ?: thought,
     ).joinToString(" · ").ifEmpty { t("Default") }
 
@@ -115,7 +115,8 @@ internal fun RoutineCardSettings(
     val openBot: (() -> Unit)? = botId?.let { id -> { navigate(AppRoute.BotPage(page.host.id, id)) } }
     val model = ModelOptions(state, routine)
     val modelName = if (botId == null) model.label else
-        listOfNotNull(bot?.model, bot?.effort).joinToString(" · ").ifEmpty { model.label }
+        listOfNotNull(bot?.let { state.formatModelChoiceLabel(it.agentId, it.model) }, bot?.effort)
+            .joinToString(" · ").ifEmpty { model.label }
     val inherited = botId != null && page.coordinator.displayedBotFullAccess(routine, page.host.isOnline) == null
     val level = if (inherited) tf("What %@ can do", botName) else levelLabel(routine.scope.level, routine.hasBotFullAccess)
     var limits by remember { mutableStateOf(false) }
@@ -275,20 +276,30 @@ internal fun RoutineEditors(page: RoutinePageState, state: HostUiState, clock: R
             var text by remember(edit.first) { mutableStateOf(if (name) base.name else base.prompt) }
             val latest = page.routine
             val changed = latest != null && !base.sameSettings(latest)
-            RoutineEditSheet(label, online, close, {
+            val dismissText = {
+                if (!page.busy && text != (if (name) base.name else base.prompt)) {
+                    page.app.showToast(t("The change wasn’t saved."))
+                }
+                close()
+            }
+            RoutineEditSheet(label, online, dismissText, {
                 val trimmed = text.trim()
                 when {
                     name && trimmed == base.name || !name && trimmed == base.prompt -> close()
                     else -> save(if (name) RoutineChange.Name(trimmed) else RoutineChange.Prompt(trimmed))
                 }
             }, valid = enabled && text.isNotBlank() && !changed) {
-                LabeledTextField(label, text, { text = it }, label, singleLine = name, minHeightDp = if (name) 52 else 160)
-                if (page.busy) Text(t("Saving…"), color = Palette.colors.ink2)
+                if (page.busy) {
+                    Text(text, style = YuyuType.body, color = Palette.colors.ink)
+                    Text(t("Saving…"), color = Palette.colors.ink2)
+                } else {
+                    LabeledTextField(label, text, { text = it }, label, singleLine = name, minHeightDp = if (name) 52 else 160)
+                }
                 if (changed && latest != null && !page.busy) {
                     Text(changedRoutineMessage(), color = Palette.colors.danger)
                     Text(t("Current value on the computer"), style = YuyuType.facts, color = Palette.colors.ink2)
                     Text(if (name) latest.name else latest.prompt, color = Palette.colors.ink)
-                    androidx.compose.material3.TextButton(onClick = { page.edit(edit.first) }) { Text(t("Review changes")) }
+                    androidx.compose.material3.TextButton(onClick = { page.edit(edit.first) }) { Text(t("Keep mine")) }
                 }
                 page.saveError?.let { Text(it, style = YuyuType.facts, color = Palette.colors.danger) }
             }

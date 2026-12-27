@@ -80,7 +80,9 @@ internal fun RoutineEditSheet(
     val colors = Palette.colors
     ModalBottomSheet(
         onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = routineShape(34.dp), sheetMaxWidth = 760.dp, containerColor = colors.desk,
+        shape = routineShape(34.dp).copy(bottomStart = androidx.compose.foundation.shape.CornerSize(0.dp),
+            bottomEnd = androidx.compose.foundation.shape.CornerSize(0.dp)),
+        sheetMaxWidth = 760.dp, containerColor = colors.desk,
     ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             RoutineCircle(YuyuIcon.Close, t("Close"), onClick = onDismiss)
@@ -135,7 +137,11 @@ internal fun RoutineTimeSheet(
     var days by remember { mutableStateOf(weekly?.days?.toSet()?.takeIf { it.isNotEmpty() } ?: (1..5).toSet()) }
     var minutes by remember { mutableIntStateOf(every?.minutes ?: 30) }
     var from by remember { mutableDoubleStateOf(every?.from ?: start.withSecond(0).withNano(0).toInstant().toEpochMilli().toDouble()) }
-    var cron by remember { mutableStateOf((initial as? Schedule.CronExpr)?.expression ?: "0 9 * * 1-5") }
+    var cron by remember { mutableStateOf(when (initial) {
+        is Schedule.Unknown -> ""
+        is Schedule.CronExpr -> initial.expression
+        else -> "0 9 * * 1-5"
+    }) }
     var pickingDate by remember { mutableStateOf(false) }
     var pickingFrom by remember { mutableStateOf(false) }
     val hhmm = time.format(DateTimeFormatter.ofPattern("HH:mm", Locale.US))
@@ -159,8 +165,9 @@ internal fun RoutineTimeSheet(
     }
     val error = preview?.first
     val next = preview?.second.orEmpty()
-    var movingHour by remember(mode) { mutableStateOf(false) }
-    var movingMinute by remember(mode) { mutableStateOf(false) }
+    val use24 = DateFormat.is24HourFormat(LocalContext.current)
+    var movingHour by remember(mode, pickingFrom) { mutableStateOf(false) }
+    var movingMinute by remember(mode, pickingFrom) { mutableStateOf(false) }
     RoutineEditSheet(t("Time"), online, onDismiss, { onSave(draft) },
         valid = next.isNotEmpty() && !movingHour && !movingMinute) {
         ChoiceStrip(Frequency.entries.map { t(it.label) }, mode.ordinal, joined = true) {
@@ -199,7 +206,7 @@ internal fun RoutineTimeSheet(
                         Text(clock.time(from), color = colors.ink2)
                         YuyuIconView(YuyuIcon.ChevronRight, size = 14.dp, tint = colors.ink3)
                     }
-                    if (pickingFrom) {
+                    if (pickingFrom && use24) {
                         val local = Instant.ofEpochMilli(from.toLong()).atZone(clock.zone)
                         Box(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
                             TimeOfDayPicker(local.hour, local.minute, clock.zh, { h, m ->
@@ -217,20 +224,18 @@ internal fun RoutineTimeSheet(
             }
             else -> Unit
         }
-        if (mode == Frequency.WEEKLY || mode == Frequency.DAILY || mode == Frequency.ONCE) {
-            val use24 = DateFormat.is24HourFormat(LocalContext.current)
+        val intervalClock = mode == Frequency.EVERY && pickingFrom && !use24
+        if (intervalClock || mode == Frequency.WEEKLY || mode == Frequency.DAILY || mode == Frequency.ONCE) {
+            val selectedTime = if (intervalClock) Instant.ofEpochMilli(from.toLong()).atZone(clock.zone).toLocalTime() else time
+            fun pick(next: LocalTime) {
+                if (intervalClock) {
+                    if (next != selectedTime) from = start.with(next).withSecond(0).withNano(0)
+                        .toInstant().toEpochMilli().toDouble()
+                } else time = next
+            }
             val hourFormat = DateTimeFormatter.ofPattern(if (use24) "HH" else if (clock.zh) "ah" else "h a", clock.locale)
-            Box(Modifier.fillMaxWidth().clip(routineShape()).background(colors.card), contentAlignment = Alignment.Center) {
-                val cell = 48.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
-                Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(cell)
-                    .background(colors.subtle, routineShape(14.dp)))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ClockWheel(24, time.hour, t("Hour"), { LocalTime.of(it, 0).format(hourFormat) },
-                        { movingHour = it }, { time = time.withHour(it) })
-                    Text(":", color = colors.ink, style = YuyuType.navTitle)
-                    ClockWheel(60, time.minute, t("Minute"), { "%02d".format(Locale.US, it) },
-                        { movingMinute = it }, { time = time.withMinute(it) })
-                }
+            key(intervalClock) {
+                ClockWheels(selectedTime, hourFormat, { movingHour = it }, { movingMinute = it }, ::pick)
             }
         }
         if (mode == Frequency.WEEKLY) {
@@ -269,6 +274,28 @@ internal fun RoutineTimeSheet(
             }) { Text(t("OK")) }
         }, dismissButton = { TextButton(onClick = { pickingDate = false }) { Text(t("Cancel")) } }) {
             DatePicker(state = picker)
+        }
+    }
+}
+
+@Composable
+private fun ClockWheels(
+    time: LocalTime, hourFormat: DateTimeFormatter, movingHour: (Boolean) -> Unit,
+    movingMinute: (Boolean) -> Unit, pick: (LocalTime) -> Unit,
+) {
+    val colors = Palette.colors
+    Box(Modifier.fillMaxWidth().clip(routineShape()).background(colors.card), contentAlignment = Alignment.Center) {
+        val cell = 48.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(cell)
+            .background(colors.subtle, routineShape(14.dp)))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ClockWheel(24, time.hour, t("Hour"), { LocalTime.of(it, 0).format(hourFormat) }, movingHour) {
+                pick(time.withHour(it))
+            }
+            Text(":", color = colors.ink, style = YuyuType.navTitle)
+            ClockWheel(60, time.minute, t("Minute"), { "%02d".format(Locale.US, it) }, movingMinute) {
+                pick(time.withMinute(it))
+            }
         }
     }
 }

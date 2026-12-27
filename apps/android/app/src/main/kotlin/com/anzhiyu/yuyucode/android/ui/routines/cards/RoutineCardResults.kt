@@ -14,6 +14,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -115,6 +119,7 @@ internal class RoutineResults(val app: AppModel, val host: HostModel, private va
     private val blue = mutableSetOf<String>()
     private val expanded = mutableStateMapOf<String, Boolean>()
     private var marked = false
+    private var artifactsRevision = 0
     private var revision = 0
 
     fun blue(run: RoutineRun) = run.id in blue || run.isUnseenResult()
@@ -141,20 +146,28 @@ internal class RoutineResults(val app: AppModel, val host: HostModel, private va
             val page = host.client.runs(id, before)
             val incoming = page.runs.filter { it.routineId == id }
             // A live run event can overtake the page that was read before it.
-            val live = if (version == revision) emptyList() else runs.filter { run ->
-                previous.none { it === run }
+            val live = if (version == revision) emptyList() else {
+                val baseline = previous.associateBy { it.id }
+                runs.filter { baseline[it.id] !== it }
             }
             val ids = incoming.mapTo(mutableSetOf()) { it.id }
-            val tail = if (earlier) previous else previous.filterNot { it.id in ids }
+            // After a long disconnect the newest page may have no overlap with our cache.
+            // Restart pagination in that case so the gap cannot hide intervening runs.
+            val overlaps = previous.any { it.id in ids && !it.status.isActive }
+            val tail = when {
+                earlier -> previous
+                !overlaps -> emptyList()
+                else -> previous.filterNot { it.id in ids || it.status.isActive }
+            }
             val combined = (live + incoming + tail).distinctBy { it.id }
-            if (earlier || !loaded || tail.none { !it.status.isActive }) older = page.older
+            if (earlier || tail.isEmpty()) older = page.older
             combined.filter { it.isUnseenResult() }.forEach { blue += it.id }
             runs = combined
             loaded = true
             if (!marked && !earlier) {
                 // markSeen clears the whole routine, including pages not yet on screen.
                 val expected = routine.unseen.ended
-                fresh = expected
+                if (fresh == null) fresh = expected
                 var cursor = page.older
                 val visited = mutableSetOf<Double>()
                 while (blue.size < expected && cursor != null && visited.add(cursor)) {
@@ -176,11 +189,13 @@ internal class RoutineResults(val app: AppModel, val host: HostModel, private va
 
     suspend fun readArtifacts() {
         if (!host.isOnline) return
+        val token = ++artifactsRevision
         try {
             val all = host.client.artifacts()
-            artifacts = withContext(Dispatchers.Default) {
+            val grouped = withContext(Dispatchers.Default) {
                 all.filter { it.sessionId.isNotBlank() && it.deletedAt == null }.groupBy { it.sessionId }
             }
+            if (token == artifactsRevision) artifacts = grouped
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -405,7 +420,8 @@ internal fun ResultHeading(
     accent: Color = Palette.colors.ink3,
 ) {
     val colors = Palette.colors
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+    val large = LocalDensity.current.fontScale >= 1.3f
+    Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(time, style = YuyuType.navTitle.copy(fontSize = 16.sp, fontFeatureSettings = "tnum"),
             color = if (blue) colors.control else colors.ink)
@@ -420,9 +436,13 @@ internal fun ResultHeading(
             color = colors.ink2, style = YuyuType.pill,
         )
         Box(Modifier.weight(1f)) {
-            if (status != null) Text(status, color = if (run.status.isFailed) colors.danger else colors.att, style = YuyuType.facts)
+            if (!large && status != null) Text(status, color = if (run.status.isFailed) colors.danger else colors.att, style = YuyuType.facts)
         }
         if (run.status.isActive && run.status != RunStatus.Waiting) DotMatrix(size = 13.dp, color = colors.att)
+        if (!large && duration != null) Text(duration, color = if (run.status.isActive) colors.att else accent, style = YuyuType.facts)
+    }
+    if (large) {
+        if (status != null) Text(status, color = if (run.status.isFailed) colors.danger else colors.att, style = YuyuType.facts)
         if (duration != null) Text(duration, color = if (run.status.isActive) colors.att else accent, style = YuyuType.facts)
     }
 }
@@ -441,7 +461,7 @@ private fun ResultLinks(
     if (run.changedFiles.isNotEmpty()) {
         Text(tf("^[%lld file](inflect: true) changed", run.changedFiles.size), style = YuyuType.facts, color = colors.ink3)
     }
-    results.artifacts[run.sessionId].orEmpty().forEach { artifact ->
+    run.sessionId?.let { results.artifacts[it] }.orEmpty().forEach { artifact ->
         Row(
             Modifier.padding(top = 6.dp).fillMaxWidth().heightIn(min = 48.dp).clip(routineShape(16.dp))
                 .background(colors.subtle).clickable(enabled = online, role = Role.Button) {
@@ -501,7 +521,9 @@ internal fun AttentionResult(
     val app = results.app
     val state by host.state.collectAsState()
     val requests by app.requests.state.collectAsState()
-    val current = online && routine.activeRun?.id == run.id && routine.activeRun?.status == RunStatus.Waiting
+    val active = routine.activeRun
+    val current = online && active != null && active.id == run.id &&
+        active.sessionId == sid && active.status == RunStatus.Waiting
     LaunchedEffect(host, sid, run.id, state.connectionEpoch, current) {
         if (current && sid != null) app.requests.rereadSession(host, sid)
     }
@@ -527,14 +549,27 @@ internal fun AttentionResult(
                 Text(t("Destructive"), Modifier.background(colors.dangerTint, routineShape(6.dp)).padding(4.dp),
                     color = colors.dangerStrong, style = YuyuType.pill)
             }
-            val line = when (shown.toolKind) {
-                ToolEntry.Kind.EXECUTE -> tf("Wants to run %@", shown.line)
-                ToolEntry.Kind.FETCH -> tf("Wants to open %@", shown.line)
-                else -> shown.headline
+            val template = when (shown.toolKind) {
+                ToolEntry.Kind.EXECUTE -> t("Wants to run %@")
+                ToolEntry.Kind.FETCH -> t("Wants to open %@")
+                else -> null
             }
-            Text(line, style = YuyuType.mono.copy(fontSize = 15.sp, lineHeight = 23.sp), color = colors.ink,
-                softWrap = true, maxLines = if (quick == null) 4 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
-            shown.agentWords.firstOrNull() ?: request.permission.reason
+            // tf normalizes spaces between Han characters, including inside its arguments.
+            // Append the exact line checked by routineQuickPermission without formatting it.
+            val mono = YuyuType.mono
+            val line = buildAnnotatedString {
+                if (template == null) append(shown.headline) else {
+                    append(template.substringBefore("%@"))
+                    withStyle(SpanStyle(fontFamily = mono.fontFamily, background = colors.attTint)) {
+                        append(shown.line)
+                    }
+                    append(template.substringAfter("%@"))
+                }
+            }
+            Text(line, style = YuyuType.body.copy(fontSize = 15.5.sp, lineHeight = 23.sp), color = colors.ink,
+                softWrap = true, maxLines = if (quick == null) 4 else Int.MAX_VALUE,
+                overflow = if (quick == null) TextOverflow.Ellipsis else TextOverflow.Clip)
+            request.permission.reason ?: shown.agentWords.firstOrNull()
         }
         request is ThreadRequest.Questions -> {
             ResultText(tf("Asks: %@ (routine)", request.questions.firstOrNull()?.question ?: requestHeadline(request)))
