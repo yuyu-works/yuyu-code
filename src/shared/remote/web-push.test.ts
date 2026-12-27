@@ -9,6 +9,7 @@ import {
   parseWebPushSubscription,
   parseWithdrawn,
   signWebPush,
+  unreadWebExpiry,
 } from './web-push'
 
 const p256 = (fill: number): string => {
@@ -168,4 +169,16 @@ describe("a push's signature", () => {
     const payload = await signWebPush(withdraw, t.browser, t.key)
     expect(await openWebPush(payload, t.browser, t.keys)).toBeNull()
   })
+})
+
+it('filters overlapping expiry pushes by item before choosing the browser click target', () => {
+  const a = 'a'.repeat(32)
+  const b = 'b'.repeat(32)
+  const one = { kind: 'subscription-expiry', level: 'soon', agentId: 'codex', key: a } as const
+  const pair = { kind: one.kind, level: one.level, key: 'c'.repeat(32), keys: [a, b] }
+  expect(unreadWebExpiry([one, one], [])).toEqual({ whole: one, keys: [a] })
+  expect(unreadWebExpiry([one, pair], [])).toEqual({ whole: pair, keys: [a, b] })
+  expect(unreadWebExpiry([one, pair], [a])).toEqual({ whole: undefined, keys: [b] })
+  expect(unreadWebExpiry([pair, one], [a, b])).toBeNull()
+  expect(unreadWebExpiry([one, { ...one, key: b }], [])).toEqual({ whole: undefined, keys: [a, b] })
 })

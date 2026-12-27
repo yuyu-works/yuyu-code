@@ -179,6 +179,20 @@ export type WebPushContent = PushContent &
     | { kind: 'device-joined'; deviceId: string }
   )
 
+/** Tags are per host. Only the individual event keys identify overlap across hosts.
+ * Reuse a payload's text and click target only if it describes exactly the unseen set. */
+export function unreadWebExpiry<T extends ExpiryEvent>(events: T[], receipts: string[]) {
+  const seen = new Set(receipts)
+  const keys = new Set(events.flatMap((event) => event.keys ?? [event.key]))
+  for (const key of seen) keys.delete(key)
+  if (!keys.size) return null
+  const whole = events.find((event) => {
+    const batch = event.keys ?? [event.key]
+    return batch.length === keys.size && batch.every((key) => keys.has(key))
+  })
+  return { whole, keys: [...keys] }
+}
+
 function parseContent(value: unknown): WebPushContent | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
   const content = value as Record<string, unknown>

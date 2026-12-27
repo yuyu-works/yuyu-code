@@ -2,12 +2,18 @@
 // against the key of the host it names, which the page learned over the channel to that host, and
 // a click hands what the notification names to a page of the client, opening one if none is.
 
-import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
+import { SUBSCRIPTION_NOTICES, type ExpiryEvent } from '@shared/subscription-expiry'
 import type { AppCommand } from '@shared/ipc'
-import { isLocale, matchLocale } from '@shared/locale'
-import { openWebPush, type WebPushContent } from '@shared/remote/web-push'
-import { alertText } from '@shared/template-text'
-import { keepClick, loadPushRecord, type PushClick } from './push-store'
+import { isLocale, matchLocale, type Locale } from '@shared/locale'
+import { openWebPush, unreadWebExpiry, type WebPushContent } from '@shared/remote/web-push'
+import { alertText, templateText } from '@shared/template-text'
+import {
+  keepClick,
+  loadExpiryReceipts,
+  loadPushRecord,
+  saveExpiryReceipts,
+  type PushClick,
+} from './push-store'
 
 // The DOM library has no service worker types, and the WebWorker one clashes with it; these are
 // the parts push uses.
@@ -50,7 +56,71 @@ function commandOf(content: WebPushContent): AppCommand {
   }
 }
 
-async function show(worker: PushWorkerScope, event: PushEvent): Promise<void> {
+type WebExpiry = WebPushContent & ExpiryEvent
+
+async function showExpiry(
+  worker: PushWorkerScope,
+  events: WebExpiry[],
+  locale: Locale,
+  sound: boolean,
+) {
+  const receipts = await loadExpiryReceipts()
+  const unread = unreadWebExpiry(events, receipts)
+  if (!unread) return
+  const { whole, keys } = unread
+  // A partial or cross-host batch has no trustworthy single-account route. Never reuse
+  // a headline or template that might include accounts already shown.
+  const source =
+    whole ?? events.find((item) => (item.keys ?? [item.key]).some((key) => keys.includes(key)))!
+  const click: PushClick = {
+    type: 'kettu-notification-click',
+    host: source.host,
+    command: whole ? commandOf(whole) : { kind: 'open-subscription' },
+  }
+  const { title, body } = whole
+    ? alertText(whole, locale)
+    : {
+        title:
+          keys.length > 1 && events.every((item) => item.titleTemplate)
+            ? templateText({ key: 'attention.expiry.many', params: { count: keys.length } }, locale)
+            : templateText({ key: 'attention.expiry.privateTitle' }, locale),
+        body: templateText({ key: 'attention.expiry.privateBody' }, locale),
+      }
+  await worker.registration.showNotification(title ?? source.hostName, {
+    ...(title && body ? { body } : {}),
+    tag: source.tag,
+    data: click,
+    silent: !sound,
+  })
+  await saveExpiryReceipts([...receipts, ...keys])
+}
+
+// Hold concurrent push events through the same display and durable write. The next
+// batch reads receipts only after this one has finished, including on worker wake.
+function expiryQueue(worker: PushWorkerScope) {
+  let pending: { events: WebExpiry[]; done: Promise<void> } | undefined
+  let tail = Promise.resolve()
+  return (content: WebExpiry, locale: Locale, sound: boolean) => {
+    if (!pending) {
+      const events: WebExpiry[] = []
+      const done = tail.then(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 250))
+        pending = undefined
+        await showExpiry(worker, events, locale, sound)
+      })
+      tail = done.catch(() => {})
+      pending = { events, done }
+    }
+    pending.events.push(content)
+    return pending.done
+  }
+}
+
+async function show(
+  worker: PushWorkerScope,
+  event: PushEvent,
+  expiry: ReturnType<typeof expiryQueue>,
+): Promise<void> {
   const payload = event.data ? new Uint8Array(event.data.arrayBuffer()) : null
   const [subscription, record] = await Promise.all([
     worker.registration.pushManager.getSubscription(),
@@ -64,13 +134,17 @@ async function show(worker: PushWorkerScope, event: PushEvent): Promise<void> {
     (id) => record.hosts[id] ?? null,
   )
   // Not from a host this browser paired with, or not what it sent: never shown.
-  if (!content || (content.kind === 'subscription-expiry' && !SUBSCRIPTION_NOTICES)) return
+  if (!content) return
+  const locale = isLocale(record.locale) ? record.locale : matchLocale(navigator.languages)
+  if (content.kind === 'subscription-expiry') {
+    if (SUBSCRIPTION_NOTICES) await expiry(content, locale, record.sound)
+    return
+  }
   const click: PushClick = {
     type: 'kettu-notification-click',
     host: content.host,
     command: commandOf(content),
   }
-  const locale = isLocale(record.locale) ? record.locale : matchLocale(navigator.languages)
   const { title, body } = alertText(content, locale)
   await worker.registration.showNotification(title ?? content.hostName, {
     ...(title && body ? { body } : {}),
@@ -96,6 +170,7 @@ async function open(worker: PushWorkerScope, event: NotificationEvent): Promise<
 }
 
 export function handlePush(worker: PushWorkerScope): void {
-  worker.addEventListener('push', (event) => event.waitUntil(show(worker, event)))
+  const expiry = expiryQueue(worker)
+  worker.addEventListener('push', (event) => event.waitUntil(show(worker, event, expiry)))
   worker.addEventListener('notificationclick', (event) => event.waitUntil(open(worker, event)))
 }
