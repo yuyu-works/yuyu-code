@@ -152,7 +152,10 @@ export struct BotChatPage {
     if (recoveredText !== undefined) this.firstDraft = recoveredText;
     this.firstTiles = this.firstBox.items.slice();
     this.syncFirstSend();
-    if (this.waitingForFirstUpload) this.onChatShown();
+    if (recoveredText !== undefined && this.firstUnsure && this.hostConnected()) {
+      this.store.checkPendingSend(this.firstDraftId);
+    }
+    if (this.waitingForFirstUpload || recoveredText !== undefined) this.onChatShown();
   };
 
   onBack: () => void = () => {};
@@ -493,6 +496,8 @@ export struct BotChatPage {
     if (this.isSendingFirst() || this.firstUnsure || this.shownChat !== this.chatInView()) return;
     const session = this.resolvedFullSessionId();
     if (!session) return;
+    // Retry an unread draft while its watcher can still pick up an unanswered first send.
+    if (this.firstDraftId && !this.store.prepareDraftSend(this.firstDraftId)) return;
     // Taking a tile before its upload completes would discard the arriving file.
     this.waitingForFirstUpload = this.firstTiles.some((tile: DraftTile): boolean =>
       tile.record === undefined && tile.error === undefined);

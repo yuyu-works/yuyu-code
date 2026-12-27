@@ -333,6 +333,119 @@ test('first Bot receipt: typing during the timeout cannot bypass confirmation', 
   assert.equal(phone.store.draftText('h1/sess-main'), 'Two');
 });
 
+// Stop before the button times out, while the saved first send still lives in outgoing.
+async function restartDuringFirstSend(t, sessionReady, failFirstRead = false) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const phone = await onPage([EMPTY_MAIN]);
+  await phone.newChat();
+  const key = firstMessageDraftId('h1', 'bot-busy', 'blank');
+  const file = id => ({ id, name: id + '.txt', type: 'text/plain' });
+  phone.page.pickedMode = 'plan';
+  phone.type('One');
+  if (sessionReady) phone.page.firstBox.addRecord(file('sent'));
+  await phone.send();
+  phone.type('Two');
+  if (sessionReady) phone.page.firstBox.addRecord(file('later'));
+  phone.page.aboutToDisappear();
+  await settled();
+  const [sent] = phone.asked.filter(call => call.method === 'bots.sendChat');
+  const saved = phone.disk.get(key);
+  assert.equal(saved.outgoing[0].send.requestId, sent.params.requestId);
+  assert.equal(saved.text, 'Two');
+
+  const accountSession = { sessionGeneration: 1, state: { status: 'signedIn', reading: { account: { id: 'a' } } } };
+  const checks = [];
+  const receipt = Promise.withResolvers();
+  const back = await onPage([EMPTY_MAIN, sessionReady ? SENT : BLANK], (store, disk) => {
+    disk.set(key, structuredClone(saved));
+    if (failFirstRead) {
+      const read = store.draftStorage.read.bind(store.draftStorage);
+      store.draftStorage.read = id => {
+        if (id !== key) return read(id);
+        store.draftStorage.read = read;
+        throw new Error('unavailable');
+      };
+    }
+    store.checkSend = (host, scope, id) => {
+      checks.push([host, scope, id]);
+      return receipt.promise;
+    };
+  }, {}, { accountSession });
+  const alerts = [];
+  back.page.getUIContext = () => ({ showAlertDialog: options => alerts.push(options) });
+  back.show('blank');
+  await settled();
+  const sends = () => back.asked.filter(call => call.method.startsWith('bots.send'));
+  return { ...back, key, file, checks, receipt, alerts, sends, accountSession, requestId: sent.params.requestId };
+}
+
+test('first Bot receipt: restart with a follow-up still requires confirmation after editing back', async t => {
+  const back = await restartDuringFirstSend(t, false);
+  assert.equal(back.view().typed, 'One\n\nTwo');
+  assert.equal(back.page.pickedMode, 'plan');
+  assert.equal(back.sends().length, 0);
+  back.type('One');
+  await back.send();
+  assert.equal(back.sends().length, 0);
+  assert.equal(back.alerts.length, 1);
+  assert.deepEqual(back.checks[0], ['h1', 'bot-busy', back.requestId]);
+  back.alerts[0].primaryButton.action();
+  back.alerts[0].secondaryButton.action();
+  await back.send();
+  assert.equal(back.alerts.length, 2);
+  back.accountSession.sessionGeneration++;
+  back.accountSession.state.reading = { account: { id: 'b' } };
+  back.alerts[1].secondaryButton.action();
+  await settled();
+  assert.equal(back.sends().length, 0);
+  assert.equal(back.view().typed, 'One');
+  assert.equal(back.page.firstUnsure, true);
+  back.store.flushDraft(back.key);
+  assert.equal(back.disk.get(back.key).pending.requestId, back.requestId);
+});
+
+test('first Bot receipt: restart with a follow-up keeps later edits when the open prompt goes stale', async t => {
+  const back = await restartDuringFirstSend(t, false);
+  back.type('One\n\nTwo edited');
+  back.store.flushDraft(back.key);
+  const saved = back.disk.get(back.key);
+  assert.equal(saved.pending?.requestId, back.requestId);
+  assert.equal(saved.pending.firstFollowUp, 'Two');
+  assert.equal(saved.outgoing, undefined);
+  assert.deepEqual(saved.held, []);
+  await back.send();
+  assert.equal(back.alerts.length, 1);
+  back.receipt.resolve(true);
+  await settled();
+  back.alerts[0].secondaryButton.action();
+  await settled();
+  assert.equal(back.sends().length, 0);
+  assert.equal(back.view().typed, 'Two edited');
+  assert.equal(back.disk.get(back.key).text, 'Two edited');
+  assert.equal(back.disk.get(back.key).pending, undefined);
+});
+
+for (const read of ['immediate', 'retried']) {
+  test(`first Bot receipt: restart with a session moves only the follow-up after a late receipt (${read} read)`, async t => {
+    const back = await restartDuringFirstSend(t, true, read === 'retried');
+    const target = 'h1/sess-blank';
+    assert.equal(back.store.activeSessionId, target);
+    assert.equal(back.store.activeDraft.text, '');
+    assert.equal(back.disk.has(target), false);
+    assert.equal(back.store.draftIsUnsure(back.key), true);
+    assert.deepEqual(back.checks, [['h1', 'bot-busy', back.requestId]]);
+    back.receipt.resolve(true);
+    await settled();
+    back.page.syncSessionAndVisibility();
+    await settled();
+    assert.equal(back.store.activeDraft.text, 'Two');
+    assert.equal(back.disk.get(target).text, 'Two');
+    assert.deepEqual(back.disk.get(target).attachments, [back.file('later')]);
+    assert.equal(back.disk.has(back.key), false);
+    assert.equal(back.sends().length, 0);
+  });
+}
+
 async function timedOutFollowUp(t, chatId, sent, added, prepareMain) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const check = Promise.withResolvers();

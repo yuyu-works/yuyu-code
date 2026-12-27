@@ -133,7 +133,7 @@ export function canHold(item: HeldMessage): boolean {
 }
 
 // What was on its way when the app was stopped, or taken from the outbox, may have arrived.
-function withUnanswered(draft: SessionDraft): SessionDraft {
+function withUnanswered(id: string, draft: SessionDraft): SessionDraft {
   const unsure = (item: HeldMessage): HeldMessage => withSessionChanges(item, {
     sending: false, send: item.send === undefined ? undefined : withSessionChanges(item.send, { unsure: true }) });
   const outgoing = (draft.outgoing ?? []).map(unsure);
@@ -145,6 +145,18 @@ function withUnanswered(draft: SessionDraft): SessionDraft {
   const first = outgoing[0];
   if (outgoing.length === 1 && boxIsEmpty(next)) {
     return withSessionChanges(next, { text: first.text, attachments: first.attachments, refs: first.refs, pending: first.send });
+  }
+  // Like a button timeout, a restart must keep the first Bot request out of the session queue.
+  // A receipt can then retire just the original prefix and leave the follow-up in its chat.
+  const send = first.send;
+  if (outgoing.length === 1 && send && id.startsWith(firstMessageDraftId(id.split('/')[0], send.scope, ''))) {
+    const joined = first.text.length > 0 && next.text.length > 0;
+    return withSessionChanges(next, {
+      text: joined ? `${first.text}\n\n${next.text}` : first.text || next.text,
+      attachments: (first.attachments ?? []).concat(next.attachments ?? []),
+      refs: withRefs(first.refs ?? [], next.refs ?? []),
+      pending: joined ? withSessionChanges(send, { firstFollowUp: next.text }) : send,
+    });
   }
   // The rest wait in the outbox. One that cannot is put back as text, which `load` reports.
   return withSessionChanges(next, { held: outgoing.map((item: HeldMessage): HeldMessage => canHold(item) ? item
@@ -399,7 +411,7 @@ export class ComposerDrafts {
       this.moveInvalid(id, encoded);
       return undefined;
     }
-    draft = withUnanswered(draft);
+    draft = withUnanswered(id, draft);
     const uncertain = draft.held.filter((item: HeldMessage): boolean => item.sending === true);
     if (uncertain.length > 0) {
       draft = withSessionChanges(draft, {
