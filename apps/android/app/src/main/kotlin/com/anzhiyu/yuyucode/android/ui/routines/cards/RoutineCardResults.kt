@@ -370,7 +370,10 @@ internal fun LazyListScope.routineResults(
             val actions = RoutineRunActions(run)
             val special = actions.card == RoutineRunActions.Card.REPLY_ONLY || run.id == history.latestFailure
             val expanded = results.expanded(run, history)
-            val long = expanded && !special && !run.status.isActive && (run.output?.length ?: 0) > CHUNK
+            val showFullBody = expanded && !special && !run.status.isActive
+            val long = showFullBody && (run.output?.length ?: 0) > CHUNK
+            val openLink = if (showFullBody) open else null
+            val bottomPadding = if (openLink != null) 4.dp else 14.dp
             item("run:${run.id}") {
                 val colors = Palette.colors
                 val time = (run.time ?: run.endedAt)?.let(clock::time).orEmpty()
@@ -395,7 +398,7 @@ internal fun LazyListScope.routineResults(
                 Column(
                     Modifier.padding(top = gap).fillMaxWidth().clip(cardShape).background(tint)
                         .then(if (special || long) Modifier else Modifier.border(0.5.dp, colors.line, shape))
-                        .then(toggle).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = if (long) 0.dp else 14.dp),
+                        .then(toggle).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = if (long) 0.dp else bottomPadding),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (special) {
@@ -431,7 +434,7 @@ internal fun LazyListScope.routineResults(
                             ResultText(if (expanded) body else body.take(CHUNK), if (expanded) Int.MAX_VALUE else 4)
                         }
                     }
-                    if (!long) ResultLinks(results, run, online, if (!special && expanded && !run.status.isActive) open else null, navigate)
+                    if (!long) ResultLinks(results, run, online, openLink, navigate)
                 }
             }
             // Lay out long replies a screenful at a time, including the auto-expanded first success.
@@ -445,10 +448,9 @@ internal fun LazyListScope.routineResults(
                 }
                 item("links:${run.id}") {
                     val bottom = routineShape().copy(topStart = CornerSize(0.dp), topEnd = CornerSize(0.dp))
-                    Column(Modifier.fillMaxWidth().background(Palette.colors.card,
-                        bottom)
-                        .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
-                        ResultLinks(results, run, online, open, navigate)
+                    Column(Modifier.fillMaxWidth().background(Palette.colors.card, bottom)
+                        .padding(start = 16.dp, end = 16.dp, bottom = bottomPadding)) {
+                        ResultLinks(results, run, online, openLink, navigate)
                     }
                 }
             }

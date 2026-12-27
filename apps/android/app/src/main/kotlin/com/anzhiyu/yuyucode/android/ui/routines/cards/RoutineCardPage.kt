@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -21,6 +22,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -501,7 +504,6 @@ private fun PageBar(
                 }
                 Entry(YuyuIcon.Edit, t("Rename…")) { page.edit(Editor.NAME) }
                 Entry(YuyuIcon.Copy, t("Duplicate")) { duplicate(page.host.id, routine, navigate) }
-                Entry(YuyuIcon.Trash, t("Delete…")) { page.edit(Editor.DELETE) }
                 Entry(YuyuIcon.Refresh, t("Reload"), online) {
                     scope.launch { page.reload() }
                 }
@@ -514,6 +516,8 @@ private fun PageBar(
                         enabled = actions.canStop(targetId, online, stopping),
                     ) { page.stop(targetId) }
                 }
+                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                Entry(YuyuIcon.Trash, t("Delete…")) { page.edit(Editor.DELETE) }
             }
         }
     }
@@ -580,7 +584,14 @@ private fun NextCard(routine: Routine, clock: RoutineClock, offset: Long, enable
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
             if (!off && !paused && !done) Text(t("Next (routine)"), style = YuyuType.facts, color = colors.ink3)
-            Text(value, style = YuyuType.navTitle.copy(fontSize = 30.sp, lineHeight = 36.sp, fontFeatureSettings = "tnum"),
+            val label = buildAnnotatedString {
+                append(value)
+                if (!off && !paused && !done && next != null) {
+                    val timeStart = value.lastIndexOf(clock.time(next))
+                    if (timeStart > 0) addStyle(SpanStyle(fontSize = 20.sp), 0, timeStart)
+                }
+            }
+            Text(label, style = YuyuType.navTitle.copy(fontSize = 30.sp, lineHeight = 36.sp, fontFeatureSettings = "tnum"),
                 color = if (paused) colors.att else colors.ink)
             Text(note, style = YuyuType.facts.copy(fontSize = 14.5.sp), color = colors.ink2)
         }
