@@ -15691,6 +15691,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             if (params?.installId !== owner) owner = undefined
             return start.promise
           }
+          if (method === 'market.cancelConnect' && params?.installId) {
+            const edit = { remove: [serverId], installId: params.installId }
+            return update({ marketplace: { mcpEdit: edit } })
+          }
           if (method === 'market.connections') return Promise.resolve({})
           return Promise.resolve(undefined)
         })
@@ -15767,10 +15771,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     it.each(['starting', 'waiting'])(
       'keeps a fresh install when cancelled before the takeover reaches the %s client',
       async (phase) => {
-        const { first, next, installing, serverId, marketplace, broadcast } =
+        const { first, next, installing, serverId, marketplace, update, broadcast } =
           await freshInstallFixture(phase)
         const replacement = next.connect()
         await first.cancel()
+        const installId = update.mock.calls[0]![0].marketplace!.mcpEdit!.installId
+        expect(first.request).toHaveBeenCalledWith('market.cancelConnect', { serverId, installId })
         if (phase === 'starting') {
           first.start.reject(Object.assign(new Error('Cancelled'), { code: 'conflict' }))
         } else {
@@ -15818,6 +15824,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       await first.cancel()
       expect(await installing).toBe(false)
       expect(marketplace.mcp).toEqual([])
+      expect(first.request).toHaveBeenCalledWith('market.cancelConnect', { loginId: 'first' })
     })
 
     it.each(['starting', 'waiting'])(
@@ -16142,6 +16149,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             })
           }
           if (method === 'market.cancelConnect') {
+            if (typeof params?.installId === 'string') {
+              const edit = { remove: [server.id], installId: params.installId }
+              return remoteSettingsStore.getState().update({ marketplace: { mcpEdit: edit } })
+            }
             cancelledLogins.push(String(params?.loginId))
             return Promise.resolve(undefined)
           }

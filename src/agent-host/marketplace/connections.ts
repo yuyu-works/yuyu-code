@@ -3,6 +3,7 @@
 // No token leaves this module except toward the server it was issued for, through the proxy.
 
 import { randomUUID } from 'node:crypto'
+import type { SettingsCall } from '@shared/host-control'
 import type {
   ConnectStart,
   MarketConnectParams,
@@ -42,12 +43,14 @@ const RENEW_RETRY_MS = 30_000
 /** How a server reaches its agents: directly, through the proxy with a token, or not at all. */
 export type Access = 'open' | 'proxy' | null
 
+type InstallCall = Extract<SettingsCall, { kind: 'mcpConnect' | 'change' }>
+
 export interface ConnectionsDeps {
   log: LogFn
   /** The servers the settings keep. */
   servers(): readonly MarketServer[]
-  /** Register the attempt with the settings owner before starting the sign-in. */
-  claimInstall?(serverId: string, installId?: string): Promise<void>
+  /** The settings owner handles both sign-in claims and conditional removals. */
+  installCall?(call: InstallCall): Promise<void>
   /**
    * The probe sends the same headers as agents. Throws before the probe when a required value
    * is missing or saved keys await confirmation for this address.
@@ -109,6 +112,7 @@ export class MarketConnectionsService {
   private readonly cleared = new Map<string, number>()
   private readonly errors = new Map<string, string>()
   private readonly logins = new Map<string, ActiveLogin>()
+  private readonly installEdits = new Map<string, Promise<void>>()
   private readonly renewing = new Map<string, Promise<void>>()
   /** When a renewal that failed on the way may be tried again, by server id. */
   private readonly retryAt = new Map<string, number>()
@@ -189,6 +193,29 @@ export class MarketConnectionsService {
     }
   }
 
+  // A window can cancel before it hears about a takeover, even while the claim is still
+  // queued on the port to main. Order only settings edits, never the probe or login itself.
+  private editInstall(serverId: string, call: InstallCall): Promise<void> | undefined {
+    const send = this.deps.installCall
+    if (!send) return
+    const previous = this.installEdits.get(serverId)
+    const run = () => send(call)
+    const edit = previous ? previous.then(run, run) : run()
+    this.installEdits.set(serverId, edit)
+    const clear = () => {
+      if (this.installEdits.get(serverId) === edit) this.installEdits.delete(serverId)
+    }
+    void edit.then(clear, clear)
+    return edit
+  }
+
+  async rollbackInstall(serverId: string, installId: string): Promise<void> {
+    await this.editInstall(serverId, {
+      kind: 'change',
+      patch: { marketplace: { mcpEdit: { remove: [serverId], installId } } },
+    })
+  }
+
   /** Starts signing in to a server of the settings; a sign-in already on its way for it ends. */
   async connect(
     serverId: string,
@@ -196,8 +223,12 @@ export class MarketConnectionsService {
   ): Promise<ConnectStart> {
     const server = oauthServer(this.deps.servers().find((item) => item.id === serverId))
     if (!server) throw new HostError('not_found', t('marketConnect.noServer'))
-    // Notify the settings owner before broadcasting the previous attempt's cancellation.
-    const claim = this.deps.claimInstall?.(serverId, options?.installId)
+    // Queue the claim before cancellation can trigger the previous window's rollback.
+    const claim = this.editInstall(serverId, {
+      kind: 'mcpConnect',
+      serverId,
+      installId: options?.installId,
+    })
     for (const [loginId, held] of this.logins) {
       if (held.serverId !== serverId) continue
       held.superseded = true

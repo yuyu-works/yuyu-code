@@ -237,7 +237,14 @@ export function marketValidators(
       return { url: serverUrl(o), headers: probeHeaders(o.headers) }
     },
     'market.cancelConnect': (params) => {
-      const loginId = string(fields(params), 'loginId', ID_CHARS)
+      const o = fields(params)
+      if (o.installId !== undefined) {
+        if (o.loginId !== undefined || !isMarketInstallId(o.installId)) {
+          throw invalidParams('Invalid MCP install rollback')
+        }
+        return { serverId: marketServerId(o), installId: o.installId }
+      }
+      const loginId = string(o, 'loginId', ID_CHARS)
       if (!/^[0-9a-f-]{36}$/.test(loginId)) throw invalidParams('loginId is not a login of Connect')
       return { loginId }
     },

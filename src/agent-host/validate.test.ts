@@ -758,6 +758,11 @@ describe('createValidators', () => {
       posix['market.cancelConnect']({ loginId: '0f8fad5b-d9cb-469f-a165-70867728950e' }),
     ).toEqual({ loginId: '0f8fad5b-d9cb-469f-a165-70867728950e' })
     rejects(() => posix['market.cancelConnect']({ loginId: 'anything' }))
+    expect(posix['market.cancelConnect'](fresh)).toEqual(fresh)
+    rejects(() => posix['market.cancelConnect']({ serverId: fresh.serverId }))
+    rejects(() => posix['market.cancelConnect']({ ...fresh, installId: 'bad' }))
+    rejects(() => posix['market.cancelConnect']({ ...fresh, serverId: 'bad' }))
+    rejects(() => posix['market.cancelConnect']({ ...fresh, loginId: installId }))
     expect(posix['market.connections'](undefined)).toBeUndefined()
     rejects(() => posix['market.connections']({ serverId: 'x' }))
   })

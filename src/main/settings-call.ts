@@ -95,7 +95,11 @@ export async function answerSettingsCall(
     const plugins = call.plugins === true
     try {
       await owner.beforeChange?.(call.patch, { plugins })
-      owner.settings.update(call.patch, { plugins, copies: call.copies === true })
+      owner.settings.update(call.patch, {
+        plugins,
+        copies: call.copies === true,
+        fromAgentHost: true,
+      })
     } catch (error) {
       return { error: (error as Error).message }
     }

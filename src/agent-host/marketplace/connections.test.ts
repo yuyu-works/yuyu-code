@@ -58,6 +58,34 @@ const HOUR = 3_600_000
 const one = at('https://one.example/mcp')
 const two = at('https://two.example/mcp')
 
+it('orders install edits per server and continues after a failed rollback', async () => {
+  const other = { ...two, id: 'manual:other' }
+  const rollback = Promise.withResolvers<void>()
+  const claims: string[] = []
+  const signs = new MarketConnectionsService({
+    log: () => {},
+    servers: () => [one, other],
+    headers: () => ({}),
+    keep: () => {},
+    changed: () => {},
+    fetch: (async () => Response.json({})) as typeof fetch,
+    installCall: async (call) => {
+      if (call.kind === 'change') return rollback.promise
+      claims.push(call.serverId)
+    },
+  })
+  const pending = signs.rollbackInstall(one.id, '00000000-0000-4000-8000-000000000001')
+  const retry = signs.connect(one.id)
+  const independent = await signs.connect(other.id)
+  expect(claims).toEqual([other.id])
+  rollback.reject(new Error('Write failed'))
+  await expect(pending).rejects.toThrow('Write failed')
+  const retried = await retry
+  expect(claims).toEqual([other.id, one.id])
+  signs.cancel(independent.loginId)
+  signs.cancel(retried.loginId)
+})
+
 describe('the sign-in of a server whose address changed', () => {
   it('serves its own address alone', async () => {
     let now = one

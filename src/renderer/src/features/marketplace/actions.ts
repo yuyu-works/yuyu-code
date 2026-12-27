@@ -841,13 +841,10 @@ async function installForConnect(scope: HostScope, server: MarketServer): Promis
 async function dropFresh(scope: HostScope, flow: ConnectFlow, title: string): Promise<void> {
   const { serverId, installId } = flow
   if (installId === undefined) return
-  const remove = [serverId]
   try {
-    if (installId === null) await editServers(scope, { remove })
-    else {
-      const { update } = scope.useSettingsStore.getState()
-      await update({ marketplace: { mcpEdit: { remove, installId } } })
-    }
+    // Only the host can order a rollback after another window's pending sign-in claim.
+    if (installId === null) await editServers(scope, { remove: [serverId] })
+    else await scope.request('market.cancelConnect', { serverId, installId })
   } catch (e) {
     const server = keptServers(scope).find((s) => s.id === serverId)
     const name = server ? serverTitle(scope, server) : title

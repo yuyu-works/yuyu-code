@@ -2747,7 +2747,11 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Mcp
     params: { url: string; headers: { name: string; value: string }[] }
     result: { oauth: McpOAuth | null }
   }
-  'market.cancelConnect': { params: { loginId: string }; result: void }
+  // A rollback also works before Connect returns a login ID and only affects its own install.
+  'market.cancelConnect': {
+    params: { loginId: string } | { serverId: string; installId: string }
+    result: void
+  }
   // Clears a server's tokens and keeps the server; every agent loses it at once.
   'market.disconnect': { params: { serverId: string }; result: void }
   'market.connections': { params: void; result: MarketConnections }

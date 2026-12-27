@@ -693,15 +693,16 @@ export class SettingsStore {
    * Applies a patch from the renderer; throws a `SettingsError` and changes nothing if invalid.
    * Only the plugin service's own patch (`plugins`) may remove an item a plugin brought.
    */
-  update(patch: unknown, options: MergeOptions = {}): SettingsFile {
+  update(patch: unknown, options: MergeOptions & { fromAgentHost?: boolean } = {}): SettingsFile {
     const checked = validateSettingsPatch(patch)
     const merged = mergeSettings(this.current, checked, options)
     const edit = checked.marketplace?.mcpEdit
     const removed = edit?.remove?.[0]
+    // A direct window edit can overtake a claim still on its way from the agent host.
     if (
       edit?.installId &&
       removed !== undefined &&
-      this.mcpInstalls.get(removed)?.id !== edit.installId
+      (!options.fromAgentHost || this.mcpInstalls.get(removed)?.id !== edit.installId)
     ) {
       return this.current
     }
