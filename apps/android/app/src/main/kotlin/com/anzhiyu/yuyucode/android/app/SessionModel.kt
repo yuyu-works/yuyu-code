@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.app
 
+import com.anzhiyu.yuyucode.kit.client.answerWorkflowSuggestion
 import androidx.compose.runtime.Stable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -811,6 +812,10 @@ class SessionModel(
             removedTaskIds = removedTaskIds,
         )
         return if (cur.suggestions == active) cur else cur.copy(suggestions = active)
+    }
+
+    suspend fun reconsiderWorkflow(id: String) {
+        if (host.isOnline) applyLiveSuggestion(host.client.answerWorkflowSuggestion(id, WorkflowSuggestion.Reply.RECONSIDER))
     }
 
     private fun applyLiveSuggestion(suggestion: WorkflowSuggestion) {

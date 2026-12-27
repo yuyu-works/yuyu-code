@@ -244,9 +244,11 @@ internal fun SessionTopBar(
     onBack: () -> Unit,
     onTitleClick: () -> Unit,
     onPanelsClick: () -> Unit,
+    workflowTabs: (@Composable () -> Unit)? = null,
     swarmChip: (@Composable () -> Unit)? = null,
 ) {
     SessionTopBarFrame(
+        workflowTabs = workflowTabs,
         title = title,
         subtitle = subtitle,
         isSubSession = isSubSession,
@@ -299,6 +301,7 @@ private fun SessionTopBarFrame(
     backButton: @Composable () -> Unit,
     onTitleClick: () -> Unit,
     onPanelsClick: () -> Unit,
+    workflowTabs: (@Composable () -> Unit)? = null,
     swarmChip: (@Composable () -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -344,7 +347,9 @@ private fun SessionTopBarFrame(
                 }
 
                 // Centered stable dual-line title label
-                SessionTitleLabel(
+                if (workflowTabs != null) Box(modifier = Modifier.weight(1f)) {
+                    workflowTabs()
+                } else SessionTitleLabel(
                     title = title,
                     subtitle = subtitle,
                     showChevron = !isSubSession,

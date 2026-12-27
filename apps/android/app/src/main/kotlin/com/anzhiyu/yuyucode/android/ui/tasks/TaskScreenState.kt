@@ -40,6 +40,7 @@ data class TaskUiState(
     val timelineScroll: TimelineScrollPosition? = null,
     val initialTimelineScrollApplied: Boolean = false,
     val flowchartViewport: FlowchartViewportState? = null,
+    val stepDrafts: Map<String, String> = emptyMap(),
     val cachedView: TaskView? = null,
     val cachedSessions: List<SessionSummary> = emptyList(),
 )
@@ -124,6 +125,14 @@ class TaskScreenStateStore(
     /** Returns the cached in-memory UI state for [ref], if any. */
     fun stateFor(ref: TaskRef): TaskUiState? = synchronized(lock) {
         inMemoryStates[taskStateKey(ref)]
+    }
+
+    fun saveDraft(ref: TaskRef, step: String, text: String) = synchronized(lock) {
+        val key = taskStateKey(ref)
+        val existing = inMemoryStates.remove(key) ?: TaskUiState()
+        val drafts = if (text.isEmpty()) existing.stepDrafts - step else existing.stepDrafts + (step to text)
+        inMemoryStates[key] = existing.copy(stepDrafts = drafts)
+        trimInMemoryLocked()
     }
 
     /** Records the latest Timeline scroll position for [ref]. */

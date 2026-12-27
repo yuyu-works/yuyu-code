@@ -2435,6 +2435,7 @@ private fun WorkflowProposalRequestBody(
     RegisterRequestFold(folded = titleCut && !titleExpanded) { titleExpanded = true }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!isSave) Text(YuyuStrings.t("Starts separately. This conversation stays here."), style = YuyuType.facts, color = colors.ink2)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,

@@ -1083,6 +1083,7 @@ fun HomeScreen(
                             )
                         } else {
                             homeDrilldownProjectItems(
+                                onOpenRecord = { item, id -> onNavigate(AppRoute.Task(TaskRef(item.host.id, id))) },
                                 items = group.items,
                                 several = several,
                                 showHostPill = false,
@@ -1200,6 +1201,7 @@ fun HomeScreen(
                     )
                 } else {
                     homeDrilldownProjectItems(
+                        onOpenRecord = { item, id -> onNavigate(AppRoute.Task(TaskRef(item.host.id, id))) },
                         items = snapshot.flatItems,
                         several = several,
                         showHostPill = several,
@@ -2585,6 +2587,7 @@ private fun IdleBotsCleanupSheet(
  * (reorderable among unpinned).
  */
 private fun LazyListScope.homeDrilldownProjectItems(
+    onOpenRecord: (HomeProject, String) -> Unit,
     items: List<HomeProject>,
     several: Boolean,
     showHostPill: Boolean,
@@ -2638,6 +2641,7 @@ private fun LazyListScope.homeDrilldownProjectItems(
         val isDragging = reorderState.draggingItemKey == item.id
 
         HomeProjectRowItem(
+            onOpenRecord = { onOpenRecord(item, it) },
             item = item,
             itemKey = item.id,
             groupKey = bucketKey,
@@ -2674,6 +2678,7 @@ private fun LazyListScope.homeDrilldownProjectItems(
 
 @Composable
 private fun HomeProjectRowItem(
+    onOpenRecord: (String) -> Unit,
     item: HomeProject,
     itemKey: String,
     groupKey: String,
@@ -2826,6 +2831,7 @@ private fun HomeProjectRowItem(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
+                        WorkflowHistory(item, onOpenRecord)
                         if (item.isPinned) {
                             YuyuIconView(icon = YuyuIcon.Pin, size = 12.dp, tint = colors.faint)
                         }

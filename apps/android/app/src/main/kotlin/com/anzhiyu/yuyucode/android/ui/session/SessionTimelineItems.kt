@@ -1,5 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.session
 
+import com.anzhiyu.yuyucode.kit.model.workflowStep
+import com.anzhiyu.yuyucode.kit.model.workflowSuggestionCardId
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -301,7 +303,7 @@ internal data class TimelineGroupResult(
  * - 遇到不会在对话流绘制的条目（如已聚合到顶栏的 `Plan`、审批回执 `User(approval=true)`、空内容 `Agent`）时直接跳过，绝不截断前后连续的工作组；
  * - 带有待审批权限、已回答审批结果、多步提问、Plan 审批或 Elicitation 的 `Tool` 单独展示为交互卡片；
  * - 同一轮对话若出现多个 `TurnEnd`，累加耗时并仅保留末尾唯一的 `TurnFooter`；
- * - 末尾追加 `WorkflowSuggestion` 卡片。
+ * - Keep proposals and their results next to the tool that created them.
  */
 internal fun groupSessionTimeline(
     entries: List<ThreadEntry>,
@@ -319,10 +321,30 @@ internal fun groupSessionTimeline(
         groupTimelineRange(entries, start = segStart, end = segEnd, runState = runState, into = result)
         segStart = segEnd
     }
-    for (suggestion in suggestions) {
-        result.add(SessionTimelineItem.WorkflowCard(suggestion))
+    return placeWorkflowCards(result, suggestions)
+}
+
+private fun placeWorkflowCards(
+    entries: List<SessionTimelineItem>,
+    suggestions: List<WorkflowSuggestion>,
+): List<SessionTimelineItem> {
+    if (suggestions.isEmpty()) return entries
+    val pending = suggestions.associateByTo(linkedMapOf()) { it.id }
+    return buildList {
+        fun insertAfter(entry: ThreadEntry) {
+            val id = (entry as? ThreadEntry.Tool)?.entry?.workflowSuggestionCardId() ?: return
+            pending.remove(id)?.let { add(SessionTimelineItem.WorkflowCard(it)) }
+        }
+        for (item in entries) {
+            add(item)
+            when (item) {
+                is SessionTimelineItem.Entry -> insertAfter(item.entry)
+                is SessionTimelineItem.WorkGroup -> item.steps.forEach(::insertAfter)
+                else -> Unit
+            }
+        }
+        for (suggestion in pending.values) add(SessionTimelineItem.WorkflowCard(suggestion))
     }
-    return result
 }
 
 /**
@@ -444,13 +466,7 @@ internal class IncrementalTimelineGrouper {
         entryItems: List<SessionTimelineItem>,
         suggestions: List<WorkflowSuggestion>,
     ): List<SessionTimelineItem> {
-        if (suggestions.isEmpty()) return entryItems
-        val out = ArrayList<SessionTimelineItem>(entryItems.size + suggestions.size)
-        out.addAll(entryItems)
-        for (suggestion in suggestions) {
-            out.add(SessionTimelineItem.WorkflowCard(suggestion))
-        }
-        return out
+        return placeWorkflowCards(entryItems, suggestions)
     }
 
     private fun extractOutlines(
@@ -3813,6 +3829,7 @@ internal fun TaskDeliveryCard(
     onOpenUrl: (String) -> Unit,
     onToast: (String) -> Unit = {},
     projectRoots: List<String> = emptyList(),
+    onContinue: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val hostUi by host.state.collectAsState()
@@ -3825,9 +3842,9 @@ internal fun TaskDeliveryCard(
     }
     val headIconTint = if (isDone) colors.success else colors.ink3
     val endedLabel = when (entry.status) {
-        TaskDeliveryEntry.Status.DONE -> YuyuStrings.t("Task done")
-        TaskDeliveryEntry.Status.DROPPED -> YuyuStrings.t("Task ended as not worth doing")
-        TaskDeliveryEntry.Status.CANCELLED -> YuyuStrings.t("Task cancelled")
+        TaskDeliveryEntry.Status.DONE -> YuyuStrings.t("Workflow returned")
+        TaskDeliveryEntry.Status.DROPPED -> YuyuStrings.t("Workflow ended early")
+        TaskDeliveryEntry.Status.CANCELLED -> YuyuStrings.t("Workflow stopped")
     }
     val taskSummary = remember(hostUi.tasks, entry.taskId) { hostUi.tasks.firstOrNull { it.id == entry.taskId } }
     val factsText = YuyuStrings.tf("%lld steps · %@", entry.steps, formatShortDuration(entry.durationMs))
@@ -3869,7 +3886,7 @@ internal fun TaskDeliveryCard(
                 horizontalArrangement = Arrangement.spacedBy(1.dp),
             ) {
                 Text(
-                    text = YuyuStrings.t("Open task"),
+                    text = if (isDone) YuyuStrings.t("View result") else YuyuStrings.t("Open record"),
                     style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                     color = colors.primaryInk,
                 )
@@ -3877,6 +3894,14 @@ internal fun TaskDeliveryCard(
             }
         }
 
+        val conclusion = entry.conclusion?.takeIf { it.isNotBlank() } ?: when {
+            isDone -> YuyuStrings.tf("Completed %lld steps.", entry.steps)
+            entry.deliverables.isEmpty() && (taskSummary?.at ?: 1) == 1 && entry.status == TaskDeliveryEntry.Status.CANCELLED ->
+                YuyuStrings.t("Stopped right away. No outputs yet.")
+            else -> YuyuStrings.tf("Stopped at step %lld “%@”. All work is kept.", taskSummary?.at ?: 1,
+                taskSummary?.workflowStep?.name ?: entry.title)
+        }
+        Text(conclusion, style = YuyuType.body, color = colors.threadInk)
         val branch = taskSummary?.branch?.takeIf { it.isNotBlank() }
         if (entry.deliverables.isNotEmpty() || branch != null) {
             Spacer(Modifier.height(8.dp))
@@ -3945,6 +3970,14 @@ internal fun TaskDeliveryCard(
                     }
                 }
             }
+        }
+
+        if (entry.heldForUser == true) {
+            Text(YuyuStrings.t("Nothing started automatically. Waiting for you."), style = YuyuType.facts, color = colors.ink2)
+        }
+        if (onContinue != null) {
+            Text(if (isDone) YuyuStrings.t("Continue chatting") else YuyuStrings.t("Start again"),
+                Modifier.clickable(onClick = onContinue).padding(vertical = 8.dp), color = colors.primaryInk)
         }
 
         // Agent-written workflow block (`TaskDeliveryWritten` in iOS `TaskDelivery.swift`)
@@ -4970,7 +5003,9 @@ internal fun WorkflowSuggestionTimelineCard(
     RequestTimelineCardFrame(
         icon = YuyuIcon.Workflow,
         title = suggestion.title?.takeIf { it.isNotBlank() } ?: suggestion.workflow.name,
-        detail = suggestion.task,
+        detail = if (suggestion.purpose == WorkflowSuggestion.Purpose.START && startedTaskId == null) {
+            suggestion.task + "\n" + YuyuStrings.t("Starts separately. This conversation stays here.")
+        } else suggestion.task,
         statusText = label,
         tone = tone,
         device = suggestion.device,

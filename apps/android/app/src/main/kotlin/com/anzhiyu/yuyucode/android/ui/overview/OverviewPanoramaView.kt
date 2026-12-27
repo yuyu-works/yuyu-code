@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.overview
 
+import com.anzhiyu.yuyucode.android.ui.tasks.WorkflowStopDialog
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -136,6 +137,7 @@ internal fun OverviewPanoramaView(
     var recentArtifacts by remember { mutableStateOf<List<Pair<String, ArtifactSummary>>>(emptyList()) }
 
     val latestLiveJobs by rememberUpdatedState(liveJobs)
+    val latestNavigate by rememberUpdatedState(onNavigate)
     val latestScopedHosts by rememberUpdatedState(scopedHosts)
     val latestOnShowToast by rememberUpdatedState(onShowToast)
     val latestBusyJobId by rememberUpdatedState(busyJobId)
@@ -153,8 +155,9 @@ internal fun OverviewPanoramaView(
                         (it.taskId ?: it.targetId) == taskId
                 }?.host ?: latestScopedHosts.firstOrNull { it.first.id == hostId }?.first
                     ?: throw IllegalStateException(YuyuStrings.t("Failed to cancel"))
-                host.client.cancelTask(taskId)
+                val stopped = host.client.cancelTask(taskId)
                 host.scheduleRefresh()
+                stopped.from?.sessionId?.let { latestNavigate(AppRoute.Session(SessionRef(host.id, it))) }
             },
             onCancelled = { target ->
                 val label = target.title.ifBlank { YuyuStrings.t("Workflow") }
@@ -546,7 +549,22 @@ internal fun OverviewPanoramaView(
     }
 
     workflowCancelState.pending?.let { pending ->
-        PanoramaCancelWorkflowDialog(
+        val state = scopedHosts.firstOrNull { it.first.id == pending.hostId }?.second
+        val task = state?.tasks?.firstOrNull { it.id == pending.taskId }
+        val origin = task?.from?.sessionId
+        if (task != null && origin != null) {
+            WorkflowStopDialog(
+                task, state.session(origin)?.title ?: YuyuStrings.t("Original conversation"),
+                stop = { scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    workflowCancelCoordinator.confirm(latestCancelCandidates)
+                } },
+                back = {
+                    workflowCancelCoordinator.dismiss()
+                    onNavigate(AppRoute.Session(SessionRef(pending.hostId, origin)))
+                },
+                dismiss = { workflowCancelCoordinator.dismiss() },
+            )
+        } else PanoramaCancelWorkflowDialog(
             pending = pending,
             onDismiss = { workflowCancelCoordinator.dismiss() },
             onConfirm = {
@@ -610,7 +628,7 @@ private fun PanoramaCancelWorkflowDialog(
         confirmButton = {
             TextButton(onClick = onConfirm) {
                 Text(
-                    text = YuyuStrings.t("Cancel task"),
+                    text = YuyuStrings.t("Stop workflow"),
                     color = colors.dangerStrong,
                 )
             }
@@ -1274,14 +1292,14 @@ private fun PanoramaLiveJobRow(
             PanoramaLiveJobRowAction.CancelWorkflow -> {
                 val label = job.title.ifBlank { YuyuStrings.t("Workflow") }
                 YuyuButton(
-                    text = YuyuStrings.t("Cancel"),
+                    text = YuyuStrings.t("Stop workflow"),
                     style = YuyuButtonStyle.Danger,
                     compact = true,
                     enabled = !anyBusy || busy,
                     loading = busy,
                     onClick = onCancelWorkflow,
                     modifier = Modifier.semantics {
-                        contentDescription = YuyuStrings.tf("Cancel %@", label)
+                        contentDescription = YuyuStrings.t("Stop workflow") + " " + label
                     },
                 )
             }

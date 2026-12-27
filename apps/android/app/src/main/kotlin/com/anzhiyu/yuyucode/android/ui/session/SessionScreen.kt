@@ -1,5 +1,12 @@
 package com.anzhiyu.yuyucode.android.ui.session
 
+import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.android.ui.tasks.WorkflowTabs
+import com.anzhiyu.yuyucode.android.ui.tasks.RunningWorkflowCard
+import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
+import com.anzhiyu.yuyucode.kit.model.TaskStatus
+import com.anzhiyu.yuyucode.kit.model.TaskDeliveryEntry
+import com.anzhiyu.yuyucode.kit.model.latestWorkflow
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -347,6 +354,14 @@ fun SessionScreen(
     val agentId = view?.agentId ?: summary?.agentId ?: "claude-code"
     val projectFolder = summary?.folder ?: view?.projectPath ?: ""
     val title = sessionTitle(summary, view)?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("New session")
+    val paired = remember(hostState.tasks, sessionRef.sessionId) {
+        hostState.tasks.filter { it.from?.sessionId == sessionRef.sessionId }.associateBy { it.id }
+    }
+    val latest = remember(paired) { latestWorkflow(paired.values.toList(), sessionRef.sessionId) }
+    val linked = remember(paired, sessionState.suggestions) {
+        sessionState.suggestions.mapNotNull { (it.answer as? WorkflowSuggestion.Answer.Started)?.taskId }
+            .filterTo(hashSetOf()) { paired[it]?.status in setOf(TaskStatus.DONE, TaskStatus.DROPPED, TaskStatus.CANCELLED) }
+    }
     val isArchived = summary?.archivedAt != null || hostState.isSessionArchived(sessionRef.sessionId)
     val isOnline = host.isOnline
     // 当会话存在已授予且未撤销的托管 SSH 租约条目时，按需拉取主机活跃租约以驱动「撤销」按钮显示
@@ -1188,6 +1203,11 @@ fun SessionScreen(
                     showPanelsSheet = true
                 }
             },
+            workflowTabs = if (latest == null) null else {
+                { WorkflowTabs(title, latest, false, { showTitleMenu = true }, {
+                    onNavigate(AppRoute.Task(TaskRef(host.id, latest.id)))
+                }) }
+            },
             swarmChip = if (swarmCtx.hasSwarm && onOpenSwarm != null) {
                 {
                     SwarmHeaderChip(
@@ -1206,6 +1226,13 @@ fun SessionScreen(
                 null
             },
         )
+
+        if (!isOnline && paired.isNotEmpty()) {
+            Text(
+                YuyuStrings.tf("%@ is offline. Showing the last connected view.", host.knownHost.name),
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = YuyuType.facts, color = colors.ink2,
+            )
+        }
 
         // 1.5 Routine run context banner when opened from a scheduled routine's run (matches iOS RoutineRunScreen)
         if (routineRun != null) {
@@ -1625,7 +1652,41 @@ fun SessionScreen(
                             }
 
                             is SessionTimelineItem.WorkflowCard -> {
-                                WorkflowSuggestionTimelineCard(
+                                val id = (item.suggestion.answer as? WorkflowSuggestion.Answer.Started)?.taskId
+                                val run = paired[id]
+                                if (run != null && run.isActiveWorkflowTask) {
+                                    RunningWorkflowCard(host, run, title, isOnline && !isArchived,
+                                        open = { onNavigate(AppRoute.Task(TaskRef(host.id, run.id))) },
+                                        error = { app.showToast(it) },
+                                    )
+                                } else if (run != null && id in linked) {
+                                    val record = sessionState.entries.filterIsInstance<ThreadEntry.TaskDelivery>()
+                                        .lastOrNull { it.entry.taskId == run.id }?.entry
+                                    TaskDeliveryCard(
+                                        entry = record ?: TaskDeliveryEntry(
+                                            "workflow-" + run.id, run.id, run.title,
+                                            when (run.status) {
+                                                TaskStatus.DONE -> TaskDeliveryEntry.Status.DONE
+                                                TaskStatus.DROPPED -> TaskDeliveryEntry.Status.DROPPED
+                                                else -> TaskDeliveryEntry.Status.CANCELLED
+                                            }, steps = run.steps.size,
+                                        ),
+                                        host = host, projectFolder = projectFolder.ifBlank { run.projectPath },
+                                        onNavigate = onNavigate, onOpenUrl = { pendingExternalUrl = it },
+                                        onToast = { app.showToast(it) }, projectRoots = sessionProjectRoots,
+                                        onContinue = if (!isOnline || isArchived) null else {
+                                            {
+                                                if (run.status == TaskStatus.DONE) {
+                                                    if (sessionState.draft.isBlank()) sessionModel.updateDraft(YuyuStrings.t("What should I check next?"))
+                                                } else scope.launch {
+                                                    runCatching { sessionModel.reconsiderWorkflow(item.suggestion.id) }
+                                                        .onFailure { it.message?.let { message -> app.showToast(message) } }
+                                                }
+                                                Unit
+                                            }
+                                        },
+                                    )
+                                } else WorkflowSuggestionTimelineCard(
                                     suggestion = item.suggestion,
                                     host = host,
                                     onJumpToPendingRequest = { reqId ->
@@ -1851,7 +1912,7 @@ fun SessionScreen(
                                         },
                                     )
 
-                                    is ThreadEntry.TaskDelivery -> TaskDeliveryCard(
+                                    is ThreadEntry.TaskDelivery -> if (entry.entry.taskId !in linked) TaskDeliveryCard(
                                         entry = entry.entry,
                                         host = host,
                                         projectFolder = projectFolder.ifBlank {

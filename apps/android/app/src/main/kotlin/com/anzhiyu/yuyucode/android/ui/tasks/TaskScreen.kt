@@ -1,4 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.tasks
+import com.anzhiyu.yuyucode.kit.client.sessionSummary
+import com.anzhiyu.yuyucode.kit.model.UserContent
+import com.anzhiyu.yuyucode.kit.model.workflowStep
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
@@ -251,7 +254,14 @@ fun TaskScreen(
 
     var pickingStepId by remember { mutableStateOf<String?>(null) }
     var selectedFlowStepId by remember { mutableStateOf<String?>(null) }
-    var noteDraft by remember { mutableStateOf("") }
+    val stepKey = taskView?.summary?.workflowStep?.sessionId.orEmpty()
+    var noteDraft by rememberSaveable(taskRef.hostId, taskRef.taskId, stepKey) {
+        mutableStateOf(app.taskScreenState.stateFor(taskRef)?.stepDrafts?.get(stepKey).orEmpty())
+    }
+    fun editNote(value: String) {
+        noteDraft = value
+        app.taskScreenState.saveDraft(taskRef, stepKey, value)
+    }
 
     // 供失败步骤重试、审阅意见或人工步骤回答使用的独立备注状态
     val stepNotes = remember { mutableStateMapOf<String, String>() }
@@ -281,7 +291,8 @@ fun TaskScreen(
     }
 
     // 首次载入并清未读
-    LaunchedEffect(host.id, taskRef.taskId) {
+    LaunchedEffect(host.id, taskRef.taskId, host.isOnline) {
+        if (!host.isOnline) { loading = false; return@LaunchedEffect }
         reload(silent = taskView != null)
         val current = taskView
         if (current != null && current.summary.unread) {
@@ -346,7 +357,7 @@ fun TaskScreen(
         afterSuccess: (() -> Unit)? = null,
         block: suspend () -> TaskView?,
     ) {
-        if (busy) return
+        if (busy || !host.isOnline) return
         busy = true
         scope.launch {
             applyTaskAction(successToast = successToast, afterSuccess = afterSuccess, block = block)
@@ -398,6 +409,24 @@ fun TaskScreen(
     }
 
     val currentView = taskView
+    val origin = currentView?.from?.sessionId
+    val source = origin?.let { hostUi.session(it) }
+    var deleted by remember(taskRef, origin, source) { mutableStateOf(false) }
+    var remoteSource by remember(taskRef, origin, source) { mutableStateOf<SessionSummary?>(null) }
+    LaunchedEffect(origin, host.isOnline, source) {
+        if (origin != null && source == null && host.isOnline) {
+            runCatchingActive { host.client.sessionSummary(origin) }.onSuccess {
+                remoteSource = it
+                deleted = it == null
+            }.onFailure { if (it is HostRpcException && it.code == "not_found") deleted = true }
+        }
+    }
+    val archived = origin != null && (hostUi.isSessionArchived(origin) || remoteSource?.archivedAt != null)
+    val sourceTitle = if (origin == null || deleted) null
+        else (source ?: remoteSource)?.title?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Original conversation")
+    val backToChat: (() -> Unit)? = if (origin == null || deleted) null else {
+        { onNavigate(AppRoute.Session(SessionRef(host.id, origin))) }
+    }
     val localeKey = remember(langVersion) { if (YuyuStrings.isChinese()) "zh-CN" else "en" }
 
     Column(
@@ -407,6 +436,9 @@ fun TaskScreen(
     ) {
         // Top bar: segmented progress ring + title + subtitle + clean task menu
         TaskTopBar(
+            sourceTitle = sourceTitle,
+            backToChat = backToChat,
+            online = host.isOnline,
             view = currentView,
             localeKey = localeKey,
             menuExpanded = menuExpanded,
@@ -451,6 +483,14 @@ fun TaskScreen(
             onDeleteTask = { showDeleteConfirm = true },
         )
 
+        if (currentView != null) {
+            WorkflowSourceNotice(host, currentView, deleted, archived, restore = {
+                if (origin != null) runTaskAction(afterSuccess = backToChat) {
+                    host.client.unarchive(origin)
+                    null
+                }
+            }, onNavigate = onNavigate)
+        }
         // 主体状态分发
         when {
             removed -> {
@@ -502,6 +542,8 @@ fun TaskScreen(
 
                 if (viewMode == TaskViewMode.Timeline) {
                     TaskTimelineContent(
+                        sourceTitle = sourceTitle,
+                        backToChat = backToChat,
                         view = currentView,
                         sessions = sessions,
                         agents = hostUi.agents,
@@ -523,18 +565,24 @@ fun TaskScreen(
                             }
                         },
                         localeKey = localeKey,
-                        busy = busy,
+                        busy = busy || !host.isOnline,
                         dockNeedKey = dockNeedKey,
                         onDockNeedKeyChange = { dockNeedKey = it },
                         stepNotes = stepNotes,
                         noteDraft = noteDraft,
-                        onNoteDraftChange = { noteDraft = it },
+                        onNoteDraftChange = ::editNote,
                         onSendNote = {
                             val text = noteDraft.trim()
                             if (text.isNotEmpty()) {
-                                noteDraft = ""
-                                runTaskAction(successToast = YuyuStrings.t("Note added")) {
-                                    host.client.addTaskNote(currentView.id, text)
+                                runTaskAction(afterSuccess = { if (noteDraft.trim() == text) editNote("") }) {
+                                    if (origin == null) host.client.addTaskNote(currentView.id, text)
+                                    else {
+                                        val fresh = host.client.task(currentView.id)
+                                        check(fresh.summary.isActiveWorkflowTask && stepKey.isNotEmpty() &&
+                                            stepKey != origin && fresh.summary.workflowStep?.sessionId == stepKey)
+                                        host.client.queue(stepKey, listOf(UserContent.Text(text)))
+                                        fresh
+                                    }
                                 }
                             }
                         },
@@ -605,7 +653,7 @@ fun TaskScreen(
                         },
                         agents = hostUi.agents,
                         localeKey = localeKey,
-                        busy = busy,
+                        busy = busy || !host.isOnline,
                         dockNeedKey = dockNeedKey,
                         onDockNeedKeyChange = { dockNeedKey = it },
                         selectedStepId = selectedFlowStepId,
@@ -656,7 +704,7 @@ fun TaskScreen(
                 step = flowStep,
                 agents = hostUi.agents,
                 localeKey = localeKey,
-                busy = busy,
+                busy = busy || !host.isOnline,
                 noteValue = stepNotes[flowStep.id].orEmpty(),
                 onNoteChange = { stepNotes[flowStep.id] = it },
                 onPickAgent = {
@@ -756,46 +804,14 @@ fun TaskScreen(
         )
     }
 
-    // 取消任务确认弹窗
-    if (showCancelConfirm && currentView != null) {
-        AlertDialog(
-            onDismissRequest = { showCancelConfirm = false },
-            containerColor = colors.card,
-            title = {
-                Text(
-                    text = YuyuStrings.tf("Cancel “%@”?", currentView.title),
-                    style = YuyuType.navTitle,
-                    color = colors.ink,
-                )
+    if (showCancelConfirm && currentView != null && host.isOnline) {
+        WorkflowStopDialog(currentView.summary, sourceTitle,
+            stop = {
+                showCancelConfirm = false
+                runTaskAction(afterSuccess = backToChat) { host.client.cancelTask(currentView.id) }
             },
-            text = {
-                Text(
-                    text = if (currentView.summary.branch == null) {
-                        YuyuStrings.t("The steps at work stop. Their sessions stay, so you can read what was done.")
-                    } else {
-                        YuyuStrings.t("The steps at work stop. Their sessions, the task's worktree and its branch stay.")
-                    },
-                    style = YuyuType.body,
-                    color = colors.ink2,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showCancelConfirm = false
-                        runTaskAction(successToast = YuyuStrings.t("Task cancelled")) {
-                            host.client.cancelTask(currentView.id)
-                        }
-                    },
-                ) {
-                    Text(YuyuStrings.t("Cancel task"), color = colors.dangerStrong)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCancelConfirm = false }) {
-                    Text(YuyuStrings.t("Keep running"), color = colors.ink2)
-                }
-            },
+            back = backToChat?.let { go -> { showCancelConfirm = false; go() } },
+            dismiss = { showCancelConfirm = false },
         )
     }
 
@@ -1385,6 +1401,9 @@ fun TaskDocumentScreen(
 
 @Composable
 private fun TaskTopBar(
+    sourceTitle: String?,
+    backToChat: (() -> Unit)?,
+    online: Boolean,
     view: TaskView?,
     localeKey: String,
     menuExpanded: Boolean,
@@ -1433,7 +1452,9 @@ private fun TaskTopBar(
                 hazeState = null,
             )
 
-            Row(
+            if (summary != null && sourceTitle != null && backToChat != null) {
+                Box(Modifier.weight(1f)) { WorkflowTabs(sourceTitle, summary, true, backToChat, {}) }
+            } else Row(
                 modifier = Modifier
                     .weight(1f)
                     .padding(horizontal = 4.dp),
@@ -1463,7 +1484,10 @@ private fun TaskTopBar(
                 }
             }
 
-            Box {
+            if (online && summary?.isActiveWorkflowTask == true) {
+                TextButton(onClick = onCancelTask) { Text(YuyuStrings.t("Stop"), color = colors.dangerStrong) }
+            }
+            if (online) Box {
                 YuyuGlassIconButton(
                     icon = YuyuIcon.More,
                     contentDescription = YuyuStrings.t("More"),
@@ -1547,7 +1571,7 @@ private fun TaskTopBar(
                         if (summary.status == TaskStatus.RUNNING) {
                             DropdownMenuItem(
                                 text = {
-                                    Text(YuyuStrings.t("Cancel task…"), style = YuyuType.body, color = colors.dangerStrong)
+                                    Text(YuyuStrings.t("Stop workflow"), style = YuyuType.body, color = colors.dangerStrong)
                                 },
                                 leadingIcon = {
                                     YuyuIconView(icon = YuyuIcon.StopCircle, size = 18.dp, tint = colors.dangerStrong)
@@ -1581,6 +1605,8 @@ private fun TaskTopBar(
 
 @Composable
 private fun TaskTimelineContent(
+    sourceTitle: String?,
+    backToChat: (() -> Unit)?,
     view: TaskView,
     sessions: List<SessionSummary>,
     agents: List<AgentStatus>,
@@ -1748,6 +1774,9 @@ private fun TaskTimelineContent(
             // Task brief and metadata summary card
             item(key = TaskTimelineKeys.BRIEF) {
                 YuyuCard(modifier = Modifier.fillMaxWidth()) {
+                    if (sourceTitle != null && backToChat != null) TextButton(onClick = backToChat) {
+                        Text(YuyuStrings.t("Original conversation") + " · " + sourceTitle)
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1919,7 +1948,12 @@ private fun TaskTimelineContent(
                 }
             }
 
-            item(key = TaskTimelineKeys.BOTTOM_SPACER) { Spacer(Modifier.height(12.dp)) }
+            item(key = TaskTimelineKeys.BOTTOM_SPACER) {
+                if (sourceTitle != null && backToChat != null) TextButton(onClick = backToChat) {
+                    Text(YuyuStrings.tf("Return to “%@”", sourceTitle))
+                }
+                Spacer(Modifier.height(12.dp))
+            }
         }
 
         // Bottom dock overlay: iOS-style TaskReviewDock when needs await, note composer while running,
@@ -1955,7 +1989,9 @@ private fun TaskTimelineContent(
                     )
                 }
                 view.status == TaskStatus.RUNNING -> {
-                    val canSendNote = noteDraft.isNotBlank() && !busy
+                    val step = view.summary.workflowStep
+                    val addressed = view.from == null || (!step?.sessionId.isNullOrBlank() && step?.sessionId != view.from?.sessionId)
+                    val canSendNote = noteDraft.isNotBlank() && !busy && addressed
                     val sendInteraction = remember { MutableInteractionSource() }
                     val sendLabel = YuyuStrings.t("Send")
                     YuyuGlassComposerTray(
@@ -1975,13 +2011,15 @@ private fun TaskTimelineContent(
                             ) {
                                 if (noteDraft.isEmpty()) {
                                     Text(
-                                        text = YuyuStrings.t("Add a note to this task…"),
+                                        text = if (view.from == null) YuyuStrings.t("Add a note to this task…")
+                                        else YuyuStrings.tf("Only sent to “%@”, never to the original conversation", step?.name ?: view.title),
                                         style = YuyuType.body,
                                         color = colors.faint,
                                     )
                                 }
                                 BasicTextField(
                                     value = noteDraft,
+                                    enabled = !busy && addressed,
                                     onValueChange = onNoteDraftChange,
                                     textStyle = YuyuType.body.copy(color = colors.ink),
                                     cursorBrush = SolidColor(colors.control),

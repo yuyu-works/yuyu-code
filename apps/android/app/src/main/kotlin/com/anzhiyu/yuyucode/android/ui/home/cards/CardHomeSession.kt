@@ -139,7 +139,7 @@ internal fun CardSessionTree(
         }),
         children = if (!open) null else ({
             fun child(item: HomeChild, step: TaskStepSummary? = item.step): String =
-                step?.name ?: if (item.startedHere) YuyuStrings.t("Started here") else item.session?.displayTitle.orEmpty()
+                step?.name ?: item.session?.displayTitle.orEmpty()
 
             @Composable
             fun render(item: HomeChild, last: Boolean) {
@@ -161,7 +161,6 @@ internal fun CardSessionTree(
                 ) {
                     val mark = item.agentId
                     when {
-                        item.startedHere -> YuyuIconView(YuyuIcon.Chat, size = 16.dp, tint = colors.ink3)
                         !mark.isNullOrBlank() -> AgentMark(mark, size = 17.dp)
                         step != null && status != StepState.NEEDS_YOU &&
                             status != StepState.DONE && status != StepState.ERROR ->
