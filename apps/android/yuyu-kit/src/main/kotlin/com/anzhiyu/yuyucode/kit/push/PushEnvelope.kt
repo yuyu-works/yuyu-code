@@ -177,7 +177,9 @@ object PushCrypto {
 class PushOpener(
     val deviceKey: NoiseKeyPair,
     val hostKeys: Map<String, ByteArray>,
+    private val subscriptions: Boolean = com.anzhiyu.yuyucode.kit.model.subscriptionPlansEnabled,
 ) {
+    private val seenSubscriptions = linkedSetOf<String>()
     private val strictJson = Json { ignoreUnknownKeys = true; isLenient = false }
 
     /**
@@ -196,6 +198,16 @@ class PushOpener(
         val hostKey = hostKeys[content.host] ?: return null
         if (Relay.hostId(hostKey) != content.host) return null
         if (!PushCrypto.verify(opened, hostKey)) return null
+        val expiry = content.kind as? PushContent.Kind.SubscriptionExpiry ?: return content
+        if (!subscriptions) return null
+        // Only a verified sender may consume a cross-computer event key.
+        synchronized(seenSubscriptions) {
+            val keys = expiry.keys.ifEmpty { listOf(expiry.key) }
+            if (expiry.key in seenSubscriptions || keys.all { it in seenSubscriptions }) return null
+            seenSubscriptions.addAll(keys)
+            seenSubscriptions.add(expiry.key)
+            while (seenSubscriptions.size > 512) seenSubscriptions.remove(seenSubscriptions.first())
+        }
         return content
     }
 }

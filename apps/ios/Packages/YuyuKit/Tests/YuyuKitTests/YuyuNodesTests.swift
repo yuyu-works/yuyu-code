@@ -487,6 +487,45 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     #expect(await service.preferSponsorMessage()?["rtts"] == legs(.null, 90))
   }
 
+  @Test func restingSponsorIsStillTimedButOmittedFromPreferencesAndLegs() async throws {
+    let cloud = FakeCloud()
+    let near = "https://192.0.2.1:24443"
+    let far = "https://192.0.2.2:24443"
+    var response = try #require(file.lists.response.objectValue)
+    response["sponsors"] = try cloud.sponsors(pro: false, otherPool: "sponsor")
+    cloud.state.withLock {
+      $0.answer = .object(response)
+      $0.pings = [near: 10, far: 90]
+    }
+    let service = try await cloud.running()
+    try await waitFor { await service.snapshot.roundTrips.keys.filter([near, far].contains).count == 2 }
+    for _ in 0..<3 { await service.dialed(near, .unreachable) }
+    cloud.clock.withLock { $0 += 16 * 60 }
+    cloud.state.withLock { $0.pings[near] = 5 }
+    await service.measureAll()
+    #expect(await service.snapshot.roundTrips[near] == 5)
+    let message = try #require(await service.preferSponsorMessage())
+    #expect(message["regions"] == ["s-5e6f7a8b"])
+    #expect(message["rtts"] == [["id": "s-5e6f7a8b", "rtt": 90]])
+    await service.setPreference(.official(id: "s-1a2b3c4d"))
+    #expect(await service.preferSponsorMessage()?["regions"] == ["s-1a2b3c4d", "s-5e6f7a8b"])
+    await service.setPreference(.automatic)
+    for _ in 0..<3 { await service.dialed(far, .unreachable) }
+    cloud.clock.withLock { $0 += 16 * 60 }
+    // Official nodes are still available, so the two resting sponsors stay out.
+    let resting = await service.history.nodes.filter { $0.value.until > 0 }
+    #expect(Set(resting.keys) == [near, far])
+    let noSponsors = await service.preferSponsorMessage()
+    #expect(noSponsors == nil)
+    for id in ["gz-1", "jp-1"] {
+      let origin = try #require(await service.officialOrigin(forId: id))
+      for _ in 0..<3 { await service.failed(origin: origin) }
+      cloud.clock.withLock { $0 += 31 }
+    }
+    #expect(await service.preferSponsorMessage()?["regions"] == ["s-1a2b3c4d", "s-5e6f7a8b"])
+    await service.setActive(false)
+  }
+
   @Test func leavesOutTheLegToANodeNeverTimed() {
     let regions = ["s-0", "s-1", "s-2"].map { node($0, .sponsor, pro: false) }
     let legs = RelayRegions.legs(
@@ -782,6 +821,53 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     }
     #expect(relays.opened.compactMap { $0.host() }.filter { $0.hasPrefix("192.") } == ["192.0.2.1"])
     #expect(recorder.states == [.connecting, .connected])
+    await channel.stop()
+  }
+
+  @Test func priorityKeepsThePickedPremiumNodeUntilAnotherIsChosen() async throws {
+    let cloud = FakeCloud()
+    let ordinary = "https://192.0.2.1:24443"
+    let premium = "https://192.0.2.2:24443"
+    let sponsors = try cloud.sponsors(pro: true, otherPool: "sponsor")
+    var response = try #require(file.lists.response.objectValue)
+    response["sponsors"] = sponsors
+    cloud.state.withLock {
+      $0.answer = .object(response)
+      $0.pings = [ordinary: 10, premium: 110, cloud.main: 300]
+    }
+    let service = try await cloud.running()
+    let setup = await Setup(addresses: [])
+    await service.hostRegions(setup.known.id, message: message("relay.regions", file.lists.response, ["main"]))
+    await service.hostSponsors(
+      setup.known.id, message: message("relay.sponsors", sponsors, ["s-1a2b3c4d", "s-5e6f7a8b"]))
+    await service.setPreference(.official(id: "s-5e6f7a8b"))
+    var relay = hostRelay(cloud.main)
+    relay.id = Relay.hostId(publicKey: setup.host.key.publicKey)
+    relay.policy = RelayPolicy(mode: .priority, order: ["community"])
+    await setup.host.useRelay(relay)
+    await setup.host.speak(3)
+    var known = setup.known
+    known.relay = relay
+    let relays = FakeRelays()
+    relays.online(relay.id, host: setup.host)
+    relays.paces.withLock { $0 = [premium: (.milliseconds(120), []), ordinary: (.milliseconds(20), [])] }
+    var timing = fastTiming
+    timing.now = relays.usePathClock()
+    let channel = RemoteChannel(
+      host: known, client: ClientInfo(version: "1.2.3", platform: "ios"), deviceKey: { setup.device },
+      store: setup.store,
+      relay: RemoteChannel.RelayAccess(
+        main: cloud.main, token: { await service.token(refused: $0) }, regions: service, open: relays.open),
+      timing: timing, connect: { _ in throw TransportError.closed })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    try await waitFor { await channel.times.rtt("relay \(premium)") != nil }
+    await channel.comparePaths()
+    #expect(relays.opened.map { $0.host() } == ["192.0.2.2"])
+    #expect(recorder.reaches.last?.pathKey == "relay \(premium)")
+
+    await service.setPreference(.official(id: "s-1a2b3c4d"))
+    try await recorder.until { $0.reaches.last?.pathKey == "relay \(ordinary)" }
     await channel.stop()
   }
 

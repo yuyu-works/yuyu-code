@@ -275,6 +275,12 @@ import com.anzhiyu.yuyucode.kit.model.UpdateConfirmationAction
 import com.anzhiyu.yuyucode.kit.model.UsageStatus
 import com.anzhiyu.yuyucode.kit.model.UserForwardsStatus
 import com.anzhiyu.yuyucode.kit.model.WorkflowSettings
+import com.anzhiyu.yuyucode.android.ui.usage.SubscriptionPanel
+import com.anzhiyu.yuyucode.android.ui.usage.badge
+import com.anzhiyu.yuyucode.android.ui.usage.buildPlanCards
+import com.anzhiyu.yuyucode.android.ui.usage.planKey
+import com.anzhiyu.yuyucode.kit.model.planUnavailable
+import com.anzhiyu.yuyucode.kit.model.subscriptionPlansEnabled
 import com.anzhiyu.yuyucode.kit.push.NotificationChoices
 import com.anzhiyu.yuyucode.kit.push.NotificationsState
 import com.anzhiyu.yuyucode.kit.push.NotificationsUpdate
@@ -7627,6 +7633,7 @@ fun AgentDetailScreen(
     host: HostModel,
     agentId: String,
     onBack: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
 ) {
     val _lang = LocalLanguageVersion.current
     val hostUi by host.state.collectAsState()
@@ -7723,7 +7730,24 @@ fun AgentDetailScreen(
     LaunchedEffect(host.id, agentId, host.isOnline) { reload() }
 
     // Keep the request above the lazy list so scrolling the account card away cannot restart it.
-    val supportsDeviceCode = agent?.let {
+    val shownAgent = if (subscriptionPlansEnabled && host.hasAuthoritativeAgents) {
+        hostUi.agents.firstOrNull { it.id == agentId }
+            ?: agent?.takeIf { it.disabled == true || it.hidden == true }
+    } else agent
+    val plan = if (subscriptionPlansEnabled && shownAgent != null) {
+        val hosts = app.state.collectAsState().value.hosts
+        val snapshots = hosts.map {
+            val snapshot = it.state.collectAsState().value
+            snapshot.agents to snapshot.linkVisual
+        }
+        remember(hosts, snapshots, shownAgent, host) {
+            buildPlanCards(hosts).singleOrNull { card ->
+                card.cardKey == shownAgent.planKey(host.id) &&
+                    card.hosts.any { it.hostId == host.id && it.agentId == agentId }
+            }
+        }
+    } else null
+    val supportsDeviceCode = shownAgent?.let {
         it.supportsCodexDeviceSignIn && !hostUi.isOfficialDisabled(agentId) &&
             (it.signIn == "required" || it.signIn == "expired" || it.credentialExpired == true)
     } == true
@@ -7753,7 +7777,7 @@ fun AgentDetailScreen(
             .navigationBarsPadding(),
     ) {
         HostPageTopBar(
-            title = agent?.name ?: agentId,
+            title = shownAgent?.name ?: agentId,
             subtitle = hostUi.name,
             subtitlePlatform = hostUi.platform,
             onBack = onBack,
@@ -7775,16 +7799,16 @@ fun AgentDetailScreen(
                 item { HostBanner(text = error!!, tone = "danger") }
             }
 
-            if (loading && agent == null) {
+            if (loading && shownAgent == null) {
                 item { HostLoadingCard(YuyuStrings.t("Loading agent configuration…")) }
-            } else if (agent == null) {
+            } else if (shownAgent == null) {
                 item {
                     YuyuCard(modifier = Modifier.fillMaxWidth()) {
                         Text(text = YuyuStrings.t("Agent not found on this computer."), style = YuyuType.body, color = colors.ink3)
                     }
                 }
             } else {
-                val a = agent!!
+                val a = shownAgent
                 val harnessId = a.harnessId ?: a.id
                 val isEnabled = if (hostUi.hostSettingsLoaded) a.id !in hostUi.disabledAgentIds else a.disabled != true
                 val label = "${a.account?.email ?: a.name} (${a.id})"
@@ -7811,7 +7835,8 @@ fun AgentDetailScreen(
                                 val meta = buildList {
                                     a.harnessName?.let { add(it) }
                                     a.version?.let { add("v$it") }
-                                    add(if (a.isBroken) YuyuStrings.t("Can't run") else localizedAgentState(a.state))
+                                    add(plan?.status?.badge(java.time.LocalDate.now())
+                                        ?: if (a.isBroken) YuyuStrings.t("Can't run") else localizedAgentState(a.state))
                                 }.joinToString(" · ")
                                 Text(text = meta, style = YuyuType.facts, color = colors.ink3)
                                 BrokenReason(a)
@@ -7934,8 +7959,7 @@ fun AgentDetailScreen(
                     }
                 }
 
-                // 二进制路径覆盖
-                item {
+                val executablePath: @Composable () -> Unit = {
                     YuyuSectionHeader(title = YuyuStrings.t("Executable path"))
                     Spacer(Modifier.height(4.dp))
                     YuyuCard(modifier = Modifier.fillMaxWidth()) {
@@ -7995,10 +8019,16 @@ fun AgentDetailScreen(
                     }
                 }
 
+                if (!subscriptionPlansEnabled) item { executablePath() }
+
                 // 账号与 API Key
                 item {
                     YuyuSectionHeader(title = YuyuStrings.t("Account & credentials"))
                     Spacer(Modifier.height(4.dp))
+                    if (plan != null) {
+                        SubscriptionPanel(app, plan, onNavigate, inAgent = true)
+                        Spacer(Modifier.height(4.dp))
+                    }
                     YuyuCard(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -8122,7 +8152,10 @@ fun AgentDetailScreen(
                         }
 
                         // Plan usage limits (active windows for this agent)
-                        if (a.limits.isNotEmpty()) {
+                        val limits = if (subscriptionPlansEnabled) {
+                            plan?.limits ?: a.limits.takeUnless { a.planUnavailable || a.limitsError != null }.orEmpty()
+                        } else a.limits
+                        if (limits.isNotEmpty()) {
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))
@@ -8132,7 +8165,7 @@ fun AgentDetailScreen(
                                 color = colors.ink,
                             )
                             Spacer(Modifier.height(8.dp))
-                            val sortedLimits = a.limits.sortedWith(
+                            val sortedLimits = limits.sortedWith(
                                 compareByDescending<PlanLimit> { it.state == PlanLimit.State.REACHED }
                                     .thenByDescending { it.usedPercent ?: -1.0 },
                             )
@@ -8197,6 +8230,17 @@ fun AgentDetailScreen(
                                     }
                                 }
                             }
+                        }
+
+                        if (subscriptionPlansEnabled && (plan != null || a.account?.kind == "account")) {
+                            Spacer(Modifier.height(10.dp))
+                            HostCardDivider(startIndent = 0.dp)
+                            YuyuButton(
+                                text = YuyuStrings.t("View usage for this account"),
+                                style = YuyuButtonStyle.Subtle,
+                                maxLines = 2,
+                                onClick = { onNavigate(AppRoute.Usage(host.id, a.id, a.planKey(host.id))) },
+                            )
                         }
 
                         // 单供应商 API Key 表单
@@ -8284,6 +8328,8 @@ fun AgentDetailScreen(
                         }
                     }
                 }
+
+                if (subscriptionPlansEnabled) item { executablePath() }
 
                 // 多供应商凭据列表（例如 OpenCode）
                 val providers = a.providers.orEmpty()
@@ -9877,7 +9923,9 @@ fun HostNotificationsScreen(
             return
         }
         runCatching {
-            val loaded = remote.notifications()
+            val loaded = if (subscriptionPlansEnabled) {
+                notificationsMutex.withLock { remote.notifications() }
+            } else remote.notifications()
             state = loaded
             choicesState = choicesState.reset(loaded.choices)
             host.rememberNotificationChoices(loaded.choices)
@@ -9898,6 +9946,7 @@ fun HostNotificationsScreen(
             choicesState = choicesState.reset(applyOptimistic(choicesState.effective))
             return
         }
+        if (key == "subscriptionExpiry" && (loading || choicesState.isPending(key))) return
         val (nextState, token) = choicesState.begin(key, applyOptimistic)
         choicesState = nextState
         error = null
@@ -9912,7 +9961,9 @@ fun HostNotificationsScreen(
                         host.rememberNotificationChoices(updated.choices)
                     }.onFailure { err ->
                         choicesState = choicesState.rollback(key, token)
-                        error = err.message ?: YuyuStrings.t("Could not save notification preferences")
+                        error = if (key == "subscriptionExpiry") {
+                            YuyuStrings.t("Could not save notification preferences")
+                        } else err.message ?: YuyuStrings.t("Could not save notification preferences")
                     }
                 }
             } finally {
@@ -10119,6 +10170,24 @@ fun HostNotificationsScreen(
                                         key = "planLimits",
                                         update = NotificationsUpdate(planLimits = on),
                                         applyOptimistic = { it.copy(planLimits = on) },
+                                    )
+                                },
+                            )
+                        }
+
+                        if (subscriptionPlansEnabled) choices.subscriptionExpiry?.let { enabled ->
+                            Spacer(Modifier.height(10.dp))
+                            HostCardDivider(startIndent = 0.dp)
+                            Spacer(Modifier.height(10.dp))
+                            HostSwitchRow(
+                                title = YuyuStrings.t("Subscription expiry"),
+                                subtitle = YuyuStrings.t("When a plan stops or expires in 7 days or 1 day"),
+                                checked = enabled,
+                                onCheckedChange = { on ->
+                                    applyUpdate(
+                                        key = "subscriptionExpiry",
+                                        update = NotificationsUpdate(subscriptionExpiry = on),
+                                        applyOptimistic = { it.copy(subscriptionExpiry = on) },
                                     )
                                 },
                             )
