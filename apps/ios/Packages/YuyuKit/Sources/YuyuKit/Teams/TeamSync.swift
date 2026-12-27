@@ -84,6 +84,9 @@ public actor TeamSync {
     /// What is on the disk.
     fileprivate var written: (team: SavedTeam?, commits: SavedCommits?)
     var readInFullAt: ContinuousClock.Instant?
+    var leaveReview: UUID?
+    /// The team uses the empty scope name, just as in SavedTeam.
+    var sendingLeave: String?
 
     /// A device that is ready to compare digits, with its part of them.
     struct Offer {
@@ -116,6 +119,7 @@ public actor TeamSync {
     /// Whether something here waits to be checked again, so that nothing new is opened or taken over.
     func isPaused(_ project: String? = nil) -> Bool {
       saved[nil].pause != nil || saved[project].pause != nil
+        || saved[nil].departure != nil || saved[project].departure != nil
     }
   }
 
@@ -232,7 +236,9 @@ public actor TeamSync {
         try keep(order: indexed?.teams[account.id] ?? [])
       }
     } catch { Logger.teams.error("Could not look up which teams are saved: \(error.localizedDescription)") }
-    for id in order ?? [] { _ = try? hold(id) }
+    for id in order ?? [] {
+      if let held = try? hold(id), turns[id] == nil { retryDepartures(held) }
+    }
     publish()
     return shown
   }
@@ -260,6 +266,7 @@ public actor TeamSync {
   /// is given up for this, and an alarm stands until then.
   public func check(again id: String) async -> Recheck {
     guard !isOver else { return .unreached }
+    if order == nil { load() }
     let api = account.api.forOneSync()
     let listed: [TeamWire.Team]
     do { listed = try await api.teams() } catch {
@@ -275,7 +282,11 @@ public actor TeamSync {
 
   /// The text of a skill or a prompt. Nil when it is not here.
   public func text(of resource: TeamResource.ID, in team: String) -> String? {
-    guard !isOver, let held = try? hold(team) else { return nil }
+    if order == nil { load() }
+    guard !isOver, let held = teams[team], held.saved[nil].departure == nil,
+      held.saved[resource.project].departure == nil,
+      held.saved.detail.resources.contains(where: { $0.id == resource })
+    else { return nil }
     return try? files.read(Self.file(of: resource), of: held.place, key: held.cacheKey)
   }
 
@@ -358,6 +369,7 @@ public actor TeamSync {
   private func pass() async -> Listing {
     guard !isOver else { return .unreached }
     load()
+    let before = Set(order ?? [])
     let api = account.api.forOneSync()
     let listed: [TeamWire.Team]
     do { listed = try await api.teams() } catch {
@@ -370,7 +382,9 @@ public actor TeamSync {
       }
     }
     guard !isOver, let known = order else { return .unreached }
-    let ids = listed.map(\.id).filter { TeamIDs.bytes($0) != nil }
+    // A leave can finish while the list is on its way.
+    let removed = before.subtracting(known)
+    let ids = listed.map(\.id).filter { !removed.contains($0) && TeamIDs.bytes($0) != nil }
     let all = ids + known.filter { !ids.contains($0) }
     do { try keep(order: all) } catch {
       Logger.teams.error("Could not save which teams there are: \(error.localizedDescription)")
@@ -394,7 +408,7 @@ public actor TeamSync {
         api: api, listed: row, isRestoring: isRestoring, isRecheck: isRecheck, isLast: turn == 3, isBrief: isBrief)
       await visit(id, look)
       if !look.isBehind {
-        if let held = teams[id] {
+        if let held = teams[id], held.saved[nil].departure == nil {
           await report(held, api)
           if look.gaps.isEmpty { renewLater(held) }
         }
@@ -406,12 +420,20 @@ public actor TeamSync {
 
   /// Looks at one team: its record first, then this phone's place in it, and last what is in it.
   private func visit(_ id: String, _ look: Look) async {
-    guard !isOver else { return }
+    guard !isOver, teams[id] != nil || order?.contains(id) != false else { return look.missed(nil) }
     let held: Held
     do { held = try hold(id) } catch {
       // Neither the Keychain nor the disk says anything now, so nothing is known of the team.
       Logger.teams.error("Could not read a team: \(error.localizedDescription)")
       return look.missed(nil)
+    }
+    if let departure = held.saved[nil].departure {
+      guard departure == .pending else { return look.missed(nil) }
+      if look.listed != nil {
+        // The list passed to this turn might have been fetched before the leave.
+        guard await stillIn(id, nil) else { return look.missed(nil) }
+        cancelDeparture(held, nil)
+      }
     }
     if let ending = held.saved.detail.ending {
       // Only this phone was taken out, so the team is still in the list. It says so until somebody has read it.
@@ -762,18 +784,20 @@ public actor TeamSync {
   /// Saves what changed and shows it.
   func save(_ held: Held) {
     guard !isOver else { return }
-    fillIn(held)
-    do {
-      if held.written.commits != held.commits {
-        try files.write(held.commits, as: "record", of: held.place, key: held.cacheKey)
-        held.written.commits = held.commits
-      }
-      if held.written.team != held.saved {
-        try files.write(held.saved, as: "state", of: held.place, key: held.cacheKey)
-        held.written.team = held.saved
-      }
-    } catch { Logger.teams.error("Could not save a team: \(error.localizedDescription)") }
+    do { try persist(held) } catch { Logger.teams.error("Could not save a team: \(error.localizedDescription)") }
     publish()
+  }
+
+  func persist(_ held: Held) throws {
+    fillIn(held)
+    if held.written.commits != held.commits {
+      try files.write(held.commits, as: "record", of: held.place, key: held.cacheKey)
+      held.written.commits = held.commits
+    }
+    if held.written.team != held.saved {
+      try files.write(held.saved, as: "state", of: held.place, key: held.cacheKey)
+      held.written.team = held.saved
+    }
   }
 
   private func fillIn(_ held: Held) {
@@ -804,11 +828,12 @@ public actor TeamSync {
     try files.forget(held.place)
     marks.remove(held.place)
     teams[id] = nil
-    try keep(order: (order ?? []).filter { $0 != id })
+    try keep(order: (order ?? []).filter { $0 != id }, finishingLeave: held.saved[nil].departure == .confirmed)
   }
 
-  private func keep(order: [String]) throws {
-    guard !isOver else { return }
+  private func keep(order: [String], finishingLeave: Bool = false) throws {
+    // end() waits for in-flight turns. Finish removing the old account's entry before its successor starts.
+    guard !isOver || finishingLeave else { return }
     self.order = order
     var index = indexed ?? TeamFiles.Index(account: account.id)
     index.account = account.id
@@ -839,9 +864,9 @@ public actor TeamSync {
     show(held.saved.detail.id, reach: look.api.isSpent ? .current : TeamReach(error))
   }
 
-  private func publish() {
+  func publish() {
     // Whether the account is in a team is not known before the server has taken its invite.
-    let all = (order ?? []).compactMap { teams[$0] }.filter { $0.invite?.isTaken != false }.map(\.saved.detail)
+    let all = (order ?? []).compactMap { teams[$0] }.filter { $0.invite?.isTaken != false }.compactMap(\.visibleDetail)
     guard all != shown, !isOver else { return }
     shown = all
     publisher.yield(all)
@@ -934,6 +959,8 @@ struct SavedTeam: Codable, Equatable, Sendable {
 
   /// What belongs to the team as a whole, or to one project.
   struct Scope: Codable, Equatable, Sendable {
+    enum Departure: String, Codable, Sendable { case pending, confirmed }
+    var departure: Departure?
     var pause: TeamPause?
     /// What the server is still to be told.
     var alarms: Set<Alarm> = []

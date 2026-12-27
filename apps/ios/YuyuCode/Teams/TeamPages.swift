@@ -3,7 +3,7 @@ import UIKit
 import YuyuKit
 
 // The pages of a team under its home: a project, its people, its skills and prompts, and the user's devices. They
-// only show; what is changed on a computer says so in a line at the end.
+// say what needs a computer in a line at the end.
 
 /// A page of a team. What it shows is looked up each time, since the team goes on without it.
 struct TeamRoute: Hashable {
@@ -106,6 +106,7 @@ private struct TeamProjectPage: View {
       if !project.members.isEmpty { members }
       if showsRepository { repository }
       if showsResources { resources }
+      TeamLeaveSection(team: team, project: project)
     }
     .formPage(
       Text(verbatim: project.title),
@@ -374,6 +375,7 @@ private struct TeamMembersPage: View {
           Text("Invite people, change roles, suspend or remove on a computer or on the web.", tableName: "Yuyu")
         }
       }
+      TeamLeaveSection(team: team)
     }
     .formPage(Text("Members & approvals", tableName: "Yuyu"), subtitle: Text(verbatim: team.title))
   }

@@ -310,6 +310,28 @@ final class TeamsModel {
 
   // MARK: - What the user does
 
+  /// Offline teams may belong to the last sign-in. Never confirm for a different account or server.
+  var leaveSync: TeamSync? {
+    guard isOn, isReady, let app, let source, source.account === app.account,
+      let id = app.account.account?.profile.id, source.id?.lowercased() == id.lowercased()
+    else { return nil }
+    return sync
+  }
+
+  func finishLeaving(_ team: String, project: String?, from sender: TeamSync, message: String) async {
+    let current = await sender.load()
+    guard sender === sync, let app else { return }
+    take(current, from: sender)
+    if chosen == team, self.team(team) == nil { choose(nil) }
+    if case .team(let route) = app.paths[.home]?.last, route.team == team,
+      project == nil || route.page == project.map(TeamRoute.Page.project)
+    {
+      app.popToRoot()
+    }
+    app.toast = Toast(message: message, action: String(localized: "OK")) {}
+    restart()
+  }
+
   /// The text of a skill or a prompt. Nil when it is not on this device.
   func text(of resource: TeamResource.ID, in team: String) async -> String? {
     #if DEBUG
