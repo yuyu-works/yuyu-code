@@ -373,17 +373,9 @@ final class RoutinesStore {
 
   func older(_ hostId: String, _ routineId: String) -> Double? { runs["\(hostId)/\(routineId)"]?.older }
 
-  enum RunLoad { case published, superseded, failed }
-
   /// Reads a routine's latest runs, keeping the earlier ones already read.
-  @discardableResult
-  func loadRuns(_ host: HostModel, _ routineId: String) async -> RunLoad {
-    do {
-      let published = try await readRuns(host, routineId, unseen: .init(failed: 0, ended: 0)) { _ in }
-      return published ? .published : .superseded
-    } catch {
-      return .failed
-    }
+  func loadRuns(_ host: HostModel, _ routineId: String) async {
+    _ = try? await readRuns(host, routineId, unseen: .init(failed: 0, ended: 0)) { _ in }
   }
 
   func readRuns(

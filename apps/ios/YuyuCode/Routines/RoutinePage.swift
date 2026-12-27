@@ -84,8 +84,8 @@ struct RoutinePage: View {
     .task(id: "\(live)#\(host.welcomeGeneration)") {
       guard live else { return }
       await store.load(host)
-      // A newer refresh owns marking results seen once it has published a page.
-      if await store.loadRuns(host, routineId) != .superseded { markSeen() }
+      await store.loadRuns(host, routineId)
+      markSeen()
       made = (try? await host.client.artifacts()) ?? []
     }
     .modifier(RoutineRequestReads(sources: RoutineNeeds.sources(waiting)))
