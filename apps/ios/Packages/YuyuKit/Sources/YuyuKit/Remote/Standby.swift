@@ -163,6 +163,7 @@ final class AsideConnection: Sendable {
   }
 
   let transport: HandoffTransport
+  let account: String?
   private let normalQuiet: Duration
   private let normalAnswer: Duration
   private let state: Mutex<State>
@@ -171,10 +172,12 @@ final class AsideConnection: Sendable {
   /// - Parameters:
   ///   - quiet: how long it hears nothing before it pings, and `answer` how long it then waits.
   init(
-    transport: HandoffTransport, channel: NoiseChannel, reach: HostReach, quiet: Duration, answer: Duration,
+    transport: HandoffTransport, channel: NoiseChannel, reach: HostReach, account: String? = nil,
+    quiet: Duration, answer: Duration,
     events: @escaping @Sendable (AsideConnection, Event) -> Void
   ) {
     self.transport = transport
+    self.account = account
     self.normalQuiet = quiet
     self.normalAnswer = answer
     self.state = Mutex(State(channel: channel, reach: reach))

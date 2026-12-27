@@ -7,7 +7,6 @@ import { ThreadPlace } from '../main/ets/state/ThreadPlace.ts';
 const source = readFileSync(new URL('../main/ets/pages/SessionDetailPage.ets', import.meta.url), 'utf8');
 const method = name => source.match(new RegExp(`^  private ${name}\\([\\s\\S]*?^  }$`, 'm'))[0];
 const onSend = /onSend: ([\s\S]*?),\n\s*onSwitchAgentSend/.exec(source)[1];
-const compactBeforeSend = /onCompactBeforeSend: ([\s\S]*?),\n\s*onGeometry/.exec(source)[1];
 const ScrollState = { Idle: 0, Scroll: 1, Fling: 2 };
 const PORTRAIT = [340, 560];
 const LANDSCAPE = [680, 120];
@@ -26,7 +25,6 @@ function openThread([width, view]) {
       ${source.match(/^  searchChanged\([\s\S]*?^  }$/m)[0]}
       scheduleSearch() {}
       composerSend() { return ${onSend}; }
-      compactBeforeSend() { return ${compactBeforeSend}; }
     }`)}\nreturn Page;`,
   )(ThreadPlace, ScrollState, { Bottom: 'bottom' },
     run => { timers.set(nextTimer, run); return nextTimer++; }, id => timers.delete(id));
@@ -181,21 +179,21 @@ test('sending resumes following and preserves the source of the message', async 
     [page => page.composerSend()('suggestion', 'now', [], false), 'suggestion', false],
     [page => page.handleSwitchAgentSend('switch', []), 'switch', true],
     [page => page.compactNow(), '/compact', undefined],
-    [page => page.compactBeforeSend()(), '/compact', undefined],
+    [page => page.composerSend()('with summary', 'send', [], true, true), 'with summary', true, true],
   ];
-  for (const [send, text, fromDraft] of ways) {
+  for (const [send, text, fromDraft, compact = false] of ways) {
     const thread = openThread(PORTRAIT);
     const sent = [];
     thread.page.store = {
       activeDraft: { switchAgentId: 'agent' },
-      sendMessage: async (...args) => { sent.push([args[1], args[4]]); return true; },
-      switchSessionAgent: async (...args) => { sent.push([args[2], args[7]]); return true; },
+      sendMessage: async (...args) => { sent.push([args[1], args[4], args[5] ?? false]); return true; },
+      switchSessionAgent: async (...args) => { sent.push([args[2], args[7], false]); return true; },
     };
     thread.drag(1000);
     thread.reply();
     assert.equal(thread.page.hasNewBelow, true);
     await send(thread.page);
-    assert.deepEqual(sent, [[text, fromDraft]]);
+    assert.deepEqual(sent, [[text, fromDraft, compact]]);
     assert.equal(thread.page.hasNewBelow, false);
     thread.layout(...PORTRAIT);
     assert.equal(thread.list.offset, thread.end());

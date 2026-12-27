@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type Ref } from 'react'
 import { Cancel01Icon, CheckmarkCircle02Icon, LockIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import type { AgentId, AnsweredQuestion, PermissionOption, ToolEntry } from '@shared/thread'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { emitAppEvent } from '@renderer/app/events'
@@ -519,7 +520,7 @@ export function AnsweredAsk({
               ? t('question.answeredOne')
               : t('question.answered', { answered: given, total: questions.length })}
         </span>
-        {device && <span className="ks-answered__device">· {device}</span>}
+        {device && <span className="ks-answered__device">· {markHidden(device)}</span>}
       </div>
       <ul className="ks-answered__list">
         {questions.map((asked, i) => (

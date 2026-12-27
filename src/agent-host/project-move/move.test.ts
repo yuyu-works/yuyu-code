@@ -5,6 +5,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
 import { t } from '../i18n'
+import { projectsFile } from '../storage'
 import { canonicalPath } from '../paths'
 import { DELETIONS_FILE, projectDirName } from '../memory/builtin-driver'
 import { MemoryService } from '../memory/service'
@@ -13,6 +14,7 @@ import {
   countMove,
   missingSpace,
   moveRefusal,
+  movedProjects,
   requestMove,
   resumeMove,
   storedMoves,
@@ -179,6 +181,28 @@ const botRequests = () =>
   )
 
 describe('resumeMove', () => {
+  it('reloads the selected mapped path alongside the moved UNC identity', async () => {
+    const old = '\\\\old\\share\\repo'
+    const target = '\\\\server\\share\\team\\repo'
+    const before = {
+      version: 1,
+      projects: [
+        { path: old, name: 'repo', addedAt: 1, lastOpenedAt: 1, mappedPath: 'Y:\\repo' },
+        { path: old + '\\child', name: 'child', addedAt: 1, lastOpenedAt: 1 },
+      ],
+    }
+    const move = { from: old, to: target, platform: 'win32' as const }
+    await writeJson(state('projects.json'), movedProjects(before, move, 'Z:\\repo'))
+    const reloaded = await projectsFile(data, () => {}).load()
+    expect(reloaded.projects[0]).toMatchObject({ path: target, mappedPath: 'Z:\\repo' })
+    expect(reloaded.projects[1]).toMatchObject({
+      path: target + '\\child',
+      mappedPath: 'Z:\\repo\\child',
+    })
+    await writeJson(state('projects.json'), movedProjects(before, move))
+    expect((await projectsFile(data, () => {}).load()).projects[0]?.mappedPath).toBeUndefined()
+  })
+
   it('does nothing without a request', async () => {
     const before = await snapshot()
     expect(await resumeMove(data, { platform })).toBeNull()

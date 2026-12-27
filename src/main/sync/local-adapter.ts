@@ -34,10 +34,11 @@ import {
   type SyncUnavailableItem,
   type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
-import type { HostRelayRoute } from '@shared/remote/hosts'
+import { HOSTS_FILE, parseKnownHost, type HostRelayRoute } from '@shared/remote/hosts'
 import { isRelayRoutingMode } from '@shared/remote/relay'
 import { encodeProviderModelChoice, moveProviderRefs } from '@shared/agent-providers'
 import { normalizeMemoryProvidersConfig } from '@shared/plugin-memory'
+import { stablePluginSyncId } from '@shared/plugin-sync-id'
 import { keepSpecSecrets, keepUrlSecrets } from '@shared/left-out-values'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import {
@@ -59,6 +60,9 @@ import {
 import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
 import { USER_ROLES_DIR } from '../../agent-host/roles/service'
 import type { MarketKeys, MarketKeyValues } from '../market-keys'
+import { DamagedRecords } from '../../agent-host/damaged-records'
+import { HOSTS_VERSION } from '../../remote-host/hosts'
+import { readJsonFile } from '../json-file'
 import { unreadFiles } from '../unread-files'
 import type { SettingsStore } from '../settings'
 import { mergeSettings, SettingsError, validateSettingsPatch } from '../settings-schema'
@@ -231,6 +235,26 @@ function isBotPersonaOwnedBySelf(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Only the written list includes paired hosts whose last alias was deliberately cleared.
+ * A newer file gives the store an empty view, so the entire scope is unavailable (undefined). */
+async function unreadHostIds(dir: string, hasNames: boolean): Promise<string[] | null | undefined> {
+  const ids = await DamagedRecords.hostIds(dir)
+  if (hasNames && !ids?.length) return ids
+  const file = await readJsonFile(join(dir, ...HOSTS_FILE))
+  if (file.kind === 'missing') return ids
+  if (
+    file.kind !== 'ok' ||
+    !isRecord(file.value) ||
+    file.value.version !== HOSTS_VERSION ||
+    !Array.isArray(file.value.hosts)
+  ) {
+    return undefined
+  }
+  if (!ids?.length) return ids
+  const paired = new Set(file.value.hosts.map((host) => parseKnownHost(host)?.id))
+  return ids.filter((id) => !paired.has(id))
 }
 
 function sanitizeFileStem(id: string): string {
@@ -930,6 +954,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     // 主机/网络/中继偏好输入（无私钥元数据）
     let hostAliases: LocalHostsNetworkInput['hostAliases']
+    let damagedHostAliases: string[] | null | undefined
     if (this.deps.hostAliases) {
       try {
         const listed = this.deps.hostAliases.list()
@@ -939,8 +964,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         }
         if (listed === null || written === null) {
           unavailableScopes.push('hostsNetwork.hostAliases')
-        } else if (listed.length > 0) {
-          hostAliases = listed
+        } else {
+          damagedHostAliases = await unreadHostIds(this.deps.userDataPath, listed.length > 0)
+          if (damagedHostAliases === undefined) unavailableScopes.push('hostsNetwork.hostAliases')
+          else if (listed.length > 0) hostAliases = listed
         }
       } catch (error) {
         if (syncErrorKind(error) === 'write_failed') throw error
@@ -1036,6 +1063,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       ...(hostSnapshot?.memoryProviders ? { memoryProviders: hostSnapshot.memoryProviders } : {}),
       ...(secretsVault ? { secretsVault } : {}),
       hostsNetwork,
+      damagedRoutines: hostSnapshot?.damagedRoutines,
+      damagedHostAliases,
       ...(hostSnapshot?.projectMetas ? { tasksBoard: hostSnapshot.projectMetas } : {}),
       ...(unavailableScopes.length > 0 ? { unavailableScopes } : {}),
       ...(folderIssues.length ? { folderIssues } : {}),
@@ -1239,6 +1268,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     let hasMarketSecretsChange = false
     const marketSecretUpsertIds: string[] = []
     const marketSecretDeleteIds: string[] = []
+    let secretPlugins: LocalSyncInput['plugins']
     const pluginSecretItems = new Map<string, string>()
     const providerKeyUpserts: Array<{
       itemId: string
@@ -1627,6 +1657,15 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretsPatch.agentEnv[sec.agentId] = { ...sec.env }
           hasMarketSecretsChange = true
         } else if (sec.kind === 'plugin_secret') {
+          if (sec.sourceId !== undefined) {
+            secretPlugins ??=
+              (await this.deps.agentHost?.readSnapshot().catch(() => null))?.plugins ?? []
+            const plugin = secretPlugins.find(({ id }) => id === sec.pluginId)
+            if (!plugin || stablePluginSyncId(plugin.source) !== sec.sourceId) {
+              upsertOutcomes.push({ domain: 'secrets', itemId: upsert.itemId, status: 'deferred' })
+              continue
+            }
+          }
           pluginSecretItems.set(sec.pluginId, upsert.itemId)
           marketSecretsPatch.pluginSecrets[sec.pluginId] = { ...sec.values }
           hasMarketSecretsChange = true

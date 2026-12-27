@@ -422,6 +422,9 @@ export struct TaskTimeline {
               .padding({ left: 4 });
 
             TaskDeliverablesList({
+              store: this.store,
+              hostId: this.hostId,
+              taskId: this.taskView.summary.id,
               deliverables: this.taskView.deliverables ?? [],
               palette: this.palette,
               lang: this.lang,

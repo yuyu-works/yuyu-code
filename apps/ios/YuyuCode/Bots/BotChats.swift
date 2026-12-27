@@ -1,22 +1,48 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
-/// The menu at a Bot chat's chats button: the main chat first, then the others by when they were
-/// last used, a new one, and those put away.
+/// Home keeps the host's order within each group. The menu starts with the most recently used.
+struct BotChatList: Equatable {
+  let mainId: String?
+  let chats: [BotChat]
+
+  init(_ bot: BotView, on host: HostModel, recentFirst: Bool = false) {
+    let mainId = bot.defaultChat?.id
+    var main: [BotChat] = []
+    var active: [BotChat] = []
+    var other: [BotChat] = []
+    for chat in bot.allChats where !chat.archived {
+      if chat.id == mainId {
+        main.append(chat)
+      } else if let summary = chat.sessionId.flatMap({ host.summary($0) }), summary.working || summary.waits {
+        active.append(chat)
+      } else {
+        other.append(chat)
+      }
+    }
+    if recentFirst {
+      active.sort { $0.updatedAt > $1.updatedAt }
+      other.sort { $0.updatedAt > $1.updatedAt }
+    }
+    self.mainId = mainId
+    chats = main + active + other
+  }
+}
+
+/// The menu at a Bot chat's chats button.
 @MainActor enum BotChatsMenu {
   static func items(
-    _ bot: BotView, on host: HostModel, current: String, pick: @escaping (String) -> Void,
+    _ bot: BotView, list: BotChatList, on host: HostModel, current: String, pick: @escaping (String) -> Void,
     new: @escaping @MainActor () -> Void, archived: @escaping @MainActor () -> Void, this: [PopItem]
   ) -> [PopItem] {
-    let main = bot.defaultChat
-    let others = bot.allChats.filter { !$0.archived && $0.id != main?.id }.sorted { $0.updatedAt > $1.updatedAt }
-    var items: [PopItem] = [row(main, isMain: true, bot: bot, on: host, current: current, pick: pick)]
-    items += others.map { row($0, isMain: false, bot: bot, on: host, current: current, pick: pick) }
+    var items = list.chats.map { chat in
+      row(chat, isMain: chat.id == list.mainId, bot: bot, on: host, current: current, pick: pick)
+    }
     items.append(.line)
     items.append(
       .row(String(localized: "New chat"), icon: .newSession, disabled: !host.state.isConnected, action: new))
     if !this.isEmpty { items.append(.more(String(localized: "This chat"), icon: .edit, this)) }
-    let away = bot.allChats.count { $0.archived }
+    let away = bot.chats?.count { $0.archived } ?? 0
     if away > 0 {
       items.append(
         .row(
@@ -26,22 +52,22 @@ import SwiftUI
   }
 
   private static func row(
-    _ chat: BotChat?, isMain: Bool, bot: BotView, on host: HostModel, current: String,
+    _ chat: BotChat, isMain: Bool, bot: BotView, on host: HostModel, current: String,
     pick: @escaping (String) -> Void
   ) -> PopItem {
-    let id = chat?.id ?? "main"
-    let summary = chat?.sessionId.flatMap { host.summary($0) }
+    let id = chat.id
+    let summary = chat.sessionId.flatMap { host.summary($0) }
     let on = id == current
     let name = isMain ? String(localized: "Main chat") : name(chat, bot: bot, on: host)
-    let warm = summary?.attention == .permission
+    let warm = summary?.waits == true
     let unread = summary?.attention == .unread && !on
-    let working = isMain ? BotDisplay.workingCount(bot, on: host) > 0 : summary?.working == true
+    let working = summary?.working == true
     // One mark at the end, for what matters most: it waits, it works, it has something new, else when.
     let time: String? =
       isMain || warm || working || unread || on
-      ? nil : chat.map { BotV2Labels.shortRowTime($0.updatedAt) }
+      ? nil : BotV2Labels.shortRowTime(chat.updatedAt)
     let item = PopItem.row(
-      name, icon: isMain ? .home : icon(chat, on: host), value: warm ? String(localized: "Needs you") : time,
+      name, icon: isMain ? .home : icon(chat), value: warm ? String(localized: "Needs you") : time,
       warm: warm, on: on
     ) {
       if !on { pick(id) }
@@ -53,8 +79,7 @@ import SwiftUI
   }
 
   /// "Telegram · Amigoer" for a channel's chat, else its own name.
-  private static func name(_ chat: BotChat?, bot: BotView, on host: HostModel) -> String {
-    guard let chat else { return String(localized: "New chat") }
+  private static func name(_ chat: BotChat, bot: BotView, on host: HostModel) -> String {
     let title = BotDisplay.chatTitle(chat, bot: bot, on: host)
     guard let key = chat.channel?.channelKey, let channel = host.botChannels.first(where: { $0.channelKey == key })
     else { return title }
@@ -62,8 +87,8 @@ import SwiftUI
     return title.localizedCaseInsensitiveContains(place) ? title : "\(place) · \(title)"
   }
 
-  private static func icon(_ chat: BotChat?, on host: HostModel) -> ImageResource {
-    guard let key = chat?.channel?.channelKey else { return .chat }
+  private static func icon(_ chat: BotChat) -> ImageResource {
+    guard let key = chat.channel?.channelKey else { return .chat }
     return BotChannelBrand(key: key)?.icon ?? .chat
   }
 }

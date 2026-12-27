@@ -10,6 +10,7 @@
 // 8. BotWorkRequestCard (bot_work_request)
 // 9. BotWorkReadOnlyBar (SessionDetailPage bottom bar when session.origin === 'bot_work')
 
+import { showAppAlert } from '../state/AppAlert';
 import {
   botChatForSessionId,
   botDeliveryAwaitsAction,
@@ -88,6 +89,7 @@ import type {
   BotNoticeDisplay,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { backSteps } from '../state/BackSteps';
 import { discardQuestion } from '../state/WorktreeQuestions';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
@@ -118,6 +120,7 @@ import type { BotJobSheetRequest } from './PersonalAgentSheets';
 import { PlanApprovalCard } from './PlanApprovalCard';
 import { QuestionCard } from './QuestionCard';
 import { permissionOptionLabel, RequestSubject } from './RequestCardParts';
+import { botRemovalDetails, botRemovalResult, botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 import { confirmAllowUnseen, ExpandableCode, PermissionTargetBox } from './PermissionTargetBox';
@@ -345,6 +348,7 @@ export struct BotDeliveryCard {
     if (!this.online) return;
     this.actionError = '';
     const reqId = this.entry.requestId;
+    const hostId = this.hostId;
     const uiContext = this.getUIContext();
     await this.pendingActions.run(
       `del:${action}`,
@@ -367,7 +371,7 @@ export struct BotDeliveryCard {
           if (this.alive && this.entry.requestId === reqId) {
             confirmBotDiscard(uiContext, this.cardPalette(), this.lang, (): void => {
               void this.runConfirmedDiscard(reqId);
-            });
+            }, (): boolean => this.alive && this.hostId === hostId && this.entry.requestId === reqId);
           }
           return;
         }
@@ -748,7 +752,7 @@ export struct BotTargetAccessCard {
   }
 
   private canPromoteProject(): boolean {
-    return this.entry.requestedFolder === true &&
+    return this.entry.unregisterProjectOnly !== true && this.entry.requestedFolder === true &&
       this.entry.hostId === null &&
       this.entry.requestedProjectPath !== undefined &&
       this.entry.requestedProjectPath.length > 0 &&
@@ -756,6 +760,7 @@ export struct BotTargetAccessCard {
   }
 
   private settledText(): string {
+    if (this.entry.unregisterProjectOnly === true) return botRemovalResult(this.entry, this.lang);
     if (this.entry.handoff !== undefined) {
       return handoffSettledText(this.entry.handoff, this.entry.outcome, this.lang);
     }
@@ -779,7 +784,7 @@ export struct BotTargetAccessCard {
 
   private async submit(decision: BotTargetAccessDecision, registerProject: boolean = false): Promise<void> {
     if (!this.online) return;
-    if (decision !== 'decline' && this.entry.unknownLevel === true) return;
+    if (decision !== 'decline' && (this.entry.unregisterProjectOnly === true || this.entry.unknownLevel === true)) return;
     if (this.isHandoff() && decision !== 'decline' && !this.handoffShownWhole()) return;
     this.actionError = '';
     const handoff = this.isHandoff();
@@ -839,7 +844,17 @@ export struct BotTargetAccessCard {
       .alignItems(VerticalAlign.Center);
     } else {
       Column({ space: 10 }) {
-        if (this.entry.handoff !== undefined) {
+        if (this.entry.unregisterProjectOnly === true) {
+          Text(botRemovalTitle(this.lang))
+            .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.approvalPalette().ink);
+          Text(botRemovalDetails(this.entry, this.lang))
+            .fontSize(scaledFont(13, this.store.textSizeIndex))
+            .fontColor(this.approvalPalette().ink2)
+            .wordBreak(WordBreak.BREAK_ALL)
+            .width('100%');
+        } else if (this.entry.handoff !== undefined) {
           Row({ space: 8 }) {
             YuyuIcon({ icon: 'bot', iconSize: 17, tint: this.approvalPalette().att });
             Column({ space: 2 }) {
@@ -922,7 +937,7 @@ export struct BotTargetAccessCard {
           }
         }
 
-        if (this.entry.unknownLevel === true) {
+        if (this.entry.unregisterProjectOnly !== true && this.entry.unknownLevel === true) {
           Text(approvalCardCopy(this.lang).botChangeUnlistedWarning)
             .fontSize(scaledFont(12.5, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
@@ -937,7 +952,7 @@ export struct BotTargetAccessCard {
             .width('100%');
         }
 
-        if (!this.answersInDock && this.entry.unknownLevel === true) {
+        if (!this.answersInDock && (this.entry.unregisterProjectOnly === true || this.entry.unknownLevel === true)) {
           Row({ space: 8 }) {
             Button({ type: ButtonType.Normal }) {
               Row({ space: 5 }) {
@@ -1793,6 +1808,7 @@ export struct BotChannelReplyCard {
       .borderRadius(16)
       .border({ width: 0.8, color: this.approvalPalette().attRing })
       .bindSheet($$this.editing, this.EditSheet, {
+        onWillAppear: (): void => backSteps.notifyCover(),
         height: SheetSize.MEDIUM,
         dragBar: true,
         showClose: false,
@@ -1807,6 +1823,7 @@ export struct BotChannelReplyCard {
 
 @Component
 export struct BotWorkRequestCard {
+  private closed: boolean = false;
   @ObjectLink store: AppStore;
   @Prop hostId: string;
   /** The chat that asks. Its computer takes the answer to the work, wherever that runs. */
@@ -1816,6 +1833,7 @@ export struct BotWorkRequestCard {
   @Prop lang: AppLanguage = 'en';
   /** Stands in the Bot's chat, and not in Overview or the Needs you panel. */
   @Prop inThread: boolean = false;
+  onOpenArtifactLink?: (url: string, hostId: string) => void;
   @Prop isDark: boolean = false;
   @State private pendingTick: number = 0;
   @State actionError: string = '';
@@ -1839,6 +1857,7 @@ export struct BotWorkRequestCard {
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     this.pendingActions.dispose();
   }
 
@@ -1899,12 +1918,14 @@ export struct BotWorkRequestCard {
     if (permissionAllows(option.kind)) {
       const step = this.allowStep();
       if (step === 'warn') {
+        const hostId = this.hostId;
+        const sessionId = this.sessionId;
         confirmAllowUnseen(this.getUIContext(), permission, this.lang, (): void => {
-          // The request may be answered or changed while the question stands.
+          void this.respond(permission.requestId, option.optionId);
+        }, (): boolean => {
           const now = this.entry.permission;
-          if (now !== undefined && botWorkRequestWaits(this.entry) && permissionOpenKey(now) === key) {
-            void this.respond(now.requestId, option.optionId);
-          }
+          return !this.closed && this.hostId === hostId && this.sessionId === sessionId &&
+            now !== undefined && botWorkRequestWaits(this.entry) && permissionOpenKey(now) === key;
         });
         return;
       }
@@ -2214,6 +2235,8 @@ export struct BotWorkRequestCard {
       } else if (this.planOrForm()?.plan !== undefined) {
         PlanApprovalCard({
           request: this.planOrForm()!,
+          onOpenArtifactLink: this.onOpenArtifactLink !== undefined && this.workHostId().length > 0
+            ? (url: string): void => this.onOpenArtifactLink?.(url, this.workHostId()) : undefined,
           palette: this.cardPalette(),
           strings: stringsFor(this.lang),
           textSizeIndex: this.store.textSizeIndex,
@@ -2369,6 +2392,7 @@ export struct BotWorkRequestCard {
 
 @Component
 export struct BotWorkReadOnlyBar {
+  private closed: boolean = false;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop sessionId: string;
@@ -2388,6 +2412,7 @@ export struct BotWorkReadOnlyBar {
   onOpenSession: (fullSessionId: string) => void = () => {};
 
   aboutToDisappear(): void {
+    this.closed = true;
     this.pendingActions.dispose();
   }
 
@@ -2504,7 +2529,9 @@ export struct BotWorkReadOnlyBar {
     const s = botV2Strings(this.lang);
     const body = (this.isRunning() ? s.copyAsMineBodyRunning : s.copyAsMineBodyIdle)
       .replace('{name}', botName);
-    this.getUIContext().showAlertDialog({
+    const hostId = this.sessionHostId();
+    const sessionId = this.rawSessionId();
+    showAppAlert(this.getUIContext(), {
       title: s.copyAsMineTitle,
       message: body,
       primaryButton: {
@@ -2514,19 +2541,20 @@ export struct BotWorkReadOnlyBar {
       secondaryButton: {
         value: s.copyAsMine,
         fontColor: this.palette.control,
-        action: (): void => { void this.performCopyAsMine(); },
+        action: (): void => { void this.performCopyAsMine(hostId, sessionId); },
       },
-    });
+    }, (): boolean => !this.closed && this.sessionHostId() === hostId && this.rawSessionId() === sessionId,
+      (): void => this.confirmCopyAsMine(this.botName()));
   }
 
-  private async performCopyAsMine(): Promise<void> {
+  private async performCopyAsMine(hostId: string, sessionId: string): Promise<void> {
     if (!this.online) return;
     this.actionError = '';
     await this.pendingActions.run(
       'copy',
       async (): Promise<void> => {
-        const result = await this.store.copyBotWorkAsMySession(this.sessionHostId(), this.rawSessionId());
-        const destHostId = (result.hostId !== null && result.hostId.length > 0) ? result.hostId : this.sessionHostId();
+        const result = await this.store.copyBotWorkAsMySession(hostId, sessionId);
+        const destHostId = (result.hostId !== null && result.hostId.length > 0) ? result.hostId : hostId;
         const targetFullId = result.session.id.includes('/')
           ? result.session.id
           : `${destHostId}/${result.session.id}`;

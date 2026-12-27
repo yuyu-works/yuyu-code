@@ -16,6 +16,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
 import type { PairingEnd, PairingState } from '@shared/remote/pairing'
 import { isDirectWebAvailable, resolveBrowserPairing } from '@shared/yuyu/browser-pairing'
@@ -137,7 +138,7 @@ export function PairFlow({
     const take = (pairing: PairingState): void => {
       if (pairing.state === 'waiting') setLink(pairing.link)
       if (pairing.state === 'added') {
-        toast(t('remote.pair.added', { name: pairing.device.name }))
+        toast(t('remote.pair.added', { name: markHidden(pairing.device.name) }))
         code.current = null
         onDone()
         return
@@ -191,7 +192,7 @@ export function PairFlow({
   const ended = shown.kind === 'pairing' && shown.pairing.state === 'void'
   const failedRevoked = shown.kind === 'failed' && (shown.revoked === true || connectionRevoked)
   return (
-    <SettingsDialogContent>
+    <SettingsDialogContent initialFocus={confirm ? false : undefined}>
       {confirm ? (
         <Confirm ref={confirmRef} pairing={confirm} link={link} onAnswer={answer} />
       ) : (
@@ -610,7 +611,7 @@ export function Confirm({
         <div className="k-inset kettu-sd__row">
           <DeviceTile large icon={<DeviceIcon device={device} />} />
           <span className="ui-sg-label">
-            <b>{device.name}</b>
+            <b>{markHidden(device.name)}</b>
             <small>{line}</small>
           </span>
         </div>
@@ -629,7 +630,6 @@ export function Confirm({
           <input
             id="pair-name"
             value={name}
-            autoFocus
             autoComplete="off"
             spellCheck={false}
             className={DIALOG_FIELD}

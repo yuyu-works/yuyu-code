@@ -6,10 +6,10 @@ import {
   type RemoteDesktopVideoPacket,
 } from '@shared/remote-desktop'
 import { MediaHost } from './host'
-import { PING } from './packet'
+import { decodeFeedback, type Feedback } from './feedback'
+import { decodeShard, MTU, SIDE } from './packet'
 import { MediaViewer } from './viewer'
-import type { MediaConnection, MediaClock } from './line'
-import { clock, signals } from './testing'
+import { clock, path, signals } from './testing'
 
 function packet(
   kind: RemoteDesktopFrameKind,
@@ -28,99 +28,6 @@ function packet(
     timestampUs: 0,
     payload: new Uint8Array(size).fill(seq),
   }
-}
-
-function path(timer: MediaClock) {
-  const sdp =
-    'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:v\r\na=rtpmap:96 H264/90000\r\n'
-  let seed = 77
-  const link = {
-    loss: 0.1,
-    dropPictures: false,
-    dropReports: false,
-    sent: 0,
-    pictures: 0,
-    reports: 0,
-    closed: 0,
-  }
-  const tracks: Track[] = []
-  class Track {
-    open = () => {}
-    closed = () => {}
-    message: (p: Buffer) => void = () => {}
-    onOpen(fn: () => void) {
-      this.open = fn
-    }
-    onClosed(fn: () => void) {
-      this.closed = fn
-    }
-    onMessage(fn: (p: Buffer) => void) {
-      this.message = fn
-    }
-    onError() {}
-    isOpen() {
-      return false
-    }
-    close() {
-      link.closed++
-    }
-    sendMessageBinary(p: Buffer) {
-      const feedback = this === tracks[0]
-      link.sent++
-      if (feedback) link.reports++
-      else if (p[12] !== PING) link.pictures++
-      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
-      if (
-        seed / 2 ** 32 >= link.loss &&
-        !(feedback ? link.dropReports : link.dropPictures && p[12] !== PING)
-      ) {
-        timer.after(115, () => {
-          // A full outage also cuts packets still in flight.
-          if (link.loss < 1) tracks[feedback ? 1 : 0].message(p)
-        })
-      }
-      return true
-    }
-  }
-  class Peer {
-    track = new Track()
-    description: (sdp: string, kind: string) => void = () => {}
-    incoming: (t: Track) => void = () => {}
-    constructor() {
-      tracks.push(this.track)
-    }
-    onLocalCandidate() {}
-    onStateChange() {}
-    onIceStateChange() {}
-    onLocalDescription(fn: typeof this.description) {
-      this.description = fn
-    }
-    onTrack(fn: typeof this.incoming) {
-      this.incoming = fn
-    }
-    addTrack() {
-      return this.track
-    }
-    setLocalDescription() {
-      this.description(sdp, 'offer')
-    }
-    setRemoteDescription(_: string, kind: string) {
-      if (kind === 'offer') {
-        this.incoming(this.track)
-        this.description(sdp, 'answer')
-        this.track.open()
-      } else this.track.open()
-    }
-    close() {}
-  }
-  const peers = {
-    Video: class {
-      addH264Codec() {}
-      addSSRC() {}
-    },
-    PeerConnection: Peer,
-  } as unknown as MediaConnection['peers']
-  return { link, tracks, peers }
 }
 
 function setup(initial = 0) {
@@ -254,6 +161,117 @@ function setup(initial = 0) {
   }
 }
 
+it('exchanges opaque side packets only while open and reports a refused datagram', () => {
+  const { timer, advance } = clock()
+  const { peers, tracks, link } = path(timer)
+  const stream = signals()
+  link.loss = 0
+  const input = new Uint8Array([1, 2, 3, 4])
+  const cursor = new Uint8Array(MTU - 1).fill(42)
+  const inputs: Uint8Array[] = []
+  const cursors: Uint8Array[] = []
+  let opened = 0
+  const viewer = new MediaViewer({
+    clock: timer,
+    show() {},
+    open() {
+      opened++
+    },
+    side: (data) => cursors.push(new Uint8Array(data)),
+  })
+  const host = new MediaHost({
+    clock: timer,
+    writeVideo() {},
+    requestKey() {},
+    target() {},
+    side: (data) => inputs.push(new Uint8Array(data)),
+  })
+  expect(viewer.sendSide(input)).toBe(false)
+  host.connect(stream.host, { peers, stun: [] })
+  expect(host.sendSide(cursor)).toBe(false)
+  expect(opened).toBe(0)
+  viewer.connect(stream.viewer, { peers, stun: [] })
+  expect(opened).toBe(1)
+  expect(viewer.sendSide(input)).toBe(true)
+  expect(host.sendSide(cursor)).toBe(true)
+  expect(host.sendSide(new Uint8Array(MTU))).toBe(false)
+  advance(120)
+  expect(inputs).toEqual([input])
+  expect(cursors).toEqual([cursor])
+  tracks[0].sendMessageBinary = () => false
+  expect(viewer.sendSide(input)).toBe(false)
+  expect(link.closed).toBe(0)
+  viewer.close()
+  host.close()
+  expect(viewer.sendSide(input)).toBe(false)
+  expect(host.sendSide(cursor)).toBe(false)
+})
+
+it('keeps rates, feedback, loss counts and idle polling identical with side traffic', () => {
+  function run(side: boolean) {
+    const s = setup()
+    s.link.loss = 0
+    s.connect()
+    const reports: Feedback[] = []
+    const [viewer, host] = s.tracks
+    const send = viewer.sendMessageBinary.bind(viewer)
+    viewer.sendMessageBinary = (p) => {
+      const report = decodeFeedback(p.subarray(12))
+      if (report) reports.push(report)
+      return send(p)
+    }
+    let dropped = false
+    const picture = host.sendMessageBinary.bind(host)
+    host.sendMessageBinary = (p) => {
+      if (!dropped && decodeShard(p.subarray(12))) {
+        dropped = true
+        return true
+      }
+      return picture(p)
+    }
+    const data = new Uint8Array(128)
+    const exchange = () => {
+      if (!side) return
+      s.viewer.sendSide(data)
+      s.host.sendSide(data)
+    }
+    s.advance(150)
+    for (let i = 0; i < 30; i++) {
+      exchange()
+      s.run(1)
+    }
+    s.advance(1000)
+    s.scheduled.clear()
+    exchange()
+    s.advance(250)
+    expect(s.scheduled.has(3) || s.scheduled.has(8)).toBe(false)
+    expect(reports.some((r) => r.losses.some(([, , lost]) => lost > 0))).toBe(true)
+    expect(s.events.some((event) => event.bps)).toBe(true)
+    s.close()
+    return { reports, rates: s.events }
+  }
+  expect(run(true)).toEqual(run(false))
+})
+
+it('still detects media silence when only side packets get through', () => {
+  const s = setup()
+  s.link.loss = 0
+  s.connect()
+  s.run(30)
+  for (const track of s.tracks) {
+    const send = track.sendMessageBinary.bind(track)
+    track.sendMessageBinary = (p) => p[12] !== SIDE || send(p)
+  }
+  const data = new Uint8Array(128)
+  for (let i = 0; i < 22; i++) {
+    s.host.sendSide(data)
+    s.viewer.sendSide(data)
+    s.advance(200)
+  }
+  expect(s.reasons).toEqual(['silent'])
+  s.close()
+})
+
 it('keeps four deltas on reliable video after feedback and switches only at the next key', () => {
   const s = setup()
   s.link.loss = 0
@@ -345,14 +363,16 @@ it('recovers on the same track after a one second outage and resumes after an id
   s.close()
 })
 
-it('resumes on the same track within 500 ms after a three second outage', () => {
+it.each([false, true])('resumes within 500 ms of a 3 s outage (relay: %s)', (relay) => {
   const s = setup()
+  s.link.relay = relay
   s.connect()
   s.run(90)
   s.link.loss = 1
   s.run(100, 30)
   expect(s.events.at(-1)?.fps).toBe(0)
   expect(s.reasons).toEqual([])
+  expect(s.viewer.viaNode).toBe(relay)
   const restored = s.now()
   const before = s.shown.length
   s.link.loss = 0.1
@@ -479,8 +499,9 @@ it('recovers a completely lost first media key on a still desktop within a secon
   s.close()
 })
 
-it('falls back when pings arrive but missing pictures never recover', () => {
+it.each([false, true])('gives pictures 5 s while pings arrive (relay: %s)', (relay) => {
   const s = setup()
+  s.link.relay = relay
   s.link.loss = 0
   s.connect()
   s.run(35)
@@ -547,8 +568,9 @@ it('starts a fresh five second stall deadline when the viewer becomes visible', 
   s.close()
 })
 
-it('still detects four seconds of silence while hidden', () => {
+it.each([false, true])('detects 4 s of silence while hidden (relay: %s)', (relay) => {
   const s = setup()
+  s.link.relay = relay
   s.link.loss = 0
   s.connect()
   s.run(30)
@@ -641,8 +663,9 @@ it('keeps old configs out of the decoder and requires a new key to change source
   s.close()
 })
 
-it('stops on missing feedback even if pings continue to reach the viewer', () => {
+it.each([false, true])('stops after 4 s without feedback (relay: %s)', (relay) => {
   const s = setup()
+  s.link.relay = relay
   s.link.loss = 0
   s.connect()
   s.run(60)

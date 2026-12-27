@@ -5,6 +5,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { INTEGRATION_TESTS, ISOLATED_UNIT_TESTS } from '../testing/projects.mjs'
+import testWaits from './test-waits.json' with { type: 'json' }
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 // The rule's own test imports this file, which must not scan the repository or exit.
@@ -298,6 +299,13 @@ for (const entry of ALLOWED_CORE_EXCEPTIONS) {
 for (const entry of LEGACY_REAL_TIME_ASSERTIONS.keys()) {
   if (!existsSync(join(ROOT, entry))) {
     errors.push(`${entry}: listed in LEGACY_REAL_TIME_ASSERTIONS but file does not exist`)
+  }
+}
+
+// ESLint no longer visits the old name when a test moves or is deleted.
+for (const file of Object.keys(testWaits)) {
+  if (!existsSync(join(ROOT, file))) {
+    errors.push(`${file}: remove the old entry from tools/lint/test-waits.json`)
   }
 }
 

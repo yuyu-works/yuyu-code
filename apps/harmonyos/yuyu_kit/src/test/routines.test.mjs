@@ -11,6 +11,10 @@ import {
 } from '../../../entry/src/main/ets/state/RoutineProtocol.ts';
 import * as kit from '../main/ets/index.ts';
 import { controls, load, open, textOn } from './ets-page.mjs';
+import { openApp } from '../../../entry/src/test/app-store.mjs';
+import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { appStoreFallbackError } from '../../../entry/src/main/ets/state/LanguagePreferenceSync.ts';
+import { rpcFailureWords } from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
 import { parseHostSettings } from '../../../entry/src/main/ets/state/HostAdminProtocol.ts';
 import { yuyuRoutineText } from '../../../entry/src/main/ets/yuyu/YuyuRoutineText.ts';
 import {
@@ -32,6 +36,40 @@ import {
   schedulesEqual,
   standardRoutineSchedule,
 } from '../main/ets/index.ts';
+
+test('routine refresh explains a damaged or newer file and keeps the last list', async () => {
+  const { store } = openApp(new Map(), { appStoreFallbackError, rpcFailureWords });
+  const { RoutinesTabView } = load('pages/RoutinesTabView.ets', { ...kit, ...load('theme/RoutineStrings.ets') });
+  const page = open(RoutinesTabView, { store, palette: {}, lang: 'en' });
+  store.selectedHostId = 'h1';
+  store.routines = [{ hostId: 'h1', id: 'saved', enabled: false }];
+  let problem;
+  const published = [];
+  const client = new HostSessions('h1', 'Mac', async raw => {
+    const { id } = JSON.parse(raw);
+    client.receive({ type: 'response', id, result: { routines: [], problem } });
+  }, update => published.push(update));
+  store.clients.set('h1', client);
+  for (const [reason, en, zh] of [['corrupt', /damaged|corrupt/i, /损坏/], ['newer', /newer/i, /版本/]]) {
+    problem = { reason, backup: null };
+    page.lang = 'en';
+    store.effectiveAppLanguage = () => page.lang;
+    await page.doRefresh();
+    assert.match(textOn(page), en);
+    assert.equal(published.at(-1).error.reason, reason);
+    assert.ok(!published.at(-1).error.unreadable);
+    page.lang = 'zh-CN';
+    store.refreshLocalizedFallbackErrors();
+    assert.match(textOn(page), zh);
+    assert.equal(store.routines[0].id, 'saved');
+  }
+  problem = { reason: 42 };
+  await page.doRefresh();
+  assert.match(textOn(page), /无法解析/);
+  assert.equal(published.length, 2);
+  assert.equal(store.routines[0].id, 'saved');
+  client.close();
+});
 
 test('Full access requires the same live Bot routine, commands and a supporting host', () => {
   const rt = parseRoutine(

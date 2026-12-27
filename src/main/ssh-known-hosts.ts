@@ -173,12 +173,24 @@ export function parseKnownHostsText(text: string, sourceFile: string): KnownHost
   return entries
 }
 
-async function readKnownHostsFileSafe(filePath: string): Promise<KnownHostEntry[]> {
+export class KnownHostsReadError extends Error {
+  constructor(
+    readonly detail: string,
+    cause: unknown,
+  ) {
+    super(`Cannot read SSH host keys from ${detail}. Fix the file and try again.`, { cause })
+  }
+}
+
+export async function readKnownHostsFile(filePath: string): Promise<string> {
   try {
-    const text = await readFile(filePath, 'utf8')
-    return parseKnownHostsText(text, filePath)
-  } catch {
-    return []
+    return await readFile(filePath, 'utf8')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    if (code === 'ENOENT') return ''
+    const reason = error instanceof Error ? error.message : String(error)
+    const detail = reason.includes(filePath) ? reason : `${filePath} (${reason})`
+    throw new KnownHostsReadError(detail, error)
   }
 }
 
@@ -228,7 +240,7 @@ export async function findKnownHostEntries(options: {
     const key = path.resolve(filePath)
     if (seenFiles.has(key)) return
     seenFiles.add(key)
-    const entries = await readKnownHostsFileSafe(filePath)
+    const entries = parseKnownHostsText(await readKnownHostsFile(filePath), filePath)
     for (const entry of entries) {
       if (entry.marker === '@cert-authority') continue
       if (!matchKnownHostsPattern(entry.hostPatterns, options.hostPattern)) continue
@@ -378,12 +390,7 @@ export async function upsertYuyuKnownHost(
   }
   const fingerprint = formatHostKeyFingerprint(keyBuf)
 
-  let existingText: string
-  try {
-    existingText = await readFile(kettuFile, 'utf8')
-  } catch {
-    existingText = ''
-  }
+  const existingText = await readKnownHostsFile(kettuFile)
 
   const kept: string[] = []
   for (const rawLine of existingText.replace(/\r/g, '').split('\n')) {
@@ -453,12 +460,7 @@ export async function buildEffectiveKnownHostsFiles(options: {
   // keeping all other user known_hosts entries (e.g. ProxyJump bastions) strictly enforced.
   const filteredLines: string[] = []
   for (const file of options.userFiles) {
-    let text: string
-    try {
-      text = await readFile(file, 'utf8')
-    } catch {
-      continue
-    }
+    const text = await readKnownHostsFile(file)
     for (const rawLine of text.replace(/\r/g, '').split('\n')) {
       const trimmed = rawLine.trim()
       if (!trimmed || trimmed.startsWith('#')) continue

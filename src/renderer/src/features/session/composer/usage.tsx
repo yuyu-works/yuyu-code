@@ -917,11 +917,7 @@ function McpServerRow({
           </span>
         ) : (
           <span className="kettu-ctx__mcp-facts" data-tone={tone} title={facts}>
-            {starting ? (
-              <TurnDots phase="working" className="size-2.5" />
-            ) : (
-              <span className="kettu-ctx__mcp-state-dot" data-tone={tone} aria-hidden />
-            )}
+            {starting && <TurnDots phase="working" className="size-2.5" />}
             <span className="kettu-ctx__mcp-facts-text">{facts}</span>
           </span>
         )}

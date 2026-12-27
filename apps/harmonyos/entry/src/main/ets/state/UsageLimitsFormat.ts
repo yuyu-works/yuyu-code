@@ -1,8 +1,34 @@
-import { shownPlanPercent, usageLimitsLength, usageLimitsScope } from './UsageLimitsModel';
-import type { PlanLimitDisplayMode, UsageLimitsBalance, UsageLimitsFullest, UsageLimitsWindow } from './UsageLimitsModel';
+import { UsageFormat } from '../components/UsageFormat';
+import { formattedPlanPercent, shownPlanPercent, usageLimitsLength, usageLimitsScope } from './UsageLimitsModel';
+import type { UsageExternalCard, PlanLimitDisplayMode, UsageLimitsBalance, UsageLimitsFullest, UsageLimitsWindow } from './UsageLimitsModel';
 
 export function usageLimitsText(language: string, en: string, zh: string): string {
   return language === 'zh-CN' ? zh : en;
+}
+
+export function externalWindowValue(window: UsageLimitsWindow, mode: PlanLimitDisplayMode): string {
+  return window.usedPercent == null ? '—' : formattedPlanPercent(window.usedPercent, mode, window.state === 'reached');
+}
+
+export function externalQuotaNote(card: UsageExternalCard, now: number, language: string): string {
+  const t = (en: string, zh: string): string => usageLimitsText(language, en, zh);
+  let note = '';
+  if (card.state === 'reading') note = t('Reading…', '正在读取…');
+  else if (card.state === 'needs_setup') note = t('Set up on the computer', '请在电脑上配置');
+  else if (card.state === 'disabled') note = t('Disabled', '已停用');
+  else if (card.state === 'stale') note = t('Out of date', '读数已过期');
+  else if (card.state === 'error') {
+    if (card.failure === 'denied') note = t('Access denied', '没有读取权限');
+    else if (card.failure === 'timeout') note = t('Read timed out', '读取超时');
+    else if (card.failure === 'invalid') note = t('Invalid quota data', '额度数据格式异常');
+    else note = t('Could not read quota. Pull down to retry.', '额度读取失败，下拉可重试。');
+  } else if (!card.limits.length && !card.balances.length) note = t('Not reported', '尚未报告额度');
+  if (card.observedAt !== null && (card.limits.length || card.balances.length)) {
+    const at = usageLimitsReadAt(card.observedAt, now, language);
+    if (!note) return t('Read ' + at, '读取于 ' + at);
+    return note + t(' · Last read ', ' · 上次读取于 ') + at;
+  }
+  return note;
 }
 
 export function usageLimitsDuration(milliseconds: number, language: string): string {
@@ -196,6 +222,9 @@ export function usageLimitsBalanceUnit(unit: string, language: string): string {
 }
 
 export function usageLimitsMoney(balance: UsageLimitsBalance, language: string): string {
+  if (balance.qualifiedSymbol !== undefined) {
+    return UsageFormat.money(balance.amount, balance.qualifiedSymbol, language);
+  }
   const code = balance.currency.trim();
   const locale = isChineseLanguage(language) ? 'zh-CN' : 'en-US';
   if (/^[A-Z]{3}$/.test(code)) {
@@ -215,7 +244,8 @@ export function usageLimitsBalanceTotals(balances: UsageLimitsBalance[]): UsageL
   for (const balance of balances) {
     const total = totals.find(item => item.currency === balance.currency);
     if (total) total.amount += balance.amount;
-    else totals.push({ label: balance.label, currency: balance.currency, amount: balance.amount });
+    else totals.push({ label: balance.label, currency: balance.currency, amount: balance.amount,
+      qualifiedSymbol: balance.qualifiedSymbol });
   }
   return totals;
 }

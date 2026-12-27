@@ -43,6 +43,7 @@ class SwarmApprovalTest {
             assertEquals(script, approval.command)
             assertNull(approval.ask)
             assertNotNull(approval.permission)
+            assertEquals(request, approval.workRequest ?: approval.permission)
             val presentation = buildPermissionRequestPresentation(approval.permission!!)
             assertEquals(script, presentation.targetText)
             assertEquals(listOf("Counts to three", "Auto mode asks before a script"), presentation.agentWords)

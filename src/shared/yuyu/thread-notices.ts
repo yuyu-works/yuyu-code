@@ -100,6 +100,7 @@ export type ThreadNoticeCopy =
   | { kind: 'disk_full' }
   | { kind: 'fork_carried' }
   | { kind: 'full_access_not_carried'; mode: string }
+  | { kind: 'claude_unc_instructions_skipped' }
   | { kind: 'history_unavailable'; agent: string }
   | { kind: 'pending_model_switch_failed'; detail: string }
   | { kind: 'continue_cold_cache_paused'; tokens: string }
@@ -252,6 +253,7 @@ export function isThreadNoticeCopy(value: unknown): value is ThreadNoticeCopy {
     case 'codex_config_warning':
     case 'pi_extension_error':
     case 'update_resumed':
+    case 'claude_unc_instructions_skipped':
       return true
     case 'agent_stopped':
       return (

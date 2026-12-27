@@ -1,8 +1,12 @@
 // Work a Bot runs on another computer.
 
-import type { BotRequest } from '@shared/bots'
+import type { BotRemoteAnswer, BotRemoteCall, BotRequest } from '@shared/bots'
 import { effectiveBotRequestLevel } from '@shared/bot-grants'
-import { askedAccessOf, type BotReceiptJob, type ToolEntry } from '@shared/thread'
+import type { BotReceiptJob, FromSession, ToolEntry } from '@shared/thread'
+import { HostError } from '../errors'
+import { hostOutdated } from './webhook-fields'
+import type { WebhookWaitingCall } from './webhook-sessions'
+import { workRequestContent, workRequestInput } from './work-permissions'
 import type { BotWorkPermissionReason, BotWorkPermissionSnapshot } from '../sessions/deps'
 import type { ToolDelivery } from '../session-tools/types'
 
@@ -30,7 +34,7 @@ export function remoteToolEntryToSnapshot(
     reason = 'above_grant'
     requiresUser = true
   }
-  const access = askedAccessOf(entry)
+  const content = workRequestContent(permission, entry.content)
   return {
     workSessionId: request.sessionId!,
     botId: request.botId,
@@ -45,9 +49,8 @@ export function remoteToolEntryToSnapshot(
     hostId: request.targetHostId,
     hostName: request.targetHostName,
     projectPath: request.projectPath,
-    locations: entry.locations,
-    ...(entry.rawInput !== undefined ? { rawInput: entry.rawInput } : {}),
-    ...(access?.length ? { content: access } : {}),
+    ...workRequestInput(entry),
+    ...(content.length > 0 ? { content } : {}),
     permission: { ...permission, requestId },
     reason,
     requiresUser,
@@ -79,6 +82,34 @@ export function receiptJobOf(request: BotRequest): BotReceiptJob {
     ...(request.reassignedTo ? { reassignedTo: request.reassignedTo } : {}),
     ...(request.reassignedFrom ? { reassignedFrom: request.reassignedFrom } : {}),
   }
+}
+
+export async function sendRemoteWork(
+  callRemote: (call: BotRemoteCall) => Promise<BotRemoteAnswer>,
+  hostId: string,
+  sessionId: string,
+  text: string,
+  options: { from?: FromSession; now?: boolean; webhookSend?: WebhookWaitingCall['send'] },
+): Promise<ToolDelivery> {
+  const res = await callRemote({
+    kind: 'send_session',
+    hostId,
+    sessionId,
+    text,
+    ...(options.webhookSend ? { requestId: options.webhookSend.requestId } : {}),
+    ...(options.from ? { from: options.from } : {}),
+    ...(options.now ? { now: true } : {}),
+  })
+  if (!res.ok) {
+    // Not a conflict: trying again changes nothing until that computer is updated.
+    if (res.code === 'outdated') throw hostOutdated(res.message)
+    if (res.code === 'forbidden') throw new HostError('forbidden', res.message)
+    const interrupted = res.code === 'offline' || (options.webhookSend && res.code === 'timeout')
+    if (options.webhookSend && res.unsent) options.webhookSend.unsent = true
+    const data = interrupted ? { reason: 'host_offline' } : undefined
+    throw new HostError('conflict', res.message, data)
+  }
+  return parseRemoteToolDelivery(res.data, options.now === true)
 }
 
 /** Extracts `ToolDelivery` from a remote `send_session` bridge payload when reported. */

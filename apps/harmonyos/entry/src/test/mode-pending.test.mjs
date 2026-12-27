@@ -3,9 +3,11 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { fullAccessVerifyPrompt } from '../main/ets/yuyu/YuyuNewBotText.ts';
+import { controls, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as accessText from '../main/ets/yuyu/YuyuNewBotText.ts';
+import { DEMO_MAC_HOST_ID, DemoHostResponder } from '../main/ets/state/DemoHostResponder.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
+import { isSessionPending, pendingAskReadKey } from '../main/ets/state/RequestStore.ts';
 import {
   cancelModeSwitchText,
   modePendingBannerText,
@@ -14,6 +16,21 @@ import {
 import { openApp } from './app-store.mjs';
 
 const { cancelPendingConfigValue, modeMenuPickAction } = kit;
+
+test('demo permission modes follow the language of the composer and menu', () => {
+  const host = new DemoHostResponder(DEMO_MAC_HOST_ID);
+  const wire = new LiveSessions(DEMO_MAC_HOST_ID, 'Mac');
+  const reply = wire.receive(host.handle(JSON.stringify(wire.listAgentOptions())));
+  const agent = reply.agentStartOptions.find(row => row.agentId === 'claude-code');
+  const option = agent.config.find(item => item.category === 'mode');
+  const active = kit.activeChoice(option);
+  const { ModeMenuCard } = load('components/ModeMenuCard.ets', { ...kit, scaledFont: n => n });
+  const menu = Object.assign(new ModeMenuCard.struct(), { option, lang: 'zh-CN', palette: {} });
+  assert.equal(kit.wordedText(active.nameMessage, active.name, menu.lang), '接受编辑');
+  assert.match(textOn(menu), /编辑前询问.*接受编辑.*仅计划/);
+  menu.lang = 'en';
+  assert.match(textOn(menu), /Ask before edits.*Accept edits.*Plan only/);
+});
 
 function wireModeOption(value = 'default', pending = undefined) {
   const option = {
@@ -601,7 +618,7 @@ function gate() {
 
 function modePage(name, lock, props = {}, parts = {}) {
   const deps = {
-    ...kit, fullAccessVerifyPrompt, securityLock: lock, scaledFont: (size) => size,
+    ...kit, ...accessText, securityLock: lock, scaledFont: (size) => size,
     sessionStrings: () => ({}), botV2Strings: () => ({}), grantLevelShort: (level) => level,
     ...parts,
   };
@@ -620,7 +637,7 @@ for (const name of ['NewSessionPage', 'NewSubSessionPage', 'BotChatPage']) {
     const config = () => [mode];
     const store = {
       setPreparedConfig: (...args) => sent.push(args), providersForHost: () => [],
-      hostAgentsByHost: {}, projectFor: () => undefined,
+      hostAgentsByHost: {}, draftImageUnsupported: {}, projectFor: () => undefined,
     };
     let pick;
     const page = modePage(name, lock, {
@@ -665,10 +682,11 @@ for (const kind of ['resource level', 'default chat level', 'added resource']) {
   test('Bot settings verify a new Full access ' + kind + ' before updating', async () => {
     const lock = gate();
     const sent = [];
-    const bot = { id: 'bot', chatLevel: 'read', grants: [{ ...folder, level: 'read' }] };
+    const bot = { id: 'bot', name: 'Helper', chatLevel: 'read', grants: [{ ...folder, level: 'read' }] };
     const page = modePage('BotSettingsPage', lock, {
       store: {
         isHostConnected: () => true, botById: () => bot, agentNameForHost: () => '',
+        hostById: () => ({ name: 'Mac' }), hostConnectionGeneration: () => 1,
         updateBot: async (...args) => sent.push(args),
       },
       SectionHeading() {}, AgentMenu() {}, modelChoices: () => [], effortChoices: () => [],
@@ -858,6 +876,7 @@ function sessionApproval(confirmAllow, confirmFullAccess, description) {
   const prompts = [];
   const auth = { outcome: 'success' };
   const app = openApp(new Map(), {
+    isSessionPending, pendingAskReadKey,
     swarmFullSnapshotOf: () => undefined,
     swarmBadgeSummaryOf: () => undefined,
     swarmMemberInfoOf: () => undefined,
@@ -913,6 +932,76 @@ test('session approval waits for successful verification in overview and Bot con
     assert.equal(app.prompts.length, 2);
     assert.deepEqual(app.calls, []);
   }
+});
+
+function escalatedApproval() {
+  const app = sessionApproval(true, false);
+  const { store } = app;
+  const sent = [];
+  const link = { connectionGeneration: 1 };
+  store.hosts.push({ ...store.hosts[0], id: 'home' });
+  store.connections.set('home', link);
+  store.clients.set('home', {
+    wire: store.clients.get('h1').wire,
+    async call(req) { sent.push(req.params); return {}; },
+  });
+  store.sessions = [{ id: app.id, hostId: 'h1', origin: 'bot_work', bot: { role: 'work', requestId: 'job' } }];
+  store.resolveBotHomeHost = () => 'home';
+  const job = { hostId: 'home', id: 'job', sessionId: 's', escalatedSessionId: 'review' };
+  store.botRequests = [job];
+  assert.equal(store.botWorkApprovalRouteFor(app.id, 'permission').targetHostId, 'home');
+  return { ...app, sent, link, job };
+}
+
+test('verified Bot approvals stay with the receiving computer, session and connection', async () => {
+  const stable = escalatedApproval();
+  await stable.answer('once');
+  assert.equal(stable.sent[0].sessionId, 'review');
+  assert.equal(stable.prompts.length, 1);
+  for (const change of [
+    (app) => { app.link.connectionGeneration++; },
+    (app) => { app.job.escalatedSessionId = 'another'; },
+    (app) => { app.job.escalatedSessionId = ''; },
+    (app) => { app.store.clients.delete('home'); },
+  ]) {
+    const app = escalatedApproval();
+    const pending = app.answer('once');
+    change(app);
+    await assert.rejects(pending);
+    assert.deepEqual([...app.calls, ...app.sent], []);
+  }
+});
+
+test('an older host can forward the approval only to the original fallback connection', async () => {
+  for (const reconnect of [false, true]) {
+    const app = escalatedApproval();
+    app.store.botWorkApprovalRouteFor = () => ({
+      kind: 'direct', targetHostId: 'h1', targetSessionId: 's',
+      fallbackHostId: 'home', fallbackSessionId: 'review',
+    });
+    app.store.clients.get('h1').call = async () => {
+      if (reconnect) app.link.connectionGeneration++;
+      throw Object.assign(new Error('restricted'), { code: 'restricted' });
+    };
+    const outcome = await app.store.resolvePermissionOutcome(app.id, 'p', 'once');
+    assert.equal(outcome.status, reconnect ? 'failed' : 'answered');
+    assert.equal(app.sent.length, reconnect ? 0 : 1);
+    assert.equal(app.prompts.length, 1);
+  }
+});
+
+test('a queued Bot approval rechecks the receiving connection before the first write', async () => {
+  const app = escalatedApproval();
+  let checked = false;
+  app.store.clients.get('home').call = async (_request, _upload, canSend) => {
+    assert.equal(canSend(), true);
+    app.link.connectionGeneration++;
+    assert.equal(canSend(), false);
+    checked = true;
+    throw new Error('Request cancelled');
+  };
+  await assert.rejects(app.answer('once'));
+  assert.equal(checked, true);
 });
 
 test('a verified session approval still requires the original pending option', async () => {
@@ -1007,3 +1096,249 @@ for (const kind of ['mode', 'permission', 'bot_change', 'bot_target_access']) {
     assert.deepEqual(app.calls, []);
   });
 }
+
+async function appWithTrackedRequests() {
+  const securityLock = { isLocked: false };
+  const { store, calls } = openApp(new Map(), {
+    securityLock, shownHostName: (host) => host.name,
+    swarmFullSnapshotOf: () => undefined,
+    swarmBadgeSummaryOf: () => undefined,
+    swarmMemberInfoOf: () => undefined,
+  });
+  store.savedHosts.set('h1', store.hosts[0]);
+  store.connections.clear();
+  store.newLink = () => ({
+    carriesBytes: true, setDesktopLocked() {}, async connect() {},
+    async send(raw) { calls.push(JSON.parse(raw).method); throw new Error('offline'); },
+  });
+  await store.reconnect('h1');
+  const client = store.clients.get('h1');
+  return { store, client, calls, securityLock };
+}
+
+for (const [index, act] of [
+  (store) => store.resolvePermission('h1/s', 'p', 'one'),
+  (store) => store.deleteRoutine('h1', 'r'),
+  (store) => store.approveWorkflow('h1', 'flow', 'v1'),
+].entries()) {
+  test(`The lock screen covers every page (${index + 20})`, async () => {
+    const app = await appWithTrackedRequests();
+    await act(app.store).catch(() => {});
+    assert.equal(app.calls.length, 1);
+    app.calls.length = 0;
+    app.store.setDesktopLocked(true);
+    await act(app.store).catch(() => {});
+    assert.deepEqual(app.calls, []);
+  });
+}
+
+test('The lock screen covers every page (23)', () => {
+  const dialogs = [];
+  let sent = 0;
+  const securityLock = { lockCount: 0, snapshot: () => ({ locked: false }) };
+  const { confirmBotDiscard } = load('yuyu/YuyuBotDiscard.ets', {
+    securityLock, botV2Strings: () => ({}), yuyuUiCopy: () => ({}),
+  });
+  confirmBotDiscard({ showAlertDialog(options) { dialogs.push(options); } }, {}, 'en', () => { sent++; });
+  securityLock.lockCount++;
+  dialogs[0].secondaryButton.action();
+  assert.equal(sent, 0);
+  assert.equal(dialogs.length, 2);
+  dialogs[0].secondaryButton.action();
+  assert.equal(dialogs.length, 2);
+  dialogs[1].secondaryButton.action();
+  assert.equal(sent, 1);
+});
+
+test('The lock screen covers every page (27)', async () => {
+  const { store, client, calls } = await appWithTrackedRequests();
+  const prepared = client.wire.respond('s', 'p', 'one');
+  store.setDesktopLocked(true);
+  await assert.rejects(client.call(prepared));
+  await assert.rejects(client.call(client.wire.listRoutines()));
+  assert.deepEqual(calls, ['routines.list']);
+  store.setDesktopLocked(false);
+  await assert.rejects(client.call(client.wire.respond('s', 'p', 'one')));
+  assert.deepEqual(calls, ['routines.list', 'permissions.respond']);
+});
+
+test('The lock screen covers every page (34)', async () => {
+  const { store, client, calls } = await appWithTrackedRequests();
+  store.setDesktopLocked(true);
+  for (const method of ['host.submitReport', 'diagnostics.clearVerbose', 'bots.channelOwnerUnbind',
+    'artifacts.consent', 'remote.answerDiscovery', 'bots.channelGroupRemove', 'files.delete']) {
+    await assert.rejects(client.call(client.wire.request(method, null)));
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('The lock screen covers every page (36)', async () => {
+  const { client, securityLock, calls } = await appWithTrackedRequests();
+  const prepared = client.wire.respond('s', 'p', 'one');
+  securityLock.isLocked = true;
+  await assert.rejects(client.call(prepared));
+  assert.deepEqual(calls, []);
+});
+
+test('an unread answer can resume on the same client only while its choice is current', async () => {
+  const app = sessionApproval(true, false);
+  const link = app.store.connections.get('h1');
+  let guard;
+  app.store.clients.get('h1').call = async (_request, _upload, canSend) => {
+    guard = canSend;
+    return {};
+  };
+  await app.answer('once');
+  assert.equal(guard(false), true);
+  link.connectionGeneration = 2;
+  assert.equal(guard(false), false);
+  assert.equal(guard(true), true);
+  app.store.accountConnectionEpoch++;
+  assert.equal(guard(true), false);
+  app.store.accountConnectionEpoch--;
+  app.permission.resolvedOptionId = 'deny';
+  assert.equal(guard(true), false);
+  assert.equal(app.prompts.length, 1);
+});
+
+test('Bot settings require explicit consent and verification for new or upgraded SSH execution only', async () => {
+  for (const adding of [true, false]) {
+    const lock = gate();
+    const sent = [];
+    const dialogs = [];
+    const grant = { kind: 'ssh', serverId: 'srv', level: 'read' };
+    const server = { id: 'srv', name: 'Runner', alias: 'box', username: 'bot', host: 'runner.test', port: 2200 };
+    const bot = { id: 'bot', name: 'Helper', grants: adding ? [] : [grant] };
+    const page = modePage('BotSettingsPage', lock, {
+      store: {
+        isHostConnected: () => true, botById: () => bot, hostById: () => ({ name: 'Home Mac' }),
+        sshServersForHost: () => [server], getSshVault: async () => ({ enabled: true, servers: [server] }),
+        hostConnectionGeneration: () => 1,
+        updateBot: async (...args) => sent.push(args),
+      },
+      getUIContext: () => ({ showAlertDialog: (dialog) => dialogs.push(dialog) }),
+    });
+    const pick = () => adding ? page.addGrants(bot, [{ ...grant, level: 'exec' }]) :
+      page.updateGrantSshLevel(bot, grant, 'exec');
+    pick();
+    assert.equal(dialogs.length, 1);
+    assert.equal(lock.prompts, 0);
+    assert.match(dialogs[0].message, /Helper.*Home Mac.*Runner.*bot@runner.test:2200/s);
+    dialogs.shift().cancel();
+    assert.equal(sent.length, 0);
+    pick();
+    dialogs.shift().secondaryButton.action();
+    await setImmediate();
+    assert.equal(lock.prompts, 1);
+    assert.equal(sent.length, 0);
+    lock.verified = true;
+    pick();
+    server.host = 'moved.test';
+    dialogs.shift().secondaryButton.action();
+    await setImmediate();
+    assert.equal(sent.length, 0);
+    pick();
+    dialogs.shift().secondaryButton.action();
+    await setImmediate();
+    assert.equal(sent.length, 1);
+    const current = sent[0][3];
+    assert.equal(current(), true);
+    server.port = 22;
+    assert.equal(current(), false);
+    bot.grants = sent[0][2].grants;
+    assert.equal(bot.grants[0].level, 'exec');
+    await page.patchBot({ grants: bot.grants, chatLevel: 'read' });
+    assert.equal(dialogs.length, 0);
+    assert.equal(lock.prompts, 2);
+  }
+});
+
+test('queued removals and downgrades cannot restore a different revoked grant', async () => {
+  for (const remove of [false, true]) {
+    const lock = gate();
+    const grants = ['one', 'two'].map(serverId => ({ kind: 'ssh', serverId, level: 'exec' }));
+    const bot = { id: 'bot', name: 'Helper', grants };
+    let current;
+    const page = modePage('BotSettingsPage', lock, {
+      store: {
+        isHostConnected: () => true, botById: () => bot, hostById: () => ({ name: 'Home' }),
+        hostConnectionGeneration: () => 1,
+        updateBot: async (_host, _id, _change, guard) => { current = guard; },
+      },
+    });
+    await page.patchBot({ grants: remove ? [grants[0]] : [grants[0], { ...grants[1], level: 'read' }] });
+    assert.equal(lock.prompts, 0);
+    assert.equal(current(), true);
+    bot.grants = [{ ...grants[0], level: 'read' }, grants[1]];
+    assert.equal(current(), false);
+  }
+});
+
+test('confirming a Bot proposal directly verifies Allow for write and SSH execution', async () => {
+  for (const grant of [ { ...folder, level: 'write' }, { kind: 'ssh', serverId: 'ops', level: 'exec' } ]) {
+    const lock = gate();
+    lock.enabled = false;
+    lock.verifySensitiveAction = async () => { lock.prompts++; return lock.verified ? 'success' : 'canceled'; };
+    const { store, calls } = openApp(new Map(), {
+      securityLock: lock,
+      notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: true } }) },
+    });
+    const entry = { id: 'e', kind: 'bot_change', botChange: { id: 'e', action: 'create', bot: { grants: [grant] } } };
+    store.installThread('h1/s', { sessionId: 'h1/s', status: 'ready', entries: [entry] });
+    await assert.rejects(store.answerBotChange('h1/s', 'e', 'confirm'));
+    assert.equal(lock.prompts, 1);
+    assert.equal(calls.length, 0);
+    lock.verified = true;
+    await store.answerBotChange('h1/s', 'e', 'confirm');
+    assert.equal(lock.prompts, 2);
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('neither a saved grant button nor a quick answer can confirm sidebar removal', async () => {
+  const { store, calls } = openApp();
+  const id = 'h1/s';
+  const botTargetAccess = { id: 'e', unregisterProjectOnly: true, requestedProjectPath: '/work/a' };
+  const entry = { id: 'e', kind: 'bot_target_access', botTargetAccess };
+  store.installThread(id, { sessionId: id, status: 'ready', entries: [entry] });
+  const ask = { kind: entry.kind, requestId: 'e', fullSessionId: id, botTargetAccess };
+  await assert.rejects(store.answerBotTargetAccess(id, 'e', 'allow_once'));
+  await assert.rejects(store.answerBotTargetAccess(id, 'e', 'allow_permanent'));
+  await assert.rejects(store.answerPendingBotAsk(ask, true));
+  assert.equal(calls.length, 0);
+  await store.answerPendingBotAsk(ask, false);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].params.decision, 'decline');
+});
+
+test('Bot grant edits wait for the previous receipt before using the next grant list', async () => {
+  const lock = gate();
+  const first = { ...folder, path: '/first' };
+  const second = { ...folder, path: '/second', level: 'read' };
+  const bot = { id: 'bot', hostId: 'h1', name: 'Helper', grants: [first, second] };
+  const pending = Promise.withResolvers();
+  const writes = [];
+  const page = modePage('BotSettingsPage', lock, {
+    store: {
+      isHostConnected: () => true, botById: () => bot, hostById: () => ({ name: 'Home' }),
+      hostConnectionGeneration: () => 1,
+      updateBot: async (_host, _id, change, current) => {
+        assert.equal(current(), true);
+        writes.push(change.grants);
+        await pending.promise;
+        bot.grants = change.grants;
+      },
+    },
+  });
+  page.removeGrant(bot, first);
+  page.removeGrant(bot, second);
+  page.updateGrantLevel(bot, second, 'write');
+  page.addGrants(bot, [{ ...second, path: '/third' }]);
+  assert.deepEqual(writes, [[second]]);
+  pending.resolve();
+  await setImmediate();
+  page.removeGrant(bot, second);
+  await setImmediate();
+  assert.deepEqual(writes, [[second], []]);
+  assert.equal(lock.prompts, 0);
+});

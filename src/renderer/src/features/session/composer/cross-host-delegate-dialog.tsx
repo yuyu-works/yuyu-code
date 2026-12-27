@@ -1,3 +1,4 @@
+import { Badge } from '@renderer/components/ui/badge'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { AlertCircleIcon, Folder01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -17,7 +18,7 @@ import {
 } from '@renderer/components/ui/dialog'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Textarea } from '@renderer/components/ui/textarea'
-import { HostIcon, OnlineDot } from '@renderer/features/settings/remote-parts'
+import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { errorMessage, hostAt } from '@renderer/lib/host'
@@ -434,10 +435,11 @@ export function CrossHostDelegateDialog({
                     >
                       <HostIcon platform={target.platform} className="size-4 shrink-0" />
                       <span className="min-w-0 flex-1 truncate font-medium">{target.name}</span>
-                      <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-                        {target.availability === 'online' && <OnlineDot />}
-                        <span>{statusText}</span>
-                      </span>
+                      {target.availability === 'online' ? (
+                        <Badge variant="success">{statusText}</Badge>
+                      ) : (
+                        <span className="shrink-0 text-xs text-muted-foreground">{statusText}</span>
+                      )}
                       {selected && (
                         <HugeiconsIcon
                           aria-hidden

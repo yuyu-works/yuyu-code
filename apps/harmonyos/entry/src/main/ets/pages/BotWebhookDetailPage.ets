@@ -2,6 +2,7 @@
 // 1:1 port of Kettu for iOS BotWebhookDetailPage / BotNewWebhookSheet / BotWebhookSecretSheet
 // in BotEntriesAndWebhookPages.swift.
 
+import { showAppAlert } from '../state/AppAlert';
 import {
   BOT_EXTERNAL_GRANT_LEVELS,
   botExternalGrantLevels,
@@ -255,6 +256,7 @@ export struct BotNewWebhookSheet {
         Scroll() {
           Column({ space: 10 }) {
             TextInput({ text: this.name, placeholder: botV2Strings(this.lang).webhookNamePlaceholder })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(14.5, this.store.textSizeIndex))
               .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
@@ -263,6 +265,7 @@ export struct BotNewWebhookSheet {
               .onChange((v: string): void => { this.name = v; });
 
             TextArea({ text: this.instruction, placeholder: botV2Strings(this.lang).webhookInstructionPlaceholder })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
@@ -356,6 +359,7 @@ export struct BotNewWebhookSheet {
                     text: this.authHeader,
                     placeholder: botV2Strings(this.lang).webhookAuthHeaderPlaceholder,
                   })
+                    .placeholderColor(this.palette.faint)
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                     .fontFamily(MONO_FONT_FAMILY)
                     .fontColor(this.palette.ink)
@@ -400,6 +404,7 @@ export struct BotNewWebhookSheet {
             .alignItems(HorizontalAlign.Start);
 
             TextInput({ text: this.callbackUrl, placeholder: botV2Strings(this.lang).webhookCallbackPlaceholder })
+              .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontFamily(MONO_FONT_FAMILY)
               .fontColor(this.palette.ink)
@@ -453,6 +458,7 @@ export struct BotNewWebhookSheet {
 
 @Component
 export struct BotWebhookDetailPage {
+  private closed: boolean = false;
   @ObjectLink store: AppStore;
   @Prop hostId: string;
   @Prop botId: string;
@@ -474,6 +480,10 @@ export struct BotWebhookDetailPage {
   @State saving: boolean = false;
   @State rotating: boolean = false;
   @State rotatedSecret: BotWebhookSecretResult | null = null;
+
+  aboutToDisappear(): void {
+    this.closed = true;
+  }
 
   aboutToAppear(): void {
     this.syncFromWebhook();
@@ -577,7 +587,10 @@ export struct BotWebhookDetailPage {
 
   private confirmDelete(): void {
     const s = botV2Strings(this.lang());
-    this.getUIContext().showAlertDialog({
+    const hostId = this.hostId;
+    const botId = this.botId;
+    const webhookId = this.webhookId;
+    showAppAlert(this.getUIContext(), {
       title: s.deleteWebhookTitle,
       message: s.deleteWebhookBody,
       primaryButton: { value: s.cancel, action: (): void => {} },
@@ -585,12 +598,14 @@ export struct BotWebhookDetailPage {
         value: s.deletePermanently,
         fontColor: this.palette.dangerStrong,
         action: (): void => {
-          void this.store.removeBotWebhook(this.hostId, this.botId, this.webhookId).then((): void => {
+          void this.store.removeBotWebhook(hostId, botId, webhookId).then((): void => {
             this.onBack();
           }).catch(() => {});
         },
       },
-    });
+    }, (): boolean => !this.closed && this.hostId === hostId && this.botId === botId &&
+      this.webhook()?.id === webhookId,
+      (): void => this.confirmDelete());
   }
 
   @Builder
@@ -725,6 +740,7 @@ export struct BotWebhookDetailPage {
             ListItem() {
               Column({ space: 10 }) {
                 TextInput({ text: this.nameDraft, placeholder: botV2Strings(this.lang()).webhookNamePlaceholder })
+                  .placeholderColor(this.palette.faint)
                   .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
                   .backgroundColor(this.palette.subtle)
@@ -733,6 +749,7 @@ export struct BotWebhookDetailPage {
                   .onChange((v: string): void => { this.nameDraft = v; });
 
                 TextArea({ text: this.instructionDraft, placeholder: botV2Strings(this.lang()).webhookInstructionPlaceholder })
+                  .placeholderColor(this.palette.faint)
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
                   .backgroundColor(this.palette.subtle)
@@ -819,6 +836,7 @@ export struct BotWebhookDetailPage {
                         text: this.authHeaderDraft,
                         placeholder: botV2Strings(this.lang()).webhookAuthHeaderPlaceholder,
                       })
+                        .placeholderColor(this.palette.faint)
                         .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                         .fontFamily(MONO_FONT_FAMILY)
                         .fontColor(this.palette.ink)
@@ -863,6 +881,7 @@ export struct BotWebhookDetailPage {
                 .alignItems(HorizontalAlign.Start);
 
                 TextInput({ text: this.callbackDraft, placeholder: botV2Strings(this.lang()).webhookCallbackPlaceholder })
+                  .placeholderColor(this.palette.faint)
                   .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                   .fontFamily(MONO_FONT_FAMILY)
                   .fontColor(this.palette.ink)

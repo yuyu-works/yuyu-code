@@ -1,6 +1,6 @@
 import AppIntents
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Sends a message to a Bot's main chat and, when it answers soon, reads the answer out.
 struct MessageBotIntent: AppIntent {
@@ -98,6 +98,10 @@ enum HostActions {
 
     /// Why a message did not go, or that it may have.
     init(_ error: any Error, to name: String) {
+      if error is AppLock.ExternalActionLocked {
+        self = .locked
+        return
+      }
       self = PendingSend.mayHaveArrived(error) ? .unsure(name) : .offline(name)
     }
 

@@ -348,6 +348,23 @@ import Testing
     }
   }
 
+  @Test func workSessionDraftUsesLocalizedQuotesWithoutAnInternalId() throws {
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let source = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Bots/BotThreadCardsV2.swift"), encoding: .utf8)
+    let catalog = try JSONDecoder().decode(
+      StringCatalog.self, from: Data(contentsOf: iosRoot.appendingPathComponent("YuyuCode/Resources/Yuyu.xcstrings")))
+    #expect(!source.contains("session.title ?? model.id"))
+    #expect(source.contains(#"String(localized: "About “\(title)”: ", table: "Yuyu")"#))
+    #expect(source.contains(#"String(localized: "About this session: ", table: "Yuyu")"#))
+    for (key, zh) in [("About “%@”: ", "关于“%@”："), ("About this session: ", "关于本会话：")] {
+      #expect(catalog.value(for: key, lang: "zh-Hans") == zh)
+      #expect((catalog.value(for: key, lang: "en") ?? key) == key)
+    }
+  }
+
   @Test func avatarPickerLabelsMatchDesktopCatalogInBothLanguages() throws {
     // Packages/YuyuKit/Tests/YuyuKitTests/BotTypesTests.swift -> apps/ios and repo root.
     let iosRoot = URL(fileURLWithPath: #filePath)

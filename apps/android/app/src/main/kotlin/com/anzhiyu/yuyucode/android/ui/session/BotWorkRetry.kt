@@ -51,7 +51,8 @@ internal fun HostUiState.takeoverAgents(currentAgentId: String): List<AgentStatu
 
 /** Whether [agent] runs on its own sign-in, without a model provider. */
 internal fun HostUiState.runsOnOwnSignIn(agent: AgentStatus): Boolean =
-    !isOfficialDisabled(agent.id) && agent.signIn != "required" && agent.credentialExpired != true
+    !isOfficialDisabled(agent.id) && agent.signIn != "required" && agent.credentialExpired != true &&
+        agent.subscription?.stopped == null
 
 internal data class BotWorkRetryChoices(
     val targets: Map<String, RetrySwitchAgent>,

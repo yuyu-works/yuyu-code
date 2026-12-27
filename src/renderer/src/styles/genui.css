@@ -62,44 +62,6 @@
   flex-shrink: 0;
 }
 
-/* Style A quiet blocking indicator: 7px fox-orange breathing dot beside subtle text. */
-.ks-genui__wait {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(6px * var(--spacing-scale));
-  font-size: var(--text-small);
-  font-weight: var(--weight-medium);
-  color: var(--attention);
-  white-space: nowrap;
-}
-
-.ks-genui__wait-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--attention-dot);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--attention-dot) 18%, transparent);
-  animation: ks-genui-pulse calc(1.9s * var(--motion-scale)) ease-in-out infinite;
-}
-
-@keyframes ks-genui-pulse {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.55;
-    transform: scale(0.86);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ks-genui__wait-dot {
-    animation: none;
-  }
-}
-
 .ks-genui__tools {
   display: inline-flex;
   align-items: center;

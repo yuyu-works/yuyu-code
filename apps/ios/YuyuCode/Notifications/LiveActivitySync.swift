@@ -366,7 +366,7 @@ enum LiveActivityPicker {
         }
         if let activity = active.activity {
           fields["activityKind"] = .string(activity.toolKind.rawValue)
-          if let text = activity.displayText {
+          if let text = activity.shownText {
             fields["body"] = .string(String(text.prefix(140)))
           }
         }
@@ -623,7 +623,7 @@ enum LiveActivityPicker {
     case .move: return "Move \(subject)"
     case .read: return "Read \(subject)"
     case .fetch: return "Fetch \(subject)"
-    default: return tool.displayTitle
+    default: return tool.approvalTitle
     }
   }
 

@@ -77,6 +77,7 @@ interface RunOptions {
   thread?: ThreadState
   scope?: TurnScope
   session?: Partial<SessionView>
+  cwd?: string
   hasEntry?: (id: string) => boolean
   platform?: Platform
 }
@@ -93,6 +94,7 @@ function run(updates: SessionUpdate[], options: RunOptions = {}) {
   for (const update of updates) {
     const out = mapSessionUpdate(update, {
       thread,
+      cwd: options.cwd,
       replaying: options.replaying ?? false,
       cancelling: options.cancelling ?? false,
       scope,
@@ -684,6 +686,27 @@ describe('replayed attachments', () => {
 })
 
 describe('tool calls', () => {
+  it('compares command directories with the active worktree, including Windows paths', () => {
+    const command = 'pnpm test'
+    const entries = (cwd: string) =>
+      run(
+        [
+          {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'cmd',
+            title: 'Run',
+            kind: 'execute',
+            rawInput: { command, cwd },
+          },
+        ],
+        { cwd: 'C:\\work\\checkout', platform: 'win32', session: { projectPath: 'C:/repo' } },
+      ).entries
+    expect(entries('c:/work/checkout/')[0]).not.toHaveProperty('commandInput')
+    expect(entries('C:/repo')[0]).toMatchObject({
+      commandInput: JSON.stringify({ command, cwd: 'C:/repo' }),
+    })
+  })
+
   it('keeps a sound or a clip in the content of a call', () => {
     const { entries } = run([
       {
@@ -713,6 +736,56 @@ describe('tool calls', () => {
         },
       ],
     })
+  })
+
+  it.each([
+    { cwd: '/other' },
+    { workdir: '/other' },
+    { working_directory: '/other' },
+    { dir: '/other' },
+    { shell: 'pwsh' },
+    { env: { MODE: 'fast' } },
+    { host: 'build' },
+    { user: 'other' },
+    { dangerouslyDisableSandbox: true },
+    { sandbox: false },
+    { extra: 1 },
+    { command: ['echo', 'hello world'] },
+  ])('keeps execution arguments with the command: %j', (extra) => {
+    const rawInput = { command: 'echo hi', ...extra }
+    const { entries } = run([
+      { sessionUpdate: 'tool_call', toolCallId: 'cmd', title: 'Run', kind: 'execute', rawInput },
+    ])
+    expect(entries[0]).toMatchObject({ commandInput: JSON.stringify(rawInput) })
+  })
+
+  it('clears earlier execution arguments when a command has only ordinary metadata', () => {
+    const { entries } = run([
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'cmd',
+        title: 'Run',
+        kind: 'execute',
+        rawInput: { command: 'ls', cwd: '/other' },
+      },
+      {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'cmd',
+        rawInput: {
+          command: 'ls',
+          workingDirectory: '/repo/',
+          command_description: 'List',
+          toolAction: 'list',
+          toolSummary: 'List files',
+          timeout_ms: 5000,
+          background: true,
+          flag: false,
+          unused: null,
+          empty: '',
+        },
+      },
+    ])
+    expect(entries[0]).toMatchObject({ rawInput: 'ls', commandInput: null })
   })
 
   it('adds a call, updates only the fields present and replaces lists', () => {

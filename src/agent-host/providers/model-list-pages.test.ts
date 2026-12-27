@@ -28,6 +28,7 @@ function service(answer: (query: URLSearchParams, asked: number, signal: AbortSi
 
 const ANTHROPIC: ProviderEndpoints = { anthropic: 'https://models.example.com' }
 const GEMINI: ProviderEndpoints = { gemini: 'https://gemini.example.com' }
+const SHARED = { anthropic: 'https://catalog.invalid', chat: 'https://catalog.invalid/v1' }
 
 const list = (endpoints: ProviderEndpoints, fetch: never, timeoutMs?: number) =>
   fetchProviderModels({
@@ -207,11 +208,128 @@ describe('OpenAI model lists', () => {
   })
 })
 
+describe('shared model lists', () => {
+  it.each(['refused', 'partial'])('pages through Anthropic when chat is %s', async (reason) => {
+    const { urls, fetch } = service((query) => {
+      if (query.has('after_id')) return page(['model-b'])
+      if (query.has('limit') || reason === 'partial') return page(['model-a'], true)
+      return json({ error: 'version required' }, 403)
+    })
+    const options = { endpoints: SHARED, authKind: 'bearer', apiKey: 'made-up-key', fetch } as const
+    for (const probe of [testProviderConnection, fetchProviderModels]) {
+      const result = await probe(options)
+      expect(result.models.map((model) => model.id)).toEqual(['model-a', 'model-b'])
+      expect(result.modelsComplete).toBe(true)
+      expect(urls.splice(0)).toEqual([
+        'https://catalog.invalid/v1/models',
+        'https://catalog.invalid/v1/models?limit=1000',
+        'https://catalog.invalid/v1/models?limit=1000&after_id=model-a',
+      ])
+    }
+  })
+
+  it('keeps a partial list when paging would replace its IDs with aliases', async () => {
+    const { fetch } = service((query) =>
+      query.has('limit') ? page(['model-alias']) : page(['model-real'], true),
+    )
+    const result = await list(SHARED, fetch)
+    expect(result.models.map((model) => model.id)).toEqual(['model-real'])
+    expect(result.modelsComplete).toBe(false)
+  })
+
+  it.each([
+    [403, 'unsupported_country_region_territory', 'error', 'region_blocked'],
+    [403, 'permission_denied', 'auth_error', 'auth_forbidden'],
+    [403, 'insufficient_quota', 'error', 'insufficient_balance'],
+    [401, 'invalid_api_key', 'auth_error', 'auth_invalid'],
+    [401, 'unsupported_country_region_territory', 'auth_error', 'auth_invalid'],
+  ] as const)('classifies a %i %s on both paths', async (status, code, outcome, errorKind) => {
+    const apiKey = 'made-up-secret-for-redaction'
+    const fetch = async () => json({ error: { code, message: `Refused ${apiKey}` } }, status)
+    const options = { endpoints: SHARED, authKind: 'bearer', apiKey, fetch } as const
+    for (const probe of [testProviderConnection, fetchProviderModels]) {
+      const result = await probe(options)
+      expect(result).toMatchObject({ outcome, errorKind, httpStatus: status })
+      expect(result.message).toContain(code)
+      expect(JSON.stringify(result)).not.toContain(apiKey)
+    }
+  })
+
+  it.each([
+    ['Service unavailable in your region', 'region_blocked'],
+    ['您所在的地区暂不支持使用本服务', 'region_blocked'],
+    ['Model is not available in region us-central1', 'auth_forbidden'],
+  ])('handles a 403 during address detection: %s', async (message, errorKind) => {
+    const result = await testProviderConnection({
+      baseUrl: SHARED.chat,
+      apiKey: 'made-up-key',
+      authKind: 'bearer',
+      fetch: async () => json({ error: { message } }, 403),
+    })
+    expect(result.errorKind).toBe(errorKind)
+    expect(result.protocols?.chat?.errorKind).toBe(errorKind)
+  })
+})
+
 describe('stored models', () => {
   let dir: string | null = null
   afterEach(async () => {
     if (dir) await rm(dir, { recursive: true, force: true })
     dir = null
+  })
+
+  it('keeps the selected model ID across connection tests and repeated refreshes', async () => {
+    dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-model-pages-'))
+    const requests: string[] = []
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      if (init?.method === 'POST') return json({ error: { message: 'missing messages' } }, 400)
+      requests.push(String(input))
+      const anthropic = new Headers(init?.headers).has('anthropic-version')
+      return page([anthropic ? 'model-alias' : 'model-real'])
+    }
+    const library = new ProviderLibrary({ userDataPath: dir, saveSecretKey: async () => {}, fetch })
+    await library.load()
+    const { id } = await library.create({
+      name: 'Catalog',
+      endpoints: SHARED,
+      apiKey: 'made-up-key',
+      models: [
+        { id: 'model-real', enabled: true, source: 'synced', price: null, contextWindow: null },
+      ],
+    })
+    const tested = await library.test({ providerId: id, balanceSpec: null })
+    expect(tested.models.map((model) => model.id)).toEqual(['model-real'])
+    expect(tested.modelsComplete).toBe(true)
+    for (let i = 0; i < 2; i++) {
+      await library.refreshModels({ providerIds: [id], force: true })
+      expect(library.get(id)!.models).toMatchObject([{ id: 'model-real', enabled: true }])
+      expect(library.get(id)!.models[0]!.missingUpstream).not.toBe(true)
+    }
+    expect(requests).toEqual(Array(3).fill('https://catalog.invalid/v1/models'))
+  })
+
+  it('reports a regional refusal on refresh without invalidating a saved key', async () => {
+    dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-model-pages-'))
+    let blocked = false
+    const fetch = async () =>
+      blocked
+        ? json({ error: { code: 'unsupported_country_region_territory' } }, 403)
+        : page(['model-real'])
+    const library = new ProviderLibrary({ userDataPath: dir, saveSecretKey: async () => {}, fetch })
+    await library.load()
+    library.setSecretKeys({})
+    const { id } = await library.create({
+      name: 'Catalog',
+      endpoints: { chat: SHARED.chat },
+      apiKey: 'made-up-key',
+    })
+    const refresh = () => library.refreshModels({ providerIds: [id], force: true })
+    await refresh()
+    blocked = true
+    expect(await refresh()).toMatchObject({ failedIds: [id], regionBlockedIds: [id] })
+    expect(library.get(id)?.status.state).toBe('connected')
+    expect((await library.test({ providerId: id })).errorKind).toBe('region_blocked')
+    expect(library.get(id)?.status).toMatchObject({ state: 'error', errorKind: 'region_blocked' })
   })
 
   it('stay unmarked when a later page fails, and new ones are added', async () => {

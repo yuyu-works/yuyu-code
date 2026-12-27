@@ -8,12 +8,12 @@
 // - Manage hub linking all 13 host administration destinations
 // - Relay preference selector, connection details, and Remove computer confirmation
 
+import { terminalPageText } from '../yuyu/YuyuProjectToolsText';
 import {
   buildHostRelayChain,
   classifyHostActiveRoute,
   hostRelayRouteFromSlot,
   hostRemoteDesktopPath,
-  normalizedDeviceName,
   ownRelayDisplayName,
   parseHostRelayRouteUi,
   PRO_RELAY,
@@ -32,8 +32,14 @@ import type {
   RecordedSpan,
   RichAgentStatus,
 } from '@yuyu/kit';
+import { devicePreviewText } from '../yuyu/YuyuDeviceText';
+import { hostFilesCopy } from '../yuyu/YuyuHostFilesText';
 import type { AppStore } from '../state/AppStore';
+import { storageDestination } from '../state/HostStorageProtocol';
+import { hostStorageStrings } from '../yuyu/HostStorageStrings';
 import type { LiveProject } from '../state/LiveSessions';
+import { RolesProtocol, rolesUnsupported } from '../state/RolesProtocol';
+import { roleText } from '../yuyu/YuyuRoleText';
 import {
   emptyRelaySnapshot,
   RELAY_REGION_STATE_KEY,
@@ -46,9 +52,7 @@ import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { relayComboStrings } from '../theme/RelayComboStrings';
 import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
-import { hostRenamedText } from '../yuyu/YuyuHostText';
-import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
-import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { HostRenameSheet } from '../components/HostRenameSheet';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { HostDiagnosticsBanners } from '../components/HostDiagnosticsSection';
 import { HostFolderBrowser } from '../components/HostFolderBrowser';
@@ -59,7 +63,6 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { ProjectIconMark } from '../components/ProjectIconMark';
 import { ProjectIconPickerSheet } from '../components/ProjectIconPickerSheet';
-import { showAppToast } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { ModelProvidersPage } from './ModelProvidersPage';
@@ -69,10 +72,14 @@ import { RemoteAccessPage } from './RemoteAccessPage';
 
 export type HostManageDestination =
   | 'general'
+  | 'files'
   | 'agents'
   | 'harnesses'
+  | 'roles'
   | 'memory'
   | 'computerUse'
+  | 'storage'
+  | 'importSessions'
   | 'diagnostics'
   | 'report'
   | 'sharing'
@@ -80,9 +87,11 @@ export type HostManageDestination =
   | 'plugins'
   | 'notifications'
   | 'artifactsPermissions'
+  | 'devices'
   | 'mobileDevices'
   | 'archived'
   | 'load'
+  | 'terminal'
   | 'remoteDesktop'
   | 'providers'
   | 'ssh'
@@ -94,7 +103,7 @@ export struct HostViewPage {
   @StorageLink(RELAY_REGION_STATE_KEY) regions: RelayRegionSnapshot = emptyRelaySnapshot();
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
+  @Prop @Watch('probeFiles') hostId: string = '';
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
@@ -102,10 +111,11 @@ export struct HostViewPage {
   onNavigate: (dest: HostManageDestination, recordedSpan?: RecordedSpan) => void = () => {};
   onOpenAgent: (agentId: string) => void = () => {};
 
+  @Prop @Watch('probeRoles') roleConnection: number = -1;
+  @State rolesAvailable: boolean = false;
+  private roleProbe: number = 0;
   @State showRenameSheet: boolean = false;
-  @State renameDraft: string = '';
-  @State renameSaving: boolean = false;
-  @State renameError: string = '';
+  private renameEdit: number = 0;
   @State showFolderBrowser: boolean = false;
   @State showIconPicker: boolean = false;
   @State iconPickerProject: Project | null = null;
@@ -113,7 +123,30 @@ export struct HostViewPage {
   @State projectQuery: string = '';
   @State activeSubPage: '' | 'providers' | 'ssh' | 'sync' | 'remoteAccess' = '';
 
+  @State showFiles: boolean = true;
+  private filesProbe: number = 0;
+
+  probeRoles(): void {
+    const probe = ++this.roleProbe;
+    if (this.roleConnection < 0) return;
+    void new RolesProtocol(this.store, this.hostId).editable().then((): void => {
+      if (probe === this.roleProbe) this.rolesAvailable = true;
+    }).catch((error: Error): void => {
+      if (probe === this.roleProbe) this.rolesAvailable = !rolesUnsupported(error);
+    });
+  }
+
+  private probeFiles(): void {
+    const probe = ++this.filesProbe;
+    this.showFiles = true;
+    void this.store.probeHostFiles(this.hostId).then((supported: boolean): void => {
+      if (probe === this.filesProbe) this.showFiles = supported;
+    });
+  }
+
   aboutToAppear(): void {
+    this.probeRoles();
+    this.probeFiles();
     void this.store.loadHostAdminCore(this.hostId);
     if (this.store.isHostLoadSupported(this.hostId)) {
       this.store.startWatchingHostLoad(this.hostId);
@@ -121,6 +154,9 @@ export struct HostViewPage {
   }
 
   aboutToDisappear(): void {
+    this.showRenameSheet = false;
+    this.roleProbe++;
+    this.filesProbe++;
     if (this.store.isHostLoadSupported(this.hostId)) {
       this.store.stopWatchingHostLoad(this.hostId);
     }
@@ -233,22 +269,6 @@ export struct HostViewPage {
     return s.offline;
   }
 
-  private async submitRename(): Promise<void> {
-    const clean = normalizedDeviceName(this.renameDraft);
-    if (clean === null || this.renameSaving) return;
-    this.renameSaving = true;
-    this.renameError = '';
-    try {
-      const tookIt = await this.store.renameHost(this.hostId, clean);
-      this.showRenameSheet = false;
-      showAppToast(hostRenamedText(tookIt, this.strings.language), '', undefined, 'check-circle');
-    } catch (err) {
-      this.renameError = rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed);
-    } finally {
-      this.renameSaving = false;
-    }
-  }
-
   @Builder
   private StatBox(label: string, value: number, tint: string) {
     Column({ space: 2 }) {
@@ -296,11 +316,29 @@ export struct HostViewPage {
     .onClick((): void => { this.activeSubPage = sub; });
   }
 
+  private storageEntry(): HostManageDestination | undefined {
+    const _rev = this.store.hostAdminRevision;
+    void _rev;
+    const details = this.store.hostDetailsByHost?.[this.hostId];
+    return details === undefined ? undefined : storageDestination(details);
+  }
+
   @Builder
-  private ManageRow(icon: string, label: string, dest: HostManageDestination, badge: string = '', tint: string = '') {
+  private StorageEntry() {
+    if (this.storageEntry() === 'storage') {
+      this.ManageRow('database', (): string => hostStorageStrings(this.strings.language).storage, 'storage');
+      Divider().color(this.palette.lineSubtle).margin({ left: 44 });
+    } else if (this.storageEntry() === 'importSessions') {
+      this.ManageRow('download', (): string => hostStorageStrings(this.strings.language).imports, 'importSessions');
+      Divider().color(this.palette.lineSubtle).margin({ left: 44 });
+    }
+  }
+
+  @Builder
+  private ManageRow(icon: string, label: string | (() => string), dest: HostManageDestination, badge: string = '', tint: string = '') {
     Row({ space: 12 }) {
       YuyuIcon({ icon, iconSize: 18, tint: tint.length > 0 ? tint : this.palette.ink2 });
-      Text(label)
+      Text(dest === 'roles' ? roleText(this.strings.language).roles : (typeof label === 'string' ? label : label()))
         .fontSize(scaledFont(15, this.store.textSizeIndex))
         .fontColor(this.palette.ink)
         .layoutWeight(1);
@@ -399,57 +437,23 @@ export struct HostViewPage {
       .onClick((): void => this.store.setHostRelayPreference(this.hostId, pref));
   }
 
+  private openRename(): void {
+    this.renameEdit++;
+    this.showRenameSheet = true;
+  }
+
+  private renameGuard(): () => boolean {
+    const edit = this.renameEdit;
+    const pairing = this.store.hostPairingKey(this.hostId);
+    return (): boolean => this.showRenameSheet && edit === this.renameEdit &&
+      pairing === this.store.hostPairingKey(this.hostId);
+  }
+
   @Builder
   private RenameSheet() {
-    Column({ space: 14 }) {
-      Row() {
-        Text(hostAdminStrings(this.strings.language).renameHostTitle)
-          .fontSize(scaledFont(17, this.store.textSizeIndex))
-          .fontWeight(600)
-          .fontColor(this.palette.ink);
-        Blank();
-        Button(hostAdminStrings(this.strings.language).cancel)
-          .height(32).padding({ left: 12, right: 12 }).fontSize(scaledFont(13, this.store.textSizeIndex))
-          .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle).borderRadius(16)
-          .onClick((): void => { this.showRenameSheet = false; });
-      }
-      .width('100%');
-
-      TextInput({ text: this.renameDraft, placeholder: hostAdminStrings(this.strings.language).renameHostPlaceholder })
-        .height(44)
-        .borderRadius(12)
-        .backgroundColor(this.palette.card)
-        .border({ width: 0.75, color: this.palette.line })
-        .fontSize(scaledFont(15, this.store.textSizeIndex))
-        .fontColor(this.palette.ink)
-        .onChange((val: string): void => { this.renameDraft = val; });
-
-      if (this.renameError.length > 0) {
-        Text(this.renameError)
-          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-          .fontColor(this.palette.dangerStrong)
-          .width('100%');
-      }
-
-      Text(hostAdminStrings(this.strings.language).renameHostFootnote)
-        .fontSize(scaledFont(12, this.store.textSizeIndex))
-        .fontColor(this.palette.ink3)
-        .width('100%');
-
-      Button(this.renameSaving ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).save)
-        .width('100%')
-        .height(44)
-        .borderRadius(14)
-        .fontSize(scaledFont(15, this.store.textSizeIndex))
-        .fontWeight(600)
-        .fontColor('#FFFFFF')
-        .backgroundColor(normalizedDeviceName(this.renameDraft) !== null ? this.palette.control : this.palette.disabled)
-        .enabled(normalizedDeviceName(this.renameDraft) !== null && !this.renameSaving)
-        .onClick((): void => { void this.submitRename(); });
-    }
-    .padding(16)
-    .backgroundColor(this.palette.desk)
-    .width('100%');
+    HostRenameSheet({ store: this.store, palette: this.palette, strings: this.strings,
+      hostId: this.hostId, initialName: this.host()?.name ?? '', current: this.renameGuard(),
+      onClose: (): void => { this.showRenameSheet = false; } });
   }
 
   @Builder
@@ -543,9 +547,7 @@ export struct HostViewPage {
                 icon: $r('sys.symbol.pencil_line'),
                 label: hostAdminStrings(this.strings.language).renameHost,
                 action: () => {
-                  this.renameDraft = this.host()?.name ?? '';
-                  this.renameError = '';
-                  this.showRenameSheet = true;
+                  this.openRename();
                 },
               },
             },
@@ -633,9 +635,7 @@ export struct HostViewPage {
                   .backgroundColor(this.palette.controlTint)
                   .borderRadius(15)
                   .onClick((): void => {
-                    this.renameDraft = this.host()?.name ?? '';
-                    this.renameError = '';
-                    this.showRenameSheet = true;
+                    this.openRename();
                   });
               }
             }
@@ -920,6 +920,8 @@ export struct HostViewPage {
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('brain', hostAdminStrings(this.strings.language).hostManageMemory, 'memory');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
+                this.ManageRow('terminal', terminalPageText(this.strings.language).terminal, 'terminal');
+                Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('shield', providersThemesStrings(this.strings.language).remoteAccessTitle, 'remoteAccess');
               }
               .borderRadius(14)
@@ -938,14 +940,25 @@ export struct HostViewPage {
                 .padding({ left: 4 });
 
               Column() {
+                if (this.showFiles) {
+                  this.ManageRow('folder', (): string => hostFilesCopy(this.strings.language).hostManageFiles, 'files');
+                  Divider().color(this.palette.lineSubtle).margin({ left: 44 });
+                }
+                this.ManageRow('phone', (): string => devicePreviewText(this.strings.language).devices, 'devices');
+                Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('sliders', hostAdminStrings(this.strings.language).hostManageGeneral, 'general');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('sparkles', hostAdminStrings(this.strings.language).hostManageAgents, 'agents');
+                if (this.rolesAvailable) {
+                  Divider().color(this.palette.lineSubtle).margin({ left: 44 });
+                  this.ManageRow('user', '', 'roles');
+                }
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('wrench', hostAdminStrings(this.strings.language).hostManageHarnesses, 'harnesses');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('computer', hostAdminStrings(this.strings.language).hostManageComputerUse, 'computerUse');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
+                this.StorageEntry();
                 this.ManageRow('bell', hostAdminStrings(this.strings.language).hostManageNotifications, 'notifications');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('globe', hostAdminStrings(this.strings.language).hostManageSharing, 'sharing');

@@ -34,6 +34,7 @@ import type { PluginPickAnswer, PluginPickRequest } from './plugin-files'
 import type { ProcessedImage } from './plugin-media'
 import type { MediaGrantRecord } from './media'
 import type { NotificationSoundScenario } from './notification-sounds'
+import type { MappedDriveRoot } from './mapped-drive'
 import type { Platform } from './platform'
 import type { RemoteDesktopBinaryViewerOpenParams } from './remote-desktop'
 import type { PlanLimitNoticeLevel } from './plan-limits'
@@ -254,6 +255,7 @@ export type MainToHost =
   | { type: 'mcp-install-result'; callId: number; error: string | null }
   | { type: 'mcp-backup-key-result'; callId: number; error: string | null }
   | { type: 'host:busy-request'; requestId: number }
+  | { type: 'host:main-pong' }
   // Daemon CLI 查询对外开放 Kettu MCP 的实时状态，或轮换本地 HTTP 令牌。
   | { type: 'host:external-mcp-status-request'; requestId: number; rotateToken?: boolean }
   // User sessions currently interrupted by an immediate update restart; answered by host:update-resume.
@@ -512,6 +514,7 @@ export interface SettingsSnapshot {
 /** `plugins`: the change is the plugin service's own, the only one that may remove a plugin's items. */
 export type SettingsCall =
   | { kind: 'read' }
+  | { kind: 'confirmPluginKeys'; serverId: string; now: string[] }
   // `plugins` and `copies` are for the plugin and skill services' own patches.
   | { kind: 'change'; patch: SettingsPatch; plugins?: true; copies?: true }
   | { kind: 'addAgent'; harnessId: HarnessId; name: string; configDir: string }
@@ -731,6 +734,7 @@ export interface AttentionFront {
 }
 
 export type HostToMain =
+  | { type: 'host:main-ping' }
   // Keep (or, with null, clear) a server's OAuth sign-in after the host connected, renewed or
   // disconnected it; main stores the text as it stores keys and pushes host:market-keys again.
   | { type: 'host:market-oauth'; serverId: string; state: string | null }
@@ -744,7 +748,7 @@ export type HostToMain =
   // The user started a session with this agent, or switched one to it.
   | { type: 'host:agent-used'; agentId: AgentId }
   | { type: 'host:agent-processes'; processes: AgentProcess[] }
-  | { type: 'host:projects'; paths: string[] }
+  | { type: 'host:projects'; paths: string[]; mappedRoots?: MappedDriveRoot[] }
   /** An artifact was made, changed, deleted or restored. */
   | { type: 'host:artifacts-changed' }
   /** Sessions archived or deleted, whose terminals end. */
@@ -876,6 +880,7 @@ export type HostToMain =
       projectPath: string
       /** A tab of the user's they just allowed the agent. */
       allowTab?: string
+      allowTabOnce?: string
       /** 用户刚刚批准切换的外部浏览器目标 ID。 */
       allowTarget?: string
       /** 用户刚刚批准的单次本地文件上传审批令牌。 */
@@ -1120,6 +1125,7 @@ export type MainToTerminalHost =
       settings: TerminalSettings
       proxy?: ProxySettings
       projects: string[]
+      mappedRoots?: MappedDriveRoot[]
       authCommands: string[]
       // Under Node.js, the local socket the host takes its ports on; the desktop app hands them over.
       socketPath?: string
@@ -1129,7 +1135,7 @@ export type MainToTerminalHost =
   | { type: 'terminal-host:settings'; settings: TerminalSettings }
   | { type: 'terminal-host:proxy'; proxy: ProxySettings }
   | { type: 'terminal-host:locale'; locale: Locale }
-  | { type: 'terminal-host:projects'; paths: string[] }
+  | { type: 'terminal-host:projects'; paths: string[]; mappedRoots?: MappedDriveRoot[] }
   | { type: 'terminal-host:project-moves'; moves: ProjectFolderMove[] }
   | { type: 'terminal-host:sessions-ended'; sessionIds: string[] }
   | { type: 'terminal-host:auth-commands'; commands: string[] }

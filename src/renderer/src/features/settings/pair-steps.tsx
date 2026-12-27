@@ -7,6 +7,7 @@
 import { useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { ArrowUpRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import { PAIRING_CONFIRM_TIMEOUT_MS } from '@shared/host-control'
 import { addressText } from '@shared/remote/address'
 import type { DiscoveredHost } from '@shared/remote/discovery'
@@ -123,7 +124,8 @@ function Fact({
 
 /** Text from the other computer or a link, kept apart from the words around it. */
 function Given({ text }: { text: string }) {
-  return <bdi title={text}>{shortened(text)}</bdi>
+  const shown = markHidden(text)
+  return <bdi title={shown}>{shortened(shown)}</bdi>
 }
 
 /** The first address, and how many more there are, which opens the rest. */
@@ -710,7 +712,7 @@ export function LinkAddingStep({
             <span role="alert">
               {reason === 'unreachable' || isOwnFailure(reason)
                 ? t(`yuyu:pair.failed.${reason}`)
-                : t(`hosts.add.${reason}`, { name: name ?? '' })}
+                : t(`hosts.add.${reason}`, { name: markHidden(name ?? '') })}
             </span>
           }
           actions={

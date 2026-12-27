@@ -11,6 +11,7 @@ import {
   BROWSER_PAGE_SIZES,
   browserPageSizeSpec,
   computeBrowserViewportFit,
+  formatBrowserTabAddress,
 } from '@yuyu/kit';
 import type {
   BrowserPageSizePreset,
@@ -52,6 +53,7 @@ import {
   SurfaceTabPill,
 } from '../components/LiveSurfaceParts';
 import { TurnDots } from '../components/TurnDots';
+import { backSteps } from '../state/BackSteps';
 import { BackArrow } from '../components/BackStep';
 
 function rawIdFromFullSession(fullSessionId: string): string {
@@ -60,11 +62,8 @@ function rawIdFromFullSession(fullSessionId: string): string {
 }
 
 function tabHostDisplay(url: string): string {
-  const trimmed = url.trim();
-  if (trimmed.length === 0) return '';
-  const withoutScheme = trimmed.replace(/^https?:\/\//i, '');
-  const slash = withoutScheme.indexOf('/');
-  return slash >= 0 ? withoutScheme.slice(0, slash) : withoutScheme;
+  const address = formatBrowserTabAddress(url);
+  return address === null ? '' : address.split(/[/?#]/, 1)[0];
 }
 
 function normalizeUrlInput(raw: string): string {
@@ -380,11 +379,17 @@ export struct BrowserLivePage {
         action: (): void => this.copyTabLink(tabUrl),
       });
     }
-    if (canControl && tab.control === 'agent') {
+    if (canControl && tab.by === 'user' && tab.allowed) {
+      const host = this.hostId;
+      const session = this.sessionId;
+      const id = tab.id;
       items.push({
         value: formatLiveCopy(this.copy().stopAgentUsingIt, 'agent', this.agentName()),
         action: (): void => {
-          void this.runBrowserRpc('browser.revokeAccess', buildBrowserTabActionParams(this.rawSessionId(), tab.id));
+          if (host !== this.hostId || session !== this.sessionId || !this.canControl()) return;
+          const current = this.tabs.find((item: SessionBrowserTab): boolean => item.id === id);
+          if (current?.by !== 'user' || !current.allowed) return;
+          void this.runBrowserRpc('browser.revokeAccess', buildBrowserTabActionParams(this.rawSessionId(), id));
         },
       });
     }
@@ -407,30 +412,42 @@ export struct BrowserLivePage {
     return this.tabs.filter((t: SessionBrowserTab): boolean => t.by !== 'agent');
   }
 
+  private tabStatus(tab: SessionBrowserTab): string {
+    const copy = this.copy();
+    if (tab.control === 'agent') return formatLiveCopy(copy.agentIsUsingIt, 'agent', this.agentName());
+    if (tab.released) return copy.releasedToSaveMemory;
+    if (tab.control === 'asks') return formatLiveCopy(copy.agentWaitingForYou, 'agent', this.agentName());
+    if (tab.by === 'user' && tab.allowed) return formatLiveCopy(copy.agentCanUseIt, 'agent', this.agentName());
+    return '';
+  }
+
+  private tabRowKey(tab: SessionBrowserTab): string {
+    return JSON.stringify([tab.id, tab.by, tab.title, tab.url, tab.control, tab.allowed, tab.released, this.canControl()]);
+  }
+
   @Builder
   private AllTabsSheetRow(tab: SessionBrowserTab) {
     Row({ space: 10 }) {
-      if (tab.control === 'agent') {
-        TurnDots({ phase: 'chase', color: this.palette.fox, dotGridSize: 13 });
-      } else if (tab.control === 'asks') {
-        TurnDots({ phase: 'think', color: this.palette.violet, dotGridSize: 13 });
-      } else {
-        YuyuIcon({ icon: 'globe', iconSize: 15, tint: tab.released ? this.palette.faint : this.palette.ink3 });
-      }
+      YuyuIcon({ icon: 'globe', iconSize: 15, tint: tab.released ? this.palette.faint : this.palette.ink3 });
 
       Column({ space: 2 }) {
         Text(this.tabTitleOf(tab))
           .fontSize(14).fontWeight(tab.id === this.selectedTabId ? 600 : FontWeight.Medium)
           .fontColor(tab.released ? this.palette.ink3 : this.palette.ink)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
-        Text(tab.released
-          ? this.copy().releasedToSaveMemory
-          : (tab.control === 'agent'
-            ? formatLiveCopy(this.copy().agentIsUsingIt, 'agent', this.agentName())
-            : tabHostDisplay(tab.url ?? '')))
-          .fontSize(11.5)
-          .fontColor(tab.control === 'agent' ? this.palette.att : this.palette.ink3)
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+        Row({ space: 6 }) {
+          if (formatBrowserTabAddress(tab.url)) {
+            Text(formatBrowserTabAddress(tab.url) ?? '')
+              .fontSize(11.5).fontColor(this.palette.ink3).layoutWeight(1)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
+          if (this.tabStatus(tab)) {
+            Text(this.tabStatus(tab)).fontSize(11.5).fontColor(this.palette.ink2)
+              .padding({ left: 5, right: 5, top: 2, bottom: 2 }).borderRadius(6)
+              .backgroundColor(this.palette.subtle).constraintSize({ maxWidth: '65%' })
+              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
+        }.width('100%')
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
@@ -476,14 +493,14 @@ export struct BrowserLivePage {
               .fontSize(12).fontWeight(600).fontColor(this.palette.ink3).width('100%');
             ForEach(this.agentTabs(), (tab: SessionBrowserTab) => {
               this.AllTabsSheetRow(tab);
-            }, (t: SessionBrowserTab): string => `at:${t.id}:${t.control ?? ''}:${t.released ? 'r' : ''}`);
+            }, (t: SessionBrowserTab): string => this.tabRowKey(t));
           }
           if (this.userTabs().length > 0) {
             Text(this.copy().openedByYou)
               .fontSize(12).fontWeight(600).fontColor(this.palette.ink3).width('100%');
             ForEach(this.userTabs(), (tab: SessionBrowserTab) => {
               this.AllTabsSheetRow(tab);
-            }, (t: SessionBrowserTab): string => `ut:${t.id}:${t.control ?? ''}:${t.released ? 'r' : ''}`);
+            }, (t: SessionBrowserTab): string => this.tabRowKey(t));
           }
           if (this.canControl()) {
             Text(this.copy().allTabsHint)
@@ -631,6 +648,8 @@ export struct BrowserLivePage {
             });
             if (this.canControl()) {
               TextInput({ text: this.addressDraft, placeholder: this.copy().enterAddress })
+                .cancelButton({ style: CancelButtonStyle.INPUT })
+                .placeholderColor(this.palette.faint)
                 .fontSize(12.5)
                 .fontFamily(MONO_FONT_FAMILY)
                 .fontColor(this.palette.ink)
@@ -685,7 +704,6 @@ export struct BrowserLivePage {
       // Purple `asks` banner (e.g., Sign in)
       if (this.currentTab()?.control === 'asks') {
         Row({ space: 8 }) {
-          TurnDots({ phase: 'think', color: this.palette.violet, dotGridSize: 13 });
           Text(this.currentTab()!.asks?.title ?? this.copy().signInThenDone)
             .fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).layoutWeight(1);
         }
@@ -882,6 +900,9 @@ export struct BrowserLivePage {
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette.app)
-    .bindSheet($$this.allTabsOpen, this.AllTabsSheet, { height: SheetSize.LARGE, showClose: false });
+    .bindSheet($$this.allTabsOpen, this.AllTabsSheet, {
+      onWillAppear: (): void => backSteps.notifyCover(),
+      height: SheetSize.LARGE, showClose: false,
+    });
   }
 }

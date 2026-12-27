@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as kit from '../main/ets/index.ts';
+import { mergeComposerCommands } from '../../../entry/src/main/ets/state/ComposerInput.ts';
 import * as overviewNote from '../../../entry/src/main/ets/state/OverviewDecisionNote.ts';
 import * as serverCopy from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
 import * as teamText from '../../../entry/src/main/ets/yuyu/YuyuTeamViewText.ts';
@@ -93,6 +94,7 @@ for (const path of [
   'theme/SshSessionStrings.ets',
   'theme/WorktreeStrings.ets',
   'yuyu/YuyuBotDiscard.ets',
+  'yuyu/YuyuBotMemoryStrings.ets',
   'yuyu/YuyuOverviewNoteStrings.ets',
   'state/WorktreeQuestions.ets',
   'components/ReviewItemTitle.ets',
@@ -189,6 +191,27 @@ function makeTwoFileDiffPerm(requestId = 'req-diff-2') {
     ],
   };
 }
+
+test('the approval card translates the tool alone and sends the original answer', async () => {
+  const request = {
+    requestId: 'r-mcp', sessionId: 's1', actionKind: 'review', toolKind: 'other',
+    title: 'mcp__kettu__terminal_run', rawInput: 'kettu: terminal_read', summary: '',
+    options: [{ optionId: 'once', label: 'Allow once', kind: 'allow_once', tone: 'primary' }],
+  };
+  const sent = [];
+  const card = open(ApprovalCard, {
+    request, agentName: 'Codex', palette, strings: { language: 'zh-CN' }, online: true,
+    onRespond: async (rid, oid) => { sent.push([rid, oid]); },
+  });
+  assert.match(textOn(card), /终端执行/);
+  card.strings = { language: 'en' };
+  const words = textOn(card);
+  assert.match(words, /Run in terminal/);
+  assert.doesNotMatch(words, /mcp__kettu__|kettu: terminal_run|终端执行/);
+  assert.match(words, /kettu: terminal_read/);
+  await press(card, 'Allow once');
+  assert.deepEqual(sent, [['r-mcp', 'once']]);
+});
 
 test('4.1: 7 askedAccess rows block direct allow in ApprovalCard, RequestDock, OverviewDetailPage, and BotWorkRequestCard until expanded', async () => {
   // 1. ApprovalCard
@@ -778,13 +801,57 @@ test('Item 10 & 18 (memory): Bot memory views open original request instead of o
     Date.now = realNowMem;
   }
 
-  // 3. BotMemoryView & BotAVComponents never allow one-tap Remember on bodyless BotMemoryProposal; they open the original session
-  const botMemSrc = readFileSync(new URL('../../../entry/src/main/ets/components/BotMemoryView.ets', import.meta.url), 'utf8');
+  const { BotMemoryView } = load('components/BotMemoryView.ets', { ...parts, hostAdminStrings: () => ({ memoryViewAllOnHost: 'All' }) });
+  const answers = [];
+  const opened = [];
+  const proposal = { id: 's:e', sessionId: 's', entryId: 'e', title: 'Rule', description: '', createdAt: 0, action: 'remember', digest: 'v1' };
+  let current = { ...proposal, body: longBody };
+  const view = open(BotMemoryView, {
+    hostId: 'h', bot: { id: 'b', name: 'Bot' }, palette, lang: 'en',
+    reloadAll: async () => {},
+    store: {
+      isHostConnected: () => true,
+      botMemoryProposalsFor: () => [current],
+      answerBotMemoryProposal: async (...args) => { answers.push(args); },
+    },
+    onOpenSession: (...args) => opened.push(args),
+  });
+  assert.doesNotMatch(textOn(view), /Memory body line 12/);
+  let clock = 1000;
+  Date.now = () => clock;
+  try {
+    await press(view, 'Remember');
+    assert.deepEqual(answers, []);
+    assert.match(textOn(view), /Memory body line 12/);
+    await press(view, 'Remember');
+    assert.deepEqual(answers, []);
+    clock += 1000;
+    await press(view, 'Remember');
+    assert.deepEqual(answers.pop(), ['h', 'b', 's', 'e', true, 'v1']);
+  } finally {
+    Date.now = realNowMem;
+  }
+  current = { ...proposal, body: longBody + ' updated' };
+  assert.doesNotMatch(textOn(view), /Memory body line 12/);
+  await press(view, 'Don’t');
+  assert.deepEqual(answers, [['h', 'b', 's', 'e', false, 'v1']]);
+  current = { ...proposal, action: 'update', targetTitle: 'Original', body: 'Short' };
+  assert.match(textOn(view), /Original/);
+  await press(view, 'Remember');
+  assert.deepEqual(answers[1], ['h', 'b', 's', 'e', true, 'v1']);
+  for (current of [proposal, { ...proposal, body: 'Partial', bodyIncomplete: true },
+    { ...proposal, body: 'Legacy', digest: undefined }, { ...proposal, action: 'update', body: 'Unknown' }]) {
+    assert.ok(!controls(view).some(c => c.label === 'Remember'));
+    await press(view, 'Don’t');
+    assert.equal(answers.pop()[3], 'e');
+    await press(view, 'Open session');
+  }
+  assert.deepEqual(opened, Array(4).fill(['h/s', 'e']));
+  view.aboutToDisappear();
+
   const botAvSrc = readFileSync(new URL('../../../entry/src/main/ets/components/BotAVComponents.ets', import.meta.url), 'utf8');
   const botPanelSrc = readFileSync(new URL('../../../entry/src/main/ets/pages/BotPanelPage.ets', import.meta.url), 'utf8');
-  assert.doesNotMatch(botMemSrc, /answerProposal\(prop,\s*true\)/, 'BotMemoryView must not offer direct Remember without body');
   assert.doesNotMatch(botAvSrc, /answerProposal\(prop,\s*true\)/, 'BotAVComponents must not offer direct Remember without body');
-  assert.match(botMemSrc, /onOpenSession\(`\$\{this\.hostId\}\/\$\{prop\.sessionId\}`\)/);
   assert.match(botAvSrc, /onOpenSession\(`\$\{this\.hostId\}\/\$\{prop\.sessionId\}`\)/);
   assert.match(botPanelSrc, /BotMemoryView\(\{[\s\S]*?onOpenSession:/);
 });
@@ -1212,6 +1279,7 @@ test('Bot work session RequestDock states when edit content is missing while sti
     const stubComp = () => {};
     const noopFn = () => '';
     const detailParts = new Proxy({
+      mergeComposerCommands,
       ...parts,
       ...swarmProtocol,
       ...load('theme/WorkbenchSwarmStrings.ets', parts),
@@ -1307,6 +1375,7 @@ test('Bot work session RequestDock states when edit content is missing while sti
           agentId: 'claude', agentName: 'Claude', projectPath: '/repo', projectName: 'repo',
           origin, status: 'awaiting_permission',
         },
+        commandsByHost: {},
         activeThread: {
           sessionId: 'mac/s-work', origin, status: 'awaiting_permission', heldOutside: false,
           projectPath: '/repo', entries: [bareEdit.entry],
@@ -1401,6 +1470,7 @@ test('Bot work session RequestDock states when edit content is missing while sti
         pageLoading: false,
         threadError: '',
         sessionIssue: '',
+        appIssues: {},
         sessionSyncPending: false,
         agentOptionsByHost: {},
         agentProvidersByHost: {},

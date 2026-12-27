@@ -1,0 +1,109 @@
+import Foundation
+import Synchronization
+import Testing
+
+@testable import YuyuKit
+
+@Suite struct FileDownloadTests {
+  private actor DownloadChannel: HostChannel {
+    enum Scenario { case missing, empty, disconnected, legacy, complete, growing }
+
+    let scenario: Scenario
+    let name = UUID().uuidString
+    var folder: URL?
+    var lengths: [Int] = []
+
+    init(_ scenario: Scenario) { self.scenario = scenario }
+
+    nonisolated func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+
+    func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+      #expect(method == (scenario == .legacy ? "media.read" : "file.read"))
+      let offset = try #require(params["offset"]?.intValue)
+      let length = try #require(params["length"]?.intValue)
+      lengths.append(length)
+      if scenario == .legacy && offset == 0 {
+        return [
+          "kind": "granted", "media": ["name": "clip.mp4", "kind": "video", "mimeType": "video/mp4", "size": 5],
+          "offset": 0, "length": 2, "bytes": .bytes(Data("ab".utf8)),
+        ]
+      }
+      if offset == 2 && scenario != .complete && scenario != .growing {
+        // Track only this download, even when other tests use the same temporary directory.
+        let files = FileManager.default
+        let prefix = scenario == .legacy ? "kettu-vid-" : "kettu-dl-"
+        folder = try files.contentsOfDirectory(at: files.temporaryDirectory, includingPropertiesForKeys: nil)
+          .first { $0.lastPathComponent.hasPrefix(prefix) && files.fileExists(atPath: $0.appending(path: name).path) }
+        switch scenario {
+        case .missing, .legacy: return ["kind": "not_found"]
+        case .empty: return ["kind": "granted", "size": 5, "offset": 2, "length": 0, "bytes": .bytes(Data())]
+        case .disconnected: throw HostRequestError(code: "offline", message: "Disconnected")
+        case .complete, .growing: break
+        }
+      }
+      let source = Data((scenario == .growing && offset > 0 ? "abcdef" : "abcde").utf8)
+      let bytes = Data(source.dropFirst(offset).prefix(length))
+      return [
+        "kind": "granted", "name": .string(name), "size": .int(source.count),
+        "offset": .int(offset), "length": .int(bytes.count), "bytes": .bytes(bytes),
+      ]
+    }
+  }
+
+  @Test func missingMiddleChunk() async throws { try await checkFailure(.missing) }
+  @Test func emptyMiddleChunk() async throws { try await checkFailure(.empty) }
+  @Test func disconnectedMidDownload() async throws { try await checkFailure(.disconnected) }
+
+  @Test func missingVideoChunk() async throws { try await checkFailure(.legacy) }
+
+  @Test func missingPreviewChunk() async throws {
+    let channel = DownloadChannel(.legacy)
+    let reader = MediaRangeReader(client: HostClient(channel: channel), projectPath: "/project", path: channel.name)
+    await #expect(throws: HostRequestError.self) {
+      _ = try await reader.readContents(size: 5, chunkSize: 2)
+    }
+  }
+
+  private func checkFailure(_ scenario: DownloadChannel.Scenario) async throws {
+    let channel = DownloadChannel(scenario)
+    let client = HostClient(channel: channel)
+    do {
+      if scenario == .legacy {
+        _ = try await client.downloadMediaToTemp(
+          name: channel.name, projectPath: "/project", path: channel.name, sessionId: nil
+        ) { _, _ in }
+      } else {
+        _ = try await client.downloadFileToTemp(path: channel.name, chunkSize: 2)
+      }
+      Issue.record("Returned a partial file")
+    } catch let error as HostRequestError {
+      #expect(error.code == (scenario == .disconnected ? "offline" : "incomplete_download"))
+    }
+    let folder = try #require(await channel.folder)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    #expect(!FileManager.default.fileExists(atPath: folder.path))
+  }
+
+  @Test func completeDownload() async throws {
+    let channel = DownloadChannel(.complete)
+    let progress = Mutex<[Int]>([])
+    let file = try await HostClient(channel: channel).downloadFileToTemp(path: channel.name, chunkSize: 2) {
+      received, total in
+      #expect(total == 5)
+      progress.withLock { $0.append(received) }
+    }
+    defer { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
+    #expect(try Data(contentsOf: file.url) == Data("abcde".utf8))
+    #expect(progress.withLock { $0 } == [2, 4, 5])
+    #expect(await channel.lengths == [2, 2, 1])
+  }
+
+  @Test func growingFile() async throws {
+    let channel = DownloadChannel(.growing)
+    let file = try await HostClient(channel: channel).downloadFileToTemp(path: channel.name, chunkSize: 2)
+    defer { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
+    #expect(await channel.lengths == [2, 2, 1])
+    #expect(file.size == 5)
+    #expect(try Data(contentsOf: file.url) == Data("abcde".utf8))
+  }
+}

@@ -1,3 +1,6 @@
+import { parsePluginLinks } from './PluginPanelProtocol';
+import type { PluginLinkDecl } from './PluginPanelProtocol';
+import { parseBrowserTabsRpcResult } from './MobileDeviceProtocol';
 import type {
   AddOwnRelayInput, AgentCapabilities, AgentInboxAnswer, AgentInboxChangedEvent, AgentInboxItem, AgentInboxListStatus,
   AgentQuestion, AgentSignInLinkEvent, ArtifactCommentThread, ArtifactSummary, AttachmentRecord,
@@ -13,16 +16,16 @@ import type {
   CloudflareConnectionResult, ComputerAppChoice, ComputerUseStatus, ConfigChoice,
   ContentRefItem, ControlAskAnswer, DelegatedDaemon, DeviceAccessChoice, DeviceActivityEntry, DeviceReport,
   DiagnosticsStopRecordingResult, DiffFile, DiffLine, DiscoveryAnswerResult, FileDiffTooLargeReason,
-  DiscoveryRequestEvent, ElicitationFormValue, ExtensionChangeDecision, FromBotInfo, GenUiStateMap, GitHubStarState,
+  DeviceJoin, DiscoveryRequestEvent, ElicitationFormValue, ExtensionChangeDecision, FromBotInfo, GenUiStateMap, GitHubStarState,
   GitPanelChanges, GitPanelStatus, HostDetails, HostDiagnosticsStatus, HostEnvironmentInfo,
   HostInboxStatus, HostLoad, HostNotificationsPatch, HostNotificationsState,
   HostSettings, HostSettingsPatch, HostUpdateStatus, IdleReleaseState, ImageBlobRef, ImportableSession,
   ImportableSessions, InstalledYuyuPlugin, LastRequest, LastTurnInfo, LastTurnLimit, LightAgentChoice,
-  McpToolRef, MarketPublishDecision, MarketPublishVisibility, McpChangeDecision, MemoryBackendStatusResponse, MemoryDraft, MemoryEntry,
+  MarketPublishDecision, MarketPublishVisibility, McpChangeDecision, MemoryBackendStatusResponse, MemoryDraft, MemoryEntry,
   MemoryImportResult, MemoryImportScan, MemoryImportSource, MemoryListResult, MemoryOverview, MemoryProvidersConfig, MemoryScope, MoveQueuedResult, NewWorktree, NoProject,
   OutlineEntry, OutputSpeed, OutputSpeedFirstToken, OutputSpeedReading, OutputSpeedSample, OutputSpeedTotals, OwnRelayCheck,
   PendingSessionProvider, PermissionOption,
-  PlanProgress, PlanStep, ProblemReportOutcome, Project, ProjectHooksChoice, ProjectIcon, ProjectMcpChoice,
+  PlanProgress, PlanStep, ProblemReportOutcome, Project, ProjectFolderList, ProjectHooksChoice, ProjectIcon, ProjectMcpChoice,
   ProjectRepository, ProjectWorktreeSettings, PromptCacheDrop, PromptCacheDropReason, PullRequestRef,
   QuestionAnswer, QuestionChoice, QuestionPrompt, QuestionResult, QueuedMessage, RelayRegionSample, RelayRoutingMode, ReportContext,
   ReportExtra, ReportRange, RetrySwitchAgentParams, RichAgentStatus, Routine,
@@ -35,21 +38,21 @@ import type {
   SshAccessDecision, SshAccessLease, SshExecDecision, SshLeaseDurationMinutes, SshRolloutDecision,
   SshVaultSnapshot, StepPick, SubagentEntryInfo, SubmittedReport, SubmittedReportResult, SurfaceAccessChoice, TakeoverEntry,
   TaskStartInput, TaskSummary, TaskViewSummary, ThreadEntry, ToolContentDigest, ToolInputDigest, ToolKind, ToolStatus,
-  StillRunning, UpdateConfirmationAction, UpdateOwnRelayInput, UserForwardsStatus, WorkflowEntry, WorkflowFile, WorkflowRefresh,
+  StillRunning, UpdateConfirmationAction, UpdateOwnRelayInput, UserForwardsStatus, UnreadableWorkflow, WorkflowEntry, WorkflowFile, WorkflowRefresh,
   WorkflowSettings, WorkflowSuggestionItem, WorkflowSuggestionReply, WorktreeFailure, WorktreeHold, WorktreeInspection,
   WorktreeSavedCommits,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   buildAgentInboxAnswerParams, buildAgentInboxArchiveReportsParams, buildAgentInboxIdParams,
   botRoutineTitle, buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams, buildMoveQueuedParams, commandOfInput,
-  DEFAULT_WORKTREE_BRANCH_TEMPLATE, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, normalizeFileDiffTooLargeReason, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
+  DEFAULT_WORKTREE_BRANCH_TEMPLATE, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, normalizeBotProjectPath, normalizeFileDiffTooLargeReason, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
   parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMessages,
-  parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, parseRequestTexts,
+  parseDeviceJoin, parseMcpToolRef, parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, parseRequestTexts,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, parseSummarySavedCommits, parseWorktreeHolds,
   parseWorktreeInspection, parseWorktreeKept, parseWorktreeSaved, permissionCommandOf, questionFirstLine, registerDecisionEntry,
   registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
-  sanitizeOutlineEntries, sessionSwarmOf, sessionWork, sessionWorkPhase, shownLanguage, stepCheckKindOfTitle, unknownEntryMarker, utf8Decode, worktreeExpected,
+  safeReportText, sanitizeOutlineEntries, sessionSwarmOf, sessionWork, sessionWorkPhase, shownLanguage, stepCheckKindOfTitle, unknownEntryMarker, utf8Decode, worktreeExpected,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   MAX_DISCOVERY_DEVICE_NAME_LENGTH,
@@ -117,6 +120,8 @@ import {
   parseIdleReleaseState, parseInstalledPlugins, parseOwnRelayCheck, parseRelayRegionSamples,
   parseSharingStatus, parseSubmittedReport,
 } from './HostAdminProtocol';
+import { SUBSCRIPTION_DATES, validSubscriptionDay } from './UsageSubscriptions';
+import type { SubscriptionChange } from './UsageSubscriptions';
 import {
   parseClaudeSettings, parseHostEnvironment,
   parseLightAgents, parseRichAgentList, parseRichAgentStatus,
@@ -127,7 +132,7 @@ import {
 } from './ArtifactsProtocol';
 import type { ArtifactProxyScope } from './ArtifactsProtocol';
 import {
-  buildMediaReadParams, parseArtifactThreadEntry, parseCarriedContentRefs, parseFromSessionEnded,
+  buildMediaReadParams, decodeFlexibleBase64, mediaBytesToDataUrl, parseArtifactThreadEntry, parseCarriedContentRefs, parseFromSessionEnded,
   parseGitThreadEntry, parseMediaFileMeta, parseMediaReadResult,
 } from './MediaProtocol';
 import type { MediaReadResult } from './MediaProtocol';
@@ -137,9 +142,11 @@ import {
 import type { RawSessionThreadState } from './DraftTypes';
 import { parseAutoCompactSettings } from './SessionInfoModel';
 import type { AutoCompactSettings } from './SessionInfoModel';
-import { parseForwardsChangedEvent, parseInboxChangedEvent } from './RemoteFilesSyncProtocol';
+import { parseForwardsChangedEvent, parseHostFsRoots, parseInboxChangedEvent } from './RemoteFilesSyncProtocol';
 import { messageContent, OptimisticSend } from './OptimisticSend';
 import type { OptimisticReceipt } from './OptimisticSend';
+import type { FileCommand } from './ComposerInput';
+import { withSessionChanges } from './SessionUpdates';
 
 export type { AttachmentRecord } from '../../../../../yuyu_kit/src/main/ets/index';
 export type { AgentStartOptions } from './BotProtocol';
@@ -173,6 +180,8 @@ export interface LiveAgentStatus {
   hidden?: boolean;
   signIn?: string;
   credentialExpired?: boolean;
+  /** The vendor refuses its requests, as the plan ended or a payment is due. */
+  subscriptionStopped?: boolean;
   cliInstalled: boolean;
   cliTooOld?: boolean;
   packageInstalled?: boolean;
@@ -212,6 +221,7 @@ export interface PluginRefSource {
   title: string;
   icon?: string;
   mentions: PluginMentionDecl[];
+  links: PluginLinkDecl[];
 }
 
 export interface PluginMentionItem {
@@ -272,27 +282,11 @@ export interface GitFileDiffResult {
   tooLargeReason?: FileDiffTooLargeReason;
 }
 
-export interface GitPullRequestDetail {
-  url: string;
-  owner: string;
-  repo: string;
-  number: number;
-  title: string;
-  state: string;
-  head: string;
-  base: string;
-  checksState: string;
-  checksPassed: number;
-  checksFailed: number;
-  checksPending: number;
-  additions?: number;
-  deletions?: number;
-  changedFiles?: number;
-  authorLogin?: string;
-}
-
 export interface HostFileList {
   paths: string[];
+  folders?: string[];
+  ignored?: string[];
+  ignoredFolders?: string[];
   truncated: boolean;
 }
 
@@ -420,6 +414,7 @@ export interface LiveSessionAck {
 }
 
 export interface LiveSessionError {
+  unreadable?: boolean;
   code: string;
   message: string;
   reason?: string;
@@ -469,11 +464,23 @@ export interface PublishedArtifactMark {
   access: 'code' | 'public';
 }
 
-/**
- * Why the computer refused a sharing request. It says so in an ordinary answer, `{ failed, message }`,
- * which read as a status would be one with nothing published. Connecting reads its own failure.
- */
-function refusedSharing(method: string, result: unknown): LiveSessionError | undefined {
+/** Some methods carry an explicit failure in a normal response, before any success fields are read. */
+function resultFailure(method: string, result: unknown): LiveSessionError | undefined {
+  if (method === 'routines.list') {
+    const problem = object(result).problem;
+    if (problem === null) return undefined;
+    const reason = text(object(problem).reason).trim();
+    if (!reason) throw new Error('Missing routine problem reason');
+    return { code: 'routines_problem', message: 'Routines unavailable: ' + reason, reason, method };
+  }
+  if (method === 'host.report') {
+    const report = object(result);
+    if (report.ok !== false) return undefined;
+    const reason = text(report.reason).trim();
+    if (!reason) throw new Error('Missing report failure reason');
+    return { code: 'report_build_failed', message: reason, reason, method };
+  }
+  // Connecting reads its own failure. Other sharing failures would look like an empty status.
   if (!method.startsWith('sharing.') || method === 'sharing.connect') return undefined;
   const answer = optionalObject(result);
   const reason = text(answer?.failed);
@@ -524,8 +531,11 @@ export interface LiveSessionUpdate {
   thread?: SessionThread;
   agents?: LiveAgent[];
   allAgents?: LiveAgentStatus[];
+  agentChanged?: LiveAgentStatus;
   detectedPrograms?: string[];
   agentStartOptions?: AgentStartOptions[];
+  agentOptionChanged?: AgentStartOptions;
+  fileCommands?: FileCommand[];
   conversationSearch?: ConversationSearch;
   routines?: SearchRoutine[];
   fullRoutines?: Routine[];
@@ -535,6 +545,7 @@ export interface LiveSessionUpdate {
   routineRunPage?: RoutineRunPage;
   botRoutines?: BotRoutineSummary[];
   workflows?: WorkflowEntry[];
+  unreadableWorkflows?: UnreadableWorkflow[];
   workflowEntry?: WorkflowEntry;
   workflowFile?: WorkflowFile;
   workflowRefresh?: WorkflowRefresh;
@@ -618,10 +629,12 @@ export interface LiveSessionUpdate {
   resyncSessionId?: string;
   viewers?: SessionViewersEvent;
   gitStatus?: GitPanelStatus;
+  filesChanged?: string;
   gitChanges?: GitChangedFile[];
   gitFileDiff?: GitFileDiffResult;
-  pullRequestDetail?: GitPullRequestDetail;
   fileList?: HostFileList;
+  projectFolder?: ProjectFolderList;
+  homeFolder?: string;
   fileContent?: HostFileContent;
   terminals?: HostTerminalInfo[];
   mobileDevices?: HostMobileDevice[];
@@ -645,6 +658,7 @@ export interface LiveSessionUpdate {
   sessionFind?: SessionFindResult;
   sideAgents?: SideChatAgent[];
   worktreeInspection?: WorktreeInspection;
+  worktreeSetupLog?: string;
   taskWorktreeRemoved?: TaskWorktreeRemoved;
   savedCommits?: WorktreeSavedCommits[];
   taskOutput?: TaskOutputResult;
@@ -652,6 +666,7 @@ export interface LiveSessionUpdate {
   modelRequestsPage?: ModelRequestsPageData | null;
   modelRequestRawText?: string;
   mutedSessions?: string[];
+  deviceJoin?: DeviceJoin;
   discoveryEvent?: DiscoveryRequestEvent;
   pendingDiscovery?: DiscoveryRequestEvent | null;
   answerDiscoveryResult?: DiscoveryAnswerResult;
@@ -660,6 +675,7 @@ export interface LiveSessionUpdate {
   forwardsStatus?: UserForwardsStatus;
   inboxStatus?: HostInboxStatus;
   // HM-6 wire protocol upgrades & Host Admin Suite
+  draftImage?: { mimeType: string; bytes: Uint8Array; dataUrl: string };
   sessionBlob?: { hash: string; mimeType: string; dataUrl: string };
   hydratedEntry?: ThreadEntry;
   // HM-7 media & generic live host events
@@ -669,11 +685,13 @@ export interface LiveSessionUpdate {
   hostSettings?: HostSettings;
   diagnosticsStatus?: HostDiagnosticsStatus;
   diagnosticsStopResult?: DiagnosticsStopRecordingResult;
+  reportDraft?: string;
   deviceReport?: DeviceReport;
   submittedHostReport?: SubmittedReport;
   computerUseStatus?: ComputerUseStatus;
   updateStatus?: HostUpdateStatus;
   hostLoad?: HostLoad;
+  appIssue?: string;
   sharingStatus?: SharingStatus;
   cloudflareConnection?: CloudflareConnectionResult;
   moveQueuedResult?: MoveQueuedResult;
@@ -712,6 +730,22 @@ export interface HostFolderListing {
 
 export type LiveProject = Project;
 
+export interface ProjectRemovalWork {
+  work: RunningWork[];
+  busy: string[];
+  hidden: Map<string, LiveSessionUpdate>;
+}
+
+export interface ProjectRemovalImpact {
+  sessionCount: number;
+  archivedCount: number;
+  runningCount: number;
+  runningIds: string[];
+  removedIds: string[];
+  activeIds: string[];
+  signature: string;
+}
+
 export interface ProjectUpdatePatch {
   name?: string | null;
   folders?: string[];
@@ -734,6 +768,7 @@ export interface SessionRequestsResult {
 interface PendingRequest {
   request: LiveSessionRequest;
   listEvents: WireObject[];
+  agentEvents?: Map<string, WireObject>;
   removed: boolean;
   /** The last summary its session sent since the request, which the content in the answer can predate. */
   summary?: WireObject;
@@ -741,6 +776,9 @@ interface PendingRequest {
   /** True for background read-ahead snapshots, which never mutate live state or buffers. */
   readAhead?: boolean;
   panelOnly?: boolean;
+  peekEntry?: boolean;
+  clockGeneration?: number;
+  onRetryAck?: (failureRevision: number) => void;
 }
 
 interface WireThread {
@@ -763,6 +801,44 @@ const STATE_ONLY = Number.MAX_SAFE_INTEGER;
 function readsThread(request: LiveSessionRequest): boolean {
   return request.method === 'sessions.open' ||
     (request.method === 'sessions.snapshot' && request.params?.from !== STATE_ONLY);
+}
+
+function parseLiveAgentStatus(agent: WireObject): LiveAgentStatus {
+  const id = identifier(agent.id);
+  const name = text(agent.name) || id;
+  const pkg = agent.package === undefined || agent.package === null ? {} : object(agent.package);
+  const cli = optionalObject(agent.cli);
+  const accountObj = optionalObject(agent.account);
+  const taskObj = optionalObject(agent.task);
+  const subscription = optionalObject(agent.subscription);
+  const stateStr = text(agent.state);
+  const accountEmail = text(accountObj?.email) || undefined;
+  const cliInstalledObj = optionalObject(cli?.installed);
+  const cliProblemObj = optionalObject(cliInstalledObj?.problem);
+  const cliWrongProgram = isWrongCliProgram(cliProblemObj);
+  return {
+    id,
+    name,
+    harnessId: text(agent.harnessId) || undefined,
+    harnessName: text(agent.harnessName) || undefined,
+    state: stateStr,
+    registered: agent.registered !== false,
+    uninstalled: agent.uninstalled === true,
+    disabled: agent.disabled === true ? true : undefined,
+    hidden: agent.hidden === true ? true : undefined,
+    signIn: text(agent.signIn) || undefined,
+    credentialExpired: agent.credentialExpired === true ? true : undefined,
+    subscriptionStopped: optionalObject(subscription?.stopped) !== undefined ? true : undefined,
+    cliInstalled:
+      cli !== undefined && cli.installed !== undefined && cli.installed !== null && !cliWrongProgram,
+    cliTooOld: text(cliProblemObj?.kind) === 'too-old' ? true : undefined,
+    packageInstalled: typeof pkg.installed === 'boolean' ? pkg.installed : undefined,
+    packageIsSdk: typeof pkg.isSdk === 'boolean' ? pkg.isSdk : undefined,
+    hasInstallMethods: Array.isArray(agent.installMethods) && agent.installMethods.length > 0,
+    taskState: text(taskObj?.state) || text(taskObj?.status) || (taskObj !== undefined ? 'running' : undefined),
+    taskError: text(taskObj?.error) || undefined,
+    accountEmail,
+  };
 }
 
 function isWrongCliProgram(problem: Record<string, unknown> | undefined): boolean {
@@ -1021,6 +1097,7 @@ function mapSessionWorktree(value: unknown): SessionWorktree | undefined {
     baseOid: text(raw.baseOid),
     state,
   };
+  if (raw.externalWorktree === true) wt.externalWorktree = true;
   const rawFail = optionalObject(raw.failure);
   if (rawFail !== undefined) {
     const failure: WorktreeFailure = {
@@ -1029,6 +1106,7 @@ function mapSessionWorktree(value: unknown): SessionWorktree | undefined {
     };
     const code = optionalNumber(rawFail.exitCode);
     if (code !== undefined) failure.exitCode = Math.round(code);
+    if (rawFail.timedOut === true) failure.timedOut = true;
     wt.failure = failure;
   }
   const kept = parseWorktreeKept(raw.kept);
@@ -1176,6 +1254,10 @@ function mapGitPanelStatus(value: unknown): GitPanelStatus | undefined {
     changeCount,
     changes,
   };
+  const github = optionalObject(optionalObject(raw.remote)?.github);
+  if (hasRepo && raw.stale !== true && github && text(github.owner) && text(github.repo)) {
+    status.github = { owner: text(github.owner), repo: text(github.repo) };
+  }
   const branch = text(head?.branch);
   if (branch.length > 0) status.branch = branch;
   const headOid = text(head?.oid);
@@ -1218,45 +1300,22 @@ function mapGitFileDiff(value: unknown): GitFileDiffResult {
   return res;
 }
 
-function mapPullRequestDetail(value: unknown): GitPullRequestDetail {
-  const raw = object(value);
-  const checks = optionalObject(raw.checks);
-  const author = optionalObject(raw.author);
-  const detail: GitPullRequestDetail = {
-    url: text(raw.url),
-    owner: text(raw.owner),
-    repo: text(raw.repo),
-    number: Math.round(number(raw.number)),
-    title: text(raw.title),
-    state: text(raw.state) || 'open',
-    head: text(raw.head),
-    base: text(raw.base),
-    checksState: text(checks?.state) || 'none',
-    checksPassed: Math.max(0, Math.round(number(checks?.passed))),
-    checksFailed: Math.max(0, Math.round(number(checks?.failed))),
-    checksPending: Math.max(0, Math.round(number(checks?.pending))),
-  };
-  const additions = optionalNumber(raw.additions);
-  if (additions !== undefined) detail.additions = Math.max(0, Math.round(additions));
-  const deletions = optionalNumber(raw.deletions);
-  if (deletions !== undefined) detail.deletions = Math.max(0, Math.round(deletions));
-  const changedFiles = optionalNumber(raw.changedFiles);
-  if (changedFiles !== undefined) detail.changedFiles = Math.max(0, Math.round(changedFiles));
-  const login = text(author?.login);
-  if (login.length > 0) detail.authorLogin = login;
-  return detail;
+function filePaths(value: Object[]): string[] {
+  const paths: string[] = [];
+  for (const item of value) {
+    const p = text(item);
+    if (p.length > 0) paths.push(p);
+  }
+  return paths;
 }
 
 function mapFileList(value: unknown): HostFileList {
   const raw = object(value);
-  const paths: string[] = [];
-  if (Array.isArray(raw.paths)) {
-    for (const item of raw.paths) {
-      const p = text(item);
-      if (p.length > 0) paths.push(p);
-    }
-  }
-  return { paths, truncated: raw.truncated === true };
+  const list: HostFileList = { paths: Array.isArray(raw.paths) ? filePaths(raw.paths) : [], truncated: raw.truncated === true };
+  if (Array.isArray(raw.folders)) list.folders = filePaths(raw.folders);
+  if (Array.isArray(raw.ignored)) list.ignored = filePaths(raw.ignored);
+  if (Array.isArray(raw.ignoredFolders)) list.ignoredFolders = filePaths(raw.ignoredFolders);
+  return list;
 }
 
 function mapFileContent(value: unknown): HostFileContent {
@@ -1446,6 +1505,16 @@ function contentText(value: unknown): string {
   }).filter((part: string): boolean => part.length > 0).join('\n');
 }
 
+function matchesImageType(bytes: Uint8Array, mime: string): boolean {
+  if (bytes.length < 12) return false;
+  if (mime === 'image/jpeg') return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  let header = '';
+  for (let i = 0; i < 12; i++) header += String.fromCharCode(bytes[i]);
+  if (mime === 'image/png') return header.startsWith('\x89PNG\r\n\x1a\n');
+  if (mime === 'image/gif') return header.startsWith('GIF87a') || header.startsWith('GIF89a');
+  return mime === 'image/webp' && header.startsWith('RIFF') && header.endsWith('WEBP');
+}
+
 function attachmentRecord(value: unknown): AttachmentRecord {
   const raw = object(value);
   for (const field of ['id', 'type', 'name']) {
@@ -1513,13 +1582,6 @@ function imageBlobRefs(value: unknown): ImageBlobRef[] {
     }
   }
   return refs;
-}
-
-function parseMcpToolRef(value: unknown): McpToolRef | undefined {
-  const raw = optionalObject(value);
-  const server = text(raw?.server);
-  const tool = text(raw?.tool);
-  return server.length > 0 && tool.length > 0 ? { server, tool } : undefined;
 }
 
 function parseToolInputDigest(value: unknown): ToolInputDigest | undefined {
@@ -1795,6 +1857,7 @@ function parsePluginRefs(value: unknown): PluginRefSource[] {
       title: text(row.title) || text(row.name) || pluginId,
       icon: text(row.icon) || undefined,
       mentions,
+      links: Array.isArray(row.links) ? parsePluginLinks(row.links) : [],
     });
   }
   return sources;
@@ -2019,6 +2082,7 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
         : undefined;
       const planVersion = optionalNumber(raw.planVersion);
       const mcpTool = parseMcpToolRef(permission?.mcpTool);
+      const displayMcpTool = parseMcpToolRef(permission?.displayMcpTool);
       const elicitation = parsePendingElicitation(permission?.elicitation);
       const isElicitation = elicitation !== undefined && elicitation.kind !== 'other' || askedElicitation !== undefined;
       return {
@@ -2036,10 +2100,11 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
           risky: typeof permission?.risky === 'boolean' ? permission.risky : undefined,
           reason: text(permission?.reason) || undefined,
           texts: raw.permissionResult == null ? parseRequestTexts(raw.content) : undefined,
-          command: permissionCommandOf(category, text(raw.title), input || text(raw.command), mcpTool),
+          command: permissionCommandOf(category, text(raw.title), input || text(raw.command), mcpTool ?? displayMcpTool),
           filePath: locationPaths[0],
           locationPaths: locationPaths.length > 0 ? locationPaths : undefined,
           mcpTool,
+          displayMcpTool,
           rawInput: input || undefined,
           rawInputDigest: input.length === 0 ? rawInputDigest : undefined,
           description: text(raw.description) || undefined,
@@ -2477,9 +2542,19 @@ function wireEvent(event: WireObject): HostWireEvent {
 export class LiveSessions {
   private readonly hostId: string;
   private hostName: string;
+  connectionGeneration: () => number = (): number => 0;
+  private clockGeneration: number = 0;
+  private clockThrough: number = 0;
+  private clockOffset: number = 0;
   private nextId: number = 1;
+  private settingsThrough: number = 0;
+  private notificationsThrough: number = 0;
   private pending: Map<number, PendingRequest> = new Map();
   private summaries: Map<string, WireObject> = new Map();
+  // Lookups for hidden parents belong to this list only. Do not publish them as Home sessions.
+  private removalParents: Map<string, WireObject> = new Map();
+  private setupFailures: Map<string, number> = new Map();
+  private nextSetupFailure: number = 1;
   private threads: Map<string, WireThread> = new Map();
   private buffered: Map<string, WireObject[]> = new Map();
   private swarmsOnly: Set<string> = new Set();
@@ -2489,18 +2564,27 @@ export class LiveSessions {
   private sessionListRev: number | undefined;
   private sessionsNeedsBaselineSync: boolean = true;
   private sessionsSyncEpoch: number = 0;
+  private completedListEpoch: number = -1;
   private deviceId: string = '';
   private optimistic: Map<string, OptimisticSend> = new Map();
   private mapped: WeakMap<WireObject, ThreadEntry | null> = new WeakMap();
   private summaryCache: Map<string, CachedSummaryEntry> = new Map();
 
-  constructor(hostId: string, hostName: string) {
+  private readonly subscriptionDates: boolean;
+
+  constructor(hostId: string, hostName: string, subscriptionDates: boolean = SUBSCRIPTION_DATES) {
+    this.subscriptionDates = subscriptionDates;
     this.hostId = hostId;
     this.hostName = hostName;
   }
 
   get listRevision(): number | undefined {
     return this.sessionListRev;
+  }
+
+  // Summary events publish partial arrays too. Only a successfully decoded list establishes this baseline.
+  get sessionListReady(): boolean {
+    return this.completedListEpoch === this.sessionsSyncEpoch;
   }
 
   get needsSessionsSync(): boolean {
@@ -2529,6 +2613,21 @@ export class LiveSessions {
     }
   }
 
+  hostClockNow(): number {
+    return Date.now() - (this.clockGeneration === this.connectionGeneration() ? this.clockOffset : 0);
+  }
+
+  private takeHostClock(pending: PendingRequest, hostNow: number | undefined): void {
+    if (hostNow === undefined || hostNow <= 0 || pending.clockGeneration === undefined ||
+      pending.clockGeneration !== this.connectionGeneration() || pending.request.id <= this.clockThrough ||
+      pending.readAhead) return;
+    this.clockGeneration = pending.clockGeneration;
+    this.clockThrough = pending.request.id;
+    // Small differences include normal snapshot and transmission time.
+    const offset = Date.now() - hostNow;
+    this.clockOffset = Math.abs(offset) < 2000 ? 0 : offset;
+  }
+
   request(method: string, params: Object | null = {}): LiveSessionRequest {
     const wire = params as WireObject | null;
     const request: LiveSessionRequest = {
@@ -2540,7 +2639,9 @@ export class LiveSessions {
       params: wire !== null && method.startsWith('market.') && Object.keys(wire).length > 0
         ? { ...wire, locale: shownLanguage() } : wire,
     };
-    this.pending.set(request.id, { request, listEvents: [], removed: false, listSyncEpoch: this.sessionsSyncEpoch });
+    const pending: PendingRequest = { request, listEvents: [], removed: false, listSyncEpoch: this.sessionsSyncEpoch };
+    if (method === 'sessions.open' || method === 'sessions.snapshot') pending.clockGeneration = this.connectionGeneration();
+    this.pending.set(request.id, pending);
     return request;
   }
 
@@ -2556,8 +2657,11 @@ export class LiveSessions {
     return this.request('sessions.blob', { sessionId: identifier(sessionId), hash: identifier(hash) });
   }
 
-  getSessionEntry(sessionId: string, entryId: string): LiveSessionRequest {
-    return this.request('sessions.entry', { sessionId: identifier(sessionId), entryId: identifier(entryId) });
+  getSessionEntry(sessionId: string, entryId: string, peek: boolean = false): LiveSessionRequest {
+    const request = this.request('sessions.entry', { sessionId: identifier(sessionId), entryId: identifier(entryId) });
+    const pending = this.pending.get(request.id);
+    if (pending !== undefined) pending.peekEntry = peek;
+    return request;
   }
 
   idleRelease(): LiveSessionRequest {
@@ -2647,6 +2751,13 @@ export class LiveSessions {
   }
 
   listAgents(): LiveSessionRequest { return this.request('agents.list'); }
+  readAttachment(id: string): LiveSessionRequest {
+    return this.request('attachments.read', { id: identifier(id) });
+  }
+  listCommands(): LiveSessionRequest { return this.request('commands.list', null); }
+  refreshModels(sessionId: string): LiveSessionRequest {
+    return this.request('sessions.refreshModels', { sessionId: identifier(sessionId) });
+  }
   listAgentOptions(): LiveSessionRequest { return this.request('agents.options'); }
   detectedPrograms(): LiveSessionRequest { return this.request('agents.detectedPrograms'); }
   installAgent(agentId: string, method?: string): LiveSessionRequest {
@@ -2859,12 +2970,13 @@ export class LiveSessions {
   botMemoryProposals(botId: string): LiveSessionRequest {
     return this.request('bots.memoryProposals', { botId: identifier(botId) });
   }
-  answerBotMemoryProposal(botId: string, sessionId: string, entryId: string, remember: boolean): LiveSessionRequest {
+  answerBotMemoryProposal(botId: string, sessionId: string, entryId: string, remember: boolean, digest?: string): LiveSessionRequest {
     return this.request('bots.answerMemoryProposal', {
       botId: identifier(botId),
       sessionId: identifier(sessionId),
       entryId: identifier(entryId),
       decision: remember ? 'remember' : 'skip',
+      digest: remember ? digest : undefined,
     });
   }
   sendBotMain(
@@ -3173,6 +3285,9 @@ export class LiveSessions {
   setMemoryEnabled(enabled: boolean): LiveSessionRequest {
     return this.request('memory.setEnabled', { enabled });
   }
+  setBotMemoryEnabled(enabled: boolean): LiveSessionRequest {
+    return this.request('memory.setBotEnabled', { enabled });
+  }
   setMemoryProviders(config: MemoryProvidersConfig): LiveSessionRequest {
     return this.request('memory.setProviders', encodeMemoryProvidersConfig(config));
   }
@@ -3236,11 +3351,13 @@ export class LiveSessions {
 
   createSession(agentId: string, projectPath: string | null, options: Record<string, string | boolean> = {},
     promptText?: string, preparedId?: string, attachments: AttachmentRecord[] = [], parentId?: string,
-    worktree?: NewWorktree, provider?: SessionProviderView | null): LiveSessionRequest {
+    worktree?: NewWorktree, provider?: SessionProviderView | null, role?: string, requestId?: string): LiveSessionRequest {
     const params: WireObject = { agentId: identifier(agentId), projectPath, options };
+    if (requestId !== undefined) params.requestId = requestId;
     const content = messageContent(promptText ?? '', attachments);
     if (content.length > 0) params.prompt = content;
     if (preparedId !== undefined && preparedId.length > 0) params.preparedId = preparedId;
+    if (role !== undefined && role.length > 0) params.role = role;
     if (parentId !== undefined && parentId.length > 0) params.parentId = parentId;
     if (worktree !== undefined) {
       const wt: WireObject = { base: worktree.base };
@@ -3323,6 +3440,36 @@ export class LiveSessions {
     return this.request('sessions.sideAgents', { sessionId: identifier(sessionId) });
   }
 
+  setupFailureRevision(sessionId: string): number {
+    return this.setupFailures.get(sessionId) ?? 0;
+  }
+
+  // Only sessions.summary carries worktree state. Preserve unrelated changes since the lookup.
+  worktreeSetupEvent(sessionId: string, update: LiveSessionUpdate): WireObject {
+    const raw = optionalObject(object(update.result).summary);
+    const previous = this.summaries.get(sessionId);
+    if (raw?.id !== sessionId || previous === undefined || !mapSessionWorktree(raw.worktree)?.state) {
+      throw new Error('Missing or mismatched worktree summary');
+    }
+    const summary = withSessionChanges(previous, { worktree: raw.worktree });
+    return { type: 'session.summary', summary };
+  }
+
+  worktreeSetupLog(sessionId: string): LiveSessionRequest {
+    return this.request('worktrees.setupLog', { sessionId: identifier(sessionId) });
+  }
+
+  retryWorktreeSetup(sessionId: string, onRetryAck: (failureRevision: number) => void): LiveSessionRequest {
+    const request = this.request('worktrees.retrySetup', { sessionId: identifier(sessionId) });
+    const pending = this.pending.get(request.id);
+    if (pending !== undefined) pending.onRetryAck = onRetryAck;
+    return request;
+  }
+
+  skipWorktreeSetup(sessionId: string): LiveSessionRequest {
+    return this.request('worktrees.skipSetup', { sessionId: identifier(sessionId) });
+  }
+
   inspectWorktree(sessionId: string): LiveSessionRequest {
     return this.request('worktrees.inspect', { sessionId: identifier(sessionId) });
   }
@@ -3364,12 +3511,16 @@ export class LiveSessions {
     return this.request('git.fileDiff', { projectPath, path, oldPath, ref });
   }
 
-  pullRequest(url: string): LiveSessionRequest {
-    return this.request('git.pullRequest', { url });
+  watchFiles(projectPath: string, enable: boolean): LiveSessionRequest {
+    return this.request(enable ? 'files.watch' : 'files.unwatch', { projectPath });
   }
 
   listFiles(projectPath: string): LiveSessionRequest {
     return this.request('files.list', { projectPath });
+  }
+
+  listProjectFolder(projectPath: string, path: string): LiveSessionRequest {
+    return this.request('files.listFolder', { projectPath, path });
   }
 
   readFile(projectPath: string, path: string): LiveSessionRequest {
@@ -3382,10 +3533,10 @@ export class LiveSessions {
     return this.request('file.read', params);
   }
 
-  archiveFiles(paths: string[], projectPath?: string, filename?: string): LiveSessionRequest {
+  archiveFiles(paths: string[], projectPath?: string, archiveName?: string): LiveSessionRequest {
     const params: WireObject = { paths };
     if (projectPath !== undefined && projectPath.length > 0) params.projectPath = projectPath;
-    if (filename !== undefined && filename.length > 0) params.filename = filename;
+    if (archiveName !== undefined && archiveName.length > 0) params.archiveName = archiveName;
     return this.request('file.archive', params);
   }
 
@@ -3393,12 +3544,28 @@ export class LiveSessions {
     return this.request('fs.roots', {});
   }
 
-  fsListDir(path: string, includeHidden: boolean = false): LiveSessionRequest {
-    return this.request('fs.listDir', { path, includeHidden });
+  fsListDir(path: string, includeHidden: boolean = false, limit?: number): LiveSessionRequest {
+    const params: WireObject = { path, includeHidden };
+    if (limit !== undefined) params.limit = limit;
+    return this.request('fs.listDir', params);
   }
 
-  fsRead(path: string): LiveSessionRequest {
-    return this.request('fs.read', { path });
+  fsRead(path: string, asText: boolean = false): LiveSessionRequest {
+    return this.request('fs.read', { path, asText });
+  }
+
+  fsWrite(path: string, text: string, version: string | null): LiveSessionRequest {
+    return this.request('fs.write', { path, text, version });
+  }
+
+  fsDelete(paths: string[], permanently: boolean = false): LiveSessionRequest {
+    return this.request('fs.delete', permanently ? { paths, permanently } : { paths });
+  }
+
+  filesUpload(projectPath: string, path: string, replace: boolean = false): LiveSessionRequest {
+    const params: WireObject = { projectPath, path, source: { bytes: null } };
+    if (replace) params.replace = true;
+    return this.request('files.upload', params);
   }
 
   fsMkdir(path: string): LiveSessionRequest {
@@ -3650,6 +3817,168 @@ export class LiveSessions {
     }
     this.summaryCache = nextCache;
     return out;
+  }
+
+  // sessions.list omits workflow steps and routine runs, but can include their subagents.
+  missingRemovalParents(): string[] {
+    const missing = new Set<string>();
+    this.summaries.forEach((raw: WireObject): void => {
+      if (raw.origin !== 'subagent' || raw.prepared != null) return;
+      const parent = text(raw.parentId);
+      if (parent && !this.summaries.has(parent) && !this.removalParents.has(parent)) missing.add(parent);
+    });
+    return Array.from(missing);
+  }
+
+  readRemovalParent(id: string, update: LiveSessionUpdate): void {
+    const result = object(update.result);
+    const parent = optionalObject(result.summary);
+    if (!parent || parent.id !== id || this.summaries.has(id)) return;
+    const chain = new Map<string, WireObject>();
+    chain.set(id, parent);
+    for (const item of array(result.related ?? [])) {
+      const related = object(item);
+      if (related.id !== id) chain.set(identifier(related.id), related);
+    }
+    // Follow just this parent chain. A missing or malformed reply cannot establish ownership.
+    let cursor = id;
+    const seen = new Set<string>();
+    while (!this.summaries.has(cursor)) {
+      const raw = chain.get(cursor);
+      if (!raw || seen.has(cursor) || raw.prepared != null) return;
+      const session = this.mapSummary(raw, false);
+      if (!session.origin || session.origin === 'unknown' || (!session.scratch && !session.projectPath)) return;
+      seen.add(cursor);
+      if (session.origin !== 'subagent' || !session.parentId) break;
+      cursor = session.parentId;
+    }
+    for (const key of seen) this.removalParents.set(key, chain.get(key)!);
+  }
+
+  // Match the desktop's primary path, explicit folder owner, then the first project using the folder.
+  // Use the full list: Home omits archived children and can show the same Bot work in several places.
+  projectRemovalImpact(projects: Project[], path: string, platform: string, tasks: TaskSummary[] = [],
+    routines: Routine[] = [], checked?: ProjectRemovalWork): ProjectRemovalImpact | undefined {
+    const key = (value: string): string => normalizeBotProjectPath(value, platform);
+    const primary = new Map<string, Set<string>>();
+    const folders = new Map<string, string>();
+    for (const project of projects) {
+      const owner = key(project.path);
+      const paths = new Set<string>();
+      for (const folder of project.folders ?? []) {
+        const folderKey = key(folder);
+        paths.add(folderKey);
+        if (!folders.has(folderKey)) folders.set(folderKey, owner);
+      }
+      primary.set(owner, paths);
+    }
+    const target = key(path);
+    const owns = (projectPath: string, explicit: string = ''): boolean => {
+      if (!projectPath) return false;
+      const folder = key(projectPath);
+      if (primary.has(folder)) return folder === target;
+      const owner = explicit ? key(explicit) : '';
+      if (primary.get(owner)?.has(folder)) return owner === target;
+      return (folders.get(folder) ?? owner) === target;
+    };
+    const belongs = (session: SessionSummary): boolean => {
+      const raw = this.summaries.get(session.id) ?? this.removalParents.get(session.id);
+      return !session.scratch && owns(session.projectPath, text(raw?.projectOwner));
+    };
+    const all = this.allSummaries();
+    const members: string[] = [];
+    const removedIds: string[] = [];
+    const active = new Set<string>();
+    const running = new Set<string>();
+    const fullId = (id: string): string => this.hostId + '/' + id;
+    let archivedCount = 0;
+    for (const session of all.values()) {
+      if (session.prepared) continue;
+      let root = session;
+      if (root.origin === 'subagent') {
+        const seen = new Set<string>();
+        while (root.origin === 'subagent' && root.parentId) {
+          if (seen.has(root.id)) return undefined;
+          seen.add(root.id);
+          let parent = all.get(root.parentId);
+          if (!parent) {
+            const extra = this.removalParents.get(root.parentId);
+            if (!extra) return undefined;
+            parent = this.mapSummary(extra, false);
+            // Visit only ancestors that the current list still refers to.
+            all.set(parent.id, parent);
+          }
+          if (parent.prepared) return undefined;
+          root = parent;
+        }
+      }
+      if (!belongs(session) && (root === session || !belongs(root))) continue;
+      const archived = this.isArchived(session.id, all);
+      // removeProject stops live steps and runs too, but preserves their entire history.
+      if (root.origin !== 'task' && root.origin !== 'routine') {
+        members.push(JSON.stringify([session.id, session.createdAt, archived]));
+        removedIds.push(fullId(session.id));
+        if (archived) archivedCount++;
+      }
+      if (archived) continue;
+      // The host reports a subagent's work with the session that started it.
+      const id = fullId(belongs(root) ? root.id : session.id);
+      active.add(id);
+      if (session.phase === 'running' || session.phase === 'background' || session.status === 'running' ||
+        session.status === 'awaiting_permission' || session.pendingRequestCount > 0) running.add(id);
+    }
+    // The task and routine lists can be current before their session summaries arrive.
+    const addRun = (id: string, projectPath: string): void => {
+      const session = all.get(id);
+      if (session ? !belongs(session) : !owns(projectPath)) return;
+      active.add(fullId(id));
+      running.add(fullId(id));
+    };
+    for (const task of tasks) {
+      if (task.hostId !== this.hostId || task.status !== 'running') continue;
+      for (const step of task.steps) {
+        if (step.sessionId && (step.state === 'running' || step.state === 'needs_you')) {
+          addRun(step.sessionId, task.projectPath);
+        }
+      }
+    }
+    for (const routine of routines) {
+      if (routine.hostId === this.hostId && routine.activeRun?.sessionId) {
+        addRun(routine.activeRun.sessionId, routine.projectPath ?? '');
+      }
+    }
+    const activeIds = Array.from(active).sort();
+    // Keep a key for the live lists alone. A reply from before a turn started or ended must
+    // not mask that change, even if the combined number of running sessions stays the same.
+    const signature = JSON.stringify([Array.from(primary.get(target) ?? []).sort(), members.sort(),
+      activeIds, Array.from(running).sort()]);
+    for (const sessionId of checked?.busy ?? []) {
+      const id = fullId(sessionId);
+      if (active.has(id)) {
+        running.add(id);
+        continue;
+      }
+      // A step can be running before either its task or its session has reached this phone.
+      const detail = checked?.hidden.get(sessionId);
+      if (!detail || all.has(sessionId)) continue;
+      const raw = optionalObject(detail.result)?.summary;
+      if (raw === null) continue; // The run has ended or is a team task with no session.
+      const summary = optionalObject(raw);
+      if (summary?.id !== sessionId || !text(summary.origin)) return undefined;
+      if (summary.scratch) continue;
+      if (!text(summary.projectPath)) return undefined;
+      if (!owns(text(summary.projectPath), text(summary.projectOwner))) continue;
+      if (summary.origin !== 'task' && summary.origin !== 'routine') return undefined;
+      running.add(id);
+    }
+    for (const item of checked?.work ?? []) {
+      const id = fullId(item.sessionId);
+      if (active.has(id) && (item.turn || item.waiting > 0 || item.commands.length > 0 ||
+        item.tasks.length > 0 || item.subagents.length > 0 || item.scheduled > 0 || item.unnamed)) running.add(id);
+    }
+    const runningIds = Array.from(running).sort();
+    return { sessionCount: removedIds.length, removedIds, archivedCount, runningCount: runningIds.length, runningIds,
+      activeIds, signature };
   }
 
   /** The session as it is now, without its entries. The thread kept here stays as it is. */
@@ -3932,6 +4261,10 @@ export class LiveSessions {
     return this.request('market.answerMcpChange', { sessionId: identifier(sessionId), entryId: identifier(entryId), decision });
   }
 
+  undoExtensionChange(sessionId: string, entryId: string): LiveSessionRequest {
+    return this.request('market.undoExtensionChange', { sessionId: identifier(sessionId), entryId: identifier(entryId) });
+  }
+
   undoMcpChange(sessionId: string, entryId: string): LiveSessionRequest {
     return this.request('market.undoMcpChange', { sessionId: identifier(sessionId), entryId: identifier(entryId) });
   }
@@ -4138,8 +4471,10 @@ export class LiveSessions {
 
   checkPluginUpdates(): LiveSessionRequest { return this.request('plugins.checkUpdates', null); }
 
-  applyPluginUpdate(id: string): LiveSessionRequest {
-    return this.request('plugins.applyUpdate', { pluginId: identifier(id) });
+  applyPluginUpdate(id: string, updateToken?: string): LiveSessionRequest {
+    const pluginId = identifier(id);
+    if (updateToken === undefined) return this.request('plugins.applyUpdate', { pluginId });
+    return this.request('plugins.applyUpdate', { pluginId, updateToken });
   }
 
   declinePluginUpdate(id: string): LiveSessionRequest {
@@ -4274,6 +4609,20 @@ export class LiveSessions {
     return this.request('agents.refreshAccount', { agentId: identifier(agentId) });
   }
 
+  setAgentSubscription(agentId: string, change: SubscriptionChange): LiveSessionRequest {
+    const params: Record<string, Object | null> = { agentId: identifier(agentId) };
+    if (change.day === undefined && change.renews === undefined) throw new Error('Missing subscription change');
+    if (change.day !== undefined) {
+      if (change.day !== null && !validSubscriptionDay(change.day)) throw new Error('Invalid subscription day');
+      params['day'] = change.day;
+    }
+    if (change.renews !== undefined) {
+      if (change.renews !== null && typeof change.renews !== 'boolean') throw new Error('Invalid renewal choice');
+      params['renews'] = change.renews;
+    }
+    return this.request('agents.setSubscription', params);
+  }
+
   /** Saves a key for the agent, or for one of the providers it signs in to by itself. */
   setAgentApiKey(agentId: string, key: string, providerId?: string): LiveSessionRequest {
     if (providerId !== undefined && providerId.length > 0) {
@@ -4314,6 +4663,13 @@ export class LiveSessions {
   }
 
   lightAgents(): LiveSessionRequest { return this.request('agents.lightAgents', null); }
+
+  draftReport(language: string, error: string = ''): LiveSessionRequest {
+    const screened = safeReportText(error).slice(0, 4000);
+    return this.request('agents.draftReport', {
+      language, origin: null, sessionId: null, agentId: null, error: screened.length > 0 ? screened : null,
+    });
+  }
 
   buildHostReport(description: string, range: ReportRange, extra: ReportExtra, context?: ReportContext): LiveSessionRequest {
     const ctx: WireObject | null = context === undefined ? null : {
@@ -4496,6 +4852,8 @@ export class LiveSessions {
   reset(): void {
     this.pending.clear();
     this.summaries.clear();
+    this.removalParents.clear();
+    this.setupFailures.clear();
     this.summaryCache.clear();
     this.threads.clear();
     this.buffered.clear();
@@ -4548,13 +4906,30 @@ export class LiveSessions {
             params: data.params, marketCode: text(data.code) || undefined } };
         }
         if (pending.removed) return { ack: { requestId: id, method: request.method, sessionId } };
-        const refusal = refusedSharing(request.method, raw.result);
+        // A later snapshot or a settings event already describes the computer. Settle the
+        // original call without republishing its older state (including the raw result).
+        if (request.method === 'settings.get' || request.method === 'settings.update') {
+          if (id <= this.settingsThrough) return { ack: { requestId: id, method: request.method } };
+          this.settingsThrough = id;
+        }
+        if (request.method === 'notifications.get' || request.method === 'notifications.set') {
+          if (id <= this.notificationsThrough) return { ack: { requestId: id, method: request.method } };
+          this.notificationsThrough = id;
+        }
+        const refusal = resultFailure(request.method, raw.result);
         if (refusal !== undefined) {
           refusal.requestId = id;
           return { error: refusal };
         }
         if (pending.readAhead !== true && readsThread(request)) resyncSessionId = sessionId;
         const update = this.response(pending, raw.result);
+        if (pending.clockGeneration !== undefined) {
+          this.takeHostClock(pending, optionalNumber(object(raw.result).hostNow));
+        }
+        // A summary can arrive before the promise continuation runs. Capture the boundary here.
+        if (pending.onRetryAck !== undefined && sessionId !== undefined) {
+          pending.onRetryAck(this.setupFailureRevision(sessionId));
+        }
         update.result = raw.result;
         const ack: LiveSessionAck = { requestId: id, method: request.method, sessionId };
         if (request.method === 'sessions.queue') {
@@ -4581,6 +4956,10 @@ export class LiveSessions {
         const snapshot = parseHostLoad(event.load ?? event);
         return snapshot !== undefined ? { hostLoad: snapshot } : {};
       }
+      if (event.type === 'host.app') {
+        const issue = text(event.issue);
+        return { appIssue: issue === 'suspended' || issue === 'unresponsive' ? issue : '' };
+      }
       if (event.type === 'plugins.changed') {
         const list = event.plugins !== undefined ? parseInstalledPlugins(event.plugins) : undefined;
         const hostEvent = wireEvent(event);
@@ -4588,9 +4967,22 @@ export class LiveSessions {
           ? { installedPlugins: list, pluginsChanged: true, hostEvent }
           : { pluginsChanged: true, hostEvent };
       }
+      if (event.type === 'agent.options') {
+        const option = parseAgentStartOptions([event.options])[0];
+        return option !== undefined ? { agentOptionChanged: option } : {};
+      }
       if (event.type === 'agent.status') {
-        const rich = parseRichAgentStatus(event.agent ?? event.status ?? event);
-        return rich !== undefined ? { richAgentChanged: this.keepInstallLog(rich) } : {};
+        const raw = event.agent ?? event.status ?? event;
+        const rich = parseRichAgentStatus(raw);
+        if (rich === undefined) return {};
+        if (this.subscriptionDates) {
+          for (const read of this.pending.values()) {
+            if (read.request.method !== 'agents.list' && read.request.method !== 'agents.check') continue;
+            if (!read.agentEvents) read.agentEvents = new Map();
+            read.agentEvents.set(rich.id, object(raw));
+          }
+        }
+        return { agentChanged: parseLiveAgentStatus(object(raw)), richAgentChanged: this.keepInstallLog(rich) };
       }
       if (event.type === 'agents.signInLink') {
         const agentId = text(event.agentId);
@@ -4604,7 +4996,7 @@ export class LiveSessions {
         return { hostEnvironment: parseHostEnvironment(event.environment ?? event) };
       }
       if (event.type === 'memory.changed') {
-        return { memoryChanged: true };
+        return { memoryChanged: true, hostEvent: wireEvent(event) };
       }
       if (event.type === 'providers.changed') {
         return { providersChanged: true, hostEvent: wireEvent(event) };
@@ -4615,6 +5007,9 @@ export class LiveSessions {
       if (event.type === REMOTE_DISCOVERY_EVENT) {
         const discoveryEvent = parseDiscoveryRequestEvent(event.event);
         return discoveryEvent !== null ? { discoveryEvent } : {};
+      }
+      if (event.type === 'remote.deviceJoined') {
+        return { deviceJoin: parseDeviceJoin(event) };
       }
       if (event.type === 'remote.changed') {
         return { remoteChanged: (event.status ?? event) as Object | null };
@@ -4632,6 +5027,7 @@ export class LiveSessions {
           : {};
       }
       if (event.type === 'settings.changed') {
+        this.settingsThrough = this.nextId - 1;
         const rawSettings = event.settings ?? event;
         const settingsObj = optionalObject(rawSettings);
         const cloud = optionalObject(settingsObj?.cloud);
@@ -4669,6 +5065,10 @@ export class LiveSessions {
       if (event.type === 'session.viewers') {
         const sid = text(event.sessionId);
         return sid.length > 0 ? { viewers: { sessionId: sid, viewers: mapSessionViewers(event.viewers) } } : {};
+      }
+      if (event.type === 'files.changed') {
+        const projectPath = text(event.projectPath);
+        return projectPath.length > 0 ? { filesChanged: projectPath } : null;
       }
       if (event.type === 'git.changed') {
         const status = mapGitPanelStatus(event.status);
@@ -4758,6 +5158,7 @@ export class LiveSessions {
         const evRev = optionalNumber(event.rev);
         this.advanceSessionListRev(evRev);
         this.applyListEvent(this.summaries, event);
+        this.removalParents.delete(event.type === 'session.removed' ? text(event.sessionId) : text(object(event.summary).id));
         for (const pending of this.pending.values()) {
           if (pending.request.method === 'sessions.list') pending.listEvents.push(event);
           if (event.type === 'session.removed' && pending.request.params?.sessionId === event.sessionId) pending.removed = true;
@@ -4779,6 +5180,10 @@ export class LiveSessions {
           };
         }
         const summary = object(event.summary);
+        // Count reports, including pin and title changes. Only a retry receipt gives this count meaning.
+        if (optionalObject(summary.worktree)?.state === 'setup-failed') {
+          this.setupFailures.set(identifier(summary.id), this.nextSetupFailure++);
+        }
         for (const pending of this.pending.values()) {
           if (pending.request.params?.sessionId === summary.id) pending.summary = summary;
         }
@@ -4823,7 +5228,7 @@ export class LiveSessions {
       }
       const eventType = text(event.type);
       if (eventType === 'session.patch' || eventType === 'swarm.changed' || eventType === 'swarm.snapshot' ||
-        eventType === 'git.pr' ||
+        eventType === 'git.pr' || eventType === 'git.reference' ||
         eventType === 'themes.changed' ||
         eventType === 'host:sound' ||
         eventType === 'host:attention' ||
@@ -4858,7 +5263,7 @@ export class LiveSessions {
         return { error, resyncSessionId };
       }
       const error: LiveSessionError = {
-        code: 'invalid_message', message: cause instanceof Error ? cause.message : 'Invalid session message',
+        unreadable: true, code: 'invalid_message', message: cause instanceof Error ? cause.message : 'Invalid session message',
         requestId: request?.id, method: request?.method, sessionId,
       };
       return { error, resyncSessionId };
@@ -4904,7 +5309,6 @@ export class LiveSessions {
     }
     if (request.method === 'routines.list') {
       const raw = object(result);
-      if (raw.problem !== null) throw new Error('Routines unavailable: ' + identifier(object(raw.problem).reason));
       const routines = array(raw.routines).map((value: unknown): SearchRoutine => {
         const routine = object(value);
         if (typeof routine.name !== 'string' || typeof routine.prompt !== 'string' || typeof routine.enabled !== 'boolean') {
@@ -4948,6 +5352,27 @@ export class LiveSessions {
     if (request.method === 'agents.install') {
       return {};
     }
+    if (request.method === 'commands.list') {
+      const fileCommands: FileCommand[] = [];
+      for (const item of array(object(result).commands)) {
+        const entry = optionalObject(item);
+        const origin = optionalObject(entry?.origin);
+        const name = text(entry?.name);
+        const description = text(entry?.description);
+        const inputHint = text(entry?.inputHint) || undefined;
+        if (!name || /[\s/:#]/.test(name)) continue;
+        if (origin?.kind === 'user') {
+          fileCommands.push({ name, description, inputHint, qualifier: 'user' });
+        } else if (origin?.kind === 'plugin') {
+          const pluginId = text(origin.id);
+          const qualifier = text(origin.name);
+          if (pluginId && qualifier && !/[\s/:#]/.test(pluginId + qualifier)) {
+            fileCommands.push({ name, description, inputHint, qualifier, pluginId });
+          }
+        }
+      }
+      return { fileCommands };
+    }
     if (request.method === 'agents.options') {
       return { agentStartOptions: parseAgentStartOptions(result) };
     }
@@ -4972,7 +5397,7 @@ export class LiveSessions {
       const cloud = optionalObject(raw?.cloud);
       const general = optionalObject(raw?.general);
       const update: LiveSessionUpdate = {
-        cloudEnabled: cloud?.enabled !== false,
+        cloudEnabled: typeof cloud?.enabled === 'boolean' ? cloud.enabled : undefined,
         hostSettings: parseHostSettings(result),
       };
       if (general !== undefined && typeof general.promptSuggestions === 'boolean') {
@@ -4995,7 +5420,12 @@ export class LiveSessions {
       const sessionId = identifier(request.params?.sessionId);
       const entryId = identifier(request.params?.entryId);
       const rawEntry = object(result);
-      const hydrated = mapEntry(rawEntry, sessionId);
+      const hydrated = mapEntry(rawEntry, sessionId, !pending.peekEntry);
+      if (pending.peekEntry) {
+        if (hydrated === null || hydrated.id !== entryId ||
+          (rawEntry.outcome != null && hydrated.botChange?.outcome === undefined)) return {};
+        return { hydratedEntry: hydrated };
+      }
       const current = this.threads.get(sessionId);
       if (current !== undefined) {
         let replaced = false;
@@ -5172,12 +5602,16 @@ export class LiveSessions {
       return { pluginMentions: parsePluginMentionSearch(result) };
     }
     if (request.method === 'browser.tabs') {
-      return { browserTabs: parseSessionBrowserTabs(result) };
+      return { browserTabs: parseBrowserTabsRpcResult(result) };
+    }
+    if (request.method === 'agents.draftReport') {
+      const raw = optionalObject(result);
+      return { reportDraft: safeReportText(text(raw?.draft)) };
     }
     if (request.method === 'host.report') {
       const raw = optionalObject(result);
       if (raw?.ok !== true || !text(raw?.ref)) {
-        throw new Error(text(raw?.reason) || 'Failed to build problem report');
+        throw new Error('Invalid problem report');
       }
       const files = Array.isArray(raw.files) ? raw.files.length : 0;
       return {
@@ -5246,7 +5680,10 @@ export class LiveSessions {
       return {};
     }
     if (request.method === 'workflows.list') {
-      return { workflows: parseWorkflowList(result, this.hostId) };
+      if (!Array.isArray(result)) return {};
+      const unreadableWorkflows: UnreadableWorkflow[] = [];
+      const workflows = parseWorkflowList(result, this.hostId, unreadableWorkflows);
+      return { workflows, unreadableWorkflows };
     }
     if (request.method === 'workflows.read') {
       const workflowFile = parseWorkflowFile(result, this.hostId);
@@ -5573,6 +6010,18 @@ export class LiveSessions {
     if (request.method === 'artifacts.comments') {
       return { artifactComments: parseArtifactCommentThreads(result) };
     }
+    if (request.method === 'attachments.read') {
+      const raw = object(result);
+      const mimeType = text(raw.mimeType);
+      const encoded = text(raw.bytes);
+      const limit = 20 * 1024 * 1024;
+      if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(mimeType) ||
+        !encoded || encoded.length > Math.ceil(limit / 3) * 4 ||
+        (encoded.includes('=') && (encoded.length % 4 !== 0 || encoded.indexOf('=') < encoded.length - 2))) return {};
+      const bytes = decodeFlexibleBase64(encoded);
+      if (bytes === null || bytes.length > limit || !matchesImageType(bytes, mimeType)) return {};
+      return { draftImage: { mimeType, bytes, dataUrl: mediaBytesToDataUrl(encoded, mimeType) } };
+    }
     if (request.method === 'attachments.add') return { attachment: attachmentRecord(result) };
     if (request.method === 'attachments.held') return { heldAttachments: array(result).map(identifier) };
     if (request.method === 'sessions.list') {
@@ -5624,10 +6073,12 @@ export class LiveSessions {
         if (syncEpochUnchanged) this.advanceSessionListRev(evRev);
       }
       this.summaries = summaries;
+      this.removalParents.clear();
       this.latestListId = request.id;
       const lists = this.partitionedLists();
       const sessionListRemovedIds = !Array.isArray(result) && !object(result).full
         ? array(object(result).removed ?? []).map(identifier) : undefined;
+      if (syncEpochUnchanged) this.completedListEpoch = pending.listSyncEpoch;
       return {
         sessions: lists.topLevel,
         subSessions: lists.subSessions,
@@ -5642,50 +6093,31 @@ export class LiveSessions {
       const agents: LiveAgent[] = [];
       const allAgents: LiveAgentStatus[] = [];
       const names: Map<string, string> = new Map();
-      for (const value of array(result)) {
+      // A list can predate a stop, sign-in change or recovery already shown on the agent page.
+      const rows = pending.agentEvents ? array(result).slice() : array(result);
+      const events = pending.agentEvents;
+      if (events) {
+        for (let i = 0; i < rows.length; i++) {
+          const id = text(object(rows[i]).id);
+          if (events.has(id)) {
+            rows[i] = events.get(id);
+            events.delete(id);
+          }
+        }
+        for (const status of events.values()) rows.push(status);
+      }
+      for (const value of rows) {
         const agent = object(value);
-        const id = identifier(agent.id);
-        const name = text(agent.name) || id;
-        names.set(id, name);
-        const pkg = agent.package === undefined || agent.package === null ? {} : object(agent.package);
-        const cli = optionalObject(agent.cli);
-        const accountObj = optionalObject(agent.account);
-        const taskObj = optionalObject(agent.task);
+        const status = parseLiveAgentStatus(agent);
+        allAgents.push(status);
+        names.set(status.id, status.name);
         const capabilities = optionalObject(agent.capabilities);
-        const stateStr = text(agent.state);
-        const accountEmail = text(accountObj?.email) || undefined;
-        const cliInstalledObj = optionalObject(cli?.installed);
-        const cliProblemObj = optionalObject(cliInstalledObj?.problem);
-        const cliWrongProgram = isWrongCliProgram(cliProblemObj);
-        const statusEntry: LiveAgentStatus = {
-          id,
-          name,
-          harnessId: text(agent.harnessId) || undefined,
-          harnessName: text(agent.harnessName) || undefined,
-          state: stateStr,
-          registered: agent.registered !== false,
-          uninstalled: agent.uninstalled === true,
-          disabled: agent.disabled === true ? true : undefined,
-          hidden: agent.hidden === true ? true : undefined,
-          signIn: text(agent.signIn) || undefined,
-          credentialExpired: agent.credentialExpired === true ? true : undefined,
-          cliInstalled:
-            cli !== undefined && cli.installed !== undefined && cli.installed !== null && !cliWrongProgram,
-          cliTooOld: text(cliProblemObj?.kind) === 'too-old' ? true : undefined,
-          packageInstalled: typeof pkg.installed === 'boolean' ? pkg.installed : undefined,
-          packageIsSdk: typeof pkg.isSdk === 'boolean' ? pkg.isSdk : undefined,
-          hasInstallMethods: Array.isArray(agent.installMethods) && agent.installMethods.length > 0,
-          taskState: text(taskObj?.state) || text(taskObj?.status) || (taskObj !== undefined ? 'running' : undefined),
-          taskError: text(taskObj?.error) || undefined,
-          accountEmail,
-        };
-        allAgents.push(statusEntry);
-        const missing = ['not-installed', 'node-missing', 'node-outdated'].includes(stateStr);
-        if (!missing && agent.registered !== false && agent.uninstalled !== true &&
-          agent.disabled !== true && agent.hidden !== true &&
-          (pkg.installed !== false || (agent.cli !== undefined && agent.cli !== null))) {
-          const entry: LiveAgent = { id, name };
-          if (accountEmail !== undefined) entry.accountEmail = accountEmail;
+        const missing = ['not-installed', 'node-missing', 'node-outdated'].includes(status.state);
+        if (!missing && status.registered && !status.uninstalled &&
+          !status.disabled && !status.hidden &&
+          (status.packageInstalled !== false || (agent.cli !== undefined && agent.cli !== null))) {
+          const entry: LiveAgent = { id: status.id, name: status.name };
+          if (status.accountEmail !== undefined) entry.accountEmail = status.accountEmail;
           if (capabilities !== undefined) {
             if (typeof capabilities.forkSession === 'boolean') entry.forkSession = capabilities.forkSession;
             entry.capabilities = {
@@ -5703,7 +6135,7 @@ export class LiveSessions {
         }
       }
       this.agentNames = names;
-      const richAgents = parseRichAgentList(result).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent));
+      const richAgents = parseRichAgentList(rows).map((agent: RichAgentStatus): RichAgentStatus => this.keepInstallLog(agent));
       if (request.method === 'agents.check') {
         return { agents, allAgents, richAgents };
       }
@@ -5768,15 +6200,11 @@ export class LiveSessions {
       return { sessionRequests: { entries, askedAt, suggestions } };
     }
     if (request.method === 'sessions.runningWork') {
-      const raw = optionalObject(result);
       const list: RunningWork[] = [];
-      for (const item of array(raw?.sessions ?? [])) {
-        const row = optionalObject(item);
-        if (row === undefined) continue;
-        const sid = text(row.sessionId);
-        if (sid.length === 0) continue;
+      for (const item of array(object(result).sessions)) {
+        const row = object(item);
         list.push({
-          sessionId: sid,
+          sessionId: identifier(row.sessionId),
           agentId: text(row.agentId),
           title: text(row.title) || undefined,
           turn: row.turn === true,
@@ -5817,6 +6245,11 @@ export class LiveSessions {
     if (request.method === 'sessions.summary') {
       return { savedCommits: parseSummarySavedCommits(result) };
     }
+    if (request.method === 'worktrees.setupLog') {
+      const raw = object(result);
+      if (typeof raw.log !== 'string') throw new Error('Invalid worktree setup log');
+      return { worktreeSetupLog: raw.log };
+    }
     if (request.method === 'worktrees.inspect' || request.method === 'tasks.inspectWorktree') {
       return { worktreeInspection: parseWorktreeInspection(result) };
     }
@@ -5836,13 +6269,21 @@ export class LiveSessions {
     if (request.method === 'git.fileDiff') {
       return { gitFileDiff: mapGitFileDiff(result) };
     }
-    if (request.method === 'git.pullRequest') {
-      return { pullRequestDetail: mapPullRequestDetail(result) };
-    }
     if (request.method === 'files.list') {
       return { fileList: mapFileList(result) };
     }
-    if (request.method === 'files.read') {
+    if (request.method === 'files.listFolder') {
+      const raw = object(result);
+      if (!Array.isArray(raw.files) || !Array.isArray(raw.folders)) throw new Error('Malformed folder listing');
+      return { projectFolder: {
+        files: filePaths(raw.files), folders: filePaths(raw.folders), truncated: raw.truncated === true,
+      } };
+    }
+    if (request.method === 'fs.roots') {
+      const roots = parseHostFsRoots(result);
+      return { homeFolder: roots.home || roots.roots.find(root => root.kind === 'home')?.path };
+    }
+    if (request.method === 'files.read' || request.method === 'fs.read') {
       return { fileContent: mapFileContent(result) };
     }
     if (request.method === 'terminals.list') {
@@ -6131,6 +6572,9 @@ export class LiveSessions {
       all.push(mapped);
       byId.set(mapped.id, mapped);
     }
+    for (const id of this.setupFailures.keys()) {
+      if (byId.get(id)?.worktree?.state !== 'setup-failed') this.setupFailures.delete(id);
+    }
     const topLevel: SessionSummary[] = [];
     const subSessions: SessionSummary[] = [];
     const archivedSessions: SessionSummary[] = [];
@@ -6177,6 +6621,7 @@ export class LiveSessions {
     const projectPath = text(raw.projectPath);
     const projectName = scratch === true ? '' : (projectPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '');
     const pendingRequestCount = number(raw.permissionCount);
+    const activity = optionalObject(raw.activity);
     const status = text(raw.status);
     const validStatus: SessionStatus | undefined =
       status === 'starting' || status === 'auth_required' || status === 'ready' ||
@@ -6294,6 +6739,9 @@ export class LiveSessions {
       status: validStatus, attention,
       phase: needsYou ? 'needs_you' : status === 'failed' || raw.attention === 'error' ? 'error' : sessionWorkPhase(work),
       needsYouReason: needsYou ? status : undefined, pendingRequestCount,
+      activity: activity === undefined ? undefined : {
+        title: text(activity.title), detail: text(activity.detail), toolKind: text(activity.toolKind),
+      },
       contextPercent: limit > 0 ? Math.min(100, Math.max(0, number(usage.used) * 100 / limit)) : 0,
       cache,
       createdAt, updatedAt: number(raw.updatedAt), startedAt: number(raw.turnStartedAt) || undefined,
@@ -6619,7 +7067,8 @@ function buildMappedThread(
       error: text(optionalObject(raw.session.error)?.message) || undefined,
       commands: array(raw.session.commands ?? []).map((value: unknown): SessionCommand => {
         const command = object(value);
-        return { name: text(command.name), description: text(command.description) };
+        return { name: text(command.name), description: text(command.description),
+          inputHint: text(command.inputHint) || undefined };
       }) };
 }
 

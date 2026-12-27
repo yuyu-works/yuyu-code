@@ -192,6 +192,9 @@ dependencies {
 
     androidTestImplementation(libs.androidx.test.runner)
     testImplementation(libs.junit5.jupiter)
+    testImplementation(libs.junit4)
+    testImplementation(libs.robolectric)
+    testRuntimeOnly(libs.junit5.vintage)
     testImplementation(libs.kotlinx.coroutines.test)
     testRuntimeOnly(libs.junit5.platform.launcher)
 }

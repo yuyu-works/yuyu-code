@@ -6,6 +6,7 @@ import path from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { PluginViewActionResult, PluginViewResult } from '@shared/plugin-views'
 import type { PluginLogEntry } from '@shared/plugin-host'
+import type { ShownPart } from '@shared/yuyu/shown-parts'
 import { pluginOfCaller } from '@shared/plugin-caller'
 import { allowanceRows, allowanceText } from '@shared/plugin-allowances'
 import type {
@@ -170,7 +171,7 @@ export interface PluginAuthoringDeps {
   /** The skills, commands, roles and workflows an inspected plan would add or change. */
   pluginChanges(token: string): Promise<ChangedItem[]>
   /** Installs a previously inspected plugin plan token. */
-  installPlugin(token: string): Promise<InstalledYuyuPlugin>
+  installPlugin(token: string, shown?: readonly ShownPart[]): Promise<InstalledYuyuPlugin>
   /** Discards a pending plugin plan token (on decline, timeout, or error). */
   discardPlugin(token: string): void
   directAccess(sessionId: string): boolean

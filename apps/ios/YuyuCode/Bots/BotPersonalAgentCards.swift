@@ -82,10 +82,10 @@ extension BotWorkRequestEntry {
 
   /// That it asks, and about which job.
   @MainActor
-  func asksYou(on host: HostModel) -> Text? {
+  func asksYou(on host: HostModel, showJob: Bool = true) -> Text? {
     guard let asker = askerName(on: host) else { return nil }
     let name = Text(verbatim: asker).fontWeight(.semibold)
-    guard !workSessionTitle.isEmpty else { return Text("\(name) asks you", tableName: "Yuyu") }
+    guard showJob, !workSessionTitle.isEmpty else { return Text("\(name) asks you", tableName: "Yuyu") }
     let job = Text(verbatim: workSessionTitle).foregroundStyle(Palette.ink2)
     return Text("\(name) asks you: \(job)", tableName: "Yuyu")
   }
@@ -115,28 +115,41 @@ struct AskingBotLine: View {
   @Environment(AppModel.self) private var app
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
+  private var workHost: HostModel? {
+    entry.workSessionHost(local: host, paired: app.pairedBotHomeHost)
+  }
+
   var body: some View {
-    Button {
-      let workHost = entry.workHostId.flatMap { app.host($0) } ?? host
-      app.open(SessionRef(hostId: workHost.id, sessionId: entry.workSessionId), regular: splitCanDockColumns)
-    } label: {
-      HStack(spacing: 8) {
-        AskingBotAvatar(entry: entry, host: host)
-        HStack(spacing: 4) {
-          entry.asksYou(on: host)
-            .font(Typography.scaled(14, relativeTo: .callout))
-            .foregroundStyle(Palette.ink)
-            .lineLimit(2)
-            .multilineTextAlignment(.leading)
+    if workHost != nil {
+      Button {
+        guard let workHost else { return }
+        app.open(SessionRef(hostId: workHost.id, sessionId: entry.workSessionId), regular: splitCanDockColumns)
+      } label: {
+        label(linked: true).contentShape(Rectangle().inset(by: -8))
+      }
+      .buttonStyle(.plain)
+    } else {
+      label(linked: false)
+    }
+  }
+
+  private func label(linked: Bool) -> some View {
+    HStack(spacing: 8) {
+      AskingBotAvatar(entry: entry, host: host)
+      HStack(spacing: 4) {
+        entry.asksYou(on: host, showJob: linked)
+          .font(Typography.scaled(14, relativeTo: .callout))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(2)
+          .multilineTextAlignment(.leading)
+        if linked {
           Image(icon: .chevronRight)
             .font(Typography.icon(12, .semibold))
             .foregroundStyle(Palette.ink3)
             .accessibilityHidden(true)
         }
       }
-      .contentShape(Rectangle().inset(by: -8))
     }
-    .buttonStyle(.plain)
   }
 }
 
@@ -193,8 +206,8 @@ struct AskingBotAnswers: View {
 struct OfflineBotSharesBanner: View {
   let shares: [PendingShare]
   let host: HostModel?
-  var canSendNow: Bool? = nil
-  let onRetry: () -> Void
+  let canSendNow: (PendingShare) -> Bool
+  let onRetry: (PendingShare) -> Void
   let onCancel: (UUID) -> Void
 
   @Environment(\.dynamicTypeSize) private var typeSize
@@ -211,7 +224,6 @@ struct OfflineBotSharesBanner: View {
     if !shares.isEmpty {
       let anyFailed = shares.contains(where: \.isFailed)
       let allSending = shares.allSatisfy(\.isSending)
-      let retryEnabled = (canSendNow ?? (host?.state.isConnected == true)) && !allSending
       let tone = anyFailed ? Palette.danger : Palette.warning
 
       VStack(alignment: .leading, spacing: 8) {
@@ -250,24 +262,11 @@ struct OfflineBotSharesBanner: View {
           }
         }
 
-        if retryEnabled || (shares.count == 1 && !allSending) {
+        if shares.count == 1, let only = shares.first, !only.isSending {
           HStack(spacing: 8) {
-            if retryEnabled {
-              Button {
-                onRetry()
-              } label: {
-                if anyFailed {
-                  Text("Try again", tableName: "Yuyu")
-                } else {
-                  Text("Send now", tableName: "Yuyu")
-                }
-              }
-              .buttonStyle(.primary(.small))
-            }
-            if shares.count == 1, let only = shares.first {
-              if only.isFailed { copyButton(only) }
-              cancelButton(only)
-            }
+            retryButton(only)
+            if only.isFailed { copyButton(only) }
+            cancelButton(only)
             Spacer(minLength: 0)
           }
         }
@@ -335,9 +334,25 @@ struct OfflineBotSharesBanner: View {
     layout {
       item(share).frame(maxWidth: .infinity, alignment: .leading)
       HStack(spacing: 8) {
+        retryButton(share)
         if share.isFailed { copyButton(share, compact: true) }
         if !share.isSending { cancelButton(share) }
       }
+    }
+  }
+
+  @ViewBuilder private func retryButton(_ share: PendingShare) -> some View {
+    if !share.isSending, canSendNow(share) {
+      Button {
+        onRetry(share)
+      } label: {
+        if share.isFailed {
+          Text("Try again", tableName: "Yuyu")
+        } else {
+          Text("Send now", tableName: "Yuyu")
+        }
+      }
+      .buttonStyle(.primary(.small))
     }
   }
 

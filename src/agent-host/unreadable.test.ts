@@ -63,7 +63,13 @@ describe('a session list with a damaged entry', () => {
     const [copy] = await copies()
     expect(await readFile(path.join(state, copy!), 'utf8')).toBe(original)
     expect(unreadable.notices()).toEqual([
-      { id: copy, kind: 'sessions', entries: 1, copy: path.join(state, copy!) },
+      {
+        id: copy,
+        kind: 'sessions',
+        entries: 1,
+        sessionNames: ['b'],
+        copy: path.join(state, copy!),
+      },
     ])
   })
 

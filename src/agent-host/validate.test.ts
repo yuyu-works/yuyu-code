@@ -640,6 +640,32 @@ describe('createValidators', () => {
     rejects(() => posix['agents.setClaudeSetting']({ agentId: 'claude-code' }))
   })
 
+  it('takes the day a subscription ends and whether it renews, either or both (#1484)', () => {
+    const set = posix['agents.setSubscription']
+    const agentId = 'claude-code~work'
+    for (const change of [
+      { day: '2028-02-29' },
+      // One already past is the user's to enter, and null takes back what they set.
+      { day: '1999-12-31', renews: true },
+      { day: null },
+      { renews: false },
+      { renews: null },
+    ]) {
+      expect(set({ agentId, ...change, x: 1 })).toEqual({ agentId, ...change })
+    }
+    const bad = (change: Record<string, unknown>): void =>
+      rejects(() => set({ agentId, ...change }))
+    bad({})
+    const noDays = ['2027-02-29', '2028-2-9', '2028-02-29T00:00:00Z', ' 2028-02-29', '', 20280229]
+    for (const day of noDays) bad({ day })
+    bad({ renews: 'yes' })
+    // One wrong half stores nothing of the other.
+    bad({ day: '2028-02-29', renews: 1 })
+    rejects(() => set({ day: '2028-02-29' }))
+    // Its log line tells of a mistake without the day.
+    expect(() => set({ agentId, day: '2027-02-29' })).toThrow(/^(?!.*2027).*YYYY-MM-DD/)
+  })
+
   it('takes only a site Settings offers for a Codebuddy Code agent', () => {
     for (const site of ['international', 'china', 'automatic']) {
       expect(
@@ -670,6 +696,17 @@ describe('createValidators', () => {
     expect(accept({ ...base, shown })).toEqual({ ...base, shown })
     for (const wrong of [{}, [{ name: 'search' }], [{ name: 'search', digest: 'a' }], [null]]) {
       rejects(() => accept({ ...base, shown: wrong }))
+    }
+  })
+
+  it('accepts an optional start time when stopping an MCP instance', () => {
+    const stop = posix['market.mcpStop']
+    const params = { serverId: 'manual:echo', instance: 'i1' }
+    expect(stop(params)).toEqual(params)
+    const timed = { ...params, startedAt: 1234 }
+    expect(stop(timed)).toEqual(timed)
+    for (const startedAt of ['1234', -1, 1.5, null]) {
+      rejects(() => stop({ ...params, startedAt }))
     }
   })
 
@@ -900,6 +937,16 @@ describe('createValidators', () => {
     )
   })
 
+  it('requires the plugin server and the displayed destination for key confirmation', () => {
+    const confirm = posix['market.confirmPluginKeys']
+    const serverId = 'plugin:p0123456789ab:tracker'
+    const now = ['https://tracker.example.com', '${TEAM}']
+    expect(confirm({ serverId, now })).toEqual({ serverId, now })
+    rejects(() => confirm({ serverId, now: [] }))
+    rejects(() => confirm({ serverId, now: [1] }))
+    rejects(() => confirm({ serverId: 'manual:0f8fad5b-d9cb-469f-a165-70867728950e', now }))
+  })
+
   it('checks where a plugin comes from, and what names an installed or inspected one', () => {
     const inspect = (source: unknown) => posix['plugins.inspect']({ source })
     expect(inspect({ kind: 'local', path: '/home/me/plugin' })).toEqual({
@@ -918,6 +965,10 @@ describe('createValidators', () => {
     rejects(() => inspect('https://github.com/a/b'))
     const token = '00000000-0000-4000-8000-000000000000'
     expect(posix['plugins.install']({ token })).toEqual({ token })
+    expect(posix['plugins.install']({ token, shown: ['serverInputs', 'unknown'] })).toEqual({
+      token,
+      shown: ['serverInputs'],
+    })
     rejects(() => posix['plugins.install']({ token: '../x' }))
     rejects(() => posix['plugins.discard']({}))
     const pluginId = 'p0123456789ab'
@@ -2032,6 +2083,10 @@ describe('createValidators', () => {
     expect(posix['projects.add']({ path: '/a', asNew: true })).toEqual({ path: '/a', asNew: true })
     rejects(() => posix['projects.add']({ path: '/a', asNew: 'yes' }))
     rejects(() => posix['projects.add']({ path: 'relative', asNew: true }))
+
+    const mapped = { path: 'C:\\old', to: '\\\\server\\share\\repo', mappedPath: 'Z:\\repo' }
+    expect(windows['projects.changeFolder'](mapped)).toEqual(mapped)
+    rejects(() => windows['projects.changeFolder']({ ...mapped, mappedPath: 'Z:relative' }))
 
     for (const method of ['projects.checkFolder', 'projects.changeFolder'] as const) {
       expect(posix[method]({ path: '/a', to: '/b' })).toEqual({ path: '/a', to: '/b' })
@@ -4576,6 +4631,15 @@ describe('worktree requests', () => {
     rejects(() => posix['projects.updateWorktreeSettings']({ path: 'repo', changes: { copy: [] } }))
   })
 
+  it('accepts no local cause or time from a client', () => {
+    const message = { sessionId: 's', content: [{ type: 'text', text: 'Go on' }] }
+    for (const source of ['answer', 'own_task']) {
+      const params = { ...message, source, madeAt: 500 }
+      expect(posix['sessions.queue'](params)).toEqual(message)
+      expect(posix['sessions.prompt'](params)).toEqual(message)
+    }
+  })
+
   it("keeps a queued message's comment summary only when it reads", () => {
     const content = [{ type: 'text', text: '> a\n\nb' }]
     const comments = { count: 2, text: 'Looks good' }
@@ -5893,6 +5957,20 @@ describe('worktree requests', () => {
     )
 
     // sessions.answerBotTargetAccess validation
+    const refreshed = {
+      sessionId: 's1',
+      entryId: 'e:1',
+      decision: 'allow_permanent',
+      projectMode: 'selected_projects',
+      projectPaths: ['/srv/api'],
+      grantRevision: 2,
+    }
+    expect(posix['sessions.answerBotTargetAccess'](refreshed)).toEqual(refreshed)
+    for (const grantRevision of [0, -1, 1.5, '1', null]) {
+      expect(() =>
+        posix['sessions.answerBotTargetAccess']({ ...refreshed, grantRevision }),
+      ).toThrow()
+    }
     expect(
       posix['sessions.answerBotTargetAccess']({
         sessionId: 's1',

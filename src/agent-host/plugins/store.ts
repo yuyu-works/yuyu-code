@@ -48,6 +48,7 @@ import { SKILL_NAME } from '@shared/marketplace'
 import type { PluginAllowance } from '@shared/plugin-allowances'
 import type { ProgramFirstStart } from '@shared/plugin-native'
 import { isAbsolutePath } from '../paths'
+import { TEXT_BYTES } from '../plugin-runtime/agent-texts'
 import { JsonFile, type JsonFileSaveOptions, type LogFn, type Migration } from '../storage'
 import { forgetReinstalled } from './uninstalled'
 import {
@@ -84,6 +85,8 @@ export const PROGRAM_DIR = /^p-[0-9a-f]{12}$/
 const WORKFLOW_ID = /^[a-z0-9][a-z0-9-]{0,127}$/
 const SHA256_HEX = /^[0-9a-f]{64}$/
 const MAX_TEXT = 4_096
+// Matches the longest allowance an agent text up to TEXT_BYTES can yield, plus key/join headroom.
+const MAX_ALLOWANCE_WHAT = TEXT_BYTES + 4_096
 // Encoded data URL length for an icon up to MARKET_ICON_LIMITS.bytes (base64 expands 4/3 plus prefix).
 const MAX_ICON = Math.ceil(MARKET_ICON_LIMITS.bytes / 3) * 4 + 64
 const MAX_ITEMS = 500
@@ -122,6 +125,8 @@ export interface PluginRecord {
   /** The folder under the plugin's own that holds the package in place. */
   dir: string
   contents: PluginContents
+  /** Which allowance reader produced the installed baseline. */
+  allowanceVersion?: 2
   /** The program of the version in place that runs on this computer; absent when it has none. */
   program?: KeptProgram
   /** Persisted canonical digests of the installed package's MCP servers and native declarations. */
@@ -633,7 +638,7 @@ function contentsOf(value: unknown): PluginContents | null {
             PLUGIN_ITEM_NAME.test(raw.name) &&
             (raw.type === 'stdio' || raw.type === 'streamable-http' || raw.type === 'sse') &&
             text(raw.runs, 1_000_000)
-              ? [{ name: raw.name, type: raw.type, runs: raw.runs }]
+              ? [{ name: raw.name, type: raw.type, runs: raw.runs, ...serverInputs(raw) }]
               : [],
           )
       : [],
@@ -746,11 +751,25 @@ function heldServersOf(value: unknown): PluginHeldServer[] {
         name: raw.name,
         type: raw.type,
         runs: raw.runs,
+        ...serverInputs(raw),
         change: raw.change,
+        ...(text(raw.previousUrl, 2_000) ? { previousUrl: raw.previousUrl } : {}),
         ...(digest ? { digest } : {}),
       },
     ]
   })
+}
+
+function serverInputs(raw: Record<string, unknown>) {
+  const variables = Array.isArray(raw.variables)
+    ? raw.variables.filter(
+        (name): name is string => typeof name === 'string' && /^[a-zA-Z_]\w*$/.test(name),
+      )
+    : []
+  return {
+    ...(variables.length ? { variables } : {}),
+    ...(raw.usesSecrets === true ? { usesSecrets: true } : {}),
+  }
 }
 
 /** What a stored package or update allows; undefined when any of it does not read. */
@@ -759,7 +778,8 @@ function allowsOf(value: unknown): PluginAllowance[] | undefined {
   const allows = value.flatMap((raw: unknown): PluginAllowance[] => {
     if (!isRecord(raw)) return []
     const { item, name, kind, what, high, digest } = raw
-    if ((item !== 'skill' && item !== 'command') || !text(name) || !text(what)) return []
+    if ((item !== 'skill' && item !== 'command') || !text(name) || !text(what, MAX_ALLOWANCE_WHAT))
+      return []
     if (kind !== 'tool' && kind !== 'field' && kind !== 'runs' && kind !== 'unknown') return []
     if (digest !== undefined && !(text(digest) && SHA256_HEX.test(digest))) return []
     return [{ item, name, kind, what, high: high !== false, ...(digest ? { digest } : {}) }]
@@ -791,8 +811,8 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
       ? value.updateToken
       : undefined
   if (
-    (value.contents !== undefined || value.updateToken !== undefined) &&
-    (!contents || !updateToken)
+    (value.contents !== undefined && (!contents || !updateToken)) ||
+    (value.updateToken !== undefined && !updateToken)
   )
     return null
   const servers = heldServersOf(value.servers)
@@ -805,7 +825,8 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
   return {
     version: nullableText(value.version),
     revision: value.revision,
-    ...(updateToken && contents ? { updateToken, contents } : {}),
+    ...(updateToken ? { updateToken } : {}),
+    ...(contents ? { contents } : {}),
     script: value.script === true,
     permissions: Array.isArray(value.permissions)
       ? value.permissions.filter(
@@ -952,6 +973,7 @@ export function parsePluginsFile(
       origin: nullableText(raw.origin),
       dir: raw.dir,
       contents,
+      ...(raw.allowanceVersion === 2 ? { allowanceVersion: 2 as const } : {}),
       ...(program ? { program } : {}),
       ...(accessDigestsOf(raw.accessDigests)
         ? { accessDigests: accessDigestsOf(raw.accessDigests) }

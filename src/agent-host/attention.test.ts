@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { attentionSoundScenario, attentionText } from '@shared/attention'
 import { DEFAULT_NOTIFICATION_SOUNDS } from '@shared/notification-sounds'
+import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type {
   PendingPermission,
   PendingQuestion,
@@ -10,6 +11,7 @@ import type {
 } from '@shared/thread'
 import {
   allowOnceOption,
+  hasEditChanges,
   liveQuickOptions,
   replySummary,
   requestParts,
@@ -214,7 +216,7 @@ describe('a request in a notification', () => {
     expect(allowed(joined.repeat(31))).toBe(false)
     // One cell each, but more characters than a notification shows.
     expect(allowed(`echo e${'\u0301'.repeat(400)}`)).toBe(false)
-    expect(said(files('edit', `/work/app/${'\u4e2d'.repeat(30)}`)).allow).toBe('once')
+    expect(said(files('edit', `/work/app/${'\u4e2d'.repeat(30)}`)).allow).toBeNull()
     expect(said(files('edit', `/work/app/${'\u4e2d'.repeat(31)}`)).allow).toBeNull()
   })
 
@@ -254,14 +256,18 @@ describe('a request in a notification', () => {
     )
   })
 
-  it('names the one file it may allow a change of', () => {
+  it('names changed files without offering quick-allow buttons', () => {
     expect(said(files('edit', '/work/app/src/a.ts'))).toEqual({
       text: 'Wants to edit src/a.ts',
-      allow: 'once',
+      allow: null,
     })
     expect(said(files('delete', '/etc/hosts'))).toEqual({
       text: 'Wants to delete /etc/hosts',
-      allow: 'once',
+      allow: null,
+    })
+    expect(said(files('move', '/work/app/a.ts'))).toEqual({
+      text: 'Wants to move a.ts',
+      allow: null,
     })
     expect(said(files('edit', '/work/app/a.ts', '/work/app/b.ts'))).toEqual({
       text: 'Wants to edit a.ts and 1 more file',
@@ -273,9 +279,76 @@ describe('a request in a notification', () => {
         content: [{ type: 'diff', path: '/work/app/b.ts', oldText: null, newText: 'b' }],
       }).allow,
     ).toBeNull()
+    expect(
+      said({
+        ...run('pnpm test'),
+        content: [{ type: 'diff', path: '/work/app/a.ts', oldText: 'a', newText: 'b' }],
+      }).allow,
+    ).toBeNull()
     expect(said(files('move')).allow).toBeNull()
     expect(said(files('delete', `/${'x'.repeat(60)}`)).allow).toBeNull()
     expect(said(files('delete', '/work/app/a\u202e.ts')).allow).toBeNull()
+  })
+
+  it('blocks Allow once and quickOptions on destructive or full-access prompts', () => {
+    const destructivePerm: PendingPermission = { requestId: 'r', options, risk: 'destructive' }
+    const destructiveTool = { ...run('rm -rf ~'), permission: destructivePerm }
+    expect(allowOnceOption(destructiveTool, options, FOLDER)).toBeNull()
+    expect(liveQuickOptions(destructiveTool, options, undefined, false, FOLDER)).toEqual({
+      actionKind: 'execute',
+    })
+    expect(
+      workRequestNotice(
+        {
+          kind: 'bot_work_request',
+          workSessionId: 'w',
+          workSessionTitle: 'Tidy',
+          workAgentId: 'codex',
+          workHostId: null,
+          workHostName: null,
+          toolTitle: 'Clean up',
+          toolKind: 'execute',
+          locations: [],
+          rawInput: 'rm -rf ~',
+          permission: destructivePerm,
+          permissionResult: null,
+        },
+        destructivePerm,
+        FOLDER,
+      ).request,
+    ).toEqual({ id: 'r' })
+
+    const editPerm: PendingPermission = { requestId: 'r-edit', options }
+    expect(
+      workRequestNotice(
+        {
+          kind: 'bot_work_request',
+          workSessionId: 'w',
+          workSessionTitle: 'Edit',
+          workAgentId: 'codex',
+          workHostId: null,
+          workHostName: null,
+          toolTitle: 'Edit src/a.ts',
+          toolKind: 'edit',
+          locations: [{ path: '/work/app/src/a.ts' }],
+          content: [{ type: 'diff', path: '/work/app/src/a.ts', oldText: 'a', newText: 'b' }],
+          permission: editPerm,
+          permissionResult: null,
+        },
+        editPerm,
+        FOLDER,
+      ).request,
+    ).toEqual({ id: 'r-edit' })
+
+    // Synthetic session-wide full-access option must not surface in mobile Live Activity buttons.
+    const sessionUpgradeOptions: PendingPermission['options'] = [
+      { id: 'once', name: 'Allow', kind: 'allow_once' },
+      { id: KETTU_ALLOW_SESSION_OPTION_ID, name: 'Always allow', kind: 'allow_always' },
+      { id: 'no', name: 'Deny', kind: 'reject_once' },
+    ]
+    expect(
+      liveQuickOptions(run('pnpm test'), sessionUpgradeOptions, undefined, false, FOLDER),
+    ).toEqual({ actionKind: 'execute' })
   })
 
   it('names an MCP tool without input as the tool it is', () => {
@@ -374,7 +447,7 @@ describe('a request in a notification', () => {
     })
   })
 
-  it('omits Allow once on Bot work file edits without change contents, keeps it when changes are present, and leaves regular sessions untouched', () => {
+  it('omits Allow once on all file-changing Bot work and regular session notifications', () => {
     const permission: PendingPermission = { requestId: 'r-edit', options }
     const file = '/work/app/src/a.ts'
     const botWorkEdit = (extra?: { rawInput?: string; content?: ToolContent[] }) =>
@@ -413,31 +486,22 @@ describe('a request in a notification', () => {
       expect(notice.request).toEqual({ id: 'r-edit' })
     }
 
-    // With structured diff content: Allow once is offered as before.
+    // Even with structured diff content or change payloads, file edits never offer notification quick-allow.
     expect(
       botWorkEdit({
         content: [{ type: 'diff', path: file, oldText: 'old', newText: 'new' }],
       }).request,
-    ).toEqual({
-      id: 'r-edit',
-      allow: { optionId: 'once', name: 'Allow' },
-      deny: { optionId: 'no', name: 'Deny' },
-    })
+    ).toEqual({ id: 'r-edit' })
 
-    // With change payload in rawInput (e.g. Claude Edit new_string or Write content or patch text): Allow once is offered.
     for (const withChanges of [
       { rawInput: JSON.stringify({ file_path: file, old_string: 'a', new_string: 'b' }) },
       { rawInput: JSON.stringify({ file_path: file, content: 'export const x = 1\n' }) },
       { rawInput: '*** Begin Patch\n*** Update File: src/a.ts\n-a\n+b\n*** End Patch' },
     ]) {
-      expect(botWorkEdit(withChanges).request).toEqual({
-        id: 'r-edit',
-        allow: { optionId: 'once', name: 'Allow' },
-        deny: { optionId: 'no', name: 'Deny' },
-      })
+      expect(botWorkEdit(withChanges).request).toEqual({ id: 'r-edit' })
     }
 
-    // Non-edit Bot work file requests (delete / move) keep Allow once without diff content.
+    // Non-edit Bot work file requests (delete / move) also omit Allow once.
     const deleteNotice = workRequestNotice(
       {
         kind: 'bot_work_request',
@@ -455,20 +519,43 @@ describe('a request in a notification', () => {
       permission,
       FOLDER,
     )
-    expect(deleteNotice.request).toEqual({
-      id: 'r-edit',
-      allow: { optionId: 'once', name: 'Allow' },
-      deny: { optionId: 'no', name: 'Deny' },
-    })
+    expect(deleteNotice.request).toEqual({ id: 'r-edit' })
 
-    // Regular (non-Bot-work) session edit without diff/rawInput keeps Allow once unchanged.
-    expect(allowOnceOption(files('edit', file), options, FOLDER)).toBe('once')
+    // Regular (non-Bot-work) session edits also omit Allow once regardless of requireEditChanges.
+    expect(allowOnceOption(files('edit', file), options, FOLDER)).toBeNull()
     expect(
       allowOnceOption(files('edit', file), options, FOLDER, { requireEditChanges: true }),
     ).toBeNull()
   })
 
-  it('rejects path-only aliases, empty strings, boolean flags, and descriptions as Bot edit changes, while allowing real change payloads', () => {
+  it.each([
+    { instructions: 'Fix spelling' },
+    { toolSummary: 'Update file' },
+    { kind: 'edit' },
+    { command: 'replace' },
+    { uri: 'file:///work/app/a.ts' },
+    { old_path: 'a.ts', new_path: 'b.ts' },
+    { file: { path: 'a.ts', overwrite: true } },
+    { edits: [{ replace_all: false, start_line: 3 }] },
+    { paths: ['a.ts'], content: '' },
+  ])('ignores edit metadata %j', (payload) => {
+    const entry = { ...files('edit', 'a.ts'), rawInput: JSON.stringify(payload) }
+    expect(hasEditChanges(entry, FOLDER)).toBe(false)
+  })
+
+  it.each([
+    { file: { path: 'a.ts', content: 'new' } },
+    { files: [{ path: 'a.ts', content: '\n' }] },
+    { old_string: '  ', new_string: '\t' },
+    { edits: [{ oldValue: 1, newValue: 0 }] },
+    { value: false },
+  ])('recognizes edit content %j without offering quick approval', (payload) => {
+    const entry = { ...files('edit', 'a.ts'), rawInput: JSON.stringify(payload) }
+    expect(hasEditChanges(entry, FOLDER)).toBe(true)
+    expect(allowOnceOption(entry, options, FOLDER, { requireEditChanges: true })).toBeNull()
+  })
+
+  it('omits Allow once on Bot edit notifications across path aliases, flags, descriptions, and real change payloads', () => {
     const permission: PendingPermission = { requestId: 'r-edit-strict', options }
     const file = '/work/app/src/a.ts'
     const botWorkEdit = (rawInput: string) =>
@@ -491,90 +578,39 @@ describe('a request in a notification', () => {
         FOLDER,
       )
 
-    // Path-only fields (including hidden-permission aliases like TargetFile, Path, filename)
-    expect(botWorkEdit(JSON.stringify({ TargetFile: file })).request).toEqual({
-      id: 'r-edit-strict',
-    })
-    expect(botWorkEdit(JSON.stringify({ filename: 'src/a.ts' })).request).toEqual({
-      id: 'r-edit-strict',
-    })
-    expect(botWorkEdit(JSON.stringify({ Path: file, AbsolutePath: file })).request).toEqual({
-      id: 'r-edit-strict',
-    })
-
-    // Empty / whitespace-only strings do not count as edit content
-    expect(botWorkEdit(JSON.stringify({ file_path: file, content: '' })).request).toEqual({
-      id: 'r-edit-strict',
-    })
-    expect(
-      botWorkEdit(JSON.stringify({ file_path: file, old_string: '   ', new_string: '' })).request,
-    ).toEqual({ id: 'r-edit-strict' })
-
-    // Boolean flags alone (e.g. replace_all: false, Overwrite: true) do not count as edit content
-    expect(botWorkEdit(JSON.stringify({ file_path: file, replace_all: false })).request).toEqual({
-      id: 'r-edit-strict',
-    })
-    expect(botWorkEdit(JSON.stringify({ TargetFile: file, Overwrite: true })).request).toEqual({
-      id: 'r-edit-strict',
-    })
-
-    // Description / explanation / instruction text alone does not count as edit content
-    expect(
-      botWorkEdit(JSON.stringify({ file_path: file, description: 'Update error handling' }))
-        .request,
-    ).toEqual({ id: 'r-edit-strict' })
-    expect(
-      botWorkEdit(
-        JSON.stringify({
-          TargetFile: file,
-          Instruction: 'Fix typo',
-          explanation: 'Clarify message',
-          summary: 'Small edit',
-        }),
-      ).request,
-    ).toEqual({ id: 'r-edit-strict' })
-
-    // Nested edits with only empty strings / flags / descriptions do not count as edit content
-    expect(
-      botWorkEdit(
-        JSON.stringify({
-          file_path: file,
-          edits: [{ old_string: '', new_string: '  ', replace_all: false, description: 'noop' }],
-        }),
-      ).request,
-    ).toEqual({ id: 'r-edit-strict' })
-
-    // Real change payloads keep Allow once
-    const allowed = {
-      id: 'r-edit-strict',
-      allow: { optionId: 'once', name: 'Allow' },
-      deny: { optionId: 'no', name: 'Deny' },
+    for (const payload of [
+      JSON.stringify({ TargetFile: file }),
+      JSON.stringify({ filename: 'src/a.ts' }),
+      JSON.stringify({ Path: file, AbsolutePath: file }),
+      JSON.stringify({ file_path: file, content: '' }),
+      JSON.stringify({ file_path: file, old_string: '   ', new_string: '' }),
+      JSON.stringify({ file_path: file, replace_all: false }),
+      JSON.stringify({ TargetFile: file, Overwrite: true }),
+      JSON.stringify({ file_path: file, description: 'Update error handling' }),
+      JSON.stringify({
+        TargetFile: file,
+        Instruction: 'Fix typo',
+        explanation: 'Clarify message',
+        summary: 'Small edit',
+      }),
+      JSON.stringify({
+        file_path: file,
+        edits: [{ old_string: '', new_string: '  ', replace_all: false, description: 'noop' }],
+      }),
+      JSON.stringify({ TargetFile: file, content: 'export const ok = true\n' }),
+      JSON.stringify({
+        file_path: file,
+        old_string: 'oldValue',
+        new_string: 'newValue',
+        replace_all: false,
+      }),
+      JSON.stringify({ filename: 'src/a.ts', diff: '@@ -1 +1 @@\n-old\n+new' }),
+      JSON.stringify({
+        file_path: file,
+        edits: [{ old_string: 'old', new_string: 'new' }],
+      }),
+    ]) {
+      expect(botWorkEdit(payload).request).toEqual({ id: 'r-edit-strict' })
     }
-    expect(
-      botWorkEdit(JSON.stringify({ TargetFile: file, content: 'export const ok = true\n' }))
-        .request,
-    ).toEqual(allowed)
-    expect(
-      botWorkEdit(
-        JSON.stringify({
-          file_path: file,
-          old_string: 'oldValue',
-          new_string: 'newValue',
-          replace_all: false,
-        }),
-      ).request,
-    ).toEqual(allowed)
-    expect(
-      botWorkEdit(JSON.stringify({ filename: 'src/a.ts', diff: '@@ -1 +1 @@\n-old\n+new' }))
-        .request,
-    ).toEqual(allowed)
-    expect(
-      botWorkEdit(
-        JSON.stringify({
-          file_path: file,
-          edits: [{ old_string: 'old', new_string: 'new' }],
-        }),
-      ).request,
-    ).toEqual(allowed)
   })
 })

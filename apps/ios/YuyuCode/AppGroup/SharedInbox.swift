@@ -1,7 +1,7 @@
-import YuyuKit
 import Observation
 import SwiftUI
 import UniformTypeIdentifiers
+import YuyuKit
 import os
 
 /// Where something shared from another app went, for the navigation to open.
@@ -20,34 +20,24 @@ struct SharedNewSession: Identifiable {
   let projectPath: String
   /// The agent picked in the share, else New session's own choice.
   let agentId: String?
-  let draft: String
-  /// The pictures and files, for the composer to add as it adds its own.
-  let files: [SharedFile]
 }
 
-/// A share routed to a Bot (including the Personal Agent), either placed in its draft or sent now.
+/// Navigation only. A Bot draft stays with its destination until its composer takes it.
 struct SharedBotShare: Identifiable {
   let id: UUID
   let hostId: String
   let botId: String
-  let botName: String?
   let chatId: String
-  let draft: String
-  let files: [SharedFile]
-  let action: PendingShare.Action
 }
 
-/// A shared picture or file, moved into the app's temporary folder.
-struct SharedFile {
-  let url: URL
-  let kind: PendingShare.File.Kind
-}
+typealias SharedFile = SessionDraft.SharedFile
 
 extension AppModel {
   /// Puts what was shared to Kettu in place, at launch and on each return to the foreground: a
-  /// session's share into its draft, the latest share for New session into `shared`, Bot shares
+  /// session's share into its draft, the first available share for New session into `shared`, Bot shares
   /// either handed off right away, queued locally while offline, or loaded into the Bot's draft.
   func receiveShares() {
+    guard lock.canProcessShares else { return }
     #if DEBUG
       if PersonalAgentGallery.isOn && PersonalAgentGallery.queue != nil { return }
     #endif
@@ -59,9 +49,10 @@ extension AppModel {
     // The folder is read off the main actor, so its disk does not hold up the frame the app comes
     // forward in.
     Task {
-      while receivesSharesAgain {
+      while receivesSharesAgain && lock.canProcessShares {
         receivesSharesAgain = false
         let pending = await Task.detached(priority: .userInitiated) { store.pending() }.value
+        guard lock.canProcessShares else { break }
         if !pending.isEmpty || !pendingOfflineBotShares.isEmpty { place(pending, from: store) }
       }
       receivingShares = false
@@ -69,7 +60,6 @@ extension AppModel {
   }
 
   private func place(_ pending: [PendingShare], from store: PendingShareStore) {
-    let folder = FileManager.default.temporaryDirectory.appending(path: "Shared")
     let pending =
       pending.contains { $0.effectiveDeliveryStatus == .sending && !inFlightBotShareIds.contains($0.id) }
       ? store.recoverInterruptedSending(
@@ -77,14 +67,15 @@ extension AppModel {
         uncertainMessage: Self.uncertainDeliveryMessage
       )
       : pending
-    // One New session at a time; the others wait for the next return to the foreground.
-    let newSession = pending.last { if case .newSession = $0.destination { true } else { false } }
     var remainingOffline: [PendingShare] = []
+    waitingForNewSession = false
 
     let activeAccountId = account.signedInId.value
     let awaitingCloudHosts = account.isSignedIn || account.status == .signingIn
 
+    placedDraftIds.formIntersection(pending.map(\.id))
     for share in pending {
+      guard !placedDraftIds.contains(share.id) else { continue }
       if let shareAccountId = share.accountId, !shareAccountId.isEmpty, shareAccountId != activeAccountId {
         // Without an account the sign-in may only be unread yet; signing out clears the queue itself.
         guard activeAccountId != nil else { continue }
@@ -141,60 +132,41 @@ extension AppModel {
           }
           continue
         }
-        // Draft action for a Bot: take immediately and open the Bot's default chat with draft + files.
-        let files: [SharedFile]
-        do {
-          files = zip(try store.take(share, into: folder), share.files).map { SharedFile(url: $0, kind: $1.kind) }
-        } catch {
-          Logger.appGroup.error("Could not take a Bot share: \(error.localizedDescription)")
-          continue
-        }
-        let defaultChat = host.bot(botId)?.defaultChat
-        let chatId = defaultChat?.id ?? "main"
-        if let sessionId = defaultChat?.sessionId, !sessionId.isEmpty {
+        let chat = host.bot(botId)?.defaultChat
+        if let sessionId = chat?.sessionId, !sessionId.isEmpty {
+          guard let files = takeDraftFiles(share, from: store, room: host.session(sessionId).attachments.room)
+          else { continue }
+          pendingBotDrafts.removeAll { $0.id == share.id }
           host.session(sessionId).addShared(share.text, files: files)
-          if !isOpeningNewSession {
-            shared = .bot(
-              SharedBotShare(
-                id: share.id, hostId: hostId, botId: botId, botName: botName, chatId: chatId,
-                draft: "", files: [], action: .draft))
-          }
         } else {
-          if !files.isEmpty {
-            pendingSharedBotFiles["\(hostId)/\(botId)", default: []].append(contentsOf: files)
-          }
-          if !isOpeningNewSession {
-            let existingDraft: String
-            if case .bot(let prev) = shared, prev.hostId == hostId, prev.botId == botId, !prev.draft.isEmpty {
-              existingDraft = share.text.isEmpty ? prev.draft : "\(prev.draft)\n\n\(share.text)"
-            } else {
-              existingDraft = share.text
-            }
-            shared = .bot(
-              SharedBotShare(
-                id: share.id, hostId: hostId, botId: botId, botName: botName, chatId: chatId,
-                draft: existingDraft, files: pendingSharedBotFiles["\(hostId)/\(botId)"] ?? files, action: .draft))
-          }
+          guard !pendingBotDrafts.contains(where: { $0.id == share.id }) else { continue }
+          pendingBotDrafts.append(share)
+        }
+        if !isOpeningNewSession {
+          shared = .bot(SharedBotShare(id: share.id, hostId: hostId, botId: botId, chatId: chat?.id ?? "main"))
         }
         continue
       }
 
-      if case .newSession = share.destination, share.id != newSession?.id || isOpeningNewSession { continue }
-      let files: [SharedFile]
-      do {
-        files = zip(try store.take(share, into: folder), share.files).map { SharedFile(url: $0, kind: $1.kind) }
-      } catch {
-        Logger.appGroup.error("Could not take a share: \(error.localizedDescription)")
-        continue
-      }
       switch share.destination {
       case .session(let hostId, let sessionId):
-        host.session(sessionId).addShared(share.text, files: files)
+        let session = host.session(sessionId)
+        guard let files = takeDraftFiles(share, from: store, room: session.attachments.room) else { continue }
+        session.addShared(share.text, files: files)
         if !isOpeningNewSession { shared = .session(SessionRef(hostId: hostId, sessionId: sessionId)) }
       case .newSession(let hostId, let projectPath, let agentId):
+        // A waiting share must neither take over a composer nor stop other destinations.
+        guard !isOpeningNewSession, share.files.count <= AttachmentLimits.count,
+          !paths.values.contains(where: { routes in
+            routes.contains { if case .newSession = $0 { true } else { false } }
+          }), draftStore.acceptNewSessionShare(share)
+        else {
+          waitingForNewSession = true
+          continue
+        }
+        placedDraftIds.insert(share.id)
         shared = .newSession(
-          SharedNewSession(
-            id: share.id, hostId: hostId, projectPath: projectPath, agentId: agentId, draft: share.text, files: files))
+          SharedNewSession(id: share.id, hostId: hostId, projectPath: projectPath, agentId: agentId))
       case .bot:
         break
       }
@@ -233,9 +205,9 @@ extension AppModel {
   }
 
   /// Sends locally queued Bot shares waiting for `hostId` once it reconnects.
-  /// Automatic flushes only retry `.queued` shares; pass `includeFailed: true` only when the
-  /// user explicitly taps Retry after inspecting the error or conversation.
-  func flushOfflineBotShares(for hostId: String, includeFailed: Bool = false) {
+  /// Only a manual retry may send a failed share.
+  func flushOfflineBotShares(for hostId: String, retrying selected: PendingShare? = nil) {
+    guard lock.canProcessShares else { return }
     guard let store = PendingShareStore.appGroup,
       let host = host(hostId),
       !host.wasRemoved,
@@ -261,7 +233,7 @@ extension AppModel {
         !inFlightBotShareIds.contains(share.id),
         !scheduledBotShareIds.contains(share.id)
       else { return false }
-      return includeFailed ? (share.isAutoRetryable || share.isFailed) : share.isAutoRetryable
+      return share.shouldSend(retrying: selected)
     }
     for share in queued {
       guard case .bot(_, let botId, let botName) = share.destination else { continue }
@@ -288,12 +260,29 @@ extension AppModel {
     return true
   }
 
-  /// Takes any pending shared files waiting for an empty Bot chat composer.
-  func takePendingSharedBotFiles(hostId: String, botId: String) -> [SharedFile] {
-    pendingSharedBotFiles.removeValue(forKey: "\(hostId)/\(botId)") ?? []
+  private func takeDraftFiles(_ share: PendingShare, from store: PendingShareStore, room: Int) -> [SharedFile]? {
+    guard share.files.count <= room, store.contains(share.id), placedDraftIds.insert(share.id).inserted else {
+      return nil
+    }
+    // DraftStore retires a file share only once the local copies and references are on disk.
+    if share.files.isEmpty { store.remove(share) }
+    return share.draftFiles
   }
 
-  /// Prunes pending shares and staged Bot draft files on sign-out or account switch.
+  func takeBotDrafts(hostId: String, botId: String, room: Int) -> [(String, [SharedFile])] {
+    guard lock.canProcessShares, let store = PendingShareStore.appGroup else { return [] }
+    var room = room
+    var drafts: [(String, [SharedFile])] = []
+    for share in pendingBotDrafts where share.isDraft(forHost: hostId, botId: botId) {
+      guard let files = takeDraftFiles(share, from: store, room: room) else { continue }
+      room -= files.count
+      drafts.append((share.text, files))
+      pendingBotDrafts.removeAll { $0.id == share.id }
+    }
+    return drafts
+  }
+
+  /// Prunes pending shares and staged Bot drafts on sign-out or account switch.
   func prunePendingSharesForAccountChange(activeAccountId: String?) {
     if let store = PendingShareStore.appGroup {
       let removed = store.pruneForAccountChange(activeAccountId: activeAccountId)
@@ -303,10 +292,10 @@ extension AppModel {
       guard let activeAccountId, !activeAccountId.isEmpty else { return true }
       return share.accountId != activeAccountId
     }
-    discardPendingSharedBotFiles { _ in true }
+    discardPendingBotDrafts { _ in true }
   }
 
-  /// Prunes pending shares and staged Bot draft files for a removed or forgotten host.
+  /// Prunes pending shares and staged Bot drafts for a removed or forgotten host.
   func prunePendingShares(forHost hostId: String) {
     if let store = PendingShareStore.appGroup {
       let removed = store.pruneForHost(hostId)
@@ -314,10 +303,10 @@ extension AppModel {
     }
     pendingOfflineBotShares.removeAll { $0.destination.hostId == hostId }
     let prefix = "\(hostId)/"
-    discardPendingSharedBotFiles { $0.hasPrefix(prefix) }
+    discardPendingBotDrafts { $0.hasPrefix(prefix) }
   }
 
-  /// Prunes pending shares and staged Bot draft files for a deleted Bot.
+  /// Prunes pending shares and staged Bot drafts for a deleted Bot.
   func prunePendingShares(forHost hostId: String, botId: String) {
     if let store = PendingShareStore.appGroup {
       let removed = store.pruneForBot(hostId: hostId, botId: botId)
@@ -328,7 +317,7 @@ extension AppModel {
       return destHostId == hostId && destBotId == botId
     }
     let key = "\(hostId)/\(botId)"
-    discardPendingSharedBotFiles { $0 == key }
+    discardPendingBotDrafts { $0 == key }
   }
 
   /// Prunes pending Bot shares on `hostId` whose Bot no longer exists after a live Bot list sync.
@@ -342,20 +331,17 @@ extension AppModel {
       return destHostId == hostId && !validBotIds.contains(destBotId)
     }
     let prefix = "\(hostId)/"
-    discardPendingSharedBotFiles { key in
+    discardPendingBotDrafts { key in
       guard key.hasPrefix(prefix) else { return false }
       let botId = String(key.dropFirst(prefix.count))
       return !validBotIds.contains(botId)
     }
   }
 
-  private func discardPendingSharedBotFiles(matching shouldRemove: (String) -> Bool) {
-    let keys = pendingSharedBotFiles.keys.filter(shouldRemove)
-    for key in keys {
-      guard let files = pendingSharedBotFiles.removeValue(forKey: key) else { continue }
-      for file in files {
-        try? FileManager.default.removeItem(at: file.url)
-      }
+  private func discardPendingBotDrafts(matching shouldRemove: (String) -> Bool) {
+    pendingBotDrafts.removeAll { share in
+      guard case .bot(let hostId, let botId, _) = share.destination else { return false }
+      return shouldRemove("\(hostId)/\(botId)")
     }
     if case .bot(let staged) = shared, shouldRemove("\(staged.hostId)/\(staged.botId)") {
       shared = nil
@@ -371,23 +357,33 @@ extension AppModel {
   ) {
     guard !cancelledBotShareIds.contains(share.id) else { return }
     guard scheduledBotShareIds.insert(share.id).inserted else { return }
-    let hostId = host.id
-    botShareSerialQueue.enqueue(hostId: hostId) { [weak self] in
-      await self?.performBotShareSend(share, host: host, botId: botId, botName: botName, openChat: openChat)
+    let batch = botShareBatch
+    botShareSerialQueue.enqueue(hostId: host.id) { [weak self] in
+      await self?.performBotShareSend(
+        share, batch: batch, host: host, botId: botId, botName: botName, openChat: openChat)
     }
+  }
+
+  /// The next read schedules the whole waiting batch in disk order, including its first item.
+  private func pauseBotShares() {
+    botShareBatch = UUID()
+    scheduledBotShareIds.formIntersection(inFlightBotShareIds)
   }
 
   private func performBotShareSend(
     _ share: PendingShare,
+    batch: UUID,
     host: HostModel,
     botId: String,
     botName: String?,
     openChat: Bool
   ) async {
+    guard batch == botShareBatch else { return }
     defer {
       scheduledBotShareIds.remove(share.id)
       inFlightBotShareIds.remove(share.id)
     }
+    guard lock.canProcessShares else { return pauseBotShares() }
     guard let store = PendingShareStore.appGroup else { return }
     guard !cancelledBotShareIds.contains(share.id), store.contains(share.id) else {
       pendingOfflineBotShares.removeAll { $0.id == share.id }
@@ -427,6 +423,19 @@ extension AppModel {
     }
     upsertOfflineBotShare(sendingShare)
 
+    func requeue() {
+      var queued = share
+      queued.queuedOffline = true
+      queued.deliveryStatus = .queued
+      queued.lastError = nil
+      queued.uncertainDelivery = nil
+      if store.updateIfPresent(queued) {
+        upsertOfflineBotShare(queued)
+      } else {
+        pendingOfflineBotShares.removeAll { $0.id == share.id }
+      }
+    }
+
     var sendDispatched = false
     do {
       var contentBlocks: [UserContent] = []
@@ -439,11 +448,19 @@ extension AppModel {
         }
         for (url, meta) in zip(fileURLs, fileMeta) {
           let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
+          guard lock.canProcessShares else {
+            pauseBotShares()
+            return requeue()
+          }
           let ext = url.pathExtension
           let fallbackMime = meta.kind == .image ? "image/jpeg" : "application/octet-stream"
           let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? fallbackMime
           let record = try await host.client.addAttachment(
             bytes: data, mimeType: mime, name: meta.name, thumb: nil)
+          guard lock.canProcessShares else {
+            pauseBotShares()
+            return requeue()
+          }
           contentBlocks.append(.ref(.attachment(record)))
         }
       }
@@ -506,16 +523,8 @@ extension AppModel {
         }
         toast = Toast(message: detail, action: String(localized: "OK")) {}
       case .retryWhenOnline:
-        var queued = share
-        queued.queuedOffline = true
-        queued.deliveryStatus = .queued
-        queued.lastError = nil
-        queued.uncertainDelivery = nil
-        if store.updateIfPresent(queued) {
-          upsertOfflineBotShare(queued)
-        } else {
-          pendingOfflineBotShares.removeAll { $0.id == share.id }
-        }
+        if !lock.canProcessShares { pauseBotShares() }
+        requeue()
       }
     }
   }
@@ -544,6 +553,7 @@ extension SessionModel {
   /// Adds a share to the draft through the composer's own paths, its files once the host is
   /// connected; nothing is sent.
   func addShared(_ text: String, files: [SharedFile]) {
+    if let id = files.first?.shareId, attachments.items.contains(where: { $0.sharedFile?.shareId == id }) { return }
     if !text.isEmpty { draft = draft.isEmpty ? text : draft + "\n\n" + text }
     attachments.addShared(files)
   }

@@ -338,14 +338,14 @@ it('keeps original labels on grant-ask, held-grant, channel-role, and Gemini tru
         'release-bot': { ...baseBot, grantAsks: [ask] },
       },
     }))
-    const pendingAsk = await act(async () =>
+    await act(async () =>
       render(
         <TooltipProvider>
           <BotSettings botId="release-bot" page="ssh" />
         </TooltipProvider>,
       ),
     )
-    const pendingAskView = readSurface(pendingAsk.container)
+    const pendingAskView = readSurface(document.documentElement)
     expect(pendingAskView.roots.length).toBeGreaterThan(0)
     expect(
       pendingAskView.roots.flatMap((root) => [...root.querySelectorAll('[data-kc="ui.button"]')]),

@@ -158,6 +158,7 @@ import type {
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   BOT_MAX_DELIVERABLES,
+  hasUnknownBotGrantKeys,
   BOT_REASSIGN_PROMPT_CHARS,
   BOT_REASSIGN_RULE_NOTE_CHARS,
   BOT_ROUTING_EXAMPLE_CHARS,
@@ -174,6 +175,7 @@ import {
   isBotRoutingMode,
   isBotWebhookAuthMode,
   parseHostMessage,
+  parseMcpToolRef,
   parsePendingConfig,
   parsePermissionRisk,
   parsePermissionRuleMeta,
@@ -974,6 +976,7 @@ function parseBotGrantAsk(value: unknown): BotGrantAsk | undefined {
     level: parseGrantLevel(raw.level, 'read'),
     expiresAt: num(raw.expiresAt, 0),
     registerProjectOnly: optBool(raw.registerProjectOnly),
+    unregisterProjectOnly: optBool(raw.unregisterProjectOnly),
     ssh,
   };
 }
@@ -1312,6 +1315,11 @@ export function parseBotMemoryProposal(value: unknown): BotMemoryProposal | unde
     entryId,
     title: str(raw.title),
     description: str(raw.description),
+    body: optStr(raw.body),
+    bodyIncomplete: optBool(raw.bodyIncomplete),
+    action: optStr(raw.action),
+    targetTitle: optStr(raw.targetTitle),
+    digest: optStr(raw.digest),
     createdAt: num(raw.createdAt, 0),
   };
 }
@@ -1767,6 +1775,8 @@ export function parseBotHostTargets(value: unknown): BotHostTarget[] {
       online: bool(obj.online, false),
       isSelf,
       projects,
+      // A partial or missing list cannot establish that a granted project was removed.
+      projectsUnavailable: !Array.isArray(obj.projects) || projects.length !== obj.projects.length,
       extraFolders: parseBotAuthorizedFolders(obj.extraFolders),
       agents,
       load,
@@ -2043,21 +2053,6 @@ function stableWireJson(value: unknown): string {
   return `{${parts.join(',')}}`;
 }
 
-const KNOWN_GRANT_KEYS_PATH: string[] = ['kind', 'hostId', 'hostName', 'path', 'name', 'level'];
-const KNOWN_GRANT_KEYS_COMPUTER: string[] = ['kind', 'hostId', 'hostName', 'level'];
-const KNOWN_GRANT_KEYS_SSH: string[] = ['kind', 'serverId', 'name', 'level'];
-const KNOWN_GRANT_KEYS_MCP: string[] = ['kind', 'server', 'tool', 'grantedAt'];
-
-function hasUnknownGrantKeys(obj: WireObj, allowed: string[]): boolean {
-  const keys = Object.keys(obj);
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i];
-    if (obj[k] === undefined || obj[k] === null) continue;
-    if (!allowed.includes(k)) return true;
-  }
-  return false;
-}
-
 function hasUnknownBotGrants(value: unknown): boolean {
   if (value === undefined || value === null) return false;
   if (!Array.isArray(value)) return true;
@@ -2065,7 +2060,7 @@ function hasUnknownBotGrants(value: unknown): boolean {
     const obj = asObj(value[i]);
     if (obj === undefined) return true;
     const parsed = parseBotGrant(obj);
-    if (parsed === undefined) return true;
+    if (parsed === undefined || hasUnknownBotGrantKeys(parsed.kind, Object.keys(obj))) return true;
     const kind = str(obj.kind);
     if (kind === 'project' || kind === 'folder') {
       if (typeof obj.level !== 'string') return true;
@@ -2073,22 +2068,17 @@ function hasUnknownBotGrants(value: unknown): boolean {
       if (lv !== 'read' && lv !== 'write' && lv !== 'commands' && lv !== 'full') return true;
       if (typeof obj.path !== 'string' || obj.path.trim().length === 0) return true;
       if (obj.hostId !== undefined && obj.hostId !== null && typeof obj.hostId !== 'string') return true;
-      if (hasUnknownGrantKeys(obj, KNOWN_GRANT_KEYS_PATH)) return true;
     } else if (kind === 'computer') {
       if (typeof obj.level !== 'string') return true;
       const lv = obj.level;
       if (lv !== 'read' && lv !== 'write' && lv !== 'commands' && lv !== 'full') return true;
       if (obj.hostId !== undefined && obj.hostId !== null && typeof obj.hostId !== 'string') return true;
-      if (hasUnknownGrantKeys(obj, KNOWN_GRANT_KEYS_COMPUTER)) return true;
     } else if (kind === 'ssh') {
       if (typeof obj.level !== 'string') return true;
       const lv = obj.level;
       if (lv !== 'read' && lv !== 'exec') return true;
       if (typeof obj.serverId !== 'string' || obj.serverId.trim().length === 0) return true;
-      if (hasUnknownGrantKeys(obj, KNOWN_GRANT_KEYS_SSH)) return true;
-    } else if (kind === 'mcp_tool') {
-      if (hasUnknownGrantKeys(obj, KNOWN_GRANT_KEYS_MCP)) return true;
-    } else {
+    } else if (kind !== 'mcp_tool') {
       return true;
     }
   }
@@ -2426,6 +2416,7 @@ export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | 
     requestedProjectName: optStr(raw.requestedProjectName),
     requestedFolder: optBool(raw.requestedFolder),
     registerProjectOnly: optBool(raw.registerProjectOnly),
+    unregisterProjectOnly: optBool(raw.unregisterProjectOnly),
     availableProjects,
     existingProjects: strArray(raw.existingProjects),
     reason: str(raw.reason),
@@ -2580,10 +2571,9 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
   const rawPerm = asObj(raw.permission);
   if (rawPerm !== undefined) {
     const requestId = str(rawPerm.requestId) || id;
-    const rawTool = asObj(rawPerm.mcpTool);
-    const toolServer = str(rawTool?.server);
-    const toolName = str(rawTool?.tool);
-    const mcpTool = toolServer.length > 0 && toolName.length > 0 ? { server: toolServer, tool: toolName } : undefined;
+    const reason = str(rawPerm.reason);
+    const mcpTool = parseMcpToolRef(rawPerm.mcpTool);
+    const displayMcpTool = parseMcpToolRef(rawPerm.displayMcpTool);
     const options: PermissionOption[] = [];
     for (const item of asArr(rawPerm.options)) {
       const opt = asObj(item);
@@ -2611,15 +2601,16 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       toolKind,
       title: toolTitle,
       titleMessage: toolTitleMessage,
-      command: permissionCommandOf(toolKind, toolTitle, str(raw.rawInput), mcpTool),
+      command: permissionCommandOf(toolKind, toolTitle, str(raw.rawInput), mcpTool ?? displayMcpTool),
       filePath: locations.length > 0 ? locations[0].path : undefined,
       locationPaths: locations.length > 0 ? locations.map((loc: BotWorkRequestLocation): string => loc.path) : undefined,
       mcpTool,
+      displayMcpTool,
       rawInput: optStr(raw.rawInput),
       summary: str(raw.reason) || toolTitle,
       risk: parsePermissionRisk(rawPerm.risk),
       risky: typeof rawPerm.risky === 'boolean' ? rawPerm.risky : undefined,
-      reason: optStr(rawPerm.reason),
+      reason: reason.trim().length > 0 ? reason : optStr(raw.reason),
       texts: permissionResult === undefined ? parseRequestTexts(raw.content) : undefined,
       options,
       resolvedOptionId: permissionResult !== undefined
@@ -2992,12 +2983,12 @@ function encodeTargets(targets: BotTargetRef[]): WireObj[] {
   });
 }
 
-function encodeBotLimits(limits: BotLimits): WireObj {
+function encodeBotLimits(limits: Partial<BotLimits>): WireObj {
   const out: WireObj = {};
-  out.maxConcurrent = limits.maxConcurrent;
-  out.maxDaily = limits.maxDaily;
-  out.timeLimitMinutes = limits.timeLimitMinutes;
-  out.maxUnattendedRounds = limits.maxUnattendedRounds;
+  if (limits.maxConcurrent !== undefined) out.maxConcurrent = limits.maxConcurrent;
+  if (limits.maxDaily !== undefined) out.maxDaily = limits.maxDaily;
+  if (limits.timeLimitMinutes !== undefined) out.timeLimitMinutes = limits.timeLimitMinutes;
+  if (limits.maxUnattendedRounds !== undefined) out.maxUnattendedRounds = limits.maxUnattendedRounds;
   if (limits.inactivityLimitMinutes !== undefined) {
     out.inactivityLimitMinutes = limits.inactivityLimitMinutes;
   }

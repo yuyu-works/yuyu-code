@@ -155,6 +155,25 @@ private func source(
     #expect(ThreadRefMark(request(.delivered, delivery: delivery)) == .done)
   }
 
+  @Test func findsRunningReferencesAtUTF16Offsets() {
+    let text = NSMutableAttributedString(string: "🌱\n")
+    func append(_ mark: ThreadRefMark) {
+      text.append(NSAttributedString(string: "\u{FFFC}", attributes: [ThreadRefs.markKey: mark.rawValue]))
+    }
+    append(.running)
+    append(.running)
+    text.append(NSAttributedString(string: "\u{202F}Title\u{FFFC}"))
+    for mark in ThreadRefMark.allCases where mark != .running { append(mark) }
+    let last = text.length
+    append(.running)
+    #expect(ThreadRefs.runningOffsets(in: text) == [3, 4, last])
+
+    text.replaceCharacters(in: NSRange(location: 3, length: 2), with: "")
+    text.addAttribute(
+      ThreadRefs.markKey, value: ThreadRefMark.done.rawValue, range: NSRange(location: last - 2, length: 1))
+    #expect(ThreadRefs.runningOffsets(in: text).isEmpty)
+  }
+
   @Test func marksASession() throws {
     let still = ["commands": 1, "subagents": 0, "reportsBack": true] as [String: Any]
     let cases: [([String: Any], ThreadRefMark)] = [

@@ -83,7 +83,13 @@ import {
 } from './chosen-program'
 import type { AdapterLookup } from './codex-binary'
 import { isDesktopAppBinary } from './desktop-app-binary'
-import { findCommand, findCommands, needsShell, type Env } from './find-command'
+import {
+  findCommand,
+  findCommands,
+  needsShell,
+  type Env,
+  type FindCommandOptions,
+} from './find-command'
 import { inNpmRange, usable, type HarnessRule } from './harness-manifest'
 import { t, tCatalog, tYuyu, type CatalogKey, type HostKey } from './i18n'
 import {
@@ -784,9 +790,7 @@ export async function installedSpec(
   )
 }
 
-export interface DetectContext {
-  platform: Platform
-  env: Env
+export interface DetectContext extends FindCommandOptions {
   nodeRuntime: NodeRuntime
   binaryOverride: string | null
   node: NodeProbe
@@ -800,7 +804,6 @@ export interface DetectContext {
   manifestRule?: HarnessRule | null
   /** The session router every per-session agent launches through; null in a test without one. */
   sessionRouterPath?: string | null
-  isExecutable(file: string): Promise<boolean>
   /** Identifies desktop GUI app binaries without spawning them; defaults to static file checks. */
   isDesktopApp?(file: string): Promise<boolean>
   isFile?(file: string): Promise<boolean>

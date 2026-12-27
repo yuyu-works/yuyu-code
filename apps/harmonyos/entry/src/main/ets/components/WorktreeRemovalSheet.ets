@@ -3,6 +3,7 @@
 // offer, with Keep. When the worktree changed since, it shows the new state and asks again. Commits
 // left without a branch are named afterwards, with how to get them back.
 
+import { backSteps } from '../state/BackSteps';
 import { pasteboard } from '@kit.BasicServicesKit';
 import type {
   BotRequest, LooseWorktreeCommits, WorktreeCommit, WorktreeCommitFate, WorktreeCommitsElsewhere, WorktreeInspection,
@@ -721,6 +722,7 @@ struct WorktreeRemovalSheet {
         text: this.newBranchName,
         placeholder: newBranchNamePlaceholderText(this.lang),
       })
+        .placeholderColor(this.palette.faint)
         .fontSize(scaledFont(14.5, this.store.textSizeIndex))
         .fontFamily(MONO_FONT_FAMILY)
         .fontColor(this.palette.ink)
@@ -795,6 +797,7 @@ export struct WorktreeRemovalHost {
       .width(0)
       .height(0)
       .bindSheet($$this.open, this.Sheet(), {
+        onWillAppear: (): void => backSteps.notifyCover(),
         height: SheetSize.FIT_CONTENT,
         dragBar: true,
         showClose: false,

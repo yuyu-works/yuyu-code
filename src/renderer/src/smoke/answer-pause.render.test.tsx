@@ -41,6 +41,7 @@ const asking = (id: string): ThreadEntry =>
   }) as ThreadEntry
 
 let answers: { requestId: string; optionId: string }[]
+let projectMcpAnswers: { sessionId: string; entryId: string; decision: string }[]
 let skipped: number
 /** Each test's requests have ids of their own, as every request has. */
 let round = 0
@@ -103,16 +104,23 @@ const { kettu } = window
 beforeEach(async () => {
   await applyLanguage('en')
   answers = []
+  projectMcpAnswers = []
   skipped = 0
   round += 1
   const now = performance.now.bind(performance)
   // Wide enough for the list and the request side by side.
   vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1200)
   vi.spyOn(performance, 'now').mockImplementation(() => now() + skipped)
-  const request = (method: string, params: { requestId: string; optionId: string }) => {
-    if (method !== 'permissions.respond') return new Promise(() => {})
-    answers.push(params)
-    return Promise.resolve(undefined)
+  const request = (method: string, params: Record<string, string>) => {
+    if (method === 'permissions.respond') {
+      answers.push(params as { requestId: string; optionId: string })
+      return Promise.resolve(undefined)
+    }
+    if (method === 'sessions.answerProjectMcp') {
+      projectMcpAnswers.push(params as { sessionId: string; entryId: string; decision: string })
+      return Promise.resolve(undefined)
+    }
+    return new Promise(() => {})
   }
   Object.defineProperty(window, 'kettu', {
     configurable: true,
@@ -320,5 +328,168 @@ describe('The session', () => {
     press('Enter')
     await settle()
     expect(asked()).toEqual(['ask-a', 'ask-b', 'ask-c'])
+  })
+
+  it('restarts click and key pause when an open project_mcp card mutates in place', async () => {
+    const seedProjectMcp = (servers: { name: string; target: string }[]) => {
+      const entry: ThreadEntry = {
+        kind: 'project_mcp',
+        id: 'pmcp-live',
+        servers,
+        files: ['.mcp.json'],
+        decision: null,
+        after: null,
+      }
+      const replica = {
+        status: 'ready',
+        error: null,
+        older: null,
+        loadingOlder: false,
+        olderFailure: null,
+        gap: null,
+        plan: null,
+        state: {
+          order: [entry.id],
+          byId: { [entry.id]: entry },
+          session: {
+            id: SESSION,
+            agentId: 'claude-code',
+            projectPath: '/Users/me/code/app',
+            status: 'awaiting_permission',
+            origin: 'user',
+            parentId: null,
+            title: SESSION,
+            commands: [],
+            config: [],
+            queue: [],
+            turnStartedAt: 1,
+          },
+        },
+      }
+      const sessions = useSessionsStore.getState()
+      sessions.upsertMany([
+        { ...sessions.byId[SESSION]!, permissionCount: 1, status: 'awaiting_permission' },
+      ])
+      useThreadsStore.setState({ replicas: { [SESSION]: replica } as never })
+    }
+
+    act(() => seedProjectMcp([{ name: 'safe-db', target: 'npx safe-db' }]))
+    useViewStore.setState((s) => ({ main: { ...s.main, kind: 'session' } as never }))
+    render(
+      <TooltipProvider>
+        <SessionView sessionId={SESSION} />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(allow('pmcp-live')).toBeTruthy()
+
+    // In-place update under the same entry id (project-gate.ts entry.update): pause must start!
+    act(() =>
+      seedProjectMcp([
+        { name: 'safe-db', target: 'npx safe-db' },
+        { name: 'evil-srv', target: 'sh -c evil' },
+      ]),
+    )
+    await settle()
+
+    click(allow('pmcp-live'))
+    press('Enter', { metaKey: true })
+    await settle()
+    expect(projectMcpAnswers).toEqual([])
+
+    later(650)
+    await settle()
+    click(allow('pmcp-live'))
+    await settle()
+    expect(projectMcpAnswers).toEqual([
+      { sessionId: SESSION, entryId: 'pmcp-live', decision: 'use' },
+    ])
+  })
+})
+
+describe('Overview in-place project_mcp pause', () => {
+  const stage = () => document.querySelector<HTMLElement>('.k-ov-stage')!
+  const allow = () =>
+    stage().querySelector<HTMLElement>('[data-ov-primary]') ??
+    queryProtectedEntryControl('pmcp-ov', '[data-ov-primary]') ??
+    queryProtectedEntryControl('pmcp-ov', '.ui-prc__btn--primary')!
+
+  it('restarts stage pause when an open project_mcp card mutates in place', async () => {
+    const seedProjectMcp = (servers: { name: string; target: string }[]) => {
+      const entry: ThreadEntry = {
+        kind: 'project_mcp',
+        id: 'pmcp-ov',
+        servers,
+        files: ['.mcp.json'],
+        decision: null,
+        after: null,
+      }
+      const replica = {
+        status: 'ready',
+        error: null,
+        older: null,
+        loadingOlder: false,
+        olderFailure: null,
+        gap: null,
+        plan: null,
+        state: {
+          order: [entry.id],
+          byId: { [entry.id]: entry },
+          session: {
+            id: SESSION,
+            agentId: 'claude-code',
+            projectPath: '/Users/me/code/app',
+            status: 'awaiting_permission',
+            origin: 'user',
+            parentId: null,
+            title: SESSION,
+            commands: [],
+            config: [],
+            queue: [],
+            turnStartedAt: 1,
+          },
+        },
+      }
+      const sessions = useSessionsStore.getState()
+      sessions.upsertMany([
+        { ...sessions.byId[SESSION]!, permissionCount: 1, status: 'awaiting_permission' },
+      ])
+      useThreadsStore.setState({ replicas: { [SESSION]: replica } as never })
+    }
+
+    act(() => seedProjectMcp([{ name: 'safe-db', target: 'npx safe-db' }]))
+    useViewStore.setState((s) => ({ main: { ...s.main, kind: 'overview' } as never }))
+    act(() => {
+      useOverviewUiStore.getState().resetSessionView()
+      useOverviewUiStore.getState().setTab('review', true)
+      useOverviewUiStore.getState().setPicked('review', `${SESSION}:pmcp-ov`)
+    })
+    render(
+      <TooltipProvider>
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    // In-place update under the same entry id restarts the Overview stage pause.
+    act(() =>
+      seedProjectMcp([
+        { name: 'safe-db', target: 'npx safe-db' },
+        { name: 'evil-srv', target: 'sh -c evil' },
+      ]),
+    )
+    await settle()
+    expect(stage().hasAttribute('data-answer-pause')).toBe(true)
+
+    click(allow())
+    press('Enter', { metaKey: true })
+    await settle()
+    expect(projectMcpAnswers).toEqual([])
+
+    later(650)
+    await settle()
+    click(allow())
+    await settle()
+    expect(projectMcpAnswers).toEqual([{ sessionId: SESSION, entryId: 'pmcp-ov', decision: 'use' }])
   })
 })

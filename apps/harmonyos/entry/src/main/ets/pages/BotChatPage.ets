@@ -7,6 +7,7 @@
 // - Active chat: embeds SessionDetailPage with BotLiveWorkStrip and BotWorkApprovalDock.
 // - Visibility & unread sync via store.botAppear / store.botDisappear.
 
+import { showAppAlert } from '../state/AppAlert';
 import { securityLock } from '../state/SecurityLockStore';
 import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
@@ -39,6 +40,7 @@ import type {
 import type { AppStore } from '../state/AppStore';
 import { firstMessageDraftId } from '../state/ComposerDrafts';
 import type { DraftOptions } from '../state/ComposerDrafts';
+import type { VoiceDraft, VoiceIssue } from '../state/VoiceInputController';
 import type { AttachmentDraft, DraftTile, UploadData } from '../state/AttachmentDraft';
 import type { AttachmentSource } from '../state/AttachmentPicker';
 import type { WaitingBotWorkItem } from '../state/BotHelpers';
@@ -56,6 +58,7 @@ import type { BotPanelTab, BotSettingsTab, NewBotPrefill } from '../theme/BotV2S
 import { sessionStrings } from '../theme/SessionStrings';
 import { scaledFont } from '../theme/Typography';
 import { AttachmentTray } from '../components/AttachmentTray';
+import { VoiceButton, VoiceErrorBanner, VoiceRecordingBar } from '../components/VoiceRecordingBar';
 import { BotAvatarView } from '../components/BotAvatarView';
 import {
   BotArchivedChatsView,
@@ -78,7 +81,7 @@ import { SessionDetailPage } from './SessionDetailPage';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
-import { BackArrow } from '../components/BackStep';
+import { BackArrow, PanelCover } from '../components/BackStep';
 import { Scrim } from '../components/Scrim';
 
 let botChatScreenSeq: number = 0;
@@ -86,6 +89,7 @@ const LONG_PASTE_THRESHOLD: number = 10000;
 
 @Component
 export struct BotChatPage {
+  private closed: boolean = false;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink @Watch('onStoreChanged') store: AppStore;
   @Prop hostId: string;
@@ -102,6 +106,11 @@ export struct BotChatPage {
 
   @State currentChatId: string = 'main';
   @State firstDraft: string = '';
+  @State private voice: VoiceDraft | null = null;
+  @State private voiceIssue: VoiceIssue | null = null;
+  onOpenVoiceSettings?: () => void;
+  private firstEditor: TextAreaController = new TextAreaController();
+  private firstCaret: number = -1;
   @State firstTiles: DraftTile[] = [];
   @State private pendingTick: number = 0;
   @State sendError: string = '';
@@ -139,8 +148,9 @@ export struct BotChatPage {
   });
   // Where an empty chat's draft is saved until its first message goes.
   private firstDraftId: string = '';
-  private readonly firstTilesChanged: () => void = (): void => {
+  private readonly firstTilesChanged: (recoveredText?: string) => void = (recoveredText?: string): void => {
     if (this.firstBox === null) return;
+    if (recoveredText !== undefined) this.firstDraft = recoveredText;
     this.firstTiles = this.firstBox.items.slice();
     this.storeFirstDraft();
     this.syncFirstSend();
@@ -154,6 +164,10 @@ export struct BotChatPage {
   onOpenSettings: (hostId: string, botId: string, tab: BotSettingsTab) => void = () => {};
   onOpenNewBot: (hostId: string, prefill: NewBotPrefill) => void = () => {};
   onOpenUsage: (hostId: string) => void = () => {};
+
+  private voiceDraft(systemOnce: boolean = false): VoiceDraft {
+    return { target: this.chatInView(), text: this.firstDraft, caret: this.firstCaret, systemOnce };
+  }
 
   aboutToAppear(): void {
     botChatScreenSeq += 1;
@@ -169,6 +183,7 @@ export struct BotChatPage {
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     this.shownChat = '';
     this.pendingActions.dispose();
     if (this.screenId.length > 0) {
@@ -223,6 +238,7 @@ export struct BotChatPage {
   }
 
   private resetForChatSwitch(): void {
+    this.voiceIssue = null;
     this.shownChat = this.chatInView();
     this.closeFirstDraft();
     this.sendError = '';
@@ -242,6 +258,7 @@ export struct BotChatPage {
   private restoreFirstDraft(): void {
     const id = firstMessageDraftId(this.hostId, this.botId, this.firstDraftChatId());
     this.firstDraftId = id;
+    this.firstCaret = -1;
     const options = this.store.draftOptions(id);
     this.firstDraft = this.store.draftText(id);
     if (options !== undefined) {
@@ -469,19 +486,12 @@ export struct BotChatPage {
       this.setFirstDraft('');
       this.closeFirstDraft();
     }
-    this.store.moveBotFirstDraft(this.hostId, this.botId, this.resolvedFullSessionId());
+    void this.store.moveBotFirstDraft(this.hostId, this.botId, this.resolvedFullSessionId());
   }
 
   private storeFirstDraft(): void {
     if (!this.firstDraftStored) return;
     this.store.setBotFirstDraft(this.hostId, this.botId, this.firstDraft, this.firstBox?.records() ?? []);
-  }
-
-  private addRevisionToDraft(prompt: string): void {
-    this.store.addToDraft(this.resolvedFullSessionId(), prompt);
-    try {
-      this.getUIContext().getFocusController().requestFocus('session-reply');
-    } catch { /* ignore */ }
   }
 
   private isPersonalAssistant(bot: BotView): boolean {
@@ -648,10 +658,10 @@ export struct BotChatPage {
     return this.firstBox === null || this.firstBox.ready;
   }
 
-  private canSendFirst(): boolean {
+  private canSendFirst(hasText: boolean = this.firstDraft.trim().length > 0): boolean {
     if (this.isSendingFirst() || !this.hostConnected() || this.liveBot()?.paused === true) return false;
     if (!this.firstAttachmentsReady()) return false;
-    return this.firstDraft.trim().length > 0 || this.firstTiles.length > 0;
+    return hasText || this.firstTiles.length > 0;
   }
 
   private async pickInitialAttachment(source: AttachmentSource): Promise<void> {
@@ -694,6 +704,7 @@ export struct BotChatPage {
   }
 
   private async sendFirstMessage(text: string, sourceKey: string = 'send_first'): Promise<void> {
+    if (!this.firstDraftId || !this.store.prepareDraftSend(this.firstDraftId)) return;
     const bot = this.liveBot();
     const trimmed = text.trim();
     const hasAttachments = this.firstTiles.length > 0;
@@ -720,15 +731,10 @@ export struct BotChatPage {
     const draftId = this.firstDraftId;
     const box = this.firstBox;
     const options = this.firstOptions();
-    const item = this.store.startSend(draftId, bot.id, trimmed, box !== null ? box.records() : [], [], JSON.stringify(options));
+    const records = box?.records() ?? [];
+    const item = this.store.startSend(draftId, bot.id, trimmed, records, [], JSON.stringify(options));
     this.setFirstDraft('');
     const taken: DraftTile[] = box !== null ? box.take() : [];
-    const records: AttachmentRecord[] = [];
-    for (let i = 0; i < taken.length; i++) {
-      if (taken[i].record !== undefined) {
-        records.push(taken[i].record!);
-      }
-    }
 
     const res = await this.pendingActions.run(
       sourceKey,
@@ -858,26 +864,38 @@ export struct BotChatPage {
       ? this.store.findSession(`${this.hostId}/${chat.sessionId}`)?.title
       : undefined;
     const title = botChatDisplayTitle(chat, sessTitle, this.lang());
-    this.getUIContext().showAlertDialog({
+    const hostId = this.hostId;
+    const botId = bot.id;
+    const chatId = chat.id;
+    const find = (current: BotView): BotChat | undefined => botChatById(current, chatId);
+    showAppAlert(this.getUIContext(), {
       title: s.deleteChatTitle.replace('{title}', title),
       message: s.deleteChatBody.replace('{name}', bot.name),
       primaryButton: { value: s.cancel, action: (): void => {} },
       secondaryButton: {
         value: s.deletePermanently,
         fontColor: this.palette.dangerStrong,
-        action: (): void => { void this.performDeleteChat(bot, chat, goBackAfter); },
+        action: (): void => { void this.performDeleteChat(hostId, bot, chat, goBackAfter); },
       },
-    });
+    }, (): boolean => !this.closed && this.hostId === hostId && this.botId === botId &&
+      this.liveBot() !== undefined && find(this.liveBot()!) !== undefined &&
+      (!goBackAfter || this.liveChat()?.id === chatId),
+      (): void => {
+        const current = this.liveBot();
+        if (current === undefined) return;
+        const next = find(current);
+        if (next !== undefined) this.confirmDeleteChat(current, next, goBackAfter);
+      });
   }
 
-  private async performDeleteChat(bot: BotView, chat: BotChat, goBackAfter: boolean): Promise<void> {
+  private async performDeleteChat(hostId: string, bot: BotView, chat: BotChat, goBackAfter: boolean): Promise<void> {
     if (!this.hostConnected()) return;
     const wasDefault = isBotDefaultChat(bot, chat);
     const title = botChatDisplayTitle(chat, undefined, this.lang());
     await this.pendingActions.run(
       'chat:delete',
       async (): Promise<void> => {
-        const updated = await this.store.deleteBotChat(this.hostId, bot.id, chat.id);
+        const updated = await this.store.deleteBotChat(hostId, bot.id, chat.id);
         const s = botV2Strings(this.lang());
         const nextDefault = defaultBotChat(updated);
         const msg = (wasDefault && nextDefault !== undefined && nextDefault.id !== chat.id)
@@ -886,7 +904,7 @@ export struct BotChatPage {
               .replace('{next}', botChatDisplayTitle(nextDefault, undefined, this.lang()))
           : s.deletedToast.replace('{title}', title);
         this.store.showToast(msg, '', undefined, 'trash');
-        if (goBackAfter) this.onBack();
+        if (goBackAfter && !this.closed && this.hostId === hostId && this.botId === bot.id) this.onBack();
       },
       {
         groupKey: 'chat_action',
@@ -1479,6 +1497,10 @@ export struct BotChatPage {
           if (this.firstTiles.length > 0) {
             AttachmentTray({
               items: this.firstTiles,
+              draftHost: this.hostId, draftOwner: this.firstDraftId,
+              readUnsupported: this.store.draftImageUnsupported[this.hostId] === true,
+              readDraftImage: (host: string, id: string, open: () => boolean): Promise<string | undefined> =>
+                this.store.readDraftImage(this.firstDraftId, host, id, open),
               palette: this.palette,
               strings: this.strings,
               textSizeIndex: this.store.textSizeIndex,
@@ -1493,8 +1515,10 @@ export struct BotChatPage {
             placeholder: this.isPersonalAssistant(bot)
               ? this.personalCopy().personalComposerPlaceholder
               : botV2Strings(this.lang()).botChatPlaceholder.replace('{name}', bot.name),
-            text: this.firstDraft,
+            text: this.firstDraft, controller: this.firstEditor,
           })
+            .enabled(this.voice === null)
+            .onTextSelectionChange((_start: number, end: number): void => { this.firstCaret = end; })
             .fontSize(scaledFont(15, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
             .placeholderColor(this.palette.faint)
@@ -1503,6 +1527,32 @@ export struct BotChatPage {
             .constraintSize({ minHeight: 44, maxHeight: 120 })
             .onChange((v: string): void => this.handleFirstDraftChange(v));
 
+          if (this.voice !== null) {
+            VoiceRecordingBar({
+              original: this.voice, target: this.chatInView(),
+              palette: this.palette, language: this.strings.language, editor: this.firstEditor,
+              draft: (): VoiceDraft => this.voiceDraft(),
+              canSendDirectly: this.canSendFirst(true),
+              guardSend: (): () => boolean => this.store.hostWriteGuard(this.hostId),
+              onFailure: (issue: VoiceIssue): void => { this.voiceIssue = issue; },
+              onDirectSend: (text: string): void => {
+                if (!this.closed && this.shownChat === this.chatInView() && this.rawSessionId().length === 0 &&
+                  text === this.firstDraft && this.canSendFirst()) void this.sendFirstMessage(text);
+              },
+              insert: (text: string, caret: number): void => {
+                this.firstCaret = caret;
+                this.setFirstDraft(text);
+              },
+              onClose: (): void => { this.voice = null; },
+            });
+          } else if (this.voiceIssue !== null) {
+            VoiceErrorBanner({
+              issue: this.voiceIssue, palette: this.palette, language: this.strings.language,
+              busy: this.isSendingFirst(), onSettings: this.onOpenVoiceSettings,
+              onDismiss: (): void => { this.voiceIssue = null; },
+              onRetry: (): void => { this.voice = this.voiceDraft(true); },
+            });
+          }
           Row({ space: 6 }) {
             // + menu: Photos, Camera, Files, Quick dispatch…
             Stack({ alignContent: Alignment.Center }) {
@@ -1553,11 +1603,17 @@ export struct BotChatPage {
             }
             .height(32)
             .constraintSize({ maxWidth: 120 })
+            .flexShrink(1)
             .padding({ left: 9, right: 8 })
             .borderRadius(16)
             .border({ width: 0.5, color: this.palette.line })
             .bindMenu(this.FirstModelMenu);
-
+            if (!this.isSendingFirst()) {
+              VoiceButton({
+                palette: this.palette, language: this.strings.language,
+                onStart: (): void => { this.voiceIssue = null; this.voice = this.voiceDraft(); },
+              });
+            }
             // Send button
             Stack({ alignContent: Alignment.Center }) {
               if (this.isSpinning('send_first')) {
@@ -1586,6 +1642,7 @@ export struct BotChatPage {
               }
             });
           }
+          .visibility(this.voice === null ? Visibility.Visible : Visibility.None)
           .width('100%')
           .alignItems(VerticalAlign.Center);
         }
@@ -1631,6 +1688,7 @@ export struct BotChatPage {
             text: this.renameDraft,
             placeholder: botV2Strings(this.lang()).chatTitlePlaceholder,
           })
+            .placeholderColor(this.palette.faint)
             .fontSize(scaledFont(15, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle)
@@ -1706,8 +1764,13 @@ export struct BotChatPage {
     }
   }
 
+  private coversVoiceInput(): boolean {
+    return this.quickDispatchOpen || this.switcherOpen;
+  }
+
   build() {
     Stack({ alignContent: Alignment.Center }) {
+      PanelCover({ covered: this.coversVoiceInput(), current: (): boolean => this.coversVoiceInput() });
       Column({ space: 0 }) {
         if (this.liveBot() === undefined) {
           Row() {
@@ -1760,6 +1823,7 @@ export struct BotChatPage {
               Column({ space: 0 }) {
                 SessionDetailPage({
                   store: this.store,
+                  onOpenVoiceSettings: this.onOpenVoiceSettings,
                   sessionId: this.resolvedFullSessionId(),
                   revealRequestId: this.revealRequestId,
                   palette: this.palette,
@@ -1789,15 +1853,6 @@ export struct BotChatPage {
                   onOpenBotChat: (hId: string, bId: string, cId: string, quote?: string): void =>
                     this.onOpenBotChat(hId, bId, cId, quote),
                   onOpenUsage: (hId: string): void => this.onOpenUsage(hId),
-                  onAskToRevise: (prompt: string): void => this.addRevisionToDraft(prompt),
-                  onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void => {
-                    if (hId === this.hostId && bId === this.botId) {
-                      this.addRevisionToDraft(prompt);
-                    } else {
-                      this.store.addRevisionToBotDraft(hId, bId, prompt);
-                      this.onOpenBotChat(hId, bId, this.store.botDefaultChatId(hId, bId));
-                    }
-                  },
                 });
               }
               .width('100%')

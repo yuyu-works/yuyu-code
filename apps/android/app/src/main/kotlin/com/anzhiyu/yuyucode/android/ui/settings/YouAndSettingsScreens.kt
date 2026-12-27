@@ -171,6 +171,8 @@ import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.yuyuHazeSource
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.rememberLazyListScrolledState
+import com.anzhiyu.yuyucode.android.ui.home.cards.HomeListSettings
+import com.anzhiyu.yuyucode.android.ui.home.cards.homeCardsEnabled
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
 import com.anzhiyu.yuyucode.android.ui.main.LocalTabletDetailHasBack
 import com.anzhiyu.yuyucode.android.ui.main.LocalTabletSidebarDocked
@@ -371,11 +373,8 @@ internal fun SignInFailure.localizedNotice(): String = when (this) {
     } else {
         "Could not reach Yuyu Code right now. Check your network and try again."
     }
-    SignInFailure.DEVICE_LIMIT -> if (YuyuStrings.isChinese()) {
-        "账号已达到套餐设备上限，请前往 code.anzhiyu.com 下线闲置设备后再试。"
-    } else {
-        "All device slots on your plan are in use. Sign out an old device on code.anzhiyu.com and try again."
-    }
+    SignInFailure.DEVICE_LIMIT ->
+        YuyuStrings.t("Your plan's devices are all signed in. Sign one out on kettu.sh, then try again.")
     SignInFailure.DISABLED -> if (YuyuStrings.isChinese()) {
         "此鱼鱼 Code 账号已被停用。"
     } else {
@@ -2649,7 +2648,7 @@ private fun AccountSettingsSubScreen(
                 if (plan != null) {
                     item(key = "acct_plan") {
                         SettingsGroupSection(
-                            header = if (YuyuStrings.isChinese()) "订阅方案" else "Plan",
+                            header = YuyuStrings.t("Account limits"),
                             headerTrailing = {
                                 YuyuTag(
                                     text = plan.name,
@@ -4581,6 +4580,8 @@ private fun AppearanceSettingsSubScreen(
         else ThemePreviewColors.from(themeState.activeInstalledTheme, dark = true, optionValues = activeOptionValues)
     }
 
+    val showHomeLists = homeCardsEnabled()
+
     // 7-step text size slider index (defaults to standard Large = index 3 when following system).
     val effectiveStepIndex = ui.textSizeStep?.index ?: TextSizeStep.Large.index
     val previewStep = TextSizeStep.fromIndex(effectiveStepIndex) ?: TextSizeStep.Large
@@ -4829,6 +4830,10 @@ private fun AppearanceSettingsSubScreen(
                         )
                     }
                 }
+            }
+
+            if (showHomeLists) {
+                item(key = "app_home_sessions") { HomeListSettings() }
             }
 
             // 2.5 Reading font / typography preference (compatible with 7-step text size scaling)

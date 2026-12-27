@@ -2,13 +2,23 @@
 // line where it changes.
 
 import type { RetrySwitchAgentParams } from '@shared/agent-host'
-import type { Patch, SessionProviderView, ThreadState } from '@shared/thread'
+import { resolveProviderRoute, routedModel, routeUpstreamProtocol } from '@shared/agent-providers'
+import {
+  harnessOf,
+  type AgentId,
+  type Patch,
+  type SessionProviderView,
+  type ThreadState,
+} from '@shared/thread'
+import { defaultProviderModel } from '@shared/yuyu/model-order'
 import { t } from '../i18n'
 import type { AgentProviderManager } from '../providers/manager'
 import type { SessionRecord } from '../storage'
 import { agentEntryBefore } from '../artifacts/entries'
 
-type Providers = Partial<Pick<AgentProviderManager, 'library' | 'resolveBoundProviderForModelSync'>>
+type Providers = Partial<
+  Pick<AgentProviderManager, 'getConfig' | 'library' | 'resolveBoundProviderForModelSync'>
+>
 
 export type SwitchTarget = 'agentId' | 'options' | 'provider'
 
@@ -64,4 +74,28 @@ export function providerLine(
     op: 'entry.add',
     entry: { kind: 'notice', id, severity: 'info', title, runsOn, after },
   }
+}
+
+// A ZCode session keeps the model it started on. Compare with the model the provider will launch.
+export function sameEarlierProvider(
+  providers: Providers | undefined,
+  agentId: AgentId,
+  recorded: SessionProviderView | null,
+  target: SessionProviderView | null,
+): boolean {
+  if (!recorded || !target) return recorded === target
+  if (recorded.providerId !== target.providerId || !recorded.protocol) return false
+  const provider = providers?.library?.getProviderSync?.(target.providerId)
+  if (!provider) return false
+  const binding = providers
+    ?.getConfig?.(agentId)
+    ?.bindings.find((b) => b.providerId === target.providerId)
+  const harness = harnessOf(agentId)
+  const model =
+    target.model?.trim() ||
+    binding?.mainModel?.trim() ||
+    defaultProviderModel(harness, provider.models)
+  if (harness === 'zcode' && recorded.model?.trim() !== model) return false
+  const route = resolveProviderRoute(harness, provider, binding, routedModel(provider, model))
+  return recorded.protocol === routeUpstreamProtocol(route)
 }

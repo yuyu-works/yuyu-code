@@ -297,19 +297,6 @@
 }
 
 /* A computer's page: the Load group's four tiles, and its battery beside Live. */
-:is(.kettu-settings, .kettu-sd) .k-load-live {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(6px * var(--spacing-scale));
-  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
-  color: var(--muted);
-}
-:is(.kettu-settings, .kettu-sd) .k-load-live__dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--success);
-}
 :is(.kettu-settings, .kettu-sd) .k-load-tiles {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(220px * var(--ui-scale))), 1fr));

@@ -104,6 +104,7 @@ import {
   listInstalled,
   runNpm,
   runProgram,
+  type ProgramOptions,
   type ProgramRun,
 } from './adapter-install'
 import {
@@ -193,6 +194,7 @@ import {
   otherManagerOf,
   installPlans,
   isAppManagedBinaryPath,
+  npmBin,
   packageGlobalInstallOf,
   pnpmWait,
   printedFailure,
@@ -415,6 +417,7 @@ import {
   runsOnOldAccount,
   settleLimitsOwner,
 } from './agent-manager/limits-owner'
+import { Subscriptions } from './agent-manager/subscriptions'
 import { CodexSignIns } from './agent-manager/codex-sign-in'
 import { ConfigWatch } from './agent-manager/config-watch'
 
@@ -481,6 +484,7 @@ export class AgentManager {
   /** Small models refused to an agent's account, until it signs in again or lists its models. */
   readonly refusedLightModels = new RefusedLightModels()
   private readonly usageLimits: UsageLimits
+  readonly subscriptions: Subscriptions
   private readonly configWatch: ConfigWatch
   private readonly codexSignIns: CodexSignIns
 
@@ -531,6 +535,14 @@ export class AgentManager {
       display: (slot) => this.display(slot),
       chosenFolder: (slot) => this.chosenFolder(slot),
       ownHome: (slot) => this.ownHome(slot),
+      configFolder: (agentId) => this.configFolder(agentId),
+      limitsRead: (...args) => this.subscriptions.limitsRead(...args),
+      emit: (slot) => this.emit(slot),
+    })
+    this.subscriptions = new Subscriptions({
+      slots: this.slots,
+      registeredSlot: (agentId) => this.registeredSlot(agentId),
+      isOfficialDisabled: (agentId) => this.isOfficialDisabled(agentId),
       configFolder: (agentId) => this.configFolder(agentId),
       emit: (slot) => this.emit(slot),
     })
@@ -838,6 +850,20 @@ export class AgentManager {
     return root
   }
 
+  /** A removable drive can change between detection and an install, update or uninstall. */
+  private async runInstaller(id: HarnessId, options: ProgramOptions): Promise<ProgramRun> {
+    const at = options.args.indexOf('--prefix')
+    const prefix = at < 0 ? null : options.args[at + 1]
+    if (prefix) {
+      const p = options.platform === 'win32' ? path.win32 : path.posix
+      const root = this.installRoots.find((dir) =>
+        sameCommandPath(p.join(dir, id), prefix, options.platform),
+      )
+      if (root) await this.writableRoot(id, root)
+    }
+    return (this.deps.runProgram ?? runProgram)(options)
+  }
+
   private async runDetect(h: Harness): Promise<void> {
     const platform = this.deps.platform
     const harnessSettings = this.deps.settings().agents[h.def.id]
@@ -856,6 +882,20 @@ export class AgentManager {
       externallyManaged: false,
     }
     const installable = hasBuild(h.def, platform) ? h.def.installs : undefined
+    const root = this.installRoot
+    const plansForInstall = () =>
+      installable
+        ? installPlans(installable, {
+            platform,
+            archive: this.archiveToInstall(h),
+            env,
+            npm: node.npmPath,
+            root,
+            customRoot: root !== this.deps.adaptersDir,
+            agentId: h.def.id,
+            isExecutable,
+          })
+        : []
     if (uninstalled) {
       // Never probe or execute binaries for an uninstalled harness, even if a stale binaryPath
       // remains in settings.json; only compute filesystem-only install plans.
@@ -867,26 +907,24 @@ export class AgentManager {
             reason: { kind: 'not-installed' },
           }
         : noVersion(h.def)
-      plans = installable
-        ? await installPlans(installable, {
-            platform,
-            archive: this.archiveToInstall(h),
-            env,
-            npm: node.npmPath,
-            root: this.installRoot,
-            agentId: h.def.id,
-            isExecutable,
-          })
-        : []
+      plans = await plansForInstall()
     } else {
+      const installDirs = await readableRoots(this.installRoots, this.deps.adaptersDir, h.def.id)
+      const p = platform === 'win32' ? path.win32 : path.posix
+      const fallbackDirs = h.def.installs?.npm
+        ? installDirs
+            .filter((dir) => dir !== this.deps.adaptersDir)
+            .map((dir) => npmBin(p.join(dir, h.def.id), platform))
+        : []
       const detection = await (this.deps.detect ?? detectAgent)(h.def, {
         platform,
         env,
         nodeRuntime: this.deps.nodeRuntime,
         binaryOverride: harnessSettings?.binaryPath ?? null,
         node,
-        adaptersDir: this.installRoot,
-        installDirs: await readableRoots(this.installRoots, this.deps.adaptersDir, h.def.id),
+        adaptersDir: root,
+        installDirs,
+        fallbackDirs,
         sessionRouterPath: this.deps.sessionRouterPath ?? null,
         versions: this.versionChoice(h),
         manifestRule: this.rule(h),
@@ -901,17 +939,7 @@ export class AgentManager {
         this.deps.diagnostics.log(level, message)
       ;[installedCli, plans, route] = await Promise.all([
         running ? readCliVersion(h.def.id, running.dir, log) : null,
-        installable && !isWrongCliProgram(detection.cli)
-          ? installPlans(installable, {
-              platform,
-              archive: this.archiveToInstall(h),
-              env,
-              npm: node.npmPath,
-              root: this.installRoot,
-              agentId: h.def.id,
-              isExecutable,
-            })
-          : [],
+        isWrongCliProgram(detection.cli) ? [] : plansForInstall(),
         this.cliMethod(h, detection, env, node),
       ])
       effective = detection
@@ -1363,6 +1391,7 @@ export class AgentManager {
       if (previous.agents[h.def.id]?.configDir === next.agents[h.def.id]?.configDir) continue
       const slot = this.home(h)
       slot.account = null
+      this.subscriptions.credentialsChanged(slot)
       slot.limits.clear()
       this.hooks.configChanged(slot.id)
     }
@@ -2805,7 +2834,7 @@ export class AgentManager {
           isExecutable: (file) => isExecutableFile(file, platform),
         })
       : null
-    const run = await runProgram({
+    const run = await this.runInstaller(id, {
       program: found ?? program.program,
       args: program.args,
       cwd: os.homedir(),
@@ -3433,6 +3462,7 @@ export class AgentManager {
           this.deps.diagnostics.log('warn', `${slot.name}: the plan limits read failed: ${message}`)
         })
       }
+      this.refreshProviderStates()
     }, this.timings.limitsBackgroundMs)
     this.limitsTimer.unref?.()
   }
@@ -4355,7 +4385,7 @@ export class AgentManager {
           if (signal.aborted) return
         }
         const attempt = async ({ program, args, env }: typeof run): Promise<string | null> => {
-          const result = await (this.deps.runProgram ?? runProgram)({
+          const result = await this.runInstaller(h.def.id, {
             program,
             args,
             cwd: os.homedir(),
@@ -4805,6 +4835,7 @@ export class AgentManager {
       def,
       platform,
       home: os.homedir(),
+      localAppData: getEnv(env, 'LOCALAPPDATA', platform),
       root: this.installRoot,
       plans,
       copy,
@@ -5009,6 +5040,28 @@ export class AgentManager {
       throw invalidParams(t('agent.binaryInstall.unavailable', { command: plan.command }))
     }
     if (plan.id === 'archive') return this.installArchive(h, plan, root)
+    const verify = async (): Promise<void> => {
+      this.cliVersions.clear()
+      await Promise.all([...this.harnesses.values()].map((other) => this.detect(other)))
+      if (this.programRuns(h)) return
+      const { detection } = h
+      if (detection && detection.state !== 'available' && detection.cli) {
+        throw new Error(detection.detail)
+      }
+      // A custom prefix is searched directly. Adding it to PATH would not repair the install.
+      if (plan.npmPrefix) throw new Error(t('agent.binaryInstall.incomplete', { agent }))
+      const folder = await installedFolder(plan, installs, {
+        platform: this.deps.platform,
+        home: os.homedir(),
+        npmPrefix: () => this.npmPrefix(plan.tool, h.def.id),
+      })
+      const command = programOf(h.def)?.command ?? agent
+      throw new Error(
+        folder
+          ? t('agent.binaryInstall.notOnPath', { agent, command, folder })
+          : t('agent.binaryInstall.notFound', { agent, command }),
+      )
+    }
     if (plan.manifest) {
       const manifest = plan.manifest
       this.assertNoInstall(h)
@@ -5056,23 +5109,7 @@ export class AgentManager {
             fetch: this.network.fetchFor(h.def.id),
             onOutput,
           })
-          this.cliVersions.clear()
-          await Promise.all([...this.harnesses.values()].map((other) => this.detect(other)))
-          if (this.programRuns(h)) return
-          this.assertProgramFound(h)
-          const folder = await installedFolder(plan, installs, {
-            platform,
-            home,
-            npmPrefix: () => this.npmPrefix(plan.tool, h.def.id),
-          })
-          const { launch } = h.def
-          const own = launch.kind === 'binary' || launch.kind === 'package' ? launch.command : null
-          const command = h.def.cli?.command ?? own ?? agent
-          throw new Error(
-            folder
-              ? t('agent.binaryInstall.notOnPath', { agent, command, folder })
-              : t('agent.binaryInstall.notFound', { agent, command }),
-          )
+          await verify()
         },
         (message) => t('agent.installFailed', { agent, message }),
         plan.id,
@@ -5094,7 +5131,7 @@ export class AgentManager {
       async (signal, onOutput) => {
         await this.assertScriptsRun(h, plan)
         const attempt = async (step: typeof run): Promise<ProgramRun> =>
-          (this.deps.runProgram ?? runProgram)({
+          this.runInstaller(h.def.id, {
             program: step.program,
             args: step.args,
             cwd: home,
@@ -5123,23 +5160,7 @@ export class AgentManager {
         }
         // The script adds its folder to PATH in shell startup files, which a new login shell reads.
         await this.deps.env.reload()
-        this.cliVersions.clear()
-        await Promise.all([...this.harnesses.values()].map((other) => this.detect(other)))
-        if (this.programRuns(h)) return
-        this.assertProgramFound(h)
-        const folder = await installedFolder(plan, installs, {
-          platform,
-          home,
-          npmPrefix: () => this.npmPrefix(plan.tool, h.def.id),
-        })
-        const { launch } = h.def
-        const own = launch.kind === 'binary' || launch.kind === 'package' ? launch.command : null
-        const command = h.def.cli?.command ?? own ?? agent
-        throw new Error(
-          folder
-            ? t('agent.binaryInstall.notOnPath', { agent, command, folder })
-            : t('agent.binaryInstall.notFound', { agent, command }),
-        )
+        await verify()
       },
       (message) => t('agent.installFailed', { agent, message }),
       plan.id,
@@ -5153,14 +5174,6 @@ export class AgentManager {
   private programRuns(h: Harness): boolean {
     const detection = h.detection
     return detection?.state === 'available' && (h.def.launch.kind !== 'package' || !!detection.cli)
-  }
-
-  /** yuyu: Says why a program that was found does not run; only one not found is off PATH. */
-  private assertProgramFound(h: Harness): void {
-    const { detection } = h
-    if (detection && detection.state !== 'available' && detection.cli) {
-      throw new Error(detection.detail)
-    }
   }
 
   /** Downloads the registry's archive for the harness, then detects again so it turns available. */
@@ -6014,6 +6027,7 @@ export class AgentManager {
     if (agyWithoutAuthStatus && account.kind === 'account') {
       void this.usageLimits.readSignInMethod(slot)
     }
+    void this.subscriptions.readDays(slot)
   }
 
   private claudeHome(env: Env): string {
@@ -6060,6 +6074,7 @@ export class AgentManager {
     ) {
       return
     }
+    this.subscriptions.began(slot, profile.began)
     const email = account.email ?? profile.email
     // `auth status` has no plan name; the file's display name is the one Settings shows.
     const label =
@@ -6347,7 +6362,10 @@ export class AgentManager {
     return this.deps.hasUsableBoundProvider?.(agentId) === true
   }
 
-  /** Re-emits agent statuses whose bound Model API provider availability changed. */
+  /**
+   * Re-emits the statuses that changed without an event of their agent's, such as the availability
+   * of a bound Model API provider or the next renewal of a subscription once its day has passed.
+   */
   refreshProviderStates(agentId?: AgentId): void {
     const targets = agentId !== undefined ? [this.slots.get(agentId)] : [...this.slots.values()]
     for (const slot of targets) {
@@ -7171,7 +7189,11 @@ export class AgentManager {
       runtime.connection.removeHidden(sessionId, (message) =>
         log(`could not remove the session its options were read in: ${message}`),
       )
-    const dir = folder ?? this.deps.reportsDir
+    const dir = folder
+      ? this.deps.resolveLaunchPath
+        ? await this.deps.resolveLaunchPath(folder)
+        : folder
+      : this.deps.reportsDir
     if (!folder) await mkdir(dir, { recursive: true })
 
     const limitsBefore = options?.limitsSnapshot ?? [...slot.limits.values()]
@@ -7192,7 +7214,10 @@ export class AgentManager {
     if (isAgy) slot.agyProbingOptions = true
     try {
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const opening = runtime.connection.newSession(dir, { hidden: 'options' })
+        const opening = runtime.connection.newSession(dir, {
+          hidden: 'options',
+          ...(folder && folder !== dir ? { canonicalCwd: folder } : {}),
+        })
         let timer: ReturnType<typeof setTimeout> | null = null
         const setup = await Promise.race([
           opening,
@@ -7512,6 +7537,7 @@ export class AgentManager {
       if (this.usageLimits.sharesAntigravitySignIn(slot)) {
         slot.agyAcceptedEmail = entry.acceptedEmail ?? entry.account?.email ?? null
       }
+      slot.subscription = entry.subscription ?? null
       restoreLimitsOwner(slot, entry.limitsOwner)
       if (slot.limits.size !== kept.length) pruned = true
       slot.remembered = rememberedJson(slot, officialDisabled)
@@ -8585,6 +8611,7 @@ export class AgentManager {
       accountMoved(slot)
       processMoved(slot, this.hooks)
     } else slot.limitsReadAt = 0
+    this.subscriptions.credentialsChanged(slot)
     this.usageLimits.resetLimitsBackoff(slot)
     if (slot.account?.kind === 'none') slot.account = null
     slot.authenticatedRun = slot.launched
@@ -8770,6 +8797,7 @@ export class AgentManager {
       slot.signIn = 'required'
       slot.credentialExpired = false
       slot.account = null
+      slot.subscription = null
       slot.agyStateEpoch++
       slot.agyTokenPresent = false
       slot.agyEmail = null
@@ -8806,6 +8834,7 @@ export class AgentManager {
     slot.signIn = 'required'
     slot.credentialExpired = false
     slot.account = null
+    slot.subscription = null
     slot.claudeTokenIdentityAuthoritative = false
     slot.claudeAuthStatusOAuthToken = false
     slot.grokIdentityCache = null
@@ -8926,6 +8955,7 @@ export class AgentManager {
     slot.signIn = 'required'
     slot.credentialExpired = false
     slot.account = null
+    slot.subscription = null
     slot.accountRefused = false
     accountMoved(slot)
     this.usageLimits.clearAntigravityLimitsDeferred(slot)
@@ -9545,6 +9575,7 @@ export class AgentManager {
   /** The account and limits belong to the old credentials; idle sessions and process go with them. */
   private async credentialsChanged(slot: Slot): Promise<void> {
     slot.account = null
+    this.subscriptions.credentialsChanged(slot)
     slot.claudeTokenIdentityAuthoritative = false
     slot.claudeAuthStatusOAuthToken = false
     slot.providersReadAt = 0
@@ -10169,6 +10200,7 @@ export class AgentManager {
     // over the bridge for the next session once it is off.
     const started = this.running(slot) ? (slot.runtime?.kettu ?? null) : null
     const kettuActive = bridged ? started && this.kettuOn(slot.id) : started
+    const subscription = this.subscriptions.of(slot)
     return {
       id: slot.id,
       name: slot.name,
@@ -10220,6 +10252,7 @@ export class AgentManager {
           slot.signIn === 'signed-in' &&
           h.detection?.state === 'available'),
       account: slot.account,
+      ...(subscription ? { subscription } : {}),
       ...(slot.def.id === 'opencode'
         ? {
             providers: officialDisabled

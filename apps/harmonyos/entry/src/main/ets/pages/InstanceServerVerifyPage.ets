@@ -10,6 +10,7 @@
 //   upgrade required, company settings paused, missing safety feature, different server,
 //   offline re-check, and 5xx server error.
 
+import { showAppAlert } from '../state/AppAlert';
 import { accessibility } from '@kit.AccessibilityKit';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -1351,7 +1352,8 @@ export struct InstanceCertVerifyPage {
     }
     const c = this.copy();
     try {
-      this.getUIContext().showAlertDialog({
+      const id = target.id;
+      showAppAlert(this.getUIContext(), {
         title: formatInstanceTemplate(c.serverRemoveDialogTitle, 'server', target.name),
         message: c.serverRemoveDialogMessage,
         autoCancel: true,
@@ -1363,7 +1365,7 @@ export struct InstanceCertVerifyPage {
           value: c.serverRemoveConfirm,
           fontColor: this.palette().danger,
           action: (): void => {
-            void instanceStore.removeCompanyServer(target.id).then((removed: boolean): void => {
+            void instanceStore.removeCompanyServer(id).then((removed: boolean): void => {
               // Removing it takes a few seconds, and the user may have left before.
               if (removed && !this.isClosed) {
                 this.onBack();
@@ -1371,7 +1373,8 @@ export struct InstanceCertVerifyPage {
             });
           },
         },
-      });
+      }, (): boolean => !this.isClosed && !this.instanceState.managedLocked && this.probeResult?.existing?.id === id,
+        (): void => this.confirmRemoveDifferentServer());
     } catch {
       // Never remove a server if the confirmation dialog cannot be presented.
     }

@@ -27,6 +27,7 @@ import com.anzhiyu.yuyucode.kit.core.binaryUploadRef
 import com.anzhiyu.yuyucode.kit.core.bool
 import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.CommentAnchor
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.DirectAddress
@@ -67,6 +68,40 @@ import com.anzhiyu.yuyucode.kit.remote.Base64Url
 import java.util.Base64
 
 class HostClientProtocolTest {
+
+    /** #1484. */
+    @Test
+    fun `an agent says when its subscription ends and that it stopped, and an older host nothing`() = runTest {
+        val agents = listOf(
+            "",
+            """, "subscription": {
+                "date": {"day": "2027-01-24", "source": "exact", "checkedAt": 1797000000000, "asOf": "2026-12-11"},
+                "renews": false, "renewsSet": true, "stopped": {"at": 1798000000000}, "routines": 2, "bots": 1
+            }""",
+            """, "subscription": {"renews": true}""",
+            """, "subscription": {
+                "date": {"day": "2027-01-24", "source": "invoice"}, "renews": true, "price": {"amount": 20}
+            }""",
+        ).joinToString(prefix = "[", postfix = "]") { """{"id": "codex", "name": "Codex", "state": "ready"$it}""" }
+        val channel = FixtureChannel().respondJson("agents.list", agents)
+        val (older, whole, bare, later) = HostClient(channel).agents().map { it.subscription }
+        assertNull(older)
+        assertEquals(
+            AgentStatus.Subscription(
+                date = AgentStatus.Subscription.Day("2027-01-24", "exact", 1_797_000_000_000.0, "2026-12-11"),
+                renews = false,
+                renewsSet = true,
+                stopped = AgentStatus.Subscription.Stopped(1_798_000_000_000.0),
+                routines = 2,
+                bots = 1,
+            ),
+            whole,
+        )
+        // Nothing tells the day, and nothing is counted yet.
+        assertEquals(AgentStatus.Subscription(renews = true), bare)
+        // What a newer host adds does not hide the agent.
+        assertEquals("invoice", later?.date?.source)
+    }
 
     @Test
     fun `Codex device sign-in needs a delegated agent method and scopes codes to the active request`() = runTest {

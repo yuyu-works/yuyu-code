@@ -40,8 +40,10 @@ async function mainPage({ server = OFFICIAL, name = 'chen', screen = PHONE, befo
     openTeam: choose, showComputers: () => choose(OFFICIAL.id, ''),
     backToMyComputers: () => { choose(OFFICIAL.id, ''); return true; },
     AppStorage: { get() {}, setOrCreate() {} }, HdsTabsController: class { changeIndex() {} applyMiniBarStyle() {} },
+    notificationController: {}, updateSessionCard() {},
     themeStore: { attachUIContext() {}, initialize() {} }, deviceCache: () => null, botAvatarImageStore: null,
     emptySecuritySnapshot: () => ({ locked: false }), stringsFor: (language) => ({ language }), $rawfile: () => '',
+    shareOwner: () => '', securityLock: { isLocked: false },
     resolvePalette: pages.parts.resolveProtectedPalette, resolveLanguage: () => pages.language,
     appUpdateStore: { checkForUpdates() {} }, $settingsSubPage: 'none', $settingsTrail: [], $settingsNotifHostId: '',
     backSteps: new BackSteps(), settingsBack, SettingsScroll, handleActiveCertVerifyBackPress: () => false,
@@ -437,10 +439,12 @@ test('the keys of a team that its server lacks go once the user has said so, and
   await calm();
   assert.equal(app.safe.keys.size, 1);
   page.security = { locked: false };
-  // The server is asked once more before they go, and one tap is enough for that.
+  // The new confirmation asks the server once more.
+  press(page, '从列表中移除');
+  assert.equal(dialogs.length, 2);
   const answer = Promise.withResolvers();
   app.delay = () => answer.promise;
-  dialogs[0].secondaryButton.action();
+  dialogs[1].secondaryButton.action();
   await calm();
   has(says(), '从列表中移除');
   assert.ok(!labels(page).includes('从列表中移除'));
@@ -465,4 +469,88 @@ test('what a team has open goes away with the lock and is back as soon as the ap
   assert.equal(page.teamStep, null);
   lock(false);
   assert.equal(page.teamStep?.id, `device ${requestId}`);
+});
+
+test('The lock screen covers every page (28)', async () => {
+  const { page, app, pages, says } = await mainPage();
+  const text = `${pages.official.activeInstance.origin}/team/invite#${'A'.repeat(43)}`;
+  page.openTeamInvite(null);
+  has(says(), '粘贴团队邀请');
+  all(page, 'TextInput').at(-1).onChange[0](text);
+  page.security = { locked: true };
+  page.onSecurityChange();
+  assert.equal(page.teamStep, null);
+  says();
+  page.security = { locked: false };
+  page.onSecurityChange();
+  app.now += 600;
+  const pressed = [];
+  page.teamFlows.press = (...args) => pressed.push(args);
+  press(page, '查看邀请');
+  assert.deepEqual(pressed, [['preview-input', text]]);
+});
+
+test('workbench plugin actions stay with the computer that displayed the panel', async () => {
+  for (const screen of [PHONE, TABLET]) {
+    let panel;
+    const { page, store, pick, says } = await mainPage({
+      screen, before: ({ pages }) => {
+        pages.parts.SessionWorkbenchSheet = pages.parts.SessionWorkbenchPane = props => { panel = props; };
+      },
+    });
+    await pick('Mac mini');
+    store.activeSummary = { hostId: 'macbook', projectPath: '/project' };
+    page.openSessionInStack(SESSION);
+    says();
+    page.openSessionWorkbench();
+    says();
+    const old = panel;
+    assert.equal(old?.hostId, 'macbook', String(screen.windowWidthVp));
+    store.activeSummary = { hostId: 'mini', projectPath: '/project' };
+    page.openSessionInStack('mini/s-1');
+    says();
+    if (screen === PHONE) page.openSessionWorkbench();
+    says();
+    assert.equal(panel.hostId, 'mini');
+    const routes = page.navStack.slice();
+    old.onOpenPluginSettings('board');
+    old.onOpenMarketplace();
+    assert.deepEqual(page.navStack, routes);
+    if (screen === PHONE) assert.equal(page.phoneWorkbenchOpen, true);
+    panel.onOpenPluginSettings('board');
+    assert.equal(page.navStack.at(-1).hostId, 'mini');
+    assert.equal(page.navStack.at(-1).pluginId, 'board');
+  }
+});
+
+test('phone and tablet workbenches open this session’s plugin settings and plugin shelf', async () => {
+  for (const screen of [PHONE, TABLET]) {
+    let panel, settings, market;
+    const { page, store, pick, says, count } = await mainPage({
+      screen, before: ({ pages }) => {
+        pages.parts.SessionWorkbenchSheet = pages.parts.SessionWorkbenchPane = props => { panel = props; };
+        pages.parts.HostPluginsSettingsPage = props => { settings = props; };
+        pages.parts.SearchMarketplace = props => { market = props; };
+      },
+    });
+    await pick('Mac mini');
+    store.activeSummary = { hostId: 'macbook', projectPath: '/project' };
+    page.openSessionInStack(SESSION);
+    assert.equal(count('SessionDetailPage'), 1);
+    page.openSessionWorkbench();
+    says();
+    assert.equal(panel.hostId, 'macbook');
+    panel.onOpenPluginSettings('board');
+    says();
+    assert.equal(page.phoneWorkbenchOpen, false);
+    assert.equal(settings.hostId, 'macbook');
+    assert.equal(settings.pluginId, 'board');
+    settings.onBack();
+    if (screen === PHONE) page.openSessionWorkbench();
+    says();
+    panel.onOpenMarketplace();
+    says();
+    assert.equal(page.phoneWorkbenchOpen, false);
+    assert.deepEqual([market.hostId, market.initialSpace, market.initialCategory], ['macbook', 'discover', 'plugin']);
+  }
 });

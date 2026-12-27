@@ -319,6 +319,7 @@ export class BrowserTools {
     waiting?: (waiting: boolean) => void,
     allowTab?: string,
     options?: {
+      allowTabOnce?: string
       allowTarget?: string
       allowUpload?: string
       isolated?: boolean
@@ -362,7 +363,7 @@ export class BrowserTools {
       }
       if (allowTab) external.allowTab(sessionId, allowTab, true)
       const theirs = external.userTabFor(sessionId, tool, args)
-      if (theirs) {
+      if (theirs && theirs.id !== options?.allowTabOnce) {
         return {
           error: {
             code: 'needs_allow',
@@ -379,7 +380,7 @@ export class BrowserTools {
       // The user's tabs are theirs: the agent host asks them, then sends the call again with the tab.
       if (allowTab) this.deps.views.allowTab(sessionId, allowTab, true)
       const theirs = this.deps.views.userTabFor(sessionId, tool, args)
-      if (theirs) {
+      if (theirs && theirs.id !== options?.allowTabOnce) {
         return {
           error: {
             code: 'needs_allow',

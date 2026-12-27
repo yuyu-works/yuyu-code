@@ -679,7 +679,7 @@ it('routes notification answerPermission for bot_work through BotManager and sur
     allowOnce: { requestId: 'req-command-title', optionId: 'allow-once' },
   })
 
-  // Bot work edit without change contents omits allowOnce; edit with change contents keeps allowOnce.
+  // Bot work edits omit allowOnce on notifications whether or not change contents are included.
   const beforeBareEdit = host.sent.length
   await sessions.addBotWorkRequestEntry(mainId, {
     kind: 'bot_work_request',
@@ -733,13 +733,13 @@ it('routes notification answerPermission for bot_work through BotManager and sur
     },
     permissionResult: null,
   })
+  const diffEditAttention = host.sent
+    .slice(beforeDiffEdit)
+    .find((m) => m.type === 'host:attention' && m.kind === 'permission')
+  expect(diffEditAttention).toBeDefined()
   expect(
-    host.sent
-      .slice(beforeDiffEdit)
-      .find((m) => m.type === 'host:attention' && m.kind === 'permission'),
-  ).toMatchObject({
-    allowOnce: { requestId: 'req-diff-edit', optionId: 'allow-once' },
-  })
+    diffEditAttention && 'allowOnce' in diffEditAttention ? diffEditAttention.allowOnce : undefined,
+  ).toBeUndefined()
 
   // 4. bot_work 触发控制交接（control_ask）时，允许用户直接调用 control.answerAsk 放行，不再被 assertUserWritable 误拦。
   const controlSessions = (

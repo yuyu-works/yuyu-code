@@ -1,5 +1,6 @@
 // What the session manager is given: its timings and the parts of the host it calls.
 
+import type { BotTargets } from '../bots/bot-targets'
 import type { HarnessId } from '@shared/agents'
 import type { AttentionParts } from '@shared/attention-parts'
 import type { MessageTemplate, NotificationTemplates } from '@shared/message-templates'
@@ -70,6 +71,7 @@ import type { ProjectHooksAnswers } from '../project-hooks'
 import type { ProjectMcpAnswers } from '../project-mcp'
 import type { FolderDeclared, FolderServer } from '../project-settings'
 import type { PreparedRecords, WatchTarget } from '../prepared'
+import type { MappedDriveResolver } from '../mapped-paths'
 import type { Projects } from '../projects'
 import type { OutsideReader } from '../outside-sessions'
 import type { CacheTtlReader } from '../prompt-cache'
@@ -119,6 +121,8 @@ export interface SessionTimings {
   cancelFallbackMs: number
   /** How long a steer still unanswered when its turn ends may hold up the next delivery. */
   steerSettleMs: number
+  /** First delay before trying a Bot message again when the agent declined its mode. */
+  botModeRetryMs: number
   /** How long `letGo()` waits for `connection.closeSession()` before detaching locally. */
   closeSessionTimeoutMs: number
   /** How long a restart, or the next attach after one, waits for the agent's old process to exit. */
@@ -181,6 +185,7 @@ export const SESSION_TIMINGS: SessionTimings = {
   streamFlushMs: 32,
   cancelFallbackMs: 10_000,
   steerSettleMs: 5_000,
+  botModeRetryMs: 3_000,
   closeSessionTimeoutMs: 5_000,
   restartExitMs: 20_000,
   checkpointMs: 5_000,
@@ -453,6 +458,7 @@ export interface SessionMemoryDeps {
     id: string | null,
     draft: MemoryDraft,
     by: MemorySource,
+    verify?: (current: MemoryEntry | null) => void,
   ): Promise<{ entry: MemoryEntry; undo: string | null }>
   remove(
     scope: MemoryScope,
@@ -501,7 +507,8 @@ export interface BotWorkPermissionSnapshot {
   projectPath: string
   locations: ToolEntry['locations']
   rawInput?: string
-  /** The lists of the access it asks for. */
+  commandInput?: string
+  /** Asked access lists and file diffs shown on the escalated work request card. */
   content?: ToolEntry['content']
   permission: NonNullable<ToolEntry['permission']>
   reason: BotWorkPermissionReason
@@ -693,6 +700,11 @@ export interface SessionManagerDeps {
   settings: () => HostSettings
   /** What a routine's run hears of its session; set once the routines manager exists. */
   routine?: RoutineSessionHooksRef
+  botRoutineGrant?(
+    botId: string,
+    projectPath: string | null,
+    runFolder: string,
+  ): Promise<BotGrantLevel | null>
   /** Returns the workspace-scoped permission boundary restored for one of a Bot's chats. */
   botMainScope?(botId: string, agentId: AgentId, sessionId: string): PermissionScope | null
   /** The level one of a Bot's chats runs at, which a new agent taking it over starts at too. */
@@ -717,6 +729,7 @@ export interface SessionManagerDeps {
   botReadRoots?(botId: string, sessionId: string): string[]
   /** Extra local folders explicitly granted write/commands/full access to a Bot. */
   botWriteRoots?(botId: string, sessionId: string): string[]
+  botHomeConnected?(deviceId: string): boolean
   /**
    * Whether work a Bot of this computer runs in `sessionId` is the user's own (their chat with the
    * Bot, or a Routine with Full access) and the user's grant for its project is Full access now.
@@ -739,6 +752,8 @@ export interface SessionManagerDeps {
   restoreBotChat?(sessionId: string): Promise<boolean>
   /** Notifies BotManager after a `bot_main` session is archived so `bot.chats` and sidebar state stay in sync. */
   onBotChatArchived?(sessionId: string): Promise<boolean | void>
+  applyBotTargetGrant?: BotTargets['applyTargetAccessGrant']
+  botTargetCardChanged?(botId: string): void
   /** Whether the session is an open chat of a Bot's beside its main one, which never goes. */
   isBotSideChat?(sessionId: string): boolean
   /** Archives such a chat through its Bot, whose list goes along; false when it is not one. */
@@ -862,6 +877,12 @@ export interface SessionManagerDeps {
   }
   /** Optional turn-undo executor override for deterministic lifecycle concurrency tests. */
   applyTurnUndo?: typeof applyTurnUndo
+  /** Optional `realpath` override for tests without a live Windows mapped drive. */
+  realpath?: (value: string) => Promise<string>
+  /** Shared Windows mapped drive verifier/resolver. */
+  mappedDriveResolver?: MappedDriveResolver
+  /** Optional check for whether a folder contains Claude Code instructions (`CLAUDE.md`). */
+  hasClaudeInstructions?: (folder: string) => Promise<boolean>
   timings?: Partial<SessionTimings>
   now?: () => number
 }

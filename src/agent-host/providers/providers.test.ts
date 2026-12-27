@@ -485,6 +485,47 @@ describe('provider test credentials', () => {
     return { library, providerId: id, requests, userDataPath }
   }
 
+  it('masks quota URL credentials in logs before a provider test', async () => {
+    const { library, providerId } = await setup()
+    const secret = 'unsaved-quota-credential'
+    await library.test({
+      providerId,
+      quotaSpec: { mode: 'kettu-v1', url: home + '/quotas?key=' + secret },
+    })
+    expect(redactLogText('Rejected ' + secret)).not.toContain(secret)
+  })
+
+  it('masks quota credentials and short private headers in cached errors', async () => {
+    const { userDataPath, providerId } = await setup()
+    const file = path.join(userDataPath, 'state', 'providers.json')
+    const data = JSON.parse(await readFile(file, 'utf8'))
+    const provider = data.providers[0]
+    const secret = 'cached-quota-credential'
+    const error = 'Rejected ' + secret + ' q7z'
+    provider.headers = { 'X-Account': 'q7z' }
+    provider.quotaSpec = { mode: 'kettu-v1', url: home + '/quotas?key=' + secret }
+    provider.status = {
+      state: 'error',
+      error,
+      protocols: { chat: { status: 'error', error, url: home } },
+    }
+    provider.balance = { error }
+    await writeFile(file, JSON.stringify(data))
+    const reloaded = new ProviderLibrary({ userDataPath, saveSecretKey: async () => {} })
+    await reloaded.load()
+    const view = reloaded.get(providerId)!
+    for (const message of [
+      view.status.error,
+      view.status.protocols?.chat?.error,
+      view.balance?.error,
+    ]) {
+      expect(message).toContain('Rejected')
+      expect(message).not.toContain(secret)
+      expect(message).not.toContain('q7z')
+    }
+    expect(redactLogText('Rejected ' + secret)).not.toContain(secret)
+  })
+
   it('restores query credentials only on return to the same origin and protocol', async () => {
     const { library, providerId, requests, userDataPath } = await setup()
     const update = (chat: string) => library.update(providerId, { endpoints: { chat } })
@@ -4999,7 +5040,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       // yuyu: Codex's own catalog is asked for beside the list.
       if (String(input).includes('client_version=')) return new Response(null, { status: 404 })
       sharedRequests++
-      expect(String(input)).toBe('https://shared.example.com/v1/models?limit=1000')
+      expect(String(input)).toBe('https://shared.example.com/v1/models')
       return new Response(JSON.stringify({ data: [{ id: 'kept-model' }] }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
@@ -5019,7 +5060,7 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     expect(sharedProbe.modelsComplete).toBe(true)
     expect(sharedRequests).toBe(1)
 
-    // Case 2: Same URL rejected when anthropic-version is sent, then succeeds on chat -> complete.
+    // Case 2: The shared list rejects anthropic-version, but the plain list is complete.
     const sameUrlRetryProbe = await fetchProviderModels({
       endpoints: {
         anthropic: 'https://header-strict.example.com',

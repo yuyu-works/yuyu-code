@@ -34,6 +34,8 @@ import {
   type TaskNeed,
   type TaskView,
 } from '@shared/workflow'
+import { markHidden } from '@shared/hidden-text'
+import { markHiddenLines } from '@renderer/features/session/entries/approval-text'
 import { sendStepInput } from '@shared/workflow-step-answer'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
@@ -936,7 +938,7 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
           <span>{stuckText(need.reason, step)}</span>
           {need.detail && (
             <span className="mt-1 block font-mono text-code whitespace-pre-wrap text-(--thread-muted)">
-              {need.detail}
+              {markHiddenLines(need.detail)}
             </span>
           )}
         </>
@@ -982,7 +984,7 @@ function MergeCard({
             <span className="mt-1 flex flex-col font-mono text-code text-(--thread-muted)">
               {need.conflicts.map((file) => (
                 <span key={file} className="truncate">
-                  {file}
+                  {markHidden(file)}
                 </span>
               ))}
             </span>
@@ -1181,39 +1183,41 @@ function Card({
 }) {
   const room = useCardRoom()
   return (
-    <section
-      style={{ maxHeight: room ?? undefined }}
-      className={cn(
-        'flex flex-col gap-3 rounded-2xl bg-(--thread-card) shadow-(--thread-card-shadow)',
-        room === null ? 'p-4' : 'p-3',
-      )}
-    >
-      <header className="flex shrink-0 gap-3">
-        <span
-          className={cn(
-            'mt-px grid size-5 shrink-0 place-items-center text-(--thread-muted)',
-            tone === 'warning' && 'text-warning',
-            tone === 'danger' && 'text-danger',
-          )}
-        >
-          <Glyph icon={icon} size={16} />
-        </span>
-        <span className="min-w-0 text-label font-medium text-(--thread-ink)">{title}</span>
-      </header>
-      <div
+    <ProtectedSurface surface="permission" elevated>
+      <section
+        style={{ maxHeight: room ?? undefined }}
         className={cn(
-          '-mt-2.5 flex min-h-0 flex-col gap-3',
-          room !== null && '-mx-1 overflow-y-auto px-1',
+          'flex flex-col gap-3 rounded-2xl bg-(--thread-card) shadow-(--thread-card-shadow)',
+          room === null ? 'p-4' : 'p-3',
         )}
       >
-        <div className="min-w-0 pl-8 text-small text-(--thread-text)" data-selectable="">
-          {body}
+        <header className="flex shrink-0 gap-3">
+          <span
+            className={cn(
+              'mt-px grid size-5 shrink-0 place-items-center text-(--thread-muted)',
+              tone === 'warning' && 'text-warning',
+              tone === 'danger' && 'text-danger',
+            )}
+          >
+            <Glyph icon={icon} size={16} />
+          </span>
+          <span className="min-w-0 text-label font-medium text-(--thread-ink)">{title}</span>
+        </header>
+        <div
+          className={cn(
+            '-mt-2.5 flex min-h-0 flex-col gap-3',
+            room !== null && '-mx-1 overflow-y-auto px-1',
+          )}
+        >
+          <div className="min-w-0 pl-8 text-small text-(--thread-text)" data-selectable="">
+            {body}
+          </div>
+          {children}
         </div>
-        {children}
-      </div>
-      {footer && <div className="flex shrink-0 flex-col gap-3">{footer}</div>}
-      {error && <CardError text={error} />}
-    </section>
+        {footer && <div className="flex shrink-0 flex-col gap-3">{footer}</div>}
+        {error && <CardError text={error} />}
+      </section>
+    </ProtectedSurface>
   )
 }
 

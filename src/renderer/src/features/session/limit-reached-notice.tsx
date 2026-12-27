@@ -23,13 +23,7 @@ import {
   resolveLimitReachedNotice,
 } from '@shared/limit-reached-notice'
 import { planAccountKey } from '@shared/plan-accounts'
-import {
-  hasTrailingRetryableNotice,
-  retryableTurn,
-  type AgentId,
-  type ConfigOption,
-  type SessionProviderView,
-} from '@shared/thread'
+import type { AgentId, ConfigOption, SessionProviderView } from '@shared/thread'
 import { retrySession } from '@renderer/app/actions'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
@@ -38,7 +32,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { limitPhrase } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { newestLimits } from '@renderer/lib/plan-readings'
@@ -57,7 +51,7 @@ import {
   useAgentsStore,
   usePlanReadings,
 } from '@renderer/stores/agents'
-import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { isHostOnline, useOtherHost } from '@renderer/stores/hosts'
 import {
   limitNoticeShown,
   limitsRead,
@@ -70,7 +64,6 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
-import { useThreadsStore } from '@renderer/stores/threads'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { setUsageHostFilter, useUsageStore } from '@renderer/stores/usage'
 import { openUsage, THIS_COMPUTER } from '@renderer/stores/view'
@@ -78,7 +71,7 @@ import { carriedProvider } from './composer/carried-provider'
 import { setDraftDelegateTarget } from './composer/delegation'
 import { AgentMenu } from './new-session/agent-menu'
 import { canStart } from './new-session/start-options'
-import { useSessionView } from './use-thread'
+import { useLimitRetryNoticeId, useSessionView } from './use-thread'
 
 const valuesOf = (config: readonly ConfigOption[]): Record<string, string | boolean> =>
   Object.fromEntries(config.map((o) => [o.id, o.value]))
@@ -168,7 +161,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   const session = useSessionView(sessionId)
   const hostId = summaryProjectPath !== undefined ? hostOfPath(summaryProjectPath) : null
   const otherHost = useOtherHost(hostId)
-  const away = Boolean(otherHost && isAway(otherHost.connection))
+  const away = hostId !== null && !isHostOnline(otherHost?.connection)
   const sessionIsArchived = useSessionsStore((s) => sessionArchived(s.byId, sessionId))
   const projectArchived = useProjectsStore((s) => {
     if (summaryProjectPath === undefined || summaryScratch) return false
@@ -184,7 +177,9 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   const agentRemoved = useAgentsStore((s) => (agentId ? isAgentRemoved(s, agentId, hostId) : false))
   const agentOff = agent?.disabled === true
   const hasPendingSwitch = useAgentSwitchStore((s) => Boolean(s.pending[sessionId]))
-  const agentsLoaded = useAgentsStore((s) => hostId !== null || s.loaded)
+  const agentsLoaded = useAgentsStore((s) =>
+    hostId === null ? s.loaded : s.hostsLoaded[hostId] === true,
+  )
   const agentStatuses = useAgentsStore(
     useShallow((s) => {
       const { order, byId } = agentsOn(s, hostId)
@@ -193,14 +188,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   )
   const hostOptions = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
-  const hasRetryableTurn = useThreadsStore((s) => {
-    const replica = s.replicas[sessionId]
-    if (!replica?.state) return false
-    return (
-      retryableTurn(replica.state) !== null ||
-      (replica.older !== null && hasTrailingRetryableNotice(replica.state))
-    )
-  })
+  const inlineRetry = useLimitRetryNoticeId(sessionId) !== undefined
   const readings = usePlanReadings()
   const agentOfficialDisabled = Boolean(
     agent &&
@@ -233,7 +221,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   )
 
   const backup = useMemo(() => {
-    if (!agentId || !session || !summaryExists) return null
+    if (inlineRetry || !agentId || !session || !summaryExists) return null
     return selectLimitBackupAccount({
       currentAgentId: agentId,
       sourceConfig: session.config,
@@ -257,6 +245,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
           uninstalled: status.uninstalled,
           signIn: status.signIn,
           credentialExpired: status.credentialExpired,
+          subscription: status.subscription,
           startable: canStart(status),
           config: hostOptions[status.id]?.config,
           levels: hostOptions[status.id]?.levels,
@@ -264,6 +253,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
         })),
     })
   }, [
+    inlineRetry,
     agentId,
     session,
     summaryExists,
@@ -298,7 +288,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
     archived,
     away,
     unreadableWorktree,
-    locked,
+    locked: locked || sessionHost(sessionId) !== hostId,
     now,
   })
   if (!notice) return null
@@ -380,7 +370,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   })
 
   const canRetryWithBackup =
-    backup !== null && switchAvailability.available && (hasRetryableTurn || limitLastTurn !== null)
+    backup !== null && switchAvailability.available && limitLastTurn !== null
 
   const noteText = canRetryWithBackup
     ? backup.remainingPercent !== null
@@ -393,7 +383,9 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   const disabledHint = !switchAvailability.available
     ? switchAvailability.reason === 'held_outside'
       ? t('limitReached.heldOutside')
-      : t('limitReached.noOtherAgent')
+      : switchAvailability.reason === 'loading_agents'
+        ? t('limitReached.loadingAgents')
+        : t('limitReached.noOtherAgent')
     : null
 
   const handleSetOption = (optionId: string, value: string | boolean) => {
@@ -502,7 +494,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
             {resetBadge && <span className="ks-limit-notice__reset tabular">{resetBadge}</span>}
           </div>
           {notice.account && <p className="ks-limit-notice__account">{notice.account}</p>}
-          <p className="ks-limit-notice__note">{noteText}</p>
+          {!inlineRetry && <p className="ks-limit-notice__note">{noteText}</p>}
           <div className="ks-limit-notice__actions">
             {canRetryWithBackup && !keptPage && (
               <Button
@@ -520,7 +512,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
                 {t('limitReached.retryWithBackup', { agent: backup.name })}
               </Button>
             )}
-            {switchAvailability.available ? (
+            {inlineRetry ? null : switchAvailability.available ? (
               <AgentMenu
                 agentId={session.agentId}
                 values={valuesOf(session.config)}

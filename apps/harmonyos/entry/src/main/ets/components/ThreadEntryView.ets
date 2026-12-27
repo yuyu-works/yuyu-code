@@ -52,6 +52,7 @@ import type {
   WorkflowSuggestionItem,
   WorkflowSuggestionReply,
 } from '@yuyu/kit';
+import type { RevisionTarget } from '../state/ArtifactRevision';
 import type { AppStore } from '../state/AppStore';
 import type { LiveAgent } from '../state/LiveSessions';
 import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
@@ -165,7 +166,6 @@ export struct ThreadEntryView {
   threadRefs?: ThreadRefDirectory;
   onOpenMedia?: (item: MediaItem) => void;
   onOpenSession?: (fullSessionId: string) => void;
-  onOpenPullRequestUrl?: (url: string) => void;
   onRetryNotice: () => void = () => {};
   onResumeNotice: () => void = () => {};
   onSwitchAgentNotice: () => void = () => {};
@@ -306,6 +306,7 @@ export struct ThreadEntryView {
           MarkdownText({
             blocks: this.row.markdown,
             user: true,
+            threadRefs: this.threadRefs,
             palette: this.palette,
             language: this.strings.language,
             textSizeIndex: this.textSizeIndex,
@@ -423,7 +424,7 @@ export struct ThreadEntryView {
           palette: this.palette,
           language: this.strings.language,
           textSizeIndex: this.textSizeIndex,
-          onOpenPullRequestUrl: this.onOpenPullRequestUrl,
+          threadRefs: this.threadRefs,
         });
       } else if (this.row.entries[0].kind === 'control_note' && this.row.entries[0].controlNote !== undefined) {
         ControlNoteDivider({
@@ -548,12 +549,12 @@ export struct StoreThreadEntryView {
   onOpenRoutine?: (hostId: string, routineId: string) => void;
   onOpenTask?: (hostId: string, taskId: string) => void;
   onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
-  onOpenArtifact?: (artifact: ArtifactSummary) => void;
+  onOpenArtifact?: (artifact: ArtifactSummary, resultSessionId?: string) => void;
   onOpenBotChat?: (hostId: string, botId: string, chatId: string) => void;
-  onAskToRevise?: (prompt: string) => void;
+  onAskToRevise?: (target: RevisionTarget, prompt: string) => void;
   onShowEntry?: (entryId: string) => void;
   onOpenJobSheet?: (request: BotJobSheetRequest) => void;
-  onOpenArtifactLink?: (rawUrl: string) => void;
+  onOpenArtifactLink?: (rawUrl: string, hostId?: string) => void;
   onOpenMedia?: (item: MediaItem) => void;
   onOpenMcpServer?: (hostId: string, serverId: string) => void;
   onOpenDecisionCompare?: (entry: DecisionEntry, selectedOptionId: string) => void;
@@ -780,6 +781,8 @@ export struct StoreThreadEntryView {
       } else if (this.row.entries[0].kind === 'extension_change' && this.row.entries[0].extensionChange !== undefined) {
         ExtensionChangeCard({
           entry: this.row.entries[0].extensionChange,
+          undoState: this.store.extensionUndoState(this.sessionId, this.row.entries[0].extensionChange.id),
+          onUndo: (entryId: string): Promise<void> => this.store.undoExtensionChange(this.sessionId, entryId),
           online: this.online,
           answersInDock: this.answersInDock,
           dismissed: this.store.isExtensionChangeDismissed(this.sessionId, this.row.entries[0].extensionChange.id),
@@ -874,6 +877,8 @@ export struct StoreThreadEntryView {
       } else if (this.row.entries[0].kind === 'genui' && this.row.entries[0].genUi !== undefined) {
         GenUiCard({
           entry: this.row.entries[0].genUi,
+          onOpenArtifactLink: this.onOpenArtifactLink !== undefined && this.hostId.length > 0
+            ? (url: string): void => this.onOpenArtifactLink?.(url, this.hostId) : undefined,
           online: this.online,
           palette: this.entryPalette(),
           lang: this.strings.language,
@@ -926,12 +931,10 @@ export struct StoreThreadEntryView {
           isDark: this.isDark,
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
           onOpenArtifact: (art: ArtifactSummary): void => {
-            if (this.onOpenArtifact !== undefined) this.onOpenArtifact(art);
+            if (this.onOpenArtifact !== undefined) this.onOpenArtifact(art, this.sessionId);
           },
           onOpenArtifactLink: this.onOpenArtifactLink,
-          onAskToRevise: (prompt: string): void => {
-            if (this.onAskToRevise !== undefined) this.onAskToRevise(prompt);
-          },
+          onAskToRevise: this.onAskToRevise,
           onOpenSheet: this.onOpenJobSheet,
         });
       } else if (this.showsReceipts()) {
@@ -1086,6 +1089,7 @@ export struct StoreThreadEntryView {
       } else if (this.row.entries[0].kind === 'bot_work_request' && this.row.entries[0].botWorkRequest !== undefined) {
         BotWorkRequestCard({
           store: this.store,
+          onOpenArtifactLink: this.onOpenArtifactLink,
           hostId: this.hostId,
           sessionId: this.sessionId,
           entry: this.row.entries[0].botWorkRequest,
@@ -1108,6 +1112,7 @@ export struct StoreThreadEntryView {
         });
       } else if (this.row.entries[0].kind === 'task_delivery' && this.row.entries[0].taskDelivery !== undefined) {
         TaskDeliveryBlock({
+          store: this.store,
           entry: this.row.entries[0].taskDelivery,
           hostId: this.hostId,
           palette: this.entryPalette(),

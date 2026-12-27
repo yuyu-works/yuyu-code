@@ -1,4 +1,4 @@
-import type { DayUsage, HourUsage, ModelUsage, ProjectUsage, TokenParts, UsageLogStatus,
+import type { DayUsage, HourUsage, ModelUsage, ProjectUsage, TokenParts, UsageCurrency, UsageLogStatus,
   UsageStatus, UsageSummary, UsageTotal } from './UsageTypes';
 
 type WireObject = Record<string, unknown>;
@@ -41,10 +41,19 @@ function boolean(value: unknown): boolean {
 }
 
 function parts(row: WireObject): TokenParts {
-  return { input: count(row.input ?? 0), output: count(row.output ?? 0), reasoning: count(row.reasoning ?? 0),
+  const result: TokenParts = { input: count(row.input ?? 0), output: count(row.output ?? 0), reasoning: count(row.reasoning ?? 0),
     cacheRead: count(row.cacheRead ?? 0), cacheWrite: count(row.cacheWrite ?? 0),
     requests: count(row.requests ?? 0), turns: count(row.turns ?? 0), cost: optionalNumber(row.cost),
     unpricedTokens: count(row.unpricedTokens ?? 0), cacheSaved: numeric(row.cacheSaved ?? 0) };
+  if (row.currencies != null) {
+    result.currencies = list(row.currencies).map((value): UsageCurrency => {
+      const item = object(value);
+      const currency = text(item.currency).toUpperCase();
+      if (!/^[A-Z]{3}$/.test(currency)) throw new Error('Invalid usage currency');
+      return { currency, cost: optionalNumber(item.cost), cacheSaved: numeric(item.cacheSaved ?? 0) };
+    });
+  }
+  return result;
 }
 
 export function parseUsageSummary(value: unknown): UsageSummary {

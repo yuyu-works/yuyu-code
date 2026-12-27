@@ -4,10 +4,12 @@
 // - Expandable plugin settings (boolean / string / select / secret)
 // - Rollback & Uninstall controls + Check updates action
 
+import { PluginRiskLabel } from '../components/PluginRiskLabel';
 import {
   formatMemoryLayerList,
   groupPluginAllowances,
   listPluginPermissions,
+  pluginUpdateNeedsComputer,
   pickMemoryBackendText,
   pickPluginText,
   pluginSettingDescription,
@@ -40,6 +42,8 @@ import {
   yuyuPluginAllowsHeading,
   yuyuPluginAllowsUnknown,
   yuyuPluginHighRisk,
+  yuyuPluginNotInstalled,
+  yuyuPluginUpdateOnComputer,
   yuyuPluginNativeHeading,
   yuyuPluginNativeNote,
 } from '../yuyu/YuyuMarketText';
@@ -49,6 +53,7 @@ export struct HostPluginsSettingsPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop hostId: string = '';
+  @Prop pluginId: string = '';
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
@@ -65,6 +70,7 @@ export struct HostPluginsSettingsPage {
   private loadSeq: number = 0;
 
   aboutToAppear(): void {
+    this.expandedPluginId = this.pluginId;
     void this.load();
   }
 
@@ -73,7 +79,7 @@ export struct HostPluginsSettingsPage {
     this.loading = true;
     this.loadFailure = null;
     try {
-      await this.store.refreshHostPlugins(this.hostId);
+      await this.store.refreshHostPlugins(this.hostId, this.pluginId.length > 0);
     } catch (err) {
       if (seq === this.loadSeq) {
         this.loadFailure = classifyHostLoadFailure(err);
@@ -88,7 +94,8 @@ export struct HostPluginsSettingsPage {
   private plugins(): InstalledYuyuPlugin[] {
     const _rev = this.store.hostAdminRevision;
     void _rev;
-    return this.store.hostPluginsByHost[this.hostId] ?? [];
+    const plugins = this.store.hostPluginsByHost[this.hostId] ?? [];
+    return this.pluginId ? plugins.filter((plugin: InstalledYuyuPlugin): boolean => plugin.id === this.pluginId) : plugins;
   }
 
   /** The plugin as the computer has it now; a row keeps the one it was made with. */
@@ -206,6 +213,7 @@ export struct HostPluginsSettingsPage {
               text: this.secretDrafts[this.draftKey(plugin.id, setting.key)] ?? '',
               placeholder: hostAdminStrings(this.strings.language).pluginsSecretPlaceholder,
             })
+              .placeholderColor(this.palette.faint)
               .type(InputType.Password)
               .height(36).borderRadius(10).backgroundColor(this.palette.subtle)
               .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1)
@@ -274,7 +282,7 @@ export struct HostPluginsSettingsPage {
 
       Scroll() {
         Column({ space: 14 }) {
-          if (this.loadFailure?.kind !== 'older') {
+          if (!this.pluginId && this.loadFailure?.kind !== 'older') {
             Button(this.checking ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).pluginsCheckUpdates)
               .width('100%').height(40)
               .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
@@ -328,7 +336,8 @@ export struct HostPluginsSettingsPage {
             }.padding({ top: 32 }).justifyContent(FlexAlign.Center).width('100%');
           } else if (this.plugins().length === 0) {
             if (this.loadFailure === null) {
-              Text(hostAdminStrings(this.strings.language).pluginsEmpty)
+              Text(this.pluginId ? yuyuPluginNotInstalled(this.strings.language) :
+                hostAdminStrings(this.strings.language).pluginsEmpty)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3)
                 .padding({ top: 24 })
@@ -381,15 +390,10 @@ export struct HostPluginsSettingsPage {
                             .fontFamily(MONO_FONT_FAMILY)
                             .fontColor(this.riskColor(perm))
                             .layoutWeight(1);
-                          if (perm.risk === 'high') {
-                            Text(yuyuPluginHighRisk(this.strings.language))
-                              .fontSize(scaledFont(11, this.store.textSizeIndex))
-                              .fontWeight(FontWeight.Medium)
-                              .fontColor(this.palette.dangerStrong)
-                              .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                              .borderRadius(6)
-                              .backgroundColor(this.palette.dangerTint);
-                          }
+                          PluginRiskLabel({
+                            risk: perm.risk, language: this.strings.language,
+                            palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+                          });
                         }
                         .width('100%')
                         .alignItems(VerticalAlign.Center);
@@ -478,12 +482,18 @@ export struct HostPluginsSettingsPage {
                   }
 
                   Row({ space: 8 }) {
-                      Button(hostAdminStrings(this.strings.language).pluginsApplyUpdate)
-                        .height(32).padding({ left: 12, right: 12 }).borderRadius(12)
-                        .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
-                        .fontColor('#FFFFFF').backgroundColor(this.palette.control)
-                        .onClick((): void => toastFailure(
-                          this.store.applyHostPluginUpdate(this.hostId, plugin.id), this.strings.language));
+                      if (pluginUpdateNeedsComputer(plugin)) {
+                        Text(yuyuPluginUpdateOnComputer(this.strings.language))
+                          .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+                          .layoutWeight(1);
+                      } else {
+                        Button(hostAdminStrings(this.strings.language).pluginsApplyUpdate)
+                          .height(32).padding({ left: 12, right: 12 }).borderRadius(12)
+                          .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
+                          .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                          .onClick((): void => toastFailure(
+                            this.store.applyHostPluginUpdate(this.hostId, plugin), this.strings.language));
+                      }
                       Button(hostAdminStrings(this.strings.language).pluginsDeclineUpdate)
                         .height(32).padding({ left: 12, right: 12 }).borderRadius(12)
                         .fontSize(scaledFont(12.5, this.store.textSizeIndex))
@@ -551,15 +561,10 @@ export struct HostPluginsSettingsPage {
                           Text(perm.raw).fontSize(scaledFont(12, this.store.textSizeIndex))
                             .fontFamily(MONO_FONT_FAMILY).fontColor(this.riskColor(perm))
                             .layoutWeight(1);
-                          if (perm.risk === 'high') {
-                            Text(yuyuPluginHighRisk(this.strings.language))
-                              .fontSize(scaledFont(11, this.store.textSizeIndex))
-                              .fontWeight(FontWeight.Medium)
-                              .fontColor(this.palette.dangerStrong)
-                              .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                              .borderRadius(6)
-                              .backgroundColor(this.palette.dangerTint);
-                          }
+                          PluginRiskLabel({
+                            risk: perm.risk, language: this.strings.language,
+                            palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+                          });
                         }
                         .width('100%')
                         .alignItems(VerticalAlign.Center);
@@ -622,7 +627,10 @@ export struct HostPluginsSettingsPage {
               }
               .padding(14).borderRadius(14).backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line }).width('100%');
-            }, (plugin: InstalledYuyuPlugin): string => `${plugin.id}:${plugin.enabled}:${plugin.held?.revision ?? ''}:${plugin.secretsSet.length}`);
+            }, (plugin: InstalledYuyuPlugin): string => JSON.stringify([
+              this.hostId, plugin.id, plugin.updatedAt, plugin.enabled, plugin.held, plugin.contents.permissions,
+              pluginUpdateNeedsComputer(plugin), plugin.secretsSet.length,
+            ]));
           }
         }
         .padding({ left: 16, right: 16, top: 12, bottom: 32 + this.bottomInset })

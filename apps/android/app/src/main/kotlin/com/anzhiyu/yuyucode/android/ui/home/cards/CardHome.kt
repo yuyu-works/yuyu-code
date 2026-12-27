@@ -1,0 +1,310 @@
+package com.anzhiyu.yuyucode.android.ui.home.cards
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.NewSessionTarget
+import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.share.PendingBotShare
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
+import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.theme.YuyuIcon
+import com.anzhiyu.yuyucode.android.theme.YuyuIconView
+import com.anzhiyu.yuyucode.android.ui.bots.PendingBotSharesStrip
+import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
+import com.anzhiyu.yuyucode.android.ui.home.HomeHostEmptyProjectsNote
+import com.anzhiyu.yuyucode.android.ui.home.HomeHostNoProjectsHint
+import com.anzhiyu.yuyucode.android.ui.home.HomeHostProjectGroup
+import com.anzhiyu.yuyucode.android.ui.home.HomeProject
+import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
+import com.anzhiyu.yuyucode.android.ui.home.VerticalDragReorderState
+import com.anzhiyu.yuyucode.android.ui.home.compactHeaderConnection
+import com.anzhiyu.yuyucode.android.ui.home.homeHostFoldKey
+import com.anzhiyu.yuyucode.kit.model.HOME_BOTS_FOLD_KEY
+import com.anzhiyu.yuyucode.kit.model.HomeProjectLayout
+import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
+import com.anzhiyu.yuyucode.kit.model.HomeTreeProjectMeta
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.TaskSummary
+import com.anzhiyu.yuyucode.kit.model.resolveHomeTreeExpanded
+import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
+import kotlinx.coroutines.launch
+
+internal class CardHomeActions(
+    val navigate: (AppRoute) -> Unit,
+    val openProject: (HomeProject) -> Unit,
+    val newSession: (HomeProject) -> Unit,
+    val moveBot: (String, String) -> Unit,
+    val moveProject: (HostModel?, Boolean, Boolean, Int, Int, List<String>, List<String>) -> Unit,
+    val peek: (HomeBotItem) -> Unit,
+    val cleanup: () -> Unit,
+    val archived: () -> Unit,
+    val rename: (HostModel, SessionSummary) -> Unit,
+    val archive: (HostModel, SessionSummary) -> Unit,
+    val delete: (HostModel, SessionSummary) -> Unit,
+    val deleteTask: (HostModel, TaskSummary) -> Unit,
+    val projectMenu: @Composable (HomeProject, Boolean, () -> Unit) -> Unit,
+)
+
+internal class CardHomeState(
+    val app: AppModel,
+    val actions: CardHomeActions,
+    val folds: Map<String, Boolean>,
+    val reorder: VerticalDragReorderState,
+    val grouped: Boolean,
+    val sort: HomeProjectSort,
+    val nowMs: Long,
+    val expanded: Map<String, Boolean>,
+    val lists: Map<String, CardList>,
+    val opened: MutableState<String?>,
+    val motion: CardHomeMotion,
+)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun CardHome(
+    app: AppModel,
+    snapshot: HomeProjectsSnapshot,
+    needs: List<WaitingRequestEntry>,
+    nowMs: Long,
+    bots: List<HomeBotItem>,
+    showBots: Boolean,
+    idleBots: List<HomeBotItem>,
+    grouped: Boolean,
+    sort: HomeProjectSort,
+    showEmpty: Boolean,
+    folds: Map<String, Boolean>,
+    region: RelayRegionService.Snapshot,
+    shares: List<Pair<String, List<PendingBotShare>>>,
+    sidebar: Boolean,
+    transparentBackground: Boolean,
+    listState: LazyListState,
+    reorder: VerticalDragReorderState,
+    top: Dp,
+    bottom: Dp,
+    actions: CardHomeActions,
+    header: @Composable () -> Unit,
+    restarting: @Composable (String) -> Unit,
+    empty: @Composable () -> Unit,
+) {
+    val rows = remember(snapshot, bots, needs, LocalLanguageVersion.current) {
+        cardHomeRows(snapshot, bots, needs)
+    }
+    var activeOnly by rememberSaveable { mutableStateOf(false) }
+    val sections = remember(rows, showBots, activeOnly) {
+        val all = if (showBots) rows.bots + rows.projects else rows.projects
+        if (activeOnly) all.mapNotNull { it.activeOnly() } else all
+    }
+    val pinned = rows.pinned.filter { (showBots || it.chat == null) && (!activeOnly || it.priority < 3) }
+    val expanded = resolveHomeTreeExpanded(
+        sections.filter { it.project != null }.map { HomeTreeProjectMeta(it.key, it.rows.isEmpty(), it.running + it.waiting > 0) }, folds,
+    )
+    val opened = remember(grouped) { mutableStateOf<String?>(null) }
+    LaunchedEffect(listState, opened) {
+        snapshotFlow { listState.isScrollInProgress }.collect { if (it) opened.value = null }
+    }
+    val state = CardHomeState(app, actions, folds, reorder, grouped, sort, nowMs, expanded, rememberCardLists(sections), opened, rememberCardMotion(listState))
+    val groups = snapshot.groups.distinctBy { it.id }
+    val foldKeys = sections.map { it.key } + if (grouped) groups.map { homeHostFoldKey(it.id) }
+        else listOf(HOME_BOTS_FOLD_KEY, "card-projects")
+    val menu: @Composable (HomeHostProjectGroup?, () -> Unit) -> Unit = { group, dismiss ->
+        CardHomeMenu(
+            state, group, groups.size > 1, foldKeys, showBots, showEmpty, activeOnly, idleBots,
+            onFilter = { activeOnly = !activeOnly }, dismiss = dismiss,
+        )
+    }
+    LazyColumn(
+        state = listState,
+        userScrollEnabled = reorder.draggingItemKey == null,
+        modifier = Modifier.fillMaxSize().then(
+            if (transparentBackground && !sidebar) Modifier else Modifier.background(Palette.colors.desk),
+        ).padding(top = top),
+        contentPadding = PaddingValues(top = if (sidebar) 0.dp else 6.dp, bottom = bottom),
+    ) {
+        item("home-notices") { Column { header() } }
+        for ((hostId, pending) in shares) item("shares:$hostId") {
+            PendingBotSharesStrip(
+                items = pending, isOnline = groups.firstOrNull { it.id == hostId }?.host?.isOnline == true,
+                onRetry = { app.retryPendingBotShare(it) }, onCancel = { app.cancelPendingBotShare(it) },
+                namesBot = true, modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+        if (pinned.isNotEmpty()) {
+            item("pinned-heading") {
+                Row(
+                    Modifier.padding(horizontal = 20.dp, vertical = 12.dp).semantics { heading() },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    YuyuIconView(YuyuIcon.Pin, tint = Palette.colors.ink, size = 16.dp)
+                    Text(YuyuStrings.t("Pinned"), color = Palette.colors.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            pinned.forEach { cardRow(it, state, pinned = true) }
+        }
+
+        fun connection(group: HomeHostProjectGroup) {
+            val host = group.hostState
+            when {
+                host.linkVisual != HostLinkVisual.Online && host.isActivelyRestartingForUpdate(nowMs) ->
+                    item("restart:${group.id}") { restarting(host.name) }
+                host.effectiveLinkVisual(nowMs) in listOf(HostLinkVisual.Failed, HostLinkVisual.Offline) ->
+                    item("retry:${group.id}") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+                                .background(Palette.colors.card, androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            YuyuIconView(YuyuIcon.WifiOff, tint = Palette.colors.ink3)
+                            Text(
+                                listOfNotNull(host.name.takeUnless { grouped }, YuyuStrings.t("Can’t connect to this computer")).joinToString(" · "),
+                                Modifier.weight(1f), color = Palette.colors.ink2,
+                            )
+                            TextButton(onClick = { group.host.remote?.retry() }) {
+                                Text(YuyuStrings.t("Retry"), color = Palette.colors.control)
+                            }
+                        }
+                    }
+            }
+        }
+
+        fun section(key: String, group: HomeHostProjectGroup?, children: List<CardHomeSection>, botList: Boolean) {
+            val host = group?.hostState
+            val visual = host?.effectiveLinkVisual(nowMs)
+            val open = folds[key] != false
+            val offline = visual == HostLinkVisual.Failed || visual == HostLinkVisual.Offline
+            val ownPins = pinned.filter { it.chat == null && !botList && (group == null || it.node.host.id == group.id) }
+            stickyHeader(key = key) {
+                var options by remember { mutableStateOf(false) }
+                Box(Modifier.fillMaxWidth().background(Palette.colors.desk).padding(horizontal = 12.dp)) {
+                    HomeDeviceHeader(
+                        name = host?.name ?: YuyuStrings.t(if (botList) "Bots" else "Projects"),
+                        detail = host?.compactHeaderConnection(region, app.regions.main, nowMs).orEmpty(),
+                        optionalDetail = visual == HostLinkVisual.Online &&
+                            host?.linkVisual == HostLinkVisual.Online && !host.needsYuyuUpdate,
+                        running = children.sumOf { it.running } + ownPins.sumOf { it.running },
+                        waiting = if (group != null) needs.count { it.host.id == group.id }
+                            else children.sumOf { it.waiting } + ownPins.sumOf { it.waiting },
+                        expanded = open, offline = offline,
+                        reconnecting = visual == HostLinkVisual.Reconnecting || visual == HostLinkVisual.Connecting,
+                        onClick = { app.setHomeFold(key, !open) },
+                        onLongClick = { options = true },
+                        onAdd = if (offline || groups.none { it.host.isOnline }) null else ({
+                            if (botList) actions.navigate(AppRoute.NewBot())
+                            else actions.navigate(AppRoute.NewSession(NewSessionTarget(hostId = group?.id)))
+                        }),
+                    )
+                    if (options) menu(group) { options = false }
+                }
+            }
+            if (group != null) connection(group)
+            if (!open) return
+            cardSections(children, state, key)
+            if (children.isEmpty() && !botList) {
+                val hidden = group?.hiddenEmptyCount ?: snapshot.hiddenEmptyCount
+                item("empty:$key") {
+                    when {
+                        activeOnly -> Text(
+                            YuyuStrings.t("Nothing running or waiting right now."),
+                            Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = Palette.colors.ink3,
+                        )
+                        hidden > 0 -> HomeHostEmptyProjectsNote(hiddenCount = hidden, onShowAll = { app.setHomeShowEmptyProjects(true) })
+                        host != null && host.loaded && host.projects.isNotEmpty() ->
+                            HomeHostNoProjectsHint(hostState = host, nowMs = nowMs)
+                    }
+                }
+            }
+        }
+
+        if (grouped) {
+            groups.forEachIndexed { index, group ->
+                if (index > 0) item("gap:${group.id}") { Spacer(Modifier.height(14.dp)) }
+                section(homeHostFoldKey(group.id), group, sections.filter { it.host.id == group.id }, false)
+            }
+        } else {
+            groups.forEach { connection(it) }
+            if (showBots) section(HOME_BOTS_FOLD_KEY, null, sections.filter { it.bot != null }, true)
+            section("card-projects", null, sections.filter { it.project != null }, false)
+        }
+        item("empty-home") { empty() }
+    }
+}
+
+@Composable
+private fun CardHomeMenu(
+    state: CardHomeState,
+    group: HomeHostProjectGroup?,
+    several: Boolean,
+    keys: List<String>,
+    showBots: Boolean,
+    showEmpty: Boolean,
+    activeOnly: Boolean,
+    idle: List<HomeBotItem>,
+    onFilter: () -> Unit,
+    dismiss: () -> Unit,
+) {
+    val app = state.app
+    val scope = rememberCoroutineScope()
+    DropdownMenu(expanded = true, onDismissRequest = dismiss) {
+        @Composable
+        fun option(title: String, selected: Boolean = false, action: () -> Unit) {
+            DropdownMenuItem(
+                text = { Text(title, color = if (selected) Palette.colors.control else Palette.colors.ink) },
+                onClick = { dismiss(); action() },
+                trailingIcon = { if (selected) YuyuIconView(YuyuIcon.Check, tint = Palette.colors.control) },
+            )
+        }
+        if (group != null) {
+            if (several) option(YuyuStrings.tf("Show only %@", group.hostState.name)) { app.pickComputer(group.id) }
+            option(YuyuStrings.t("Computer settings")) { state.actions.navigate(AppRoute.Host(group.id)) }
+            if (group.host.isOnline) option(YuyuStrings.t("New Bot")) { state.actions.navigate(AppRoute.NewBot(group.id)) }
+        }
+        if (several) {
+            option(YuyuStrings.t("By computer"), state.grouped) { app.setHomeProjectLayout(HomeProjectLayout.COMPUTER) }
+            option(YuyuStrings.t("Flat list"), !state.grouped) { app.setHomeProjectLayout(HomeProjectLayout.FLAT) }
+        }
+        for (sort in HomeProjectSort.entries) {
+            val label = when (sort) {
+                HomeProjectSort.NAME -> "Name"
+                HomeProjectSort.RECENT -> "Recent activity"
+                HomeProjectSort.CUSTOM -> "Custom"
+            }
+            option(YuyuStrings.t(label), state.sort == sort) { app.setHomeProjectSort(sort) }
+        }
+        option(YuyuStrings.t("Active only (Home)"), activeOnly, onFilter)
+        option(YuyuStrings.t("Show empty projects"), showEmpty) { app.setHomeShowEmptyProjects(!showEmpty) }
+        option(YuyuStrings.t("Show Bots"), showBots) { app.setHomeShowBots(!showBots) }
+        val closed = keys.all { state.folds[it] == false }
+        option(YuyuStrings.t(if (closed) "Expand all" else "Collapse all")) { app.setHomeFolds(keys.associateWith { closed }) }
+        if (idle.isNotEmpty()) {
+            option(YuyuStrings.t("Clean up idle Bots"), action = state.actions.cleanup)
+            option(YuyuStrings.tf("%d Bots idle for 30+ days", idle.size) + " · " + YuyuStrings.t("Dismiss")) {
+                scope.launch {
+                    idle.groupBy { it.host }.forEach { (host, items) -> host.dismissIdleBots(items.map { it.bot.id }) }
+                }
+            }
+        }
+        option(YuyuStrings.t("Archived sessions"), action = state.actions.archived)
+    }
+}

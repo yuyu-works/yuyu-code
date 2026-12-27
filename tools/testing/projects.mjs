@@ -81,6 +81,9 @@ export const INTEGRATION_TESTS = [
   'src/remote-host/old-node.test.ts',
   'src/remote-host/p2p.test.ts',
   'src/remote-host/plugin-remote.test.ts',
+  // Native WebRTC tracks share process state across worker threads.
+  'src/remote-host/rd-media-bridge.test.ts',
+  'src/remote-host/rd-viewer-bridge.test.ts',
   'src/remote-host/rd-relay-host.test.ts',
   'src/remote-host/rd-relay.test.ts',
   'src/remote-host/relay-net.test.ts',

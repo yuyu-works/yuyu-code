@@ -1,7 +1,9 @@
 import { realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { posix, win32 } from 'node:path'
+import type { MappedDriveRoot } from '@shared/mapped-drive'
 import type { Platform } from '@shared/platform'
+import { MappedDriveResolver } from '../agent-host/mapped-paths'
 
 export type Canonicalize = (path: string) => Promise<string>
 
@@ -14,7 +16,7 @@ export function pathKey(canonical: string, platform: Platform): string {
 
 export interface ProjectMatch {
   projectPath: string // the path as the agent host knows it
-  cwd: string // canonical, for the shell
+  cwd: string // canonical, for comparison and folder containment
 }
 
 /**
@@ -23,12 +25,22 @@ export interface ProjectMatch {
  */
 export class ProjectRegistry {
   private known: Promise<Map<string, ProjectMatch>> = Promise.resolve(new Map())
+  private mappedRoots: readonly MappedDriveRoot[] = []
+  private readonly mappedResolver: MappedDriveResolver
 
   constructor(
     private readonly platform: Platform,
     private readonly canonicalize: Canonicalize = nativeRealpath,
     private readonly homeFolder: () => string = homedir,
-  ) {}
+    verifyTimeoutMs?: number,
+  ) {
+    this.mappedResolver = new MappedDriveResolver({
+      platform,
+      realpath: canonicalize,
+      ...(verifyTimeoutMs !== undefined ? { timeoutMs: verifyTimeoutMs } : {}),
+      mappings: () => this.mappedRoots,
+    })
+  }
 
   /** The user's home folder, where a sign-in runs without a project; null when it is missing. */
   async home(): Promise<ProjectMatch | null> {
@@ -40,7 +52,8 @@ export class ProjectRegistry {
     }
   }
 
-  set(paths: string[]): void {
+  set(paths: string[], mappedRoots?: readonly MappedDriveRoot[]): void {
+    if (mappedRoots !== undefined) this.mappedRoots = [...mappedRoots]
     const resolve = this.platform === 'win32' ? win32.resolve : posix.resolve
     this.known = Promise.all(
       paths.map(async (projectPath) => {
@@ -52,6 +65,20 @@ export class ProjectRegistry {
         }
       }),
     ).then((entries) => new Map(entries.filter((entry) => entry !== null)))
+  }
+
+  /** Updates the Windows mapped drive roots without changing the allowed project folder list. */
+  setMappedRoots(mappedRoots: readonly MappedDriveRoot[]): void {
+    this.mappedRoots = [...mappedRoots]
+  }
+
+  /**
+   * Resolves a verified Windows mapped drive path for spawning a shell in `canonicalCwd`, falling
+   * back to `canonicalCwd` when unmapped, disconnected, retargeted, timed out, or off Windows.
+   */
+  async resolveLaunchCwd(canonicalCwd: string): Promise<string> {
+    const { cwd } = await this.mappedResolver.resolveLaunchPath(canonicalCwd)
+    return cwd
   }
 
   /** The known project a path names, or null when it is not one or no longer exists. */

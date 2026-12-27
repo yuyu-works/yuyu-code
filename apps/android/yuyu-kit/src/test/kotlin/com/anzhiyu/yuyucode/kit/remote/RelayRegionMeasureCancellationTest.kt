@@ -10,6 +10,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -40,6 +41,101 @@ class RelayRegionMeasureCancellationTest {
         val msg = (RelayRegions.CONTEXT + payload).toByteArray(Charsets.UTF_8)
         val sig = Base64Url.encode(CryptoPrimitives.ed25519Sign(testSeed, msg))
         return SignedRegionList(key = "k1", payload = payload, signature = sig)
+    }
+
+    @Test
+    fun `without a host only the first pass runs until a noncellular network is known`() = runTest {
+        val signed = signRegionList(1, """[
+            {"id":"near","name":"Near","url":"https://near.relay.test","group":"community","state":"active"}
+        ]""")
+        var count = 0
+        val service = RelayRegionService(
+            main = "https://main.relay.test", keys = testKeys,
+            accessToken = { "oauth" },
+            exchangeRelayToken = { RelayToken("kr1.tok", Long.MAX_VALUE, nodeTokens = nodeTokens(listOf("near"))) },
+            fetcher = AccountHttpFetcher { req ->
+                when {
+                    req.url.endsWith(Relay.INFO_PATH) ->
+                        AccountHttpResponse(200, """{"relay":"yuyu","features":["relay-tokens","regions"]}""".toByteArray())
+                    req.url.endsWith(Relay.REGIONS_PATH) -> AccountHttpResponse(200, signed.toJson().toString().toByteArray())
+                    else -> AccountHttpResponse(204, ByteArray(0))
+                }
+            },
+            pinger = { count++; 40 },
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            service.setActive(true)
+            service.setForeground(true)
+            runCurrent()
+            val first = count
+            assertTrue(first > 0)
+            advanceTimeBy(5_000)
+            assertEquals(first, count)
+            service.cellularOnly = true
+            service.measureAll()
+            runCurrent()
+            val cellular = count
+            assertTrue(cellular > first)
+            advanceTimeBy(5_000)
+            assertEquals(cellular, count)
+            service.cellularOnly = false
+            advanceTimeBy(5_000)
+            assertEquals(cellular + PathTimes.WAITS_LEAST, count)
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    fun `relay prefer puts the steady node first after the foreground samples arrive`() = runTest {
+        val dir = Files.createTempDirectory("yuyu-waits").toFile()
+        val signed = signRegionList(1, """[
+            {"id":"near","name":"Near","url":"https://near.relay.test","group":"community","state":"active"},
+            {"id":"far","name":"Far","url":"https://far.relay.test","group":"community","state":"active"}
+        ]""")
+        var nearPings = 0
+        val service = RelayRegionService(
+            main = "https://main.relay.test", keys = testKeys, file = dir.resolve("regions.json"),
+            accessToken = { "oauth" },
+            exchangeRelayToken = {
+                RelayToken("kr1.tok", System.currentTimeMillis() + 3_600_000,
+                    nodeTokens = nodeTokens(listOf("near", "far")))
+            },
+            fetcher = AccountHttpFetcher { req ->
+                when {
+                    req.url.endsWith(Relay.INFO_PATH) ->
+                        AccountHttpResponse(200, """{"relay":"yuyu","features":["relay-tokens","regions"]}""".toByteArray())
+                    req.url.endsWith(Relay.REGIONS_PATH) -> AccountHttpResponse(200, signed.toJson().toString().toByteArray())
+                    else -> AccountHttpResponse(204, ByteArray(0))
+                }
+            },
+            pinger = { ep ->
+                if (ep.origin == "https://near.relay.test") {
+                    if (++nearPings in listOf(5, 10, 15)) 660 else 230
+                } else 300
+            },
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            service.cellularOnly = false
+            service.setActive(true)
+            service.setForeground(true)
+            runCurrent()
+            service.measureAll()
+            assertEquals("""["near","far"]""", service.preferMessage()?.get("regions").toString())
+            advanceTimeBy(4_001)
+            assertEquals("""["far","near"]""", service.preferMessage()?.get("regions").toString())
+            assertEquals(230, service.snapshot().roundTripFor("https://near.relay.test"))
+            val before = nearPings
+            service.setForeground(false)
+            service.measureAll()
+            advanceTimeBy(5_000)
+            assertEquals(before, nearPings)
+        } finally {
+            service.close()
+            dir.deleteRecursively()
+        }
     }
 
     @Test

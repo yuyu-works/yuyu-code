@@ -98,8 +98,10 @@ extension HostClient {
   }
 
   /// The user's answer to an update that waits: install it.
-  public func applyPluginUpdate(id: String) async throws -> InstalledYuyuPlugin {
-    try await plugin("plugins.applyUpdate", ["pluginId": .string(id)])
+  public func applyPluginUpdate(id: String, updateToken: String? = nil) async throws -> InstalledYuyuPlugin {
+    var params: [String: JSONValue] = ["pluginId": .string(id)]
+    if let updateToken { params["updateToken"] = .string(updateToken) }
+    return try await plugin("plugins.applyUpdate", .object(params))
   }
 
   /// The user's answer to an update that waits: stay on the version in place.

@@ -8,10 +8,25 @@ function isZh(language: string): boolean {
   return language.toLowerCase().startsWith('zh');
 }
 
+export function hostAppIssueText(language: string, issue: string): string {
+  if (issue === 'suspended') {
+    return isZh(language)
+      ? '这台电脑的内存用光了，macOS 暂停了鱼鱼 Code 的窗口。到那台电脑上点「继续」，会话还在跑。'
+      : 'That computer ran out of memory, so macOS paused the Yuyu Code window. Click “Resume” on that computer. Your session is still running.';
+  }
+  return isZh(language) ? '鱼鱼 Code 的窗口没有响应，会话还在跑' : 'The Yuyu Code window is not responding. Your session is still running.';
+}
+
 export function closeTerminalHint(language: string): string {
   return isZh(language)
     ? '关闭终端会停止其中正在运行的命令。'
     : 'Closing this terminal stops any command running in it.';
+}
+
+export function queuedForLaterText(language: string): string {
+  return isZh(language)
+    ? '消息已送达电脑。如果还在排队，可以在队列里点「立即发送」。'
+    : 'The computer received your message. If it is still in the queue, tap “Send now” there.';
 }
 
 /** Banner title while a message handing the session to another agent is in flight. */
@@ -34,6 +49,19 @@ export function goesToWhenBackText(language: string, agent: string): string {
 /** Subtitle on a normal held message waiting for reconnection. */
 export function sendsWhenBackText(language: string): string {
   return isZh(language) ? '恢复连接后发送' : 'Sends when it is back';
+}
+
+export function denyBlockedText(language: string, reason: string): string {
+  if (reason === 'denyOffline') {
+    return isZh(language) ? '还没连上电脑，请在恢复连接后再拒绝并发送。'
+      : 'Wait for the computer to reconnect, then try Deny and send again.';
+  }
+  if (reason === 'denyWaiting') {
+    return isZh(language) ? '前面的消息还没发出，请稍后再拒绝并发送。'
+      : 'Wait for earlier messages to go through, then try Deny and send again.';
+  }
+  return isZh(language) ? '原来的请求已变化或已处理，消息未发送。'
+    : 'The request changed or was already answered. Your message was not sent.';
 }
 
 /** Status label for an in-flight send or disabled sending button. */
@@ -77,4 +105,30 @@ export function modePendingShortHintText(language: string, wait: PendingConfigWa
 /** Cancel action label on the pending permission mode switch banner. */
 export function cancelModeSwitchText(language: string): string {
   return isZh(language) ? '取消' : 'Cancel';
+}
+
+export function sentMessagesText(language: string): string {
+  return isZh(language) ? '发过的话' : 'Sent messages';
+}
+
+export function noSentMessagesText(language: string): string {
+  return isZh(language) ? '这里还没有发过的话' : 'No sent messages here';
+}
+
+export function restoreDraftText(language: string): string {
+  return isZh(language) ? '恢复草稿' : 'Restore draft';
+}
+
+export function modelRefreshFailedText(language: string): string {
+  return isZh(language) ? '刷新模型失败，重新打开菜单可重试。' : 'Could not refresh models. Reopen to retry.';
+}
+
+export function workflowAttachmentHint(language: string): string {
+  return isZh(language)
+    ? '工作流只接受文字，请先移除附件。'
+    : 'Workflows accept text only. Remove the attachments to start.';
+}
+
+export function noStartableWorkflows(language: string): string {
+  return isZh(language) ? '这台电脑上没有可用的工作流。' : 'No workflows are available on this computer.';
 }

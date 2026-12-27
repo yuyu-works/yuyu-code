@@ -20,6 +20,7 @@
   "unreadable": {
     "sessions": {
       "entries_other": "有 {{count}} 个会话没能读出来",
+      "named_other": "有 {{count}} 个会话没能读出来，包括 {{names}}",
       "whole": "会话列表没能读出来"
     },
     "botRequests": {

@@ -1,3 +1,4 @@
+import { Badge } from '@renderer/components/ui/badge'
 import { useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
@@ -311,8 +312,7 @@ function RunArea({
     case 'running':
       line = (
         <>
-          <span className="command-run-state__dot" aria-hidden />
-          <b>{t('command.state.running')}</b>
+          <Badge variant="success">{t('command.state.running')}</Badge>
           <Elapsed since={run.startedAt} />
           <span className="command-run-state__sep">·</span>
           <span className="command-run-state__name">{name}</span>

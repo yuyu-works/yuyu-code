@@ -214,8 +214,145 @@ class ClientDataLaneRelayTokenAndCleanupTest {
         nowMs = nowMs,
     )
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun `cold relay token under NO_COMMUNITY fetches token before resolving endpoints and dials official relay`() = runBlocking {
+    fun `a late or missing token is shared and an own first win skips the lookup`() = runTest {
+        val own = RelayEndpoint("https://own.example.com", sendsToken = false)
+        val cloud = listOf(RelayEndpoint(Relay.MAIN), RelayEndpoint("https://sg.relay.kettu.sh"))
+        for (ownFirst in listOf(true, false)) {
+            for (answer in listOf("late", null)) {
+                var calls = 0
+                val sent = mutableListOf<String>()
+                val (client, host) = MemoryTransport.pair()
+                val result = RelayDial.dial(
+                    relays = if (ownFirst) listOf(own) + cloud else cloud + own,
+                    id = "a".repeat(26),
+                    token = { calls++; delay(1_000); answer },
+                    timeoutMs = 300,
+                    staggerMs = if (ownFirst || answer == null) 2_000 else 50,
+                    nowMs = { testScheduler.currentTime },
+                    open = { url, _ ->
+                        if ("own.example.com" in url && answer != null && !ownFirst) {
+                            RefusingRelaySocket(4401) { sent.add(it) }
+                        } else if ("own.example.com" !in url && "sg.relay" !in url) {
+                            RefusingRelaySocket(4404) { sent.add(it) }
+                        } else {
+                            BridgedRelaySocket(client) { sent.add(it) }
+                        }
+                    },
+                ) as RelayDialResult.Joined
+                result.socket.close()
+                host.close()
+                assertEquals(if (ownFirst) 0 else 1, calls)
+                assertEquals(Relay.connectMessage(null), sent.first())
+                if (ownFirst || answer == null) {
+                    assertEquals(own.origin, result.relay)
+                    assertEquals(1, sent.size)
+                } else {
+                    assertEquals(cloud.last().origin, result.relay)
+                    assertTrue(sent.drop(1).all { it == Relay.connectMessage(answer) })
+                }
+            }
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `turning off official access or signing out during join keeps the other socket racing`() = runTest {
+        val main = RelayEndpoint(Relay.MAIN, tier = 0)
+        val own = RelayEndpoint("https://own.example.com", sendsToken = false, tier = 0)
+        for (signOut in listOf(true, false)) {
+            val ownStarted = CompletableDeferred<Unit>()
+            val closed = CompletableDeferred<Unit>()
+            var enabled = true
+            var signedIn = true
+            var ownOpens = 0
+            var sentEmpty = false
+            val winners = mutableListOf<String>()
+            val access = RemoteChannel.RelayAccess(
+                token = { "account" }, allowed = { enabled }, isSignedIn = { signedIn },
+                open = { url, _ ->
+                    val personal = "own.example.com" in url
+                    if (personal) ownOpens++
+                    object : RelaySocket by RefusingRelaySocket(4404) {
+                        override fun send(message: RelaySocketMessage) {
+                            if (personal) {
+                                sentEmpty = (message as RelaySocketMessage.Text).text == Relay.connectMessage(null)
+                                ownStarted.complete(Unit)
+                            }
+                        }
+                        override suspend fun receive(): RelaySocketMessage {
+                            if (personal) {
+                                closed.await()
+                            } else {
+                                ownStarted.await()
+                                if (signOut) signedIn = false else enabled = false
+                            }
+                            return RelaySocketMessage.Text("""{"type":"joined"}""")
+                        }
+                        override fun close() {
+                            if (!personal) closed.complete(Unit)
+                        }
+                    }
+                },
+            )
+            val outcome = access.dial(
+                id = "a".repeat(26), timeoutMs = 500, tokenTimeoutMs = 1_000,
+                clock = RelayTokenWait { testScheduler.currentTime },
+                plan = { listOf(main, own) to RelayRoutingMode.PRIORITY },
+                attempted = { origin, attempt, _ -> if (attempt == RelayAttempt.JOINED) winners.add(origin) },
+            )
+            val joined = outcome.result as RelayDialResult.Joined
+            joined.socket.close()
+            assertEquals(own.origin, joined.relay)
+            assertEquals(listOf(own.origin), winners)
+            assertTrue(sentEmpty && closed.isCompleted)
+            assertEquals(1, ownOpens)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `ordinary sponsors wait after token arrival and renewal shares the remaining dial time`() = runTest {
+        val opened = mutableListOf<Long>()
+        val sponsors = mutableListOf<Boolean>()
+        val asked = mutableListOf<String?>()
+        val access = RemoteChannel.RelayAccess(
+            token = { refused ->
+                asked.add(refused)
+                delay(1_000)
+                if (refused == null) "old" else "new"
+            },
+            open = { url, _ ->
+                sponsors.add("sponsor.example.com" in url)
+                opened.add(testScheduler.currentTime)
+                object : RelaySocket by RefusingRelaySocket(4401) {
+                    override suspend fun receive(): RelaySocketMessage {
+                        delay(if (asked.size == 1) 50 else 1_000)
+                        throw RelaySocketClosedException(4401)
+                    }
+                }
+            },
+        )
+        val relays = listOf(
+            RelayEndpoint("https://sponsor.example.com", tier = 0, isSponsor = true, token = "grant"),
+            RelayEndpoint(Relay.MAIN, tier = 0),
+        )
+        val outcome = access.dial(
+            id = "a".repeat(26), timeoutMs = 500, tokenTimeoutMs = 2_000,
+            clock = RelayTokenWait { testScheduler.currentTime },
+            plan = { relays to RelayRoutingMode.PRIORITY },
+        )
+        val late = Relay.SPONSOR_START_DELAY_MS
+        assertEquals(listOf(false, true, false, true), sponsors)
+        assertEquals(listOf(1_000L, 1_000L + late, 2_050L + late, 2_050L + 2 * late), opened)
+        assertEquals(listOf(null, "old"), asked)
+        assertEquals(RelayDialResult.Unreachable, outcome.result)
+        assertEquals(2_500L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `cold relay token under NO_COMMUNITY authorizes the selected official node before dialing`() = runBlocking {
         val dir = Files.createTempDirectory("kettu-datalane-cold-token").toFile()
         val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
@@ -314,7 +451,7 @@ class ClientDataLaneRelayTokenAndCleanupTest {
                     )
                     try {
                         assertEquals(DataLaneRouteKind.OFFICIAL_RELAY, lane.routeKind)
-                        assertEquals(1, tokenExchanges.get(), "Stage 3 must fetch relay token before resolving relays")
+                        assertEquals(1, tokenExchanges.get(), "Stage 3 must fetch the relay token once")
                         assertEquals(1, dialedUrls.size)
                         assertTrue(dialedUrls.first().startsWith("wss://sg-pro.relay.test/"), "Must dial official relay: $dialedUrls")
                         assertEquals(listOf(proToken.nodeTokens.getValue("sg-pro").token), sentTokens)
@@ -826,6 +963,50 @@ class ClientDataLaneRelayTokenAndCleanupTest {
             }
         } finally {
             dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a data lane advances past a waiting official tier without sending credentials to the own relay`() = runBlocking {
+        val service = RelayRegionService(accessToken = { null }, exchangeRelayToken = { error("Unexpected exchange") })
+        val key = NoiseKeyPair.generate()
+        val own = OwnRelayEndpoint(url = "https://own.example.com")
+        val relay = HostRelay(
+            id = Relay.hostId(key.publicKey), urls = listOf(Relay.MAIN), own = own,
+            policy = RelayPolicy(mode = RelayRoutingMode.PRIORITY, order = listOf("community", "own:${own.url}")),
+        )
+        val (client, host) = MemoryTransport.pair()
+        val worker = launchDataLaneHost(this, key, host)
+        val pending = CompletableDeferred<String?>()
+        val asked = AtomicInteger()
+        val sent = CopyOnWriteArrayList<String>()
+        val channel = RemoteChannel(
+            host = KnownHost(name = "Mac", publicKey = key.publicKey, relay = relay),
+            client = testClient,
+            deviceKey = { NoiseKeyPair.generate() },
+            relay = RemoteChannel.RelayAccess(
+                token = { asked.incrementAndGet(); pending.await() },
+                regions = service,
+                open = { _, _ -> BridgedRelaySocket(client) { sent.add(it) } },
+            ),
+        )
+        try {
+            val lane = withTimeout(6_000) {
+                ClientDataLane.dial(via = channel, policy = DataLaneRelayPolicy.ANY, timeoutMs = 15_000)
+            }
+            try {
+                assertEquals(DataLaneRouteKind.OWN_RELAY, lane.routeKind)
+                assertEquals(1, asked.get())
+                assertEquals(listOf(Relay.connectMessage(null)), sent)
+            } finally {
+                lane.close()
+            }
+        } finally {
+            pending.complete(null)
+            channel.stop()
+            host.close()
+            worker.cancel()
+            service.close()
         }
     }
 

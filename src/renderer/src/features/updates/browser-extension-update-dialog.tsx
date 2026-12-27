@@ -3,6 +3,7 @@
 // 2) SHA-256 verified banner + Finder/Explorer reveal + 2-step replace & reload guide
 // 3) Automatic completion state as soon as the reloaded extension reconnects on the new version.
 
+import { Badge } from '@renderer/components/ui/badge'
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   AlertCircleIcon,
@@ -45,7 +46,7 @@ import {
   setBrowserExtensionDialogTarget,
   useBrowserExtensionUpdatesStore,
 } from '@renderer/stores/browser-extension-updates'
-import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
+import { useSettingsStore } from '@renderer/stores/settings'
 
 const INLINE_CODE_RE = /(`[^`]+`)/g
 
@@ -98,7 +99,6 @@ export function BrowserExtensionUpdateDialog() {
 
   const cloudEnabled = useSettingsStore((s) => s.settings.cloud.enabled)
   const updateSource = useSettingsStore((s) => s.settings.updates.source)
-  const reduceMotionSetting = useSettingsStore((s) => s.settings.appearance.reduceMotion)
 
   const [copiedUrl, setCopiedUrl] = useState(false)
 
@@ -196,7 +196,6 @@ export function BrowserExtensionUpdateDialog() {
     : isWindows
       ? t('browserExtension.dialog.revealWin')
       : t('browserExtension.dialog.revealLinux')
-  const reduceMotion = reduceMotionSetting === 'always' || prefersReducedMotion()
 
   const handleCopyManageUrl = (): void => {
     void copyOrTell(manageUrl, () => setCopiedUrl(true))
@@ -479,18 +478,11 @@ export function BrowserExtensionUpdateDialog() {
             </Button>
           ) : isDownloaded ? (
             <>
-              <span className="inline-flex min-w-0 items-center gap-2 text-small text-(--text-secondary) sm:mr-auto">
-                <span
-                  aria-hidden
-                  className={cn(
-                    'size-1.75 shrink-0 rounded-full bg-(--control-on)',
-                    !reduceMotion && 'motion-safe:animate-pulse',
-                  )}
-                />
+              <Badge variant="info" className="min-w-0 shrink sm:mr-auto">
                 <span className="truncate">
                   {t('browserExtension.dialog.waitingReconnect', { version: displayVersion })}
                 </span>
-              </span>
+              </Badge>
               <Button size="md" variant="outline" onClick={handleClose}>
                 {t('browserExtension.dialog.later')}
               </Button>

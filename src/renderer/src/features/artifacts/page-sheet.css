@@ -96,14 +96,6 @@
 .aps-errchip {
   font-variant-numeric: tabular-nums;
 }
-.aps-errchip__dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--danger);
-  box-shadow: 0 0 0 3px var(--tone-red-fill);
-}
 .aps-errpop.ui-as-popover {
   width: min(360px * var(--ui-scale), calc(100vw - 32px));
   padding: 14px;

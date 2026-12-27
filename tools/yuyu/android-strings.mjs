@@ -23,11 +23,24 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { brand, MAC_CONTROL, MAC_PERMISSION_TEXT, MAC_SCREEN } from './ios-strings.mjs'
+import {
+  brand,
+  MAC_CONTROL,
+  MAC_PERMISSION_TEXT,
+  MAC_SCREEN,
+  MOBILE_ACCOUNT_TEXT,
+  OLD_DEVICE_LIMIT_KEYS,
+} from './ios-strings.mjs'
 
 export const ANDROID = fileURLToPath(new URL('../../apps/android/', import.meta.url))
 
 const TABLE = 'app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/YuyuStrings.kt'
+const ACCOUNT_SEARCH = 'You › Sign in, profile and plan'
+const STALE_DEVICE_KEYS = [
+  ...OLD_DEVICE_LIMIT_KEYS,
+  'Device limit reached (%@ of %@ devices used). Remove an unused device or upgrade your plan.',
+  'Device limit reached for your Kettu account. Remove an unused device or upgrade your plan.',
+]
 const COUNT_FORMS = 'app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/CountForms.kt'
 const RESOURCES = [
   ['app/src/main/res/values/strings.xml', false],
@@ -153,6 +166,30 @@ function brandTable(source) {
     [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
   )
   const overrides = [
+    ['Set as main chat', '设为主对话'],
+    ['Dispatched by %@', '%@ 派出去的'],
+    ['Start a new chat with %@', '跟 %@ 开新对话'],
+    ['Delete %lld chats?', '删除 %lld 个对话？'],
+    ['Archived %lld chats', '已归档 %lld 个对话'],
+    ['Sessions on Home', '首页的会话'],
+    ['Show at most', '展开时最多显示'],
+    ['Show when shortened', '收短后显示'],
+    ['%lld rows', '%lld 个'],
+    [
+      'How many each Bot or project lists on Home. The rest go into the last stack. If none of the listed ones needs you, one that does is added.',
+      '一个 Bot、一个项目在首页列几个，其余的收在最后一叠。等你处理的没列进来时，会多列一个。',
+    ],
+    ['Account limits', '账号额度'],
+    [ACCOUNT_SEARCH, '你 › 登录、资料与账号额度'],
+    ['Loading server details…', '正在读取服务器资料…'],
+    ['Could not load SSH server details.', '未能读取 SSH 服务器资料。'],
+    ['SSH server %@ was not found on this computer.', '这台电脑上找不到 SSH 服务器 %@。'],
+    ['Choose another server', '重选服务器'],
+    ['Update on your computer', '请到电脑上更新'],
+    [
+      'Some changes cannot be fully shown on this phone. Review and apply on your computer.',
+      '还有这台手机看不懂的内容，请到电脑上看',
+    ],
     ['%@ wants to run a routine on %@ now', '%1$@ 想现在跑 %2$@ 上的一个定时任务'],
     ['run a routine now', '现在跑定时任务'],
     ['Run routine now', '现在跑定时任务'],
@@ -984,6 +1021,11 @@ function brandTable(source) {
     ['View only', '仅观看'],
     ['Voice input', '语音输入'],
     ['Switch display', '换显示器'],
+    ['Switch node', '切换节点'],
+    ['%@ · In use', '%@ · 使用中'],
+    ['Connected directly. No node is needed.', '现在是直连，用不上节点'],
+    ['Couldn’t switch nodes.', '未能切换节点。'],
+    ['Return to %@', '返回%@'],
     ['Fit screen', '适合屏幕'],
     ['Pointer speed', '指针速度'],
     ['Show mouse buttons', '显示鼠标按键'],
@@ -1013,7 +1055,7 @@ function brandTable(source) {
       'The cloud content has a new recovery code. Enter it on the computer.',
       '云端内容的恢复码换过了。请在电脑上输入新的恢复码。',
     ],
-    ['The current account plan does not include cloud sync.', '现在的账号套餐不能使用云同步。'],
+    ['The current account plan does not include cloud sync.', '当前账号不支持云同步。'],
     ['Extra content', '扩展内容'],
     ['Other content', '其他内容'],
     ['No name', '没有名称'],
@@ -1107,12 +1149,53 @@ function brandTable(source) {
   ]) {
     if (chinese.delete(key)) changed++
   }
-  for (const [key, en, zh] of [...MAC_PERMISSION_TEXT, ...ANDROID_MAC_PERMISSION_TEXT]) {
+  for (const [key, en, zh] of [
+    ['Release to archive', 'Release to archive', '松手归档'],
+    ['Active only (Home)', 'Active only', '只看有动静的'],
+    ['Waiting for approval (Home)', 'Waiting for approval', '等你批准'],
+    ['Failed (Home)', 'Failed', '出错了'],
+    ['Can’t connect to this computer', 'Can’t connect to this computer', '连不上这台电脑'],
+    ['^[%lld member](inflect: true) (Home)', '^[%lld member](inflect: true)', '%lld 个成员'],
+    ['^[%lld sub-session](inflect: true)', '^[%lld sub-session](inflect: true)', '%lld 个子会话'],
+    [
+      '^[%lld sub-session](inflect: true) running',
+      '^[%lld sub-session](inflect: true) running',
+      '%lld 个子会话在跑',
+    ],
+    ['1 sub-session needs you', '1 sub-session needs you', '1 个子会话等你'],
+    [
+      '^[%lld sub-session](inflect: true) need you',
+      '^[%lld sub-session](inflect: true) need you',
+      '%lld 个子会话等你',
+    ],
+    ['Dispatched (Home)', 'Dispatched', '派出去的'],
+    ['Show fewer (Home)', 'Show fewer', '收短'],
+    ['Show more (Home)', 'Show more', '展开'],
+    ['All ^[%lld chat](inflect: true)', 'All ^[%lld chat](inflect: true)', '全部 %lld 个对话'],
+    [
+      'All ^[%lld session](inflect: true)',
+      'All ^[%lld session](inflect: true)',
+      '全部 %lld 个会话',
+    ],
+    ['^[%lld chat](inflect: true) (Home)', '^[%lld chat](inflect: true)', '共 %lld 个对话'],
+    ['^[%lld session](inflect: true) (Home)', '^[%lld session](inflect: true)', '共 %lld 个会话'],
+    [
+      '^[%lld dispatched session](inflect: true)',
+      '^[%lld dispatched session](inflect: true)',
+      '派出去的 %lld 个会话',
+    ],
+    ['%lld more running', '%lld more running', '另有 %lld 个运行中'],
+    ['%lld new (Home)', '%lld new', '%lld 个有新结果'],
+    ...MOBILE_ACCOUNT_TEXT,
+    ...MAC_PERMISSION_TEXT,
+    ...ANDROID_MAC_PERMISSION_TEXT,
+  ]) {
     if (en !== key) english.set(key, ours(english.get(key), en))
     chinese.set(key, ours(chinese.get(key), zh))
   }
-  // Drop dormant Pro relay entitlement copy (unreachable while YuyuBrand.PRO_RELAY is false).
+  // Drop old pairing prompts and dormant Pro relay entitlement copy.
   for (const key of [
+    ...STALE_DEVICE_KEYS,
     'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
   ]) {
     if (chinese.delete(key)) changed++
@@ -1122,6 +1205,7 @@ function brandTable(source) {
   english.set(PUBLISHING_AS, ours(english.get(PUBLISHING_AS), 'Publishing as %@.'))
   // Keys told apart from upstream's same English, which reads as before.
   for (const [key, en] of [
+    [ACCOUNT_SEARCH, 'You › Sign in, profile and account limits'],
     ['Run now · %@', 'By hand · %@'],
     ['Sent by %@ · Run now', 'Sent by %@ · By hand'],
     ['No runs yet. Run now tries it.', 'No runs yet. Tap “Run now” to try it.'],

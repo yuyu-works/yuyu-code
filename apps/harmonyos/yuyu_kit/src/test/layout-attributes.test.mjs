@@ -1,9 +1,12 @@
 // ArkUI attributes that compile and do nothing, or not what they seem to, found on screen (#408).
 
 import test from 'node:test';
+import { devicePreviewText } from '../../../entry/src/main/ets/yuyu/YuyuDeviceText.ts';
+import { terminalPageText } from '../../../entry/src/main/ets/yuyu/YuyuProjectToolsText.ts';
+import { hostFilesCopy } from '../../../entry/src/main/ets/yuyu/YuyuHostFilesText.ts';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
-import { blankComments, closing } from './host-contract.mjs';
+import { blankComments, closing, split } from './host-contract.mjs';
 import { all, controls, load, open, sheetsIn, textOn } from './ets-page.mjs';
 import * as kit from '../main/ets/index.ts';
 import { yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
@@ -17,6 +20,7 @@ function* components(source, kind) {
   const code = blankComments(source);
   for (const found of code.matchAll(new RegExp(`(?<![.\\w])${kind}\\(`, 'g'))) {
     let at = closing(code, found.index + found[0].length - 1) + 1;
+    const args = code.slice(found.index + found[0].length, at - 1);
     const content = at + /^\s*/.exec(code.slice(at))[0].length;
     if (code[content] === '{') at = closing(code, content) + 1;
     const set = [];
@@ -25,9 +29,25 @@ function* components(source, kind) {
       at = closing(code, open) + 1;
       set.push([next[1], code.slice(open + 1, at - 1)]);
     }
-    yield { line: code.slice(0, found.index).split('\n').length, inside: code.slice(content, at), set };
+    yield { line: code.slice(0, found.index).split('\n').length, args, inside: code.slice(content, at), set };
   }
 }
+
+test('fields with a placeholder set its color for the app theme', () => {
+  // These settings forms are being updated separately. Keep checking new fields in other pages.
+  const pending = new Set(['pages/HostGeneralSettingsPage.ets', 'pages/HostReportPage.ets']);
+  const missing = [];
+  for (const name of files) {
+    if (pending.has(name)) continue;
+    const source = readFileSync(new URL(name, ets), 'utf8');
+    for (const { line, args, set } of components(source, '(?:TextInput|TextArea|Search)\\s*')) {
+      if (/\bplaceholder\s*:/.test(args) && !set.some(([key]) => key === 'placeholderColor')) {
+        missing.push(`${name}:${line}`);
+      }
+    }
+  }
+  assert.equal(missing.length, 0, 'Missing placeholderColor\n' + missing.join('\n'));
+});
 
 /** The lines of the Buttons whose corners are square: a Button's `border` resets the radius set before it. */
 const squared = (source) => [...components(source, 'Button')].filter(({ set }) => {
@@ -89,6 +109,16 @@ test('Overview top tabs shrink and ellipsize labels while keeping the badge whol
   assert.deepEqual(badgeText.set.find(([name]) => name === 'flexShrink'), ['flexShrink', '0']);
 });
 
+test('sheets beside an active composer stop voice capture before opening', () => {
+  const hosts = new Set([
+    'components/WorktreeSetupCard.ets', 'components/HomeBotsStrip.ets',
+    'pages/SurfacesPage.ets', 'pages/DeviceViewerPage.ets', 'pages/BrowserLivePage.ets',
+  ]);
+  const sheets = sheetsIn().filter(({ file }) => hosts.has(file));
+  const missing = sheets.filter(({ options }) => !/onWillAppear:\s*\(\): void => backSteps\.notifyCover\(\)/.test(options));
+  assert.deepEqual(missing.map(({ file, content }) => file + ':' + content), []);
+});
+
 test('HostViewPage icon picker sheet uses two-way binding and clears iconPickerProject only after closing', () => {
   const sheet = sheetsIn().find(({ file, content }) => file === 'pages/HostViewPage.ets' && content === 'IconPickerModal');
   assert.ok(sheet, 'IconPickerModal bindSheet must exist');
@@ -98,7 +128,7 @@ test('HostViewPage icon picker sheet uses two-way binding and clears iconPickerP
   let pickerProps = null;
   const parts = {
     ...kit,
-    yuyuUiCopy,
+    devicePreviewText, hostFilesCopy, terminalPageText, yuyuUiCopy,
     $r: (k) => k,
     MONO_FONT_FAMILY: 'mono',
     BOTTOM_INSET_KEY: 'bottom',
@@ -135,6 +165,7 @@ test('HostViewPage icon picker sheet uses two-way binding and clears iconPickerP
     hostUpdateTrackersByHost: {},
     hostProvidersByHost: {},
     loadHostAdminCore: async () => {},
+    probeHostFiles: async () => true,
     isHostLoadSupported: () => false,
     startWatchingHostLoad: () => {},
     stopWatchingHostLoad: () => {},
@@ -157,6 +188,7 @@ test('HostViewPage icon picker sheet uses two-way binding and clears iconPickerP
     strings: { language: 'en' },
   });
 
+  assert.ok(textOn(page).includes('Terminal'));
   const findIconSheet = () =>
     all(page, 'Column').find((set) => set.bindSheet && set.bindSheet[1] === page.IconPickerModal)?.bindSheet;
   const openForAlpha = () => {
@@ -191,4 +223,53 @@ test('HostViewPage icon picker sheet uses two-way binding and clears iconPickerP
   findIconSheet()[2].onDisappear();
   assert.equal(page.showIconPicker, false);
   assert.equal(page.iconPickerProject, null);
+
+  assert.ok(textOn(page).includes('Files'));
+  page.strings = { language: 'zh-CN' };
+  assert.ok(textOn(page).includes('文件'));
+});
+
+// Ignore method bodies and callback parameters. In a function type the arrow is not an initializer.
+function uninitializedFields(source) {
+  const code = blankComments(source);
+  const found = [];
+  for (const match of code.matchAll(/^[ \t]*(?:export\s+)?struct\s+(\w+)\s*\{/gm)) {
+    const start = match.index + match[0].length;
+    const body = code.slice(start, closing(code, start - 1));
+    const fields = body.replace(/(@\w+(?:\([^)]*\))?)\s*\n\s*/g, '$1 ');
+    for (const field of split(fields, ';\n')) {
+      const name = /^(?:(?:private|public|protected|readonly|static)\s+)*([\w$]+)\s*:/.exec(field);
+      if (name && !/=(?!>)/.test(field)) found.push(match[1] + '.' + name[1]);
+    }
+  }
+  return found;
+}
+
+test('plain ArkUI struct fields have initializers or explicit optional or definite assignment markers', () => {
+  assert.deepEqual(uninitializedFields(`
+    struct Example {
+      @Require
+      rpc: Caller;
+      private count: number;
+      onClose: () => void;
+      title?: string;
+      value!: number;
+      private save: (
+        done: boolean
+      ) => void = () => {};
+      private text(): string { return 'value'; }
+      build() { Widget({ title: 'example' }) }
+    }
+  `), ['Example.count', 'Example.onClose']);
+
+  const found = [];
+  for (const root of [ets, new URL('../main/ets/', import.meta.url)]) {
+    for (const name of readdirSync(root, { recursive: true })) {
+      if (!name.endsWith('.ets')) continue;
+      for (const field of uninitializedFields(readFileSync(new URL(name, root), 'utf8'))) {
+        found.push(name + ' ' + field);
+      }
+    }
+  }
+  assert.deepEqual(found, []);
 });

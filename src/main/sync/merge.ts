@@ -61,6 +61,7 @@ const LATER_FIELDS: Readonly<Record<string, readonly (readonly string[])[]>> = {
     ['endpointsModified', 'routeId'],
   ],
   provider_key: [['addresses']],
+  plugin_secret: [['sourceId']],
   routine: [['hold'], ['keepAllRunSessions']],
   bot_persona: [['ownTools', 'installedTools']],
   plugin: [['agreedAccess']],

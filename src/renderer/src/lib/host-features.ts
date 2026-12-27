@@ -1,3 +1,4 @@
+import { markHidden } from '@shared/hidden-text'
 import { LEGACY_MAX_PINNED_MODELS, MAX_PINNED_MODELS } from '@shared/agent-host'
 import type { ArtifactRecord, HostInfo } from '@shared/remote/host-admin'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -82,6 +83,6 @@ export function useHostContext(): { context?: 'web'; host?: string } {
   const { hostId } = useHostScope()
   const webName = useWebHostStore((s) => s.host?.name ?? '')
   const otherName = useOtherHost(hostId)?.name ?? ''
-  if (hostId !== null) return { context: 'web', host: otherName }
-  return isWeb ? { context: 'web', host: webName } : {}
+  if (hostId !== null) return { context: 'web', host: markHidden(otherName) }
+  return isWeb ? { context: 'web', host: markHidden(webName) } : {}
 }

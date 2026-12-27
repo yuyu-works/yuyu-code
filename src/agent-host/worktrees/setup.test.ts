@@ -5,7 +5,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
 import { processControl, type ProcessControl } from '../process-tree'
-import { runSetup } from './setup'
+import { runSetup, shellCommand } from './setup'
 
 const PLATFORM = process.platform as Platform
 const TIMEOUT = 60_000
@@ -32,6 +32,30 @@ const alive = (pid: number): boolean => {
     return false
   }
 }
+
+it.runIf(PLATFORM === 'win32')(
+  'never runs a setup command when pushd fails after a lost mapping',
+  async () => {
+    const env = { ...process.env, KETTU_WORKTREE_PATH: '\\\\localhost\\invalid?share\\repo' }
+    const shell = shellCommand('echo SHOULD_NOT_RUN & echo ALSO_FORBIDDEN', 'win32', env)
+    // Simulate cmd starting in its fallback directory even though the target is unavailable.
+    const child = spawn(shell.file, shell.args, {
+      cwd: tmpdir(),
+      env: { ...env, ...shell.extraEnv },
+      windowsVerbatimArguments: shell.verbatim,
+    })
+    let output = ''
+    child.stdout.on('data', (data) => {
+      output += String(data)
+    })
+    const exit = await new Promise<number | null>((resolve, reject) => {
+      child.once('error', reject)
+      child.once('close', resolve)
+    })
+    expect(exit).toBe(1)
+    expect(output).not.toMatch(/SHOULD_NOT_RUN|ALSO_FORBIDDEN/)
+  },
+)
 
 describe.skipIf(PLATFORM === 'win32')('a setup command that runs out of time', () => {
   let dir: string

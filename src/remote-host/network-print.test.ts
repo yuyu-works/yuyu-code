@@ -3,7 +3,8 @@ import os, { type NetworkInterfaceInfo } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { generateKeyPair } from '@shared/remote/noise'
-import { HostClient, networkPrint } from './client'
+import { HostClient } from './client'
+import { networkPrint, observeNetwork } from './network-print'
 import { HostStore } from './hosts'
 
 function v4(address: string, internal = false): NetworkInterfaceInfo {
@@ -90,6 +91,7 @@ describe('networkPrint (#6520)', () => {
         networkInterfaces: () => currentInterfaces,
       })
       client.start()
+      const initial = observeNetwork(currentInterfaces)
 
       // Volatile link-local and macOS P2P/internal churn must NOT trigger a network change.
       currentInterfaces = {
@@ -102,6 +104,7 @@ describe('networkPrint (#6520)', () => {
       }
       await vi.advanceTimersByTimeAsync(5_000)
       expect(logs.filter((line) => line.includes('The network changed'))).toHaveLength(0)
+      expect(observeNetwork(currentInterfaces)).toBe(initial)
 
       // Bringing up a routable utun VPN (Tailscale / WireGuard / TUN) MUST trigger a network change.
       currentInterfaces = {
@@ -117,6 +120,7 @@ describe('networkPrint (#6520)', () => {
       }
       await vi.advanceTimersByTimeAsync(5_000)
       expect(logs.filter((line) => line.includes('The network changed'))).toHaveLength(2)
+      expect(observeNetwork(currentInterfaces)).not.toBe(initial)
     } finally {
       await client?.stop()
       rmSync(dir, { recursive: true, force: true })

@@ -16,6 +16,7 @@ import type { AgentManager } from '../agents'
 import type { BotManager } from '../bots/manager'
 import { HostError } from '../errors'
 import { setLocale, t } from '../i18n'
+import { deriveMappedDriveRoot, recheckLaunchCwd } from '../mapped-paths'
 import { canonicalPath } from '../paths'
 import { FolderChange } from '../project-move/controller'
 import { StuckError } from '../project-move/journal'
@@ -25,6 +26,7 @@ import {
   missingSpace,
   movePending,
   moveRefusal,
+  type MoveRequest,
   requestMove,
   resumeMove,
   storedMoves,
@@ -86,7 +88,8 @@ export class HostFolderChange {
     return {
       'projects.checkOpen': ({ path }) => this.checkOpen(path),
       'projects.checkFolder': ({ path, to }) => this.check(path, to),
-      'projects.changeFolder': ({ path, to }) => this.start(newId(), path, to),
+      'projects.changeFolder': ({ path, to, mappedPath }) =>
+        this.start(newId(), path, to, mappedPath),
       'projects.folderChange': () => this.state(),
       'projects.cancelFolderChange': () => ({ cancelled: this.cancel() }),
     }
@@ -109,13 +112,23 @@ export class HostFolderChange {
     this.change.dispose()
   }
 
-  async start(id: string, value: string, to: string): Promise<ProjectFolderChange> {
+  async start(
+    id: string,
+    value: string,
+    to: string,
+    mappedPath?: string,
+  ): Promise<ProjectFolderChange> {
     const { path } = this.host.projects().matchPrimary(value)
     const check = await this.check(path, to)
     if (check.refusal) {
       throw new HostError('conflict', t('project.folderRefused'), { refusal: check.refusal })
     }
-    return this.change.start(id, path, check.to)
+    // A drive may have changed since confirmation. Never let it replace the confirmed UNC.
+    const selected =
+      mappedPath && this.host.options.platform === 'win32'
+        ? await recheckLaunchCwd(mappedPath, check.to)
+        : check.mappedPath
+    return this.change.start(id, path, check.to, selected === check.to ? undefined : selected)
   }
 
   /** Whether `to` can take the project's place, and what would follow it there. */
@@ -124,7 +137,11 @@ export class HostFolderChange {
     const record = this.host.projects().matchPrimary(value)
     const refusal = await moveRefusal(record.path, to, this.host.projects().known(), platform)
     if (refusal) return { to, refusal, counts: null }
-    const target = await canonicalPath(to)
+    const target =
+      platform === 'win32'
+        ? await this.host.projects().resolveDirectory(to)
+        : await canonicalPath(to)
+    const mapping = deriveMappedDriveRoot(to, target, platform)
     try {
       this.host.projects().assertAllowed(target)
     } catch {
@@ -138,6 +155,7 @@ export class HostFolderChange {
     const counts = await countMove(userDataPath, move)
     return {
       to: target,
+      ...(mapping ? { mappedPath: mapping.anchorDrivePath } : {}),
       refusal: null,
       counts: {
         ...counts,
@@ -165,13 +183,14 @@ export class HostFolderChange {
       chosen = next
       check = other
     }
+    const mapping = deriveMappedDriveRoot(value, check.to, this.host.options.platform)
     return {
       lost: {
         path: chosen.path,
         name: chosen.name,
         archived: chosen.archivedAt !== undefined,
         others: owners.filter((owner) => owner !== chosen).map(({ name }) => name),
-        check,
+        check: mapping ? { ...check, mappedPath: mapping.anchorDrivePath } : check,
       },
     }
   }
@@ -224,7 +243,7 @@ export class HostFolderChange {
   }
 
   /** Leaves the change to the next start of the host, and ends this one in order. */
-  private async restart(request: { id: string; from: string; to: string }): Promise<void> {
+  private async restart(request: Omit<MoveRequest, 'at'>): Promise<void> {
     const { exit, userDataPath, send } = this.host.options
     if (!exit) throw new Error('This host cannot start itself again.')
     await requestMove(userDataPath, { ...request, at: Date.now() })

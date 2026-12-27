@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from 'react'
 import { Add01Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { BotToolItem } from '@shared/bot-tools'
+import { uninstalledWith, type BotToolItem } from '@shared/bot-tools'
 import type { BotView } from '@shared/bots'
 import { listingIdOf } from '@shared/market-community'
 import { catalogSkillId } from '@shared/marketplace'
@@ -257,7 +257,20 @@ function ToolRow({
     kept: KeptTool | null,
     name: string,
   ): Promise<void> {
-    const { update } = useBotsStore.getState()
+    const { update, byId, homes } = useBotsStore.getState()
+    const others = Object.values(byId).filter(
+      (other) => other.id !== id && (homes[other.id] ?? null) === scope.hostId,
+    )
+    const uninstalled =
+      kept !== null &&
+      uninstalledWith(
+        [gone],
+        {
+          mcp: kept.kind === 'mcp' ? [kept.kept] : [],
+          skills: kept.kind === 'skill' ? [kept.kept] : [],
+        },
+        others,
+      ).length > 0
     try {
       await update(id, { toolsEdit: { remove: [gone], uninstall: true } })
     } catch (error) {
@@ -266,10 +279,16 @@ function ToolRow({
     }
     const undo = async () => {
       try {
-        if (kept?.kind === 'mcp' && !keptServers(scope).some((s) => s.id === kept.kept.id)) {
+        if (
+          kept?.kind === 'mcp' &&
+          (uninstalled || !keptServers(scope).some((s) => s.id === kept.kept.id))
+        ) {
           await editServers(scope, { put: [kept.kept] })
         }
-        if (kept?.kind === 'skill' && !keptSkills(scope).some((s) => s.id === kept.kept.id)) {
+        if (
+          kept?.kind === 'skill' &&
+          (uninstalled || !keptSkills(scope).some((s) => s.id === kept.kept.id))
+        ) {
           await bringBackSkill(scope, kept.kept)
         }
         await update(id, { toolsEdit: { put: [gone] } })

@@ -113,6 +113,28 @@ describe('resolvePiPath', () => {
 })
 
 describe('resolveCanonicalPiPath', () => {
+  it('keeps traversal through a drive mapped below the share out of automatic Pi grants', async () => {
+    const canonicalCwd = '\\\\server\\share\\team\\repo'
+    const permission = await buildPiPermission(
+      { toolName: 'edit', input: { path: 'Z:\\..\\team\\repo\\file' } },
+      'Z:\\repo',
+      { platform: 'win32', canonicalCwd },
+    )
+    expect(permission.locations).toEqual([])
+    expect(
+      scopeAnswer(
+        EDIT_SCOPE,
+        canonicalCwd,
+        {
+          toolKind: permission.toolKind,
+          locations: permission.locations.map((location) => location.path),
+          options: permission.options,
+        },
+        'win32',
+      ),
+    ).toBeNull()
+  })
+
   it('detects symlinks escaping the workspace and symlinks targeting .git, and fails closed on loops', async () => {
     const { project, outside } = await makeWorkspace()
     await symlink(path.join(outside, 'secret.txt'), path.join(project, 'escape-file'))

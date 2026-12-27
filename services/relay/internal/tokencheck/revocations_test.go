@@ -76,7 +76,15 @@ func TestRevocationLimitsAndExpiry(t *testing.T) {
 		if !apply(ids[:maxRevocations]) || !v.Revoked(ids[maxRevocations-1]) {
 			t.Fatal("failed to apply the largest allowed snapshot")
 		}
-		time.Sleep(65*time.Minute - time.Second)
+		expires := time.Now().Add(MaxTokenTTL + TokenGrace)
+		time.Sleep(2 * time.Hour)
+		if !v.Revoked("0") {
+			t.Fatal("snapshot expired after only two hours")
+		}
+		time.Sleep(time.Until(expires) - time.Second)
+		if !v.Revoked("0") {
+			t.Fatal("snapshot expired before the maximum token lifetime plus grace")
+		}
 		for _, bad := range [][]string{nil, ids, {"invalid id"}, {""}, {strings.Repeat("a", 65)}, {"other", "other"}} {
 			if apply(bad) || !v.Revoked("0") || v.Revoked("other") || v.Revoked(ids[maxRevocations]) {
 				t.Fatal("invalid snapshot replaced the last valid one")

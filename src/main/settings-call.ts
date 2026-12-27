@@ -3,10 +3,13 @@
 
 import { isHarnessId, type AgentId, type HarnessId } from '@shared/agents'
 import type { SettingFacts, SettingsCallAnswer } from '@shared/host-control'
+import type { MarketKeys } from './market-keys'
 import type { SettingsStore } from './settings'
 
 export interface SettingsOwner {
-  settings: Pick<SettingsStore, 'get' | 'update'>
+  settings: Pick<SettingsStore, 'get' | 'update'> & Partial<Pick<SettingsStore, 'confirmMcpKeys'>>
+  /** Only the daemon accepts plugin confirmations through the host. */
+  marketKeys?: Pick<MarketKeys, 'confirm'>
   /** The desktop app, whose window's and computer's rows apply. */
   desktop: boolean
   /** What the owner reads beyond the file; never a secret's value. */
@@ -29,12 +32,36 @@ export async function answerSettingsCall(
 ): Promise<SettingsCallAnswer> {
   if (
     !isRecord(call) ||
-    (call.kind !== 'read' && call.kind !== 'change' && call.kind !== 'addAgent')
+    (call.kind !== 'read' &&
+      call.kind !== 'change' &&
+      call.kind !== 'addAgent' &&
+      call.kind !== 'confirmPluginKeys')
   ) {
     return { error: 'Not a settings call.' }
   }
   let addedAgentId: AgentId | undefined
-  if (call.kind === 'addAgent') {
+  if (call.kind === 'confirmPluginKeys') {
+    const { serverId, now } = call
+    const confirm = owner.settings.confirmMcpKeys?.bind(owner.settings)
+    if (
+      owner.desktop ||
+      !owner.marketKeys ||
+      !confirm ||
+      typeof serverId !== 'string' ||
+      !Array.isArray(now) ||
+      !now.every((line) => typeof line === 'string') ||
+      !owner.settings
+        .get()
+        .marketplace.mcp.some((server) => server.id === serverId && server.source === 'plugin')
+    ) {
+      return { error: 'Expected a plugin server on a host without a window.' }
+    }
+    try {
+      await owner.marketKeys.confirm(serverId, now, (target) => confirm(serverId, target))
+    } catch (error) {
+      return { error: (error as Error).message }
+    }
+  } else if (call.kind === 'addAgent') {
     if (!owner.addAgent) return { error: 'This host cannot register isolated agent folders.' }
     if (
       !isHarnessId(call.harnessId) ||

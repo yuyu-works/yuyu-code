@@ -1485,7 +1485,8 @@ export class MarketApi {
   async shared(address: string): Promise<MarketSharedListing> {
     const valid = marketplaceAddress(address)
     if (valid === null) return { state: 'gone' }
-    const response = await this.send(`/share/${valid}`, {
+    const path = valid.startsWith('@') ? `/by-name/${valid.slice(1)}` : `/share/${valid}`
+    const response = await this.send(path, {
       method: 'GET',
       credentials: 'omit',
       headers: { accept: 'application/json' },

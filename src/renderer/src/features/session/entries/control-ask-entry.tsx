@@ -8,6 +8,7 @@ import { host } from '@renderer/lib/host'
 import { bringOfferedSignIn, loadSources, useSignInOffer } from '@renderer/stores/sign-ins'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { AccessCard } from './access-card'
+import { markHiddenLines } from './approval-text'
 
 /**
  * A step the agent asked the user to do on a surface, such as signing in on its page: Done lets
@@ -59,7 +60,8 @@ export const ControlAskEntry = memo(function ControlAskEntry({
       )}
       target={entry.target ?? t('card.where.browser')}
       glyph={Key01Icon}
-      reason={entry.reason}
+      hiddenCheckLines={[entry.reason]}
+      reason={markHiddenLines(entry.reason)}
       // The card reads Done as its allow; Skip and the turn's end as the rest.
       answer={entry.outcome === null ? null : entry.outcome === 'done' ? 'session' : entry.outcome}
       device={entry.device}

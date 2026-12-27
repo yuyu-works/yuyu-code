@@ -214,8 +214,12 @@ final class AppModel {
   var shared: SharedDestination?
   /// Bot shares queued locally while their destination computer was offline.
   var pendingOfflineBotShares: [PendingShare] = []
-  /// Shared files staged for an empty Bot chat composer until `BotChatView` takes ownership.
-  @ObservationIgnored var pendingSharedBotFiles: [String: [SharedFile]] = [:]
+  /// Still in the inbox until the corresponding Bot composer opens.
+  var pendingBotDrafts: [PendingShare] = []
+  /// Check the inbox again when the current composer releases the New session slot.
+  @ObservationIgnored var waitingForNewSession = false
+  /// A second scan may finish before the composer has written its draft.
+  @ObservationIgnored var placedDraftIds: Set<UUID> = []
   /// Bot shares actively reading attachments or calling `bots.sendMain`/`bots.sendChat`.
   @ObservationIgnored var inFlightBotShareIds: Set<UUID> = []
   /// Bot shares currently queued in the per-host serial sender (waiting or in-flight).
@@ -225,6 +229,8 @@ final class AppModel {
   @ObservationIgnored var unannouncedBotShareIds: Set<UUID> = []
   /// Share IDs explicitly cancelled by the user so late callbacks never resurrect them.
   @ObservationIgnored var cancelledBotShareIds: Set<UUID> = []
+  /// Identifies the waiting operations still owned by the serial queues.
+  @ObservationIgnored var botShareBatch = UUID()
   /// Per-host FIFO queue serializing offline Bot share deliveries.
   @ObservationIgnored let botShareSerialQueue = PendingShareHostSerialQueue()
 
@@ -1107,11 +1113,14 @@ final class AppModel {
     guard instancePolicy.allowsOfficialRelay else { return .unavailable }
     let access = account.relayAccess
     guard account.relayOn else { return .unavailable }
-    guard let token = await access.token(nil) else { return .signedOut }
-    var endpoints = await account.regions.discoveryEndpoints()
-    var result = await Discovery.accountHosts(endpoints: endpoints, token: token, paired: [])
-    if result == .signedOut, let fresh = await access.token(token), fresh != token {
+    let token = await access.token(nil)
+    var endpoints = token == nil ? [] : await account.regions.discoveryEndpoints()
+    guard access.allowed() else { return .unavailable }
+    var result = await Discovery.accountHosts(
+      endpoints: endpoints, token: token, signedIn: account.signedInId.value != nil, paired: [])
+    if let token, result == .signedOut, let fresh = await access.token(token), fresh != token {
       endpoints = await account.regions.discoveryEndpoints()
+      guard access.allowed() else { return .unavailable }
       result = await Discovery.accountHosts(endpoints: endpoints, token: fresh, paired: [])
     }
     if case .listed(let discovered) = result {
@@ -1242,7 +1251,7 @@ final class AppModel {
       return step
     } catch {
       pairingSaveFailed = true
-      return .failed(.storage)
+      return .failed(KnownHostStore.isOutOfSpace(error) ? .outOfSpace : .storage)
     }
   }
 

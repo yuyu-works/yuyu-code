@@ -1,3 +1,4 @@
+import { Badge } from '@renderer/components/ui/badge'
 import {
   memo,
   useCallback,
@@ -1256,10 +1257,11 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
           )}
           {any && strip && (
             <p className="k-arts__line" key={onlyChanged ? 'only' : 'all'}>
-              <i className="k-art__dot" aria-hidden />
-              {onlyChanged
-                ? t('page.showingChanged', { count: changedCount })
-                : t('page.changedLine', { count: changedCount })}
+              <Badge variant="info">
+                {onlyChanged
+                  ? t('page.showingChanged', { count: changedCount })
+                  : t('page.changedLine', { count: changedCount })}
+              </Badge>
               <button
                 type="button"
                 className="k-arts__link"

@@ -24,8 +24,10 @@ import { Trans } from '@renderer/components/trans'
 import type { TFunction } from 'i18next'
 import type { BotDelivery, BotDeliveryAction, BotDeliveryStep } from '@shared/bot-delivery'
 import { botDeliveryMerged, botDeliveryStuck, botDeliveryWaits } from '@shared/bot-delivery'
+import { markHidden } from '@shared/hidden-text'
 import type { BotDeliveryEntry as Delivery } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { deliveryBaseName } from '@renderer/features/bots/bot-tasks'
 import { DeliveryMergeButton } from '@renderer/features/bots/delivery-merge-button'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
@@ -99,232 +101,240 @@ function DeliveryCard({
   }
 
   return (
-    <div
-      data-entry-id={entry.id}
-      data-attn={waits ? '' : undefined}
-      className={cn('ks-botcard', className)}
-    >
-      <div className="ks-botdl__top">
-        <span
-          className="ks-botdl__icon"
-          data-quiet={discarded ? '' : undefined}
-          data-stuck={stuck ? '' : undefined}
-        >
-          <Glyph
-            icon={discarded ? Delete02Icon : stuck ? AlertCircleIcon : CheckmarkCircle02Icon}
-            size={16}
-          />
-        </span>
-        <div className="ks-botdl__main">
-          <div className="ks-botdl__title" dir="auto">
-            {t(empty ? 'delivery.titleEmpty' : stuck ? 'delivery.titleStuck' : 'delivery.title', {
-              summary: delivery.summary,
-            })}
-          </div>
-          <div className="ks-botdl__meta">
-            <span className="truncate">{entry.projectName}</span>
-            {entry.branch && (
-              <>
-                <span className="ks-botsep">·</span>
-                <span className="ks-botchip" title={entry.branch}>
-                  <Glyph icon={GitBranchIcon} size={11} />
-                  <span className="truncate">{entry.branch}</span>
-                </span>
-              </>
-            )}
-            {(delivery.files ?? 0) > 0 && (
-              <>
-                <span className="ks-botsep">·</span>
-                <span className="ks-botdl__diff">
-                  <span className="a">+{delivery.added ?? 0}</span>{' '}
-                  <span className="d">−{delivery.removed ?? 0}</span>
-                </span>
-                <span className="ks-botsep">·</span>
-                <span>{t('delivery.files', { count: delivery.files })}</span>
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-      {(delivery.checks.length > 0 || (delivery.checksMs ?? 0) > 0) && (
-        <div className="ks-botdl__checks">
-          {delivery.checks.map((check) => (
-            <span key={check.name} className={check.ok ? undefined : 'text-danger'}>
+    <div data-entry-id={entry.id} className={cn('min-w-0', className)}>
+      <ProtectedSurface surface="permission" scope="thread" elevated={waits}>
+        <div data-attn={waits ? '' : undefined} className="ks-botcard">
+          <div className="ks-botdl__top">
+            <span
+              className="ks-botdl__icon"
+              data-quiet={discarded ? '' : undefined}
+              data-stuck={stuck ? '' : undefined}
+            >
               <Glyph
-                icon={check.ok ? Tick02Icon : Cancel01Icon}
-                size={13}
-                className={check.ok ? undefined : 'text-danger'}
+                icon={discarded ? Delete02Icon : stuck ? AlertCircleIcon : CheckmarkCircle02Icon}
+                size={16}
               />
-              {check.count !== undefined
-                ? t('delivery.checkCount', { name: check.name, count: check.count })
-                : check.name}
             </span>
-          ))}
-          {(delivery.checksMs ?? 0) > 0 && (
-            <span className="time">
-              <Glyph icon={Clock01Icon} size={13} />
-              {shortDuration(delivery.checksMs ?? 0)}
-            </span>
-          )}
-        </div>
-      )}
-      {showRoute && (
-        <div className="ks-botdl__route">
-          {empty ? (
-            <div className="ks-botdl__rule">
-              <Glyph icon={InformationCircleIcon} size={13} />
-              <span className="min-w-0">{t('delivery.nothing')}</span>
-            </div>
-          ) : delivery.rule !== null ? (
-            <div className="ks-botdl__rule">
-              <Glyph icon={File02Icon} size={13} />
-              <span className="min-w-0" dir="auto">
-                <Trans
-                  t={t}
-                  i18nKey="delivery.rule"
-                  values={{ rule: delivery.rule }}
-                  components={{ b: <b /> }}
-                />
-              </span>
-            </div>
-          ) : (
-            showNoRule && (
-              <div className="ks-botdl__rule">
-                <Glyph icon={InformationCircleIcon} size={13} />
-                <span className="min-w-0">
-                  {t('delivery.noRule', { project: entry.projectName })}
-                </span>
+            <div className="ks-botdl__main">
+              <div className="ks-botdl__title" dir="auto">
+                {t(
+                  empty ? 'delivery.titleEmpty' : stuck ? 'delivery.titleStuck' : 'delivery.title',
+                  {
+                    summary: delivery.summary,
+                  },
+                )}
               </div>
-            )
-          )}
-          {delivery.steps.length > 0 && <Steps delivery={delivery} />}
-          {stuck && (
-            <div className="ks-botdl__rule" data-tone="danger">
-              <Glyph icon={AlertCircleIcon} size={13} />
-              <span className="min-w-0">
-                {t(stuck.failed ? 'delivery.stuckFailed' : 'delivery.stuckLeft', {
-                  step: stepLabel(stuck.step, delivery, t),
-                })}
-              </span>
+              <div className="ks-botdl__meta">
+                <span className="min-w-0 wrap-anywhere">
+                  {markHidden(entry.projectName)}
+                  {entry.projectPath && entry.projectPath !== entry.projectName
+                    ? ` (${markHidden(entry.projectPath)})`
+                    : ''}
+                </span>
+                {entry.branch && (
+                  <>
+                    <span className="ks-botsep">·</span>
+                    <span className="ks-botchip" title={entry.branch}>
+                      <Glyph icon={GitBranchIcon} size={11} />
+                      <span className="min-w-0 wrap-anywhere">{markHidden(entry.branch)}</span>
+                    </span>
+                  </>
+                )}
+                {(delivery.files ?? 0) > 0 && (
+                  <>
+                    <span className="ks-botsep">·</span>
+                    <span className="ks-botdl__diff">
+                      <span className="a">+{delivery.added ?? 0}</span>{' '}
+                      <span className="d">−{delivery.removed ?? 0}</span>
+                    </span>
+                    <span className="ks-botsep">·</span>
+                    <span>{t('delivery.files', { count: delivery.files })}</span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+          {(delivery.checks.length > 0 || (delivery.checksMs ?? 0) > 0) && (
+            <div className="ks-botdl__checks">
+              {delivery.checks.map((check) => (
+                <span key={check.name} className={check.ok ? undefined : 'text-danger'}>
+                  <Glyph
+                    icon={check.ok ? Tick02Icon : Cancel01Icon}
+                    size={13}
+                    className={check.ok ? undefined : 'text-danger'}
+                  />
+                  {check.count !== undefined
+                    ? t('delivery.checkCount', { name: check.name, count: check.count })
+                    : check.name}
+                </span>
+              ))}
+              {(delivery.checksMs ?? 0) > 0 && (
+                <span className="time">
+                  <Glyph icon={Clock01Icon} size={13} />
+                  {shortDuration(delivery.checksMs ?? 0)}
+                </span>
+              )}
             </div>
           )}
+          {showRoute && (
+            <div className="ks-botdl__route">
+              {empty ? (
+                <div className="ks-botdl__rule">
+                  <Glyph icon={InformationCircleIcon} size={13} />
+                  <span className="min-w-0">{t('delivery.nothing')}</span>
+                </div>
+              ) : delivery.rule !== null ? (
+                <div className="ks-botdl__rule">
+                  <Glyph icon={File02Icon} size={13} />
+                  <span className="min-w-0" dir="auto">
+                    <Trans
+                      t={t}
+                      i18nKey="delivery.rule"
+                      values={{ rule: delivery.rule }}
+                      components={{ b: <b /> }}
+                    />
+                  </span>
+                </div>
+              ) : (
+                showNoRule && (
+                  <div className="ks-botdl__rule">
+                    <Glyph icon={InformationCircleIcon} size={13} />
+                    <span className="min-w-0">
+                      {t('delivery.noRule', { project: entry.projectName })}
+                    </span>
+                  </div>
+                )
+              )}
+              {delivery.steps.length > 0 && <Steps delivery={delivery} />}
+              {stuck && (
+                <div className="ks-botdl__rule" data-tone="danger">
+                  <Glyph icon={AlertCircleIcon} size={13} />
+                  <span className="min-w-0">
+                    {t(stuck.failed ? 'delivery.stuckFailed' : 'delivery.stuckLeft', {
+                      step: stepLabel(stuck.step, delivery, t),
+                    })}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+          <div className="ks-botdl__acts">
+            {empty ? (
+              <>
+                {delivery.cleanedAt !== undefined && (
+                  <span className="ks-botdl__note">{t('delivery.cleaned')}</span>
+                )}
+                <span className="grow" />
+                {entry.sessionId && (
+                  <Button variant="ghost" size="dialog" onClick={() => openWork()}>
+                    <Glyph icon={ViewIcon} size={14} />
+                    {t('delivery.openSession')}
+                  </Button>
+                )}
+              </>
+            ) : settled ? (
+              <>
+                <span className="ks-botdl__note">
+                  {merged || discarded ? <Glyph icon={Tick02Icon} size={13} /> : null}
+                  {discarded
+                    ? delivery.cleanedAt !== undefined
+                      ? t('delivery.discarded')
+                      : t('delivery.discardedKept')
+                    : t('delivery.cleaned')}
+                </span>
+                <span className="grow" />
+                {entry.sessionId && (
+                  <Button variant="ghost" size="dialog" onClick={() => openWork()}>
+                    <Glyph icon={ViewIcon} size={14} />
+                    {t('delivery.openSession')}
+                  </Button>
+                )}
+              </>
+            ) : waits ? (
+              <>
+                <ViewChanges onClick={() => openWork('git')} disabled={!entry.sessionId} />
+                {stuck && entry.sessionId && (
+                  <Button variant="ghost" size="dialog" onClick={() => openWork()}>
+                    <Glyph icon={ViewIcon} size={14} />
+                    {t('delivery.openSession')}
+                  </Button>
+                )}
+                <span className="grow" />
+                <Button
+                  variant="destructive-outline"
+                  size="dialog"
+                  disabled={kept || busy}
+                  onClick={() => run('discard')}
+                >
+                  <Glyph icon={Delete02Icon} size={14} />
+                  {t('delivery.discard')}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="dialog"
+                  disabled={kept || busy}
+                  onClick={() => run('push_pr')}
+                >
+                  <Glyph icon={GitPullRequestIcon} size={14} />
+                  {t('delivery.pushPr')}
+                </Button>
+                <DeliveryMergeButton
+                  size="dialog"
+                  disabled={kept || busy}
+                  onClick={() => run('merge')}
+                  base={delivery.base}
+                  icon={<Glyph icon={GitMergeIcon} size={14} />}
+                  label={
+                    delivery.base
+                      ? t('delivery.merge', { base: deliveryBaseName(delivery.base) })
+                      : t('delivery.mergeAny')
+                  }
+                />
+              </>
+            ) : passed ? (
+              <>
+                <span className="ks-botdl__note">{t('delivery.handledInChat')}</span>
+                <span className="grow" />
+                <ViewChanges onClick={() => openWork('git')} disabled={!entry.sessionId} />
+                {entry.sessionId && (
+                  <Button variant="ghost" size="dialog" onClick={() => openWork()}>
+                    <Glyph icon={ViewIcon} size={14} />
+                    {t('delivery.openSession')}
+                  </Button>
+                )}
+              </>
+            ) : (
+              <>
+                <ViewChanges onClick={() => openWork('git')} disabled={!entry.sessionId} />
+                {entry.sessionId && (
+                  <Button variant="ghost" size="dialog" onClick={() => openWork()}>
+                    <Glyph icon={ViewIcon} size={14} />
+                    {t('delivery.openSession')}
+                  </Button>
+                )}
+                <span className="grow" />
+                {canHold && delivery.held && (
+                  <span className="ks-botdl__note">{t('delivery.held')}</span>
+                )}
+                {canHold && (
+                  <Button
+                    variant="ghost"
+                    size="dialog"
+                    disabled={kept || busy}
+                    onClick={() => run(delivery.held ? 'continue' : 'hold')}
+                  >
+                    <Glyph icon={delivery.held ? PlayIcon : PauseIcon} size={14} />
+                    {delivery.held ? t('delivery.continue') : t('delivery.hold')}
+                  </Button>
+                )}
+              </>
+            )}
+          </div>
+          {waits && !stuck && (
+            <div className="ks-botdl__hint">{t('delivery.hint', { name: botName })}</div>
+          )}
         </div>
-      )}
-      <div className="ks-botdl__acts">
-        {empty ? (
-          <>
-            {delivery.cleanedAt !== undefined && (
-              <span className="ks-botdl__note">{t('delivery.cleaned')}</span>
-            )}
-            <span className="grow" />
-            {entry.sessionId && (
-              <Button variant="ghost" size="dialog" onClick={() => openWork()}>
-                <Glyph icon={ViewIcon} size={14} />
-                {t('delivery.openSession')}
-              </Button>
-            )}
-          </>
-        ) : settled ? (
-          <>
-            <span className="ks-botdl__note">
-              {merged || discarded ? <Glyph icon={Tick02Icon} size={13} /> : null}
-              {discarded
-                ? delivery.cleanedAt !== undefined
-                  ? t('delivery.discarded')
-                  : t('delivery.discardedKept')
-                : t('delivery.cleaned')}
-            </span>
-            <span className="grow" />
-            {entry.sessionId && (
-              <Button variant="ghost" size="dialog" onClick={() => openWork()}>
-                <Glyph icon={ViewIcon} size={14} />
-                {t('delivery.openSession')}
-              </Button>
-            )}
-          </>
-        ) : waits ? (
-          <>
-            <ViewChanges onClick={() => openWork('git')} disabled={!entry.sessionId} />
-            {stuck && entry.sessionId && (
-              <Button variant="ghost" size="dialog" onClick={() => openWork()}>
-                <Glyph icon={ViewIcon} size={14} />
-                {t('delivery.openSession')}
-              </Button>
-            )}
-            <span className="grow" />
-            <Button
-              variant="destructive-outline"
-              size="dialog"
-              disabled={kept || busy}
-              onClick={() => run('discard')}
-            >
-              <Glyph icon={Delete02Icon} size={14} />
-              {t('delivery.discard')}
-            </Button>
-            <Button
-              variant="outline"
-              size="dialog"
-              disabled={kept || busy}
-              onClick={() => run('push_pr')}
-            >
-              <Glyph icon={GitPullRequestIcon} size={14} />
-              {t('delivery.pushPr')}
-            </Button>
-            <DeliveryMergeButton
-              size="dialog"
-              disabled={kept || busy}
-              onClick={() => run('merge')}
-              base={delivery.base}
-              icon={<Glyph icon={GitMergeIcon} size={14} />}
-              label={
-                delivery.base
-                  ? t('delivery.merge', { base: deliveryBaseName(delivery.base) })
-                  : t('delivery.mergeAny')
-              }
-            />
-          </>
-        ) : passed ? (
-          <>
-            <span className="ks-botdl__note">{t('delivery.handledInChat')}</span>
-            <span className="grow" />
-            <ViewChanges onClick={() => openWork('git')} disabled={!entry.sessionId} />
-            {entry.sessionId && (
-              <Button variant="ghost" size="dialog" onClick={() => openWork()}>
-                <Glyph icon={ViewIcon} size={14} />
-                {t('delivery.openSession')}
-              </Button>
-            )}
-          </>
-        ) : (
-          <>
-            <ViewChanges onClick={() => openWork('git')} disabled={!entry.sessionId} />
-            {entry.sessionId && (
-              <Button variant="ghost" size="dialog" onClick={() => openWork()}>
-                <Glyph icon={ViewIcon} size={14} />
-                {t('delivery.openSession')}
-              </Button>
-            )}
-            <span className="grow" />
-            {canHold && delivery.held && (
-              <span className="ks-botdl__note">{t('delivery.held')}</span>
-            )}
-            {canHold && (
-              <Button
-                variant="ghost"
-                size="dialog"
-                disabled={kept || busy}
-                onClick={() => run(delivery.held ? 'continue' : 'hold')}
-              >
-                <Glyph icon={delivery.held ? PlayIcon : PauseIcon} size={14} />
-                {delivery.held ? t('delivery.continue') : t('delivery.hold')}
-              </Button>
-            )}
-          </>
-        )}
-      </div>
-      {waits && !stuck && (
-        <div className="ks-botdl__hint">{t('delivery.hint', { name: botName })}</div>
-      )}
+      </ProtectedSurface>
     </div>
   )
 }
@@ -380,7 +390,7 @@ function Steps({ delivery }: { delivery: BotDelivery }) {
           <span className="ks-botdl__ring" />
         )}
         <span
-          className="min-w-0 truncate"
+          className="min-w-0 wrap-anywhere"
           title={step.kind === 'merge' ? (step.into ?? delivery.base ?? undefined) : undefined}
         >
           {label(step)}

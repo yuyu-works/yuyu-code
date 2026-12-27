@@ -3009,24 +3009,15 @@ internal fun describeHandoff(problem: Problem): String {
     }
 }
 
-internal fun describePairingError(error: Throwable?, paidPlans: Boolean = YuyuBrand.PAID_PLANS): String = when (error) {
+internal fun describePairingError(error: Throwable?): String = when (error) {
     is PairingException.Handoff -> describeHandoff(error.problem)
     is PairingException.CodeNotValid -> YuyuStrings.t("This pairing code expired or was replaced. Show a new code on the computer.")
     is PairingException.Unreachable -> YuyuStrings.t("Couldn't reach the computer. Check that both devices are on the same network or relay is on.")
     is PairingException.SignedOut -> YuyuStrings.t("Sign in to your Kettu account to pair over the Kettu relay.")
     is PairingException.Storage -> pairingNotStoredWords()
     is PairingException.WrongAccount -> YuyuStrings.t("This computer belongs to a different Kettu account.")
-    is PairingException.DeviceLimit -> if (!paidPlans) {
+    is PairingException.DeviceLimit ->
         YuyuServiceText.deviceLimit(YuyuStrings.isChinese(), error.devices, error.maxDevices)
-    } else if (error.devices != null && error.maxDevices != null) {
-        YuyuStrings.tf(
-            "Device limit reached (%@ of %@ devices used). Remove an unused device or upgrade your plan.",
-            error.devices.toString(),
-            error.maxDevices.toString(),
-        )
-    } else {
-        YuyuStrings.t("Device limit reached for your Kettu account. Remove an unused device or upgrade your plan.")
-    }
     is PairingException.Dropped -> YuyuStrings.t("Connection dropped while waiting for confirmation.")
     is PairingException.Closing -> YuyuStrings.tf("Computer declined pairing (%@).", localizedClosingReason(error.reason))
     is PairingException.NotAllowed -> YuyuInstanceStrings.t("Connecting to computers is paused. Open Servers to see why.")

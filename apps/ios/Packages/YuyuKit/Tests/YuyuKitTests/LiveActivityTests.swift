@@ -16,6 +16,54 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
   return PushContent(json: .object(json))
 }
 
+@Suite struct SessionActivityLabels {
+  @Test func formatsOlderHostTitlesWithoutChangingThem() async {
+    await ShownLanguageTestGate.withLanguage("en") {
+      for (title, label) in [
+        ("mcp__kettu__list_sessions", "Yuyu Code: list_sessions"),
+        ("kettu.list_sessions, github.create_issue", "Yuyu Code: list_sessions, github: create_issue"),
+        ("github.create_issue, docs.read", "github.create_issue, docs.read"),
+        ("Check kettu.list_sessions, then retry.", "Check kettu.list_sessions, then retry."),
+        ("kettu.list_sessions, not a.tool", "kettu.list_sessions, not a.tool"),
+        ("mcp__github__create_issue", "github: create_issue"),
+        ("kettu.read_kettu_guide, mcp__github__create_issue", "Yuyu Code: read_guide, github: create_issue"),
+      ] {
+        let activity = SessionActivity(entryId: "tool", toolKind: .other, title: title, startedAt: 0)
+        #expect(activity.displayText == label)
+        #expect(activity.title == title)
+      }
+    }
+  }
+
+  @Test func usesSessionNamesBeforeFallingBackPerCall() async {
+    await ShownLanguageTestGate.withLanguage("zh-Hans") {
+      let activity = SessionActivity(
+        entryId: "tool", toolKind: .other,
+        title: "mcp__kettu__list_sessions, kettu.unknown, mcp__github__create_issue", startedAt: 0)
+      let text = activity.displayText { $0 == "list_sessions" ? "列出会话" : nil }
+      #expect(text == "列出会话, 鱼鱼 Code：unknown, github: create_issue")
+    }
+  }
+
+  @Test func formatsOlderRunningPushBodiesOnlyForTools() {
+    let title = "mcp__github__create_issue"
+    for (kind, expected) in [("other", "github: create_issue"), ("execute", title)] {
+      let push = content([
+        "kind": "running", "sessionId": "s-1", "activityKind": .string(kind), "body": .string(title),
+      ])
+      #expect(LiveActivityShown(push).text == expected)
+      #expect(push?.body == title)
+    }
+  }
+
+  @Test func prefersCommandAndFileDetails() {
+    for (kind, detail) in [(ToolEntry.Kind.execute, "pnpm test"), (.read, "src/main.ts"), (.edit, "src/index.ts")] {
+      let activity = SessionActivity(entryId: "tool", toolKind: kind, title: "Tool", detail: detail, startedAt: 0)
+      #expect(activity.displayText == detail)
+    }
+  }
+}
+
 @Suite struct LiveActivityOwners {
   @Test func belongsToTheHostThatSealedIt() throws {
     let file = try #require(PushVectors.file)

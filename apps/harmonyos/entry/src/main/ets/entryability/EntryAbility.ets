@@ -11,16 +11,21 @@ import { webview } from '@kit.ArkWeb';
 import { i18n } from '@kit.LocalizationKit';
 import { connection } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { util } from '@kit.ArkTS';
 import { systemShare } from '@kit.ShareKit';
 import BuildProfile from 'BuildProfile';
 import {
+  fileNameFromUri,
   isForeignShareUri,
+  isLikelyHttpUrl,
+  SHARED_ATTACHMENT_MAX_COUNT,
   normalizeIncomingShareRecords,
   readTeamInvitation,
   registerHarmonyCrypto,
   TEAM_INSTANCES,
   resolveAdaptiveLayout,
   parseExternalDeepLink,
+  parseIconShortcut,
 } from '@yuyu/kit';
 import type {
   AccountViewState,
@@ -31,11 +36,19 @@ import type {
 } from '@yuyu/kit';
 import { shouldTrimAvatarMemoryOnLevel } from '../state/AccountAvatarCache';
 import { accountAvatarStore } from '../state/AccountAvatarStore';
-import { accountSession, initializeAccount, observeAccountState, refreshAccount } from '../state/AccountState';
+import { observeCardAccount, sessionCardFeed } from '../form/SessionWidget';
+import { voiceVault } from '../state/VoiceVault';
+import { voiceText } from '../yuyu/YuyuVoiceText';
+import { showAppToast } from '../components/ToastOverlay';
+import { accountScopeKey, accountSession, initializeAccount, observeAccountState, refreshAccount } from '../state/AccountState';
+import { SecureAccountVault } from '../state/AccountVault';
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { initializeDeviceCache } from '../state/DeviceCacheStore';
+import { crashReports } from '../state/CrashReportStore';
 import { initializeDrafts } from '../state/DraftStore';
-import { cleanupStagedShareFiles, initializeOfflineShares, stageSharedFileUri } from '../state/OfflineShareStore';
+import {
+  cleanupStagedShareFiles, initializeOfflineShares, nextShareSequence, savePendingShare, shareOwner, stageSharedFileUri,
+} from '../state/OfflineShareStore';
 import { initializeAppearancePrefs, loadAppearancePrefs } from '../state/AppearancePrefs';
 import { effectiveAppLanguageTag, preferredSystemLanguageTag } from '../state/LanguagePreferenceSync';
 import { appUpdateStore } from '../state/AppUpdateStore';
@@ -44,8 +57,9 @@ import { readManagedDevicePolicy } from '../state/ManagedPolicySource';
 import { inlineMathStore } from '../state/InlineMathStore';
 import { initializeOwnRelayDiscovery } from '../state/OwnRelayDiscoveryStore';
 import { NOTIFICATION_INLINE_REPLY_KEY, notificationController } from '../state/NotificationController';
-import { PENDING_NOTIFICATION_ACTION_KEY as PENDING_NOTIFICATION_ACTION_STORAGE_KEY } from '../state/NotificationAnswers';
+import { downgradePendingAllowEnvelope, PENDING_NOTIFICATION_ACTION_KEY as PENDING_NOTIFICATION_ACTION_STORAGE_KEY } from '../state/NotificationAnswers';
 import type { NoticePress, PendingPressEnvelope } from '../state/NotificationAnswers';
+import { AppLockWindow } from '../state/AppLockWindow';
 import { securityLock } from '../state/SecurityLockStore';
 import { relayRegions } from '../state/RelayRegionStore';
 import { themeStore } from '../state/ThemeStore';
@@ -101,6 +115,7 @@ const SYSTEM_SHARE_ACTION: string = 'ohos.want.action.sendData';
 export default class EntryAbility extends UIAbility {
   private network: connection.NetConnection | undefined;
   private mainWindow: window.Window | undefined;
+  private stage?: window.WindowStage;
   private deepLinkSeq: number = 0;
   private shareSeq: number = 0;
   private demoSeq: number = 0;
@@ -118,7 +133,7 @@ export default class EntryAbility extends UIAbility {
     }
   };
 
-  onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+  onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     try {
       // Must run before any Web component initializes ArkWeb so off-screen inline math snapshots succeed.
       webview.WebviewController.enableWholeWebPageDrawing();
@@ -130,19 +145,29 @@ export default class EntryAbility extends UIAbility {
     this.applyAppPreferredLanguage();
     initializeDeviceCache(this.context.cacheDir);
     initializeOwnRelayDiscovery(this.context);
+    accountSession.relayVault = SecureAccountVault.relayVault(this.context.cacheDir);
     initializeInstanceStore(this.context, this.context.filesDir, readManagedDevicePolicy());
     accountAvatarStore.ensureStorageInitialized();
     botAvatarImageStore.ensureStorageInitialized();
+    // The first account callback can restore card rows synchronously.
+    securityLock.initialize(this.context);
+    notificationController.initialize(this.context);
     observeAccountState((state: AccountViewState): void => {
+      try {
+        voiceVault.bind(accountScopeKey(), state);
+      } catch {
+        const copy = voiceText(effectiveAppLanguageTag(loadAppearancePrefs().language, i18n.System.getSystemLanguage()));
+        showAppToast(voiceVault.needsRemoval ? copy.clearError : copy.readError);
+      }
       accountAvatarStore.onAccountState(state);
+      observeCardAccount(this.context.filesDir, accountScopeKey(), state, this.context.config?.fontSizeScale);
     });
-    initializeDrafts(this.context);
     initializeOfflineShares(this.context);
     appUpdateStore.initialize();
     themeStore.initialize(this.context.filesDir);
-    securityLock.initialize(this.context);
-    notificationController.initialize(this.context);
     initializeAccount(this.context.filesDir);
+    crashReports.start(this.context.filesDir, launchParam);
+    initializeDrafts(this.context, accountScopeKey() || 'official', accountSession.state);
     initializeTeams(this.context.filesDir);
     relayRegions.initialize(this.context.filesDir, this.context);
     this.observeNetwork();
@@ -172,13 +197,13 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    securityLock.onForeground();
     this.isForeground = true;
     this.syncNetwork();
     this.syncSystemReduceMotion();
     AppStorage.setOrCreate<boolean>(HOST_FOREGROUND_KEY, true);
     inlineMathStore.retryRetainedFailures();
     AppStorage.setOrCreate<boolean>(APP_INACTIVE_PRIVACY_KEY, false);
-    securityLock.onForeground();
     void notificationController.refreshPermission();
     instanceStore.refreshPolicy();
     accountSession.setForeground(true);
@@ -322,22 +347,28 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    this.stage = windowStage;
     windowStage.on('windowStageEvent', (eventType: window.WindowStageEventType): void => {
+      if (this.stage !== windowStage) return;
       if (eventType === window.WindowStageEventType.ACTIVE || eventType === window.WindowStageEventType.SHOWN) {
+        securityLock.lockIfDue();
+        securityLock.setWindowInactive(false);
         AppStorage.setOrCreate<boolean>(APP_INACTIVE_PRIVACY_KEY, false);
       } else if (
         eventType === window.WindowStageEventType.INACTIVE ||
         eventType === window.WindowStageEventType.HIDDEN
       ) {
+        securityLock.setWindowInactive(true);
         AppStorage.setOrCreate<boolean>(APP_INACTIVE_PRIVACY_KEY, true);
       }
     });
 
     // Edge-to-edge layout: pages and chrome components apply single-source system bar insets.
-    windowStage.getMainWindow().then((win: window.Window) => {
+    const attach = (win: window.Window): void => {
+      if (this.stage !== windowStage || this.mainWindow === win) return;
       this.mainWindow = win;
       AppStorage.setOrCreate<window.Window>(MAIN_WINDOW_KEY, win);
-      securityLock.attachWindow(win);
+      securityLock.attachWindow(win, new AppLockWindow(win, windowStage));
       void win.setWindowLayoutFullScreen(true).catch(() => {});
       this.syncInsets(win);
       this.syncWindowMetrics(win);
@@ -348,9 +379,24 @@ export default class EntryAbility extends UIAbility {
         this.publishWindowSizePx(win, size.width, size.height);
         this.syncInsets(win);
       });
-    }).catch(() => {});
+    };
+    const attachIfReady = (): void => {
+      if (this.mainWindow !== undefined || !securityLock.snapshot().enabled) return;
+      try {
+        attach(windowStage.getMainWindowSync());
+      } catch {
+        // Some stages only expose the main window once their content is loaded.
+      }
+    };
+    attachIfReady();
+    if (this.mainWindow === undefined) {
+      void windowStage.getMainWindow().then(attach).catch(() => {});
+    }
 
     windowStage.loadContent('pages/Index', (err) => {
+      if (this.stage !== windowStage) return;
+      attachIfReady();
+      securityLock.syncCover();
       if (err && err.code) {
         return;
       }
@@ -359,6 +405,12 @@ export default class EntryAbility extends UIAbility {
         this.syncWindowMetrics(this.mainWindow);
       }
     });
+  }
+
+  onWindowStageDestroy(): void {
+    this.stage = undefined;
+    this.mainWindow = undefined;
+    securityLock.detachWindow();
   }
 
   private pxToVp(win: window.Window, px: number): number {
@@ -520,23 +572,30 @@ export default class EntryAbility extends UIAbility {
         return;
       }
     }
+    const shortcut = !uri ? want.parameters?.['yuyuShortcut'] : undefined;
     const extraParams = this.extractWantStringParams(want);
     // Interactive notification buttons carry a persisted one-time NoticeSubjects token (`kettuNotice`).
-    const press = notificationController.takePress(extraParams);
+    const press = shortcut === undefined ? notificationController.takePress(extraParams) : null;
     if (press !== null) {
       this.deepLinkSeq += 1;
       const locked = securityLock.snapshot().locked;
       const pressed: PendingPressEnvelope = locked
         ? { seq: this.deepLinkSeq, press, queuedAt: securityLock.nowMs(), queuedLocked: true }
         : { seq: this.deepLinkSeq, press, queuedAt: securityLock.nowMs() };
-      AppStorage.setOrCreate<string>(PENDING_NOTIFICATION_ACTION_KEY, JSON.stringify(pressed));
+      const raw = JSON.stringify(pressed);
+      AppStorage.setOrCreate<string>(PENDING_NOTIFICATION_ACTION_KEY,
+        securityLock.notificationAllowNeedsReview ? downgradePendingAllowEnvelope(raw) : raw);
       return;
     }
     // Without a valid NoticeSubjects token, external URIs and pre-upgrade legacy buttons can only navigate.
-    const incoming = want.uri ?? '';
-    let parsed: ExternalDeepLink | null = incoming.length > 0
-      ? parseExternalDeepLink(incoming)
-      : null;
+    let parsed: ExternalDeepLink | null = uri ? parseExternalDeepLink(uri) : null;
+    if (shortcut !== undefined) {
+      parsed = typeof shortcut === 'string' ? parseIconShortcut(shortcut) : null;
+      if (parsed === null) return;
+    } else if (!uri && (extraParams['sessionCardId'] || extraParams['homeCard'] || extraParams['params'] ||
+      extraParams['formId'] || extraParams['cardId'] || extraParams['ohos.extra.param.key.form_identity'])) {
+      parsed = sessionCardFeed.link(extraParams);
+    }
     if (parsed === null) {
       const legacySession = (extraParams['kettuSessionId'] ?? '').trim();
       if (legacySession.length > 0) {
@@ -573,100 +632,82 @@ export default class EntryAbility extends UIAbility {
     return isForeignShareUri(uri, this.context.abilityInfo.bundleName);
   }
 
+  private rejectUnownedShare(seq: number, copies: string[]): void {
+    cleanupStagedShareFiles(copies);
+    if (seq !== this.shareSeq) return;
+    const notice: ShareArrival = { seq, owner: '', loading: false, payload: null, error: 'login' };
+    AppStorage.setOrCreate<string>(PENDING_SYSTEM_SHARE_KEY, JSON.stringify(notice));
+  }
+
   private async captureSystemShare(want: Want): Promise<void> {
-    this.shareSeq += 1;
-    const seq = this.shareSeq;
-    const loadingEnvelope: ShareArrival = {
-      seq,
-      loading: true,
-      payload: null,
-    };
-    AppStorage.setOrCreate<string>(PENDING_SYSTEM_SHARE_KEY, JSON.stringify(loadingEnvelope));
+    const seq = nextShareSequence();
+    this.shareSeq = seq;
+    const owner = shareOwner();
+    const copies: string[] = [];
+    if (!owner) return this.rejectUnownedShare(seq, copies);
+    const receivedAt = Date.now();
+    const loading: ShareArrival = { seq, owner, loading: true, payload: null };
+    AppStorage.setOrCreate<string>(PENDING_SYSTEM_SHARE_KEY, JSON.stringify(loading));
 
-    const rawRecords: RawIncomingShareRecord[] = [];
-    let readError: string | undefined;
-
+    const records: RawIncomingShareRecord[] = [];
+    let failed = false;
     try {
       if (canIUse('SystemCapability.Collaboration.SystemShare')) {
-        const sharedData = await systemShare.getSharedData(want);
-        const records = sharedData.getRecords();
-        for (let i = 0; i < records.length; i++) {
-          const rec = records[i];
-          const recordSource = (rec.uri ?? '').trim();
-          const preferredName = (rec.title ?? '').trim() || `shared-${i + 1}`;
-          if (this.isOtherAppsFile(recordSource)) {
-            const staged = await stageSharedFileUri(recordSource, preferredName);
-            if (staged !== null) {
-              rawRecords.push({
-                utd: rec.utd,
-                content: rec.content,
-                uri: staged.oversized ? recordSource : staged.stagedUri,
-                title: rec.title,
-                label: rec.label,
-                description: rec.description,
-                sizeBytes: staged.sizeBytes,
-              });
-            } else {
-              rawRecords.push({
-                utd: rec.utd,
-                content: rec.content,
-                uri: recordSource,
-                title: rec.title,
-                label: rec.label,
-                description: rec.description,
-              });
-            }
-          } else {
-            rawRecords.push({
-              utd: rec.utd,
-              content: rec.content,
-              title: rec.title,
-              label: rec.label,
-              description: rec.description,
-            });
-          }
+        const data = await systemShare.getSharedData(want);
+        for (const rec of data.getRecords()) {
+          records.push({ utd: rec.utd, content: rec.content, uri: rec.uri, title: rec.title,
+            label: rec.label, description: rec.description });
         }
       }
-    } catch (error) {
-      readError = error instanceof Error ? error.message : String(error);
+    } catch {
+      failed = true;
     }
 
-    // Fallback: extract direct Want URI or text parameters if ShareKit returned no records.
-    if (rawRecords.length === 0) {
-      const directUri = (want.uri ?? '').trim();
-      const params = want.parameters;
-      const directText = params !== undefined && typeof params['ohos.intent.param.TEXT'] === 'string'
-        ? (params['ohos.intent.param.TEXT'] as string)
-        : (params !== undefined && typeof params['text'] === 'string' ? (params['text'] as string) : '');
-      const directType = (want.type ?? '').trim();
-      if (this.isOtherAppsFile(directUri)) {
-        const staged = await stageSharedFileUri(directUri, 'shared-file');
-        rawRecords.push({
-          utd: directType.length > 0 ? directType : undefined,
-          uri: staged !== null && !staged.oversized ? staged.stagedUri : directUri,
-          content: directText.length > 0 ? directText : undefined,
-          sizeBytes: staged?.sizeBytes,
-        });
-      } else if (directText.length > 0) {
-        rawRecords.push({
-          utd: directType.length > 0 ? directType : 'general.plain-text',
-          content: directText,
-        });
+    const params = want.parameters;
+    const intentText = params?.['ohos.intent.param.TEXT'];
+    const text = typeof intentText === 'string' ? intentText : params?.['text'];
+    const direct = (want.uri ?? '').trim();
+    if (direct || typeof text === 'string') {
+      records.push({ uri: direct, content: typeof text === 'string' ? text : '', mimeType: want.type });
+    }
+
+    const seen = new Set<string>();
+    if (!shareOwner()) return this.rejectUnownedShare(seq, copies);
+    for (const rec of records) {
+      const uri = (rec.uri ?? '').trim();
+      if (!uri || isLikelyHttpUrl(uri)) continue;
+      rec.uri = undefined;
+      if (rec.content?.trim() === uri) rec.content = undefined;
+      if (seen.has(uri) || !/^file:/i.test(uri)) {
+        rec.title = undefined;
+        rec.utd = undefined;
+        rec.mimeType = undefined;
+        continue;
+      }
+      seen.add(uri);
+      const name = rec.title?.trim() || fileNameFromUri(uri);
+      rec.title = name;
+      if (!this.isOtherAppsFile(uri)) rec.skipped = 'unreadable';
+      else if (copies.length >= SHARED_ATTACHMENT_MAX_COUNT) rec.skipped = 'limit';
+      else {
+        const staged = await stageSharedFileUri(uri, name);
+        if (!staged) rec.skipped = 'unreadable';
+        else if (staged.oversized) rec.skipped = 'oversized';
+        else {
+          rec.uri = staged.stagedUri;
+          rec.sizeBytes = staged.sizeBytes;
+          copies.push(staged.stagedUri);
+        }
+        if (!shareOwner()) return this.rejectUnownedShare(seq, copies);
       }
     }
-
-    if (this.shareSeq !== seq) {
-      // Another share came in meanwhile, so nobody will see this one.
-      cleanupStagedShareFiles(rawRecords.map((rec: RawIncomingShareRecord): string => rec.uri ?? ''));
-      return;
-    }
-    const payload = normalizeIncomingShareRecords(`share-${seq}-${Date.now()}`, Date.now(), rawRecords);
-    const doneEnvelope: ShareArrival = {
-      seq,
-      loading: false,
-      payload,
-      error: payload === null ? readError : undefined,
+    const payload = normalizeIncomingShareRecords('share-' + util.generateRandomUUID(), receivedAt, records);
+    const stored = !payload || savePendingShare({ owner, payload, note: '', newSession: false, hostId: '', projectPath: '' });
+    if (seq !== this.shareSeq || owner !== shareOwner()) return;
+    const done: ShareArrival = {
+      seq, owner, loading: false, payload: stored ? payload : null,
+      error: !stored ? 'storage' : (!payload && failed ? 'read' : undefined),
     };
-    AppStorage.setOrCreate<string>(PENDING_SYSTEM_SHARE_KEY, JSON.stringify(doneEnvelope));
+    AppStorage.setOrCreate<string>(PENDING_SYSTEM_SHARE_KEY, JSON.stringify(done));
   }
 }

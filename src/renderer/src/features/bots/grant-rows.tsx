@@ -23,6 +23,7 @@ import {
   type BotHostTarget,
   type BotSshGrantLevel,
 } from '@shared/bots'
+import { markHidden } from '@shared/hidden-text'
 import { hostReachable } from '@shared/host-reach'
 import type { Platform } from '@shared/platform'
 import type { ManagedSshServer } from '@shared/ssh-vault'
@@ -235,6 +236,8 @@ export function GrantRow({
     line = detail ? `${liveHost} · ${grant.path}` : liveHost
     if (grant.kind === 'folder') badge = t('grants.folderKind')
   }
+  const shownName = markHidden(name)
+  const shownLine = markHidden(line)
   return (
     <div className="k-row">
       <div className="ui-sg-row kbg-row" data-grant-kind={grant.kind}>
@@ -243,13 +246,13 @@ export function GrantRow({
         </span>
         <span className="ui-sg-label">
           <b>
-            <span className="kbg-row__name" title={name}>
-              {name}
+            <span className="kbg-row__name" title={shownName}>
+              {shownName}
             </span>
             {badge && <Pill>{badge}</Pill>}
             {production && <span className="ss-prod">{t('grants.production')}</span>}
           </b>
-          <small title={line}>{line}</small>
+          <small title={shownLine}>{shownLine}</small>
         </span>
         <span className="ui-sg-control kbg-row__control">
           {grant.kind === 'ssh' ? (

@@ -25,6 +25,7 @@ import {
   type SlashCommand,
   type SubagentInfo,
   type ThreadEntry,
+  type ToolContent,
 } from '@shared/thread'
 import type { TurnUsage } from '@shared/turn-usage'
 
@@ -434,6 +435,17 @@ export interface StoredHistory {
  * `waits` is the folder card the session still asks with, which outlives its time in memory.
  * 传入 `now` 时，已过期的未决 `bot_target_access` 卡片会按 `expired` 结算，其余未决卡片按 `ended` 结算。
  */
+/**
+ * Removes diff payloads from a settled `bot_work_request` card while preserving asked access lists.
+ * Returns undefined when no diff items were present.
+ */
+export function withoutWorkRequestDiffs(
+  content: readonly ToolContent[] | undefined,
+): ToolContent[] | undefined {
+  if (!content || !content.some((item) => item.type === 'diff')) return undefined
+  return content.filter((item) => item.type !== 'diff')
+}
+
 export function settled(entry: ThreadEntry, now?: number, waits?: string): ThreadEntry {
   switch (entry.kind) {
     case 'user':
@@ -501,10 +513,17 @@ export function settled(entry: ThreadEntry, now?: number, waits?: string): Threa
         : entry
     case 'bot_ssh_access':
       return entry.outcome === null ? { ...entry, outcome: { decision: 'ended' } } : entry
-    case 'bot_work_request':
-      return entry.permission === null
-        ? entry
-        : { ...entry, permission: null, permissionResult: 'withdrawn' as const }
+    case 'bot_work_request': {
+      const stripped = withoutWorkRequestDiffs(entry.content)
+      if (entry.permission === null && stripped === undefined) return entry
+      return {
+        ...entry,
+        ...(stripped !== undefined ? { content: stripped } : {}),
+        ...(entry.permission !== null
+          ? { permission: null, permissionResult: 'withdrawn' as const }
+          : {}),
+      }
+    }
     case 'genui':
       // Blocking GenUI cards waiting on a turn dismiss on disconnect; passive cards stay active.
       return entry.status === 'waiting' ? { ...entry, status: 'dismissed' } : entry

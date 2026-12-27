@@ -67,6 +67,8 @@ data class SwarmPendingApproval(
     val rejectOptionId: String? = null,
     /** The permission asked for, which the approval card shows in full; null for other requests. */
     val permission: ThreadRequest.Permission? = null,
+    /** Preserve the work session and computer for verification of a forwarded permission. */
+    val workRequest: ThreadRequest.BotWorkRequest? = null,
 )
 
 /** Block status on the Swarm member lanes timeline. */

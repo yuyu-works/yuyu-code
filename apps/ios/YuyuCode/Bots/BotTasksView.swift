@@ -8,11 +8,13 @@ import YuyuKit
 struct BotTasksView: View {
   let host: HostModel
   let bot: BotView
+  let board: BotTaskBoard
   let onNavigate: (BotSidebarRoute) -> Void
 
   @Environment(AppModel.self) private var app
   @State private var asks = PendingAsks()
   @State private var moving: BotRequest?
+  @State private var reviewingChannel: String?
   @State private var showNotDone = false
   @State private var busyArchive = false
   @State private var actionFailure: String?
@@ -21,32 +23,48 @@ struct BotTasksView: View {
 
   /// The chats whose requests are answered here, read again when they change.
   private func sources(_ waiting: [BotRequest]) -> [AskSource] {
-    let chats = waiting.compactMap { BotWorkApprovalTarget.resolve(bot: bot, request: $0, bots: host.bots).chatSessionId }
+    let chats = waiting.compactMap {
+      BotWorkApprovalTarget.resolve(bot: bot, request: $0, bots: host.bots).chatSessionId
+    }
     return Set(chats + (bot.grantAsks ?? []).map(\.sessionId)).sorted().map {
       AskSource(host: host, sessionId: $0, changedAt: host.summary($0)?.updatedAt ?? 0)
     }
   }
 
   var body: some View {
-    let current = BotTaskSections.build(from: host.requests(forBot: bot.id))
-    let handed = host.handedOut(by: bot)
-    let replies = bot.channelReplies ?? []
-    let grantAsks = BotDisplay.looseAsks(bot, waiting: current.needsYou, bots: host.bots)
-    let waiting = grantAsks.count + replies.count + current.needsYou.count + handed.needsYou.count
-    let working = current.running.count + handed.running.count
+    let current = board.current
+    let handed = board.handed
+    let waiting = board.waitingCount
+    let working = board.runningCount
     let live =
       waiting + working + current.queued.count + handed.queued.count
       + current.waitingHost.count + handed.waitingHost.count
       + current.todayDone.count + handed.todayDone.count
-    let sources = sources(current.needsYou)
+    let sources = sources(board.waitingTasks)
 
     List {
       if waiting > 0 {
         BotListHeader(title: Text("Waiting for you (board)"), count: waiting, warm: true)
-        ForEach(grantAsks) { grantCard($0) }
-        ForEach(replies) { replyCard($0) }
-        ForEach(current.needsYou) { waitingCard($0) }
+        ForEach(board.grantAsks) { grantCard($0) }
+        ForEach(board.replies) { replyCard($0) }
+        ForEach(board.waitingTasks) { waitingCard($0) }
         ForEach(handed.needsYou) { handoffRow($0) }
+        ForEach(board.groupAsks) { ask in
+          sessionCard(String(localized: "\(ask.group.title) wants \(bot.name)")) {
+            reviewingChannel = ask.channelKey
+          }
+        }
+        ForEach(board.waitingChats) { chat in
+          sessionCard(BotDisplay.chatTitle(chat, bot: bot, on: host)) {
+            app.open(.botChat(BotChatRoute(hostId: host.id, botId: bot.id, chatId: chat.id)))
+          }
+        }
+        ForEach(board.waitingWork) { request in
+          sessionCard(request.shownTitle) {
+            guard let id = request.sessionId else { return }
+            app.open(SessionRef(hostId: request.targetHostId ?? host.id, sessionId: id))
+          }
+        }
       }
       if working > 0 {
         BotListHeader(title: Text("Working"), count: working)
@@ -59,7 +77,8 @@ struct BotTasksView: View {
         ForEach(handed.queued) { handoffRow($0) }
       }
       if !current.waitingHost.isEmpty || !handed.waitingHost.isEmpty {
-        BotListHeader(title: Text("Waiting for a computer"), count: current.waitingHost.count + handed.waitingHost.count)
+        BotListHeader(
+          title: Text("Waiting for a computer"), count: current.waitingHost.count + handed.waitingHost.count)
         ForEach(current.waitingHost) { offlineRow($0) }
         ForEach(handed.waitingHost) { handoffRow($0) }
       }
@@ -83,7 +102,7 @@ struct BotTasksView: View {
       }
       let today = current.todayCount() + handed.todayCount()
       BotListFooter(
-        text: Text("\(today) today · \(BotDisplay.workingCount(bot, on: host)) working")
+        text: Text("\(today) today · \(working) working")
       ) {
         Button {
           onNavigate(.workRecord)
@@ -95,6 +114,9 @@ struct BotTasksView: View {
       }
     }
     .botList()
+    .navigationDestination(item: $reviewingChannel) { key in
+      BotChannelPage(host: host, botId: bot.id, channelKey: key)
+    }
     .yuyuAnchoredBottomBar {
       if !current.notDone.isEmpty { notDoneBar(current.notDone) }
     }
@@ -141,6 +163,23 @@ struct BotTasksView: View {
   }
 
   // MARK: Waiting for the user
+
+  private func sessionCard(_ title: String, open: @escaping () -> Void) -> some View {
+    BotWaitCard {
+      BotRowTile(raised: true) { Image(icon: .chat).font(Typography.icon(17)) }
+    } content: {
+      Button(action: open) {
+        VStack(alignment: .leading, spacing: 5) {
+          waitTitle(title)
+          Text("Review").foregroundStyle(Palette.primaryInk)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+    }
+    .yuyuFont(.scaled(13.5, relativeTo: .footnote))
+  }
 
   private func waitingCard(_ request: BotRequest) -> some View {
     let target = BotWorkApprovalTarget.resolve(bot: bot, request: request, bots: host.bots)
@@ -227,6 +266,7 @@ struct BotTasksView: View {
   @ViewBuilder private func answers(
     _ ask: OpenRequest, _ answerer: RequestAnswerer, allows: Bool = true, review: @escaping () -> Void = {}
   ) -> some View {
+    let removal = if case .botTargetAccess(let entry) = ask { entry.unregisterProjectOnly } else { false }
     let all = ask.answers(answerer).filter { allows || $0.role == .decline }
     let order =
       all.filter { $0.role == .decline } + all.filter { $0.role == .main }
@@ -236,7 +276,7 @@ struct BotTasksView: View {
         Button(action: answer.action) { answer.title }
           .buttonStyle(BotAnswerStyle(role: answer.role))
       }
-      if !allows {
+      if !allows, !removal {
         Button("Review", action: review).buttonStyle(.secondary(.small))
       }
     }
@@ -258,10 +298,12 @@ struct BotTasksView: View {
     let tileIcon: ImageResource = {
       if let request, case .botTargetAccess(let entry) = request {
         if entry.handoff != nil { return .bot }
+        if entry.unregisterProjectOnly { return .trash }
         if entry.registerProjectOnly { return .folderAdd }
         return BotTargetAccessCopy.isEntireComputer(entry) ? .computer : .folder
       }
       if ask.ssh != nil { return .server }
+      if ask.unregisterProjectOnly { return .trash }
       return ask.registerProjectOnly ? .folderAdd : .folder
     }()
     return BotWaitCard {
@@ -303,6 +345,17 @@ struct BotTasksView: View {
         if let failure = asks.failure(host, ask.sessionId, entryId: entry.id) {
           Text(verbatim: failure).foregroundStyle(Palette.danger)
         }
+      } else if ask.unregisterProjectOnly {
+        waitTitle(BotTargetAccessCopy.removalTitle(count: ask.unregisterProjectCount))
+        Text(
+          verbatim: [ask.hostName, ask.projectName].compactMap { $0 }.map { VisibleText.singleLine($0) }.joined(
+            separator: " · "))
+        Text(verbatim: BotTargetAccessCopy.removalNotice)
+        Button("Deny") {
+          asks.answerer(host, ask.sessionId, entryId: ask.entryId).botTargetAccess(ask.entryId, decision: .decline)
+        }
+        .buttonStyle(.secondary(.small))
+        .disabled(!online)
       } else {
         waitTitle(ask.ssh?.alias ?? ask.projectName ?? ask.hostName)
         Group {
@@ -379,7 +432,7 @@ struct BotTasksView: View {
             .compactMap(\.self).filter { !$0.isEmpty }.joined(separator: " · ")
           )
           .lineLimit(1)
-        } else if let doing = summary?.activity?.title, !doing.isEmpty {
+        } else if let doing = summary?.activity?.shownText {
           Text(verbatim: doing).lineLimit(1)
         }
         HStack(spacing: 6) {
@@ -696,7 +749,8 @@ struct BotAnswerStyle: ButtonStyle {
       .font(
         Typography.scaled(
           large ? 16 : 14, large ? .semibold : .medium, relativeTo: large ? .callout : .footnote,
-          protected: protectedSurface))
+          protected: protectedSurface)
+      )
       .foregroundStyle(role == .main ? Palette.success : role == .decline ? Palette.danger : Palette.ink2)
       // The quiet ones have no ground, so their words start where the text above does.
       .padding(.horizontal, role == .main || role == .decline ? 12 : 4)
@@ -858,7 +912,8 @@ struct BotNotDoneListRow: View {
     let timeText = BotV2Labels.shortRowTime(request.releasedAt ?? request.endTimestampMs)
     HStack(alignment: .center, spacing: 10) {
       Button(action: onSelect) {
-        let effectiveStatus: BotRequestStatus = away && request.interruptedRoutineId == nil ? .cancelled : request.status
+        let effectiveStatus: BotRequestStatus =
+          away && request.interruptedRoutineId == nil ? .cancelled : request.status
         VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 6) {
             Text(verbatim: request.shownTitle)

@@ -10,6 +10,7 @@ import {
 import type { ConnectionEnd } from './connection-end'
 import { DataLaneRouter, type IncomingLaneRequest } from './data-lane'
 import { bridgeRemoteDesktopDataLane } from './device-remote-desktop'
+import type { MediaConnection } from './rd-media/line'
 import type { RemoteServerOptions } from './server'
 
 // Bound memory for unclaimed preparations. Active viewer limits are enforced by the node.
@@ -197,6 +198,7 @@ export class RdRelayPreparations {
     binding: RdRelayBinding,
     drop: () => void,
     rejected: () => void,
+    media?: MediaConnection,
   ): { router: DataLaneRouter; release: (end: ConnectionEnd) => void } | null {
     const open = this.options.openRemoteDesktopLanePort
     const offer = this.offers.get(binding.viewerId)
@@ -270,6 +272,7 @@ export class RdRelayPreparations {
     bridgeRemoteDesktopDataLane(router, open, this.options.log, {
       viewerId: binding.viewerId,
       rdSessionId: randomUUID(),
+      media,
       signal: offer.abort.signal,
       active: opened,
       leaving: () => {

@@ -9,6 +9,7 @@ import {
   nativePluginLocaleText,
   type NativePluginRecord,
 } from '@shared/native-plugins'
+import { markHidden } from '@shared/hidden-text'
 import { describePermission } from '@shared/plugins'
 import { platformName } from '@shared/platform'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -88,12 +89,25 @@ export function NativeInstallDialog({
             />
             {(manifest.permissions ?? []).map((perm) => {
               const desc = describePermission(perm)
+              const risk = desc?.risk ?? 'high'
               return (
                 <Line
                   key={perm}
                   icon={ViewIcon}
-                  title={desc ? t(desc.nameKey as 'plugin.permission.tools.name') : perm}
-                  note={desc ? t(desc.descriptionKey as 'plugin.permission.tools.name') : undefined}
+                  risk={risk === 'normal' ? undefined : risk}
+                  tag={
+                    risk === 'high' && <span className="k-plug-high">{t('plugin.risk.high')}</span>
+                  }
+                  title={
+                    desc
+                      ? t(desc.nameKey as 'plugin.permission.tools.name', desc.params)
+                      : markHidden(perm)
+                  }
+                  note={
+                    desc
+                      ? t(desc.descriptionKey as 'plugin.permission.tools.description', desc.params)
+                      : undefined
+                  }
                 />
               )
             })}

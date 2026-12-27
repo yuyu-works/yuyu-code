@@ -1,0 +1,516 @@
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import type { PortError } from '@shared/port-rpc'
+import type { MuxStream } from '@shared/remote/stream-mux'
+import {
+  encodeRemoteDesktopControlMessage,
+  encodeRemoteDesktopVideoFrame,
+  REMOTE_DESKTOP_ID,
+  type RemoteDesktopVideoPacket,
+} from '@shared/remote-desktop'
+import { DataLaneRouter, type IncomingLaneRequest, type DataLaneRouteKind } from './data-lane'
+import { bridgeRemoteDesktopDataLane } from './device-remote-desktop'
+import { loadMediaPeers } from './peers'
+import { MEDIA_CHANNEL, systemClock, type MediaConnection } from './rd-media/line'
+import { path, signals } from './rd-media/testing'
+import { MediaViewer } from './rd-media/viewer'
+import { HostViewer } from './rd-viewer-lane'
+
+const viewerId = 'rd_viewer'
+const connection: MediaConnection = { peers: {} as MediaConnection['peers'], stun: [] }
+const target = (channel: string) => ({
+  kind: 'plugin' as const,
+  pluginId: REMOTE_DESKTOP_ID,
+  channel,
+})
+function picture(kind: RemoteDesktopVideoPacket['kind'], seq: number): RemoteDesktopVideoPacket {
+  return {
+    kind,
+    seq,
+    width: 640,
+    height: 480,
+    displayIndex: 0,
+    cursorIncluded: false,
+    hardwareEncoded: true,
+    timestampUs: 1000,
+    payload: Uint8Array.of(4, 5, 6),
+  }
+}
+
+function bridge(
+  dedicated = false,
+  peers: MediaConnection | null = connection,
+  requestedViewer = viewerId,
+) {
+  const router = new DataLaneRouter()
+  const owner = new AbortController()
+  const messages: unknown[] = []
+  const opened: unknown[] = []
+  const ports = new Map<string, { send(message: unknown): void; close(): void }>()
+  const off = bridgeRemoteDesktopDataLane(
+    router,
+    async (params) => {
+      opened.push(params)
+      const port: { send(message: unknown): void; close(): void } = {
+        send: () => {},
+        close: () => {},
+      }
+      ports.set(params.channel, port)
+      return {
+        send: (msg) => messages.push(msg),
+        onMessage: (fn) => {
+          port.send = fn
+          fn({ type: 'lane.ack', ok: true })
+        },
+        onClose: (fn) => {
+          port.close = fn
+        },
+        close: () => {},
+      }
+    },
+    () => {},
+    dedicated
+      ? {
+          viewerId: requestedViewer,
+          rdSessionId: 'session',
+          media: peers?.register ? peers : undefined,
+          signal: owner.signal,
+          active: () => {},
+          leaving: () => {},
+          release: () => {},
+          rejected: () => {},
+        }
+      : undefined,
+    () => peers,
+  )
+  let buffered = 0
+  async function open(
+    channel: string,
+    route: DataLaneRouteKind = 'direct',
+    kind = 'desktop',
+    id = 'one',
+    media = false,
+    laneId?: symbol,
+    viewer = requestedViewer,
+  ) {
+    const stream = signals()
+    Object.assign(stream.host, { end: async () => {} })
+    const wrote: Uint8Array[] = []
+    stream.host.write = async (bytes) => {
+      wrote.push(bytes)
+      stream.viewer.push(bytes)
+    }
+    const accept = vi.fn(() => stream.host as unknown as MuxStream)
+    const reject = vi.fn<(error?: PortError) => void>()
+    await router.dispatch({
+      laneId,
+      streamId: 1,
+      initWindow: 1024,
+      device: { id, kind, name: 'Viewer' } as IncomingLaneRequest['device'],
+      target: target(channel),
+      meta: { viewerId: viewer, ...(media ? { media: true } : {}) },
+      via: route.endsWith('-relay') ? 'relay' : 'direct',
+      acceptVia: route,
+      bufferedBytes: () => buffered,
+      accept,
+      reject,
+    })
+    return {
+      stream: stream.host,
+      viewer: stream.viewer,
+      wrote,
+      accept,
+      reject,
+      port: ports.get(channel)!,
+    }
+  }
+  return {
+    router,
+    owner,
+    off,
+    open,
+    messages,
+    opened,
+    buffer: (n: number) => {
+      buffered = n
+    },
+  }
+}
+
+describe('existing Remote Desktop traffic', () => {
+  it.each<[DataLaneRouteKind, string, boolean]>([
+    ['direct', 'desktop', false],
+    ['p2p', 'desktop', true],
+    ['direct', 'ios', false],
+    ['direct', 'android', false],
+    ['direct', 'harmonyos', false],
+    ['direct', 'web', false],
+    ['own-relay', 'desktop', false],
+    ['official-relay', 'desktop', false],
+    ['ssh', 'desktop', false],
+    ['rd-relay', 'desktop', false],
+  ])(
+    'keeps every chunk and port message on %s for %s (opt-in %s, no limits)',
+    async (route, kind, media) => {
+      const dedicated = route === 'rd-relay'
+      const b = bridge(dedicated)
+      if (dedicated) expect(b.router.hasPlugin(REMOTE_DESKTOP_ID, MEDIA_CHANNEL)).toBe(false)
+      const control = await b.open('rd/control', route, kind, 'one', media)
+      const video = await b.open('rd/video', route, kind, 'one', media)
+      expect(b.opened).toEqual(
+        ['rd/control', 'rd/video'].map((channel) => ({
+          channel,
+          device: { id: 'one', name: 'Viewer' },
+          via: route.endsWith('-relay') ? 'relay' : route === 'p2p' ? 'p2p' : 'direct',
+          meta: { viewerId, ...(media ? { media: true } : {}) },
+          ...(dedicated ? { rdSessionId: 'session' } : {}),
+        })),
+      )
+      const key = encodeRemoteDesktopVideoFrame(picture('key', 1))
+      const chunks = [key.subarray(0, 7), key.subarray(7)]
+      const ack = encodeRemoteDesktopControlMessage({ type: 'video.ack', seq: 1 })
+      control.stream.push(ack)
+      control.port.send({ type: 'lane.data', data: ack })
+      await Promise.resolve()
+      b.buffer(12345)
+      for (const data of chunks) video.port.send({ type: 'lane.data', data })
+      await Promise.resolve()
+      video.stream.finish()
+      await video.stream.cancel()
+      expect(control.wrote).toEqual([ack])
+      expect(video.wrote).toEqual(chunks)
+      expect(b.messages).toEqual([
+        { type: 'lane.data', data: ack },
+        { type: 'lane.backpressure', bufferedBytes: 12345 },
+        { type: 'lane.end' },
+        { type: 'lane.close' },
+      ])
+      b.off()
+    },
+  )
+
+  it.each<[DataLaneRouteKind, boolean, boolean]>([
+    ['direct', false, true],
+    ['lan-direct', true, false],
+    ['p2p', false, true],
+    ['own-relay', true, true],
+    ['official-relay', true, true],
+    ['rd-relay', false, true],
+    ['rd-relay', true, false],
+    ['ssh', true, true],
+  ])(
+    'keeps viewer packets, stream opens and acks on %s (feature %s, library %s)',
+    async (routeKind, feature, library) => {
+      const control = signals()
+      const video = signals()
+      const sent: Uint8Array[] = []
+      control.viewer.write = async (bytes) => {
+        sent.push(bytes)
+      }
+      const opens: unknown[] = []
+      const lane = {
+        routeKind,
+        closed: false,
+        welcome: { features: feature ? ['remote-desktop-media'] : [] },
+        answers: vi.fn(),
+        openStream: async (t: unknown, meta?: unknown) => {
+          opens.push([t, meta])
+          return (opens.length === 1 ? control : video).viewer as unknown as MuxStream
+        },
+      }
+      const packets: RemoteDesktopVideoPacket[] = []
+      const viewer = new HostViewer(
+        viewerId,
+        lane,
+        { control: () => {}, closed: () => {}, packet: (p) => packets.push(p), warn: () => {} },
+        library ? connection : null,
+      )
+      const { signal } = new AbortController()
+      await viewer.openControl({ mode: 'view' }, signal)
+      await viewer.openVideo(signal)
+      const frames = [picture('config', 0), picture('key', 1), picture('delta', 2)]
+      for (const packet of frames) {
+        await video.host.write(encodeRemoteDesktopVideoFrame(packet))
+        expect(packets.at(-1)).toEqual(packet)
+      }
+      const acks = [
+        { type: 'video.ack', seq: 1 },
+        { type: 'video.ack', seq: 2, decodeMs: 5 },
+      ] as const
+      for (const ack of acks) viewer.write(ack)
+      expect(opens).toEqual([
+        [target('rd/control'), { viewerId, mode: 'view' }],
+        [target('rd/video'), { viewerId }],
+      ])
+      expect(sent).toEqual(acks.map((ack) => encodeRemoteDesktopControlMessage(ack)))
+      expect(packets).toEqual(frames)
+      viewer.close()
+    },
+  )
+})
+
+const limits = { type: 'lane.limits', bitrateBps: 12_000_000, fps: 60 }
+
+describe('the signaling stream belongs to one live video stream', () => {
+  const relay = { ...connection, register: async () => null }
+
+  it('requires the dedicated viewer and its accepted video before allowing six attempts', async () => {
+    const b = bridge(true, relay)
+    const open = (channel: string, viewer = viewerId) =>
+      b.open(channel, 'rd-relay', 'desktop', 'one', true, undefined, viewer)
+    await open('rd/control')
+    expect((await open(MEDIA_CHANNEL)).accept).not.toHaveBeenCalled()
+    const video = await open('rd/video')
+    video.port.send(limits)
+    expect((await open(MEDIA_CHANNEL, 'stranger')).accept).not.toHaveBeenCalled()
+    for (let i = 0; i < 6; i++) {
+      const media = await open(MEDIA_CHANNEL)
+      expect(media.accept).toHaveBeenCalledOnce()
+      await media.stream.cancel()
+    }
+    expect((await open(MEDIA_CHANNEL)).reject).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'busy' }),
+    )
+    b.off()
+  })
+
+  it.each(['control', 'video', 'revoked'])(
+    'stops dedicated media and both directions of side traffic immediately on %s close',
+    async (cause) => {
+      vi.useFakeTimers()
+      const { peers, link } = path(systemClock)
+      link.relay = true
+      link.loss = 0
+      const b = bridge(true, { ...relay, peers })
+      const show = vi.fn()
+      const side = vi.fn()
+      const viewer = new MediaViewer({ show, side })
+      onTestFinished(() => {
+        viewer.close()
+        b.off()
+        vi.useRealTimers()
+      })
+      const open = (channel: string) => b.open(channel, 'rd-relay', 'desktop', 'one', true)
+      const control = await open('rd/control')
+      const video = await open('rd/video')
+      video.port.send(limits)
+      const media = await open(MEDIA_CHANNEL)
+      expect(media.accept).toHaveBeenCalledOnce()
+      viewer.connect(media.viewer, { peers, stun: [] })
+      vi.advanceTimersByTime(120)
+      const send = (frame: RemoteDesktopVideoPacket) =>
+        video.port.send({ type: 'lane.data', data: encodeRemoteDesktopVideoFrame(frame) })
+      send(picture('config', 0))
+      send(picture('key', 1))
+      vi.advanceTimersByTime(150)
+      expect(viewer.viaNode).toBe(true)
+      expect(show).toHaveBeenLastCalledWith(picture('key', 1))
+
+      const input = Buffer.from('input')
+      const cursor = { type: 'lane.side', data: Buffer.from('cursor') }
+      expect(viewer.sendSide(input)).toBe(true)
+      video.port.send(cursor)
+      vi.advanceTimersByTime(120)
+      expect(b.messages).toContainEqual({ type: 'lane.side', data: input })
+      expect(side).toHaveBeenCalledExactlyOnceWith(cursor.data)
+
+      // Copies still in flight must also stop when the host starts saying goodbye.
+      b.messages.length = 0
+      side.mockClear()
+      viewer.sendSide(input)
+      video.port.send(cursor)
+      if (cause === 'revoked') b.owner.abort()
+      else (cause === 'control' ? control : video).port.send({ type: 'lane.close' })
+      expect(media.stream.closed).toBe(true)
+      const sent = link.sent
+      expect(viewer.sendSide(input)).toBe(false)
+      video.port.send(cursor)
+      video.port.send(limits)
+      send(picture('key', 2))
+      vi.advanceTimersByTime(120)
+      expect(link.sent).toBe(sent)
+      expect(b.messages).toEqual([])
+      expect(side).not.toHaveBeenCalled()
+      expect(video.wrote).toEqual([])
+      expect((await open(MEDIA_CHANNEL)).accept).not.toHaveBeenCalled()
+      expect(control.stream.closed).toBe(false)
+    },
+  )
+
+  it.each([` ${viewerId}`, `${viewerId}\t`])(
+    'refuses media for a padded viewer id %j',
+    async (id) => {
+      const b = bridge(false, connection, id)
+      const video = await b.open('rd/video', 'direct', 'desktop', 'one', true)
+      video.port.send(limits)
+      const attempt = await b.open(MEDIA_CHANNEL)
+      expect(attempt.reject).toHaveBeenCalledWith(expect.objectContaining({ code: 'forbidden' }))
+      expect(attempt.accept).not.toHaveBeenCalled()
+      expect(b.opened).toMatchObject([{ meta: { viewerId: id, media: false } }])
+      video.port.close()
+    },
+  )
+
+  it('refuses strangers, routes without media and a seventh attempt', async () => {
+    const b = bridge()
+    const refused = async (
+      route: DataLaneRouteKind,
+      id: string,
+      code: string,
+      kind = 'desktop',
+    ) => {
+      const attempt = await b.open(MEDIA_CHANNEL, route, kind, id)
+      expect(attempt.reject).toHaveBeenCalledWith(expect.objectContaining({ code }))
+      expect(attempt.accept).not.toHaveBeenCalled()
+    }
+    await refused('direct', 'one', 'forbidden')
+    const video = await b.open('rd/video', 'direct', 'desktop', 'one', true)
+    await refused('direct', 'one', 'forbidden')
+    video.port.send(limits)
+    await refused('direct', 'two', 'forbidden')
+    expect(
+      (await b.open(MEDIA_CHANNEL, 'direct', 'desktop', 'one', false, Symbol())).accept,
+    ).not.toHaveBeenCalled()
+    await refused('direct', 'one', 'forbidden', 'web')
+    await refused('own-relay', 'one', 'forbidden')
+    await refused('ssh', 'one', 'forbidden')
+    await refused('main-relay', 'one', 'restricted')
+    for (let n = 0; n < 6; n++) {
+      const attempt = await b.open(MEDIA_CHANNEL)
+      expect(attempt.accept).toHaveBeenCalledOnce()
+      await attempt.stream.cancel()
+    }
+    await refused('direct', 'one', 'busy')
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 60_001)
+    try {
+      const retry = await b.open(MEDIA_CHANNEL)
+      expect(retry.accept).toHaveBeenCalledOnce()
+      await retry.stream.cancel()
+    } finally {
+      clock.mockRestore()
+    }
+    video.port.close()
+    const absent = bridge(false, null)
+    expect((await absent.open(MEDIA_CHANNEL)).reject).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'unsupported' }),
+    )
+  })
+
+  it.each(['end', 'cancel', 'owner', 'port', 'eof', 'bad video', 'detach'])(
+    'cancels signaling immediately on %s',
+    async (reason) => {
+      const b = bridge()
+      const video = await b.open('rd/video', 'direct', 'desktop', 'one', true)
+      video.port.send(limits)
+      const media = await b.open(MEDIA_CHANNEL)
+      expect(media.accept).toHaveBeenCalledOnce()
+      switch (reason) {
+        case 'end':
+          video.stream.finish()
+          break
+        case 'cancel':
+          void video.stream.cancel()
+          break
+        case 'owner':
+          video.port.send({ type: 'lane.close' })
+          break
+        case 'port':
+          video.port.close()
+          break
+        case 'eof':
+          video.port.send({ type: 'lane.end' })
+          break
+        case 'bad video':
+          video.port.send({ type: 'lane.data', data: new Uint8Array(64) })
+          break
+        case 'detach':
+          b.off()
+          break
+      }
+      expect(media.stream.closed).toBe(true)
+      expect((await b.open(MEDIA_CHANNEL)).accept).not.toHaveBeenCalled()
+    },
+  )
+})
+
+it('restores reliable backlog and every ack on fallback', async () => {
+  const peers = await loadMediaPeers(() => {})
+  if (!peers) throw new Error('Missing media support')
+  const media = { peers, stun: [] }
+  const b = bridge(false, media)
+  const video = await b.open('rd/video', 'p2p', 'desktop', 'one', true)
+  const control = await b.open('rd/control', 'p2p', 'desktop', 'one', true)
+  const acks: Uint8Array[] = []
+  control.viewer.write = async (bytes) => {
+    acks.push(bytes)
+  }
+  const packets: number[] = []
+  let stop!: () => Promise<void>
+  const viewer = new HostViewer(
+    viewerId,
+    {
+      routeKind: 'p2p',
+      closed: false,
+      welcome: { features: ['remote-desktop-media'] },
+      answers: vi.fn(),
+      openStream: async (t, meta) => {
+        if (t.kind !== 'plugin') throw new Error('Unexpected stream')
+        if (t.channel === 'rd/control') return control.viewer as unknown as MuxStream
+        if (t.channel === 'rd/video') return video.viewer as unknown as MuxStream
+        expect(t.channel).toBe(MEDIA_CHANNEL)
+        expect(meta).toEqual({ viewerId })
+        const signaling = await b.open(MEDIA_CHANNEL, 'p2p')
+        stop = () => signaling.stream.cancel()
+        return signaling.viewer as unknown as MuxStream
+      },
+    },
+    {
+      control: () => {},
+      packet: (p) => {
+        if (p.kind !== 'config') packets.push(p.seq)
+      },
+      warn: () => {},
+      closed: () => {},
+    },
+    media,
+  )
+  const send = (kind: RemoteDesktopVideoPacket['kind'], seq: number) =>
+    video.port.send({ type: 'lane.data', data: encodeRemoteDesktopVideoFrame(picture(kind, seq)) })
+  try {
+    const { signal } = new AbortController()
+    await viewer.openControl({}, signal)
+    await viewer.openVideo(signal)
+    video.port.send(limits)
+    const high = { type: 'lane.backpressure', bufferedBytes: 2_000_000 }
+    b.buffer(high.bufferedBytes)
+    send('config', 1)
+    send('key', 2)
+    expect(b.messages).toContainEqual(high)
+    const switched = vi.fn()
+    const back = viewer.openMedia(switched)
+    await vi.waitFor(() => expect(b.messages).toContainEqual({ type: 'lane.keyframe' }), {
+      timeout: 4500,
+    })
+    send('key', 3)
+    await vi.waitFor(() => expect(packets).toEqual([2, 3]), { timeout: 2000 })
+    expect(switched).toHaveBeenCalledExactlyOnceWith('direct')
+    expect(b.messages).toContainEqual({ type: 'lane.backpressure', bufferedBytes: 0 })
+    const timed = { type: 'video.ack', seq: 3, decodeMs: 0 } as const
+    viewer.write({ type: 'video.ack', seq: 3 })
+    viewer.write(timed)
+    viewer.write({ ...timed, decodeMs: 3 })
+    expect(acks).toEqual([encodeRemoteDesktopControlMessage(timed)])
+    await stop()
+    expect(await back).toBe('closed')
+    expect(b.messages.slice(-3)).toEqual([{ type: 'lane.rate' }, high, { type: 'lane.keyframe' }])
+    send('key', 4)
+    send('delta', 5)
+    expect(packets).toEqual([2, 3, 4, 5])
+    for (const seq of [4, 5]) viewer.write({ type: 'video.ack', seq })
+    expect(acks.slice(1)).toEqual(
+      [4, 5].map((seq) => encodeRemoteDesktopControlMessage({ type: 'video.ack', seq })),
+    )
+  } finally {
+    viewer.close()
+    b.off()
+  }
+}, 9500)

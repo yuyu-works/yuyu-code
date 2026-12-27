@@ -18,6 +18,7 @@ import {
 } from '@shared/remote-desktop'
 import { remoteDesktopRefused, remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
 import type { DataLaneRouteKind } from './data-lane'
+import type { MediaConnection } from './rd-media/line'
 import { HostViewer } from './rd-viewer-lane'
 import { Attempt, GIVEN_UP, WayRace, type ConnectWay, type ViewerWay } from './rd-viewer-race'
 
@@ -29,7 +30,7 @@ const STEADY_ANSWER_MS = 2_000
 const TRIAL_PICTURE_MS = 4_000
 /** How long direct addresses are tried for a picture that runs over a relay. */
 const TRIAL_DIRECT_MS = 3_000
-/** How long the control waits for keys and buttons to be let go before it moves. */
+/** How long the control waits for gestures, keys and buttons to be let go before it moves. */
 const HANDS_FREE_MS = 30_000
 const READ_UP_MS = 1_000
 const TAKE_OVER_MS = 3_000
@@ -46,6 +47,7 @@ export interface ViewerConsent {
 }
 
 export interface ViewerSessionOptions {
+  media?: MediaConnection | null
   /** Tries one way; `allowed` is asked before anything reaches a sponsor's node. */
   connect(
     way: ViewerWay,
@@ -72,6 +74,9 @@ export interface ViewerSessionOptions {
 interface Carrier {
   attempt: Attempt
   viewer: HostViewer
+  hasPicture?: boolean
+  canSetRate?: boolean
+  testingMedia?: boolean
   /** What came before its picture is the one shown. */
   held: RemoteDesktopHostToViewerControl[]
   packets: RemoteDesktopVideoPacket[]
@@ -258,10 +263,14 @@ export class ViewerSession {
   private track(
     event: Extract<RemoteDesktopViewerToHostControl, { type: 'input' }>['event'],
   ): void {
-    if (event.kind !== 'key' && event.kind !== 'mouseButton') return
-    const name = event.kind === 'key' ? event.code : event.button
-    if (event.action === 'down') this.pressed.add(name)
-    else if (event.action === 'up') this.pressed.delete(name)
+    if (event.kind === 'zoom') {
+      if (event.phase === 'end') this.pressed.delete('zoom')
+      else this.pressed.add('zoom')
+    } else if (event.kind === 'key' || event.kind === 'mouseButton') {
+      const name = event.kind === 'key' ? event.code : event.button
+      if (event.action === 'down') this.pressed.add(name)
+      else if (event.action === 'up') this.pressed.delete(name)
+    } else return
     if (this.pressed.size === 0) this.freed?.()
   }
 
@@ -341,12 +350,17 @@ export class ViewerSession {
     let controls!: () => void
     const carrier: Carrier = {
       attempt,
-      viewer: new HostViewer(attempt.viewerId, attempt.path!.lane, {
-        control: (message) => this.fromHost(carrier, message),
-        packet: (packet) => this.fromPicture(carrier, packet),
-        closed: () => this.dropped(carrier),
-        warn: (message) => this.options.warn(message),
-      }),
+      viewer: new HostViewer(
+        attempt.viewerId,
+        attempt.path!.lane,
+        {
+          control: (message) => this.fromHost(carrier, message),
+          packet: (packet) => this.fromPicture(carrier, packet),
+          closed: () => this.dropped(carrier),
+          warn: (message) => this.options.warn(message),
+        },
+        this.options.media,
+      ),
       held: [],
       packets: [],
       picture: new Promise((resolve) => (pictured = resolve)),
@@ -367,7 +381,8 @@ export class ViewerSession {
     for (const packet of carrier.packets.splice(0)) this.fromPicture(carrier, packet)
   }
 
-  private announce({ attempt, viewer }: Carrier): void {
+  private announce(carrier: Carrier): void {
+    const { attempt, viewer } = carrier
     this.liveAt = performance.now()
     this.options.send({
       type: 'phase',
@@ -377,6 +392,7 @@ export class ViewerSession {
       ...(attempt.path?.nodeName ? { nodeName: attempt.path.nodeName } : {}),
       ...(this.declined ? { nodeDeclined: true } : {}),
     })
+    this.tryMedia(carrier)
   }
 
   private fromPicture(carrier: Carrier, packet: RemoteDesktopVideoPacket): void {
@@ -395,7 +411,12 @@ export class ViewerSession {
     }
     this.lastSeq = packet.seq + this.seqBase
     this.options.send({ type: 'video', packet: { ...packet, seq: this.lastSeq } })
-    if (packet.kind === 'config' || this.sawPicture) return
+    if (packet.kind === 'config') return
+    if (!carrier.hasPicture) {
+      carrier.hasPicture = true
+      this.tryMedia(carrier)
+    }
+    if (this.sawPicture) return
     this.sawPicture = true
     this.options.log(`picture after ${this.passed()} ms over ${this.route()}; ${this.ways()}`)
   }
@@ -439,6 +460,12 @@ export class ViewerSession {
     carrier: Carrier,
     message: Extract<RemoteDesktopHostToViewerControl, { type: 'session.ready' }>,
   ): void {
+    const couldSetRate = carrier.canSetRate
+    carrier.canSetRate =
+      message.codec === 'h264' &&
+      Array.isArray(message.capabilities) &&
+      message.capabilities.includes('video.rate')
+    if (!couldSetRate) this.tryMedia(carrier)
     const { replaces } = this.options.params
     const holder = message.activeController?.viewerId
     // One that only brings the picture so far says nothing about the window's control.
@@ -460,6 +487,68 @@ export class ViewerSession {
           ? { ...message.activeController, viewerId: this.ids[0]! }
           : this.named(message.activeController ?? null),
     })
+  }
+
+  private tryMedia(carrier: Carrier): void {
+    if (
+      !this.live ||
+      this.moving ||
+      carrier !== this.shown ||
+      !carrier.hasPicture ||
+      !carrier.canSetRate ||
+      !carrier.viewer.supportsMedia ||
+      carrier.testingMedia
+    )
+      return
+    carrier.testingMedia = true
+    void this.runMedia(carrier).finally(() => {
+      carrier.testingMedia = false
+    })
+  }
+
+  private async runMedia(carrier: Carrier): Promise<void> {
+    const { viewer } = carrier
+    const current = () =>
+      !viewer.closed && !this.over && this.shown === carrier && carrier.canSetRate
+    let shortest = Infinity
+    for (let i = 0; i < 3; i++) {
+      if (i) await sleep(200, viewer.signal)
+      if (this.paused) await this.watched()
+      if (!current()) return
+      const before = performance.now()
+      // Only a matching reply can prove this route is fast. A timeout counts as slow.
+      const answered = await viewer.readUp(STEADY_ANSWER_MS)
+      if (!current()) return
+      if (answered) shortest = Math.min(shortest, performance.now() - before)
+    }
+    if (shortest < 25) return
+
+    let shortRuns = 0
+    let failures = 0
+    while (current()) {
+      if (this.paused) await this.watched()
+      if (!current()) return
+      const began = performance.now()
+      let switched: number | undefined
+      const reason = await viewer.openMedia((path) => {
+        switched = performance.now()
+        this.options.log(`switched to media (${path}) after ${Math.round(switched - began)} ms`)
+      })
+      if (!current()) return
+      const ran = switched === undefined ? 0 : performance.now() - switched
+      if (ran >= 60_000) {
+        shortRuns = 0
+        failures = 0
+      } else shortRuns++
+      const wait =
+        ran >= 10_000 && shortRuns < 3
+          ? 3000
+          : BETTER_AFTER_MS[Math.min(failures++, BETTER_AFTER_MS.length - 1)]!
+      this.options.log(
+        `back from media (${reason}) after ${Math.floor(ran / 1000)} s, next try in ${wait / 1000} s`,
+      )
+      await sleep(wait, viewer.signal)
+    }
   }
 
   private named(
@@ -502,8 +591,13 @@ export class ViewerSession {
     const { signal } = this.ending
     while (this.paused && !this.over) {
       await new Promise<void>((resolve) => {
-        this.resumed = resolve
-        signal.addEventListener('abort', () => resolve(), { once: true })
+        const done = (): void => {
+          signal.removeEventListener('abort', done)
+          this.resumed = null
+          resolve()
+        }
+        this.resumed = done
+        signal.addEventListener('abort', done, { once: true })
       })
     }
   }

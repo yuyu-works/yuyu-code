@@ -55,7 +55,7 @@ it('lists only available account rows for settings tools, retaining the free pla
   expect(rows(true)).toEqual(expect.arrayContaining(['account.points', 'account.storage']))
 })
 
-it('offers device removal without a paid plan, restoring the upstream upgrade hint when enabled', async () => {
+it('offers device removal regardless of account features', async () => {
   flags.sync = true
   for (const paid of [false, true]) {
     flags.paid = paid
@@ -66,7 +66,8 @@ it('offers device removal without a paid plan, restoring the upstream upgrade hi
       ['zh-CN', DEVICE_LIMIT_MESSAGE.zh],
     ] as const) {
       const settings = YUYU_STRINGS[locale]!.settings!
-      expect(settings['hosts.add.device_limit']).toBe(paid ? undefined : message)
+      expect(settings['hosts.add.device_limit']).toBe(message)
+      expect(settings['account.failures.device-limit']).toBe(message)
       expect(settings['sync.backend.description'] === undefined).toBe(paid)
     }
   }

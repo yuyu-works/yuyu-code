@@ -9,12 +9,15 @@ import {
   useState,
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
 } from "react";
 import {
   createImeCompositionGuard,
   isImeComposingKeyEvent,
+  isRepeatedApprovalEnter,
   resolvePermissionRequestKey,
 } from "@shared/ime-guard";
+import { guardModEnterButton } from "../../lib/affect-popover";
 import { clearBeat, setBeatInterval } from "@renderer/lib/beat";
 
 /*
@@ -71,6 +74,13 @@ export type PermissionRequestProps = {
   previewTitle?: string;
   /** Rows shown before "N more" – default 3 */
   previewLimit?: number;
+  /** Controlled expanded state for the preview list */
+  previewOpen?: boolean;
+  onPreviewOpenChange?: (open: boolean) => void;
+  /** Show the expand toggle even when every row fits, e.g. when a row's own label is folded */
+  previewHasClipped?: boolean;
+  /** Element ref for the preview section */
+  previewRef?: Ref<HTMLElement>;
   /** The choices offered – default all three; "always" is never offered for destructive actions */
   scopes?: PermissionScope[];
   /** Controlled choice of how long */
@@ -103,6 +113,10 @@ export type PermissionRequestProps = {
   children?: ReactNode;
   /** Locks the buttons, e.g. while the answer is on its way */
   disabled?: boolean;
+  /** Locks only the primary allow button and shortcut (Deny remains usable) */
+  allowDisabled?: boolean;
+  /** Called before allowing; returning true cancels the allow (e.g. to expand folded details first) */
+  onAllowIntercept?: () => boolean;
   /** Every word the card shows, for a translation */
   labels?: Partial<PermissionLabels>;
   className?: string;
@@ -117,6 +131,7 @@ export type PermissionLabels = {
   deny: ReactNode;
   howLong: string;
   more: (count: number) => string;
+  showMore?: string;
   showLess: string;
   noAlways: string;
   /** The decided line's head and note */
@@ -334,6 +349,10 @@ export function PermissionRequest({
   preview = [],
   previewTitle = "What will happen",
   previewLimit: limitProp = 3,
+  previewOpen,
+  onPreviewOpenChange,
+  previewHasClipped = false,
+  previewRef,
   scopes: scopesProp = ["once", "timed", "always"],
   scope: scopeProp,
   defaultScope = "once",
@@ -349,6 +368,8 @@ export function PermissionRequest({
   trailingActions,
   children,
   disabled = false,
+  allowDisabled = false,
+  onAllowIntercept,
   labels,
   className,
 }: PermissionRequestProps) {
@@ -376,7 +397,13 @@ export function PermissionRequest({
     setInnerScope(next);
     onScopeChange?.(next);
   };
-  const [open, setOpen] = useState(false);
+  const [innerOpen, setInnerOpen] = useState(false);
+  const open = previewOpen === undefined ? innerOpen : previewOpen;
+  const setOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    const value = typeof next === "function" ? next(open) : next;
+    setInnerOpen(value);
+    onPreviewOpenChange?.(value);
+  };
   const [mod, setMod] = useState("⌘");
   const [imeGuard] = useState(createImeCompositionGuard);
   // ⌘ on Apple devices, Ctrl elsewhere
@@ -405,7 +432,8 @@ export function PermissionRequest({
     onDecisionChange?.(next);
   };
   const allow = () => {
-    if (disabled) return;
+    if (disabled || allowDisabled) return;
+    if (onAllowIntercept?.()) return;
     const at = nowProp ?? Date.now();
     decide({
       allow: true,
@@ -420,6 +448,10 @@ export function PermissionRequest({
   };
 
   const onKey = (e: KeyboardEvent) => {
+    if (!current && !disabled && isRepeatedApprovalEnter(e)) {
+      e.preventDefault();
+      return;
+    }
     const action = resolvePermissionRequestKey(e, {
       disabled: Boolean(current) || disabled,
       destructive: requireModEnter,
@@ -427,6 +459,7 @@ export function PermissionRequest({
       imeGuard,
     });
     if (action === "allow") {
+      if (allowDisabled) return;
       e.preventDefault();
       allow();
     } else if (action === "deny") {
@@ -584,6 +617,7 @@ export function PermissionRequest({
         onCompositionStart={() => imeGuard.onCompositionStart()}
         onCompositionEnd={() => imeGuard.onCompositionEnd()}
         onBlur={() => imeGuard.reset()}
+        onKeyDownCapture={guardModEnterButton}
         onKeyDown={onKey}
       >
         {current ? (
@@ -645,9 +679,11 @@ export function PermissionRequest({
               {/* ----- Exactly what will happen ----- */}
               {preview.length > 0 && (
                 <section
+                  ref={previewRef}
                   className="ui-prc__preview"
                   aria-labelledby={`${uid}-what`}
                   data-open={open ? "" : undefined}
+                  data-expand-full={previewOpen !== undefined ? "" : undefined}
                 >
                   <h4 className="ui-prc__label" id={`${uid}-what`}>
                     <span className="ui-prc__label-text" dir="auto">
@@ -674,14 +710,18 @@ export function PermissionRequest({
                       </li>
                     ))}
                   </ul>
-                  {(hidden > 0 || open) && preview.length > previewLimit && (
+                  {(((hidden > 0 || open) && preview.length > previewLimit) || previewHasClipped) && (
                     <button
                       type="button"
                       className="ui-prc__more"
                       aria-expanded={open}
                       onClick={() => setOpen((o) => !o)}
                     >
-                      {open ? (labels?.showLess ?? "Show less") : (labels?.more?.(hidden) ?? `${count.format(hidden)} more`)}
+                      {open
+                        ? (labels?.showLess ?? "Show less")
+                        : hidden > 0
+                          ? (labels?.more?.(hidden) ?? `${count.format(hidden)} more`)
+                          : (labels?.showMore ?? "Show all")}
                     </button>
                   )}
                 </section>
@@ -751,8 +791,9 @@ export function PermissionRequest({
                 <button
                   type="button"
                   className="ui-prc__btn ui-prc__btn--primary"
+                  data-confirm-key={requireModEnter ? "mod-enter" : undefined}
                   onClick={allow}
-                  disabled={disabled}
+                  disabled={disabled || allowDisabled}
                 >
                   <span key={scope} className="ui-prc__btn-label">
                     {allowLabel}
@@ -852,6 +893,7 @@ const css = /* css */ `
 .ui-prc__label-text { min-width: 0; overflow-wrap: anywhere; }
 /* All of a long preview: the list scrolls instead of growing the card */
 .ui-prc__preview[data-open] .ui-prc__list { max-height: 320px; overflow-y: auto; overscroll-behavior: contain; }
+.ui-prc__preview[data-open][data-expand-full] .ui-prc__list { max-height: none; overflow-y: visible; }
 .ui-prc__list { display: grid; grid-template-columns: minmax(0, 1fr); }
 .ui-prc__item { display: flex; align-items: center; gap: 10px; min-height: calc(30px * var(--ui-scale)); padding: 0 6px; border-radius: 6px; animation: ui-prc-in 260ms var(--ui-prc-ease) both; }
 .ui-prc__item-icon { display: grid; flex: none; place-items: center; width: 16px; height: 16px; color: var(--ui-prc-icon); overflow: hidden; }

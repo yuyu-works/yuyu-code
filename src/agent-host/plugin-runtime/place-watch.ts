@@ -5,14 +5,13 @@ import { randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import type { Platform } from '@shared/platform'
 import type { FilesService } from '../files'
+import { isAtomicWriteTempName } from '../files/write'
 import { FilesWatches, type FilesWatchesOptions } from '../files-watch'
 import { FileError, ownRoot, shownPath, type PlacePaths } from './place-paths'
 import type { Place, PlaceName, Spot } from './places'
 
 /** The most paths one event names; `more` says that others changed too. */
 export const CHANGED_PATHS_MAX = 200
-/** The file the host writes beside another before it takes its place. */
-const TEMP_NAME = /(?:^|\/)\.kettu-[0-9a-f]{16}\.kettu-tmp$/
 
 export interface FilesChanged {
   watch: string
@@ -137,7 +136,7 @@ export class PlaceWatches {
     const named = names?.filter(
       (name) =>
         (watch.only === null || name === watch.only) &&
-        !TEMP_NAME.test(name) &&
+        !isAtomicWriteTempName(name) &&
         !name.split('/').some((part) => part.toLowerCase() === '.git'),
     )
     const look = await this.paths.closed.look()

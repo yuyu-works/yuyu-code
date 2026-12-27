@@ -32,6 +32,7 @@ import { TextRing } from '../ring'
 import type { AgentsFile, AgentUpdatesFile, RememberedInit } from '../storage'
 import { compareVersions, normalizeVersion } from '../versions'
 import type { AgentRuntime, RunningConfig } from './deps'
+import type { KeptSubscription } from './kept-subscription'
 import { keptLimitsOwner, type LimitsOwner } from './limits-owner'
 import type { ModelListCheck } from './model-lists'
 
@@ -243,6 +244,8 @@ export class Slot {
   balances: ProviderBalance[] = []
   /** The account the limits are for; null while none is known. */
   limitsOwner: LimitsOwner | null = null
+  /** What is kept of the subscription, which `Subscriptions` reads and changes. */
+  subscription: KeptSubscription | null = null
   /** Counts the switches to another account, so a read tells whether one happened under it. */
   accountEpoch = 0
   /** When the last of those switches was seen. */
@@ -552,13 +555,16 @@ export function rememberedEntry(
   const acceptedEmail = slot.agyAcceptedEmail
   const limitsOwner = officialDisabled ? null : keptLimitsOwner(slot)
   const refused = limits.length > 0 && slot.agyLimitsReason === 'region-unavailable'
+  // Partly the user's own words, so kept while the official source is off too.
+  const { subscription } = slot
   return account ||
     limits.length > 0 ||
     balances.length > 0 ||
     init ||
     slot.apiKey ||
     signIn ||
-    acceptedEmail
+    acceptedEmail ||
+    subscription
     ? {
         account,
         limits,
@@ -569,6 +575,7 @@ export function rememberedEntry(
         ...(acceptedEmail ? { acceptedEmail } : {}),
         ...(limitsOwner ? { limitsOwner } : {}),
         ...(refused ? { usageRefusedAt: slot.agyRegionRefusedAt } : {}),
+        ...(subscription ? { subscription } : {}),
       }
     : null
 }

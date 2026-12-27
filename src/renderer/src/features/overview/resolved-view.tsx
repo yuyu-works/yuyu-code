@@ -3,6 +3,7 @@
 // (Today / Yesterday / Earlier), displaying chosen outcomes, user notes, timestamps,
 // one-click Reopen, and Open session.
 
+import { Badge } from '@renderer/components/ui/badge'
 import { useMemo } from 'react'
 import { ArrowTurnBackwardIcon, Layers01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -189,14 +190,7 @@ export function ResolvedView({
                             {isMsg ? msg!.title : entry.item.title}
                           </div>
                           <div className="k-ov-history-row__meta">
-                            <span className="k-ov-check-item">
-                              <span
-                                className="k-ov-dot"
-                                data-tone={declined ? 'danger' : 'ok'}
-                                aria-hidden="true"
-                              />
-                              <span>{outcomeLabel}</span>
-                            </span>
+                            <Badge variant={declined ? 'error' : 'success'}>{outcomeLabel}</Badge>
                             {agentLabel && (
                               <>
                                 <span aria-hidden="true">·</span>

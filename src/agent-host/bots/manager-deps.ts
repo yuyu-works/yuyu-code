@@ -29,6 +29,7 @@ import type {
 } from '@shared/bots'
 import type { BotToolFields, BotToolItem } from '@shared/bot-tools'
 import type { RemoteSessionInspect } from '@shared/host-dispatch'
+import type { MemoryEntry } from '@shared/memory'
 import type { NoticeTemplates } from '@shared/message-templates'
 import type { ModeRank } from '@shared/permission-modes'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
@@ -122,6 +123,7 @@ export interface BotSessionBridge {
   discardPreparedBotSession?(botId: string, portId: string, preparedId?: string): Promise<void>
   /** Drops every un-adopted prepared session belonging to `botId` across all ports. */
   dropPreparedForBot?(botId: string): Promise<void>
+  recheckRoutineTurns?(botId: string): Promise<void>
   /** Lists agent slash commands and skills available in a Bot workspace before its first turn. */
   listCommands?(params: {
     agentId: AgentId
@@ -485,6 +487,8 @@ export interface BotSessionBridge {
   botWorktreeOf?(botId: string, sessionId: string): { path: string; dir: string } | null
   /** The origin that work a session sends out now gets; undefined when unknown. */
   workOrigin?(sessionId: string): TurnOrigin | undefined
+  /** The same by its last turn alone, whatever else reached it before. */
+  turnWorkOrigin?(sessionId: string): TurnOrigin | undefined
   /** What a Bot's work session has received so far; undefined when unknown. */
   workReceived?(sessionId: string): TurnOrigin | undefined
   /**
@@ -594,7 +598,10 @@ export interface BotManagerDeps {
   /** Optional scanned project list (ensures local multi-repo discovery before list_targets/dispatch). */
   projectsScanned?(): Promise<readonly Project[]>
   /** Registers an existing local directory as a sidebar project after explicit user confirmation. */
-  addProject?(folderPath: string): Promise<Project>
+  addProject?(
+    folderPath: string,
+    beforeAdd: (project: Pick<Project, 'path' | 'name'>) => Promise<void>,
+  ): Promise<Project>
   /** Unregisters a local sidebar project by primary path without deleting files or session history. */
   removeProject?(projectPath: string): Promise<boolean>
   agents(): readonly AgentStatus[]
@@ -619,6 +626,7 @@ export interface BotManagerDeps {
   /** Notifies the host process when local Bots start or stop needing remote host/session events. */
   onRemoteEventsNeeded?(needed: boolean): void
   memoryCount?(botId: string): Promise<number>
+  readBotMemory?(botId: string, id: string): Promise<MemoryEntry | null>
   memoryIndex?(botId: string, sessionId?: string): Promise<string>
   /** Reads metadata of a local artifact when recording Bot work deliverables. */
   readArtifactMeta?(artifactId: string): Promise<{
@@ -819,9 +827,11 @@ export type BotTargetAccessCardDraft = Pick<
   | 'requestedProjectPath'
   | 'requestedProjectName'
   | 'requestedFolder'
+  | 'grantsChecked'
   | 'registerProjectOnly'
   | 'unregisterProjectOnly'
   | 'existingFolderGrantLevel'
+  | 'existingComputerGrantLevel'
   | 'availableProjects'
   | 'existingProjects'
   | 'reason'

@@ -11,6 +11,7 @@ import type {
   AgentProviderAccount,
   AgentProviderInfo,
   AgentProviderMethod,
+  AgentSubscriptionInfo,
   AgentTaskInfo,
   ClaudeSettings,
   HarnessUninstallPlan,
@@ -70,10 +71,29 @@ function parseAccount(v: unknown): AgentAccountInfo | undefined {
   const o = obj(v);
   if (o === undefined) return undefined;
   return {
+    id: optStr(o.id),
     signedIn: bool(o.signedIn, optStr(o.email) !== undefined || optStr(o.label) !== undefined),
     email: optStr(o.email),
     plan: optStr(o.tier),
     label: optStr(o.label) ?? optStr(o.name),
+  };
+}
+
+export function parseSubscription(v: unknown): AgentSubscriptionInfo | undefined {
+  const o = obj(v);
+  if (o === undefined) return undefined;
+  const date = obj(o.date);
+  const day = optStr(date?.day);
+  const source = optStr(date?.source);
+  return {
+    date: day !== undefined && source !== undefined
+      ? { day, source, checkedAt: optNum(date?.checkedAt), asOf: optStr(date?.asOf) }
+      : undefined,
+    renews: o.renews === true,
+    renewsSet: o.renewsSet === true,
+    stoppedAt: optNum(obj(o.stopped)?.at),
+    routines: optNum(o.routines),
+    bots: optNum(o.bots),
   };
 }
 
@@ -260,6 +280,7 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     account: parseAccount(o.account),
     signIn,
     credentialExpired,
+    subscription: parseSubscription(o.subscription),
     officialDisabled,
     hasUsableProvider,
     authMethods,
@@ -317,14 +338,9 @@ export function parseLightAgents(raw: unknown): LightAgentChoice[] {
   for (let i = 0; i < list.length; i++) {
     const item = obj(list[i]);
     if (item === undefined) continue;
-    const id = optStr(item.id);
-    if (id === undefined) continue;
-    out.push({
-      id,
-      name: str(item.name) || id,
-      available: bool(item.available, true),
-      models: strArray(item.models),
-    });
+    const agentId = optStr(item.agentId);
+    if (!agentId) continue;
+    out.push({ agentId, name: str(item.name) || agentId });
   }
   return out;
 }

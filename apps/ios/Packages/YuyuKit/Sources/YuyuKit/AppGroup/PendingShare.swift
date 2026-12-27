@@ -96,6 +96,23 @@ public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
   /// True only when this share is safe to send automatically on reconnect or foreground return.
   public var isAutoRetryable: Bool { effectiveDeliveryStatus == .queued }
 
+  public var draftFiles: [SessionDraft.SharedFile] {
+    files.enumerated().map { .init(shareId: id, index: $0.offset, file: $0.element) }
+  }
+
+  public func isDraft(forHost hostId: String, botId: String) -> Bool {
+    guard case .bot(let host, let bot, _) = destination else { return false }
+    return effectiveAction == .draft && host == hostId && bot == botId
+  }
+
+  /// A manual retry applies only to the item and delivery state the person saw.
+  public func shouldSend(retrying selected: PendingShare?) -> Bool {
+    guard effectiveAction == .sendNow, !isSending else { return false }
+    guard let selected else { return isAutoRetryable }
+    return id == selected.id && destination == selected.destination
+      && effectiveDeliveryStatus == selected.effectiveDeliveryStatus && mayHaveArrived == selected.mayHaveArrived
+  }
+
   /// True when delivery stopped with an error or uncertain outcome requiring user review.
   public var isFailed: Bool { effectiveDeliveryStatus == .failed }
 
@@ -185,7 +202,12 @@ public struct PendingShareStore: Sendable {
   }
 
   /// Adds `share`, copying in each of `sources` as the file at its index in `share.files`.
-  public func add(_ share: PendingShare, copying sources: [URL]) throws {
+  public func add(_ share: PendingShare, copying sources: [URL], access: ShareSheetAccess) throws {
+    try add(share, copying: sources, authorized: { access.isValid })
+  }
+
+  func add(_ share: PendingShare, copying sources: [URL], authorized: () -> Bool = { true }) throws {
+    guard authorized() else { throw CocoaError(.userCancelled) }
     let manager = FileManager.default
     let staging = folder.appending(path: ".\(share.id.uuidString)")
     try manager.createDirectory(at: staging, withIntermediateDirectories: true)
@@ -198,6 +220,7 @@ public struct PendingShareStore: Sendable {
       }
       let data = try JSONEncoder().encode(share)
       try data.write(to: staging.appending(path: Self.record), options: .completeFileProtectionUnlessOpen)
+      guard authorized() else { throw CocoaError(.userCancelled) }
       try manager.moveItem(at: staging, to: folder.appending(path: share.id.uuidString))
     } catch {
       try? manager.removeItem(at: staging)
@@ -205,8 +228,7 @@ public struct PendingShareStore: Sendable {
     }
   }
 
-  /// The shares waiting, the oldest first. What the extension left unfinished and shares this
-  /// version cannot read are removed.
+  /// The shares waiting, the oldest first. Protected files may be temporarily unavailable.
   public func pending(now: Date = .now) -> [PendingShare] {
     let manager = FileManager.default
     guard let entries = try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.creationDateKey])
@@ -218,12 +240,11 @@ public struct PendingShareStore: Sendable {
         if now.timeIntervalSince(created) > Self.staleAfter { try? manager.removeItem(at: entry) }
         continue
       }
+      guard let data = try? Data(contentsOf: entry.appending(path: Self.record)) else { continue }
       do {
-        let data = try Data(contentsOf: entry.appending(path: Self.record))
         shares.append(try JSONDecoder().decode(PendingShare.self, from: data))
       } catch {
-        Logger.appGroup.error("Dropped a share that cannot be read: \(error.localizedDescription)")
-        try? manager.removeItem(at: entry)
+        Logger.appGroup.error("Skipped a share that cannot be decoded: \(error.localizedDescription)")
       }
     }
     return shares.sorted { $0.sharedAt < $1.sharedAt }

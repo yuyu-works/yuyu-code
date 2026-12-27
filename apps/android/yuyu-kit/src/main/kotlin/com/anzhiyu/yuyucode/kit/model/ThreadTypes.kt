@@ -3305,9 +3305,7 @@ private fun hasUnknownGrantInArray(rawGrants: JsonArray, decodedGrants: List<Bot
             "mcp_tool" -> KNOWN_MCP_TOOL_GRANT_KEYS
             else -> return true
         }
-        for ((key, value) in obj) {
-            if (key !in allowedKeys && value !is JsonNull) return true
-        }
+        if (obj.keys.any { it !in allowedKeys }) return true
     }
     return false
 }

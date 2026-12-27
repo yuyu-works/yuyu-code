@@ -103,21 +103,25 @@ import {
   ROUTINE_READ_ROOTS_LIMIT,
   PROMPT_CHARS,
   type Routine,
+  type RoutineHold,
   type RoutineRef,
 } from '@shared/routines'
 import { repairCutText } from '@shared/whole-text'
 import { inWriteTurn, replaceFile, writeTemporary } from '../main/atomic-write'
+import { parseKeptSubscription, type KeptSubscription } from './agent-manager/kept-subscription'
 import type { LimitsOwner } from './agent-manager/limits-owner'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import { corruptName, DamagedOriginal, renameWithRetry, type DamagedFile } from './damaged-original'
+import * as lists from './damaged-lists'
 import type { StorageWriteOutcome } from './disk-full'
 import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
 import { withoutCommands } from './sessions/prompt-sender'
-import { isTurnOrigin, isTurnSource, type TurnOrigin } from './turn-origin'
+import { isTurnOrigin, isTurnSource, queuedSource, type TurnOrigin } from './turn-origin'
 import { UnreadableEntries, type UnreadableEntry } from './unreadable'
 import { isVersion } from './versions'
 import { isPathBases, type PathBase } from './workflow/model'
+import { launchCwdField, mappedPathField } from './mapped-paths'
 import { agentCopiesOf, type AgentDirCopy } from './worktrees/agent-copies'
 
 export type LogFn = (
@@ -205,14 +209,23 @@ export function notifyStorageWrite(file: string, ok: boolean, error?: unknown): 
 
 export { corruptName, renameWithRetry, type DamagedFile }
 
+/** Runs the final replacement after all preparation and file queue waits. */
+export type CommitWrite = (publish: () => Promise<void>) => Promise<void>
+
 /** Replaces `file` through a temporary file of its own, after the writes of it asked for before. */
 export async function writeFileAtomic(
   file: string,
   contents: string,
   mode?: number,
+  commit?: CommitWrite,
 ): Promise<void> {
   try {
-    await replaceFile(file, contents, renameWithRetry, mode)
+    await replaceFile(
+      file,
+      contents,
+      commit ? (from, to) => commit(() => renameWithRetry(from, to)) : renameWithRetry,
+      mode,
+    )
     notifyStorageWrite(file, true)
   } catch (error) {
     notifyStorageWrite(file, false, error)
@@ -280,7 +293,7 @@ export interface JsonFileOptions<T> {
    * Returns the parsed data, or an error message when the data is not valid. A list may hand the
    * records that do not read to `damaged` and go on with the others.
    */
-  parse(data: Record<string, unknown>, damaged: (record: unknown) => void): T | string
+  parse: lists.ListParser<T>
   /** Keeps the original and what did not read of it before the file is written again. */
   unreadable?: UnreadableEntries
   /** The list name `unreadable` keeps entries under when `parse` reports damaged records. */
@@ -291,7 +304,7 @@ export interface JsonFileOptions<T> {
    * Told what did not read. The file is not moved aside or written again before this resolves to
    * true, once that is on the disk; until then every write tells it again.
    */
-  onDamaged?: (damaged: DamagedFile) => Promise<boolean>
+  onDamaged?: lists.ReportDamage
   debounceMs?: number
   /** Written without indentation, for a large file that is rewritten often. */
   compact?: boolean
@@ -442,9 +455,8 @@ export class JsonFile<T> {
     }
     if (migrated.kind === 'invalid') return this.recover(migrated.reason)
     const damaged: unknown[] = []
-    const parsed = this.options.parse(unreadable?.join(migrated.data) ?? migrated.data, (record) =>
-      damaged.push(record),
-    )
+    const data = unreadable?.join(migrated.data) ?? migrated.data
+    const parsed = await this.options.parse(data, (record) => damaged.push(record))
     if (typeof parsed === 'string') return this.recover(parsed)
     this.status = migrated.from === this.options.version ? 'ok' : 'migrated'
     if (this.status === 'migrated') {
@@ -657,6 +669,8 @@ export class JsonFile<T> {
 
 export interface ProjectRecord {
   path: string
+  /** Windows mapped drive path last used to open this project when `path` is its UNC target. */
+  mappedPath?: string
   name: string
   /** Set when `name` was chosen by the user rather than derived from the folder basename. */
   customName?: true
@@ -747,6 +761,8 @@ export interface SessionRecord {
   agentId: AgentId
   acpSessionId: string
   projectPath: string
+  /** Windows mapped drive directory used when this session was started; absent for legacy or UNC starts. */
+  launchCwd?: string
   /** 标记该会话属于无项目（Scratch）会话，便于自定义根目录变更或重启后持续兼容识别。 */
   scratch?: true
   /** Primary path of the owning project when `projectPath` is an additional source folder. */
@@ -768,6 +784,8 @@ export interface SessionRecord {
   unseenError?: true
   parentId: string | null
   origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work'
+  /** Present only while the run owns the session. Null means no extra limit on this run. */
+  routineRunHold?: RoutineHold | null
   routine?: RoutineRef // a routine's run, when origin is 'routine'
   task?: SessionTaskRef // a workflow step's session, when origin is 'task'
   /** Persisted session-scoped auto-allow for Kettu-gated Pi workflow step sessions across revivals. */
@@ -807,6 +825,13 @@ export interface SessionRecord {
    * turn left behind still runs.
    */
   workOrigin?: TurnOrigin
+  /**
+   * Epoch ms from which Full access held for all that reached the session since a user turn
+   * there, or since it began. Without it, no report or message of another session goes on with
+   * their work: what came before may have told the agent what to do then. It is read back only with
+   * `workOrigin`: a first turn may have begun since a new session was saved.
+   */
+  ownSince?: number
   /** A Bot's work: the least trusted of all it ever received, absent when unknown. */
   received?: TurnOrigin
   /** Set while all that a Bot work session's last turn was sent may run at the Bot's Full access. */
@@ -843,6 +868,7 @@ export interface SessionRecord {
   description: string | null
   branch: string | null
   queue?: QueuedPrompt[] // prompts that were waiting when it was saved
+  resumeWorktreeQueue?: true // keep an unpaused queue waiting for setup across idle release
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
   pendingInterSession?: QueuedPrompt[]
   ultracode?: boolean // legacy override, read only when migrating an old thread
@@ -865,6 +891,8 @@ export interface SessionRecord {
   codexStuckCompactionModel?: string
   /** Last known config option values (mode, model, effort, etc.), kept across wakes without a stored thread. */
   config?: Record<string, string | boolean>
+  /** The new agent has yet to accept the first prompt's choices in config. */
+  pendingFirstStart?: true
   pinnedAt?: number // when the user pinned it, which orders pinned sessions
   pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted means global Pinned group
   archivedAt?: number // when the user archived it; off the sidebar while set
@@ -908,32 +936,15 @@ export interface SessionRecord {
   agentWorktree?: { path: string; branch: string | null }
   /** Its project was given another folder, and its agent has not taken the session up there yet. */
   folderMoved?: true
-  /**
-   * The agent's own session that got Kettu's guide and memory ahead of a prompt, for an agent that
-   * takes them no other way; cleared when that session's context is compacted, so the next prompt
-   * carries them.
-   */
+  /** Agent session given the guide and memory inline. Clear on compaction to resend both. */
   memorySentTo?: string
-  /**
-   * The agent's own session whose creation carried Kettu's guide and memory in its system prompt,
-   * which that session keeps: nothing of theirs goes ahead of its prompts.
-   */
+  /** Agent session with the guide and memory in its system prompt. Never prepend them again. */
   systemPromptSentTo?: string
-  /**
-   * Compact pointer to an externalized, content-addressed static prompt prefix payload keyed by
-   * `acpSessionId`, keeping prompt caches intact across idle releases and restarts without
-   * bloating `sessions.json`.
-   */
+  /** Prefix hash for `acpSessionId` keeps the prompt cache across idle releases and restarts. */
   promptPrefixRef?: PromptPrefixRef
-  /**
-   * Legacy inline prompt prefix snapshot kept only for backward-compatible migration when loading
-   * older `sessions.json` files; migrated to `promptPrefixRef` or dropped on startup.
-   */
+  /** Legacy inline prefix. On startup, migrate it to `promptPrefixRef` or drop it. */
   promptPrefixSnapshot?: PromptPrefixSnapshot
-  /**
-   * The next-message suggestion route pinned when this session received its prompt instructions
-   * (Antigravity / Codex), so resumed sessions stay aligned with what the agent was told at start.
-   */
+  /** On resume, keep the suggestion route set by the initial Antigravity or Codex prompt. */
   suggestRoute?: 'marker' | 'tool' | 'fork' | 'off'
   /**
    * How its agent's own session last ran outside Kettu, as in a terminal: its first attach here
@@ -1076,11 +1087,15 @@ export interface EarlierAgent {
   /** Its own session id; empty once it no longer resumes, as in a fork. */
   acpSessionId: string
   configDir?: string
+  /** Last observed outside-sync tail when this agent left the session, to detect external edits. */
+  outsideTail?: string
   /**
    * Model API provider the native session ran under; `null` for the agent's official/native
    * provider, and omitted on legacy records written before this field existed.
    */
   provider?: SessionProviderView | null
+  /** True when opened fresh for a takeover or fork and left before any prompt ran. */
+  unresumable?: true
   /** The takeover entry that ended its turns, so it has seen every entry before it. */
   endedAt: string
 }
@@ -1103,7 +1118,8 @@ export interface AgentsFile {
    * `acceptedEmail`: the account the user knows a sign-in shared with the vendor's apps is on.
    * `limitsOwner`: hashes of the account the limits are for.
    * `usageRefusedAt`: when the harness's own usage command last refused the account for its
-   * region, which leaves `limits` to its sessions.
+   * region, which leaves `limits` to its sessions. `subscription`: when the account's ends, and
+   * whether it has stopped.
    */
   agents: Partial<
     Record<
@@ -1118,6 +1134,7 @@ export interface AgentsFile {
         acceptedEmail?: string
         limitsOwner?: LimitsOwner
         usageRefusedAt?: number
+        subscription?: KeptSubscription
       }
     >
   >
@@ -1342,14 +1359,14 @@ function holdOf(value: unknown): Pick<Routine, 'hold'> {
   return { hold: isRoutineHold(value) ? value : { outside: true, level: 'read' } }
 }
 
-/** A routine that does not parse fails the file, which is then moved aside. */
-export function parseRoutinesFile(data: Record<string, unknown>): RoutinesFile | string {
+export const parseRoutinesFile: lists.SyncParser<RoutinesFile> = (data, damaged) => {
   if (!Array.isArray(data.routines)) return 'routines is not a list'
   const routines: Routine[] = []
   for (const [index, item] of data.routines.entries()) {
     const routine = routineOf(item)
-    if (!routine) return `routine ${index} is malformed`
-    routines.push(routine)
+    if (routine) routines.push(routine)
+    else if (damaged) damaged(item)
+    else return `routine ${index} is malformed`
   }
   return { version: 1, routines }
 }
@@ -1472,6 +1489,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 const isString = (value: unknown): value is string => typeof value === 'string'
+const nonBlank = (value: unknown): value is string => isString(value) && value.trim() !== ''
 const isTime = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0
 const isNullable =
@@ -1479,7 +1497,7 @@ const isNullable =
   (value: unknown): value is V | null =>
     value === null || guard(value)
 
-export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile | string {
+export const parseProjectsFile: lists.SyncParser<ProjectsFile> = (data, damaged) => {
   if (!Array.isArray(data.projects)) return 'projects is not a list'
   const projectGroups = parseProjectGroups(data.projectGroups)
   const validGroupIds = new Set(projectGroups.map((group) => group.id))
@@ -1492,42 +1510,24 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
       !isTime(item.addedAt) ||
       !isTime(item.lastOpenedAt)
     ) {
-      return `project ${index} is malformed`
+      if (!damaged) return `project ${index} is malformed`
+      damaged(item)
+      continue
     }
-    const folders = Array.isArray(item.folders)
-      ? [
-          ...new Set(
-            item.folders.filter(
-              (folder): folder is string =>
-                isString(folder) && folder !== '' && folder !== item.path,
-            ),
-          ),
-        ]
-      : []
-    const ignoreRepositories = Array.isArray(item.ignoreRepositories)
-      ? [
-          ...new Set(
-            item.ignoreRepositories.filter(
-              (entry): entry is string => isString(entry) && entry !== '',
-            ),
-          ),
-        ]
-      : []
-    const rememberedRepositories = Array.isArray(item.rememberedRepositories)
-      ? [
-          ...new Set(
-            item.rememberedRepositories.filter(
-              (entry): entry is string => isString(entry) && entry !== '',
-            ),
-          ),
-        ]
-      : []
+    const uniqueStrings = (raw: unknown, exclude?: string): string[] =>
+      Array.isArray(raw)
+        ? [...new Set(raw.filter((v): v is string => isString(v) && v !== '' && v !== exclude))]
+        : []
+    const folders = uniqueStrings(item.folders, item.path)
+    const ignoreRepositories = uniqueStrings(item.ignoreRepositories)
+    const rememberedRepositories = uniqueStrings(item.rememberedRepositories)
     const icon = parseProjectIcon(item.icon)
     const scripts = parseProjectScripts(item.scripts)
     const sessionOrder = parseSessionOrder(item.sessionOrder)
     const groupId = sanitizeProjectGroupId(item.groupId, validGroupIds)
     projects.push({
       path: item.path,
+      ...mappedPathField(item.mappedPath, item.path),
       name: item.name,
       ...(item.customName === true ? { customName: true as const } : {}),
       ...(icon ? { icon } : {}),
@@ -1608,14 +1608,14 @@ function parseSessionOrder(value: unknown): string[] {
 }
 
 // A queue that does not parse is dropped rather than failing the whole index.
-export function queuedItemsOf(value: unknown): QueuedPrompt[] {
+export function queuedItemsOf(value: unknown, onMalformed?: () => void): QueuedPrompt[] {
   if (!Array.isArray(value)) return []
   return value
     .filter(
       (item): item is QueuedPrompt =>
         isRecord(item) && isString(item.id) && isTime(item.at) && isMessageContent(item.content),
     )
-    .flatMap(withFrom)
+    .flatMap((item) => withFrom(item, onMalformed))
 }
 
 export function isMessageContent(value: unknown): value is UserContent[] {
@@ -1634,28 +1634,19 @@ function unsureFromOf(value: unknown): { unsureFrom?: FromSession } {
   return unsureFrom ? { unsureFrom } : {}
 }
 
-function queueOf(value: unknown): { queue?: QueuedPrompt[] } {
-  const queue = queuedItemsOf(value)
-  return queue.length > 0 ? { queue } : {}
-}
-
-function pendingInterSessionOf(value: unknown): { pendingInterSession?: QueuedPrompt[] } {
-  const pendingInterSession = queuedItemsOf(value)
-  return pendingInterSession.length > 0 ? { pendingInterSession } : {}
-}
-
 /**
  * A queued prompt another session's agent sent keeps whose it is, for its label, and one built
  * from comments keeps their summary, for its row.
  */
-function withFrom(item: QueuedPrompt): QueuedPrompt[] {
-  const { from, comments, channel, interSessionKind, source, ...kept } = item as QueuedPrompt & {
-    from?: unknown
-    comments?: unknown
-    channel?: unknown
-    interSessionKind?: unknown
-    source?: unknown
-  }
+function withFrom(item: QueuedPrompt, onMalformed?: () => void): QueuedPrompt[] {
+  const { from, comments, channel, interSessionKind, source, madeAt, ...kept } =
+    item as QueuedPrompt & {
+      from?: unknown
+      comments?: unknown
+      channel?: unknown
+      interSessionKind?: unknown
+      source?: unknown
+    }
   const withComments = isQueuedComments(comments) ? { ...kept, comments } : kept
   const parsedChannel = parseFromChannel(channel)
   // One kept by an older version may still hold what a command of the owner's expanded to.
@@ -1666,10 +1657,29 @@ function withFrom(item: QueuedPrompt): QueuedPrompt[] {
     interSessionKind === 'notification' || interSessionKind === 'directive'
       ? { ...withChannel, interSessionKind: interSessionKind as InterSessionKind }
       : withChannel
-  const rest: QueuedPrompt = isTurnSource(source) ? { ...withKind, source } : withKind
+  const queued = isTurnSource(source) ? queuedSource(source) : undefined
+  const rest: QueuedPrompt = queued ? { ...withKind, source: queued } : withKind
+  if (source === 'answer' && typeof madeAt === 'number' && Number.isFinite(madeAt))
+    rest.madeAt = madeAt
   const parsedFrom = parseFromSession(from)
   // A Bot's message that lost its level would run without it; it is dropped instead.
   if (!parsedFrom && isRecord(from) && from.bot !== undefined) return []
+  if (
+    (channel !== undefined && !parsedChannel) ||
+    (isRecord(channel) && channel.access !== undefined && !parsedChannel?.access) ||
+    (source !== undefined && !isTurnSource(source)) ||
+    (from !== undefined && !parsedFrom) ||
+    (isRecord(from) &&
+      ((from.turnOrigin !== undefined && !parsedFrom?.turnOrigin) ||
+        (from.outside !== undefined && !parsedFrom?.outside) ||
+        (from.access !== undefined && !parsedFrom?.access) ||
+        (from.role !== undefined && !parsedFrom?.role) ||
+        (from.hostId !== undefined && parsedFrom?.hostId === undefined) ||
+        (from.webhookCall !== undefined && !parsedFrom?.webhookCall)))
+  ) {
+    onMalformed?.()
+    return []
+  }
   return [parsedFrom ? { ...rest, from: parsedFrom } : rest]
 }
 
@@ -1683,7 +1693,7 @@ export interface BotTurnRestore {
 function botTurnRestoreOf(value: unknown): { botTurnRestore?: BotTurnRestore } {
   if (!isRecord(value)) return {}
   const { optionId, value: restored, applied } = value
-  if (!isString(optionId) || !isString(restored) || !isString(applied)) return {}
+  if (!nonBlank(optionId) || !nonBlank(restored) || !nonBlank(applied)) return {}
   return { botTurnRestore: { optionId, value: restored, applied } }
 }
 
@@ -1790,9 +1800,11 @@ function cancelledLimitOf(value: unknown): { cancelledLimit?: CancelledLimitWind
 function taskRefOf(value: unknown): { task?: SessionTaskRef } {
   if (
     !isRecord(value) ||
-    !isString(value.taskId) ||
-    !isString(value.stepId) ||
-    !isString(value.roundId)
+    !nonBlank(value.taskId) ||
+    !nonBlank(value.stepId) ||
+    !nonBlank(value.roundId) ||
+    (value.stepMode !== undefined && !isStepMode(value.stepMode)) ||
+    (value.outside !== undefined && value.outside !== true)
   ) {
     return {}
   }
@@ -1829,7 +1841,7 @@ function taskRefOf(value: unknown): { task?: SessionTaskRef } {
 function routineRefOf(value: unknown): { routine?: RoutineRef } {
   if (!isRecord(value)) return {}
   const { routineId, runId, trigger, scheduledFor, outside } = value
-  if (!isString(routineId) || !isString(runId) || !isRunTrigger(trigger)) return {}
+  if (!nonBlank(routineId) || !nonBlank(runId) || !isRunTrigger(trigger)) return {}
   if (!isNullable(isTime)(scheduledFor)) return {}
   // A level that is there and does not read is the lowest: without one the run is the owner's own.
   const level = isBotGrantLevel(outside) ? outside : 'read'
@@ -1846,10 +1858,8 @@ function routineRefOf(value: unknown): { routine?: RoutineRef } {
 
 function botWorkPermissionOf(value: unknown): { botWorkPermission?: BotWorkPermissionRecord } {
   if (!isRecord(value) || !isBotGrantLevel(value.level)) return {}
-  const requestedMode =
-    isString(value.requestedMode) && value.requestedMode.trim() !== ''
-      ? value.requestedMode.trim()
-      : undefined
+  if (value.requestedMode !== undefined && !nonBlank(value.requestedMode)) return {}
+  const requestedMode = value.requestedMode?.trim()
   return {
     botWorkPermission: {
       level: value.level,
@@ -1861,8 +1871,12 @@ function botWorkPermissionOf(value: unknown): { botWorkPermission?: BotWorkPermi
 function botRefOf(value: unknown): { bot?: BotSessionRef } {
   if (
     !isRecord(value) ||
-    !isString(value.botId) ||
-    (value.role !== 'main' && value.role !== 'work')
+    !nonBlank(value.botId) ||
+    (value.role !== 'main' && value.role !== 'work') ||
+    (value.requestId !== undefined && !nonBlank(value.requestId)) ||
+    (value.homeHostId !== undefined && value.homeHostId !== null && !nonBlank(value.homeHostId)) ||
+    (value.sourceKind !== undefined && !isBotRequestSourceKind(value.sourceKind)) ||
+    (value.visibility !== undefined && !isBotWorkVisibility(value.visibility))
   ) {
     return {}
   }
@@ -1904,7 +1918,11 @@ function earlierOf(value: unknown): { earlier?: EarlierAgent[] } {
             ...(isString(item.configDir) && item.configDir !== ''
               ? { configDir: item.configDir }
               : {}),
+            ...(isString(item.outsideTail) && item.outsideTail !== ''
+              ? { outsideTail: item.outsideTail }
+              : {}),
             ...earlierProviderOf(item.provider),
+            ...(item.unresumable === true ? { unresumable: true as const } : {}),
             endedAt: item.endedAt,
           },
         ]
@@ -2261,14 +2279,15 @@ function sessionFoldersOf(value: unknown): { folders?: string[] } {
 
 function parseRemoteStarter(value: unknown): RemoteStarterRef | null {
   if (!isRecord(value)) return null
-  if (!isString(value.hostId) || value.hostId === '') return null
-  if (!isString(value.sessionId) || value.sessionId === '') return null
+  if (!nonBlank(value.hostId) || !nonBlank(value.sessionId)) return null
+  const tools = parseBotToolSet(value.tools)
+  if (value.tools !== undefined && !tools) return null
   const hostName = isString(value.hostName) && value.hostName !== '' ? value.hostName : undefined
   return {
     hostId: value.hostId,
     sessionId: value.sessionId,
     ...(hostName !== undefined ? { hostName } : {}),
-    ...(parseBotToolSet(value.tools) ? { tools: parseBotToolSet(value.tools)! } : {}),
+    ...(tools ? { tools } : {}),
   }
 }
 
@@ -2334,6 +2353,72 @@ export function isSessionOrigin(value: unknown): value is SessionRecord['origin'
   )
 }
 
+/** Older sessions may omit a limit. A present one must read or have a conservative fallback. */
+function sessionLimitsOf(item: Record<string, unknown>) {
+  const refs = {
+    ...taskRefOf(item.task),
+    ...routineRefOf(item.routine),
+    ...botRefOf(item.bot),
+    ...botWorkPermissionOf(item.botWorkPermission),
+    ...botTurnRestoreOf(item.botTurnRestore),
+  }
+  // Earlier copies and detached sessions kept the scope of their former Bot work.
+  const botWorkScope = item.origin === 'bot_work' ? item.botWorkScope : undefined
+  const remoteStartedBy = parseRemoteStarter(item.remoteStartedBy)
+  const stepAllowedPaths = parseStepAllowedPaths(item.stepAllowedPaths)
+  const botTools = parseBotToolSet(item.botTools)
+  let badSender = false
+  const onMalformed = () => {
+    badSender = true
+  }
+  const queue = queuedItemsOf(item.queue, onMalformed)
+  const pendingInterSession = queuedItemsOf(item.pendingInterSession, onMalformed)
+  if (
+    badSender ||
+    (item.task !== undefined && !refs.task) ||
+    (item.routine !== undefined && !refs.routine) ||
+    (item.bot !== undefined && !refs.bot) ||
+    (item.botWorkPermission !== undefined && !refs.botWorkPermission) ||
+    (item.botTurnRestore !== undefined && !refs.botTurnRestore) ||
+    (item.botTools !== undefined && !botTools) ||
+    (item.remoteStartedBy !== undefined && !remoteStartedBy) ||
+    (item.startedBy !== undefined && !nonBlank(item.startedBy)) ||
+    (item.stepAllowedPaths !== undefined && !stepAllowedPaths) ||
+    (item.stepPathBase !== undefined && !isPathBases(item.stepPathBase)) ||
+    (botWorkScope !== undefined && !isPermissionScope(botWorkScope)) ||
+    (item.permissionPolicy !== undefined && !isTaskPermissionPolicy(item.permissionPolicy)) ||
+    (item.turnRole !== undefined &&
+      (!isString(item.turnRole) || !BOT_ROLE_ID.test(item.turnRole))) ||
+    (item.startedOutside !== undefined && item.startedOutside !== true) ||
+    (item.botOutsideOnly !== undefined && item.botOutsideOnly !== true) ||
+    (item.routineAllowSubsessions !== undefined &&
+      typeof item.routineAllowSubsessions !== 'boolean')
+  ) {
+    return null
+  }
+  return {
+    ...refs,
+    ...(queue.length ? { queue } : {}),
+    ...(pendingInterSession.length ? { pendingInterSession } : {}),
+    ...(remoteStartedBy ? { remoteStartedBy } : {}),
+    ...(botTools ? { botTools } : {}),
+    ...(stepAllowedPaths ? { stepAllowedPaths } : {}),
+    ...(item.stepPathBase ? { stepPathBase: item.stepPathBase } : {}),
+    ...(botWorkScope ? { botWorkScope } : {}),
+    ...(item.permissionPolicy ? { permissionPolicy: item.permissionPolicy } : {}),
+    ...(item.turnRole ? { turnRole: item.turnRole } : {}),
+    ...(item.startedBy ? { startedBy: item.startedBy } : {}),
+    ...(item.startedOutside ? { startedOutside: true as const } : {}),
+    ...(item.botOutsideOnly ? { botOutsideOnly: true as const } : {}),
+    ...(refs.routine && (item.routineRunHold === null || isRoutineHold(item.routineRunHold))
+      ? { routineRunHold: item.routineRunHold }
+      : {}),
+    ...(item.routineAllowSubsessions !== undefined
+      ? { routineAllowSubsessions: item.routineAllowSubsessions }
+      : {}),
+  }
+}
+
 /** Without `damaged`, one session that does not read makes the whole list invalid. */
 export function parseSessionsFile(
   data: Record<string, unknown>,
@@ -2343,8 +2428,10 @@ export function parseSessionsFile(
   const sessions: SessionRecord[] = []
   const nullableString = isNullable(isString)
   for (const [index, item] of (data.sessions as unknown[]).entries()) {
+    const limits = isRecord(item) ? sessionLimitsOf(item) : null
     if (
       !isRecord(item) ||
+      !limits ||
       !isString(item.id) ||
       !isAgentId(item.agentId) ||
       !isString(item.acpSessionId) ||
@@ -2363,15 +2450,16 @@ export function parseSessionsFile(
       else damaged.push({ list: 'sessions', value: item })
       continue
     }
-    const taskField = taskRefOf(item.task)
     // A persisted session carrying workflow task metadata must retain `origin: 'task'` so step
     // tool exposure (`report_step`) and task reconciliation never drift back to `'user'`.
-    const origin = item.origin === 'user' && taskField.task !== undefined ? 'task' : item.origin
+    const origin = item.origin === 'user' && limits.task !== undefined ? 'task' : item.origin
+    const waits = isRecord(item.worktree) && item.worktree.pending === true
     sessions.push({
       id: item.id,
       agentId: item.agentId as AgentId,
       acpSessionId: item.acpSessionId,
       projectPath: item.projectPath,
+      ...launchCwdField(item.launchCwd),
       ...(item.scratch === true ? { scratch: true as const } : {}),
       ...(isString(item.projectOwner) && item.projectOwner !== ''
         ? { projectOwner: item.projectOwner }
@@ -2392,26 +2480,13 @@ export function parseSessionsFile(
       ...(item.unseenError === true ? { unseenError: true as const } : {}),
       parentId: item.parentId,
       origin,
-      ...routineRefOf(item.routine),
-      ...taskField,
+      ...limits,
       ...(item.sessionAlwaysAllow === true ? { sessionAlwaysAllow: true as const } : {}),
       ...(item.botModeChosen === true ? { botModeChosen: true as const } : {}),
-      ...(item.botOutsideOnly === true ? { botOutsideOnly: true as const } : {}),
       ...(Array.isArray(item.botDroppedCalls) && item.botDroppedCalls.some(isWebhookCallId)
         ? { botDroppedCalls: item.botDroppedCalls.filter(isWebhookCallId) }
         : {}),
-      ...botTurnRestoreOf(item.botTurnRestore),
-      ...(item.origin === 'bot_work' && isPermissionScope(item.botWorkScope)
-        ? { botWorkScope: item.botWorkScope }
-        : {}),
-      ...(isTaskPermissionPolicy(item.permissionPolicy)
-        ? { permissionPolicy: item.permissionPolicy }
-        : {}),
       ...(item.modeChosen === true ? { modeChosen: true as const } : {}),
-      ...(parseStepAllowedPaths(item.stepAllowedPaths)
-        ? { stepAllowedPaths: parseStepAllowedPaths(item.stepAllowedPaths)! }
-        : {}),
-      ...(isPathBases(item.stepPathBase) ? { stepPathBase: item.stepPathBase } : {}),
       ...(item.turnOrigin === 'outside' &&
       (item.turnCeiling === null || isBotGrantLevel(item.turnCeiling))
         ? { turnCeiling: item.turnCeiling }
@@ -2421,6 +2496,11 @@ export function parseSessionsFile(
         : {}),
       ...(item.workOrigin !== undefined
         ? { workOrigin: isTurnOrigin(item.workOrigin) ? item.workOrigin : ('outside' as const) }
+        : {}),
+      ...(typeof item.ownSince === 'number' &&
+      Number.isFinite(item.ownSince) &&
+      isTurnOrigin(item.workOrigin)
+        ? { ownSince: item.ownSince }
         : {}),
       ...(item.received !== undefined
         ? { received: isTurnOrigin(item.received) ? item.received : ('outside' as const) }
@@ -2435,18 +2515,8 @@ export function parseSessionsFile(
                 : ('read' as const),
           }
         : {}),
-      ...(typeof item.turnRole === 'string' && BOT_ROLE_ID.test(item.turnRole)
-        ? { turnRole: item.turnRole }
-        : {}),
-      ...(item.startedOutside === true ? { startedOutside: true as const } : {}),
       ...(item.continued === true ? { continued: true as const } : {}),
-      ...(typeof item.routineAllowSubsessions === 'boolean'
-        ? { routineAllowSubsessions: item.routineAllowSubsessions }
-        : {}),
-      ...botRefOf(item.bot),
-      ...botWorkPermissionOf(item.botWorkPermission),
       ...(isString(item.botContext) ? { botContext: item.botContext } : {}),
-      ...(parseBotToolSet(item.botTools) ? { botTools: parseBotToolSet(item.botTools)! } : {}),
       ...(Array.isArray(item.missingBotTools)
         ? { missingBotTools: item.missingBotTools.filter(isString) }
         : {}),
@@ -2456,8 +2526,7 @@ export function parseSessionsFile(
       ...(isTime(item.botResumedAt) ? { botResumedAt: item.botResumedAt } : {}),
       description: item.description,
       branch: item.branch,
-      ...queueOf(item.queue),
-      ...pendingInterSessionOf(item.pendingInterSession),
+      ...(waits && item.resumeWorktreeQueue === true ? { resumeWorktreeQueue: true as const } : {}),
       ...(typeof item.ultracode === 'boolean' ? { ultracode: item.ultracode } : {}),
       ...(isString(item.customTitle) ? { customTitle: item.customTitle } : {}),
       ...cacheOf(item.cache),
@@ -2472,6 +2541,7 @@ export function parseSessionsFile(
         ? { codexStuckCompactionModel: item.codexStuckCompactionModel.trim() }
         : {}),
       ...configValuesOf(item.config),
+      ...(item.pendingFirstStart === true ? { pendingFirstStart: true as const } : {}),
       ...(isTime(item.pinnedAt) ? { pinnedAt: item.pinnedAt } : {}),
       ...(isTime(item.pinnedAt) &&
       item.pinScope === 'project' &&
@@ -2487,12 +2557,8 @@ export function parseSessionsFile(
         : {}),
       ...leftSubSessionsOf(item.leftSubSessions),
       ...(isString(item.formerParentId) ? { formerParentId: item.formerParentId } : {}),
-      ...(isString(item.startedBy) ? { startedBy: item.startedBy } : {}),
       ...ownerDelegatedFullAccessOf(item),
       ...traeEditGrantOf(item),
-      ...(parseRemoteStarter(item.remoteStartedBy)
-        ? { remoteStartedBy: parseRemoteStarter(item.remoteStartedBy)! }
-        : {}),
       ...(isString(item.configDir) && item.configDir !== '' ? { configDir: item.configDir } : {}),
       ...pullRequestsOf(item.pullRequests),
       ...dismissedReferencesOf(item.dismissedReferences),
@@ -2605,16 +2671,17 @@ export function parseProjectHooksFile(data: Record<string, unknown>): ProjectHoo
   return { version: 2, folders }
 }
 
-export function parseReturnedFile(data: Record<string, unknown>): ReturnedFile | string {
+export const parseReturnedFile: lists.SyncParser<ReturnedFile> = (data, damaged) => {
   if (!Array.isArray(data.messages)) return 'messages is not a list'
   const nullableString = isNullable(isString)
-  const messages = data.messages.filter(
+  const messages = lists.readable(
+    data.messages,
     (item): item is ReturnedFile['messages'][number] =>
       isRecord(item) &&
       nullableString(item.sessionId) &&
       isTime(item.at) &&
-      Array.isArray(item.content) &&
-      item.content.every(isUserContent),
+      isContentList(item.content),
+    damaged,
   )
   return { version: 1, messages }
 }
@@ -2728,6 +2795,7 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
         ? entry.acceptedEmail
         : null
     const limitsOwner = limitsOwnerOf(entry.limitsOwner)
+    const subscription = parseKeptSubscription(entry.subscription, limitsOwnerOf)
     if (
       account ||
       limits.length > 0 ||
@@ -2735,7 +2803,8 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
       init ||
       apiKey ||
       signIn ||
-      acceptedEmail
+      acceptedEmail ||
+      subscription
     ) {
       agents[id] = {
         account,
@@ -2749,6 +2818,7 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
         ...(limits.length > 0 && isTime(entry.usageRefusedAt)
           ? { usageRefusedAt: entry.usageRefusedAt }
           : {}),
+        ...(subscription ? { subscription } : {}),
       }
     }
   }
@@ -2934,12 +3004,13 @@ export function parseAgentProcessesFile(
   return { version: 1, processes }
 }
 
-export function projectsFile(userDataPath: string, log: LogFn): JsonFile<ProjectsFile> {
+export const projectsFile: lists.OpenList<ProjectsFile> = (userDataPath, log, onDamaged) => {
   return new JsonFile<ProjectsFile>({
     file: path.join(userDataPath, 'state', 'projects.json'),
     version: PROJECTS_VERSION,
     migrations: PROJECTS_MIGRATIONS,
     parse: parseProjectsFile,
+    onDamaged,
     empty: () => ({ version: 1, projects: [] }),
     log,
     stamp: true,
@@ -3038,12 +3109,13 @@ export function sessionsFile(
   })
 }
 
-export function returnedFile(userDataPath: string, log: LogFn): JsonFile<ReturnedFile> {
+export const returnedFile: lists.OpenList<ReturnedFile> = (userDataPath, log, onDamaged) => {
   return new JsonFile<ReturnedFile>({
     file: path.join(userDataPath, 'state', 'returned.json'),
     version: RETURNED_VERSION,
     migrations: RETURNED_MIGRATIONS,
     parse: parseReturnedFile,
+    onDamaged,
     empty: () => ({ version: 1, messages: [] }),
     log,
     // Written at once: a quit right after the message was kept must not lose it.
@@ -3101,12 +3173,13 @@ export function agentProcessesFile(userDataPath: string, log: LogFn): JsonFile<A
   })
 }
 
-export function routinesFile(userDataPath: string, log: LogFn): JsonFile<RoutinesFile> {
+export const routinesFile: lists.OpenList<RoutinesFile> = (userDataPath, log, onDamaged) => {
   return new JsonFile<RoutinesFile>({
     file: path.join(userDataPath, 'state', 'routines.json'),
     version: ROUTINES_VERSION,
     migrations: ROUTINES_MIGRATIONS,
     parse: parseRoutinesFile,
+    onDamaged,
     empty: () => ({ version: 1, routines: [] }),
     log,
     stamp: true,

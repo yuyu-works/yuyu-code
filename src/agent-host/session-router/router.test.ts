@@ -453,7 +453,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       stderr += chunk
     })
     const exited = new Promise<number | null>((resolve) =>
-      router.once('exit', (code) => resolve(code)),
+      router.once('close', (code) => resolve(code)),
     )
     const waiting = new Map<number, () => void>()
     createInterface({ input: router.stdout! }).on('line', (line) => {
@@ -1720,7 +1720,7 @@ process.stdin.on('end', () => {
         stderr += chunk
       })
       const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-        (resolve) => router.once('exit', (code, signal) => resolve({ code, signal })),
+        (resolve) => router.once('close', (code, signal) => resolve({ code, signal })),
       )
       const waiters = new Map<number, (msg: Record<string, unknown>) => void>()
       const reader = createInterface({ input: router.stdout! })
@@ -2351,7 +2351,7 @@ async function runRouterInitializeAndNewSession(
   })
 
   const exited = new Promise<number | null>((resolve) => {
-    proc.once('exit', (code) => resolve(code))
+    proc.once('close', (code) => resolve(code))
   })
 
   const send = (id: number, method: string, params: unknown) =>

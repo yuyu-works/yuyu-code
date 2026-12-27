@@ -158,7 +158,8 @@ export function settingsForReport(settings: SettingsFile | Record<string, unknow
 
 /**
  * An agent's status and capabilities, its events and its adapter's files, without its account's
- * email and id and, for an agent the user added, the name they gave it; the account's kind and plan stay.
+ * email and id, when its subscription ends or stopped and, for an agent the user added, the name
+ * they gave it; the account's kind and plan stay.
  */
 export function agentForReport(agent: AgentDiagnostics): unknown {
   const { status } = agent
@@ -175,6 +176,7 @@ export function agentForReport(agent: AgentDiagnostics): unknown {
         email: status.account.email === null ? null : EMAIL_MARK,
         id: undefined,
       },
+      subscription: undefined,
       providers: status.providers?.map((provider) => ({
         ...provider,
         accounts: provider.accounts.map((account) =>

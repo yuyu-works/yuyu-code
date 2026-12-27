@@ -543,14 +543,6 @@
   font-weight: var(--weight-medium);
 }
 
-.kettu-imp__cache-dot {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: 9999px;
-  background: var(--success);
-}
-
 .kettu-imp__pill--held {
   background: var(--settings-warn-bg);
   color: var(--settings-warn-ink);
@@ -667,13 +659,6 @@
 
 .kettu-imp__fact-muted {
   color: var(--text-tertiary);
-}
-
-.kettu-imp__fact-mode {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
 }
 
 .kettu-imp__notice-card {

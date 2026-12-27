@@ -135,6 +135,15 @@ private func session(origin: String, task: JSONValue? = nil) -> JSONValue {
 private enum WorkflowFixtureError: Error { case missingRound }
 
 @Suite struct WorkflowDecoding {
+  @Test func previewUsesInstructionInsteadOfAgentHint() throws {
+    let raw =
+      #"{"id":"a","name":"Review","prompt":" \n Check changes\nMore text","hint":"Choose an agent","by":"agent","handIn":"note","outcomes":[],"youReview":false,"reviewOf":[],"tools":{"mcp":[],"skills":[]}}"#
+    var step = try JSONDecoder().decode(WorkflowStep.self, from: Data(raw.utf8))
+    #expect(step.promptPreview == "Check changes")
+    step.prompt = "  \n  "
+    #expect(step.promptPreview == nil)
+  }
+
   @Test func readsSuggestionsWithoutLegacyPace() async throws {
     let fixtures = try JSONDecoder().decode(JSONObject.self, from: resource("workflow-fixtures"))
     let list = try #require(fixtures["suggestions"])
@@ -657,6 +666,36 @@ private enum WorkflowFixtureError: Error { case missingRound }
     let channel = RecordingChannel(["tasks.review": taskView()])
     _ = try await HostClient(channel: channel).reviewRound(taskId: "t-1", roundId: "r1", approve: true, note: nil)
     #expect(channel.requests[0].params == ["taskId": "t-1", "roundId": "r1", "approve": true])
+  }
+
+  @Test(arguments: ["prompt", "outcomes", "sendBackLimit"])
+  func isolatesUnreadableWorkflowRows(missing: String) async throws {
+    func entry(_ id: String, _ definition: JSONValue) -> JSONValue {
+      [
+        "id": .string(id), "name": .string(id), "source": "user", "workflow": definition,
+        "problems": [], "approval": "approved", "hash": "reviewed", "pins": [:],
+      ]
+    }
+    var broken = try #require(workflow.objectValue)
+    if missing == "sendBackLimit" {
+      broken.removeValue(forKey: missing)
+    } else {
+      guard case .array(var steps)? = broken["steps"], var step = steps.first?.objectValue else {
+        Issue.record("Expected workflow steps")
+        return
+      }
+      step.removeValue(forKey: missing)
+      steps[0] = .object(step)
+      broken["steps"] = .array(steps)
+    }
+    let list: JSONValue = [entry("before", workflow), entry("broken", .object(broken)), entry("after", workflow)]
+    let client = HostClient(channel: RecordingChannel(["workflows.list": list]))
+    let valid = try await client.workflows()
+    #expect(valid.map(\.id) == ["before", "after"])
+    let rows = try await client.workflowRows()
+    #expect(rows.count == 3)
+    #expect(rows[1].entry == nil)
+    #expect(rows[1].name == "broken")
   }
 
   @Test func readsAWorkflowWithItsApprovedSnapshot() async throws {
