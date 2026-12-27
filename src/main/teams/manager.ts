@@ -143,7 +143,6 @@ import {
   type TeamPostRemovalChecklist,
   type TeamProjectSummary,
   type TeamRecoveryMode,
-  type TeamResourceScope,
   type TeamResourceWithdrawalInfo,
   type TeamRestoreReport,
   type TeamRole,
@@ -202,6 +201,7 @@ import {
   type StoredTeamState,
   type StoredWithdrawal,
 } from './storage'
+import { noteDigests, resourceKey } from './withdrawals'
 
 export interface TeamLogger {
   info(message: string, meta?: Record<string, unknown>): void
@@ -879,9 +879,6 @@ async function openEnvelopes(
   return damaged
 }
 
-export const resourceKey = (r: { scope: TeamResourceScope; resourceId: string; version: number }) =>
-  `${r.scope}:${r.resourceId}:${r.version}`
-
 /** What the records of each type hold, from type 1 on. */
 const RECORD_KINDS = ['project-info', 'repo', 'resource', 'activations', 'withdrawals'] as const
 
@@ -990,32 +987,6 @@ function keepList<T>(
   if (!read) delete store[key]
   else if (read.value) store[key] = { source: read.source, entries: read.value }
   return !read || store[key]?.source === read.source
-}
-
-/** Pair cached stops with their own tables. A missing or older table can hide a reused number. */
-function noteDigests(next: StoredOfflineTeamCache, prev?: StoredOfflineTeamCache, complete = true) {
-  for (const [from, list] of Object.entries(next.withdrawals)) {
-    const saved = prev?.withdrawals[from]
-    const cached = list === saved
-    const prior = prev?.detail.resources ?? []
-    const seen = cached ? prior : [...prior, ...next.detail.resources]
-    const tables = cached && prev ? prev.activations : next.activations
-    const ids = from === 'team' ? Object.keys(tables) : [from]
-    const active = ids.flatMap((id) =>
-      cached || tables[id] !== prev?.activations[id] ? (tables[id]?.entries ?? []) : [],
-    )
-    list.entries = list.entries.map((entry) => {
-      const key = resourceKey(entry)
-      const known = saved?.entries.find((e) => resourceKey(e) === key)?.digestHex
-      if (known !== undefined) return { ...entry, digestHex: known }
-      const copy = seen.find((r) => resourceKey(r) === key)
-      if (!copy) return cached && next !== prev ? { ...entry, digestHex: null } : entry
-      if (from === 'team' && !complete) return { ...entry, digestHex: null }
-      const matches = active.filter((e) => resourceKey(e) === key)
-      const confirmed = matches.length > 0 && matches.every((e) => e.digestHex === copy.digestHex)
-      return { ...entry, digestHex: confirmed ? copy.digestHex : null }
-    })
-  }
 }
 
 /** Earlier withdrawals by digest, which covers both version number and content. */
@@ -7747,4 +7718,4 @@ export class TeamManager {
   }
 }
 
-export { isTeamManager }
+export { isTeamManager, resourceKey }
