@@ -18,9 +18,9 @@ import type { UsageHost, UsageRange, UsageScope, UsageState } from '../../state/
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
 import { isUnknownMethodError } from '../YuyuServerCopy';
-import { checkUsageRecord, exportUsageFile, logIdentity, recordAvailable, recordFailure, recordHost, resetCard,
+import { checkUsageRecord, exportUsageFile, recordAvailable, recordFailure, recordHost, resetCard,
   spendConfirmedReset, usageDidNotRun, UsageRecordsSheet, usageRequest } from './YuyuUsageActions';
-import type { UsageTarget } from './YuyuUsageActions';
+import type { UsageLogChoice, UsageTarget } from './YuyuUsageActions';
 import { usageWords } from './YuyuUsageText';
 import { planSummary, usageCalendar } from './YuyuUsageModel';
 import type { UsageFocus, UsageInput, UsageRecordActions } from './YuyuUsageModel';
@@ -332,9 +332,8 @@ export struct YuyuUsageRoute {
       showAppToast(usageWords(this.language).changed);
       return;
     }
-    const target: UsageTarget = { id: ++this.sequence, hostId, hostName: host.name, canWrite,
-      logs: kind === 'logs' ? host.status?.logs.map(logIdentity) ?? [] : [], kind, account: card?.key ?? '',
-      agentId: card?.resets?.agentId ?? '', since: host.status?.recordSince ?? null };
+    const target: UsageTarget = { id: ++this.sequence, hostId, hostName: host.name, canWrite, kind,
+      account: card?.key ?? '', agentId: card?.resets?.agentId ?? '', since: host.status?.recordSince ?? null };
     if (!canWrite() || !this.available(target)) {
       showAppToast(usageWords(this.language).changed);
       return;
@@ -399,16 +398,19 @@ export struct YuyuUsageRoute {
     }
   }
 
-  private async importOrClear(target: UsageTarget, agent: string): Promise<void> {
+  private async importOrClear(target: UsageTarget, choice: UsageLogChoice | null): Promise<void> {
     if (this.busy || !this.feed || !this.sameTarget(target)) return;
     const feed = this.feed;
     const clear = target.kind === 'clear';
-    const valid = (): boolean => this.sameTarget(target) && this.feed === feed && this.available(target, agent);
+    const identity = choice?.identity ?? '';
+    const agent = choice?.agentId ?? '';
+    if (!clear && (!choice || !this.available(target, identity))) return;
+    const valid = (): boolean => this.sameTarget(target) && this.feed === feed && this.available(target, identity);
     const words = usageWords(this.language);
     let submitted = false;
     this.busy = true;
     try {
-      if (!await checkUsageRecord(this.store, feed, target, agent, valid) || !valid()) {
+      if (!await checkUsageRecord(this.store, feed, target, identity, valid) || !valid()) {
         if (this.sameTarget(target)) showAppToast(words.changed);
         return;
       }
@@ -455,10 +457,11 @@ export struct YuyuUsageRoute {
           }
         },
       });
-    } else if (target.kind !== 'reset' && recordHost(target, this.input)) {
-      UsageRecordsSheet({ host: recordHost(target, this.input)!, limitHosts: this.input!.limitHosts,
+    } else if (target.kind === 'logs' || (target.kind === 'clear' && recordHost(target, this.input))) {
+      UsageRecordsSheet({ host: recordHost(target, this.input) ?? null, hostName: target.hostName,
+        limitHosts: this.input?.limitHosts ?? [],
         clear: target.kind === 'clear', language: this.language, palette: this.palette, textSizeIndex: this.textSizeIndex,
-        busy: this.busy, onConfirm: (agent: string): void => { void this.importOrClear(target, agent); },
+        busy: this.busy, onConfirm: (choice: UsageLogChoice | null): void => { void this.importOrClear(target, choice); },
         onClose: (): void => this.dismiss(target.id) });
     } else {
       Text(usageWords(this.language).changed).fontColor(this.palette.ink2).padding(18);

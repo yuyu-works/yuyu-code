@@ -650,6 +650,85 @@ function logReading(f, host, status, fromComputer) {
   for (const event of f.events) event(host, { raw: { type: 'usage.status', status: { ...status, fromComputer } } });
 }
 
+test('re-import keeps the selected log through a failed summary refresh and reordered rows', async t => {
+  const f = route(t, 'a');
+  await settle();
+  const status = await f.store.requestHost('a', 'usage.status');
+  const other = { ...status.logs[0], agentId: 'other' };
+  logReading(f, 'a', { ...status, logs: [...status.logs, other] }, true);
+  f.props().onOpenRecords('a', 'logs');
+  press(f.page, 'Re-import…');
+  assert.match(textOn(f.page), /Re-import codex/);
+  logReading(f, 'a', { ...status, logs: [{ ...other, rows: 7 }, { ...status.logs[0], syncedAt: 50 }] }, true);
+  assert.match(textOn(f.page), /Re-import codex/);
+  f.failed.add('a');
+  for (const event of f.events) event('a', { raw: { type: 'usage.changed' } });
+  await settle();
+  assert.match(textOn(f.page), /Re-import codex/);
+  f.failed.clear();
+  f.props().onRefresh('a');
+  await settle();
+  assert.deepEqual(writes(f), []);
+  press(f.page, 'Re-import');
+  await settle();
+  assert.deepEqual(writes(f), [['a', 'usage.reimport', { agentId: 'codex' }]]);
+});
+
+test('re-import keeps Cancel when the log list empties or the selected history changes', async t => {
+  for (const change of ['empty', 'rows', 'location']) {
+    const f = route(t, 'a');
+    await settle();
+    const status = await f.store.requestHost('a', 'usage.status');
+    f.props().onOpenRecords('a', 'logs');
+    press(f.page, 'Re-import…');
+    const confirm = controls(f.page).find(item => item.label === 'Re-import');
+    assert.ok(confirm);
+    if (change === 'empty') status.logs = [];
+    if (change === 'rows') status.logs[0].rows++;
+    if (change === 'location') status.logs[0].locations = ['/other'];
+    logReading(f, 'a', status, true);
+    assert.match(textOn(f.page), /Re-import codex/, change);
+    assert.ok(!controls(f.page).some(item => item.label === 'Re-import'), change);
+    confirm.press();
+    await settle();
+    press(f.page, 'Cancel');
+    assert.doesNotMatch(textOn(f.page), /Re-import codex/);
+    assert.deepEqual(writes(f), [], change);
+    if (change === 'empty') continue;
+    intercept(f, 'usage.status', () => status);
+    press(f.page, 'Re-import…');
+    confirm.press();
+    await settle();
+    assert.deepEqual(writes(f), [], change);
+    press(f.page, 'Re-import');
+    await settle();
+    assert.deepEqual(writes(f), [['a', 'usage.reimport', { agentId: 'codex' }]], change);
+  }
+});
+
+test('re-import cannot reuse a canceled confirmation for another log', async t => {
+  const f = route(t, 'a');
+  await settle();
+  const status = await f.store.requestHost('a', 'usage.status');
+  status.logs.push({ ...status.logs[0], agentId: 'other' });
+  intercept(f, 'usage.status', () => status);
+  logReading(f, 'a', status, true);
+  f.props().onOpenRecords('a', 'logs');
+  press(f.page, 'Re-import…');
+  const old = controls(f.page).find(item => item.label === 'Re-import');
+  press(f.page, 'Cancel');
+  status.logs.reverse();
+  logReading(f, 'a', status, true);
+  press(f.page, 'Re-import…');
+  assert.match(textOn(f.page), /Re-import other/);
+  old.press();
+  await settle();
+  assert.deepEqual(writes(f), []);
+  press(f.page, 'Re-import');
+  await settle();
+  assert.deepEqual(writes(f), [['a', 'usage.reimport', { agentId: 'other' }]]);
+});
+
 test('log reading belongs to one computer and turning it off retires only its import confirmation', async t => {
   const f = route(t);
   f.failed.clear();

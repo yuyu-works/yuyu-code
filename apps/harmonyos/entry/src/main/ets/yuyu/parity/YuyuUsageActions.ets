@@ -24,7 +24,6 @@ export interface UsageTarget {
   hostId: string;
   hostName: string;
   canWrite: () => boolean;
-  logs: string[];
   kind: 'reset' | 'logs' | 'clear';
   account: string;
   agentId: string;
@@ -40,19 +39,28 @@ export function resetCard(target: UsageTarget, limits: UsageLimitsCards, credit?
   });
 }
 
-export function logIdentity(log: UsageLogStatus): string {
+export interface UsageLogChoice {
+  agentId: string;
+  name: string;
+  identity: string;
+}
+
+function logIdentity(log: UsageLogStatus): string {
   // A rescan can update syncedAt without changing the history selected for replacement.
   return JSON.stringify([log.agentId, log.locations.slice().sort(), log.first, log.last, log.rows]);
 }
 
-export function recordAvailable(target: UsageTarget, status: UsageStatus | null, agent?: string): boolean {
+function logAvailable(status: UsageStatus | null | undefined, identity: string): boolean {
+  return !!status && status.fromComputer && !status.unavailable && status.scanning === null &&
+    status.logs.some(log => !!log.agentId && log.found === true && logIdentity(log) === identity);
+}
+
+export function recordAvailable(target: UsageTarget, status: UsageStatus | null, identity?: string): boolean {
   if (!status || status.unavailable) return false;
   if (target.kind === 'clear') return status.recordSince !== null && target.since === status.recordSince;
   // A previously discovered log can still be listed when the computer no longer reads it.
-  if (!status.fromComputer) return false;
-  if (agent === undefined) return status.logs.length > 0;
-  return !!agent && status.scanning === null && status.logs.some(log =>
-    log.agentId === agent && log.found === true && target.logs.includes(logIdentity(log)));
+  if (identity === undefined) return status.fromComputer && status.logs.length > 0;
+  return logAvailable(status, identity);
 }
 
 export function recordHost(target: UsageTarget, input: UsageInput | null): UsageHostState | undefined {
@@ -95,13 +103,13 @@ export async function spendConfirmedReset(store: AppStore, feed: UsageLimitsFeed
   return store.spendUsageReset(id, target.agentId, credit, request, feed);
 }
 
-export async function checkUsageRecord(store: AppStore, feed: UsageFeed, target: UsageTarget, agent: string,
+export async function checkUsageRecord(store: AppStore, feed: UsageFeed, target: UsageTarget, identity: string,
   valid: () => boolean): Promise<boolean> {
   if (!valid()) return false;
   const status = parseUsageStatus(await usageRequest(store, target.hostId, 'usage.status', null, valid));
   if (!valid()) return false;
   if (target.kind === 'logs' && !status.fromComputer) feed.statusChanged(target.hostId, status);
-  return recordAvailable(target, status, agent);
+  return recordAvailable(target, status, identity);
 }
 
 export function usageDidNotRun(error: Error): boolean {
@@ -128,21 +136,22 @@ export async function exportUsageFile(context: common.UIAbilityContext, file: Us
 
 @Component
 export struct UsageRecordsSheet {
-  @Prop host: UsageHostState;
+  @Prop host: UsageHostState | null = null;
+  @Prop hostName: string;
   @Prop limitHosts: UsageLimitsHost[];
   @Prop clear: boolean;
   @Prop language: string;
   @Prop palette: ThemePalette;
   @Prop textSizeIndex: number;
   @Prop busy: boolean;
-  @State private agent: string = '';
-  onConfirm: (agent: string) => void = () => {};
+  @State private choice: UsageLogChoice | null = null;
+  onConfirm: (choice: UsageLogChoice | null) => void = () => {};
   onClose: () => void = () => {};
 
   private words(): UsageWords { return usageWords(this.language); }
 
   private name(id: string): string {
-    return this.limitHosts.find(item => item.id === this.host.id)?.agents.find(item => item.id === id)?.name ?? id;
+    return this.limitHosts.find(item => item.id === this.host?.id)?.agents.find(item => item.id === id)?.name ?? id;
   }
 
   private detail(log: UsageLogStatus): string {
@@ -151,18 +160,44 @@ export struct UsageRecordsSheet {
     return log.found ? this.words().requests(log.rows) : this.words().noLogs;
   }
 
+  private choose(log: UsageLogStatus): void {
+    const identity = logIdentity(log);
+    if (this.busy || this.choice || !logAvailable(this.host?.status, identity)) return;
+    this.choice = { agentId: log.agentId, name: this.name(log.agentId), identity };
+  }
+
+  private canConfirm(): boolean {
+    return this.clear || (this.choice !== null && logAvailable(this.host?.status, this.choice.identity));
+  }
+
+  private confirmationTap(confirm: boolean): () => void {
+    // A queued tap belongs to the choice that rendered the button, even after Cancel and reselect.
+    const choice = this.choice;
+    return (): void => {
+      if (this.busy || this.choice !== choice) return;
+      if (confirm) {
+        if (this.canConfirm()) this.onConfirm(choice);
+      } else if (this.clear) this.onClose();
+      else this.choice = null;
+    };
+  }
+
   @Builder
   private Confirmation() {
     Column({ space: 12 }) {
-      Text(this.clear ? this.words().confirmClear(this.host.name) : this.words().confirmImport(this.name(this.agent), this.host.name))
+      Text(this.clear ? this.words().confirmClear(this.hostName) :
+        this.words().confirmImport(this.choice?.name ?? '', this.hostName))
         .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.clear ? this.palette.danger : this.palette.ink2);
+      if (!this.busy && !this.canConfirm()) {
+        Text(this.words().changed).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2);
+      }
       Row({ space: 10 }) {
         Button(this.words().cancel).fontSize(scaledFont(14, this.textSizeIndex))
           .backgroundColor(this.palette.subtle).fontColor(this.palette.ink).layoutWeight(1).enabled(!this.busy)
-          .onClick((): void => { if (this.clear) this.onClose(); else this.agent = ''; });
+          .onClick(this.confirmationTap(false));
         Button(this.clear ? this.words().clear : this.words().reimport).fontSize(scaledFont(14, this.textSizeIndex))
           .backgroundColor(this.clear ? this.palette.dangerStrong : this.palette.control).fontColor('#FFFFFF')
-          .layoutWeight(1).enabled(!this.busy).onClick((): void => this.onConfirm(this.agent));
+          .layoutWeight(1).enabled(!this.busy && this.canConfirm()).onClick(this.confirmationTap(true));
       }.width('100%');
     }.padding(14).backgroundColor(this.clear ? this.palette.dangerTint : this.palette.card).borderRadius(14);
   }
@@ -175,24 +210,26 @@ export struct UsageRecordsSheet {
         Button(this.words().close).fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.control)
           .backgroundColor(this.palette.subtle).enabled(!this.busy).onClick(this.onClose);
       }.width('100%');
-      Text(this.host.name).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink2);
+      Text(this.hostName).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink2);
       Scroll() {
         Column({ space: 12 }) {
-          if (this.clear || this.agent) {
+          if (this.clear || this.choice) {
             this.Confirmation();
+          } else if (!this.host) {
+            Text(this.words().changed).fontColor(this.palette.ink2);
           } else {
-            ForEach(this.host.status?.logs ?? [], (log: UsageLogStatus) => {
+            ForEach(this.host?.status?.logs ?? [], (log: UsageLogStatus) => {
               Row({ space: 10 }) {
                 Column({ space: 4 }) {
                   Text(this.name(log.agentId)).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink);
                   Text(this.detail(log)).fontSize(scaledFont(13, this.textSizeIndex))
                     .fontColor(log.error !== null ? this.palette.danger : this.palette.ink3);
                 }.layoutWeight(1).alignItems(HorizontalAlign.Start);
-                if (this.host.status?.fromComputer && log.found === true) {
+                if (this.host?.status?.fromComputer && log.found === true) {
                   Button(this.words().reimport + '…').fontSize(scaledFont(14, this.textSizeIndex))
                     .backgroundColor(this.palette.subtle).fontColor(this.palette.control)
-                    .enabled(!this.busy && this.host.status?.scanning === null)
-                    .onClick((): void => { this.agent = log.agentId; });
+                    .enabled(!this.busy && this.host?.status?.scanning === null)
+                    .onClick((): void => this.choose(log));
                 }
               }.width('100%').padding(12).backgroundColor(this.palette.card).borderRadius(14);
             });
