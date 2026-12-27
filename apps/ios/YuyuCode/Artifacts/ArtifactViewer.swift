@@ -39,14 +39,19 @@ final class ArtifactViewerModel {
   let handler: ArtifactSchemeHandler
   let initialPlace: ArtifactLink.Place?
   let deliverable: DeliverableArtifactContext?
+  let exports = ArtifactSharing()
   // Keep the requested URL stable across in-page links. Only the finished page can be printed.
   private(set) var pagePath = ArtifactPaths.entry
-  private(set) var exportPath: String?
+  private(set) var exportPath: String? {
+    didSet { exports.updateSource(version: shown?.version, path: exportPath) }
+  }
   private var webFiles: Set<String> = []
   private(set) var configuration: WKWebViewConfiguration?
   private(set) var summary: ArtifactSummary?
   private(set) var listsRead = false
-  private(set) var shown: Shown?
+  private(set) var shown: Shown? {
+    didSet { exports.updateSource(version: shown?.version, path: exportPath) }
+  }
   private(set) var versions: [VersionSummary] = []
   /// An earlier version to show instead of the latest.
   private(set) var picked: Int?
@@ -74,7 +79,9 @@ final class ArtifactViewerModel {
   var stopped = false {
     didSet { if stopped { exportPath = nil } }
   }
-  @ObservationIgnored weak var currentPage: WKWebView?
+  @ObservationIgnored weak var currentPage: WKWebView? {
+    didSet { exports.observeNavigation(in: currentPage) }
+  }
   private(set) var viewing = true
   @ObservationIgnored private var readNumber = 0
   var blocked: URL?
@@ -567,7 +574,7 @@ struct ArtifactViewer: View {
   @State private var orientationToken = UUID()
   /// 当前查看器窗口是否处于横屏比例。
   @State private var isLandscape = false
-  @State private var sharing = ArtifactSharing()
+  private var sharing: ArtifactSharing { model.exports }
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
   @Environment(\.verticalSizeClass) private var verticalSizeClass

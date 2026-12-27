@@ -339,6 +339,50 @@ import UniformTypeIdentifiers
 }
 
 @Suite struct ArtifactExportAttempts {
+  @Test(arguments: [true, false])
+  @MainActor func navigationOrVersionChangeDiscardsPreparedFiles(_ navigate: Bool) async throws {
+    let job = ArtifactExportJob()
+    let path = navigate ? "index.html" : nil
+    job.updateSource(version: 7, path: path)
+    let (events, sink) = AsyncStream<String>.makeStream()
+    defer { sink.finish() }
+    var release: CheckedContinuation<Void, Never>?
+    await withCheckedContinuation { (started: CheckedContinuation<Void, Never>) in
+      job.start {
+        await withCheckedContinuation { (pending: CheckedContinuation<Void, Never>) in
+          release = pending
+          started.resume()
+        }
+        sink.yield(Task.isCancelled ? "cancelled" : "returned")
+        return "stale"
+      } complete: { _ in
+        sink.yield("stale")
+      }
+    }
+    #expect(!job.updateSource(version: 7, path: path))
+    if navigate {
+      #expect(job.updateSource(version: 7, path: nil))
+      job.updateSource(version: 7, path: "detail.html")
+    } else {
+      #expect(job.updateSource(version: 8, path: nil))
+    }
+    // Returning to the original page must not revive the first handoff.
+    job.updateSource(version: 7, path: path)
+    let pending = try #require(release)
+    pending.resume()
+    var iterator = events.makeAsyncIterator()
+    let returned = await iterator.next()
+    #expect(returned == "cancelled")
+    let accepted = job.start {
+      "fresh"
+    } complete: { _ in
+      sink.yield("fresh")
+    }
+    try #require(accepted)
+    let handedOff = await iterator.next()
+    #expect(handedOff == "fresh")
+  }
+
   @Test @MainActor func rejectsDoubleTapAndIgnoresLateReplyAfterRetry() async throws {
     let job = ArtifactExportJob()
     let (responses, receiver) = AsyncStream<String>.makeStream()

@@ -58,7 +58,8 @@ struct ArtifactPDF {
     let guardian = ArtifactWebGuard(origin: handler.origin)
     guardian.home = url
     guardian.printing = true
-    configuration.userContentController.addUserScript(ArtifactPrintPlan.printTimers)
+    let legacy = page.flatMap { $0.file == nil ? $0 : nil }
+    configuration.userContentController.addUserScript(ArtifactPrintPlan.printActivity(legacy: legacy != nil))
     let view = ArtifactWeb.webView(configuration, guard: guardian)
     view.frame = CGRect(x: 0, y: 0, width: page?.width ?? 820, height: page?.height ?? 1160)
     handler.desktopWidth = Int(view.bounds.width)
@@ -83,7 +84,6 @@ struct ArtifactPDF {
     guard view.load(URLRequest(url: url)) != nil else { throw ArtifactFiles.failure }
     var iterator = events.makeAsyncIterator()
     guard case .loaded? = try await iterator.next() else { throw CancellationError() }
-    let legacy = page.flatMap { $0.file == nil ? $0 : nil }
     let arguments = ["group": legacy?.group ?? 0, "index": legacy?.index ?? 0]
     var crop: CGRect?
     while true {
@@ -100,7 +100,7 @@ struct ArtifactPDF {
       }
       guard case .ready(let rect)? = try await iterator.next(), !guardian.requests.invalidated, view.url == url
       else { throw ArtifactFiles.failure }
-      // Legacy siblings share one document and can keep fetching even when CSS excludes them.
+      // The probe tracks legacy requests by board. Only a standalone page owns every scheme task.
       if legacy == nil, guardian.requests.hasPendingLoads || responses != handler.exportResponses { continue }
       if !rect.isEmpty {
         guard legacy != nil, rect.count == 4, rect.allSatisfy({ $0.isFinite }),

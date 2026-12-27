@@ -1,20 +1,87 @@
 import WebKit
 
 extension ArtifactPrintPlan {
-  /// Only the page world can see one-shot work scheduled before the load event. It may ask the
-  /// isolated probe to wait, but cannot supply a result, crop or message to the app.
-  @MainActor public static var printTimers: WKUserScript {
+  /// Only the page world knows which board started deferred work. It can delay or veto a
+  /// capture, but the isolated probe still owns the measurements and the result.
+  @MainActor public static func printActivity(legacy: Bool) -> WKUserScript {
     let source = #"""
       (() => {
+        let activeBoard
+        const owner = () => document.currentScript?.closest('[data-page]') || activeBoard
+        const applies = (board, root) => !board || root === document.body || root === board
+        const failed = new Set()
+        window.addEventListener('error', event => {
+          const script = event.target
+          if (script?.localName === 'script' && script.src) failed.add(script.closest('[data-page]'))
+        }, true)
+        window.addEventListener('yuyu-print-failed', event => {
+          for (const board of failed) if (applies(board, event.target)) event.preventDefault()
+        }, true)
+
+        // Native scheme tasks have no board identity. In a shared document, follow detached
+        // images until load and requests through consumption of their bodies.
+        const pending = new Map()
+        if (\#(legacy)) {
+          const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src')
+          Object.defineProperty(HTMLImageElement.prototype, 'src', {
+            ...src,
+            set(value) {
+              src.set.call(this, value)
+              if (this.isConnected || !value) {
+                pending.delete(this)
+                return
+              }
+              pending.set(this, owner())
+              const end = () => {
+                pending.delete(this)
+                this.removeEventListener('load', end)
+                this.removeEventListener('error', end)
+              }
+              this.addEventListener('load', end)
+              this.addEventListener('error', end)
+            }
+          })
+          const watch = (promise, board) => {
+            pending.set(promise, board)
+            return promise.finally(() => pending.delete(promise))
+          }
+          const responses = new WeakMap()
+          const fetch = window.fetch
+          window.fetch = function(...args) {
+            const board = owner()
+            return watch(fetch(...args).then(response => {
+              responses.set(response, board)
+              return response
+            }), board)
+          }
+          for (const name of ['text', 'json', 'blob', 'arrayBuffer', 'formData', 'bytes']) {
+            const read = Response.prototype[name]
+            if (!read) continue
+            Response.prototype[name] = function(...args) {
+              const result = read.apply(this, args)
+              return responses.has(this) ? watch(result, responses.get(this)) : result
+            }
+          }
+          const send = XMLHttpRequest.prototype.send
+          XMLHttpRequest.prototype.send = function(...args) {
+            pending.set(this, owner())
+            this.addEventListener('loadend', () => pending.delete(this), {once:true})
+            try { return send.apply(this, args) } catch (error) { pending.delete(this); throw error }
+          }
+        }
+
         const schedule = window.setTimeout
         const timers = new Map()
         window.setTimeout = function(callback, delay, ...args) {
           if (typeof callback !== 'function') return schedule(callback, delay, ...args)
+          const board = owner()
           const id = schedule(function(...values) {
             timers.delete(id)
-            return Reflect.apply(callback, this, values)
+            const previous = activeBoard
+            activeBoard = board
+            try { return Reflect.apply(callback, this, values) } finally { activeBoard = previous }
           }, delay, ...args)
-          timers.set(id, document.currentScript?.closest('[data-page]'))
+          timers.set(id, {board, delay})
           return id
         }
         // Both clear methods share the timer ID space. Intervals themselves can run forever.
@@ -26,12 +93,25 @@ extension ArtifactPrintPlan {
           }
         }
         window.addEventListener('yuyu-print-pending', event => {
-          for (const board of timers.values()) {
-            if (!board || event.target === document.body || event.target === board) {
-              event.preventDefault()
-              break
-            }
+          const root = event.target
+          for (const [resource, board] of pending) {
+            // Once inserted, the isolated probe checks the image in its actual DOM position.
+            if (resource.isConnected) continue
+            if (applies(board, root)) return event.preventDefault()
           }
+          let deferred = false
+          for (const {board, delay} of timers.values()) {
+            if (!applies(board, root)) continue
+            if (!(delay > 5000)) return event.preventDefault()
+            deferred = true
+          }
+          // Ignore distant fallbacks and cleanup only after content beyond a heading appeared.
+          if (!deferred) return
+          const text = root.innerText.trim()
+          const heading = root.querySelector('h1,h2,h3,h4,h5,h6')
+          if (text && text !== heading?.innerText.trim()) return
+          if (![...root.querySelectorAll('img,svg,canvas,video')].some(el => el.getClientRects().length))
+            event.preventDefault()
         }, true)
       })()
       """#
@@ -92,7 +172,8 @@ extension ArtifactPrintPlan {
     try {
       while (document.readyState === 'complete' && performance.now() - start < 28000) {
         await tick()
-        if (select() !== root || !root.isConnected) return false
+        if (select() !== root || !root.isConnected ||
+            !root.dispatchEvent(new Event('yuyu-print-failed', {cancelable:true}))) return false
         let pending = !visible(root)
         for (const image of root.querySelectorAll('img')) {
           if (!visible(image)) continue

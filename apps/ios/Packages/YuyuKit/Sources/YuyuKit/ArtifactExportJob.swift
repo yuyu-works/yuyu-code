@@ -5,8 +5,19 @@ import Foundation
   private var attempt: UUID?
   private var work: Task<Void, Never>?
   private var deadline: Task<Void, Never>?
+  private var version: Int?
+  private var path: String?
 
   public init() {}
+
+  /// Invalidate synchronously, even when navigation returns to the same file before the next draw.
+  @discardableResult public func updateSource(version: Int?, path: String?) -> Bool {
+    guard version != self.version || path != self.path else { return false }
+    self.version = version
+    self.path = path
+    cancel()
+    return true
+  }
 
   @discardableResult public func start<Value: Sendable>(
     timeout: Duration = .seconds(180),

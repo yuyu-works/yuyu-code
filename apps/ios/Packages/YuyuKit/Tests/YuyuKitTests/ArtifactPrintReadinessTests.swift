@@ -6,6 +6,54 @@
 
   @testable import YuyuKit
 
+  // Serve the page and its resources on one private origin. A hidden board never answers.
+  @MainActor private final class PrintFixture: NSObject, WKURLSchemeHandler {
+    let html: String
+    let requests = ArtifactPageRequests()
+
+    init(_ html: String) { self.html = html }
+
+    func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
+      guard let load = requests.start(task), let url = load.url else { return }
+      let type: String
+      let body: String
+      let delay: Duration
+      switch url.lastPathComponent {
+      case "index.html":
+        (type, body, delay) = ("text/html", html, .zero)
+      case "late.svg":
+        type = "image/svg+xml"
+        body = """
+          <svg xmlns="http://www.w3.org/2000/svg" width="60" height="40">
+          <rect fill="blue" width="30" height="30"/></svg>
+          """
+        delay = .milliseconds(2400)
+      case "body.txt":
+        (type, body, delay) = ("text/plain", "LATE", .milliseconds(3200))
+      case "hidden.txt":
+        return
+      default:
+        (type, body, delay) = ("text/plain", "", .zero)
+      }
+      guard
+        let response = HTTPURLResponse(
+          url: url, statusCode: body.isEmpty ? 404 : 200, httpVersion: "HTTP/1.1",
+          headerFields: ["Content-Type": type, "X-Content-Type-Options": "nosniff"])
+      else { return }
+      load.work = Task {
+        guard load.open(response) else { return }
+        if url.query != "fast" {
+          do { try await Task.sleep(for: delay) } catch { return }
+        }
+        load.write(Data(body.utf8), last: true)
+      }
+    }
+
+    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
+      requests.stop(task)
+    }
+  }
+
   // Exercise the actual isolated-world probe in an unattached web view. A missing frame callback
   // must neither hang this test nor count as proof that an image was painted.
   @MainActor private final class PrintProbe: NSObject, WKNavigationDelegate {
@@ -43,10 +91,13 @@
       }
     }
 
-    func run(_ html: String) async throws -> [Double] {
+    func run(_ html: String, serve: Bool) async throws -> [Double] {
+      let source = index == 0 ? html : Artifacts.withStyle(html, css: Artifacts.pageStyle(group: group, index: index))
+      let fixture = PrintFixture(source)
       let config = WKWebViewConfiguration()
       config.websiteDataStore = .nonPersistent()
-      config.userContentController.addUserScript(ArtifactPrintPlan.printTimers)
+      if serve { config.setURLSchemeHandler(fixture, forURLScheme: "test-print") }
+      config.userContentController.addUserScript(ArtifactPrintPlan.printActivity(legacy: index > 0))
       let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)
       view.navigationDelegate = self
       let deadline = Task {
@@ -55,11 +106,15 @@
       }
       defer {
         deadline.cancel()
+        fixture.requests.invalidate()
         view.stopLoading()
         view.navigationDelegate = nil
       }
-      let source = index == 0 ? html : Artifacts.withStyle(html, css: Artifacts.pageStyle(group: group, index: index))
-      view.loadHTMLString(source, baseURL: nil)
+      if serve {
+        view.load(URLRequest(url: URL(string: "test-print://sample/index.html")!))
+      } else {
+        view.loadHTMLString(source, baseURL: nil)
+      }
       var iterator = events.stream.makeAsyncIterator()
       guard let rect = try await iterator.next() else { throw CancellationError() }
       if requireLateImage { try checkLateContent(await view.pdf()) }
@@ -88,9 +143,50 @@
 
   @Suite @MainActor struct ArtifactPrintReadinessTests {
     private func probe(
-      _ html: String, group: Int = 0, index: Int = 0, noFrames: Bool = true, late: Bool = false
+      _ html: String, group: Int = 0, index: Int = 0, noFrames: Bool = true, late: Bool = false, serve: Bool = false
     ) async throws -> [Double] {
-      try await PrintProbe(group: group, index: index, noFrames: noFrames, requireLateImage: late).run(html)
+      try await PrintProbe(group: group, index: index, noFrames: noFrames, requireLateImage: late).run(
+        html, serve: serve)
+    }
+
+    @Test(arguments: [true, false])
+    func waitsForSelectedBoardImageAndBodyOnly(_ imageLast: Bool) async throws {
+      let html = """
+        <body><div data-page-group>
+        <section data-page data-page-size="640x480">Selected<script>
+          const board = document.currentScript.parentElement
+          setTimeout(() => {
+            const image = new Image()
+            image.onload = () => board.append(image)
+            image.src = 'late.svg\(imageLast ? "" : "?fast")'
+            fetch('body.txt\(imageLast ? "?fast" : "")').then(r => r.text()).then(text => board.append(text))
+          }, 50)
+        </script></section>
+        <section data-page><script>setTimeout(() => fetch('hidden.txt'), 50)</script>
+        <script src="hidden.js"></script></section>
+        </div></body>
+        """
+      #expect(try await probe(html, group: 1, index: 1, late: true, serve: true) == [])
+    }
+
+    @Test func missingScriptRejectsPlaceholderAndAllowsRetry() async throws {
+      await #expect(throws: HostRequestError.self) {
+        _ = try await probe("<body><h1>Loading</h1><script src='missing.js'></script></body>", serve: true)
+      }
+      #expect(try await probe("<body><h1>Report</h1><p>Ready</p></body>", serve: true) == [])
+    }
+
+    @Test(arguments: [10000, 60000])
+    func renderedBodyDoesNotWaitForFallbackOrCleanup(_ delay: Int) async throws {
+      let html = """
+        <body><h1>Report</h1><script>
+        setTimeout(() => document.body.append('Ready'), 50)
+        setTimeout(() => {}, \(delay))
+        </script></body>
+        """
+      let started = ContinuousClock.now
+      #expect(try await probe(html) == [])
+      #expect(ContinuousClock.now - started < .seconds(8))
     }
 
     @Test(arguments: ["", "<h1>Loading</h1>"])

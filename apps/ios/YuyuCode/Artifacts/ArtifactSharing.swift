@@ -1,5 +1,6 @@
 import Observation
 import SwiftUI
+import WebKit
 import YuyuKit
 
 /// Capture identity at the tap. The retry uses the same client, version, title and RPC scope.
@@ -88,9 +89,28 @@ struct ArtifactExportRequest {
   private(set) var failure: String?
   @ObservationIgnored fileprivate weak var anchor: UIViewController?
   @ObservationIgnored private var retry: (() -> Void)?
+  @ObservationIgnored private var navigation: NSKeyValueObservation?
   private var activity: (sheet: UIActivityViewController, files: [ArtifactShareFile], timeout: Task<Void, Never>)?
 
   var busy: Bool { phase != nil || activity != nil }
+
+  func updateSource(version: Int?, path: String?) {
+    if job.updateSource(version: version, path: path) { invalidatePendingShare() }
+  }
+
+  // Same-document navigation can change the URL without starting a new provisional load.
+  func observeNavigation(in page: WKWebView?) {
+    navigation = page?.observe(\.url, options: [.old, .new]) { [weak self] _, change in
+      guard change.oldValue != change.newValue else { return }
+      MainActor.assumeIsolated { self?.invalidatePendingShare() }
+    }
+  }
+
+  private func invalidatePendingShare() {
+    // An attached activity may itself have covered the viewer. It owns the files until completion.
+    guard busy || failure != nil, activity?.sheet.presentingViewController == nil else { return }
+    cancel()
+  }
 
   func export(_ request: ArtifactExportRequest, format: ArtifactExportFormat = .pdf, preview: Bool = false) {
     start(available: { request.reachable }) { context in
