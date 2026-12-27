@@ -6,6 +6,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../main/ets/index.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
+import { SessionCardFeed } from '../../../entry/src/main/ets/form/SessionCardFeed.ts';
+import { launch } from '../../../entry/src/test/external-arrival.mjs';
+import { openApp } from '../../../entry/src/test/app-store.mjs';
 import { subscriptionNotice } from '../../../entry/src/main/ets/state/SubscriptionNotices.ts';
 import * as words from '../../../entry/src/main/ets/yuyu/YuyuSoundText.ts';
 import { waitingNotification } from '../../../entry/src/main/ets/yuyu/YuyuWaitingText.ts';
@@ -218,18 +221,18 @@ test('live subscription alerts use the host switch, the existing tones and a pri
   assert.match(notice.content.normal.title, /Studio.*停/);
   assert.equal(notice.content.normal.additionalText, '订阅到期 · Studio Mac');
   assert.doesNotMatch(JSON.stringify(notice), /@|private-owner|opaque-event/);
-  const link = kit.parseExternalDeepLink(notice.wantAgent.wants[0].uri);
-  assert.equal(link.hostId, 'one');
-  assert.equal(link.agentId, event.agentId);
+  assert.deepEqual(notice.wantAgent.wants[0].parameters, { homeCard: 'usage/one' });
+  assert.equal(notice.wantAgent.wants[0].uri, undefined);
+  assert.doesNotMatch(JSON.stringify(notice.wantAgent), /agentId|claude-code/);
   const group = { ...event, key: 'group', keys: ['next', 'more'], level: 'soon', agentId: undefined };
   await deliver(group, { ...host, choices: { ...host.choices, details: false } });
   assert.deepEqual(phone.published, ['yuyu_sound_basso.wav', 'yuyu_sound_glass.wav']);
   assert.deepEqual(phone.notices[1].content.normal, {
     title: '订阅到期', additionalText: 'Studio Mac', text: '有个订阅要你处理',
   });
-  const usage = kit.parseExternalDeepLink(phone.notices[1].wantAgent.wants[0].uri);
-  assert.equal(usage.kind, 'usage');
-  assert.equal(usage.agentId, undefined);
+  const usage = phone.notices[1].wantAgent.wants[0];
+  assert.deepEqual(usage.parameters, { homeCard: 'usage/one' });
+  assert.equal(usage.uri, undefined);
   await deliver({ ...event, level: 'soon', key: 'next' });
   assert.equal(phone.notices.length, 2);
   assert.deepEqual(phone.played, []);
@@ -249,6 +252,101 @@ test('subscription alerts do not copy unsafe labels or reveal details hidden on 
   app.handleHostSoundEvent('host:attention', { ...event, key: 'two' }, source);
   await new Promise(setImmediate);
   assert.doesNotMatch(JSON.stringify(phone.notices[1].content), /Office|mail|@/);
+});
+
+test('subscription alerts keep account identifiers and routes out of labels and tap data', async () => {
+  const phone = controller({ dates: true });
+  const app = phone.start();
+  const route = 'abcdef01'.repeat(4);
+  const source = { hostId: 'one', hostName: 'Studio PRIVATE-OWNER', language: 'en',
+    choices: { subscriptionExpiry: true, details: true },
+    agents: [{ id: 'codex', name: 'Studio ' + route, account: { id: 'private-owner' } }] };
+  const event = { kind: 'subscription-expiry', key: '1'.repeat(32), level: 'soon',
+    agentId: 'codex', route, hostId: 'other', title: 'mail@example.invalid', body: 'private-owner' };
+  app.handleHostSoundEvent('host:attention', event, source);
+  await new Promise(setImmediate);
+  assert.equal(phone.notices.length, 1);
+  assert.doesNotMatch(JSON.stringify(phone.notices), /@|private-owner|abcdef01|codex|other/i);
+  assert.deepEqual(phone.notices[0].wantAgent.wants[0].parameters, { homeCard: 'usage/one' });
+});
+
+function subscriptionPhone() {
+  const sessionCardFeed = new SessionCardFeed({ save: () => true, async refresh() {} });
+  sessionCardFeed.observe('local', { status: 'signedOut' });
+  const { page, ability, messages } = launch({
+    sessionCardFeed, SUBSCRIPTION_DATES: true, showComputers() {},
+  }, { sessionCardFeed });
+  const { store } = openApp(new Map(), { APPEARANCE_KEY_HOST_FILTER: 'filter', writeAppearancePref() {} });
+  const agent = { id: 'codex', name: 'Studio', account: { id: 'first' } };
+  Object.assign(store, page.store, {
+    hosts: [{ id: 'one' }, { id: 'other' }], selectedHostId: 'other', sessions: [],
+    hostRichAgents: () => [agent], closeSession() {}, showArtifactLibrary() {},
+  });
+  Object.assign(page, {
+    store, linkHostsReady: true, isGated: () => false, isSplitLayout: () => true,
+    openHostAgentDetail: () => assert.fail('A profile id cannot verify an account'),
+  });
+  page.account.status = 'signedOut';
+  return { sessionCardFeed, agent, page, ability, messages, store };
+}
+
+test('a subscription tap after the profile changes opens only its paired computer', async () => {
+  const phone = controller({ dates: true });
+  const { agent, page, ability, store } = subscriptionPhone();
+  const source = { hostId: 'one', hostName: 'Studio', agents: [agent], language: 'en',
+    choices: { subscriptionExpiry: true, details: true } };
+  const event = { kind: 'subscription-expiry', key: '1'.repeat(32), level: 'soon',
+    agentId: agent.id, route: 'abcdef01'.repeat(4) };
+  phone.start().handleHostSoundEvent('host:attention', event, source);
+  await new Promise(setImmediate);
+  const want = phone.notices[0].wantAgent.wants[0];
+  agent.account = { id: 'second' };
+  ability.onNewWant(want);
+  page.consumeDeepLink();
+  assert.equal(store.selectedHostId, 'one');
+  assert.equal(page.currentTab, 3);
+  for (const fields of [{}, { route: 'bad' }, { keys: ['two', 'three'] }]) {
+    const notice = subscriptionNotice({ ...event, ...fields }, source, true, new Set());
+    assert.deepEqual(notice.link, { kind: 'usage', hostId: 'one' });
+  }
+});
+
+test('subscription taps recheck the phone account and restored pairing after unlock', () => {
+  for (const change of ['none', 'unpaired', 'owner']) {
+    const { sessionCardFeed, page, ability, messages, store } = subscriptionPhone();
+    page.security.locked = true;
+    page.linkHostsReady = false;
+    ability.onCreate({ parameters: { homeCard: 'usage/one' } });
+    page.consumeDeepLink();
+    assert.ok(page.pendingDeepLink);
+    page.security.locked = false;
+    page.consumeDeepLink();
+    assert.equal(store.selectedHostId, 'other');
+    if (change === 'unpaired') store.hosts.shift();
+    if (change === 'owner') sessionCardFeed.observe('local', { status: 'signedIn', reading: { account: { id: 'next' } } });
+    page.linkHostsReady = true;
+    page.consumeDeepLink();
+    assert.equal(store.selectedHostId, change === 'none' ? 'one' : 'other');
+    assert.equal(messages.length, change === 'none' ? 0 : 1);
+  }
+});
+
+test('old subscription links discard agent hints and cannot show another computer after unpairing', () => {
+  const usage = { kind: 'usage', hostId: 'one' };
+  const old = 'kettu://usage?hostId=one&agentId=codex';
+  assert.equal(kit.buildNotificationDeepLinkUri({ ...usage, agentId: 'codex' }), kit.buildNotificationDeepLinkUri(usage));
+  assert.equal(kit.parseExternalDeepLink(old + '&kettuHostId=other'), null);
+  assert.equal(kit.parseExternalDeepLink('yuyu://usage?agentId=codex'), null);
+  assert.equal(kit.parseExternalDeepLink('yuyu://usage?route=ignored'), null);
+  assert.deepEqual(kit.parseExternalDeepLink('yuyu://usage'), { kind: 'usage' });
+  for (const removed of [false, true]) {
+    const { page, ability, store } = subscriptionPhone();
+    ability.onNewWant({ uri: old + '&route=' + 'abcdef01'.repeat(4) });
+    assert.deepEqual(JSON.parse(page.pendingDeepLink).link, usage);
+    if (removed) store.hosts.shift();
+    page.consumeDeepLink();
+    assert.deepEqual(store.usageHosts().map(host => host.id), removed ? [] : ['one']);
+  }
 });
 
 test('the gate, local notification choices and system refusal all apply to live expiry alerts', async () => {

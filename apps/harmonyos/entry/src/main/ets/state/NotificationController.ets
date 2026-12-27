@@ -1112,10 +1112,15 @@ class NotificationController {
         bundleName: this.context?.abilityInfo?.bundleName ?? BUNDLE_NAME,
         abilityName: ABILITY_NAME,
       };
-      // Standard page link + NoticeSubjects button path: URI safely opens the page when the notice token is gone.
-      const uri = buildNotificationDeepLinkUri(params);
       const wantParams: Record<string, Object> = {};
-      if (params.hostId !== undefined) wantParams['kettuHostId'] = params.hostId;
+      if (params.kind === 'usage' && params.hostId) {
+        // The usage card path checks the current owner and pairing after unlock. A URI takes precedence over it.
+        wantParams['homeCard'] = 'usage/' + params.hostId;
+      } else {
+        // A button without a valid notice token can still open its page.
+        targetWant.uri = buildNotificationDeepLinkUri(params);
+        if (params.hostId !== undefined) wantParams['kettuHostId'] = params.hostId;
+      }
       if (params.sessionId !== undefined) wantParams['kettuSessionId'] = params.sessionId;
       if (params.entryId !== undefined) wantParams['kettuEntryId'] = params.entryId;
       if (params.taskId !== undefined) wantParams['kettuTaskId'] = params.taskId;
@@ -1127,7 +1132,6 @@ class NotificationController {
         wantParams[PARAM_ACTION] = button.action;
         if (button.optionIndex !== undefined) wantParams[PARAM_OPTION] = String(button.optionIndex);
       }
-      targetWant.uri = uri;
       targetWant.parameters = wantParams;
       const requestCode: number = requestCodeOrButtonIndex;
       const info: wantAgent.WantAgentInfo = {
