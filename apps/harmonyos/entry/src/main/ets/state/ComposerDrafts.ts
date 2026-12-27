@@ -300,23 +300,33 @@ function decodeStoredDraft(value: StoredDraft): SessionDraft {
   });
 }
 
-// Keep the two drafts in one atomic storage update. Only the selected computer owns the visible box.
+function draftHost(draft: SessionDraft): string | undefined {
+  return draft.attachmentHost || draft.options?.hostId;
+}
+
+// Host switches copy drafts without editing them. Keep the submission version across these
+// copies only, so typing the same message again still makes it a different draft.
+const versions = new WeakMap<SessionDraft, number>();
+let nextVersion = 0;
+
+function withOtherDrafts(draft: SessionDraft, others: SessionDraft[]): SessionDraft {
+  const next = withSessionChanges(draft, { otherDrafts: others.length ? others : undefined });
+  const version = versions.get(draft);
+  if (version !== undefined) versions.set(next, version);
+  return next;
+}
+
 function selectHostDraft(draft: SessionDraft, hostId: string): SessionDraft {
   const others = draft.otherDrafts ?? [];
   const selected: SessionDraft = others.find((other: SessionDraft): boolean => other.attachmentHost === hostId) ??
     { text: '', held: [], attachmentHost: hostId };
   const kept = others.filter((other: SessionDraft): boolean => other.attachmentHost !== hostId);
-  const current = withSessionChanges(draft, { otherDrafts: undefined });
+  const current = withOtherDrafts(draft, []);
   if (draftHasContent(current)) kept.push(current);
-  return withSessionChanges(selected, { otherDrafts: kept.length ? kept : undefined });
+  return withOtherDrafts(selected, kept);
 }
 
-/** Only edits made before the first successful read are in memory here. */
-function recoverDraft(saved: SessionDraft, edits: SessionDraft): SessionDraft {
-  if (edits.attachmentHost && saved.attachmentHost && edits.attachmentHost !== saved.attachmentHost &&
-    (saved.attachments?.length || saved.otherDrafts?.length)) {
-    saved = selectHostDraft(saved, edits.attachmentHost);
-  }
+function mergeEdits(saved: SessionDraft, edits: SessionDraft): SessionDraft {
   const files = edits.attachments ?? [];
   const original = saved.attachments ?? [];
   const restoreHost = original.length > 0 && !!saved.attachmentHost && !!edits.options?.hostId &&
@@ -336,12 +346,26 @@ function recoverDraft(saved: SessionDraft, edits: SessionDraft): SessionDraft {
   });
 }
 
+/** Recover a failed first read or two records left by an interrupted upgrade. */
+export function recoverDraft(saved: SessionDraft, edits: SessionDraft): SessionDraft {
+  const owner = draftHost(saved) ?? draftHost(edits);
+  if (!owner) return mergeEdits(saved, edits);
+  let result = withSessionChanges(saved, { attachmentHost: owner });
+  for (const edit of (edits.otherDrafts ?? []).concat(edits)) {
+    const host = draftHost(edit) ?? owner;
+    if (result.attachmentHost !== host) result = selectHostDraft(result, host);
+    result = mergeEdits(result, edit);
+  }
+  return result;
+}
+
 export class ComposerDrafts {
   private readonly storage: DraftStorage;
   private readonly problem: (id: string, problem: DraftProblem) => void;
   private readonly delay: number;
   private readonly drafts: Map<string, SessionDraft> = new Map();
   private readonly unread: Set<string> = new Set();
+  private readonly automaticHosts: Set<string> = new Set();
   private readonly dirty: Set<string> = new Set();
   private readonly deleting: Set<string> = new Set();
   private readonly deletingHosts: Set<string> = new Set();
@@ -443,12 +467,15 @@ export class ComposerDrafts {
     let draft: SessionDraft;
     try {
       const saved = this.read(id);
-      draft = saved === undefined ? edits : recoverDraft(saved, edits);
+      if (!saved) draft = edits;
+      else if (this.automaticHosts.has(id) && !draftHasContent(edits)) draft = saved;
+      else draft = recoverDraft(saved, edits);
     } catch {
       this.problem(id, 'draft');
       return false;
     }
     this.unread.delete(id);
+    this.automaticHosts.delete(id);
     this.drafts.set(id, draft);
     this.recovered?.(id, draft);
     return true;
@@ -462,18 +489,63 @@ export class ComposerDrafts {
 
   selectHost(id: string, hostId: string, userInitiated: boolean): boolean {
     const draft = this.load(id);
+    const owner = draftHost(draft);
     if (this.unread.has(id)) {
-      if (!userInitiated) return false;
-      // An explicit choice, unlike the page's automatic default, counts before any files are added.
-      this.replace(id, withSessionChanges(draft, { attachmentHost: hostId }));
+      if (userInitiated) this.automaticHosts.delete(id);
+      else if (!owner) this.automaticHosts.add(id);
+    }
+    if (!owner || owner === hostId || !draftHasContent(draft)) {
+      if (draft.attachmentHost !== hostId) {
+        this.replace(id, withSessionChanges(draft, { attachmentHost: hostId,
+          options: owner && owner !== hostId ? undefined : draft.options }));
+      }
       return false;
     }
-    // A text-only draft may only identify its computer in the saved options.
-    const owner = draft.attachmentHost || draft.options?.hostId;
-    if (!owner || owner === hostId || !draftHasContent(draft)) return false;
-    this.replace(id, selectHostDraft(withSessionChanges(draft, { attachmentHost: owner }), hostId));
-    void this.save(id);
+    const bound = draft.attachmentHost ? draft : withSessionChanges(draft, { attachmentHost: owner });
+    this.replace(id, selectHostDraft(bound, hostId));
+    if (!this.unread.has(id)) void this.save(id);
     return true;
+  }
+
+  submittedVersion(id: string, hostId: string, text: string): number | undefined {
+    const draft = this.load(id);
+    const owner = draftHost(draft);
+    if ((owner && owner !== hostId) || draft.text.trim() !== text) return undefined;
+    const version = versions.get(draft) ?? ++nextVersion;
+    versions.set(draft, version);
+    return version;
+  }
+
+  /** Return true only when the visible text changed. */
+  retireSubmission(id: string, hostId: string, version: number): boolean {
+    const draft = this.load(id);
+    if (versions.get(draft) === version && (!draftHost(draft) || draftHost(draft) === hostId)) {
+      this.replace(id, withSessionChanges(draft, { text: '' }));
+      return true;
+    }
+    const others = draft.otherDrafts ?? [];
+    const sent = others.find((item: SessionDraft): boolean => draftHost(item) === hostId && versions.get(item) === version);
+    if (sent) {
+      const kept = others.filter((item: SessionDraft): boolean => item !== sent);
+      const cleared = withSessionChanges(sent, { text: '' });
+      if (draftHasContent(cleared)) kept.push(cleared);
+      this.replace(id, withOtherDrafts(draft, kept));
+    }
+    return false;
+  }
+
+  restoreSubmittedFiles(id: string, hostId: string, files: AttachmentRecord[], options?: DraftOptions): void {
+    const draft = this.load(id);
+    if (draftHost(draft) === hostId) {
+      this.replace(id, withSessionChanges(draft, { attachments: files.concat(draft.attachments ?? []) }));
+      return;
+    }
+    const others = draft.otherDrafts ?? [];
+    const target: SessionDraft = others.find((item: SessionDraft): boolean => draftHost(item) === hostId) ??
+      { text: '', held: [], attachmentHost: hostId, options };
+    const restored = withSessionChanges(target, { attachments: files.concat(target.attachments ?? []) });
+    const kept = others.filter((item: SessionDraft): boolean => item !== target);
+    this.replace(id, withOtherDrafts(draft, kept.concat(restored)));
   }
 
   /** The session whose draft the shared composer state now shows. */
@@ -505,6 +577,7 @@ export class ComposerDrafts {
     if (next.pending !== undefined && boxIsEmpty(next)) next = withSessionChanges(next, { pending: undefined });
     this.drafts.set(id, next);
     if (this.unread.has(id) && Object.keys(changes).every((key: string): boolean => key === 'options')) return next;
+    this.automaticHosts.delete(id);
     // Emptied or sent: gone at once, so that it does not come back when the app is stopped now.
     if (draftHasContent(next)) this.schedule(id);
     else void this.save(id);
@@ -543,6 +616,7 @@ export class ComposerDrafts {
     this.cancelTimer(id);
     this.dirty.delete(id);
     this.unread.delete(id);
+    this.automaticHosts.delete(id);
     this.moves.delete(id);
     if (this.openId === id) this.openId = null;
     this.drafts.set(id, { text: '', held: [] });

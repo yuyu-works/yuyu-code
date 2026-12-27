@@ -732,7 +732,7 @@ export struct NewSessionPage {
       if (trial.box?.hostId !== id) trial.box = this.store.makeAttachmentDraft(id, [], (): void => trial.changed?.());
       trial.changed = this.trialChanged;
       this.trialChanged();
-    } else if (!isRealSwitch && !this.shareId) {
+    } else if (!this.shareId) {
       this.store.restoreAttachments(this.draftId(), id);
     }
     this.agents = [];
