@@ -411,7 +411,7 @@ export struct YuyuSessionList {
           }
           if (child.waiting || child.running) {
             YuyuHomeStatus({ state: child.waiting ? 'wait' : 'run',
-              waiting: child.session?.pendingRequestCount || (child.step ? 0 : 1),
+              waiting: child.session?.pendingRequestCount ?? 0,
               palette: this.palette, reduceMotion: this.reduceMotion });
           } else if (child.done) {
             YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.success });

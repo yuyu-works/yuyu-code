@@ -57,6 +57,32 @@ test('Project shows a running step without a false pending count', () => {
   assert.deepEqual(show('needs_you', 0), ['Test', '1']);
 });
 
+test('Project restores running indicators for direct and delegated agents', () => {
+  const page = Object.assign(new YuyuSessionList.struct(), { language: 'en', palette: {} });
+  const direct = { id: 'host/direct', parentId: 'host/root', title: 'Direct', phase: 'running' };
+  const leaf = { id: 'host/leaf', parentId: direct.id, title: 'Leaf', phase: 'running' };
+  function show(directState, leafState) {
+    const row = { node: { id: 'host/root', hostId: 'host', session: { id: 'host/root' },
+      children: [], subagents: [{ ...direct, ...directState }, { ...leaf, ...leafState }] } };
+    page.build = () => page.Children({ row, children: homeNested(row) });
+    return textNodes(page).map(node => node.text);
+  }
+
+  assert.deepEqual(show({}, { pendingRequestCount: 0 }), ['Direct', 'Leaf']);
+  assert.equal(all(page, 'TurnDots').length, 2);
+  assert.deepEqual(show({ pendingRequestCount: 1 }, { pendingRequestCount: 3 }),
+    ['Direct', '1', 'Leaf', '3']);
+  assert.equal(all(page, 'TurnDots').length, 0);
+  assert.deepEqual(show({ pendingRequestCount: 0 }, { pendingRequestCount: 3 }), ['Direct', 'Leaf', '3']);
+  assert.equal(all(page, 'TurnDots').length, 1);
+  assert.deepEqual(show({ pendingRequestCount: 0 }, { pendingRequestCount: 0 }), ['Direct', 'Leaf']);
+  assert.equal(all(page, 'TurnDots').length, 2);
+  assert.deepEqual(all(page, 'Row').flatMap(row => row.accessibilityText ?? []),
+    ['Direct Running', 'Leaf Running']);
+  assert.deepEqual(show({ phase: 'needs_you' }, { phase: 'needs_you', pendingRequestCount: 0 }),
+    ['Direct', '1', 'Leaf', '1']);
+});
+
 for (const [name, Page, separator] of [['Home', YuyuHomePage, ' · '], ['Project', YuyuSessionList, ' ']]) {
   for (const [language, statuses] of [
     ['en', ['Done', 'Running', 'Queued', 'Not reached', 'Needs approval']],
