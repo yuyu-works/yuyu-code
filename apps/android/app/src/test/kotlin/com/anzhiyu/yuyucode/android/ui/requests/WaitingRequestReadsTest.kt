@@ -37,6 +37,8 @@ import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.Pace
+import com.anzhiyu.yuyucode.kit.model.SessionAttention
+import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StepState
@@ -133,6 +135,21 @@ class WaitingRequestReadsTest {
         /** A `session.summary` event, which leaves `updatedAt` as it was. */
         fun says(store: RequestStore, count: Int) {
             said = session.copy(permissionCount = count)
+            store.onSessionSummary(host, said)
+        }
+
+        // Update the host cache just as a real summary does before notifying the store.
+        suspend fun reportZero(
+            store: RequestStore,
+            attention: SessionAttention = SessionAttention.NONE,
+            origin: SessionOrigin = SessionOrigin.USER,
+        ) {
+            said = session.copy(permissionCount = 0, attention = attention, origin = origin)
+            channel.emitEvent("session.summary", buildJsonObject {
+                put("type", "session.summary")
+                put("summary", YuyuJson.encodeToJsonElement(said))
+            })
+            assertEquals(attention, host.sessionSummary(session.id)?.attention)
             store.onSessionSummary(host, said)
         }
 
@@ -375,6 +392,68 @@ class WaitingRequestReadsTest {
             assertEquals(2, computer.asks)
             assertNull(store.state.value.asksByKey["${computer.host.id}/${session.id}"])
         }
+    }
+
+    private val folderQuestion = YuyuJson.parseToJsonElement(
+        """{"entries":[{"kind":"project_mcp","id":"B","instructions":true}]}""",
+    )
+
+    @Test
+    fun `answer receipt during a zero-count folder question read keeps the next card`() {
+        val computer = Computer(1)
+        computer.asks("A")
+        check(computer) { store, recompose ->
+            computer.become(ConnectionState.Online)
+            recompose()
+            computer.says(store, 1)
+            val early = CompletableDeferred<JsonElement>()
+            computer.askReply = { early.await() }
+            computer.reportZero(store, SessionAttention.PERMISSION)
+            recompose()
+            assertEquals(2, computer.asks)
+            store.invalidateSession(computer.host.id, session.id)
+            computer.askReply = { folderQuestion }
+            early.complete(requests("A"))
+            recompose()
+            assertEquals(listOf("B"), store.ids(computer))
+            assertEquals(3, computer.asks)
+        }
+    }
+
+    @Test
+    fun `an idle zero-count session refreshes only when it still needs the user`() = runTest {
+        val computer = Computer(1)
+        val host = computer.host
+        val store = RequestStore(storeScope, hostById = { host })
+        computer.become(ConnectionState.Online)
+        computer.askReply = { folderQuestion }
+        computer.reportZero(store, SessionAttention.PERMISSION)
+        store.invalidateSession(host.id, session.id)
+        assertEquals(1, computer.asks)
+        assertEquals(listOf("B"), store.ids(computer))
+
+        computer.reportZero(store)
+        store.invalidateSession(host.id, session.id)
+        assertEquals(1, computer.asks)
+    }
+
+    @Test
+    fun `a bot main chat can have requests in flight outside its own count`() = runTest {
+        val computer = Computer(1)
+        val host = computer.host
+        val store = RequestStore(storeScope, hostById = { host })
+        computer.become(ConnectionState.Online)
+        computer.asks("A")
+        computer.says(store, 1)
+        val early = CompletableDeferred<JsonElement>()
+        computer.askReply = { early.await() }
+        computer.reportZero(store, origin = SessionOrigin.BOT_MAIN)
+        assertEquals(2, computer.asks)
+        store.invalidateSession(host.id, session.id)
+        computer.asks("B")
+        early.complete(requests("A"))
+        assertEquals(listOf("B"), store.state.value.waitingRequestsFor(host.id, session.id).map { it.answerKey })
+        assertEquals(3, computer.asks)
     }
 
     @Test

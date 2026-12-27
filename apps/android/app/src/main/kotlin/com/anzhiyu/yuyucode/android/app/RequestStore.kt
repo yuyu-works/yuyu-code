@@ -531,7 +531,7 @@ class RequestStore(
         val host = hostById(hostId)
         val summary = host?.sessionSummary(sessionId)
         val count = summary?.permissionCount ?: waitingCounts[key]
-        if (host == null || !host.isOnline || summary?.archivedAt != null || count == 0) {
+        if (host == null || !host.isOnline || summary?.archivedAt != null) {
             askReads.forget(key)
             return
         }
@@ -539,7 +539,8 @@ class RequestStore(
         val last = askReads.lastRead(key)
         if (!askReads.answered(key)) return
         val waiting = count ?: last?.waiting ?: return
-        if (waiting > 0) {
+        // Folder confirmations can need the user without contributing to permissionCount.
+        if (waiting > 0 || summary?.isWaitingUser == true) {
             val stamp = summary?.updatedAt ?: last?.stamp ?: 0.0
             refreshSessionAsks(listOf(AskTarget(host, sessionId, stamp, waiting)))
         }
