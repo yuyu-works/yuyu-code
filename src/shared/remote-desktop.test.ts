@@ -299,6 +299,59 @@ describe('remote-desktop protocol codecs & validators', () => {
     expect(target.accepts(0)).toBe(true)
   })
 
+  it.each(['removed', 'reused'])(
+    'rechecks a failed return when the successful display is %s afterwards',
+    (change) => {
+      const target = new RemoteDesktopPictureTarget()
+      const a = { index: 0, id: 10 }
+      const b = { index: 1, id: 11 }
+      target.report(0, [a, b])
+      target.select(1, [a, b])
+      expect(target.written(1, b)).toBe(true)
+      const back = target.select(0, [a, b])
+      expect(target.reject(back)).toBe(1)
+      const displays = change === 'removed' ? [a] : [a, { index: 1, id: 12 }]
+      expect(target.status(displays)).toBe(0)
+      expect(target.accepts(1)).toBe(false)
+      expect(target.accepts(0)).toBe(true)
+    },
+  )
+
+  it('checks a reported display against the latest list before restoring input', () => {
+    const target = new RemoteDesktopPictureTarget()
+    const a = { index: 0, id: 10 }
+    const b = { index: 1, id: 11 }
+    target.report(0, [a, b])
+    target.select(1, [a, b])
+    target.report(1, [a, b])
+    const back = target.select(0, [a, b])
+    const reused = [a, { index: 1, id: 12 }]
+    target.status(reused)
+    expect(target.reject(back)).toBeUndefined()
+    expect(target.selecting).toBe(true)
+    expect(target.accepts(1)).toBe(false)
+    expect(target.accepts(0)).toBe(false)
+    target.status([{ index: 0 }, { index: 1 }])
+    expect(target.selecting).toBe(true)
+    target.report(0, reused)
+    expect(target.accepts(0)).toBe(true)
+  })
+
+  it('rolls back to the new index if a display moved before its first picture', () => {
+    const target = new RemoteDesktopPictureTarget()
+    const a = { index: 0, id: 10 }
+    const b = { index: 1, id: 11 }
+    const moved = [a, { index: 1, id: 12 }, { ...b, index: 2 }]
+    target.report(0, [a, b])
+    target.select(1, [a, b])
+    expect(target.written(1, b)).toBe(true)
+    expect(target.status(moved)).toBe(2)
+    expect(target.accepts(1)).toBe(false)
+    const back = target.select(0, moved)
+    expect(target.reject(back)).toBe(2)
+    expect([0, 1, 2].filter((index) => target.accepts(index))).toEqual([2])
+  })
+
   it('waits for a host report if both rollback indices were reused', () => {
     const target = new RemoteDesktopPictureTarget()
     const displays = [

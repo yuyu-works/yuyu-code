@@ -19,6 +19,7 @@ export class RemoteDesktopPictureTarget {
   private confirmed?: Display
   private pending?: Display
   private receipt?: Display
+  private rejected?: Display
   private displays: readonly Display[] = []
   private overlapping = false
   private reports = false
@@ -36,35 +37,42 @@ export class RemoteDesktopPictureTarget {
   select(index: number, displays: readonly Display[] = []): number {
     this.overlapping = this.selecting || this.receipt !== undefined
     this.needsReport = false
+    this.rejected = undefined
     // Keep the last successful receipt separate from the last picture until the next write settles.
     if (this.reports) this.receipt = undefined
     if (displays.length) this.displays = displays
-    this.pending = { index, id: displayId(displays.find((d) => d.index === index)) }
+    this.pending = { index, id: displayId(this.displays.find((d) => d.index === index)) }
     return ++this.revision
   }
 
   private locate(target?: Display): Display | undefined {
     if (!target || !this.displays.length) return target
     const found = findDisplay(target, this.displays)
+    if (target.id !== undefined && displayId(found) === undefined) return
     return found && { index: found.index, id: target.id ?? displayId(found) }
   }
 
   reject(revision: number): number | undefined {
     if (revision !== this.revision || !this.pending) return
-    if (!this.reports) {
-      // A list can arrive before or after the receipt. If the last picture was on the
-      // unplugged screen too, only the sole remaining destination is unambiguous.
-      const active =
-        this.locate(this.receipt) ??
-        this.locate(this.confirmed) ??
-        (this.displays.length === 1 ? this.locate(this.pending) : undefined)
-      if (!active) return
-      this.confirmed = active
-    }
     this.revision++
-    this.receipt = undefined
-    this.pending = undefined
-    return this.confirmed?.index
+    return this.rollback(this.pending)
+  }
+
+  // The list can change on either side of a rejection. Keep an undrawn receipt
+  // separate from the last picture so a late removal can still recover that picture.
+  private rollback(requested: Display): number | undefined {
+    this.rejected = requested
+    const receipt = this.locate(this.receipt)
+    const active =
+      receipt ??
+      this.locate(this.confirmed) ??
+      (this.displays.length === 1 ? this.locate(requested) : undefined)
+    this.pending = active ? undefined : requested
+    this.needsReport = !active
+    if (!active) return
+    this.receipt = receipt
+    if (!receipt) this.confirmed = active
+    return active.index
   }
 
   // Serialize RPC writes and coalesce further choices while one is outstanding. The opening
@@ -134,25 +142,27 @@ export class RemoteDesktopPictureTarget {
   status(displays: readonly Display[]): number | undefined {
     if (!displays.length) return
     this.displays = displays
+    if (this.rejected) return this.rollback(this.rejected)
     const target = this.pending ?? this.receipt
     if (target?.id === undefined) return
     const moved = displays.find((d) => displayId(d) === target.id)
     if (moved?.index === target.index) return
     if (!moved && displayId(displays.find((d) => d.index === target.index)) === undefined) return
-    if (target === this.receipt) this.receipt = undefined
-    this.pending = target
+    // Moving a successful selection does not undo its receipt.
+    this.pending = { ...target, index: moved?.index ?? target.index }
     this.needsReport = !this.queued || !moved
-    if (moved) target.index = moved.index
-    return target.index
+    return this.pending.index
   }
 
   report(index: number, displays: readonly Display[]): number {
-    const pending = this.pending ?? this.receipt
+    if (displays.length) this.displays = displays
+    const pending = this.rejected ? undefined : (this.pending ?? this.receipt)
+    this.rejected = undefined
     this.receipt = undefined
     if (this.confirmed !== undefined) this.reports = true
     const switched = this.confirmed !== undefined && this.confirmed.index !== index
     if (displays.length || pending || switched) this.numbered = true
-    this.confirmed = { index, id: displayId(displays.find((d) => d.index === index)) }
+    this.confirmed = { index, id: displayId(this.displays.find((d) => d.index === index)) }
     if (pending) {
       // Remember the actual screen for rollback even when a later request is still pending.
       const wanted = findDisplay(pending, displays)
@@ -164,9 +174,9 @@ export class RemoteDesktopPictureTarget {
         this.pending = pending
         return pending.index
       }
-      // A populated list without the target confirms that the host had to fall back.
-      this.pending = undefined
     }
+    // A populated list without the target confirms that the host had to fall back.
+    this.pending = undefined
     this.revision++
     return index
   }

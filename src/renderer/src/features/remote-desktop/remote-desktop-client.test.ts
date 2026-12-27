@@ -2088,6 +2088,135 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.snapshot()).toMatchObject({ activeDisplayIndex: 2, hasFirstFrame: true })
   })
 
+  async function rpcDisplaySession() {
+    const first = createDeferred<unknown>()
+    const back = createDeferred<unknown>()
+    const replies = [first, back]
+    let emit!: (event: RemoteDesktopEvent) => void
+    const request = vi.fn(async (_host: string | null, method: string) => {
+      if (method === 'remoteDesktop.open')
+        return {
+          viewerId: 'rpc',
+          mode: 'control',
+          codec: 'jpeg',
+          displays: screens,
+          activeDisplayIndex: 0,
+          width: 800,
+          height: 600,
+        }
+      if (method === 'remoteDesktop.selectDisplay') return replies.shift()!.promise
+      return { ok: true }
+    })
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => null,
+      request: request as never,
+      subscribe: (_, listen) => {
+        emit = listen
+        return () => {}
+      },
+      supportsWebCodecs: () => false,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+      idleSuspendMs: 300_000,
+    })
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close() {} }))
+    attachRemoteDesktopViewer('rpc', 'Mac', noopCanvasSink)
+    await flushMicrotasks()
+    const report = (activeDisplayIndex: number, displays = screens) =>
+      emit({
+        type: 'remoteDesktop.displays',
+        viewerId: 'rpc',
+        displays,
+        activeDisplayIndex,
+      })
+    const frame = (displayIndex: number) =>
+      emit({
+        type: 'remoteDesktop.frame',
+        viewerId: 'rpc',
+        kind: 'jpeg',
+        displayIndex,
+        seq: 1,
+        width: 800,
+        height: 600,
+        cursorIncluded: true,
+        hardwareEncoded: false,
+        timestampUs: 1000,
+        data: new Uint8Array([1]),
+      })
+    const snapshot = () => useRemoteDesktopSessionsStore.getState().byKey.rpc!
+    frame(0)
+    await flushMicrotasks()
+    const inputs = () => request.mock.calls.filter(([, method]) => method === 'remoteDesktop.input')
+    const status = (displays: typeof screens) =>
+      emit({ type: 'remoteDesktop.status', status: makeStatus({ displays }) })
+    return { first, back, replies, request, report, frame, snapshot, inputs, status }
+  }
+
+  it.each(['late removal', 'late reuse', 'reported removal', 'moved before return'])(
+    'allows input only on the surviving display after a failed return (%s)',
+    async (scenario) => {
+      const { first, back, report, frame, snapshot, inputs, status } = await rpcDisplaySession()
+      const wheel = wheelCanvas('darwin', 'darwin', 1, 'rpc')
+      const select = selectRemoteDesktopDisplay('rpc', 1)
+      first.resolve({ activeDisplayIndex: 1, display: screen(1) })
+      await select
+      const moved = scenario === 'moved before return'
+      if (moved) status([screen(0), screen(1, 3), screen(2, 1)])
+      if (scenario === 'reported removal') report(1)
+      const returning = selectRemoteDesktopDisplay('rpc', 0)
+      if (scenario === 'reported removal') status([screen(0)])
+      back.reject(new Error('failed'))
+      await returning
+      if (scenario === 'late removal') status([screen(0)])
+      if (scenario === 'late reuse') {
+        frame(1)
+        status([screen(0), screen(1, 2)])
+        await flushMicrotasks()
+      }
+      const activeDisplayIndex = moved ? 2 : 0
+      for (const index of moved ? [0, 1] : [1]) {
+        frame(index)
+        await flushMicrotasks()
+        wheel(10)
+        await vi.advanceTimersByTimeAsync(16)
+        expect(inputs()).toEqual([])
+        expect(snapshot()).toMatchObject({ activeDisplayIndex, hasFirstFrame: false })
+      }
+      frame(activeDisplayIndex)
+      await flushMicrotasks()
+      wheel(20)
+      await vi.advanceTimersByTimeAsync(16)
+      expect(inputs()).toMatchObject([['rpc', 'remoteDesktop.input', { event: { deltaY: 20 } }]])
+      await vi.advanceTimersByTimeAsync(15000)
+      expect(snapshot()).toMatchObject({ phase: 'live', activeDisplayIndex, hasFirstFrame: true })
+    },
+  )
+
+  it('invalidates a drawn rollback when the new list identifies neither display', async () => {
+    const { first, back, report, frame, snapshot, inputs, status } = await rpcDisplaySession()
+    const select = selectRemoteDesktopDisplay('rpc', 1)
+    first.resolve({ activeDisplayIndex: 1, display: screen(1) })
+    await select
+    const returning = selectRemoteDesktopDisplay('rpc', 0)
+    back.reject(new Error('failed'))
+    await returning
+    frame(1)
+    await flushMicrotasks()
+    expect(snapshot().hasFirstFrame).toBe(true)
+    const replacement = [screen(0, 2)]
+    status(replacement)
+    frame(1)
+    await flushMicrotasks()
+    sendRemoteDesktopInput('rpc', enter)
+    expect(inputs()).toEqual([])
+    expect(snapshot().hasFirstFrame).toBe(false)
+    report(0, replacement)
+    frame(0)
+    await flushMicrotasks()
+    sendRemoteDesktopInput('rpc', enter)
+    expect(inputs()).toHaveLength(1)
+  })
+
   it.each([
     'failure',
     'receipt failure',
@@ -2106,66 +2235,9 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       const queuedFailure = scenario === 'queued failure' || lostDisplay
       const rollback = scenario === 'receipt failure' || queuedFailure
       const failed = scenario === 'failure' || rollback
-      const first = createDeferred<unknown>()
-      const back = createDeferred<unknown>()
-      const replies = [first, back]
-      let emit!: (event: RemoteDesktopEvent) => void
-      const request = vi.fn(async (_host: string | null, method: string) => {
-        if (method === 'remoteDesktop.open')
-          return {
-            viewerId: 'rpc',
-            mode: 'control',
-            codec: 'jpeg',
-            displays: screens,
-            activeDisplayIndex: 0,
-            width: 800,
-            height: 600,
-          }
-        if (method === 'remoteDesktop.selectDisplay') return replies.shift()!.promise
-        return { ok: true }
-      })
-      resetRemoteDesktopSessionsForTest({
-        openBinaryViewer: () => null,
-        request: request as never,
-        subscribe: (_, listen) => {
-          emit = listen
-          return () => {}
-        },
-        supportsWebCodecs: () => false,
-        now: () => fakeNow,
-        monotonicMs: () => fakeNow,
-        idleSuspendMs: 300_000,
-      })
-      vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close() {} }))
-      attachRemoteDesktopViewer('rpc', 'Mac', noopCanvasSink)
-      await flushMicrotasks()
-      const report = (activeDisplayIndex: number) =>
-        emit({
-          type: 'remoteDesktop.displays',
-          viewerId: 'rpc',
-          displays: screens,
-          activeDisplayIndex,
-        })
-      const frame = (displayIndex: number) =>
-        emit({
-          type: 'remoteDesktop.frame',
-          viewerId: 'rpc',
-          kind: 'jpeg',
-          displayIndex,
-          seq: 1,
-          width: 800,
-          height: 600,
-          cursorIncluded: true,
-          hardwareEncoded: false,
-          timestampUs: 1000,
-          data: new Uint8Array([1]),
-        })
-      const snapshot = () => useRemoteDesktopSessionsStore.getState().byKey.rpc!
-      frame(0)
-      await flushMicrotasks()
+      const { first, back, replies, request, report, frame, snapshot, inputs, status } =
+        await rpcDisplaySession()
       const wheel = rollback ? wheelCanvas('darwin', 'darwin', 1, 'rpc') : undefined
-      const inputs = () =>
-        request.mock.calls.filter(([, method]) => method === 'remoteDesktop.input')
       if (scenario === 'independent') report(0)
       const a = selectRemoteDesktopDisplay('rpc', 1)
       if (scenario === 'sequential' || scenario === 'receipt failure') {
@@ -2182,7 +2254,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         expect(replies).toHaveLength(0)
         if (lostDisplay) {
           const displays = scenario === 'reused' ? [screen(0), screen(1, 2)] : [screen(0)]
-          emit({ type: 'remoteDesktop.status', status: makeStatus({ displays }) })
+          status(displays)
         }
         frame(0)
         frame(1)

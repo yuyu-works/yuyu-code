@@ -290,7 +290,8 @@ function commitSnapshot(
   const restored =
     patch.displays && patch.notice === null && entry.snapshot.notice?.code === 'no_active_display'
   const wasPainted = entry.snapshot.hasFirstFrame
-  const reset = switched || replaced || restored
+  const invalidated = entry.target.selecting && (wasPainted || entry.jpeg || entry.decoder)
+  const reset = switched || replaced || restored || invalidated
   // A static screen's only frame can beat the change report, even during the first wait.
   const changedDisplay = entry.snapshot.viewerId !== null && (patch.displays || patch.viewerId)
   if (reset) {
