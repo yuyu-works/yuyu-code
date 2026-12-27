@@ -195,6 +195,7 @@ struct SharePageView<Thumbnail: View>: View {
     let size: CGFloat = english ? (head == .public ? 23 : 26) : narrow ? (head == .public ? 21 : 23) : 27
     let line: CGFloat = english ? 33 : narrow ? 30 : 35
     let title = data.heading(head)
+    let parts = title.components(separatedBy: "\n")
     let rows = !picture && type.isAccessibilitySize ? plan.sub.flatMap { $0.map { [$0] } } : plan.sub
     let overSky = picture && head == .public
     // The scarf starts just below 30% of the image width. Reserve room for both lines.
@@ -205,14 +206,23 @@ struct SharePageView<Thumbnail: View>: View {
     let spacing = overSky ? max(1, min(gap, sky - titleHeight - rowHeight)) : gap
     return VStack(alignment: .leading, spacing: spacing) {
       VStack(alignment: .leading, spacing: 0) {
-        ForEach(title.components(separatedBy: "\n"), id: \.self) { part in
-          Text(verbatim: part)
-            .font(Typography.scaled(picture ? size : 26, .bold, relativeTo: .body, at: type))
-            .lineLimit(picture ? 1 : nil)
-            .minimumScaleFactor(overSky ? 0.65 : 0.74)
-            .frame(minHeight: picture ? titleHeight : nil, maxHeight: overSky ? titleHeight : nil, alignment: .leading)
+        if !picture, parts.count > 1 {
+          // Keep the illustration's line breaks only while each line fits at full size.
+          ViewThatFits(in: .horizontal) {
+            Text(verbatim: title).fixedSize(horizontal: true, vertical: false)
+            Text(verbatim: parts.joined(separator: english ? " " : ""))
+          }
+        } else {
+          ForEach(parts, id: \.self) { part in
+            Text(verbatim: part)
+              .lineLimit(picture ? 1 : nil)
+              .minimumScaleFactor(overSky ? 0.65 : 0.74)
+              .frame(
+                minHeight: picture ? titleHeight : nil, maxHeight: overSky ? titleHeight : nil, alignment: .leading)
+          }
         }
       }
+      .font(Typography.scaled(picture ? size : 26, .bold, relativeTo: .body, at: type))
       .foregroundStyle(ink)
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(Text(verbatim: title))
