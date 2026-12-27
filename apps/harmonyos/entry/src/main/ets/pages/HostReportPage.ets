@@ -759,7 +759,10 @@ export struct HostReportPage {
           Button(this.words().feedbackChecked).width('100%').height(44).borderRadius(12)
             .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(600)
             .fontColor(this.palette.control).backgroundColor(this.palette.controlTint).enabled(!this.busy())
-            .onClick((): void => { this.checkFeedback = false; })
+            .onClick((): void => {
+              this.assistantConsent = false;
+              this.checkFeedback = false;
+            })
         } else if (this.cloudEnabled()) {
           if (this.assistantAvailable) {
             Row({ space: 8 }) {

@@ -7,7 +7,8 @@ import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { launch as launchApp } from './external-arrival.mjs';
 import * as words from '../main/ets/yuyu/YuyuReportText.ts';
-import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { recordReportRetries } from './report-retry.mjs';
 
 const reasons = {
   UNKNOWN: 0, ABILITY_NOT_RESPONDING: 1, NORMAL: 2, CPP_CRASH: 3, JS_ERROR: 4, APP_FREEZE: 5,
@@ -254,6 +255,27 @@ test('a crash preview cannot carry report assistance to another draft', async t 
   env.accountSession.submitReport = async (...args) => { choices.push(args[4]); return 'KR-123ABC'; };
   await page.send();
   assert.deepEqual(choices, [false]);
+});
+
+test('checking an uncertain crash report requires fresh consent on the same preview', async t => {
+  const { show, env, crashReports } = review(t);
+  const uploads = recordReportRetries(env.accountSession);
+  const page = show();
+  tap(page, /Script error/);
+  await settle();
+  all(page, 'Toggle')[0].onChange[0](true);
+  await page.send();
+  await page.send();
+  tap(page, /I checked my feedback list/);
+  assert.equal(uploads.length, 1);
+  await page.send();
+  assert.deepEqual(uploads.map(form => form.getAll('assistantConsent')), [['v1'], []]);
+
+  all(page, 'Toggle')[0].onChange[0](true);
+  await page.send();
+  assert.deepEqual(uploads.map(form => form.getAll('assistantConsent')), [['v1'], [], ['v1']]);
+  assert.equal(page.receipt, 'KR-123ABC');
+  assert.deepEqual(crashReports.list().map(draft => draft.kind), ['freeze']);
 });
 
 test('manual upload requires an eligible service and a valid receipt removes only the reviewed report', async t => {

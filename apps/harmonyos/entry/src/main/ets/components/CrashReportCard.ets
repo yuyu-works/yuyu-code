@@ -159,6 +159,7 @@ export struct CrashReportCard {
   private checked(): void {
     if (!this.current() || this.busy || !this.checkFeedback) return;
     if (crashReports.checked(this.selected)) {
+      this.assistantConsent = false;
       this.checkFeedback = false;
       this.message = '';
     } else this.message = this.words().storage;

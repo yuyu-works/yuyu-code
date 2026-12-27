@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.account
 
+import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,15 +29,19 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import com.anzhiyu.yuyucode.kit.voice.VolcengineCredentials
+import java.net.InetSocketAddress
 import java.net.URI
 import java.net.URLEncoder
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -806,6 +811,49 @@ class AccountTest {
             assertThrows(ReportUnconfirmedException::class.java) {
                 runBlocking { service.submitReport("test", byteArrayOf(), "sample", "1", "android", assistantConsent = true) }
             }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = [408, 503, 413])
+    fun reportAssistantUploadRequiresAnExplicitRetry(firstStatus: Int) {
+        val uploads = CopyOnWriteArrayList<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/v1/reports") { exchange ->
+            exchange.use {
+                uploads.add(it.requestBody.readBytes().decodeToString())
+                val status = if (uploads.size == 1) firstStatus else 201
+                if (status == 503) it.responseHeaders.add("Retry-After", "0")
+                val body = if (status == 201) """{"id":"KR-123ABC"}""" else """{"error":"rejected"}"""
+                it.sendResponseHeaders(status, body.length.toLong())
+                it.responseBody.write(body.toByteArray())
+            }
+        }
+        server.start()
+        try {
+            // Keep the hosted consent check and exercise the real HTTP client only on loopback.
+            val service = AccountService(fetcher = { request ->
+                val url = "http://127.0.0.1:${server.address.port}${URI(request.url).path}"
+                AccountService.defaultFetcher.fetch(request.copy(url = url))
+            })
+            fun send(consent: Boolean) = runBlocking {
+                service.submitReport("test", byteArrayOf(0x50, 0x4b, 3, 4), "sample", "1", "android", assistantConsent = consent)
+            }
+
+            val first = runCatching { send(true) }
+            assertEquals(1, uploads.size)
+            assertTrue(uploads.single().contains("name=\"assistantConsent\"\r\n\r\nv1\r\n"))
+            val refused = firstStatus == 413
+            if (refused) {
+                assertEquals(413, (first.exceptionOrNull() as AccountServiceException).status)
+            } else {
+                assertTrue(first.exceptionOrNull() is ReportUnconfirmedException)
+            }
+            assertEquals("KR-123ABC", send(consent = refused))
+            assertEquals(2, uploads.size)
+            assertEquals(refused, uploads.last().contains("name=\"assistantConsent\""))
+        } finally {
+            server.stop(0)
         }
     }
 

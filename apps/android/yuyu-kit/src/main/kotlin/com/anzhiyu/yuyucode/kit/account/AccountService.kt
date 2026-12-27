@@ -15,7 +15,9 @@ import kotlinx.serialization.json.longOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.primOrNull
@@ -44,7 +46,16 @@ data class AccountHttpRequest(
     val timeoutMs: Long? = null,
     /** Optional leaf certificate SPKI SHA-256 base64url pin for bare-IP regional relays. */
     val pin: String? = null,
+    val oneShot: Boolean = false,
 )
+
+// An upload can have been accepted even if OkHttp receives a retryable response.
+private class OneShotBody(private val body: RequestBody) : RequestBody() {
+    override fun isOneShot() = true
+    override fun contentType() = body.contentType()
+    override fun contentLength() = body.contentLength()
+    override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+}
 
 /** 账号服务 HTTP 响应抽象。 */
 data class AccountHttpResponse(
@@ -531,6 +542,7 @@ class AccountService(
             body = multipartBody,
             contentType = "multipart/form-data; boundary=$boundary",
             timeoutMs = REPORT_UPLOAD_TIMEOUT_MS,
+            oneShot = optedIn,
         )
         try {
             val id = send(request, path = "/api/v1/reports").str("id")
@@ -849,6 +861,7 @@ class AccountService(
                 builder.header(k, v)
             }
             val body = req.body?.toRequestBody(req.contentType?.toMediaTypeOrNull())
+                ?.let { if (req.oneShot) OneShotBody(it) else it }
             when (req.method.uppercase()) {
                 "GET" -> builder.get()
                 "DELETE" -> if (body != null) builder.delete(body) else builder.delete()
