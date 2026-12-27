@@ -1,4 +1,11 @@
-import { useEffectEvent, useId, useLayoutEffect, useState, type RefObject } from 'react'
+import {
+  useEffectEvent,
+  useId,
+  useLayoutEffect,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import { ArrowUpRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
@@ -30,6 +37,7 @@ export function StoppedSubscription({
   hostId,
   now,
   view,
+  signIn,
   alternatives,
   onChoose,
   panelRef,
@@ -39,6 +47,7 @@ export function StoppedSubscription({
   hostId: string | null
   now: number
   view: LimitView
+  signIn: ReactNode
   alternatives: readonly PickerAlternative[]
   onChoose: (id: AgentId) => void
   panelRef: RefObject<HTMLElement | null>
@@ -98,6 +107,7 @@ export function StoppedSubscription({
       <p id={descriptionId} className="mt-1 text-pretty text-muted-foreground">
         {t('reason', { when })}
       </p>
+      {signIn}
       <div className="mt-3 flex flex-wrap items-center gap-1">
         {url && (
           <a

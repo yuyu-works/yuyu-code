@@ -1,4 +1,5 @@
 import type { TFunction } from 'i18next'
+import { useLayoutEffect, useRef, type FocusEvent } from 'react'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
 import { resolveAgentDefaultProviderView, type AgentProvidersConfig } from '@shared/agent-providers'
 import { endsSoon } from '@shared/agent-subscription'
@@ -16,20 +17,40 @@ import { agentNeed } from './start-options'
 
 export type PickerTag = AgentTag & { subscription?: 'stopped' | 'soon' }
 
+/** Keep Escape on the picker when a live stop removes the focused list. */
+export function useStoppedListFocus(stopped: boolean, focusRail: () => void) {
+  const held = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    if (!held.current || held.current.isConnected) return
+    held.current = null
+    const active = document.activeElement
+    if (stopped && (!active || active === document.body)) focusRail()
+  })
+  return {
+    onFocus({ target }: FocusEvent<HTMLElement>) {
+      held.current = target.matches('[role="listbox"]') ? target : null
+    },
+    onBlur({ target }: FocusEvent<HTMLElement>) {
+      if (held.current !== target) return
+      // Chromium can blur a control as it is removed. Let the commit finish first.
+      queueMicrotask(() => {
+        if (held.current === target && target.isConnected && document.activeElement !== target) {
+          held.current = null
+        }
+      })
+    },
+  }
+}
+
 export function pickerSubscriptionTag(
   status: AgentStatus,
   now: number,
   t: TFunction<'agents'>,
 ): PickerTag | null {
   const plan = status.subscription
-  if (
-    !plan ||
-    !eligibleForExpiry(status) ||
-    status.credentialExpired ||
-    status.signIn === 'required'
-  )
-    return null
+  if (!plan || !eligibleForExpiry(status)) return null
   const base = { title: null, scope: null, compact: null }
+  // A confirmed stop still rules out the role's suggestion while the account needs sign-in.
   if (plan.stopped) {
     return {
       ...base,
@@ -38,6 +59,7 @@ export function pickerSubscriptionTag(
       tone: 'danger',
     }
   }
+  if (status.credentialExpired || status.signIn === 'required') return null
   const { date } = plan
   if (!date || !endsSoon(plan, localDay(now)) || agentNeed(status)) return null
   // The host sends a calendar day. Parsing midnight UTC would move it back a day west of UTC.

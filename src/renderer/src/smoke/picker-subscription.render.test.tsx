@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentStatus } from '@shared/agent-host'
+import type { AgentStatus, YuyuRole } from '@shared/agent-host'
 import { localDay } from '@shared/remote/relay-report'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { AgentModelPicker } from '@renderer/features/agents/agent-model-picker'
@@ -169,6 +169,118 @@ describe('New session subscription picker', () => {
       })
     },
   )
+
+  describe.each(['en', 'zh-CN'] as const)('live subscription state (%s)', (language) => {
+    beforeEach(() => applyLanguage(language))
+
+    it('keeps a role from switching to a stopped account that needs sign-in', () => {
+      const source = profile('claude-code', { subscription: stopped, signIn: 'required' })
+      const role: YuyuRole = {
+        ref: 'review',
+        title: 'Review',
+        description: '',
+        origin: { kind: 'user' },
+        suggests: { agent: source.id },
+      }
+      const current = profile('codex', { harnessId: 'codex' })
+      const spare = profile('claude-code~spare')
+      const pickRole = (status: AgentStatus, surface: 'newSession' | 'session' = 'newSession') => {
+        const choose = vi.fn()
+        const view = render(
+          <AgentModelPicker
+            open
+            hostId={null}
+            surface={surface}
+            agents={[current, status, spare]}
+            agentId={current.id}
+            config={config}
+            roles={[role]}
+            onChooseRole={choose}
+          />,
+        )
+        fireEvent.click(view.getByRole('tab', { name: i18n.t('session:newSession.role.group') }))
+        fireEvent.click(view.getByRole('option', { name: /^Review/ }))
+        view.unmount()
+        return choose
+      }
+      expect(pickRole(source)).toHaveBeenCalledExactlyOnceWith(role, null)
+      expect(pickRole({ ...source, subscription: undefined })).toHaveBeenCalledExactlyOnceWith(
+        role,
+        source.id,
+      )
+      expect(pickRole(source, 'session')).toHaveBeenCalledExactlyOnceWith(role, source.id)
+      fixture.enabled = false
+      expect(pickRole(source)).toHaveBeenCalledExactlyOnceWith(role, source.id)
+    })
+
+    it('keeps sign-in and an explicit alternative alongside the stop explanation', () => {
+      const source = profile('claude-code', {
+        subscription: stopped,
+        signIn: 'required',
+        credentialExpired: true,
+      })
+      const spare = profile('claude-code~spare')
+      const pick = vi.fn()
+      const view = render(
+        <AgentModelPicker
+          open
+          hostId={null}
+          surface="newSession"
+          agents={[source, spare]}
+          agentId={source.id}
+          config={config}
+          onPickModel={pick}
+        />,
+      )
+      const panel = within(
+        view.getByRole('region', { name: i18n.t('agents:pickerSubscription.title') }),
+      )
+      panel.getByText(i18n.t('composer:agentPicker.signedOutTitle', { agent: source.name }))
+      panel.getByRole('button', { name: i18n.t('session:newSession.picker.tag.signIn') })
+      expect(pick).not.toHaveBeenCalled()
+      fireEvent.click(panel.getByRole('button', { name: /spare/ }))
+      expect(pick).toHaveBeenCalledExactlyOnceWith({
+        agentId: spare.id,
+        modelValue: null,
+        modelOptionId: null,
+        pendingOptions: {},
+      })
+    })
+
+    it('keeps Escape working when a live stop replaces the focused model list', () => {
+      const changeOpen = vi.fn()
+      const picker = (status: AgentStatus) => (
+        <>
+          <input />
+          <AgentModelPicker
+            open
+            hostId={null}
+            surface="newSession"
+            agents={[status]}
+            agentId={status.id}
+            config={config}
+            onOpenChange={changeOpen}
+          />
+        </>
+      )
+      const source = profile('claude-code')
+      const view = render(picker(source))
+      const update = { ...source, subscription: stopped }
+      const outside = view.getByRole('textbox')
+      outside.focus()
+      view.rerender(picker(update))
+      expect(document.activeElement).toBe(outside)
+      view.rerender(picker(source))
+      const list = view.getByRole('listbox')
+      list.focus()
+      expect(document.activeElement).toBe(list)
+      view.rerender(picker(update))
+      expect(document.activeElement).toBe(view.getByRole('tab'))
+      expect(changeOpen).not.toHaveBeenCalled()
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+      expect(changeOpen).toHaveBeenCalledExactlyOnceWith(false)
+    })
+  })
 
   it('keeps models available on old hosts, after recovery, outside New session and when off', () => {
     const renderPicker = (
