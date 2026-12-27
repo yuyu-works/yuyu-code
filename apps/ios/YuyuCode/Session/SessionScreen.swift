@@ -1409,7 +1409,7 @@ struct SessionScreen: View {
           else { return }
           draw(from: min(start, drawnStart(model.rowCount)) - Self.moreDrawn)
         } else {
-          func shouldInsert() -> Bool {
+          @MainActor func shouldInsert() -> Bool {
             scrollState.visit == visit && (scrollState.hurried || canExtend)
           }
           guard await model.loadOlder(entries: Self.entriesAhead, ready: restOrNearTop, shouldInsert: shouldInsert)
