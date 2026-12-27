@@ -363,7 +363,7 @@ struct WorktreeGoneBar: View {
 
   var body: some View {
     NoComposerBar(icon: .branch) {
-      if case .notice = model.botWorkFailure {
+      if model.botWorkRetry?.recreatesWorktree == true {
         Text(
           "This session's worktree and its branch were removed. Retry runs the request again in a new worktree.",
           tableName: "Yuyu")

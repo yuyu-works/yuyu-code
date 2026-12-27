@@ -129,12 +129,12 @@ extension BotWorkRetryTests {
   }
 
   private func executionHost(
-    _ work: SessionSummary, entries: [JSONObject], agent: JSONValue? = nil, error: HostRequestError? = nil
+    _ work: SessionSummary, entries: [JSONObject], agents: [JSONValue]? = nil, error: HostRequestError? = nil
   ) throws -> CallRecorder {
     let page = try thread(entries)
     return CallRecorder(
       [
-        "agents.list": .array([agent ?? other]), "agentProviders.listAll": [:],
+        "agents.list": .array(agents ?? [other]), "agentProviders.listAll": [:],
         "sessions.snapshot": [
           "session": .object(page.sessionJSON), "entries": .array(entries.map(JSONValue.object)), "seq": 3,
         ],
@@ -176,7 +176,7 @@ extension BotWorkRetryTests {
     let hosts = try [
       executionHost(later, entries: [notice, kept]), executionHost(summary("cancelled"), entries: [notice]),
       executionHost(revoked, entries: [notice]), executionHost(summary(), entries: [notice, reply]),
-      executionHost(summary(), entries: [notice], agent: JSONValue(encoding: replaced)),
+      executionHost(summary(), entries: [notice], agents: [JSONValue(encoding: replaced)]),
     ]
     for host in hosts {
       do {
@@ -218,7 +218,10 @@ extension BotWorkRetryTests {
     let gone: JSONValue = ["state": "gone", "path": "/project/work", "base": "dev", "baseOid": "", "branch": "work"]
     work.worktree = try gone.decode()
     #expect(try thread([kept]).botWorkFailure(work) == nil)
-    #expect(try thread([notice, kept]).botWorkFailure(work) == .notice("failure"))
+    let page = try thread([notice, kept])
+    let retry = try #require(BotWorkRetry(thread: page, summary: work, seq: 3, connection: 1, generation: 2))
+    #expect(retry.failure == .notice("failure"))
+    #expect(retry.recreatesWorktree)
     work.worktree?.state = "missing"
     #expect(try thread([notice, kept]).botWorkFailure(work) == nil)
     work.worktree?.state = "ready"
@@ -257,5 +260,80 @@ extension BotWorkRetryTests {
     #expect(state.alreadySubmitted(card))
     #expect(!state.retrying)
     #expect(host.requests.count { $0.method == "sessions.retry" } == 1)
+  }
+}
+
+extension BotWorkRetryTests {
+  @Test @MainActor func sameNameAccountsRetryTheKeptTurnOnTheChosenTarget() async throws {
+    var work = try summary()
+    let tree: JSONValue = ["state": "ready", "path": "/project/work", "base": "dev", "baseOid": "", "branch": "work"]
+    work.worktree = try tree.decode()
+    let page = try thread([kept])
+    let retry = try #require(BotWorkRetry(thread: page, summary: work, seq: 3, connection: 1, generation: 2))
+    #expect(retry.failure == .summary)
+    #expect(!retry.recreatesWorktree)
+    #expect(work.plan?.done == 4 && work.plan?.total == 6)
+
+    for kind in ["account", "api_key"] {
+      let label = kind == "account" ? "ChatGPT Team" : "API key"
+      let agents = ["a", "b", "c"].map { suffix -> JSONValue in
+        [
+          "id": .string("codex~" + suffix), "name": "Codex", "state": "ready", "limits": [],
+          "account": [
+            "kind": .string(kind), "label": suffix == "c" ? "Other" : .string(label),
+            "id": .string("workspace-" + suffix),
+          ],
+        ]
+      }
+      let accounts: [AgentStatus] = try agents.map { try $0.decode() }
+      let targets = accounts.compactMap(target)
+      try #require(targets.count == 3)
+      func numbers(_ choices: [BotWorkRetry.Target]) -> [String: Int] {
+        let labels = Dictionary(uniqueKeysWithValues: choices.map { ($0.id, ($0.name, $0.account?.label ?? "")) })
+        return BotWorkRetry.Target.accountNumbers(for: labels)
+      }
+      let slots = numbers(targets)
+      #expect(slots == ["codex~a": 1, "codex~b": 2])
+      #expect(numbers(targets.reversed()) == slots)
+      #expect(numbers([targets[0], targets[2]]).isEmpty)
+      for (index, agent) in accounts.prefix(2).enumerated() {
+        let chosen = try #require(targets.first { slots[$0.id] == index + 1 })
+        let host = try executionHost(work, entries: [notice, kept], agents: agents.reversed())
+        do {
+          try await retry.submit(using: HostClient(channel: host), target: chosen) { true }
+          Issue.record("Expected no acknowledgement from the unchanged summary")
+        } catch {
+          #expect(error as? BotWorkRetry.Failure == .unconfirmed)
+        }
+        let writes = host.requests.filter { $0.method == "sessions.retry" }
+        #expect(writes.count == 1)
+        #expect(
+          writes.first?.params == [
+            "sessionId": "work", "switchAgent": ["agentId": .string(agent.id), "provider": nil],
+          ])
+      }
+    }
+  }
+
+  @Test func removedWorktreeAlsoNeedsRecreationAfterStartupFailure() throws {
+    var work = try summary()
+    work.status = .failed
+    work.lastTurn = nil
+    var page = try thread()
+    try page.apply([.sessionUpdate(["status": "failed"])])
+    let tree: JSONValue = ["state": "gone", "path": "/project/work", "base": "dev", "baseOid": "", "branch": "work"]
+    work.worktree = try tree.decode()
+    func retry() -> BotWorkRetry? {
+      BotWorkRetry(thread: page, summary: work, seq: 3, connection: 1, generation: 2)
+    }
+    let startup = try #require(retry())
+    #expect(startup.failure == .startup)
+    #expect(startup.recreatesWorktree)
+    work.worktree?.state = "ready"
+    #expect(retry()?.recreatesWorktree == false)
+    #expect(!startup.matches(retry()))
+    work.worktree?.state = "gone"
+    work.worktree?.branch = ""
+    #expect(retry() == nil)
   }
 }

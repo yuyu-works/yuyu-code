@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// Where the thread is scrolled to. `SessionScreen`'s own body reads none of it, only the small views
 /// that show it do, so the first move of a finger never draws the whole screen again.
@@ -1716,7 +1716,7 @@ struct SessionScreen: View {
     }
     if summary.origin == .botWork {
       if canRetry, let retry = model.botWorkRetry, retry.failure != .summary, !model.retrying {
-        items.append(.row(String(localized: "Retry"), icon: .refresh) { model.retryBotWork(retry) })
+        items.append(.row(retry.actionTitle, icon: .refresh) { model.retryBotWork(retry) })
       }
     } else if canRetry {
       items.append(.row(String(localized: "Retry"), icon: .refresh) { model.retry() })

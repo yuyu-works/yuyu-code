@@ -56,6 +56,9 @@ public struct BotWorkRetry: Equatable, Sendable {
     self.generation = generation
   }
 
+  /// Both a failed start and a failed turn can run again after the host removed the worktree.
+  public var recreatesWorktree: Bool { worktree?.state == "gone" }
+
   public enum Failure: Error, Equatable {
     case changed, unavailable, unconfirmed
   }
@@ -130,6 +133,19 @@ public struct BotWorkRetry: Equatable, Sendable {
       self.model = model
       self.provider = provider
       self.backup = backup
+    }
+
+    /// Group only by what the user can see. Use the pinned agent IDs for a stable order,
+    /// never as part of the account number or as a replacement for the user's selection.
+    public static func accountNumbers(for labels: [String: (name: String, detail: String)]) -> [String: Int] {
+      let groups = Dictionary(grouping: labels) { [$0.value.name, $0.value.detail] }
+      var numbers: [String: Int] = [:]
+      for group in groups.values where group.count > 1 {
+        for (index, id) in group.map(\.key).sorted().enumerated() {
+          numbers[id] = index + 1
+        }
+      }
+      return numbers
     }
 
     fileprivate func available(on client: HostClient, current: String) async throws -> Bool {

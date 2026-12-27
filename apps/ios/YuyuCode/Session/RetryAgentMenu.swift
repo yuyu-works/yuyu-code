@@ -38,7 +38,7 @@ struct RetryAgentMenu: View {
                 Text("No other agent is available on this computer.", tableName: "Yuyu")
               } else {
                 BotWorkReason(model: model, retry: work.retry)
-                if model.summary?.worktree?.state == "gone" {
+                if work.retry.recreatesWorktree {
                   Text(
                     "This session's worktree and its branch were removed. Retry runs the request again in a new worktree.",
                     tableName: "Yuyu")
@@ -56,6 +56,7 @@ struct RetryAgentMenu: View {
             .padding(.bottom, 10)
           }
           ForEach(available) { item in
+            let account = accounts[item.id]
             let current = item.id == model.agentId
             let disabled = model.retrying || (work == nil && model.botWorkProvider(for: item) == nil)
             let tag = work == nil ? AgentStatus.tag(item, host: model.host, displayMode: planLimitDisplayMode) : nil
@@ -66,11 +67,11 @@ struct RetryAgentMenu: View {
               HStack(spacing: 10) {
                 AgentMark(item.id, size: 18)
                 VStack(alignment: .leading, spacing: 2) {
-                  Text(verbatim: accounts[item.id]?.name ?? item.name)
+                  Text(verbatim: account?.name ?? item.name)
                     .font(Typography.scaled(15.5, .medium, relativeTo: .callout))
                     .foregroundStyle(Palette.ink)
                     .multilineTextAlignment(.leading)
-                  if let detail = accounts[item.id]?.detail, !detail.isEmpty {
+                  if let detail = account?.detail, !detail.isEmpty {
                     Text(verbatim: detail)
                       .font(.caption).foregroundStyle(Palette.ink2)
                       .multilineTextAlignment(.leading)
@@ -98,6 +99,7 @@ struct RetryAgentMenu: View {
             .buttonStyle(.plain)
             .disabled(disabled)
             .opacity(disabled && !current ? 0.45 : 1)
+            .accessibilityLabel(Text(verbatim: account?.full ?? ""), isEnabled: account != nil)
             .accessibilityAddTraits(current ? .isSelected : [])
           }
         }
@@ -160,7 +162,11 @@ struct BotWorkSwitchButton: View {
         } label: {
           if prominent {
             Label {
-              Text("Switch agent and continue", tableName: "Yuyu")
+              if retry.recreatesWorktree {
+                Text("Switch agent")
+              } else {
+                Text("Switch agent and continue", tableName: "Yuyu")
+              }
             } icon: {
               Image(icon: .swap)
             }
@@ -186,6 +192,12 @@ struct BotWorkSwitchButton: View {
   }
 }
 
+extension BotWorkRetry {
+  var actionTitle: String {
+    recreatesWorktree ? String(localized: "Retry in a new worktree", table: "Yuyu") : String(localized: "Retry")
+  }
+}
+
 struct BotWorkRetryActions: View {
   let model: SessionModel
   let failure: ThreadState.BotWorkFailure
@@ -200,7 +212,7 @@ struct BotWorkRetryActions: View {
             Button {
               model.retryBotWork(retry)
             } label: {
-              Label("Retry", image: .refresh).wrapsLargeText()
+              Label(retry.actionTitle, image: .refresh).wrapsLargeText()
             }
             .buttonStyle(.asking(.secondary(.small)))
           }
@@ -213,7 +225,11 @@ struct BotWorkRetryActions: View {
           Button {
             model.retryBotWork(retry, with: backup)
           } label: {
-            Text("Retry with \(label.full)").wrapsLargeText()
+            if retry.recreatesWorktree {
+              Text("Retry with \(label.full) in a new worktree", tableName: "Yuyu").wrapsLargeText()
+            } else {
+              Text("Retry with \(label.full)").wrapsLargeText()
+            }
           }
           .buttonStyle(.asking(.primary(.small)))
         }
@@ -230,7 +246,7 @@ struct BotWorkLabels: DynamicProperty {
   @AppStorage("usageAccountNumbers") private var recorded = Data()
 
   struct Name {
-    let name: String
+    var name: String
     let detail: String
     var full: String { detail.isEmpty ? name : "\(name) · \(detail)" }
   }
@@ -265,6 +281,12 @@ struct BotWorkLabels: DynamicProperty {
         .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
         .joined(separator: " · ")
       result[target.id] = Name(name: name, detail: detail)
+    }
+    guard !hidden else { return result }
+    let ordinals = BotWorkRetry.Target.accountNumbers(for: result.mapValues { ($0.name, $0.detail) })
+    for (id, number) in ordinals {
+      let account = String(localized: "Account \(number)", table: "Yuyu")
+      result[id]?.name += " · \(account)"
     }
     return result
   }

@@ -9946,6 +9946,39 @@
         }
       }
     },
+    "Account %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "账号 %lld"
+          }
+        }
+      }
+    },
+    "Retry in a new worktree": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在新工作树里重试"
+          }
+        }
+      }
+    },
+    "Retry with %@ in a new worktree": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用 %@ 在新工作树里重试"
+          }
+        }
+      }
+    },
     "Switch agent and continue": {
       "extractionState": "manual",
       "localizations": {
