@@ -38,11 +38,65 @@ function copyClipboardText(text: string): void {
   }
 }
 
+interface ImportSourceOption {
+  id: string;
+  label: string;
+  enabled: boolean;
+}
+
+function importSourceOwner(source: McpDiscoverySourceFull): string {
+  return source.app?.trim() || source.agentId?.trim() || source.name?.trim() || '';
+}
+
+function needsImportSource(row: McpDiscoveryRowFull): boolean {
+  if (row.differentKeys?.length) return true;
+  const owners = new Set<string>();
+  for (const source of row.sources) {
+    const owner = importSourceOwner(source);
+    if (owners.has(owner)) return true;
+    owners.add(owner);
+  }
+  return false;
+}
+
+function importSourceOptions(row: McpDiscoveryRowFull): ImportSourceOption[] {
+  const ids = new Map<string, number>();
+  const labels = new Map<string, number>();
+  const options: ImportSourceOption[] = [];
+  for (const source of row.sources) {
+    const owner = importSourceOwner(source);
+    const project = source.project?.trim() ?? '';
+    // A shared config file can contain several projects with the same folder name.
+    const label = owner && project ? `${owner} · ${project}` : owner || project;
+    const safe = !/(:\/\/|[?=\u0000-\u001f\u007f])/.test(label);
+    const id = source.id ?? '';
+    ids.set(id, (ids.get(id) ?? 0) + 1);
+    labels.set(label, (labels.get(label) ?? 0) + 1);
+    options.push({ id, label: safe ? label : '', enabled: false });
+  }
+  for (const option of options) {
+    option.enabled = option.id.trim().length > 0 && option.label.length > 0 &&
+      ids.get(option.id) === 1 && labels.get(option.label) === 1;
+  }
+  return options;
+}
+
+function importEndpoint(row: McpDiscoveryRowFull): string {
+  // Arguments and URL paths, queries or userinfo can contain credentials.
+  if (row.spec.type === 'stdio') {
+    const command = row.spec.command ?? '';
+    if (!/^[a-zA-Z0-9_./\\-]+$/.test(command)) return 'stdio';
+    return command.split(/[\\/]/).pop() || 'stdio';
+  }
+  const origin = /^(https?:\/\/(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::\d+)?)(?:[/?#]|$)/i.exec(row.spec.url ?? '');
+  return origin?.[1] ?? row.spec.type;
+}
+
 interface EditableImportDraft {
   id: string;
   selected: boolean;
   name: string;
-  sourceId: string;
+  source?: ImportSourceOption;
   another: boolean;
 }
 
@@ -67,13 +121,13 @@ export struct McpImportSheet {
     const next: EditableImportDraft[] = [];
     for (let i = 0; i < this.rows.length; i++) {
       const row = this.rows[i];
-      const defaultSource = row.differentKeys?.length ? undefined :
-        row.sources.find((s: McpDiscoverySourceFull): boolean => !s.imported) ?? row.sources[0];
+      const first = row.sources.findIndex((s: McpDiscoverySourceFull): boolean => !s.imported);
+      const source = needsImportSource(row) ? undefined : importSourceOptions(row)[Math.max(0, first)];
       next.push({
         id: row.id,
         selected: this.initialSelectedIds.includes(row.id),
         name: row.name,
-        sourceId: defaultSource?.id ?? '',
+        source: source?.enabled ? source : undefined,
         another: row.nameConflict,
       });
     }
@@ -102,41 +156,56 @@ export struct McpImportSheet {
     return count;
   }
 
-  private canSubmit(): boolean {
-    if (this.submitting || this.selectedCount() === 0) return false;
+  private sourceSelected(index: number, option: ImportSourceOption): boolean {
+    const chosen = this.draftAt(index)?.source;
+    return option.enabled && chosen?.id === option.id && chosen?.label === option.label;
+  }
+
+  private hasSource(index: number): boolean {
+    return importSourceOptions(this.rows[index]).some((option: ImportSourceOption): boolean =>
+      this.sourceSelected(index, option));
+  }
+
+  private sourceHint(row: McpDiscoveryRowFull): string {
+    if (!importSourceOptions(row).some((option: ImportSourceOption): boolean => option.enabled)) {
+      return this.lang === 'zh-CN' ? '无法区分来源，请在电脑上核对配置。' :
+        'Cannot identify the source. Check the configuration on your computer.';
+    }
+    if (row.differentKeys?.length) return chooseMcpKeySource(this.lang);
+    return this.lang === 'zh-CN' ? '请选择来源。' : 'Choose a source.';
+  }
+
+  private importChoices(): McpImportChoice[] {
+    if (this.submitting) return [];
+    const choices: McpImportChoice[] = [];
     for (let i = 0; i < this.drafts.length; i++) {
       const draft = this.drafts[i];
       if (!draft.selected) continue;
       const row = this.rows[i];
-      if (!row || row.id !== draft.id || !isValidMcpServerName(draft.name.trim())) return false;
-      if (row.differentKeys?.length && (!draft.sourceId ||
-        !row.sources.some((source: McpDiscoverySourceFull): boolean => source.id === draft.sourceId))) return false;
+      if (!row || row.id !== draft.id || !isValidMcpServerName(draft.name.trim())) return [];
+      if (!draft.source || !this.hasSource(i)) return [];
+      choices.push({
+        id: draft.id,
+        sourceId: draft.source.id,
+        name: draft.name.trim(),
+        agents: 'all',
+        another: draft.another ? true : undefined,
+      });
     }
-    return true;
+    return choices;
   }
 
   private async submitImport(): Promise<void> {
-    if (!this.canSubmit()) return;
+    const choices = this.importChoices();
+    if (choices.length === 0) return;
     this.submitting = true;
     this.errorText = '';
     try {
-      const choices: McpImportChoice[] = [];
-      for (let i = 0; i < this.drafts.length; i++) {
-        const d = this.drafts[i];
-        if (!d.selected) continue;
-        choices.push({
-          id: d.id,
-          sourceId: d.sourceId.length > 0 ? d.sourceId : undefined,
-          name: d.name.trim(),
-          agents: 'all',
-          another: d.another ? true : undefined,
-        });
-      }
       await this.store.importMcp(this.hostId, choices);
       this.onImported();
       this.onClose();
-    } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+    } catch {
+      this.errorText = yuyuUiCopy(this.lang).importFailed;
     } finally {
       this.submitting = false;
     }
@@ -190,7 +259,7 @@ export struct McpImportSheet {
                     id: cur.id,
                     selected: !cur.selected,
                     name: cur.name,
-                    sourceId: cur.sourceId,
+                    source: cur.source,
                     another: cur.another,
                   });
                 });
@@ -200,9 +269,7 @@ export struct McpImportSheet {
                     .fontSize(scaledFont(14.5, this.textSizeIndex))
                     .fontWeight(600)
                     .fontColor(this.palette.ink);
-                  Text(row.spec.type === 'stdio'
-                    ? formatMcpCommandLine(row.spec.command ?? '', row.spec.args)
-                    : (row.spec.url ?? ''))
+                  Text(importEndpoint(row))
                     .fontSize(scaledFont(11.5, this.textSizeIndex))
                     .fontFamily(MONO_FONT_FAMILY)
                     .fontColor(this.palette.ink3)
@@ -215,34 +282,35 @@ export struct McpImportSheet {
               .width('100%')
               .alignItems(VerticalAlign.Top);
 
-              if (row.differentKeys?.length && !this.draftAt(idx)?.sourceId) {
-                Text(chooseMcpKeySource(this.lang))
+              if (!this.hasSource(idx)) {
+                Text(this.sourceHint(row))
                   .fontSize(scaledFont(12, this.textSizeIndex))
                   .fontColor(this.palette.warning);
               }
               if (row.sources.length > 0) {
                 Flex({ wrap: FlexWrap.Wrap }) {
-                  ForEach(row.sources, (src: McpDiscoverySourceFull) => {
-                    Text(src.app ?? src.agentId ?? src.name)
+                  ForEach(importSourceOptions(row), (src: ImportSourceOption) => {
+                    Text(src.label || this.ms().sourceLabel)
                       .fontSize(scaledFont(11, this.textSizeIndex))
-                      .fontWeight(this.draftAt(idx)?.sourceId === src.id ? FontWeight.Medium : FontWeight.Normal)
-                      .fontColor(this.draftAt(idx)?.sourceId === src.id ? this.palette.control : this.palette.ink2)
+                      .fontWeight(this.sourceSelected(idx, src) ? FontWeight.Medium : FontWeight.Normal)
+                      .fontColor(this.sourceSelected(idx, src) ? this.palette.control : this.palette.ink2)
                       .padding({ left: 7, right: 7, top: 3, bottom: 3 })
                       .margin({ right: 6, bottom: 4 })
                       .borderRadius(7)
-                      .backgroundColor(this.draftAt(idx)?.sourceId === src.id ? this.palette.controlTint : this.palette.subtle)
+                      .backgroundColor(this.sourceSelected(idx, src) ? this.palette.controlTint : this.palette.subtle)
+                      .enabled(src.enabled && !this.submitting)
                       .onClick((): void => {
                         const cur = this.draftAt(idx);
-                        if (cur === undefined) return;
+                        if (!src.enabled || cur === undefined || cur.id !== row.id) return;
                         this.updateDraft(idx, {
                           id: cur.id,
-                          selected: cur.selected || (row.differentKeys?.length ?? 0) > 0,
+                          selected: cur.selected || needsImportSource(row),
                           name: cur.name,
-                          sourceId: src.id,
+                          source: src,
                           another: cur.another,
                         });
                       });
-                  }, (src: McpDiscoverySourceFull): string => `${row.id}:${src.id}`);
+                  }, (src: ImportSourceOption, index: number): string => `${index}:${src.id}`);
                 }
                 .width('100%');
               }
@@ -263,7 +331,7 @@ export struct McpImportSheet {
                       id: cur.id,
                       selected: cur.selected,
                       name: v,
-                      sourceId: cur.sourceId,
+                      source: cur.source,
                       another: cur.another,
                     });
                   });
@@ -283,7 +351,7 @@ export struct McpImportSheet {
                           id: cur.id,
                           selected: cur.selected,
                           name: cur.name,
-                          sourceId: cur.sourceId,
+                          source: cur.source,
                           another: isOn,
                         });
                       });
@@ -298,7 +366,8 @@ export struct McpImportSheet {
             .backgroundColor(this.palette.card)
             .border({ width: 0.5, color: this.palette.line });
           }
-        }, (row: McpDiscoveryRowFull, idx: number): string => `${row.id}:${idx}:${this.draftAt(idx)?.selected}:${this.draftAt(idx)?.sourceId}`);
+        }, (row: McpDiscoveryRowFull, idx: number): string =>
+          `${row.id}:${idx}:${this.draftAt(idx)?.selected}:${this.draftAt(idx)?.source?.id}:${JSON.stringify(importSourceOptions(row))}`);
       }
       .width('100%')
       .layoutWeight(1)
@@ -322,7 +391,7 @@ export struct McpImportSheet {
           .fontColor(this.palette.primaryInk)
           .backgroundColor(this.palette.primaryBg)
           .borderRadius(12)
-          .enabled(this.canSubmit())
+          .enabled(this.importChoices().length > 0)
           .onClick((): void => { void this.submitImport(); });
       }
       .width('100%')

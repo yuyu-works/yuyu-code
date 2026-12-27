@@ -140,7 +140,7 @@ test('pulling either shelf refreshes its data without changing the search', asyn
 
 function importServers(mcpRows) {
   const parts = { ...kit, ...copy, ...load('theme/McpStrings.ets'), ...load('theme/MarketplaceStrings.ets'),
-    scaledFont: n => n, DARK_PALETTE: {} };
+    scaledFont: n => n, DARK_PALETTE: {}, yuyuUiCopy };
   const { McpImportSheet } = load('components/McpImportSheet.ets', parts);
   const { MarketplaceImportAllSheet } = load('components/MarketplaceAddSheets.ets', { ...parts, McpImportSheet });
   const calls = [];
@@ -265,4 +265,89 @@ test('choosing a key source selects just that server and preserves legacy discov
   press('Second');
   press('Import selected');
   assert.deepEqual(calls, [['A', [{ id: 'docs', name: 'docs', sourceId: 'b', agents: 'all', another: undefined }]]]);
+});
+
+function projectServer() {
+  const shared = { agentId: 'codex', name: 'docs', path: '/config/shared.json', keys: ['hidden-key'] };
+  return {
+    ...server('docs'), differentKeys: ['hidden-key'],
+    spec: { type: 'http', url: 'https://example.invalid/hidden-path?key=hidden-query' },
+    sources: [
+      { ...shared, id: 'source-a', project: '/east/docs' },
+      { ...shared, id: 'source-b', project: '/west/docs' },
+    ],
+  };
+}
+
+test('MCP import distinguishes projects sharing an agent, file, name and endpoint', () => {
+  const { page, calls, press } = importServers([projectServer()]);
+  press('Customize');
+  assert.match(textOn(page), /codex.*east\/docs/);
+  assert.match(textOn(page), /codex.*west\/docs/);
+  assert.doesNotMatch(textOn(page), /hidden-|source-[ab]/);
+  press('/east/docs');
+  press('/west/docs');
+  assert.deepEqual(calls, []);
+  press('Import selected');
+  assert.deepEqual(calls, [['A', [{ id: 'docs', name: 'docs', sourceId: 'source-b', agents: 'all', another: undefined }]]]);
+});
+
+test('MCP import refuses missing, duplicate or indistinguishable sources', () => {
+  for (const change of [{ id: '' }, { id: ' ' }, { id: 'source-a' }, { project: '/east/docs' },
+    { project: 'https://hidden-user@example.invalid' }]) {
+    const row = projectServer();
+    Object.assign(row.sources[1], change);
+    const { page, calls, press } = importServers([row]);
+    press('Customize');
+    assert.doesNotMatch(textOn(page), /hidden-user/);
+    all(page, 'Stack').find(node => node.onClick).onClick[0]();
+    all(page, 'Text').filter(node => node.onClick).at(-1).onClick[0]();
+    assert.ok(!controls(page).some(c => c.label.startsWith('Import selected')));
+    all(page, 'Button').at(-1).onClick[0]();
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('losing a chosen MCP source blocks the whole batch instead of using another project', () => {
+  const row = { ...projectServer(), differentKeys: [] };
+  const { page, calls, press } = importServers([server('other'), row]);
+  press('Customize');
+  const projects = controls(page).filter(c => c.label.startsWith('codex'));
+  assert.equal(projects.length, 2);
+  projects[1].press();
+  const confirm = controls(page).find(c => c.label.startsWith('Import selected')).press;
+  page.mcpRows = [server('other'), { ...row, sources: [row.sources[0]] }];
+  assert.doesNotMatch(textOn(page), /west\/docs/);
+  confirm();
+  assert.deepEqual(calls, []);
+});
+
+test('MCP import checks the chosen project again on confirmation even with matching keys', () => {
+  const row = { ...projectServer(), differentKeys: [] };
+  const { page, calls, press } = importServers([row]);
+  press('Customize');
+  assert.ok(!controls(page).some(c => c.label.startsWith('Import selected')));
+  press('/west/docs');
+  const confirm = controls(page).find(c => c.label.startsWith('Import selected')).press;
+  page.mcpRows = [{ ...row, sources: [row.sources[0], { ...row.sources[1], project: '/north/docs' }] }];
+  assert.match(textOn(page), /north\/docs/);
+  confirm();
+  assert.deepEqual(calls, []);
+  press('/north/docs');
+  press('Import selected');
+  assert.equal(calls[0][1][0].sourceId, 'source-b');
+});
+
+test('MCP source selection keeps command arguments and import errors private', async () => {
+  const row = projectServer();
+  row.spec = { type: 'stdio', command: 'example', args: ['--key', 'hidden-argument'] };
+  const { page, press } = importServers([row]);
+  page.store.importMcp = async () => { throw new Error('hidden-error'); };
+  press('Customize');
+  assert.doesNotMatch(textOn(page), /hidden-/);
+  press('/west/docs');
+  press('Import selected');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(textOn(page), /Import failed/);
+  assert.doesNotMatch(textOn(page), /hidden-/);
 });
