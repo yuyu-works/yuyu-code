@@ -6,12 +6,26 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 
 class RoutineTimeSelectionTest {
     private val phone = ZoneId.of("Asia/Singapore")
     private val host = ZoneId.of("UTC")
     private val openedAt = Instant.parse("2026-12-20T18:35:47Z").toEpochMilli()
+
+    @Test
+    fun intervalStepsBracketCustomValuesAndStopAtBothEnds() {
+        val steps = listOf(5, 10, 15, 20, 30, 60, 120, 180, 240, 360, 480, 720)
+        for ((lower, upper) in steps.zipWithNext()) {
+            assertEquals(upper, adjacentRoutineInterval(lower, increase = true))
+            assertEquals(lower, adjacentRoutineInterval(upper, increase = false))
+        }
+        assertEquals(30, adjacentRoutineInterval(45, increase = false))
+        assertEquals(60, adjacentRoutineInterval(45, increase = true))
+        assertNull(adjacentRoutineInterval(5, increase = false))
+        assertNull(adjacentRoutineInterval(720, increase = true))
+    }
 
     @Test
     fun lateZoneMovesOnlyAnUnchosenDefaultDate() {

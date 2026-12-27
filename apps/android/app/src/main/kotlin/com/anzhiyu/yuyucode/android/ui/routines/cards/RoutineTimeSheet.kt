@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,13 +60,20 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun RoutineCircle(
-    icon: YuyuIcon, label: String, enabled: Boolean = true, primary: Boolean = false, onClick: () -> Unit,
+    icon: YuyuIcon, label: String, enabled: Boolean = true, primary: Boolean = false,
+    onCard: Boolean = false, onClick: () -> Unit,
 ) {
     val colors = Palette.colors
     Box(Modifier.size(48.dp).clip(CircleShape).alpha(if (enabled) 1f else 0.45f)
         .clickable(enabled = enabled, role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(44.dp).background(if (primary) colors.control else colors.card, CircleShape)
-            .border(0.5.dp, colors.line, CircleShape), contentAlignment = Alignment.Center) {
+        val fill = when {
+            primary -> colors.control
+            onCard -> colors.subtle
+            else -> colors.card
+        }
+        Box(Modifier.size(44.dp).background(fill, CircleShape)
+            .then(if (onCard) Modifier else Modifier.border(0.5.dp, colors.line, CircleShape)),
+            contentAlignment = Alignment.Center) {
             YuyuIconView(icon, size = 20.dp, tint = if (primary) colors.onFill else colors.ink, contentDescription = label)
         }
     }
@@ -98,6 +106,11 @@ internal fun RoutineEditSheet(
         }
     }
 }
+
+private val intervalSteps = listOf(5, 10, 15, 20, 30, 60, 120, 180, 240, 360, 480, 720)
+
+internal fun adjacentRoutineInterval(minutes: Int, increase: Boolean): Int? =
+    if (increase) intervalSteps.firstOrNull { it > minutes } else intervalSteps.lastOrNull { it < minutes }
 
 internal fun limitLabel(minutes: Int) = when {
     minutes == 60 -> t("1 hour")
@@ -204,19 +217,21 @@ internal fun RoutineTimeSheet(
                 Spacer(Modifier.height(12.dp))
             }
             Frequency.EVERY -> {
+                val shorter = adjacentRoutineInterval(minutes, increase = false)
+                val longer = adjacentRoutineInterval(minutes, increase = true)
                 Row(Modifier.fillMaxWidth().background(colors.card, routineShape()).padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    RoutineCircle(YuyuIcon.Minus, t("Decrease interval"), minutes > Schedule.EVERY_RANGE.first) {
-                        minutes = (minutes - 5).coerceIn(Schedule.EVERY_RANGE)
+                    RoutineCircle(YuyuIcon.Minus, t("Decrease interval"), shorter != null, onCard = true) {
+                        if (shorter != null) minutes = shorter
                     }
                     Text(limitLabel(minutes), Modifier.weight(1f), textAlign = TextAlign.Center,
                         style = YuyuType.navTitle.copy(fontSize = 30.sp, lineHeight = 38.sp), color = colors.ink)
-                    RoutineCircle(YuyuIcon.Plus, t("Increase interval"), minutes < Schedule.EVERY_RANGE.last) {
-                        minutes = (minutes + 5).coerceIn(Schedule.EVERY_RANGE)
+                    RoutineCircle(YuyuIcon.Plus, t("Increase interval"), longer != null, onCard = true) {
+                        if (longer != null) minutes = longer
                     }
                 }
-                val presets = listOf(15, 30, 60, 120, 360, 5, 10, 180, 240, 480, 720)
-                ChoiceStrip(presets.map(::limitLabel), presets.indexOf(minutes)) { minutes = presets[it] }
+                val presets = listOf(15, 30, 60, 120, 360)
+                ChoiceStrip(presets.map(::limitLabel), presets.indexOf(minutes), fillRow = true) { minutes = presets[it] }
                 Column(Modifier.fillMaxWidth().clip(routineShape()).background(colors.card).padding(horizontal = 16.dp)) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable { pickingFrom = !pickingFrom },
                         verticalAlignment = Alignment.CenterVertically) {
@@ -255,6 +270,7 @@ internal fun RoutineTimeSheet(
             }
         }
         if (mode == Frequency.WEEKLY) {
+            Spacer(Modifier.height(14.dp))
             val week = listOf(1, 2, 3, 4, 5, 6, 0)
             val labels = week.map { DayOfWeek.of(if (it == 0) 7 else it).getDisplayName(
                 if (clock.zh) TextStyle.NARROW else TextStyle.SHORT, clock.locale,
@@ -357,15 +373,26 @@ private fun ClockWheel(
 
 @Composable
 private fun ChoiceStrip(
-    labels: List<String>, index: Int = -1, joined: Boolean = false,
+    labels: List<String>, index: Int = -1, joined: Boolean = false, fillRow: Boolean = false,
     selected: (Int) -> Boolean = { it == index }, last: (Int) -> Boolean = { false }, choose: (Int) -> Unit,
 ) {
     val colors = Palette.colors
     val shape = routineShape(24.dp)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-        val width = if (joined) maxWidth / labels.size else 54.dp * scale
-        val scroll = width < 48.dp * scale || !joined
+        val scroll = when {
+            joined -> maxWidth / labels.size < 48.dp * scale
+            fillRow -> {
+                val measurer = rememberTextMeasurer()
+                val style = YuyuType.facts
+                val widest = labels.maxOf { measurer.measure(it, style, softWrap = false).size.width }
+                val cell = with(LocalDensity.current) {
+                    maxOf(48.dp.roundToPx(), widest + 2 * (3.dp.roundToPx() + 6.dp.roundToPx()))
+                }
+                cell * labels.size > constraints.maxWidth
+            }
+            else -> true
+        }
         Row(Modifier.fillMaxWidth().then(if (joined) Modifier.background(colors.selected, shape) else Modifier)
             .then(if (scroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
             horizontalArrangement = Arrangement.SpaceEvenly) {
@@ -382,7 +409,8 @@ private fun ChoiceStrip(
                         colors.isDark -> colors.selected
                         else -> colors.card
                     }
-                    Text(label, Modifier.then(if (joined) Modifier.fillMaxWidth() else Modifier.widthIn(min = 42.dp * scale))
+                    val stretch = joined || (fillRow && !scroll)
+                    Text(label, Modifier.then(if (stretch) Modifier.fillMaxWidth() else Modifier.widthIn(min = 42.dp * scale))
                         .background(fill, shape).padding(horizontal = 6.dp, vertical = 10.dp),
                         textAlign = TextAlign.Center, style = YuyuType.facts,
                         fontWeight = if (active && joined) FontWeight.SemiBold else null,
