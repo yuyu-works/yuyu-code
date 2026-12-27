@@ -89,6 +89,7 @@ import type {
   BotNoticeDisplay,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { backSteps } from '../state/BackSteps';
 import { discardQuestion } from '../state/WorktreeQuestions';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
@@ -119,6 +120,7 @@ import type { BotJobSheetRequest } from './PersonalAgentSheets';
 import { PlanApprovalCard } from './PlanApprovalCard';
 import { QuestionCard } from './QuestionCard';
 import { permissionOptionLabel, RequestSubject } from './RequestCardParts';
+import { botRemovalDetails, botRemovalResult, botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 import { confirmAllowUnseen, ExpandableCode, PermissionTargetBox } from './PermissionTargetBox';
@@ -750,7 +752,7 @@ export struct BotTargetAccessCard {
   }
 
   private canPromoteProject(): boolean {
-    return this.entry.requestedFolder === true &&
+    return this.entry.unregisterProjectOnly !== true && this.entry.requestedFolder === true &&
       this.entry.hostId === null &&
       this.entry.requestedProjectPath !== undefined &&
       this.entry.requestedProjectPath.length > 0 &&
@@ -758,6 +760,7 @@ export struct BotTargetAccessCard {
   }
 
   private settledText(): string {
+    if (this.entry.unregisterProjectOnly === true) return botRemovalResult(this.entry, this.lang);
     if (this.entry.handoff !== undefined) {
       return handoffSettledText(this.entry.handoff, this.entry.outcome, this.lang);
     }
@@ -781,7 +784,7 @@ export struct BotTargetAccessCard {
 
   private async submit(decision: BotTargetAccessDecision, registerProject: boolean = false): Promise<void> {
     if (!this.online) return;
-    if (decision !== 'decline' && this.entry.unknownLevel === true) return;
+    if (decision !== 'decline' && (this.entry.unregisterProjectOnly === true || this.entry.unknownLevel === true)) return;
     if (this.isHandoff() && decision !== 'decline' && !this.handoffShownWhole()) return;
     this.actionError = '';
     const handoff = this.isHandoff();
@@ -841,7 +844,17 @@ export struct BotTargetAccessCard {
       .alignItems(VerticalAlign.Center);
     } else {
       Column({ space: 10 }) {
-        if (this.entry.handoff !== undefined) {
+        if (this.entry.unregisterProjectOnly === true) {
+          Text(botRemovalTitle(this.lang))
+            .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.approvalPalette().ink);
+          Text(botRemovalDetails(this.entry, this.lang))
+            .fontSize(scaledFont(13, this.store.textSizeIndex))
+            .fontColor(this.approvalPalette().ink2)
+            .wordBreak(WordBreak.BREAK_ALL)
+            .width('100%');
+        } else if (this.entry.handoff !== undefined) {
           Row({ space: 8 }) {
             YuyuIcon({ icon: 'bot', iconSize: 17, tint: this.approvalPalette().att });
             Column({ space: 2 }) {
@@ -924,7 +937,7 @@ export struct BotTargetAccessCard {
           }
         }
 
-        if (this.entry.unknownLevel === true) {
+        if (this.entry.unregisterProjectOnly !== true && this.entry.unknownLevel === true) {
           Text(approvalCardCopy(this.lang).botChangeUnlistedWarning)
             .fontSize(scaledFont(12.5, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
@@ -939,7 +952,7 @@ export struct BotTargetAccessCard {
             .width('100%');
         }
 
-        if (!this.answersInDock && this.entry.unknownLevel === true) {
+        if (!this.answersInDock && (this.entry.unregisterProjectOnly === true || this.entry.unknownLevel === true)) {
           Row({ space: 8 }) {
             Button({ type: ButtonType.Normal }) {
               Row({ space: 5 }) {
@@ -1795,6 +1808,7 @@ export struct BotChannelReplyCard {
       .borderRadius(16)
       .border({ width: 0.8, color: this.approvalPalette().attRing })
       .bindSheet($$this.editing, this.EditSheet, {
+        onWillAppear: (): void => backSteps.notifyCover(),
         height: SheetSize.MEDIUM,
         dragBar: true,
         showClose: false,
@@ -1819,6 +1833,7 @@ export struct BotWorkRequestCard {
   @Prop lang: AppLanguage = 'en';
   /** Stands in the Bot's chat, and not in Overview or the Needs you panel. */
   @Prop inThread: boolean = false;
+  onOpenArtifactLink?: (url: string, hostId: string) => void;
   @Prop isDark: boolean = false;
   @State private pendingTick: number = 0;
   @State actionError: string = '';
@@ -2220,6 +2235,8 @@ export struct BotWorkRequestCard {
       } else if (this.planOrForm()?.plan !== undefined) {
         PlanApprovalCard({
           request: this.planOrForm()!,
+          onOpenArtifactLink: this.onOpenArtifactLink !== undefined && this.workHostId().length > 0
+            ? (url: string): void => this.onOpenArtifactLink?.(url, this.workHostId()) : undefined,
           palette: this.cardPalette(),
           strings: stringsFor(this.lang),
           textSizeIndex: this.store.textSizeIndex,

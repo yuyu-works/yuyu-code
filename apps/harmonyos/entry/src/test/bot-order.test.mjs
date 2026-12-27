@@ -174,3 +174,14 @@ test('A computer that keeps no order leaves it to this device, and one that refu
   assert.deepEqual(h.toasts, ['The disk is full']);
   assert.equal(h.sent.length, 1);
 });
+
+test('an unreadable order receipt neither reports a refusal nor repeats the write', async () => {
+  const h = harness({ bots: BOTS, order: ['bot-a', 'bot-b', 'bot-c'] });
+  await h.store.refreshBots(HOST);
+  h.move(2, 0);
+  h.client.receive({ type: 'response', id: h.sent[0].id, result: {} });
+  await settled();
+  await h.store.refreshBots(HOST);
+  assert.deepEqual(h.toasts, []);
+  assert.equal(h.sent.length, 1);
+});

@@ -2,11 +2,11 @@
 // detection, and countdown formatting — ported from Kettu for iOS OpenRequest.swift & RequestChoices.swift.
 
 import { KETTU_ALLOW_SESSION_OPTION_ID } from './DomainModels';
-import type { PermissionOption, PermissionRequest, PermissionRisk, ThreadEntry, ToolKind } from './DomainModels';
+import type { McpToolRef, PermissionOption, PermissionRequest, PermissionRisk, ThreadEntry, ToolKind } from './DomainModels';
 import { extensionChangeWaits } from './ExtensionChangeModels';
 import { isBotWorkHostRestrictedRequest } from './BotWorkApproval';
 import { botDeliveryAwaitsAction, botWorkRequestWaits } from './BotModelsV2';
-import { permissionDiffs, permissionEditContentMissing, permissionFitsLine, permissionLacksTarget, permissionTarget } from './PermissionTarget';
+import { permissionDiffs, permissionEditContentMissing, permissionFitsLine, permissionLacksTarget, permissionTarget, shownTargetName } from './PermissionTarget';
 import {
   decisionByEntryId,
   isFileAccessWaiting,
@@ -27,6 +27,7 @@ import type {
 } from './ThreadRequestModels';
 import { asksForAccess } from '../yuyu/AskedAccess';
 import { wordedText } from '../yuyu/HostMessage';
+import { approvalToolTitle } from '../yuyu/YuyuBrand';
 
 export function decisionEntryOf(entry: ThreadEntry | undefined): DecisionEntry | undefined {
   if (entry === undefined) return undefined;
@@ -130,6 +131,15 @@ const RISKY_COMMAND_FRAGMENTS: string[] = [
   'mkfs',
   'dd if=',
 ];
+
+export function parseMcpToolRef(value: unknown): McpToolRef | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const server = raw.server;
+  const tool = raw.tool;
+  return typeof server === 'string' && server.length > 0 && typeof tool === 'string' && tool.length > 0
+    ? { server, tool } : undefined;
+}
 
 export function parsePermissionRisk(value: unknown): PermissionRisk | undefined {
   if (value === 'safe' || value === 'risky' || value === 'destructive') {
@@ -242,12 +252,13 @@ export function relativeDisplayPath(path: string, folder?: string): string {
 }
 
 export function permissionTitle(permission: PermissionRequest, shown: string): string {
-  return wordedText(permission.titleMessage, permission.title, shown);
+  return approvalToolTitle(permission, shown) ?? wordedText(permission.titleMessage, permission.title, shown);
 }
 
 export function permissionSubject(permission: PermissionRequest, folder: string, shown: string): string {
   const target = permissionTarget(permission, folder);
   if (!target.missing) {
+    if (target.toolLabel !== undefined) return shownTargetName(target, shown.startsWith('zh'));
     if (target.kind === 'tool' && permission.titleMessage !== undefined && target.text === permission.title.trim()) {
       return permissionTitle(permission, shown);
     }
@@ -863,6 +874,23 @@ export function threadEntryAwaitsApproval(
     return true;
   }
   return false;
+}
+
+// A tool entry can ask again. Permission ids are scoped to the full session, not to its entry.
+export function permissionAnswerKey(sessionId: string | undefined, request: OpenRequest | undefined): string | undefined {
+  const id = (request?.asks ?? request)?.entry?.permission?.requestId ??
+    request?.entry?.botWorkRequest?.permission?.requestId;
+  return sessionId && id ? JSON.stringify([sessionId, id]) : undefined;
+}
+
+// Only older requests without a permission id need the entry and its time.
+export function overviewAnswerMatches(
+  sessionId: string | undefined, request: OpenRequest | undefined, itemId: string, askedAt: number,
+  answeredAt: (key: string) => number | undefined,
+): boolean {
+  const key = permissionAnswerKey(sessionId, request);
+  const at = answeredAt(key ?? itemId);
+  return at !== undefined && (key !== undefined || at >= askedAt);
 }
 
 /** Names what an answer to `request` goes to; changes when another ask takes the same entry id. */

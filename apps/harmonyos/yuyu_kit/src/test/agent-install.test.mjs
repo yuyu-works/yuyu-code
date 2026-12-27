@@ -6,8 +6,14 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { sampleOf } from './host-contract.mjs';
 import { hostModule } from './host-source.mjs';
-import { controls, load, open, sheetsIn, textOn } from './ets-page.mjs';
+import { all, controls, load, open, sheetsIn, textOn } from './ets-page.mjs';
 import * as kit from '../main/ets/index.ts';
+import { newSessionCommands } from '../../../entry/src/main/ets/state/ComposerInput.ts';
+import * as format from '../../../entry/src/main/ets/state/UsageLimitsFormat.ts';
+import * as model from '../../../entry/src/main/ets/state/UsageLimitsModel.ts';
+import * as agentPlan from '../../../entry/src/main/ets/state/AgentSubscription.ts';
+import * as subscriptions from '../../../entry/src/main/ets/state/UsageSubscriptions.ts';
+import * as subscriptionText from '../../../entry/src/main/ets/state/UsageSubscriptionText.ts';
 import * as settingsModel from '../../../entry/src/main/ets/state/AgentSettingsModel.ts';
 import { parseHostSettings } from '../../../entry/src/main/ets/state/HostAdminProtocol.ts';
 import { parseRichAgentStatus } from '../../../entry/src/main/ets/state/HostAgentsProtocol.ts';
@@ -28,13 +34,14 @@ const told = [];
 let log;
 let menu;
 const parts = {
-  ...kit, ...settingsModel, codexSignInText, rpcFailureWords, yuyuAgentText,
+  ...kit, ...agentPlan, ...subscriptions, ...model, ...format, ...subscriptionText, ...settingsModel, codexSignInText, rpcFailureWords, yuyuAgentText,
   scaledFont: (size) => size, ATTACHMENT_COUNT: 0, LengthMetrics: { vp: (size) => size },
   AppStorage: { get() {}, setOrCreate: (_, toast) => told.push(toast.message) },
   setTimeout() {}, clearTimeout() {},
   NewSessionAgentSheet: (props) => { menu = props; },
 };
 for (const path of [
+  'components/UsageSubscriptionRow.ets', 'components/UsageSubscriptionPanel.ets',
   'theme/HomeNewSessionStrings.ets', 'theme/HostAdminStrings.ets', 'theme/OverviewStrings.ets',
   'theme/ProvidersThemesStrings.ets', 'components/ToastOverlay.ets', 'components/AgentKeySheet.ets',
 ]) Object.assign(parts, load(path, parts));
@@ -44,11 +51,11 @@ const { HostAgentsPage } = load('pages/HostAgentsPage.ets', parts);
 const { HostHarnessesPage } = load('pages/HostHarnessesPage.ets', parts);
 const { HostAgentDetailPage } = load('pages/HostAgentDetailPage.ets', parts);
 const { NewSessionAgentBlock, NewSessionAgentSheet, NewSessionProjectSheet, buildAgentDisplayRows } =
-  load('components/NewSessionBlocks.ets', { ...parts, agentMarkMedia: () => null });
+  load('components/NewSessionBlocks.ets', { ...parts, agentMarkMedia: () => null, projectStrings: () => ({ noProject: 'No project' }) });
 let projectsMenu;
 let composer;
 const { NewSessionPage } = load('pages/NewSessionPage.ets', {
-  ...parts, buildAgentDisplayRows,
+  ...parts, buildAgentDisplayRows, newSessionCommands,
   NewSessionProjectSheet: (props) => { projectsMenu = props; },
   ComposerMenuLayer: (props) => { composer = props; },
 });
@@ -116,9 +123,9 @@ function paired(agent, error) {
     hostEnvironmentByHost: {}, textSizeIndex: 2,
     // What the New session page reads besides.
     hostSettingsByHost: {}, noProjectByHost: {},
-    sessions: [], artifacts: [], newTiles: [], threads: {}, allAgentsByHost: {}, agentProvidersByHost: {},
+    sessions: [], artifacts: [], newTiles: [], threads: {}, commandsByHost: {}, draftImageUnsupported: {}, allAgentsByHost: {}, agentProvidersByHost: {},
     agentOptionsByHost: {}, newSessionText: () => '', newSessionDraftHost() {}, shouldShowStarPrompt: () => false,
-    canUpload: () => false, workflowsForHost: () => [], defaultStartAgentForHost() {}, providersForHost: () => [],
+    canUpload: () => false, startableWorkflows: () => [], defaultStartAgentForHost() {}, providersForHost: () => [],
   }.report(agent);
 }
 
@@ -320,6 +327,51 @@ test('Overview asks to sign in a signed-out agent none of whose providers can be
 
 test('Overview asks to sign in a signed-out agent on a computer that reports neither field', () => {
   assert.match(signInAlert({}), /Out needs you to sign in again/);
+});
+
+test('a program path refill does not count as an edit until the user changes it', async () => {
+  const status = { ...installed, program: 'tool', binaryOverride: '/cached/tool' };
+  const store = paired(status);
+  const page = show(HostAgentDetailPage, store);
+  const change = all(page, 'TextInput').at(-1).onChange[0];
+  change(page.binaryDraft);
+  assert.equal(page.binaryTouched, false);
+  store.report({ ...status, binaryOverride: '/fresh/tool' });
+  await new Promise(setImmediate);
+  assert.equal(page.binaryDraft, '/fresh/tool');
+  change('/edited/tool');
+  assert.equal(page.binaryTouched, true);
+  page.syncFromAgent(false);
+  assert.equal(page.binaryDraft, '/edited/tool');
+});
+
+test('the agent program path keeps edits across the opening refresh, including an empty draft', async () => {
+  for (const edit of [undefined, '/new/tool', '']) {
+    const status = { ...installed, program: 'tool', binaryOverride: '/cached/tool' };
+    const store = paired(status);
+    const read = Promise.withResolvers();
+    store.refreshHostAgents = () => read.promise;
+    const page = show(HostAgentDetailPage, store);
+    assert.equal(page.binaryDraft, '/cached/tool');
+    if (edit !== undefined) all(page, 'TextInput').at(-1).onChange[0](edit);
+    store.report({ ...status, binaryOverride: '/fresh/tool' });
+    read.resolve();
+    await new Promise(setImmediate);
+    assert.equal(page.binaryDraft, edit ?? '/fresh/tool');
+    assert.equal(page.canSaveBinary(), edit === '/new/tool');
+  }
+});
+
+test('the agent program path stays editable after a failed refresh or save', async () => {
+  const store = paired({ ...installed, program: 'tool', binaryOverride: '/cached/tool' });
+  const page = show(HostAgentDetailPage, store);
+  all(page, 'TextInput').at(-1).onChange[0]('/custom/tool');
+  await new Promise(setImmediate);
+  store.setHostAgentBinary = async () => { throw refusal; };
+  await page.saveBinary();
+  page.syncFromAgent(false);
+  assert.equal(page.binaryDraft, '/custom/tool');
+  assert.equal(page.canSaveBinary(), true);
 });
 
 test('the agent page shows the plan and which providers are signed in, and takes a key only where the host does', () => {
@@ -629,6 +681,33 @@ test('does not mark a wrongProgram CLI override as cliInstalled in LiveSessions'
   assert.equal(byId.get('codex')?.cliTooOld, true);
 });
 
+test('only a regular new session offers No project', async () => {
+  const store = paired(installed);
+  const page = open(NewSessionPage, { store, palette: {}, strings: { language: 'en' } });
+  const resume = [];
+  store.newDraftKey = id => id;
+  const payload = kit.normalizeIncomingShareRecords('incoming', 1, [{ content: 'hello' }]);
+  const share = { owner: 'first', payload, note: '', newSession: true, hostId: 'mac', projectPath: '/x' };
+  store.shareTarget = (id, hostId, path) =>
+    id === payload.id && hostId === share.hostId && path === share.projectPath ? share : undefined;
+  Object.assign(page, {
+    initialHostId: share.hostId, initialProjectPath: share.projectPath,
+    hosts: [{ id: 'mac' }], hostId: 'mac', projects: [{ path: '/x', name: 'x' }], projectPath: '/x',
+    showProjectSheet: true, onResumeShare: (...args) => resume.push(args),
+  });
+  for (const shareId of ['incoming', '']) {
+    page.shareId = shareId;
+    textOn(page);
+    assert.equal(textOn(open(NewSessionProjectSheet, projectsMenu)).includes('No project'), !shareId);
+    assert.equal(composer.allowNoProject, !shareId);
+  }
+  page.shareId = 'incoming';
+  await page.chooseProject(null);
+  assert.deepEqual(resume, []);
+  await page.chooseProject('/y');
+  assert.deepEqual(resume, [['incoming', 'mac', '/y']]);
+});
+
 test('New session orders pinned projects before recents, including when searching', () => {
   const store = paired(installed);
   const page = open(NewSessionPage, { store, palette: {}, strings: { language: 'en' } });
@@ -665,4 +744,95 @@ test('New session orders accounts within install groups as each computer reports
   page.hostId = 'pc';
   assert.equal(ids(), 'cline,pi,codex,codex~work');
   assert.equal(page.agents[0].id, 'pi');
+});
+
+test('an agent status received during an agents.list read wins on the detail page', () => {
+  const client = new LiveSessions('mac', 'Studio Mac', true);
+  const before = { id: 'codex', name: 'Desk', state: 'ready', subscription: { renews: false } };
+  const request = client.listAgents();
+  const stopped = { ...before, subscription: { renews: true, stopped: { at: 1234 } } };
+  client.receive({ type: 'agent.status', status: stopped });
+  const late = client.receive({ type: 'response', id: request.id, ok: true, result: [before] });
+  assert.equal(late.richAgents[0].subscription.stoppedAt, 1234);
+  assert.equal(late.allAgents[0].subscriptionStopped, true);
+  const next = client.listAgents();
+  client.receive({ type: 'agent.status', status: before });
+  assert.equal(client.receive({ type: 'response', id: next.id, ok: true, result: [stopped] })
+    .richAgents[0].subscription.stoppedAt, undefined);
+});
+
+function subscriptionPage(status, extra = {}) {
+  const store = paired(status);
+  const calls = [];
+  Object.assign(store, {
+    hostById: () => ({ name: 'Studio Mac' }), usageLimitHosts: [],
+    ensureOverviewUsageLimits() {},
+    refreshUsageLimit: async (...args) => calls.push(args),
+    offersCodexDeviceSignInFor: () => status.id === 'codex',
+  });
+  const Page = load('pages/HostAgentDetailPage.ets', { ...parts, SUBSCRIPTION_DATES: true }).HostAgentDetailPage;
+  const page = open(Page, { store, hostId: 'mac', agentId: status.id, palette: {}, strings: { language: 'en' }, ...extra });
+  return { store, page, calls };
+}
+
+test('agent dates precede settings, follow live stops and recovery, and never replace login refresh', async () => {
+  const status = { id: 'claude-code', name: 'Studio', state: 'ready', supportsLogout: false, isDefault: false,
+    subscription: { renews: false } };
+  const { store, page, calls } = subscriptionPage(status);
+  assert.match(textOn(page), /Enabled.*Account.*No expiry date yet.*Display name.*[Cc]olor.*[Pp]ath/);
+  const stopped = { ...status, subscription: { renews: true, stopped: { at: 1234 }, routines: 2 } };
+  store.report(stopped);
+  assert.match(textOn(page), /Plan stopped.*payment failed.*Already stopped.*Scheduled tasks: 2.*Open website/);
+  assert.doesNotMatch(textOn(page), /Bots affected: 0/);
+  await press(page, 'Check again');
+  assert.deepEqual(calls, [['mac', 'claude-code']]);
+  await press(page, 'Choose another account');
+  assert.match(textOn(page), /Studio Mac/);
+  assert.deepEqual(store.asked, []);
+  store.report({ ...status, subscription: { renews: false, date: { day: '2030-10-20', source: 'user' } } });
+  assert.match(textOn(page), /Oct 20.*Entered by you/);
+  assert.doesNotMatch(textOn(page), /Plan stopped|Already stopped|Choose another account/);
+  store.report({ ...status, subscription: undefined });
+  assert.doesNotMatch(textOn(page), /Set date|Renews automatically/);
+  assert.doesNotMatch(textOn(show(HostAgentDetailPage, paired(stopped))), /Plan stopped|Open website/);
+});
+
+test('only a supported device sign-in offers a phone login after expiry', async () => {
+  const status = { id: 'claude-code', name: 'Studio', state: 'ready', credentialExpired: true };
+  const { page, store } = subscriptionPage(status);
+  assert.match(textOn(page), /Sign in again on Studio Mac/);
+  assert.doesNotMatch(textOn(page), /device code/);
+  store.report({ ...status, credentialExpired: false, signIn: 'required' });
+  assert.doesNotMatch(textOn(page), /expired/i);
+  const codex = subscriptionPage({ ...status, id: 'codex', signIn: 'expired' }).page;
+  assert.match(textOn(codex), /expired.*device code/);
+  await press(codex, 'Sign in with a device code');
+  assert.equal(codex.showCodexSignInSheet, true);
+});
+
+test('changing accounts is an explicit choice and excludes the stopped account and other stopped agents', async () => {
+  const status = { id: 'claude-code', name: 'Studio', state: 'ready', signIn: 'signed-in',
+    subscription: { renews: true, stopped: { at: 1234 } }, account: { id: 'team', email: 'mail@example.invalid' } };
+  const picked = [];
+  const { page, store } = subscriptionPage(status, { onOpenAgent: id => picked.push(id) });
+  const available = { ...status, id: 'claude-code~other', name: 'Other', subscription: { renews: true },
+    account: { id: 'other', email: 'mail@example.invalid' } };
+  store.hostRichAgentsByHost.mac.push(...[available, { ...available, id: 'claude-code~same', name: 'Same',
+    account: status.account }, { ...status, id: 'claude-code~off', name: 'Off' }].map(parseRichAgentStatus));
+  assert.doesNotMatch(textOn(page), /View Other/);
+  await press(page, 'Choose another account');
+  assert.deepEqual(picked, []);
+  assert.doesNotMatch(textOn(page), /View Same|View Off/);
+  await press(page, 'View Other');
+  assert.deepEqual(picked, ['claude-code~other']);
+  assert.deepEqual(store.asked, []);
+});
+
+test('the limits link passes only the original computer and agent', async () => {
+  const calls = [];
+  const { page } = subscriptionPage({ id: 'claude-code~team', name: 'Studio', state: 'ready',
+    account: { email: 'example@example.invalid' }, subscription: { renews: true } },
+    { onOpenLimits: (...ids) => calls.push(ids) });
+  await press(page, 'View limits for this account');
+  assert.deepEqual(calls, [['mac', 'claude-code~team']]);
 });

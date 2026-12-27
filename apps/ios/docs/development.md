@@ -31,6 +31,10 @@ Every screen draws with the same parts, which take the desktop's values; a scree
 
 A Debug build launched with `-KettuGallery YES` (`xcrun simctl launch <simulator> com.anzhiyu.yuyucode.ios -KettuGallery YES`) opens a page of every part instead of the app, to compare with the design; it is not in a Release build. `-KettuGallery you -KettuGalleryPage <name>` opens one page of You (`YuyuCode/Settings/YouGallery.swift`), of a made-up company server (`YuyuCode/CompanyServer/CompanyGallery.swift`) or of its teams (`YuyuCode/Teams/TeamGallery.swift`, and `TeamFlowGallery.swift` for the pages that cover the screen while a device comes to a team), such as `add-check`, `company-down`, `teams-home` or `teams-let-new-fill`; the company ones need `YuyuBrand.TEAM_INSTANCES` on, which stays off in commits.
 
+On a fresh simulator, `-KettuGallery you-signedout -KettuGalleryPage interrupted` opens You without computers and restores a synthetic interrupted artifact preview from a temporary directory. Follow the notice or open Report a problem, leave the optional field empty and tap Review. Export to Files and check that `description.txt` matches the preview and only `device.json` accompanies it. Cancel and reopen the form to check that the summary is still available. This fixture disables submission.
+
+For two independent events, use `interrupted-older` or `interrupted-newer` as the page. Add a note to the interruption and leave the form. Open the new notice for a synthetic iOS crash report, add different details and leave again. From You, open Report a problem and select each unsent report. Each export should contain only its own summary and note. Only the iOS event offers the synthetic diagnostic, initially unchecked. Switching events clears the attachment selection. Neither fixture has computers or allows submission.
+
 With `-KettuGallery remote-desktop` it opens Remote Desktop on a painted computer, so that its controls can be tried without a paired one, and `-KettuRemoteLog <file>` writes down what each gesture would have sent. `RemoteDesktopGallery.swift` lists the other states it can show.
 
 `-KettuGallery cards -KettuCards <page>` draws the widgets, Live Activities, islands and Siri's snippets from the same views and samples as the extension, since a simulator's Home Screen is slow to set up: `bot`, `project`, `sessions`, `limits`, `overview`, `lock`, `live`, `live-background`, `follow`, `island`, `siri` and the rest in `YuyuCode/Surfaces/CardGallery.swift`, with `-KettuCardLook tinted` or `clear` for the Home Screen's other looks. `-KettuGallery system` writes the samples where the real widgets and the share sheet read them, and `-KettuLive request,follow-bot` starts real Live Activities.
@@ -86,6 +90,14 @@ node ../../tools/yuyu/bot-felt.mjs
 ```
 
 The first also writes the names of the sets, outfits and characters into `Resources/Yuyu.xcstrings`, and CI checks its output. The second paints the felt in Chrome, whose canvas drawing differs a little between machines, so it runs by hand when the felt or a plush shape changes.
+
+### Check Bot avatars during navigation
+
+Launch a Debug build on an iPhone with `-KettuGallery bots -KettuBotsLong YES`.
+
+1. In All, expand Dev's chats and open **Widget ideas**. Swipe back from the left edge and hold a third of the way across. Each avatar should stay with its own page, with no extra avatar over the messages.
+2. Drag back to the left to cancel. Check that the header avatar stays in place and tapping it opens About. Return to the chat and finish a back swipe. Check that the row still shows Dev's avatar and expression.
+3. Open Dev's main chat and drag the messages up to collapse the header. Repeat the partial swipe and cancel, then drag the messages down to expand the header and use the back button. Repeat with Reduce Motion on.
 
 ## Host messages
 

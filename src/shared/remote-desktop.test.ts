@@ -237,6 +237,39 @@ describe('remote-desktop protocol codecs & validators', () => {
     expect(avcCodecFromConfig(new Uint8Array([0x01, 0x64]))).toBe('avc1.42e01e')
   })
 
+  it('accepts side buttons without click counts and bounds each zoom change', () => {
+    for (const button of ['back', 'forward']) {
+      const press = { kind: 'mouseButton', button, action: 'down' }
+      expect(sanitizeRemoteDesktopInputEvent({ ...press, clicks: 2 })).toEqual(press)
+    }
+    const change = { kind: 'zoom', phase: 'change', amount: 0.05 }
+    const parse = (event: unknown) => parseRemoteDesktopViewerControl({ type: 'input', event })
+    expect(parse(change)).toEqual({ type: 'input', event: change })
+    expect(parse({ ...change, x: -1, y: 2, amount: 20 })).toEqual({
+      type: 'input',
+      event: { ...change, x: 0, y: 1, amount: 9 },
+    })
+    expect(parse({ ...change, amount: -1 })).toMatchObject({ event: { amount: -0.9 } })
+    for (const phase of ['begin', 'end']) {
+      expect(parse({ ...change, phase })).toEqual({
+        type: 'input',
+        event: { kind: 'zoom', phase, amount: 0 },
+      })
+    }
+    for (const bad of [
+      { phase: 'start' },
+      { phase: undefined },
+      { amount: NaN },
+      { amount: Infinity },
+      { phase: 'end', amount: '0' },
+      { x: 0.4 },
+      { y: 0.4 },
+      { x: 0, y: NaN },
+    ]) {
+      expect(parse({ ...change, ...bad })).toBeNull()
+    }
+  })
+
   it('validates and clamps RemoteDesktopInputEvent variants strictly', () => {
     expect(sanitizeRemoteDesktopInputEvent({ kind: 'mouseMove', x: 1.5, y: -0.2 })).toEqual({
       kind: 'mouseMove',

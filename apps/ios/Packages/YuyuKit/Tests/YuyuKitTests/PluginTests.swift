@@ -71,13 +71,38 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
 }
 
 @Suite struct PluginDecoding {
+  @Test func staleConfirmationCannotApplyAReplacement() throws {
+    let shown: InstalledYuyuPlugin = try installed(extra: [
+      "held": ["revision": "new", "script": false, "permissions": [], "foundAt": 1, "updateToken": "A"]
+    ]).decode()
+    var current = shown
+    #expect(shown.matchesReviewedUpdate(current))
+    current.held?.updateToken = "B"
+    #expect(!shown.matchesReviewedUpdate(current))
+    #expect(!shown.matchesReviewedUpdate(nil))
+    current = shown
+    current.held?.permissions = ["sessions.content"]
+    #expect(!shown.matchesReviewedUpdate(current))
+    current = shown
+    current.revision = "reinstalled"
+    #expect(!shown.matchesReviewedUpdate(current))
+    var legacy = shown
+    legacy.held?.updateToken = nil
+    #expect(legacy.matchesReviewedUpdate(legacy))
+    current = legacy
+    current.held?.revision = "another"
+    #expect(!legacy.matchesReviewedUpdate(current))
+  }
+
   @Test func heldUpdateChecksPackageAndAccessConsent() throws {
     func held(_ fields: [String: Any]) throws -> PluginHeldUpdate {
       var raw: [String: Any] = ["revision": "new", "script": false, "foundAt": 1, "permissions": []]
       raw.merge(fields) { _, value in value }
       return try JSONDecoder().decode(PluginHeldUpdate.self, from: JSONSerialization.data(withJSONObject: raw))
     }
-    #expect(try held(["updateToken": "package"]).requiresDesktopUpdate)
+    #expect(try !held(["updateToken": "package"]).requiresDesktopUpdate)
+    #expect(try held(["updateToken": "package", "contents": ["version": "2"]]).requiresDesktopUpdate)
+    #expect(try held(["contents": [:]]).requiresDesktopUpdate)
     #expect(try held(["native": true]).requiresDesktopUpdate)
     #expect(try held(["permissions": ["future.permission"]]).requiresDesktopUpdate)
     #expect(try held(["servers": [["name": "new"]]]).requiresDesktopUpdate)
@@ -546,6 +571,9 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
     #expect(req.method == "plugins.applyUpdate")
     #expect(req.params == ["pluginId": "p0123456789ab"])
     #expect(req.params["platform"] == nil && req.params["shown"] == nil)
+    _ = try await client.applyPluginUpdate(id: "p0123456789ab", updateToken: "reviewed")
+    let reviewed = try #require(channel.requests.last)
+    #expect(reviewed.params == ["pluginId": "p0123456789ab", "updateToken": "reviewed"])
 
     let iosRoot = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

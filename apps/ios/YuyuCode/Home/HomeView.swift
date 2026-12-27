@@ -120,7 +120,9 @@ struct HomeView: View {
           parts(content, open: open)
         } else {
           ForEach(content.groups) { group in
-            computer(group, first: group.id == content.groups.first?.id && content.pinned.isEmpty, open: open)
+            computer(
+              group, chats: content.expandedChats,
+              first: group.id == content.groups.first?.id && content.pinned.isEmpty, open: open)
           }
         }
       }
@@ -167,18 +169,11 @@ struct HomeView: View {
     }
     if !queuedOfflineShares.isEmpty {
       let firstHost = app.host(queuedOfflineShares[0].destination.hostId)
-      let anyTargetOnline = queuedOfflineShares.contains { share in
-        app.host(share.destination.hostId)?.state.isConnected == true
-      }
       OfflineBotSharesBanner(
         shares: queuedOfflineShares,
         host: firstHost,
-        canSendNow: anyTargetOnline,
-        onRetry: {
-          for hostId in Set(queuedOfflineShares.map(\.destination.hostId)) {
-            app.flushOfflineBotShares(for: hostId, includeFailed: true)
-          }
-        },
+        canSendNow: { app.host($0.destination.hostId)?.state.isConnected == true },
+        onRetry: { app.flushOfflineBotShares(for: $0.destination.hostId, retrying: $0) },
         onCancel: { app.cancelOfflineBotShare($0) }
       )
       .padding(.horizontal, 16)
@@ -228,14 +223,16 @@ struct HomeView: View {
     }
   }
 
-  @ViewBuilder private func computer(_ group: HomeContent.Group, first: Bool, open: [String: Bool]) -> some View {
+  @ViewBuilder private func computer(
+    _ group: HomeContent.Group, chats: [String: BotChatList], first: Bool, open: [String: Bool]
+  ) -> some View {
     let key = homeHostFoldKey(group.host.id)
     // While a computer is moved only the headings stand, close enough to reach.
     let unfolded = !movingComputer && app.folds.isOpen(key: key, defaultOpen: true)
     Section {
       ListGapNotice(group.host)?.plainRow()
       if unfolded {
-        bots(group.bots, among: group.bots)
+        bots(group.bots, chats: chats)
         projects(group.projects, open: open, across: false)
         if group.bots.isEmpty && group.projects.isEmpty && group.host.state.isConnected {
           start(on: group.host)
@@ -268,7 +265,7 @@ struct HomeView: View {
     if !shownBots.isEmpty || (app.homeOnly == .all && botless != nil) {
       Section {
         if shownBots.isEmpty, let botless { HomeFirstBotRow(host: botless).plainRow() }
-        bots(shownBots, among: shownBots)
+        bots(shownBots, chats: content.expandedChats)
       } header: {
         header {
           HomePartHeader(title: Text("Bots"), hosts: online) { host in
@@ -300,9 +297,8 @@ struct HomeView: View {
       .listRowInsets(EdgeInsets())
   }
 
-  @ViewBuilder private func bots(_ items: [HostBot], among shown: [HostBot]) -> some View {
-    ForEach(items) { item in
-      let place = item.host.id
+  @ViewBuilder private func bots(_ shown: [HostBot], chats: [String: BotChatList]) -> some View {
+    ForEach(shown) { item in
       HomeBotRow(
         item: item, place: hosts.count > 1 && app.homeProjectLayout == .flat ? item.host.displayName : nil,
         selected: isOpen(item)
@@ -316,9 +312,10 @@ struct HomeView: View {
         HomeBotOrder.send(next, shown: shown)
       }
       .plainRow()
-      if app.folds.isOpen(key: item.bot.chatsFoldKey(on: place), defaultOpen: false), item.bot.openChats.count > 1 {
-        ForEach(Array(item.bot.openChats.enumerated()), id: \.element.id) { index, chat in
-          HomeBotChatRow(item: item, chat: chat, main: index == 0, selected: isOpen(chat, of: item)).plainRow()
+      if let list = chats[item.id], list.chats.count > 1 {
+        ForEach(list.chats) { chat in
+          HomeBotChatRow(item: item, chat: chat, main: chat.id == list.mainId, selected: isOpen(chat, of: item))
+            .plainRow()
         }
       }
     }

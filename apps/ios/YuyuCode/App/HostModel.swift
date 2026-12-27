@@ -9,6 +9,7 @@ final class HostModel: Identifiable {
   /// The host as the lists show it, its name, system and version as it last said.
   private(set) var info: HostInfo
   let client: HostClient
+  let sharedUploads = SharedUploadQueue()
   /// How far this device's clock is from the host's, for the times that run since one it sent.
   var clock: HostClock { client.clock }
   /// The sessions the host's clock was asked of since it connected.
@@ -165,6 +166,7 @@ final class HostModel: Identifiable {
   /// The other clients that have a session this device watches in front, by session, as the host
   /// last said; the host's own window and other devices, never this one.
   private(set) var viewers: [String: [SessionViewer]] = [:]
+  private(set) var appIssue: HostAppIssue?
   /// Open desktop browser tabs reported to the host for watched sessions.
   @ObservationIgnored let browserTabs = SessionBrowserTabs()
   @ObservationIgnored let screens: SessionScreens
@@ -192,6 +194,13 @@ final class HostModel: Identifiable {
   }
   /// The pull requests and issues its replies name.
   @ObservationIgnored private(set) lazy var references = GitHubReferences(host: self)
+  /// Pending copies belong to this computer, even when the import page is closed.
+  @ObservationIgnored private(set) lazy var sessionImports = SessionImportState(
+    client: client, hostId: id, cache: deviceCache
+  ) { [weak self] in
+    guard let self, self.state.isConnected else { return nil }
+    return self.welcomeGeneration
+  }
   /// The titles of the artifacts its replies link to by address alone.
   @ObservationIgnored private(set) lazy var artifactTitles = ArtifactTitles(client: client)
   /// The sessions and Bot requests its threads can name.
@@ -1724,7 +1733,8 @@ final class HostModel: Identifiable {
   /// 同意或忽略一条外部记忆提议。
   func answerBotMemoryProposal(botId: String, proposal: BotMemoryProposal, remember: Bool) async throws {
     try await client.answerBotMemoryProposal(
-      botId: botId, sessionId: proposal.sessionId, entryId: proposal.entryId, remember: remember)
+      botId: botId, sessionId: proposal.sessionId, entryId: proposal.entryId, remember: remember,
+      digest: proposal.digest)
     let remaining = (botMemoryProposals[botId] ?? []).filter { $0.id != proposal.id }
     cache.load(botMemoryProposals: remaining, for: botId)
   }
@@ -2253,6 +2263,7 @@ final class HostModel: Identifiable {
         removeUnusedAttachments()
         app?.pairingRequests.connected(self)
         if !resuming {
+          appIssue = nil
           readAhead?.connected()
           cache.reconnected()
           browserTabs.clear()
@@ -2420,6 +2431,7 @@ final class HostModel: Identifiable {
           }
           app?.pairingRequests.receive(event, from: self)
         }
+        if type == "host.app" { appIssue = HostAppIssue(event: json) }
         if let (sessionId, list) = SessionViewer.event(json) { viewers[sessionId] = list.isEmpty ? nil : list }
         browserTabs.handleEvent(json)
         if type == "sshVault.changed",

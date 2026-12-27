@@ -435,6 +435,7 @@ export function GrantAskRow({
       await host('sessions.answerBotTargetAccess', {
         sessionId: ask.sessionId,
         entryId: ask.entryId,
+        ...(ask.grantRevision !== undefined ? { grantRevision: ask.grantRevision } : {}),
         decision,
         ...(decision === 'decline' || !requestedPath
           ? ask.handoff &&
@@ -547,7 +548,9 @@ export function GrantAskRow({
             .join(' · ')
         : ask.registerProjectOnly || inheritedByComputer
           ? [
-              t('profile.grantRegisterProject', { name: shownName, bot: shownBotName }),
+              ask.registerProjectOnly
+                ? t('profile.grantRegisterProject', { name: shownName, bot: shownBotName })
+                : t('targetAccess.wantsMigrateProject'),
               !unchecked &&
                 t(
                   inheritedByComputer

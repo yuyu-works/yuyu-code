@@ -1165,6 +1165,10 @@ export function sessionsValidators(
     },
     'sessions.copyBotWork': session,
     'sessions.deleteBotWork': session,
+    'sessions.botWorkFullAccess': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), id: string(o, 'id', ID_CHARS), holds: flag(o, 'holds') }
+    },
     'sessions.botWorkDelivery': (params) => {
       const o = fields(params)
       const id = sessionId(o)
@@ -1543,6 +1547,15 @@ export function sessionsValidators(
         throw invalidParams('decision must be allow_once, allow_permanent, or decline')
       }
       const decision: BotTargetAccessDecision = o.decision
+      const { grantRevision } = o
+      if (
+        grantRevision !== undefined &&
+        (typeof grantRevision !== 'number' ||
+          !Number.isSafeInteger(grantRevision) ||
+          grantRevision < 1)
+      ) {
+        throw invalidParams('grantRevision must be a positive integer')
+      }
       let projectMode: BotHostProjectMode | undefined
       if (o.projectMode !== undefined) {
         if (!isBotHostProjectMode(o.projectMode)) {
@@ -1602,6 +1615,7 @@ export function sessionsValidators(
         ...(o.level === undefined ? {} : { level: grantLevel(o.level) }),
         ...(registerProject === undefined ? {} : { registerProject }),
         ...(unregisterProject === undefined ? {} : { unregisterProject }),
+        ...(grantRevision === undefined ? {} : { grantRevision }),
         ...optionalShown(o),
       }
     },

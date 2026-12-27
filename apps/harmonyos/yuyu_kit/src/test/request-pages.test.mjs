@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as needModel from '../../../entry/src/main/ets/yuyu/parity/YuyuNeedModel.ts';
+import { needWords } from '../../../entry/src/main/ets/yuyu/parity/YuyuNeedText.ts';
 import * as kit from '../main/ets/index.ts';
 import { botWorkAskedInChats } from '../../../entry/src/main/ets/state/RequestStore.ts';
 import * as overviewNote from '../../../entry/src/main/ets/state/OverviewDecisionNote.ts';
@@ -23,6 +25,7 @@ let beside;
 let swarmLanes;
 
 const parts = {
+  ...needModel, needWords, securityLock: { lockCount: 0 },
   ...kit, ...overviewNote, ...swarmProtocol, ...serverCopy, ...teamText, pendingErrorMessage, formatFileCount, yuyuUiCopy, botAsksText, botWorkAskedInChats, QuestionCard, RequestDock, BotWorkRequestCard: QuestionCard, BotChannelReplyCard: QuestionCard, BotDeliveryCard: QuestionCard, $r: name => name,
   LengthMetrics: { vp: n => n },
   scaledFont: size => size, stringsFor: () => ({}), showsAskedAccess: () => false,
@@ -36,7 +39,7 @@ for (const path of [
   'yuyu/YuyuOverviewNoteStrings.ets',
   'state/WorktreeQuestions.ets',
   'components/ReviewItemTitle.ets', 'components/DockActionRow.ets', 'components/PermissionTargetBox.ets',
-  'components/RequestCopy.ets', 'components/RequestCardParts.ets', 'components/OverviewReviewTypes.ets',
+  'components/RequestCopy.ets', 'components/RequestCardParts.ets', 'components/OverviewReviewTypes.ets', 'yuyu/parity/YuyuNeedActions.ets',
 ]) Object.assign(parts, load(path, parts));
 const { OverviewDetailPage } = load('pages/OverviewDetailPage.ets', parts);
 const { SwarmPanelPage } = load('pages/SwarmPanelPage.ets', {
@@ -740,7 +743,7 @@ test('Overview skips note delivery and resolved records when a permission was al
 
     assert.equal(noteCalls.length, 0, buttonLabel);
     assert.equal(resolved.length, 0, buttonLabel);
-    assert.equal(toasts.length, 0, buttonLabel);
+    assert.deepEqual(toasts, [needWords('en').elsewhere], buttonLabel);
     // The answered-elsewhere item was dismissed from the queue and the next item is shown.
     assert.equal(store.pendingAsksBySession['mac/Publish'].answeredHere, true, buttonLabel);
     assert.match(textOn(page), new RegExp(CLEAN), buttonLabel);

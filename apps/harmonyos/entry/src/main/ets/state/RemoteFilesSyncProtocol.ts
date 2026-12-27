@@ -83,7 +83,7 @@ export function parseFileArchiveResult(raw: unknown): FileArchiveResult | undefi
   const bytesBase64 = str(o.bytes);
   if (bytesBase64.length === 0) return undefined;
   return {
-    filename: str(o.filename) || 'archive.zip',
+    filename: str(o.archiveName) || str(o.filename) || 'archive.zip',
     bytesBase64,
   };
 }

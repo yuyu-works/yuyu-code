@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 
+import { TerminalLockMachine } from '../../../yuyu_kit/src/main/ets/model/TerminalModels.ts';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as securityModel from '../main/ets/state/SecurityLockModel.ts';
 import {
   LOCK_TIMEOUT_15_MIN,
@@ -252,6 +254,8 @@ function createSecurityLockHarness(initialPrefs = { lockEnabled: true, lockTimeo
 
   const preferences = {
     getPreferencesSync: () => ({
+      hasSync: (k) => prefMap.has(k),
+      deleteSync: (k) => prefMap.delete(k),
       getSync: (k, fallback) => (prefMap.has(k) ? prefMap.get(k) : fallback),
       putSync: (k, v) => { prefMap.set(k, v); },
       flush: async () => {},
@@ -321,7 +325,7 @@ function createSecurityLockHarness(initialPrefs = { lockEnabled: true, lockTimeo
   });
   store.initialize({});
   return {
-    store, userAuth,
+    store, userAuth, preferences, prefMap,
     advance(ms) { now += ms; },
     emitAuthResult(code, authType) {
       assert.ok(pendingCallback, 'expected active userAuth prompt callback');
@@ -540,7 +544,7 @@ test('sensitive switches are independent and require verification to change', as
   const { SecuritySettings } = load('pages/SecuritySettings.ets', {
     ...securityModel, securityLock: h.store, yuyuSecurityText,
     emptyNotificationSnapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }),
-    notificationController: { setRequireAuthBeforeAllow: (on) => updates.push(on) },
+    notificationController: { setRequireAuthBeforeAllow: async (on) => { updates.push(on); return true; } },
     providersThemesStrings: () => ({}), scaledFont: (size) => size,
   });
   const page = open(SecuritySettings, {
@@ -603,4 +607,255 @@ test('Keep the selected biometric policy until the device reports its methods', 
   h.userAuth.getAvailableStatus = () => { throw Object.assign(new Error('status'), { code: USER_AUTH_TIMEOUT }); };
   assert.notEqual(await h.store.setEnabled(false, 'Disable'), 'success');
   assert.equal(h.store.snapshot().enabled, true);
+});
+
+test('lock settings distinguish first launch, saved choices and a retryable read', async () => {
+  const h = createSecurityLockHarness({});
+  assert.equal(h.store.snapshot().locked, false);
+  const open = h.preferences.getPreferencesSync;
+  h.preferences.getPreferencesSync = () => { throw new Error('open'); };
+  h.store.initialize({});
+  assert.equal(h.store.snapshot().locked, true);
+  assert.equal(h.store.snapshot().readFailed, true);
+  h.preferences.getPreferencesSync = open;
+  h.prefMap.set('lockEnabled', false);
+  assert.equal(await h.store.unlock('Retry'), 'success');
+  assert.equal(h.store.snapshot().readFailed, false);
+  assert.equal(h.store.snapshot().enabled, false);
+
+  const prefs = open();
+  h.preferences.getPreferencesSync = () => ({
+    ...prefs, getSync(key, fallback) {
+      if (key === 'lockEnabled') throw new Error('read');
+      return prefs.getSync(key, fallback);
+    },
+  });
+  h.store.initialize({});
+  assert.equal(h.store.snapshot().locked, true);
+  h.prefMap.set('lockEnabled', true);
+  h.prefMap.set('lockTimeoutMs', LOCK_TIMEOUT_5_MIN);
+  h.preferences.getPreferencesSync = open;
+  const retry = h.store.unlock('Retry');
+  assert.equal(h.store.snapshot().locked, true);
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  assert.equal(await retry, 'success');
+  assert.equal(h.store.snapshot().timeoutMs, LOCK_TIMEOUT_5_MIN);
+  assert.equal(h.store.snapshot().readFailed, false);
+});
+
+test('tools open after device verification while App Lock settings are still unavailable', async () => {
+  const h = createSecurityLockHarness();
+  h.preferences.getPreferencesSync = () => { throw new Error('unavailable'); };
+  h.userAuth.getAvailableStatus = type => {
+    if (type !== h.userAuth.UserAuthType.PIN) throw Object.assign(new Error('none'), { code: USER_AUTH_NOT_ENROLLED });
+  };
+  h.store.initialize({});
+  const { deviceDisconnectLabel } = load('components/LiveSurfaceParts.ets');
+  const { SurfacesPage } = load('pages/SurfacesPage.ets', {
+    securityLock: h.store, emptySecuritySnapshot, TerminalLockMachine, deviceDisconnectLabel,
+  });
+  let opened = 0;
+  const page = Object.assign(new SurfacesPage.struct(), { terminalPresent: true, openFirst() { opened++; } });
+  page.securityChanged();
+  const retry = h.store.unlock('Retry');
+  page.securityChanged();
+  assert.equal(opened, 0);
+  h.emitAuthResult(USER_AUTH_SUCCESS, h.userAuth.UserAuthType.PIN);
+  assert.equal(await retry, 'success');
+  assert.equal(h.store.snapshot().readFailed, true);
+  assert.equal(h.store.snapshot().enabled, true);
+  page.securityChanged();
+  assert.equal(opened, 1);
+});
+
+test('persistent read errors allow device verification or confirmed absence of credentials', async () => {
+  const h = createSecurityLockHarness();
+  h.preferences.getPreferencesSync = () => { throw new Error('unavailable'); };
+  h.userAuth.getAvailableStatus = (type) => {
+    if (type !== 1) throw Object.assign(new Error('none'), { code: USER_AUTH_NOT_ENROLLED });
+  };
+  h.store.initialize({});
+  const retry = h.store.unlock('Retry');
+  h.emitAuthResult(USER_AUTH_CANCELED);
+  assert.equal(await retry, 'canceled');
+  await unlockFreshStore(h);
+  assert.equal(h.store.snapshot().readFailed, true);
+  h.store.onBackground();
+  h.store.onForeground();
+  assert.equal(h.store.snapshot().locked, true);
+  h.userAuth.getAvailableStatus = () => { throw Object.assign(new Error('busy'), { code: USER_AUTH_BUSY }); };
+  assert.equal(await h.store.unlock('Retry'), 'canceled');
+  assert.equal(h.store.snapshot().locked, true);
+  h.userAuth.getAvailableStatus = () => { throw Object.assign(new Error('none'), { code: USER_AUTH_NOT_ENROLLED }); };
+  h.store.onForeground();
+  assert.equal(h.store.snapshot().locked, true);
+  assert.equal(await h.store.unlock('Retry'), 'success');
+  assert.equal(h.store.snapshot().locked, false);
+  assert.equal(h.store.snapshot().readFailed, true);
+});
+
+test('lock settings reflect only flushed values, including when disabling without credentials', async () => {
+  for (const [initial, key, field, next, change] of [
+    [false, 'lockEnabled', 'enabled', true, (s) => s.setEnabled(true, 'Enable')],
+    [true, 'lockEnabled', 'enabled', false, (s) => s.setEnabled(false, 'Disable')],
+    [true, 'lockTimeoutMs', 'timeoutMs', LOCK_TIMEOUT_5_MIN, (s) => s.setTimeoutMs(LOCK_TIMEOUT_5_MIN, 'Delay')],
+    [true, 'allowPinFallback', 'allowPinFallback', false, (s) => s.setAllowPinFallback(false, 'PIN')],
+  ]) {
+    for (const failure of ['put', 'flush', 'none']) {
+      const h = createSecurityLockHarness({ lockEnabled: initial });
+      if (initial) await unlockFreshStore(h);
+      const old = h.store.snapshot()[field];
+      const previous = h.prefMap.get(key);
+      const prefs = h.store.prefs;
+      const pending = Promise.withResolvers();
+      const flushing = Promise.withResolvers();
+      if (failure === 'put') prefs.putSync = () => { throw new Error('put'); };
+      prefs.flush = () => { flushing.resolve(); return pending.promise; };
+      const result = change(h.store);
+      h.emitAuthResult(USER_AUTH_SUCCESS);
+      if (failure !== 'put') {
+        await flushing.promise;
+        assert.equal(h.store.snapshot()[field], old);
+        if (failure === 'flush') pending.reject(new Error('flush'));
+        else pending.resolve();
+      }
+      assert.equal(await result, failure === 'none' ? 'success' : 'saveFailed');
+      assert.equal(h.store.snapshot()[field], failure === 'none' ? next : old);
+      assert.equal(h.prefMap.get(key), failure === 'none' ? next : previous);
+    }
+  }
+  const h = createSecurityLockHarness();
+  h.userAuth.getAvailableStatus = () => { throw Object.assign(new Error('none'), { code: USER_AUTH_NOT_ENROLLED }); };
+  h.store.refreshCapability();
+  h.store.prefs.flush = async () => { throw new Error('flush'); };
+  assert.equal(await h.store.setEnabled(false, 'Disable'), 'saveFailed');
+  assert.equal(h.store.snapshot().enabled, true);
+});
+
+test('the approval switch explains a failed read, retries it, and reports a rejected write', async () => {
+  const { controls, load, open, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const { yuyuSecurityText } = await import('../main/ets/yuyu/YuyuSecurityText.ts');
+  const h = createSecurityLockHarness({});
+  let retries = 0;
+  const notificationController = {
+    retryApprovalPreference() { retries++; },
+    async setRequireAuthBeforeAllow() { return false; },
+  };
+  const { SecuritySettings } = load('pages/SecuritySettings.ets', {
+    ...securityModel, securityLock: h.store, yuyuSecurityText, notificationController,
+    emptyNotificationSnapshot: () => ({ approvalReadFailed: true, prefs: { requireAuthBeforeAllow: true }, rev: 1 }),
+    providersThemesStrings: () => ({}), scaledFont: size => size,
+  });
+  const page = open(SecuritySettings, {
+    store: { textSizeIndex: 1 }, palette: {}, strings: { language: 'en', retry: 'Retry' }, security: h.store.snapshot(),
+  });
+  assert.match(textOn(page), /could not read.*verification/i);
+  controls(page).find(it => it.label === 'Retry').press();
+  assert.equal(retries, 1);
+  page.notifState = { approvalReadFailed: false, prefs: { requireAuthBeforeAllow: true }, rev: 2 };
+  const messages = [];
+  page.toast = text => messages.push(text);
+  const pending = page.changeVerification(false, false);
+  h.emitAuthResult(USER_AUTH_SUCCESS);
+  await pending;
+  assert.equal(page.notifState.prefs.requireAuthBeforeAllow, true);
+  assert.deepEqual(messages, [yuyuSecurityText('en').saveFailed]);
+});
+
+test('window privacy waits for the system, reports an unapplied choice and retries without another preference write', async () => {
+  const { load, open, controls, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const { yuyuSecurityText } = await import('../main/ets/yuyu/YuyuSecurityText.ts');
+  const h = createSecurityLockHarness({});
+  const pending = Promise.withResolvers();
+  const modes = [];
+  let supported = false;
+  h.store.attachWindow({
+    async setWindowPrivacyMode(on) {
+      modes.push(on);
+      if (on && !supported) await pending.promise;
+    },
+  });
+  await new Promise(setImmediate);
+  assert.equal(h.store.snapshot().enabled, false);
+  const settled = [];
+  const saving = h.store.setHideInRecents(true).then(result => settled.push(result));
+  await new Promise(setImmediate);
+  assert.deepEqual(modes, [false, true]);
+  assert.deepEqual(settled, [], 'success waits for the active window');
+  pending.reject(new Error('unavailable'));
+  await saving;
+  assert.deepEqual(settled, ['privacyFailed']);
+  assert.equal(h.prefMap.get('hideInRecents'), true);
+  assert.equal(h.store.snapshot().hideInRecents, true);
+  assert.equal(h.store.snapshot().windowPrivacyApplied, false);
+  const { SecuritySettings } = load('pages/SecuritySettings.ets', {
+    ...securityModel, securityLock: h.store, yuyuSecurityText,
+    emptyNotificationSnapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }),
+    providersThemesStrings: () => ({}), scaledFont: size => size,
+  });
+  const page = open(SecuritySettings, {
+    store: { textSizeIndex: 1 }, palette: {}, strings: { language: 'zh-CN', retry: '重试' }, security: h.store.snapshot(),
+  });
+  await new Promise(setImmediate);
+  page.security = h.store.snapshot();
+  assert.match(textOn(page), /这项还没生效/);
+  supported = true;
+  h.store.prefs.putSync = () => assert.fail('retry should use the saved choice');
+  controls(page).find(c => c.label === '重试').press();
+  await new Promise(setImmediate);
+  page.security = h.store.snapshot();
+  assert.equal(page.security.windowPrivacyApplied, true);
+  assert.equal(page.security.windowPrivacyFailed, false);
+  assert.doesNotMatch(textOn(page), /这项还没生效/);
+});
+
+test('a detached window cannot mark the current window as protected', async () => {
+  const h = createSecurityLockHarness({ hideInRecents: true });
+  const previous = Promise.withResolvers();
+  h.store.attachWindow({ setWindowPrivacyMode: () => previous.promise });
+  h.store.detachWindow();
+  h.store.attachWindow({ setWindowPrivacyMode: async () => { throw new Error('not supported'); } });
+  await new Promise(setImmediate);
+  previous.resolve();
+  await new Promise(setImmediate);
+  assert.equal(h.store.snapshot().windowPrivacyFailed, true);
+  assert.equal(h.store.snapshot().windowPrivacyApplied, false);
+});
+
+test('a rejected privacy change keeps the last confirmed window mode separate from the choice', async () => {
+  const h = createSecurityLockHarness({ hideInRecents: true });
+  h.store.attachWindow({
+    setWindowPrivacyMode(on) {
+      if (!on) throw new Error('unavailable');
+      return Promise.resolve();
+    },
+  });
+  await new Promise(setImmediate);
+  assert.equal(h.store.snapshot().windowPrivacyApplied, true);
+  assert.equal(await h.store.setHideInRecents(false), 'privacyFailed');
+  assert.equal(h.store.snapshot().hideInRecents, false);
+  assert.equal(h.store.snapshot().windowPrivacyApplied, true);
+  assert.equal(h.store.snapshot().windowPrivacyFailed, true);
+});
+
+test('sharing waits for foreground and any unlock due on return', async () => {
+  const h = createSecurityLockHarness({ lockEnabled: true, lockTimeoutMs: LOCK_TIMEOUT_1_MIN });
+  assert.equal(h.store.canProcessShares, false);
+  await unlockFreshStore(h);
+  assert.equal(h.store.canProcessShares, true);
+  h.store.onBackground();
+  h.advance(100);
+  assert.equal(h.store.canProcessShares, false);
+  h.store.onForeground();
+  assert.equal(h.store.canProcessShares, true);
+  h.store.onBackground();
+  h.advance(LOCK_TIMEOUT_1_MIN);
+  h.store.lockIfDue();
+  h.store.onForeground();
+  assert.equal(h.store.canProcessShares, false);
+  await unlockFreshStore(h);
+  assert.equal(h.store.canProcessShares, true);
+  const off = createSecurityLockHarness({ lockEnabled: false });
+  off.store.onBackground();
+  assert.equal(off.store.canProcessShares, true);
 });

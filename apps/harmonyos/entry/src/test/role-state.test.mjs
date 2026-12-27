@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { resolveDraftSessionConfig, startValues } from '@yuyu/kit';
 import * as edit from '../main/ets/state/RoleEditor.ts';
 import * as session from '../main/ets/state/SessionRoles.ts';
-import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 
 const role = {
   slug: 'review', ref: 'review', title: 'Review', description: '', body: 'Read',
@@ -144,6 +144,18 @@ test('a rejected rename never claims an identical role created elsewhere, even i
     assert.equal(host.calls.length, 1);
     assert.equal(host.current.roles.at(-1).body, 'Read');
   }
+});
+
+test('an unreadable rename reply keeps the original attempt for the next check', async () => {
+  const client = new HostSessions('one', 'Mac', async () => {}, () => {});
+  const request = client.wire.request('roles.save');
+  const reply = client.call(request).catch(error => error);
+  client.receive({ type: 'error', id: request.id, error: null });
+  const { host, editor, draft } = renameAfter(await reply);
+  await assert.rejects(editor.save(draft));
+  host.current.roles.shift();
+  assert.equal((await editor.save(draft))?.slug, 'reader');
+  assert.equal(host.calls.length, 1);
 });
 
 test('an unconfirmed rename with both names present asks before choosing a free filename', async () => {

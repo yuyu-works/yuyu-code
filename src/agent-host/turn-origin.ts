@@ -15,7 +15,7 @@ export { isTurnOrigin, isTurnSource, type TurnOrigin, type TurnSource } from '@s
 /** A prompt as its origin is read from it; `own` when the user wrote it in this session. */
 export interface TurnPrompt extends Pick<
   QueuedPrompt,
-  'from' | 'channel' | 'approval' | 'kettu' | 'source'
+  'from' | 'channel' | 'approval' | 'kettu' | 'source' | 'madeAt'
 > {
   own: boolean
 }
@@ -205,7 +205,13 @@ export function promptHasBotFullAccess(
   if (carriesOn(prompt)) return record.botFullAccessTurn === true
   const { from } = prompt
   if (from === undefined) return prompt.own
-  return !bringsOutsideText(from) && from.bot?.level === 'full'
+  if (bringsOutsideText(from)) return false
+  // Only the app's completion report carries on the previous turn. A message the child
+  // writes itself may come from a lower level.
+  if (prompt.source === 'report' && from.ended && !from.bot) {
+    return record.botFullAccessTurn === true
+  }
+  return from.bot?.level === 'full'
 }
 
 /** The origin of a running turn once a message of `added` joins it: it never becomes more trusted. */
@@ -248,7 +254,7 @@ export function keepTurnPrompts(
 export const SOURCE_ORIGINS: Record<
   TurnSource,
   {
-    turn: TurnOrigin | 'kept' | 'from'
+    turn: TurnOrigin | 'kept' | 'from' | 'dated'
     work: TurnOrigin | 'kept' | 'sender' | 'from'
   }
 > = {
@@ -258,9 +264,9 @@ export const SOURCE_ORIGINS: Record<
   late_resume: { turn: 'unattended', work: 'kept' },
   // What woke it may be left from any turn before, also from one that was not the user's.
   agent: { turn: 'unattended', work: 'kept' },
-  // The words are the agent's, maybe of an earlier turn that was not the user's. The user picked
-  // among them, so to the work that asked they bring nothing new.
-  answer: { turn: 'unattended', work: 'kept' },
+  own_task: { turn: 'dated', work: 'kept' },
+  elsewhere: { turn: 'unattended', work: 'unattended' },
+  answer: { turn: 'dated', work: 'kept' },
   own_report: { turn: 'report', work: 'report' },
   report: { turn: 'from', work: 'from' },
   session: { turn: 'from', work: 'sender' },
@@ -282,14 +288,27 @@ export function workOriginOfPrompt(
   prompt: TurnPrompt,
   turnOrigin: TurnOrigin,
   kept: TurnOrigin | undefined,
+  ownSince?: number,
+  now?: number,
 ): TurnOrigin | undefined {
   const own = (prompt.source && SOURCE_ORIGINS[prompt.source]?.turn) ?? 'unattended'
-  const resolved =
-    own === 'kept'
-      ? kept
-      : own === 'from'
-        ? leastTrusted('continued', prompt.from?.turnOrigin)
-        : own
+  let resolved: TurnOrigin | undefined
+  if (own === 'kept') resolved = kept
+  else if (own === 'from') resolved = leastTrusted('continued', prompt.from?.turnOrigin)
+  else if (own === 'dated') {
+    const { madeAt } = prompt
+    // Equal ticks do not establish order. Nor does a local time now in the future.
+    resolved =
+      ownSince !== undefined &&
+      Number.isFinite(ownSince) &&
+      madeAt !== undefined &&
+      Number.isFinite(madeAt) &&
+      now !== undefined &&
+      madeAt > ownSince &&
+      madeAt <= now
+        ? 'continued'
+        : 'unattended'
+  } else resolved = own
   const sent = prompt.from?.turnOrigin === 'outside' ? 'outside' : notOwnersText(turnOrigin)
   return leastTrusted(resolved, sent)
 }
@@ -321,10 +340,10 @@ export function receivedWithPrompt(
  */
 export function sentWorkOrigin({
   workOrigin,
-  stillOwn,
-}: Pick<SessionRecord, 'workOrigin' | 'stillOwn'>): TurnOrigin | undefined {
+  ownSince,
+}: Pick<SessionRecord, 'workOrigin' | 'ownSince'>): TurnOrigin | undefined {
   const goesOn = workOrigin === 'report' || workOrigin === 'continued'
-  return goesOn && !stillOwn ? 'unattended' : workOrigin
+  return goesOn && ownSince === undefined ? 'unattended' : workOrigin
 }
 
 /** A prompt's own origin, as far as it tells that others or a chat channel had a part in it. */

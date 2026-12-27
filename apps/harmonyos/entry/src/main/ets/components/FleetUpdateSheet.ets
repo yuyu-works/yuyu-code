@@ -4,12 +4,14 @@ import type {
   FleetHostSnapshot,
   FleetUpdateStrategy,
   FleetUpdateSummary,
+  UpdateConfirmationAction,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { updateProcessingText } from '../yuyu/YuyuUpdateBatch';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
@@ -122,8 +124,19 @@ export struct FleetUpdateSheet {
     });
   }
 
+  private update(id: string, action: 'download' | 'restart' | UpdateConfirmationAction): () => void {
+    const send = this.store.updateAction(id, action);
+    return (): void => { void send().catch((): void => {}); };
+  }
+
+  private canCheck(): boolean {
+    return this.summary().hosts.some((item: FleetHostSnapshot): boolean =>
+      this.store.hostOnline(item.id) && !this.store.hostUpdateBusy(item.id) && this.store.hostUpdateSupportedByHost[item.id] !== false);
+  }
+
   private phaseLabel(host: FleetHostSnapshot): string {
     const s = hostAdminStrings(this.language);
+    if (host.phase === 'downloading' && this.store.hostUpdateAccepted(host.id)) return updateProcessingText(this.language);
     switch (host.phase) {
       case 'checking': return s.updateChecking;
       case 'available': return host.targetVersion ? `v${host.targetVersion}` : s.updateAvailableLabel;
@@ -193,18 +206,20 @@ export struct FleetUpdateSheet {
             .height(28).padding({ left: 10, right: 10 })
             .fontSize(scaledFont(12, this.textSizeIndex)).fontWeight(600)
             .fontColor('#FFFFFF').backgroundColor(this.palette.control).borderRadius(14)
-            .onClick((): void => { void this.store.restartHostUpdate(item.id).catch((): void => {}); });
+            .enabled(!this.store.hostUpdateBusy(item.id))
+            .onClick(this.update(item.id, 'restart'));
         } else if (item.phase === 'available' || item.phase === 'failed') {
           Button(hostAdminStrings(this.language).updateDownloadNow)
             .height(28).padding({ left: 10, right: 10 })
             .fontSize(scaledFont(12, this.textSizeIndex)).fontWeight(600)
             .fontColor(this.palette.control).backgroundColor(this.palette.controlTint).borderRadius(14)
-            .onClick((): void => { void this.store.downloadHostUpdate(item.id).catch((): void => {}); });
+            .enabled(!this.store.hostUpdateBusy(item.id))
+            .onClick(this.update(item.id, 'download'));
         }
       }
       .width('100%');
 
-      if (item.phase === 'downloading') {
+      if (item.phase === 'downloading' && !this.store.hostUpdateAccepted(item.id)) {
         Stack({ alignContent: Alignment.Start }) {
           Row().width('100%').height(4).borderRadius(2).backgroundColor(this.palette.subtle);
           Row().width(`${item.downloadPercent}%`).height(4).borderRadius(2).backgroundColor(this.palette.control);
@@ -224,25 +239,22 @@ export struct FleetUpdateSheet {
               Button(hostAdminStrings(this.language).updateRestartWhenIdle)
                 .height(30).padding({ left: 10, right: 10 }).fontSize(scaledFont(12, this.textSizeIndex))
                 .fontColor('#FFFFFF').backgroundColor(this.palette.control).borderRadius(12)
-                .onClick((): void => {
-                  void this.store.confirmHostUpdate(item.id, item.confirmation!.requestId, 'whenIdle').catch((): void => {});
-                });
+                .enabled(!this.store.hostUpdateBusy(item.id))
+                .onClick(this.update(item.id, 'whenIdle'));
             }
             if (item.confirmation.choices.includes('now')) {
               Button(hostAdminStrings(this.language).updateRestartNow)
                 .height(30).padding({ left: 10, right: 10 }).fontSize(scaledFont(12, this.textSizeIndex))
                 .fontColor(this.palette.ink).backgroundColor(this.palette.subtle).borderRadius(12)
-                .onClick((): void => {
-                  void this.store.confirmHostUpdate(item.id, item.confirmation!.requestId, 'now').catch((): void => {});
-                });
+                .enabled(!this.store.hostUpdateBusy(item.id))
+                .onClick(this.update(item.id, 'now'));
             }
             if (item.confirmation.choices.includes('cancel')) {
               Button(hostAdminStrings(this.language).cancel)
                 .height(30).padding({ left: 10, right: 10 }).fontSize(scaledFont(12, this.textSizeIndex))
                 .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint).borderRadius(12)
-                .onClick((): void => {
-                  void this.store.confirmHostUpdate(item.id, item.confirmation!.requestId, 'cancel').catch((): void => {});
-                });
+                .enabled(!this.store.hostUpdateBusy(item.id))
+                .onClick(this.update(item.id, 'cancel'));
             }
           }
         }
@@ -258,12 +270,13 @@ export struct FleetUpdateSheet {
           .fontColor(this.palette.warning);
       }
 
-      if (item.phase === 'waitingForIdle' || item.phase === 'downloading') {
+      if (item.phase === 'waitingForIdle' || (item.phase === 'downloading' && !this.store.hostUpdateAccepted(item.id))) {
         Row() {
           Text(hostAdminStrings(this.language).updateCancel)
             .fontSize(scaledFont(12, this.textSizeIndex))
             .fontColor(this.palette.dangerStrong)
-            .onClick((): void => { void this.store.cancelHostUpdate(item.id).catch((): void => {}); });
+            .enabled(!this.store.hostUpdateBusy(item.id))
+            .onClick(this.update(item.id, 'cancel'));
         }
         .width('100%');
       }
@@ -312,7 +325,7 @@ export struct FleetUpdateSheet {
           .fontColor(this.palette.ink)
           .backgroundColor(this.palette.subtle)
           .borderRadius(12)
-          .enabled(!this.store.fleetCheckingAll)
+          .enabled(!this.store.fleetCheckingAll && this.canCheck())
           .layoutWeight(1)
           .onClick((): void => { void this.store.fleetCheckAll(); });
 
@@ -325,7 +338,7 @@ export struct FleetUpdateSheet {
           .borderRadius(12)
           .enabled(this.summary().triggerableCount > 0)
           .layoutWeight(1)
-          .onClick((): void => { void this.store.fleetUpdateAll(); });
+          .onClick(this.store.fleetUpdateAction());
       }
       .width('100%');
 

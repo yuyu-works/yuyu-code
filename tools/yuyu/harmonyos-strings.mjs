@@ -280,6 +280,7 @@ for (const [table, key, en, zh] of [
   ],
   ['HostAdminStrings', 'computerUseAccessibility', MAC_CONTROL.en, MAC_CONTROL.zh],
   ['HostAdminStrings', 'computerUseScreenRecording', MAC_SCREEN.en, MAC_SCREEN.zh],
+  ['HostAdminStrings', 'generalLightModel', 'Model for lightweight tasks', '轻量任务的模型'],
   [
     'HostAdminStrings',
     'hostRemoveConfirm',

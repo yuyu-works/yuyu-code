@@ -15,3 +15,4 @@ export type {
   PinnedHttpResponse,
 } from './src/main/ets/transport/HarmonyTransport';
 export { HarmonyChannelCompression } from './src/main/ets/protocol/HarmonyCompression';
+export { HarmonyAsrSocket } from './src/main/ets/voice/HarmonyAsrSocket';

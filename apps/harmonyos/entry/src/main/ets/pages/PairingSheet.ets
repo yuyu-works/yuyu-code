@@ -5,9 +5,10 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { COMPACT_SPLIT_MIN_VP } from '@yuyu/kit';
 import { WINDOW_WIDTH_KEY } from '../entryability/EntryAbility';
-import type { AppStore } from '../state/AppStore';
-import { openAccountDevices } from '../state/AccountState';
+import type { AppStore, PairingMemberView, PairingPreview } from '../state/AppStore';
+import { accountSession, openAccountDevices } from '../state/AccountState';
 import { canScanQr, scanPairingQrDetailed } from '../state/PairingScanner';
+import { securityLock } from '../state/SecurityLockStore';
 import type { ThemePalette } from '../theme/Palette';
 import { damagedPairingsStrings } from '../theme/DamagedPairingsStrings';
 import type { YuyuStrings } from '../theme/Strings';
@@ -16,7 +17,7 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import {
   pairFailConfirmationDetailText,
   pairFailConfirmationTitleText,
-  pairFailGenericTagText,
+  pairFailGenericTagText, pairingText,
 } from '../yuyu/YuyuPairingText';
 import { YuyuButton } from '../components/YuyuControls';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -32,6 +33,21 @@ export struct PairingSheet {
   @Prop bottomInset: number = 0;
   @State linkInput: string = '';
   @State scanError: string = '';
+  @Prop @Watch('consumeScanRequest') scanRequested: boolean = false;
+  private scanning: boolean = false;
+  @State private expandedReview: number = -1;
+  private shownReview: number = -1;
+  private shownAt: number = 0;
+
+  aboutToAppear(): void {
+    this.consumeScanRequest();
+  }
+
+  private consumeScanRequest(): void {
+    if (!this.scanRequested || !this.store.pairingScanRequested) return;
+    this.store.pairingScanRequested = false;
+    if (canScanQr()) void this.launchQrScanner();
+  }
 
   private st(): SystemTabletStrings {
     return systemTabletStrings(this.strings.language);
@@ -50,15 +66,24 @@ export struct PairingSheet {
   }
 
   private async launchQrScanner(): Promise<void> {
+    const sheet = this.store.pairing;
+    if (this.scanning || securityLock.isLocked || !sheet.active || sheet.step !== 'input') return;
+    const session = accountSession.sessionGeneration;
+    this.scanning = true;
     this.scanError = '';
-    const outcome = await scanPairingQrDetailed(this.getUIContext().getHostContext());
-    if (outcome.status === 'ok') {
-      this.linkInput = outcome.rawValue;
-      await this.store.submitPairingLink(outcome.rawValue);
-    } else if (outcome.status === 'permission_denied') {
-      this.scanError = this.st().pairScanCameraDenied;
-    } else if (outcome.status === 'invalid_payload') {
-      this.scanError = this.st().pairScanInvalidQr;
+    try {
+      const outcome = await scanPairingQrDetailed(this.getUIContext().getHostContext());
+      if (this.store.pairing !== sheet || accountSession.sessionGeneration !== session || securityLock.isLocked) return;
+      if (outcome.status === 'ok') {
+        this.linkInput = outcome.rawValue;
+        await this.store.submitPairingLink(outcome.rawValue);
+      } else if (outcome.status === 'permission_denied') {
+        this.scanError = this.st().pairScanCameraDenied;
+      } else if (outcome.status === 'invalid_payload') {
+        this.scanError = this.st().pairScanInvalidQr;
+      }
+    } finally {
+      this.scanning = false;
     }
   }
 
@@ -189,18 +214,18 @@ export struct PairingSheet {
   }
 
   @Builder
-  private CodeDigitBox(digit: string, active: boolean) {
-    Text(digit)
+  private CodeDigitBox(index: number) {
+    Text(this.codeDigits()[index])
       .fontFamily(MONO_FONT_FAMILY)
       .fontSize(26)
       .fontWeight(FontWeight.Bold)
-      .fontColor(active ? this.palette.ink : this.palette.faint)
+      .fontColor(this.store.pairing.matched !== true ? this.palette.ink : this.palette.faint)
       .width(38)
       .height(48)
       .textAlign(TextAlign.Center)
       .backgroundColor(this.palette.subtle)
       .borderRadius(11)
-      .border({ width: 0.5, color: active ? this.palette.lineStrong : this.palette.line });
+      .border({ width: 0.5, color: this.store.pairing.matched !== true ? this.palette.lineStrong : this.palette.line });
   }
 
   @Builder
@@ -254,6 +279,103 @@ export struct PairingSheet {
     }
   }
 
+  private relayLabels(preview: PairingPreview): string {
+    const copy = pairingText(this.strings.language);
+    const labels = preview.ownRelays.map(host => copy.ownRelay.replace('%s', host));
+    if (preview.official) labels.unshift(copy.officialRelay);
+    return labels.join('\n');
+  }
+
+  @Builder
+  private Review(preview: PairingPreview) {
+    Column({ space: 12 }) {
+      Text(preview.code ? pairingText(this.strings.language).lookupTitle : pairingText(this.strings.language).targetTitle)
+        .fontSize(this.ts(17))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.ink);
+      Text(preview.code ? pairingText(this.strings.language).lookupNote : pairingText(this.strings.language).targetNote)
+        .fontSize(this.ts(13.5))
+        .fontColor(this.palette.ink2)
+        .textAlign(TextAlign.Center);
+      if (preview.code) {
+        Text(preview.code)
+          .fontFamily(MONO_FONT_FAMILY)
+          .fontSize(this.ts(28))
+          .fontColor(this.palette.ink);
+      } else {
+        Column({ space: 8 }) {
+          if (preview.addresses.length > 0) {
+            Text(pairingText(this.strings.language).address)
+              .fontSize(this.ts(13))
+              .fontColor(this.palette.ink2);
+            Text(this.expandedReview === preview.id ? preview.addresses.join('\n') : preview.addresses[0])
+              .fontFamily(MONO_FONT_FAMILY)
+              .fontSize(this.ts(14))
+              .fontColor(this.palette.ink);
+            if (preview.addresses.length > 1) {
+              Button(this.expandedReview === preview.id ? pairingText(this.strings.language).showLess :
+                pairingText(this.strings.language).moreAddresses.replace('%d', String(preview.addresses.length - 1)))
+                .fontSize(this.ts(13.5))
+                .fontColor(this.palette.control)
+                .backgroundColor(this.palette.card)
+                .onClick((): void => {
+                  this.expandedReview = this.expandedReview === preview.id ? -1 : preview.id;
+                });
+            }
+          }
+          if (preview.official || preview.ownRelays.length > 0) {
+            Text(pairingText(this.strings.language).relay)
+              .fontSize(this.ts(13))
+              .fontColor(this.palette.ink2);
+            Text(this.relayLabels(preview))
+              .fontSize(this.ts(14))
+              .fontColor(this.palette.ink);
+          }
+          Text(pairingText(this.strings.language).fingerprint)
+            .fontSize(this.ts(13))
+            .fontColor(this.palette.ink2);
+          Text(preview.fingerprint)
+            .fontFamily(MONO_FONT_FAMILY)
+            .fontSize(this.ts(14))
+            .fontColor(this.palette.ink);
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(14)
+        .borderRadius(14)
+        .backgroundColor(this.palette.subtle);
+        Text(preview.canConfirm ? pairingText(this.strings.language).fingerprintNote : pairingText(this.strings.language).noAddress)
+          .fontSize(this.ts(13.5))
+          .fontColor(this.palette.ink2)
+          .textAlign(TextAlign.Center);
+      }
+      YuyuButton({
+        text: preview.code ? pairingText(this.strings.language).lookup : pairingText(this.strings.language).pair,
+        palette: this.palette,
+        enabledState: preview.canConfirm,
+        textSizeIndex: this.store.textSizeIndex,
+        onTap: (): void => {
+          // A second tap on the previous action must not accept the newly displayed target.
+          if (this.shownReview === preview.id && Date.now() - this.shownAt >= 500) {
+            this.store.answerPairingReview(preview.id, true);
+          }
+        },
+      });
+      YuyuButton({
+        text: this.st().onbCancel,
+        palette: this.palette,
+        buttonStyle: 'subtle',
+        textSizeIndex: this.store.textSizeIndex,
+        onTap: (): void => this.store.answerPairingReview(preview.id, false),
+      });
+    }
+    .width('100%')
+    .onAppear((): void => {
+      this.shownReview = preview.id;
+      this.shownAt = Date.now();
+    });
+  }
+
   @Builder
   private DaemonAdd(decisionId: number) {
     Column({ space: 12 }) {
@@ -286,6 +408,90 @@ export struct PairingSheet {
       });
     }
     .width('100%');
+  }
+
+  private memberStatus(member: PairingMemberView): string {
+    const text = pairingText(this.strings.language);
+    switch (member.phase) {
+      case 'connecting': return text.connecting;
+      case 'compare': return member.code;
+      case 'waiting': return text.waiting;
+      case 'saving': return text.saving;
+      case 'added': return text.added;
+      case 'failed':
+        if (member.failure === 'unconfirmed') return text.uncertain;
+        if (member.failure === 'storage') return damagedPairingsStrings(this.strings.language).notStored;
+        return member.failure === 'rejected' ? text.declined : text.interrupted;
+    }
+  }
+
+  @Builder
+  private GroupVerification() {
+    if (this.store.pairing.verificationCode.length === 6) {
+      Text(pairingText(this.strings.language).group)
+        .fontSize(this.ts(15))
+        .fontColor(this.palette.ink);
+      Row({ space: 4 }) {
+        this.CodeDigitBox(0);
+        this.CodeDigitBox(1);
+        this.CodeDigitBox(2);
+        this.CodeDigitBox(3);
+        this.CodeDigitBox(4);
+        this.CodeDigitBox(5);
+      }
+      if (this.store.pairing.members?.some((item: PairingMemberView) => item.phase === 'compare')) {
+        YuyuButton({
+          text: pairingText(this.strings.language).match, icon: 'check',
+          palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+          onTap: (): void => { void this.store.confirmPairing(this.store.pairing.verificationCode); },
+        });
+      }
+    }
+    Text(pairingText(this.strings.language).compare)
+      .fontSize(this.ts(13.5))
+      .fontColor(this.palette.ink2)
+      .width('100%');
+    ForEach(this.store.pairing.members ?? [], (member: PairingMemberView) => {
+      Column({ space: 8 }) {
+        Text(member.name)
+          .fontSize(this.ts(15))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        Row({ space: 8 }) {
+          if (member.phase === 'compare') {
+            Text(member.code)
+              .fontSize(20)
+              .fontFamily(MONO_FONT_FAMILY)
+              .fontColor(this.palette.ink)
+              .layoutWeight(1);
+          } else {
+            Text(this.memberStatus(member))
+              .fontSize(this.ts(14))
+              .fontColor(member.phase === 'failed' ? this.palette.dangerStrong : this.palette.ink2)
+              .layoutWeight(1);
+          }
+          if (member.phase === 'compare' || member.phase === 'failed') {
+            Button(member.phase === 'compare' ? this.st().pairCodesMatch : member.failure === 'unconfirmed'
+              ? pairingText(this.strings.language).pairAgain : pairingText(this.strings.language).retry)
+              .fontSize(this.ts(13.5))
+              .fontColor(this.palette.control)
+              .backgroundColor(this.palette.subtle)
+              .onClick((): void => {
+                if (member.phase === 'compare') void this.store.confirmPairingMember(member.attempt);
+                else void this.store.retryPairingMember(member.attempt);
+              });
+          }
+        }
+        .width('100%');
+      }
+      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+      .padding(12)
+      .borderRadius(14)
+      .border({ width: 0.5, color: this.palette.line });
+    }, (member: PairingMemberView) => `${member.attempt}/${member.phase}/${member.failure}/${this.strings.language}`);
   }
 
   build() {
@@ -327,7 +533,31 @@ export struct PairingSheet {
 
       Scroll() {
         Column({ space: 14 }) {
-          if (this.store.pairing.step === 'daemonAdd') {
+          if (this.store.pairing.members !== undefined) {
+            this.GroupVerification();
+          } else if (this.store.pairing.step === 'review' && this.store.pairing.preview !== undefined) {
+            ForEach([this.store.pairing.preview], (preview: PairingPreview) => {
+              this.Review(preview);
+            }, (preview: PairingPreview): string => String(preview.id));
+          } else if (this.store.pairing.step === 'resolving' || this.store.pairing.step === 'preparing') {
+            TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 18, reduceMotion: this.store.reduceMotion });
+            if (this.store.pairing.step === 'resolving') {
+              Text(pairingText(this.strings.language).resolving)
+                .fontSize(this.ts(17))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink);
+              Text(pairingText(this.strings.language).resolvingNote)
+                .fontSize(this.ts(13.5))
+                .fontColor(this.palette.ink2);
+              YuyuButton({
+                text: this.st().onbCancel,
+                buttonStyle: 'subtle',
+                palette: this.palette,
+                textSizeIndex: this.store.textSizeIndex,
+                onTap: (): void => this.store.closePairingSheet(),
+              });
+            }
+          } else if (this.store.pairing.step === 'daemonAdd') {
             this.DaemonAdd(this.store.pairing.decisionId ?? 0);
           } else if (this.store.pairing.step === 'adding') {
             TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 18, reduceMotion: this.store.reduceMotion });
@@ -392,13 +622,13 @@ export struct PairingSheet {
 
               // Spaced 3+3 verification code tiles (g13-system/confirm.html)
               Row({ space: 6 }) {
-                this.CodeDigitBox(this.codeDigits()[0], this.store.pairing.matched !== true);
-                this.CodeDigitBox(this.codeDigits()[1], this.store.pairing.matched !== true);
-                this.CodeDigitBox(this.codeDigits()[2], this.store.pairing.matched !== true);
+                this.CodeDigitBox(0);
+                this.CodeDigitBox(1);
+                this.CodeDigitBox(2);
                 Row().width(10);
-                this.CodeDigitBox(this.codeDigits()[3], this.store.pairing.matched !== true);
-                this.CodeDigitBox(this.codeDigits()[4], this.store.pairing.matched !== true);
-                this.CodeDigitBox(this.codeDigits()[5], this.store.pairing.matched !== true);
+                this.CodeDigitBox(3);
+                this.CodeDigitBox(4);
+                this.CodeDigitBox(5);
               }
               .justifyContent(FlexAlign.Center)
               .padding({ top: 6, bottom: 4 });
@@ -474,7 +704,7 @@ export struct PairingSheet {
                       icon: 'check',
                       palette: this.palette,
                       textSizeIndex: this.store.textSizeIndex,
-                      onTap: (): void => this.store.confirmPairing(),
+                      onTap: (): void => { void this.store.confirmPairing(); },
                     });
                   }
                   .layoutWeight(1);
@@ -528,6 +758,23 @@ export struct PairingSheet {
             .width('100%')
             .alignItems(HorizontalAlign.Center)
             .padding({ top: 10, bottom: 8 });
+          } else if (this.store.pairing.step === 'error' && this.store.pairing.failure === 'unconfirmed') {
+            Text(pairingText(this.strings.language).uncertain)
+              .fontSize(this.ts(15))
+              .fontColor(this.palette.ink);
+            YuyuButton({
+              text: pairingText(this.strings.language).pairAgain,
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+              onTap: (): void => {
+                if (this.store.pairing.kind === 'link') {
+                  this.linkInput = '';
+                  this.store.openPairingSheet();
+                } else if (this.store.pairing.retryAttempt !== undefined) {
+                  void this.store.retryPairingMember(this.store.pairing.retryAttempt);
+                }
+              },
+            });
           } else if (this.store.pairing.kind === 'account') {
             Column({ space: 12 }) {
               Stack({ alignContent: Alignment.Center }) {
@@ -565,6 +812,16 @@ export struct PairingSheet {
                   textSizeIndex: this.store.textSizeIndex,
                   onTap: (): void => {
                     void openAccountDevices(this.getUIContext().getHostContext(), this.isZh()).catch((): void => {});
+                  },
+                });
+              } else if (this.store.pairing.retryAttempt !== undefined) {
+                YuyuButton({
+                  text: pairingText(this.strings.language).retry,
+                  palette: this.palette,
+                  textSizeIndex: this.store.textSizeIndex,
+                  onTap: (): void => {
+                    const attempt = this.store.pairing.retryAttempt;
+                    if (attempt !== undefined) void this.store.retryPairingMember(attempt);
                   },
                 });
               }
@@ -632,7 +889,7 @@ export struct PairingSheet {
                 .fontSize(this.ts(12.5))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.primaryInk)
-                .backgroundColor(this.palette.primaryBg)
+                .backgroundColor(this.palette.subtle)
                 .borderRadius(8)
                 .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                 .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {

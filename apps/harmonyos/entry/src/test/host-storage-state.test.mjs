@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { posix } from 'node:path';
-import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostRequestNotStarted } from '../main/ets/state/HostSessions.ts';
 import { HostStorageState } from '../main/ets/state/HostStorageState.ts';
 import { HostImportState } from '../main/ets/state/HostImportState.ts';
 
@@ -239,6 +239,29 @@ test('late cleanup and import replies cannot update another host', async () => {
   assert.equal(imports.imported, 0, 'old import counted on new host');
   assert.equal(imports.rows.length, 1);
   assert.equal(imports.selected.size, 0);
+});
+
+test('a lock before cleanup or import keeps the scan and the selected sessions for retry', async () => {
+  const client = { async requestHost(id, method) {
+    if (method === 'storage.scan') return scan(category('caches'));
+    if (method === 'sessions.discoverImportable') return { sessions: sessions(1) };
+    throw new HostRequestNotStarted('locked');
+  } };
+  const storage = new HostStorageState(client, silent);
+  await storage.sync('a', true);
+  storage.toggle('caches');
+  storage.prepare();
+  await storage.clean();
+  assert.equal(storage.cleanNotSent, true);
+  assert.equal(storage.cleaning, false);
+  assert.deepEqual([...storage.selected], ['caches']);
+  const imports = new HostImportState(client, silent);
+  await imports.sync('a', true);
+  imports.selectAll('');
+  await imports.run();
+  assert.equal(imports.notSent, true);
+  assert.equal(imports.uncertain.size, 0);
+  assert.deepEqual([...imports.selected], [imports.rows[0].dedupeKey]);
 });
 
 test('a cancelled cleanup or a host error with offline text still needs a new scan', async () => {
@@ -594,3 +617,107 @@ for (const split of [false, true]) {
     assert.deepEqual([current.imported, current.total], [21, 21], 'late success missing from progress');
   });
 }
+
+for (const stale of ['same host', 'rescan', 'other host', 'new request']) {
+  test('a delayed unsent cleanup follows only its own selection after ' + stale, async () => {
+    const pending = Promise.withResolvers();
+    let writes = 0;
+    let listing = scan(category('caches'), category('rotatedLogs'));
+    const state = new HostStorageState({ async requestHost(id, method) {
+      if (method === 'storage.scan') return listing;
+      if (++writes === 1) return pending.promise;
+      throw new Error('Request cancelled');
+    } }, silent);
+    await state.sync('a', true, 1);
+    state.toggle('caches');
+    state.toggle('rotatedLogs');
+    state.prepare();
+    const clean = state.clean();
+    await state.sync('a', false, 1);
+    listing = scan(category('caches'), category('rotatedLogs', 0));
+    await state.sync(stale === 'other host' ? 'b' : 'a', true, 2);
+    if (stale === 'rescan') await state.refresh();
+    if (stale === 'new request') {
+      if (!state.selected.has('caches')) state.toggle('caches');
+      state.prepare();
+      await state.clean();
+    }
+    pending.reject(new Error('offline'));
+    await clean;
+    assert.equal(state.cleanNotSent, stale === 'same host');
+    assert.equal(state.cleanFailed, stale === 'new request');
+    assert.deepEqual([...state.selected], stale === 'same host' ? ['caches'] : []);
+    assert.deepEqual(state.confirmation, []);
+    await state.clean();
+    assert.equal(writes, stale === 'new request' ? 2 : 1);
+    await state.refresh();
+    assert.equal(state.cleanNotSent, false);
+  });
+
+  test('a delayed unsent batch follows only its own selection after ' + stale, async () => {
+    const pending = Promise.withResolvers();
+    const copy = { ...session(0), held: true };
+    let rows = [copy, session(1), session(2)];
+    let writes = 0;
+    const state = new HostImportState({ async requestHost(id, method, params) {
+      if (!params.items) return { sessions: rows };
+      if (++writes === 1) return pending.promise;
+      throw new Error('Request cancelled');
+    } }, silent);
+    await state.sync('a', true, 1);
+    state.selectAll('');
+    const run = state.run();
+    await state.sync('a', false, 1);
+    rows = [copy, session(1), { ...session(2), imported: true }];
+    await state.sync(stale === 'other host' ? 'b' : 'a', true, 2);
+    if (stale === 'rescan') await state.refresh();
+    if (stale === 'new request') await state.run();
+    pending.reject(new Error('offline'));
+    await run;
+    assert.equal(state.notSent, stale === 'same host');
+    if (stale === 'same host') {
+      assert.equal(state.interrupted, false);
+      assert.deepEqual([...state.selected].sort(), ['k0', 'k1']);
+    } else {
+      assert.equal(state.selected.has('k0'), false);
+    }
+    assert.equal(state.uncertain.size, 0);
+    assert.equal(writes, stale === 'new request' ? 2 : 1);
+    await state.refresh();
+    assert.equal(state.notSent, false);
+  });
+}
+
+test('a final late copy receipt completes exactly the current 21 picks once', async () => {
+  const rows = sessions(22);
+  rows[20].held = true;
+  rows[21].held = true;
+  const oldReply = Promise.withResolvers();
+  const copies = new Map();
+  let writes = 0;
+  const host = { async requestHost(id, method, params) {
+    if (!params.items) return { sessions: rows };
+    if (++writes === 1) await oldReply.promise;
+    if (writes === 3 && params.items.length === 1) {
+      return { results: [{ clientKey: params.items[0].clientKey, ok: false, errorCode: 'busy' }] };
+    }
+    return ok(params.items);
+  } };
+  const old = new HostImportState(host, silent);
+  await old.sync('a', true, 1, copies);
+  old.toggle('k20');
+  old.toggle('k21');
+  const first = old.run();
+  await old.sync('', false);
+  const page = new HostImportState(host, silent);
+  await page.sync('a', true, 2, copies);
+  page.selectAll('');
+  page.toggle('k20');
+  await page.run();
+  assert.deepEqual([page.imported, page.total], [20, 21]);
+  oldReply.resolve();
+  await first;
+  assert.deepEqual([page.imported, page.total], [21, 21]);
+  assert.equal(page.errors.size, 0);
+  assert.equal(writes, 3);
+});

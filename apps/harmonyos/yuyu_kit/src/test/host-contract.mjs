@@ -56,7 +56,7 @@ export function closing(source, start) {
 }
 
 /** Splits at any of `separators` outside brackets and strings. Generic arguments count as brackets in types. */
-function split(source, separators, types = false) {
+export function split(source, separators, types = false) {
   const parts = [];
   let from = 0;
   for (let i = 0, angle = 0; i < source.length; i++) {
@@ -271,7 +271,7 @@ export function readClientRequests(files) {
 
   const requests = [];
   for (const { file, source } of sources) {
-    for (const found of source.matchAll(/'(\w+\.\w+)'|\b[A-Z][A-Z_]+_METHOD\b/g)) {
+    for (const found of source.matchAll(/['"`](\w+(?:\.\w+)+)['"`]|\b[A-Z][A-Z_]+_METHOD\b/g)) {
       const method = found[1] ?? constants.get(found[0]);
       const open = method === undefined ? -1 : callStart(source, found.index);
       if (open < 0 || !SENDS.test(source.slice(Math.max(0, open - 80), open))) continue;
@@ -283,6 +283,30 @@ export function readClientRequests(files) {
     }
   }
   return requests;
+}
+
+/** Include calls through wrappers, choices stored in variables, and the wire's action unions. */
+export function clientMethodNames(files, known, requests = readClientRequests(files)) {
+  const methods = new Set(requests.map(({ method }) => method));
+  for (const { file, source: original } of files) {
+    const source = blankComments(original);
+    for (const [, method] of source.matchAll(/['"`](\w+(?:\.\w+)+)['"`]/g)) {
+      if (known.has(method)) methods.add(method);
+    }
+    // LiveSessions builds names like `sessions.${method}` and 'artifacts.' + method.
+    for (const match of source.matchAll(/\.request\(\s*(?:`(\w+)\.\$\{method\}`|['"](\w+)\.['"]\s*\+\s*method)/g)) {
+      const prefix = match[1] ?? match[2];
+      if (prefix === 'remoteDesktop') {
+        for (const [, action] of source.matchAll(/\.legacy\(\s*['"](\w+)['"]/g)) methods.add(prefix + '.' + action);
+        continue;
+      }
+      const signature = enclosing(source, match.index);
+      const union = /\bmethod:\s*((?:['"]\w+['"]\s*\|\s*)*['"]\w+['"])/.exec(signature);
+      if (!union) throw new Error(`${file}: unrecognized ${prefix} action`);
+      for (const [, action] of union[1].matchAll(/['"](\w+)['"]/g)) methods.add(prefix + '.' + action);
+    }
+  }
+  return methods;
 }
 
 /** The shapes the params written as `text` may take, in a method whose text so far is `body`. */

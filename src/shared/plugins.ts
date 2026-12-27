@@ -455,8 +455,8 @@ export interface PluginContents extends DeclaredSettings {
 }
 
 /**
- * Why a package is refused, in the data of the error that says so. All but `app_too_new` and
- * `invalid_manifest` may pass with a newer app.
+ * Why a package is refused, in the data of the error that says so. A newer app may help
+ * with unsupported features, but cannot fix a missing approval or an invalid manifest.
  */
 export type PluginRefusalCode =
   | 'app_too_old'
@@ -467,6 +467,7 @@ export type PluginRefusalCode =
   | 'permission_unsupported'
   | 'value_unsupported'
   | 'invalid_manifest'
+  | 'review_failed'
 
 /** An inspected package waiting for the user's answer; nothing of it is installed or has run. */
 export interface PluginPlan {

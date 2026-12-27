@@ -219,6 +219,7 @@ export type ProviderConnectionState =
 export type ProviderErrorKind =
   | 'auth_invalid'
   | 'auth_forbidden'
+  | 'region_blocked'
   | 'insufficient_balance'
   | 'rate_limited'
   | 'invalid_address'
@@ -589,6 +590,8 @@ export interface ProviderRefreshModelsResult {
   updatedIds: readonly string[]
   /** The providers that did not answer with their models; absent from an older host. */
   failedIds?: readonly string[]
+  /** Failed listings explicitly refused because of the caller's region. */
+  regionBlockedIds?: readonly string[]
 }
 
 /** 从智能体配置文件中只读发现的第三方服务商或本地反代脱敏视图（不含明文密钥）。 */

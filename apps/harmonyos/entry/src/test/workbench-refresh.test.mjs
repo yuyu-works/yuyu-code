@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
+import { controls, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
 const source = readFileSync(new URL('../main/ets/components/SessionWorkbenchSheet.ets', import.meta.url), 'utf8');
 
@@ -41,4 +42,75 @@ test('the count is read again when the git status in the store changed, and only
   assert.equal(page.changedFiles, 2);
   page.followOnline();
   assert.equal(reads, 2);
+});
+
+test('the new changes panel suggests git init only with Git installed', () => {
+  const words = load('theme/GitFilesStrings.ets');
+  for (const enabled of [true, false]) {
+    const { ChangesPage } = load('components/ChangesPage.ets', { ...words, IOS_PARITY_UI: enabled, SheetSize: {} });
+    const page = Object.assign(new ChangesPage.struct(), { palette: {}, loading: false, status: { repo: null } });
+    for (const language of ['zh-CN', 'en']) {
+      const copy = words.gitFilesCopy(language);
+      page.language = language;
+      page.tools = { gitFound: false };
+      assert.ok(textOn(page).includes(copy.gitMissing));
+      assert.equal(textOn(page).includes('git init'), !enabled);
+      page.tools = null;
+      assert.equal(textOn(page).includes('git init'), !enabled);
+      page.tools = { gitFound: true };
+      assert.ok(textOn(page).includes(copy.notGitRepoHint));
+    }
+  }
+});
+
+test('a request total with no detail is distinct from a session with no model requests', () => {
+  for (const enabled of [true, false]) {
+    const { SessionPanelSheet } = load('components/SessionPanelSheets.ets', {
+      IOS_PARITY_UI: enabled, scaledFont: n => n, UsageFormat: { usd: String },
+    });
+    const sheet = Object.assign(new SessionPanelSheet.struct(), { palette: {}, store: { textSizeIndex: 2 } });
+    sheet.build = sheet.RequestsBody;
+    for (const [language, missing, empty] of [
+      ['zh-CN', '电脑没有给出逐条明细', '暂无模型请求记录'],
+      ['en', 'No per-request details from this computer', 'No model requests recorded'],
+    ]) {
+      sheet.strings = { language };
+      for (const page of [{ turns: [] }, { turns: [{ requests: [], prompt: '', id: 'turn' }] }]) {
+        sheet.reqPage = page;
+        sheet.reqOverview = { requests: 14, costUsd: 0.42 };
+        const summary = textOn(sheet);
+        assert.match(summary, /14 .*0\.42/);
+        const oldEmpty = !enabled && page.turns.length === 0;
+        assert.equal(summary.includes(missing), enabled, summary);
+        assert.equal(summary.includes(empty), oldEmpty);
+        sheet.reqOverview = { costUsd: 0.42 };
+        assert.equal(textOn(sheet).includes(missing), enabled);
+        sheet.reqOverview = { requests: 0, costUsd: 0 };
+        assert.equal(textOn(sheet).includes(empty), enabled || oldEmpty);
+      }
+    }
+  }
+});
+
+test('a failed request read offers a retry and keeps the available totals', async () => {
+  const { SessionPanelSheet } = load('components/SessionPanelSheets.ets', {
+    IOS_PARITY_UI: true, scaledFont: n => n,
+  });
+  let reads = 0;
+  const sheet = Object.assign(new SessionPanelSheet.struct(), {
+    panel: 'requests', embedded: true, palette: {}, strings: { language: 'en', retry: 'Retry' },
+    hostIdOverride: 'h', projectPathOverride: '/work', sessionId: 'h/s',
+    store: {
+      fetchModelRequestsOverview: async () => ({ requests: 14 }),
+      fetchModelRequests: async () => ++reads === 1 ? null : { turns: [] },
+    },
+  });
+  await sheet.loadPanel();
+  assert.match(textOn(sheet), /14 .*Could not load/);
+  assert.doesNotMatch(textOn(sheet), /No model requests recorded/);
+  controls(sheet).find(button => button.label === 'Retry').press();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 2);
+  assert.match(textOn(sheet), /No per-request details from this computer/);
+  assert.doesNotMatch(textOn(sheet), /Retry/);
 });

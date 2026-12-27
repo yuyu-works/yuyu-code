@@ -57,8 +57,8 @@ enum AppRoute: Hashable {
   /// Pushed reading & answering detail page for an Inbox item.
   case inboxDetail(InboxDetailRoute)
   case newSession(NewSessionTarget)
-  /// Reporting a problem from this iPhone; ticks its crash report when opened from the notice.
-  case phoneReport(crash: Bool)
+  /// A notice opens its own event even when another report sorts first.
+  case phoneReport(noticeID: String?)
   /// New sub-session, under that session.
   case newSubSession(SessionRef)
   case hosts
@@ -171,6 +171,17 @@ struct MainView: View {
   @Environment(\.horizontalSizeClass) private var sizeClass
   @State private var hasSyncedSizeClass = false
   @State private var bars = BottomBars()
+  @Environment(\.scenePhase) private var scenePhase
+
+  private var showCrashNotice: Bool {
+    guard !app.isSample, !app.lock.locked, scenePhase == .active, app.toast == nil,
+      !app.requests.sheet, !app.pickingComputer, app.pairingRequests.front == nil,
+      app.pairing == nil, app.remoteDesktop == nil, app.teams.flow == nil, app.newSession == nil,
+      !app.needsLocalNetworkNote, !app.pairingLinks.needsDeviceReview
+    else { return false }
+    if case .phoneReport = app.paths[.home]?.last { return false }
+    return CrashReports.shared.store.notice
+  }
 
   private static let workbenchGridBuilder = TabletWorkbenchGridBuilder { session, onSelect in
     AnyView(TabletSessionWorkbenchGrid(session: session, onSelectPanel: onSelect))
@@ -193,16 +204,16 @@ struct MainView: View {
     }
     .measuresWindowBottom(bars)
     .overlay(alignment: .bottom) {
-      if CrashReports.shared.notice && app.toast == nil
-        && (app.paths[.home]?.isEmpty ?? true)
-      {
-        CrashNotice()
+      if showCrashNotice, let event = CrashReports.shared.store.noticeDraft {
+        CrashNotice(event: event)
+          .id(event.id)
+          .onAppear { CrashReports.shared.store.presented(for: event.id) }
           .padding(.horizontal, 16)
           .aboveTabBar(otherwise: 24)
           .transition(.move(edge: .bottom).combined(with: .opacity))
       }
     }
-    .animation(.snappy, value: CrashReports.shared.notice)
+    .animation(.snappy, value: showCrashNotice)
     .overlay(alignment: .bottom) {
       if let toast = app.toast {
         ToastView(toast: toast) { app.toast = nil }
@@ -289,16 +300,14 @@ extension MainView {
     case .newSession(let share):
       app.startNewSession(
         NewSessionTarget(
-          hostId: share.hostId, projectPath: share.projectPath, agentId: share.agentId, draft: share.draft,
-          files: share.files))
+          hostId: share.hostId, projectPath: share.projectPath, agentId: share.agentId))
     case .bot(let share):
       app.open(
         .botChat(
           BotChatRoute(
             hostId: share.hostId,
             botId: share.botId,
-            chatId: share.chatId,
-            draftQuote: share.draft.isEmpty ? nil : share.draft
+            chatId: share.chatId
           )
         )
       )
@@ -306,36 +315,45 @@ extension MainView {
   }
 }
 
-/// The note after Kettu quit unexpectedly, once: Report a problem, or close it.
+/// A local draft is available even when iOS has not supplied a diagnostic.
 private struct CrashNotice: View {
+  let event: CrashReportStore.Draft
   @Environment(AppModel.self) private var app
 
   var body: some View {
     HStack(alignment: .top, spacing: 11) {
       Tile(icon: .alert, tone: .warn, size: .small)
       VStack(alignment: .leading, spacing: 2) {
-        Text("Kettu quit unexpectedly last time")
-          .font(.system(size: 15, weight: .semibold))
-          .foregroundStyle(Palette.ink)
-          .lineLimit(1)
-        Text("Send the diagnostic log to help fix it.")
+        Group {
+          if event.activity == nil {
+            Text("iOS recorded an app crash", tableName: "Yuyu")
+          } else {
+            Text("Your last activity may have been interrupted", tableName: "Yuyu")
+          }
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(Palette.ink)
+        .fixedSize(horizontal: false, vertical: true)
+        Text("A draft is ready on this device. Review it before sending or exporting.", tableName: "Yuyu")
           .font(Typography.facts)
           .foregroundStyle(Palette.ink3)
           .fixedSize(horizontal: false, vertical: true)
-        Button("Report a problem") { app.open(.phoneReport(crash: true)) }
-          .font(.system(size: 14.5, weight: .medium))
-          .foregroundStyle(Palette.primaryInk)
-          .buttonStyle(.plain)
-          .padding(.top, 2)
+        Button("Report a problem") {
+          app.open(.phoneReport(noticeID: event.id))
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(Palette.primaryInk)
+        .buttonStyle(.plain)
+        .padding(.top, 2)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       Button {
-        CrashReports.shared.closeNotice()
+        CrashReports.shared.store.closeNotice(for: event.id)
       } label: {
         Image(icon: .close)
           .font(.system(size: 16))
           .foregroundStyle(Palette.ink3)
-          .frame(width: 28, height: 28)
+          .frame(width: 44, height: 44)
           .contentShape(Circle())
       }
       .buttonStyle(.plain)
@@ -423,7 +441,9 @@ struct RouteView: View {
     case .overview: NeedPage()
     case .inboxDetail(let route): InboxDetailPage(initialRoute: route)
     case .newSession(let target): NewSessionView(target: target).progressViewStyle(.dots)
-    case .phoneReport(let crash): PhoneReportPage(crash: crash)
+    case .phoneReport(let noticeID):
+      PhoneReportPage(noticeID: noticeID, notes: app.account.reportNotes)
+        .id(ObjectIdentifier(app.account.reportNotes))
     case .newSubSession(let parent):
       if let host = app.host(parent.hostId) { NewSubSessionPage(host: host, parentId: parent.sessionId) }
     case .hosts: ComputersTab()

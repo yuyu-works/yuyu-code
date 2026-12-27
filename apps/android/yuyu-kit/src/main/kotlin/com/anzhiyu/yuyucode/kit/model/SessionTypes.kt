@@ -1142,6 +1142,7 @@ data class SessionSummary(
     /** What runs in the background; null when the host is too old to tell. */
     @Serializable(with = StillRunningSerializer::class)
     val stillRunning: StillRunning? = null,
+    val activity: SessionActivity? = null,
 ) {
     /** 实际工作目录：有 Worktree 时为其目录，否则为项目目录。 */
     val folder: String get() = worktree?.path ?: projectPath
@@ -3652,6 +3653,21 @@ data class TerminalOwner(
     val sessionId: String,
     val fromReply: Boolean? = null,
 )
+
+enum class HostAppIssue {
+    SUSPENDED, UNRESPONSIVE;
+
+    companion object {
+        fun fromEvent(json: JsonElement?): HostAppIssue? {
+            if (json.str("type") != "host.app") return null
+            return when (json.str("issue")) {
+                "suspended" -> SUSPENDED
+                "unresponsive" -> UNRESPONSIVE
+                else -> null
+            }
+        }
+    }
+}
 
 /** 正在查看同一会话的其他客户端（主机窗口或配对设备）。 */
 @Serializable

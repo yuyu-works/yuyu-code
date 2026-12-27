@@ -45,12 +45,11 @@ import com.anzhiyu.yuyucode.android.ui.board.SubSessionsPanelScreen
 import com.anzhiyu.yuyucode.android.ui.bots.BotChannelEntryScreen
 import com.anzhiyu.yuyucode.android.ui.bots.BotChatScreen
 import com.anzhiyu.yuyucode.android.ui.bots.BotDoneIssuesScreen
-import com.anzhiyu.yuyucode.android.ui.bots.BotPageScreen
+import com.anzhiyu.yuyucode.android.ui.home.cards.BotListRoute
 import com.anzhiyu.yuyucode.android.ui.bots.BotPanelScreen
 import com.anzhiyu.yuyucode.android.ui.bots.BotSettingsScreen
 import com.anzhiyu.yuyucode.android.ui.bots.BotTaskDetailScreen
 import com.anzhiyu.yuyucode.android.ui.bots.BotWebhookDetailScreen
-import com.anzhiyu.yuyucode.android.ui.bots.BotWorkRecordScreen
 import com.anzhiyu.yuyucode.android.ui.bots.BotsListScreen
 import com.anzhiyu.yuyucode.android.ui.bots.NewBotScreen
 import com.anzhiyu.yuyucode.android.ui.changes.ChangesPanelScreen
@@ -99,7 +98,7 @@ import com.anzhiyu.yuyucode.android.ui.marketplace.ThemeHomeScreen
 import com.anzhiyu.yuyucode.android.ui.marketplace.PluginHomeScreen
 import com.anzhiyu.yuyucode.android.ui.marketplace.WorkflowDetailScreen
 import com.anzhiyu.yuyucode.android.ui.plugins.PluginPanelScreen
-import com.anzhiyu.yuyucode.android.ui.projects.ProjectPageScreen
+import com.anzhiyu.yuyucode.android.ui.home.cards.ProjectListRoute
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectWorktreeSettingsScreen
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectWorktreesScreen
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopScreen
@@ -626,7 +625,7 @@ fun SecondaryRouteHost(
         is AppRoute.Project -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                ProjectPageScreen(
+                ProjectListRoute(
                     app = app,
                     host = host,
                     initialPath = route.path,
@@ -641,7 +640,7 @@ fun SecondaryRouteHost(
         is AppRoute.NoProject -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                ProjectPageScreen(
+                ProjectListRoute(
                     app = app,
                     host = host,
                     initialPath = null,
@@ -968,7 +967,7 @@ fun SecondaryRouteHost(
         is AppRoute.BotPage -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                BotPageScreen(
+                BotListRoute(
                     app = app,
                     host = host,
                     botId = route.botId,
@@ -1019,7 +1018,9 @@ fun SecondaryRouteHost(
         is AppRoute.BotWorkRecord -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                BotWorkRecordScreen(
+                BotListRoute(
+                    dispatched = true,
+                    projectId = route.projectId,
                     app = app,
                     host = host,
                     botId = route.botId,

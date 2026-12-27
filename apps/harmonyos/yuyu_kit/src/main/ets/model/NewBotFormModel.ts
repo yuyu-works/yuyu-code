@@ -143,12 +143,12 @@ export function isLocalHostBotGrant(grant: BotGrant): boolean {
   if (grant.kind === 'project' || grant.kind === 'folder' || grant.kind === 'computer') {
     return grant.hostId === null || grant.hostId.trim().length === 0;
   }
-  return false;
+  return grant.kind === 'ssh';
 }
 
 /**
- * Separates grants on a home-computer switch: keeps non-full local grants and explicit remote/SSH/MCP
- * grants, while pulling local (`hostId === null`) full-access grants out for re-confirmation against
+ * Separates grants on a home-computer switch: keeps non-full local grants and explicit remote/MCP
+ * grants, while pulling local full access and SSH execution out for re-confirmation against
  * the newly selected home computer.
  */
 export function partitionGrantsForHomeSwitch(

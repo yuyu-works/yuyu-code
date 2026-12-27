@@ -2,6 +2,7 @@
 // itself and takes the control over, so the main window lets go only once the new one shows it.
 
 import type { Locale } from './locale'
+import type { Platform } from './platform'
 import {
   isRemoteDesktopMode,
   isRemoteDesktopQuality,
@@ -19,6 +20,7 @@ import type { ThemesState } from './themes'
 export interface ScreenHandover {
   hostId: string
   hostName: string
+  platform?: Platform
   mode: RemoteDesktopMode
   quality: RemoteDesktopQuality
   /** How the computer was reached, to say until the new connection knows. */
@@ -135,13 +137,14 @@ export function screenHostId(value: unknown): string | null {
 /** What a page sent to hand a screen over, or null when it does not hold together. */
 export function parseScreenHandover(value: unknown): ScreenHandover | null {
   if (typeof value !== 'object' || value === null) return null
-  const { hostId, hostName, mode, quality, routeKind } = value as Record<string, unknown>
+  const { hostId, hostName, platform, mode, quality, routeKind } = value as Record<string, unknown>
   const id = screenHostId(hostId)
   if (id === null || typeof hostName !== 'string') return null
   if (!isRemoteDesktopMode(mode) || !isRemoteDesktopQuality(quality)) return null
   return {
     hostId: id,
     hostName: hostName.slice(0, NAME_LIMIT),
+    ...(platform === 'darwin' || platform === 'win32' || platform === 'linux' ? { platform } : {}),
     mode,
     quality,
     routeKind:

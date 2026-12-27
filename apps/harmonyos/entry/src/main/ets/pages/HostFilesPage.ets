@@ -1,14 +1,15 @@
 import { common } from '@kit.AbilityKit';
 import type { HostFolderCrumb, HostFsEntry, HostFsRoot } from '@yuyu/kit';
-import { openLocalDeliverable, saveLocalDeliverables, shareLocalDeliverables } from '../components/ArtifactExportHelper';
+import { copyPlainText } from '../components/BotV2Parts';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
-import { hostFilesCopy } from '../yuyu/YuyuHostFilesText';
+import { fileExportError, hostFilesCopy } from '../yuyu/YuyuHostFilesText';
 import type { AppStore } from '../state/AppStore';
-import { openHostDownload, pickHostUpload } from '../state/HostFileTransfer';
+import type { HostFileAction } from '../state/HostFileTransfer';
+import { HostFileExport, pickHostUpload } from '../state/HostFileTransfer';
 import { HostFilesState } from '../state/HostFilesState';
-import type { FileEditorIO, FileQuestion, HostUpload } from '../state/HostFilesState';
+import type { FileEditorIO, FileQuestion, HostFileDownload, HostFileSink, HostUpload } from '../state/HostFilesState';
 import type { HostFileContent } from '../state/LiveSessions';
 import { gitFilesCopy, GitFilesCopy } from '../theme/GitFilesStrings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
@@ -56,9 +57,13 @@ export struct HostFilesPage {
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
   onBack: () => void = () => {};
+  onNewSession: (hostId: string, path: string) => void = () => {};
 
   private rows: HostFileRows = new HostFileRows();
   private files?: HostFilesState;
+  @State private filter: string = '';
+  private filteredPath: string = '';
+  private firstIndex: number = 0;
   private selected: HostFsEntry | null = null;
   private access?: FileEditorIO;
   private content?: HostFileContent;
@@ -69,11 +74,21 @@ export struct HostFilesPage {
   @State private draft: string = '';
   @State private editing: boolean = false;
   @State private reading: boolean = false;
+  @State private progressValue: number = -1;
+  @State private packing: boolean = false;
+  private exporter?: HostFileExport;
   @State private localError: string = '';
 
   aboutToAppear(): void { this.openHost(); }
 
+  private closeExports(): void {
+    this.exporter?.close();
+    this.exporter = undefined;
+    this.progressValue = -1;
+  }
+
   aboutToDisappear(): void {
+    this.closeExports();
     this.files?.close();
     this.files = undefined;
   }
@@ -94,14 +109,23 @@ export struct HostFilesPage {
     const files = new HostFilesState(this.store, this.hostId, (): void => {
       if (files !== this.files) return;
       if (files.loading) {
+        this.closeExports();
         this.naming = false;
         this.localError = '';
         this.reading = false;
       }
-      this.rows.replace(files.entries);
+      if (this.filteredPath !== files.path) {
+        this.firstIndex = 0;
+        this.filteredPath = files.path;
+        this.filter = '';
+      }
+      this.filterRows(files);
       this.revision++;
     });
     this.files = files;
+    this.filteredPath = files.path;
+    this.filter = files.returnPosition?.filter ?? '';
+    this.firstIndex = files.returnPosition?.firstIndex ?? 0;
     const draft = files.draft;
     if (draft?.entry !== undefined && files.reviewingDraft) {
       this.reviewItems = [{ path: draft.entry.path, draft }];
@@ -113,6 +137,12 @@ export struct HostFilesPage {
       this.editing = true;
     }
     void files.start();
+  }
+
+  private filterRows(files: HostFilesState): void {
+    const query = this.filter.trim().toLowerCase();
+    this.rows.replace(query.length === 0 ? files.entries :
+      files.entries.filter((entry: HostFsEntry): boolean => entry.name.toLowerCase().includes(query)));
   }
 
   private model(): HostFilesState {
@@ -136,6 +166,8 @@ export struct HostFilesPage {
     const copy = this.copy();
     const words = hostFilesCopy(this.strings.language);
     const error = this.localError || this.model().error;
+    if (error === 'hostChanged') return words.hostChanged;
+    if (error === 'projectFailed') return words.hostProjectFailed;
     if (error === 'forbidden') return words.hostForbidden;
     if (error === 'incomplete') return words.hostIncomplete;
     if (error === 'invalidName') return copy.invalidName;
@@ -143,7 +175,7 @@ export struct HostFilesPage {
     if (error === 'conflict') return copy.alreadyExists;
     if (error === 'readOnly') return words.hostReadOnly;
     if (error === 'offline') return hostAdminStrings(this.strings.language).hostOfflineNotice;
-    return error ? words.hostFailed : '';
+    return error ? fileExportError(this.strings.language, error) : '';
   }
 
   private async confirm(action: FileQuestion, path: string, reason: string = '',
@@ -185,33 +217,37 @@ export struct HostFilesPage {
       (action: FileQuestion, path: string): Promise<boolean> => this.confirm(action, path));
   }
 
-  private async download(entry: HostFsEntry, action: 'preview' | 'save' | 'share'): Promise<void> {
-    const files = this.model();
-    if (files.busy || this.reading || !files.entries.includes(entry)) return;
+  private async download(entry: HostFsEntry | null, action: HostFileAction | 'archive'): Promise<void> {
+    const files = this.files;
+    if (!files || files.busy || this.reading || !files.listed || !this.store.hostOnline(this.hostId)) return;
+    if (entry && (!files.entries.includes(entry) || !entry.readable || directory(entry) !== (action === 'archive'))) return;
+    const path = files.path;
+    const exporter = this.exporter ?? new HostFileExport();
+    this.exporter = exporter;
+    const current = (): boolean => this.exporter === exporter && files === this.files && files.path === path &&
+      (!entry || files.entries.includes(entry));
     this.localError = '';
     this.reading = true;
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const sink = await openHostDownload(context, entry.name);
-      if (!await files.download(entry, sink)) return;
-      if (files !== this.files || !files.entries.includes(entry)) {
-        await sink.discard();
-        return;
+      const progress = (value: number): void => { if (current()) this.progressValue = value; };
+      this.packing = action === 'archive';
+      let error = '';
+      if (action === 'archive') {
+        error = await exporter.saveFolder(context, this.store, this.hostId, entry?.path ?? path, undefined, current, progress);
+      } else if (entry) {
+        const guard = this.store.hostWriteGuard(this.hostId);
+        error = await exporter.run(context, entry.name, action, (): boolean => current() && guard(), progress,
+          (task: HostFileDownload, sink: HostFileSink): Promise<boolean> => files.download(entry, sink, task));
       }
-      if (action === 'preview') await openLocalDeliverable(context, sink.file);
-      else if (action === 'share') {
-        if (!await shareLocalDeliverables(context, [sink.file])) throw new Error('failed');
-      } else {
-        try {
-          await saveLocalDeliverables(context, [sink.file]);
-        } finally {
-          await sink.discard();
-        }
-      }
+      if (current()) this.localError = error;
     } catch {
-      if (files === this.files && files.entries.includes(entry)) this.localError = 'failed';
+      if (current()) this.localError = 'offline';
     } finally {
-      if (files === this.files && files.entries.includes(entry)) this.reading = false;
+      if (current()) {
+        this.progressValue = -1;
+        this.reading = false;
+      }
     }
   }
 
@@ -260,12 +296,21 @@ export struct HostFilesPage {
     if (this.model().draftFor(entry) !== undefined) {
       items.push({ value: words.hostLocalDraft, action: (): void => this.reviewDraft(entry) });
     }
+    if (directory(entry) && entry.readable && this.store.hostOnline(this.hostId)) {
+      items.push({ value: words.hostSaveZip, action: (): void => { void this.download(entry, 'archive'); } });
+    }
     if (!directory(entry) && entry.readable && entry.targetKind !== 'broken') {
       items.push({ value: words.hostPreview, action: (): void => { void this.download(entry, 'preview'); } });
       if (entry.writable) items.push({ value: copy.editAction, action: (): void => { void this.edit(entry); } });
       items.push({ value: words.hostDownload, action: (): void => { void this.download(entry, 'save'); } });
       items.push({ value: words.hostShare, action: (): void => { void this.download(entry, 'share'); } });
     }
+    const files = this.files;
+    items.push({ value: copy.copyPath, action: (): void => {
+      if (files && files === this.files && files.entries.includes(entry)) {
+        copyPlainText(entry.path, this.strings.actionCopied);
+      }
+    } });
     items.push({ value: copy.rename, action: (): void => this.openName(entry) });
     items.push({ value: copy.deleteAction, action: (): void => {
       this.localError = '';
@@ -283,27 +328,36 @@ export struct HostFilesPage {
     });
   }
 
+  private submitName(): void {
+    if (!this.naming || !this.draft.trim()) return;
+    this.naming = false;
+    void this.model().name(this.selected, this.draft,
+      (action: FileQuestion, path: string, reason?: string, items?: FileDraftItem[]): Promise<boolean> =>
+        this.confirm(action, path, reason, items));
+  }
+
   @Builder
   private NameSheet() {
     Column({ space: 16 }) {
-      Text(this.selected === null ? this.copy().newFolder : this.copy().rename)
-        .fontSize(17).fontWeight(600).fontColor(this.palette.ink);
-      TextInput({ text: this.draft })
-        .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
-        .onChange((text: string): void => { this.draft = text; });
+      Scroll() {
+        Column({ space: 16 }) {
+          Text(this.selected === null ? this.copy().newFolder : this.copy().rename)
+            .fontSize(17).fontWeight(600).fontColor(this.palette.ink);
+          TextInput({ text: this.draft }).placeholderColor(this.palette.ink3)
+            .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
+            .enterKeyType(EnterKeyType.Done)
+            .onSubmit((): void => this.submitName())
+            .onChange((text: string): void => { this.draft = text; });
+        }.width('100%');
+      }.width('100%').flexShrink(1);
       Row({ space: 12 }) {
         Button(this.copy().cancel).layoutWeight(1).fontColor(this.palette.ink)
           .backgroundColor(this.palette.subtle).onClick((): void => { this.naming = false; });
         Button(this.selected === null ? this.copy().create : this.copy().rename)
           .layoutWeight(1).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
           .enabled(this.draft.trim().length > 0)
-          .onClick((): void => {
-            this.naming = false;
-            void this.model().name(this.selected, this.draft,
-              (action: FileQuestion, path: string, reason?: string, items?: FileDraftItem[]): Promise<boolean> =>
-                this.confirm(action, path, reason, items));
-          });
-      }.width('100%');
+          .onClick((): void => this.submitName());
+      }.width('100%').flexShrink(0);
     }.padding(20).width('100%').backgroundColor(this.palette.card);
   }
 
@@ -355,6 +409,21 @@ export struct HostFilesPage {
           Text(this.copy().showHidden).fontSize(13).fontColor(this.palette.ink2);
         }
         if (this.model().listed) {
+          Button(hostFilesCopy(this.strings.language).hostNewSession).height(34).fontSize(14)
+            .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+            .onClick((): void => {
+              this.localError = '';
+              void this.files?.startSession({ filter: this.filter, firstIndex: this.firstIndex }, this.onNewSession);
+            });
+          Button(this.copy().copyPath).height(34).fontSize(14).fontColor(this.palette.control)
+            .backgroundColor(this.palette.controlTint).onClick((): void => {
+              if (this.files?.listed) copyPlainText(this.files.path, this.strings.actionCopied);
+            });
+          if (this.store.hostOnline(this.hostId)) {
+            Button(hostFilesCopy(this.strings.language).hostFolderZip).height(34).fontSize(14)
+              .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+              .onClick((): void => { void this.download(null, 'archive'); });
+          }
           Button(this.copy().newFolder).height(34).fontSize(14).fontColor(this.palette.control)
             .backgroundColor(this.palette.controlTint).onClick((): void => this.openName(null));
         }
@@ -368,7 +437,7 @@ export struct HostFilesPage {
 
   @Builder
   private Listing() {
-    List() {
+    List({ initialIndex: Math.min(this.firstIndex, Math.max(0, this.rows.totalCount() - 1)) }) {
       LazyForEach(this.rows, (entry: HostFsEntry) => {
         ListItem() {
           Row() {
@@ -396,6 +465,7 @@ export struct HostFilesPage {
         }
       }, (entry: HostFsEntry): string => this.rows.revision + ':' + entry.path);
     }.layoutWeight(1).width('100%').backgroundColor(this.palette.card).borderRadius(14)
+      .onScrollIndex((first: number): void => { this.firstIndex = Math.max(0, first); })
       .divider({ strokeWidth: 0.5, color: this.palette.lineSubtle, startMargin: 44 });
   }
 
@@ -423,6 +493,15 @@ export struct HostFilesPage {
           palette: this.palette, isDark: this.isDark, textStep: this.store.textSizeIndex,
           onBack: (): void => this.onBack(),
         });
+        if (this.progressValue >= 0) {
+          Row({ space: 12 }) {
+            Text(this.packing ? hostFilesCopy(this.strings.language).hostPacking + ' ' + fileSize(this.progressValue)
+              : hostFilesCopy(this.strings.language).hostDownloading + ' ' + this.progressValue + '%')
+              .fontSize(14).fontColor(this.palette.ink).layoutWeight(1);
+            Button(this.copy().cancel).height(34).fontSize(14).fontColor(this.palette.control)
+              .backgroundColor(this.palette.controlTint).onClick((): void => this.exporter?.cancel());
+          }.width('100%').padding({ left: 14, right: 14, top: 8 });
+        }
         Column({ space: 10 }) {
           this.Locations();
           if (this.model().uncertain) {
@@ -432,16 +511,30 @@ export struct HostFilesPage {
           if (this.errorText()) {
             Text(this.errorText()).fontColor(this.palette.dangerStrong).fontSize(14).width('100%');
           }
-          if (this.model().loading || this.model().busy || this.reading) {
+          if (this.progressValue < 0 && (this.model().loading || this.model().busy || this.reading)) {
             Text(this.model().loading ? hostAdminStrings(this.strings.language).loading : hostFilesCopy(this.strings.language).hostWorking)
               .fontSize(14).fontColor(this.palette.ink2);
           }
+          if (this.model().listed && this.model().entries.length > 0) {
+            TextInput({ text: this.filter, placeholder: hostFilesCopy(this.strings.language).hostFilter })
+              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
+              .placeholderColor(this.palette.ink3).backgroundColor(this.palette.card).borderRadius(12)
+              .cancelButton({ style: CancelButtonStyle.INPUT })
+              .onChange((text: string): void => {
+                this.firstIndex = 0;
+                this.filter = text;
+                this.filterRows(this.model());
+                this.revision++;
+              });
+          }
           if (this.model().truncated) {
-            Text(hostFilesCopy(this.strings.language).hostTruncated.replace('{count}', String(this.rows.totalCount())))
+            Text(hostFilesCopy(this.strings.language).hostTruncated.replace('{count}', String(this.model().entries.length)))
               .fontSize(13).fontColor(this.palette.ink2).width('100%');
           }
           if (this.model().listed && this.rows.totalCount() === 0) {
-            Text(hostFilesCopy(this.strings.language).hostEmpty).fontSize(14).fontColor(this.palette.ink3).padding(24);
+            Text(this.filter.trim() ? hostFilesCopy(this.strings.language).hostNoMatch
+              : hostFilesCopy(this.strings.language).hostEmpty)
+              .fontSize(14).fontColor(this.palette.ink3).padding(24);
           } else if (this.model().listed) {
             this.Listing();
           }
@@ -452,6 +545,7 @@ export struct HostFilesPage {
         });
         Column().height(0).width(0).bindSheet($$this.naming, this.NameSheet, {
           height: SheetSize.FIT_CONTENT, showClose: false,
+          keyboardAvoidMode: SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE,
         });
       }
     }.width('100%').height('100%').backgroundColor(this.palette.desk);

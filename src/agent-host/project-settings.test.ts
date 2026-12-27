@@ -787,6 +787,30 @@ describe('what a harness with no switch runs of a folder', () => {
 describe('the trust Kiro CLI has in a folder', () => {
   const platform = process.platform === 'win32' ? 'win32' : 'darwin'
 
+  it('keeps Kiro names when another file declares the same server', async () => {
+    const docs = { command: 'docs' }
+    await put('.mcp.json', JSON.stringify({ mcpServers: { sharedDocs: docs } }))
+    await put(
+      '.kiro/settings/mcp.json',
+      JSON.stringify({ mcpServers: { kiroDocs: docs, moreDocs: docs } }),
+    )
+    const servers = await folderServers(repo, platform)
+    expect(servers).toHaveLength(1)
+    expect(servers[0]!.name).toBe('sharedDocs')
+    const declared = {
+      servers,
+      settings: await folderSettings('kiro', repo, platform),
+      harnessServers: ['kiroDocs', 'moreDocs'],
+      harnessDigests: [servers[0]!.digest],
+      turnsOff: false,
+    }
+    const plan = folderHandOff(declared, () => false, true)
+    expect(plan.kiroSkippedServers).toEqual(['kiroDocs', 'moreDocs'])
+    expect(plan.selfRun).toEqual(['kiroDocs', 'moreDocs'])
+    expect(plan.trusted).toBe(false)
+    expect(folderHandOff(declared, () => true, true)).toMatchObject({ trusted: true, servers: [] })
+  })
+
   it('is asked about in a folder that declares nothing', async () => {
     const settings = await folderSettings('kiro', repo, platform)
     expect(settings).toMatchObject({ harness: 'kiro', items: [], files: [], folderTrust: true })

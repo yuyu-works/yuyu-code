@@ -411,7 +411,15 @@ class RequestAnswerer(
                     val targets = change.sshTargets(host.id, host.sshServers) ?: return true
                     return targets != payload["sshTargets"]
                 }
-                if (changedWhileWaiting()) return@launch
+                if (changedWhileWaiting()) {
+                    // A side chat can still show a card fetched outside the main session cache.
+                    if (request is ThreadRequest.BotWorkRequest) {
+                        val words = YuyuStrings.t("Couldn't send your answer")
+                        edit(sessionId) { it.copy(failures = it.failures + (requestId to words)) }
+                        onFailed(words)
+                    }
+                    return@launch
+                }
                 edit(sessionId) { it.copy(hidden = it.hidden + requestId, failures = it.failures - requestId) }
                 val result = try {
                     call(client)

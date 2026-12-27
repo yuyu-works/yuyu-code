@@ -358,6 +358,17 @@ describe('terminals the user opens', () => {
   const allow = (terminalId: string, allowed: boolean, sessionId = 's1') =>
     ({ kind: 'allow', sessionId, terminalId, allowed }) as const
 
+  it('limits automatic access to one terminal call', async () => {
+    const { manager } = host()
+    const user = await manager.create('window', { ...size, sessionId: 's1' })
+    const once = { ...read(user.id), allowOnce: true as const }
+    expect(await manager.agentCall(once)).toMatchObject({ result: { kind: 'output' } })
+    expect(await manager.agentCall(read(user.id))).toMatchObject({ result: { kind: 'ask' } })
+    expect(await manager.agentCall({ ...once, sessionId: 's2' })).toMatchObject({
+      error: { code: 'not_found' },
+    })
+  })
+
   it("asks first, then lets the session's agent use it once allowed", async () => {
     const { manager, ptys } = host()
     const user = await manager.create('window', { ...size, sessionId: 's1' })

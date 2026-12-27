@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as protocol from '../main/ets/state/TerminalProtocol.ts';
 import { parseMobileDeviceWireEvent } from '../main/ets/state/MobileDeviceProtocol.ts';
 
@@ -26,7 +27,7 @@ async function openSurfaces(terminals) {
   const killed = [];
   const store = {
     onHostEvent: (told) => { listeners.push(told); return () => {}; },
-    retainDeviceListWatch() {}, releaseDeviceListWatch() {}, showToast() {},
+    retainDeviceListWatch() {}, releaseDeviceListWatch() {}, showToast() {}, findSession() {},
     listTerminalsFull: async () => protocol.parseTerminalInfoList(terminals),
     listMobileDevicesFull: async () => [],
     fetchDevicesEnvironment: async () => null,
@@ -34,8 +35,14 @@ async function openSurfaces(terminals) {
     terminalRestart: async () => null,
     terminalRename: async () => null,
   };
+  const { deviceDisconnectLabel } = load('components/LiveSurfaceParts.ets', kit);
   const Page = pageClass('pages/SurfacesPage.ets', 'SurfacesPage', {
-    ...kit, ...protocol, parseMobileDeviceWireEvent,
+    ...kit, ...protocol, parseMobileDeviceWireEvent, deviceDisconnectLabel,
+    ListScroller: class { scrollToIndex() {} }, ScrollAlign: { AUTO: 'auto' },
+    emptySecuritySnapshot: () => ({}), writeAppearancePref() {}, loadStoredNumberPref: (_key, fallback) => fallback,
+    APPEARANCE_KEY_TERMINAL_SIZE: 'font', APPEARANCE_KEY_TERMINAL_LEFT: 'left',
+    securityLock: { lockIfDue() {}, snapshot: () => ({ loaded: true }) },
+    terminalPageText: () => ({ fontSize: 'Font size' }),
     terminalDevicesCopy: () => ({
       rename: 'Rename',
       referenceInConversation: 'Reference in conversation',
@@ -44,7 +51,8 @@ async function openSurfaces(terminals) {
       killTerminal: 'Close terminal',
     }),
     formatLiveCopy: (t, k, v) => t.replace(`{${k}}`, v),
-    surfacesDeviceWatchSeq: 0, rawIdFromFullSession: (id) => id.slice(id.indexOf('/') + 1),
+    surfacesDeviceWatchSeq: 0, terminalLeftAt: 0, openingTerminals: new Map(),
+    unconfirmedCreates: new Set(), rawIdFromFullSession: (id) => id.slice(id.indexOf('/') + 1),
   });
   const page = Object.assign(new Page(), {
     store, hostId: 'mac', sessionId: 'mac/s1', projectPath: FOLDER, initialFocus: 'terminal', language: 'en',
@@ -126,16 +134,40 @@ test('TerminalPage discards a pending resize when the original size is restored'
   const pending = new Map();
   const Page = pageClass('pages/TerminalPage.ets', 'TerminalPage', {
     ...kit, RenderingContextSettings: class {}, CanvasRenderingContext2D: class {}, LengthMetricsUnit: {},
-    CELL_W_VP: 8, CELL_H_VP: 16,
+    CELL_W_VP: 8, CELL_H_VP: 16, PAD_X_VP: 8, PAD_Y_VP: 6,
     setTimeout(fn) { pending.set(1, fn); return 1; },
     clearTimeout(id) { pending.delete(id); },
   });
   const page = Object.assign(new Page(), {
-    sentCols: 40, sentRows: 20, canvasWidthVp: 336, canvasHeightVp: 172,
+    store: { hostPairingKey: () => 'pair' }, sentCols: 40, sentRows: 20, canvasWidthVp: 336, canvasHeightVp: 172,
   });
   page.scheduleResize(false);
   assert.equal(pending.size, 1);
   page.canvasHeightVp = 332;
   page.scheduleResize(false);
   assert.equal(pending.size, 0);
+});
+
+test('only exited tabs restart and only granted user terminals offer revocation', async () => {
+  const { page } = await openSurfaces([
+    terminal('mine', { agentAllowed: true }), terminal('other', { owner: { agentId: 'agent' }, agentAllowed: true }),
+    terminal('ended', { exitCode: 0 }), terminal('active', { control: { kind: 'agent' } }),
+  ]);
+  const find = id => page.terminals.find(t => t.id === id);
+  const menu = id => page.terminalTabMenu(find(id));
+  assert.ok(menu('mine').some(item => item.value.startsWith('Stop ')));
+  for (const id of ['other', 'active', 'ended']) assert.ok(!menu(id).some(item => item.value.startsWith('Stop ')));
+  assert.ok(!menu('mine').some(item => item.value === 'Restart'));
+  assert.ok(menu('ended').some(item => item.value === 'Restart'));
+  const stopped = menu('mine').find(item => item.value.startsWith('Stop '));
+  const restart = menu('ended').find(item => item.value === 'Restart');
+  const calls = [];
+  page.store.requestHost = async () => calls.push('stop');
+  page.store.terminalRestart = async () => calls.push('restart');
+  find('mine').agentAllowed = false;
+  find('ended').exitCode = undefined;
+  stopped.action();
+  restart.action();
+  assert.deepEqual(calls, []);
+  page.aboutToDisappear();
 });
