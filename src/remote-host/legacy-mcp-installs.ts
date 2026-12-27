@@ -12,13 +12,43 @@ import type { FromPort } from '@shared/port-rpc'
 import type { HostSettingsPart } from '@shared/remote/host-admin'
 import type { SettingsPatch } from '@shared/settings'
 
+interface Failure {
+  phase: 'failed'
+  message: string
+  superseded?: true
+}
+
 interface Install {
   reread: boolean
   cleanupLists?: string[]
+  claim?: ListClaim
   login?:
-    | { phase: 'starting'; request: number; early: Map<string, string | undefined> }
+    | { phase: 'starting'; request: number; early: Map<string, Failure | undefined> }
     | { phase: 'waiting'; loginId: string }
-    | { phase: 'superseded'; message: string }
+    | Failure
+}
+
+// The remote host serves one settings owner. A different phone can start a sign-in
+// after a cancellation, when there is no longer a login to supersede. Track only
+// live list attempts across device sessions, never their settings or the sessions.
+interface ListClaim {
+  serverId: string
+  replaced: boolean
+}
+
+const listClaims = new Set<WeakRef<ListClaim>>()
+
+function claim(serverId: string, track: boolean): ListClaim | undefined {
+  for (const ref of listClaims) {
+    const previous = ref.deref()
+    if (previous && previous.serverId !== serverId) continue
+    if (previous) previous.replaced = true
+    listClaims.delete(ref)
+  }
+  if (!track) return
+  const next = { serverId, replaced: false }
+  listClaims.add(new WeakRef(next))
+  return next
 }
 
 // Compare whole lists without retaining old server settings. Swift may reorder object keys.
@@ -65,7 +95,8 @@ export class LegacyMcpInstalls {
     const removed = Array.isArray(remove) && remove.length === 1 ? remove[0] : undefined
     let key: string | undefined
     for (const [id, install] of this.fresh) {
-      if (install.login?.phase !== 'superseded') continue
+      const { login } = install
+      if (login?.phase !== 'failed' || !(login.superseded || install.claim?.replaced)) continue
       if (install.cleanupLists) {
         // Both iOS subscriptions can undo the same install. Reject every matching
         // snapshot in full to preserve sibling edits. Explicit uninstall uses mcpEdit.
@@ -77,7 +108,7 @@ export class LegacyMcpInstalls {
         // A manual removal by ID is indistinguishable from this cleanup on the first try.
         this.fresh.delete(id)
       }
-      return { error: { code: 'conflict', message: install.login.message } }
+      return { error: { code: 'conflict', message: login.message } }
     }
   }
 
@@ -117,21 +148,23 @@ export class LegacyMcpInstalls {
 
   connect(request: unknown, params: unknown): void {
     const call = params as MarketConnectParams | null
-    if (typeof request !== 'number' || !call) return
+    if (typeof request !== 'number' || typeof call?.serverId !== 'string') return
     const install = this.fresh.get(call.serverId)
+    const listClaim = claim(call.serverId, !!install?.cleanupLists && call.installId === undefined)
     if (!install) return
     if (call.installId !== undefined) this.fresh.delete(call.serverId)
     else {
       this.fresh.set(call.serverId, {
         reread: false,
         cleanupLists: install.cleanupLists,
+        claim: listClaim,
         login: { phase: 'starting', request, early: new Map() },
       })
     }
   }
 
-  private finish(id: string, install: Install, conflict?: string): void {
-    if (conflict) install.login = { phase: 'superseded', message: conflict }
+  private finish(id: string, install: Install, failure?: Failure): void {
+    if (failure && (failure.superseded || install.claim)) install.login = failure
     else this.fresh.delete(id)
   }
 
@@ -145,14 +178,16 @@ export class LegacyMcpInstalls {
       const install = this.fresh.get(serverId)
       if (!install) return
       const { login } = install
-      const conflict =
-        connection.state === 'error' && connection.superseded ? connection.message : undefined
+      const failure: Failure | undefined =
+        connection.state === 'error'
+          ? { phase: 'failed', message: connection.message, superseded: connection.superseded }
+          : undefined
       if (login?.phase === 'starting') {
         // A numbered event can overtake the reply. Only accept our own ID once known.
         if (login.early.size === 8) login.early.delete(login.early.keys().next().value!)
-        login.early.set(loginId, conflict)
+        login.early.set(loginId, failure)
       } else if (login?.phase === 'waiting' && login.loginId === loginId) {
-        this.finish(serverId, install, conflict)
+        this.finish(serverId, install, failure)
       }
       return
     }
@@ -162,7 +197,9 @@ export class LegacyMcpInstalls {
       if (login?.phase !== 'starting' || login.request !== message.id) continue
       if (message.type === 'error') {
         const { error } = message
-        this.finish(id, install, error.code === 'conflict' ? error.message : undefined)
+        if (error.code === 'conflict') {
+          install.login = { phase: 'failed', message: error.message, superseded: true }
+        } else this.fresh.delete(id)
         return
       }
       const loginId = (message.result as ConnectStart | null)?.loginId

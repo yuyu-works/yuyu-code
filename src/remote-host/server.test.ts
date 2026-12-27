@@ -8,7 +8,7 @@ import JSZip from 'jszip'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { blockFileWrites, clearBlockedFileWrites } from '../main/testing/block-write'
 import type { HostMethod } from '@shared/agent-host'
-import type { MarketServer } from '@shared/marketplace'
+import type { MarketConnectParams, MarketServer } from '@shared/marketplace'
 import type { PortChannel } from '@shared/port-channel'
 import { deviceId } from '@shared/remote/device'
 import { startDeviceChannel, type DeviceChannel } from '@shared/remote/device-channel'
@@ -3244,6 +3244,8 @@ describe("an owner's calls beyond its sessions", () => {
     ['waiting', 'cached list', 'connected'],
     ['early', 'cached list', 'pending'],
     ['cancel', 'cached list', 'none'],
+    ['cancel', 'cached list', 'pending'],
+    ['cancel', 'cached list', 'connected'],
     ['existing', 'cached list', 'pending'],
     ['reinstall', 'cached list', 'pending'],
     ['mixed edit', 'cached list', 'pending'],
@@ -3272,27 +3274,32 @@ describe("an owner's calls beyond its sessions", () => {
       return { result }
     }
     const [remote, host] = memoryPorts()
+    const [otherRemote, otherHost] = memoryPorts()
     t.server.options.openAgentPort = async (device) =>
-      device.id === t.phone.id ? remote : memoryPorts()[0]
+      device.id === t.phone.id ? remote : otherRemote
     const probing = Promise.withResolvers<void>()
     const probe = Promise.withResolvers<Response>()
     const claim = Promise.withResolvers<void>()
+    const claiming = Promise.withResolvers<void>()
     const service = new MarketConnectionsService({
       servers,
       log: () => {},
       headers: () => ({}),
       keep: () => {},
-      changed: (serverId, connection, loginId, error) =>
-        host.send({
-          type: 'event',
-          event: { type: 'market.connectionChanged', serverId, connection, loginId, error },
-        }),
+      changed: (serverId, connection, loginId, error) => {
+        const event = { type: 'market.connectionChanged', serverId, connection, loginId, error }
+        host.send({ type: 'event', event })
+        otherHost.send({ type: 'event', event })
+      },
       fetch: (async () => {
         probing.resolve()
         return probe.promise
       }) as typeof fetch,
       installCall: async (call) => {
-        if (++claims === 2) await claim.promise
+        if (++claims === 2) {
+          claiming.resolve()
+          await claim.promise
+        }
         const answer = await answerSettingsCall(call, {
           settings,
           desktop: true,
@@ -3302,18 +3309,27 @@ describe("an owner's calls beyond its sessions", () => {
       },
     })
     const started = Promise.withResolvers<() => void>()
-    host.onMessage((message) => {
-      const { id } = message as { id: number }
-      void service.connect(server.id).then(
-        (result) => {
-          const reply = () => host.send({ type: 'response', id, result })
-          if (phase !== 'early') reply()
-          if (phase === 'cancel') service.cancel(result.loginId)
-          started.resolve(reply)
-        },
-        (error: HostError) => host.send({ type: 'error', id, error: error.toPortError() }),
-      )
-    })
+    const cancelled = Promise.withResolvers<() => void>()
+    for (const port of [host, otherHost]) {
+      port.onMessage((message) => {
+        const { id, method, params } = message as
+          | { id: number; method: 'market.connect'; params: MarketConnectParams }
+          | { id: number; method: 'market.cancelConnect'; params: { loginId: string } }
+        if (method === 'market.cancelConnect') {
+          service.cancel(params.loginId)
+          cancelled.resolve(() => port.send({ type: 'response', id }))
+          return
+        }
+        void service.connect(params.serverId, params).then(
+          (result) => {
+            const reply = () => port.send({ type: 'response', id, result })
+            if (phase !== 'early') reply()
+            started.resolve(reply)
+          },
+          (error: HostError) => port.send({ type: 'error', id, error: error.toPortError() }),
+        )
+      })
+    }
     const phone = await t.connect()
     await phone.first
     const admin = call(phone)
@@ -3325,7 +3341,7 @@ describe("an owner's calls beyond its sessions", () => {
     // Dismissing the phone's sheet before it has a login ID starts the cleanup read
     // immediately. Its answer can cross either the start reply or the takeover event.
     if (read === 'before') await admin('settings.get')
-    if (read === 'other device') {
+    async function readOnTablet() {
       const key = await generateKeyPair()
       await t.devices.add({
         publicKey: base64(key.publicKey),
@@ -3337,17 +3353,30 @@ describe("an owner's calls beyond its sessions", () => {
       const tablet = await t.connect(key)
       await tablet.first
       await call(tablet)('settings.get')
+      return tablet
     }
+    if (read === 'other device') await readOnTablet()
     const pendingRead = read === 'in flight' ? admin('settings.get') : null
     if (pendingRead) await reading.promise
-    if (phase !== 'starting') {
+    let cancellation: Promise<void> | undefined
+    if (phase === 'cancel') {
+      // Hold the synthetic open result so the phone can cancel by login ID.
+      vi.useFakeTimers({ toFake: ['setImmediate'] })
+      try {
+        probe.resolve(Response.json({}))
+        const { loginId } = await first
+        cancellation = phone.port.request('market.cancelConnect', { loginId })
+        await cancelled.promise
+      } finally {
+        vi.useRealTimers()
+      }
+    } else if (phase !== 'starting') {
       probe.resolve(Response.json({}))
       await started.promise
     }
     // Hold the replacement claim until the old phone has tried to undo its install.
     // In the delayed cleanup case, let the replacement finish first.
-    const protectedInstall = ['starting', 'waiting', 'early', 'other service'].includes(phase)
-    const replacement = phase === 'cancel' ? null : service.connect(server.id).catch(() => null)
+    const desktop = phase !== 'cancel' ? service.connect(server.id).catch(() => null) : null
     if (phase === 'early') (await started.promise)()
     if (phase === 'starting') {
       await expect(first).rejects.toMatchObject({ code: 'conflict' })
@@ -3364,6 +3393,12 @@ describe("an owner's calls beyond its sessions", () => {
         ),
       )
     }
+    // A second phone finds the installed server only after the old login has ended.
+    const tablet = cancellation && replacementState !== 'none' ? await readOnTablet() : null
+    const replacement = tablet
+      ? tablet.port.request('market.connect', { serverId: server.id, openOnHost: true })
+      : desktop
+    if (tablet) await claiming.promise
     if (replacementState === 'connected') {
       claim.resolve()
       await phone.port.until(() =>
@@ -3371,6 +3406,11 @@ describe("an owner's calls beyond its sessions", () => {
           (e) => e.type === 'market.connectionChanged' && e.connection.state === 'connected',
         ),
       )
+    }
+    // The old phone only writes its cached list after its cancellation returns.
+    if (cancellation) {
+      ;(await cancelled.promise)()
+      await cancellation
     }
     if (phase === 'reinstall') {
       settings.update(remove)
@@ -3387,6 +3427,8 @@ describe("an owner's calls beyond its sessions", () => {
       expect(servers().map((item) => item.id)).toEqual([server.id])
     }
     const patch = phase === 'mixed edit' ? { ...remove, git: { backgroundFetch: true } } : remove
+    const protectedInstall =
+      !!tablet || ['starting', 'waiting', 'early', 'other service'].includes(phase)
     const writes = [admin('settings.update', { patch })]
     // Both iOS subscriptions can start cleanup before either write gets a reply.
     if (whole && protectedInstall) writes.push(admin('settings.update', { patch }))
@@ -3402,6 +3444,17 @@ describe("an owner's calls beyond its sessions", () => {
         expect(outcome).toMatchObject({ status: 'rejected', reason: { code: 'conflict' } })
       }
       expect(next).not.toBeNull()
+      if (tablet) {
+        expect(next?.loginId).not.toBe((await first).loginId)
+        await tablet.port.until(() =>
+          tablet.port.events.some(
+            (e) =>
+              e.type === 'market.connectionChanged' &&
+              e.loginId === next?.loginId &&
+              e.connection.state === 'connected',
+          ),
+        )
+      }
       expect(service.view()[server.id]?.state).toBe('connected')
       await admin('settings.update', { patch: uninstall })
       expect(servers()).toEqual([])
