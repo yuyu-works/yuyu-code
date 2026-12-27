@@ -3625,15 +3625,9 @@ export struct SessionDetailPage {
         palette: this.palette,
         lang: this.strings.language,
         textSizeIndex: this.store.textSizeIndex,
-        onJumpToEntry: (entryId: string): void => {
-          this.sheetOpen = false;
-          this.activeSheetKind = 'none';
-          this.jumpToOutlineEntry(entryId);
-        },
-        onDismiss: (): void => {
-          this.sheetOpen = false;
-          this.activeSheetKind = 'none';
-        },
+        onJumpToEntry: (entryId: string): void => this.jumpToOutlineEntry(entryId),
+        // Keep the builder populated until bindSheet finishes dismissing it.
+        onDismiss: (): void => { this.sheetOpen = false; },
       });
     } else if (this.activeSheetKind === 'branches') {
       SessionBranchesSheet({
