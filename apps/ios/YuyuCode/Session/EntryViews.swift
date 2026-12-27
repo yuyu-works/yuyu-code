@@ -1037,7 +1037,7 @@ struct NoticeCard: View {
   }
 
   @ViewBuilder private var actions: some View {
-    if model.botWorkFailure != .notice(entry.id), agentStopped ? resumable : endsLastTurn {
+    if model.origin != .botWork, agentStopped ? resumable : endsLastTurn {
       WrapLayout(spacing: 8, lineSpacing: 8) {
         if entry.cause == "out_of_credit" {
           Button("View usage") { app.open(.usage(hostId: model.host.id, agent: model.summary?.agentId)) }
@@ -1067,109 +1067,6 @@ struct NoticeCard: View {
       .drawer(isPresented: $choosingAgent) {
         RetryAgentMenu(model: model, retry: { model.retry(switchingTo: $0) }, close: { choosingAgent = false })
       }
-    }
-  }
-}
-
-/// The agents that can run the failed turn now. Picking one retries it there at once, so there is
-/// no message to send first.
-private struct RetryAgentMenu: View {
-  let model: SessionModel
-  let retry: (String) -> Void
-  let close: () -> Void
-  @AppStorage(PlanLimitDisplayMode.storageKey) private var planLimitDisplayMode = PlanLimitDisplayMode.used
-
-  private var agents: [AgentStatus] {
-    model.host.agents.menuAgents.filter { $0.disabled != true }
-  }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      DrawerHead(
-        title: Text("Switch agent"),
-        note: Text("Retries the failed turn immediately", tableName: "Yuyu"))
-      DrawerScroll {
-        VStack(spacing: 2) {
-          ForEach(agents) { item in
-            let current = item.id == model.agentId
-            let disabled = model.botWorkProvider(for: item) == nil
-            let tag = AgentStatus.tag(item, host: model.host, displayMode: planLimitDisplayMode)
-            Button {
-              retry(item.id)
-              close()
-            } label: {
-              HStack(spacing: 10) {
-                AgentMark(item.id, size: 18)
-                Text(model.host.agentName(item.id))
-                  .font(Typography.scaled(15.5, .medium, relativeTo: .callout))
-                  .foregroundStyle(Palette.ink)
-                  .multilineTextAlignment(.leading)
-                Spacer(minLength: 8)
-                if let tag {
-                  Text(tag.text)
-                    .font(Typography.scaled(12.5, relativeTo: .caption))
-                    .foregroundStyle(tag.bad ? Palette.dangerStrong : Palette.ink3)
-                }
-                if current {
-                  Image(icon: .check)
-                    .font(Typography.icon(15, .semibold))
-                    .foregroundStyle(Palette.control)
-                }
-              }
-              .padding(.horizontal, 14)
-              .padding(.vertical, 10)
-              .frame(minHeight: 44)
-              .background(current ? Palette.hover : .clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-              .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(disabled)
-            .opacity(disabled && !current ? 0.45 : 1)
-            .accessibilityAddTraits(current ? .isSelected : [])
-          }
-        }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 16)
-      }
-    }
-    .drawerHeight(.half(420, tall: 640), fill: Palette.card)
-  }
-}
-
-/// Bot work has no composer. The existing agent menu sends a single retry immediately.
-struct BotWorkRetryActions: View {
-  let model: SessionModel
-  let failure: ThreadState.BotWorkFailure
-  var allowsRetry = true
-  @State private var choosing = false
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      HStack(spacing: 8) {
-        if allowsRetry {
-          Button(action: model.retry) {
-            Label("Retry", image: .refresh)
-          }
-        }
-        Button {
-          choosing = true
-        } label: {
-          Label("Switch agent", image: .swap)
-        }
-      }
-      .buttonStyle(.asking(.secondary(.small)))
-      if let backup = model.botWorkBackup {
-        Button {
-          model.retryBotWork(failure, with: backup.agentId, backup: backup)
-        } label: {
-          Text("Retry with \(backup.name)")
-        }
-        .buttonStyle(.asking(.primary(.small)))
-      }
-    }
-    .disabled(model.retrying)
-    .drawer(isPresented: $choosing) {
-      RetryAgentMenu(model: model, retry: { model.retryBotWork(failure, with: $0) }, close: { choosing = false })
     }
   }
 }

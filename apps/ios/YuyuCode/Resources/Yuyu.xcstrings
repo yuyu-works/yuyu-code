@@ -9946,6 +9946,142 @@
         }
       }
     },
+    "Switch agent and continue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch agent and continue"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "换智能体继续"
+          }
+        }
+      }
+    },
+    "Guide the Bot in chat or copy this session to take over.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guide the Bot in chat or copy this session to take over."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可以在对话里吩咐 Bot，也可以复制会话后自己接手。"
+          }
+        }
+      }
+    },
+    "Watch-only · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Watch-only · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅观看 · %@"
+          }
+        }
+      }
+    },
+    "Choose an account or agent on %@ to continue here immediately.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose an account or agent on %@ to continue here immediately."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择 %@ 上的账号或智能体后，立即在本会话继续。"
+          }
+        }
+      }
+    },
+    "No other agent is available on this computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No other agent is available on this computer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台电脑上暂无其他可用的账号或智能体。"
+          }
+        }
+      }
+    },
+    "This session changed. Check its latest status before trying again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This session changed. Check its latest status before trying again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话状态已变，请查看最新进展后再试。"
+          }
+        }
+      }
+    },
+    "That account or agent is no longer available. Choose another one.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That account or agent is no longer available. Choose another one."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选账号或智能体已不可用，请重新选择。"
+          }
+        }
+      }
+    },
+    "Couldn’t confirm whether work resumed. Check the session before trying again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t confirm whether work resumed. Check the session before trying again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法确认是否已继续，请先查看会话进展，避免重复操作。"
+          }
+        }
+      }
+    },
     "Retries the failed turn immediately": {
       "extractionState": "manual",
       "localizations": {

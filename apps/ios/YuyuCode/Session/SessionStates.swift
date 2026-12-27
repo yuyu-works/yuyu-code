@@ -414,6 +414,8 @@ struct SignInNeededCard: View {
       }
       if model.botWorkFailure == .startup {
         BotWorkRetryActions(model: model, failure: .startup)
+      } else if let retry = model.botWorkRetry {
+        BotWorkSwitchButton(model: model, retry: retry)
       }
     }
     .font(.system(size: 15))

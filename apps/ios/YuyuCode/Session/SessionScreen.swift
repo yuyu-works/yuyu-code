@@ -1714,7 +1714,13 @@ struct SessionScreen: View {
           .row(String(localized: "Open project"), icon: .folder) { openProject(path: project.path) })
       }
     }
-    if canRetry { items.append(.row(String(localized: "Retry"), icon: .refresh) { model.retry() }) }
+    if summary.origin == .botWork {
+      if canRetry, let retry = model.botWorkRetry, retry.failure != .summary, !model.retrying {
+        items.append(.row(String(localized: "Retry"), icon: .refresh) { model.retryBotWork(retry) })
+      }
+    } else if canRetry {
+      items.append(.row(String(localized: "Retry"), icon: .refresh) { model.retry() })
+    }
     if model.session?.status.isRunning == true {
       items.append(.row(String(localized: "Stop"), icon: .stop) { model.stop() })
     }

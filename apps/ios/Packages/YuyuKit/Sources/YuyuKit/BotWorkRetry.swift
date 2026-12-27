@@ -1,0 +1,148 @@
+import Foundation
+
+/// Shared by the failure card, title menu and bottom bar of a session.
+public struct SessionRetryState: Sendable {
+  public private(set) var retrying = false
+  private var accepted: BotWorkRetry?
+
+  public init() {}
+
+  public func alreadySubmitted(_ retry: BotWorkRetry) -> Bool { accepted?.matches(retry) == true }
+
+  public mutating func begin() -> Bool {
+    guard !retrying else { return false }
+    retrying = true
+    return true
+  }
+
+  public mutating func finish(accepted: BotWorkRetry? = nil) {
+    if let accepted { self.accepted = accepted }
+    retrying = false
+  }
+}
+
+/// The failed turn the user saw. A host can reuse a notice on a later failure.
+public struct BotWorkRetry: Equatable, Sendable {
+  public private(set) var failure: ThreadState.BotWorkFailure
+  public let agentId: String
+  private let sessionId: String
+  private let projectPath: String
+  private let provider: SessionProviderView?
+  private let status: SessionStatus
+  private let updatedAt: Double
+  private let lastTurn: LastTurn?
+  private let bot: BotSessionRef?
+  private let worktree: SessionWorktree?
+  private let seq: Int
+  private let connection: Int
+  private let generation: Int
+
+  public init?(thread: ThreadState, summary: SessionSummary?, seq: Int, connection: Int, generation: Int) {
+    guard let summary, let failure = thread.botWorkFailure(summary), summary.status == thread.session.status,
+      summary.lastTurn != nil || summary.status == .failed || summary.status == .authRequired
+    else { return nil }
+    self.failure = failure
+    agentId = summary.agentId
+    sessionId = summary.id
+    projectPath = summary.projectPath
+    provider = summary.provider
+    status = summary.status
+    updatedAt = summary.updatedAt
+    lastTurn = summary.lastTurn
+    bot = summary.bot
+    worktree = summary.worktree
+    self.seq = seq
+    self.connection = connection
+    self.generation = generation
+  }
+
+  public enum Failure: Error, Equatable {
+    case changed, unavailable, unconfirmed
+  }
+
+  /// Loading the missing notice can refine a summary, never replace a known notice or
+  /// change the turn, connection, snapshot generation or patch sequence being confirmed.
+  public func matches(_ current: Self?) -> Bool {
+    guard var current else { return false }
+    if failure == .summary, case .notice = current.failure { current.failure = .summary }
+    return self == current
+  }
+
+  /// Re-read the execution computer, then check the local connection and selection after
+  /// the last suspension. Only sessions.retry may start work, including a same-account retry.
+  @MainActor
+  public func submit(using client: HostClient, target: Target?, isCurrent: () -> Bool) async throws {
+    guard isCurrent(), target != nil || failure != .summary else { throw Failure.changed }
+    if let target {
+      guard try await target.available(on: client, current: agentId) else { throw Failure.unavailable }
+    }
+    let page = try await client.snapshot(sessionId)
+    let thread = try await ThreadState.reading(page)
+    let latest = try await client.session(sessionId)
+    guard !Task.isCancelled, isCurrent(),
+      matches(Self(thread: thread, summary: latest, seq: page.seq, connection: connection, generation: generation))
+    else { throw Failure.changed }
+    if let target {
+      if let backup = target.backup, latest?.botWorkBackup != backup { throw Failure.unavailable }
+      try await client.retry(
+        sessionId, switchingTo: target.id, options: target.backup?.options ?? [:],
+        provider: target.provider)
+    } else {
+      try await client.retry(sessionId)
+    }
+    // A void acknowledgement can also mean that no turn started. Never resend on uncertainty.
+    do {
+      guard let after = try await client.session(sessionId), after.id == sessionId,
+        after.agentId == (target?.id ?? agentId),
+        after.status.isRunning || after.status == .starting || after.lastTurn?.endedAt != lastTurn?.endedAt
+      else { throw Failure.unconfirmed }
+    } catch {
+      throw Failure.unconfirmed
+    }
+  }
+
+  /// Pin the account and route as well as the agent slot. Names alone need not be unique.
+  public struct Target: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let account: AgentAccount?
+    public let provider: SessionProviderArg
+    public let backup: BotWorkBackup?
+    private let model: ConfigOption?
+
+    public init?(
+      agent: AgentStatus, current: String, custom: SessionProviderView?, officialDisabled: Bool,
+      model: ConfigOption?, limits: [PlanLimit], now: Double, backup: BotWorkBackup? = nil
+    ) {
+      guard agent.id != current, !agent.id.isEmpty, agent.task?.state != "running",
+        backup == nil || backup?.agentId == agent.id,
+        let provider = agent.botWorkRetryProvider(
+          custom: backup == nil ? custom : nil, officialDisabled: officialDisabled)
+      else { return nil }
+      var selected = model
+      if case .string(let id) = backup?.options[model?.id ?? "model"] {
+        selected = ConfigOption.modelOption(model, value: id)
+      }
+      if provider == .official && limits.holding(selected).contains(where: { $0.isReached(now: now) }) { return nil }
+      id = agent.id
+      name = agent.name
+      account = agent.account
+      self.model = model
+      self.provider = provider
+      self.backup = backup
+    }
+
+    fileprivate func available(on client: HostClient, current: String) async throws -> Bool {
+      guard let agent = try await client.agents().first(where: { $0.id == id }) else { return false }
+      let config = try await client.listAllAgentProviders()[id] ?? AgentProvidersConfig()
+      let custom =
+        config.bindings.isEmpty
+        ? nil
+        : AgentProviderRouting.resolveDefaultProvider(
+          agentId: id, config: config, providers: try await client.listProviders())
+      return Self(
+        agent: agent, current: current, custom: custom, officialDisabled: config.isOfficialDisabled,
+        model: model, limits: agent.limits, now: Date.now.timeIntervalSince1970 * 1000, backup: backup) == self
+    }
+  }
+}
