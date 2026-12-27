@@ -18,6 +18,7 @@ import type {
   BrowserForward,
   BrowserOriginAnswer,
   BrowserOriginDecision,
+  BrowserTabSelection,
   SessionBrowserTab,
 } from './browser'
 import type { ComputerApp, ComputerFrame, ComputerHold } from './computer-use'
@@ -894,6 +895,7 @@ export type HostToMain =
     }
   // The last running turn that used the session's page ended: the page is nobody's now.
   | { type: 'host:browser-turn-ended'; sessionId: string }
+  | ({ type: 'host:browser-select-tab' } & BrowserTabSelection)
   // Done or Skip on the card of a step the agent asked for, which the page's waiting call takes.
   | { type: 'host:browser-ask-answer'; sessionId: string; outcome: ControlOutcome }
   // An agent's device tool call for the device host; answered by device-result.

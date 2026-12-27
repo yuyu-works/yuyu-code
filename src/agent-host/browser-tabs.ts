@@ -2,7 +2,11 @@
 // ('main') and paired desktop apps (by port id), so any connected client can list and reference
 // them without leaking across sessions or leaving stale tabs after a window or app disconnects.
 
-import { sameSessionBrowserTabs, type SessionBrowserTab } from '@shared/browser'
+import {
+  sameSessionBrowserTabs,
+  type BrowserTabSelection,
+  type SessionBrowserTab,
+} from '@shared/browser'
 
 /** Source id used for the host's own desktop window reports over the main control channel. */
 export const MAIN_BROWSER_SOURCE = 'main'
@@ -10,6 +14,7 @@ export const MAIN_BROWSER_SOURCE = 'main'
 interface ReportedEntry {
   tabs: SessionBrowserTab[]
   seq: number
+  revision?: number
 }
 
 export interface SessionBrowserTabsChange {
@@ -25,6 +30,13 @@ export class SessionBrowserTabs {
   private readonly bySession = new Map<string, Map<string, ReportedEntry>>()
   private readonly sessionsBySource = new Map<string, Set<string>>()
   private seq = 0
+
+  /** Unlike a read, a selection must never fall back to another desktop with the same tab id. */
+  selection(source: string, sessionId: string, tabId: string): BrowserTabSelection | null {
+    const entry = this.bySession.get(sessionId)?.get(source)
+    if (!entry?.revision || !entry.tabs.some((tab) => tab.id === tabId)) return null
+    return { sessionId, tabId, revision: entry.revision, order: ++this.seq }
+  }
 
   /**
    * Effective browser tabs for `sessionId`. Prefers `preferredSource` when it holds tabs (matching
@@ -65,7 +77,13 @@ export class SessionBrowserTabs {
         sources = new Map()
         this.bySession.set(sessionId, sources)
       }
-      sources.set(source, { tabs: cloneTabs(tabs), seq: ++this.seq })
+      const reported = cloneTabs(tabs)
+      const revision = reported.find((tab) => tab.active)?.selectionRevision
+      const previous = sources.get(source)?.revision
+      if (previous !== undefined && revision !== undefined && revision < previous) return null
+      // Keep the desktop's revision private to this route, out of lists sent to viewers.
+      for (const tab of reported) delete tab.selectionRevision
+      sources.set(source, { tabs: reported, seq: ++this.seq, revision })
       let sessions = this.sessionsBySource.get(source)
       if (!sessions) {
         sessions = new Set()

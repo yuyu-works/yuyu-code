@@ -113,6 +113,7 @@ export interface HostSessionsOptions {
   holdMs?: number
   /** A host's `browser.call` event, for this computer's page of its session; windows never see it. */
   browserCall?(hostId: string, call: unknown): void
+  selectBrowserTab?(hostId: string, event: unknown): void
   /** A host's `browser.originDecided` event, for that page too. */
   originDecided?(hostId: string, event: unknown): void
   /** A host's `browser.turnEnded` or `browser.askAnswered` event, for that page too. */
@@ -752,6 +753,10 @@ export class HostSessions {
     }
     if (message.type === 'event' && event?.type === 'browser.call') {
       this.options.browserCall?.(hostId, event.call)
+      return
+    }
+    if (message.type === 'event' && event?.type === 'browser.selectTab') {
+      this.options.selectBrowserTab?.(hostId, event)
       return
     }
     if (message.type === 'event' && event?.type === 'browser.originDecided') {

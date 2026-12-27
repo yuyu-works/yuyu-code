@@ -68,6 +68,64 @@ async function sendMessageAndWaitReady(
 }
 
 describe('cross-device browser route stickiness (#6681)', () => {
+  it('routes phone tab selection only to the bound desktop with that open tab', async () => {
+    const host = await startTestHost({ hasMainBrowser: true })
+    hosts.push(host)
+    const win = host.connect()
+    const phone = host.connect(PHONE_DEVICE)
+    const mac = host.connect(MAC_DEVICE)
+    const { id: sessionId } = await win.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: host.project,
+    })
+    const a = { id: 'a', url: null, title: null, active: true, by: 'user' as const, allowed: false }
+    const b = { ...a, id: 'b', active: false }
+    host.host.browserTabsChanged(sessionId, [{ ...a, selectionRevision: 1 }, b])
+    const params = { sessionId, tabId: 'b' }
+    await expect(win.request('browser.selectTab', params)).rejects.toMatchObject({
+      code: 'forbidden',
+    })
+    await expect(mac.request('browser.selectTab', params)).rejects.toMatchObject({
+      code: 'forbidden',
+    })
+    expect(await phone.request('browser.tabs', { sessionId })).toEqual({ tabs: [a, b] })
+    await phone.request('browser.selectTab', params)
+    expect(host.sent).toContainEqual(
+      expect.objectContaining({
+        type: 'host:browser-select-tab',
+        sessionId,
+        tabId: 'b',
+        revision: 1,
+      }),
+    )
+    await mac.request('browser.bind', { sessionId })
+    await mac.request('browser.reportTabs', {
+      sessionId,
+      tabs: [{ ...a, selectionRevision: 2 }, b],
+    })
+    await phone.request('browser.selectTab', params)
+    await mac.until(() => mac.events.some((event) => event.type === 'browser.selectTab'))
+    expect(mac.events).toContainEqual(
+      expect.objectContaining({
+        type: 'browser.selectTab',
+        sessionId,
+        tabId: 'b',
+        revision: 2,
+      }),
+    )
+    await mac.request('browser.reportTabs', { sessionId, tabs: [{ ...a, selectionRevision: 3 }] })
+    await mac.request('browser.reportTabs', {
+      sessionId,
+      tabs: [{ ...a, selectionRevision: 2 }, b],
+    })
+    await expect(phone.request('browser.selectTab', params)).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    expect(host.sent.filter((message) => message.type === 'host:browser-select-tab')).toHaveLength(
+      1,
+    )
+  })
+
   it('follows explicit tab shares on either desktop despite late browser replies (#353)', async () => {
     const host = await startTestHost({ hasMainBrowser: true })
     hosts.push(host)

@@ -286,6 +286,7 @@ import {
   browserInUse,
   browserTarget,
   DeviceBrowserCalls,
+  resolveBoundRoute,
   routeOfTarget,
   SessionBrowserRoutes,
   shouldBindBrowserRoute,
@@ -14264,6 +14265,26 @@ export class AgentHost {
         const page = sessions.browserSession(sessionId)
         return {
           tabs: page ? this.browserTabs.list(page, this.browserTabSource(page)) : [],
+        }
+      },
+      'browser.selectTab': ({ sessionId, tabId }, { device, portId }) => {
+        if (!device || device.browser || !this.hub.isUserPort(portId)) {
+          throw new HostError('forbidden', 'Only a paired phone may select a browser tab')
+        }
+        const page = sessions.browserSession(sessionId)
+        const bound = page && this.browserRoutes.get(page)
+        const target = bound && resolveBoundRoute(bound, this.hub, this.options.hasMainBrowser)
+        const session = page && sessions.sessionInfo(page)
+        if (!page || !target || !session || session.archived) {
+          throw new HostError('not_found', t('session.notFound'))
+        }
+        const source = target.kind === 'main' ? MAIN_BROWSER_SOURCE : target.portId
+        const selection = this.browserTabs.selection(source, page, tabId)
+        if (!selection) throw new HostError('not_found', 'The browser tab is no longer available')
+        if (target.kind === 'main') {
+          this.options.send({ type: 'host:browser-select-tab', ...selection })
+        } else {
+          this.hub.send([target.portId], { type: 'browser.selectTab', ...selection })
         }
       },
       'browser.reportTabs': ({ sessionId, tabs }, ctx) => {

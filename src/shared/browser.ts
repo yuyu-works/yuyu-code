@@ -482,10 +482,20 @@ export interface SessionBrowserTab {
   title: string | null
   /** Whether this tab is currently selected in the desktop browser pane. */
   active: boolean
+  /** On the active tab of a desktop report only. Changes with the tab strip or selection. */
+  selectionRevision?: number
   /** Who opened the tab: the agent or the user. */
   by: 'agent' | 'user'
   /** For a user-opened tab, whether the session's agent is allowed to use it. */
   allowed: boolean
+}
+
+/** A selection for one desktop report, ordered by the session host. */
+export interface BrowserTabSelection {
+  sessionId: string
+  tabId: string
+  revision: number
+  order: number
 }
 
 function normalizeSessionTabUrl(url: unknown): string | null {
@@ -529,6 +539,7 @@ export function sameSessionBrowserTabs(
       left.url !== right.url ||
       left.title !== right.title ||
       left.active !== right.active ||
+      left.selectionRevision !== right.selectionRevision ||
       left.by !== right.by ||
       left.allowed !== right.allowed
     ) {
@@ -541,7 +552,7 @@ export function sameSessionBrowserTabs(
 /** Validates one reported browser tab from IPC or a remote desktop app; null when malformed. */
 export function parseSessionBrowserTab(value: unknown): SessionBrowserTab | null {
   if (!isRecord(value)) return null
-  const { id, url, title, active, by, allowed } = value
+  const { id, url, title, active, by, allowed, selectionRevision } = value
   if (typeof id !== 'string' || id.length === 0 || id.length > SESSION_BROWSER_TAB_LIMITS.id) {
     return null
   }
@@ -563,6 +574,15 @@ export function parseSessionBrowserTab(value: unknown): SessionBrowserTab | null
     return null
   }
   if (typeof active !== 'boolean') return null
+  if (
+    selectionRevision !== undefined &&
+    (!active ||
+      typeof selectionRevision !== 'number' ||
+      !Number.isSafeInteger(selectionRevision) ||
+      selectionRevision < 1)
+  ) {
+    return null
+  }
   if (by !== 'agent' && by !== 'user') return null
   if (typeof allowed !== 'boolean') return null
   return {
@@ -570,6 +590,7 @@ export function parseSessionBrowserTab(value: unknown): SessionBrowserTab | null
     url,
     title: title && title.length > 0 ? title : null,
     active,
+    ...(selectionRevision !== undefined ? { selectionRevision } : {}),
     by,
     allowed,
   }

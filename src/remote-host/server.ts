@@ -86,6 +86,7 @@ import {
   BOT_MOVE_KEEPS_CHATS_FEATURE,
   BOT_ROUTINE_FULL_ACCESS_FEATURE,
   BROWSER_FEATURE,
+  BROWSER_SELECT_TAB_FEATURE,
   COMMAND_REFS_FEATURE,
   DEVICE_LIST_WATCH_FEATURE,
   IMAGE_REFS_FEATURE,
@@ -2731,6 +2732,7 @@ class DeviceSession {
         SESSION_LIST_DELTA_FEATURE,
         ARCHIVED_SESSIONS_LAZY_FEATURE,
         DEVICE_LIST_WATCH_FEATURE,
+        ...(isMobileApprovalDevice(this.device) ? [BROWSER_SELECT_TAB_FEATURE] : []),
         SESSION_SCOPE_FEATURE,
         SESSION_AUTHORIZED_ROOT_FEATURE,
         SESSION_EXISTING_WORKTREE_FEATURE,
@@ -2966,7 +2968,9 @@ class DeviceSession {
     }
     const refused =
       typeof method === 'string' &&
-      (forbiddenToDevices(method, params) || REMOTE_HOST_ONLY.has(method))
+      (forbiddenToDevices(method, params) ||
+        REMOTE_HOST_ONLY.has(method) ||
+        (method === 'browser.selectTab' && !isMobileApprovalDevice(this.device)))
     if (refused) {
       this.server.options.log(
         'warn',

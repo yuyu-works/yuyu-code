@@ -3,7 +3,11 @@
 // Coalesces rapid navigation/title bursts, skips no-op updates, clears immediately on close or
 // window detach, and resynchronizes after local host restarts or remote host reconnects.
 
-import { sameSessionBrowserTabs, type SessionBrowserTab } from '@shared/browser'
+import {
+  sameSessionBrowserTabs,
+  type BrowserTabSelection,
+  type SessionBrowserTab,
+} from '@shared/browser'
 
 /** Default coalescing delay for non-empty tab updates during page navigation bursts. */
 export const BROWSER_TABS_DEBOUNCE_MS = 80
@@ -20,6 +24,8 @@ export interface BrowserTabsReporterDeps {
    * not support `browser.reportTabs`.
    */
   reportRemote(hostId: string, sessionId: string, tabs: SessionBrowserTab[]): boolean
+  /** The same pane selection as a desktop click, without changing the agent's tab or access. */
+  selectTab?(sessionId: string, tabId: string): void
   /** Coalescing delay in milliseconds for non-empty updates; defaults to 80 ms. */
   debounceMs?: number
 }
@@ -37,8 +43,49 @@ export class BrowserTabsReporter {
   private readonly sentRemote = new Map<string, Map<string, SessionBrowserTab[]>>()
   /** Pending debounce timers, per session. */
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
+  private nextRevision = 0
+  private readonly selections = new Map<string, BrowserTabSelection>()
 
   constructor(private readonly deps: BrowserTabsReporterDeps) {}
+
+  /** Only the host we reported this page to may select an existing tab on it. */
+  selectTab(hostId: string | null, value: unknown): void {
+    const { sessionId, tabId, revision, order } = (value ?? {}) as Record<string, unknown>
+    if (
+      typeof sessionId !== 'string' ||
+      typeof tabId !== 'string' ||
+      typeof revision !== 'number' ||
+      !Number.isSafeInteger(revision) ||
+      typeof order !== 'number' ||
+      !Number.isSafeInteger(order) ||
+      this.deps.hostOf(sessionId) !== hostId
+    ) {
+      return
+    }
+    const sent = hostId === null ? this.sentLocal : this.sentRemote.get(hostId)
+    const reported = sent?.get(sessionId)?.find((tab) => tab.active)?.selectionRevision
+    const tabs = this.current.get(sessionId)
+    const last = this.selections.get(sessionId)
+    // Several phone picks may refer to one report while the next one is still being coalesced.
+    const earliest = last?.revision ?? tabs?.find((tab) => tab.active)?.selectionRevision
+    if (
+      order <= (last?.order ?? 0) ||
+      !reported ||
+      !earliest ||
+      revision < earliest ||
+      revision > reported ||
+      !tabs?.some((tab) => tab.id === tabId)
+    ) {
+      return
+    }
+    this.selections.set(sessionId, { sessionId, tabId, revision, order })
+    this.deps.selectTab?.(sessionId, tabId)
+  }
+
+  private renewSelection(sessionId: string, active: SessionBrowserTab): void {
+    this.selections.delete(sessionId)
+    active.selectionRevision = ++this.nextRevision
+  }
 
   /** Records a session's latest tab list and schedules (or immediately flushes) its report. */
   update(sessionId: string, tabs: readonly SessionBrowserTab[]): void {
@@ -48,6 +95,21 @@ export class BrowserTabsReporter {
     }
     const next = cloneTabs(tabs)
     const prev = this.current.get(sessionId)
+    const active = next.find((tab) => tab.active)
+    if (active) {
+      const previous = prev?.find((tab) => tab.active)
+      const sameStrip =
+        prev?.length === next.length && prev.every((tab, i) => tab.id === next[i].id)
+      if (sameStrip && previous?.id === active.id) {
+        active.selectionRevision = previous.selectionRevision
+      } else if (sameStrip && this.selections.get(sessionId)?.tabId === active.id) {
+        active.selectionRevision = ++this.nextRevision
+      } else {
+        this.renewSelection(sessionId, active)
+      }
+    } else {
+      this.selections.delete(sessionId)
+    }
     if (prev && sameSessionBrowserTabs(prev, next)) return
     this.current.set(sessionId, next)
     const delay = this.deps.debounceMs ?? BROWSER_TABS_DEBOUNCE_MS
@@ -67,6 +129,7 @@ export class BrowserTabsReporter {
   /** Immediately clears a session's reported tabs wherever they were previously sent. */
   clear(sessionId: string): void {
     this.cancelTimer(sessionId)
+    this.selections.delete(sessionId)
     this.current.delete(sessionId)
     if (this.sentLocal.delete(sessionId)) {
       this.deps.reportLocal(sessionId, [])
@@ -88,6 +151,8 @@ export class BrowserTabsReporter {
     for (const [sessionId, tabs] of this.current) {
       if (this.deps.hostOf(sessionId) !== null) continue
       this.cancelTimer(sessionId)
+      const active = tabs.find((tab) => tab.active)
+      if (active) this.renewSelection(sessionId, active)
       const copy = cloneTabs(tabs)
       snapshot[sessionId] = copy
       this.sentLocal.set(sessionId, cloneTabs(tabs))
@@ -101,6 +166,8 @@ export class BrowserTabsReporter {
     for (const [sessionId, tabs] of this.current) {
       if (this.deps.hostOf(sessionId) !== hostId) continue
       this.cancelTimer(sessionId)
+      const active = tabs.find((tab) => tab.active)
+      if (active) this.renewSelection(sessionId, active)
       this.sendRemote(hostId, sessionId, tabs)
     }
   }
@@ -120,6 +187,7 @@ export class BrowserTabsReporter {
   windowDetached(): void {
     this.dispose()
     this.current.clear()
+    this.selections.clear()
     const hadLocal = this.sentLocal.size > 0
     this.sentLocal.clear()
     if (hadLocal) this.deps.syncLocal({})
