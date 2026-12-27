@@ -162,6 +162,7 @@ private final class Company: Sendable {
     /// Whether the company's own sign-in service can renew.
     var canRenew = true
     var account = "emp_42"
+    var name = ""
     /// How long access lasts, in seconds.
     var accessLasts = 900
     /// What it says of how long a sign-in goes on, in place of the truth.
@@ -384,7 +385,8 @@ private final class Company: Sendable {
       else { return (401, #"{"error":"invalid_token"}"#, nil) }
       switch name {
       case "GET /api/v1/me":
-        return (200, #"{"instanceId":"\#(Self.id)","account":{"id":"\#(state.account)","instanceAdmin":false}}"#, nil)
+        let profile = #"{"id":"\#(state.account)","name":"\#(state.name)","instanceAdmin":false}"#
+        return (200, #"{"instanceId":"\#(Self.id)","account":\#(profile)}"#, nil)
       case "GET /api/v1/me/clients": return (200, #"{"clients":[]}"#, nil)
       case "PATCH /api/v1/me/clients/current": return (200, "{}", nil)
       default: return (404, #"{"error":"not_found"}"#, nil)
@@ -1462,6 +1464,93 @@ private final class Screen: Sendable {
     phone.time.pass(900)
     _ = try await app.account.clients()
     #expect(phone.company.good == [phone.record?.refreshToken])
+  }
+
+  @Test func onlyANewSignInReplacesTheOwnerForEveryObserver() async throws {
+    let phone = try Phone()
+    let app = try await phone.signedIn()
+    let other = phone.app(app.store, app.session)
+    let owner = app.account.pairingAccount
+    let peer = other.account.pairingAccount
+    phone.time.pass(900)
+    phone.company.state.withLock { $0.name = "River" }
+    let refreshed = await app.account.check()
+    #expect(refreshed.account?.profile.name == "River")
+    #expect(phone.company.renewals.count == 1)
+    #expect(await app.account.signIn { _ in throw SignInCancelled() } == .signedOut)
+    #expect(owner.isCurrent && peer.isCurrent)
+
+    let screen = await Screen.watching(app.account)
+    #expect(await app.account.signIn { phone.company.approve($0) } == refreshed)
+    #expect(!owner.isCurrent)
+    await until { !peer.isCurrent && screen.statuses.count == 2 }
+    #expect(screen.statuses == [refreshed, refreshed])
+    #expect(app.account.pairingAccount.isCurrent && other.account.pairingAccount.isCurrent)
+  }
+
+  enum LeaveStage: CaseIterable, Sendable { case prepared, waiting, finalAccess }
+
+  @MainActor @Test(arguments: LeaveStage.allCases, [false, true])
+  func sameAccountSignInInvalidatesTeamLeave(stage: LeaveStage, renamed: Bool) async throws {
+    let s = try TeamLeavingTests.Setting()
+    try await s.open().end()
+    let keys = try s.phone.keys
+    let phone = try Phone()
+    phone.company.state.withLock { $0.account = s.me.id }
+    let login = phone.start().account
+    let first = await login.signIn { phone.company.approve($0) }
+    try #require(first.account?.profile.id == s.me.id)
+
+    let reached = AsyncStream.makeStream(of: Void.self)
+    let resume = AsyncStream.makeStream(of: Void.self)
+    defer { resume.continuation.finish() }
+    @Sendable func pause() async {
+      reached.continuation.finish()
+      for await _ in resume.stream { break }
+    }
+    var time = s.world.time
+    time.sleep = { [sleep = time.sleep] until in
+      await pause()
+      try await sleep(until)
+    }
+    let api = TeamServer(base: TeamWorld.url, fetch: { try await s.world.fetch($0) }) { refused in
+      if stage == .finalAccess && s.world.now.asked.count == 11 { await pause() }
+      guard case .token = await login.teamAccess(of: s.me.id, refused: refused) else { return .unavailable }
+      return .token(s.me.id)
+    }
+    let following = s.following(time: time)
+    let old = try await s.follow(following, login, api: api)
+    await old.load()
+    _ = s.listProjects(stage == .waiting ? 38 : 2)
+    let review = try await old.reviewLeave(s.world.id)
+    let leaving = Task {
+      defer { reached.continuation.finish() }
+      if stage == .prepared { await pause() }
+      return try await old.leave(review)
+    }
+    for await _ in reached.stream { break }
+    let reads = s.world.now.asked.count
+    #expect(reads == (stage == .prepared ? 4 : stage == .waiting ? 80 : 11))
+    if renamed { phone.company.state.withLock { $0.name = "River" } }
+    let second = await login.signIn { phone.company.approve($0) }
+    try #require(second.account?.profile.id == s.me.id)
+    #expect((first != second) == renamed)
+    // The status stream need not have reached the screen by the time the old operation resumes.
+    resume.continuation.finish()
+    await #expect(throws: TeamLeaveError.changed) { try await leaving.value }
+    await #expect(throws: TeamLeaveError.changed) { try await old.reviewLeave(s.world.id) }
+    #expect(s.world.now.asked.count == reads && s.posts.isEmpty)
+    #expect(try s.phone.keys == keys)
+    #expect(!following.isSignedIn(as: login.pairingAccount, id: s.me.id))
+
+    let next = try await s.follow(following, login, api: api)
+    await old.end()
+    #expect(next.requests.window === old.requests.window)
+    #expect(await next.team?.id == s.world.id)
+    _ = s.listProjects(2)
+    let fresh = try await next.reviewLeave(s.world.id)
+    #expect(try await next.leave(fresh) == .cleared)
+    #expect(s.posts.count == 1)
   }
 
   @Test func accessForTeamsIsTheirAccountsAlone() async throws {

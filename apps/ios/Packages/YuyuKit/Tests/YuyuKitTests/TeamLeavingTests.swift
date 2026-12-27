@@ -5,7 +5,7 @@ import Testing
 @testable import YuyuKit
 
 struct TeamLeavingTests {
-  private struct Setting {
+  struct Setting {
     let world = TeamWorld()
     let phone: TestPhone
     let me: TeamWorld.Person
