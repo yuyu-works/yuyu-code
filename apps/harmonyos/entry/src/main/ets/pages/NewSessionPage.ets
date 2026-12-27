@@ -36,6 +36,7 @@ import type {
 import {
   insertMentionSign,
   orderPinnedProjects,
+  optionTakes,
   picksFullAccess,
   isBooleanOption,
   resolveSessionProviderModelLabel,
@@ -1098,13 +1099,34 @@ export struct NewSessionPage {
     return roleConfig(this.selectedRole, this.picks, resolve, !this.isOfficialDisabled() && this.effectiveProvider() === null);
   }
 
+  // Keep the restriction even when a new account or model has not listed its options yet.
+  private resetPicksKeepingReadOnly(options: Record<string, string | boolean> = {}): void {
+    const next = new Map<string, string | boolean>(Object.entries(options));
+    if (this.picks.get('mode') === 'read-only') next.set('mode', 'read-only');
+    this.picks = next;
+  }
+
+  // A missing mode would let the computer start this draft with its own, possibly broader, default.
+  private draftModeReady(config?: SessionConfig[]): boolean {
+    const pick = this.picks.get('mode');
+    if (pick !== 'read-only') return true;
+    const modes = (config ?? this.effectiveConfig()).filter((item: SessionConfig): boolean =>
+      item.category === 'mode' || item.id === 'mode');
+    return modes.length === 1 && modes[0].category === 'mode' && modes[0].id === 'mode' && optionTakes(modes[0], pick);
+  }
+
+  private draftWriteCurrent(options: Record<string, string | boolean>): boolean {
+    return this.picks.get('mode') !== 'read-only' || (options['mode'] === 'read-only' && this.draftModeReady());
+  }
+
   private async prepare(): Promise<void> {
     const generation = ++this.generation;
     const host = this.host();
     const agent = this.agentId;
-    const sent = sanitizeDraftPicks(this.effectiveConfig(), this.picks);
+    const config = this.effectiveConfig();
     this.discardCurrentPrepared(this.hostId);
-    if (host === undefined || agent.length === 0 || this.hasNoModelSources()) return;
+    if (host === undefined || agent.length === 0 || this.hasNoModelSources() || !this.draftModeReady(config)) return;
+    const sent = sanitizeDraftPicks(config, this.picks);
     const revision = this.removalRevision();
     if (!this.selectionCurrent(host.id, agent)) return;
     const path = this.noProject || this.projectMissingOnSwitch ? null : (this.project()?.path ?? null);
@@ -1112,7 +1134,7 @@ export struct NewSessionPage {
       const current = this.store.hostAccountGuard(host.id, agent, (): boolean =>
         this.generation === generation && revision === this.removalRevision() && this.selectionCurrent(host.id, agent));
       const prepared = await this.store.prepareSession(host.id, agent, path, sent, this.providerArgForStart(),
-        current);
+        (): boolean => current() && this.draftWriteCurrent(sent));
       if (prepared === null) return;
       if (!current()) {
         void this.store.discardSession(host.id, prepared.id);
@@ -1131,7 +1153,9 @@ export struct NewSessionPage {
   }
 
   private async pick(id: string, value: string | boolean, switchingSource: boolean = false): Promise<void> {
-    const option = this.effectiveConfig().find((item: SessionConfig): boolean => item.id === id);
+    const config = this.effectiveConfig();
+    if (id === 'mode' && !this.draftModeReady(config)) return;
+    const option = config.find((item: SessionConfig): boolean => item.id === id);
     if (picksFullAccess(option, value)) {
       const generation = this.generation;
       const picks = this.picks;
@@ -1146,8 +1170,7 @@ export struct NewSessionPage {
       this.selectAccount(this.agentId);
     }
     if (option?.category === 'model') {
-      const clean = sanitizeDraftPicks(this.effectiveConfig(), this.picks);
-      this.picks = new Map<string, string | boolean>(Object.entries(clean));
+      this.resetPicksKeepingReadOnly(sanitizeDraftPicks(this.effectiveConfig(), this.picks));
     }
     if (switchingSource) {
       void this.prepare();
@@ -1181,8 +1204,7 @@ export struct NewSessionPage {
     this.discardCurrentPrepared(this.hostId);
     this.agentId = agentId;
     this.agentSwitchNote = '';
-    // Confirming a replacement login must not reset a draft's mode to a broader default.
-    if (!sameAgent) this.picks = new Map();
+    if (!sameAgent) this.resetPicksKeepingReadOnly();
     this.draftProviderSet = false;
     this.draftProvider = null;
     this.keepOptions();
@@ -1386,13 +1408,14 @@ export struct NewSessionPage {
 
   private canStartSession(): boolean {
     return !this.projectMissingOnSwitch && (this.selectedRole === null || !this.rolePending) &&
-      !this.hasNoModelSources();
+      !this.hasNoModelSources() && this.draftModeReady();
   }
 
   private canStartWorkflow(): boolean {
     const project = this.project();
     return project !== undefined && project.path.trim().length > 0 && project.path === this.projectPath &&
-      this.tiles().length === 0 && this.prompt.trim().length > 0 && this.selectedWorkflow() !== undefined;
+      this.tiles().length === 0 && this.prompt.trim().length > 0 && this.selectedWorkflow() !== undefined &&
+      this.draftModeReady();
   }
 
   private clearStartFailure(): void {
@@ -1447,7 +1470,7 @@ export struct NewSessionPage {
     const revision = this.removalRevision();
     // Automatic choices follow the default between attempts, but each queued write owns one login.
     const current = this.store.hostAccountGuard(host.id, agent, (): boolean =>
-      revision === this.removalRevision() && this.selectionCurrent(host.id, agent));
+      revision === this.removalRevision() && this.selectionCurrent(host.id, agent) && this.draftWriteCurrent(options));
     try {
       if (wf !== undefined && text.length > 0) {
         // Keep the first attempt's login for retries and draft saves, even for an automatic choice.
