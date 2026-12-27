@@ -826,19 +826,19 @@ function parsePublishedArtifact(raw: unknown): PublishedArtifact | undefined {
 }
 
 export function parseSharingStatus(raw: unknown): SharingStatus {
-  const o = obj(raw) ?? {};
-  const kObj = obj(o.kettu) ?? {};
+  const o = obj(raw);
+  const kObj = obj(o?.kettu);
+  if (!o || !kObj || !Array.isArray(o.published)) throw new Error('Missing sharing status');
   const accObj = obj(kObj.account);
   const storObj = obj(kObj.storage);
   const cfObj = obj(o.cloudflare);
   const autoObj = obj(o.auto);
 
   const published: PublishedArtifact[] = [];
-  if (Array.isArray(o.published)) {
-    for (let i = 0; i < o.published.length; i++) {
-      const item = parsePublishedArtifact(o.published[i]);
-      if (item !== undefined) published.push(item);
-    }
+  for (let i = 0; i < o.published.length; i++) {
+    const item = parsePublishedArtifact(o.published[i]);
+    if (!item) throw new Error('Missing published page');
+    published.push(item);
   }
 
   const unanswered: UnansweredArtifact[] = [];

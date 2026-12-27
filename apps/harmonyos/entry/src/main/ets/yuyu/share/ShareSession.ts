@@ -1,9 +1,11 @@
 import type { PublishedArtifact, ShareAccess, SharingStatus } from '../../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
-import { HostCallError } from '../../state/HostSessions';
+import { HostCallError, HostRequestNotStarted, isUnsentHostRequest } from '../../state/HostSessions';
 import { buildSharingNewCodeParams, buildSharingPublishParams, buildSharingSetAccessParams,
   buildSharingUpdateParams } from '../../state/ArtifactsProtocol';
 import { actionLevel, canSend, destination, sharePage, targets } from './SharePage';
 import type { Destination, ShareAction, ShareFailure, SharePage, SharePageData } from './SharePage';
+import { ShareActivity } from './ShareActivity';
+import type { ShareAttempt } from './ShareActivity';
 
 export interface ShareInput {
   head: number;
@@ -103,10 +105,17 @@ export class ShareSession {
   private turn: number = 0;
   private revision: number = 0;
   private active: boolean = true;
+  private activity: ShareActivity;
+  private activityChanged = (refresh: boolean): void => {
+    this.serial++;
+    if (refresh) void this.open();
+    else this.client.changed();
+  };
 
-  constructor(id: string, client: ShareClient) {
+  constructor(id: string, client: ShareClient, store: Object = client, pairing: string = '') {
     this.id = id;
     this.client = client;
+    this.activity = ShareActivity.follow(store, pairing, id, this.activityChanged);
   }
 
   private current(): Selection {
@@ -149,29 +158,42 @@ export class ShareSession {
     return next;
   }
 
-  receive(status: SharingStatus): void {
+  receive(status: SharingStatus, checked: boolean = false): void {
     if (!this.active) return;
     const changed = this.status?.kettu.unreached !== status.kettu.unreached;
+    const revision = this.activity.revision;
+    this.activity.observe(this.id, status, this.status, checked, this.activityChanged);
     this.status = status;
     this.revision++;
     this.sync();
-    if (changed) this.serial++;
+    if (changed || revision !== this.activity.revision) this.serial++;
     this.client.changed();
   }
 
   snapshot(visitors?: number): ShareSnapshot {
     const selected = this.sync();
     const status = this.status;
+    const change = status ? this.activity.change(status, selected.page) : undefined;
     let availability = this.read;
     if (!this.active || selected.connection < 0) availability = 'failed';
     if (availability === 'ready' && !selected.page) {
-      if (selected.receipt === 'pending') availability = 'pending';
+      if (change || selected.receipt === 'pending' || (this.activity.publish && this.doing !== 'publish' &&
+        this.failure?.what !== 'publish')) availability = 'pending';
       else if (!selected.companyOff && !this.failure && selected.cloudEnabled && status?.kettu.accountEmail &&
         !status.cloudflare && status.kettu.offered !== true &&
         (status.kettu.unreached || status.kettu.offered === undefined)) availability = 'unreached';
     }
+    let page = selected.page;
+    if (page && change && (!this.doing || this.doing !== change.action)) {
+      // Only redact this snapshot. The store and other viewers may still need the original status.
+      page = {
+        id: page.id, url: page.url, version: page.version, publishedAt: page.publishedAt, target: page.target,
+        otherAccount: page.otherAccount, accountEmail: page.accountEmail, access: page.access,
+        codeLocked: page.codeLocked, takenDown: page.takenDown, unconfirmed: page.unconfirmed ?? change.level
+      };
+    }
     const data: SharePageData = {
-      status: availability === 'ready' ? status : undefined, page: selected.page, head: selected.head,
+      status: availability === 'ready' ? status : undefined, page, head: selected.head,
       cloudEnabled: selected.cloudEnabled, companyOff: selected.companyOff, choice: this.choice,
       target: selected.target, visitors, doing: this.doing, failed: this.failure,
       unmatched: selected.receipt === 'unmatched', destinationChanged: this.destinationChanged, checkFailed: this.checkFailed
@@ -184,22 +206,24 @@ export class ShareSession {
 
   private async load(turn: number): Promise<boolean> {
     const before = this.revision;
+    const activity = this.activity.revision;
     const status = await this.client.refresh();
     if (turn !== this.turn || !status) return false;
-    if (before !== this.revision) return JSON.stringify(status) === JSON.stringify(this.status);
-    this.receive(status);
+    if (before !== this.revision && JSON.stringify(status) !== JSON.stringify(this.status)) return false;
+    this.receive(status, activity === this.activity.revision);
     return true;
   }
 
   async open(): Promise<void> {
     if (!this.active) return;
     const turn = ++this.turn;
+    this.doing = undefined;
     const connection = this.sync().connection;
     this.serial++;
     this.read = connection < 0 ? 'failed' : 'loading';
     this.client.changed();
     if (connection < 0) return;
-    const revision = this.revision;
+    let revision: number | undefined;
     try {
       const supported = await this.client.publishes();
       if (turn !== this.turn || connection !== this.client.input().connection) return;
@@ -208,6 +232,7 @@ export class ShareSession {
         this.read = 'unsupported';
         return;
       }
+      revision = this.revision;
       const loaded = await this.load(turn);
       if (turn !== this.turn || connection !== this.client.input().connection) return;
       if (!loaded && revision === this.revision) throw new Error('No sharing status');
@@ -221,7 +246,9 @@ export class ShareSession {
       this.sync();
       this.read = unavailable(error as Error);
       if (this.read !== 'failed') this.reset();
-      else if (revision !== this.revision || (this.checkFailed && this.failure)) this.read = 'ready';
+      else if (revision !== undefined && (revision !== this.revision || (this.checkFailed && this.failure))) {
+        this.read = 'ready';
+      }
     } finally {
       if (turn === this.turn) {
         this.serial++;
@@ -231,7 +258,9 @@ export class ShareSession {
   }
 
   close(): void {
+    if (!this.active) return;
     this.active = false;
+    this.activity.leave(this.activityChanged);
     this.turn++;
     this.status = undefined;
     this.selection = undefined;
@@ -241,7 +270,8 @@ export class ShareSession {
   select(serial: number, value: ShareAccess | Destination): void {
     const button = this.snapshot();
     const status = this.status;
-    if (this.checkFailed || !status || serial !== button.serial || button.availability !== 'ready' || button.data.page || this.doing) return;
+    if (this.checkFailed || this.activity.publish || !status || serial !== button.serial ||
+      button.availability !== 'ready' || button.data.page || this.doing) return;
     if (value === 'kettu' || value === 'cloudflare') {
       if (!button.plan.publishTo || !targets(status, button.data.cloudEnabled).includes(value)) return;
       this.target = value;
@@ -276,6 +306,10 @@ export class ShareSession {
     const button = this.snapshot();
     if (this.checkFailed || serial !== button.serial || button.availability !== 'ready' || this.doing || !this.permits(action, button)) return;
     if (!confirmed && (action === 'access:public' || action === 'unpublish')) return;
+    if (this.activity.publish) {
+      if (this.failure?.what === 'publish') await this.open();
+      return;
+    }
     const selected = this.current();
     if ((action === 'publish' || action === 'update') && selected.version <= 0) return;
     const retry = this.failure?.what === action && (action === 'publish' || action === 'update');
@@ -285,6 +319,7 @@ export class ShareSession {
     this.client.changed();
     const current = (): boolean => this.active && turn === this.turn && token === this.serial &&
       sameSelection(selected, this.current()) && (action !== 'publish' || selected.receipt === 'none' || !retry);
+    let attempt: ShareAttempt | undefined;
     try {
       if (retry) {
         let checked = false;
@@ -330,8 +365,13 @@ export class ShareSession {
         method = action === 'newCode' ? 'sharing.newCode' : 'sharing.unpublish';
         params = buildSharingNewCodeParams(this.id);
       }
+      attempt = this.activity.begin(action, selected.target, selected.account, selected.access,
+        selected.receipt === 'unmatched', this.activityChanged);
       const answer = await this.client.write(method, params, current);
-      if (turn !== this.turn) return;
+      if (turn !== this.turn) {
+        if (attempt) this.activity.finish(attempt, false, this.activityChanged, true);
+        return;
+      }
       if (before === this.revision && answer) {
         this.receive(answer);
       }
@@ -342,38 +382,36 @@ export class ShareSession {
         // A status event about a different page is not confirmation of this write.
         throw new Error('No sharing receipt');
       }
+      if (attempt) this.activity.finish(attempt, false, this.activityChanged, false);
       if (action === 'update' && !answer && current()) throw new Error('No update receipt');
       if (action === 'unpublish' && !latest.page) {
         this.choice = 'private';
         this.target = undefined;
       }
     } catch (error) {
-      if (!this.active || turn !== this.turn) return;
       const problem = unavailable(error as Error);
+      const refusal = error instanceof HostCallError ? error : undefined;
+      const reason = refusal?.reason ?? (action === 'publish' ? 'unconfirmed' : 'unavailable');
+      const refused = problem !== 'failed' || error instanceof HostRequestNotStarted || isUnsentHostRequest(error as Error) ||
+        refusal?.sharingUnchanged === true || (action === 'publish' && refusal?.code === 'sharing_failed' &&
+        !['unconfirmed', 'network', 'unavailable', 'failed'].includes(reason));
+      if (attempt) this.activity.finish(attempt, refused, this.activityChanged, false);
+      if (!this.active || turn !== this.turn) return;
       if (problem !== 'failed') {
         if (!current()) return;
         this.reset();
         this.read = problem;
         return;
       }
-      const refusal = error instanceof HostCallError ? error : undefined;
-      const reason = refusal?.reason ?? (action === 'publish' ? 'unconfirmed' : 'unavailable');
-      const latest = this.current();
-      const page = latest.page;
-      if (page?.target === 'kettu' && action !== 'update' && action !== 'publish' && !refusal?.sharingUnchanged &&
-        selected.account === latest.account && JSON.stringify(page) === JSON.stringify(selected.page) &&
-        ['unconfirmed', 'network', 'unavailable', 'failed'].includes(reason)) {
-        // A reply can be lost before the host's sharing.changed event arrives.
-        const next = actionLevel(action);
-        page.unconfirmed = next && (next === 'public' || page.access === 'private') ? next : page.access;
-        page.code = undefined;
-      } else if (current()) {
+      if (current() && (!attempt || refused || action === 'publish')) {
         this.failure = { what: action, reason, error: error as Error };
       }
     } finally {
-      this.doing = undefined;
-      this.serial++;
-      if (this.active) this.client.changed();
+      if (turn === this.turn) {
+        this.doing = undefined;
+        this.serial++;
+        if (this.active) this.client.changed();
+      }
     }
   }
 }

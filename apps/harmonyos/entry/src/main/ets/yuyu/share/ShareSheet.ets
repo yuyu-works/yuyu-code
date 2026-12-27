@@ -80,12 +80,11 @@ export struct ArtifactShareSheet {
         this.store.changeSharedPage(this.host, method, params, current),
       changed: (): void => this.draw()
     };
-    this.session = new ShareSession(this.artifact, client);
+    this.session = new ShareSession(this.artifact, client, this.store, this.store.hostPairingKey(this.host));
     this.events = this.store.onHostEvent((id: string, event: HostWireEvent): void => {
       if (id !== this.host) return;
       if (event.type === 'sharing.changed') {
-        const status = this.store.hostSharingByHost[this.host];
-        if (status) this.session?.receive(status);
+        if (event.sharingStatus) this.session?.receive(event.sharingStatus);
       } else if (event.type === 'settings.changed') {
         this.draw();
       }

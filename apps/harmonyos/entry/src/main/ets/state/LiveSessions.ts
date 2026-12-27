@@ -458,6 +458,7 @@ export interface ArtifactContent {
 export interface HostWireEvent {
   type: string;
   raw: Object;
+  sharingStatus?: SharingStatus;
 }
 
 export interface PublishedArtifactMark {
@@ -2551,6 +2552,7 @@ export class LiveSessions {
   private clockOffset: number = 0;
   private nextId: number = 1;
   private sharingThrough: number = 0;
+  private latestSharing?: SharingStatus;
   private settingsThrough: number = 0;
   private notificationsThrough: number = 0;
   private pending: Map<number, PendingRequest> = new Map();
@@ -4855,6 +4857,7 @@ export class LiveSessions {
   // Clear pending requests on transport loss. Request IDs stay monotonic to reject late replies.
   reset(): void {
     this.pending.clear();
+    this.latestSharing = undefined;
     this.summaries.clear();
     this.removalParents.clear();
     this.setupFailures.clear();
@@ -4930,10 +4933,13 @@ export class LiveSessions {
         if (update.sharingStatus !== undefined) {
           // A later event must win in the viewer cache as well as in the drawer.
           if (id <= this.sharingThrough) {
-            update.sharingStatus = undefined;
+            // Refresh can itself cause the event. Only the identical reply confirms that read.
+            update.sharingStatus = request.method === 'sharing.refresh' && this.latestSharing &&
+              JSON.stringify(this.latestSharing) === JSON.stringify(update.sharingStatus) ? this.latestSharing : undefined;
             update.publishedMarks = undefined;
           } else {
             this.sharingThrough = id;
+            this.latestSharing = update.sharingStatus;
           }
         }
         if (pending.clockGeneration !== undefined) {
@@ -4953,12 +4959,18 @@ export class LiveSessions {
       }
       const event = raw.type === 'event' ? object(raw.event) : raw;
       if (event.type === 'sharing.changed') {
-        if (!Array.isArray(optionalObject(event.status)?.published)) return { hostEvent: wireEvent(event) };
+        const hostEvent = wireEvent(event);
+        try {
+          hostEvent.sharingStatus = parseSharingStatus(event.status);
+        } catch {
+          return { hostEvent };
+        }
         this.sharingThrough = this.nextId - 1;
+        this.latestSharing = hostEvent.sharingStatus;
         return {
           publishedMarks: publishedMarks(event.status),
-          sharingStatus: parseSharingStatus(event.status),
-          hostEvent: wireEvent(event),
+          sharingStatus: this.latestSharing,
+          hostEvent,
         };
       }
       if (event.type === 'diagnostics.changed') {
@@ -5494,7 +5506,6 @@ export class LiveSessions {
       request.method === 'sharing.publish' || request.method === 'sharing.update' ||
       request.method === 'sharing.setAccess' || request.method === 'sharing.newCode') {
       const statusObj = optionalObject(result)?.status ?? result;
-      if (!Array.isArray(optionalObject(statusObj)?.published)) throw new Error('Missing sharing status');
       return {
         publishedMarks: publishedMarks(statusObj),
         sharingStatus: parseSharingStatus(statusObj),

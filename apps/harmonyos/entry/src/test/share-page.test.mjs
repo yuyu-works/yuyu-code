@@ -469,7 +469,8 @@ test('the sheet follows only its computer, pauses visitors in the background and
   const timers = [];
   const store = {
     inForeground: true, hostOnline: () => true, hostClockNow: () => 100000, hostConnectionGeneration: () => generation,
-    hostSharingByHost: {}, isHostCloudEnabled: () => true, onHostConnectionChange(fn) { notify = fn; return () => { notify = null; }; },
+    hostSharingByHost: {}, hostPairingKey: id => id, isHostCloudEnabled: () => true,
+    onHostConnectionChange(fn) { notify = fn; return () => { notify = null; }; },
     onHostEvent(fn) { event = fn; return () => { event = null; }; },
     hostPublishes: async id => { calls.push('info ' + id); return true; },
     refreshHostSharing: async id => { calls.push('refresh ' + id); return status([page()]); },
@@ -491,9 +492,10 @@ test('the sheet follows only its computer, pauses visitors in the background and
   await new Promise(setImmediate);
   assert.equal(calls.length, 4);
   store.hostSharingByHost.h = status([page('private')]);
-  event('another', { type: 'sharing.changed' });
+  const changed = { type: 'sharing.changed', sharingStatus: store.hostSharingByHost.h };
+  event('another', changed);
   assert.equal(sheet.snapshot.plan.scene, 'code');
-  event('h', { type: 'sharing.changed' });
+  event('h', changed);
   timers.at(-1).fn();
   assert.equal(calls.length, 4);
   generation++;
@@ -745,4 +747,501 @@ test('illustrations retain only the current and outgoing images and respect redu
   view.scene = 'private';
   assert.equal(count(), 1);
   assert.equal(animations.length, 2);
+});
+
+import { stripTypeScriptTypes } from 'node:module';
+import { setImmediate as settle } from 'node:timers/promises';
+
+// Run the sheet, store calls and wire decoder together. Only the transport and platform APIs are fake.
+const appStore = readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8');
+const sharingCalls = appStore.slice(appStore.indexOf('  async hostPublishes('), appStore.indexOf('  async loadHostSharingStatus('));
+const SharingStore = new Function(stripTypeScriptTypes('class Store {\n' + sharingCalls + '\n}') + '\nreturn Store;')();
+const rawStatus = (published = [], changes = {}) => ({
+  kettu: { account: { email: 'a@example.com' }, offered: true },
+  cloudflare: { accountId: 'cf' }, published, ...changes
+});
+
+function sharingComputer() {
+  const writes = [];
+  const reads = [];
+  const copied = [];
+  const sent = [];
+  const events = new Set();
+  const connections = new Set();
+  const clients = new Map();
+  const store = Object.assign(new SharingStore(), {
+    inForeground: true, generation: 1, hostSharingByHost: {}, hostClockNow: () => 1,
+    hostOnline: () => store.generation >= 0, hostConnectionGeneration: () => store.generation,
+    hostWriteGuard: () => () => true, isHostCloudEnabled: () => true,
+    hostPairingKey: id => id,
+    requireHostClient: id => client(id),
+    onHostEvent(fn) { events.add(fn); return () => events.delete(fn); },
+    onHostConnectionChange(fn) { connections.add(fn); return () => connections.delete(fn); }
+  });
+  const host = {
+    status: rawStatus(), writes, reads, copied, sent, info: () => ({ sharing: true }), refresh: () => host.status,
+    push(status, id = 'h') {
+      client(id).receive({ type: 'event', event: { type: 'sharing.changed', status } });
+    },
+    async connect(generation) {
+      store.generation = generation;
+      connections.forEach(fn => fn('h'));
+      await settle();
+    },
+    async open(version = 11, id = 'a', hostId = 'h') {
+      const sheet = open(ArtifactShareSheet, { store, art: { id, hostId }, headVersion: version, shownVersion: version });
+      sheet.getUIContext = () => ({ getHostContext: () => ({}) });
+      await settle();
+      return {
+        view: () => sheet.snapshot,
+        choose: value => sheet.session.select(sheet.snapshot.serial, value),
+        act: (what = 'publish', confirmed = false, serial = sheet.snapshot.serial) =>
+          sheet.session.perform(serial, what, confirmed),
+        item: (kind, serial = sheet.snapshot.serial) => sheet.session.item(serial, kind, 'Access code'),
+        transfer: (kind, serial = sheet.snapshot.serial) => sheet.transfer(serial, kind),
+        refresh: () => sheet.session.open(),
+        close: () => sheet.aboutToDisappear()
+      };
+    }
+  };
+  const { ArtifactShareSheet } = load('yuyu/share/ShareSheet.ets', {
+    ...parts, setTimeout: () => 0, clearTimeout() {}, canIUse: () => true,
+    pasteboard: {
+      getSystemPasteboard: () => ({ setDataSync: data => copied.push(data.text), getChangeCount: () => copied.length }),
+      ShareOption: { LOCALDEVICE: 'local' },
+      createData: (_, text) => ({ text, getProperty: () => ({}), setProperty() {} })
+    },
+    systemShare: {
+      SharedData: class { constructor(record) { this.text = record.content; } },
+      ShareController: class {
+        constructor(data) { this.data = data; }
+        async show() { sent.push(this.data.text); }
+      },
+      SharePreviewMode: {}, SelectionMode: {}
+    }
+  });
+  function client(id) {
+    if (clients.has(id)) return clients.get(id);
+    const connection = new HostSessions(id, 'Computer', async (raw, upload, onResponse, current, mode) => {
+      const { id: request, method, params } = JSON.parse(raw);
+      const reply = result => connection.receive({ type: 'response', id: request, result });
+      const fail = code => connection.receive({ type: 'error', id: request, error: { code } });
+      if (method === 'sharing.visitors') return reply(1);
+      if (method === 'host.info' || method === 'sharing.refresh') {
+        reads.push(method);
+        const result = method === 'host.info' ? host.info() : host.refresh();
+        if (result === undefined) fail('unavailable');
+        else reply(result);
+        return;
+      }
+      if (!current(false, true)) throw new Error('cancelled');
+      writes.push({ host: id, method, params, mode, reply, fail });
+    }, update => {
+      if (update.sharingStatus) store.hostSharingByHost[id] = update.sharingStatus;
+      if (update.hostEvent) events.forEach(fn => fn(id, update.hostEvent));
+    });
+    clients.set(id, connection);
+    return connection;
+  }
+  return host;
+}
+
+for (const [target, access, version, next] of [
+  ['cloudflare', 'public', 12, 'private'], ['kettu', 'private', 11, 'public'], ['kettu', 'code', 12, 'cloudflare']
+]) {
+  test('a pending ' + access + ' publish survives dismissal, a new viewer and reconnect before ' + next, async () => {
+    const host = sharingComputer();
+    const first = await host.open();
+    first.choose(target);
+    first.choose(access);
+    const result = first.act();
+    await settle();
+    first.close();
+    const second = await host.open(version);
+    second.choose(next);
+    void second.act();
+    await host.connect(-1);
+    await host.connect(2);
+    second.choose(next);
+    void second.act();
+    second.close();
+    const list = await host.open(version);
+    const held = list.view().serial;
+    list.choose(next);
+    void list.act();
+    await settle();
+    // The host serializes by artifact. Later publishes update the existing target.
+    let saved;
+    for (const { params: p } of host.writes) {
+      if (!saved) saved = { target: p.target, access: p.access };
+      saved.version = p.version;
+      if (p.target === 'kettu' && saved.target === 'kettu') saved.access = p.access;
+    }
+    assert.deepEqual({ count: host.writes.length, saved }, { count: 1, saved: { version: 11, target, access } });
+    assert.equal(host.writes[0].mode, 'noReplay');
+    assert.equal(list.view().availability, 'pending');
+    host.status = rawStatus([page(access, { target })]);
+    host.push(host.status);
+    assert.equal(list.view().plan.selected, target === 'kettu' ? access : undefined);
+    assert.equal(list.view().plan.link, true);
+    host.writes[0].reply({ status: rawStatus() });
+    await result;
+    await list.act('publish', false, held);
+    await list.act('access:public');
+    assert.equal(host.writes.length, 1);
+    assert.equal(list.view().plan.link, true);
+    list.close();
+  });
+}
+
+test('a detached refusal releases only its own publish and invalidates presses held while checking', async () => {
+  const host = sharingComputer();
+  const first = await host.open();
+  const result = first.act();
+  await settle();
+  first.close();
+  const next = await host.open();
+  const held = next.view().serial;
+  const other = await host.open(11, 'b');
+  const remote = await host.open(11, 'a', 'j');
+  const unrelated = [other.act(), remote.act()];
+  await settle();
+  assert.deepEqual(host.writes.map(w => [w.host, w.params.id]), [['h', 'a'], ['h', 'b'], ['j', 'a']]);
+  host.writes[0].reply({ failed: 'storage_full' });
+  await result;
+  await settle();
+  void next.act('publish', false, held);
+  await settle();
+  assert.equal(host.writes.length, 3);
+  assert.deepEqual(next.view().plan.buttons, ['publish']);
+  const fresh = next.act();
+  await settle();
+  assert.equal(host.writes.length, 4);
+  for (const w of host.writes.slice(1)) w.reply({ failed: 'storage_full' });
+  await Promise.all([...unrelated, fresh]);
+  for (const sheet of [next, other, remote]) sheet.close();
+});
+
+test('an unanswered publish stays read-only across account changes until an explicit unmatched result', async () => {
+  const host = sharingComputer();
+  const first = await host.open();
+  const result = first.act();
+  await settle();
+  first.close();
+  host.status = rawStatus([], { kettu: { account: { email: 'b@example.com' }, offered: true } });
+  const other = await host.open(12);
+  void other.act();
+  await settle();
+  assert.equal(host.writes.length, 1);
+  host.writes[0].fail('unavailable');
+  await result;
+  other.close();
+  host.status = rawStatus([], { unanswered: [{ id: 'a' }] });
+  const next = await host.open();
+  assert.equal(next.view().availability, 'pending');
+  const held = next.view().serial;
+  host.status = rawStatus([], { unanswered: [{ id: 'a', unmatched: true }] });
+  await next.refresh();
+  assert.equal(next.view().plan.notice, 'unmatched');
+  await next.act('publish', false, held);
+  assert.equal(host.writes.length, 1);
+  const fresh = next.act();
+  await settle();
+  assert.equal(host.writes.length, 2);
+  host.writes[1].reply({ status: rawStatus([page('private')]) });
+  await fresh;
+  assert.equal(next.view().plan.selected, 'private');
+  next.close();
+});
+
+function linkOnly(sheet) {
+  assert.equal(sheet.item('link')?.text, url);
+  assert.deepEqual(sheet.item('copy'), { text: url, sensitive: false });
+  assert.equal(sheet.item('code'), undefined);
+  assert.equal(sheet.item('send'), undefined);
+}
+
+for (const action of ['newCode', 'access:public', 'access:private', 'unpublish']) {
+  test(action + ' cannot expose a cached code after lost confirmation, refresh, push or reopen', async () => {
+    const host = sharingComputer();
+    host.status = rawStatus([page()]);
+    const sheet = await host.open();
+    const held = sheet.view().serial;
+    const result = sheet.act(action, true);
+    await settle();
+    assert.equal(host.writes.length, 1);
+    host.writes[0].reply({ failed: 'network' });
+    await result;
+    linkOnly(sheet);
+    host.status = rawStatus([page()], { kettu: { ...host.status.kettu, unreached: true } });
+    await sheet.refresh();
+    linkOnly(sheet);
+    assert.equal(sheet.item('send', held), undefined);
+    sheet.close();
+    const list = await host.open();
+    linkOnly(list);
+    host.push(host.status);
+    linkOnly(list);
+    assert.equal(await list.transfer('copy'), true);
+    assert.equal(await list.transfer('code'), false);
+    assert.equal(await list.transfer('send'), false);
+    assert.deepEqual(host.copied, [url]);
+    assert.deepEqual(host.sent, []);
+    host.push(rawStatus([page('code', { unconfirmed: 'public' })]));
+    host.push(host.status);
+    linkOnly(list);
+    const old = list.view().serial;
+    const access = action === 'newCode' ? 'code' : action.slice(7);
+    host.status = rawStatus(action === 'unpublish' ? [] : [page(access, { code: access === 'code' ? 'next' : null })]);
+    await list.refresh();
+    assert.equal(list.item('copy', old), undefined);
+    assert.equal(list.item('code')?.text, access === 'code' ? 'NEXT' : undefined);
+    assert.equal(list.item('send')?.text, access === 'code' ? url + '\nAccess code: next' : access === 'public' ? url : undefined);
+    await list.transfer('send');
+    assert.deepEqual(host.sent, access === 'code' ? [url + '\nAccess code: next'] : access === 'public' ? [url] : []);
+    assert.equal(list.view().plan.link, action !== 'unpublish');
+    assert.equal(host.writes.length, 1);
+    list.close();
+  });
+}
+
+test('a change awaiting a reply survives reopen, then an explicit unchanged reply restores the code', async () => {
+  const host = sharingComputer();
+  host.status = rawStatus([page()]);
+  const first = await host.open();
+  const result = first.act('newCode');
+  await settle();
+  first.close();
+  const next = await host.open();
+  linkOnly(next);
+  const held = next.view().serial;
+  host.writes[0].reply({ failed: 'network', unchanged: true });
+  await result;
+  await settle();
+  assert.equal(next.item('send', held), undefined);
+  assert.equal(next.item('send').text, url + '\nAccess code: test');
+  assert.equal(host.writes.length, 1);
+  next.close();
+});
+
+test('a status event cannot grant sharing access before the capability check succeeds', async () => {
+  const host = sharingComputer();
+  host.info = () => { host.push(rawStatus([page()])); return undefined; };
+  const sheet = await host.open();
+  assert.equal(sheet.view().availability, 'failed');
+  assert.equal(sheet.item('copy'), undefined);
+  assert.equal(sheet.item('send'), undefined);
+  assert.deepEqual(host.reads, ['host.info']);
+  host.info = () => ({ sharing: true });
+  host.status = rawStatus([page()]);
+  await sheet.refresh();
+  assert.equal(sheet.item('code').text, 'TEST');
+  sheet.close();
+});
+
+async function refusedPublish(host) {
+  const sheet = await host.open();
+  const result = sheet.act();
+  await settle();
+  host.writes[0].reply({ failed: 'storage_full' });
+  await result;
+  host.refresh = () => undefined;
+  await sheet.act();
+  assert.deepEqual(sheet.view().plan.buttons, ['refresh']);
+  return sheet;
+}
+
+test('a successful refresh matching the preceding event clears a failed retry check once', async () => {
+  const host = sharingComputer();
+  const sheet = await refusedPublish(host);
+  host.refresh = () => { host.push(host.status); return host.status; };
+  await sheet.refresh();
+  assert.equal(sheet.view().data.failed, undefined);
+  assert.deepEqual(sheet.view().plan.buttons, ['publish']);
+  assert.equal(host.writes.length, 1);
+  assert.equal(host.reads.filter(m => m === 'sharing.refresh').length, 3);
+  sheet.close();
+});
+
+test('partial sharing statuses keep the original refusal and allow only another read', async () => {
+  const host = sharingComputer();
+  const sheet = await refusedPublish(host);
+  for (const partial of [{ published: [] }, { published: [], kettu: null }, { published: [], kettu: [] }, { kettu: {} }]) {
+    host.push(partial);
+    host.refresh = () => partial;
+    await sheet.refresh();
+    assert.equal(sheet.view().data.failed?.reason, 'storage_full');
+    assert.deepEqual(sheet.view().plan.buttons, ['refresh']);
+    await sheet.act();
+  }
+  host.refresh = () => ({ kettu: {}, published: [page()] });
+  await sheet.refresh();
+  assert.equal(sheet.item('code')?.text, 'TEST');
+  assert.equal(host.writes.length, 1);
+  sheet.close();
+});
+
+test('a detached publish success is reconciled even if its reply follows a newer empty refresh', async () => {
+  const host = sharingComputer();
+  const first = await host.open();
+  const result = first.act();
+  await settle();
+  first.close();
+  const next = await host.open(12);
+  host.status = rawStatus([page('private')]);
+  host.writes[0].reply({ status: host.status });
+  await result;
+  await settle();
+  assert.equal(next.view().plan.selected, 'private');
+  assert.equal(next.view().plan.notice, 'newer');
+  await next.act('access:public');
+  assert.equal(host.writes.length, 1);
+  next.close();
+});
+
+test('pending changes protect their own page across sign-out without mutating another account or artifact', async () => {
+  const host = sharingComputer();
+  host.status = rawStatus([page()]);
+  const first = await host.open();
+  const result = first.act('newCode');
+  await settle();
+  first.close();
+  host.writes[0].reply({ failed: 'network' });
+  await result;
+  host.status = rawStatus([page('code', { otherAccount: true, accountEmail: 'a@example.com' })], { kettu: { account: null } });
+  const next = await host.open();
+  linkOnly(next);
+  const other = page('code', { id: 'b', code: 'safe' });
+  host.status = rawStatus([page('code', { url: url + 'b', code: 'second' }), other],
+    { kettu: { account: { email: 'b@example.com' }, offered: true } });
+  host.push(host.status);
+  assert.equal(next.item('code').text, 'SECOND');
+  const adjacent = await host.open(11, 'b');
+  assert.equal(adjacent.item('code').text, 'SAFE');
+  const cached = rawStatus([page(), other]);
+  cached.kettu.unreached = true;
+  host.push(cached);
+  linkOnly(next);
+  assert.equal(adjacent.item('code').text, 'SAFE');
+  host.status = rawStatus([page(), other]);
+  await next.refresh();
+  assert.equal(next.item('code').text, 'TEST');
+  assert.equal(host.writes.length, 1);
+  adjacent.close();
+  next.close();
+});
+
+test('an unrelated event cannot clear a lost change, but a later confirmed event can', async () => {
+  const host = sharingComputer();
+  host.status = rawStatus([page()]);
+  const sheet = await host.open();
+  const result = sheet.act('newCode');
+  await settle();
+  host.writes[0].reply({ failed: 'network' });
+  await result;
+  host.push(rawStatus([page(), page('private', { id: 'other' })]));
+  linkOnly(sheet);
+  host.push(rawStatus([page('code', { code: 'new' })]));
+  assert.equal(sheet.item('code').text, 'NEW');
+  assert.equal(host.writes.length, 1);
+  sheet.close();
+});
+
+test('the same unmatched receipt cannot settle a republish that is still in flight', async () => {
+  const host = sharingComputer();
+  host.status = rawStatus([], { unanswered: [{ id: 'a', unmatched: true }] });
+  const first = await host.open();
+  const result = first.act();
+  await settle();
+  first.close();
+  const next = await host.open();
+  host.push(host.status);
+  void next.act();
+  await settle();
+  assert.equal(host.writes.length, 1);
+  assert.equal(next.view().availability, 'pending');
+  host.writes[0].reply({ failed: 'network' });
+  await result;
+  await next.refresh();
+  assert.equal(next.view().plan.notice, 'unmatched');
+  next.close();
+});
+
+test('a second change stays protected when a previous reply finally arrives', async () => {
+  const host = sharingComputer();
+  host.status = rawStatus([page()]);
+  const first = await host.open();
+  const late = first.act('newCode');
+  await settle();
+  first.close();
+  const next = await host.open();
+  host.status = rawStatus([page('code', { code: 'next' })]);
+  host.push(host.status);
+  assert.equal(next.item('code').text, 'NEXT');
+  const second = next.act('newCode');
+  await settle();
+  host.writes[0].reply({ failed: 'network', unchanged: true });
+  await late;
+  linkOnly(next);
+  host.writes[1].reply({ failed: 'network' });
+  await second;
+  host.status.kettu.unreached = true;
+  await next.refresh();
+  linkOnly(next);
+  assert.equal(host.writes.length, 2);
+  next.close();
+});
+
+test('after a lost change, a different account cannot establish whether the old code changed', async () => {
+  const host = sharingComputer();
+  host.status = rawStatus([page()]);
+  const sheet = await host.open();
+  const result = sheet.act('newCode');
+  await settle();
+  host.writes[0].reply({ failed: 'network' });
+  await result;
+  host.push(rawStatus([page('code', { url: url + 'other', code: 'second' })],
+    { kettu: { account: { email: 'b@example.com' }, offered: true } }));
+  host.push(host.status);
+  linkOnly(sheet);
+  await sheet.refresh();
+  assert.equal(sheet.item('code').text, 'TEST');
+  sheet.close();
+});
+
+test('a partial reply in the retry itself does not drop the storage error or retry the write', async () => {
+  const host = sharingComputer();
+  const sheet = await host.open();
+  const result = sheet.act();
+  await settle();
+  host.writes[0].reply({ failed: 'storage_full' });
+  await result;
+  host.refresh = () => ({ published: [] });
+  await sheet.act();
+  assert.equal(sheet.view().data.failed?.reason, 'storage_full');
+  assert.deepEqual(sheet.view().plan.buttons, ['refresh']);
+  assert.equal(host.writes.length, 1);
+  sheet.close();
+});
+
+test('an unreachable empty cache cannot turn an uncertain unpublish into a fresh publish', async () => {
+  const host = sharingComputer();
+  host.status = rawStatus([page()]);
+  const sheet = await host.open();
+  const result = sheet.act('unpublish', true);
+  await settle();
+  host.writes[0].reply({ failed: 'network' });
+  await result;
+  sheet.close();
+  host.status = rawStatus();
+  host.status.kettu.unreached = true;
+  const next = await host.open();
+  next.choose('cloudflare');
+  void next.act();
+  await settle();
+  assert.equal(host.writes.length, 1);
+  host.status = rawStatus();
+  await next.refresh();
+  assert.deepEqual(next.view().plan.buttons, ['publish']);
+  next.close();
 });
