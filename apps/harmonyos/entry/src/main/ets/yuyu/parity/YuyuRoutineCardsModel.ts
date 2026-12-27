@@ -2,7 +2,7 @@ import {
   isBatchSafePermission, isRunActive, isRunFailed, markdownPlainText, mcpToolOfTitle, permissionFitsLine, permissionNotice,
   permissionTarget, routineActivity, routineRunTime, waitingOpenRequests,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
-import type { HostSummary, PermissionRequest, Routine, RoutineRun, ThreadEntry } from '../../../../../../yuyu_kit/src/main/ets/index';
+import type { HostSummary, PermissionRequest, Routine, RoutineRun, SessionSummary, ThreadEntry } from '../../../../../../yuyu_kit/src/main/ets/index';
 import { routineDay, routineListPlan } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineListPlan';
 import type {
   RoutineAsk, RoutineListItem, RoutineListRow,
@@ -15,6 +15,7 @@ export interface RoutineCardSource {
   card: RoutineCard;
   needs: NeedItem[];
   last?: RoutineRun;
+  result?: RoutineResult;
   since?: number;
   failures: number;
   quick: boolean;
@@ -52,8 +53,10 @@ function singleCommand(command: string): boolean {
 
 // permissionNotice includes noticeAllowsOnce and also checks that the preview was not cut.
 // Its current policy rules out URLs. Do not substitute a different option when Allow once is absent.
-export function routineQuickTarget(items: NeedItem[], pending: PendingSessionAskState | undefined): string {
-  if (items.length !== 1 || !pending || pending.failure !== undefined || pending.loading || pending.answeredHere ||
+export function routineQuickTarget(items: NeedItem[], pending: PendingSessionAskState | undefined,
+  showPrevious: boolean = false): string {
+  if (items.length !== 1 || !pending || pending.failure !== undefined ||
+    (pending.loading && !showPrevious) || pending.answeredHere ||
     pending.requests.length !== 1) return '';
   const item = items[0];
   const request = item.request;
@@ -77,21 +80,43 @@ export function routineUnread(routine: Routine): number {
   return routine.unseen.ended;
 }
 
-export function routineSource(card: RoutineCard, history: RoutineRun[], needs: NeedItem[], quick: boolean): RoutineCardSource {
+export interface RoutineResult {
+  runId: string;
+  sample: string;
+  line: string;
+}
+
+function summarizeRun(run: RoutineRun, cached?: RoutineResult): RoutineResult {
+  const raw = isRunFailed(run.status) ? run.error?.message || run.output : run.output;
+  const sample = resultSample(raw ?? '');
+  if (cached && cached.runId === run.id && cached.sample === sample) return cached;
+  return { runId: run.id, sample, line: resultLine(sample) };
+}
+
+export function routineSource(card: RoutineCard, history: RoutineRun[], needs: NeedItem[], quick: boolean,
+  cached?: RoutineResult): RoutineCardSource {
   const routine = card.routine;
-  const ended = history.filter(run => !isRunActive(run.status) && run.routineId === routine.id);
   const latest = routine.lastRun;
-  const last = latest ? ended.find(run => run.id === latest.id) ?? latest : ended[0];
+  const first = history.findIndex(run => run.routineId === routine.id && !isRunActive(run.status));
+  const head = first < 0 ? undefined : history[first];
+  const last = !latest || head?.id === latest.id ? head :
+    history.find(run => run.id === latest.id && run.routineId === routine.id && !isRunActive(run.status)) ?? latest;
   let failures = 0;
   if (last && isRunFailed(last.status)) {
     failures = 1;
-    if (ended[0]?.id === last.id) {
-      for (let i = 1; i < ended.length && isRunFailed(ended[i].status); i++) failures++;
+    if (head?.id === last.id) {
+      for (let i = first + 1; i < history.length; i++) {
+        const run = history[i];
+        if (run.routineId !== routine.id || run.status === 'skipped' || isRunActive(run.status)) continue;
+        if (!isRunFailed(run.status)) break;
+        failures++;
+      }
     }
   }
+  const result = last && (last.status === 'succeeded' || isRunFailed(last.status)) ? summarizeRun(last, cached) : undefined;
   const since = routine.activeRun?.status === 'waiting' ? needs[0]?.askedAt ?? routineActivity(routine).since :
     last?.endedAt ?? (last ? routineRunTime(last) : undefined);
-  return { card, last, needs, quick, since, failures, identity: '' };
+  return { card, last, result, needs, quick, since, failures, identity: '' };
 }
 
 function itemFor(source: RoutineCardSource): RoutineListItem {
@@ -122,8 +147,13 @@ export function routineCardList(view: RoutinesView, sources: RoutineCardSource[]
   return { on: plan.on, next: plan.next, entries };
 }
 
+// Runs may contain 64 KB. Keep only a short prefix, without splitting a surrogate pair.
+function resultSample(text: string): string {
+  return text.slice(0, 512).replace(/[\uD800-\uDBFF]$/, '');
+}
+
 export function resultLine(text: string): string {
-  return markdownPlainText(text.trim().split(/\r?\n/, 1)[0]).trim().split('\n', 1)[0];
+  return markdownPlainText(resultSample(text)).trim().split(/\r?\n/, 1)[0].trim();
 }
 
 export function routineClock(ms: number, language: string, hour24: boolean): string {
@@ -175,6 +205,7 @@ export interface RoutineGallery {
   routines: Routine[];
   needs: NeedItem[];
   failures: RoutineRun[];
+  sessions: SessionSummary[];
 }
 
 function exampleHost(studio: boolean, offline: boolean, zh: boolean): HostSummary {
@@ -242,7 +273,7 @@ function exampleAsk(id: string, name: string, minutes: number, data: RoutineGall
 
 export function routineGallery(scene: string, language: string): RoutineGallery {
   const zh = language === 'zh-CN';
-  const data: RoutineGallery = { hosts: [], routines: [], needs: [], failures: [] };
+  const data: RoutineGallery = { hosts: [], routines: [], needs: [], failures: [], sessions: [] };
   if (scene === 'nohost') return data;
   data.hosts.push(exampleHost(false, false, zh));
   if (scene === 'empty' || scene === 'bones' || scene === 'broken') return data;
@@ -259,6 +290,13 @@ export function routineGallery(scene: string, language: string): RoutineGallery 
   const loop = exampleRoutine('loop', zh ? '议题闭环' : 'Issue follow-up', 60, 0, '');
   loop.activeRun = exampleRun('loop', 'running', 6);
   loop.botId = 'Loop';
+  data.sessions.push({
+    id: 'mac/loop', hostId: 'mac', hostName: 'MacBook Pro', origin: 'routine', title: loop.name,
+    projectName: '', projectPath: '', agentId: loop.agentId, agentName: 'Codex', model: '', effort: 'medium',
+    permissionMode: 'default', phase: 'running', pendingRequestCount: 0, contextPercent: 0, unread: false,
+    updatedAt: routineGalleryTime(), routine: { routineId: loop.id, runId: loop.activeRun.id, trigger: 'schedule' },
+    activity: { title: '', detail: zh ? '正在看 #1866 的检查结果' : 'Checking results for #1866', toolKind: 'other' },
+  });
   const monitor = exampleRoutine('monitor', zh ? '监工' : 'Monitor', 7, 9,
     zh ? '9 个会话都在跑，都没停。' : 'All nine sessions are running.');
   monitor.agentId = 'codex';

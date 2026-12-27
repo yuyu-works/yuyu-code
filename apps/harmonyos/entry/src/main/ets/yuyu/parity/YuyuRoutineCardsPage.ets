@@ -16,6 +16,7 @@ import { ACCOUNT_STATE_KEY } from '../../state/AccountState';
 import { parseBotView } from '../../state/BotProtocol';
 import { AppStore } from '../../state/AppStore';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../../state/InstanceStore';
+import { securityLock } from '../../state/SecurityLockStore';
 import { backSteps } from '../../state/BackSteps';
 import type { NeedItem } from '../../state/RequestStore';
 import { answerColors } from '../../theme/AnswerColors';
@@ -42,10 +43,10 @@ import {
 } from './YuyuRoutineCardParts';
 import { RoutineCardSize, routineCardWords, routineFresh, routineGalleryScene } from './YuyuRoutineCards';
 import {
-  resultLine, routineCardList, routineClock, routineDate, routineElapsed, routineGallery, routineGalleryTime,
+  routineCardList, routineClock, routineDate, routineElapsed, routineGallery, routineGalleryTime,
   routineHeading, routineQuickTarget, routineScenes, routineSource,
 } from './YuyuRoutineCardsModel';
-import type { RoutineCardEntry, RoutineCardList, RoutineCardSource } from './YuyuRoutineCardsModel';
+import type { RoutineCardEntry, RoutineCardList, RoutineCardSource, RoutineResult } from './YuyuRoutineCardsModel';
 import { routinesView } from './YuyuRoutinesModel';
 import type {
   RoutineAction, RoutineCard, RoutineComputer, RoutineNote, RoutineSupport, RoutinesView,
@@ -102,6 +103,7 @@ export struct RoutineChecklist {
   @State private hour24: boolean = true;
   @State private toggleRevision: number = 0;
   @State private narrow: boolean = false;
+  private results: Map<string, RoutineResult> = new Map();
   private timer: number = -1;
   private back: number = 0;
   private visit: number = 0;
@@ -162,6 +164,7 @@ export struct RoutineChecklist {
     if (this.menuOpen && this.menuKey && !this.current()?.host.online) this.dismissMenu();
     if (!this.view.notes.some(note => note.state === 'reading')) this.refreshing = false;
     const sources: RoutineCardSource[] = [];
+    const results = new Map<string, RoutineResult>();
     for (const card of this.view.rows) {
       if (!card.host.online || !card.history) this.requested.delete(card.key);
       if (this.query && !this.matches(card.routine)) continue;
@@ -169,11 +172,13 @@ export struct RoutineChecklist {
       const runs = card.history ? history?.runs ?? this.store.routineRunsFor(card.host.id, card.routine.id) : [];
       const asks = this.requests(card, needs);
       const quick = this.scene ? !!routineQuickTarget(asks, this.store.pendingAsksBySession[card.sessionId]) :
-        this.canAnswer(card, asks);
-      const source = routineSource(card, runs, asks, quick);
+        this.canAnswer(card, asks, true);
+      const source = routineSource(card, runs, asks, quick, this.results.get(card.key));
+      if (source.result) results.set(card.key, source.result);
       source.identity = this.identity(card, asks);
       sources.push(source);
     }
+    this.results = results;
     this.list = routineCardList(this.view, sources, this.now);
   }
 
@@ -193,14 +198,14 @@ export struct RoutineChecklist {
   private identity(card: RoutineCard, asks: NeedItem[]): string {
     const run = card.routine.activeRun;
     return JSON.stringify([this.actionGeneration, routineRevision(card.routine), run?.id, run?.status, card.sessionId,
-      this.store.pendingAsksBySession[card.sessionId]?.readKey, asks.map(batchIdentity),
+      this.store.pendingAsksBySession[card.sessionId]?.resolutionScope, asks.map(batchIdentity),
       asks.map(item => item.request?.entry?.permission?.commandInput)]);
   }
 
-  private canAnswer(card: RoutineCard, items: NeedItem[]): boolean {
-    if (!routineQuickTarget(items, this.store.pendingAsksBySession[card.sessionId])) return false;
+  private canAnswer(card: RoutineCard, items: NeedItem[], showPrevious: boolean = false): boolean {
+    if (!routineQuickTarget(items, this.store.pendingAsksBySession[card.sessionId], showPrevious)) return false;
     if (this.store.workflowSuggestionsFor(card.sessionId).some(isWorkflowSuggestionWaiting)) return false;
-    const session = this.store.findSession(card.sessionId);
+    const session = this.store.findRoutineSession(card.sessionId);
     if ((session?.pendingRequestCount ?? 0) > 1) return false;
     if (session?.routine && (session.routine.routineId !== card.routine.id ||
       session.routine.runId !== card.routine.activeRun?.id)) return false;
@@ -224,14 +229,19 @@ export struct RoutineChecklist {
     if (this.scene || this.answering || !source.quick) return;
     const visit = this.visit;
     const active = (): boolean => this.visit === visit;
-    const guard = (id: string): () => boolean => (): boolean => active() && id === source.card.host.id && this.stillWaiting(source);
-    const picks = choosePermissions(this.store, source.needs, allow, this.language, guard);
-    if (picks.length !== 1) {
-      this.store.showToast(needWords(this.language).skipped, '', undefined, 'alert');
-      return;
-    }
+    const lockCount = securityLock.lockCount;
+    const guard = (id: string): () => boolean => (): boolean => active() && lockCount === securityLock.lockCount &&
+      id === source.card.host.id && this.stillWaiting(source);
     this.answering = source.card.key;
     try {
+      const sid = source.card.sessionId;
+      if (this.store.pendingAsksBySession[sid]?.loading) await this.store.waitForPendingAsks(sid);
+      if (!active()) return;
+      const picks = choosePermissions(this.store, source.needs, allow, this.language, guard);
+      if (picks.length !== 1) {
+        this.store.showToast(needWords(this.language).skipped, '', undefined, 'alert');
+        return;
+      }
       await answerChoices(this.store, picks, allow, this.language, active);
     } finally {
       if (active()) this.answering = '';
@@ -402,8 +412,8 @@ export struct RoutineChecklist {
     const words = routineCardWords(this.language);
     if (!last) return words.never;
     if (last.status === 'skipped') return routineSkippedRunSummary(last, this.language);
-    if (last.status === 'succeeded') return resultLine(last.output ?? '') || words.noOutput;
-    if (isRunFailed(last.status)) return resultLine(last.error?.message || last.output || '') ||
+    if (last.status === 'succeeded') return source.result?.line || words.noOutput;
+    if (isRunFailed(last.status)) return source.result?.line ||
       routineRunStatusLabel(last.status, this.language);
     return routineRunStatusLabel(last.status, this.language);
   }
@@ -418,8 +428,11 @@ export struct RoutineChecklist {
   }
 
   private dangerous(entry: RoutineCardEntry): boolean {
-    const permission = entry.source.needs[0]?.request?.entry?.permission;
-    return !!permission && isDestructivePermission(permission);
+    return entry.source.needs.some((need: NeedItem): boolean => {
+      const request = need.request?.asks ?? need.request;
+      const permission = request?.entry?.permission;
+      return !!permission && isDestructivePermission(permission);
+    });
   }
 
   private requestLine(entry: RoutineCardEntry): string {
@@ -454,8 +467,7 @@ export struct RoutineChecklist {
     const last = source.last;
     switch (entry.row.line) {
       case 'doing':
-        if (this.scene && entry.row.id === 'loop') return this.language === 'zh-CN' ? '正在看 #1866 的检查结果' : 'Checking results for #1866';
-        return yuyuActivityTitle(this.store.findSession(card.sessionId)?.activity, this.language === 'zh-CN') ||
+        return yuyuActivityTitle(this.store.findRoutineSession(card.sessionId)?.activity, this.language === 'zh-CN') ||
           routineCopy(this.language).runStatusRunning;
       case 'starting':
       case 'waiting':
@@ -1012,6 +1024,7 @@ export struct YuyuRoutineCardsGallery {
     const store = new AppStore();
     store.hosts = data.hosts;
     store.routines = data.routines;
+    for (const session of data.sessions) store.routineSessions.set(session.id, session);
     store.routinesLoadedByHost['mac'] = scene !== 'bones' && scene !== 'broken';
     store.routinesLoadedByHost['studio'] = true;
     if (scene === 'broken') store.routinesErrorByHost['mac'] = 'unavailable';

@@ -20,6 +20,8 @@ class GalleryStore {
   pendingAsksBySession = {};
   unreadableHostIds = [];
   routineRunsByKey = {};
+  routineSessions = new Map();
+  findRoutineSession(id) { return this.routineSessions.get(id); }
   bots = [];
   isHostConnected(id) { return this.hosts.find(h => h.id === id)?.connection === 'direct'; }
   routineRunsFor(host, id) { return this.routineRunsByKey[host + '/' + id] ?? []; }
@@ -71,7 +73,7 @@ function fixture(t) {
   const store = {
     hosts: [{ id: 'a', name: 'Studio' }], unreadableHostIds: [], routines: [routine],
     routinesLoadedByHost: { a: true }, routinesErrorByHost: {}, routineRunsFor: () => [],
-    pendingAsksBySession: { 'a/s': pending }, overviewResolvedRecords: [], findSession() {}, workflowSuggestionsFor: () => [],
+    pendingAsksBySession: { 'a/s': pending }, overviewResolvedRecords: [], findRoutineSession() {}, workflowSuggestionsFor: () => [],
     agentNameForHost: () => 'Codex', overviewResolutionScope: () => 'scope',
     isCurrentOverviewResolution: choice => choice.resolutionScope === 'scope',
     isHostConnected: () => true, globalNeedItems: () => pending.requests.map(req => ({
@@ -428,4 +430,165 @@ test('a hidden suggestion, empty failure or changed execution input also blocks 
   page.update();
   assert.notEqual(page.list.entries[0].source.identity, identity);
   assert.deepEqual(sent, []);
+});
+
+test('live routine sessions are addressable by full id without adding them to existing lists', t => {
+  const { store: live } = openApp();
+  const { page, store, routine } = fixture(t);
+  store.findRoutineSession = id => live.findRoutineSession(id);
+  const receive = (id, sessions) => {
+    const wire = new LiveSessions(id, 'Mac');
+    const update = wire.receive({ type: 'response', id: wire.listSessions().id, result: sessions });
+    for (const key of ['sessions', 'subSessions', 'botSessions', 'taskSessions', 'archivedSessions']) {
+      assert.deepEqual(update[key], []);
+    }
+    live.receiveUpdate(id, { routineSessions: update.routineSessions });
+  };
+  const run = { origin: 'routine', id: 's', status: 'running', agentId: 'codex',
+    activity: { title: 'Inspect', detail: 'Inspecting two builds', toolKind: 'other' },
+    routine: { routineId: 'r', runId: 'run' }, updatedAt: 10 };
+  receive('a', [run]);
+  receive('b', [{ ...run, permissionCount: 3 }]);
+  assert.equal(live.findSession('a/s'), undefined);
+  assert.equal(live.findRoutineSession('a/s').id, 'a/s');
+  assert.equal(live.findRoutineSession('b/s').pendingRequestCount, 3);
+  routine.activeRun.status = 'running';
+  page.update();
+  assert.match(textOn(page), /Inspecting two builds/);
+  routine.activeRun.status = 'waiting';
+  receive('a', [{ ...run, permissionCount: 2 }]);
+  page.update();
+  assert.equal(page.list.entries[0].row.card, 'open');
+  receive('a', [{ ...run, permissionCount: 1 }]);
+  page.update();
+  assert.equal(page.list.entries[0].row.card, 'answer');
+  receive('a', []);
+  assert.equal(live.findRoutineSession('a/s'), undefined);
+  assert.equal(live.findRoutineSession('b/s').id, 'b/s');
+});
+
+for (const result of ['same', 'failed', 'changed', 'left', 'locked', 'suggestion']) {
+  test('a tap waits for the current read and rechecks the routine before sending: ' + result, async t => {
+    const { page, pending, store, sent } = fixture(t);
+    const gate = Promise.withResolvers();
+    store.waitForPendingAsks = sid => {
+      assert.equal(sid, 'a/s');
+      return gate.promise;
+    };
+    const old = controls(page).find(c => c.label.includes('Allow once'));
+    const identity = page.list.entries[0].source.identity;
+    pending.loading = true;
+    pending.readKey = 'another round';
+    page.update();
+    assert.match(textOn(page), /Allow once/);
+    assert.equal(page.list.entries[0].source.identity, identity);
+    old.press();
+    old.press();
+    await tick();
+    assert.deepEqual(sent, []);
+    pending.loading = false;
+    pending.requests = [request()];
+    if (result === 'failed') pending.failure = '';
+    if (result === 'changed') pending.requests = [request({ commandInput: '{"sandbox":false}' })];
+    if (result === 'suggestion') store.workflowSuggestionsFor = () => [{ answer: { kind: 'waiting' } }];
+    if (result === 'left') page.aboutToDisappear();
+    if (result === 'locked') scope.securityLock.lockCount++;
+    gate.resolve();
+    await tick();
+    assert.deepEqual(sent, result === 'same' ? [['a/s', 'permission', 'yes']] : []);
+    if (result === 'failed') {
+      page.update();
+      assert.match(textOn(page), /Review/);
+    }
+  });
+}
+
+test('a second pending read supersedes the first without completing the wait early', async () => {
+  const { store } = openApp();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const session = { id: 'h1/s' };
+  store.pendingAsksBySession[session.id] = { loading: true };
+  store.readPendingAsks = (_s, key) => key === 'first' ? first.promise : second.promise;
+  const before = store.loadPendingAskForSession(session, 'first', 'scope');
+  let finished = false;
+  const wait = store.waitForPendingAsks(session.id).then(() => { finished = true; });
+  const after = store.loadPendingAskForSession(session, 'second', 'scope');
+  first.resolve();
+  await before;
+  await tick();
+  assert.equal(finished, false);
+  store.pendingAsksBySession[session.id].loading = false;
+  second.resolve();
+  await Promise.all([wait, after]);
+  assert.equal(finished, true);
+  assert.equal(store.pendingAskReads.size, 0);
+});
+
+test('result text starts at the first visible line and keeps literal punctuation', () => {
+  const fence = String.fromCharCode(96).repeat(3);
+  for (const [input, expected] of [
+    [fence + 'js\n\n  const value = 1;\n' + fence, 'const value = 1;'],
+    ['\n---\r\n\n**First visible**\nSecond', 'First visible'],
+    ['---\n\n___\n', ''], ['# Heading\nbody', 'Heading'], ['-42\nbody', '-42'], ['#208\nbody', '#208'],
+  ]) assert.equal(model.resultLine(input), expected);
+});
+
+test('result parsing and list keys stay bounded, with reuse by routine and run until the prefix changes', t => {
+  const { page, routine, store } = fixture(t);
+  delete routine.activeRun;
+  const row = () => page.list.entries[0];
+  routine.lastRun.output = 'x'.repeat(65536) + 'SECRET_TAIL';
+  page.update();
+  const cached = row().source.result;
+  assert.equal(cached.line, 'x'.repeat(512));
+  assert.equal(cached.sample.length, 512);
+  const key = page.itemKey(row());
+  assert.ok(key.length < 2048);
+  assert.doesNotMatch(key, /SECRET_TAIL/);
+  routine.lastRun = { ...routine.lastRun, output: routine.lastRun.output + 'more' };
+  page.update();
+  assert.equal(row().source.result, cached);
+  routine.lastRun.id = 'another run';
+  page.update();
+  assert.notEqual(row().source.result, cached);
+  routine.lastRun.output = '**updated**';
+  page.update();
+  assert.equal(page.line(row()), 'updated');
+  routine.lastRun = { ...routine.lastRun, status: 'failed', error: { message: 'y'.repeat(65536) } };
+  page.update();
+  assert.ok(page.itemKey(row()).length < 2048);
+  assert.equal(page.result(row().source), 'y'.repeat(512));
+  store.routines = [];
+  page.update();
+  assert.equal(page.results.size, 0);
+});
+
+test('skipped runs neither extend nor break a failure streak', t => {
+  const { page, routine, store } = fixture(t);
+  delete routine.activeRun;
+  const history = ['failed', 'skipped', 'timed_out', 'skipped', 'skipped', 'failed', 'succeeded', 'failed']
+    .map((status, i) => ({ routineId: 'r', id: String(i), status }));
+  routine.lastRun = history[0];
+  store.routineRunsFor = () => history;
+  page.update();
+  assert.equal(page.list.entries[0].source.failures, 3);
+  assert.match(textOn(page), /Failed 3 times in a row/);
+  history[1].status = 'cancelled';
+  page.update();
+  assert.equal(page.list.entries[0].source.failures, 1);
+});
+
+test('the whole group contributes to the visual and spoken destructive warning', t => {
+  const { page, pending } = fixture(t);
+  const warning = () => all(page, 'Row').some(row => row.accessibilityText?.[0]?.includes('Destructive'));
+  pending.requests.push(request({ requestId: 'second', risk: 'destructive' }));
+  page.update();
+  assert.match(textOn(page), /Destructive/);
+  assert.ok(warning());
+  assert.doesNotMatch(textOn(page), /Allow once/);
+  pending.requests[1] = request({ requestId: 'second' });
+  page.update();
+  assert.doesNotMatch(textOn(page), /Destructive/);
+  assert.equal(warning(), false);
 });
