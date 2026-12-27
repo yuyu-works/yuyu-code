@@ -70,6 +70,8 @@ struct RoutinePage: View {
     .safeAreaInset(edge: .bottom, spacing: 0) {
       if let routine { bar(routine) }
     }
+    // Run now can inherit a keyboard inset during navigation. Active runs can have inline reply fields.
+    .ignoresSafeArea(.keyboard, edges: routine?.activeRun == nil ? .bottom : [])
     .navigationDestination(item: $setup) { page in
       if let routine {
         switch page {
