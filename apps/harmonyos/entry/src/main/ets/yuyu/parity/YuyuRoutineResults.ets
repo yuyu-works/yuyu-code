@@ -93,12 +93,11 @@ export struct YuyuRoutineResults {
   onRun: () => void = () => {};
   onFix: (run: RoutineRun) => void = () => {};
   @State private plan: RoutineResultPlan = routineResults([], undefined, [], 0);
-  @State private toggled: string[] = [];
+  private expansion: Map<string, boolean> = new Map();
   @State private loading: boolean = false;
   @State private stopping: string = '';
   @State private error: string = '';
   @State private older: number | undefined = undefined;
-  @State private version: number = 0;
   @State private answering: boolean = false;
   private stale: PendingSessionAskState | undefined = undefined;
   private history: RoutineRun[] = [];
@@ -127,8 +126,7 @@ export struct YuyuRoutineResults {
   }
 
   private displayRuns(): void {
-    this.plan = routineResults(this.history, this.rt.activeRun, this.blue, this.now);
-    this.version++;
+    this.plan = routineResults(this.history, this.rt.activeRun, this.blue, this.now, this.plan, this.expansion);
   }
 
   private refresh(): void {
@@ -247,17 +245,13 @@ export struct YuyuRoutineResults {
         this.lang === 'zh-CN') || c.runStatusRunning;
     }
     if (isRunFailed(run.status)) return resultPreview(run.error?.message || run.output ||
-      (run.status === 'timed_out' ? c.runTimedOutReason : c.runStatusFailed), this.expanded(row));
+      (run.status === 'timed_out' ? c.runTimedOutReason : c.runStatusFailed), row.expand);
     if (run.status === 'succeeded') {
-      const output = resultPreview(run.output ?? '', this.expanded(row));
+      const output = resultPreview(run.output ?? '', row.expand);
       return output.trim() ? output : routineCardWords(this.lang).noOutput;
     }
     const label = routineRunStatusLabel(run.status, this.lang);
     return label === run.status ? resultWords(this.lang).unknown : label;
-  }
-
-  private expanded(row: RoutineResultRow): boolean {
-    return row.expand !== this.toggled.includes(row.run.id);
   }
 
   private openRun(run: RoutineRun): void {
@@ -266,8 +260,10 @@ export struct YuyuRoutineResults {
 
   private tap(row: RoutineResultRow): void {
     if (isRunActive(row.run.status)) this.openRun(row.run);
-    else if (this.toggled.includes(row.run.id)) this.toggled = this.toggled.filter(id => id !== row.run.id);
-    else this.toggled = this.toggled.concat(row.run.id);
+    else {
+      this.expansion.set(row.run.id, !row.expand);
+      this.displayRuns();
+    }
   }
 
   private artifacts(run: RoutineRun): ArtifactSummary[] {
@@ -443,10 +439,10 @@ export struct YuyuRoutineResults {
       Column({ space: 4 }) {
         this.Header(row);
         Text(this.summary(row)).fontSize(this.font(15.5)).lineHeight(this.font(23)).fontColor(this.palette.ink)
-          .fontWeight(row.failures ? 600 : 400).maxLines(this.expanded(row) ? 65536 : 4)
+          .fontWeight(row.failures ? 600 : 400).maxLines(row.expand ? 65536 : 4)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).copyOption(CopyOptions.LocalDevice).width('100%');
-        if ((row.failures || this.expanded(row)) && row.run.error?.detail) {
-          Text(resultPreview(row.run.error!.detail!, this.expanded(row))).fontColor(this.palette.ink2)
+        if ((row.failures || row.expand) && row.run.error?.detail) {
+          Text(resultPreview(row.run.error!.detail!, row.expand)).fontColor(this.palette.ink2)
             .fontSize(this.font(15.5)).lineHeight(this.font(23)).maxLines(8)
             .textOverflow({ overflow: TextOverflow.Ellipsis }).copyOption(CopyOptions.LocalDevice);
         }
@@ -462,14 +458,14 @@ export struct YuyuRoutineResults {
       }, (art: ArtifactSummary): string => JSON.stringify([art.id, art.version, art.title]));
       if (isRunActive(row.run.status)) {
         this.Actions(row.run);
-      } else if ((this.expanded(row) || row.failures) && row.run.sessionId) {
+      } else if ((row.expand || row.failures) && row.run.sessionId) {
         Row({ space: 4 }) {
           Text(resultWords(this.lang).open).fontSize(this.font(15)).fontColor(this.palette.control);
           YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.control });
         }.constraintSize({ minHeight: 44 }).margin({ bottom: -10, top: 2 })
         .enabled(this.online()).onClick((): void => this.openRun(row.run));
       }
-      if (isRunFailed(row.run.status) && (row.failures || this.expanded(row))) {
+      if (isRunFailed(row.run.status) && (row.failures || row.expand)) {
         Column() {
           RoutineCardButtons({ kind: 'failed', language: this.lang, palette: this.palette,
             agent: this.store.agentDisplayName(this.rt.hostId, this.rt.agentId), textSizeIndex: this.store.textSizeIndex,
@@ -503,7 +499,7 @@ export struct YuyuRoutineResults {
         } else {
           this.Card(row);
         }
-      }, (row: RoutineResultRow): string => row.run.id + ':' + this.version);
+      }, (row: RoutineResultRow): string => row.run.id + ':' + row.revision);
       if (this.error) {
         Text(this.error).fontColor(this.palette.danger).fontSize(this.font(14)).margin({ top: 14 });
       }

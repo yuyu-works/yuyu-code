@@ -52,3 +52,16 @@ test('the reported total includes only the three visible categories', () => {
   assert.deepEqual([p.total, p.succeeded, p.failed, p.skipped], [6, 1, 2, 3]);
   assert.equal(routineResults([run('cancelled', 1), run('interrupted', 2)], undefined, [], now).total, 0);
 });
+
+test('an unchanged history keeps row revisions, even with large output and a changed seen flag', () => {
+  const text = 'x'.repeat(65535);
+  const rows = Array.from({ length: 300 }, (_, i) => ({ ...run('succeeded', i), output: text + 'A' }));
+  const first = routineResults(rows, undefined, [], now);
+  const refresh = routineResults(rows.map(r => ({ ...r, seen: true })), undefined, [], now, first);
+  assert.ok(refresh.rows.every(row => row.revision === 0));
+  rows[187] = { ...rows[187], output: text + 'B' };
+  const after = routineResults(rows, undefined, [], now, refresh);
+  assert.deepEqual(after.rows.filter(row => row.revision).map(row => row.run.id), ['187']);
+  const again = routineResults(rows, undefined, [], now, after);
+  assert.equal(again.rows[187].revision, 1);
+});

@@ -674,3 +674,25 @@ test('a late unseen count causes one more read, clearing it never causes a loop'
   assert.equal(reads, before + 1);
   assert.ok(mountedComponent(page, scope.YuyuRoutineResults).plan.rows[0].unread);
 });
+
+test('a collapsed latest result stays collapsed after a newer success arrives', async t => {
+  const run = id => ({ id, routineId: 'daily', status: 'succeeded', output: 'output ' + id,
+    sessionId: 'session' + id, seen: true, startedAt: Number(id) });
+  const runs = [run('1')];
+  const { page } = await detail(t, { read: async () => ({ runs }) });
+  textOn(page);
+  await tick();
+  const list = mountedComponent(page, scope.YuyuRoutineResults);
+  assert.match(textOn(page), /Open this run/);
+  list.tap(list.plan.rows[0]);
+  assert.doesNotMatch(textOn(page), /Open this run/);
+  runs.unshift(run('2'));
+  await list.read();
+  assert.deepEqual(list.plan.rows.map(r => r.expand), [true, false]);
+  list.tap(list.plan.rows[1]);
+  await list.read();
+  assert.deepEqual(list.plan.rows.map(r => r.expand), [true, true]);
+  runs[1].output = 'updated output';
+  await list.read();
+  assert.match(textOn(page), /updated output/);
+});

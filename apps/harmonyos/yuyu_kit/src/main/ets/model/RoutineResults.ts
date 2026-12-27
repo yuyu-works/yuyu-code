@@ -9,6 +9,7 @@ export interface RoutineResultRow {
   unread: boolean;
   expand: boolean;
   failures: number;
+  revision: number;
 }
 
 export interface RoutineResultPlan {
@@ -34,8 +35,22 @@ export function unreadRoutineEnd(run: RoutineRun): boolean {
     run.status === 'cancelled' || run.status === 'interrupted');
 }
 
+// ArkUI retains the original builder arguments for an unchanged key. Compare the rendered fields
+// without serializing large outputs into each key or including unrelated protocol metadata.
+function sameResult(a: RoutineResultRow, b: RoutineResultRow): boolean {
+  const x = a.run;
+  const y = b.run;
+  return a.first === b.first && a.daysAgo === b.daysAgo && a.at === b.at && a.unread === b.unread &&
+    a.expand === b.expand && a.failures === b.failures && x.status === y.status && x.trigger === y.trigger &&
+    x.sessionId === y.sessionId && x.startedAt === y.startedAt && x.endedAt === y.endedAt &&
+    x.workingMs === y.workingMs && x.reason === y.reason && x.stopReason === y.stopReason &&
+    x.count === y.count && x.pausePercent === y.pausePercent && x.error?.message === y.error?.message &&
+    x.error?.detail === y.error?.detail && x.output === y.output;
+}
+
 export function routineResults(history: RoutineRun[], active: RoutineRun | undefined,
-  unread: string[], now: number): RoutineResultPlan {
+  unread: string[], now: number, previousPlan?: RoutineResultPlan,
+  expansion?: Map<string, boolean>): RoutineResultPlan {
   const plan: RoutineResultPlan = { rows: [], succeeded: 0, failed: 0, skipped: 0, total: 0 };
   const ids = new Set<string>();
   const blue = new Set<string>(unread);
@@ -52,7 +67,8 @@ export function routineResults(history: RoutineRun[], active: RoutineRun | undef
     const at = routineResultTime(run);
     const daysAgo = today - day(at);
     const row: RoutineResultRow = { run, at, daysAgo, first: daysAgo !== previous,
-      unread: blue.has(run.id), expand: run.status === 'succeeded' && plan.succeeded === 0, failures: 0 };
+      unread: blue.has(run.id), expand: expansion?.get(run.id) ?? (run.status === 'succeeded' && plan.succeeded === 0),
+      failures: 0, revision: 0 };
     plan.rows.push(row);
     previous = daysAgo;
     if (isRunActive(run.status)) continue;
@@ -69,6 +85,14 @@ export function routineResults(history: RoutineRun[], active: RoutineRun | undef
       streak = undefined;
     }
     latest = false;
+  }
+  if (previousPlan) {
+    const previousRows = new Map<string, RoutineResultRow>();
+    for (const row of previousPlan.rows) previousRows.set(row.run.id, row);
+    for (const row of plan.rows) {
+      const before = previousRows.get(row.run.id);
+      if (before) row.revision = sameResult(row, before) ? before.revision : before.revision + 1;
+    }
   }
   plan.total = plan.succeeded + plan.failed + plan.skipped;
   return plan;
