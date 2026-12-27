@@ -434,15 +434,19 @@ class RemoteDesktopSessionControllerTest {
         try {
             h.controller.start()
             runCurrent()
-            val session = requireNotNull(h.transport).openedSessions.single()
+            val sessions = requireNotNull(h.transport).openedSessions
+            val session = sessions.single()
             bringToLive(session, RemoteDesktopRouteKind.DIRECT)
             val state = h.controller.uiState
-            fun packet(seq: UInt, kind: RemoteDesktopFrameKind) {
+            fun packet(seq: UInt, kind: RemoteDesktopFrameKind, payload: ByteArray) {
                 session.emit(RemoteDesktopBinaryInbound.Video(RemoteDesktopVideoPacket(
                     kind = kind, displayIndex = 0, cursorIncluded = true, hardwareEncoded = true,
-                    seq = seq, timestampUs = 0uL, width = 1920, height = 1080, payload = byteArrayOf(1),
+                    seq = seq, timestampUs = 0uL, width = 1920, height = 1080, payload = payload,
                 )))
                 runCurrent()
+                assertEquals(1, sessions.size)
+                assertFalse(session.isClosed)
+                assertEquals(session.viewerId, state.value.viewerId)
             }
             fun report(fps: Double) {
                 session.emit(RemoteDesktopBinaryInbound.Control(
@@ -450,13 +454,13 @@ class RemoteDesktopSessionControllerTest {
                 ))
                 runCurrent()
             }
-            packet(0u, RemoteDesktopFrameKind.CONFIG)
+            packet(0u, RemoteDesktopFrameKind.CONFIG, buildValidAvcC())
             assertNull(state.value.displayFps)
-            packet(1u, RemoteDesktopFrameKind.KEY)
+            packet(1u, RemoteDesktopFrameKind.KEY, buildAvccAccessUnit(64, nalHeader = 0x65))
             advanceTimeBy(500)
-            packet(2u, RemoteDesktopFrameKind.DELTA)
+            packet(2u, RemoteDesktopFrameKind.DELTA, buildAvccAccessUnit(64, nalHeader = 0x41))
             advanceTimeBy(500)
-            packet(3u, RemoteDesktopFrameKind.DELTA)
+            packet(3u, RemoteDesktopFrameKind.DELTA, buildAvccAccessUnit(64, nalHeader = 0x41))
             assertEquals(3.0, state.value.displayFps)
             report(29.97)
             assertEquals(29.97, state.value.displayFps)
