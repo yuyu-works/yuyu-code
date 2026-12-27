@@ -673,6 +673,8 @@ fun NewSessionScreen(
         effectiveAgentId,
         preparedState.preparedForKey,
         preparedState.optionPicks,
+        preparedState.manualPicks,
+        preparedState.targetKey,
         preparedState.draftEffortId,
         startKey,
         hints,

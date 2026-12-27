@@ -255,6 +255,32 @@ class NewSessionPreparedSessionControllerTest {
     }
 
     @Test
+    fun `a different role preserves a manual model and effort after acknowledgement`() = runBlocking {
+        val channel = FakePreparedChannel(onPrepare = { _, _ -> startSummary(listOf("low", "medium", "high")) })
+        withPrepared(channel) { host, controller, key ->
+            val model = ConfigValue.Text("sonnet")
+            val effort = ConfigValue.Text("low")
+            controller.pickOption(host, "claude-code", "model", model)
+            controller.pickOption(host, "claude-code", "depth", effort)
+            controller.awaitSettled()
+            assertTrue(controller.state.value.optionPicks.isEmpty())
+            val hints = RoleSuggests(model = "opus", effort = "high")
+            val shown = resolveDraftOptions(host.state.value, controller.state.value, key, "claude-code", null, hints)
+            val start = controller.optionsForStart(host, key, "claude-code", null, "another", hints)
+            assertEquals(model, start.options["model"])
+            assertEquals(effort, start.options["depth"])
+            assertEquals(shown.config.startValues(shown.picks), start.options)
+
+            // Switch roles again before the host publishes its next model list.
+            val pending = ConfigValue.Text("haiku")
+            controller.pickOption(host, "claude-code", "model", pending)
+            val next = controller.optionsForStart(host, key, "claude-code", null, "third", hints)
+            assertEquals(pending, next.options["model"])
+            assertEquals(effort, next.options["depth"])
+        }
+    }
+
+    @Test
     fun `quick role send respects delayed mode and model refusals`() = runBlocking {
         val gate = CompletableDeferred<Unit>()
         val channel = FakePreparedChannel(
