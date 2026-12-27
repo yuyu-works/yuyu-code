@@ -55,7 +55,10 @@ export function scheduleLine(s: RoutineSchedule, lang: AppLanguage, hour24: bool
   }
   const text = formatRoutineSchedule(s, lang);
   if (s.kind !== 'weekly') return text;
-  const prefix = lang === 'zh-CN' && !text.startsWith('每') ? '每' : '';
+  let prefix = '';
+  if (lang === 'zh-CN' && !text.startsWith('每')) {
+    prefix = text.startsWith('工作日') || text.startsWith('周末') ? '每个' : '每';
+  }
   return prefix + text.replace(s.time, clockText(s.time, lang, hour24));
 }
 

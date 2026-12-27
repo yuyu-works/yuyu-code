@@ -142,3 +142,11 @@ test('a one-time date and its schedule line use the same weekday and the schedul
   assert.equal(scheduleLine(next, 'en', false, 'UTC'), 'Fri, Jan 1, 2027 4:00 PM');
   assert.equal(scheduleLine({ ...next, timeZone: 'Asia/Tokyo' }, 'en', true, 'UTC'), 'Fri, Jan 1 16:00');
 });
+
+test('Chinese weekly summaries distinguish grouped days, individual days and daily runs', () => {
+  const line = days => scheduleLine({ kind: 'weekly', days, time: '09:00' }, 'zh-CN', true);
+  assert.equal(line([1, 2, 3, 4, 5]), '每个工作日 09:00');
+  assert.equal(line([6, 0]), '每个周末 09:00');
+  assert.equal(line([2]), '每周二 09:00');
+  assert.equal(line([0, 1, 2, 3, 4, 5, 6]), '每天 09:00');
+});
