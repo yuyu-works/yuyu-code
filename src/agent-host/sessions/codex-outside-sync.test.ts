@@ -620,9 +620,14 @@ describe('manual history reload', () => {
     },
   )
 
-  it.each([true, false])(
-    'only finishes the matched turn before local reports (ambiguous %s)',
-    async (ambiguous) => {
+  it.each([
+    { continued: false, ambiguous: false },
+    { continued: false, ambiguous: true },
+    { continued: true, ambiguous: false },
+    { continued: true, ambiguous: true },
+  ])(
+    'finishes a matched turn before reports (continued $continued, ambiguous $ambiguous)',
+    async ({ continued, ambiguous }) => {
       const question = prompt('q', 'turn-1', 'First')
       const card: ThreadEntry = { kind: 'session_started', id: 'c', sessionId: 'bot', after: 'q' }
       const reports = ['r1', 'r2'].map((id): ThreadEntry => ({
@@ -631,10 +636,17 @@ describe('manual history reload', () => {
         shown: true,
         content: [{ type: 'text', text: id }],
       }))
-      const saved = [question, card, ...(ambiguous ? [prompt('x', 'other')] : []), ...reports]
-      const check = original(saved)
       const answer = makeTurnEntries(1, 'First', 'One')[1]!
       const next = makeTurnEntries(2, 'Next', 'Two')
+      // A follow-up before the retry gives the missing reply a right anchor.
+      const saved = [
+        question,
+        card,
+        ...(ambiguous ? [prompt('x', 'other')] : []),
+        ...reports,
+        ...(continued ? next : []),
+      ]
+      const check = original(saved)
       const native = [question, answer, ...next]
       const { sessions, threads, id } = await cached('codex', saved, replay(native))
       const write = vi.spyOn(threads.store, 'write')
