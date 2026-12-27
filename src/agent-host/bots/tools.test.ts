@@ -2853,7 +2853,27 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     expect(grant).toHaveBeenCalledTimes(grants ? 0 : 1)
   })
 
-  it.each(['direct', 'card', 'folder'])(
+  it('points to the archive when retrying registration of an archived project', async () => {
+    const h = createHarness()
+    const path = OTHER_FOLDER.requestedProjectPath!
+    const project = { name: 'Docs', path, archivedAt: 1, lastOpenedAt: 0, missing: false }
+    const apply = vi.fn()
+    const ask = vi.fn()
+    const tools = new BotTools({
+      ...h.deps,
+      botIdOfSession: () => OTHER_FOLDER.botId,
+      inspectRegisterProject: async () => ({ kind: 'already_registered', project }),
+      applyTargetAccessGrant: apply,
+      askTargetAccess: ask,
+    })
+    const result = await tools.call(h.caller, REGISTER_PROJECT, { path, reason: 'Read docs' })
+    expect(result.structuredContent).toMatchObject({ outcome: 'already_registered', project })
+    expect(resultText(result)).toMatch(/restore.*archive/i)
+    expect(apply).not.toHaveBeenCalled()
+    expect(ask).not.toHaveBeenCalled()
+  })
+
+  it.each(['direct', 'card', 'folder', 'archived'])(
     'reports an incomplete registration without unlocking a project (%s)',
     async (source) => {
       const h = createHarness()
@@ -2875,6 +2895,10 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
         unlockedProjects: [],
         level: 'read' as const,
         registrationIncomplete: true as const,
+        registrationStatus: {
+          availableLevel: source === 'folder' || source === 'archived' ? ('read' as const) : null,
+          ...(source === 'archived' ? { archived: true as const } : {}),
+        },
       }
       const apply = vi.fn(async () => applied)
       const tools = new BotTools({
@@ -2906,13 +2930,21 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
       expect(result.isError).toBe(true)
       expect(result.structuredContent).toMatchObject({
         outcome: 'registration_incomplete',
-        accessRetained: true,
+        grantSaved: true,
+        accessRetained: source === 'folder' || source === 'archived',
+        availableLevel: applied.registrationStatus.availableLevel,
         projectPath: path,
         promotedProject: false,
         level: 'read',
         unlockedProjects: [],
       })
-      expect(resultText(result)).toMatch(/retry.*register_project/i)
+      if (source === 'archived') {
+        expect(resultText(result)).toMatch(/restore.*archive/i)
+        expect(resultText(result)).not.toMatch(/retry/i)
+      } else {
+        expect(resultText(result)).toMatch(/retry.*register_project/i)
+        if (source !== 'folder') expect(resultText(result)).toMatch(/not currently available/i)
+      }
       expect(apply).toHaveBeenCalledTimes(source === 'direct' ? 1 : 0)
       if (source === 'direct') {
         expect(recorded).toHaveBeenCalledWith(h.caller.sessionId, card, {
@@ -2921,6 +2953,7 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
           projectPaths: [path],
           level: 'read',
           registrationIncomplete: true,
+          registrationStatus: { availableLevel: null },
         })
       }
     },

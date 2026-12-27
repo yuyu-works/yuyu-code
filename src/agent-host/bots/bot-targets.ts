@@ -3,7 +3,6 @@ import os from 'node:os'
 import path from 'node:path'
 import type { Project } from '@shared/agent-host'
 import {
-  BOT_MAX_GRANTS,
   BOT_WORKING_STATUSES,
   botProjectBasename,
   checkBotExtraFolderSafety,
@@ -26,6 +25,7 @@ import {
   type BotGrantLevel,
   type BotHostProjectMode,
   type BotHostTarget,
+  type BotRegistrationStatus,
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRequest,
@@ -38,19 +38,21 @@ import {
   botTargetAccessRegisterOutcome,
   grantLevelForTarget,
   grantLevelRank,
+  highestGrantLevel,
   normalizeBotGrants,
 } from '@shared/bot-grants'
 import { resolveToolAgentStatus, toHostTargetProject } from '@shared/host-dispatch'
 import { hostReachable, HOSTS_UNANSWERED, staleHost, unreachableText } from '@shared/host-reach'
 import type { Platform } from '@shared/platform'
-import { HostError, invalidParams, notFound } from '../errors'
+import { HostError, ProjectRegistrationWriteError, invalidParams, notFound } from '../errors'
 import { tYuyu } from '../i18n'
 import { canonicalizePath } from '../paths'
 import type { BotStorage } from './storage'
 import type { WatchedMap } from './manager-state'
 import type { BotManagerDeps, BotTargetAccessCardDraft } from './manager-deps'
 import { REMOTE_TARGETS_TTL_MS } from './manager-timings'
-import { sameBotGrantPermissions, targetPolicy } from './grants'
+import { targetPolicy } from './grants'
+import { projectGrantChange, type ResolvedProjectGrant } from './project-registration'
 import { botChangeError } from './agent-checks'
 import { requireBotPatch, saveBotPatch } from './bot-write'
 
@@ -78,6 +80,7 @@ interface AppliedGrant {
   level: BotGrantLevel
   promotedProject?: boolean
   registrationIncomplete?: true
+  registrationStatus?: BotRegistrationStatus
 }
 
 interface ReviewGrant {
@@ -1041,12 +1044,7 @@ export class BotTargets {
     platform: Platform,
     requestedLevel: BotGrantLevel,
     hostId: string | null = null,
-  ): Promise<
-    {
-      oldFolders: Extract<BotGrant, { kind: 'project' | 'folder' }>[]
-      oldProjects: Extract<BotGrant, { kind: 'project' | 'folder' }>[]
-    } & ProjectGrantPlan
-  > {
+  ): Promise<ResolvedProjectGrant> {
     const targetPaths = await Promise.all(paths.map((p) => this.targetPaths(hostId, p)))
     const targetKeys = new Set(
       targetPaths
@@ -1767,11 +1765,14 @@ export class BotTargets {
     let project = folder
     let added: Project | undefined
     let grantSaved = false
+    let registrationStatus: BotRegistrationStatus | undefined
     let effectiveLevel = level
     const result = (): AppliedGrant => {
       const base = { host, projectMode: 'selected_projects' as const, level: effectiveLevel }
       // The grant can be committed before the sidebar write finishes, including during teardown.
-      if (register && !added) return { ...base, unlockedProjects: [], registrationIncomplete: true }
+      if (register && !added) {
+        return { ...base, unlockedProjects: [], registrationIncomplete: true, registrationStatus }
+      }
       const key = normalizeBotProjectPath(project.path, host.platform)
       const known = host.projects.some(
         (p) => normalizeBotProjectPath(p.path, host.platform) === key,
@@ -1792,6 +1793,7 @@ export class BotTargets {
       if (!current) throw notFound(`Bot ${bot.id} not found`)
       const plan = await resolve(current)
       review?.check(plan)
+      let change: ReturnType<typeof projectGrantChange>
       const save = async (target: typeof folder) => {
         if (
           registrationPath &&
@@ -1803,47 +1805,9 @@ export class BotTargets {
         review?.check(plan)
         project = target
         effectiveLevel = plan.effectiveLevel
-        const removed = new Set<BotGrant>([...plan.oldFolders, ...plan.oldProjects])
-        let nextGrants: BotGrant[]
-        let grantsChanged = false
-        if (plan.inheritedByComputer) {
-          // Host-level computer grant already covers this newly registered project; only drop stale folder grants.
-          const onlyFolders = new Set<BotGrant>(plan.oldFolders)
-          if (onlyFolders.size > 0) {
-            nextGrants = normalizeBotGrants(current.grants.filter((g) => !onlyFolders.has(g)))
-            grantsChanged = true
-          } else {
-            nextGrants = current.grants
-          }
-        } else {
-          const projectGrant: BotGrant = {
-            kind: 'project',
-            hostId: host.hostId,
-            hostName: host.name,
-            path: project.path,
-            name: project.name,
-            level: effectiveLevel,
-          }
-          nextGrants = normalizeBotGrants([
-            ...current.grants.filter((g) => !removed.has(g)),
-            projectGrant,
-          ])
-          const retained = nextGrants.some(
-            (g) =>
-              g.kind === 'project' &&
-              g.hostId === host.hostId &&
-              g.path === project.path &&
-              g.level === effectiveLevel,
-          )
-          if (!retained) {
-            throw new HostError('conflict', tYuyu('botGrantCard.limit', { max: BOT_MAX_GRANTS }))
-          }
-          // Retrying the sidebar write can reuse an identical saved grant.
-          grantsChanged = !register || !sameBotGrantPermissions(current.grants, nextGrants)
-        }
-
-        if (grantsChanged) {
-          const draft: Bot = { ...current, grants: nextGrants, updatedAt: this.host.now() }
+        change = projectGrantChange(current.grants, host, project, plan, register)
+        if (change) {
+          const draft: Bot = { ...current, grants: change.grants, updatedAt: this.host.now() }
           const { storage } = this.host
           const writer = review
             ? {
@@ -1864,8 +1828,47 @@ export class BotTargets {
         added = await this.host.deps.addProject!(registrationPath, save)
       } catch (error) {
         if (!grantSaved) throw error
-        // The committed grant remains valid. A retry must not remove an existing project.
         this.host.deps.log('warn', 'Could not complete sidebar registration after saving access.')
+        const latest = this.host.bots.get(bot.id)
+        if (!latest) throw notFound(`Bot ${bot.id} not found`)
+        const projects = this.host.deps.projects()
+        const key = normalizeBotProjectPath(project.path, host.platform)
+        const existing = projects.find(
+          (p) => normalizeBotProjectPath(p.path, host.platform) === key,
+        )
+        // A scan or notification can also fail after publication. Never undo a live project.
+        if (!existing && error instanceof ProjectRegistrationWriteError) {
+          const grants = change?.restore(latest.grants)
+          if (grants) {
+            try {
+              const draft = { ...latest, grants, updatedAt: this.host.now() }
+              await requireBotPatch(this.host.bots, this.host.storage, latest, draft)
+              effectiveLevel = highestGrantLevel(plan.oldFolders) ?? effectiveLevel
+            } catch {
+              this.host.deps.log('warn', 'Could not restore the original folder grant.')
+            }
+          }
+        }
+        const live = this.host.bots.get(bot.id)
+        if (!live) throw notFound(`Bot ${bot.id} not found`)
+        const local = {
+          ...host,
+          projects: this.host.deps
+            .projects()
+            .filter((p) => !p.missing)
+            .map((p) => toHostTargetProject(p, host.platform)),
+        }
+        const verdict = await this.authorizeTarget(live, null, project.path, [local])
+        const availableLevel = verdict.ok
+          ? grantLevelForTarget(
+              live.grants,
+              [],
+              { ...verdict, hostId: null, path: verdict.project.path },
+              host.platform,
+            )
+          : null
+        registrationStatus = { availableLevel }
+        if (existing?.archivedAt != null) registrationStatus.archived = true
       }
     })
     const liveBot = this.host.bots.get(bot.id)

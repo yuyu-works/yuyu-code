@@ -43,7 +43,7 @@ import {
 import type { Platform } from '@shared/platform'
 import type { LinkFolderAdd } from '@shared/files'
 import type { DamagedRecords } from './damaged-records'
-import { HostError, invalidParams, notFound } from './errors'
+import { HostError, ProjectRegistrationWriteError, invalidParams, notFound } from './errors'
 import type { Exec } from './git/exec'
 import { t } from './i18n'
 import {
@@ -1098,8 +1098,9 @@ export class Projects {
     reopen?: (item: ProjectRecord) => void,
   ): Promise<ProjectRecord> {
     return this.adding.run(REGISTRATION_WRITE, async () => {
-      const failure = new HostError('unavailable', 'Could not save the sidebar project list.')
-      if (this.deps.file.readOnly || (reopen && !this.records.includes(record))) throw failure
+      if (this.deps.file.readOnly || (reopen && !this.records.includes(record))) {
+        throw new ProjectRegistrationWriteError()
+      }
       const { archivedAt } = record
       const opened = { ...record }
       reopen?.(opened)
@@ -1112,10 +1113,12 @@ export class Projects {
       this.registrationWrite = writing
       let written = false
       try {
-        written = await this.deps.file.flushWritten()
-        if (!written) throw failure
+        written = await this.deps.file.flushWritten().catch(() => false)
+        if (!written) throw new ProjectRegistrationWriteError()
         if (reopen) {
-          if (!this.records.includes(record)) throw failure
+          if (!this.records.includes(record)) {
+            throw new HostError('unavailable', 'The project was removed during registration.')
+          }
           if (record.archivedAt === archivedAt) reopen(record)
         } else this.records.push(record)
         return record

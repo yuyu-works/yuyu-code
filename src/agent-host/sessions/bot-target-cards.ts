@@ -443,6 +443,7 @@ export class BotTargetCards {
       level: applied.level,
       applied,
       ...(applied.registrationIncomplete ? { registrationIncomplete: true as const } : {}),
+      ...(applied.registrationStatus ? { registrationStatus: applied.registrationStatus } : {}),
       ...(applied.promotedProject ? { promotedProject: true as const } : {}),
     })
     wait.applying = true
@@ -629,6 +630,9 @@ export class BotTargetCards {
               ...(answer.level ? { level: answer.level } : {}),
               ...(answer.promotedProject ? { promotedProject: true as const } : {}),
               ...(answer.registrationIncomplete ? { registrationIncomplete: true as const } : {}),
+              ...(answer.registrationStatus
+                ? { registrationStatus: answer.registrationStatus }
+                : {}),
               ...(answer.unregisteredProjects ? { unregisteredProjects: true as const } : {}),
             }
           : { decision: answer.decision }

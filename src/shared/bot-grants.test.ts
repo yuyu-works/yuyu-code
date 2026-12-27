@@ -379,6 +379,15 @@ describe('project access receipts from older hosts', () => {
     const card = { registerProjectOnly: true as const, grantsChecked: true as const }
     const incomplete = { ...outcome, registrationIncomplete: true as const }
     expect(isBotTargetAccessOutcome(incomplete)).toBe(true)
+    const status = { availableLevel: 'read', archived: true }
+    expect(isBotTargetAccessOutcome({ ...incomplete, registrationStatus: status })).toBe(true)
+    expect(isBotTargetAccessOutcome({ ...outcome, registrationStatus: status })).toBe(false)
+    expect(
+      isBotTargetAccessOutcome({ ...incomplete, registrationStatus: { availableLevel: 'bad' } }),
+    ).toBe(false)
+    expect(
+      isBotTargetAccessOutcome({ ...incomplete, registrationStatus: { availableLevel: null } }),
+    ).toBe(true)
     expect(isBotTargetAccessOutcome({ ...incomplete, promotedProject: true })).toBe(false)
     expect(botTargetAccessReceipt(card, incomplete)).toMatchObject({
       registered: false,

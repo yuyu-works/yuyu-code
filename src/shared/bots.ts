@@ -455,6 +455,12 @@ export interface BotTemporaryGrant {
 /** User decision submitted to settle a Just-In-Time Bot target authorization card. */
 export type BotTargetAccessDecision = 'allow_once' | 'allow_permanent' | 'decline'
 
+/** Permanent access checked after an incomplete registration, independent of the saved level. */
+export interface BotRegistrationStatus {
+  availableLevel: BotGrantLevel | null
+  archived?: true
+}
+
 /** Final settled outcome recorded on a BotTargetAccessEntry thread card. */
 export type BotTargetAccessOutcome =
   | {
@@ -464,8 +470,10 @@ export type BotTargetAccessOutcome =
       level?: BotGrantLevel
       /** True when the local folder was saved as a sidebar project. */
       promotedProject?: true
-      /** Access was committed, but the sidebar write was not confirmed. */
+      /** The grant was committed, but the sidebar write was not confirmed. */
       registrationIncomplete?: true
+      /** Absent for older hosts and receipts issued before the sidebar write finishes. */
+      registrationStatus?: BotRegistrationStatus
       /** True when the user explicitly confirmed unregistering one or more local sidebar projects. */
       unregisteredProjects?: true
     }
@@ -4019,6 +4027,15 @@ export function isBotAuthorizedHost(value: unknown): value is BotAuthorizedHost 
   )
 }
 
+function isRegistrationStatus(value: unknown): value is BotRegistrationStatus {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  return (
+    (o.availableLevel === null || isBotGrantLevel(o.availableLevel)) &&
+    (o.archived === undefined || o.archived === true)
+  )
+}
+
 export function isBotTargetAccessOutcome(value: unknown): value is BotTargetAccessOutcome {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const o = value as Record<string, unknown>
@@ -4033,6 +4050,8 @@ export function isBotTargetAccessOutcome(value: unknown): value is BotTargetAcce
       o.projectPaths.every((p) => typeof p === 'string' && p.trim().length > 0) &&
       (o.level === undefined || isBotGrantLevel(o.level)) &&
       (o.promotedProject === undefined || o.promotedProject === true) &&
+      (o.registrationStatus === undefined ||
+        (o.registrationIncomplete === true && isRegistrationStatus(o.registrationStatus))) &&
       (o.registrationIncomplete === undefined ||
         (o.registrationIncomplete === true &&
           o.decision === 'allow_permanent' &&

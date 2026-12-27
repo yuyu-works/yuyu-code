@@ -1179,7 +1179,13 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     },
   )
 
-  async function registrationCard(options: { now?: () => number; viaLink?: boolean } = {}) {
+  async function registrationCard(
+    options: {
+      now?: () => number
+      viaLink?: boolean
+      grants?: (path: string) => Bot['grants']
+    } = {},
+  ) {
     const dir = path.join(fakeHome, 'workspace', 'app')
     await mkdir(dir, { recursive: true })
     const requested = options.viaLink ? dir + '-link' : dir
@@ -1199,7 +1205,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       name: 'Reader',
       handle: 'reader',
       agentId: 'claude-code',
-      grants: [],
+      grants: options.grants?.(await realpath(dir)) ?? [],
     })
     const { sessions } = await createSessionHarness({ botManager: manager, now: options.now })
     const { sessionId } = await sessions.createBotMainSession({
@@ -1284,13 +1290,18 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         decision: 'allow_permanent',
         level: 'read',
         registrationIncomplete: true,
+        registrationStatus: { availableLevel: null },
         applied: { registrationIncomplete: true, unlockedProjects: [] },
       })
       expect(answer).not.toHaveProperty('promotedProject')
       expect((await h.sessions.snapshot(h.sessionId)).entries).toContainEqual(
         expect.objectContaining({
           kind: 'bot_target_access',
-          outcome: expect.objectContaining({ registrationIncomplete: true, level: 'read' }),
+          outcome: expect.objectContaining({
+            registrationIncomplete: true,
+            registrationStatus: { availableLevel: null },
+            level: 'read',
+          }),
         }),
       )
       expect(h.sessions.pendingBotTargetAsks(h.botId)).toEqual([])
@@ -1332,6 +1343,78 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     },
   )
 
+  it.each(['promoted', 'covered by computer'])(
+    'restores only the original folder grant after a failed registration (%s)',
+    async (mode) => {
+      const h = await registrationCard({
+        grants: (dir) => {
+          const grants: Bot['grants'] = [
+            { kind: 'folder', hostId: null, path: dir, level: 'write' },
+          ]
+          if (mode === 'covered by computer') {
+            grants.push({ kind: 'computer', hostId: null, level: 'full' })
+          }
+          return grants
+        },
+      })
+      const canonical = await realpath(h.dir)
+      const target = { botId: h.botId, targetHostId: null, projectPath: canonical }
+      const before = (await h.manager.checkDispatchTarget(target)).verdict
+      expect(before).toMatchObject({ ok: true, source: 'extra_folder', folderAccess: 'write' })
+      const other = { kind: 'mcp_tool' as const, server: 'docs', tool: 'list' }
+      const original = await h.grants()
+      if (mode === 'promoted') {
+        vi.spyOn(h.file, 'flushWritten').mockImplementationOnce(async () => {
+          const { bots } = h.manager as unknown as { bots: Map<string, Bot> }
+          const live = bots.get(h.botId)!
+          bots.set(h.botId, { ...live, grants: [...live.grants, other] })
+          return false
+        })
+      } else {
+        await h.manager.update(h.botId, { grants: [...original, other] })
+        h.file.readOnly = true
+      }
+
+      await h.confirm()
+      expect(h.projects.list()).toEqual([])
+      expect((await h.manager.checkDispatchTarget(target)).verdict).toMatchObject({
+        ok: true,
+        source: 'extra_folder',
+        folderAccess: 'write',
+      })
+      expect(await h.answer).toMatchObject({
+        registrationIncomplete: true,
+        level: 'write',
+        registrationStatus: { availableLevel: 'write' },
+        applied: { unlockedProjects: [] },
+      })
+      const saved = await h.grants()
+      expect(saved).toEqual([...original, other])
+      const config = path.join(tmpDir, 'user-data', 'bots', h.botId, 'bot.json')
+      expect((JSON.parse(await readFile(config, 'utf8')) as Bot).grants).toEqual(saved)
+      await h.file.flush()
+    },
+  )
+
+  it('reports unavailable access if restoring the original folder grant also fails', async () => {
+    const h = await registrationCard({
+      grants: (dir) => [{ kind: 'folder', hostId: null, path: dir, level: 'read' }],
+    })
+    vi.spyOn(h.file, 'flushWritten').mockImplementationOnce(async () => {
+      vi.spyOn(h.storage, 'saveBotConfig').mockRejectedValueOnce(new Error('write failed'))
+      return false
+    })
+    await h.confirm()
+    expect(await h.answer).toMatchObject({
+      registrationIncomplete: true,
+      registrationStatus: { availableLevel: null },
+      applied: { unlockedProjects: [] },
+    })
+    expect(await h.grants()).toMatchObject([{ kind: 'project', level: 'read' }])
+    expect(h.projects.list()).toEqual([])
+    await h.file.flush()
+  })
+
   it('keeps concurrent project edits when a registration write fails', async () => {
     const h = await registrationCard()
     const other = path.join(fakeHome, 'workspace', 'other')
@@ -1368,7 +1451,19 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     const before = (await h.file.load()).projects
     vi.spyOn(h.file, 'flushWritten').mockRejectedValueOnce(new Error('write failed'))
     await h.confirm()
-    expect(await h.answer).toMatchObject({ registrationIncomplete: true })
+    expect(await h.answer).toMatchObject({
+      registrationIncomplete: true,
+      registrationStatus: { archived: true, availableLevel: 'read' },
+    })
+    const retry = await h.manager.inspectRegisterProject({
+      botId: h.botId,
+      path: h.dir,
+      reason: 'Read docs',
+    })
+    expect(retry).toMatchObject({
+      kind: 'already_registered',
+      project: { archivedAt: expect.any(Number) },
+    })
     await h.projects.flush()
     expect((await h.file.load()).projects).toEqual(before)
     expect(h.projects.list()).toMatchObject([{ name: 'My docs', archivedAt: expect.any(Number) }])

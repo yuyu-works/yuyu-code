@@ -8,7 +8,7 @@ import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import { heldSinceCall, type GateAction, type GateDecision } from '../permission-gates'
 import { resolveBotGrantDisplayNames, sameBotGrantPermissions } from './grants'
-import type { AgentStatus, Project } from '@shared/agent-host'
+import type { AgentStatus } from '@shared/agent-host'
 import { isAgentId, START_MODE_CHARS, type AgentId } from '@shared/agents'
 import {
   BOT_AVATAR_PALETTES,
@@ -1101,17 +1101,7 @@ export interface BotToolsDeps {
       }
     | { kind: 'ask'; card: BotTargetAccessAsk }
   >
-  inspectRegisterProject?(params: {
-    botId: string
-    path: string
-    reason: string
-    level?: BotGrantLevel
-  }): Promise<
-    | { kind: 'denied'; reason: string }
-    | { kind: 'already_registered'; project: Project }
-    /** `grants`: the Bot would get access to the folder that it does not have. */
-    | { kind: 'ask'; card: BotTargetAccessAsk; grants: boolean }
-  >
+  inspectRegisterProject?: BotTargets['inspectRegisterProject']
   inspectUnregisterProjects?(params: {
     botId: string
     paths: readonly string[]
@@ -1384,13 +1374,26 @@ function resultText(result: CallToolResult): string {
   return result.content.flatMap((item) => (item.type === 'text' ? [item.text] : [])).join('\n')
 }
 
+const RESTORE_PROJECT = 'Ask the user to restore it from Archived projects in Settings.'
+
 function incompleteRegistration(applied: AppliedTargetGrant, path: string): CallToolResult {
+  const { availableLevel, archived } = applied.registrationStatus ?? {}
+  const access = availableLevel
+    ? `The folder is available at level ${availableLevel}.`
+    : availableLevel === null
+      ? 'The folder is not currently available to this Bot.'
+      : 'Current folder access is unconfirmed.'
+  const next = archived
+    ? `The project is archived. ${RESTORE_PROJECT}`
+    : `Retry register_project for "${path}" without requesting more access.`
   return errResult(
-    `Access was kept at level ${applied.level}, but saving the sidebar project list was not confirmed. Retry register_project for "${path}" without requesting more access.`,
+    `A grant was saved at level ${applied.level}, but saving the sidebar project list was not confirmed. ${access} ${next}`,
     'registration_incomplete',
     {
       outcome: 'registration_incomplete',
-      accessRetained: true,
+      grantSaved: true,
+      ...applied.registrationStatus,
+      ...(availableLevel !== undefined ? { accessRetained: availableLevel !== null } : {}),
       projectPath: path,
       promotedProject: false,
       level: applied.level,
@@ -2439,7 +2442,7 @@ export class BotTools {
     if (typeof o.path !== 'string' || !o.path.trim()) {
       throw new Refusal('path must be a non-empty local directory path.')
     }
-    const targetPath = o.path.trim()
+    const path = o.path.trim()
     if (typeof o.reason !== 'string' || !o.reason.trim()) {
       throw new Refusal('reason is required when requesting to register a project.')
     }
@@ -2453,29 +2456,24 @@ export class BotTools {
       throw new Refusal('Interactive project registration is unavailable in this session.')
     }
 
-    const inspected = await this.deps.inspectRegisterProject({
-      botId,
-      path: targetPath,
-      reason,
-      ...(level ? { level } : {}),
-    })
-    if (inspected.kind === 'denied') {
-      throw new Refusal(inspected.reason)
-    }
+    const inspected = await this.deps.inspectRegisterProject({ botId, path, reason, level })
+    if (inspected.kind === 'denied') throw new Refusal(inspected.reason)
     if (inspected.kind === 'already_registered') {
-      return okResult(
-        `Folder "${inspected.project.name}" (${inspected.project.path}) is already registered as a sidebar project.`,
-        {
-          outcome: 'already_registered',
-          project: inspected.project,
-        },
-      )
+      const { project } = inspected
+      const state =
+        project.archivedAt != null
+          ? `archived. ${RESTORE_PROJECT}`
+          : 'already registered as a sidebar project.'
+      return okResult(`Folder "${project.name}" (${project.path}) is ${state}`, {
+        outcome: 'already_registered',
+        project,
+      })
     }
 
     const { card, grants } = inspected
     const cardFolder = {
-      path: card.requestedProjectPath ?? targetPath,
-      name: card.requestedProjectName ?? targetPath,
+      path: card.requestedProjectPath ?? path,
+      name: card.requestedProjectName ?? path,
     }
     const askedLevel = card.level ?? level ?? 'read'
     const registeredResult = (grant: AppliedTargetGrant, appliedDirectly: boolean) => {
@@ -2528,7 +2526,10 @@ export class BotTools {
         projectPaths: [cardFolder.path],
         level: applied.level,
         ...(applied.registrationIncomplete
-          ? { registrationIncomplete: true as const }
+          ? {
+              registrationIncomplete: true as const,
+              registrationStatus: applied.registrationStatus,
+            }
           : { promotedProject: true as const }),
       })
       return registeredResult(applied, true)

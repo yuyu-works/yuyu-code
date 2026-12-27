@@ -23,6 +23,13 @@ export class HostError extends Error {
   }
 }
 
+/** The registration failed before publishing the new project list. */
+export class ProjectRegistrationWriteError extends HostError {
+  constructor() {
+    super('unavailable', 'Could not save the sidebar project list.')
+  }
+}
+
 export function invalidParams(message: string, data?: unknown): HostError {
   return new HostError('invalid_params', message, data)
 }

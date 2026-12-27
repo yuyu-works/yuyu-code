@@ -700,6 +700,18 @@ function BotTargetAccessLine({ entry, className }: { entry: Entry; className?: s
       ? t(`grants.levels.${receipt.level}`)
       : t('yuyu:botGrantLevelUnknown')
     if (outcome.registrationIncomplete) {
+      const status = outcome.registrationStatus
+      const name = markHidden(names)
+      const message = status?.archived
+        ? t('targetAccess.registrationArchived', { name })
+        : status?.availableLevel
+          ? t('targetAccess.registrationAvailable', {
+              name,
+              level: t(`grants.levels.${status.availableLevel}`),
+            })
+          : status
+            ? t('targetAccess.registrationUnavailable', { name, level })
+            : t('targetAccess.registrationIncomplete', { name, level })
       return (
         <div
           data-entry-id={entry.id}
@@ -711,9 +723,7 @@ function BotTargetAccessLine({ entry, className }: { entry: Entry; className?: s
             aria-hidden
             className="size-3.5 shrink-0"
           />
-          <span className="min-w-0 wrap-anywhere">
-            {t('targetAccess.registrationIncomplete', { name: markHidden(names), level })}
-          </span>
+          <span className="min-w-0 wrap-anywhere">{message}</span>
         </div>
       )
     }
