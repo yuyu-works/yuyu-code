@@ -3,6 +3,7 @@
 // are marked as gone.
 
 import type { ProviderDiscoveredModel, ProviderProtocol } from '@shared/providers'
+import type { ProbePreferredModel } from './probe'
 
 /** Anthropic lists 20 models a page by default; 1000 is its largest page. */
 const ANTHROPIC_PAGE_SIZE = '1000'
@@ -110,4 +111,52 @@ export async function readModelPages<Page extends ModelsPage>(
     ;({ more, next } = following(page.body, protocol))
   }
   return { ...first, models }
+}
+
+/** IDs absent from the first plain listing for this connection may be from an earlier version. */
+export interface SharedListHistory {
+  aliasIds?: ReadonlySet<string>
+}
+
+/**
+ * Older versions refreshed shared Chat/Responses and Anthropic URLs with anthropic-version.
+ * Keep the plain list authoritative, checking the old one only for paging or saved synced IDs.
+ */
+export async function completeSharedList<Page extends ModelsPage>(
+  plain: Page,
+  saved: readonly ProbePreferredModel[],
+  history: SharedListHistory,
+  readAnthropic: () => Promise<Page>,
+): Promise<Page> {
+  const listed = new Set(plain.models.map((model) => model.id))
+  const missing = new Map<string, ProbePreferredModel>()
+  for (const model of saved) {
+    if (model.source !== 'synced' || listed.has(model.id)) continue
+    if (!history.aliasIds || history.aliasIds.has(model.id)) missing.set(model.id, model)
+  }
+  history.aliasIds ??= new Set(missing.keys())
+  if (!plain.modelsPartial && !missing.size) return plain
+  const paged = await readAnthropic()
+  if (paged.result.status !== 'ok') {
+    // A refusal cannot confirm an alias. A transient error cannot confirm its removal either.
+    const status = paged.result.httpStatus
+    if (paged.noModelsEndpoint || status === 401 || status === 403) return plain
+    return { ...plain, modelsPartial: true }
+  }
+  // Only Anthropic can follow the cursor. Keep the plain IDs if the gateway changes them.
+  if (plain.modelsPartial) {
+    const ids = new Set(paged.models.map((model) => model.id))
+    if (plain.models.every((model) => ids.has(model.id))) return paged
+  }
+  const models = [...plain.models]
+  for (const model of paged.models) {
+    const prior = missing.get(model.id)
+    if (!prior) continue
+    const protocols = prior.protocols?.filter(
+      (p) => !model.protocols || model.protocols.includes(p),
+    )
+    if (protocols?.length === 0) continue
+    models.push(protocols ? { ...model, protocols } : model)
+  }
+  return { ...plain, models, modelsPartial: plain.modelsPartial || paged.modelsPartial }
 }

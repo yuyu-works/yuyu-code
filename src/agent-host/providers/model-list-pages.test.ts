@@ -1,8 +1,10 @@
+// Shared-list compatibility covers saved, synced IDs from gateways that vary /v1/models
+// by anthropic-version. A listing alone never verifies an inference route.
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { ProviderEndpoints } from '@shared/providers'
+import { offeredProviderModels, type ProviderEndpoints } from '@shared/providers'
 import { ProviderLibrary } from './library'
 import { fetchProviderModels, testProviderConnection } from './probe'
 
@@ -209,6 +211,75 @@ describe('OpenAI model lists', () => {
 })
 
 describe('shared model lists', () => {
+  it('does not widen the protocols of saved aliases or match them by name', async () => {
+    const { fetch } = service((query) =>
+      query.has('limit')
+        ? json({
+            data: [
+              { id: 'limited', protocols: ['anthropic', 'chat'] },
+              { id: 'incompatible', protocols: ['anthropic'] },
+              { id: 'other', display_name: 'retired' },
+            ],
+          })
+        : page(['model-real']),
+    )
+    const result = await fetchProviderModels({
+      endpoints: SHARED,
+      authKind: 'bearer',
+      apiKey: 'made-up-key',
+      preferredModels: [
+        { id: 'limited', source: 'synced', protocols: ['anthropic'] },
+        { id: 'incompatible', source: 'synced', protocols: ['chat'] },
+        { id: 'retired', source: 'synced' },
+      ],
+      fetch,
+    })
+    expect(result.models).toMatchObject([
+      { id: 'model-real' },
+      { id: 'limited', protocols: ['anthropic'] },
+    ])
+    expect(result.protocols).toBeUndefined()
+  })
+
+  it('leaves saved aliases unverified when the old listing is rate limited', async () => {
+    const { fetch } = service((query) =>
+      query.has('limit') ? json({}, 429) : page(['model-real']),
+    )
+    const result = await fetchProviderModels({
+      endpoints: SHARED,
+      authKind: 'bearer',
+      apiKey: 'made-up-key',
+      preferredModels: [{ id: 'model-alias', source: 'synced' }],
+      fetch,
+    })
+    expect(result.modelsComplete).toBe(false)
+    expect(result.models.map((model) => model.id)).toEqual(['model-real'])
+  })
+
+  it('does not confirm saved aliases from a refused or unrelated listing', async () => {
+    const { fetch, urls } = service((query) =>
+      query.has('limit')
+        ? json({ error: { code: 'unsupported_country_region_territory' } }, 403)
+        : page(['model-real']),
+    )
+    const options = {
+      endpoints: SHARED,
+      authKind: 'bearer',
+      apiKey: 'made-up-key',
+      preferredModels: [{ id: 'model-alias', enabled: true, source: 'synced' }],
+      fetch,
+    } as const
+    const result = await fetchProviderModels(options)
+    expect(result.models.map((model) => model.id)).toEqual(['model-real'])
+    expect(result.protocols?.anthropic?.status).not.toBe('ok')
+    expect(urls.splice(0)).toEqual([
+      'https://catalog.invalid/v1/models',
+      'https://catalog.invalid/v1/models?limit=1000',
+    ])
+    await fetchProviderModels({ ...options, endpoints: { chat: SHARED.chat } })
+    expect(urls).toEqual(['https://catalog.invalid/v1/models'])
+  })
+
   it.each(['refused', 'partial'])('pages through Anthropic when chat is %s', async (reason) => {
     const { urls, fetch } = service((query) => {
       if (query.has('after_id')) return page(['model-b'])
@@ -276,6 +347,93 @@ describe('stored models', () => {
   afterEach(async () => {
     if (dir) await rm(dir, { recursive: true, force: true })
     dir = null
+  })
+
+  it.each([
+    ['an empty remote list', SHARED, []],
+    ['a local gateway', { anthropic: 'http://localhost', chat: 'http://localhost/v1' }, ['real']],
+  ] as const)(
+    'flags a retired alias on %s without keeping it available',
+    async (_, endpoints, plain) => {
+      dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-model-pages-'))
+      const { fetch } = service((query) => (query.has('limit') ? page([]) : page([...plain])))
+      const library = new ProviderLibrary({
+        userDataPath: dir,
+        saveSecretKey: async () => {},
+        fetch,
+      })
+      await library.load()
+      const { id } = await library.create({
+        name: 'Catalog',
+        endpoints,
+        apiKey: 'made-up-key',
+        models: [
+          { id: 'retired', enabled: true, source: 'synced', price: null, contextWindow: null },
+        ],
+      })
+      await library.refreshModels({ providerIds: [id], force: true })
+      const provider = library.get(id)!
+      expect(provider.models.find((model) => model.id === 'retired')).toMatchObject({
+        enabled: true,
+        missingUpstream: true,
+      })
+      expect(offeredProviderModels(provider).map((model) => model.id)).toEqual(plain)
+    },
+  )
+
+  it('keeps only saved aliases still listed with the old headers after an upgrade', async () => {
+    dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-model-pages-'))
+    const plain = ['model-real']
+    let aliases = ['model-alias', 'model-off']
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      if (init?.method === 'POST') return json({ error: { message: 'missing messages' } }, 400)
+      if (!new Headers(init?.headers).has('anthropic-version')) return page(plain)
+      return new URL(String(input)).searchParams.has('after_id')
+        ? page(aliases)
+        : page(['unselected-alias'], true)
+    }
+    const library = new ProviderLibrary({ userDataPath: dir, saveSecretKey: async () => {}, fetch })
+    await library.load()
+    const { id } = await library.create({
+      name: 'Catalog',
+      endpoints: SHARED,
+      apiKey: 'made-up-key',
+      modelsPicked: true,
+      newModels: 'none',
+      models: [...aliases, 'model-retired'].map((model) => ({
+        id: model,
+        enabled: model !== 'model-off',
+        source: 'synced' as const,
+        price: null,
+        contextWindow: null,
+      })),
+    })
+    const refresh = () => library.refreshModels({ providerIds: [id], force: true })
+    const offered = () => offeredProviderModels(library.get(id)!).map((model) => model.id)
+    const stored = (name: string) => library.get(id)!.models.find((model) => model.id === name)
+    await refresh()
+    expect(offered()).toEqual(['model-alias'])
+    expect(stored('model-off')).toMatchObject({ enabled: false })
+    expect(stored('model-off')?.missingUpstream).toBeUndefined()
+    expect(stored('model-retired')).toMatchObject({ enabled: true, missingUpstream: true })
+    expect(stored('unselected-alias')).toBeUndefined()
+    const tested = await library.test({ providerId: id, balanceSpec: null })
+    expect(tested.models.map((model) => model.id)).toEqual(['model-real', ...aliases])
+    expect(tested.modelsComplete).toBe(true)
+    expect((await library.syncModels(id)).missing).toEqual(['model-retired'])
+    plain.push('model-alias')
+    await refresh()
+    plain.pop()
+    await refresh()
+    expect(offered()).toEqual(['model-alias'])
+
+    aliases = ['model-off']
+    await refresh()
+    expect(stored('model-alias')).toMatchObject({ enabled: true, missingUpstream: true })
+    expect(offered()).toEqual([])
+    aliases.push('model-alias')
+    await refresh()
+    expect(offered()).toEqual(['model-alias'])
   })
 
   it('keeps the selected model ID across connection tests and repeated refreshes', async () => {

@@ -18,6 +18,7 @@ import {
   type ProviderDiscoveredModel,
   type ProviderEndpoints,
   type ProviderErrorKind,
+  type ProviderModelSource,
   type ProviderProbeMode,
   type ProviderProtocol,
   type ProviderProtocolTestResult,
@@ -30,7 +31,7 @@ import { hostFetch } from '../network'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
 import { providerErrorRedactor } from './headers'
-import { readModelPages } from './model-list-pages'
+import { completeSharedList, readModelPages, type SharedListHistory } from './model-list-pages'
 
 const PROBE_TIMEOUT_MS = 15_000
 /** A request without its content is refused at once; a remote route that has not by then is stuck. */
@@ -408,6 +409,7 @@ function looksModelSpecificProbeError(bodyText: string): boolean {
 
 export interface ProbePreferredModel {
   id: string
+  source?: ProviderModelSource
   enabled?: boolean
   protocols?: readonly ProviderProtocol[]
   missingUpstream?: boolean
@@ -705,6 +707,7 @@ export interface ProbeProviderOptions {
   apiKey: string | null
   modelId?: string
   preferredModels?: readonly ProbePreferredModel[]
+  sharedList?: SharedListHistory
   probeMode?: ProviderProbeMode
   timeoutMs?: number
   fetch?: Fetch
@@ -1139,20 +1142,19 @@ async function requestModelsRoute(
   )
   const anthropic = options.endpoints?.anthropic
   if (
-    !first.modelsPartial ||
+    first.result.status !== 'ok' ||
     !anthropic ||
     (protocol !== 'chat' && protocol !== 'responses') ||
     modelsEndpointUrl(anthropic, 'anthropic') !== listUrl
   ) {
     return first
   }
-  // Only Anthropic can follow the cursor. Keep the plain IDs if the gateway changes them.
-  const paged = await readModelPages(listUrl, 'anthropic', (url) =>
-    probeModelsPage('anthropic', anthropic, url, options, isLocal, signal),
+  const saved = hasHeader(options.headers ?? {}, 'anthropic-version') ? [] : options.preferredModels
+  return completeSharedList(first, saved ?? [], options.sharedList ?? {}, () =>
+    readModelPages(listUrl, 'anthropic', (url) =>
+      probeModelsPage('anthropic', anthropic, url, options, isLocal, signal),
+    ),
   )
-  if (paged.result.status !== 'ok') return first
-  const ids = new Set(paged.models.map((model) => model.id))
-  return first.models.every((model) => ids.has(model.id)) ? paged : first
 }
 
 async function probeModelsPage(
