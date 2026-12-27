@@ -9,7 +9,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.*
-import com.anzhiyu.yuyucode.android.system.BackgroundWords
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
@@ -23,7 +22,6 @@ internal fun HomeNode.asker() =
 
 @Composable
 internal fun nodeSubtitle(node: HomeNode, asks: List<WaitingRequestEntry>, now: Long): String {
-    if (asks.isEmpty() && node.waitsOnBackground) node.session?.let { return BackgroundWords.of(it).orEmpty() }
     return CardHomeRow(
         key = node.stableListKey,
         title = node.title,
@@ -112,7 +110,7 @@ internal fun CardSessionRow(
                 agent = agent,
                 unread = node.isUnread,
                 waiting = asks.size,
-                running = node.running,
+                running = node.cardRunning(asks.isNotEmpty()),
                 nowMs = now,
                 dispatchedBy = if (showBotBadge) bot else null,
                 onSession = { onNavigate(AppRoute.Session(SessionRef(host.id, it))) },

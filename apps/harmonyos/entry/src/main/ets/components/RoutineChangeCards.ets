@@ -531,7 +531,8 @@ export struct RoutineChangeCard {
     void this.pending.run(
       decision,
       async (): Promise<void> => {
-        if (decision === 'confirm' && routineChangeNeedsFullAccessAuth(this.entry)) {
+        if (decision === 'confirm' && routineChangeNeedsFullAccessAuth(this.entry) &&
+          !this.store.requiresApprovalVerification()) {
           const ok = await securityLock.confirmRoutineFullAccess(yuyuRoutineText(this.lang).allowFullAccess);
           if (!ok || routineChangePromptKey(this.entry) !== expectedKey) return;
         }
@@ -710,7 +711,7 @@ export struct RoutineChangeDock {
       return;
     }
     const expectedKey = routineChangePromptKey(this.entry);
-    if (routineChangeNeedsFullAccessAuth(this.entry)) {
+    if (routineChangeNeedsFullAccessAuth(this.entry) && !this.store.requiresApprovalVerification()) {
       this.verifying = true;
       try {
         const ok = await securityLock.confirmRoutineFullAccess(yuyuRoutineText(this.lang).allowFullAccess);

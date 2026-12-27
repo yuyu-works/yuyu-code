@@ -4,11 +4,12 @@ enum class HomeListKind { BOT, PROJECT }
 
 enum class HomeListState { WAIT, RUN, NEW, READ }
 
-/** One ordered row. A waiting row can also have running children. */
+/** A row can group several pending requests and independently running sessions. */
 data class HomeListItem(
     val id: String,
     val state: HomeListState,
     val running: Int = if (state == HomeListState.RUN) 1 else 0,
+    val waiting: Int = if (state == HomeListState.WAIT) 1 else 0,
 )
 
 /** Marks and names are row IDs so the UI can resolve current icons and titles. */
@@ -65,7 +66,7 @@ fun homeListPlan(
         if (visible.size == items.size) return null
         val hidden = items.filterNot { it.id in visible }
         val running = hidden.sumOf { it.running }
-        val waiting = hidden.count { it.state == HomeListState.WAIT }
+        val waiting = hidden.sumOf { it.waiting }
         val fresh = hidden.count { it.state == HomeListState.NEW }
         return HomeListStack(
             running, waiting, fresh,

@@ -20,6 +20,7 @@ function setup(ids = 'ABC') {
   const store = {
     hostWriteGuard: () => () => true,
     hosts: [...ids].map(id => ({ id, name: id, connection: 'direct' })),
+    verifyPluginBatch: async () => undefined,
     refreshHostPlugins: async id => { refreshed.push(id); return []; },
     inspectPluginSource: async (id, kind, value) => {
       inspected.push([id, kind, value]);
@@ -125,6 +126,43 @@ test('replacement needs consent and a failed install retries with a fresh, match
   store.installInspectedPlugin = install;
   await batch.submit(accepted);
   assert.deepEqual(installed, [['A', '2']]);
+});
+
+test('one verification covers selected computers and cancellation preserves the plan', async () => {
+  const { store, batch, installed, discarded } = setup('AB');
+  const accepted = await batch.prepare();
+  batch.toggle('B');
+  const prompts = [];
+  store.verifyPluginBatch = async ids => {
+    prompts.push(ids);
+    if (prompts.length === 1) throw new Error('Verification required');
+    return id => ids.includes(id);
+  };
+  await assert.rejects(batch.submit(accepted), /Verification required/);
+  assert.deepEqual(installed, []);
+  assert.deepEqual(discarded, []);
+  assert.deepEqual(batch.targets.map(t => t.status), ['', '']);
+  await batch.submit(accepted);
+  assert.deepEqual(prompts, [['A', 'B'], ['A', 'B']]);
+  assert.deepEqual(installed, [['A', 'A1'], ['B', 'B2']]);
+});
+
+test('a cancelled folder installation keeps its exact plan for another tap', async () => {
+  const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const { MarketplaceAddFolderSheet } = load('components/MarketplaceAddSheets.ets', market);
+  const { store, installed, discarded } = setup();
+  const page = Object.assign(new MarketplaceAddFolderSheet.struct(), {
+    kind: 'plugin', hostId: 'A', planHost: 'A', store, pluginPlan: plan('local'), strings: { language: 'en' },
+  });
+  store.verifyPluginBatch = async () => { throw new Error('Verification required'); };
+  await page.confirmInstall();
+  assert.equal(page.pluginPlan?.token, 'local');
+  assert.equal(page.errorText, 'Verification required');
+  assert.deepEqual(installed, []);
+  assert.deepEqual(discarded, []);
+  store.verifyPluginBatch = async () => () => true;
+  await page.confirmInstall();
+  assert.deepEqual(installed, [['A', 'local']]);
 });
 
 test('folder inspection and cleanup stay on the original computer after a switch', async () => {

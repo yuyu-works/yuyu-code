@@ -35,6 +35,7 @@ import { parseMobileDeviceWireEvent } from '../state/MobileDeviceProtocol';
 import type { HostWireEvent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
+import { sessionStrings } from '../theme/SessionStrings';
 import { terminalDevicesCopy } from '../theme/TerminalDevicesStrings';
 import { YuyuIcon } from '../components/YuyuIcon';
 import {
@@ -90,6 +91,8 @@ export struct DeviceViewerPage {
   @State private keysSheetOpen: boolean = false;
   @State private busy: boolean = false;
   @State private controlBusy: boolean = false;
+  private controlGeneration: number = 0;
+  private controlGuard?: () => boolean;
   @State private tapGuardOpen: boolean = false;
   private savingScreenshot: boolean = false;
   @State private recording: boolean = false;
@@ -217,47 +220,67 @@ export struct DeviceViewerPage {
     return this.store.hostById(this.hostId)?.name ?? this.copy().computerTitle;
   }
 
-  private async handleStopTurn(): Promise<void> {
-    if (this.controlBusy) return;
+  private previewReady(): boolean {
+    return this.watching || this.fallbackReason.length > 0;
+  }
+
+  private handleStopTurn(): Promise<void> {
+    return this.controlDevice('stop');
+  }
+
+  private handleTakeOver(): Promise<void> {
+    return this.controlDevice('takeOver');
+  }
+
+  private handleHandBack(): Promise<void> {
+    return this.controlDevice('handBack');
+  }
+
+  private retireControl(): void {
+    this.controlGeneration++;
+    this.controlGuard = undefined;
+    this.controlBusy = false;
+  }
+
+  private async controlDevice(action: 'stop' | 'takeOver' | 'handBack'): Promise<void> {
+    if (this.controlBusy || !this.hostId || !this.sessionId || !this.device.id) return;
+    const token = this.controlGeneration;
+    const host = this.hostId;
+    const session = this.sessionId;
+    const fullId = host + '/' + session;
+    const startedAt = this.store.findSession(fullId)?.startedAt;
+    const operatorSession = this.device.operator?.sessionId;
+    const id = this.device.id;
+    const allowed = this.store.deviceActionGuard(host);
+    const current = (): boolean => {
+      if (token !== this.controlGeneration || !this.isOnScreen || !this.foreground || this.inactive ||
+        this.security.locked || this.blocked || !this.previewReady() || !allowed() || this.hostId !== host ||
+        this.sessionId !== session || (this.fullSessionId && this.fullSessionId !== fullId) ||
+        this.device.id !== id || this.initialDevice.id !== id || this.device.sessionId !== session ||
+        this.device.state === 'unavailable' || this.device.state === 'shutdown') return false;
+      const operator = this.device.operator;
+      const owner = this.store.findSession(fullId);
+      return owner !== undefined && owner.hostId === host && !owner.archivedAt && owner.startedAt === startedAt &&
+        operator !== undefined && operator.sessionId === operatorSession &&
+        (!operatorSession || operatorSession === session) && operator.user === (action === 'handBack');
+    };
+    if (!current()) return;
+    this.controlGuard = current;
     this.controlBusy = true;
     try {
-      const targetFullId = this.fullSessionId.length > 0
-        ? this.fullSessionId
-        : (this.sessionId.length > 0 ? `${this.hostId}/${this.sessionId}` : '');
-      if (targetFullId.length > 0) {
-        await this.store.sessionAction(targetFullId, 'cancel');
+      if (action === 'stop') {
+        const result = await this.store.sessionActionResult(fullId, 'cancel', current);
+        if (!result.ok && current()) this.store.showToast(sessionStrings(this.language).actionFailed);
+      } else if (action === 'takeOver') {
+        this.tapGuardOpen = false;
+        await this.store.deviceStopAgent(host, id, session, current);
       } else {
-        await this.store.deviceStopAgent(this.hostId, this.device.id, this.sessionId);
+        await this.store.deviceHandBack(host, id, session, current);
       }
     } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err));
+      if (current()) this.store.showToast(err instanceof Error ? err.message : String(err));
     } finally {
-      this.controlBusy = false;
-    }
-  }
-
-  private async handleTakeOver(): Promise<void> {
-    if (this.controlBusy) return;
-    this.controlBusy = true;
-    this.tapGuardOpen = false;
-    try {
-      await this.store.deviceStopAgent(this.hostId, this.device.id, this.sessionId);
-    } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      this.controlBusy = false;
-    }
-  }
-
-  private async handleHandBack(): Promise<void> {
-    if (this.controlBusy) return;
-    this.controlBusy = true;
-    try {
-      await this.store.deviceHandBack(this.hostId, this.device.id, this.sessionId);
-    } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      this.controlBusy = false;
+      if (token === this.controlGeneration) this.retireControl();
     }
   }
 
@@ -304,6 +327,8 @@ export struct DeviceViewerPage {
 
   syncVisibility(): void {
     if (!this.isOnScreen) return;
+    // The same operator can return for a new turn without restarting the stream.
+    if (this.controlGuard && !this.controlGuard()) this.retireControl();
     this.showTextNotice();
     const host = this.store.hostById(this.hostId);
     const route = this.active()
@@ -316,6 +341,7 @@ export struct DeviceViewerPage {
 
   private stopStream(): void {
     this.generation++;
+    this.retireControl();
     this.watching = false;
     this.pendingSeed = '';
     this.pendingAck = 0;
@@ -952,7 +978,7 @@ export struct DeviceViewerPage {
           });
 
           // Tap-guard popover when touching live phone while agent operates
-          if (this.tapGuardOpen && this.agentOperating()) {
+          if (this.previewReady() && this.tapGuardOpen && this.agentOperating()) {
             Column() {
               SurfaceTapGuardBubble({
                 title: formatLiveCopy(
@@ -977,7 +1003,7 @@ export struct DeviceViewerPage {
           }
 
           Column({ space: 8 }) {
-            if (this.agentOperating() || this.userTookOver()) {
+            if (this.previewReady() && (this.agentOperating() || this.userTookOver())) {
               SurfaceOperatorCard({
                 mode: this.agentOperating() ? 'agent' : 'you',
                 title: this.agentOperating() ? this.copy().agentUsingDevice : this.copy().youTookOverDevice,

@@ -72,6 +72,7 @@ actor TestHost {
   private(set) var uploaded: [UInt32: Data] = [:]
   /// Streams the device gave up, in order.
   private(set) var cancelled: [UInt32] = []
+  private(set) var cancelledUploadSizes: [UInt32: Int] = [:]
   var maxUploads = 8
   /// The files `media.read` reads, by path.
   var media: [String: Data] = [:]
@@ -585,6 +586,7 @@ actor TestHost {
         return try answerWaiting()
       case "stream.cancel":
         cancelled.append(stream)
+        cancelledUploadSizes[stream] = uploads[stream]?.data.count
         uploads[stream] = nil
         return
       default: break

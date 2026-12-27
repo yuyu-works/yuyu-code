@@ -1148,12 +1148,18 @@ export struct MarketplaceAddFolderSheet {
     this.errorText = '';
     try {
       if (this.pluginPlan !== null) {
+        const host = this.planHost;
+        const generation = this.folderGeneration;
         const tok = this.pluginPlan.token;
+        const verified = await this.store.verifyPluginBatch([host]);
+        const current = (): boolean => generation === this.folderGeneration && this.hostId === host &&
+          (!verified || verified(host));
+        if (!current() || this.pluginPlan?.token !== tok || this.folderPlanBlocked()) return;
         this.pluginPlan = null;
         try {
-          await this.store.installInspectedPlugin(this.planHost, tok);
+          await this.store.installInspectedPlugin(host, tok, current, verified);
         } catch (err) {
-          void this.store.discardInspectedPlugin(this.planHost, tok).catch((): void => {});
+          if (current()) void this.store.discardInspectedPlugin(host, tok).catch((): void => {});
           throw err instanceof Error ? err : new Error(String(err));
         }
       } else if (this.bundlePlan !== null && this.bundlePlan.token !== null) {

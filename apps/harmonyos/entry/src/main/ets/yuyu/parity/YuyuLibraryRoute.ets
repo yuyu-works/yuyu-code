@@ -364,11 +364,12 @@ export struct YuyuLibraryRoute {
     });
   }
 
-  private async updateComputer(group: LibraryBatch, groups: LibraryBatch[]): Promise<number> {
+  private async updateComputer(group: LibraryBatch, groups: LibraryBatch[],
+    verified?: (hostId: string) => boolean): Promise<number> {
     const id = group.hostId;
     const host = this.hosts.get(id);
     const read = (): LibraryRead | undefined => {
-      if (!this.batchCurrent(groups)) return undefined;
+      if (!this.batchCurrent(groups) || (verified && !verified(id))) return undefined;
       const row = this.activeRead(id);
       return row?.revision === group.revision ? row : undefined;
     };
@@ -377,14 +378,18 @@ export struct YuyuLibraryRoute {
     this.market(host);
     const count = await updateLibraryComputer(this.store, group, read, async (): Promise<void> => {
       await this.marketLoads.get(id);
-    });
+    }, verified);
     if (read()) this.market(host);
     return count;
   }
 
   private async runUpdates(groups: LibraryBatch[]): Promise<void> {
     try {
-      const counts = await Promise.all(groups.map(group => this.updateComputer(group, groups)));
+      const pluginHosts = groups.filter(group => group.offers.some(offer => offer.plugin)).map(group => group.hostId);
+      const verified = pluginHosts.length ? await this.store.verifyPluginBatch(pluginHosts) : undefined;
+      if (!this.batchCurrent(groups)) return;
+      const counts = await Promise.all(groups.map(group =>
+        this.updateComputer(group, groups, pluginHosts.includes(group.hostId) ? verified : undefined)));
       if (!this.batchCurrent(groups)) return;
       const total = groups.reduce((n: number, group: LibraryBatch): number => n + group.offers.length, 0);
       const count = counts.reduce((n: number, value: number): number => n + value, 0);
@@ -392,6 +397,8 @@ export struct YuyuLibraryRoute {
       const result = words.updateResult.replace('{ok}', String(count)).replace('{rest}', String(total - count));
       this.store.showToast(result + (count < total ? ' ' + words.checkUpdates : ''), '', undefined,
         count < total ? 'alert' : 'check');
+    } catch (error) {
+      if (this.batchCurrent(groups)) this.store.showToast((error as Error).message, '', undefined, 'alert');
     } finally {
       if (this.batch === groups) {
         this.batch = undefined;

@@ -1,3 +1,6 @@
+import BuildProfile from 'BuildProfile';
+import { routineCardsEnabled } from './YuyuRoutineCards';
+import { YuyuRoutineCardsPage } from './YuyuRoutineCardsPage';
 import { AccountViewState, initialAccountState, SECOND_TAP_MS } from '@yuyu/kit';
 import type { RoutineExample, RoutineRun } from '@yuyu/kit';
 import { Scrim } from '../../components/Scrim';
@@ -167,7 +170,7 @@ export struct YuyuRoutinesRoute {
 
   private async read(id: string, routineId: string = ''): Promise<void> {
     const row = this.support.find(r => r.hostId === id);
-    if (!row || !this.store.isHostConnected(id) || row.missing.includes('routines.list')) return;
+    if (!row || !this.store.isHostConnected(id) || this.store.routinesUnsupportedByHost?.[id]) return;
     const key = JSON.stringify([id, routineId]);
     if (this.reads.has(key)) return;
     if (routineId) {
@@ -180,27 +183,32 @@ export struct YuyuRoutinesRoute {
       row.phase = 'reading';
       this.support = this.support.slice();
     }
-    const method = routineId ? 'routines.runs' : 'routines.list';
     const call: RoutineCall = { hostId: id, routineId, generation: ++this.generation };
     this.reads.set(key, call);
     const current = (): boolean => this.reads.get(key)?.generation === call.generation &&
       this.connections.get(id) === this.stamp(id);
-    let missing = false;
+    const onStart = (cancel: () => void): void => { call.cancel = cancel; };
+    let failure: Error | undefined = undefined;
     let result: Record<string, Object> | null = null;
     try {
-      result = await this.store.requestHost(id, method, routineId ? buildRoutineRunsParams(routineId) : null,
-        cancel => { call.cancel = cancel; }, current) as Record<string, Object> | null;
+      if (routineId) {
+        result = await this.store.requestHost(id, 'routines.runs', buildRoutineRunsParams(routineId),
+          onStart, current) as Record<string, Object> | null;
+      } else {
+        await this.store.refreshRoutines(id, onStart, current);
+      }
     } catch (error) {
-      missing = missingMethod(error as Error);
+      failure = error as Error;
     }
     if (!current()) return;
     this.reads.delete(key);
     const target = this.support.find(r => r.hostId === id);
     if (!target) return;
-    if (missing) target.missing = target.missing.concat(method);
-    else if (!routineId) {
-      // LiveSessions has already installed the routines in AppStore.
-      target.phase = Array.isArray(result?.['routines']) && !result?.['problem'] ? 'ready' : 'failed';
+    if (!routineId) {
+      // Let the store report the outcome, including reads superseded by a newer refresh.
+      target.phase = failure ? 'failed' : undefined;
+    } else if (failure && missingMethod(failure)) {
+      target.missing = target.missing.concat('routines.runs');
     } else if (Array.isArray(result?.['runs'])) {
       const live = call.live ?? [];
       const runs = live.concat(parseRoutineRunPage(result).runs.filter(run =>
@@ -306,18 +314,34 @@ export struct YuyuRoutinesRoute {
 
   build() {
     Stack() {
-      YuyuRoutinesPage({
-        store: this.store, support: this.support, palette: this.palette, language: this.language, isDark: this.isDark,
-        textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion, topInset: this.topInset, bottomInset: this.bottomInset,
-        onRefresh: (id: string) => this.refresh(id), onScopeChange: (id: string) => this.select(id),
-        onReadHistory: (id: string, routineId: string) => { void this.read(id, routineId); },
-        actionGeneration: this.actionGeneration, onLeave: this.onLeave, onAddComputer: () => this.open(), onNewRoutine: this.onNewRoutine,
-        onOpenRoutine: this.onOpenRoutine, onOpenSession: this.onOpenSession, onOpenRequest: (id, key) => this.open(id, key),
-        onRunNow: (host, id) => { void this.act('run', host, id); },
-        onToggle: (host, id, enabled) => { void this.act('toggle', host, id, enabled); },
-        onDuplicate: (host, id) => { void this.act('duplicate', host, id); },
-        onConfirmDelete: (host, id) => { void this.act('delete', host, id); },
-      });
+      if (BuildProfile.DEBUG === true &&
+        routineCardsEnabled(AppStorage.get<string>('kettu_demo_launch'))) {
+        YuyuRoutineCardsPage({
+          store: this.store, support: this.support, palette: this.palette, language: this.language, isDark: this.isDark,
+          textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion, topInset: this.topInset, bottomInset: this.bottomInset,
+          onRefresh: (id: string) => this.refresh(id), onScopeChange: (id: string) => this.select(id),
+          onReadHistory: (id: string, routineId: string) => { void this.read(id, routineId); },
+          actionGeneration: this.actionGeneration, onLeave: this.onLeave, onAddComputer: () => this.open(), onNewRoutine: this.onNewRoutine,
+          onOpenRoutine: this.onOpenRoutine, onOpenSession: this.onOpenSession, onOpenRequest: (id, key) => this.open(id, key),
+          onRunNow: (host, id) => { void this.act('run', host, id); },
+          onToggle: (host, id, enabled) => { void this.act('toggle', host, id, enabled); },
+          onDuplicate: (host, id) => { void this.act('duplicate', host, id); },
+          onConfirmDelete: (host, id) => { void this.act('delete', host, id); },
+        });
+      } else {
+        YuyuRoutinesPage({
+          store: this.store, support: this.support, palette: this.palette, language: this.language, isDark: this.isDark,
+          textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion, topInset: this.topInset, bottomInset: this.bottomInset,
+          onRefresh: (id: string) => this.refresh(id), onScopeChange: (id: string) => this.select(id),
+          onReadHistory: (id: string, routineId: string) => { void this.read(id, routineId); },
+          actionGeneration: this.actionGeneration, onLeave: this.onLeave, onAddComputer: () => this.open(), onNewRoutine: this.onNewRoutine,
+          onOpenRoutine: this.onOpenRoutine, onOpenSession: this.onOpenSession, onOpenRequest: (id, key) => this.open(id, key),
+          onRunNow: (host, id) => { void this.act('run', host, id); },
+          onToggle: (host, id, enabled) => { void this.act('toggle', host, id, enabled); },
+          onDuplicate: (host, id) => { void this.act('duplicate', host, id); },
+          onConfirmDelete: (host, id) => { void this.act('delete', host, id); },
+        });
+      }
       if (this.pendingDelete !== null) {
         this.DeleteConfirmModal(this.pendingDelete);
       }

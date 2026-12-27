@@ -1359,6 +1359,7 @@ data class AgentStatus(
      * on no such account and on older hosts. A host that sends it takes `agents.setSubscription`.
      */
     val subscription: Subscription? = null,
+    val limitsError: String? = null,
 ) {
     val shownDetail: String? get() = detailTemplate?.text ?: detail
 

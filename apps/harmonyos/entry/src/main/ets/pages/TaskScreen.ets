@@ -178,13 +178,15 @@ export struct TaskScreen {
     return '';
   }
 
-  private async runAction(work: () => Promise<void>): Promise<void> {
-    if (this.actionBusy) return;
+  private async runAction(work: () => Promise<void>): Promise<boolean> {
+    if (this.actionBusy) return false;
     this.actionBusy = true;
     try {
       await work();
+      return true;
     } catch (e) {
       this.store.showToast((e as Error).message, '', undefined, 'alert');
+      return false;
     } finally {
       this.actionBusy = false;
     }
@@ -440,13 +442,13 @@ export struct TaskScreen {
             palette: this.palette,
             lang: this.lang,
             isDark: this.isDark,
-            onReview: (roundId: string, approve: boolean, note?: string): void => {
-              void this.runAction(async (): Promise<void> => {
+            onReview: (roundId: string, approve: boolean, note?: string): Promise<boolean> => {
+              return this.runAction(async (): Promise<void> => {
                 await this.store.reviewTaskRound(this.hostId, this.taskId, roundId, approve, note);
               });
             },
-            onAnswer: (roundId: string, outcome: string, note?: string): void => {
-              void this.runAction(async (): Promise<void> => {
+            onAnswer: (roundId: string, outcome: string, note?: string): Promise<boolean> => {
+              return this.runAction(async (): Promise<void> => {
                 await this.store.answerTaskStep(this.hostId, this.taskId, roundId, outcome, note);
               });
             },
