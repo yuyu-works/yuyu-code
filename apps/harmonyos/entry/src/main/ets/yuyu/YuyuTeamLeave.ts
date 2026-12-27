@@ -1,7 +1,7 @@
 // The phone can end this membership. Task copies on computers always stay there.
 import { LastLead } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
-  OpenTeam, TeamLeavePreview, TeamObstacle, TeamProject,
+  OpenTeam, TeamLeavePreview, TeamLeaveProject, TeamObstacle, TeamProject,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { teamProjectName, teamTitle } from './YuyuTeamViewText';
 import { teamStepText } from './YuyuTeamStepText';
@@ -45,7 +45,7 @@ export function teamLeaveUnconfirmed(language: string): string {
       'Check your membership with a project lead.';
 }
 
-function why(problem: TeamObstacle, zh: boolean): string {
+function why(problem: TeamObstacle, zh: boolean, team: boolean): string {
   switch (problem.reason) {
     case 'team-owner':
       return zh ? '你是团队所有者。请先把团队转让给另一位成员，或解散团队。' :
@@ -65,13 +65,23 @@ function why(problem: TeamObstacle, zh: boolean): string {
       return zh ? '请重新登录后再试。' : 'Sign in again and retry.';
     case 'too-often':
       return teamStepText('tooOften', zh ? 'zh' : 'en');
+    case 'not-allowed':
+      return zh ? '当前账号或设备无法退出这个团队。' : 'This account or device cannot leave the team.';
     case 'changed':
     case 'gone':
+      if (team && problem.reason === 'changed') {
+        return zh ? '成员或项目有变化，或确认已过期。请查看最新范围后重新确认。' :
+          'Membership changed or the preview expired. Review the projects and confirm again.';
+      }
       return zh ? '成员或项目有变化。请刷新后重新确认。' : 'Membership or projects changed. Refresh and confirm again.';
     case 'cannot-keep':
       return zh ? '这台手机暂时无法保存更改。请检查存储空间后刷新。' :
         'This phone couldn’t save the change. Check its storage and refresh.';
     default:
+      if (team && problem.reason === 'refused') {
+        return zh ? '服务器暂时无法核对退出范围。请刷新团队列表，稍后再试。' :
+          'The server can’t verify which projects you’d leave. Refresh the team list and try again later.';
+      }
       return zh ? '暂时无法退出。请检查网络，刷新后再试。' : 'Couldn’t leave. Check your connection, refresh and try again.';
   }
 }
@@ -83,7 +93,7 @@ export function teamLeaveText(
   const action = teamLeaveAction(projectId !== null, language);
   const cancel = zh ? '取消' : 'Cancel';
   if (step.problem !== null) {
-    return { title: action, message: why(step.problem, zh), action: '', cancel: zh ? '返回' : 'Back' };
+    return { title: action, message: why(step.problem, zh, projectId === null), action: '', cancel: zh ? '返回' : 'Back' };
   }
   if (step.stage === 'waiting') {
     const message = zh ? '请求较多，约一分钟后继续核对成员。' :
@@ -107,11 +117,35 @@ export function teamLeaveText(
       'Ask a project lead to add you back if you want to rejoin.')];
   lines.push(zh ? '你在其中运行的任务会停止。电脑上未交付的代码会保留，请先在电脑上检查需要交付的改动。' :
     'Your running tasks there will stop. Undelivered code stays on your computers. Check any changes you need to deliver before leaving.');
-  const empty = step.preview?.empty ?? [];
-  if (empty.length > 0) {
-    lines.push(zh ? '以下项目将没有成员，之后只能用项目恢复码或公司的恢复密钥重新打开。' :
-      'These projects will have no members. Only a project recovery code or company recovery key can reopen them.');
-    lines.push(...empty);
+  if (projectId === null && step.preview !== null) {
+    const names = new Map<string, string>();
+    open.team.content?.projects.forEach((p: TeamProject): void => {
+      names.set(p.id, p.name);
+    });
+    const empty: string[] = [];
+    const others: string[] = [];
+    step.preview.projects.forEach((p: TeamLeaveProject): void => {
+      const name = names.get(p.id);
+      const label = name && name !== p.code ? `${name} (${p.code})` : p.code;
+      const role = p.role === 'lead' ? (zh ? '负责人' : 'Lead') : (zh ? '成员' : 'Member');
+      const count = zh ? `${p.memberCount} 人` : p.memberCount === 1 ? '1 member' : `${p.memberCount} members`;
+      (p.willEmpty ? empty : others).push(`${label} · ${role} · ${count}`);
+    });
+    if (step.preview.projects.length === 0) {
+      lines.push(zh ? '你在这个团队没有参与的项目。' : 'You belong to no projects in this team.');
+    } else {
+      lines.push(zh ? `将退出 ${step.preview.projects.length} 个项目，人数含你本人。` :
+        `Projects you’ll leave (${step.preview.projects.length}). Member counts include you.`);
+    }
+    if (empty.length > 0) {
+      lines.push(zh ? '以下项目将没有成员，之后只能用项目恢复码或公司的恢复密钥重新打开。' :
+        'These projects will have no members. Only a project recovery code or company recovery key can reopen them.');
+      lines.push(empty.join('\n'));
+    }
+    if (others.length > 0) {
+      lines.push(zh ? '退出后仍有成员的项目' : 'Projects that will still have members');
+      lines.push(others.join('\n'));
+    }
   }
   return { title, message: lines.join('\n\n'), action: zh ? `确认${action}` : `Confirm and ${action.toLowerCase()}`, cancel };
 }

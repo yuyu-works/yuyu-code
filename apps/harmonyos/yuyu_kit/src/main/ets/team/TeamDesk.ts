@@ -6,7 +6,7 @@ import type { AccountRequest, AccountResponse, ServerSigner } from '../protocol/
 import { isTeamUuid } from './TeamHttp';
 import type { TeamProof, TeamScan } from './TeamApproving';
 import type { TeamWaitingDevice } from './TeamContent';
-import type { TeamSender } from './TeamHttp';
+import type { TeamLeaveProject, TeamSender } from './TeamHttp';
 import type { TeamInvitation, TeamPreview } from './TeamInvites';
 import type { LeaveWait } from './TeamLeave';
 import { asTeamObstacle, TeamObstacle } from './TeamObstacle';
@@ -20,11 +20,13 @@ export { LastLead } from './TeamLeave';
 export interface TeamLeaveObserver {
   current: () => boolean;
   waiting: LeaveWait;
+  invalidated?: () => void;
 }
 
-/** The projects that would be empty, and one confirmation bound to that account, device and membership. */
+/** Only the reviewable rows reach the page. The one-use token stays inside the confirmation. */
 export interface TeamLeavePreview {
-  empty: string[];
+  projects: TeamLeaveProject[];
+  cancel: () => void;
   confirm: (observer?: TeamLeaveObserver) => Promise<TeamObstacle | null>;
 }
 
@@ -45,6 +47,8 @@ export interface TeamSeat {
   scope: string;
   /** '' while nobody is signed in. */
   accountId: string;
+  /** Also changes when the same person signs in again. */
+  sessionGeneration: number;
 }
 
 export interface TeamDeskOptions {
@@ -115,11 +119,13 @@ interface Held {
 
 const REFRESH_MS = 60 * 1000;
 const LEAVING_MS = 10 * 1000;
+const LEAVE_SCOPE_MS = 5 * 60 * 1000;
 
 export class TeamDesk {
   private readonly options: TeamDeskOptions;
   private servers: TeamServer[] = [];
   private seat: TeamSeat | null = null;
+  private cancelTeamLeave: (() => void) | null = null;
   /** By the server's scope, like everything here. */
   private readonly held = new Map<string, Held>();
   private readonly uses = new Map<string, TeamLastUse>();
@@ -164,6 +170,10 @@ export class TeamDesk {
   follow(): Promise<void> {
     const before = this.seat;
     const seat = this.options.seat();
+    if (!seat || before?.scope !== seat.scope || before.accountId !== seat.accountId ||
+      before.sessionGeneration !== seat.sessionGeneration) {
+      this.cancelTeamLeave?.();
+    }
     this.seat = seat;
     this.servers = this.options.servers();
     if (seat === null) {
@@ -200,6 +210,9 @@ export class TeamDesk {
     const isSaved = this.uses.get(server.scope)?.teamId === teamId && !this.unsaved.has(server.scope);
     if (isSaved && this.chosen.get(server.scope) === teamId) {
       return Promise.resolve();
+    }
+    if (server.scope === this.seat?.scope && this.chosen.get(server.scope) !== teamId) {
+      this.cancelTeamLeave?.();
     }
     this.chosen.set(server.scope, teamId);
     this.tell();
@@ -345,38 +358,82 @@ export class TeamDesk {
       return new TeamObstacle('changed');
     }
     const held = this.held.get(server.scope);
+    const generation = this.options.seat()?.sessionGeneration;
+    const expires = this.options.now() + LEAVE_SCOPE_MS;
+    let cancelled = false;
+    let discard: (() => void) | null = null;
+    const cancel = (): void => {
+      if (cancelled) {
+        return;
+      }
+      cancelled = true;
+      if (this.cancelTeamLeave === cancel) {
+        this.cancelTeamLeave = null;
+      }
+      discard?.();
+      preview?.invalidated?.();
+    };
     const matches = (): boolean => {
       const seat = this.options.seat();
-      return seat?.scope === server.scope && seat.accountId === accountId && held?.accountId === accountId &&
-        this.shown(server.scope) === held && this.seat?.scope === server.scope;
+      return !cancelled && seat?.scope === server.scope && seat.accountId === accountId &&
+        held?.accountId === accountId && this.shown(server.scope) === held &&
+        this.seat?.scope === server.scope && this.seat.accountId === accountId &&
+        (projectId !== null || (seat.sessionGeneration === generation && this.options.now() < expires));
     };
     if (!held || !matches()) {
       return new TeamObstacle('sign-in');
     }
-    return this.trying(async (sync: TeamSync): Promise<TeamLeavePreview> => {
-      const checked = await sync.membership(teamId, deviceId, projectId, null,
-        (): boolean => matches() && (preview?.current() ?? true), preview?.waiting);
+    if (projectId === null) {
+      this.cancelTeamLeave?.();
+      this.cancelTeamLeave = cancel;
+    }
+    const result = await this.trying(async (sync: TeamSync): Promise<TeamLeavePreview> => {
+      const current = (): boolean => matches() && (preview?.current() ?? true);
+      const checked = await sync.membership(teamId, deviceId, projectId, null, current, preview?.waiting);
+      if (!current()) {
+        checked.scopeToken = '';
+        throw new TeamObstacle('changed');
+      }
+      if (projectId === null) {
+        const stop = this.options.after(expires - this.options.now(), cancel);
+        discard = (): void => {
+          checked.scopeToken = '';
+          stop();
+        };
+      }
       let used = false;
       return {
-        empty: checked.names,
+        projects: checked.projects,
+        cancel,
         confirm: async (observer?: TeamLeaveObserver): Promise<TeamObstacle | null> => {
-          if (used || !matches()) {
+          if (used) {
             return new TeamObstacle('changed');
           }
           used = true;
-          return this.tryTo(async (current: TeamSync): Promise<void> => {
-            if (current !== sync) {
-              throw new TeamObstacle('changed');
+          try {
+            if (!matches()) {
+              return new TeamObstacle('changed');
             }
-            await sync.membership(teamId, deviceId, projectId, checked.empty,
-              (): boolean => matches() && (observer?.current() ?? true), observer?.waiting);
-            if (projectId === null && matches() && this.chosen.get(server.scope) === teamId) {
-              await this.choose(serverId, '');
-            }
-          });
+            return await this.tryTo(async (active: TeamSync): Promise<void> => {
+              if (active !== sync) {
+                throw new TeamObstacle('changed');
+              }
+              await sync.membership(teamId, deviceId, projectId, checked,
+                (): boolean => matches() && (observer?.current() ?? true), observer?.waiting);
+              if (projectId === null && matches() && this.chosen.get(server.scope) === teamId) {
+                await this.choose(serverId, '');
+              }
+            });
+          } finally {
+            cancel();
+          }
         },
       };
     });
+    if (result instanceof TeamObstacle) {
+      cancel();
+    }
+    return result;
   }
 
   /** Has another key made for a team or one of its projects, because the one that came does not open. */
@@ -524,6 +581,9 @@ export class TeamDesk {
     if (held === undefined) {
       return;
     }
+    if (this.seat?.scope === scope) {
+      this.cancelTeamLeave?.();
+    }
     this.held.delete(scope);
     const end = this.attempt('closing', held.sync.close());
     this.ending.set(scope, end);
@@ -606,6 +666,7 @@ export class TeamDesk {
     // A team that nothing was saved of yet is only there again once the server has told.
     const mayStillCome = chosen.length > 0 && held.sync.listAnswer() === 'waiting';
     if (teams.length > 0 && !mayStillCome && !teams.some(({ teamId }: TeamSnapshot): boolean => teamId === chosen)) {
+      this.cancelTeamLeave?.();
       this.chosen.set(server.scope, teams[0].teamId);
     }
   }

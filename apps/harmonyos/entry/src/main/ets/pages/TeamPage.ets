@@ -124,6 +124,7 @@ export struct TeamPage {
 
   resetLeave(): void {
     this.attempt++;
+    this.leaving?.preview?.cancel();
     this.cancelWait?.();
     this.cancelWait = null;
     this.leaving = null;
@@ -133,6 +134,11 @@ export struct TeamPage {
     const current = (): boolean => attempt === this.attempt && scope === this.leaveScope();
     return {
       current,
+      invalidated: (): void => {
+        if (current() && this.leaving?.stage === 'confirm') {
+          this.leaving = { stage: 'blocked', scope, preview: null, problem: new TeamObstacle('changed') };
+        }
+      },
       waiting: (cancel: (() => void) | null): void => {
         if (!current()) {
           cancel?.();
@@ -179,6 +185,8 @@ export struct TeamPage {
       this.leaving = result instanceof TeamObstacle
         ? { stage: 'blocked', scope, preview: null, problem: result }
         : { stage: 'confirm', scope, preview: result, problem: null };
+    } else if (!(result instanceof TeamObstacle)) {
+      result.cancel();
     }
   }
 
@@ -189,7 +197,7 @@ export struct TeamPage {
       return;
     }
     const attempt = ++this.attempt;
-    this.leaving = { stage: 'sending', scope: step.scope, preview: null, problem: null };
+    this.leaving = { stage: 'sending', scope: step.scope, preview: step.preview, problem: null };
     const problem = await step.preview.confirm(this.leaveObserver(attempt, step.scope, 'sending'));
     if (attempt !== this.attempt || step.scope !== this.leaveScope()) {
       return;

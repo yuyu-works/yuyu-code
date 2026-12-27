@@ -1,20 +1,39 @@
 // Only an in-memory account server, phone and file vault take part in these requests.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { TEAM_INSTANCES, TeamStore, teamInUse } from '../../../yuyu_kit/src/main/ets/index.ts';
-import { DAY, HOUR, MINUTE, reply } from '../../../yuyu_kit/src/test/company-server.mjs';
-import { OFFICIAL, SHANQUE, soon, until } from '../../../yuyu_kit/src/test/team-app.mjs';
+import { TEAM_INSTANCES, TeamApi, TeamStore, teamInUse } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { DAY, HOUR, MINUTE, reply, withPhone } from '../../../yuyu_kit/src/test/company-server.mjs';
+import { OFFICIAL, SHANQUE, until } from '../../../yuyu_kit/src/test/team-app.mjs';
 import { has, hasNot, labels, look, openTeam, press } from './team-pages.mjs';
 
 async function example(name = 'chen') {
   const team = await openTeam(SHANQUE, name);
   const { world, app, who, pages, checkout, settlement } = team;
   const teamId = world.teamId;
+  app.seat.sessionGeneration = 1;
   const grants = new Map([checkout, settlement].map((project) => [project.project, [...world.people.values()]
     .filter((person) => world.isMember(person.id) && world.isIn(project, person.id))
     .map((person) => ({ accountId: person.id, role: world.isLead(project, person.id) ? 'lead' : 'member' }))]));
   const posts = [];
+  const previews = [];
   const server = {
+    projects: () => [...grants].map(([id, members]) => ({
+      id, code: world.codes.get(id), role: members.find((m) => m.accountId === who.id).role,
+      memberCount: members.length, willEmpty: members.length === 1,
+    })),
+    preview() {
+      const projects = structuredClone(server.projects());
+      const scopeToken = ` synthetic/+${previews.length}= `;
+      previews.push({ projects, scopeToken });
+      return reply(200, { projects, scopeToken });
+    },
+    confirm(body) {
+      const previous = previews.find((p) => p.scopeToken === body.scopeToken);
+      if (!previous || JSON.stringify(previous.projects) !== JSON.stringify(server.projects())) {
+        return reply(409, { error: 'leave_scope_changed' });
+      }
+      return server.leave(null);
+    },
     leave(projectId) {
       if (projectId === null) world.out.add(who.id);
       else world.projects.get(projectId).out.add(who.id);
@@ -24,6 +43,13 @@ async function example(name = 'chen') {
   world.answer = async (request) => {
     const members = request.path.match(/\/projects\/([^/]+)\/members$/);
     if (members) return reply(200, { members: grants.get(members[1]) });
+    if (request.path.startsWith(`/api/v1/teams/${teamId}/leave/`)) {
+      const preview = request.path.endsWith('/preview');
+      if (!preview) posts.push(request);
+      if (world.roleOf(who.id) === 'owner') return reply(409, { error: 'team_owner' });
+      if (world.isRestoring) return reply(409, { error: 'restore_replay_mode' });
+      return preview ? server.preview() : server.confirm(JSON.parse(request.body));
+    }
     if (!request.path.endsWith('/leave')) return null;
     posts.push(request);
     return server.leave(request.path.match(/\/projects\/([^/]+)\/leave$/)?.[1] ?? null);
@@ -34,7 +60,7 @@ async function example(name = 'chen') {
   const page = (project = null) => pages.open('TeamPage', {
     teamId, kind: project === null ? 'members' : 'project', itemId: project?.project ?? '',
   });
-  return { ...team, teamId, grants, posts, server, current, prepare, store, page };
+  return { ...team, teamId, grants, posts, previews, server, current, prepare, store, page };
 }
 
 test('leaving a team checks for an owner, a last lead and projects that would be empty', async () => {
@@ -49,181 +75,228 @@ test('leaving a team checks for an owner, a last lead and projects that would be
   grants.set(id, [{ accountId: who.id, role: 'lead' }]);
   assert.equal((await asked.confirm()).reason, 'changed');
   assert.equal((await prepare(id)).reason, 'last-member');
-  assert.deepEqual((await prepare(null)).empty, ['收银台']);
-  assert.equal(posts.length, 0);
+  assert.deepEqual((await prepare(null)).projects.filter((p) => p.willEmpty).map((p) => p.id), [id]);
+  assert.equal(posts.length, 1);
 });
 
-async function manyProjects(count, usePage = false) {
-  const team = await example();
-  const { world, grants, checkout, app, prepare } = team;
-  await app.desk.setInFront(false);
-  await app.pass(MINUTE); // Let the initial sync expire before the first preview.
-  const projects = Array.from({ length: count }, (_, i) => ({
+function projects(count) {
+  return Array.from({ length: count }, (_, i) => ({
     id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, code: `P-${i}`,
+    role: i % 2 === 0 ? 'lead' : 'member', memberCount: i === count - 1 ? 1 : 3, willEmpty: i === count - 1,
   }));
-  for (const { id } of projects) grants.set(id, grants.get(checkout.project));
-  const answer = world.answer;
-  const windows = [];
-  const refused = [];
-  let until = 0;
-  world.answer = (request) => {
-    if (app.now >= until) {
-      windows.push([]);
-      until = app.now + MINUTE;
-    }
-    if (windows.at(-1).push(request) > 120) {
-      refused.push(windows.at(-1).length);
-      return reply(429, { error: 'rate_limited', retryAfter: Math.ceil((until - app.now) / 1000) });
-    }
-    return request.path.endsWith('/projects') ? reply(200, { projects }) : answer(request);
-  };
-  const members = usePage ? team.page() : null;
-  const question = members ? await members.askToLeave() : await prepare(null);
-  assert.equal(windows[0].length, count + 2);
-  return { ...team, question, projects, windows, refused, members };
 }
 
-for (const count of [2, 48, 49]) {
-  test(`${count} projects share one request limit from preview through both checks and the leave POST`, async () => {
-    const { app, posts, question, projects, store, teamId, windows, refused } = await manyProjects(count);
-    const leaving = question.confirm();
-    await soon();
-    assert.deepEqual(refused, []);
-    if (count > 2) {
-      assert.equal(windows[0].length, 100);
-      assert.equal(await store.departure(teamId), null);
-      await app.pass(MINUTE - 1);
-      assert.equal(windows.flat().length, 100);
-      await app.pass(1);
-      assert.equal(windows[1][0].path, '/api/v1/teams');
-    }
-    assert.equal(await leaving, null);
-    assert.deepEqual(refused, []);
-    const requests = windows.flat();
-    const ids = projects.map(({ id }) => id);
-    const reads = requests.filter(({ path }) => path.endsWith('/members'));
-    assert.deepEqual(reads.map(({ path }) => path.split('/').at(-2)), [...ids, ...ids, ...ids.toReversed()]);
-    assert.equal(requests.filter(({ path }) => path.endsWith('/projects')).length, count === 49 ? 4 : 3);
-    const sizes = count === 2 ? [12] : count === 48 ? [100, 51] : [100, 55];
-    assert.deepEqual(windows.map((requests) => requests.length), sizes);
-    assert.equal(posts.length, 1);
-    assert.equal(requests.at(-1), posts[0]);
-    assert.equal(posts[0].method, 'POST');
+test('119 projects take one preview and one explicit confirmation', async () => {
+  const { teamId, app, page, pages, server, posts, previews, world, current } = await example();
+  const members = page();
+  const path = `/api/v1/teams/${teamId}/leave`;
+  server.projects = () => projects(119);
+  const start = world.seen.length;
+  await members.askToLeave();
+  assert.deepEqual(world.seen.slice(start).map((r) => r.path), [`${path}/preview`]);
+  const message = look(pages, members);
+  for (const { code, role, memberCount } of projects(119)) {
+    has(message, `${code} · ${role === 'lead' ? '负责人' : '成员'} · ${memberCount} 人`);
+  }
+  has(message, '负责人', '成员', '3 人', '没有成员', 'P-118', '确认退出团队');
+  assert.ok(message.indexOf('P-118') > message.indexOf('没有成员'));
+  assert.ok(message.indexOf('P-118') < message.indexOf('退出后仍有成员的项目'));
+  pages.language = 'en';
+  has(look(pages, members), 'P-118 · Lead · 1 member', 'P-117 · Member · 3 members', 'no members');
+  assert.equal(posts.length, 0);
+  assert.ok(!JSON.stringify([members.leaving, app.states, app.logged]).includes(previews[0].scopeToken));
+  await app.pass(600);
+  await Promise.all([members.confirmLeave(), members.confirmLeave()]);
+  assert.deepEqual(world.seen.slice(start).map(({ method, path, body }) => [method, path, JSON.parse(body)]), [
+    ['POST', `${path}/preview`, {}],
+    ['POST', `${path}/confirm`, { scopeToken: previews[0].scopeToken }],
+  ]);
+  assert.equal(current(), null);
+});
+
+test('a team with no projects can still be left after reviewing an empty list', async () => {
+  const { server, page, app, pages, posts } = await example();
+  server.projects = () => [];
+  const team = page();
+  await team.askToLeave();
+  has(look(pages, team), '没有参与的项目', '确认退出团队');
+  assert.equal(posts.length, 0);
+  await app.pass(600);
+  await team.confirmLeave();
+  assert.equal(posts.length, 1);
+});
+
+test('a membership change needs a new preview and a second explicit choice', async () => {
+  const { app, server, posts, previews, page, pages, current, teamId, store } = await example();
+  const rows = projects(3);
+  server.projects = () => rows;
+  const team = page();
+  await team.askToLeave();
+  rows[1].memberCount++;
+  await app.pass(600);
+  await team.confirmLeave();
+  has(look(pages, team), '重新确认');
+  hasNot(look(pages, team), '确认退出团队');
+  assert.ok(current().team.content);
+  assert.equal(await store.departure(teamId), null);
+  await team.confirmLeave();
+  press(team, '返回');
+  await team.askToLeave();
+  has(look(pages, team), '4 人');
+  assert.equal(posts.length, 1);
+  await app.pass(600);
+  await team.confirmLeave();
+  assert.equal(current(), null);
+  assert.deepEqual(posts.map((r) => JSON.parse(r.body).scopeToken), previews.map((p) => p.scopeToken));
+});
+
+test('a malformed scope never becomes a partial or empty confirmation', async () => {
+  const { prepare, server, posts } = await example();
+  const [row, other] = projects(2);
+  for (const bad of [null, { id: row.id }, { id: 'bad' }, { code: '' }, { role: 'owner' }, { memberCount: 0 },
+    { memberCount: 1.5 }, { willEmpty: false }, { willEmpty: 1 }]) {
+    server.preview = () => reply(200, { projects: [row, bad && { ...other, ...bad }], scopeToken: 'sample' });
+    assert.ok((await prepare(null)).reason);
+  }
+  for (const body of [{ projects: null, scopeToken: 'sample' }, { projects: [] }, { projects: [], scopeToken: '' }]) {
+    server.preview = () => reply(200, body);
+    assert.ok((await prepare(null)).reason);
+  }
+  assert.equal(posts.length, 0);
+});
+
+test('an old server cannot fall back to a direct leave or clear the team', async () => {
+  const { app, server, prepare, current, store, teamId, posts } = await example();
+  server.preview = () => reply(404, 'Not Found');
+  const start = app.asked.length;
+  assert.ok((await prepare(null)).reason);
+  assert.deepEqual(app.asked.slice(start).map((line) => line.split(' ')[1]),
+    [`/api/v1/teams/${teamId}/leave/preview`, '/api/v1/teams']);
+  assert.equal(posts.length, 0);
+  assert.ok(current().team.content);
+  assert.ok((await store.read(teamId)).keys.device);
+});
+
+test('switching teams, signing back in as the same account or closing discards the preview', async () => {
+  const { app, who, page, prepare, posts, teamId } = await example();
+  const first = await prepare(null);
+  await app.desk.choose(SHANQUE.id, '');
+  await app.desk.choose(SHANQUE.id, teamId);
+  assert.equal((await first.confirm()).reason, 'changed');
+  const second = await prepare(null);
+  await app.use(SHANQUE, null);
+  await app.use(SHANQUE, who);
+  assert.equal((await second.confirm()).reason, 'changed');
+  app.seat.sessionGeneration = 1;
+  const third = await prepare(null);
+  app.seat.sessionGeneration++;
+  assert.equal((await third.confirm()).reason, 'changed');
+  const members = page();
+  await members.askToLeave();
+  const stale = members.leaving.preview;
+  members.aboutToDisappear();
+  assert.equal((await stale.confirm()).reason, 'changed');
+  assert.equal(posts.length, 0);
+});
+
+test('a different device or a cancelled preview never authorizes a team leave', async () => {
+  const { app, page, pages, current, posts } = await example();
+  const stale = current();
+  stale.team.deviceId = projects(1)[0].id;
+  const before = app.asked.length;
+  assert.equal((await app.desk.prepareLeave(stale, null)).reason, 'changed');
+  assert.equal(app.asked.length, before);
+  for (const close of [true, false]) {
+    const members = page();
+    let release;
+    app.delay = ({ path }) => path.endsWith('/leave/preview') && new Promise((resolve) => { release = resolve; });
+    const pending = members.askToLeave();
+    await until(() => release !== undefined);
+    if (close) press(members, '取消');
+    else app.seat.sessionGeneration++;
+    release();
+    await pending;
+    hasNot(look(pages, members), '确认退出团队');
+    await app.pass(600);
+    await members.confirmLeave();
+    assert.equal(posts.length, 0);
+  }
+});
+
+test('after five minutes even an unused confirmation must be replaced', async () => {
+  const { app, page, pages, posts, prepare, server } = await example();
+  await app.desk.setInFront(false);
+  const members = page();
+  await members.askToLeave();
+  const stale = members.leaving.preview;
+  await app.pass(5 * MINUTE);
+  hasNot(look(pages, members), '确认退出团队');
+  assert.equal((await stale.confirm()).reason, 'changed');
+  assert.equal(posts.length, 0);
+  const next = await prepare(null);
+  await app.pass(5 * MINUTE - 1);
+  server.leave = () => reply(409, { error: 'leave_scope_changed' });
+  const sent = next.confirm();
+  assert.equal((await next.confirm()).reason, 'changed');
+  assert.equal((await sent).reason, 'changed');
+  assert.equal(posts.length, 1);
+});
+
+test('a rate limit on either step respects Retry-After without an automatic replay', async () => {
+  for (const preview of [true, false]) {
+    const { app, prepare, server, posts, store, teamId } = await example();
+    await app.desk.setInFront(false);
+    const step = preview ? 'preview' : 'confirm';
+    const original = server[step];
+    server[step] = () => reply(429, { error: 'rate_limited', retryAfter: 1 }, { 'retry-after': '12' });
+    const first = await prepare(null);
+    assert.equal((preview ? first : await first.confirm()).reason, 'too-often');
+    server[step] = original;
+    const count = app.asked.length;
+    await app.pass(11999);
+    assert.equal((await prepare(null)).reason, 'too-often');
+    await app.pass(1);
+    assert.equal(app.asked.length, count);
+    assert.equal(await store.departure(teamId), null);
+    assert.ok((await prepare(null)).confirm);
+    assert.equal(posts.length, preview ? 0 : 1);
+  }
+});
+
+test('a 401 never causes the account session to resend either team leave step', async () => {
+  await withPhone(async ({ server, phone }) => {
+    await phone.signIn();
+    const api = new TeamApi((request) => phone.session.request(request));
+    const teamId = projects(1)[0].id;
+    const start = server.seen.length;
+    server.answer = () => reply(401, { error: 'invalid_token' });
+    await assert.rejects(api.previewTeamLeave(teamId, () => true), { status: 401 });
+    await assert.rejects(api.confirmTeamLeave(teamId, server.accountId, 'sample', () => true), { status: 401 });
+    assert.deepEqual(server.seen.slice(start).map((r) => r.path),
+      [`/api/v1/teams/${teamId}/leave/preview`, `/api/v1/teams/${teamId}/leave/confirm`]);
   });
-}
-
-test('cancelling a leave during the request break releases the team without sending', async () => {
-  const { app, members, posts, windows, store, teamId, current } = await manyProjects(48, true);
-  await app.pass(600);
-  const leaving = members.confirmLeave();
-  await soon();
-  assert.ok(labels(members).includes('取消'));
-  press(members, '取消');
-  await leaving;
-  assert.equal(members.leaving, null);
-  await app.pass(MINUTE);
-  assert.equal(windows.length, 1);
-  assert.equal(posts.length, 0);
-  assert.equal(await store.departure(teamId), null);
-  assert.ok(current().team.content);
 });
 
-test('switching accounts while waiting cannot send a leave or remove local data', async () => {
-  const { app, lin, posts, question, store, teamId, windows } = await manyProjects(49);
-  const leaving = question.confirm();
-  await soon();
-  assert.equal(windows[0].length, 100);
-  await app.use(SHANQUE, lin);
-  await app.pass(MINUTE);
-  assert.ok((await leaving).reason);
-  assert.equal(posts.length, 0);
-  assert.equal(await store.departure(teamId), null);
-  assert.ok((await store.read(teamId)).keys.device);
-});
-
-test('a refusal at dispatch keeps the team and explains the request limit without replay', async () => {
-  const { app, members, pages, posts, server, store, teamId, current } = await manyProjects(48, true);
-  server.leave = () => reply(429, { error: 'rate_limited', retryAfter: 10 });
-  await app.pass(600);
-  const leaving = members.confirmLeave();
-  await soon();
-  await app.pass(MINUTE);
-  await leaving;
-  has(look(pages, members), '过一会儿再试');
-  assert.equal(posts.length, 1);
-  assert.equal(await store.departure(teamId), null);
-  assert.ok(current().team.content);
-  assert.ok((await store.read(teamId)).keys.device);
-});
-
-test('a changed grant during the request break blocks a team leave', async () => {
-  const { app, grants, question, projects, who, posts, windows } = await manyProjects(49);
-  const leaving = question.confirm();
-  await soon();
-  assert.equal(windows[0].length, 100);
-  grants.set(projects[0].id, [{ accountId: who.id, role: 'lead' }]);
-  await app.pass(MINUTE);
-  assert.equal((await leaving).reason, 'changed');
-  assert.equal(posts.length, 0);
-});
-
-test('an ownership change during the request break blocks the leave before any more grant checks', async () => {
-  const { app, question, world, posts, windows } = await manyProjects(48);
-  const leaving = question.confirm();
-  await soon();
-  world.roleOf = () => 'owner';
-  await app.pass(MINUTE);
-  assert.equal((await leaving).reason, 'team-owner');
-  assert.equal(windows[1].length, 1);
-  assert.equal(posts.length, 0);
-});
-
-test('a team that starts restoring during the request break cannot be left', async () => {
-  const { app, world, question, posts } = await manyProjects(49);
-  const leaving = question.confirm();
-  await soon();
-  world.isRestoring = true;
-  await app.pass(MINUTE);
-  assert.equal((await leaving).reason, 'restoring');
-  assert.equal(posts.length, 0);
-});
-
-test('a 49th project added during the break invalidates the membership check', async () => {
-  const { app, grants, projects, question, store, teamId, windows, posts } = await manyProjects(48);
-  const leaving = question.confirm();
-  await soon();
-  assert.equal(windows[0].length, 100);
-  const id = '33333333-3333-4333-8333-333333333333';
-  grants.set(id, grants.get(projects[0].id));
-  projects.push({ id, code: 'P-49' });
-  await app.pass(MINUTE);
-  assert.equal((await leaving)?.reason, 'changed');
-  assert.equal(posts.length, 0);
-  assert.equal(await store.departure(teamId), null);
-});
-
-test('an expired preview leaves room for both 48-project reads and the POST without another wait', async () => {
-  const { app, question, windows, posts } = await manyProjects(48);
-  await app.pass(MINUTE);
-  assert.equal(await question.confirm(), null);
-  assert.deepEqual(windows.map((requests) => requests.length), [50, 100]);
-  assert.equal(posts.length, 1);
-});
-
-test('a second preview shares the same allowance without creating a departure', async () => {
-  const { app, prepare, store, teamId, windows, posts } = await manyProjects(49);
-  const preview = prepare(null);
-  await soon();
-  assert.equal(windows[0].length, 100);
-  await app.pass(MINUTE);
-  assert.deepEqual((await preview).empty, []);
-  assert.equal(posts.length, 0);
-  assert.equal(await store.departure(teamId), null);
+test('a refusal stops without asking again or cleaning up', async () => {
+  const { server, app, prepare, current, store, teamId } = await example();
+  for (const [status, error, reason] of [
+    [401, 'invalid_token', 'sign-in'], [403, 'device_not_allowed', 'not-allowed'],
+    [409, 'team_owner', 'team-owner'], [409, 'restore_replay_mode', 'restoring'],
+    [409, 'leave_scope_unavailable', 'refused'],
+  ]) {
+    const question = await prepare(null);
+    const start = app.asked.length;
+    server.leave = () => reply(status, { error });
+    assert.equal((await question.confirm()).reason, reason);
+    assert.equal(app.asked.length, start + 1);
+    assert.equal(await store.departure(teamId), null);
+    assert.ok(current().team.content);
+  }
 });
 
 test('only an explicit choice after reading the consequences sends a leave', async () => {
   assert.equal(TEAM_INSTANCES, false);
-  const { page, pages, app, teamId, posts, store } = await example();
+  const { page, pages, app, teamId, posts, store, previews } = await example();
   const members = page();
   press(members, '退出团队');
   await until(() => labels(members).includes('确认退出团队'));
@@ -239,7 +312,7 @@ test('only an explicit choice after reading the consequences sends a leave', asy
   press(members, '确认退出团队');
   await until(() => teamInUse(app.desk.state(), teamId) === null);
   assert.deepEqual(posts.map(({ method, path, body }) => [method, path, body]),
-    [['POST', `/api/v1/teams/${teamId}/leave`, '{}']]);
+    [['POST', `/api/v1/teams/${teamId}/leave/confirm`, JSON.stringify({ scopeToken: previews[1].scopeToken })]]);
   assert.deepEqual(await store.teams(), []);
 });
 
@@ -346,8 +419,9 @@ test('a confirmation cannot follow a switch of account or server, or be used twi
 });
 
 test('an unreadable receipt or 404 cannot remove a membership that is still listed', async () => {
-  const { server, lin, posts, prepare, current, store, teamId } = await example();
+  const { server, lin, who, posts, prepare, current, store, teamId } = await example();
   for (const answer of [
+    reply(201, { accountId: who.id, status: 'removed' }),
     reply(200, { accountId: lin.id, status: 'removed' }),
     reply(200, { status: 'active' }),
     reply(404, { error: 'not_found' }),
@@ -357,7 +431,7 @@ test('an unreadable receipt or 404 cannot remove a membership that is still list
     assert.equal(await store.departure(teamId), null);
     assert.equal(current().team.content.projects.length, 2);
   }
-  assert.equal(posts.length, 3);
+  assert.equal(posts.length, 4);
 });
 
 async function disconnectBeforeLeave(team, projectId, preview = null) {
@@ -369,22 +443,41 @@ async function disconnectBeforeLeave(team, projectId, preview = null) {
     }
   };
   assert.equal((await question.confirm()).reason, 'unreached');
-  assert.equal(app.asked.filter((path) => path.endsWith('/leave')).length, 1);
+  assert.equal(app.asked.filter((path) => path.endsWith(projectId === null ? '/leave/confirm' : '/leave')).length, 1);
   assert.equal(posts.length, 0);
   assert.deepEqual(await store.departure(teamId), { projectId, confirmed: false });
+  if (projectId === null) {
+    const token = team.previews.at(-1).scopeToken;
+    assert.ok(!JSON.stringify([app.states, app.logged]).includes(token));
+    for (const bytes of app.files.all.values()) assert.ok(!Buffer.from(bytes).includes(token));
+  }
   app.files.waits = () => null;
   app.broken = null;
 }
 
-test('a leave that never arrives after the break retains the saved team', async () => {
-  const team = await manyProjects(48);
-  const { app, teamId, store, question, windows } = team;
+test('switching accounts or timing out during the pending write prevents dispatch', async () => {
+  for (const expire of [false, true]) {
+    const { app, lin, prepare, teamId, store, posts } = await example();
+    const first = await prepare(null);
+    app.files.waits = (step) => {
+      if (step.startsWith('write ') && step.endsWith('/leave.json')) {
+        if (expire) app.now += 5 * MINUTE;
+        else app.seat = { scope: SHANQUE.scope, accountId: lin.id };
+      }
+    };
+    assert.equal((await first.confirm()).reason, 'changed');
+    assert.equal(posts.length, 0);
+    assert.equal(await store.departure(teamId), null);
+    assert.ok((await store.read(teamId)).keys.device);
+  }
+});
+
+test('a missing receipt on a 503 leaves the team intact and verifies the list', async () => {
+  const { app, teamId, store, prepare, server } = await example();
   const before = await store.read(teamId);
-  const leaving = disconnectBeforeLeave(team, null, question);
-  await soon();
-  assert.equal(windows[0].length, 100);
-  await app.pass(MINUTE);
-  await leaving;
+  server.leave = () => reply(503, { error: 'unavailable' });
+  assert.ok((await (await prepare(null)).confirm()).reason);
+  assert.ok(app.asked.at(-1).endsWith(' /api/v1/teams'));
   const after = await store.read(teamId);
   assert.equal(after.keys.device.id, before.keys.device.id);
   assert.equal(after.content, before.content);
@@ -585,24 +678,17 @@ test('an absent project cannot stand in for a lost receipt, even after another s
 });
 
 test('the empty project warning precedes confirmation and a later role change stops submission', async () => {
-  const { app, page, pages, who, grants, posts, checkout, settlement } = await example();
+  const { app, page, pages, who, grants, posts, checkout, settlement, server } = await example();
   grants.set(checkout.project, [{ accountId: who.id, role: 'lead' }]);
   const team = page();
   await team.askToLeave();
   has(look(pages, team), '退出团队「支付组」', '没有成员', '项目恢复码', '收银台', '确认退出团队');
   assert.equal(posts.length, 0);
-  // The first project loses its other lead while the second project is being checked.
-  app.delay = ({ path }) => {
-    if (path.endsWith(`/${checkout.project}/members`)) {
-      for (const member of grants.get(settlement.project)) {
-        if (member.accountId !== who.id) member.role = 'member';
-      }
-    }
-  };
+  server.confirm = () => reply(409, { error: 'last_lead', projectIds: [settlement.project] });
   await app.pass(600);
   await team.confirmLeave();
   has(look(pages, team), '唯一的负责人', '结算服务');
-  assert.equal(posts.length, 0);
+  assert.equal(posts.length, 1);
 });
 
 test('the default-off gate exposes no leave button even with cached team pages', async () => {

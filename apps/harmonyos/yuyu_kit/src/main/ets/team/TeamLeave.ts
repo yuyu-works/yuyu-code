@@ -1,17 +1,12 @@
 // Membership is decided by the current grants, not by a cached or still-to-be-updated signed record.
 import type { TeamContent, TeamProject, TeamResource, TeamWaitingDevice } from './TeamContent';
-import { asTeamRequestError, isTeamUuid, TEAM_REQUEST_BUDGET } from './TeamHttp';
+import { asTeamRequestError, isTeamUuid } from './TeamHttp';
 import type { TeamApi, TeamListing, TeamProjectGrant, TeamProjectRow, TeamRequestError } from './TeamHttp';
 import type { TeamSecret } from './TeamKeys';
 import { TeamObstacle, teamObstacleOf } from './TeamObstacle';
 import { markTeamMissed } from './TeamPass';
 import { isTeamAwaited } from './TeamStore';
 import type { TeamWork } from './TeamWork';
-
-export interface LeaveCheck {
-  empty: string[];
-  names: string[];
-}
 
 export type LeaveWait = (cancel: (() => void) | null) => void;
 
@@ -31,6 +26,10 @@ function projectName(content: TeamContent, id: string, code: string = ''): strin
 
 export function leaveFailure(error: TeamRequestError, content: TeamContent): TeamObstacle {
   switch (error.code) {
+    case 'leave_scope_changed':
+      return new TeamObstacle('changed');
+    case 'leave_scope_unavailable':
+      return new TeamObstacle('refused');
     case 'team_owner':
       return new TeamObstacle('team-owner');
     case 'last_member':
@@ -46,7 +45,25 @@ export function leaveFailure(error: TeamRequestError, content: TeamContent): Tea
   }
 }
 
-async function checkTeamRole(api: TeamApi, teamId: string, projectId: string | null): Promise<void> {
+export function retryLeaveAt(error: TeamRequestError, now: number): number {
+  const { retry, retryAfter } = error.answer;
+  if (typeof retry === 'string' && retry.trim()) {
+    if (/^\d+$/.test(retry.trim())) {
+      return now + Number(retry) * 1000;
+    }
+    const date = Date.parse(retry);
+    if (Number.isFinite(date)) {
+      return date;
+    }
+  }
+  const seconds = typeof retryAfter === 'number' && retryAfter >= 0 ? retryAfter : 60;
+  return now + seconds * 1000;
+}
+
+/** A single project still needs its own current grants before preview and confirmation. */
+export async function checkProjectLeave(
+  api: TeamApi, teamId: string, projectId: string, accountId: string, content: TeamContent
+): Promise<void> {
   const teams = await api.teams();
   const team = teams.find((row: TeamListing): boolean => row.id === teamId);
   if (teams.some((row: TeamListing): boolean => row.isRestoring)) {
@@ -55,86 +72,25 @@ async function checkTeamRole(api: TeamApi, teamId: string, projectId: string | n
   if (team === undefined) {
     throw new TeamObstacle('gone');
   }
-  if (projectId === null && team.role === 'owner') {
-    throw new TeamObstacle('team-owner');
-  }
   if (!['owner', 'admin', 'member'].includes(team.role)) {
     throw new TeamObstacle('changed');
   }
-}
-
-/** Check again in reverse order before a team leave, since an early project may have changed during the read. */
-export async function checkLeave(
-  api: TeamApi, teamId: string, projectId: string | null, accountId: string, content: TeamContent,
-  confirmed: string[] | null, restBefore: (count: number) => Promise<boolean>
-): Promise<LeaveCheck> {
-  // Leaving one project needs only the team, list, grant and (on confirmation) POST.
-  await restBefore(projectId === null ? 2 : confirmed === null ? 3 : 4);
-  await checkTeamRole(api, teamId, projectId);
-  let expected: string[] | null = null;
-  const list = async (): Promise<TeamProjectRow[]> => {
-    const listed = await api.projects(teamId);
-    const projects = listed.filter((p: TeamProjectRow): boolean => projectId === null || p.id === projectId);
-    const ids = new Set(projects.map((p: TeamProjectRow): string => p.id));
-    if ((projectId !== null && projects.length !== 1) || ids.size !== projects.length ||
-      (expected !== null && (expected.length !== ids.size || expected.some((id: string): boolean => !ids.has(id))))) {
-      throw new TeamObstacle('changed');
-    }
-    if (projects.length + 2 > TEAM_REQUEST_BUDGET) {
-      throw new TeamObstacle('too-often');
-    }
-    expected = Array.from(ids);
-    return projects;
-  };
-  const read = async (reverse: boolean): Promise<LeaveCheck> => {
-    const projects = await list();
-    const empty: string[] = [];
-    const names: string[] = [];
-    const leads: string[] = [];
-    if (reverse) {
-      projects.reverse();
-    }
-    for (const project of projects) {
-      // A preview and the forward read can fill a minute together. Never split the final read from the POST.
-      if (!reverse && projectId === null && await restBefore(1)) {
-        await checkTeamRole(api, teamId, projectId);
-        await list();
-      }
-      const members = await api.projectMembers(teamId, project.id);
-      const me = members.find((grant: TeamProjectGrant): boolean => grant.accountId === accountId);
-      if (me === undefined || new Set(members.map((m: TeamProjectGrant): string => m.accountId)).size !== members.length) {
-        throw new TeamObstacle('changed');
-      }
-      const name = projectName(content, project.id, project.code);
-      if (members.length === 1) {
-        if (projectId !== null) {
-          throw new TeamObstacle('last-member');
-        }
-        if (!name) {
-          throw new TeamObstacle('changed');
-        }
-        empty.push(project.id);
-        names.push(name);
-      } else if (me.role === 'lead' && !members.some((m: TeamProjectGrant): boolean =>
-        m.accountId !== accountId && m.role === 'lead')) {
-        leads.push(name);
-      }
-    }
-    if (leads.length > 0) {
-      throw new LastLead(leads);
-    }
-    if (confirmed !== null && (confirmed.length !== empty.length ||
-      empty.some((id: string): boolean => !confirmed.includes(id)))) {
-      throw new TeamObstacle('changed');
-    }
-    // Leave room for the second project list, every grant check and the POST. Recheck the team after a break.
-    if (!reverse && confirmed !== null && projectId === null && await restBefore(projects.length + 2)) {
-      await checkTeamRole(api, teamId, projectId);
-    }
-    return { empty, names };
-  };
-  const check = await read(false);
-  return confirmed !== null && projectId === null ? read(true) : check;
+  const projects = (await api.projects(teamId)).filter((p: TeamProjectRow): boolean => p.id === projectId);
+  if (projects.length !== 1) {
+    throw new TeamObstacle('changed');
+  }
+  const members = await api.projectMembers(teamId, projectId);
+  const me = members.find((grant: TeamProjectGrant): boolean => grant.accountId === accountId);
+  if (me === undefined || new Set(members.map((m: TeamProjectGrant): string => m.accountId)).size !== members.length) {
+    throw new TeamObstacle('changed');
+  }
+  if (members.length === 1) {
+    throw new TeamObstacle('last-member');
+  }
+  if (me.role === 'lead' && !members.some((m: TeamProjectGrant): boolean =>
+    m.accountId !== accountId && m.role === 'lead')) {
+    throw new LastLead([projectName(content, projectId, projects[0].code)]);
+  }
 }
 
 /** Only fresh evidence can settle a missing receipt. Null while a restore could explain the absence. */

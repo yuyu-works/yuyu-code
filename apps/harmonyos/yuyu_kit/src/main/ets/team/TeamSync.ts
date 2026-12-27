@@ -14,13 +14,13 @@ import type {
 } from './TeamContent';
 import { TEAM_MISSING, teamFaultOf } from './TeamFault';
 import { askTwiceIfBusy, asTeamRequestError, TEAM_REQUEST_BUDGET, TeamApi, TeamRequestError } from './TeamHttp';
-import type { TeamLinkUse, TeamListing, TeamRequestRow, TeamSender } from './TeamHttp';
+import type { TeamLeaveScope, TeamLinkUse, TeamListing, TeamRequestRow, TeamSender } from './TeamHttp';
 import { previewTeamInvitation } from './TeamInvites';
 import type { TeamInvitation, TeamPreview } from './TeamInvites';
 import { teamIdBytes, teamIdText, TeamSecret, wipeTeamKeys } from './TeamKeys';
 import type { TeamOwnInvite, TeamScopeKeys } from './TeamKeys';
-import { checkLeave, clearLeftProject, hasLeft, leaveFailure, withoutProject } from './TeamLeave';
-import type { LeaveCheck, LeaveWait } from './TeamLeave';
+import { checkProjectLeave, clearLeftProject, hasLeft, leaveFailure, retryLeaveAt, withoutProject } from './TeamLeave';
+import type { LeaveWait } from './TeamLeave';
 import { asTeamObstacle, TeamObstacle, teamObstacleOf } from './TeamObstacle';
 import { TeamPass } from './TeamPass';
 import type { TeamConnection, TeamPassEnd, TeamPassOptions, TeamPlace } from './TeamPass';
@@ -226,6 +226,7 @@ export class TeamSync {
   private readonly sender: TeamSender;
   /** Previews, confirmations and refreshes use separate APIs but share this sign-in's allowance. */
   private readonly recentRequests: number[] = [];
+  private leaveRetryAt = 0;
   private readonly signer: TeamSigner;
   private readonly now: () => number;
   private readonly after: (delayMs: number, run: () => void) => () => void;
@@ -257,6 +258,9 @@ export class TeamSync {
     const { sender, signer } = options;
     this.sender = limited((request: AccountRequest): Promise<AccountResponse> =>
       this.untilClosed((): Promise<AccountResponse> => {
+        if (request.canSend?.() === false) {
+          throw new AccountError('cancelled');
+        }
         this.recentRequests.push(this.now());
         if (this.recentRequests.length > TEAM_REQUEST_BUDGET) {
           this.recentRequests.shift();
@@ -374,14 +378,28 @@ export class TeamSync {
     }
   }
 
-  /** Both the preview and the confirmed change check active grants in this team's turn. */
+  private teamLeaveFailure(failure: TeamRequestError, view: TeamContent): TeamObstacle {
+    if (failure.status === 429) {
+      this.leaveRetryAt = retryLeaveAt(failure, this.now());
+      return new TeamObstacle('too-often');
+    }
+    if (failure.status === 403) {
+      return new TeamObstacle('not-allowed');
+    }
+    if (failure.status === 404) {
+      return new TeamObstacle('refused');
+    }
+    return leaveFailure(failure, view);
+  }
+
+  /** Preview and confirm are separate turns. Never reissue a confirmed change after a missing receipt. */
   membership(
-    teamId: string, deviceId: string, projectId: string | null, confirmed: string[] | null,
+    teamId: string, deviceId: string, projectId: string | null, confirmed: TeamLeaveScope | null,
     matches: () => boolean, waiting?: LeaveWait
-  ): Promise<LeaveCheck> {
-    const run = (): Promise<LeaveCheck> => this.inTeam(teamId, async (entry: Entry, api: TeamApi): Promise<LeaveCheck> => {
+  ): Promise<TeamLeaveScope> {
+    const run = (): Promise<TeamLeaveScope> => this.inTeam(teamId, async (entry: Entry, api: TeamApi): Promise<TeamLeaveScope> => {
       const view = entry.work.content?.view;
-      if (!view || entry.work.saved.keys.device?.id !== deviceId ||
+      if (!view || !matches() || entry.work.saved.keys.device?.id !== deviceId ||
         (projectId !== null && !view.projects.some((p: TeamProject): boolean => p.id === projectId))) {
         throw new TeamObstacle('changed');
       }
@@ -389,48 +407,79 @@ export class TeamSync {
         throw new TeamObstacle('restoring');
       }
       const accountId = this.place.accountId;
-      const rest = (): Promise<void> => this.restForLeave(waiting);
-      const restBefore = async (count: number): Promise<boolean> => {
-        const rested = await api.restBefore(count, rest, this.recentCount());
+      if (projectId === null) {
+        if (entry.listing?.role === 'owner') {
+          throw new TeamObstacle('team-owner');
+        }
+        // Never wait and send a team confirmation automatically.
+        if (this.now() < this.leaveRetryAt) {
+          throw new TeamObstacle('too-often');
+        }
+        if (confirmed === null) {
+          try {
+            return await api.previewTeamLeave(teamId, matches);
+          } catch (error) {
+            const failure = asTeamRequestError(error);
+            if (matches() && failure.code !== 'leave_scope_unavailable' &&
+              (failure.status === 404 || !failure.isRefusal && failure.trouble === 'offline')) {
+              // A missing preview endpoint says nothing about membership.
+              const list = await api.teams();
+              if (!list.some((row: TeamListing): boolean => row.id === teamId)) {
+                throw new TeamObstacle('gone');
+              }
+            }
+            throw this.teamLeaveFailure(failure, view);
+          }
+        }
+      } else {
+        const count = confirmed === null ? 3 : 4;
+        const rested = await api.restBefore(count, (): Promise<void> => this.restForLeave(waiting), this.recentCount());
         if (!matches()) {
           throw new TeamObstacle('changed');
         }
         if (rested && this.recentCount() + count > TEAM_REQUEST_BUDGET) {
           throw new TeamObstacle('too-often');
         }
-        return rested;
-      };
-      const checked = await checkLeave(api, teamId, projectId, accountId, view, confirmed, restBefore);
-      if (confirmed === null) {
-        return checked;
+        await checkProjectLeave(api, teamId, projectId, accountId, view);
+        if (confirmed === null) {
+          return { projects: [], scopeToken: '' };
+        }
       }
       if (!matches()) {
         throw new TeamObstacle('changed');
       }
-      if (api.hasAskedEnough || this.recentCount() >= TEAM_REQUEST_BUDGET) {
-        // Other requests may have used the last slot during the final read.
+      if (projectId !== null && (api.hasAskedEnough || this.recentCount() >= TEAM_REQUEST_BUDGET)) {
         throw new TeamObstacle('too-often');
       }
       const pending: TeamDeparture = { projectId, confirmed: false };
       await this.inFiles(entry, (): Promise<void> => this.store.recordDeparture(teamId, pending));
       entry.departure = pending;
       const current = matches();
-      if (!current || this.recentCount() >= TEAM_REQUEST_BUDGET) {
+      if (!current || (projectId !== null && this.recentCount() >= TEAM_REQUEST_BUDGET)) {
         await this.cancelDeparture(entry);
         throw new TeamObstacle(current ? 'too-often' : 'changed');
       }
       try {
-        await api.leaveMembership(teamId, projectId, accountId);
+        if (projectId === null) {
+          await api.confirmTeamLeave(teamId, accountId, confirmed.scopeToken, matches);
+        } else {
+          await api.leaveProject(teamId, projectId, accountId);
+        }
       } catch (error) {
         const failure = asTeamRequestError(error);
-        const refused = (failure.isRefusal && failure.status !== 404) || failure.status === 401;
+        if (projectId === null && failure.code === 'cancelled' && !matches()) {
+          // The session may have changed after dispatch. Only a future refresh can settle this.
+          throw new TeamObstacle('changed');
+        }
+        const refused = (failure.isRefusal && failure.status !== 404) || failure.status === 401 ||
+          (projectId === null && failure.code === 'leave_scope_unavailable');
         const left = refused ? false : await hasLeft(new TeamApi(this.sender), entry.work, projectId, this.now());
         if (left === null) {
           throw new TeamObstacle('restoring');
         }
         if (!left) {
           await this.cancelDeparture(entry);
-          throw leaveFailure(failure, view);
+          throw projectId === null ? this.teamLeaveFailure(failure, view) : leaveFailure(failure, view);
         }
         if (projectId !== null) {
           await this.hideMissingProject(entry, projectId);
@@ -438,7 +487,7 @@ export class TeamSync {
         }
       }
       await this.completeDeparture(entry);
-      return checked;
+      return confirmed;
     });
     // A refresh may have read the old list, but not yet reached this team. Finish it before dispatch.
     return confirmed === null ? run() : this.inTurn('', run);

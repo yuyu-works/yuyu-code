@@ -3,7 +3,7 @@
 import { decodeBase64, encodeBase64 } from '../crypto/BaseEncoding';
 import type { TeamChainHead, TeamSignedRecord } from '../crypto/TeamSuite';
 import type { TeamDraft, TeamSealedKey } from '../crypto/TeamWriter';
-import { AccountError, parseServiceDate, readServiceFailure } from '../protocol/AccountClient';
+import { AccountError, isTeamLeaveStep, parseServiceDate, readServiceFailure } from '../protocol/AccountClient';
 import type { AccountRequest, AccountResponse } from '../protocol/AccountClient';
 import { teamIdText } from './TeamKeys';
 
@@ -80,6 +80,17 @@ export interface TeamProjectGrant {
 export interface TeamProjectRow {
   id: string;
   code: string;
+}
+
+export interface TeamLeaveProject extends TeamProjectRow {
+  role: 'lead' | 'member';
+  memberCount: number;
+  willEmpty: boolean;
+}
+
+export interface TeamLeaveScope {
+  projects: TeamLeaveProject[];
+  scopeToken: string;
 }
 
 export interface TeamDeviceRow {
@@ -303,6 +314,26 @@ function readRefusal(response: AccountResponse): TeamRequestError {
   const answer = JSON.parse(response.body) as TeamJson;
   const isPassing = response.status === 429 || response.status >= 500;
   return new TeamRequestError(isPassing ? 'offline' : 'refused', code, answer, response.status);
+}
+
+// Keep the status even when an older server or a proxy sends HTML. Never retain a reflected request body.
+function leaveRefusal(response: AccountResponse): TeamRequestError {
+  const failure = readRefusal(response);
+  const status = response.status;
+  if (status === 401) {
+    return new TeamRequestError('signed-out', 'invalid_token', {}, status);
+  }
+  if (status === 429) {
+    const retry = response.headers?.['retry-after'] ?? response.headers?.['Retry-After'];
+    const seconds = failure.answer.retryAfter;
+    return new TeamRequestError('offline', 'rate_limited', {
+      retryAfter: typeof seconds === 'number' ? seconds : 60, retry,
+    }, status);
+  }
+  const ids = failure.answer.projectIds;
+  const projectIds = Array.isArray(ids) ? ids.filter(isTeamUuid) : [];
+  return new TeamRequestError(status >= 400 && status < 500 ? 'refused' : 'offline',
+    failure.code, { projectIds }, status);
 }
 
 function readJson(body: string): TeamJson {
@@ -591,13 +622,49 @@ export class TeamApi {
     });
   }
 
-  /** Only the caller can leave. Never put an account, a force flag or a file choice in the request. */
-  async leaveMembership(teamId: string, projectId: string | null, accountId: string): Promise<void> {
-    if (projectId !== null && !isTeamUuid(projectId)) {
+  async previewTeamLeave(teamId: string, current: () => boolean): Promise<TeamLeaveScope> {
+    const answer = await this.ask({
+      method: 'POST', path: teamPath(teamId) + '/leave/preview', body: '{}', canSend: current,
+    });
+    const scopeToken = text(answer, 'scopeToken');
+    if (scopeToken.trim().length === 0 || !Array.isArray(answer.projects)) {
+      throw notTheServer();
+    }
+    const seen = new Set<string>();
+    const projects = readList(answer, 'projects', (row: TeamJson): TeamLeaveProject => {
+      const projectId = id(row, 'id');
+      const code = cleanTeamName(text(row, 'code'));
+      const role = text(row, 'role');
+      const memberCount = count(row, 'memberCount');
+      const willEmpty = memberCount === 1;
+      if (seen.has(projectId) || !code || (role !== 'lead' && role !== 'member') ||
+        memberCount < 1 || row.willEmpty !== willEmpty) {
+        throw notTheServer();
+      }
+      seen.add(projectId);
+      return { id: projectId, code, role, memberCount, willEmpty };
+    });
+    return { projects, scopeToken };
+  }
+
+  async confirmTeamLeave(teamId: string, accountId: string, scopeToken: string, current: () => boolean): Promise<void> {
+    if (!scopeToken) {
+      throw new TeamRequestError('refused', 'leave_scope_changed');
+    }
+    const answer = await this.ask({
+      method: 'POST', path: teamPath(teamId) + '/leave/confirm', body: JSON.stringify({ scopeToken }), canSend: current,
+    });
+    if (id(answer, 'accountId') !== accountId || answer.status !== 'removed') {
+      throw notTheServer();
+    }
+  }
+
+  async leaveProject(teamId: string, projectId: string, accountId: string): Promise<void> {
+    if (!isTeamUuid(projectId)) {
       throw new TeamRequestError('refused', 'validation');
     }
-    const answer = await this.post(`${teamPath(teamId, projectId ?? '')}/leave`, {});
-    if (id(answer, 'accountId') !== accountId || (projectId === null && answer.status !== 'removed')) {
+    const answer = await this.post(teamPath(teamId, projectId) + '/leave', {});
+    if (id(answer, 'accountId') !== accountId) {
       throw notTheServer();
     }
   }
@@ -879,6 +946,9 @@ export class TeamApi {
       throw asTeamRequestError(error);
     }
     this.unanswered = 0;
+    if (isTeamLeaveStep(request.path) && response.status !== 200) {
+      throw leaveRefusal(response);
+    }
     if (response.status < 200 || response.status >= 300) {
       throw readRefusal(response);
     }
