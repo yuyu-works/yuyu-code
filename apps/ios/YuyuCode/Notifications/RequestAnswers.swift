@@ -42,7 +42,9 @@ extension NotificationsModel {
       pill: String(localized: "Sending…"))
 
     do {
-      try await target.get().run(timeout: Self.answerLimit) { client, _ in
+      try await BackgroundResponder.withHostClient(
+        for: target.get(), timeout: Self.answerLimit
+      ) { client, _ in
         if allow {
           let liveEntries: [ThreadEntry]
           do {
@@ -138,7 +140,9 @@ extension NotificationsModel {
       notice: notice, tone: tone, heading: heading, pill: String(localized: "Sending…"))
 
     do {
-      try await target.get().run(timeout: Self.answerLimit) { client, _ in
+      try await BackgroundResponder.withHostClient(
+        for: target.get(), timeout: Self.answerLimit
+      ) { client, _ in
         if isQuestion || allows { try await AppLock.checkExternal(questionOption: isQuestion) }
         if let choiceIndex {
           try await client.respondToQuestions(
@@ -187,7 +191,9 @@ extension NotificationsModel {
       notice: notice, tone: "option", heading: heading, pill: String(localized: "Sending…"))
 
     do {
-      try await target.get().run(timeout: Self.answerLimit) { client, _ in
+      try await BackgroundResponder.withHostClient(
+        for: target.get(), timeout: Self.answerLimit
+      ) { client, _ in
         try await AppLock.checkExternal()
         try await client.respondToQuestions(sessionId, requestId: requestId, answers: [answer])
       }

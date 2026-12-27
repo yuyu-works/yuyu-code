@@ -36,8 +36,8 @@ enum BackgroundResponder {
   /// Resolve the recipient before the first suspension, including when there is no scene yet.
   @MainActor
   struct Answer {
-    private let scope: NotificationAnswerScope
-    private let app: AppModel?
+    fileprivate let scope: NotificationAnswerScope
+    fileprivate let app: AppModel?
     fileprivate let known: KnownHost
     fileprivate let account: AccountModel
 
@@ -67,18 +67,21 @@ enum BackgroundResponder {
       }
       self.scope = scope
     }
+  }
 
-    func run(
-      timeout: Duration, operation: @escaping @Sendable (HostClient, RemoteChannel?) async throws -> Void
-    ) async throws {
-      defer { if app == nil { account.stop() } }
-      guard let signingHostId = known.signingId, app == nil || app?.account === account,
-        scope.isCurrent(signedIn: account.signedInId.value)
-      else { throw CancellationError() }
-      try await NotificationAnswerScope.$current.withValue(scope) {
-        try await BackgroundResponder.withHostClient(
-          signingHostId: signingHostId, app: app, timeout: timeout, answer: self, operation: operation)
-      }
+  @MainActor
+  static func withHostClient(
+    for answer: Answer, timeout: Duration,
+    operation: @escaping @Sendable (HostClient, RemoteChannel?) async throws -> Void
+  ) async throws {
+    let app = answer.app
+    defer { if app == nil { answer.account.stop() } }
+    guard let signingHostId = answer.known.signingId, app == nil || app?.account === answer.account,
+      answer.scope.isCurrent(signedIn: answer.account.signedInId.value)
+    else { throw CancellationError() }
+    try await NotificationAnswerScope.$current.withValue(answer.scope) {
+      try await withHostClient(
+        signingHostId: signingHostId, app: app, timeout: timeout, answer: answer, operation: operation)
     }
   }
 
