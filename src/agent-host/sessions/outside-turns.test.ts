@@ -3248,6 +3248,45 @@ describe("a mode the owner picks in a session of their own that a Bot's message 
     }
   })
 
+  it('keeps urgent Bot messages in order while saving the first Codex turn', async () => {
+    const h = await setup('agent-full-access', { ...own, agentId: 'codex' }, CODEX_MODES)
+    h.agent.more = [select('collaboration_mode', 'other', ['default', 'plan'])]
+    await h.type('My work')
+    await h.reached('My work')
+    await h.sessions.setConfigOption(CHAT, 'collaboration_mode', 'plan')
+    h.finish()
+    await h.idle()
+
+    const saved = Promise.withResolvers<void>()
+    const give = vi.spyOn(h.inside.runningTurns, 'give').mockReturnValueOnce(saved.promise)
+    try {
+      await fullBot(h, 'dev', 'First', true)
+      await vi.waitFor(() => expect(give).toHaveBeenCalledOnce())
+      expect(h.sessions.pendingInterSessionOf(CHAT)).toEqual([])
+      expect(h.inside.live.get(CHAT)!.turn).toMatchObject({
+        openedWith: { from: { bot: { id: 'dev', level: 'read' } } },
+        promptDispatched: false,
+      })
+      const second = await fullBot(h, 'dev', 'Second', true)
+      expect(second.delivered).toBe('queued')
+      const pending = h.sessions.pendingInterSessionOf(CHAT)
+      expect(pending.map((p) => p.from?.bot?.level)).toEqual(['read'])
+    } finally {
+      saved.resolve()
+    }
+    await h.reached('First')
+    h.finish()
+    await h.reached('Second')
+    h.finish()
+    await h.idle()
+    expect(h.agent.prompts.slice(1)).toEqual([
+      { text: 'First', mode: 'read-only' },
+      { text: 'Second', mode: 'read-only' },
+    ])
+    expect(h.agent.steered).toEqual([])
+    expect(h.sessions.pendingInterSessionOf(CHAT)).toEqual([])
+  })
+
   it('retains the Codex Plan limit when a Bot mode retry outlasts planning', async () => {
     const full = 'agent-full-access'
     const h = await setup(full, { ...own, agentId: 'codex' }, CODEX_MODES)

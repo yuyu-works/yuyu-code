@@ -188,6 +188,9 @@ export function mayGoFirst(live: Live, item: QueuedPrompt, canRun: () => boolean
   const waiting = live.preparingBotMode || hasPendingRetry(live)
   if (!waiting && !item.from?.bot) return true
   const sender = senderKey(item)
+  // The opener has left the queue, but interrupting before dispatch would discard it.
+  const opening = live.turn?.promptDispatched === false ? live.turn.openedWith : undefined
+  if (opening && senderKey(opening) === sender) return false
   if (live.pendingInterSession.some((pending) => senderKey(pending) === sender)) return false
   return !waiting || canRun()
 }
