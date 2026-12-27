@@ -1,11 +1,15 @@
 // Queued prompts and what they hold.
 
+import { retryTurnId, type RetryTarget } from '@shared/continue-turn'
 import { NOT_QUEUED } from '@shared/agent-host'
 import { findSkillTokens, leadingCommands } from '@shared/slash'
 import {
   isSkillCommand,
   isStackableCommand,
   sessionReportFrom,
+  retryableTurn,
+  trailingRetryableNotice,
+  type EndedTurn,
   type ThreadState,
   type ThreadEntry,
   type InterSessionKind,
@@ -18,6 +22,7 @@ import { HostError } from '../errors'
 import { t } from '../i18n'
 import { combineReportTexts } from '../session-tools/reports'
 import type { SessionRecord } from '../storage'
+import { canSend } from './agent-tasks'
 import { mayShareTurn } from './outside-turns'
 
 /** The error for a queued message that was sent or taken out already. */
@@ -261,7 +266,9 @@ export function interSessionBatch(
 }
 
 /** Builds the wire prompt sent to the agent for an inter-session batch. */
-export function interSessionWireContent(batch: readonly QueuedPrompt[]): UserContent[] {
+export function interSessionWireContent(
+  batch: readonly Pick<QueuedPrompt, 'content'>[],
+): UserContent[] {
   if (batch.length === 1) return batch[0]!.content
   const texts = batch.map((item) =>
     item.content
@@ -270,4 +277,104 @@ export function interSessionWireContent(batch: readonly QueuedPrompt[]): UserCon
       .trim(),
   )
   return [{ type: 'text', text: combineReportTexts(texts) }]
+}
+
+type Prompt = EndedTurn['prompt']
+
+export function reportBatchAt(
+  batch: readonly QueuedPrompt[],
+  index: number,
+): Prompt['reportBatch'] {
+  if (batch[index]?.from?.ended) return { id: batch[0]!.id, index, size: batch.length }
+}
+
+/** The takeover itself, like a late plan or git update, does not start new work. */
+export function retryTail(thread: ThreadState) {
+  return thread.order.findLast((id) => {
+    const kind = thread.byId[id]?.kind
+    return kind !== 'takeover' && kind !== 'plan' && kind !== 'git'
+  })
+}
+
+/** Do not infer a batch from adjacent reports or matching timestamps. */
+function reportPrompts(
+  thread: ThreadState,
+  record: SessionRecord,
+  prompt: Prompt,
+): Prompt[] | null {
+  const batch = prompt.reportBatch
+  if (!batch) return prompt.from?.ended ? null : [prompt]
+  const end = thread.order.indexOf(prompt.id)
+  if (batch.size < 1 || batch.size > end + 1 || batch.index !== batch.size - 1) return null
+  const entries: Prompt[] = []
+  for (let i = end - batch.index; i <= end; i++) {
+    const entry = thread.byId[thread.order[i]!]
+    if (
+      entry?.kind !== 'user' ||
+      !entry.from?.ended ||
+      entry.approval ||
+      entry.steered ||
+      entry.shown ||
+      !mayShareTurn(record, prompt, entry) ||
+      entry.reportBatch?.id !== batch.id ||
+      entry.reportBatch.size !== batch.size ||
+      entry.reportBatch.index !== entries.length
+    )
+      return null
+    entries.push(entry)
+  }
+  return entries
+}
+
+export function retryNeedsEarlierEntries(thread: ThreadState): boolean {
+  const prompt = retryableTurn(thread)?.prompt
+  if (!prompt) return trailingRetryableNotice(thread) !== null
+  return !!prompt.reportBatch && thread.order.indexOf(prompt.id) < prompt.reportBatch.index
+}
+
+/** Resolve a notice before entering either the resend or account handoff path. */
+export function retrySource(
+  thread: ThreadState,
+  record: SessionRecord,
+  target: RetryTarget | undefined,
+  botWork = false,
+) {
+  const ready = canSend(thread.session.status)
+  const failed = ready ? retryableTurn(thread, botWork) : null
+  const trailing = ready && !failed ? trailingRetryableNotice(thread, botWork) : null
+  if (
+    target &&
+    (!failed ||
+      failed.notice.id !== target.noticeId ||
+      retryTurnId(failed.notice, record.lastTurn) !== target.turnId)
+  )
+    return null
+  if (!failed) return { failed: null, trailing }
+  const entries = reportPrompts(thread, record, failed.prompt)
+  if (!entries) return null
+  // A completed handoff adds a takeover marker after the notice. Its caller checks the tail.
+  const unchanged = (state: ThreadState) =>
+    state.byId[failed.notice.id] === failed.notice &&
+    entries.every((entry) => state.byId[entry.id] === entry)
+  return {
+    failed: {
+      ...failed,
+      content: interSessionWireContent(entries),
+      unchanged,
+      current(state: ThreadState) {
+        const latest = retryableTurn(state, botWork)
+        return (
+          latest?.notice === failed.notice && latest.prompt === failed.prompt && unchanged(state)
+        )
+      },
+    },
+    trailing: null,
+  }
+}
+
+/** The handoff history must stop before the entire prompt being resent. */
+export function promptStart(thread: ThreadState, entryId: string): number {
+  const at = thread.order.indexOf(entryId)
+  const entry = thread.byId[entryId]
+  return entry?.kind === 'user' && entry.reportBatch ? at - entry.reportBatch.index : at
 }

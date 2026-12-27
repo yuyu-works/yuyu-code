@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { continueResends, stoppedTurn, type StoppedTurnInput } from './continue-turn'
+import { continueResends, retryContext, stoppedTurn, type StoppedTurnInput } from './continue-turn'
 import type { SessionWorktree } from './git'
 import enHost from './locales/en/host.json'
 import enYuyu from './locales/en/yuyu.json'
@@ -1488,6 +1488,35 @@ describe('retryableTurn', () => {
     items: [{ content: 'Check result', status: 'completed', priority: 'medium' }],
   }
   const approval: ThreadEntry = { ...user, id: 'u:approval', approval: true }
+
+  it('binds retries to a known host and the failure on the clicked card, including a partial page', () => {
+    const summary = {
+      supportsTargetedRetry: true as const,
+      lastTurn: { reason: 'failed' as const, endedAt: 10 },
+    }
+    const latest = { ...failed, retryTurnId: 'turn-2' }
+    const thread = state([user, latest, plan])
+    const target = { noticeId: latest.id, turnId: 'turn-2' }
+    expect(retryContext(thread, { lastTurn: summary.lastTurn }, target)).toBeNull()
+    expect(retryContext(thread, summary, { ...target, turnId: 'turn-1' })).toBeNull()
+    expect(retryContext(thread, summary, { ...target, noticeId: 'other' })).toBeNull()
+    expect(retryContext(state([latest, plan]), summary, target)?.failure).toEqual(target)
+    expect(retryContext(state([user, failed, plan]), summary)?.failure).toEqual({
+      noticeId: failed.id,
+      turnId: 'legacy-10',
+    })
+    expect(retryContext(thread, { ...summary, lastTurn: null }, target)).toBeNull()
+    expect(retryContext(state([user, latest, approval]), summary, target)).toBeNull()
+    expect(retryContext(state([user, latest, done]), summary, target)).toBeNull()
+  })
+
+  it('skips a display-only report without crossing a card answer', () => {
+    const shown = { ...user, id: 'shown', shown: true as const }
+    expect(retryableTurn(state([user, shown, failed, plan]))?.prompt).toBe(user)
+    expect(retryableTurn(state([user, approval, shown, failed, plan]))).toBeNull()
+    expect(trailingRetryableNotice(state([approval, shown, failed, plan]))).toBeNull()
+    expect(trailingRetryableNotice(state([shown, failed, plan]))).toBe(failed)
+  })
 
   it('keeps only the latest failure active and retryable after a plan update', () => {
     const old = { ...failed, id: 'n:old' }

@@ -12607,7 +12607,7 @@ export class AgentHost {
           ...(maxBytes !== undefined ? { maxBytes } : {}),
           ...(beforeOffset !== undefined ? { beforeOffset } : {}),
         }),
-      'sessions.retry': async ({ sessionId, switchAgent, startOver }, { portId }) => {
+      'sessions.retry': async ({ sessionId, switchAgent, startOver, failure }, { portId }) => {
         if (sessions.isBotWork(sessionId)) {
           if (this.retryingBotWork.has(sessionId))
             throw new HostError('busy', t('session.botWork.readOnly'))
@@ -12620,9 +12620,12 @@ export class AgentHost {
             const rearm = home ? await this.rearmRemoteWork(home, sessionId, attempt) : null
             try {
               const started = await this.userSends.run(sessionId, () =>
-                sessions.retryBotWork(sessionId, portId, switchAgent),
+                sessions.retryBotWork(sessionId, portId, switchAgent, failure),
               )
-              if (!started) await rearm?.rollback()
+              if (!started) {
+                await rearm?.rollback()
+                return 'skipped' as const
+              }
             } catch (error) {
               await rearm?.rollback()
               throw error
@@ -12634,7 +12637,7 @@ export class AgentHost {
         }
         sessions.assertUserWritable(sessionId)
         if (startOver) return sessions.startOver(sessionId, portId)
-        return sessions.retry(sessionId, portId, switchAgent)
+        return sessions.retry(sessionId, portId, switchAgent, failure)
       },
       'sessions.cancelContinue': ({ sessionId }) => sessions.cancelContinue(sessionId),
       'sessions.resumeInterrupted': ({ sessionId }, { portId, device }) => {

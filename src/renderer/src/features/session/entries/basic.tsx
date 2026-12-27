@@ -637,7 +637,7 @@ export const NoticeEntry = memo(function NoticeEntry({
       {entry.severity === 'error' && <LimitContinueLine sessionId={sessionId} entryId={entryId} />}
       {(entry.cause === 'turn_failed' || workCreditFailure) && (
         <FailedTurnActions
-          key={failedAt}
+          key={entry.retryTurnId ?? failedAt}
           sessionId={sessionId}
           entryId={entryId}
           error={description ? `${title}\n${description}` : title}

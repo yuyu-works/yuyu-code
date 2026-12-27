@@ -163,6 +163,7 @@ import {
   type FileAccessReopenFile,
 } from '@shared/file-access'
 import type { FileAccessAskInfo, FileAccessSettleInfo } from './file-access/service'
+import type { RetryTarget } from '@shared/continue-turn'
 import { contextKey, type ContextEstimates, type ContextReport } from '@shared/context'
 import {
   hasAgentOutput,
@@ -1119,6 +1120,11 @@ import { FollowedBrowser } from './sessions/followed-browser'
 import type { StartFromToolParams } from './sessions/start-from-tool'
 import {
   interSessionBatch,
+  retrySource,
+  retryNeedsEarlierEntries,
+  retryTail,
+  reportBatchAt,
+  promptStart,
   interSessionKindOfEntry,
   interSessionKindOfItem,
   interSessionKindOfBatch,
@@ -3320,6 +3326,7 @@ export class SessionManager {
         live && status === 'running' && !live.thread.session.waitingBackground
           ? (live.thread.session.modelWait ?? null)
           : null,
+      supportsTargetedRetry: true,
       lastTurn: record.lastTurn ?? null,
       userTurnAt: record.userTurnAt ?? null,
       stillRunning: live ? this.stillRunning(live) : null,
@@ -7346,6 +7353,7 @@ export class SessionManager {
           id: this.nextId(live),
           severity: 'error',
           cause: 'turn_failed',
+          retryTurnId: randomUUID(),
           titleTemplate: template('notice.turnFailed'),
           title: t('notice.turnFailed'),
           description: mapped.message,
@@ -22614,8 +22622,9 @@ export class SessionManager {
     sessionId: string,
     portId?: string,
     switchAgent?: RetrySwitchAgentParams,
+    failure?: RetryTarget,
   ): Promise<RetryResult> {
-    return this.retryInternal(sessionId, portId, switchAgent ? { switchAgent } : undefined)
+    return this.retryInternal(sessionId, portId, { switchAgent, failure })
   }
 
   /**
@@ -22656,6 +22665,7 @@ export class SessionManager {
     sessionId: string,
     portId?: string,
     switchAgent?: RetrySwitchAgentParams,
+    failure?: RetryTarget,
   ): Promise<boolean> {
     if (this.deps.botWorkSuperseded?.(sessionId)) {
       throw new HostError('restricted', t('session.botWork.readOnly'))
@@ -22663,6 +22673,7 @@ export class SessionManager {
     const result = await this.retryInternal(sessionId, portId, {
       recoverGoneWorktree: true,
       switchAgent,
+      failure,
     })
     return result !== 'skipped'
   }
@@ -22699,7 +22710,11 @@ export class SessionManager {
   private async retryInternal(
     sessionId: string,
     portId?: string,
-    options?: { recoverGoneWorktree?: boolean; switchAgent?: RetrySwitchAgentParams },
+    options?: {
+      recoverGoneWorktree?: boolean
+      switchAgent?: RetrySwitchAgentParams
+      failure?: RetryTarget
+    },
   ): Promise<RetryResult> {
     this.refuseWhileHeld()
     this.assertRegistered(sessionId)
@@ -22708,8 +22723,20 @@ export class SessionManager {
       throw new HostError('restricted', t('session.subagent.noRetry'))
     }
     const switchAgent = options?.switchAgent
+    if (options?.failure) {
+      const live = this.live.get(sessionId) ?? (await this.revive(sessionId))
+      if (live.opening || live.turn || !this.isLiveCurrent(sessionId, live)) return 'skipped'
+      if (this.leftOut(live) && retryNeedsEarlierEntries(live.thread)) await this.ensureWhole(live)
+      if (!this.isLiveCurrent(sessionId, live) || live.turn || live.opening) return 'skipped'
+    }
     if (switchAgent) {
-      return this.retryWithSwitchAgent(sessionId, switchAgent, portId, options?.recoverGoneWorktree)
+      return this.retryWithSwitchAgent(
+        sessionId,
+        switchAgent,
+        portId,
+        options?.recoverGoneWorktree,
+        options?.failure,
+      )
     }
     let live = this.live.get(sessionId)
     if (!live) {
@@ -22753,8 +22780,9 @@ export class SessionManager {
       throw busyError(live.thread.session.status)
     }
     const status = live.thread.session.status
-    const failed = canSend(status) ? retryableTurn(live.thread) : null
-    const trailing = !failed && canSend(status) ? trailingRetryableNotice(live.thread) : null
+    const source = retrySource(live.thread, live.record, options?.failure)
+    if (!source) return 'skipped'
+    const { failed, trailing } = source
     const lastTurn = live.record.lastTurn
     const hadLimitLastTurn = lastTurn?.reason === 'limit'
     if (
@@ -22782,8 +22810,7 @@ export class SessionManager {
       }
       // Another retry or a late reply may have taken this failure while options loaded.
       if (failed) {
-        const current = retryableTurn(live.thread)
-        if (current?.notice !== failed.notice || current.prompt !== failed.prompt) return 'skipped'
+        if (!failed.current(live.thread)) return 'skipped'
       } else if (trailingRetryableNotice(live.thread) !== trailing) return 'skipped'
       this.resumeBackgroundQueue(live)
       live.used = true
@@ -22807,12 +22834,12 @@ export class SessionManager {
         )
         return 'started'
       }
-      this.clearReturnedForRetry(sessionId, failed.prompt.content)
+      if (!failed.prompt.reportBatch) this.clearReturnedForRetry(sessionId, failed.content)
       // The same prompt again, under its own entry; the turn attaches the session if it has to.
       this.startTurn(
         live,
         [CARRIED_ON],
-        failed.prompt.content,
+        failed.content,
         this.now(),
         failed.prompt.id,
         portId,
@@ -22938,14 +22965,13 @@ export class SessionManager {
     switchAgent: RetrySwitchAgentParams,
     portId?: string,
     recoverGoneWorktree?: boolean,
+    target?: RetryTarget,
   ): Promise<RetryResult> {
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     if (!this.deps.agents.has(switchAgent.agentId)) {
       throw invalidParams(t('agent.unknown', { agent: switchAgent.agentId }))
     }
     this.deps.agents.assertEnabled(switchAgent.agentId)
-    this.reportsSent.delete(sessionId)
-
     const live = this.live.get(sessionId) ?? (await this.revive(sessionId))
     if (live.opening) await live.opening
     if (live.closing || this.live.get(sessionId) !== live) return 'skipped'
@@ -22968,9 +22994,9 @@ export class SessionManager {
     }
 
     const botWork = live.record.origin === 'bot_work'
-    const failed = canSend(prevStatus) ? retryableTurn(live.thread, botWork) : null
-    const trailing =
-      !failed && canSend(prevStatus) ? trailingRetryableNotice(live.thread, botWork) : null
+    const source = retrySource(live.thread, live.record, target, botWork)
+    if (!source) return 'skipped'
+    const { failed, trailing } = source
     const lastTurn = live.record.lastTurn
     const hadLimitLastTurn = lastTurn?.reason === 'limit'
     const prevFailure = live.failure
@@ -22984,13 +23010,7 @@ export class SessionManager {
       return 'skipped'
     }
 
-    // The takeover itself, like a late plan or git update, does not start new work.
-    const retryTail = () =>
-      live.thread.order.findLast((id) => {
-        const kind = live.thread.byId[id]?.kind
-        return kind !== 'takeover' && kind !== 'plan' && kind !== 'git'
-      })
-    const tail = retryTail()
+    const tail = retryTail(live.thread)
     const current = () => {
       if (
         live.record.lastTurn !== lastTurn ||
@@ -22999,15 +23019,15 @@ export class SessionManager {
         this.blockingWaitingCount(live) > 0
       )
         return false
-      if (!failed && !trailing) return retryTail() === tail
+      if (!failed && !trailing) return retryTail(live.thread) === tail
+      if (failed) return failed.current(live.thread)
       const turn = retryableTurn(live.thread, botWork)
-      if (failed) return turn?.notice === failed.notice && turn.prompt === failed.prompt
       // Loading the full thread during handoff may have brought back the opening prompt.
       return (turn?.notice ?? trailingRetryableNotice(live.thread, botWork)) === trailing
     }
     const failedAfterEnd = failed ? failedAfterTurnEnd(live.thread, failed) : false
     const hadNoAgentOutput = failed
-      ? agentAddedNothing(live.thread, failed.prompt.id)
+      ? agentAddedNothing(live.thread, failed.prompt.id, failed.notice.id)
       : prevFailure?.action === 'prompt'
         ? agentAddedNothing(live.thread, prevFailure.entryId)
         : false
@@ -23073,17 +23093,19 @@ export class SessionManager {
       if (changingAgent) {
         this.applyBotChatLevelToTakeover(live)
         // Output can arrive even as the completed handoff returns to this caller.
-        if (retryTail() !== tail) return 'skipped'
+        if (retryTail(live.thread) !== tail || (failed && !failed.unchanged(live.thread)))
+          return 'skipped'
       }
 
+      this.reportsSent.delete(sessionId)
       delete live.record.cancelledLimit
       if (failed && hadNoAgentOutput && !failedAfterEnd) {
         live.used = true
-        this.clearReturnedForRetry(sessionId, failed.prompt.content)
+        if (!failed.prompt.reportBatch) this.clearReturnedForRetry(sessionId, failed.content)
         this.startTurn(
           live,
           [CARRIED_ON],
-          failed.prompt.content,
+          failed.content,
           this.now(),
           failed.prompt.id,
           portId,
@@ -29202,12 +29224,12 @@ export class SessionManager {
     // handOver replays a user prompt that predates the takeover marker; stop right before the
     // prompt being sent so the current user message is never duplicated into earlier_conversation.
     if (stopAtEntryId) {
-      const stopIdx = order.indexOf(stopAtEntryId)
+      const stopIdx = promptStart(live.thread, stopAtEntryId)
       if (stopIdx >= 0 && (end < 0 || stopIdx < end)) end = stopIdx
     }
     const entries = (end < 0 ? order : order.slice(0, end)).flatMap((id) => {
       const entry = byId[id]
-      return entry ? [entry] : []
+      return entry && !(entry.kind === 'user' && entry.shown) ? [entry] : []
     })
     return carriedContext(entries, {
       firstAgent: this.firstAgentOf(live.record),
@@ -29489,7 +29511,7 @@ export class SessionManager {
     kettu?: true,
     language?: string,
     channel?: FromChannel,
-    options?: { deferTouch?: boolean },
+    options?: { deferTouch?: boolean; reportBatch?: ReturnType<typeof reportBatchAt> },
   ): string {
     const isRealUserPrompt =
       kettu !== true && from === undefined && approval !== true && channel === undefined
@@ -29523,6 +29545,10 @@ export class SessionManager {
       ...(approval ? { approval } : {}),
       ...(kettu ? { kettu } : {}),
       ...(channel ? { channel } : {}),
+      // Direct sends bypass the inter-session queue and carry one report.
+      ...(from?.ended
+        ? { reportBatch: options?.reportBatch ?? { id: entryId, index: 0, size: 1 } }
+        : {}),
     }
     this.emit(live, [{ op: 'entry.add', entry }], options)
     if (from?.channelMessage) live.record.channelMessage = from.channelMessage
@@ -36977,50 +37003,33 @@ export class SessionManager {
     ) {
       nextLastTurn.switchAgentNoticeId = noticeId
     }
-    if (reusedErrorNotice) {
-      // Keep the original retry action even when the new explanation changes.
-      const templates = noticeTemplateFields(noticeDetails)
-      if (
-        reusedErrorNotice.title !== noticeDetails.title ||
-        (reusedErrorNotice.description ?? '') !== (noticeDetails.description ?? '') ||
-        !isDeepStrictEqual(noticeTemplateFields(reusedErrorNotice), templates) ||
-        !isDeepStrictEqual(reusedErrorNotice.noticeCopy, noticeDetails.noticeCopy)
-      ) {
-        this.emit(live, [
-          {
-            op: 'entry.update',
-            id: reusedErrorNotice.id,
-            changes: {
-              severity: 'error',
-              ...noticeDetails,
-              ...templates,
-              cause: reusedErrorNotice.cause,
-            },
+    // Even identical errors on the same card are distinct retry targets.
+    const details = { ...noticeDetails, retryTurnId: turn.turnId }
+    if (reusedErrorNotice || reuseNotice) {
+      this.emit(live, [
+        {
+          op: 'entry.update',
+          id: noticeId,
+          changes: {
+            severity: 'error',
+            ...details,
+            ...noticeTemplateFields(noticeDetails),
+            ...(reusedErrorNotice ? { cause: reusedErrorNotice.cause } : {}),
           },
-        ])
-      }
+        },
+      ])
     } else {
       this.emit(live, [
-        reuseNotice
-          ? {
-              op: 'entry.update',
-              id: noticeId,
-              changes: {
-                severity: 'error',
-                ...noticeDetails,
-                ...noticeTemplateFields(noticeDetails),
-              },
-            }
-          : {
-              op: 'entry.add',
-              entry: {
-                kind: 'notice',
-                id: noticeId,
-                severity: 'error',
-                ...noticeDetails,
-                after: agentEntryBefore(live.thread),
-              },
-            },
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'notice',
+            id: noticeId,
+            severity: 'error',
+            ...details,
+            after: agentEntryBefore(live.thread),
+          },
+        },
       ])
     }
     const pendingRewound = this.pendingRewoundView(live)
@@ -45414,7 +45423,7 @@ export class SessionManager {
     const prompts = batch.map((item) => ({ ...item, own: false }))
     this.noteTurnOrigin(live, prompts)
     const now = this.now()
-    const sent = batch.map((item) => ({
+    const sent = batch.map((item, index) => ({
       item,
       entryId: this.addPrompt(
         live,
@@ -45426,7 +45435,7 @@ export class SessionManager {
         item.kettu,
         undefined,
         undefined,
-        { deferTouch: true },
+        { deferTouch: true, reportBatch: reportBatchAt(batch, index) },
       ),
     }))
     const wireContent = interSessionWireContent(batch)
@@ -45596,7 +45605,9 @@ export class SessionManager {
         id: this.nextId(live),
         content: item.content,
         at: now,
-        ...(fromWaiting ? {} : { steered: true as const }),
+        ...(fromWaiting
+          ? { reportBatch: reportBatchAt(batch, taken.length) }
+          : { steered: true as const }),
         ...(item.from ? { from: item.from } : {}),
         ...(item.kettu ? { kettu: item.kettu } : {}),
       }

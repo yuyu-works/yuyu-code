@@ -1857,6 +1857,8 @@ export interface SessionPullRequest {
 }
 
 export interface SessionSummary {
+  /** Older hosts ignore a retry's failure identity. */
+  supportsTargetedRetry?: true
   /** Explicit execution-host support. Absent on older hosts and superseded Bot work. */
   canRetryBotWorkWithAgent?: boolean
   /** Manual suggestion only, calculated from the execution host's account and model catalog. */
@@ -2525,17 +2527,7 @@ export interface DiagnosticsBundle {
   mcpLogs?: (McpServerLog & { server: string })[]
 }
 
-/** Optional agent/account handoff parameters consumed before re-running a failed turn on retry. */
-export interface RetrySwitchAgentParams {
-  agentId: AgentId
-  options?: Record<string, string | boolean>
-  /** Target third-party model provider; null switches explicitly back to official login. */
-  provider?: SessionProviderView | null
-  /** Target role reference, null to exit the current role, or undefined to keep it. */
-  role?: string | null
-  summarize?: boolean
-  language?: string
-}
+export type { RetrySwitchAgentParams } from './continue-turn'
 
 /** Every request the agent host accepts, keyed by method name. */
 /** `sessions.create`'s worktree choice: a new worktree cut from `base`, or an existing one by `path`. */
@@ -4125,8 +4117,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Mcp
     result: TaskLogResult
   }
   'sessions.retry': {
-    // `startOver` goes on in a new conversation of the agent, where the error offers it.
-    params: { sessionId: string; switchAgent?: RetrySwitchAgentParams; startOver?: boolean }
+    params: import('./continue-turn').RetryParams
     result: 'skipped' | 'started' | 'resent' | void
   }
   // Drops the continuation Kettu planned after the plan window that stopped the last turn resets.

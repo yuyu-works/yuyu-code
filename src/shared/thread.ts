@@ -1492,6 +1492,8 @@ export type ThreadEntry =
        * report while reports are paused: the agent's replay never sends it, so the host keeps it.
        */
       shown?: true
+      /** Completion reports shown separately but sent as one turn, in this order. */
+      reportBatch?: { id: string; index: number; size: number }
     }
   | {
       kind: 'agent'
@@ -1529,6 +1531,8 @@ export type ThreadEntry =
         | 'imported_resumable'
         | 'imported_replica'
         | 'workflow_approved'
+      /** Changes even when a retry fails again on the same notice. */
+      retryTurnId?: string
       model?: string // out_of_credit: the session's model when the turn failed
       // workflow_approved: the version an agent in a Full access session approved itself.
       workflow?: ApprovedWorkflowNotice
@@ -3741,7 +3745,7 @@ function turnEndedOn(
     const entry = state.byId[state.order[i]!]
     if (entry?.kind !== 'user') continue
     if (entry.approval) return null
-    if (!entry.steered) return { notice, prompt: entry }
+    if (!entry.steered && !entry.shown) return { notice, prompt: entry }
   }
   return { notice, prompt: null }
 }
@@ -3899,6 +3903,8 @@ export function failedTurnRetryContent(
   if (status !== 'ready' && status !== 'closed') return null
   const turn = turnEndedOn(state, false)
   if (turn?.notice.id !== entryId) return null
+  // The last report alone is never the returned draft of a coalesced prompt.
+  if (turn.prompt?.reportBatch) return EMPTY_RETRY_CONTENT
   return turn.prompt?.content ?? (replica.older !== null ? EMPTY_RETRY_CONTENT : null)
 }
 
@@ -4675,6 +4681,15 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
     case 'user':
       return (
         isListOf(value.content, isUserContent) &&
+        (value.reportBatch === undefined ||
+          (isRecord(value.reportBatch) &&
+            isValidEntryId(value.reportBatch.id) &&
+            typeof value.reportBatch.index === 'number' &&
+            Number.isSafeInteger(value.reportBatch.index) &&
+            value.reportBatch.index >= 0 &&
+            typeof value.reportBatch.size === 'number' &&
+            Number.isSafeInteger(value.reportBatch.size) &&
+            value.reportBatch.size > value.reportBatch.index)) &&
         (value.agentRef === undefined || typeof value.agentRef === 'string') &&
         (value.attached === undefined || isListOf(value.attached, isPluginAttached)) &&
         (value.rewritten === undefined || isPluginRewritten(value.rewritten)) &&
@@ -4743,6 +4758,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.model === undefined || typeof value.model === 'string') &&
         (value.after === undefined || value.after === null || typeof value.after === 'string') &&
         (value.configWarning === undefined || isConfigWarningDetail(value.configWarning)) &&
+        (value.retryTurnId === undefined || isValidEntryId(value.retryTurnId)) &&
         (value.noticeCopy === undefined || isThreadNoticeCopy(value.noticeCopy)) &&
         (value.providerKey === undefined ||
           (isRecord(value.providerKey) &&
