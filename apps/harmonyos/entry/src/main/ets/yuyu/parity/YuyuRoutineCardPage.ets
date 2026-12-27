@@ -801,7 +801,7 @@ export struct YuyuRoutineCardPage {
   private subtitle(): string {
     const rt = this.routine()!;
     const zh = this.lang === 'zh-CN';
-    const cadence = scheduleLine(rt.trigger.schedule, this.lang, this.hour24);
+    const cadence = scheduleLine(rt.trigger.schedule, this.lang, this.hour24, this.hostZone);
     if (rt.state === 'done') {
       const at = rt.lastRun ? routineRunTime(rt.lastRun) ?? rt.lastRun.endedAt : undefined;
       if (!at) return routineCardWords(this.lang).once;

@@ -121,7 +121,7 @@ export struct YuyuRoutineSettings {
 
   private value(key: string): string {
     const r = this.rt;
-    if (key === 'time') return scheduleLine(r.trigger.schedule, this.lang, this.hour24);
+    if (key === 'time') return scheduleLine(r.trigger.schedule, this.lang, this.hour24, r.hostTimeZone);
     if (key === 'agent') return this.bot() || routineAgentLabel(this.store, r, this.lang);
     if (key === 'model') return this.model();
     if (key === 'project') return projectTitle(r, this.store) || routineCopy(this.lang).fieldNoProject;

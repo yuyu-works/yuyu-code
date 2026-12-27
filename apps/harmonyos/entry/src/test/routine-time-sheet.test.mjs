@@ -11,7 +11,7 @@ const scope = {
   i18n: { getTimeZone: name => ({ getOffset: () => name === 'Asia/Tokyo' ? 32400000 : 0 }) },
   scaledFont: n => n, routineLargeText: index => index >= 5, MONO_FONT_FAMILY: 'mono',
 };
-const { YuyuRoutineTimeSheet } = load('yuyu/parity/YuyuRoutineTimeSheet.ets', scope);
+const { YuyuRoutineTimeSheet, scheduleLine } = load('yuyu/parity/YuyuRoutineTimeSheet.ets', scope);
 
 test('only the checkmark saves, and last weekday cannot be cleared', t => {
   const writes = [];
@@ -124,4 +124,21 @@ test('a repeated clock label survives a fall-back transition and later changes i
     sheet.preview = ['01:30', '02:30', '03:30'];
     assert.deepEqual(times(), sheet.preview);
   }
+});
+
+test('a one-time date and its schedule line use the same weekday and the schedule zone for the year', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 24, 12) });
+  const initial = { kind: 'once', at: '2026-12-25T09:00' };
+  for (const [lang, label] of [['zh-CN', '12月25日 周五'], ['en', 'Fri, Dec 25']]) {
+    const sheet = open(YuyuRoutineTimeSheet, { initial, lang, hostZone: 'UTC', palette: {} });
+    t.after(() => sheet.aboutToDisappear());
+    assert.ok(textNodes(sheet).some(node => node.text === label));
+    assert.equal(scheduleLine(initial, lang, true, 'UTC'), label + ' 09:00');
+    assert.equal(sheet.draft().at, initial.at);
+  }
+  t.mock.timers.setTime(Date.UTC(2026, 11, 31, 18));
+  const next = { kind: 'once', at: '2027-01-01T16:00' };
+  assert.equal(scheduleLine(next, 'zh-CN', true, 'UTC'), '2027年1月1日 周五 16:00');
+  assert.equal(scheduleLine(next, 'en', false, 'UTC'), 'Fri, Jan 1, 2027 4:00 PM');
+  assert.equal(scheduleLine({ ...next, timeZone: 'Asia/Tokyo' }, 'en', true, 'UTC'), 'Fri, Jan 1 16:00');
 });

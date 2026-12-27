@@ -36,9 +36,23 @@ export function zoneDay(wall: number, today: number, lang: AppLanguage, showToda
   return routineDate(new Date(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 12).getTime(), lang);
 }
 
-export function scheduleLine(s: RoutineSchedule, lang: AppLanguage, hour24: boolean): string {
+function onceDate(day: string, lang: AppLanguage, zone: string): string {
+  const date = new Date(day + 'T12:00');
+  if (!Number.isFinite(date.getTime())) return day;
+  const now = Date.now();
+  const year = date.getFullYear();
+  const showYear = year !== new Date(now + zoneOffset(zone)(now)).getUTCFullYear();
+  const weekday = weekdayShortLabel(date.getDay(), lang);
+  const label = routineDate(date.getTime(), lang);
+  if (lang === 'zh-CN') return (showYear ? String(year) + '年' : '') + label + ' ' + weekday;
+  return weekday + ', ' + label + (showYear ? ', ' + year : '');
+}
+
+export function scheduleLine(s: RoutineSchedule, lang: AppLanguage, hour24: boolean, hostZone?: string): string {
   if (s.kind === 'unknown') return routineCopy(lang).schedUnknownKind;
-  if (s.kind === 'once') return s.at.slice(0, 10) + ' ' + clockText(s.at.slice(11), lang, hour24);
+  if (s.kind === 'once') {
+    return onceDate(s.at.slice(0, 10), lang, routineZone(s, hostZone)) + ' ' + clockText(s.at.slice(11), lang, hour24);
+  }
   const text = formatRoutineSchedule(s, lang);
   if (s.kind !== 'weekly') return text;
   const prefix = lang === 'zh-CN' && !text.startsWith('每') ? '每' : '';
@@ -241,7 +255,8 @@ export struct YuyuRoutineTimeSheet {
     Row({ space: 8 }) {
       Text(this.mode === 'once' ? routineCopy(this.lang).schedDate : (this.lang === 'zh-CN' ? '起算时间' : 'Count from'))
         .fontSize(this.font(16)).fontColor(this.palette.ink).layoutWeight(1);
-      Text(this.mode === 'once' ? this.date : zoneClock(this.startWall(), this.lang, this.hour24))
+      Text(this.mode === 'once' ? onceDate(this.date, this.lang, this.explicit || this.hostZone) :
+        zoneClock(this.startWall(), this.lang, this.hour24))
         .fontSize(this.font(16)).fontColor(this.palette.ink2);
       YuyuIcon({ icon: 'chevron-right', tint: this.palette.ink3, iconSize: 14 });
     }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 16, right: 16 })
