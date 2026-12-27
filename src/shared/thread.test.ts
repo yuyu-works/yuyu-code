@@ -1482,6 +1482,56 @@ describe('retryableTurn', () => {
     expect(turn?.prompt.id).toBe('e:1')
   })
 
+  const plan: ThreadEntry = {
+    kind: 'plan',
+    id: 'p:1',
+    items: [{ content: 'Check result', status: 'completed', priority: 'medium' }],
+  }
+  const approval: ThreadEntry = { ...user, id: 'u:approval', approval: true }
+
+  it('keeps only the latest failure active and retryable after a plan update', () => {
+    const old = { ...failed, id: 'n:old' }
+    const thread = state([user, old, done, failed, plan])
+    const replica = { state: thread, older: null }
+    expect(lastVisibleEntry(thread)).toBe(failed)
+    expect(turnFailedNoticeState(thread, old.id)).toBe('recovered')
+    expect(failedTurnRetryContent(replica, old.id)).toBeNull()
+    expect(failedTurnRetryContent(replica, failed.id)).toBe(user.content)
+    expect(turnFailedNoticeState(thread, failed.id)).toBe('active')
+    expect(canDismissTurnFailedNotice(thread, failed.id)).toBe(false)
+    expect(trailingRetryableNotice(thread)).toBeNull()
+  })
+
+  it('keeps a paged failure active after a plan update until its prompt loads', () => {
+    const page = state([failed, plan])
+    expect(trailingRetryableNotice(page)).toBe(failed)
+    expect(turnFailedNoticeState(page, failed.id)).toBe('active')
+    expect(failedTurnRetryContent({ state: page, older: 1 }, failed.id)).toBe(EMPTY_RETRY_CONTENT)
+    expect(failedTurnRetryContent({ state: page, older: null }, failed.id)).toBeNull()
+    expect(retryableTurn(prependEntries(page, [user]))?.prompt).toBe(user)
+  })
+
+  it('does not retry across new work, a card answer or a later stop', () => {
+    const boundaries: ThreadEntry[] = [
+      done,
+      { ...user, id: 'u:new' },
+      approval,
+      { kind: 'turn_end', id: 'end', stopReason: 'end_turn', durationMs: 1 },
+      { ...failed, id: 'stop', cause: 'agent_stopped' },
+      { ...failed, id: 'blocked', cause: 'update_resume_blocked' },
+    ]
+    for (const boundary of boundaries) {
+      const tail = [failed, plan, boundary]
+      expect(retryableTurn(state([user, ...tail]))).toBeNull()
+      expect(trailingRetryableNotice(state(tail))).toBeNull()
+      expect(turnFailedNoticeState(state(tail), failed.id)).toBe('recovered')
+    }
+    expect(retryableTurn(state([user, approval, failed, plan]))).toBeNull()
+    expect(trailingRetryableNotice(state([approval, failed, plan]))).toBeNull()
+    expect(retryableTurn(state([user, unpaid, plan]))).toBeNull()
+    expect(retryableTurn(state([user, failed, { ...plan, id: 'p:2' }, done, plan]))).toBeNull()
+  })
+
   it('gives a turn refused for want of credit too', () => {
     expect(retryableTurn(state([user, unpaid]))?.notice.cause).toBe('out_of_credit')
   })

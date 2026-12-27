@@ -17054,7 +17054,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
     expect(prompt).not.toHaveBeenCalled()
   })
 
-  it('retries a failed turn after release even when the latest stored page cuts off the user prompt', async () => {
+  it('retries after a plan update when the latest stored page cuts off the user prompt', async () => {
     const repo = path.join(dir, 'repo-paged-retry')
     await mkdir(repo, { recursive: true })
 
@@ -17101,6 +17101,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
       description: 'API Error: HTTP 503 service temporarily unavailable',
       cause: 'turn_failed',
     }
+    const plan: ThreadEntry = { kind: 'plan', id: 'p:503', items: [] }
     const stored: StoredThread = {
       head: { agentId: 'claude-code', acpSessionId: 'acp-long-1' },
       session: EMPTY_SESSION,
@@ -17108,6 +17109,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
         { pos: 0, entry: userEntry },
         { pos: 501, entry: middleWork },
         { pos: 502, entry: failedNotice },
+        { pos: 503, entry: plan },
       ],
       setAside: [],
     }
@@ -17116,7 +17118,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
         head: stored.head,
         session: stored.session,
         // Simulates a PAGE_LIMIT cut that omits the turn's opening user prompt at pos 0.
-        entries: [middleWork, failedNotice],
+        entries: [middleWork, failedNotice, plan],
         from: 501,
         older: 501,
         plan: null,
@@ -17174,6 +17176,9 @@ describe('sessions.retry error recovery and subagent guard', () => {
       expect(promptCalls).toHaveLength(1)
     })
     expect(promptCalls[0]).toEqual([{ type: 'text', text: 'Retry this long turn' }])
+    await vi.waitFor(() => expect(sessions.summary('sess-paged-retry').status).toBe('ready'))
+    await sessions.retry('sess-paged-retry')
+    expect(promptCalls).toHaveLength(1)
   })
 
   it('continues in place instead of resending a stale user prompt when retrying a failure after an earlier turn_end', async () => {
