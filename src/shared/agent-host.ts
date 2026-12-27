@@ -6638,6 +6638,8 @@ export type HostEvent =
   // Only the desktop serving the page receives these events. Calls use `browser.answer`.
   | { type: 'browser.call'; call: BrowserDeviceCall }
   | ({ type: 'browser.selectTab' } & BrowserTabSelection)
+  // Consumed by the previous desktop's outbox on rebind, never sent over the connection.
+  | { type: 'browser.cancelTabSelection'; sessionId: string }
   | {
       type: 'browser.originDecided'
       sessionId: string

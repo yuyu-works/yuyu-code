@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { BROWSER_UNAVAILABLE, type BrowserCallAnswer } from '@shared/browser'
+import {
+  BROWSER_UNAVAILABLE,
+  type BrowserCallAnswer,
+  type SessionBrowserTab,
+} from '@shared/browser'
 import type { HostToMain } from '@shared/host-control'
 import type { PortDevice } from '@shared/remote/device'
+import { BrowserTabsReporter } from '../../main/browser/tabs-reporter'
+import { Outbox, type OutboxConnection } from '../../remote-host/outbox'
 import { startTestHost, type TestHost, type TestPort } from '../testing/harness'
 
 const hosts: TestHost[] = []
@@ -68,6 +74,132 @@ async function sendMessageAndWaitReady(
 }
 
 describe('cross-device browser route stickiness (#6681)', () => {
+  const firstTab = {
+    id: 't1',
+    url: null,
+    title: null,
+    active: true,
+    by: 'user' as const,
+    allowed: false,
+  }
+  const secondTab = { ...firstTab, id: 't2', active: false }
+  const tabs = [{ ...firstTab, selectionRevision: 1 }, secondTab]
+
+  it('rejects a phone pick from the previous desktop even when both report t2', async () => {
+    const host = await startTestHost({ hasMainBrowser: true })
+    hosts.push(host)
+    const phone = host.connect(PHONE_DEVICE)
+    const mac = host.connect(MAC_DEVICE)
+    const { id: sessionId } = await host.connect().request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: host.project,
+    })
+    host.host.browserTabsChanged(sessionId, tabs)
+    await phone.request('sessions.watch', { sessionId })
+    const old = await phone.request('browser.tabs', { sessionId })
+    await mac.request('browser.reportTabs', { sessionId, tabs })
+    await mac.request('browser.bind', { sessionId })
+    await expect(
+      phone.request('browser.selectTab', { sessionId, tabId: old.tabs[1]!.id }),
+    ).rejects.toMatchObject({ code: 'not_found' })
+    expect(mac.events.some((event) => event.type === 'browser.selectTab')).toBe(false)
+
+    const current = await phone.request('browser.tabs', { sessionId })
+    expect(current.tabs[1]!.id).not.toBe(old.tabs[1]!.id)
+    expect(phone.events).toContainEqual({ type: 'browser.tabs', sessionId, ...current })
+    await phone.request('browser.selectTab', { sessionId, tabId: current.tabs[1]!.id })
+    await mac.until(() => mac.events.some((event) => event.type === 'browser.selectTab'))
+    expect(mac.events).toContainEqual(
+      expect.objectContaining({ type: 'browser.selectTab', sessionId, tabId: 't2' }),
+    )
+  })
+
+  it('does not replay an unacknowledged phone pick after another desktop takes over', async () => {
+    const host = await startTestHost({ hasMainBrowser: true })
+    hosts.push(host)
+    const phone = host.connect(PHONE_DEVICE)
+    const mac = host.connect(MAC_DEVICE)
+    const { id: sessionId } = await host.connect().request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: host.project,
+    })
+    const picks: string[] = []
+    let report: SessionBrowserTab[] = []
+    const reporter = new BrowserTabsReporter({
+      hostOf: () => 'owner',
+      reportLocal: () => {},
+      syncLocal: () => {},
+      reportRemote: (_host, _session, value) => {
+        report = value
+        return true
+      },
+      selectTab: (_, tabId) => picks.push(tabId),
+      debounceMs: 0,
+    })
+    reporter.update(sessionId, [firstTab, secondTab])
+    await mac.request('browser.reportTabs', { sessionId, tabs: report })
+    const select = async (index: number): Promise<void> => {
+      const list = await phone.request('browser.tabs', { sessionId })
+      await phone.request('browser.selectTab', { sessionId, tabId: list.tabs[index]!.id })
+    }
+    const outbox = new Outbox({ acks: true, dropped: () => {}, overflowed: () => {} })
+    const transport = { buffered: () => 0, drained: async () => {} }
+    const lost: unknown[] = []
+    outbox.attach({
+      channel: {
+        send: async (message) => {
+          lost.push(message)
+        },
+      },
+      transport,
+    })
+    const forward = async (): Promise<void> => {
+      for (const event of mac.events.splice(0)) {
+        if (event.type.startsWith('browser.')) {
+          await outbox.push({ kind: 'json', value: { type: 'event', event } })
+        }
+      }
+    }
+    await select(1)
+    await mac.until(() => mac.events.some((event) => event.type === 'browser.selectTab'))
+    await forward()
+    expect(lost).toContainEqual({
+      kind: 'json',
+      value: {
+        type: 'event',
+        event: expect.objectContaining({ type: 'browser.selectTab', tabId: 't2' }),
+      },
+    })
+    outbox.detach()
+    host.host.browserTabsChanged(sessionId, [...tabs, { ...secondTab, id: 't3' }])
+    host.host.browserBound([sessionId])
+    await select(2)
+    expect(host.sent).toContainEqual(
+      expect.objectContaining({ type: 'host:browser-select-tab', sessionId, tabId: 't3' }),
+    )
+    await forward()
+
+    // Resuming keeps the main port and its reporter, with no hostClosed/hostOpened pair.
+    const resumed: OutboxConnection = {
+      channel: {
+        send: async (message) => {
+          if (message.kind === 'json') {
+            reporter.selectTab('owner', (message.value as { event: unknown }).event)
+          }
+        },
+      },
+      transport,
+    }
+    outbox.attach(resumed, 0)
+    expect(picks).toEqual([])
+    await mac.request('browser.bind', { sessionId })
+    await select(1)
+    await mac.until(() => mac.events.some((event) => event.type === 'browser.selectTab'))
+    await forward()
+    expect(picks).toEqual(['t2'])
+    outbox.close()
+  })
+
   it('routes phone tab selection only to the bound desktop with that open tab', async () => {
     const host = await startTestHost({ hasMainBrowser: true })
     hosts.push(host)
@@ -80,15 +212,28 @@ describe('cross-device browser route stickiness (#6681)', () => {
     })
     const a = { id: 'a', url: null, title: null, active: true, by: 'user' as const, allowed: false }
     const b = { ...a, id: 'b', active: false }
+    host.host.browserTabsChanged(sessionId, [a, b])
+    expect(await phone.request('browser.tabs', { sessionId })).toEqual({ tabs: [a, b] })
+    await expect(
+      phone.request('browser.selectTab', { sessionId, tabId: 'b' }),
+    ).rejects.toMatchObject({
+      code: 'not_found',
+    })
     host.host.browserTabsChanged(sessionId, [{ ...a, selectionRevision: 1 }, b])
-    const params = { sessionId, tabId: 'b' }
+    const local = await phone.request('browser.tabs', { sessionId })
+    expect(local.tabs).toEqual([
+      { ...a, id: expect.any(String) },
+      { ...b, id: expect.any(String) },
+    ])
+    const params = { sessionId, tabId: local.tabs[1]!.id }
     await expect(win.request('browser.selectTab', params)).rejects.toMatchObject({
       code: 'forbidden',
     })
     await expect(mac.request('browser.selectTab', params)).rejects.toMatchObject({
       code: 'forbidden',
     })
-    expect(await phone.request('browser.tabs', { sessionId })).toEqual({ tabs: [a, b] })
+    host.host.browserTabsChanged(sessionId, [{ ...a, selectionRevision: 1, title: 'Updated' }, b])
+    expect((await phone.request('browser.tabs', { sessionId })).tabs[1]?.id).toBe(params.tabId)
     await phone.request('browser.selectTab', params)
     expect(host.sent).toContainEqual(
       expect.objectContaining({
@@ -99,11 +244,14 @@ describe('cross-device browser route stickiness (#6681)', () => {
       }),
     )
     await mac.request('browser.bind', { sessionId })
+    expect(await phone.request('browser.tabs', { sessionId })).toEqual({ tabs: [] })
     await mac.request('browser.reportTabs', {
       sessionId,
       tabs: [{ ...a, selectionRevision: 2 }, b],
     })
-    await phone.request('browser.selectTab', params)
+    const remote = await phone.request('browser.tabs', { sessionId })
+    const current = { sessionId, tabId: remote.tabs[1]!.id }
+    await phone.request('browser.selectTab', current)
     await mac.until(() => mac.events.some((event) => event.type === 'browser.selectTab'))
     expect(mac.events).toContainEqual(
       expect.objectContaining({
@@ -118,7 +266,7 @@ describe('cross-device browser route stickiness (#6681)', () => {
       sessionId,
       tabs: [{ ...a, selectionRevision: 2 }, b],
     })
-    await expect(phone.request('browser.selectTab', params)).rejects.toMatchObject({
+    await expect(phone.request('browser.selectTab', current)).rejects.toMatchObject({
       code: 'not_found',
     })
     expect(host.sent.filter((message) => message.type === 'host:browser-select-tab')).toHaveLength(
