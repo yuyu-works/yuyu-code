@@ -84,6 +84,45 @@ import YuyuKit
     #expect(shown.count == [0, 50, 51][successfulPages])
   }
 
+  @Test func failedRefreshKeepsEarlierRunsWithoutCountingThemAsRead() async {
+    struct Offline: Error {}
+    let first = run("first", .succeeded, 5)
+    let older = run("older", .failed, 3)
+    let oldest = run("oldest", .succeeded, 2)
+    var shown = RunPage(runs: [run("first", .running, 5), older, oldest], older: 2)
+    var cursors: [Double?] = []
+    var read: [RoutineRun] = []
+    let complete = try? await RoutineHistory.readUnseen(.init(failed: 1, ended: 2)) { cursor in
+      cursors.append(cursor)
+      if cursor != nil { throw Offline() }
+      return RunPage(runs: [first], older: 5)
+    } publish: { page in
+      read = page.runs
+      shown = RoutineHistory.pageForDisplay(page, keeping: shown)
+    }
+    #expect(complete == nil)
+    #expect(cursors == [nil, 5])
+    #expect(read == [first])
+    #expect(shown.runs == [first, older, oldest])
+    #expect(shown.older == 2)
+  }
+
+  @Test func refreshedPagesReplaceDuplicatesAndAdvancePastTheCachedTail() {
+    let earlier = run("earlier", .failed, 4)
+    let first = run("first", .succeeded, 6)
+    let second = run("second", .succeeded, 5)
+    let cached = RunPage(runs: [second, earlier], older: 4)
+    let partial = RoutineHistory.pageForDisplay(RunPage(runs: [first, second], older: 5), keeping: cached)
+    #expect(partial == RunPage(runs: [first, second, earlier], older: 4))
+    let next = RunPage(runs: [first, second, earlier, run("last", .succeeded, 3)], older: 3)
+    #expect(RoutineHistory.pageForDisplay(next, keeping: partial) == next)
+    let end = RunPage(runs: [first, second], older: nil)
+    #expect(RoutineHistory.pageForDisplay(end, keeping: next) == end)
+    let allLoaded = RunPage(runs: [second, earlier], older: nil)
+    let refreshed = RoutineHistory.pageForDisplay(RunPage(runs: [first, second], older: 5), keeping: allLoaded)
+    #expect(refreshed == RunPage(runs: [first, second, earlier], older: nil))
+  }
+
   @Test func missingOrRepeatedUnseenIDsDoNotAuthorizeAMark() async throws {
     let first = run("first", .failed, 1)
     let complete = try await RoutineHistory.readUnseen(.init(failed: 2, ended: 2)) { cursor in

@@ -260,7 +260,8 @@ struct RoutineCardPage: View {
       let complete = try await RoutineHistory.readUnseen(target.unseen) { cursor in
         try await host.client.runs(routineId, before: cursor)
       } publish: { page in
-        store.putRuns(host.id, routineId, page)
+        let cached = store.runs["\(host.id)/\(routineId)"]
+        store.putRuns(host.id, routineId, RoutineHistory.pageForDisplay(page, keeping: cached))
         remember(target, runs: page.runs)
       }
       guard !Task.isCancelled, live, let current = routine else { return }

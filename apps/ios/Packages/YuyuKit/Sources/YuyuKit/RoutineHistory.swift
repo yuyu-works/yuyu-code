@@ -48,6 +48,17 @@ public struct RoutineHistory: Sendable {
     return run.time ?? run.endedAt
   }
 
+  /// Keep manually loaded pages visible while the newest pages refresh. As in
+  /// loadRuns, the fresh list wins by ID, including when it reaches the end.
+  /// Cached runs are for display only and cannot authorize a markSeen.
+  public static func pageForDisplay(_ fresh: RunPage, keeping cached: RunPage?) -> RunPage {
+    guard fresh.older != nil, let cached else { return fresh }
+    var ids = Set(fresh.runs.map(\.id))
+    let earlier = cached.runs.filter { ids.insert($0.id).inserted }
+    guard !earlier.isEmpty else { return fresh }
+    return RunPage(runs: fresh.runs + earlier, older: cached.older)
+  }
+
   /// Only pages read during this pass can authorize the host's all-or-nothing mark.
   /// Publish each page immediately, including when the following read fails.
   public static func readUnseen(
