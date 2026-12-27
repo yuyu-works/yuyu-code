@@ -104,6 +104,13 @@ extension ArtifactPrintPlan {
           const title = root.querySelector('h1,h2,h3,h4,h5,h6')?.innerText.trim()
           return title && text.startsWith(title) ? text.slice(title.length).trim() : text
         }
+        // A single update can be a paused progress label. Match a whole line ending in an
+        // incomplete percentage or count, regardless of the language of the label.
+        const progressOnly = text => {
+          if (text.includes('\n')) return false
+          const count = text.normalize('NFKC').match(/^\D*(\d+(?:[.,]\d+)?)\s*(?:%|\/\s*(\d+))\.*$/)
+          return count && Number(count[1].replace(',', '.')) < Number(count[2] ?? 100)
+        }
         const media = root => [...root.querySelectorAll('img,svg,canvas,video')]
           .filter(el => el.getClientRects().length)
         const remember = root => {
@@ -174,7 +181,10 @@ extension ArtifactPrintPlan {
           // Ignore timers beyond the deadline only when there is a printable body.
           if (!deferred) return
           const before = initial.get(root)
-          if ((!withinCapture || before.allowFirstText) && bodyText(root)) return
+          if (!withinCapture || before.allowFirstText) {
+            const text = bodyText(root)
+            if (text && (!withinCapture || !progressOnly(text))) return
+          }
           if (!media(root).some(el => !withinCapture || !before.media.has(el))) event.preventDefault()
         }, true)
       })()

@@ -179,6 +179,34 @@
       #expect(ContinuousClock.now - started < .seconds(8))
     }
 
+    @Test(arguments: ["Loading 50%", "Rendering 2 / 5"])
+    func singleProgressUpdateDoesNotFinishTheReport(_ progress: String) async throws {
+      let html = """
+        <body><h1>Report</h1><p id="result"></p>
+        <script>
+          const result = document.getElementById('result')
+          setTimeout(() => result.textContent = '\(progress)', 500)
+          setTimeout(() => result.textContent = 'FINAL', 8000)
+        </script></body>
+        """
+      #expect(try await probe(html, expectedText: "FINAL") == [])
+    }
+
+    @Test(arguments: ["Complete 100%", "50% of respondents agreed"])
+    func finishedReportDoesNotWaitForFallback(_ text: String) async throws {
+      let html = """
+        <body><h1>Report</h1><p id="result"></p>
+        <script>
+          const result = document.getElementById('result')
+          setTimeout(() => result.textContent = '\(text)', 500)
+          setTimeout(() => {}, 10000)
+        </script></body>
+        """
+      let started = ContinuousClock.now
+      #expect(try await probe(html, expectedText: text) == [])
+      #expect(ContinuousClock.now - started < .seconds(8))
+    }
+
     @Test(arguments: ["", "0%"], [true, false])
     func progressUpdatesDoNotReplaceTheFinalBody(_ initial: String, _ pauses: Bool) async throws {
       let html = """
