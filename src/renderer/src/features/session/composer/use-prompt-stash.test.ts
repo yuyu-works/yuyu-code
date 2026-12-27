@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StateCreator } from 'zustand/vanilla'
+import type { AccountStatus } from '@shared/account'
+import type { BotView } from '@shared/bots'
 import type { SavedAttachment } from '@shared/prompt-stash'
 import type { PromptBoxState } from './use-prompt-box'
 
@@ -286,6 +288,16 @@ vi.mock('@renderer/stores/attachments', () => ({
   draftAttachments: () => [],
 }))
 
+vi.mock('@renderer/stores/sessions', () => ({}))
+vi.mock('@renderer/stores/bot-chat-list', () => ({ forgetBotChatLists: vi.fn() }))
+vi.mock('@renderer/lib/host', () => ({
+  hostAt: vi.fn(),
+  botKey: (_home: null, id: string) => id,
+  botHost: () => null,
+  hostOfBotKey: () => null,
+  learnBotHost: () => true,
+}))
+
 vi.mock('@renderer/stores/threads', () => ({
   useThreadsStore: {
     getState: () => ({ replicas: {} }),
@@ -446,6 +458,113 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
     warnSpy.mockRestore()
     vi.unstubAllGlobals()
   })
+
+  it.each(['answer', 'push', 'list', 'account switch', 'full storage'])(
+    'keeps a replaced empty main stash recoverable after a Bot restore via %s',
+    async (source) => {
+      const { useBotsStore } = await import('@renderer/stores/bots')
+      const { useAccountStore } = await import('@renderer/stores/account')
+      const { hostAt } = await import('@renderer/lib/host')
+      const { botChats } = await import('@shared/bots')
+      const { botChatDraftId } = await import('@shared/sidebar-drafts')
+      const drafts = await import('./drafts')
+      const stash = await import('@renderer/stores/prompt-stash')
+      const { usePromptStash } = await import('./use-prompt-stash')
+      const switchTo = (id: string) =>
+        useAccountStore.setState({
+          status: { state: 'signed-in', account: { id } } as AccountStatus,
+        })
+      switchTo('first')
+      const bots = useBotsStore.getState()
+      const chat = {
+        id: 'personal',
+        kind: 'user',
+        sessionId: 'existing-session',
+        archived: true,
+        title: 'Earlier',
+        createdAt: 1,
+        updatedAt: 2,
+      } as const
+      const before = {
+        id: 'helper',
+        createdAt: 1,
+        updatedAt: 2,
+        mainSessionId: null,
+        chats: [chat],
+      } as BotView
+      const after = {
+        ...before,
+        updatedAt: 3,
+        defaultChatId: chat.id,
+        mainSessionId: chat.sessionId,
+        chats: [{ ...chat, archived: false, updatedAt: 3 }],
+      }
+      if (source === 'push') before.chats = botChats(before)
+      bots.receiveBot(before)
+      const scope = botChatDraftId(before.id, botChats(before)[0]!)
+      const stashText = (key: string, text: string) => {
+        const fake = createFakeBox(key, text, drafts)
+        const hook = mountHook(() => usePromptStash({ box: fake.box, hostId: null }))
+        expect(hook.current.stashCurrent()).toBe(true)
+        expect(fake.getText()).toBe('')
+        hook.unmount()
+        return stash.stashedPromptsForScope(key)[0]!.id
+      }
+      stashText(chat.sessionId, 'already stashed')
+      drafts.writeDraft(chat.sessionId, 'still editing')
+      drafts.flushDraft(chat.sessionId)
+      const id = stashText(scope, 'first message')
+
+      vi.mocked(hostAt).mockResolvedValueOnce(after)
+      if (source === 'push') bots.receiveBot(after, null, { pushed: true })
+      if (source === 'list') bots.receiveBotList({ bots: [after], requests: [], channels: [] })
+      const saved = storage.snapshot()
+      if (source === 'full storage') storage.quotaCodeUnits = storage.usedCodeUnits()
+      const restoring = bots.restoreChat(before.id, chat.id)
+      if (source === 'account switch') {
+        switchTo('second')
+        expect(stash.stashedPromptsForScope(scope)).toEqual([])
+        stashText(scope, 'another account')
+      }
+      await restoring
+      if (source === 'account switch') {
+        expect(stash.stashedPromptsForScope(scope).map((item) => item.text)).toEqual([
+          'another account',
+        ])
+        expect(useBotsStore.getState().chatShown[before.id]).toBeUndefined()
+        switchTo('first')
+        bots.receiveBot(after, null, { pushed: true })
+      }
+      const open = botChats(useBotsStore.getState().byId[before.id]!).filter((c) => !c.archived)
+      expect(open.map((c) => c.id)).toEqual([chat.id])
+      const target = botChatDraftId(before.id, open[0]!)
+      if (source === 'full storage') {
+        expect(storage.snapshot()).toEqual(saved)
+        storage.quotaCodeUnits = 8_192
+      } else {
+        stash.reloadStashedPrompts()
+      }
+      expect(drafts.readDraft(target)).toBe('still editing')
+      expect(stash.stashedPromptsForScope(target).map((item) => item.text)).toEqual([
+        'first message',
+        'already stashed',
+      ])
+      switchTo('second')
+      expect(stash.stashedPromptsForScope(target)).toEqual([])
+      expect(stash.takeStashedPrompt(id, target).entry).toBeNull()
+      expect(stash.clearStashedPromptsForScope(target).removed).toEqual([])
+      switchTo('first')
+      const box = createFakeBox(target, drafts.readDraft(target), drafts)
+      const hook = mountHook(() => usePromptStash({ box: box.box, hostId: null }))
+      hook.current.restoreEntry(id)
+      expect(box.getText()).toBe('first message')
+      expect(hook.current.items.map((item) => item.text)).toEqual([
+        'still editing',
+        'already stashed',
+      ])
+      hook.unmount()
+    },
+  )
 
   it('aborts swap-restore on quota failure, keeps current draft B and stashed A intact across reload, and warns the user', async () => {
     const drafts = await import('./drafts')

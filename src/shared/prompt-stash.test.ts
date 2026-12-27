@@ -700,6 +700,37 @@ describe('prompt-stash shared logic', () => {
       ])
     })
 
+    it('only recovers a displaced empty main in the personal chat restored as default', () => {
+      const main = { id: 'main-1', kind: 'main', sessionId: null, archived: false }
+      const chat = { id: 'main', kind: 'user', sessionId: 'existing', archived: true }
+      const previous = { id: remoteBotA, mainSessionId: null, chats: [main, chat] }
+      const open = { ...chat, archived: false }
+      const next = { id: remoteBotA, mainSessionId: open.sessionId, chats: [open] }
+      const scope = botEmptyPromptStashScopeKey(remoteBotA)
+
+      expect(planBotPromptStashReconciliation(previous, next)).toEqual({
+        migrations: [{ fromScope: scope, toScope: open.sessionId }],
+        removeScopes: [],
+      })
+      expect(planBotPromptStashReconciliation(previous, { ...next, id: remoteBotB })).toEqual({
+        migrations: [],
+        removeScopes: [],
+      })
+      expect(planBotPromptStashReconciliation(previous, { ...next, chats: [open, main] })).toEqual({
+        migrations: [],
+        removeScopes: [],
+      })
+      expect(
+        planBotPromptStashReconciliation(previous, { ...next, defaultChatId: 'other' }),
+      ).toEqual({ migrations: [], removeScopes: [scope] })
+      for (const other of [{ ...open, id: 'other' }, { ...open, kind: 'channel' }, chat]) {
+        expect(planBotPromptStashReconciliation(previous, { ...next, chats: [other] })).toEqual({
+          migrations: [],
+          removeScopes: [scope],
+        })
+      }
+    })
+
     it('plans migrations and orphan cleanups across Bot chat lifecycle transitions', () => {
       // 1. Empty main chat sends first message -> migrates bot:<id> to new mainSessionId.
       expect(

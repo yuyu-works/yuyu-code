@@ -13,6 +13,7 @@ import {
   grantsFromAuthorizedHosts,
 } from '@shared/bot-grants'
 import {
+  botChatOfSession,
   botChats,
   isBotDefaultChat,
   type BotChat,
@@ -94,9 +95,11 @@ import { loadBotGroups } from './bot-groups'
 import { forgetBotChatLists } from './bot-chat-list'
 import { botChatsBefore, keepShownBotChat, shownBotChatAfter } from './bot-chat-views'
 import {
+  botStashAccountId,
   migratePromptStashScope,
   removeStashedPromptsByScope,
   removeStashedPromptsForBot,
+  setBotStashSessionLookup,
 } from './prompt-stash'
 import { useSessionsStore } from './sessions'
 
@@ -330,6 +333,7 @@ function botPromptStashSnapshot(bot: BotView): BotPromptStashSnapshot {
   return {
     id: bot.id,
     mainSessionId: bot.mainSessionId,
+    defaultChatId: bot.defaultChatId,
     chats: botChats(bot),
   }
 }
@@ -340,7 +344,9 @@ function reconcileBotPromptStash(previous: BotView, next: BotView): void {
     botPromptStashSnapshot(next),
   )
   for (const { fromScope, toScope } of plan.migrations) {
-    const { evicted } = migratePromptStashScope(fromScope, toScope)
+    const { evicted } = migratePromptStashScope(fromScope, toScope, {
+      allowEviction: !botChatOfSession(previous, toScope)?.archived,
+    })
     if (evicted.length > 0) releaseStashedAttachments(evicted)
   }
   for (const scope of plan.removeScopes) {
@@ -1629,7 +1635,10 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async restoreChat(botId, chatId) {
     const home = get().homes[botId] ?? botHost(botId)
+    const account = botStashAccountId()
     const bot = scopeBotView(home, await hostAt(home, 'bots.restoreChat', { botId, chatId }))
+    // A late answer must not move the new account's stash or switch its active chat.
+    if (account !== botStashAccountId()) return bot
     get().receiveBot(bot, home)
     get().showChat(botId, chatId)
     return bot
@@ -2364,6 +2373,10 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     })
   },
 }))
+
+setBotStashSessionLookup((id) =>
+  Object.values(useBotsStore.getState().byId).some((bot) => botChatOfSession(bot, id) !== null),
+)
 
 /** Returns Bots sorted by priority: needs_you > running > idle > paused, then recency. */
 export function sortedBots(byId: Record<string, BotView>): BotView[] {
