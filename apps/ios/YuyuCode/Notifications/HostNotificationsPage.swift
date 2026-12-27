@@ -20,7 +20,7 @@ struct HostNotificationsPage: View {
             Toggle(isOn: binding(kind, state)) {
               TwoLineLabel(title: Text(kind.title), note: kind.note(host), icon: kind.icon)
             }
-            .disabled(!editable)
+            .disabled(!editable || (kind == .subscriptionExpiry && notifications.savingExpiry.contains(host.id)))
           }
         } footer: {
           FormFootnoteMark {
@@ -151,11 +151,11 @@ private struct MutedRow: View {
 
 /// What a host can notify about, as its choices name them, and Only while I'm away.
 enum NotificationKind: CaseIterable, Identifiable {
-  case permission, turnEnded, routines, errors, updates, planLimits, tasks, devices, onlyAway
+  case permission, turnEnded, routines, errors, updates, planLimits, subscriptionExpiry, tasks, devices, onlyAway
 
   /// Every kind a host may send, without Only while I'm away.
   static var allCases: [NotificationKind] {
-    [.permission, .turnEnded, .routines, .errors, .updates, .planLimits, .tasks, .devices]
+    [.permission, .turnEnded, .routines, .errors, .updates, .planLimits, .subscriptionExpiry, .tasks, .devices]
   }
 
   /// The kinds this host sends: the newer ones only when its choices carry them.
@@ -164,6 +164,7 @@ enum NotificationKind: CaseIterable, Identifiable {
       switch kind {
       case .updates: choices.updates != nil
       case .planLimits: choices.planLimits != nil
+      case .subscriptionExpiry: YuyuBrand.SUBSCRIPTION_DATES && choices.subscriptionExpiry != nil
       case .tasks: choices.tasks != nil
       case .devices: choices.device != nil
       default: true
@@ -191,6 +192,7 @@ enum NotificationKind: CaseIterable, Identifiable {
     case .errors: "Errors"
     case .updates: "Kettu updates"
     case .planLimits: "Plan limits"
+    case .subscriptionExpiry: LocalizedStringResource("Subscription expiry", table: "Yuyu")
     case .tasks: "Workflow tasks"
     case .devices: "Devices"
     case .onlyAway: "Only while I'm away"
@@ -205,6 +207,7 @@ enum NotificationKind: CaseIterable, Identifiable {
     case .errors: Text("A turn, a session's start or a routine's run fails")
     case .updates: Text("A new version is ready on \(host.displayName)")
     case .planLimits: Text("A limit reaches 90%, is used up or resets")
+    case .subscriptionExpiry: Text("A subscription stops or ends in 7 days or 1 day", tableName: "Yuyu")
     case .tasks: Text("A task waits for your step, or is done")
     case .devices: Text("A device asks to join \(host.displayName), or joined it")
     case .onlyAway: Text("Not while you use Kettu on \(host.displayName)")
@@ -219,6 +222,7 @@ enum NotificationKind: CaseIterable, Identifiable {
     case .errors: .alert
     case .updates: .download
     case .planLimits: .usage
+    case .subscriptionExpiry: .calendar
     case .tasks: .flow
     case .devices: .userAdd
     case .onlyAway: .computer
@@ -233,6 +237,7 @@ enum NotificationKind: CaseIterable, Identifiable {
     case .errors: choices.errors
     case .updates: choices.updates ?? false
     case .planLimits: choices.planLimits ?? false
+    case .subscriptionExpiry: choices.subscriptionExpiry ?? false
     case .tasks: choices.tasks ?? false
     case .devices: choices.device ?? false
     case .onlyAway: choices.onlyAway
@@ -247,6 +252,7 @@ enum NotificationKind: CaseIterable, Identifiable {
     case .errors: NotificationsUpdate(errors: on)
     case .updates: NotificationsUpdate(updates: on)
     case .planLimits: NotificationsUpdate(planLimits: on)
+    case .subscriptionExpiry: NotificationsUpdate(subscriptionExpiry: on)
     case .tasks: NotificationsUpdate(tasks: on)
     case .devices: NotificationsUpdate(device: on)
     case .onlyAway: NotificationsUpdate(onlyAway: on)

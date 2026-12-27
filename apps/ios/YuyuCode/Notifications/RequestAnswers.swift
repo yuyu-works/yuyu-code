@@ -369,6 +369,15 @@ extension NotificationsModel {
     case .deviceJoined:
       app.popToRoot()
       return app.open(.host(host.id))
+    case .subscriptionExpiry:
+      guard YuyuBrand.SUBSCRIPTION_DATES else { return }
+      if let id = notice.agentId {
+        app.popToRoot()
+        app.open(.manage(host.id, .agent(id)))
+      } else {
+        app.openExternalUsage(hostId: host.id)
+      }
+      return
     case .planLimit:
       app.openExternalUsage(hostId: host.id)
       return
