@@ -614,7 +614,7 @@ export class Updater {
   /** Monotonic generation incremented on every release channel switch to drop stale events. */
   private channelGeneration = 0
   /** The check `runCheck` works on, which may still wait for the one before it. */
-  private activeCheck: (ChannelCheck & { resumeVersion?: string }) | null = null
+  private activeCheck: (ChannelCheck & { resumeVersion?: string; downloadId: number }) | null = null
   private readonly channelChecks = new ChannelChecks(log)
   /** What electron-updater kept of the check whose update is offered. */
   private foundRelease: unknown = null
@@ -987,26 +987,27 @@ export class Updater {
       )
     }
     const { state } = this.status
-    if (intent === 'downloadOnly' && (this.readOnly || this.mode !== 'install')) {
+    const stage = intent === 'downloadOnly'
+    if (stage && (this.readOnly || this.mode !== 'install')) {
       throw new Error(t('updater.nothingToDownload'))
     }
-    if (
-      state.kind === 'downloading' &&
-      this.downloadActive &&
-      (intent === 'downloadOnly' || initiator.kind === 'remote')
-    ) {
-      // Only an unowned background download can be adopted. Keep its progress and token.
-      if (this.downloadIntent === 'auto' && !this.cancellation?.cancelled) {
+    const cached = stage && state.kind === 'ready' && this.status.phase === 'ready'
+    const running =
+      state.kind === 'downloading' && this.downloadActive && (stage || initiator.kind === 'remote')
+    if (cached || running) {
+      // Reuse the package or transfer without taking over another operator's download.
+      if (cached || (this.downloadIntent === 'auto' && !this.cancellation?.cancelled)) {
         this.downloadIntent = intent
         this.manual = true
         this.activeRequestId = randomUUID()
         this.activeInitiator = initiator
         this.outcome = null
-        if (intent === 'downloadOnly') {
+        if (stage) {
           this.stopWaiting(false)
           if (this.loadedUpdater) this.loadedUpdater.autoInstallOnAppQuit = false
         }
-        this.publish({ ...this.status, state: { ...state, manual: true } })
+        const next = state.kind === 'downloading' ? { ...state, manual: true } : state
+        this.publish({ ...this.status, state: next })
       }
       return { run: this.activeDownloadPromise }
     }
@@ -1017,7 +1018,7 @@ export class Updater {
           ? this.lastAvailable
           : null
     if (!version) throw new Error(t('updater.nothingToDownload'))
-    if (intent === 'downloadOnly') this.stopWaiting(false)
+    if (stage) this.stopWaiting(false)
     this.endSkip(version)
     const requestId = randomUUID()
     this.activeRequestId = requestId
@@ -3050,7 +3051,7 @@ export class Updater {
           this.dispatch({ type: 'checking', manual: this.manual })
         })
         autoUpdater.on('update-available', (info) => {
-          if (this.staleCheck()) return
+          if (this.downloadActive || this.staleCheck()) return
           this.foundRelease = (autoUpdater as unknown as AppUpdaterInternals).updateInfoAndProvider
           this.recordCheck(info.version)
           this.cacheUpdaterReleaseNotes(info.version, info.releaseNotes, info.releaseDate)
@@ -3241,21 +3242,26 @@ export class Updater {
     await this.runCheck(false, resumeVersion)
   }
 
-  /** Whether the current check, or the one an event comes from, is of a channel switched away from. */
-  private staleCheck(): boolean {
-    const check = this.channelChecks.running ?? this.activeCheck
-    return check !== null && check.generation !== this.channelGeneration
+  /** A channel change or a download started after the check supersedes its events and result. */
+  private staleCheck(check = this.channelChecks.running ?? this.activeCheck): boolean {
+    if (!check) return false
+    return (
+      check !== this.activeCheck ||
+      check.generation !== this.channelGeneration ||
+      this.activeCheck?.downloadId !== this.activeDownloadId
+    )
   }
 
   private runCheck(manual: boolean, resumeVersion?: string): Promise<void> {
-    if (this.checking && this.activeCheck?.generation === this.channelGeneration) {
+    if (this.checking && !this.staleCheck(this.activeCheck)) {
       // A manual check during an automatic one takes over its error reporting.
       if (manual) this.manual = true
       return this.checking
     }
     this.manual = manual
-    const checkGen = this.channelGeneration
-    const check = { channel: this.updateChannel(), generation: checkGen, resumeVersion }
+    const generation = this.channelGeneration
+    const downloadId = this.activeDownloadId
+    const check = { channel: this.updateChannel(), generation, resumeVersion, downloadId }
     this.activeCheck = check
     const errorsBefore = this.errorEvents
     let loaded = false
@@ -3263,17 +3269,17 @@ export class Updater {
       .then(async (updater) => {
         loaded = true
         await this.discarding
-        if (checkGen !== this.channelGeneration) return null
+        if (this.staleCheck(check)) return null
         if (this.channelChecks.busy) {
           this.dispatch({ type: 'checking', manual: this.manual })
           await this.channelChecks.previousEnded(updater)
         }
-        if (checkGen !== this.channelGeneration) return null
+        if (this.staleCheck(check)) return null
         return this.channelChecks.run(updater, check)
       })
       .then(
         (result) => {
-          if (checkGen !== this.channelGeneration) return
+          if (this.staleCheck(check)) return
           if (
             !result?.isUpdateAvailable ||
             !this.autoDownload(this.deps.settings(), result.updateInfo.version)
@@ -3296,7 +3302,7 @@ export class Updater {
           void this.startDownload(result.updateInfo.version, 'auto').catch(() => undefined)
         },
         (error: unknown) => {
-          if (checkGen !== this.channelGeneration) return
+          if (this.staleCheck(check)) return
           const message = errorMessage(error)
           if (!loaded) {
             this.dispatch({ type: 'load-failed', message, manual: this.manual })

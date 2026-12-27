@@ -2138,15 +2138,23 @@ export async function updateFleetNode(
   if (hostId === null) {
     const localStatus = useUpdatesStore.getState().status
     if (!localStatus) return
-    if (localStatus.state.kind === 'ready') {
-      if (!options.joinBatch) openUpdateDialog(true)
+    const ready = localStatus.state.kind === 'ready'
+    if (ready && !options.joinBatch) {
+      openUpdateDialog(true)
       return
     }
     if (
       localStatus.state.kind === 'available' ||
       localStatus.state.kind === 'error' ||
-      (options.joinBatch && canAdoptDownload(localStatus))
+      (options.joinBatch && canAdoptDownload(localStatus)) ||
+      (ready && store.strategy === 'downloadOnly')
     ) {
+      // A standalone Update supersedes any earlier batch membership, including on retry.
+      if (!options.joinBatch && store.batchMembers[SELF_KEY]) {
+        const batchMembers = { ...store.batchMembers }
+        delete batchMembers[SELF_KEY]
+        useFleetUpdatesStore.setState({ batchMembers })
+      }
       setPending(SELF_KEY, 'downloading')
       try {
         if (options.joinBatch) await window.kettu.updates.downloadOnly?.()
@@ -2656,14 +2664,18 @@ export async function cancelFleetBatch(): Promise<void> {
 
 /** Retries one failed host without touching hosts that already succeeded. */
 export async function retryFleetNode(hostId: string | null): Promise<void> {
-  // An install that failed left its download ready, so only the restart is left to try again.
-  if (hostId === null && useUpdatesStore.getState().status?.state.kind === 'ready') {
-    await updateFleetNode(null)
-    return
+  const store = useFleetUpdatesStore.getState()
+  if (hostId === null) {
+    // A failed install already has its package. Retry the restart through the dialog.
+    const joinBatch =
+      store.batchActive &&
+      Boolean(store.batchMembers[SELF_KEY]) &&
+      !store.batchSkipped[SELF_KEY] &&
+      useUpdatesStore.getState().status?.state.kind !== 'ready'
+    return updateFleetNode(null, { joinBatch })
   }
   // The strategy of a batch could restart without checking, or do nothing at all.
-  const joinBatch =
-    useFleetUpdatesStore.getState().localErrors[hostKey(hostId)] !== FLEET_WORK_CHECK_FAILED_ERROR
+  const joinBatch = store.localErrors[hostKey(hostId)] !== FLEET_WORK_CHECK_FAILED_ERROR
   await updateFleetNode(hostId, { joinBatch })
 }
 

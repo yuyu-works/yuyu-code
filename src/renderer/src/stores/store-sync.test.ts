@@ -23917,6 +23917,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
       await updateFleetNode(null)
       expect(window.kettu.updates.download).toHaveBeenCalledExactlyOnceWith()
+      expect(useFleetUpdatesStore.getState().batchMembers).toEqual({})
 
       useUpdatesStore.setState({
         status: makeUpdateStatus({
@@ -23928,6 +23929,62 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(downloadOnly).toHaveBeenCalledTimes(2)
       expect(request).not.toHaveBeenCalled()
     })
+
+    it('claims a cached ready update for a download-only batch', async () => {
+      installKettuBridge(vi.fn())
+      window.kettu.updates.downloadOnly = vi.fn(async () => {})
+      const { useHostsStore } = await import('./hosts')
+      const { useUpdatesStore } = await import('./updates')
+      const { startFleetUpdateAll, useFleetUpdatesStore } = await import('./fleet-updates')
+      useHostsStore.setState({
+        status: {
+          self: { deviceId: 'local', name: 'Mac', platform: 'darwin', version: '0.1.85' },
+          hosts: [],
+        } as never,
+        sshUpdates: {},
+      })
+      useUpdatesStore.setState({
+        dialogOpen: false,
+        status: makeUpdateStatus({ phase: 'ready', state: { kind: 'ready', version: '0.1.86' } }),
+      })
+      useFleetUpdatesStore.setState({ strategy: 'downloadOnly' })
+      await startFleetUpdateAll()
+      expect(window.kettu.updates.downloadOnly).toHaveBeenCalledExactlyOnceWith()
+      expect(window.kettu.updates.download).not.toHaveBeenCalled()
+      expect(useUpdatesStore.getState().dialogOpen).toBe(false)
+    })
+
+    it.each([false, true])(
+      'retries the original local download intent (batch: %s)',
+      async (joinBatch) => {
+        installKettuBridge(vi.fn())
+        const { useUpdatesStore } = await import('./updates')
+        const { updateFleetNode, retryFleetNode, useFleetUpdatesStore } =
+          await import('./fleet-updates')
+        const { updates } = window.kettu
+        updates.downloadOnly = vi.fn(async () => {})
+        const original = joinBatch ? updates.downloadOnly : updates.download
+        vi.mocked(original).mockRejectedValueOnce(new Error('Download failed'))
+        useFleetUpdatesStore.setState({ strategy: 'downloadOnly' })
+        useUpdatesStore.setState({
+          status: makeUpdateStatus({
+            phase: 'available',
+            state: { kind: 'available', version: '0.1.86', mode: 'install' },
+          }),
+        })
+        await updateFleetNode(null, { joinBatch })
+        useUpdatesStore.setState({
+          status: makeUpdateStatus({
+            phase: 'failed',
+            state: { kind: 'error', message: 'Download failed', manual: true },
+          }),
+        })
+        await retryFleetNode(null)
+        expect(original).toHaveBeenCalledTimes(2)
+        expect(joinBatch ? updates.download : updates.downloadOnly).not.toHaveBeenCalled()
+        expect(useFleetUpdatesStore.getState().batchActive).toBe(joinBatch)
+      },
+    )
 
     it('never falls back if the download-only bridge is missing', async () => {
       installKettuBridge(vi.fn())

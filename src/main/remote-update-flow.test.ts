@@ -513,6 +513,71 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
       expect(h.shutDown).toHaveBeenCalledTimes(1)
     })
 
+    it.each(['notify', 'download'] as const)(
+      'keeps download-only when a pending automatic check finds the same release (%s)',
+      async (automatic) => {
+        const h = createHarness()
+        const auto = mockState.autoUpdater!
+        await h.updater.check()
+        auto.emit('update-available', release)
+        const check = Promise.withResolvers<void>()
+        auto.checkForUpdates.mockImplementationOnce(async () => {
+          auto.emit('checking-for-update')
+          await check.promise
+          auto.emit('update-available', release)
+          return { isUpdateAvailable: true, updateInfo: release }
+        })
+        const download = Promise.withResolvers<string[]>()
+        auto.downloadUpdate.mockReturnValueOnce(download.promise)
+        vi.useFakeTimers()
+        try {
+          h.settings.updates.automatic = automatic
+          h.updater.start()
+          await vi.advanceTimersByTimeAsync(30_000)
+          expect(auto.checkForUpdates).toHaveBeenCalledTimes(2)
+          const staged = h.updater.downloadOnly()
+          await flushMicrotasks()
+          const requestId = h.updater.getStatus().requestId
+          check.resolve()
+          await vi.advanceTimersByTimeAsync(0)
+          auto.emit('update-downloaded', release)
+          const installOnQuit = auto.autoInstallOnAppQuit
+          download.resolve([])
+          await staged
+          expect(h.updater.getStatus()).toMatchObject({
+            phase: 'ready',
+            initiator: LOCAL_UPDATE_INITIATOR,
+            requestId,
+          })
+          expect(installOnQuit).toBe(false)
+          expect(auto.autoInstallOnAppQuit).toBe(false)
+          expect(auto.downloadUpdate).toHaveBeenCalledTimes(1)
+          expect(h.shutDown).not.toHaveBeenCalled()
+        } finally {
+          vi.useRealTimers()
+        }
+      },
+    )
+
+    it('holds a cached ready update on quit without downloading it again', async () => {
+      const h = createHarness({ platform: 'win32' })
+      const auto = mockState.autoUpdater!
+      await makeUpdateReady(h.updater)
+      expect(auto.autoInstallOnAppQuit).toBe(true)
+
+      await h.updater.downloadOnly()
+      h.updater.settingsChanged(h.settings, new Set(['updates']))
+      await flushMicrotasks()
+      expect(h.updater.getStatus()).toMatchObject({
+        phase: 'ready',
+        initiator: LOCAL_UPDATE_INITIATOR,
+        state: { kind: 'ready', version: release.version },
+      })
+      expect(auto.autoInstallOnAppQuit).toBe(false)
+      expect(auto.downloadUpdate).not.toHaveBeenCalled()
+      expect(h.shutDown).not.toHaveBeenCalled()
+    })
+
     it('takes over a background download and keeps the new owner', async () => {
       const h = createHarness({ automatic: 'download' })
       const auto = mockState.autoUpdater!
