@@ -36,7 +36,7 @@ import type {
   SessionConfig,
   SessionSummary,
 } from '@yuyu/kit';
-import type { AppStore, PendingBotDraft } from '../state/AppStore';
+import type { AppStore } from '../state/AppStore';
 import { firstMessageDraftId } from '../state/ComposerDrafts';
 import type { DraftOptions } from '../state/ComposerDrafts';
 import type { VoiceDraft, VoiceIssue } from '../state/VoiceInputController';
@@ -85,13 +85,6 @@ import { Scrim } from '../components/Scrim';
 
 let botChatScreenSeq: number = 0;
 const LONG_PASTE_THRESHOLD: number = 10000;
-
-interface ShownBotShare {
-  hostId: string;
-  botId: string;
-  draft: PendingBotDraft;
-  consumed: boolean;
-}
 
 @Component
 export struct BotChatPage {
@@ -146,8 +139,6 @@ export struct BotChatPage {
   private appliedDraftQuote: string = '';
   private findActionSeq: number = 0;
   private firstBox: AttachmentDraft | null = null;
-  /** The incoming draft is still being saved in this chat. */
-  private shownShare: ShownBotShare | null = null;
   private firstFilesChecked: boolean = false;
   private waitingForFirstUpload: boolean = false;
   private firstConnected: boolean = false;
@@ -292,7 +283,6 @@ export struct BotChatPage {
 
   private closeFirstDraft(): void {
     this.waitingForFirstUpload = false;
-    this.shownShare = null;
     if (this.firstDraftId.length > 0) this.store.closeDraftBox(this.firstDraftId, this.firstTilesChanged);
     this.firstDraftId = '';
     this.firstBox = null;
@@ -452,10 +442,23 @@ export struct BotChatPage {
     return bot !== undefined && (chat === undefined || isBotDefaultChat(bot, chat));
   }
 
+  /** Only look for later shares after the owning chat has saved the one it displayed. */
+  private waitForBotShare(owner?: string): boolean {
+    const saving = this.store.pendingBotShareSave(this.hostId, this.botId, owner);
+    if (!saving) return false;
+    const chat = this.shownChat;
+    void saving.then((saved: boolean): void => {
+      if (!saved || this.closed || this.shownChat !== chat || this.chatInView() !== chat || this.isSendingFirst()) return;
+      if (this.resolvedFullSessionId()) this.onChatShown();
+      else this.showStoredFirstDraft();
+    });
+    return true;
+  }
+
   /** Shows what was put into this Bot's draft from elsewhere while its default chat is blank. */
   private showStoredFirstDraft(): void {
     const id = this.firstDraftId;
-    if (this.firstUnsure || !id || !this.firstBox || !this.showsDefaultChat()) return;
+    if (this.firstUnsure || !id || !this.firstBox || !this.showsDefaultChat() || this.waitForBotShare()) return;
     const stored = this.store.botFirstDraft(this.hostId, this.botId);
     if (!stored) return;
     const existing = new Set<string>(this.firstBox.records().map((r: AttachmentRecord): string => r.id));
@@ -464,12 +467,7 @@ export struct BotChatPage {
     if (stored.text.length > 0 && !this.firstDraft.includes(stored.text)) {
       this.setFirstDraft(this.firstDraft.length > 0 ? `${this.firstDraft}\n${stored.text}` : stored.text);
     }
-    // A switch can close this editor before the save finishes. A send can claim the same share first.
-    const share: ShownBotShare = { hostId: this.hostId, botId: this.botId, draft: stored, consumed: false };
-    this.shownShare = share;
-    void this.store.addToSessionDraft(id, '', missing).then((saved: boolean): void => {
-      if (saved && !share.consumed) this.replaceShownShare('', [], share);
-    });
+    this.store.claimBotShare(this.hostId, this.botId, id, stored, missing);
     this.firstFilesChecked = false;
     this.onStoreChanged();
   }
@@ -501,40 +499,24 @@ export struct BotChatPage {
     if (this.waitingForFirstUpload) return;
     if (!this.showsDefaultChat()) {
       const id = this.firstDraftId;
-      if (!id || this.shownShare) return;
+      if (!id || this.waitForBotShare(id)) return;
       this.closeFirstDraft();
       this.firstDraft = '';
       void this.store.moveFirstDraft(id, session);
       return;
     }
+    if (this.waitForBotShare()) return;
     // An edit after dispatch belongs in the new session alongside any later incoming share.
     const files = this.firstBox?.records() ?? [];
-    if (this.shownShare || this.firstDraft.length > 0 || files.length > 0) {
-      this.replaceShownShare(this.firstDraft, files);
+    if (this.firstDraft.length > 0 || files.length > 0) {
+      const later = this.store.botFirstDraft(this.hostId, this.botId);
+      this.store.setBotFirstDraft(this.hostId, this.botId, joinDraftText(this.firstDraft, later?.text ?? ''),
+        files.concat(later?.attachments ?? []));
       this.setFirstDraft('');
       this.firstBox?.take();
       this.closeFirstDraft();
     }
     void this.store.moveBotFirstDraft(this.hostId, this.botId, session);
-  }
-
-  /** addToBotDraft appends text and files even while this editor is open. */
-  private replaceShownShare(text: string, files: AttachmentRecord[], share: ShownBotShare | null = this.shownShare): void {
-    const hostId = share?.hostId ?? this.hostId;
-    const botId = share?.botId ?? this.botId;
-    const current = this.store.botFirstDraft(hostId, botId);
-    const shown = share?.draft;
-    if (share) share.consumed = true;
-    if (this.shownShare === share) this.shownShare = null;
-    let later = current?.text ?? '';
-    if (shown && shown.text.length > 0) {
-      if (later === shown.text) later = '';
-      else if (later.startsWith(shown.text + '\n\n')) later = later.slice(shown.text.length + 2);
-    }
-    const seen = new Set<string>((shown?.attachments ?? []).map((file: AttachmentRecord): string => file.id));
-    const added = (current?.attachments ?? []).filter((file: AttachmentRecord): boolean => !seen.has(file.id));
-    if (!text && !files.length && later === (current?.text ?? '') && added.length === (current?.attachments.length ?? 0)) return;
-    this.store.setBotFirstDraft(hostId, botId, joinDraftText(text, later), files.concat(added));
   }
 
   private isPersonalAssistant(bot: BotView): boolean {
@@ -784,7 +766,7 @@ export struct BotChatPage {
     const item = this.store.startSend(draftId, bot.id, trimmed, records, [], JSON.stringify(options));
     // The saved outgoing message now owns the share. Leaving it in the Bot-wide inbox
     // would offer it again in another default chat before the receipt comes back.
-    if (this.shownShare) this.replaceShownShare('', []);
+    this.store.consumeBotShare(hostId, bot.id, draftId);
     this.setFirstDraft('');
     const taken: DraftTile[] = box !== null ? box.take() : [];
 

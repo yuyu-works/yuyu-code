@@ -950,6 +950,12 @@ export interface PendingBotDraft {
   attachments: AttachmentRecord[];
 }
 
+interface BotDraftClaim {
+  owner: string;
+  shown: PendingBotDraft;
+  saving?: Promise<boolean>;
+}
+
 interface RawFileReadWireParams {
   path: string;
   projectPath?: string;
@@ -1865,6 +1871,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private cellularOnly: boolean | null = null;
   private networkSeen: boolean = false;
   readonly draftStorage: DraftStorage = new PreferencesDraftStorage();
+  private readonly botDraftClaims: Map<string, BotDraftClaim> = new Map();
   private drafts: ComposerDrafts = new ComposerDrafts(this.draftStorage,
     (id: string, problem: string): void => {
       if (problem === 'invalid') {
@@ -5946,9 +5953,56 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     void this.persistDraft(id);
   }
 
+  /** The editor can disappear before its write finishes. Reserve the backup for the owning draft. */
+  claimBotShare(hostId: string, botId: string, owner: string, shown: PendingBotDraft, missing: AttachmentRecord[]): void {
+    const claim: BotDraftClaim = { owner, shown };
+    this.botDraftClaims.set(this.botFirstDraftId(hostId, botId), claim);
+    claim.saving = this.finishBotShareSave(hostId, botId, claim, this.addToSessionDraft(owner, '', missing));
+  }
+
+  /** After a failed write, retry the owning chat's current draft, including any edits made since. */
+  pendingBotShareSave(hostId: string, botId: string, owner?: string): Promise<boolean> | undefined {
+    const claim = this.botDraftClaims.get(this.botFirstDraftId(hostId, botId));
+    if (!claim || (owner !== undefined && claim.owner !== owner)) return undefined;
+    if (!claim.saving) claim.saving = this.finishBotShareSave(hostId, botId, claim, this.persistDraft(claim.owner));
+    return claim.saving;
+  }
+
+  private async finishBotShareSave(hostId: string, botId: string, claim: BotDraftClaim,
+    write: Promise<boolean>): Promise<boolean> {
+    const saved = await write;
+    claim.saving = undefined;
+    if (!saved || this.botDraftClaims.get(this.botFirstDraftId(hostId, botId)) !== claim) return false;
+    this.consumeBotShare(hostId, botId, claim.owner);
+    return true;
+  }
+
+  /** A save or a send retires only the part displayed before addToBotDraft appended more. */
+  consumeBotShare(hostId: string, botId: string, owner: string): void {
+    const id = this.botFirstDraftId(hostId, botId);
+    const claim = this.botDraftClaims.get(id);
+    if (!claim || claim.owner !== owner) return;
+    this.botDraftClaims.delete(id);
+    const current = this.botFirstDraft(hostId, botId);
+    if (!current) return;
+    const shown = claim.shown;
+    let later = current.text;
+    if (shown.text.length > 0) {
+      if (later === shown.text) later = '';
+      else if (later.startsWith(shown.text + '\n\n')) later = later.slice(shown.text.length + 2);
+    }
+    const seen = new Set<string>(shown.attachments.map((file: AttachmentRecord): string => file.id));
+    const added = current.attachments.filter((file: AttachmentRecord): boolean => !seen.has(file.id));
+    if (later !== current.text || added.length !== current.attachments.length) {
+      this.setBotFirstDraft(hostId, botId, later, added);
+    }
+  }
+
   /** Once the Bot has a chat, what waited for it belongs there. */
   moveBotFirstDraft(hostId: string, botId: string, fullSessionId: string): Promise<void> {
-    return this.moveFirstDraft(this.botFirstDraftId(hostId, botId), fullSessionId);
+    const id = this.botFirstDraftId(hostId, botId);
+    if (this.botDraftClaims.has(id)) return Promise.resolve();
+    return this.moveFirstDraft(id, fullSessionId);
   }
 
   /** Transfer directly from the owning draft, keeping it until the session has been saved. */
@@ -10475,6 +10529,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private discardSessionDraft(fullSessionId: string, removingHost: boolean = false): void {
+    this.botDraftClaims.delete(fullSessionId);
     const draft = this.loadDraft(fullSessionId);
     const hostId = draft.attachmentHost ?? fullSessionId.substring(0, fullSessionId.indexOf('/'));
     const attachmentsByHost: Map<string, Set<string>> = new Map();
