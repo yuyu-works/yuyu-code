@@ -480,7 +480,7 @@
     "paletteLabel": "主题配色",
     "uploadTitle": "上传自定义方形头像",
     "uploadButton": "选择图片",
-    "uploadHint": "单张 PNG、JPG 或 WebP 会居中裁成方形，压缩至 64 KB 以内并保存在本机。要按状态换图，请在「{{tab}}」选预设或头像包，也可从市场安装头像包。",
+    "uploadHint": "单张 PNG、JPG 或 WebP 会居中裁成方形，压缩至 64 KB 以内。要按状态换图，请在「{{tab}}」选预设或头像包，也可从市场安装头像包。",
     "uploadTooLarge": "图片压缩后仍超过 64 KB，请换一张较小的图片。",
     "presets": {
       "whale": "折纸鲸鱼",
