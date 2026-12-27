@@ -159,10 +159,15 @@ function sessionLine(node: HomeNode, input: HomeInput): HomeLine {
   };
 }
 
+// A single session can have several requests. A batch already counts sessions.
+function waitingSessions(line: HomeLine): number {
+  return line.batch ? line.waiting : line.waiting > 0 ? 1 : 0;
+}
+
 function summarize(block: HomeBlock): HomeBlock {
   for (const line of block.lines.concat(block.unplaced ?? [])) {
     block.running += line.running;
-    if (line.waiting > 0) block.waiting += line.batch ? line.waiting : 1;
+    block.waiting += waitingSessions(line);
   }
   return block;
 }
@@ -231,7 +236,7 @@ export function homeStack(block: HomeBlock, choice: HomeSelection): HomeStack | 
   };
   for (const line of block.unplaced ?? []) {
     stack.running += line.running;
-    if (line.waiting) stack.waiting++;
+    if (line.waiting) stack.waiting += waitingSessions(line);
     else if (!line.running && line.fresh) stack.fresh++;
   }
   if (!stack.running && !stack.waiting && !stack.fresh) {
@@ -489,8 +494,8 @@ export function homeSelection(block: HomeBlock, saved: HomeMode | undefined,
       hidden: [], canShorten: false };
   }
   const result = homeListPlan(block.kind, block.lines.map((line: HomeLine): HomeListItem => {
-    return { id: line.key, running: line.running, state: line.waiting ? 'wait' : line.running ? 'run' :
-      line.fresh ? 'new' : 'read' };
+    return { id: line.key, running: line.running, waitingSessions: waitingSessions(line),
+      state: line.waiting ? 'wait' : line.running ? 'run' : line.fresh ? 'new' : 'read' };
   }), max, short);
   const mode = saved ?? ((result.opensByItself ?? block.open) ? 'full' : 'closed');
   if (mode === 'closed' || mode === 'closedShort') return { mode, visible: [], hidden: [], canShorten: false };
