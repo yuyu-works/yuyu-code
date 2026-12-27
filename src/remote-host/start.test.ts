@@ -876,12 +876,13 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
     harness.send({ type: 'remote-host:account', account: 'one' })
     await harness.stop()
     const attention = vi.spyOn(DeviceNotifications.prototype, 'attention')
-    const quota = (key: string) =>
+    const quota = (key: string, limitAccount?: string) =>
       harness.send({
         type: 'remote-host:attention',
         attention: {
           type: 'host:attention',
           kind: 'plan-limit',
+          limitAccount,
           agentId: 'codex',
           level: 'reached',
           usedPercent: 100,
@@ -898,7 +899,7 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
         direct: initMessage.direct!,
         relayKey: initMessage.relay!.key!,
       })
-      quota('first')
+      quota('first', 'one')
       harness.send({
         type: 'remote-host:attention',
         attention: {
@@ -912,7 +913,9 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
       harness.send({ type: 'remote-host:account', account: null })
       quota('unknown')
       harness.send({ type: 'remote-host:account', account: 'two' })
-      quota('second')
+      quota('late first', 'one')
+      quota('unowned')
+      quota('second', 'two')
       await expect
         .poll(() => attention.mock.calls.at(-1)?.[0].limitKey, { timeout: 10_000 })
         .toBe('second')

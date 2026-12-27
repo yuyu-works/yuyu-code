@@ -25,11 +25,17 @@ export class LimitActivityScope {
     const { limit } = activity
     if (!limit) return activity
     const { pausedAt, pauseTimes } = limit
-    if (pausedAt === undefined || !Number.isFinite(pausedAt) || pausedAt < 0) {
+    if (
+      !account ||
+      limit.limitAccount !== account ||
+      pausedAt === undefined ||
+      !Number.isFinite(pausedAt) ||
+      pausedAt < 0
+    ) {
       return { ...activity, limit: null }
     }
     this.latest = Math.max(this.latest, pausedAt)
-    if (!account || pausedAt <= this.previous) {
+    if (pausedAt <= this.previous) {
       return { ...activity, limit: null }
     }
     if (this.previous < 0 || pausedAt - this.previous > LIMIT_ACTIVITY_MS) return activity

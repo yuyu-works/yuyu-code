@@ -19,6 +19,7 @@ import { addLogSecret } from '@shared/log/process-log'
 import type { PairedDevice } from '@shared/remote/device'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
+import { isAccountId } from '@shared/remote/protocol'
 import {
   DEFAULT_CHOICES,
   encodeSealed,
@@ -418,6 +419,7 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
     const l = raw.limit as Record<string, unknown>
     if (isId(l.agentId) && typeof l.label === 'string' && l.label) {
       limit = {
+        ...(isAccountId(l.limitAccount) ? { limitAccount: l.limitAccount } : {}),
         agentId: l.agentId,
         label: cutText(l.label, 60),
         ...(typeof l.planLabel === 'string' && l.planLabel

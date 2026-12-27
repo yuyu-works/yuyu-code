@@ -103,6 +103,7 @@ describe('Notifier plan limit recipients', () => {
       notifier.setActivity({
         ...EMPTY_ACTIVITY,
         limit: {
+          limitAccount: host.account ?? undefined,
           agentId: 'codex',
           label: 'Window',
           planLabel: 'Vendor',
@@ -157,6 +158,18 @@ describe('Notifier plan limit recipients', () => {
     notifier.deviceChanged()
     expect(flush()).toEqual([])
     expect(jobs.some((job) => notifier.isJobValid(job))).toBe(false)
+    notifier.stop()
+  })
+
+  it('rejects foreign and unowned pauses on the first report after a restart', () => {
+    const { notifier, flush } = setup(phone('phone', 'one'))
+    const limit = { agentId: 'codex', label: 'Window', pausedAt: Date.now(), pausedSessions: 1 }
+    notifier.setActivity({ ...EMPTY_ACTIVITY, limit: { ...limit, limitAccount: 'two' } })
+    expect(flush()).toEqual([])
+    notifier.setActivity({ ...EMPTY_ACTIVITY, limit })
+    expect(flush()).toEqual([])
+    notifier.setActivity({ ...EMPTY_ACTIVITY, limit: { ...limit, limitAccount: 'one' } })
+    expect(flush()).toMatchObject([{ payload: { kind: 'limit', pausedSessions: 1 } }])
     notifier.stop()
   })
 
@@ -621,6 +634,7 @@ describe('Notifier Live Activity push guards and expiry cleanup', () => {
         },
       ],
       limit: {
+        limitAccount: 'one',
         agentId: 'codex',
         label: '5-hour',
         pausedSessions: 1,

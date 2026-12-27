@@ -700,6 +700,8 @@ export interface HostActivityBackground extends HostActivityRecent {
 }
 
 export interface HostActivityLimit {
+  /** Host-only account verified against the individual pauses before aggregation. */
+  limitAccount?: string
   agentId: string
   label: string
   planLabel?: string
@@ -803,6 +805,8 @@ export type HostToMain =
       titleTemplate?: MessageTemplate
       bodyTemplate?: MessageTemplate
       kind: 'plan-limit'
+      /** Host-only account at observation, before the notice waits for a failed turn. */
+      limitAccount?: string | null
       agentId: AgentId
       level: PlanLimitNoticeLevel
       /** The account and the window, alike on every host signed in to that account. */

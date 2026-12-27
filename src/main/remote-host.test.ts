@@ -354,6 +354,7 @@ describe('RemoteHost liveActivity lifecycle', () => {
         ended: [],
         waitingMeta: {},
         limit: {
+          limitAccount: account,
           agentId: 'codex',
           label: 'Window',
           planLabel: 'First plan',
@@ -371,7 +372,12 @@ describe('RemoteHost liveActivity lifecycle', () => {
       expect(child.posted.at(-1)).toMatchObject({ activity: { limit: null } })
       expect(child.config.initMessage()).toMatchObject({ account, liveActivity: { limit: null } })
 
-      const limit = { ...activity.limit, planLabel: 'Second plan', pausedAt: 1300 }
+      const limit = {
+        ...activity.limit,
+        limitAccount: account,
+        planLabel: 'Second plan',
+        pausedAt: 1300,
+      }
       clock.mockReturnValue(1400)
       host.setLiveActivity({
         ...activity,
@@ -398,6 +404,7 @@ describe('RemoteHost liveActivity lifecycle', () => {
       ended: [],
       waitingMeta: { task: { agentId: 'codex', title: 'Task', since: 1 } },
       limit: {
+        limitAccount: account,
         agentId: 'codex',
         label: 'Window',
         planLabel: 'First plan',

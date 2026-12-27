@@ -2834,9 +2834,11 @@ export function startRemoteHost(
           log('warn', 'Ignored an attention message that is not one')
           break
         }
-        const receivedFor = account
+        const receivedFor =
+          message.attention.kind === 'plan-limit' ? message.attention.limitAccount : null
+        if (attention.kind === 'plan-limit' && (!receivedFor || receivedFor !== account)) break
         withServing(({ notifications }) => {
-          if (attention.kind === 'plan-limit' && (!receivedFor || receivedFor !== account)) return
+          if (attention.kind === 'plan-limit' && receivedFor !== account) return
           notifications?.attention(attention)
         })
         break

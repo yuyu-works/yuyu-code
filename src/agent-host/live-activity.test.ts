@@ -14,6 +14,7 @@ import {
   LiveActivityReport,
 } from './live-activity'
 import { ToolActivity } from './session-activity'
+import { limitActivityOwner, type ActivitySession } from './sessions/limit-windows'
 
 const BASE_NOW = 1_760_000_000_000
 
@@ -250,6 +251,34 @@ describe('Live Activity tool labels', () => {
   })
 })
 
+it('excludes foreign and unowned pauses before selecting the latest plan and count', () => {
+  const pause = (id: string, account: string | null, endedAt: number): ActivitySession => ({
+    ...makeSession({
+      id,
+      lastTurn: {
+        reason: 'limit',
+        endedAt,
+        limit: { window: 'weekly', label: 'Weekly', account: id, resetsAt: null },
+      },
+    }),
+    limitActivityOwner: limitActivityOwner(account, id, endedAt),
+  })
+  const mine = pause('My plan', 'two', BASE_NOW - 1000)
+  const foreign = pause('Other plan', 'one', BASE_NOW)
+  const legacy = pause('Unknown plan', null, BASE_NOW)
+  const snapshot = (sessions: ActivitySession[]) =>
+    buildHostActivitySnapshot({ now: BASE_NOW, sessions, tasks: [], limitAccount: 'two' })
+  expect(snapshot([foreign, legacy]).limit).toBeNull()
+  expect(snapshot([mine, foreign, legacy]).limit).toEqual({
+    limitAccount: 'two',
+    agentId: mine.agentId,
+    label: 'Weekly',
+    planLabel: 'My plan',
+    pausedAt: BASE_NOW - 1000,
+    pausedSessions: 1,
+  })
+})
+
 it.each(['one', 'two'])('recounts cached quota pauses for account %s on refresh', (account) => {
   vi.useFakeTimers()
   try {
@@ -275,19 +304,26 @@ it.each(['one', 'two'])('recounts cached quota pauses for account %s on refresh'
       mergeMs: 1,
     }
     const notifier = new Notifier(options)
-    const sessions: SessionSummary[] = []
+    const sessions: ActivitySession[] = []
     function pause() {
-      sessions.push(
-        makeSession({
-          id: String(sessions.length),
+      const id = String(sessions.length)
+      sessions.push({
+        ...makeSession({
+          id,
           lastTurn: {
             reason: 'limit',
             endedAt: Date.now(),
             limit: { window: 'weekly', label: 'Weekly', account: device.account, resetsAt: null },
           },
         }),
-      )
-      const report = buildHostActivitySnapshot({ now: Date.now(), sessions, tasks: [] })
+        limitActivityOwner: limitActivityOwner(device.account, id, Date.now()),
+      })
+      const report = buildHostActivitySnapshot({
+        now: Date.now(),
+        sessions,
+        limitAccount: device.account,
+        tasks: [],
+      })
       notifier.setActivity(parseHostActivity(report)!)
       vi.advanceTimersByTime(2)
     }
@@ -310,6 +346,7 @@ it.each(['one', 'two'])('recounts cached quota pauses for account %s on refresh'
       { type: 'activity', payload: { kind: 'limit', planLabel: account, pausedSessions: 1 } },
     ])
     expect(jobs[0]).not.toHaveProperty('payload.pauseTimes')
+    expect(jobs[0]).not.toHaveProperty('payload.limitAccount')
     notifier.stop()
   } finally {
     vi.useRealTimers()

@@ -25,6 +25,7 @@ import { LIMIT_ACTIVITY_MS } from '@shared/remote/limit-activity'
 import { formatStepTitle, type RoundView, type TaskNeed, type TaskView } from '@shared/workflow'
 import { displayActivityText } from '@shared/yuyu/tool-labels'
 import { currentLocale, translate, type HostMessage } from './i18n'
+import { limitActivityOwner, type ActivitySession } from './sessions/limit-windows'
 import { WORKING } from './workflow/views'
 
 /** 失败状态在实时活动中的展示窗口（15 分钟）。 */
@@ -42,7 +43,9 @@ export interface HostActivitySnapshotInput {
   /** 当前主机时间戳（ms）。 */
   now: number
   /** `sessions.activitySummaries(now)` 返回的普通公开会话摘要。 */
-  sessions: readonly SessionSummary[]
+  sessions: readonly ActivitySession[]
+  /** Only pauses recorded under this host account may contribute to the label or count. */
+  limitAccount?: string | null
   /** 当前主机上活跃及近期结束的工作流任务视图。 */
   tasks: readonly TaskView[]
   /** 按需查询工作流本机步骤会话（或原发起会话）的实时摘要，用于提取实时工具活动与权限等待元数据。 */
@@ -364,6 +367,8 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       s.lastTurn?.reason === 'limit' &&
       now - s.lastTurn.endedAt <= HOST_ACTIVITY_LIMIT_WINDOW_MS
     ) {
+      const owner = limitActivityOwner(input.limitAccount, s.id, s.lastTurn.endedAt)
+      if (!owner || s.limitActivityOwner !== owner) continue
       pauseTimes.push(s.lastTurn.endedAt)
       if (!latestLimitSession || s.lastTurn.endedAt > (latestLimitSession.lastTurn?.endedAt ?? 0)) {
         latestLimitSession = s
@@ -680,9 +685,10 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
 
   // 仅当存在近期因套餐限额暂停的会话时才在实时活动展示限额卡片。
   let limit: HostActivityLimit | null = null
-  if (latestLimitSession?.lastTurn?.limit) {
+  if (latestLimitSession?.lastTurn?.limit && input.limitAccount) {
     const lim = latestLimitSession.lastTurn.limit
     limit = {
+      limitAccount: input.limitAccount,
       agentId: latestLimitSession.agentId,
       label: lim.label,
       ...(lim.account ? { planLabel: lim.account } : {}),
