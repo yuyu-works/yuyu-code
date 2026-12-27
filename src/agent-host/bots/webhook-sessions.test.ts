@@ -832,19 +832,23 @@ describe('webhook calls with a key', () => {
     }
     const host = manager as unknown as { readWorkStateProbe(request: BotRequest): Promise<unknown> }
     const probe = host.readWorkStateProbe.bind(host)
-    const gate = Promise.withResolvers<void>()
-    const pause = vi.fn(() => gate.promise)
-    vi.spyOn(host, 'readWorkStateProbe').mockImplementation(async (request) => {
-      if (request.sessionId === slow) await pause()
+    const held = Promise.withResolvers<void>()
+    const probes = vi.spyOn(host, 'readWorkStateProbe').mockImplementation(async (request) => {
+      if (request.sessionId === slow) await held.promise
       return probe(request)
     })
-    const finishing = finish(busy)
+    const turns = vi.spyOn(waitingKeys(), 'giveEarlierKeysATurn')
+    const finished = finish(busy)
     try {
-      await vi.waitFor(() => expect(pause).toHaveBeenCalled())
+      // The later key has reached the slot decision while the earlier probe is still pending.
+      await vi.waitFor(() => {
+        expect(probes).toHaveBeenCalledWith(expect.objectContaining({ sessionId: slow }))
+        expect(turns).toHaveBeenCalled()
+      })
       expect(sent).toEqual([])
     } finally {
-      gate.resolve()
-      await finishing
+      held.resolve()
+      await finished
     }
     expect(sent.map((item) => item.sessionId)).toEqual([slow])
     await finish(slow)

@@ -35,7 +35,7 @@ export function mergeComposerCommands(agent: SessionCommand[], files: FileComman
         name += '#' + file.pluginId;
       }
     }
-    commands.push({ name, description: file.description });
+    commands.push({ name, description: file.description, inputHint: file.inputHint });
   }
   return commands.concat(own);
 }

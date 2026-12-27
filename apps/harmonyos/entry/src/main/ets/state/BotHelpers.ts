@@ -1,8 +1,10 @@
 // Pure helper functions for aggregating waiting Bot work sessions, discovered targets,
 // and in-place pending approval extraction (mirrors Kettu for iOS BotChatView / BotsListView / BotBadges).
 
+import { botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import {
   allBotChats,
+  approvalDisplayTool,
   asksForAccess,
   botChatForSessionId,
   botDeliveryAwaitsAction,
@@ -17,6 +19,8 @@ import {
   isBotRequestInterrupted,
   isDestructivePermission,
   isPlanApproval,
+  isSessionRunning,
+  sessionNeedsAnswer,
   permissionArrivedWhole,
   permissionDiffs,
   permissionEditContentMissing,
@@ -159,12 +163,13 @@ interface AskWords {
 /** The title and what is said of it. A command has a place of its own, so a title that repeats it goes. */
 function askWords(perm: PermissionRequest): AskWords {
   const target = permissionTarget(perm);
+  if (approvalDisplayTool(perm) !== undefined) return { headline: permissionTargetLine(target, false, 'raw') };
   const command = target.kind === 'command' && !target.missing ? target.text : undefined;
   const title = perm.title.trim() === command ? '' : perm.title;
   const notes = permissionNotes(perm, target);
   const detail = command !== undefined
     ? (permissionReasons(perm, '')[0] ?? '')
-    : ((!target.missing ? permissionTargetLine(target, false) : '') || notes.reason || notes.agentWords);
+    : ((!target.missing ? permissionTargetLine(target, false, 'raw') : '') || notes.reason || notes.agentWords);
   if (title.length === 0) return { headline: detail, command };
   if (detail.length === 0 || detail === title) return { headline: title, headlineMessage: perm.titleMessage, command };
   return {
@@ -191,7 +196,7 @@ export function extractPendingAsk(
       const decline = perm.options.find((o): boolean => o.tone === 'danger');
       const words = askWords(perm);
       const useHostTitle = words.command === undefined && perm.titleMessage !== undefined;
-      const headline = useHostTitle ? words.headline : permissionHeadline(perm, '', false);
+      const headline = useHostTitle ? words.headline : permissionHeadline(perm, '', false, 'raw');
       return {
         kind: 'permission',
         hostId,
@@ -227,7 +232,7 @@ export function extractPendingAsk(
       entry.botTargetAccess.outcome === undefined) {
       const ta = entry.botTargetAccess;
       const target = ta.requestedProjectName ?? ta.hostName;
-      const headline = ta.handoff !== undefined
+      const headline = ta.unregisterProjectOnly === true ? botRemovalTitle('en') : ta.handoff !== undefined
         ? handoffTitleText(ta.handoff, 'en')
         : (ta.registerProjectOnly === true
           ? (target.length > 0 ? `Register ${target} as project` : 'Register folder as project')
@@ -616,4 +621,28 @@ export function allDiscoveredBotTargets(
   }
 
   return result;
+}
+
+/** Keep each list's recency order within the main, active and remaining groups. */
+export function prioritizeBotChats(
+  chats: BotChat[],
+  sessionFor: (chat: BotChat) => SessionSummary | undefined,
+  defaultId?: string,
+): BotChat[] {
+  const main: BotChat[] = [];
+  const active: BotChat[] = [];
+  const other: BotChat[] = [];
+  for (const chat of chats) {
+    if (chat.id === defaultId) {
+      main.push(chat);
+      continue;
+    }
+    const session = sessionFor(chat);
+    if (session !== undefined && (isSessionRunning(session) || sessionNeedsAnswer(session))) {
+      active.push(chat);
+    } else {
+      other.push(chat);
+    }
+  }
+  return main.concat(active, other);
 }

@@ -68,6 +68,7 @@ export interface PhoneReportWords {
   remove: string;
   maskFailed: string;
   photoFailed: string;
+  photoTooLarge: string;
   review: string;
   prepare: string;
   hostFailed: string;
@@ -106,6 +107,7 @@ const EN_REPORT: PhoneReportWords = {
   remove: 'Remove',
   maskFailed: 'The edit failed. The image was removed for your privacy.',
   photoFailed: 'Could not read or edit this screenshot. Try again or remove it.',
+  photoTooLarge: 'This screenshot is too large. Crop it or choose a smaller image.',
   review: 'Check every image before preparing the report.',
   prepare: 'Preview report',
   hostFailed: 'Could not prepare computer logs. Retry or turn them off.',
@@ -144,6 +146,7 @@ const ZH_REPORT: PhoneReportWords = {
   remove: '移除',
   maskFailed: '遮挡失败，已移除这张截图。',
   photoFailed: '无法读取或处理截图，请重试或移除。',
+  photoTooLarge: '截图太大，请裁剪后重试或选择更小的图片。',
   review: '请先逐张检查截图再生成报告。',
   prepare: '预览报告',
   hostFailed: '未能准备电脑日志，请重试或取消附带电脑日志。',
@@ -162,4 +165,51 @@ const ZH_REPORT: PhoneReportWords = {
 
 export function phoneReportWords(language: string): PhoneReportWords {
   return language.toLowerCase().startsWith('zh') ? ZH_REPORT : EN_REPORT;
+}
+
+export interface ExitReportWords {
+  title: string;
+  unread: string;
+  about: string;
+  crash: string;
+  script: string;
+  freeze: string;
+  exit: string;
+  reopened: string;
+  version: string;
+  back: string;
+  remove: string;
+  confirm: string;
+  cancel: string;
+  storage: string;
+  sending: string;
+  failed: string;
+}
+
+const EXIT_EN: ExitReportWords = {
+  title: 'Unsent reports',
+  unread: 'New',
+  about: 'Drafts stay on this phone for 7 days. Nothing is uploaded automatically.',
+  crash: 'App crash', script: 'Script error', freeze: 'App freeze',
+  exit: 'Time of exit', reopened: 'Detected on reopening', version: 'App version on reopening',
+  back: 'Back to drafts', remove: 'Delete draft', confirm: 'Confirm deletion', cancel: 'Cancel',
+  storage: 'Could not update this draft. Reopen Help and try again.',
+  sending: 'Sending report…',
+  failed: 'Could not send this report.',
+};
+
+const EXIT_ZH: ExitReportWords = {
+  title: '尚未提交的报告',
+  unread: '未读',
+  about: '草稿在这台手机上保留 7 天，不会自动上传。',
+  crash: '应用崩溃', script: '脚本出错', freeze: '应用卡死',
+  exit: '退出时间', reopened: '重新打开时发现', version: '重新打开时的应用版本',
+  back: '返回草稿列表', remove: '删除草稿', confirm: '确认删除', cancel: '取消',
+  storage: '无法更新这份草稿，请重新打开帮助后再试。',
+  sending: '正在发送报告…',
+  failed: '未能发送报告。',
+};
+
+export function exitReportWords(language: string): ExitReportWords {
+  return language.toLowerCase().startsWith('zh') ? EXIT_ZH : EXIT_EN;
 }

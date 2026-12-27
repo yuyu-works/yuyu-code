@@ -219,14 +219,18 @@ async function deviceList(t, devices = [], sessions = [other, mine], pageName = 
     sessions, listMobileDevicesFull: async () => devices, fetchDevicesEnvironment: async () => ({ ios: true }),
     listTerminalsFull: async () => [], hostById: () => ({}), findSession: id => sessions.find(s => s.id === id),
     listAllowedDevices: async () => ['phone'], forgetAllowedDevice: async (...args) => calls.push(['forget',...args]),
-    isHostConnected: () => true, desktopReachable: () => true,
+    hostOnline: () => true, isHostConnected: () => true, desktopReachable: () => true,
+    refreshBrowserTabs: async () => [], browserTabsForSession: () => [],
     retainDeviceListWatch: (host, token) => calls.push(['retain',host,token]),
     releaseDeviceListWatch: (host, token) => calls.push(['release',host,token]),
     onHostEvent: fn => { store.event = fn; return () => { store.event = null; }; },
     deviceOpen: async (...args) => { calls.push(['open',...args]); return used; },
     showToast: message => toasts.push(message),
   };
+  const { deviceDisconnectLabel, formatLiveCopy } = load('components/LiveSurfaceParts.ets', kit);
   const parts = {
+    deviceDisconnectLabel, formatLiveCopy,
+    ListScroller: class { scrollToIndex() {} },
     ...kit, ...load('theme/TerminalDevicesStrings.ets'), deviceOpenMatches, parseMobileDeviceWireEvent, parseTerminalWireEvent: () => null,
     ...await import('../main/ets/yuyu/YuyuDeviceText.ts'),
     ...await import('../main/ets/yuyu/YuyuProjectToolsText.ts'),
@@ -388,4 +392,78 @@ test('leaving a session while a device opens discards its answer, even on the sa
   assert.equal(page.openingDeviceId, '');
   assert.equal(page.selectedDevice(), null);
   assert.deepEqual(page.openDevices(), []);
+});
+
+test('picker excludes other sessions and rechecks a released row by id', async t => {
+  const held = { ...used, name: 'Held', sessionId: 'other' };
+  const own = { ...used, id: 'own', name: 'Mine' };
+  const { page, store, actions } = await deviceList(t, [held, own], [mine], 'SurfacesPage');
+  page.selectedKind = 'picker';
+  assert.equal(textOn(page).includes('Held'), false);
+  assert.equal(textOn(page).includes('Mine'), true);
+  store.event('h1', { type: 'devices.changed', raw: { devices: [free] } });
+  store.listMobileDevicesFull = async () => [free];
+  assert.ok(textOn(page).includes('Phone'));
+  await page.openDeviceSurface(held);
+  assert.deepEqual(actions(), [['open', 'h1', 'phone', 's']]);
+});
+
+test('failed device reads preserve the list and retry the requested device without a false owner warning', async t => {
+  const { page, store, toasts } = await deviceList(t, [free], [mine], 'SurfacesPage');
+  page.initialFocus = 'device';
+  page.initialDeviceId = 'phone';
+  page.embedded = true;
+  store.listMobileDevicesFull = async () => { throw new Error('timeout'); };
+  await page.reloadAll(true);
+  assert.deepEqual(toasts, []);
+  assert.equal(page.devices[0].id, 'phone');
+  assert.ok(textOn(page).includes('Could not load devices.'));
+  assert.ok(textOn(page).includes('Retry'));
+  store.hostOnline = () => false;
+  assert.ok(textOn(page).includes('Waiting for the computer to reconnect…'));
+  store.hostOnline = () => true;
+  store.listMobileDevicesFull = async () => [used];
+  await page.retryDevices();
+  assert.equal(page.selectedDevice()?.id, 'phone');
+  assert.deepEqual(toasts, []);
+});
+
+test('only a successful current read can show an empty device picker', async t => {
+  const { page, store } = await deviceList(t, [], [mine], 'SurfacesPage');
+  page.selectedKind = 'picker';
+  const late = Promise.withResolvers();
+  store.listMobileDevicesFull = () => late.promise;
+  const read = page.refreshDevicesList();
+  assert.ok(!textOn(page).includes('No other devices'));
+  store.event('h1', { type: 'devices.changed', raw: { devices: [] } });
+  late.reject(new Error('timeout'));
+  await read;
+  assert.ok(textOn(page).includes('No other devices'));
+  assert.ok(!textOn(page).includes('Retry'));
+  await page.refreshDevicesList();
+  assert.ok(!textOn(page).includes('No other devices'));
+  assert.ok(textOn(page).includes('Retry'));
+});
+
+test('device rows identify the system, connection and owning session, keeping availability warnings', async t => {
+  const { page } = await deviceList(t, [{ ...used, model: 'iPad Pro', osVersion: '18.5' }]);
+  assert.match(textOn(page), /Simulator · iPadOS 18.5 · Used by My session/);
+  const phone = { ...free, name: 'Phone', kind: 'physical', state: 'connected', osVersion: '18' };
+  assert.match(page.detail({ ...phone, connection: 'usb' }), /iOS 18 · Connected by USB/);
+  assert.match(page.detail({ ...phone, connection: 'network' }), /On the same Wi-Fi/);
+  assert.doesNotMatch(page.detail(phone), /Wi-Fi|USB|not connected/i);
+  assert.match(page.detail({ ...phone, state: 'unavailable' }), /isn't connected/);
+  assert.match(page.detail({ ...free, kind: 'emulator', platform: 'android', state: 'shutdown' }),
+    /Emulator · Android · This device is shut down/);
+  page.language = 'zh-CN';
+  assert.match(page.detail({ ...phone, connection: 'usb' }), /通过 USB 连接/);
+});
+
+test('the session menu explains what happens on disconnect without implying a shut down device is running', async t => {
+  const { page } = await deviceList(t, [used], [mine], 'SurfacesPage');
+  const label = device => page.deviceTabMenu(device).find(item => item.value.startsWith('Disconnect')).value;
+  assert.equal(label(used), 'Disconnect (It stays on)');
+  assert.match(label({ ...used, bootedByHost: true }), /shuts down/);
+  assert.equal(label({ ...used, kind: 'physical' }), 'Disconnect (It stays connected)');
+  assert.equal(label({ ...used, state: 'shutdown' }), 'Disconnect');
 });

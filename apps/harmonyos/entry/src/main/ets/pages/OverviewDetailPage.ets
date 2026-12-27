@@ -30,6 +30,7 @@ import {
   homeMessageViewModeOf,
   isDestructivePermission,
   isSessionApproval,
+  permissionAnswerKey,
   parseArtifactLink,
   parseMarkdown,
   botWorkEditMissing,
@@ -83,6 +84,7 @@ import type {
   PendingOverviewNote,
   PermissionResolveResult,
 } from '../state/OverviewDecisionNote';
+import { needWords } from '../yuyu/parity/YuyuNeedText';
 import { overviewNoteStrings } from '../yuyu/YuyuOverviewNoteStrings';
 import type { NeedItem } from '../state/RequestStore';
 import { discardQuestion } from '../state/WorktreeQuestions';
@@ -112,6 +114,7 @@ import {
   basenameOfFolder,
   buildUnifiedReviewItems,
   filterReviewItems,
+  overviewAlreadyAnswered,
   reviewItemAnswerId,
   reviewItemArtifacts,
   reviewItemFullSessionId,
@@ -288,7 +291,8 @@ export struct OverviewDetailPage {
   /** Goes along with an answer of `item` to where it is sent, and stops it there. */
   private checkFor(item: UnifiedReviewItem): AnswerCheck {
     return (sentTo: string): void => {
-      if (this.desk.maySend(item, this.drawn.id, sentTo)) return;
+      if (this.desk.maySend(item, this.drawn.id, sentTo) && this.store.isCurrentOverviewResolution(item) &&
+        (!item.needItem || !overviewAlreadyAnswered(this.store, item.needItem))) return;
       this.reloadItem();
       throw new AnswerNotShown(overviewStrings(this.lang).detailItemChanged);
     };
@@ -616,6 +620,8 @@ export struct OverviewDetailPage {
       return;
     }
     const inlineNote = permissionAnswerNote(note, option.takesNote);
+    const original = this.store.pendingAsksBySession[need.sessionId];
+    const answerKey = permissionAnswerKey(need.sessionId, need.request) ?? item.key;
     try {
       const res: PermissionResolveResult = await this.store.resolvePermissionOutcome(
         need.sessionId,
@@ -624,13 +630,16 @@ export struct OverviewDetailPage {
         inlineNote,
         this.checkFor(item),
       );
+      if (!this.store.isCurrentOverviewResolution(item)) return;
       if (res.status === 'failed') {
         const err = res.error !== undefined && res.error.length > 0 ? res.error : yuyuUiCopy(this.lang).requestFailed;
         this.store.showToast(pendingErrorMessage(new Error(err), false, this.lang));
         return;
       }
-      this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id);
+      this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id, perm.requestId, original);
       if (res.status === 'already_answered') {
+        this.store.refreshPendingAsks([need.sessionId], true);
+        this.store.showToast(needWords(this.lang).elsewhere);
         this.advanceAfterResolve(item.key);
         return;
       }
@@ -644,8 +653,9 @@ export struct OverviewDetailPage {
         ? permissionOptionLabel(option, this.lang)
         : (isDeny ? s.detailAnsweredDenied : s.detailAnsweredAllowed);
       this.store.recordOverviewResolved({
-        key: item.key,
+        key: answerKey,
         hostId: item.hostId,
+        resolutionScope: item.resolutionScope,
         hostName: item.hostName,
         title: reviewItemTitle(item, this.lang),
         answerLabel,
@@ -710,6 +720,8 @@ export struct OverviewDetailPage {
       (option: PermissionOption): boolean => option.optionId === optionId,
     );
     const inlineNote = permissionAnswerNote(note, selectedOption?.takesNote);
+    const original = this.store.pendingAsksBySession[need.sessionId];
+    const answerKey = permissionAnswerKey(need.sessionId, need.request) ?? item.key;
     try {
       const res: PermissionResolveResult = await this.store.resolvePermissionOutcome(
         need.sessionId,
@@ -718,13 +730,16 @@ export struct OverviewDetailPage {
         inlineNote,
         this.checkFor(item),
       );
+      if (!this.store.isCurrentOverviewResolution(item)) return;
       if (res.status === 'failed') {
         const err = res.error !== undefined && res.error.length > 0 ? res.error : yuyuUiCopy(this.lang).requestFailed;
         this.store.showToast(pendingErrorMessage(new Error(err), false, this.lang));
         return;
       }
-      this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id);
+      this.store.markRequestAnsweredOptimistically(need.sessionId, need.request?.id, perm.requestId, original);
       if (res.status === 'already_answered') {
+        this.store.refreshPendingAsks([need.sessionId], true);
+        this.store.showToast(needWords(this.lang).elsewhere);
         this.advanceAfterResolve(item.key);
         return;
       }
@@ -736,8 +751,9 @@ export struct OverviewDetailPage {
         : undefined;
       const label = approve ? s.detailApprovePlan : s.detailRequestChanges;
       this.store.recordOverviewResolved({
-        key: item.key,
+        key: answerKey,
         hostId: item.hostId,
+        resolutionScope: item.resolutionScope,
         hostName: item.hostName,
         title: reviewItemTitle(item, this.lang),
         answerLabel: label,
@@ -833,10 +849,12 @@ export struct OverviewDetailPage {
   }
 
   private finishBotDelivery(item: UnifiedReviewItem, req: BotRequest, action: BotDeliveryAction, toast: string): void {
+    if (!this.store.isCurrentOverviewResolution(item)) return;
     const actionLabel = this.botDeliveryActionLabel(req, action);
     this.store.recordOverviewResolved({
       key: item.key,
       hostId: item.hostId,
+      resolutionScope: item.resolutionScope,
       hostName: item.hostName,
       title: reviewItemTitle(item, this.lang),
       answerLabel: actionLabel,
@@ -1515,10 +1533,12 @@ export struct OverviewDetailPage {
         onOpenRequest: (): void => { if (need.sessionId !== undefined) this.onOpenSession(need.sessionId); },
         check: this.checkFor(item),
         onAnswered: (): void => {
+          if (!this.store.isCurrentOverviewResolution(item)) return;
           this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id);
           this.store.recordOverviewResolved({
-            key: item.key,
+            key: permissionAnswerKey(need.sessionId, req) ?? item.key,
             hostId: item.hostId,
+            resolutionScope: item.resolutionScope,
             hostName: item.hostName,
             title: reviewItemTitle(item, this.lang),
             answerLabel: overviewStrings(this.lang).detailAnsweredDone,
@@ -1596,6 +1616,7 @@ export struct OverviewDetailPage {
       need.sessionId !== undefined) {
       BotWorkRequestCard({
         store: this.store,
+        onOpenArtifactLink: this.onOpenArtifactLink,
         hostId: need.hostId,
         sessionId: need.sessionId,
         entry: req.entry.botWorkRequest,
@@ -1609,6 +1630,8 @@ export struct OverviewDetailPage {
     } else if (req !== undefined && req.kind === 'genui' && req.entry?.genUi !== undefined && need.sessionId !== undefined) {
       GenUiCard({
         entry: req.entry.genUi,
+        onOpenArtifactLink: this.onOpenArtifactLink !== undefined && need.hostId.length > 0
+          ? (url: string): void => this.onOpenArtifactLink?.(url, need.hostId) : undefined,
         online: need.hostOnline,
         palette: this.approvalPalette(),
         lang: this.lang,
