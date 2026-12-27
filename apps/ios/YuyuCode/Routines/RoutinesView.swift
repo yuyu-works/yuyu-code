@@ -395,10 +395,11 @@ final class RoutinesStore {
 
   func loadEarlierRuns(_ host: HostModel, _ routineId: String) async {
     let key = "\(host.id)/\(routineId)"
-    guard let known = runs[key], let cursor = known.older else { return }
+    guard let cursor = runs[key]?.older else { return }
     do {
       let page = try await host.client.runs(routineId, before: cursor)
-      if let extended = runReads[key]?.appendEarlier(page, before: cursor, to: known) {
+      // A refresh or run event may have replaced the visible page while waiting.
+      if let extended = runReads[key]?.appendEarlier(page, before: cursor, to: runs[key]) {
         runs[key] = extended
       }
     } catch {
