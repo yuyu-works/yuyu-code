@@ -34,7 +34,9 @@ import kotlin.random.Random
 
 /**
  * When a session leaves the path it is on for another one. A handshake or a ping may only have been
- * held up, so one alone makes no path slow. All of it runs on the clock of the test.
+ * held up, so one alone makes no path slow. Only optional padded pings require a known noncellular
+ * network. Pairing, handshakes and session traffic still work while Android identifies the network.
+ * All of it runs on the clock of the test.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PathMovesTest {
@@ -213,20 +215,46 @@ class PathMovesTest {
     }
 
     @Test
-    fun `a freshly paired channel on cellular compares without padded pings`() = onTestClock {
+    fun `losing network capabilities stops padded pings until noncellular service returns`() = onTestClock {
         trials = true
-        lan.ms = 250
-        val faster = Line("forwarded", 30)
+        here.ms = 250
+        there.ms = 40
+        connect()
+        until { there.pads.isNotEmpty() }
+        channel.setCellularOnly(null)
+        val sent = there.pads.size
+        delay(1_000)
+        assertEquals(sent, there.pads.size)
+        assertEquals(jsonObj(), channel.request("sessions.list", jsonObj()))
+
+        channel.setCellularOnly(false)
+        channel.comparePaths()
+        until { path() == there.name }
+        assertTrue(there.pads.size > sent)
+    }
+
+    @Test
+    fun `a freshly paired channel on cellular compares without padded pings`() =
+        compareAfterPairing(ADDRESS, cellularOnly = true)
+
+    @Test
+    fun `a freshly paired channel can use the LAN but waits for a known network to send padded pings`() =
+        compareAfterPairing(DirectAddress("192.168.1.8", 4545), cellularOnly = null)
+
+    private fun compareAfterPairing(first: DirectAddress, cellularOnly: Boolean?) = onTestClock {
+        trials = true
+        lan.ms = 400
+        val faster = Line("forwarded", 180)
         val other = DirectAddress("192.0.2.9", 4545)
-        val addresses = listOf(ADDRESS, other)
+        val addresses = listOf(first, other)
         val secret = ByteArray(32) { 9 }
         val dispatcher = StandardTestDispatcher(testScheduler)
         val regions = RelayRegionService(
             accessToken = { null }, exchangeRelayToken = { error("No account") }, dispatcher = dispatcher,
         )
-        regions.cellularOnly = true
+        regions.cellularOnly = cellularOnly
         channel = RemoteChannel(
-            pairingCode = PairingCode.create(hostKey.publicKey, secret, listOf(ADDRESS)),
+            pairingCode = PairingCode.create(hostKey.publicKey, secret, listOf(first)),
             device = PairingDevice("Phone", "Test"),
             clientProvider = { peer.testClient },
             deviceKey = { deviceKey },
@@ -234,7 +262,8 @@ class PathMovesTest {
             nowMonotonicMs = { testScheduler.currentTime },
             dispatcher = dispatcher,
             connect = { address ->
-                if (address == ADDRESS) serve(lan, null, addresses, secret) else serve(faster, null, addresses)
+                if (address == first) serve(lan, null, addresses, secret.takeIf { lan.dials == 0 })
+                else serve(faster, null, addresses)
             },
         )
         val dir = Files.createTempDirectory("paired-channel").toFile()
@@ -245,6 +274,14 @@ class PathMovesTest {
             until { channel.reachState.value == HostReach.Direct(other) }
             assertTrue(faster.pads.isEmpty())
             assertTrue(lan.pads.isEmpty())
+            assertEquals(jsonObj(), channel.request("sessions.list", jsonObj()))
+
+            // On Wi-Fi the same channel can time the now faster LAN path before moving back.
+            lan.ms = 5
+            regions.cellularOnly = false
+            channel.networkChanged(cellularOnly = false)
+            until { channel.reachState.value == HostReach.Direct(first) }
+            assertTrue(lan.pads.isNotEmpty())
         } finally {
             channel.stop()
             regions.close()
@@ -1206,6 +1243,7 @@ class PathMovesTest {
             dispatcher = dispatcher,
             connect = { serve(lan, relay, addresses.toList()) },
         )
+        channel.setCellularOnly(false)
         channel.start()
         channel.connectionState.first { it is ConnectionState.Online }
         assertEquals(by.name, path())
