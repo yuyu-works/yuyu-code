@@ -253,7 +253,11 @@ sealed interface AppRoute {
     @SerialName(LEGACY_ROUTE_PREFIX + "NewRoutine")
     @Serializable data class NewRoutine(val hostId: String? = null) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "Usage")
-    @Serializable data class Usage(val hostId: String? = null) : AppRoute
+    @Serializable data class Usage(
+        val hostId: String? = null,
+        val agentId: String? = null,
+        val planKey: String? = null,
+    ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "PlanLimits")
     @Serializable data class PlanLimits(val hostId: String, val cardKey: String) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "Marketplace")
