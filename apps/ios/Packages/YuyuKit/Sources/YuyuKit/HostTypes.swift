@@ -42,6 +42,8 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var status: SessionStatus
   public var attention: SessionAttention
   public var permissionCount: Int
+  /// Requests answered in the work session itself, excluding those handled or relayed by its Bot.
+  public var directPermissionCount: Int?
   public var createdAt: Double
   public var updatedAt: Double
   public var parentId: String?

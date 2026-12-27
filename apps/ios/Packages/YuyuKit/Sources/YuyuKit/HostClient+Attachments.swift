@@ -12,7 +12,9 @@ extension HostClient {
         "thumb": thumb.map(JSONValue.string) ?? .null,
       ])
     // The host keeps an image as it came, so opening it needs no download.
-    if record.type == "image" { pictures.keep(bytes, attachment: record.id, since: clearing) }
+    if record.type == "image", ShareRequestGate.current?.isValid != false {
+      pictures.keep(bytes, attachment: record.id, since: clearing)
+    }
     return record
   }
 
@@ -59,6 +61,7 @@ extension HostClient {
 
   /// The host took `content`: the pictures in it are the session's from now on.
   func sent(_ content: [UserContent]?, to sessionId: String) {
+    guard ShareRequestGate.current?.isValid != false else { return }
     let attachments = (content ?? []).compactMap { part in
       if case .ref(.attachment(let attachment)) = part, attachment.type == "image" { attachment.id } else { nil }
     }

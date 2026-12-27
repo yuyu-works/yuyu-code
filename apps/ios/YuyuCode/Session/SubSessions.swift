@@ -137,16 +137,16 @@ extension PendingAsk {
   /// What it asks, in one line: the command or the file for a tool, the question, the plan.
   func line(_ host: HostModel, _ summary: SessionSummary) -> Text {
     switch self {
-    case .tool(let tool) where plainTool != nil:
+    case .tool(let tool) where tool.showsApprovalSubject:
       let request = AskedSubject(tool, folder: summary.projectPath)
       guard let preview = request.preview else {
-        return Text(verbatim: request.kind == .input ? tool.displayTitle : request.missingWords)
+        return Text(verbatim: request.kind == .input ? tool.approvalTitle : request.missingWords)
       }
       let subject = Text(verbatim: preview).font(Typography.mono(14, relativeTo: .subheadline, protected: true))
       return tool.kind == .execute
         ? Text("Run \(subject)?")
         : request.kind == .input && tool.toolKind != .search
-          ? Text("\(Text(verbatim: tool.displayTitle)) \(subject)") : Text("\(Text(tool.permissionTitle)) \(subject)")
+          ? Text("\(Text(verbatim: tool.approvalTitle)) \(subject)") : Text("\(Text(tool.permissionTitle)) \(subject)")
     case .tool(let tool):
       if let question = tool.permission?.questions?.first?.question { return Text(question) }
       if tool.permission?.plan != nil { return Text("Plan ready") }

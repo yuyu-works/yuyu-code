@@ -72,6 +72,7 @@ const {
   notifyNotice,
   notifyTest,
   previewNotificationSound,
+  RepeatedNotices,
 } = await import('./notifications')
 
 function settingsWith(overrides: Partial<SettingsFile['notifications']> = {}): SettingsFile {
@@ -120,6 +121,68 @@ afterEach(() => {
   mockPlayFile.mockReset()
   mockPreview.mockReset()
   mockPlay.mockReset()
+})
+
+describe('RepeatedNotices', () => {
+  type Limit = Extract<HostAttention, { kind: 'plan-limit' }>
+  function limit(level: Limit['level'], key = 'codex:a:5h'): Limit {
+    return {
+      kind: 'plan-limit',
+      agentId: 'codex',
+      key,
+      level,
+      usedPercent: null,
+      title: '',
+      body: '',
+    }
+  }
+
+  it('allows another exhaustion after a reset within 30 minutes', () => {
+    const notices = new RepeatedNotices()
+    expect(notices.repeated(limit('near'), 0)).toBe(false)
+    expect(notices.repeated(limit('reached'), 60_000)).toBe(false)
+    expect(notices.repeated(limit('reset'), 120_000)).toBe(false)
+    expect(notices.repeated(limit('reached'), 180_000)).toBe(false)
+    expect(notices.repeated(limit('reached'), 181_000)).toBe(true)
+    expect(notices.repeated(limit('reset'), 240_000)).toBe(false)
+    expect(notices.repeated(limit('reset'), 241_000)).toBe(true)
+    expect(notices.repeated(limit('near'), 300_000)).toBe(false)
+    expect(notices.repeated(limit('near'), 301_000)).toBe(true)
+  })
+
+  it('ignores a delayed exhaustion observed on another host before the reset', () => {
+    const notices = new RepeatedNotices()
+    // Without a reset time, both periods have the same key. Reached notices wait two seconds.
+    const reached = (observedAt: number) => ({ ...limit('reached'), observedAt })
+    const reset = { ...limit('reset'), observedAt: 20_000 }
+    expect([
+      notices.repeated(reached(10_000), 12_000),
+      notices.repeated(reset, 20_000),
+      notices.repeated(reached(19_000), 21_000),
+      notices.repeated(reached(80_000), 82_000),
+    ]).toEqual([false, false, true, false])
+  })
+
+  it('only clears prior alerts for the account and window that reset', () => {
+    const notices = new RepeatedNotices()
+    const otherAccount = limit('reached', 'codex:b:5h')
+    const otherWindow = limit('reached', 'codex:a:weekly')
+    expect(notices.repeated(otherAccount, 0)).toBe(false)
+    expect(notices.repeated(otherWindow, 0)).toBe(false)
+    expect(notices.repeated(limit('reached'), 0)).toBe(false)
+    expect(notices.repeated(limit('reset'), 1_000)).toBe(false)
+    expect(notices.repeated(otherAccount, 2_000)).toBe(true)
+    expect(notices.repeated(otherWindow, 2_000)).toBe(true)
+  })
+
+  it('keeps the original per-level timeout until a reset', () => {
+    const notices = new RepeatedNotices()
+    expect(notices.repeated(limit('near'), 0)).toBe(false)
+    expect(notices.repeated(limit('reached'), 60_000)).toBe(false)
+    expect(notices.repeated(limit('near'), 30 * 60_000 - 1)).toBe(true)
+    expect(notices.repeated(limit('near'), 30 * 60_000)).toBe(false)
+    expect(notices.repeated(limit('reached'), 30 * 60_000)).toBe(true)
+  })
 })
 
 describe('previewNotificationSound and notifyTest theme audio integration', () => {

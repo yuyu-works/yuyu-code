@@ -1655,6 +1655,48 @@ test('priority honors a healthy pick only when comparing an eligible relay of th
   assert.equal(preferred(main), null);
 });
 
+test('automatic routing switches to the same eligible picked sponsor it dials first', async () => {
+  const f = setup();
+  const node = region('s-picked', { origin: 'https://203.0.113.44:7443', pin: 'pin-picked',
+    group: 'community', operator: 'sponsor' });
+  const sponsors = f.signed(2, [node]);
+  f.verifySponsors = async () => null;
+  f.answer = { ...f.answer, sponsors };
+  let permitted = true;
+  f.account.renewRelayToken = async () => {};
+  f.account.nodeToken = id => permitted && id === node.id ? 'node-token' : null;
+  await f.start();
+  const relay = { id: 'host', urls: [main] };
+  const other = { id: 'other', urls: [main] };
+  for (const host of [relay, other]) {
+    await f.store.adoptHostRegions(host.id, f.message(f.answer, [{ id: 'primary', rtt: 10 }]));
+  }
+  await f.store.adoptHostSponsors(relay.id, { type: 'relay.sponsors', list: sponsors,
+    regions: [{ id: node.id, rtt: 150 }] });
+  f.store.setPreference({ kind: 'official', id: node.id });
+  const selected = (host = relay) => f.store.preferredRelayOriginForHost(host.id, host, 'follow', main);
+  const first = f.store.resolveTargets(relay)[0];
+  assert.equal(first.node, node.id);
+  assert.equal(first.pin, node.pin);
+  assert.equal(selected(), first.origin);
+  assert.equal(f.store.preferredRelayOriginForHost(relay.id, relay, 'follow'), first.origin);
+  assert.equal(f.store.matchesPreference(node.origin, relay), true);
+  assert.equal(selected(other), null);
+  permitted = false;
+  assert.equal(selected(), null);
+  permitted = true;
+  f.store.failed(node.origin);
+  assert.equal(selected(), null);
+  f.store.networkChanged();
+  assert.equal(selected(), node.origin);
+  f.store.setOfficialOnly(true);
+  assert.equal(selected(), null);
+  f.store.setOfficialOnly(false);
+  assert.equal(selected(), node.origin);
+  f.store.noteDrain(node.origin);
+  assert.equal(selected(), null);
+});
+
 test('priority accepts the picked premium sponsor only while that host can use it', async () => {
   const f = setup();
   const premium = region('s-prem', { origin: 'https://203.0.113.31:7443', pin: 'pin-s-prem',

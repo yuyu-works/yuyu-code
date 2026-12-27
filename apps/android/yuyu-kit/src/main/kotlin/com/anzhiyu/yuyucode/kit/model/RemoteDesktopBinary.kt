@@ -1193,6 +1193,9 @@ class RemoteDesktopBinarySession internal constructor(
             return true
         }
         var control: MuxStream? = null
+        // Cancellation can discard a completed child's result at await. Keep the video stream
+        // until the session takes ownership, even when this lane belongs to another viewer.
+        var pendingVideo: MuxStream? = null
         try {
             val first = path.openStream(
                 target = LaneTarget.Plugin(RemoteDesktopBinaryConstants.PLUGIN_ID, RemoteDesktopBinaryConstants.CONTROL_CHANNEL),
@@ -1222,7 +1225,7 @@ class RemoteDesktopBinarySession internal constructor(
                         target = LaneTarget.Plugin(RemoteDesktopBinaryConstants.PLUGIN_ID, RemoteDesktopBinaryConstants.VIDEO_CHANNEL),
                         initWindow = RemoteDesktopBinaryConstants.VIDEO_INIT_WINDOW,
                         meta = buildJsonObject { put("viewerId", viewerId) },
-                    )
+                    ).also { pendingVideo = it }
                 }
                 controlReader = rdBinaryScope.launch(start = CoroutineStart.UNDISPATCHED) {
                     readControlLoop(first, route, waiting)
@@ -1239,6 +1242,7 @@ class RemoteDesktopBinarySession internal constructor(
             val live = synchronized(lock) {
                 if (_closed || first.isClosed) return@synchronized false
                 videoStream = video
+                pendingVideo = null
                 node = path.rdNode
                 viewerToReplace = viewerId
                 early.clear()
@@ -1290,6 +1294,8 @@ class RemoteDesktopBinarySession internal constructor(
                 ownsLane = false
             }
             return false
+        } finally {
+            pendingVideo?.cancel()
         }
     }
 

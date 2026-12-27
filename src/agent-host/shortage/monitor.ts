@@ -1,20 +1,22 @@
 // Watches the computer's memory and disk space for the clients that show a session, and tells them
 // while either is short. With room it only reads the two figures, every CALM_READ_MS; processes are
-// listed only while something is short and a client wants the list. Without a watch it does nothing.
+// listed only while something is short and a client wants the list. The app probe needs no reads.
 
-import type { HostEvent } from '@shared/agent-host'
+import type { HostAppIssue, HostEvent } from '@shared/agent-host'
 import {
   SHORTAGE_LEASE_MS,
   diskRoom,
   memoryRoom,
   type DiskFigures,
   type HostShortage,
+  type HostShortageAnswer,
   type HostShortageState,
   type MemoryFigures,
   type Room,
   type ShortageProcess,
   type ShortageStopResult,
 } from '@shared/yuyu/host-shortage'
+import { watchMain, type MainProbe } from './main-response'
 
 export const CALM_READ_MS = 30_000
 /** A short reading counts once another one this much later is short too. */
@@ -35,6 +37,7 @@ export interface Short {
 }
 
 export interface ShortageMonitorDeps {
+  main?: MainProbe
   read(): Promise<ShortageFigures>
   list(short: Short): Promise<ShortageProcess[]>
   stop(id: string, confirmed: boolean): Promise<ShortageStopResult>
@@ -105,21 +108,51 @@ export class ShortageMonitor {
   private stopped = false
   private failed = false
 
-  constructor(private readonly deps: ShortageMonitorDeps) {}
+  private readonly probe?: ReturnType<typeof watchMain>
+  private issue?: HostAppIssue
+
+  constructor(private readonly deps: ShortageMonitorDeps) {
+    const { main } = deps
+    if (main?.desktop) {
+      const changed = (issue: HostAppIssue | undefined): void => {
+        this.issue = issue
+        this.tellApp(main.devices())
+      }
+      this.probe = watchMain(main, () => performance.now(), deps.log, changed)
+    }
+  }
+
+  get app(): HostAppIssue | undefined {
+    return this.issue
+  }
+
+  mainAnswered(): void {
+    if (!this.stopped) this.probe?.answered()
+  }
+
+  deviceConnected(portId: string): void {
+    if (this.issue) this.tellApp([portId])
+  }
+
+  private tellApp(ports: string[]): void {
+    if (ports.length) this.deps.send(ports, { type: 'host.app', issue: this.issue ?? null })
+  }
 
   private now(): number {
     return this.deps.now?.() ?? Date.now()
   }
 
   /** Watches for a port, or renews its watch, and answers what is short now. */
-  async watch(portId: string, list: boolean): Promise<HostShortageState> {
+  async watch(portId: string, list: boolean): Promise<HostShortageAnswer> {
     if (this.stopped) throw new Error('The host is shutting down.')
     const now = this.now()
     this.watchers.set(portId, { until: now + SHORTAGE_LEASE_MS, list })
     if (now - this.readAt >= CONFIRM_MS) await this.read()
     this.listSoon()
     this.schedule()
-    return this.state()
+    const state = this.state()
+    if (!this.deps.main?.devices().includes(portId)) return state
+    return { ...state, app: this.issue ?? null }
   }
 
   unwatch(portId: string): void {
@@ -132,6 +165,7 @@ export class ShortageMonitor {
 
   stop(): void {
     this.stopped = true
+    this.probe?.stop()
     this.watchers.clear()
     this.schedule()
   }

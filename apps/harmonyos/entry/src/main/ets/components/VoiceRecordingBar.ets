@@ -3,9 +3,66 @@ import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../entryability/E
 import { backSteps } from '../state/BackSteps';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { createVoiceEngine, requestMicrophone, supportsVoiceInput } from '../state/SystemVoiceInput';
-import { VoiceDraft, VoiceInputController, VoicePhase } from '../state/VoiceInputController';
+import { VoiceDraft, VoiceInputController, VoiceIssue, VoicePhase } from '../state/VoiceInputController';
 import type { ThemePalette } from '../theme/Palette';
-import { voiceText } from '../yuyu/YuyuVoiceText';
+import { VOLCENGINE_SELECTED, voiceVault } from '../state/VoiceVault';
+import { VolcengineVoiceInput } from '../state/VolcengineVoiceInput';
+import { voiceFailure, voiceText } from '../yuyu/YuyuVoiceText';
+import { YuyuIcon } from './YuyuIcon';
+
+function issueMessage(language: string, issue: VoiceIssue): string {
+  if (issue.kind === 'readError') return voiceText(language).readError;
+  if (issue.kind === 'system') return voiceText(language).systemFailed;
+  return voiceFailure(language, issue.reason);
+}
+
+@Component
+export struct VoiceErrorBanner {
+  @Prop palette: ThemePalette;
+  @Prop language: string;
+  @Prop issue: VoiceIssue;
+  @Prop busy: boolean = false;
+  onDismiss: () => void = () => {};
+  onRetry: () => void = () => {};
+  onSettings?: () => void;
+
+  build() {
+    Column({ space: 4 }) {
+      Row({ space: 8 }) {
+        Text(issueMessage(this.language, this.issue))
+          .layoutWeight(1).fontSize(13).fontColor(this.palette.ink);
+        Button({ type: ButtonType.Circle }) {
+          YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink2 });
+        }
+        .width(32).height(32).backgroundColor(Color.Transparent)
+        .accessibilityText(voiceText(this.language).dismiss)
+        .onClick((): void => this.onDismiss());
+      }.width('100%');
+      Flex({ wrap: FlexWrap.Wrap }) {
+        if (this.issue.kind !== 'system' && supportsVoiceInput()) {
+          Button(voiceText(this.language).useSystemOnce)
+            .height(34).fontSize(13).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
+            .enabled(!this.busy)
+            .onClick((): void => {
+              this.onDismiss();
+              this.onRetry();
+            });
+        }
+        if (this.onSettings) {
+          Button(voiceText(this.language).settings)
+            .height(34).fontSize(13).fontColor(this.palette.ink).backgroundColor(Color.Transparent)
+            .onClick((): void => {
+              this.onDismiss();
+              this.onSettings?.();
+            });
+        }
+      }.width('100%');
+    }
+    .width('100%').padding(10).borderRadius(12)
+    .backgroundColor(this.palette.dangerTint)
+    .margin({ bottom: 8 });
+  }
+}
 
 @Component
 export struct VoiceRecordingBar {
@@ -13,27 +70,37 @@ export struct VoiceRecordingBar {
   @Prop language: string;
   @Prop @Watch('cancel') target: string;
   @Prop original: VoiceDraft;
+  @Prop canSendDirectly: boolean = false;
+  guardSend?: () => () => boolean;
+  onDirectSend?: (text: string) => void;
+  onReady: (cancel: () => void) => void = () => {};
+  onCloudFailure?: (message: string) => void;
+  onFailure?: (issue: VoiceIssue) => void;
   onClose: () => void = () => {};
   @StorageProp(HOST_FOREGROUND_KEY) @Watch('visibilityChanged') foreground: boolean = true;
   @StorageProp(APP_INACTIVE_PRIVACY_KEY) @Watch('visibilityChanged') inactive: boolean = false;
   @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('visibilityChanged') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @State private phase: VoicePhase = 'idle';
   @State private seconds: number = 0;
+  @State private hasSpeech: boolean = false;
   draft: () => VoiceDraft = (): VoiceDraft => ({ target: '', text: '', caret: -1 });
   insert: (text: string, caret: number) => void = () => {};
   editor: TextAreaController = new TextAreaController();
   private screens?: commonEventManager.CommonEventSubscriber;
   private screenLocked: boolean = false;
   private unwatchCover?: () => void;
+  private cloud?: VolcengineVoiceInput;
+  private cloudSelected: boolean = false;
   private backStep: number = 0;
   private controller: VoiceInputController = new VoiceInputController({
-    supported: supportsVoiceInput(),
+    supported: supportsVoiceInput() || AppStorage.get<boolean>(VOLCENGINE_SELECTED) === true,
     request: async (): Promise<boolean> => {
       const context = this.getUIContext().getHostContext();
       return context !== undefined && await requestMicrophone(context);
     },
-    create: createVoiceEngine,
+    create: () => this.cloud ? Promise.resolve(this.cloud) : createVoiceEngine(),
     canCapture: (): boolean => !this.screenLocked && !backSteps.covered &&
+      this.cloudSelected === (AppStorage.get<boolean>(VOLCENGINE_SELECTED) === true) &&
       AppStorage.get<boolean>(HOST_FOREGROUND_KEY) === true &&
       AppStorage.get<boolean>(APP_INACTIVE_PRIVACY_KEY) === false &&
       AppStorage.get<SecurityLockSnapshot>(SECURITY_LOCK_STATE_KEY)?.locked === false,
@@ -54,20 +121,58 @@ export struct VoiceRecordingBar {
   private sync(): void {
     this.phase = this.controller.phase;
     this.seconds = this.controller.seconds;
+    this.hasSpeech = this.controller.hasSpeech;
     if (this.controller.active) return;
     this.stopWatching();
-    if (this.phase === 'denied' || this.phase === 'failed' || this.phase === 'empty') {
+    if (this.phase === 'failed') {
+      this.showFailure({ kind: this.cloud ? 'cloud' : 'system', reason: this.controller.failure });
+    } else if (this.phase === 'denied' || this.phase === 'empty') {
       const copy = voiceText(this.language);
-      const message = this.phase === 'denied' ? copy.denied : this.phase === 'empty' ? copy.empty : copy.failed;
-      try { this.getUIContext().getPromptAction().showToast({ message, duration: 5000 }); } catch { /* Window closed. */ }
+      this.toast(this.phase === 'denied' ? copy.denied : copy.empty);
     }
     this.onClose();
+  }
+
+  private showFailure(issue: VoiceIssue): void {
+    if (this.onFailure) {
+      this.onFailure(issue);
+      return;
+    }
+    const message = issueMessage(this.language, issue);
+    if (issue.kind !== 'system' && this.onCloudFailure) this.onCloudFailure(message);
+    else this.toast(message);
+  }
+
+  private toast(message: string): void {
+    try { this.getUIContext().getPromptAction().showToast({ message, duration: 5000 }); } catch { /* Window closed. */ }
   }
 
   aboutToAppear(): void {
     if (!this.foreground || this.inactive || this.security.locked || !this.controller.showMicrophone) {
       this.onClose();
       return;
+    }
+    // A one-off retry changes the backend, never the preference watched during capture.
+    this.cloudSelected = AppStorage.get<boolean>(VOLCENGINE_SELECTED) === true;
+    if (this.original.systemOnce && !supportsVoiceInput()) {
+      this.showFailure({ kind: 'system' });
+      this.onClose();
+      return;
+    }
+    if (this.cloudSelected && !this.original.systemOnce) {
+      try {
+        const record = voiceVault.load();
+        if (!record?.selected) {
+          if (!record) this.showFailure({ kind: 'readError' });
+          this.onClose();
+          return;
+        }
+        this.cloud = new VolcengineVoiceInput(record, voiceVault.revision);
+      } catch {
+        this.showFailure({ kind: 'readError' });
+        this.onClose();
+        return;
+      }
     }
     try {
       this.screens = commonEventManager.createSubscriberSync({
@@ -84,6 +189,7 @@ export struct VoiceRecordingBar {
     }
     this.unwatchCover = backSteps.watchCover((): void => this.cancel());
     this.backStep = backSteps.open((): void => this.cancel(), false, false);
+    this.onReady((): void => this.cancel());
     void this.controller.start(this.original);
   }
 
@@ -116,9 +222,31 @@ export struct VoiceRecordingBar {
     this.cancel();
   }
 
+  private canFinishAndSend(): boolean {
+    return this.phase === 'recording' && this.hasSpeech && this.canSendDirectly;
+  }
+
+  private finishAndSend(): void {
+    if (!this.canFinishAndSend() || !this.guardSend || !this.onDirectSend) return;
+    let current: () => boolean;
+    try {
+      current = this.guardSend();
+    } catch {
+      // A disconnected host can still leave the transcript in the editor.
+      this.controller.finish();
+      return;
+    }
+    this.controller.finish((text: string): void => {
+      if (this.canSendDirectly && current()) this.onDirectSend?.(text);
+    });
+  }
+
   private status(): string {
     const copy = voiceText(this.language);
-    if (this.phase === 'recording') return '0:' + this.seconds.toString().padStart(2, '0');
+    if (this.phase === 'recording') {
+      const engine = this.cloud ? copy.cloud : copy.onDevice;
+      return engine + ' · 0:' + this.seconds.toString().padStart(2, '0');
+    }
     return this.phase === 'finishing' ? copy.finishing : copy.preparing;
   }
 
@@ -130,13 +258,24 @@ export struct VoiceRecordingBar {
         .onClick((): void => this.cancel());
       Text(this.status())
         .layoutWeight(1).textAlign(TextAlign.Center)
-        .fontSize(15).fontColor(this.palette.ink).maxLines(1);
+        .fontSize(15).fontColor(this.palette.ink).maxLines(2);
       Button(voiceText(this.language).finish)
-        .height(34).fontSize(14).fontColor(this.palette.primaryInk)
-        .backgroundColor(this.palette.primaryBg)
+        .height(34).fontSize(14).fontColor(this.onDirectSend ? this.palette.ink : this.palette.primaryInk)
+        .backgroundColor(this.onDirectSend ? this.palette.selected : this.palette.primaryBg)
         .enabled(this.phase === 'recording')
         .opacity(this.phase === 'recording' ? 1 : 0.55)
         .onClick((): void => this.controller.finish());
+      if (this.onDirectSend) {
+        Button({ type: ButtonType.Circle }) {
+          YuyuIcon({ icon: 'send-up', iconSize: 17,
+            tint: this.canFinishAndSend() ? this.palette.primaryInk : this.palette.ink3 });
+        }
+        .width(34).height(34)
+        .backgroundColor(this.canFinishAndSend() ? this.palette.primaryBg : this.palette.selected)
+        .enabled(this.canFinishAndSend())
+        .accessibilityText(voiceText(this.language).finishAndSend)
+        .onClick((): void => this.finishAndSend());
+      }
     }
     .width('100%')
     .padding({ left: 8, right: 8, bottom: 8 })
@@ -150,10 +289,11 @@ export struct VoiceRecordingBar {
 export struct VoiceButton {
   @Prop palette: ThemePalette;
   @Prop language: string;
+  @StorageProp(VOLCENGINE_SELECTED) cloud: boolean = false;
   onStart: () => void = () => {};
 
   build() {
-    if (supportsVoiceInput()) {
+    if (this.cloud || supportsVoiceInput()) {
       Button({ type: ButtonType.Circle }) {
         SymbolGlyph($r('sys.symbol.mic')).fontSize(19).fontColor([this.palette.ink2]);
       }

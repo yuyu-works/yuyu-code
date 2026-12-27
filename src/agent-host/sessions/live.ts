@@ -201,6 +201,8 @@ export interface Turn {
   handover?: 'giving' | 'given'
   /** The queued items it took. */
   took?: string[]
+  /** A worktree prompt that the old on-disk queue could still send automatically. */
+  worktreeFirst?: QueuedPrompt
   /** The inter-session items it sends as one, each with its entry in the thread. */
   batch?: HeldItem[]
   /** Messages the agent took for its next step and has not read yet. */
@@ -575,6 +577,8 @@ export interface Live {
   inFlightWrites: number
   /** 在途写入期间累积了新脏数据，待当前写入结束后立即合并补写一次。 */
   checkpointPending: boolean
+  /** Keep ordinary writes behind an insert until the new positions are known. */
+  historyWrite?: { counter: number; final: boolean; afterShutdown: boolean }
   /** 最近一次持久化写入的结果 Promise，用于子代理卸载前确认落盘完成。 */
   lastWrite: Promise<boolean>
   /** Writes that failed in a row, and when the next may go; 0 while they succeed. */

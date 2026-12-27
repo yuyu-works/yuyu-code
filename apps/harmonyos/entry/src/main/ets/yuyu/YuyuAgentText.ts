@@ -2,6 +2,11 @@
 // Upstream's HostAdminStrings.ets is replaced verbatim on sync, so Yuyu-only keys live here.
 
 export interface YuyuAgentText {
+  commands: string;
+  yourCommands: string;
+  pluginCommands: string;
+  noCommands: string;
+  commandsUnread: string;
   addAgent: string;
   harness: string;
   name: string;
@@ -31,6 +36,11 @@ export interface YuyuAgentText {
 }
 
 const EN: YuyuAgentText = {
+  commands: 'Your commands',
+  yourCommands: 'Yours',
+  pluginCommands: 'From plugins',
+  noCommands: 'No commands yet. Add a prompt on this computer to use it after a slash in a session.',
+  commandsUnread: "Couldn't read commands. Try again.",
   addAgent: 'Add agent',
   harness: 'Harness',
   name: 'Name',
@@ -60,6 +70,11 @@ const EN: YuyuAgentText = {
 };
 
 const ZH: YuyuAgentText = {
+  commands: '你的命令',
+  yourCommands: '自己添加',
+  pluginCommands: '来自插件',
+  noCommands: '还没有命令。在这台电脑上添加提示词后，在会话里输入斜杠就能使用。',
+  commandsUnread: '未能读取命令，请重试。',
   addAgent: '添加智能体',
   harness: '编程工具',
   name: '名称',

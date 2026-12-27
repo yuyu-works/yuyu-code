@@ -195,7 +195,7 @@ export const upload = (tag, files) =>
 /**
  * Runs a script that holds the certificate: what it prints leaves out names, and what it mounted
  * or left is undone however it ends.
- * @param {() => Promise<void>} script
+ * @param {(setExitCode: (code: number) => void) => Promise<void>} script
  */
 export function runSigning(script) {
   redactStream(process.stdout)
@@ -205,13 +205,16 @@ export function runSigning(script) {
     while (undos.length > 0) undoLast()
     process.exit(code)
   }
+  let failureCode = 1
   const fail = (/** @type {unknown} */ error) => {
     console.error(error instanceof Error ? error.message : error)
-    finish(1)
+    finish(failureCode)
   }
   for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP'])) {
     process.on(signal, () => finish(128 + os.constants.signals[signal]))
   }
   process.on('uncaughtException', fail)
-  script().then(() => finish(0), fail)
+  script((code) => {
+    failureCode = code
+  }).then(() => finish(0), fail)
 }

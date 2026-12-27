@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { UsageFeed } from '../main/ets/state/UsageFeed.ts';
 import * as model from '../main/ets/state/UsageLimitsModel.ts';
 import * as format from '../main/ets/state/UsageLimitsFormat.ts';
 
@@ -64,6 +65,38 @@ test('same-key date, login, stop and recovery redraw the row, click target and a
   detail.card = null;
   assert.match(textOn(detail), /暂无套餐限额/);
   assert.doesNotMatch(textOn(detail), /你填的/);
+});
+
+test('across midnight the same account updates expiry and the past-date warning without reopening', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: new Date(2026, 11, 26, 23, 59).getTime() });
+  let picker;
+  const parts = pages({ CalendarPickerDialog: { show: args => { picker = args; } } });
+  const current = () => card({ subscription: plan('2026-12-27') });
+  const store = { usageLimits: { cards: [current()] }, hosts: [host], openUsage() { feed.open([]); },
+    refreshUsageLimit: async () => { store.usageLimits = { cards: [current()] }; } };
+  const feed = new UsageFeed(async () => null, usage => { store.usage = usage; });
+  t.after(() => feed.close());
+  const { UsageTabView } = load('pages/UsageTabView.ets', { ...model, ...parts, SUBSCRIPTION_DATES: true,
+    usageText: format.usageLimitsText, loadUsageFilterSelection: () => ({}) });
+  const tab = open(UsageTabView, { store, strings: { language: 'zh-CN' }, palette: {} });
+  tab.build = tab.Account;
+  tab.accountKey = 'a';
+  const detail = mountedComponent(tab, parts.UsageLimitsAccountPage);
+  assert.match(textOn(tab), /明天到期/);
+  const previous = store.usage;
+  t.mock.timers.tick(120000);
+  assert.notEqual(store.usage, previous);
+  assert.match(textOn(tab), /今天到期/);
+  await tab.refreshAccount();
+  assert.equal(mountedComponent(tab, parts.UsageLimitsAccountPage), detail);
+  controls(tab).find(c => c.label.includes('改日期')).press();
+  picker.onAccept(new Date(2026, 11, 26));
+  const words = textOn(tab);
+  assert.deepEqual([words.includes('今天到期'), words.includes('已经过了')], [true, true]);
+  assert.doesNotMatch(words, /明天到期/);
+  t.mock.timers.setTime(new Date(2026, 11, 28, 9).getTime());
+  feed.tick();
+  assert.match(textOn(tab), /12月27日过了.*选了 2026-12-26.*已经过了/);
 });
 
 test('risk summary counts each account once and orders today, seven days, spent, eight days and past correctly', () => {
@@ -183,4 +216,52 @@ test('a failed agent lookup can retry and a late list cannot reopen a closed pag
   list.resolve();
   await new Promise(setImmediate);
   assert.equal(tab.accountKey, '');
+});
+
+test('clearing a usage record distinguishes an unsent call from an unconfirmed write', async () => {
+  const messages = [];
+  const { UsageTabView } = load('pages/UsageTabView.ets', { ...model, ...pages(),
+    loadUsageFilterSelection: () => ({}), usageText: (_language, en) => en, showAppToast: text => messages.push(text),
+    HostCallError: class extends Error {}, isUnsentHostRequest: error => error.message === 'offline' });
+  const tab = Object.assign(new UsageTabView.struct(), { strings: { language: 'en' },
+    store: { clearUsageRecord: async reason => { throw new Error(reason); } } });
+  await tab.runClearRecord('offline');
+  await tab.runClearRecord('Request cancelled');
+  assert.match(messages[0], /Couldn't clear/);
+  assert.match(messages[1], /confirm/);
+});
+
+test('balances qualify only symbols shared across the page and reset when an account leaves', async () => {
+  const { UsageLimitsSection, UsageLimitsAccountPage } = pages();
+  const money = currency => ({ label: 'Wallet', currency, amount: 12.5 });
+  const { UsageLimitsFeed } = await import('../main/ets/state/UsageLimitsFeed.ts');
+  let cards = [];
+  const codes = ['CNY', 'JPY', 'USD', 'CAD', 'EUR'];
+  const hosts = codes.map(id => ({ id, name: id, online: true }));
+  const feed = new UsageLimitsFeed(async (id, method) => method === 'agents.list' ? [{
+    id: 'claude-code~a', harnessId: 'claude-code', name: id, state: 'ready', signIn: 'signed-in',
+    account: { kind: 'account', label: 'Pro', email: id + '@example.invalid' }, balances: [money(id)],
+  }] : null, state => { cards = state.limits.cards; }, () => now, true);
+  feed.open(hosts);
+  await feed.refresh();
+  assert.equal(cards.length, 5);
+  const list = open(UsageLimitsSection, { ...props, cards });
+  const detail = open(UsageLimitsAccountPage, { ...props, card: card({
+    state: 'ready', balances: cards.flatMap(c => c.balances),
+  }) });
+  for (const page of [list, detail]) {
+    for (const language of ['en', 'zh-CN']) {
+      page.language = language;
+      const words = textOn(page);
+      for (const sign of ['CN¥', 'JP¥', 'US$', 'CA$', '€']) assert.ok(words.includes(sign), words);
+      assert.doesNotMatch(words, /EU€/);
+    }
+  }
+  feed.updateHosts(hosts, ['CNY', 'USD']);
+  list.cards = cards;
+  assert.equal(cards.length, 2);
+  assert.ok(textOn(list).includes(format.usageLimitsMoney(money('CNY'), 'zh-CN')));
+  assert.doesNotMatch(textOn(list), /CN¥/);
+  feed.close();
+  assert.equal(format.usageLimitsMoney(money('credits'), 'zh-CN'), '12.5 积分');
 });

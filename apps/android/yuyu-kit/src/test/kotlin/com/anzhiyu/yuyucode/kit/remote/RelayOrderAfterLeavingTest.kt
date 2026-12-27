@@ -4,12 +4,15 @@ import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -25,6 +28,8 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.fail
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -35,7 +40,11 @@ import java.util.concurrent.atomic.AtomicLong
  * computer gave it up, comes first again.
  */
 class RelayOrderAfterLeavingTest {
-    private enum class Line { UP, SILENT, BROKEN }
+    private enum class Line { UP, SILENT, BREAK_ON_CANCEL }
+
+    private data class Dial(val number: Long, val origin: String) {
+        val marker get() = "test_$number"
+    }
 
     private val peer = RemoteChannelReconnectTest()
     private val hostKey = NoiseKeyPair.generate()
@@ -44,14 +53,17 @@ class RelayOrderAfterLeavingTest {
 
     /** What each relay does with a dial, which waits for as long as it is silent. */
     private val lines = ConcurrentHashMap<String, MutableStateFlow<Line>>()
-    private val dialed = Channel<String>(Channel.UNLIMITED)
-    private val sessions = Channel<String>(Channel.UNLIMITED)
+    private val sequence = AtomicLong()
+    private val interrupted = CompletableDeferred<Unit>()
+    private val order = mutableListOf<String>()
+    private val dialed = Channel<Dial>(Channel.UNLIMITED)
+    private val sessions = Channel<Pair<Dial, Transport>>(Channel.UNLIMITED)
     private val unanswered = Channel<String>(Channel.UNLIMITED)
-    private val slept = AtomicLong()
+    private val nowMs = AtomicLong()
+    private val nextHandshakeMs = AtomicLong()
     private lateinit var channel: RemoteChannel
 
     /** The computer's end of the connection that the session is on. */
-    @Volatile
     private var session: Transport? = null
 
     /** Whether the computer still answers on the connections it has. */
@@ -135,22 +147,26 @@ class RelayOrderAfterLeavingTest {
     @Test
     fun `a relay whose dial a network change cut stays where it was`(): Unit = runBlocking {
         connect()
-        line(Relay.MAIN).value = Line.SILENT
+        line(Relay.MAIN).value = Line.BREAK_ON_CANCEL
         val comparing = launch { channel.comparePaths() }
         assertEquals(Relay.MAIN, dial())
+        line(Relay.MAIN).value = Line.SILENT
         passes(1_000L)
         channel.networkChanged()
-        // The change asks for a comparison too, which finds this one under way before the answer.
+        soon("the interrupted comparison") {
+            interrupted.await()
+            comparing.join()
+        }
+        // networkChanged cancels the old comparison and starts another on the new network.
+        // Account for that probe now and leave it unanswered until the session ends.
+        assertEquals(Relay.MAIN, dial())
         settle()
-        line(Relay.MAIN).value = Line.BROKEN
-        comparing.join()
-        line(Relay.MAIN).value = Line.UP
 
         // The other relay ends its connection by itself, and nothing holds this one back.
         passes(60_000L)
         settle()
         drop()
-        assertEquals(Relay.MAIN, reconnect())
+        assertEquals(Relay.MAIN, reconnect(), order.toString())
     }
 
     @Test
@@ -172,8 +188,9 @@ class RelayOrderAfterLeavingTest {
         assertEquals(REGION, reconnect())
     }
 
-    @Test
-    fun `a relay comes first again when the computer gave its connection up while the app was away`(): Unit =
+    @ParameterizedTest
+    @ValueSource(longs = [0L, 1L])
+    fun `a relay comes first again when the computer gave its connection up while the app was away`(resumeMs: Long): Unit =
         runBlocking {
             connect()
             answering = false
@@ -182,8 +199,15 @@ class RelayOrderAfterLeavingTest {
             line(Relay.MAIN).value = Line.SILENT
             channel.setForeground(true)
             assertEquals(Relay.MAIN, dial())
+            nextHandshakeMs.set(resumeMs)
             drop()
             assertEquals(REGION, reconnect())
+
+            // After a zero-ms handshake, even one millisecond and an unanswered ping
+            // trigger a comparison. Its dial belongs to the still-live session.
+            if (resumeMs > 0L) {
+                assertEquals(Relay.MAIN, dial())
+            }
 
             // The next one ends by itself.
             answering = true
@@ -252,8 +276,9 @@ class RelayOrderAfterLeavingTest {
         for (url in relay.urls) line(url)
         channel = open(relay, regions = regions)
         channel.start()
-        assertEquals(first, dial())
-        assertEquals(first, online())
+        val attempt = nextDial()
+        assertEquals(first, attempt.origin)
+        assertEquals(first, online(attempt))
         settle()
     }
 
@@ -273,15 +298,27 @@ class RelayOrderAfterLeavingTest {
 
     /** The relay asked next, through which the device is then online again. */
     private suspend fun reconnect(): String {
-        val relay = dial()
+        val attempt = nextDial()
         for (line in lines.values) line.value = Line.UP
-        assertEquals(relay, online())
-        return relay
+        assertEquals(attempt.origin, online(attempt))
+        return attempt.origin
     }
 
-    private suspend fun dial(): String = soon("a dial") { dialed.receive() }
+    private suspend fun nextDial(): Dial = soon("a dial") {
+        dialed.receive().also { order.add("dial ${it.number} ${it.origin}") }
+    }
 
-    private suspend fun online(): String = soon("a session") { sessions.receive() }
+    private suspend fun dial(): String = nextDial().origin
+
+    private suspend fun online(expected: Dial? = null): String = soon("a session for $expected") {
+        val (actual, end) = sessions.receive()
+        order.add("welcome ${actual.number} ${actual.origin}")
+        if (expected != null) assertEquals(expected, actual, "First dial and welcome differed: $order")
+        channel.welcomeState.first { it?.resume == actual.marker }
+        channel.connectionState.first { it == ConnectionState.Online }
+        session = end
+        actual.origin
+    }
 
     /** A request and its answer, by which all that came before has been read. */
     private suspend fun settle() {
@@ -292,12 +329,12 @@ class RelayOrderAfterLeavingTest {
     private suspend fun <T> soon(what: String, wait: suspend () -> T): T = try {
         withTimeout(5_000L) { wait() }
     } catch (e: TimeoutCancellationException) {
-        fail("Waited too long for $what", e)
+        fail("Waited too long for $what, events=$order", e)
     }
 
     /** Time passes, as it does for a device that sleeps: no timer ends any earlier. */
     private fun passes(ms: Long) {
-        slept.addAndGet(ms)
+        nowMs.addAndGet(ms)
     }
 
     private fun line(relay: String): MutableStateFlow<Line> = lines.computeIfAbsent(relay) { MutableStateFlow(Line.UP) }
@@ -320,7 +357,8 @@ class RelayOrderAfterLeavingTest {
             staggerMs = 60_000L,
             open = { url, _ ->
                 val origin = "https://" + url.removePrefix("wss://").substringBefore('/')
-                RelayLine(origin, RemoteChannelReconnectTest.MemoryRelaySocket(serve(origin, relay)))
+                val attempt = Dial(sequence.incrementAndGet(), origin)
+                RelayLine(attempt, RemoteChannelReconnectTest.MemoryRelaySocket(serve(attempt, relay)))
             },
         ),
         timing = RemoteChannel.Timing(
@@ -330,39 +368,59 @@ class RelayOrderAfterLeavingTest {
             probeMs = 60_000L,
             promoteMs = 100L,
         ),
-        nowMonotonicMs = { System.nanoTime() / 1_000_000L + slept.get() },
+        // Scheduler jitter on an in-memory handshake can trigger a real path comparison.
+        nowMonotonicMs = nowMs::get,
         dispatcher = Dispatchers.Default.limitedParallelism(1),
-        connect = { if (atHome) serve(DIRECT, relay) else throw IOException("Not at home") },
+        connect = {
+            if (!atHome) throw IOException("Not at home")
+            serve(Dial(sequence.incrementAndGet(), DIRECT), relay)
+        },
     )
 
     private inner class RelayLine(
-        private val relay: String,
+        private val attempt: Dial,
         private val socket: RelaySocket,
     ) : RelaySocket by socket {
         override suspend fun open() {
-            dialed.trySend(relay)
-            if (line(relay).first { it != Line.SILENT } == Line.BROKEN) throw IOException("The network is gone")
+            val state = line(attempt.origin)
+            val breakOnCancel = state.value == Line.BREAK_ON_CANCEL
+            dialed.trySend(attempt)
+            if (breakOnCancel) {
+                // Only this socket reports the old network's I/O failure as cancellation unwinds.
+                try {
+                    awaitCancellation()
+                } catch (cancel: CancellationException) {
+                    interrupted.complete(Unit)
+                    throw IOException("The network is gone", cancel)
+                }
+            }
+            state.first { it == Line.UP }
             socket.open()
         }
     }
 
-    /** The computer takes a connection that comes [through] a relay or directly. Gives the device's end of it. */
-    private fun serve(through: String, relay: HostRelay): MemoryTransport {
+    /** The computer takes a connection through a relay or directly. Gives the device's end of it. */
+    private fun serve(attempt: Dial, relay: HostRelay): MemoryTransport {
         val (device, end) = MemoryTransport.pair()
         computer.launch {
             runCatching {
-                val wire = peer.acceptHostHandshake(end, hostKey)
+                val handshake = object : Transport by end {
+                    override suspend fun receive() = end.receive().also { passes(nextHandshakeMs.getAndSet(0L)) }
+                }
+                val wire = peer.acceptHostHandshake(handshake, hostKey)
                 suspend fun next(): JsonElement? = (wire.open(end.receive()) as? NoiseChannel.Message.Json)?.value
 
                 val hello = next()
                 if (hello.str("standby") == "join") {
                     peer.sendJson(end, wire, jsonObj("type" to "standby"))
                 } else {
-                    val welcome = peer.welcomeJson(resumedRequest = if (hello.obj("resume") == null) null else 0)
+                    val welcome = peer.welcomeJson(
+                        resumeToken = attempt.marker,
+                        resumedRequest = if (hello.obj("resume") == null) null else 0,
+                    )
                     val named = Json.encodeToJsonElement(HostRelay.serializer(), relay)
-                    session = end
                     peer.sendJson(end, wire, JsonObject(welcome + ("relay" to named)))
-                    sessions.trySend(through)
+                    sessions.trySend(attempt to end)
                 }
                 while (true) {
                     val message = next() as? JsonObject ?: continue

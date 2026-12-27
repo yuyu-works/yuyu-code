@@ -367,6 +367,13 @@ export interface GitPanelStatus {
 
 export type SessionOrigin = 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work' | 'unknown';
 
+/** The current call, when a computer reports activity before the request arrives. */
+export interface SessionActivity {
+  title: string;
+  detail: string;
+  toolKind: string;
+}
+
 export interface SessionSummary {
   id: string;
   hostId: string;
@@ -387,6 +394,7 @@ export interface SessionSummary {
   attention?: string;
   needsYouReason?: string;
   pendingRequestCount: number;
+  activity?: SessionActivity;
   contextPercent: number;
   cache?: SessionPromptCache;
   diffStat?: DiffStat;
@@ -494,6 +502,8 @@ export interface PermissionRequest {
   /** Every path of the call. */
   locationPaths?: string[];
   mcpTool?: McpToolRef;
+  /** Host-resolved display identity only. It cannot identify a lasting grant. */
+  displayMcpTool?: McpToolRef;
   rawInput?: string;
   /** Stands for an input the computer left out as too long. */
   rawInputDigest?: ToolInputDigest;
@@ -891,6 +901,7 @@ export interface SessionConfig {
 export interface SessionCommand {
   name: string;
   description: string;
+  inputHint?: string;
 }
 
 export interface SessionTokenTotals {

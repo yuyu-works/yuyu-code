@@ -1,6 +1,7 @@
+import { UsageFormat } from '../components/UsageFormat';
 import { ExternalQuotaAccounts, localLimitsKey, usageLimitsAccountKey, usageLimitsCards } from './UsageLimitsModel';
 import type { ExternalQuotaState, ExternalQuotaFailure, ExternalReading, UsageExternalCard } from './UsageLimitsModel';
-import type { UsageLimitsAgent, UsageLimitsBalance, UsageLimitsCards, UsageLimitsCredit, UsageLimitsHost,
+import type { UsageLimitsAgent, UsageLimitsBalance, UsageLimitsCard, UsageLimitsCards, UsageLimitsCredit, UsageLimitsHost,
   UsageLimitsProvider, UsageLimitsReadState, UsageLimitsWindow } from './UsageLimitsModel';
 import { parseSubscription } from './HostAgentsProtocol';
 import { canSaveSubscription, limitsReason, SUBSCRIPTION_DATES, validSubscriptionDay } from './UsageSubscriptions';
@@ -119,7 +120,8 @@ function agentStatus(value: Object | null | undefined, subscriptions: boolean): 
     const account = object(row.account);
     agent.account = { kind: text(account.kind), label: text(account.label),
       email: optionalText(account.email), tier: optionalText(account.tier) };
-    if (subscriptions) agent.account.id = optionalText(account.id) ?? undefined;
+    // A reset needs the account identity even if subscription dates are hidden.
+    agent.account.id = optionalText(account.id) ?? undefined;
   }
   if (row.capabilities != null) agent.capabilities = { reports: optionalBoolean(object(row.capabilities).reports) };
   if (row.providers != null) {
@@ -221,6 +223,13 @@ function externalSnapshot(value: Object | null, host: UsageHost): ExternalSnapsh
     }
   });
   return { readings, updatedAt: numeric(raw.updatedAt) };
+}
+
+// Read the same host report as Usage without starting a page refresh or spending a reset.
+export function reportedPlans(id: string, reply: Object | null): UsageLimitsCards {
+  const host: UsageLimitsHost = { id, name: '', connected: true,
+    agents: list(reply).map(value => agentStatus(value, SUBSCRIPTION_DATES)) };
+  return usageLimitsCards([host]);
 }
 
 /** Snapshots survive page/filter changes, while unpair invalidates pending responses. */
@@ -676,6 +685,22 @@ export class UsageLimitsFeed {
     }));
     const limits = usageLimitsCards(hosts.filter(host => this.selected.includes(host.id)), hosts, this.reads, this.subscriptions);
     limits.external = this.accounts.cards(limits.cards, hosts, this.externalReadings(), this.now(), () => this.show());
+    // Qualify balances before the page separates subscriptions and external sources.
+    // The snapshots keep their original units when the visible computers change.
+    const cards: (UsageLimitsCard | UsageExternalCard)[] = [...limits.cards, ...limits.external];
+    const codes: string[] = [];
+    for (const card of cards) {
+      for (const balance of card.balances) codes.push(balance.currency);
+    }
+    const symbols = UsageFormat.qualifiedSymbols(codes);
+    if (symbols.size > 0) {
+      for (const card of cards) {
+        card.balances = card.balances.map((b: UsageLimitsBalance): UsageLimitsBalance => ({
+          label: b.label, amount: b.amount, currency: b.currency, expiresAt: b.expiresAt,
+          qualifiedSymbol: symbols.get(b.currency.trim().toUpperCase()),
+        }));
+      }
+    }
     const online = Array.from(this.snapshots.values()).filter(saved =>
       saved.host.online && this.selected.includes(saved.host.id));
     const busy = this.active && (this.subscriptions ? online.length > 0 &&

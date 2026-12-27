@@ -868,6 +868,7 @@ export interface SessionRecord {
   description: string | null
   branch: string | null
   queue?: QueuedPrompt[] // prompts that were waiting when it was saved
+  resumeWorktreeQueue?: true // keep an unpaused queue waiting for setup across idle release
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
   pendingInterSession?: QueuedPrompt[]
   ultracode?: boolean // legacy override, read only when migrating an old thread
@@ -935,32 +936,15 @@ export interface SessionRecord {
   agentWorktree?: { path: string; branch: string | null }
   /** Its project was given another folder, and its agent has not taken the session up there yet. */
   folderMoved?: true
-  /**
-   * The agent's own session that got Kettu's guide and memory ahead of a prompt, for an agent that
-   * takes them no other way; cleared when that session's context is compacted, so the next prompt
-   * carries them.
-   */
+  /** Agent session given the guide and memory inline. Clear on compaction to resend both. */
   memorySentTo?: string
-  /**
-   * The agent's own session whose creation carried Kettu's guide and memory in its system prompt,
-   * which that session keeps: nothing of theirs goes ahead of its prompts.
-   */
+  /** Agent session with the guide and memory in its system prompt. Never prepend them again. */
   systemPromptSentTo?: string
-  /**
-   * Compact pointer to an externalized, content-addressed static prompt prefix payload keyed by
-   * `acpSessionId`, keeping prompt caches intact across idle releases and restarts without
-   * bloating `sessions.json`.
-   */
+  /** Prefix hash for `acpSessionId` keeps the prompt cache across idle releases and restarts. */
   promptPrefixRef?: PromptPrefixRef
-  /**
-   * Legacy inline prompt prefix snapshot kept only for backward-compatible migration when loading
-   * older `sessions.json` files; migrated to `promptPrefixRef` or dropped on startup.
-   */
+  /** Legacy inline prefix. On startup, migrate it to `promptPrefixRef` or drop it. */
   promptPrefixSnapshot?: PromptPrefixSnapshot
-  /**
-   * The next-message suggestion route pinned when this session received its prompt instructions
-   * (Antigravity / Codex), so resumed sessions stay aligned with what the agent was told at start.
-   */
+  /** On resume, keep the suggestion route set by the initial Antigravity or Codex prompt. */
   suggestRoute?: 'marker' | 'tool' | 'fork' | 'off'
   /**
    * How its agent's own session last ran outside Kettu, as in a terminal: its first attach here
@@ -2469,6 +2453,7 @@ export function parseSessionsFile(
     // A persisted session carrying workflow task metadata must retain `origin: 'task'` so step
     // tool exposure (`report_step`) and task reconciliation never drift back to `'user'`.
     const origin = item.origin === 'user' && limits.task !== undefined ? 'task' : item.origin
+    const waits = isRecord(item.worktree) && item.worktree.pending === true
     sessions.push({
       id: item.id,
       agentId: item.agentId as AgentId,
@@ -2541,6 +2526,7 @@ export function parseSessionsFile(
       ...(isTime(item.botResumedAt) ? { botResumedAt: item.botResumedAt } : {}),
       description: item.description,
       branch: item.branch,
+      ...(waits && item.resumeWorktreeQueue === true ? { resumeWorktreeQueue: true as const } : {}),
       ...(typeof item.ultracode === 'boolean' ? { ultracode: item.ultracode } : {}),
       ...(isString(item.customTitle) ? { customTitle: item.customTitle } : {}),
       ...cacheOf(item.cache),

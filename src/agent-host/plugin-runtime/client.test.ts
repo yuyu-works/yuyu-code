@@ -2249,42 +2249,52 @@ describe('plugin runtime log ring buffer and secret redaction', () => {
     expect(read[0]).toBeLessThanOrEqual(2 * PLUGIN_LOG_LINE_CHARS)
   })
 
-  it.each(['console', 'throw'])('bounds plugin host log lines from %s', async (kind) => {
-    const { client, add, logs } = setup()
-    const prefix = kind === 'throw' ? 'Error: ' : ''
-    const before = '.'.repeat(PLUGIN_LOG_LINE_CHARS - prefix.length - 'https://bob:topsec'.length)
-    const line = JSON.stringify(before + 'https://bob:topsecretpass@s3.example.com/bucket')
-    if (kind === 'throw') {
-      add('sample', `throw new Error(${line})`)
-      await expect(client.activate('sample', 'command:run')).rejects.toThrow(/failed to load/)
-    } else {
-      add('sample', `console.error(${line})`)
-      await client.activate('sample', 'command:run')
+  describe.each(['console', 'throw'])('plugin log lines from %s', (kind) => {
+    const error = kind === 'throw' ? 'Error: ' : ''
+    // Only the plugin list counts the load failure message towards the line limit.
+    const load = kind === 'throw' ? "The plugin's script failed to load: " : ''
+    const value = 'x'.repeat(REDACTED.length)
+    const partial = 'https://bob:topsec'
+
+    async function checkLogs(message: string) {
+      const { client, add, logs } = setup()
+      const line = JSON.stringify(message)
+      if (kind === 'throw') {
+        add('sample', `throw new Error(${line})`)
+        await expect(client.activate('sample', 'command:run')).rejects.toThrow(/failed to load/)
+      } else {
+        add('sample', `console.error(${line})`)
+        await client.activate('sample', 'command:run')
+      }
+
+      const header = 'sample error '
+      const host = logs.find((log) => log.startsWith(header))?.slice(header.length)
+      const entry = client.logs('sample').find((item) => item.level === 'error')?.text
+      for (const [output, text] of Object.entries({ entry, host })) {
+        expect(text, output).toContain(`${load}${error}https://ann:${REDACTED}@example.com/`)
+        expect(text, output).not.toContain(value)
+        expect(text, output).not.toContain('topsec')
+        expect(text?.endsWith('...'), output).toBe(true)
+      }
+      return { host, entry }
     }
 
-    const host = logs.find((log) => log.startsWith('sample error '))
-    expect(host).toBeDefined()
-    if (kind === 'console') expect(host?.slice(-21)).toBe('https://bob:<redac...')
-    const entry = client.logs('sample').find((item) => item.level === 'error')
-    expect(entry?.text).toHaveLength(PLUGIN_LOG_LINE_CHARS + '...'.length)
-    expect(entry?.text).not.toContain('topsec')
-  })
+    it('bounds the line and masks a value across the cut', async () => {
+      const first = `https://ann:${value}@example.com/ `
+      const before = first.padEnd(PLUGIN_LOG_LINE_CHARS - error.length - partial.length, '-')
+      const { host, entry } = await checkLogs(before + partial + 'retpass@s3.example.com/bucket')
+      expect(host).toHaveLength(load.length + PLUGIN_LOG_LINE_CHARS + '...'.length)
+      expect(host?.slice(-21)).toBe('https://bob:<redac...')
+      expect(entry).toHaveLength(PLUGIN_LOG_LINE_CHARS + '...'.length)
+    })
 
-  it('shows no start of a secret that a cut left without its end', async () => {
-    const { client, add, logs } = setup()
-    // Masking the first makes the line so short that its end, cut within the second, is shown.
-    const masked = `https://ann:${'x'.repeat(PLUGIN_LOG_LINE_CHARS + 100)}@example.com/ `
-    const last = 'https://bob:topsec'
-    const line = masked.padEnd(2 * PLUGIN_LOG_LINE_CHARS - last.length, '. ') + last
-    add('sample', `console.error(${JSON.stringify(`${line}retpass@example.com/`)})`)
-    await client.activate('sample', 'command:run')
-
-    const texts = [logs[0]!, client.logs('sample')[0]!.text]
-    for (const text of texts) {
-      expect(text).toContain('https://ann:<redacted>@')
-      expect(text).not.toContain('topsec')
-      expect(text.endsWith('...')).toBe(true)
-    }
+    it('shows no start of a secret that a cut left without its end', async () => {
+      // Masking the first URL brings the incomplete second password into view at both cuts.
+      const first = `https://ann:${'x'.repeat(PLUGIN_LOG_LINE_CHARS + 100)}@example.com/ `
+      const last = partial + 'x'.repeat(load.length)
+      const before = first.padEnd(2 * PLUGIN_LOG_LINE_CHARS - error.length - last.length, '- ')
+      await checkLogs(before + last + 'retpass@example.com/')
+    })
   })
 
   it('bounds plugin host log lines with custom values', async () => {

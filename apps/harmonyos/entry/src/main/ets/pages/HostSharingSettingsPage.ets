@@ -284,6 +284,7 @@ export struct HostSharingSettingsPage {
                     text: this.cfToken,
                     placeholder: hostAdminStrings(this.strings.language).sharingCloudflareTokenPlaceholder,
                   })
+                    .placeholderColor(this.palette.faint)
                     .type(InputType.Password)
                     .height(42).borderRadius(10).backgroundColor(this.palette.subtle)
                     .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)

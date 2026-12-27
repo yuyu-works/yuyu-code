@@ -8,11 +8,12 @@ import { YuyuIcon } from './YuyuIcon';
 export struct BackStep {
   /** Whether it lies over the pages, not inside one. */
   over: boolean = true;
+  covers: boolean = true;
   onBack: () => void = () => {};
   private step: number = 0;
 
   aboutToAppear(): void {
-    this.step = backSteps.open((): void => this.onBack(), this.over, true);
+    this.step = backSteps.open((): void => this.onBack(), this.over, this.covers);
   }
 
   aboutToDisappear(): void {

@@ -693,3 +693,48 @@ test('Git watches keep an open card and leave the reference list alone on a host
   assert.match(await render(), /Keep <b>literal<\/b> open/);
   assert.deepEqual(lists, [[issue(2)]]);
 });
+
+test('a PR sheet can retry a failed read immediately after reopening', async () => {
+  const external = [];
+  const { GitHubReferenceSheet } = surfaces(external);
+  const pending = Promise.withResolvers();
+  let count = 0;
+  const { refs } = await page(method => method === 'git.avatarUrl' ? null : ++count === 1 ? pending.promise :
+    { ...found(5).issue, url: pull(5), state: 'open', title: 'Recovered' });
+  const show = () => open(GitHubReferenceSheet, { references: refs, url: pull(5), palette: {}, language: 'en' });
+  const first = show();
+  assert.match(textOn(first), /Loading details/);
+  pending.reject(new Error('timeout'));
+  await drain();
+  assert.match(textOn(first), /Could not load details/);
+  first.aboutToDisappear();
+  const next = show();
+  await drain();
+  assert.equal(count, 1);
+  controls(next).find(c => c.label === 'Open on GitHub').press();
+  assert.deepEqual(external, [pull(5)]);
+  const retry = controls(next).find(c => c.label === 'Retry');
+  retry.press();
+  retry.press();
+  assert.match(textOn(next), /Loading details/);
+  await drain();
+  assert.equal(count, 2);
+  assert.match(textOn(next), /Recovered/);
+  next.aboutToDisappear();
+  refs.dispose();
+});
+
+test('an offline PR sheet distinguishes hosts without detail support', async () => {
+  const { HostCallError } = await import('../../../entry/src/main/ets/state/HostSessions.ts');
+  const { GitHubReferenceSheet } = surfaces([]);
+  const { refs } = await page(() => { throw new HostCallError('unknown_method', 'unsupported'); });
+  refs.setActive(false);
+  const sheet = open(GitHubReferenceSheet, { references: refs, url: pull(5), palette: {}, language: 'en' });
+  assert.match(textOn(sheet), /Computer offline/);
+  refs.setActive(true);
+  await drain();
+  assert.match(textOn(sheet), /does not support/);
+  assert.match(textOn(sheet), /Open on GitHub/);
+  sheet.aboutToDisappear();
+  refs.dispose();
+});

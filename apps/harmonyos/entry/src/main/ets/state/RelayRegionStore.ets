@@ -1073,6 +1073,11 @@ class RelayRegionStore {
     if (preference.kind === 'own') return origin === preference.origin && matchesOwn;
     if (preference.kind !== 'official' || matchesOwn) return false;
     if (preference.id === 'main') return origin === RELAY_URL;
+    if (this.isSponsorOrigin(origin) && !this.isOfficialOrigin(origin)) {
+      // Match the verified legs used for the initial dial, including nodes with pinned IPs.
+      return this.sponsorLegs(relay.id).some((leg: HostLegRegion): boolean =>
+        leg.region.origin === origin && leg.region.id === preference.id);
+    }
     const parsed = parseHttpOrigin(origin);
     const mainHostname = parseHttpOrigin(RELAY_URL)?.hostname;
     return this.known.get(origin)?.region.id === preference.id ||

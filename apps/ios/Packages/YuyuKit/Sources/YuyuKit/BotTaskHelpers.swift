@@ -201,6 +201,102 @@ public struct BotHandoffSections: Equatable, Sendable {
   }
 }
 
+/// A snapshot of the jobs and actionable sessions on one Bot's Tasks page.
+public struct BotTaskBoard: Sendable {
+  public struct GroupAsk: Identifiable, Sendable {
+    public let channelKey: String
+    public let group: BotChannelGroupView
+    public var id: [String] { [channelKey, group.chatId] }
+  }
+
+  public let current: BotTaskSections
+  public let handed: BotHandoffSections
+  public let waitingTasks: [BotRequest]
+  public let grantAsks: [BotGrantAsk]
+  public let replies: [BotChannelReplyWait]
+  public let groupAsks: [GroupAsk]
+  public let waitingChats: [BotChat]
+  public let waitingWork: [BotRequest]
+
+  public var runningCount: Int { current.running.count + handed.running.count }
+  public var waitingCount: Int {
+    grantAsks.count + replies.count + waitingTasks.count + handed.needsYou.count
+      + waitingChats.count + waitingWork.count + groupAsks.count
+  }
+
+  public init(
+    bot: BotView, requests: [BotRequest], handed: BotHandoffSections, bots: [BotView], channels: [BotChannelView] = [],
+    summary: (_ targetHostId: String?, _ sessionId: String) -> SessionSummary?
+  ) {
+    // A reconnect can deliver the superseded attempt before its replacement.
+    let current = BotTaskSections.build(from: requests.filter { $0.supersededBy == nil })
+    self.current = current
+    // Only the Bot whose chat holds a handed-off approval can answer it.
+    var handed = handed
+    handed.needsYou.removeAll { row in
+      guard let request = row.state.request, request.isAwaitingApproval else { return true }
+      return request.askingBot(in: bots)?.id != bot.id
+    }
+    self.handed = handed
+
+    // Releasing a slot leaves the approval open until its entry is cleared or the job expires.
+    let pending = (current.needsYou + current.notDone.filter(\.isAwaitingApproval)).filter {
+      !$0.isAwaitingApproval || $0.askingBot(in: bots) == nil
+    }
+    func inWorkSession(_ request: BotRequest) -> Bool {
+      request.source.kind == .webhook && request.isAwaitingApproval && !request.isInterruptedWaiting
+    }
+    waitingTasks = pending.filter { !inWorkSession($0) }
+    grantAsks = Self.looseAsks(bot, waiting: waitingTasks, bots: bots)
+    replies = bot.channelReplies ?? []
+    groupAsks = channels.flatMap { channel in
+      let groups = channel.connection(for: bot.id)?.groups ?? []
+      return groups.filter { $0.state == .asking }.map { GroupAsk(channelKey: channel.channelKey, group: $0) }
+    }
+
+    // Only subtract cards counted by this chat. Routine approvals belong to the run,
+    // channel replies are separate, and a navigation fallback is not evidence of a card.
+    var covered: [String: Int] = [:]
+    for ask in grantAsks { covered[ask.sessionId, default: 0] += 1 }
+    for request in waitingTasks + handed.needsYou.compactMap(\.state.request)
+    where request.isAwaitingApproval && request.source.kind != .routine && request.escalatedEntryId?.isEmpty == false {
+      if let id = request.escalatedSessionId { covered[id, default: 0] += 1 }
+    }
+    waitingChats = bot.allChats.filter { chat in
+      guard !chat.archived, let id = chat.sessionId, !id.isEmpty, let item = summary(nil, id),
+        item.isBotMain, item.archivedAt == nil, item.waits, item.bot == nil || item.bot?.botId == bot.id
+      else { return false }
+      return max(1, item.permissionCount) > covered[id, default: 0]
+    }
+    // Webhook approvals exist only in the work session, even when its summary has not arrived.
+    let webhooks = pending.filter { inWorkSession($0) && $0.sessionId?.isEmpty == false }
+    waitingWork =
+      webhooks
+      + current.running.filter { request in
+        guard let id = request.sessionId, !id.isEmpty, let item = summary(request.targetHostId, id),
+          item.isBotWork, item.archivedAt == nil, (item.directPermissionCount ?? 0) > 0,
+          item.bot == nil || item.bot?.botId == bot.id
+        else { return false }
+        return item.bot?.requestId == nil || item.bot?.requestId == request.id
+      }
+  }
+
+  /// Access a Bot asks for that no waiting job shows already.
+  public static func looseAsks(_ bot: BotView, waiting: [BotRequest], bots: [BotView]) -> [BotGrantAsk] {
+    var asks = bot.grantAsks ?? []
+    for request in waiting where request.status == .waitingUser {
+      let target = BotWorkApprovalTarget.resolve(bot: bot, request: request, bots: bots)
+      // A job that does not name its request shows the first one of its chat.
+      if let shown = asks.firstIndex(where: {
+        target.entryId == nil ? $0.sessionId == target.chatSessionId : $0.entryId == target.entryId
+      }) {
+        asks.remove(at: shown)
+      }
+    }
+    return asks
+  }
+}
+
 /// One grouped day section for the Last 7 days screen.
 public struct BotDoneDaySection: Equatable, Sendable, Identifiable {
   public var id: Double { dayStartMs }
@@ -260,6 +356,25 @@ private enum BotNotDonePatterns {
 }
 
 extension BotRequest {
+  public enum StepState: Equatable, Sendable {
+    case done, active, failed, pending
+  }
+
+  /// As on desktop, only the start time marks dispatch. A retry can retain an old branch,
+  /// and a remote session can report an error in the same reply that starts it.
+  public var executionProgress: (worktree: StepState, work: StepState) {
+    guard startedAt != nil else { return (.pending, .pending) }
+    let work: StepState =
+      switch status {
+      case .delivered: .done
+      case .running, .waitingUser, .approvalTimeout: .active
+      case .queued where releasedAt != nil: .active
+      case .failed, .expired, .cancelled: .failed
+      default: .pending
+      }
+    return (.done, work)
+  }
+
   /// Effective completion timestamp in milliseconds.
   public var endTimestampMs: Double {
     endedAt ?? updatedAt
