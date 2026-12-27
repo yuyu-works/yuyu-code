@@ -429,7 +429,8 @@ internal fun RoutineCardList(
                 ) {
                     item(key = "title") {
                         ListHeader(
-                            computers, selected, hostIdFilter != null, summary, plan.next?.let { clock.time(it) },
+                            computers, selected, summary, plan.next?.let { clock.time(it) },
+                            showHost = onBack != null, fixed = hostIdFilter != null,
                             onSelect = { app.setHostFilter(it) },
                         )
                     }
@@ -530,14 +531,16 @@ private fun cardShape(radius: Dp = 20.dp): RoundedCornerShape {
 private fun ListHeader(
     computers: List<Computer>,
     selected: String?,
-    fixed: Boolean,
     summary: String?,
     nextTime: String?,
+    showHost: Boolean,
+    fixed: Boolean,
     onSelect: (String?) -> Unit,
 ) {
     val colors = Palette.colors
-    val current = computers.firstOrNull { it.host.id == selected }
-    val picker = !fixed && computers.count { it.routines.isNotEmpty() } >= 2
+    // The tab already has the app bar's computer picker.
+    val current = if (showHost) computers.firstOrNull { it.host.id == selected } else null
+    val picker = showHost && !fixed && computers.count { it.routines.isNotEmpty() } >= 2
     val large = LocalDensity.current.fontScale >= 1.3f
     val scope: @Composable () -> Unit = {
         if (picker) {
