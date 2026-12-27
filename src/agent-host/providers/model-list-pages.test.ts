@@ -4,8 +4,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { routedModel } from '@shared/agent-providers'
 import { offeredProviderModels, type ProviderEndpoints } from '@shared/providers'
 import { sameEarlierProvider } from '../sessions/provider-line'
+import { resolveBindingContextWindow, resolveRequiredProviderRoute } from './adapters'
 import { ProviderLibrary } from './library'
 import { createHostProviderLibraryPort } from './port'
 import { fetchProviderModels, testProviderConnection } from './probe'
@@ -213,6 +215,46 @@ describe('OpenAI model lists', () => {
 })
 
 describe('shared model lists', () => {
+  it('completes shared pages without taking a saved ID from an unfinished list', async () => {
+    const responses = 'https://second.invalid/v1'
+    for (const probe of [testProviderConnection, fetchProviderModels]) {
+      let partial = true
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        if (init?.method === 'POST') return json({ error: { message: 'missing messages' } }, 400)
+        if (String(input).startsWith(responses)) {
+          return partial ? page(['other'], true) : page(['other', 'model-x'])
+        }
+        if (!new URL(String(input)).searchParams.has('after_id')) return page(['model-a'], true)
+        return json({
+          data: [{ id: 'model-x', protocols: ['anthropic'] }, { id: 'model-b' }],
+        })
+      }
+      const options = {
+        endpoints: { ...SHARED, responses },
+        authKind: 'bearer',
+        apiKey: 'made-up-key',
+        preferredModels: [{ id: 'model-x', source: 'synced' }],
+        sharedList: {},
+        fetch,
+      } as const
+      const first = await probe(options)
+      expect(first.modelsComplete).toBe(false)
+      expect(first.models.map((model) => model.id)).toEqual(['model-a', 'other', 'model-b'])
+      expect(options.sharedList).toEqual({})
+
+      partial = false
+      const complete = await probe(options)
+      expect(complete.modelsComplete).toBe(true)
+      expect(complete.models.map((model) => model.id)).toEqual([
+        'model-a',
+        'other',
+        'model-x',
+        'model-b',
+      ])
+      expect(complete.models.find((model) => model.id === 'model-x')?.protocols).toBeUndefined()
+    }
+  })
+
   it('skips the alias lookup when another plain list has the saved ID', async () => {
     const { fetch, urls } = service((query) => {
       if (query.has('limit')) return json({}, 429)
@@ -401,6 +443,70 @@ describe('stored models', () => {
       expect(offeredProviderModels(provider).map((model) => model.id)).toEqual(plain)
     },
   )
+
+  it('keeps the saved Responses route when the first refresh after restart lacks a page', async () => {
+    dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-model-pages-'))
+    const responses = 'https://second.invalid/v1'
+    let partial = true
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      if (init?.method === 'POST') return json({ error: { message: 'missing messages' } }, 400)
+      if (String(input).startsWith(responses)) {
+        return partial ? page(['other'], true) : page(['other', 'model-x'])
+      }
+      if (!new Headers(init?.headers).has('anthropic-version')) return page(['model-real'])
+      return json({
+        data: [
+          { id: 'model-x', protocols: ['anthropic'], context_window: 8000 },
+          { id: 'old-alias', protocols: ['anthropic'] },
+        ],
+      })
+    }
+    const deps = { userDataPath: dir, saveSecretKey: async () => {}, fetch }
+    const original = new ProviderLibrary(deps)
+    await original.load()
+    const { id } = await original.create({
+      name: 'Catalog',
+      endpoints: { ...SHARED, responses },
+      apiKey: 'made-up-key',
+      models: ['model-x', 'old-alias'].map((model) => ({
+        id: model,
+        enabled: true,
+        source: 'synced' as const,
+        price: null,
+        contextWindow: model === 'model-x' ? 64000 : null,
+      })),
+    })
+    const library = new ProviderLibrary(deps)
+    await library.load()
+    library.setSecretKeys({ [id]: 'made-up-key' })
+    const checkResume = () => {
+      const provider = library.get(id)!
+      const model = routedModel(provider, 'model-x')
+      expect(resolveRequiredProviderRoute('codex', provider, undefined, model)).toEqual({
+        kind: 'direct',
+        protocol: 'responses',
+      })
+      expect(resolveBindingContextWindow(provider, { providerId: id }, 'model-x')).toBe(64000)
+      expect(model?.protocols).toBeUndefined()
+      expect(offeredProviderModels(provider).map((item) => item.id)).toContain('model-x')
+    }
+    checkResume()
+    const refresh = () => library.refreshModels({ providerIds: [id], force: true })
+    await refresh()
+    checkResume()
+    expect((await library.syncModels(id)).missing).toEqual([])
+    const tested = await library.test({ providerId: id, balanceSpec: null })
+    expect(tested.modelsComplete).toBe(false)
+    expect(tested.models.map((model) => model.id)).toEqual(['model-real', 'other'])
+    checkResume()
+
+    partial = false
+    await refresh()
+    checkResume()
+    expect(library.get(id)!.models.find((model) => model.id === 'old-alias')?.protocols).toEqual([
+      'anthropic',
+    ])
+  })
 
   it('keeps the Responses route on refresh and resume despite a matching alias', async () => {
     dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-model-pages-'))

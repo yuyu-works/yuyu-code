@@ -113,7 +113,7 @@ export async function readModelPages<Page extends ModelsPage>(
   return { ...first, models }
 }
 
-/** IDs absent from every plain list on the first refresh may be from an earlier version. */
+/** IDs absent from every plain list once the other addresses are complete may be old aliases. */
 export interface SharedListHistory {
   aliasIds?: ReadonlySet<string>
 }
@@ -128,16 +128,21 @@ export async function completeSharedList<Page extends ModelsPage>(
   saved: readonly ProbePreferredModel[],
   history: SharedListHistory,
   readAnthropic: () => Promise<Page>,
-  catalog?: ProviderDiscoveredModel[],
+  catalog?: { models: ProviderDiscoveredModel[]; othersComplete: boolean },
 ): Promise<Page> {
-  const plain = catalog ? { ...shared, models: catalog } : shared
-  const listed = new Set(plain.models.map((model) => model.id))
+  const plain = catalog ? { ...shared, models: catalog.models } : shared
+  const reserved = new Set(plain.models.map((model) => model.id))
   const missing = new Map<string, ProbePreferredModel>()
-  for (const model of saved) {
-    if (model.source !== 'synced' || listed.has(model.id)) continue
-    if (!history.aliasIds || history.aliasIds.has(model.id)) missing.set(model.id, model)
+  if (catalog && !catalog.othersComplete) {
+    // A later page at another address may own a saved ID. Still page this URL for new IDs.
+    for (const model of saved) reserved.add(model.id)
+  } else {
+    for (const model of saved) {
+      if (model.source !== 'synced' || reserved.has(model.id)) continue
+      if (!history.aliasIds || history.aliasIds.has(model.id)) missing.set(model.id, model)
+    }
+    history.aliasIds ??= new Set(missing.keys())
   }
-  history.aliasIds ??= new Set(missing.keys())
   if (!plain.modelsPartial && !missing.size) return plain
   const paged = await readAnthropic()
   if (paged.result.status !== 'ok') {
@@ -151,8 +156,8 @@ export async function completeSharedList<Page extends ModelsPage>(
     const ids = new Set(paged.models.map((model) => model.id))
     if (shared.models.every((model) => ids.has(model.id))) {
       if (!catalog) return paged
-      const additional = paged.models.filter((model) => !listed.has(model.id))
-      return { ...paged, models: [...catalog, ...additional] }
+      const additional = paged.models.filter((model) => !reserved.has(model.id))
+      return { ...paged, models: [...plain.models, ...additional] }
     }
   }
   const models = [...plain.models]

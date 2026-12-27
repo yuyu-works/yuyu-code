@@ -893,10 +893,13 @@ function recordModelsUrlState(
   if (!prev) states.set(url, next)
 }
 
-function isModelsCatalogComplete(states: ReadonlyMap<string, ModelsUrlProbeState>): boolean {
+function isModelsCatalogComplete(
+  states: ReadonlyMap<string, ModelsUrlProbeState>,
+  completingUrl?: string,
+): boolean {
   let anyOk = false
-  for (const state of states.values()) {
-    if (state === 'ok') {
+  for (const [url, state] of states) {
+    if (state === 'ok' || (state === 'partial' && url === completingUrl)) {
       anyOk = true
     } else if (state !== 'no_models_endpoint') {
       return false
@@ -1156,18 +1159,22 @@ async function requestModelsRoute(
     return first
   }
   const saved = hasHeader(options.headers ?? {}, 'anthropic-version') ? [] : options.preferredModels
+  const history = options.sharedList ?? {}
   const readAnthropic = () =>
     readModelPages(listUrl, 'anthropic', (url) =>
       probeModelsPage('anthropic', anthropic, url, options, isLocal, signal),
     )
-  const complete = (models?: ProviderDiscoveredModel[]) =>
-    completeSharedList(first, saved ?? [], options.sharedList ?? {}, readAnthropic, models)
   // A single list is already the full catalog and can guide the inference probes immediately.
-  if (configuredModelLists(endpoints).size === 1) return complete()
+  if (configuredModelLists(endpoints).size === 1) {
+    return completeSharedList(first, saved ?? [], history, readAnthropic)
+  }
   return {
     ...first,
     async completeList(models, states) {
-      const completed = await complete(models)
+      const completed = await completeSharedList(first, saved ?? [], history, readAnthropic, {
+        models,
+        othersComplete: isModelsCatalogComplete(states, listUrl),
+      })
       states.set(listUrl, listedState(completed))
       return completed.models
     },
