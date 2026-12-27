@@ -136,6 +136,24 @@ final class PendingAsks {
     return "\(key)/\(visits)"
   }
 
+  /// A refresh can leave the old buttons in place, but only a successful read can authorize a tap.
+  func keepsAnswers(_ source: AskSource) -> Bool {
+    source.host.state.isConnected && reader.keepsAnswers(Self.ref(source))
+  }
+
+  func isCurrent(_ source: AskSource) -> Bool {
+    source.host.state.isConnected && reader.isCurrent(Self.ref(source), key: key(source))
+  }
+
+  /// Wait for the shared read, then recheck the host round and page visit as well.
+  func waitUntilCurrent(_ source: AskSource) async -> Bool {
+    let round = key(source)
+    guard source.host.state.isConnected, await reader.waitUntilCurrent(Self.ref(source), key: round) else {
+      return false
+    }
+    return key(source) == round && isCurrent(source)
+  }
+
   /// A page that shows the requests came up: they are read again, and what is shown stays meanwhile.
   func cameUp() { visits += 1 }
 

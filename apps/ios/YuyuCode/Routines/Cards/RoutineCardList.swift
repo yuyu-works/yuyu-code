@@ -376,10 +376,22 @@ private struct RoutineSnapshot {
       request = first ?? suggestions.first.map(OpenRequest.suggestion)
       sending = asks.answeredHere(host, session)
       failure = asks.failure(host, session, entryId: first?.id)
-      if count == 1, let first, !sending, asks.askerName(host, session, entryId: first.id) == nil {
+      if count == 1, let first, !sending, asks.askerName(host, session, entryId: first.id) == nil,
+        let source = RoutineNeeds.sources(RoutineNeeds.waiting([(host, routine)])).first,
+        asks.keepsAnswers(source)
+      {
+        var answerer = asks.answerer(host, session, entryId: first.id)
+        let current = answerer.currentRequest
+        // RequestAnswerer checks again after authentication, when a sibling may have arrived.
+        answerer.currentRequest = { id in
+          guard asks.isCurrent(source), asks.asks(for: host, session) == [first],
+            asks.suggestions(for: host, session).isEmpty, (host.summary(session)?.permissionCount ?? 0) <= 1,
+            asks.askerName(host, session, entryId: first.id) == nil
+          else { return nil }
+          return current?(id)
+        }
         quick = RoutineQuickAnswer(
-          requests, suggestions: suggestions.count, folder: routine.projectPath,
-          answerer: asks.answerer(host, session, entryId: first.id))
+          requests, suggestions: suggestions.count, folder: routine.projectPath, answerer: answerer)
       } else {
         quick = nil
       }
@@ -675,6 +687,7 @@ private struct RoutineAttention: View {
   @Environment(AppModel.self) private var app
   @Environment(\.dynamicTypeSize) private var type
   @State private var streak: (id: String, count: Int)?
+  @State private var checking = false
 
   private var routine: Routine { entry.routine }
   private var host: HostModel { entry.host }
@@ -824,7 +837,9 @@ private struct RoutineAttention: View {
     } else if card == .answer, let quick = entry.wait?.quick {
       RoutineCardButtons(
         first: .init(title: quick.deny.title) { answer(quick.deny) },
-        second: .init(title: quick.allow.title) { answer(quick.allow) })
+        second: .init(title: quick.allow.title) { answer(quick.allow) }
+      )
+      .disabled(checking)
     } else {
       RoutineCardButtons(first: .init(title: Text("Review (routine)", tableName: "Yuyu"), perform: review))
     }
@@ -836,13 +851,21 @@ private struct RoutineAttention: View {
   }
 
   private func answer(_ action: RequestAnswer) {
-    guard host.state.isConnected, let current = store.routine(host.id, routine.id),
-      current.activeRun?.id == routine.activeRun?.id,
-      current.activeRun?.sessionId == routine.activeRun?.sessionId,
-      let wait = RoutineSnapshot.Wait(host: host, routine: current, asks: app.requests.asks),
-      wait.quick != nil, wait.request == entry.wait?.request
+    guard !checking, let source = RoutineNeeds.sources(RoutineNeeds.waiting([(host, routine)])).first
     else { return }
-    action.action()
+    checking = true
+    Task {
+      defer { checking = false }
+      let asks = app.requests.asks
+      guard await asks.waitUntilCurrent(source), let current = store.routine(host.id, routine.id),
+        current.activeRun?.id == routine.activeRun?.id, current.activeRun?.sessionId == source.sessionId,
+        current.projectPath == routine.projectPath,
+        let latest = RoutineNeeds.sources(RoutineNeeds.waiting([(host, current)])).first,
+        asks.isCurrent(latest), let wait = RoutineSnapshot.Wait(host: host, routine: current, asks: asks),
+        wait.quick != nil, wait.request == entry.wait?.request
+      else { return }
+      action.action()
+    }
   }
 
   private func countFailures(_ last: RoutineRun) async {

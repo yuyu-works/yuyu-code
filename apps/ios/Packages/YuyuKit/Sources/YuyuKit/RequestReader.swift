@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// Counts what may have changed the requests a host's sessions wait with. A session's `updatedAt`
 /// does not say: the host leaves it alone when a request is withdrawn, replaced or answered on
@@ -22,7 +23,7 @@ public struct RequestRounds: Equatable, Sendable {
 
 /// Reads the requests of the sessions that wait, each again only once its key is another, and
 /// keeps an answer given meanwhile from being undone by a read that began before it.
-@MainActor
+@MainActor @Observable
 public final class RequestReader<Place: Hashable & Sendable, Read: Sendable> {
   public struct Source: Sendable {
     public var place: Place
@@ -44,15 +45,59 @@ public final class RequestReader<Place: Hashable & Sendable, Read: Sendable> {
     case failed
   }
 
-  /// What each session was last read at; nil after a read that failed, so the next one reads it.
-  private var keys: [Place: String?] = [:]
-  private var answers: [Place: Int] = [:]
+  private enum Round: Equatable {
+    case current(String)
+    case answered(String)
+    case reading(key: String, batch: Int, keeping: Bool)
+    case offline(String)
+    case failed
+
+    var keepsAnswers: Bool {
+      switch self {
+      case .current: true
+      case .reading(_, _, let keeping): keeping
+      case .failed, .offline, .answered: false
+      }
+    }
+  }
+
+  private var rounds: [Place: Round] = [:]
+  @ObservationIgnored private var batch = 0
+  @ObservationIgnored private var waiters: [Place: [CheckedContinuation<Bool, Never>]] = [:]
   private let atOnce: Int
 
   public init(atOnce: Int = 4) { self.atOnce = atOnce }
 
-  /// A request of the session was answered here: a read under way may still hold it.
-  public func answered(_ place: Place) { answers[place, default: 0] += 1 }
+  /// Keep showing the previous buttons during a refresh. This never authorizes a tap.
+  public func keepsAnswers(_ place: Place) -> Bool { rounds[place]?.keepsAnswers == true }
+
+  public func isCurrent(_ place: Place, key: String) -> Bool { rounds[place] == .current(key) }
+
+  /// Join the read for this session only, including when it is queued behind other sessions.
+  /// A replacement, cancellation or failure must not carry the tap to another round.
+  public func waitUntilCurrent(_ place: Place, key: String) async -> Bool {
+    if case .reading(let reading, _, _) = rounds[place], reading == key {
+      let succeeded = await withCheckedContinuation { waiters[place, default: []].append($0) }
+      guard succeeded else { return false }
+    }
+    return !Task.isCancelled && isCurrent(place, key: key)
+  }
+
+  private func finish(_ place: Place, _ round: Round?) {
+    rounds[place] = round
+    let succeeded: Bool
+    if case .current = round { succeeded = true } else { succeeded = false }
+    for waiter in waiters.removeValue(forKey: place) ?? [] { waiter.resume(returning: succeeded) }
+  }
+
+  /// Ignore a response that started before a local answer.
+  public func answered(_ place: Place) {
+    switch rounds[place] {
+    case .current(let key): finish(place, .answered(key))
+    case .reading: finish(place, .failed)
+    default: break
+    }
+  }
 
   /// Reads the sessions whose key changed, a few at a time, and lets go of those not in `sources`.
   /// `read` returns nil when the host did not answer.
@@ -60,41 +105,62 @@ public final class RequestReader<Place: Hashable & Sendable, Read: Sendable> {
     _ sources: [Source], read: @escaping @MainActor @Sendable (Place) async -> Read?,
     take: (Place, Outcome) -> Void
   ) async {
+    guard !Task.isCancelled else { return }
     let waiting = Set(sources.map(\.place))
-    for place in keys.keys where !waiting.contains(place) {
-      keys[place] = nil
-      answers[place] = nil
+    for place in rounds.keys where !waiting.contains(place) {
+      finish(place, nil)
       take(place, .nothing)
     }
+    batch += 1
+    let ticket = batch
     var seen: Set<Place> = []
-    let changed = sources.filter { source in
-      guard seen.insert(source.place).inserted else { return false }
-      guard let last = keys[source.place] else { return true }
-      return last != source.key
+    var changed: [Source] = []
+    for source in sources where seen.insert(source.place).inserted {
+      let place = source.place
+      if !source.connected {
+        if rounds[place] != .offline(source.key) {
+          finish(place, .offline(source.key))
+          take(place, .nothing)
+        }
+      } else if !isCurrent(place, key: source.key), rounds[place] != .answered(source.key) {
+        let next = Round.reading(key: source.key, batch: ticket, keeping: keepsAnswers(place))
+        if case .reading(let key, _, _) = rounds[place], key == source.key {
+          // Other pages can refresh the same session. Keep its taps with the newest read.
+          rounds[place] = next
+        } else {
+          finish(place, next)
+        }
+        changed.append(source)
+      }
     }
-    for source in changed where !source.connected {
-      keys[source.place] = source.key
-      take(source.place, .nothing)
+
+    @MainActor func stillReading(_ place: Place) -> Bool {
+      guard case .reading(_, let current, _) = rounds[place] else { return false }
+      return current == ticket
     }
-    var pending = changed.filter(\.connected).makeIterator()
-    await withTaskGroup(of: (source: Source, answers: Int, read: Read?).self) { group in
+    defer {
+      // A cancelled group may never start the reads at the back of the queue.
+      for source in changed where stillReading(source.place) { finish(source.place, .failed) }
+    }
+    var pending = changed.makeIterator()
+    await withTaskGroup(of: (source: Source, read: Read?).self) { group in
       @MainActor func readNext() {
-        guard !Task.isCancelled, let source = pending.next() else { return }
-        let before = answers[source.place] ?? 0
-        group.addTask { (source, before, await read(source.place)) }
+        while !Task.isCancelled, let source = pending.next() {
+          guard stillReading(source.place) else { continue }
+          group.addTask { (source, await read(source.place)) }
+          break
+        }
       }
       for _ in 0..<atOnce { readNext() }
       for await done in group {
         let place = done.source.place
-        // One answered meanwhile is read again once the host says how the answer went.
-        if done.answers == answers[place] ?? 0 {
+        if stillReading(place), !Task.isCancelled {
           if let read = done.read {
-            keys[place] = .some(done.source.key)
             take(place, .read(read))
-          } else if !Task.isCancelled {
-            // A read given up as the page went or its sessions changed says nothing.
-            keys[place] = .some(nil)
+            finish(place, .current(done.source.key))
+          } else {
             take(place, .failed)
+            finish(place, .failed)
           }
         }
         readNext()
