@@ -2,7 +2,9 @@
 // What a window does when another host's first reads fail while its connection stays open (#10867).
 
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import type { AgentStatus } from '@shared/agent-host'
 import type { HostSessionChange } from '@shared/host-sessions'
+import { evaluateSwitchAgentAvailability } from '@shared/limit-reached-notice'
 
 const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const HOST_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
@@ -235,6 +237,99 @@ it('reads the agents again on their own', async () => {
   expect(env.times('agents.list')).toHaveLength(3)
   expect(env.times('sessions.list')).toHaveLength(1)
   expect(env.useListReads.getState().failed).toEqual({})
+})
+
+it('keeps cached agents out of limit retries until this connection answers', async () => {
+  const agent = (id: string) =>
+    ({
+      id: 'codex',
+      harnessId: 'codex',
+      account: { kind: 'account', id, label: 'Test', email: null },
+      state: 'ready',
+    }) as AgentStatus
+  const fresh = Promise.withResolvers<AgentStatus[]>()
+  const late = Promise.withResolvers<AgentStatus[]>()
+  const env = await setup((hostId, method) => {
+    if (hostId !== HOST_A) return undefined
+    if (method === 'agents.list') return fresh.promise
+    if (method === 'agents.checkUpdates') return late.promise
+  })
+  const { useAgentsStore, setHostAgents, checkHostAgentUpdates, isCurrentAgentChoice } = env.agents
+  const availability = () => {
+    const { hosts, hostsLoaded } = useAgentsStore.getState()
+    return evaluateSwitchAgentAvailability({
+      origin: 'user',
+      status: 'ready',
+      lastTurnReason: 'limit',
+      currentAgentId: 'claude-code',
+      candidates: hosts[HOST_A]!.order.map((id) => ({ id, startable: true })),
+      agentsLoaded: hostsLoaded[HOST_A] === true,
+    })
+  }
+  const previous = agent('previous')
+  setHostAgents(HOST_A, [previous])
+  setHostAgents(HOST_B, [agent('other')])
+  expect(availability().available).toBe(true)
+  expect(isCurrentAgentChoice(HOST_A, previous)).toBe(true)
+  expect(isCurrentAgentChoice(HOST_B, previous)).toBe(false)
+  const updating = checkHostAgentUpdates(HOST_A)
+  env.emit(HOST_A, 'closed')
+  expect(availability()).toMatchObject({ reason: 'loading_agents' })
+  env.emit(HOST_A, 'open')
+  await wait(0)
+  expect(useAgentsStore.getState().hostsLoaded[HOST_B]).toBe(true)
+  expect(availability()).toMatchObject({ reason: 'loading_agents' })
+  expect(isCurrentAgentChoice(HOST_A, previous)).toBe(false)
+  late.resolve([agent('late')])
+  await expect(updating).rejects.toThrow('superseded')
+  expect(availability()).toMatchObject({ reason: 'loading_agents' })
+  const choice = agent('current')
+  fresh.resolve([choice])
+  await wait(0)
+  expect(availability().available).toBe(true)
+  expect(isCurrentAgentChoice(HOST_A, previous)).toBe(false)
+  expect(isCurrentAgentChoice(HOST_A, choice)).toBe(true)
+  env.agents.hostAgentChanged(HOST_A, agent('replacement'))
+  expect(isCurrentAgentChoice(HOST_A, choice)).toBe(false)
+})
+
+it('ignores an earlier agent list even when the host opens again without a close', async () => {
+  const old = Promise.withResolvers<unknown[]>()
+  const current = Promise.withResolvers<unknown[]>()
+  let call = 0
+  const env = await setup((_hostId, method) => {
+    if (method === 'agents.list') return ++call === 1 ? old.promise : current.promise
+  })
+  const state = env.agents.useAgentsStore.getState
+  env.agents.setHostAgents(HOST_A, [])
+  const previous = env.agents.readHostAgents(HOST_A)
+  env.emit(HOST_A, 'open')
+  expect(state().hostsLoaded[HOST_A]).toBeUndefined()
+  current.resolve([{ id: 'codex', harnessId: 'codex', name: 'Current' }])
+  await wait(0)
+  old.resolve([{ id: 'codex', harnessId: 'codex', name: 'Old' }])
+  await previous
+  expect(state().hosts[HOST_A]?.byId.codex?.name).toBe('Current')
+})
+
+it('does not roll back a newer agent list when a settings read answers last', async () => {
+  const old = Promise.withResolvers<AgentStatus[]>()
+  const current = { id: 'codex', harnessId: 'codex', name: 'Current' } as AgentStatus
+  const env = await setup((_hostId, method) =>
+    method === 'agents.check' ? old.promise : [current],
+  )
+  const { hostAt } = await import('@renderer/lib/host')
+  const settings = env.agents.createAgentsStore(
+    (method, params) => hostAt(HOST_A, method, params),
+    {
+      hostId: HOST_A,
+    },
+  )
+  const checking = settings.getState().check()
+  await env.agents.readHostAgents(HOST_A)
+  old.resolve([])
+  await checking
+  expect(env.agents.isCurrentAgentChoice(HOST_A, current)).toBe(true)
 })
 
 it('does not ask every host again at the same moment', async () => {

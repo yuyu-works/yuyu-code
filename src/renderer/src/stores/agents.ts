@@ -106,13 +106,20 @@ export type AgentsStoreHook = UseBoundStore<StoreApi<AgentsStore>>
 export function createAgentsStore(
   request: HostRequest,
   options?: {
-    onStatuses?: (statuses: AgentStatus[]) => void
+    hostId?: string
     getAgentOrder?: () => readonly AgentId[]
   },
 ): AgentsStoreHook {
   const cancellingTasks = new Map<HarnessId, Promise<void>>()
   let listGeneration = 0
   const preferredOrder = (): readonly AgentId[] | undefined => options?.getAgentOrder?.()
+  const startRead = () => {
+    const share = options?.hostId ? beginHostAgentRead(options.hostId) : undefined
+    return (statuses: AgentStatus[]) => {
+      store.getState().setAll(statuses)
+      share?.(statuses)
+    }
+  }
   const store: AgentsStoreHook = create<AgentsStore>()((set, get) => ({
     byId: {},
     order: [],
@@ -138,7 +145,6 @@ export function createAgentsStore(
         loadStatus: 'loaded',
         loadError: null,
       })
-      options?.onStatuses?.(valid)
     },
     remove(agentId) {
       set((state) => ({
@@ -166,6 +172,7 @@ export function createAgentsStore(
     },
     async refresh() {
       const generation = ++listGeneration
+      const apply = startRead()
       set((state) => (state.loaded ? state : { loadStatus: 'loading', loadError: null }))
       // Request list and environment in parallel and apply each on resolution so a slower
       // environment read never delays list updates or lets a stale snapshot overwrite newer events.
@@ -174,7 +181,7 @@ export function createAgentsStore(
           try {
             const statuses = await request('agents.list', undefined)
             if (generation !== listGeneration) return
-            get().setAll(statuses)
+            apply(statuses)
             return
           } catch (error) {
             if (generation !== listGeneration) throw error
@@ -194,10 +201,12 @@ export function createAgentsStore(
       await Promise.all([listPromise, environmentPromise])
     },
     async check(agentId) {
-      get().setAll(await request('agents.check', agentId ? { agentId } : {}))
+      const apply = startRead()
+      apply(await request('agents.check', agentId ? { agentId } : {}))
     },
     async reloadEnvironment() {
-      get().setAll(await request('agents.reloadEnvironment', undefined))
+      const apply = startRead()
+      apply(await request('agents.reloadEnvironment', undefined))
       const environment = await request('agents.environment', undefined)
       set((state) => ({ environment: laterEnvironment(state.environment, environment) }))
     },
@@ -208,9 +217,10 @@ export function createAgentsStore(
     },
     async checkUpdates() {
       if (get().updateCheck.running) return
+      const apply = startRead()
       set({ updateCheck: { running: true, finishedAt: null, error: null } })
       try {
-        get().setAll(await request('agents.checkUpdates', undefined))
+        apply(await request('agents.checkUpdates', undefined))
         set({ updateCheck: { running: false, finishedAt: Date.now(), error: null } })
       } catch (e) {
         set({ updateCheck: { running: false, finishedAt: null, error: errorMessage(e) } })
@@ -354,6 +364,13 @@ export function agentsOn(
   return hostId === null ? state : (state.hosts[hostId] ?? NO_AGENTS)
 }
 
+/** An agent id can name a different account by the time an open menu submits its choice. */
+export function isCurrentAgentChoice(hostId: string | null, choice: AgentStatus): boolean {
+  const state = useAgentsStore.getState()
+  const loaded = hostId === null ? state.loaded : state.hostsLoaded[hostId] === true
+  return loaded && agentsOn(state, hostId).byId[choice.id] === choice
+}
+
 /**
  * Whether `agentId` is no longer registered on `hostId`: a default agent marked
  * `registered: false`, or an added agent absent once that host's agent list has loaded.
@@ -374,6 +391,32 @@ function setHost(hostId: string, change: (agents: HostAgents) => HostAgents): vo
   useAgentsStore.setState((state) => ({
     hosts: { ...state.hosts, [hostId]: change(state.hosts[hostId] ?? NO_AGENTS) },
   }))
+}
+
+// Settings, update checks and the connection can all return a full list for the same host.
+const hostAgentReads = new Map<string, { requested: number; applied: number }>()
+
+function beginHostAgentRead(hostId: string) {
+  const reads = hostAgentReads.get(hostId) ?? { requested: 0, applied: 0 }
+  hostAgentReads.set(hostId, reads)
+  const request = ++reads.requested
+  return (statuses: AgentStatus[]) => {
+    if (hostAgentReads.get(hostId) !== reads || request < reads.applied) return false
+    reads.applied = request
+    setHostAgents(hostId, statuses)
+    return true
+  }
+}
+
+/** Keep cached names for display, but no agent can be chosen on the old connection's word. */
+export function invalidateHostAgents(hostId: string): void {
+  hostAgentReads.delete(hostId)
+  useAgentsStore.setState((state) => {
+    if (!state.hostsLoaded[hostId]) return state
+    const hostsLoaded = { ...state.hostsLoaded }
+    delete hostsLoaded[hostId]
+    return { hostsLoaded }
+  })
 }
 
 /** Replaces one remote host's full agent list in memory. */
@@ -412,9 +455,10 @@ export async function readHostAgents(
   hostId: string,
   options?: { shouldApply?: () => boolean },
 ): Promise<void> {
+  const apply = beginHostAgentRead(hostId)
   const statuses = await hostAt(hostId, 'agents.list', undefined)
   if (options?.shouldApply && !options.shouldApply()) return
-  setHostAgents(hostId, statuses)
+  apply(statuses)
 }
 
 /** Whether the host of these statuses does not look for its agents' newer versions by itself. */
@@ -424,8 +468,9 @@ export function agentChecksOff(byId: Partial<Record<AgentId, AgentStatus>> | und
 
 /** Triggers `agents.checkUpdates` on an online remote host and updates its stored agent list. */
 export async function checkHostAgentUpdates(hostId: string): Promise<AgentStatus[]> {
+  const apply = beginHostAgentRead(hostId)
   const statuses = await hostAt(hostId, 'agents.checkUpdates', undefined)
-  setHostAgents(hostId, statuses)
+  if (!apply(statuses)) throw new Error('The agent check was superseded')
   return statuses
 }
 
@@ -509,6 +554,7 @@ function withoutAgent(agents: HostAgents, agentId: AgentId): HostAgents {
 
 /** Forgets the agents of a host this computer no longer connects to. */
 export function forgetHostAgents(hostId: string): void {
+  hostAgentReads.delete(hostId)
   useAgentsStore.setState((state) => {
     if (
       !(hostId in state.hosts) &&
