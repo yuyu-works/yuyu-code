@@ -652,3 +652,25 @@ test('a refresh of the newest page preserves an exhausted history', async t => {
   assert.equal(list.older, undefined);
   assert.deepEqual(list.plan.rows.map(r => r.run.id), ['2', '1']);
 });
+
+test('a late unseen count causes one more read, clearing it never causes a loop', async t => {
+  let reads = 0;
+  const { page, seen, refresh } = await detail(t, { read: async () => {
+    reads++;
+    return { runs: [{ id: 'finished', routineId: 'daily', status: 'succeeded', seen: false, startedAt: Date.now() }] };
+  } });
+  textOn(page);
+  await tick();
+  assert.deepEqual(seen, []);
+  const before = reads;
+  await refresh({ unseen: { ended: 1, failed: 0 } });
+  textOn(page);
+  await tick();
+  assert.equal(reads, before + 1);
+  assert.deepEqual(seen, [['h1', 'daily']]);
+  await refresh({ unseen: { ended: 0, failed: 0 } });
+  textOn(page);
+  await tick();
+  assert.equal(reads, before + 1);
+  assert.ok(mountedComponent(page, scope.YuyuRoutineResults).plan.rows[0].unread);
+});

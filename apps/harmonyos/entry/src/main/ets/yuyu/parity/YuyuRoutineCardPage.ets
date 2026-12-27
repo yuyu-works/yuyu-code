@@ -96,7 +96,7 @@ export struct YuyuRoutineCardPage {
   private draft: RoutineEdits = {};
   @State private queuedWeb: boolean | undefined = undefined;
   private scopeRevision: number = -1;
-  private captured: boolean = false;
+  private lastUnread: number | undefined = undefined;
   private scroll: Scroller = new Scroller();
 
   aboutToAppear(): void {
@@ -192,10 +192,11 @@ export struct YuyuRoutineCardPage {
     if (rt) {
       this.bindDraft(rt);
       if (rt.hostTimeZone) this.hostZone = rt.hostTimeZone;
-      if (!this.captured) {
-        this.captured = true;
-        this.fresh = routineUnread(rt);
-      }
+      // The run event can arrive before its unread count. A mark-seen update must not trigger another read.
+      const unread = routineUnread(rt);
+      if (this.lastUnread === undefined) this.fresh = unread;
+      else if (unread > this.lastUnread) this.historyRevision++;
+      this.lastUnread = unread;
       if (this.editor === 'name' && this.draft.name === undefined) {
         this.name = rt.name;
         this.sheetTarget = rt;
