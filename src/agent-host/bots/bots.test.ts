@@ -7284,6 +7284,129 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     },
   )
 
+  it.each([
+    { end: 900, stale: false },
+    { end: 400, stale: false },
+    { end: 400, stale: true },
+  ])(
+    'settles a returning worker after restart before its first update (end $end, stale $stale)',
+    async ({ end, stale }) => {
+      const { manager, hostId, update, failed, old, begin } = await beginRemoteRetry('failed')
+      const backup = {
+        ...old,
+        agentId: 'claude-code~backup' as const,
+        status: 'closed',
+        error: 'Backup failed',
+        lastTurnEndedAt: 700,
+      }
+      await manager.onRemoteEvent({ ...update, ...backup, resumedAt: 600 })
+      const next = { ...begin, attempt: 'return' }
+      expect(await manager.remoteWorkRetry(hostId, next)).toBe(true)
+      const confirm = { ...next, action: 'confirm' as const, level: 'commands' as const }
+      expect(await manager.remoteWorkRetry(hostId, confirm)).toBe(true)
+      const start = { ...confirm, action: 'start' as const }
+      expect(await manager.remoteWorkRetry(hostId, start)).toBe(true)
+      await manager.dispose()
+
+      online = true
+      remoteState = backup
+      const home = makeManager()
+      await loadAndRecover(home)
+      const current = async () => (await home.workOf(failed.botId, failed.id))[0]
+      const finish = vi.spyOn(
+        home as unknown as { finishRequest(): Promise<void> },
+        'finishRequest',
+      )
+      expect(await home.remoteWorkRetry(hostId, start)).toBe(false)
+      const prior = { status: 'failed', agentId: backup.agentId, error: backup.error }
+      expect(await current()).toMatchObject(prior)
+      const result = {
+        ...update,
+        ...old,
+        status: 'closed',
+        error: 'Retried failure',
+        lastTurnEndedAt: end,
+        resumedAt: 800,
+      }
+      if (stale) {
+        for (const lastTurnEndedAt of [500, 700]) {
+          await home.onRemoteEvent({ ...result, lastTurnEndedAt, error: 'Old failure' })
+          expect(await current()).toMatchObject(prior)
+        }
+      }
+      expect(finish).not.toHaveBeenCalled()
+      remoteState = result
+      await home.onRemoteEvent(result)
+      const expected = { status: 'failed', agentId: old.agentId, error: result.error }
+      expect(await current()).toMatchObject(expected)
+      await home.onRemoteEvent(result)
+      await home.onRemoteEvent({ ...update, ...backup, resumedAt: 600 })
+      await home.onRemoteEvent({ ...update, ...backup })
+      await home.onRemoteEvent({ kind: 'host_online', hostId, hostName: 'DevBox' })
+      expect(finish).toHaveBeenCalledTimes(1)
+      expect(await current()).toMatchObject(expected)
+      expect(remoteCalls.some((c) => c.kind === 'send_session')).toBe(false)
+      await home.dispose()
+      expect(await storedRequests(tmpDir)).toMatchObject([
+        { ...expected, remoteRetry: { from: backup.agentId, priorEnd: 700, completedAt: end } },
+      ])
+    },
+  )
+
+  it.each([false, true])(
+    'settles a remote failure while saving the new worker as running (stale %s)',
+    async (stale) => {
+      const { manager, hostId, update, current, old, begin } = await beginRemoteRetry('failed')
+      const confirm = { ...begin, action: 'confirm' as const, level: 'commands' as const }
+      expect(await manager.remoteWorkRetry(hostId, confirm)).toBe(true)
+      expect(await manager.remoteWorkRetry(hostId, { ...confirm, action: 'start' })).toBe(true)
+      const agentId = 'claude-code~backup'
+      const result = {
+        ...update,
+        ...old,
+        agentId,
+        status: 'closed',
+        error: 'Backup failed',
+        lastTurnEndedAt: 400,
+        resumedAt: 600,
+      } as const
+      const inside = manager as unknown as {
+        persistRequests(): Promise<void>
+        finishRequest(): Promise<void>
+      }
+      const finish = vi.spyOn(inside, 'finishRequest')
+      const save = inside.persistRequests.bind(manager)
+      vi.spyOn(inside, 'persistRequests').mockImplementationOnce(async () => {
+        const writing = save()
+        if (stale) {
+          // The handoff can still show the previous failure under the new worker.
+          await manager.onRemoteEvent({ ...result, error: 'Old failure', lastTurnEndedAt: 500 })
+          expect(finish).not.toHaveBeenCalled()
+        }
+        await manager.onRemoteEvent(result)
+        await writing
+      })
+      await manager.onRemoteEvent({
+        ...update,
+        agentId,
+        status: 'running',
+        permissionCount: 0,
+        resumedAt: 600,
+      })
+      const expected = { status: 'failed', agentId, error: result.error }
+      expect(await current()).toMatchObject(expected)
+      await manager.onRemoteEvent(result)
+      await manager.onRemoteEvent({ ...update, ...old })
+      expect(finish).toHaveBeenCalledTimes(1)
+      expect(await current()).toMatchObject(expected)
+      expect(remoteCalls.some((c) => c.kind === 'send_session')).toBe(false)
+      await manager.dispose()
+      expect(await storedRequests(tmpDir)).toMatchObject([
+        { ...expected, remoteRetry: { from: old.agentId, priorEnd: 500, completedAt: 400 } },
+      ])
+    },
+  )
+
   it.each(['running', 'closed'])(
     'keeps superseded remote work stopped after restart and a late %s summary',
     async (status) => {

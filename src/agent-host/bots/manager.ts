@@ -15542,6 +15542,7 @@ export class BotManager {
     options: {
       byUser?: boolean
       resumedAt?: number
+      resumedBy?: AgentId
       sentBy?: { origin: TurnOrigin | undefined; ceiling: BotGrantLevel | undefined }
       remoteRetry?: RemoteWorkRetry
     } = {},
@@ -15579,7 +15580,7 @@ export class BotManager {
       ...(options.byUser ? { byUser: true } : {}),
     })
     // The rearm boundary can also come from storage when the in-memory clock is empty.
-    this.remoteRetries.rearmed(request, options.remoteRetry, this.pendingRework.get(request.id))
+    this.remoteRetries.rearmed(request, options, this.pendingRework.get(request.id))
     if (options.remoteRetry) this.pendingRework.delete(request.id)
     if (targetHostId === null) this.deps.sessions.refreshRelease?.(sessionId)
     await this.persistRequests()
@@ -18304,12 +18305,12 @@ export class BotManager {
       const resumedAt = event.resumedAt ?? request.remoteResumedAt
       const confirming = this.remoteRetries.confirmUpdate(request, event)
       if (confirming && !(await confirming)) return
-      this.workers.seen(event.hostId, event.sessionId, event)
       const reading = this.readingWorkReply.get(request.id)
       if (this.remoteRetries.shouldNoteResume(request, event, reading)) {
         await this.noteRemoteResume(request, event)
       }
       if ((request.remoteResumedAt ?? 0) > (resumedAt ?? 0)) return
+      this.workers.seen(event.hostId, event.sessionId, event)
       // Read a newer delivery first, so the turn that reported it ends with its card.
       if (
         typeof event.deliveryAt === 'number' &&
@@ -18363,7 +18364,8 @@ export class BotManager {
       if (publishStart && request.status === 'running') await this.showRework(request)
       return
     }
-    await this.rearmForRework(request.targetHostId, event.sessionId, { byUser: true, resumedAt })
+    const options = { byUser: true, resumedAt, resumedBy: event.agentId }
+    await this.rearmForRework(request.targetHostId, event.sessionId, options)
   }
 
   /** The computer slept or woke: work running here is cut off until it is seen again. */
