@@ -1,5 +1,8 @@
+// Match plugin installations and their credentials during desktop and daemon sync.
+
 import { sanitizeUrlSecrets } from '@shared/left-out-values'
-import { canonicalPluginId, syncedGithubSource } from '@shared/plugin-sync-id'
+import { canonicalPluginId, stablePluginSyncId, syncedGithubSource } from '@shared/plugin-sync-id'
+import type { PluginSource } from '@shared/plugins'
 import { wasUninstalled } from './deletions'
 import { computeSyncChecksum, createActiveRecord, type CollectionItemRecord } from './merge'
 import { clearPendingApply, type PendingApply } from './pending-apply'
@@ -12,6 +15,12 @@ interface PluginEntry extends PendingApply {
 }
 
 type Tracked = Readonly<Record<string, PluginEntry>>
+
+/** The local id is already matched. Legacy GitHub ids omit the ref and fold the path. */
+export function matchesSecretSource(source: PluginSource, sourceId?: string): boolean {
+  if (sourceId === undefined) return source.kind === 'kettu' || source.kind === 'local'
+  return stablePluginSyncId(source) === sourceId
+}
 
 function priority(entry: PluginEntry): number {
   if (entry.record.deleted) return 0

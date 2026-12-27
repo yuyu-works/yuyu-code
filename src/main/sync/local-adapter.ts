@@ -38,7 +38,6 @@ import { HOSTS_FILE, parseKnownHost, type HostRelayRoute } from '@shared/remote/
 import { isRelayRoutingMode } from '@shared/remote/relay'
 import { encodeProviderModelChoice, moveProviderRefs } from '@shared/agent-providers'
 import { normalizeMemoryProvidersConfig } from '@shared/plugin-memory'
-import { stablePluginSyncId } from '@shared/plugin-sync-id'
 import { keepSpecSecrets, keepUrlSecrets } from '@shared/left-out-values'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import {
@@ -72,6 +71,7 @@ import type { ThemeStore } from '../themes'
 import { folderScope, optionalDomainKeyOf, SyncGaps } from './availability'
 import { canCopyConflictValue } from './conflict-copy'
 import { canonicalJson, computeSyncChecksum } from './merge'
+import { matchesSecretSource } from './plugin-ids'
 import { hasPlaces, placeNameOf, SyncRanges } from './read-ranges'
 import { SyncBackendError, syncErrorKind } from './cloud-backend'
 import {
@@ -1657,14 +1657,12 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretsPatch.agentEnv[sec.agentId] = { ...sec.env }
           hasMarketSecretsChange = true
         } else if (sec.kind === 'plugin_secret') {
-          if (sec.sourceId !== undefined) {
-            secretPlugins ??=
-              (await this.deps.agentHost?.readSnapshot().catch(() => null))?.plugins ?? []
-            const plugin = secretPlugins.find(({ id }) => id === sec.pluginId)
-            if (!plugin || stablePluginSyncId(plugin.source) !== sec.sourceId) {
-              upsertOutcomes.push({ domain: 'secrets', itemId: upsert.itemId, status: 'deferred' })
-              continue
-            }
+          secretPlugins ??=
+            (await this.deps.agentHost?.readSnapshot().catch(() => null))?.plugins ?? []
+          const plugin = secretPlugins.find(({ id }) => id === sec.pluginId)
+          if (!plugin?.source || !matchesSecretSource(plugin.source, sec.sourceId)) {
+            upsertOutcomes.push({ domain: 'secrets', itemId: upsert.itemId, status: 'deferred' })
+            continue
           }
           pluginSecretItems.set(sec.pluginId, upsert.itemId)
           marketSecretsPatch.pluginSecrets[sec.pluginId] = { ...sec.values }

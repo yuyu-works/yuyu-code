@@ -1,5 +1,6 @@
 // The plugins of two computers. A list of plugins that one of them cannot read, or that lacks some
-// though nobody uninstalled them, takes no plugin away from the other.
+// though nobody uninstalled them, takes no plugin away from the other. GitHub credentials
+// must stay with their source even when two installations share a legacy local id.
 
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -264,6 +265,47 @@ it('syncs settings and removal under one id across GitHub spellings', async () =
 const KITS = 'https://github.com/example/kits'
 const FOLDER = `${KITS}/tree/main/plugins/foo`
 const MIXED = 'https://github.com/Example/Review-Kit'
+
+/** Hiding the sender's plugin list produces the same untagged value as a legacy export. */
+async function legacyCredential(url: string) {
+  const gateway = new FakeSyncGateway()
+  const repos = pluginRepos()
+  const tokens: Record<string, Record<string, string>> = {}
+  const received: typeof tokens = {}
+  const a = await pluginComputer(gateway, repos, 'dev-a', undefined, tokens)
+  const b = await pluginComputer(gateway, repos, 'dev-b', a, received)
+  const { id } = await a.host().install(url)
+  tokens[id] = { token: 'fixture-token' }
+  a.reads.as = (snapshot) => ({ ...snapshot, plugins: [] })
+  expect(await a.sync.sync()).toMatchObject({ status: 'ok' })
+  expect(gateway.live('acc', 'secrets')).toEqual([encodeSyncItemId(`plugin-secret:${id}`)])
+  return { a, b, id, received, gateway }
+}
+
+it('never assigns a legacy credential to another GitHub branch with the same id', async () => {
+  const { b, id, received, gateway } = await legacyCredential(`${REVIEW_KIT}/tree/beta`)
+  expect((await b.host().install(REVIEW_KIT)).id).toBe(id)
+  const writes = gateway.writes('acc', 'secrets')
+  for (const sync of [b.sync, b.open()]) {
+    expect(await sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
+    expect(received).toEqual({})
+    expect(gateway.writes('acc', 'secrets')).toEqual(writes)
+  }
+})
+
+it('waits for a matching GitHub source before applying a legacy credential', async () => {
+  const { a, b, id, received } = await legacyCredential(MIXED)
+  expect(await b.sync.sync()).toMatchObject({ status: 'ok' })
+  expect(received).toEqual({})
+  expect((await b.host().install(REVIEW_KIT)).id).toBe(id)
+  expect(await b.sync.sync()).toMatchObject({ status: 'ok' })
+  expect(received).toEqual({})
+  a.reads.as = (snapshot) => snapshot
+  for (const each of [a, b, a, b]) {
+    expect(await each.sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
+  }
+  expect(received).toEqual({ [id]: { token: 'fixture-token' } })
+})
 
 it('keeps the 0.2.13 folder credential and quota source on a new computer', async () => {
   const gateway = new FakeSyncGateway()
