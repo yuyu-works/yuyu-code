@@ -709,6 +709,7 @@ extension ToolEntry {
       let note: String?
       let locations: [Location]
       let input: String?
+      let commandInput: String?
       let digest: InputDigest?
       let diffs: [ToolDiff]
       let access: [String]
@@ -720,7 +721,8 @@ extension ToolEntry {
     }
     let review = Review(
       kind: toolKind, title: title, note: description, locations: locations,
-      input: rawInput, digest: rawInputDigest, diffs: diffs, access: askedAccess, permission: permission)
+      input: rawInput, commandInput: commandInput, digest: rawInputDigest, diffs: diffs, access: askedAccess,
+      permission: permission)
     return DockScrollKey.make(requestKey: "\(id):\(permission?.requestId ?? "")", content: review)
   }
 
