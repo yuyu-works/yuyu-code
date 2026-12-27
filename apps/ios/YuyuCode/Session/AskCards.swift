@@ -179,12 +179,6 @@ private struct QuestionCardBody: View {
     .padding(.horizontal, 14)
     .padding(.bottom, 12)
     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-    .transaction(value: writing == step) { transaction in
-      if !item.multiSelect {
-        transaction.animation = nil
-        transaction.disablesAnimations = true
-      }
-    }
   }
 
   private func hint(for item: PendingQuestion) -> Text {
@@ -192,6 +186,14 @@ private struct QuestionCardBody: View {
     if item.multiSelect { return Text("Pick any that apply") }
     if item.allowsText { return Text("Pick one, or type your own") }
     return Text("Pick one")
+  }
+
+  private func choiceMark(multi: Bool, on: Bool) -> some View {
+    // Replace the radio glyph so the keyboard animation cannot fade out the old selection.
+    ChoiceMark(multi: multi, on: on)
+      .id(!multi && on)
+      .transition(.identity)
+      .padding(.top, 2)
   }
 
   private func choiceRow(question: Int, multi: Bool, offset: Int, choice: PendingQuestion.Choice) -> some View {
@@ -203,7 +205,7 @@ private struct QuestionCardBody: View {
       picked += 1
     } label: {
       HStack(alignment: .top, spacing: 10) {
-        ChoiceMark(multi: multi, on: selected).padding(.top, 2)
+        choiceMark(multi: multi, on: selected)
         VStack(alignment: .leading, spacing: 3) {
           AdaptiveOptionTitle(
             title: label,
@@ -239,7 +241,7 @@ private struct QuestionCardBody: View {
     let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
     return HStack(alignment: .top, spacing: 10) {
       if !item.secret && !item.options.isEmpty {
-        ChoiceMark(multi: item.multiSelect, on: item.multiSelect ? filled : active).padding(.top, 2)
+        choiceMark(multi: item.multiSelect, on: item.multiSelect ? filled : active)
       }
       Group {
         if item.secret {
