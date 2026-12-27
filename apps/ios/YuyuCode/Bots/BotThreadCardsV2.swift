@@ -1436,6 +1436,7 @@ struct BotWorkReadOnlyBar: View {
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+    let retry = model.botWorkRetry
     let resolvedRef = botRef
     let homeHost = resolvedRef.flatMap { app.pairedBotHomeHost(app.resolveBotHomeHost(for: $0, on: model.host.id)) }
     let bot = resolvedRef.flatMap { homeHost?.bot($0.botId) }
@@ -1460,17 +1461,27 @@ struct BotWorkReadOnlyBar: View {
         }
         VStack(alignment: .leading, spacing: 2) {
           Text(
-            isRunning
-              ? String(localized: "\(botName) is running this session · Watch-only")
-              : String(localized: "\(botName) ran this session · Watch-only")
+            retry != nil
+              ? String(localized: "Watch-only · \(botName)", table: "Yuyu")
+              : isRunning
+                ? String(localized: "\(botName) is running this session · Watch-only")
+                : String(localized: "\(botName) ran this session · Watch-only")
           )
           .font(Typography.scaled(13, .semibold, relativeTo: .footnote))
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
-          Text("You can only watch here. Guide the Bot in chat or copy this session to take over.")
-            .font(Typography.scaled(11.5, relativeTo: .caption2))
-            .foregroundStyle(Palette.ink3)
-            .lineLimit(2)
+          if let retry {
+            BotWorkReason(model: model, retry: retry)
+              .font(Typography.scaled(13, .medium, relativeTo: .footnote))
+              .foregroundStyle(Palette.dangerStrong)
+              .lineLimit(2)
+              .fixedSize(horizontal: false, vertical: true)
+          } else {
+            Text("Guide the Bot in chat or copy this session to take over.", tableName: "Yuyu")
+              .font(Typography.scaled(11.5, relativeTo: .caption2))
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(2)
+          }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -1496,44 +1507,13 @@ struct BotWorkReadOnlyBar: View {
         .padding(.top, 1)
       }
 
-      HStack(spacing: 8) {
-        if isRunning {
-          Button {
-            model.stop()
-          } label: {
-            Label("Stop", image: .stop)
-          }
-          .buttonStyle(.asking(.secondary(.regular)))
-          .disabled(!model.host.state.isConnected)
-        }
-
-        if let homeHost, let botId = botRef?.botId {
-          Button {
-            let title = session.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let quote =
-              title.isEmpty
-              ? String(localized: "About this session: ", table: "Yuyu")
-              : String(localized: "About “\(title)”: ", table: "Yuyu")
-            let chatId = resolveSourceChatId(botId: botId, on: homeHost)
-            app.open(.botChat(BotChatRoute(hostId: homeHost.id, botId: botId, chatId: chatId, draftQuote: quote)))
-          } label: {
-            Label("Tell \(botName)", image: .chat)
-              .frame(maxWidth: .infinity)
-          }
-          .buttonStyle(.secondary(.regular, fill: true))
-        }
-
-        Button {
-          confirmCopy = true
-        } label: {
-          if copying {
-            DotMatrix(phase: .chase, size: 14, tint: Palette.ink2)
-          } else {
-            Label("Copy as mine", image: .copy)
-          }
-        }
-        .buttonStyle(.quiet(.regular))
-        .disabled(copying || !model.host.state.isConnected)
+      if let retry {
+        BotWorkSwitchButton(model: model, retry: retry)
+          .disabled(copying)
+      }
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 8) { actions(homeHost, botName: botName) }
+        VStack(spacing: 6) { actions(homeHost, botName: botName) }
       }
     }
     .padding(.horizontal, 14)
@@ -1553,6 +1533,46 @@ struct BotWorkReadOnlyBar: View {
       )
     }
     .failureAlert($failure)
+  }
+
+  @ViewBuilder private func actions(_ homeHost: HostModel?, botName: String) -> some View {
+    if isRunning {
+      Button {
+        model.stop()
+      } label: {
+        Label("Stop", image: .stop)
+      }
+      .buttonStyle(.asking(.secondary(.regular)))
+      .disabled(!model.host.state.isConnected)
+    }
+
+    if let homeHost, let botId = botRef?.botId {
+      Button {
+        let title = session.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let quote =
+          title.isEmpty
+          ? String(localized: "About this session: ", table: "Yuyu")
+          : String(localized: "About “\(title)”: ", table: "Yuyu")
+        let chatId = resolveSourceChatId(botId: botId, on: homeHost)
+        app.open(.botChat(BotChatRoute(hostId: homeHost.id, botId: botId, chatId: chatId, draftQuote: quote)))
+      } label: {
+        Label("Tell \(botName)", image: .chat).wrapsLargeText()
+          .frame(maxWidth: .infinity)
+      }
+      .buttonStyle(.secondary(.regular, fill: true))
+    }
+
+    Button {
+      confirmCopy = true
+    } label: {
+      if copying {
+        DotMatrix(phase: .chase, size: 14, tint: Palette.ink2)
+      } else {
+        Label("Copy as mine", image: .copy).wrapsLargeText()
+      }
+    }
+    .buttonStyle(.quiet(.regular))
+    .disabled(copying || model.retrying || !model.host.state.isConnected)
   }
 
   private func resolveSourceChatId(botId: String, on homeHost: HostModel) -> String {
