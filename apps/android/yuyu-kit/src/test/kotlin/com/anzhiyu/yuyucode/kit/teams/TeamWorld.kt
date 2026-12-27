@@ -161,6 +161,22 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
         val rest = parts.drop(1)
         val team = teams[parts[0]]?.takeIf { it.lets(person, method, rest) } ?: return refusal(404, "not_found")
         return when {
+            rest.lastOrNull() == "leave" -> {
+                check(method == "POST" && body != null && body.isEmpty())
+                val project = rest.projectId()
+                if (project == null) {
+                    check(rest.size == 1)
+                    team.people.remove(person.account)
+                    team.projects.values.forEach { it.people.remove(person.account) }
+                } else {
+                    check(rest.size == 3)
+                    team.projects.getValue(project).people.remove(person.account)
+                }
+                answer {
+                    put("accountId", person.account)
+                    if (project == null) put("status", "removed")
+                }
+            }
             rest == listOf("security-alarms") -> {
                 alarms.add(body!!)
                 answer { }
@@ -185,7 +201,13 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
                     for (team in teams.values.filter { person.account in it.people }) addJsonObject {
                         put("id", team.id)
                         put("name", team.name)
-                        put("role", "member")
+                        val state = team.records.states.lastOrNull()
+                        val role = when {
+                            (state?.owner ?: team.owner.person.hex) == person.hex -> "owner"
+                            state?.members?.get(person.hex)?.role == 1 -> "admin"
+                            else -> "member"
+                        }
+                        put("role", role)
                         put("restoreReplayMode", isRestoring || team.isRestoring)
                     }
                 }
@@ -241,6 +263,15 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
                     team.projects[parts[2]]?.takeIf { person.account in it.people } ?: return refusal(404, "not_found")
                 } else {
                     null
+                }
+                if (project != null && parts.drop(3) == listOf("members")) return answer {
+                    putJsonArray("members") {
+                        for (member in project.people.values) addJsonObject {
+                            put("accountId", member.account)
+                            val role = project.records.states.lastOrNull()?.members?.get(member.hex)?.role
+                            put("role", if (role == 1) "lead" else "member")
+                        }
+                    }
                 }
                 return if (project == null) team.records.read(rest) else project.records.read(parts.drop(3).joinToString("/"))
             }
@@ -776,6 +807,12 @@ internal class WorldSignIn(private val world: TeamWorld, private val person: Per
 /** A keystore that can refuse to delete, as one does while the phone is in trouble. */
 internal class WorldVault(private val kept: SecretStore = MemorySecretStore()) : SecretStore by kept {
     var isStuck = false
+    var refusesKeyWrite = false
+
+    override fun write(secret: ByteArray, account: String) {
+        if (refusesKeyWrite) throw IllegalStateException("The keystore cannot save")
+        kept.write(secret, account)
+    }
 
     override fun delete(account: String) {
         if (isStuck) throw IllegalStateException("The keystore does not answer")

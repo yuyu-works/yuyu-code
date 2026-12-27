@@ -314,6 +314,25 @@ internal class TeamApi(
         answer.rows("projects").map { row -> ProjectRow(id = row.id("id"), code = row.text("code"), role = row.text("role")) }
     }
 
+    suspend fun projectMembers(team: String, project: String): Map<String, String> =
+        get("${TeamPlace(team, project).path}/members") { answer ->
+            val members = mutableMapOf<String, String>()
+            for (row in answer.rows("members")) {
+                val role = row.text("role")
+                if (role != "lead" && role != "member") throw NotTheServiceException()
+                if (members.put(row.id("accountId"), role) != null) throw NotTheServiceException()
+            }
+            members
+        }
+
+    suspend fun leave(place: TeamPlace, account: String) {
+        call("${place.path}/leave", "POST", JsonObject(emptyMap())) { answer ->
+            if (answer.id("accountId") != account || place.project == null && answer.text("status") != "removed") {
+                throw NotTheServiceException()
+            }
+        }
+    }
+
     suspend fun devices(team: String): List<DeviceRow> = get("${TeamPlace(team).path}/devices") { answer ->
         answer.rows("devices").map { row ->
             DeviceRow(deviceId = row.id("deviceId"), name = row.name("deviceName"), model = row.name("deviceModel"))

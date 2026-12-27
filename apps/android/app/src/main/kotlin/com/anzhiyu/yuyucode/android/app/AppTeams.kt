@@ -15,6 +15,7 @@ import com.anzhiyu.yuyucode.kit.teams.TeamDeviceKind
 import com.anzhiyu.yuyucode.kit.teams.TeamDirectory
 import com.anzhiyu.yuyucode.kit.teams.TeamFacts
 import com.anzhiyu.yuyucode.kit.teams.TeamInvitation
+import com.anzhiyu.yuyucode.kit.teams.TeamLeave
 import com.anzhiyu.yuyucode.kit.teams.TeamProgress
 import com.anzhiyu.yuyucode.kit.teams.TeamResourceView
 import com.anzhiyu.yuyucode.kit.teams.TeamStanding
@@ -175,6 +176,43 @@ internal class AppTeams(
                 directory.resync(team)
             } finally {
                 _checking.update { it - team }
+            }
+        }
+    }
+
+    /** Finish a confirmed request even when its page closes. TeamWork retries, which a leave must never do. */
+    fun confirmLeave(
+        checked: TeamDirectory,
+        serverKey: String,
+        confirmation: TeamLeave.Confirmation,
+        onResult: (TeamLeave) -> Unit,
+    ) {
+        scope.launch {
+            if (directory !== checked) return@launch
+            val team = confirmation.team
+            val project = confirmation.project
+            val view = checked.state.value.teams.firstOrNull { it.id == team }
+            val result = checked.confirmLeave(confirmation)
+            if (directory !== checked) return@launch
+            if (result is TeamLeave.Left) {
+                val requests = view?.waiting.orEmpty().filter { project == null || it.project == project }.map { it.request }
+                requests.forEach { lettingIn.remove(it) }
+                _reminded.update { it - requests.toSet() }
+                for (task in work.progress.value.keys) {
+                    if (task.team == team && (project == null || task.about == project || task.about in requests)) work.end(task)
+                }
+                if (project == null) {
+                    if (_errand.value?.team == team) _errand.value = null
+                    if (_open.value[serverKey] == team) remember(_open.value - serverKey)
+                    _passed.update { stops -> stops.filterNot { it.startsWith("$team/") }.toSet() }
+                    val entered = _entered.value - enteredKey(checked.account, team)
+                    _entered.value = entered
+                    prefs.edit().putStringSet(KEY_ENTERED, entered).apply()
+                }
+            }
+            onResult(result)
+            if (result is TeamLeave.Blocked && result.reason in setOf(TeamTrouble.UNREACHABLE, TeamTrouble.GONE)) {
+                checked.refresh()
             }
         }
     }

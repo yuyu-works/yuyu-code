@@ -128,6 +128,11 @@ internal data class SavedTeam(
     val invited: SavedInvite? = null,
     /** The keys and the content are being cleared, and [view] says what is left once they are gone. */
     val isClearing: Boolean = false,
+    /** A request without a receipt only hides its scope until membership is checked again. */
+    val leavingTeam: Boolean = false,
+    val leavingProjects: Set<String> = emptySet(),
+    /** A receipt is in, but local cleanup may still need to finish. */
+    val clearingProject: String? = null,
     /** When the server last had no such team for this account while it was being put back from a backup. */
     val missingAtMs: Long? = null,
 ) {
@@ -161,6 +166,7 @@ internal class Unopened(val keys: Int, val atMs: Long, val isOlder: Boolean)
 
 /** One team while the app runs. */
 internal class TeamSession(val id: String, var saved: SavedTeam) {
+    var leaveConfirmation: TeamLeave.Confirmation? = null
     var keys: TeamKeys = TeamKeys()
     var ledger: TeamLedger? = null
     val projects = LinkedHashMap<String, TeamLedger>()
@@ -227,16 +233,24 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
     fun drop(project: String) {
         projects.remove(project)
         written.remove(PROJECT_RECORDS + project)
+        leftToOthers.remove(project)
+        unopened.keys.removeAll { it.startsWith("$project/") }
+        reported.removeAll { it.project == project }
+        val requests = saved.view.waiting.filter { it.project == project }.map { it.request }.toSet()
+        waiting = waiting?.minus(requests)
         fun <T> Map<String, T>.ofOthers() = filterKeys { !it.startsWith("$project/") }
         saved = saved.copy(
             objects = saved.objects.ofOthers(),
             resources = saved.resources.ofOthers(),
             seen = saved.seen.ofOthers(),
             stops = saved.stops.filter { it.project != project },
-            view = saved.view.copy(
-                projects = saved.view.projects.filter { it.id != project },
-                resources = saved.view.resources.filter { it.project != project },
-            ),
+            alarms = saved.alarms.filter { it.project != project },
+            checks = saved.checks - requests,
+            dismissed = saved.dismissed - requests,
+            handed = saved.handed.ofOthers(),
+            unwrapped = saved.unwrapped - project,
+            // A sync has already set the count from its fresh list, including any new projects.
+            view = saved.view.withoutProjects(setOf(project), recount = saved.clearingProject == project),
         )
     }
 
@@ -329,6 +343,9 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
     fun clear(store: TeamStore, account: String, left: SavedTeam) {
         val lost = saved.lost + listOfNotNull(deviceId, request?.deviceId).map(TeamIds::text)
         saved = left.copy(isClearing = true, lost = lost)
+        leaveConfirmation = null
+        leftToOthers.clear()
+        reported.clear()
         keys = TeamKeys()
         forgetRequest()
         waiting = null

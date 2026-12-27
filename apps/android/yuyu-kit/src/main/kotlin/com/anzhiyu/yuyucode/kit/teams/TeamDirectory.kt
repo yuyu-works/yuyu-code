@@ -67,6 +67,8 @@ class TeamDirectory internal constructor(
             if (completed > asked) return@reading
             val number = begun.incrementAndGet()
             if (readKept()) {
+                // A receipt already on disk needs no network to finish the work.
+                sessions.values.forEach { finishClearing(it) }
                 current.update { it.copy(isRefreshing = true) }
                 try {
                     calling("Teams were not read") { readTeams(number) }
@@ -117,6 +119,7 @@ class TeamDirectory internal constructor(
                 val listed = rows.withIndex().firstOrNull { it.value.id == team }
                 when {
                     !finishClearing(session) -> Unit
+                    listed != null && session.saved.leavingTeam && listed.value.isRestoring -> Unit
                     listed != null || session.isGuest -> startOver(session, listed)
                     else -> leave(session, rows)
                 }
@@ -494,6 +497,42 @@ class TeamDirectory internal constructor(
         return TeamKeyChanges(account, session, api, sync, nowMs, log, readOn = { project -> readOn(session, project) })
     }
 
+    /** Checks the current grants without changing them. Only the resulting confirmation can be submitted. */
+    suspend fun checkLeave(team: String, project: String? = null): TeamLeave = leaving(team, project, null)
+
+    suspend fun confirmLeave(confirmation: TeamLeave.Confirmation): TeamLeave =
+        leaving(confirmation.team, confirmation.project, confirmation)
+
+    private suspend fun leaving(team: String, project: String?, confirmation: TeamLeave.Confirmation?): TeamLeave {
+        var answer: TeamLeave? = null
+        val trouble = act(team) { session ->
+            if (confirmation != null && session.leaveConfirmation !== confirmation) return@act TeamTrouble.CHANGED
+            session.leaveConfirmation = null
+            val saved = session.saved
+            val view = saved.view
+            if (view.isRestoring) return@act TeamTrouble.RESTORING
+            if (!view.canSign || session.device == null || saved.stops.any { it.project == null }) return@act TeamTrouble.STOPPED
+            if (project != null && (project in saved.leavingProjects || view.projects.none { it.id == project })) {
+                return@act TeamTrouble.CHANGED
+            }
+            val checked = api.checkLeave(account, view, project, confirmation)
+            if (checked !is TeamLeave.Confirmation || confirmation == null) {
+                session.leaveConfirmation = checked as? TeamLeave.Confirmation
+                answer = checked
+                return@act null
+            }
+
+            session.sendLeave(api, store, account, project)
+            val done = guarded(session) {
+                if (project == null) clear(session, TeamEnding.LEFT)
+                else session.clearProject(store, account, project)
+            }
+            answer = TeamLeave.Left(cleanupPending = !done)
+            null
+        }
+        return answer ?: TeamLeave.Blocked(trouble ?: TeamTrouble.FAILED)
+    }
+
     /** Takes a team that is over off the list. */
     suspend fun forget(team: String) = urgently {
         val session = sessions[team]?.takeIf { it.saved.view.ending?.isOver == true } ?: return@urgently
@@ -520,9 +559,14 @@ class TeamDirectory internal constructor(
 
     /** The text of a resource, or null when it is not on this phone. */
     suspend fun text(team: String, resource: TeamResourceView): String? = withContext(dispatcher) {
+        fun visible(): Boolean {
+            val view = current.value.teams.firstOrNull { it.id == team } ?: return false
+            return resource in view.resources || view.projects.any { resource in it.resources }
+        }
+        if (!visible()) return@withContext null
         try {
             store.read(account, team, TeamSync.resourceFile(resource.project, resource.id, resource.version))
-                ?.toString(Charsets.UTF_8)
+                ?.takeIf { visible() }?.toString(Charsets.UTF_8)
         } catch (e: TeamStoreException) {
             log("A text was not read: ${e.message}")
             null
@@ -573,6 +617,8 @@ class TeamDirectory internal constructor(
     private suspend fun about(session: TeamSession, block: suspend (TeamSession) -> TeamTrouble?): TeamTrouble? = try {
         when {
             !finishClearing(session) -> TeamTrouble.STORAGE
+            session.saved.view.ending == TeamEnding.LEFT -> TeamTrouble.GONE
+            session.saved.leavingTeam -> TeamTrouble.CHANGED
             session.isStateLost -> TeamTrouble.STOPPED
             !guarded(session) { session.open(store, account) } -> TeamTrouble.STORAGE
             else -> block(session)
@@ -626,6 +672,9 @@ class TeamDirectory internal constructor(
         is TeamCallException.SignInNeeded -> TeamTrouble.SIGN_IN
         is TeamCallException.Spent -> TeamTrouble.TOO_OFTEN
         is TeamCallException.Refused -> when {
+            e.code == "team_owner" -> TeamTrouble.TEAM_OWNER
+            e.code == "last_member" -> TeamTrouble.LAST_MEMBER
+            e.code == "last_lead" -> TeamTrouble.LAST_LEAD
             e.code == TeamCallException.RESTORING -> TeamTrouble.RESTORING
             e.code == TeamCallException.QUOTA_EXCEEDED -> TeamTrouble.TOO_MANY_DEVICES
             e.code == TeamCallException.REKEY_PENDING -> TeamTrouble.REKEYING
@@ -639,7 +688,9 @@ class TeamDirectory internal constructor(
 
     private fun publish() {
         // Nobody knows yet whether an invitation without an answer brought this account to a team.
-        val shown = sessions.values.filter { it.saved.invited?.isClaimed != false }.sortedBy { it.saved.position }
+        val shown = sessions.values.filter {
+            it.saved.invited?.isClaimed != false && !it.saved.leavingTeam && it.saved.view.ending != TeamEnding.LEFT
+        }.sortedBy { it.saved.position }
         digits.keys.retainAll(shown.flatMapTo(HashSet()) { session -> session.saved.view.waiting.map { it.request } })
         current.update { state ->
             state.copy(
@@ -652,8 +703,14 @@ class TeamDirectory internal constructor(
     private fun TeamSession.shown(): TeamView {
         val stops = saved.stops.associateBy { it.project }
         // How it ended is only said once everything is gone.
-        val view = if (saved.isClearing) saved.view.copy(ending = null, lastRequest = null) else saved.view
+        val hidden = saved.leavingProjects + listOfNotNull(saved.clearingProject)
+        val view = if (saved.isClearing) {
+            saved.view.copy(ending = null, lastRequest = null)
+        } else {
+            saved.view.withoutProjects(hidden)
+        }
         return view.copy(
+            pendingProjectLeaves = hidden,
             invitedBy = saved.invited?.inviter,
             joinedBy = saved.invited?.joinedBy,
             isGuest = isGuest,
@@ -703,8 +760,12 @@ class TeamDirectory internal constructor(
 
     /** Goes on with clearing a team when the app ended before all of it was gone. False while it cannot. */
     private fun finishClearing(session: TeamSession): Boolean {
-        if (!session.saved.isClearing) return true
-        return guarded(session) { session.clear(store, account, session.saved) }
+        val project = session.saved.clearingProject
+        return when {
+            session.saved.isClearing -> guarded(session) { session.clear(store, account, session.saved) }
+            project != null -> guarded(session) { session.clearProject(store, account, project) }
+            else -> true
+        }
     }
 
     private fun damage() = TeamStop(STATE_DAMAGED, atMs = nowMs())
@@ -803,9 +864,20 @@ class TeamDirectory internal constructor(
         val view = saved.view
         saved = if (view.ending?.isOfAccount == true) {
             // Asked back in, it starts anew.
-            SavedTeam(position = position, view = TeamView(id, row.name), isDigitsOnly = saved.isDigitsOnly, lost = saved.lost)
+            SavedTeam(
+                position = position,
+                view = TeamView(id, row.name),
+                isDigitsOnly = saved.isDigitsOnly,
+                lost = saved.lost,
+                isClearing = saved.isClearing,
+            )
         } else {
-            saved.copy(position = position, view = view.copy(name = row.name), missingAtMs = null)
+            saved.copy(
+                position = position,
+                view = view.copy(name = row.name),
+                missingAtMs = null,
+                leavingTeam = saved.leavingTeam && row.isRestoring,
+            )
         }
         takeIn()
     }
@@ -817,7 +889,7 @@ class TeamDirectory internal constructor(
         depth: TeamSync.Depth = TeamSync.Depth.ALL,
         through: TeamApi = api,
     ): Boolean? {
-        if (!finishClearing(session) || session.isStateLost) return null
+        if (!finishClearing(session) || session.isStateLost || session.saved.leavingTeam) return null
         if (!guarded(session) { session.open(store, account) }) return null
         var isRead: Boolean? = false
         try {
@@ -868,7 +940,8 @@ class TeamDirectory internal constructor(
 
     private suspend fun tend(session: TeamSession, sync: TeamSync, through: TeamApi = api) {
         val isReady = session.device != null && !session.isBehind && !session.saved.view.isRestoring
-        if (!isReady || session.saved.stops.any { it.project == null }) return
+        if (!isReady || session.saved.leavingTeam || session.saved.clearingProject != null) return
+        if (session.saved.stops.any { it.project == null }) return
         upkeep(session, sync, through).run()
     }
 
@@ -882,7 +955,9 @@ class TeamDirectory internal constructor(
     private suspend fun readOn(session: TeamSession, project: String?, depth: TeamSync.Depth = TeamSync.Depth.RECORDS) {
         fun stuck(trouble: TeamTrouble): Nothing = throw TeamTroubleException(trouble)
         if (project != null) {
-            if (session.saved.stops.any { it.project == project }) stuck(TeamTrouble.STOPPED)
+            if (project in session.saved.leavingProjects || session.saved.stops.any { it.project == project }) {
+                stuck(TeamTrouble.STOPPED)
+            }
             val isCurrent = try {
                 syncOf(session, isRestoring = false).readRecords(project)
             } catch (e: TeamStopException) {
@@ -1023,7 +1098,8 @@ class TeamDirectory internal constructor(
     /** Clears the keys and the content of a team that is over for this phone. */
     private fun clear(session: TeamSession, ending: TeamEnding) {
         val saved = session.saved
-        val view = TeamView(saved.view.id, saved.view.name, ending = ending)
+        val name = if (ending == TeamEnding.LEFT) "" else saved.view.name
+        val view = TeamView(saved.view.id, name, ending = ending)
         session.clear(store, account, SavedTeam(position = saved.position, view = view, isDigitsOnly = true))
     }
 
