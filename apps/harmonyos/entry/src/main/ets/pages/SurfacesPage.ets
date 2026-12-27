@@ -109,6 +109,7 @@ export struct SurfacesPage {
   @State private environment: MobileDeviceEnvironment | null = null;
   @State @Watch('selectionChanged') private selectedKind: SelectedSurfaceKind = 'none';
   @State private selectedId: string = '';
+  @State private tabRevision: number = 0;
   @State @Watch('syncDeviceListWatch') private openingDeviceId: string = '';
   @State private renamingTerminalId: string = '';
   @State private renameDraft: string = '';
@@ -304,6 +305,7 @@ export struct SurfacesPage {
   }
 
   private selectTab(kind: 'terminal' | 'device', id: string): void {
+    if (this.selectedKind !== kind || this.selectedId !== id) this.tabRevision++;
     this.selectedKind = kind;
     this.selectedId = id;
     if (this.openingDeviceId) {
@@ -895,10 +897,15 @@ export struct SurfacesPage {
   }
 
   private terminalTabMenu(term: TerminalInfoFull): MenuElement[] {
+    const generation = this.pageGeneration;
+    const revision = this.tabRevision;
+    const valid = (): boolean => generation === this.pageGeneration && revision === this.tabRevision &&
+      this.selectedKind === 'terminal';
     const items: MenuElement[] = [
       {
         value: this.copy().rename,
         action: (): void => {
+          if (!valid()) return;
           this.renamingTerminalId = term.id;
           this.renameDraft = terminalDisplayName(term);
           this.renameSheetOpen = true;
@@ -906,22 +913,21 @@ export struct SurfacesPage {
       },
       {
         value: terminalPageText(this.language).fontSize,
-        action: (): void => { this.fontSheetOpen = true; },
+        action: (): void => { if (valid()) this.fontSheetOpen = true; },
       },
     ];
     if (!this.terminalOnly) {
       items.push({
         value: this.copy().referenceInConversation,
-        action: (): void => this.referenceSurface(`terminal:${terminalDisplayName(term)}`),
+        action: (): void => { if (valid()) this.referenceSurface(`terminal:${terminalDisplayName(term)}`); },
       });
     }
-    const generation = this.pageGeneration;
     if (this.rawSessionId().length > 0 && term.owner === undefined && term.agentAllowed === true) {
       items.push({
         value: formatLiveCopy(this.copy().stopAgentUsingIt, 'agent', this.agentName()),
         action: (): void => {
           const current = this.terminals.find(t => t.id === term.id);
-          if (!this.locked && generation === this.pageGeneration && current && !current.owner && current.agentAllowed) {
+          if (!this.locked && valid() && current && !current.owner && current.agentAllowed) {
             void this.revokeAgentTerminalAccess(current);
           }
         },
@@ -932,12 +938,12 @@ export struct SurfacesPage {
         value: this.copy().restart,
         action: (): void => {
           const current = this.terminals.find(t => t.id === term.id);
-          if (this.locked || generation !== this.pageGeneration || !current ||
+          if (this.locked || !valid() || !current ||
             (current.exitCode === undefined && !current.stale)) return;
           void this.store.terminalRestart(this.hostId, term.id).then((): void => {
-            if (generation === this.pageGeneration) void this.reloadAll(false);
+            if (valid()) void this.reloadAll(false);
           }).catch((): void => {
-            if (generation === this.pageGeneration) this.store.showToast(terminalPageText(this.language).unconfirmed);
+            if (valid()) this.store.showToast(terminalPageText(this.language).unconfirmed);
           });
         },
       });
@@ -945,7 +951,7 @@ export struct SurfacesPage {
     items.push({
       value: this.copy().killTerminal,
       action: (): void => {
-        this.requestCloseTerminal(term.id);
+        if (valid()) this.requestCloseTerminal(term.id);
       },
     });
     return items;
@@ -1308,34 +1314,34 @@ export struct SurfacesPage {
         }.layoutWeight(1).width('100%').padding(20).justifyContent(FlexAlign.Center);
       } else if (this.selectedKind === 'terminal' && this.selectedTerminal() !== null) {
         Column() {
-          TerminalPage({
-            store: this.store,
-            hostId: this.hostId,
-            terminalId: this.selectedId,
-            locked: this.locked,
-            unlockError: this.unlockError,
-            onUnlock: (): void => { void this.unlockTerminal(false); },
-            onWriteUnconfirmed: (): void => this.writeUnconfirmed(),
-            canInput: (): boolean => this.listReady && this.terminalPresent &&
-              !this.locked && !this.appLocked() &&
-              this.store.hostOnline(this.hostId) && this.terminalAllowed(),
-            fontSize: this.fontSize,
-            initialInfo: this.selectedTerminal(),
-            palette: this.palette,
-            language: this.language,
-            isDark: this.isDark,
-            embedded: true,
-            sessionId: this.rawSessionId(),
-            agentName: this.agentName(),
-            hostName: this.hostName(),
-            onClose: (): void => {
-              this.replaceTerminals(this.terminals.filter((t: TerminalInfoFull): boolean => t.id !== this.selectedId));
-              this.pickDefaultSelection();
-            },
-            onInfoChange: (updated: TerminalInfoFull): void => {
-              this.terminals = this.terminals.map((t: TerminalInfoFull): TerminalInfoFull => (t.id === updated.id ? updated : t));
-            },
-          });
+          // Mount each terminal with its own canvas and callbacks. ArkUI applies sibling props one at a time.
+          ForEach([this.tabRevision], (revision: number) => {
+            TerminalPage({
+              store: this.store,
+              hostId: this.hostId,
+              terminalId: this.selectedId,
+              locked: this.locked,
+              unlockError: this.unlockError,
+              onUnlock: (): void => { if (revision === this.tabRevision) void this.unlockTerminal(false); },
+              onWriteUnconfirmed: (): void => { if (revision === this.tabRevision) this.writeUnconfirmed(); },
+              canInput: (): boolean => revision === this.tabRevision && this.listReady && this.terminalPresent &&
+                !this.locked && !this.appLocked() &&
+                this.store.hostOnline(this.hostId) && this.terminalAllowed(),
+              fontSize: this.fontSize,
+              initialInfo: this.selectedTerminal(),
+              palette: this.palette,
+              language: this.language,
+              isDark: this.isDark,
+              embedded: true,
+              sessionId: this.rawSessionId(),
+              agentName: this.agentName(),
+              hostName: this.hostName(),
+              onInfoChange: (updated: TerminalInfoFull): void => {
+                if (revision !== this.tabRevision || this.selectedId !== updated.id) return;
+                this.terminals = this.terminals.map((t: TerminalInfoFull): TerminalInfoFull => (t.id === updated.id ? updated : t));
+              },
+            });
+          }, (revision: number): string => String(revision));
         }.layoutWeight(1).width('100%');
       } else if (this.selectedKind === 'device' && this.selectedDevice() !== null) {
         Column() {
