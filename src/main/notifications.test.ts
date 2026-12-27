@@ -795,7 +795,7 @@ it('honors recovery after the scheduler restarts without replaying the old refus
       subscription: { renews: true, stopped: { at: 1 } },
     } as AgentStatus
     const state = { namespace: 'one', stops: {} }
-    const start = (desktop: DesktopExpiry) =>
+    const start = (desktop: InstanceType<typeof DesktopExpiry>) =>
       new SubscriptionNotices({
         state,
         save: () => {},
