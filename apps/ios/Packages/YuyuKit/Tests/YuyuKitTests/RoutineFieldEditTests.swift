@@ -30,4 +30,34 @@ import YuyuKit
     name.clear(edit)
     #expect(name.edit == nil)
   }
+
+  @Test func viewingAPromptCannotReplaceAnExternalEdit() {
+    var edit = RoutineTextEdit("first")
+    #expect(edit.decision(saved: "remote") == .unchanged)
+    edit.text = "mine"
+    #expect(edit.decision(saved: "remote") == .confirm)
+    #expect(edit.decision(saved: "mine") == .unchanged)
+    edit.original = "remote"
+    #expect(edit.decision(saved: "changed again") == .confirm)
+    #expect(edit.decision(saved: "remote") == .save)
+  }
+
+  @Test func retainsFailedPromptAndIgnoresLateSuccessAfterMoreTyping() {
+    let drafts = DraftStore(
+      folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), inbox: nil)
+    defer { drafts.discard() }
+    let prompt = RoutineTextStorage(drafts, host: "a", routine: "one", field: .prompt)
+    var first = RoutineTextEdit("original")
+    first.text = "local"
+    prompt.keep(first)
+    let reopened = RoutineTextStorage(drafts, host: "a", routine: "one", field: .prompt)
+    #expect(reopened.edit == first)
+    var next = first
+    next.text = ""
+    reopened.keep(next)
+    prompt.clear(first)
+    #expect(prompt.edit == next)
+    reopened.clear(next)
+    #expect(prompt.edit == nil)
+  }
 }

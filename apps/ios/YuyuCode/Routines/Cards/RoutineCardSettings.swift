@@ -61,7 +61,9 @@ struct RoutineCardSettings: View {
     .disabled(!live)
     .sheet(item: $time) { RoutineTimeSheet(store: store, host: host, routine: $0) }
     .navigationDestination(isPresented: $editingPrompt) {
-      RoutineCardPromptPage(store: store, host: host, routine: routine)
+      RoutineCardPromptPage(
+        store: store, host: host, routine: routine,
+        storage: RoutineTextStorage(app.draftStore, host: host.id, routine: routine.id, field: .prompt))
     }
   }
 
@@ -322,33 +324,83 @@ struct RoutineCardSettings: View {
   }
 }
 
-/// What a routine's agent is told, saved as the page is left.
+/// Save actual edits on blur or departure. A restored draft waits for a new edit or an
+/// explicit retry, so merely inspecting it cannot overwrite the host's version.
 private struct RoutineCardPromptPage: View {
   let store: RoutinesStore
   let host: HostModel
   let routine: Routine
-  @State private var text: String
+  let storage: RoutineTextStorage
+  @State private var edit: RoutineTextEdit
+  @State private var edited = false
+  @State private var saving = false
+  @State private var visible = false
+  @State private var failure: String?
   @FocusState private var focused: Bool
 
-  init(store: RoutinesStore, host: HostModel, routine: Routine) {
+  init(store: RoutinesStore, host: HostModel, routine: Routine, storage: RoutineTextStorage) {
     self.store = store
     self.host = host
     self.routine = routine
-    _text = State(initialValue: routine.prompt)
+    self.storage = storage
+    _edit = State(initialValue: storage.edit ?? RoutineTextEdit(routine.prompt))
+  }
+
+  private var saved: String { store.routine(host.id, routine.id)?.prompt ?? routine.prompt }
+  private var dirty: Bool { edit.text != edit.original }
+  private var empty: Bool { edit.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+  private var conflict: Bool { edit.decision(saved: saved) == .confirm }
+  private var live: Bool { host.state.isConnected }
+
+  private var text: Binding<String> {
+    Binding(get: { edit.text }) { value in
+      guard value != edit.text else { return }
+      let previous = edit
+      edit.text = value
+      edited = dirty
+      failure = nil
+      if dirty { storage.keep(edit) } else { storage.clear(previous) }
+    }
   }
 
   var body: some View {
     Form {
       Section {
-        TextField("What should the agent do each time?", text: $text, axis: .vertical)
+        TextField("What should the agent do each time?", text: text, axis: .vertical)
           .font(Typography.scaled(16, relativeTo: .callout))
           .lineSpacing(4)
           .lineLimit(6...)
           .focused($focused)
-          .disabled(!host.state.isConnected)
+          .disabled(!live || saving)
           .formRowInsets(EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14))
       } footer: {
         FormFootnoteMark { Text("Sent as written each time the routine runs.") }
+      }
+      if !live {
+        Text("\(host.displayName) is offline.")
+      } else if empty {
+        Text("Enter a prompt before saving.", tableName: "Yuyu")
+      } else if let failure {
+        Text(verbatim: failure).foregroundStyle(Palette.danger)
+      }
+      if dirty {
+        let current = saved
+        Section {
+          if conflict {
+            Text("The prompt changed on \(host.displayName). Choose which version to keep.", tableName: "Yuyu")
+            Text(verbatim: current).textSelection(.enabled)
+            Button("Keep mine") { save(confirmed: current) }.disabled(!live || empty)
+            Button(role: .destructive) {
+              discard()
+            } label: {
+              Text("Use the computer’s version", tableName: "Yuyu")
+            }
+          } else {
+            Button("Save") { save() }.disabled(!live || empty)
+            Button("Discard", role: .destructive) { discard() }
+          }
+        }
+        .disabled(saving)
       }
     }
     .scrollDismissesKeyboard(.interactively)
@@ -358,17 +410,69 @@ private struct RoutineCardPromptPage: View {
         ToolbarItem(placement: .topBarTrailing) { Button("Done") { focused = false }.fontWeight(.medium) }
       }
     }
-    .onChange(of: focused) { if !focused { save() } }
-    .onDisappear(perform: save)
+    .onAppear { visible = true }
+    .onChange(of: focused) { if !focused && edited { save() } }
+    .onDisappear {
+      visible = false
+      if edited { save() }
+    }
   }
 
-  private func save() {
-    let saved = store.routine(host.id, routine.id)?.prompt ?? routine.prompt
-    guard host.state.isConnected, text != saved else { return }
-    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      text = saved
-    } else {
-      store.update(host, routine.id, [.prompt(text)])
+  private func discard() {
+    edited = false
+    storage.clear(edit)
+    edit = RoutineTextEdit(saved)
+    failure = nil
+  }
+
+  private func report(_ message: String?) {
+    if visible { failure = message } else { store.actionError = message }
+  }
+
+  private func save(confirmed: String? = nil) {
+    guard dirty, !saving, live, !empty else { return }
+    if conflict && confirmed == nil {
+      if !visible {
+        report(
+          String(localized: "The prompt changed on \(host.displayName). Choose which version to keep.", table: "Yuyu"))
+      }
+      return
+    }
+    edited = false
+    saving = true
+    failure = nil
+    let submitted = edit
+    RoutinesStore.cardWrites.enqueue(host: host.id, routine: routine.id) {
+      defer { saving = false }
+      do {
+        guard storage.edit == submitted else { return }
+        guard let latest = try await store.readForEdit(host, routine.id) else {
+          report(String(localized: "The routine was modified. Please confirm again.", table: "Yuyu"))
+          return
+        }
+        guard storage.edit == submitted else { return }
+        let result: Routine
+        switch RoutineFieldEdit.compare(
+          original: confirmed ?? submitted.original, draft: submitted.text, saved: latest.prompt)
+        {
+        case .unchanged:
+          result = latest
+        case .confirm:
+          if !visible {
+            report(
+              String(
+                localized: "The prompt changed on \(host.displayName). Choose which version to keep.", table: "Yuyu"))
+          }
+          return
+        case .save:
+          result = try await host.client.updateRoutine(routine.id, [.prompt(submitted.text)])
+          store.put(host.id, result)
+        }
+        storage.clear(submitted)
+        edit = RoutineTextEdit(result.prompt)
+      } catch {
+        report(live ? host.words(for: error) : String(localized: "\(host.displayName) is offline."))
+      }
     }
   }
 }

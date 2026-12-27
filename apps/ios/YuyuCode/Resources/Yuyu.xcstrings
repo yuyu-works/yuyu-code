@@ -19165,6 +19165,57 @@
           }
         }
       }
+    },
+    "The prompt changed on %@. Choose which version to keep.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The prompt changed on %@. Choose which version to keep."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上的提示词已更改。请选择要保留哪一份。"
+          }
+        }
+      }
+    },
+    "Use the computer’s version": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use the computer’s version"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用电脑上的版本"
+          }
+        }
+      }
+    },
+    "Enter a prompt before saving.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a prompt before saving."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先填写提示词再保存。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
