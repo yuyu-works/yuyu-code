@@ -1,6 +1,11 @@
 import { Notification, type BrowserWindow } from 'electron'
 import type { Locale } from '@shared/locale'
-import { expiryKey, type ExpiryAttention, type ExpiryItem } from '@shared/subscription-expiry'
+import {
+  expiryHostName,
+  expiryKey,
+  type ExpiryAttention,
+  type ExpiryItem,
+} from '@shared/subscription-expiry'
 import { ExpiryReceipts, readExpiryItems } from '../agent-host/host/subscription-receipts'
 import { planAccountKeys } from '@shared/plan-accounts'
 import { acrossComputers, isCalendarDay, type AgentSubscription } from '@shared/agent-subscription'
@@ -172,8 +177,12 @@ export function notifyAttention(
     return false
   }
   if (!settings.notifications[attentionSetting(message)]) return false
+  const expiry = message.kind === 'subscription-expiry'
   const title = host
-    ? t('notifications.onHost', { host: host.name, title: message.title })
+    ? t('notifications.onHost', {
+        host: expiry ? expiryHostName(host.name) : host.name,
+        title: message.title,
+      })
     : message.title
   const command =
     target.command.kind === 'open-subscription' && !multipleHosts
@@ -194,7 +203,6 @@ export function notifyAttention(
     playScenarioSound(attentionSoundScenario(message), settings, { focused: true })
     return Boolean(notice)
   }
-  const expiry = message.kind === 'subscription-expiry'
   if (!expiry) playScenarioSound(attentionSoundScenario(message), settings, { focused: false })
   if (!Notification.isSupported()) return false
 

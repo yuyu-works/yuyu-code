@@ -677,3 +677,20 @@ it('records only a shown reminder and keeps the remote agent target in a focused
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+it.each(['test@example.invalid', 'acct_12345678', '123456789'])(
+  'hides an account-like computer name in a subscription notice (%s)',
+  (name) => {
+    notifyAttention(
+      expiryMessage([{ group: 'a'.repeat(32), key: 'b'.repeat(32), agentId: 'codex' }], 'en'),
+      settingsWith(),
+      () => false,
+      {
+        id: 'remote',
+        name,
+      },
+    )
+    expect(mockNotificationOptions).toHaveLength(1)
+    expect(JSON.stringify(mockNotificationOptions)).not.toContain(name)
+  },
+)

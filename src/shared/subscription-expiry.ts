@@ -2,6 +2,7 @@
 // until the feature is on.
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
+import { PRODUCT_NAME } from './yuyu/brand-text'
 import type { AgentStatus } from './agent-host'
 import { planAccountKeys } from './plan-accounts'
 import { isAgentId, type AgentId } from './agents'
@@ -43,6 +44,18 @@ export interface ExpiryAttention extends ExpiryEvent, NotificationTemplates {
 export function expiryKey(...parts: (string | number)[]): string {
   const data = utf8ToBytes(JSON.stringify(['subscription-expiry', ...parts]))
   return bytesToHex(sha256(data).subarray(0, 16))
+}
+
+/** Host labels are user input too, including in a notification with details hidden. */
+export function expiryHostName(name: string): string {
+  const text = name.trim()
+  if (
+    !/^[\p{L}\p{M}\p{N} ._'’()-]+$/u.test(text) ||
+    !/\p{L}/u.test(text) ||
+    /\d{5}|[a-f0-9]{8}-[a-f0-9]{4}-|(?:^|\W)(?:acct|account|org|user)[-_]|[a-z0-9]{18}/i.test(text)
+  )
+    return PRODUCT_NAME
+  return text
 }
 
 export function eligibleForExpiry(agent: AgentStatus): boolean {

@@ -5,6 +5,7 @@
 // subscription is gone ends it. The log says which device and why, never the content or the
 // subscription.
 
+import { expiryHostName } from '@shared/subscription-expiry'
 import { logDevicePush } from '@shared/log/requests'
 import { MAX_PUSH_BODY_TEXT, MAX_PUSH_TITLE, pushTag } from '@shared/remote/push'
 import { decodeRelayBytes, type RelayKey } from '@shared/remote/relay'
@@ -252,7 +253,10 @@ export class WebPushSender {
       v: 1 as const,
       host: this.options.hostId,
       ...(job.expiryRoute ? { route: job.expiryRoute } : {}),
-      hostName: this.options.hostName(),
+      hostName:
+        job.event.kind === 'subscription-expiry'
+          ? expiryHostName(this.options.hostName())
+          : this.options.hostName(),
       at: this.now(),
       tag,
     }

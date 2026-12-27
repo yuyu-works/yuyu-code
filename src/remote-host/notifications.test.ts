@@ -76,7 +76,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-async function setup(fetchImpl: typeof fetch) {
+async function setup(fetchImpl: typeof fetch, hostName = 'Studio') {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kettu-notif-'))
   cleanups.push(() => fs.rm(dir, { recursive: true, force: true }))
   const devices = await DeviceStore.load(dir, () => {})
@@ -97,7 +97,7 @@ async function setup(fetchImpl: typeof fetch) {
     key: hostKey,
     hostId,
     url: 'https://push.example.test',
-    hostName: () => 'Studio',
+    hostName: () => hostName,
     token: () => 'access-token',
     showing: () => false,
     foreground: () => false,
@@ -520,3 +520,20 @@ it.each([true, false])(
     }
   },
 )
+
+it('keeps an email computer name out of a private sealed subscription alert', async () => {
+  const received = Promise.withResolvers<string>()
+  const env = await setup(async (_input, init) => {
+    received.resolve(init!.body as string)
+    return Response.json({ ok: true })
+  }, 'test@example.invalid')
+  await env.notifications.update(env.paired.id, {
+    target: { apns: { token: APNS_TOKEN, environment: 'sandbox' } },
+    choices: { onlyAway: false, details: false },
+  })
+  const item = { group: expiryKey('account'), key: expiryKey('stop'), agentId: 'codex' as const }
+  env.notifications.attention(parseAttention(expiryMessage([item], 'en'))!)
+  const { content } = await decodeActivity(await received.promise, env.deviceKey)
+  expect(content).toMatchObject({ kind: 'subscription-expiry', title: '订阅到期' })
+  expect(JSON.stringify(content)).not.toContain('@')
+})

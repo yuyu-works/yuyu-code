@@ -235,7 +235,7 @@ describe("a browser's notifications", () => {
     for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
   })
 
-  async function setup(answers: number[] = []) {
+  async function setup(answers: number[] = [], hostName = 'Studio') {
     const dir = await mkdtemp(path.join(tmpdir(), 'kettu-web-push-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
     const logs: string[] = []
@@ -262,7 +262,7 @@ describe("a browser's notifications", () => {
       key,
       hostId,
       url: 'https://push.example.test',
-      hostName: () => 'Studio',
+      hostName: () => hostName,
       token: () => null,
       showing: () => false,
       foreground: () => state.foreground,
@@ -306,6 +306,32 @@ describe("a browser's notifications", () => {
     body: 'The tests pass.',
     inFront: false,
     devices: [],
+  })
+
+  it('keeps a private Web Push free of the computer email', async () => {
+    const t = await setup([], 'test@example.invalid')
+    const { subscription: given, ua } = await subscription()
+    await t.notifications.update(t.browser.id, {
+      web: given,
+      choices: { onlyAway: false, details: false },
+    })
+    const sent = t.request()
+    t.notifications.attention({
+      ...attention('s1'),
+      kind: 'subscription-expiry',
+      items: [{ group: 'a'.repeat(32), key: 'b'.repeat(32), agentId: 'codex' }],
+    })
+    await sent
+    const payload = await decryptAsBrowser(t.requests[0]!.body, ua, bytes(given.auth))
+    const content = await openWebPush(payload, ua.publicKey, () => t.key.publicKey)
+    expect(content).toMatchObject({
+      kind: 'subscription-expiry',
+      title: 'Subscription expiry',
+      route: 'a'.repeat(32),
+    })
+    expect(JSON.stringify(content)).not.toContain('@')
+    expect(content?.titleTemplate).toBeUndefined()
+    expect(content?.bodyTemplate).toBeUndefined()
   })
 
   it('keep the subscription sealed in the device file, and push signed and encrypted', async () => {

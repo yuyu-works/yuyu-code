@@ -4,6 +4,7 @@
 // replaces one still waiting; a gateway or network that fails is tried again later. The log says
 // which device and why, never the content, the tokens or the target.
 
+import { expiryHostName } from '@shared/subscription-expiry'
 import type { Locale } from '@shared/locale'
 import { templateText } from '@shared/template-text'
 import type { NotificationTemplates } from '@shared/message-templates'
@@ -575,7 +576,11 @@ export class PushSender {
     const base = {
       v: 1 as const,
       host: hostId,
-      hostName: this.options.hostName(),
+      hostName:
+        (job.type === 'alert' && job.event.kind === 'subscription-expiry') ||
+        (job.type === 'background' && job.subject.startsWith('subscription:'))
+          ? expiryHostName(this.options.hostName())
+          : this.options.hostName(),
       at: contentAt,
       tag,
     }
