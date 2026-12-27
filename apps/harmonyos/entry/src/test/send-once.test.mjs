@@ -19,8 +19,8 @@ const strings = () => ({ maybeArrived: '{host} didn’t answer, so the message m
 
 const deps = { ...kit, ...drafts, ...sends, ...langSync, i18n: { System: { getSystemLanguage: () => 'en' } }, normalizeLoadedDraft, SessionSendCoordinator, HostSessions, HostCallError,
   AttachmentDraft, restoredTile, withSessionChanges, withThread,
-  currentHostStorageScope: () => 'official',
-  sessionStrings: strings, util: { generateRandomUUID: randomUUID } };
+  currentHostStorageScope: () => 'official', LiveHost: { pairingKey: id => id },
+  accountSession: { state: { status: 'signedOut' } }, sessionStrings: strings, util: { generateRandomUUID: randomUUID } };
 const source = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
   .replace(/^@Observed\r?\n/gm, '')).replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
 const load = new Function(...Object.keys(deps), 'PreferencesDraftStorage', source + '\nreturn AppStore;');
