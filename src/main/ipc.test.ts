@@ -186,7 +186,7 @@ describe.each(['local', 'paired', 'session'])(
           store.update({ marketplace: { mcp: [server] } })
           await store.flush()
           const original = await readFile(path, 'utf8')
-          const update = async (settings: InstanceType<typeof SettingsStore>) => {
+          const update = async (settings: typeof store) => {
             const shown = settings.get().marketplace.mcp[0]!
             const mcpProjects = mcpProjectsEdit(shown, action === 'save' ? only : null)
             const patch = {
