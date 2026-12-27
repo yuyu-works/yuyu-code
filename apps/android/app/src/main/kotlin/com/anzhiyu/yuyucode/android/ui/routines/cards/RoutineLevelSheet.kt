@@ -105,11 +105,13 @@ internal fun RoutineLevelSheet(
                 }
             }
         }
-        Text(t("Anything else needs your approval."), Modifier.padding(12.dp), style = YuyuType.facts, color = colors.ink3)
-        if (fullAvailable) {
-            if (full) Text(fullAccessWarning(zh), style = YuyuType.facts, color = colors.dangerStrong)
-            Text(t("Each project session uses the lower of this routine’s permissions and the Bot’s grant for that target. The Bot’s own workspace is limited to editing and running commands."),
-                Modifier.padding(8.dp), style = YuyuType.facts, color = colors.ink3)
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+            Text(t("Anything else needs your approval."), Modifier.padding(vertical = 12.dp), style = YuyuType.facts, color = colors.ink3)
+            if (fullAvailable) {
+                if (full) Text(fullAccessWarning(zh), style = YuyuType.facts, color = colors.dangerStrong)
+                Text(t("Each project session uses the lower of this routine’s permissions and the Bot’s grant for that target. The Bot’s own workspace is limited to editing and running commands."),
+                    Modifier.padding(vertical = 8.dp), style = YuyuType.facts, color = colors.ink3)
+            }
         }
     }
     if (confirming) {
