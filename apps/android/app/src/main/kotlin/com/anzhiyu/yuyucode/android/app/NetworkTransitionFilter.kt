@@ -28,21 +28,37 @@ internal class NetworkTransitionFilter(
     data class Decision(
         val transition: Transition,
         val cellularOnly: Boolean?,
+        val generation: Long,
         val stale: Boolean = false,
     )
 
+    private var generation = 0L
     private var activeNetworkHandle: Long? = initialNetworkHandle
     private var sawInitialAvailable: Boolean = false
     private var lastCellularOnly: Boolean? = initialCellularOnly
     private var lastNotifyAtMs: Long = 0L
     private var lastLinkFingerprint: String? = null
 
+    private fun decision(transition: Transition, stale: Boolean = false): Decision {
+        if (transition != Transition.NONE) generation++
+        return Decision(transition, lastCellularOnly, generation, stale)
+    }
+
+    // A queued handoff can learn its own transport, but never borrow the next network's.
+    @Synchronized
+    fun forDelivery(decision: Decision): Decision? {
+        if (decision.stale || decision.generation != generation) return null
+        if (decision.cellularOnly == lastCellularOnly) return decision
+        if (decision.transition == Transition.NONE) return null
+        return decision.copy(cellularOnly = lastCellularOnly)
+    }
+
     fun onAvailable(networkHandle: Long, cellularOnly: Boolean?, nowMs: Long): Decision = synchronized(this) {
         if (!sawInitialAvailable && initialNetworkHandle != null && networkHandle == initialNetworkHandle) {
             sawInitialAvailable = true
             if (cellularOnly != null) lastCellularOnly = cellularOnly
             lastNotifyAtMs = nowMs
-            return@synchronized Decision(Transition.NONE, lastCellularOnly)
+            return@synchronized decision(Transition.NONE)
         }
         sawInitialAvailable = true
         if (activeNetworkHandle == networkHandle) {
@@ -52,7 +68,7 @@ internal class NetworkTransitionFilter(
         lastLinkFingerprint = null
         lastCellularOnly = cellularOnly
         lastNotifyAtMs = nowMs
-        Decision(Transition.RECOVERED, cellularOnly)
+        decision(Transition.RECOVERED)
     }
 
     fun onLost(networkHandle: Long, nowMs: Long): Decision = synchronized(this) {
@@ -62,7 +78,7 @@ internal class NetworkTransitionFilter(
         lastLinkFingerprint = null
         lastCellularOnly = null
         lastNotifyAtMs = nowMs
-        Decision(Transition.LOST, null)
+        decision(Transition.LOST)
     }
 
     fun onCapabilitiesChanged(networkHandle: Long, cellularOnly: Boolean?, nowMs: Long): Decision = synchronized(this) {
@@ -70,17 +86,17 @@ internal class NetworkTransitionFilter(
         updateCapabilities(cellularOnly, nowMs)
     }
 
-    private fun staleDecision() = Decision(Transition.NONE, lastCellularOnly, stale = true)
+    private fun staleDecision() = decision(Transition.NONE, stale = true)
 
     // Learning the type for the first time is not a change of transport.
     private fun updateCapabilities(cellularOnly: Boolean?, nowMs: Long): Decision {
         val previous = lastCellularOnly
         lastCellularOnly = cellularOnly
         if (previous == null || cellularOnly == null || previous == cellularOnly) {
-            return Decision(Transition.NONE, cellularOnly)
+            return decision(Transition.NONE)
         }
         lastNotifyAtMs = nowMs
-        return Decision(Transition.CHANGED, cellularOnly)
+        return decision(Transition.CHANGED)
     }
 
     fun onLinkPropertiesChanged(
@@ -101,12 +117,12 @@ internal class NetworkTransitionFilter(
         if (lastNotifyAtMs != 0L && (nowMs - lastNotifyAtMs) < debounceMs) {
             if (linkFingerprint != null) lastLinkFingerprint = linkFingerprint
             lastCellularOnly = currentType
-            return@synchronized Decision(Transition.NONE, lastCellularOnly)
+            return@synchronized decision(Transition.NONE)
         }
         if (linkFingerprint != null) lastLinkFingerprint = linkFingerprint
         lastCellularOnly = cellularOnly
         lastNotifyAtMs = nowMs
-        Decision(Transition.CHANGED, cellularOnly)
+        decision(Transition.CHANGED)
     }
 
     companion object {

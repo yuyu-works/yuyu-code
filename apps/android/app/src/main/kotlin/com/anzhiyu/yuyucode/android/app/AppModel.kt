@@ -1657,17 +1657,20 @@ class AppModel(val context: Context) {
     }
 
     private fun handleNetworkTransition(
+        filter: NetworkTransitionFilter,
         decision: NetworkTransitionFilter.Decision,
         nextReadAheadNetwork: ThreadReadAhead.Network?,
     ) {
         if (decision.stale) return
         val previous = lastCellularOnly
         lastCellularOnly = decision.cellularOnly
-        if (previous != lastCellularOnly) scope.launch {
-            val cellular = lastCellularOnly
-            pairingOwners.values.forEach { it.setCellularOnly(cellular) }
-            if (decision.transition == NetworkTransitionFilter.Transition.NONE) {
-                hostModels.values.forEach { it.remote?.setCellularOnly(cellular) }
+        val transitioned = decision.transition != NetworkTransitionFilter.Transition.NONE
+        // A handoff can supersede a queued pairing update even when the type stays the same.
+        if (transitioned || previous != decision.cellularOnly) scope.launch {
+            val current = filter.forDelivery(decision) ?: return@launch
+            pairingOwners.values.forEach { it.setCellularOnly(current.cellularOnly) }
+            if (!transitioned) {
+                hostModels.values.forEach { it.remote?.setCellularOnly(current.cellularOnly) }
             }
         }
         when (readAheadNetworkTracker.onNetworkTransition(nextReadAheadNetwork, decision.transition)) {
@@ -1675,7 +1678,7 @@ class AppModel(val context: Context) {
             ReadAheadNetworkTracker.Action.UPDATE_ELIGIBILITY -> scope.launch { updateReadAheadEligibility() }
             ReadAheadNetworkTracker.Action.NETWORK_CHANGED -> scope.launch { notifyReadAheadNetworkChanged() }
         }
-        if (decision.transition == NetworkTransitionFilter.Transition.NONE) return
+        if (!transitioned) return
         val recoveredOrChanged = decision.transition == NetworkTransitionFilter.Transition.RECOVERED ||
             decision.transition == NetworkTransitionFilter.Transition.CHANGED
         // ConnectivityManager 回调运行在 binder 线程，需切回主线程读取 hostModels，并在 IO 线程清理旧连接池
@@ -1693,7 +1696,9 @@ class AppModel(val context: Context) {
         }
         scope.launch {
             companyServerMonitor.checkNow()
-            hostModels.values.toList().forEach { it.remote?.networkChanged(cellularOnly = lastCellularOnly) }
+            filter.forDelivery(decision)?.let { current ->
+                hostModels.values.toList().forEach { it.remote?.networkChanged(cellularOnly = current.cellularOnly) }
+            }
             if (recoveredOrChanged) {
                 if (foregroundState.isInForeground()) scope.launch { account.wake() }
                 lastAutoHealAtMs = 0L
@@ -1746,7 +1751,7 @@ class AppModel(val context: Context) {
                             cellularOnly = isCellularOnlyCapabilities(caps),
                             nowMs = SystemClock.elapsedRealtime(),
                         )
-                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, caps))
+                        handleNetworkTransition(filter, decision, snapshotReadAheadNetwork(cm, network, caps))
                     }
 
                     override fun onLost(network: Network) {
@@ -1754,7 +1759,7 @@ class AppModel(val context: Context) {
                             networkHandle = network.networkHandle,
                             nowMs = SystemClock.elapsedRealtime(),
                         )
-                        handleNetworkTransition(decision, null)
+                        handleNetworkTransition(filter, decision, null)
                     }
 
                     override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -1765,7 +1770,7 @@ class AppModel(val context: Context) {
                             cellularOnly = cellular,
                             nowMs = SystemClock.elapsedRealtime(),
                         )
-                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, networkCapabilities))
+                        handleNetworkTransition(filter, decision, snapshotReadAheadNetwork(cm, network, networkCapabilities))
                     }
 
                     override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
@@ -1777,7 +1782,7 @@ class AppModel(val context: Context) {
                             cellularOnly = isCellularOnlyCapabilities(caps),
                             nowMs = SystemClock.elapsedRealtime(),
                         )
-                        handleNetworkTransition(decision, snapshotReadAheadNetwork(cm, network, caps))
+                        handleNetworkTransition(filter, decision, snapshotReadAheadNetwork(cm, network, caps))
                     }
                 },
             )

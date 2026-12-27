@@ -326,6 +326,54 @@ class RelayColdStartAndNetworkTransitionAppTest {
     }
 
     @Test
+    fun `queued cellular capabilities cannot resume a trial on another network or on a quick return`() {
+        val filter = NetworkTransitionFilter(initialNetworkHandle = 1L, initialCellularOnly = null)
+        val cellular = filter.onCapabilitiesChanged(1L, true, 100L)
+        val wifi = filter.onAvailable(2L, false, 110L)
+
+        // Only networkChanged should reach the host if the main queue drains now.
+        assertEquals(listOf(wifi), listOf(cellular, wifi).mapNotNull(filter::forDelivery))
+
+        // Even the handle and type match again, but the old update is still obsolete.
+        val back = filter.onAvailable(1L, true, 120L)
+        assertEquals(Transition.RECOVERED, back.transition)
+        assertEquals(listOf(back), listOf(cellular, wifi, back).mapNotNull(filter::forDelivery))
+    }
+
+    @Test
+    fun `loss invalidates queued Wi-Fi without swallowing a later recovery`() {
+        val filter = NetworkTransitionFilter(initialNetworkHandle = 1L, initialCellularOnly = null)
+        val wifi = filter.onCapabilitiesChanged(1L, false, 100L)
+        val lost = filter.onLost(1L, 110L)
+        assertEquals(Transition.LOST, lost.transition)
+        assertEquals(listOf(lost), listOf(wifi, lost).mapNotNull(filter::forDelivery))
+        assertNull(filter.forDelivery(filter.onCapabilitiesChanged(1L, false, 120L)))
+
+        val recovery = filter.onAvailable(1L, false, 130L)
+        assertEquals(listOf(recovery), listOf(wifi, lost, recovery).mapNotNull(filter::forDelivery))
+    }
+
+    @Test
+    fun `same network Wi-Fi fills in a pending handoff and survives duplicate callbacks`() {
+        val filter = NetworkTransitionFilter(initialNetworkHandle = 1L, initialCellularOnly = true)
+        val handoff = filter.onAvailable(2L, null, 100L)
+        val wifi = filter.onCapabilitiesChanged(2L, false, 110L)
+        filter.onAvailable(2L, false, 120L)
+        filter.onLost(1L, 130L)
+        assertEquals(handoff.copy(cellularOnly = false), filter.forDelivery(handoff))
+        assertEquals(wifi, filter.forDelivery(wifi))
+
+        val cellular = filter.onCapabilitiesChanged(2L, true, 140L)
+        assertEquals(Transition.CHANGED, cellular.transition)
+        assertEquals(listOf(cellular), listOf(handoff, wifi, cellular).mapNotNull(filter::forDelivery))
+
+        val unknown = filter.onCapabilitiesChanged(2L, null, 150L)
+        val restored = filter.onCapabilitiesChanged(2L, false, 160L)
+        assertNull(filter.forDelivery(unknown))
+        assertEquals(restored, filter.forDelivery(restored))
+    }
+
+    @Test
     fun `OfflineRelayAutoHeal mergeRelay omits main for OFFICIAL-only hosts and heal forwards hasNewRegional`() = runBlocking {
         val dir = Files.createTempDirectory("kettu-heal-groups").toFile()
         try {
