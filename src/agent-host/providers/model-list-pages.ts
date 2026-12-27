@@ -113,21 +113,24 @@ export async function readModelPages<Page extends ModelsPage>(
   return { ...first, models }
 }
 
-/** IDs absent from the first plain listing for this connection may be from an earlier version. */
+/** IDs absent from every plain list on the first refresh may be from an earlier version. */
 export interface SharedListHistory {
   aliasIds?: ReadonlySet<string>
 }
 
 /**
  * Older versions refreshed shared Chat/Responses and Anthropic URLs with anthropic-version.
- * Keep the plain list authoritative, checking the old one only for paging or saved synced IDs.
+ * Check paging against the shared URL alone, but let every ordinary list take precedence over
+ * its aliases, including the protocols and other details of a model listed at another address.
  */
 export async function completeSharedList<Page extends ModelsPage>(
-  plain: Page,
+  shared: Page,
   saved: readonly ProbePreferredModel[],
   history: SharedListHistory,
   readAnthropic: () => Promise<Page>,
+  catalog?: ProviderDiscoveredModel[],
 ): Promise<Page> {
+  const plain = catalog ? { ...shared, models: catalog } : shared
   const listed = new Set(plain.models.map((model) => model.id))
   const missing = new Map<string, ProbePreferredModel>()
   for (const model of saved) {
@@ -146,7 +149,11 @@ export async function completeSharedList<Page extends ModelsPage>(
   // Only Anthropic can follow the cursor. Keep the plain IDs if the gateway changes them.
   if (plain.modelsPartial) {
     const ids = new Set(paged.models.map((model) => model.id))
-    if (plain.models.every((model) => ids.has(model.id))) return paged
+    if (shared.models.every((model) => ids.has(model.id))) {
+      if (!catalog) return paged
+      const additional = paged.models.filter((model) => !listed.has(model.id))
+      return { ...paged, models: [...catalog, ...additional] }
+    }
   }
   const models = [...plain.models]
   for (const model of paged.models) {

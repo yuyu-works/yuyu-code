@@ -5,7 +5,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { offeredProviderModels, type ProviderEndpoints } from '@shared/providers'
+import { sameEarlierProvider } from '../sessions/provider-line'
 import { ProviderLibrary } from './library'
+import { createHostProviderLibraryPort } from './port'
 import { fetchProviderModels, testProviderConnection } from './probe'
 
 const ids = (from: number, to: number): string[] =>
@@ -211,6 +213,25 @@ describe('OpenAI model lists', () => {
 })
 
 describe('shared model lists', () => {
+  it('skips the alias lookup when another plain list has the saved ID', async () => {
+    const { fetch, urls } = service((query) => {
+      if (query.has('limit')) return json({}, 429)
+      return page([query.has('pageSize') ? 'gemini-saved' : 'model-real'])
+    })
+    const options = {
+      endpoints: { ...SHARED, ...GEMINI },
+      authKind: 'bearer',
+      apiKey: 'made-up-key',
+      preferredModels: [{ id: 'gemini-saved', source: 'synced' }],
+      fetch,
+    } as const
+    for (const probe of [testProviderConnection, fetchProviderModels]) {
+      const result = await probe(options)
+      expect(result.modelsComplete).toBe(true)
+      expect(urls.splice(0)).toHaveLength(2)
+    }
+  })
+
   it('does not widen the protocols of saved aliases or match them by name', async () => {
     const { fetch } = service((query) =>
       query.has('limit')
@@ -380,6 +401,51 @@ describe('stored models', () => {
       expect(offeredProviderModels(provider).map((model) => model.id)).toEqual(plain)
     },
   )
+
+  it('keeps the Responses route on refresh and resume despite a matching alias', async () => {
+    dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-model-pages-'))
+    const responses = 'https://second.invalid/v1'
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      if (init?.method === 'POST') return json({ error: { message: 'missing messages' } }, 400)
+      if (String(input).startsWith(responses)) {
+        return json({ data: [{ id: 'model-x', protocols: ['responses'], context_window: 64000 }] })
+      }
+      if (!new Headers(init?.headers).has('anthropic-version')) return page(['model-real'])
+      return json({
+        data: [
+          { id: 'model-x', protocols: ['anthropic'], context_window: 8000 },
+          { id: 'old-alias', protocols: ['anthropic'] },
+        ],
+      })
+    }
+    const library = new ProviderLibrary({ userDataPath: dir, saveSecretKey: async () => {}, fetch })
+    await library.load()
+    const { id } = await library.create({
+      name: 'Catalog',
+      endpoints: { ...SHARED, responses },
+      apiKey: 'made-up-key',
+      models: ['model-x', 'old-alias'].map((model) => ({
+        id: model,
+        enabled: true,
+        source: 'synced' as const,
+        price: null,
+        contextWindow: null,
+      })),
+    })
+    const providers = { library: createHostProviderLibraryPort(library) }
+    const saved = { providerId: id, model: 'model-x', protocol: 'responses' } as const
+    const resumes = () => sameEarlierProvider(providers, 'codex', saved, saved)
+    expect(resumes()).toBe(true)
+    await library.refreshModels({ providerIds: [id], force: true })
+    expect(resumes()).toBe(true)
+    const tested = await library.test({ providerId: id, balanceSpec: null })
+    expect(tested.models).toMatchObject([
+      { id: 'model-real' },
+      { id: 'model-x', protocols: ['responses'], contextWindow: 64000 },
+      { id: 'old-alias', protocols: ['anthropic'] },
+    ])
+    expect(resumes()).toBe(true)
+  })
 
   it('keeps only saved aliases still listed with the old headers after an upgrade', async () => {
     dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-model-pages-'))
