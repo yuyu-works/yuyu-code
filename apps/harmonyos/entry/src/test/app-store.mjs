@@ -10,6 +10,7 @@ import { ATTACHMENT_COUNT, AttachmentDraft, restoredTile } from '../main/ets/sta
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { joinDraftText, normalizeLoadedDraft, serializeDraftForStorage } from '../main/ets/state/DraftTypes.ts';
 import { HostCallError, HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
+import { allowsNotificationKind } from '../main/ets/state/HostNotificationScope.ts';
 import * as sends from '../main/ets/state/PendingSend.ts';
 import { SUBSCRIPTION_DATES } from '../main/ets/state/UsageSubscriptions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
@@ -45,7 +46,7 @@ export function openApp(disk = new Map(), system = {}) {
   }
   const deps = {
     ...kit, SUBSCRIPTION_DATES, ...agentSettings, ...drafts, ...sends, ATTACHMENT_COUNT, AttachmentDraft, HostCallError,
-    HostRequestNotStarted, HostSessions, isUnsentHostRequest,
+    HostRequestNotStarted, HostSessions, isUnsentHostRequest, allowsNotificationKind,
     joinDraftText, normalizeLoadedDraft, PreferencesDraftStorage,
     personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withSessionChanges, withThread,
     currentHostStorageScope: () => 'official',
