@@ -4296,7 +4296,7 @@ internal fun describeScheduleProblem(problem: ScheduleProblem, isZh: Boolean): S
     }
 }
 
-private fun formatDurationMs(ms: Double, isZh: Boolean): String {
+internal fun formatDurationMs(ms: Double, isZh: Boolean): String {
     val totalSec = max(0L, (ms / 1000.0).roundToLong())
     val hours = totalSec / 3600L
     val mins = (totalSec % 3600L) / 60L

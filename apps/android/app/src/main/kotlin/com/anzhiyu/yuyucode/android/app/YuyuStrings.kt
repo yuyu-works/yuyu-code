@@ -147,7 +147,7 @@ object YuyuStrings {
     }
 
     private val enOverrides: Map<String, String> by lazy {
-        HashMap<String, String>(1970).apply {
+        HashMap<String, String>(1974).apply {
             this["%@ · through the Kettu relay"] = "%@ · through the Yuyu Code relay"
             this["%@ belongs to another Kettu account"] = "%@ belongs to another Yuyu Code account"
             this["%@ can't do this yet. Update Kettu on it, then try again."] = "%@ can't do this yet. Update Yuyu Code on it, then try again."
@@ -195,6 +195,7 @@ object YuyuStrings {
             this["%lld %@ runs %@ itself once used, so Kettu shows no calls or tool changes for them."] = "%lld %@ runs %@ itself once used, so Yuyu Code shows no calls or tool changes for them."
             this["%lld active (overview)"] = "%lld active"
             this["%lld entries changed outside Kettu"] = "%lld entries changed outside Yuyu Code"
+            this["%lld failed (routine)"] = "%lld failed"
             this["%lld files (overview)"] = "%lld files"
             this["%lld more (addresses)"] = "%lld more"
             this["%lld new (Home)"] = "%lld new"
@@ -363,6 +364,7 @@ object YuyuStrings {
             this["External provider entries are not included in Kettu Cloud Sync."] = "The external provider stores these memories."
             this["Failed (Home)"] = "Failed"
             this["Failed (overview)"] = "Failed"
+            this["Failed (routine)"] = "Failed"
             this["Failure decisions"] = "Failures"
             this["Find computers on your own relay without a Kettu account"] = "Find computers on your own relay without a Yuyu Code account"
             this["Find computers on your own relays without a Kettu account"] = "Find computers on your own relays without a Yuyu Code account"
@@ -1137,7 +1139,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(23818).apply {
+        HashMap<String, String>(23856).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -1964,6 +1966,7 @@ object YuyuStrings {
         m["%lld entries changed outside Kettu"] = "%lld 个条目在鱼鱼 Code 之外被改过"
         m["%lld executable items awaiting approval"] = "%lld 个可执行项目待批准"
         m["%lld failed"] = "%lld 个失败"
+        m["%lld failed (routine)"] = "没跑成 %lld"
         m["%lld fields"] = "%lld 项"
         m["%lld files"] = "%lld 个文件"
         m["%lld files · %@"] = "%1\$lld 个文件 · %2\$@"
@@ -2126,6 +2129,7 @@ object YuyuStrings {
         m["%lld shared memory entries"] = "%lld 条共享记忆"
         m["%lld skills"] = "%lld 个 Skill"
         m["%lld skills, handed with the server"] = "%lld 个 Skill，随服务器一起交给智能体"
+        m["%lld skipped"] = "跳过 %lld"
         m["%lld slides"] = "%lld 页幻灯片"
         m["%lld slides · %@"] = "%1\$lld 张幻灯片 · %2\$@"
         m["%lld standby"] = "%lld 个待命"
@@ -2133,6 +2137,7 @@ object YuyuStrings {
         m["%lld steps · %@"] = "%lld 步 · %@"
         m["%lld stopped"] = "%lld 个已停止"
         m["%lld sub-sessions"] = "%lld 个子会话"
+        m["%lld succeeded"] = "成功 %lld"
         m["%lld sync conflicts"] = "%lld 处同步冲突"
         m["%lld tabs"] = "%lld 个标签页"
         m["%lld tasks did not finish"] = "%lld 个任务未完成"
@@ -2196,12 +2201,12 @@ object YuyuStrings {
         m["%lld%% · then %@ restarts it"] = "%1\$lld%% · 之后 %2\$@ 会重启它"
         m["%lld%% hit"] = "命中 %lld%%"
         m["%lld%% hit · %@"] = "命中 %1\$lld%% · %2\$@"
-        m["%lld%% left"] = "剩余 %lld%%"
-        m["%lld%% left · %@"] = "剩余 %1\$lld%% · %2\$@"
-        m["%lld%% used"] = "已用 %lld%%"
     }
 
     private fun fillChunk4(m: MutableMap<String, String>) {
+        m["%lld%% left"] = "剩余 %lld%%"
+        m["%lld%% left · %@"] = "剩余 %1\$lld%% · %2\$@"
+        m["%lld%% used"] = "已用 %lld%%"
         m["%lld+ matches in %lld files"] = "在 %2\$lld 个文件中找到 %1\$lld+ 处匹配"
         m["%lld×%lld · Tap to view and control"] = "%1\$lld×%2\$lld · 轻点查看并控制"
         m["%lldd"] = "%lld 天"
@@ -2316,6 +2321,7 @@ object YuyuStrings {
         m["+%lld more members"] = "另有 %lld 位成员"
         m["+%lld running"] = "另有 %lld 个运行中"
         m["+%lld this week"] = "本周 +%lld"
+        m["<1 min"] = "不到 1 分钟"
         m["~%@ extra at API prices"] = "按 API 价约多花 %@"
         m["~%@ tokens / turn"] = "每轮约 %@ token"
         m["~%lld tokens"] = "约 %lld token"
@@ -2448,13 +2454,13 @@ object YuyuStrings {
         m["A quote is left open."] = "有一个引号没有闭合。"
         m["A referenced asset is missing from this theme package."] = "此主题包缺少所引用的资源文件。"
         m["A referenced package asset is missing."] = "主题包中缺少所引用的资源文件。"
+    }
+
+    private fun fillChunk5(m: MutableMap<String, String>) {
         m["A repository, or a folder in it with a SKILL.md."] = "一个仓库，或其中含有 SKILL.md 的文件夹。"
         m["A repository, or a folder in one"] = "一个仓库，或其中的文件夹"
         m["A repository, or a folder in one, on github.com."] = "github.com 上的仓库，或仓库中的一个文件夹。"
         m["A request is waiting for your confirmation"] = "有一项请求等待你确认"
-    }
-
-    private fun fillChunk5(m: MutableMap<String, String>) {
         m["A request, a question or a plan to review"] = "请求、提问或待审阅的计划"
         m["A routine lives on its computer, so the computer can’t be changed."] = "定时任务属于它所在的电脑，所以电脑不能更改。"
         m["A routine sends a prompt to an agent on a schedule, each run in a session of its own, while Kettu is open."] = "鱼鱼 Code 开着时，定时任务按计划把提示词发给智能体，每次运行都在单独的会话里。"
@@ -2701,13 +2707,13 @@ object YuyuStrings {
         m["Add this folder"] = "添加此文件夹"
         m["Add to composer"] = "添加到输入框"
         m["Add to draft"] = "加入草稿"
+    }
+
+    private fun fillChunk6(m: MutableMap<String, String>) {
         m["Add to grants"] = "加入授权"
         m["Add to library"] = "添加到库"
         m["Add to message"] = "添加到消息"
         m["Add to the task"] = "补充需求"
-    }
-
-    private fun fillChunk6(m: MutableMap<String, String>) {
         m["Add to the task for the running step and every step after it"] = "补充给正在进行的步骤和之后的每一步"
         m["Add tools to Kettu's tool service. An agent asks you before it calls one, as it does for any tool."] = "往鱼鱼 Code 的工具服务里加工具。智能体调用前会像用其他工具一样先问你。"
         m["Add without approving"] = "仅添加（稍后批准）"
@@ -2954,13 +2960,13 @@ object YuyuStrings {
         m["Allowing asks for Touch ID each time, here and on a notification, where only Deny shows until you unlock. Denying never asks."] = "每次允许都要触控 ID，在这里和通知上都是；解锁前通知上只显示“拒绝”。拒绝从不需要验证。"
         m["Allowing asks for your passcode each time, here and on a notification, where only Deny shows until you unlock. Denying never asks."] = "每次允许都要设备密码，在这里和通知上都是；解锁前通知上只显示“拒绝”。拒绝从不需要验证。"
         m["Allows"] = "允许项"
+    }
+
+    private fun fillChunk7(m: MutableMap<String, String>) {
         m["Already in Kettu"] = "已经在鱼鱼 Code 里"
         m["Already installed on this computer: %@."] = "该电脑上已存在同名项：%@。"
         m["Already paired"] = "已配对过"
         m["Already under it"] = "已有的子会话"
-    }
-
-    private fun fillChunk7(m: MutableMap<String, String>) {
         m["Already up to date (^[%lld model](inflect: true))."] = "已是最新（共 %lld 个模型）。"
         m["Also allow forwarding private LAN targets reachable from %@."] = "同时允许转发 %@ 能访问到的局域网地址。"
         m["Also count Claude Code, Codex and opencode logs on %@ from outside Kettu. Token counts, models and times only, never content."] = "同时统计 Claude Code、Codex 和 opencode 在 %@ 上、鱼鱼 Code 之外的日志。只读 token 数、模型和时间，不读内容。"
@@ -3207,13 +3213,13 @@ object YuyuStrings {
         m["Ask an agent for one"] = "让智能体做一个"
         m["Ask an agent in a session to draw one."] = "在会话里让智能体画一个。"
         m["Ask an agent to publish a skill, a plugin or an MCP server. It checks the folder with Kettu's built-in tools, and nothing goes out until you confirm in the session."] = "让智能体发布一个 Skill、插件或 MCP 服务器。它用鱼鱼 Code 内置的工具检查文件夹，你在会话里确认之前什么都不会发出去。"
+    }
+
+    private fun fillChunk8(m: MutableMap<String, String>) {
         m["Ask assistant to revise"] = "让助理继续改"
         m["Ask before edits"] = "编辑前询问"
         m["Ask before saving files pushed to %@'s inbox."] = "保存推送至 %@ 收件箱的文件前先询问。"
         m["Ask each time"] = "每次询问"
-    }
-
-    private fun fillChunk8(m: MutableMap<String, String>) {
         m["Ask for another version"] = "让它再给一版"
         m["Ask for changes"] = "让它再改改"
         m["Ask for decision"] = "请求你做决定"
@@ -3460,13 +3466,13 @@ object YuyuStrings {
         m["Bot updated"] = "已更新 Bot"
         m["Bot work · %@ runs this session"] = "Bot 工作会话 · 由 %@ 执行"
         m["Bot work session"] = "Bot 工作会话"
+    }
+
+    private fun fillChunk9(m: MutableMap<String, String>) {
         m["Bot work sessions are read-only. Tell the Bot from its page or the session footer to steer."] = "Bot 工作会话为只读模式。请在 Bot 页面或会话底栏向 Bot 下达调整指令。"
         m["Bot work, %@ runs this session"] = "Bot 工作会话，由 %@ 执行"
         m["Bot workbench"] = "Bot 工作台"
         m["Bot workspace"] = "Bot 工作区"
-    }
-
-    private fun fillChunk9(m: MutableMap<String, String>) {
         m["Bot workspace · %@"] = "Bot 工作区 · %@"
         m["Bot workspace (default)"] = "Bot 工作区（默认）"
         m["Bot workspace unavailable"] = "Bot 工作区不可用"
@@ -3545,6 +3551,7 @@ object YuyuStrings {
         m["By computer"] = "按电脑分组"
         m["By date"] = "按时间"
         m["By day"] = "按天"
+        m["By hand"] = "手动"
         m["By hour"] = "按小时"
         m["By hour of the day; the busiest is %@"] = "按一天中的小时；最多的是 %@"
         m["By month"] = "按月"
@@ -3712,14 +3719,14 @@ object YuyuStrings {
         m["Changes scale"] = "改动规模"
         m["Changes show once the computer is online."] = "电脑上线后就会显示更改。"
         m["Changes things"] = "会改东西"
+    }
+
+    private fun fillChunk10(m: MutableMap<String, String>) {
         m["Changes were requested"] = "审查要求修改"
         m["Changes you make on %@ show up here."] = "你在 %@ 上做的更改会显示在这里。"
         m["Channel"] = "渠道"
         m["Channel (swarm)"] = "频道"
         m["Channel connected"] = "渠道已连接"
-    }
-
-    private fun fillChunk10(m: MutableMap<String, String>) {
         m["Channel enabled"] = "启用渠道"
         m["Channel not found"] = "未找到该渠道"
         m["Channel plugins"] = "渠道插件"
@@ -3965,14 +3972,14 @@ object YuyuStrings {
         m["Code review"] = "代码审查"
         m["Code, pull requests, issues, and testing"] = "代码、Pull Request、Issue 与测试"
         m["Codes last 5 minutes and work for one device. Show a new one on the computer."] = "代码有效期 5 分钟，只能用于一台设备。请在电脑上显示新的代码。"
+    }
+
+    private fun fillChunk11(m: MutableMap<String, String>) {
         m["Codes match"] = "验证码一致"
         m["Codes match.\nAdd this %@ on %@ or on another of your devices."] = "验证码一致。\n在 %2\$@ 或你的另一台设备上添加这台 %1\$@。"
         m["Codes match.\nAdd this %@ on %@."] = "验证码一致。\n在 %2\$@ 上添加这台 %1\$@。"
         m["Codes match.\nClick Add on %@ to finish."] = "码一致。\n在 %@ 上点添加完成。"
         m["Codes match. Click Add on %@ to finish."] = "验证码一致。请在 %@ 上点击“添加”以完成配对。"
-    }
-
-    private fun fillChunk11(m: MutableMap<String, String>) {
         m["Codex keeps the key through its own codex login. For another provider, set it up in this folder’s config.toml."] = "Codex 用它自己的 codex login 保存密钥。其他服务商在这个文件夹的 config.toml 里设置。"
         m["Codex's session file"] = "Codex 的会话记录"
         m["Coding plans"] = "编程套餐"
@@ -4218,14 +4225,14 @@ object YuyuStrings {
         m["Context length"] = "上下文长度"
         m["Context length unknown"] = "上下文长度未知"
         m["Context per agent"] = "各智能体上下文占用"
+    }
+
+    private fun fillChunk12(m: MutableMap<String, String>) {
         m["Context preview"] = "上下文预览"
         m["Context used"] = "已用上下文"
         m["Context window"] = "上下文窗口"
         m["Context window tokens (optional)"] = "上下文窗口 Token 数（可选）"
         m["Continue"] = "继续"
-    }
-
-    private fun fillChunk12(m: MutableMap<String, String>) {
         m["Continue anyway (%lld)"] = "忽略失败并继续（%lld 台）"
         m["Continue anyway (^[%lld server](inflect: true))"] = "仍然继续（%lld 台服务器）"
         m["Continue delivery"] = "继续交付"
@@ -4471,14 +4478,14 @@ object YuyuStrings {
         m["Couldn't check for updates."] = "无法检查更新。"
         m["Couldn't check the worktree: %@"] = "没能检查工作树：%@"
         m["Couldn't check whether %@ needs a sign-in: %@. Agents get it as you entered it."] = "无法检查 %1\$@ 是否需要登录：%2\$@。智能体会按你填写的原样使用它。"
+    }
+
+    private fun fillChunk13(m: MutableMap<String, String>) {
         m["Couldn't clean up Bots"] = "无法清理 Bots"
         m["Couldn’t clean up Bots"] = "无法清理 Bot"
         m["Couldn't clear it"] = "无法清除"
         m["Couldn't compact the context"] = "无法压缩上下文"
         m["Couldn't compare the versions"] = "无法对比这两个版本"
-    }
-
-    private fun fillChunk13(m: MutableMap<String, String>) {
         m["Couldn't connect"] = "无法连接"
         m["Couldn't connect to %@"] = "无法连接到 %@"
         m["Couldn't connect to %@. Try again."] = "无法连接到 %@，请重试。"
@@ -4512,6 +4519,7 @@ object YuyuStrings {
         m["Couldn’t load %@"] = "无法加载 %@"
         m["Couldn’t load %@."] = "无法加载 %@。"
         m["Couldn't load artifacts"] = "无法加载产物"
+        m["Couldn’t load artifacts"] = "没能读取产物"
         m["Couldn't load audio"] = "无法加载音频"
         m["Couldn't load branches"] = "无法加载分支"
         m["Couldn't load diff"] = "无法加载差异"
@@ -4723,15 +4731,15 @@ object YuyuStrings {
         m["Custom agents"] = "自定义智能体"
         m["Custom API provider"] = "自定义 API 服务商"
         m["Custom auth header"] = "自定义认证请求头"
+    }
+
+    private fun fillChunk14(m: MutableMap<String, String>) {
         m["Custom avatar active. Tap a preset below to replace it."] = "当前使用自定义头像，轻点下方预设可替换。"
         m["Custom base URL (optional)"] = "自定义接口地址 Base URL（可选）"
         m["Custom binary path override"] = "自定义可执行文件路径"
         m["Custom CSS"] = "自定义 CSS"
         m["Custom CSS (desktop)"] = "自定义 CSS（桌面端）"
         m["Custom header (optional, e.g. X-Codeup-Token)"] = "自定义请求头（可选，如 X-Codeup-Token）"
-    }
-
-    private fun fillChunk14(m: MutableMap<String, String>) {
         m["Custom MCP"] = "自定义 MCP"
         m["Custom provider"] = "自定义服务商"
         m["Custom socket"] = "自定义 Socket"
@@ -4976,15 +4984,15 @@ object YuyuStrings {
         m["device removed"] = "设备已移除"
         m["Device request"] = "新设备请求加入"
         m["Device runner app is not signed"] = "设备端运行器应用尚未签名"
+    }
+
+    private fun fillChunk15(m: MutableMap<String, String>) {
         m["Device screenshot"] = "设备截图"
         m["Devices"] = "设备"
         m["Devices agents use without asking first. Remove one and its next agent asks again."] = "智能体使用这些设备前不再询问。移除后，下一次使用时会重新询问。"
         m["Devices can be added while remote access is on."] = "远程访问开着时才能添加设备。"
         m["Devices can run any command on %@ as you."] = "设备能以你的身份在 %@ 上运行任何命令。"
         m["Devices can run any command on %@ as you. Turn it on only for devices you trust."] = "设备能以你的身份在 %@ 上运行任何命令。只对你信任的设备打开。"
-    }
-
-    private fun fillChunk15(m: MutableMap<String, String>) {
         m["Devices come back on their own once the computer is online."] = "电脑上线后，设备会自动回来。"
         m["Devices on %@"] = "%@ 上的设备"
         m["Devices on your account or with your relay's access key can ask to connect. Approve each one on %@ or on a paired phone."] = "你账号下的设备，或持有你自建中继访问密钥的设备，都可以发起连接请求。每台都需要在 %@ 或已配对手机上批准。"
@@ -5229,15 +5237,15 @@ object YuyuStrings {
         m["Drawing diagram…"] = "正在绘制流程图…"
         m["Drawing SVG…"] = "正在绘制 SVG…"
         m["Drawing…"] = "正在绘制…"
+    }
+
+    private fun fillChunk16(m: MutableMap<String, String>) {
         m["Drives"] = "驱动器"
         m["Dropped"] = "不再使用"
         m["Dropped frames"] = "丢帧数"
         m["DST"] = "夏令时"
         m["Dual mode"] = "双模式"
         m["Dual relay"] = "双中继热备"
-    }
-
-    private fun fillChunk16(m: MutableMap<String, String>) {
         m["Duplicate"] = "复制一份"
         m["Duration"] = "耗时"
         m["Dynamic lifetime"] = "动态时长"
@@ -5267,6 +5275,7 @@ object YuyuStrings {
         m["Earlier attempts (%lld)"] = "更早的尝试（%lld）"
         m["Earlier match"] = "上一个结果"
         m["Earlier messages"] = "更早的消息"
+        m["Earlier runs"] = "更早的运行记录"
         m["Earlier than this"] = "早于这段时间"
         m["Earlier this week"] = "本周早些时候"
         m["Earlier turn"] = "更早的一轮"
@@ -5481,6 +5490,9 @@ object YuyuStrings {
         m["Exited with code %lld"] = "已退出，退出码 %lld"
         m["Exited with error"] = "异常退出"
         m["Expand"] = "展开"
+    }
+
+    private fun fillChunk17(m: MutableMap<String, String>) {
         m["Expand %@"] = "展开 %@"
         m["Expand all"] = "全部展开"
         m["Expand all projects"] = "展开全部项目"
@@ -5488,9 +5500,6 @@ object YuyuStrings {
         m["Expand toolbar"] = "展开工具栏"
         m["Expandable tree"] = "展开树"
         m["Expanded"] = "已展开"
-    }
-
-    private fun fillChunk17(m: MutableMap<String, String>) {
         m["Expands the queued messages"] = "展开排队中的消息"
         m["Expected (pinned)"] = "预期（已固定）"
         m["Expected fingerprint"] = "已固定指纹"
@@ -5554,6 +5563,7 @@ object YuyuStrings {
         m["failed (%@)"] = "失败（%@）"
         m["Failed (Home)"] = "出错了"
         m["Failed (overview)"] = "异常"
+        m["Failed (routine)"] = "没跑成"
         m["Failed %@"] = "%@失败"
         m["Failed only"] = "仅看失败"
         m["Failed the check"] = "没通过检查"
@@ -5578,6 +5588,7 @@ object YuyuStrings {
         m["Failed to start chat"] = "启动对话失败"
         m["Failed to start the step session."] = "启动步骤会话失败。"
         m["Failed to start work"] = "启动任务失败"
+        m["Failed to stop run"] = "停止运行失败"
         m["Failed to update channel"] = "更新渠道失败"
         m["Failed to upload attachment"] = "附件上传失败"
         m["Failover active · #%lld"] = "已自动容灾切换 · #%lld"
@@ -5693,8 +5704,10 @@ object YuyuStrings {
         m["Finished turns"] = "一轮结束"
         m["Finished turns and errors"] = "一轮结束和出错"
         m["Finished with no answer."] = "已结束，没有回答。"
+        m["Finished without leaving a message."] = "已完成，没有留下内容。"
         m["First message"] = "首条消息"
         m["First message waits for setup"] = "第一条消息等准备完成"
+        m["First run %@. Tap Run now to try it first."] = "第一次在%@。点「现在跑」可以先试一次。"
         m["First run, no time estimate yet"] = "第一次用，估不出时间"
         m["First step"] = "第一步"
         m["First token"] = "首个 token"
@@ -5730,6 +5743,9 @@ object YuyuStrings {
         m["Folder created"] = "文件夹已创建"
         m["Folder found"] = "找到了文件夹"
         m["Folder name"] = "文件夹名称"
+    }
+
+    private fun fillChunk18(m: MutableMap<String, String>) {
         m["Folder not trusted"] = "未信任文件夹"
         m["Folder on %@"] = "%@ 上的文件夹"
         m["Folder trusted"] = "已信任文件夹"
@@ -5741,9 +5757,6 @@ object YuyuStrings {
         m["Follow host"] = "跟随电脑"
         m["Follow preset updates"] = "跟随预设更新"
         m["Follow scope above"] = "遵循上方权限范围"
-    }
-
-    private fun fillChunk18(m: MutableMap<String, String>) {
         m["Follows %@'s configured routing mode and failover order. Local network always comes first."] = "遵循 %@ 上配置的路由模式与容灾顺序；同一局域网下始终优先直连。"
         m["Follows iOS"] = "跟随 iOS"
         m["Follows the text size in iOS Settings until you move it. Replies, lists and menus scale together."] = "跟随 iOS 设置里的文字大小，直到你拖动它。回复、列表和菜单一起缩放。"
@@ -5983,6 +5996,9 @@ object YuyuStrings {
         m["Handle must start with a letter or number."] = "代号必须以字母或数字开头。"
         m["Handles it directly and notifies you when done."] = "直接交给它处理，做完通知你"
         m["Handoff"] = "转交"
+    }
+
+    private fun fillChunk19(m: MutableMap<String, String>) {
         m["Handoff · %@"] = "转交 · %@"
         m["Handoff exceptions"] = "移交例外白名单"
         m["Handoffs"] = "任务移交"
@@ -5994,9 +6010,6 @@ object YuyuStrings {
         m["Hardware keys"] = "硬件按键"
         m["Hardware video encoder is unavailable; switched to compatibility encoding."] = "硬件视频编码器不可用，已切换为兼容编码模式。"
         m["HarmonyOS app"] = "HarmonyOS 应用"
-    }
-
-    private fun fillChunk19(m: MutableMap<String, String>) {
         m["Harness"] = "引擎"
         m["Harness & model"] = "引擎与模型"
         m["Harness not found on this computer."] = "此电脑上未找到该引擎。"
@@ -6009,6 +6022,7 @@ object YuyuStrings {
         m["Has conflicts with %@"] = "与 %@ 有冲突"
         m["has not answered yet"] = "还没有回应"
         m["Has problems"] = "有问题"
+        m["Hasn’t run yet"] = "还没跑过"
         m["Header name may only contain letters, digits, and hyphens (max 64 characters)."] = "请求头名称仅支持字母、数字和连字符（最多 64 个字符）。"
         m["Headers"] = "请求头"
         m["Headless server? Approve on a paired Kettu desktop or phone, or run kettu requests and kettu requests add in its terminal."] = "如果是无桌面服务器，请在已连接它的鱼鱼 Code 桌面端或手机上批准；若尚未配对其他设备，请在服务器终端运行 yuyu requests 和 yuyu requests add。"
@@ -6209,6 +6223,7 @@ object YuyuStrings {
         m["in %lld days"] = "%lld 天后"
         m["in %lld h"] = "%lld 小时后"
         m["in %lld min"] = "%lld 分钟后"
+        m["in <1 min"] = "不到 1 分钟后"
         m["In a browser"] = "在浏览器中"
         m["In a new terminal, without telling %@"] = "在新终端里运行，不告诉 %@"
         m["In a new terminal; %@ follows the output"] = "在新终端里运行，%@ 看着输出接着做"
@@ -6234,6 +6249,9 @@ object YuyuStrings {
         m["In the bundle"] = "包里的文件"
         m["In the project folder"] = "在项目文件夹里做"
         m["In the terminal beside the session on %@"] = "在 %@ 上会话旁边的终端里"
+    }
+
+    private fun fillChunk20(m: MutableMap<String, String>) {
         m["In the Workflow menu"] = "在工作流菜单里"
         m["In this plugin"] = "这个插件里有"
         m["In this project"] = "这个项目里"
@@ -6247,9 +6265,6 @@ object YuyuStrings {
         m["Inbox filter: Questions"] = "提问"
         m["Inbox folder"] = "收件箱目录"
         m["Inbox group: Needs you"] = "等你才能继续"
-    }
-
-    private fun fillChunk20(m: MutableMap<String, String>) {
         m["Inbox message kind: Done"] = "做完了"
         m["Inbox message kind: Failed"] = "出错了"
         m["Inbox message kind: Picked a default"] = "先按默认做了"
@@ -6487,6 +6502,9 @@ object YuyuStrings {
         m["it reached its time limit"] = "到了时限"
         m["It replaces the device with the same key."] = "它会替换用同一把密钥的设备。"
         m["It reported one of this step's outcomes"] = "报告的是这一步的结果之一"
+    }
+
+    private fun fillChunk21(m: MutableMap<String, String>) {
         m["It resumes after the restart; the session keeps its place."] = "重启后会继续，会话保持原位。"
         m["It runs in an isolated sandbox of its own, reaching only what these permissions allow."] = "它在自己的隔离沙盒里运行，只能用到这些权限允许的东西。"
         m["It runs no code and asks for no tools."] = "不运行代码，也不请求额外工具权限。"
@@ -6500,9 +6518,6 @@ object YuyuStrings {
         m["It stays on"] = "它会继续开着"
         m["It stopped before printing anything."] = "还没输出任何内容就停止了。"
         m["It takes no new work from chats, channels, webhooks, or Routines until resumed."] = "恢复前不再接手来自对话、频道、Webhook 或定时任务的新工作。"
-    }
-
-    private fun fillChunk21(m: MutableMap<String, String>) {
         m["It takes no new work; the ^[%lld job](inflect: true) in hand finish as usual."] = "不再接手新工作；手头的 %lld 项任务会照常完成。"
         m["It takes one of the %lld slots for runs that work at once."] = "会占用同时运行的 %lld 个名额中的一个。"
         m["It takes the effort"] = "它支持这个推理强度"
@@ -6740,6 +6755,9 @@ object YuyuStrings {
         m["Kettu relay is off. Connect to the same network or turn Relay back on."] = "鱼鱼 Code 中继已关闭。请连接到同一网络，或重新开启中继。"
         m["Kettu reopened with Full Disk Access · continuing the task"] = "鱼鱼 Code 已获得完全磁盘访问权限并重新打开 · 接着刚才的任务"
         m["Kettu restarted"] = "鱼鱼 Code 已重启"
+    }
+
+    private fun fillChunk22(m: MutableMap<String, String>) {
         m["Kettu restarted · Continuing where it stopped"] = "鱼鱼 Code 已重启 · 从中断处继续"
         m["Kettu restarted for an update"] = "鱼鱼 Code 更新重启过"
         m["Kettu services are turned off on your computer."] = "你的电脑已关闭鱼鱼 Code 服务。"
@@ -6753,9 +6771,6 @@ object YuyuStrings {
         m["Kettu stopped before the Marketplace answered"] = "市场回复之前鱼鱼 Code 停止了"
         m["Kettu stops the turn, then updates %@. The session stays, so you can continue it afterwards."] = "鱼鱼 Code 会先停止当前这一轮，再更新 %@。会话会保留，之后可以继续。"
         m["Kettu talks to your computer directly, over this Wi-Fi or a VPN like Tailscale."] = "鱼鱼 Code 会通过当前 Wi-Fi 或 Tailscale 等 VPN 直接与你的电脑通信。"
-    }
-
-    private fun fillChunk22(m: MutableMap<String, String>) {
         m["Kettu talks to your computer directly, over this Wi-Fi or a VPN like Tailscale. iOS asks to allow that next."] = "鱼鱼 Code 直接连到你的电脑，经过这个 Wi-Fi 或 Tailscale 这样的 VPN。接下来 iOS 会问是否允许。"
         m["Kettu tells this phone when an agent waits for you, while it's open or keeping its connection."] = "当智能体等待你操作时，鱼鱼 Code 会在应用打开或保持连接期间通知此手机。"
         m["Kettu took it down: %@ It's out of the Marketplace and takes no new versions; you can still change it, withdraw a version or delete it."] = "鱼鱼 Code 已把它下架：%@ 它不在市场里了，也不能再发新版本；你仍能修改它、撤回版本或删除它。"
@@ -6810,6 +6825,7 @@ object YuyuStrings {
         m["Last %@"] = "最近 %@"
         m["Last %lld days"] = "最近 %lld 天"
         m["Last %s"] = "最近 %s"
+        m["Last ^[%lld run](inflect: true)"] = "最近 %lld 次"
         m["Last 12 requests"] = "最近 12 次请求"
         m["Last 24 hours"] = "最近 24 小时"
         m["Last 24 hours · read-only timeline"] = "近 24 小时 · 只读脉络，无需逐条归档"
@@ -6992,6 +7008,9 @@ object YuyuStrings {
         m["Loading models…"] = "正在加载模型…"
         m["Loading more…"] = "正在加载更多…"
         m["Loading notification preferences…"] = "正在加载通知偏好…"
+    }
+
+    private fun fillChunk23(m: MutableMap<String, String>) {
         m["Loading plugin…"] = "正在加载插件…"
         m["Loading presets…"] = "正在加载预设…"
         m["Loading project files…"] = "正在加载项目文件…"
@@ -7006,9 +7025,6 @@ object YuyuStrings {
         m["Loading tools…"] = "正在加载工具…"
         m["Loading video…"] = "正在加载视频…"
         m["Loading workflow…"] = "正在加载工作流…"
-    }
-
-    private fun fillChunk23(m: MutableMap<String, String>) {
         m["Loading workflows…"] = "正在加载工作流…"
         m["Loading your page…"] = "正在加载你的主页…"
         m["Loading…"] = "加载中…"
@@ -7245,6 +7261,9 @@ object YuyuStrings {
         m["Message %@ (@%@)…"] = "给 %1\$@（@%2\$@）发消息…"
         m["Message %@…"] = "给 %@ 发消息…"
         m["Message Bot"] = "发消息"
+    }
+
+    private fun fillChunk24(m: MutableMap<String, String>) {
         m["Message for new agent…"] = "给新智能体发消息…"
         m["Message not sent"] = "消息没发出去"
         m["Message not sent. %@"] = "消息没发出去。%@"
@@ -7259,9 +7278,6 @@ object YuyuStrings {
         m["Mismatch"] = "不匹配"
         m["Missing"] = "上游已下线"
         m["Missing environment variable"] = "缺少环境变量"
-    }
-
-    private fun fillChunk24(m: MutableMap<String, String>) {
         m["Missing package asset: %@"] = "缺少主题包资源：%@"
         m["Missing plugin settings on %@: %@. Configure them in the plugin's settings on your computer."] = "%1\$@ 缺少插件配置：%2\$@。请在电脑端该插件的设置中完成配置。"
         m["Missing plugin settings: %@"] = "缺少插件设置：%@"
@@ -7498,6 +7514,9 @@ object YuyuStrings {
         m["Next:"] = "下一个："
         m["Nightly test sweep"] = "夜间测试巡检"
         m["No"] = "否"
+    }
+
+    private fun fillChunk25(m: MutableMap<String, String>) {
         m["No %@ found on PATH."] = "PATH 上没找到 %@。"
         m["No account"] = "不要账号"
         m["No account linked"] = "未关联账号"
@@ -7512,9 +7531,6 @@ object YuyuStrings {
         m["No active sessions in this project yet."] = "此项目暂无活跃会话。"
         m["No active swarm"] = "暂无活跃集群"
         m["No active tasks"] = "暂无进行中的任务"
-    }
-
-    private fun fillChunk25(m: MutableMap<String, String>) {
         m["No active work"] = "没有进行中的任务"
         m["No active worktrees for this project."] = "此项目当前没有活跃的工作树。"
         m["No agent"] = "没有智能体"
@@ -7751,6 +7767,9 @@ object YuyuStrings {
         m["No requests yet"] = "还没有请求"
         m["No reset credits are left on this account."] = "该账号已无剩余重置额度。"
         m["No resources"] = "暂无资源"
+    }
+
+    private fun fillChunk26(m: MutableMap<String, String>) {
         m["No resources granted yet"] = "尚未授予任何资源"
         m["No results for \"%@\""] = "未找到与“%@”相关的结果"
         m["No results for “%@”"] = "没有找到“%@”"
@@ -7765,9 +7784,6 @@ object YuyuStrings {
         m["No running sub-agents"] = "没有运行中的子智能体"
         m["No runs yet. Run now tries it."] = "还没跑过。点「现在跑」可以先试一次。"
         m["No secrets"] = "没有密钥"
-    }
-
-    private fun fillChunk26(m: MutableMap<String, String>) {
         m["No selectable models are available yet."] = "当前暂无可切换的模型。"
         m["No servers in this tier."] = "此级别下没有服务器。"
         m["No servers of its own"] = "没有自己的服务器"
@@ -8004,6 +8020,9 @@ object YuyuStrings {
         m["Nothing to show"] = "暂无内容"
         m["Nothing uploads until you tap Publish. Later versions ask you again."] = "点发布之前什么都不会上传。以后的版本还会再问你。"
         m["Nothing used today"] = "今天还没有用量"
+    }
+
+    private fun fillChunk27(m: MutableMap<String, String>) {
         m["Nothing waiting or running"] = "没有等待或进行中的任务"
         m["Nothing waits to be accepted any more."] = "已经没有要接受的变化了。"
         m["Nothing was added. %@ is already on this provider."] = "没有添加：这个服务商里已经有 %@。"
@@ -8018,9 +8037,6 @@ object YuyuStrings {
         m["Notification channels"] = "通知渠道"
         m["Notifications"] = "通知"
         m["Notifications are not supported by this host"] = "这台电脑不支持推送通知"
-    }
-
-    private fun fillChunk27(m: MutableMap<String, String>) {
         m["Notifications are off for Kettu"] = "鱼鱼 Code 的通知已关闭"
         m["Notifications are turned off for Kettu in Android system settings."] = "Android 系统设置中已关闭鱼鱼 Code 的通知权限。"
         m["Notifications for Kettu are off in iOS Settings."] = "鱼鱼 Code 的通知在 iOS 设置里关着。"
@@ -8257,6 +8273,9 @@ object YuyuStrings {
         m["Open a device"] = "打开设备"
         m["Open a device for this session. Simulators that are shut down start when you choose them."] = "为这个会话打开一台设备。已关机的模拟器会在你选择时启动。"
         m["Open a folder on %@…"] = "打开 %@ 上的文件夹…"
+    }
+
+    private fun fillChunk28(m: MutableMap<String, String>) {
         m["Open a new code"] = "重新生成配对码"
         m["open a new site"] = "打开新网站"
         m["Open a project…"] = "打开项目…"
@@ -8271,9 +8290,6 @@ object YuyuStrings {
         m["Open Artifact"] = "打开产物"
         m["Open as a draft"] = "作为草稿创建"
         m["Open Bot"] = "打开 Bot"
-    }
-
-    private fun fillChunk28(m: MutableMap<String, String>) {
         m["Open Bot chat"] = "打开 Bot 对话"
         m["Open Bots"] = "前往 Bots"
         m["Open chat"] = "进入对话"
@@ -8367,6 +8383,7 @@ object YuyuStrings {
         m["Open the session"] = "打开会话"
         m["Open the task"] = "打开需求"
         m["Open this link?"] = "打开这个链接？"
+        m["Open this run"] = "打开这次运行"
         m["Open to allow"] = "打开以允许"
         m["Open Usage"] = "打开用量页"
         m["Open verification"] = "打开验证页"
@@ -8509,6 +8526,9 @@ object YuyuStrings {
         m["P2P"] = "P2P"
         m["P2P closed before the connection was ready."] = "P2P 在连接就绪前已关闭。"
         m["P2P Direct"] = "P2P 直连"
+    }
+
+    private fun fillChunk29(m: MutableMap<String, String>) {
         m["P2P first, then allowed relays (own / Official Pro)"] = "优先 P2P，再回退到允许的中继（自建 / 官方 Pro）"
         m["P2P opened, but the secure handshake failed."] = "P2P 通道已建立，但安全握手失败。"
         m["P2P received no STUN responses. This network may block UDP."] = "P2P 未收到 STUN 响应，当前网络可能限制了 UDP。"
@@ -8524,9 +8544,6 @@ object YuyuStrings {
         m["Page"] = "页面"
         m["Page %lld"] = "第 %lld 页"
         m["Page %lld of %lld"] = "第 %1\$lld 页，共 %2\$lld 页"
-    }
-
-    private fun fillChunk29(m: MutableMap<String, String>) {
         m["Page permissions"] = "页面权限"
         m["Page sharing is closed for now, so this page cannot be opened or changed."] = "页面分享暂未开放，这个页面现在打不开，也不能修改。"
         m["Page sharing is closed for now. Try again later."] = "页面分享暂未开放，请稍后再试。"
@@ -8762,6 +8779,9 @@ object YuyuStrings {
         m["Plain TCP, so a tunnel that only forwards HTTPS can't carry them."] = "是普通 TCP，只转发 HTTPS 的隧道带不了。"
         m["Plain TCP, so a tunnel that only forwards HTTPS can't carry them. Change direct connection settings on %@."] = "走的是普通 TCP，只转发 HTTPS 的隧道传不了。直连设置需在 %@ 上修改。"
         m["Plain text"] = "纯文本"
+    }
+
+    private fun fillChunk30(m: MutableMap<String, String>) {
         m["Plain text without Markdown formatting"] = "复制纯文本，不带 Markdown 符号"
         m["Plan"] = "计划"
         m["Plan %lld"] = "计划 %lld"
@@ -8777,9 +8797,6 @@ object YuyuStrings {
         m["Plan limit reached"] = "已达到套餐限额"
         m["Plan limit reached · resets in %@"] = "已达到套餐限额 · %@ 后重置"
         m["Plan limit: Full"] = "已满"
-    }
-
-    private fun fillChunk30(m: MutableMap<String, String>) {
         m["Plan limits"] = "套餐限额"
         m["Plan quota"] = "额度水位"
         m["Plan ready"] = "计划已就绪"
@@ -9015,6 +9032,9 @@ object YuyuStrings {
         m["Published with another Kettu account. Sign in with that account to change it."] = "用另一个鱼鱼 Code 账号发布。用该账号登录后才能修改。"
         m["Publisher"] = "发布者"
         m["Publisher handle"] = "发布者标识"
+    }
+
+    private fun fillChunk31(m: MutableMap<String, String>) {
         m["Publisher handle saved"] = "发布者名已保存"
         m["Publisher name"] = "发布者名"
         m["Publishing %@…"] = "正在发布 %@…"
@@ -9030,9 +9050,6 @@ object YuyuStrings {
         m["Pull 1 new commit"] = "拉取 1 个新提交"
         m["Pull down to check again."] = "下拉刷新重试。"
         m["Pull down to reload."] = "下拉刷新。"
-    }
-
-    private fun fillChunk31(m: MutableMap<String, String>) {
         m["Pull only fast-forwards and push never forces, so rebase or merge first."] = "拉取只会快进，推送从不强推；先变基或合并，再同步。"
         m["Pull request"] = "PR"
         m["Pull request #%@"] = "Pull Request #%@"
@@ -9268,6 +9285,9 @@ object YuyuStrings {
         m["Recent session"] = "最近会话"
         m["Recent thread"] = "最近对话"
         m["Recent transfers"] = "最近传输"
+    }
+
+    private fun fillChunk32(m: MutableMap<String, String>) {
         m["Recently deleted"] = "最近删除"
         m["Recently deleted is empty."] = "最近删除为空。"
         m["Recently opened"] = "最近打开"
@@ -9283,9 +9303,6 @@ object YuyuStrings {
         m["Reconnecting to %@"] = "正在重连 %@"
         m["Reconnecting…"] = "正在重连…"
         m["Reconnecting… · %@"] = "正在重连… · %@"
-    }
-
-    private fun fillChunk32(m: MutableMap<String, String>) {
         m["Record"] = "录屏"
         m["Record steps to reproduce"] = "录制复现步骤"
         m["Recorded %@ – %@"] = "录制时段 %1\$@ – %2\$@"
@@ -9521,6 +9538,9 @@ object YuyuStrings {
         m["Rename file"] = "重命名文件"
         m["Rename folder"] = "重命名文件夹"
         m["Rename provider"] = "重命名模型服务商"
+    }
+
+    private fun fillChunk33(m: MutableMap<String, String>) {
         m["Rename session"] = "重命名会话"
         m["Rename task"] = "重命名需求"
         m["Rename terminal"] = "重命名终端"
@@ -9536,9 +9556,6 @@ object YuyuStrings {
         m["Render timed out"] = "渲染超时"
         m["Reopen"] = "重新打开"
         m["Reopened in Needs review"] = "已重新放回待评审"
-    }
-
-    private fun fillChunk33(m: MutableMap<String, String>) {
         m["Reorder target"] = "排序对象"
         m["Replace"] = "更换"
         m["Replace & trust"] = "覆盖并信任"
@@ -9718,6 +9735,7 @@ object YuyuStrings {
         m["Restoring writes v%lld again as version %lld. The history is never rewritten."] = "恢复会把 v%1\$lld 重新写成第 %2\$lld 版。历史不会被改写。"
         m["Restoring…"] = "正在恢复…"
         m["Result"] = "结果"
+        m["Results"] = "结果"
         m["Resume"] = "继续"
         m["Resume %@"] = "恢复 %@"
         m["Resume Bot"] = "恢复 Bot"
@@ -9773,6 +9791,9 @@ object YuyuStrings {
         m["Review below"] = "在下方审核"
         m["Review changes"] = "查看变化"
         m["Review changes to keep terminal configs in sync"] = "审阅变更以保持终端配置同步"
+    }
+
+    private fun fillChunk34(m: MutableMap<String, String>) {
         m["Review document"] = "审阅文档"
         m["Review fingerprint"] = "核对指纹"
         m["Review first"] = "先审后发"
@@ -9789,9 +9810,6 @@ object YuyuStrings {
         m["Review updated tools before agents run them"] = "在 Agent 调用前先审查更新后的工具"
         m["Review what is pending and suggest next steps"] = "梳理待办事项并给出下一步建议"
         m["Reviews"] = "审阅点"
-    }
-
-    private fun fillChunk34(m: MutableMap<String, String>) {
         m["Reviews %@"] = "审查 %@"
         m["Reviews diffs for security, races & edge cases"] = "审查代码差异中的安全隐患、竞态与边界情况"
         m["Reviews pull requests for correctness, edge cases, and regressions."] = "审查 PR 的正确性、边界条件与潜在回归。"
@@ -10026,6 +10044,9 @@ object YuyuStrings {
         m["Saved locally on %@. Confirm or dispatch once %@ is back online."] = "已保存在 %1\$@ 本地待办中，待 %2\$@ 重新上线后即可确认派发。"
         m["Saved locally on %@. Dispatch once %@ is back online."] = "已保存在 %1\$@ 本地待办中，待 %2\$@ 重新上线后派发。"
         m["Saved locally. Attach the saved file to an issue if you want to share it."] = "已保存到本地。如需分享，可将保存的文件附在问题反馈中。"
+    }
+
+    private fun fillChunk35(m: MutableMap<String, String>) {
         m["Saved on %@"] = "已保存在 %@"
         m["Saved project and global facts"] = "已保存的项目与全局记忆"
         m["saved relay"] = "已保存的中继"
@@ -10042,9 +10063,6 @@ object YuyuStrings {
         m["Saving approves this version"] = "存起来就算批准了这一版"
         m["Saving…"] = "正在保存…"
         m["Saw %lld of %lld turns"] = "看到了 %2\$lld 轮中的 %1\$lld 轮"
-    }
-
-    private fun fillChunk35(m: MutableMap<String, String>) {
         m["Saw the whole conversation"] = "看到了整段对话"
         m["Scan & Import"] = "扫描并导入"
         m["Scan & Import memories"] = "扫描并导入记忆"
@@ -10279,6 +10297,9 @@ object YuyuStrings {
         m["Sent by %@ · Run now"] = "由 %@ 发送 · 手动"
         m["Sent direct message"] = "已发送私信"
         m["Sent directly to %@ over the encrypted channel and stored in its keychain."] = "经加密通道直接发送至 %@ 并保存在其系统钥匙串中。"
+    }
+
+    private fun fillChunk36(m: MutableMap<String, String>) {
         m["Sent directly to %@ over your encrypted connection. This phone stores no copy."] = "通过加密连接直接发送至 %@，此手机不保留副本。"
         m["Sent feedback"] = "已发送反馈"
         m["Sent from %@"] = "从 %@ 发送"
@@ -10295,9 +10316,6 @@ object YuyuStrings {
         m["Sent to session"] = "已发送到会话"
         m["Sent to the agent"] = "已发给智能体"
         m["Sent today at %@"] = "今天 %@ 发送"
-    }
-
-    private fun fillChunk36(m: MutableMap<String, String>) {
         m["Sent with it"] = "一起带上"
         m["Sent yesterday at %@"] = "昨天 %@ 发送"
         m["Sent your answer to the agent"] = "已将你的回答发送给智能体"
@@ -10532,6 +10550,9 @@ object YuyuStrings {
         m["Show only %@"] = "仅显示 %@"
         m["Show or hide terminal"] = "显示或隐藏终端"
         m["Show output"] = "查看输出"
+    }
+
+    private fun fillChunk37(m: MutableMap<String, String>) {
         m["Show plan"] = "查看计划"
         m["Show source"] = "查看源码"
         m["Show the diagram"] = "显示图表"
@@ -10548,9 +10569,6 @@ object YuyuStrings {
         m["Show what was sent"] = "查看发出的内容"
         m["Show when shortened"] = "收短后显示"
         m["Show why this computer is unreachable"] = "查看此电脑无法连接的原因"
-    }
-
-    private fun fillChunk37(m: MutableMap<String, String>) {
         m["Show work sessions under projects"] = "在项目侧边栏展示工作会话"
         m["Showing a preview of the beginning of this file."] = "当前仅显示文件开头部分的预览。"
         m["Showing built-in Kettu until you switch or reinstall it."] = "在切换或重新安装前，已暂时恢复为内置鱼鱼 Code 主题。"
@@ -10708,6 +10726,8 @@ object YuyuStrings {
         m["Skipped %lld times · Paused near plan limit"] = "已跳过 %lld 次 · 额度快用完了，先停着"
         m["Skipped %lld times · The last run was still working"] = "已跳过 %lld 次 · 上一次运行尚未结束"
         m["Skipped %lld times: %@"] = "跳过 %1\$lld 次：%2\$@"
+        m["Skipped ^[%lld time](inflect: true), %@ of the plan limit used"] = "跳过 %1\$lld 次，套餐额度用了 %2\$@"
+        m["Skipped ^[%lld time](inflect: true), near the plan limit"] = "跳过 %lld 次，额度快用完了"
         m["Skipped duplicate skills: %@"] = "已跳过重名 Skill：%@"
         m["Skipped skills due to duplicate names: %@"] = "因重名已跳过以下 Skill：%@"
         m["Skipped this version"] = "已跳过这个版本"
@@ -10783,6 +10803,9 @@ object YuyuStrings {
         m["SSH alert"] = "SSH 安全告警"
         m["SSH audit log"] = "SSH 审计日志"
         m["SSH canary verification"] = "SSH 试跑结果确认"
+    }
+
+    private fun fillChunk38(m: MutableMap<String, String>) {
         m["SSH command approval"] = "SSH 命令执行审批"
         m["SSH command approval timed out"] = "SSH 命令审批已超时"
         m["SSH command cancelled"] = "已取消 SSH 命令执行"
@@ -10801,9 +10824,6 @@ object YuyuStrings {
         m["SSH request for %@ ended"] = "SSH %@ 的访问请求已结束"
         m["SSH request for %@ expired"] = "SSH %@ 的访问请求已过期"
         m["SSH server"] = "SSH 服务器"
-    }
-
-    private fun fillChunk38(m: MutableMap<String, String>) {
         m["SSH server %@ was not found on this computer."] = "这台电脑上找不到 SSH 服务器 %@。"
         m["SSH server bookmarks"] = "SSH 服务器书签"
         m["SSH servers"] = "SSH 服务器"
@@ -10950,6 +10970,7 @@ object YuyuStrings {
         m["Stop from anywhere"] = "在任何地方停止"
         m["Stop it and remove the worktree anyway"] = "结束这个会话，仍然删除工作树"
         m["Stop recording"] = "停止录屏"
+        m["Stop requested"] = "已请求停止运行"
         m["Stop terminal"] = "停止终端"
         m["Stop the run"] = "停止这次运行"
         m["Stop the turn, or wait for it to end, to switch."] = "请先停止当前轮次，或等它结束后再切换。"
@@ -11035,6 +11056,9 @@ object YuyuStrings {
         m["Suggests running %@ as a workflow"] = "建议把 %@ 作为工作流运行"
         m["Summarize active work across %@"] = "汇总 %@ 上正在进行的工作"
         m["Summarize context"] = "总结上下文"
+    }
+
+    private fun fillChunk39(m: MutableMap<String, String>) {
         m["Summarize first"] = "先总结"
         m["Summarize open work across my projects"] = "汇总各项目的待办进展"
         m["Summarize the issues and pull requests opened or updated since the last run, and flag anything urgent."] = "总结上次运行以来新开或更新的 issue 和 PR，并标出紧急的。"
@@ -11054,9 +11078,6 @@ object YuyuStrings {
         m["Swarm"] = "蜂群"
         m["Swarm · %@"] = "蜂群 · %@"
         m["Swarm %@"] = "Swarm %@"
-    }
-
-    private fun fillChunk39(m: MutableMap<String, String>) {
         m["Swarm active"] = "集群协作中"
         m["Swarm: %@"] = "蜂群：%@"
         m["Swarm: %lld working"] = "蜂群：%lld 个执行中"
@@ -11288,6 +11309,9 @@ object YuyuStrings {
         m["Text size and trust sheets stay protected"] = "字号与安全确认页面保持受保护"
         m["Text size in Appearance, and the desktop's terms in Chinese"] = "外观里可以调文字大小，中文用词和桌面版一致"
         m["Thank you for starring Kettu!"] = "感谢 Star 鱼鱼 Code！"
+    }
+
+    private fun fillChunk40(m: MutableMap<String, String>) {
         m["Thanks for the star!"] = "谢谢你的 Star！"
         m["That address belongs to Kettu's official relay. Enter your own kettu-relay address instead."] = "该地址属于鱼鱼 Code 官方中继，请填写你自己的 yuyu-relay 地址。"
         m["That address is not a Kettu relay."] = "该地址不是有效的鱼鱼 Code 中继。"
@@ -11307,9 +11331,6 @@ object YuyuStrings {
         m["The “%@” workflow from the Marketplace (@%@)"] = "市场里的「%1\$@」工作流（@%2\$@）"
         m["The “%@” workflow from the Marketplace (@%@), added when it starts"] = "市场里的「%1\$@」工作流（@%2\$@），开始时先添加"
         m["The %@ check failed"] = "%@ 检查失败了"
-    }
-
-    private fun fillChunk40(m: MutableMap<String, String>) {
         m["The %@ check failed on pull request #%lld. Please read its log and fix it."] = "PR #%2\$lld 的 %1\$@ 检查失败了，请看日志并修复。"
         m["The %@ data connection opened, but the host blocked Remote Desktop. Other route results are unavailable."] = "已通过 %@ 建立数据通道，但电脑拒绝了远程桌面连接。其他线路的尝试结果未知。"
         m["The %@ on %@ stopped on conflicts in %@. Please resolve them and continue."] = "%2\$@ 上的%1\$@停在了这些文件的冲突上：%3\$@，请解决冲突后继续。"
@@ -11541,6 +11562,9 @@ object YuyuStrings {
         m["The step's session is gone"] = "该步骤对应的会话已不存在"
         m["The step's session is gone."] = "此步骤对应的会话已不存在。"
         m["The step's tools can be handed to it"] = "这一步的工具可以交给它"
+    }
+
+    private fun fillChunk41(m: MutableMap<String, String>) {
         m["The steps at work stop. Their sessions stay, so you can read what was done."] = "正在做的步骤会停下。它们的会话留着，做过什么还能看。"
         m["The steps at work stop. Their sessions, the task's worktree and its branch stay."] = "正在做的步骤会停下。它们的会话、需求的工作树和分支都留着。"
         m["The stream stopped."] = "画面已停止。"
@@ -11560,9 +11584,6 @@ object YuyuStrings {
         m["The theme could not be loaded."] = "无法加载该主题。"
         m["The theme files are missing on your computer."] = "电脑上缺少该主题的文件。"
         m["The theme files could not be read."] = "无法读取该主题的文件。"
-    }
-
-    private fun fillChunk41(m: MutableMap<String, String>) {
         m["The theme name \"Kettu\" is reserved."] = "主题名称“鱼鱼 Code”为系统保留名称。"
         m["The theme package failed validation."] = "此主题包未通过校验。"
         m["The theme package is invalid."] = "该主题包无效。"
@@ -11794,6 +11815,9 @@ object YuyuStrings {
         m["This MCP server cannot be installed on this computer."] = "此 MCP 服务器无法安装到这台电脑。"
         m["This MCP server is no longer in this computer's library."] = "此 MCP 服务器已不在这台电脑的库中。"
         m["This MCP server is no longer installed on this computer."] = "此 MCP 服务器已不在这台电脑上。"
+    }
+
+    private fun fillChunk42(m: MutableMap<String, String>) {
         m["This memory changed elsewhere. Reload and try again."] = "这条记忆已在别处被修改，请刷新后重试。"
         m["This memory entry is no longer here."] = "这条记忆已经不在了。"
         m["This memory is full. Delete some entries first."] = "这里的记忆已满，先删掉一些再加。"
@@ -11813,9 +11837,6 @@ object YuyuStrings {
         m["This network or Kettu relay"] = "当前网络或鱼鱼 Code 中继"
         m["This page has a file that cannot be shared, such as an installer, a program or an archive. Remove it and publish again."] = "页面里有不能分享的文件，比如安装包、可执行文件或压缩包。去掉后再发布。"
         m["This page has no frames yet"] = "这个页面还没有画框"
-    }
-
-    private fun fillChunk42(m: MutableMap<String, String>) {
         m["This page is too large to publish to Kettu."] = "这个页面太大，无法发布到鱼鱼 Code。"
         m["This page tried to open %@"] = "此页面试图打开 %@"
         m["This page was published with %@. Sign in with that account to change it."] = "这个页面是用 %@ 发布的，用那个账号登录后才能修改。"
@@ -12047,6 +12068,9 @@ object YuyuStrings {
         m["Too many reports for now. Try again later."] = "报告发得太多了，稍后再试。"
         m["Too many wrong codes were entered, so the page takes none for now. A new code lets people in again."] = "输错访问密码的次数太多，页面暂时不再接受访问密码。换一个访问密码就能让大家重新进入。"
         m["Too old (needs %@)"] = "版本过旧（需要 %@）"
+    }
+
+    private fun fillChunk43(m: MutableMap<String, String>) {
         m["Took"] = "用时"
         m["took %@"] = "用了 %@"
         m["Took %@"] = "用了 %@"
@@ -12066,9 +12090,6 @@ object YuyuStrings {
         m["Touch (remote desktop)"] = "屏幕触控"
         m["Touch ID"] = "触控 ID"
         m["Touch ID is required before switching to Full access."] = "切换到完全访问前需要通过触控 ID 验证。"
-    }
-
-    private fun fillChunk43(m: MutableMap<String, String>) {
         m["Touch input from here needs iOS 27; before that, only agents can operate the device."] = "在这里点按要 iOS 27；更早的系统只有智能体能操作。"
         m["Touch input is locked (read-only)"] = "触控输入已锁定（只读）"
         m["Touch input requires a newer iOS version"] = "触控输入需要更新版本的 iOS"
@@ -12300,6 +12321,9 @@ object YuyuStrings {
         m["Unpublish link?"] = "取消公开此链接？"
         m["Unpublish…"] = "取消发布…"
         m["Unreachable"] = "无法连接"
+    }
+
+    private fun fillChunk44(m: MutableMap<String, String>) {
         m["Unread"] = "未读"
         m["Unrecognized format"] = "无法识别的格式"
         m["Unsaved changes"] = "未保存的更改"
@@ -12319,9 +12343,6 @@ object YuyuStrings {
         m["Unsupported media response: %@"] = "不支持的媒体响应：%@"
         m["Untitled"] = "未命名"
         m["Untitled artifact"] = "未命名产物"
-    }
-
-    private fun fillChunk44(m: MutableMap<String, String>) {
         m["Untitled page"] = "未命名页面"
         m["Untitled session"] = "未命名会话"
         m["Untitled Swarm"] = "未命名 Swarm"
@@ -12553,6 +12574,9 @@ object YuyuStrings {
         m["Uses a lot more than doing it here"] = "比直接做多用不少额度"
         m["Uses agent tools"] = "使用 Agent 工具"
         m["Uses context from this session"] = "将带上当前会话上下文"
+    }
+
+    private fun fillChunk45(m: MutableMap<String, String>) {
         m["Uses Kettu’s servers"] = "用鱼鱼 Code 的服务器"
         m["Uses only the official Kettu relay when connecting remotely. Direct LAN always takes priority."] = "远程连接时仅使用官方中继。局域网直连始终优先。"
         m["Uses only the official Kettu relay, skipping the own relay and following your global official region preference."] = "仅使用鱼鱼 Code 官方中继连接，跳过自建中继并遵循全局节点偏好。"
@@ -12572,9 +12596,6 @@ object YuyuStrings {
         m["Value must be between %lld and %lld"] = "数值必须在 %lld 到 %lld 之间"
         m["Varies"] = "不定"
         m["Vault & auditing"] = "凭据库与审计"
-    }
-
-    private fun fillChunk45(m: MutableMap<String, String>) {
         m["Verbose runtime logs"] = "详细运行日志"
         m["Verification code"] = "验证码"
         m["Verification code: %@"] = "验证码：%@"
@@ -12806,6 +12827,9 @@ object YuyuStrings {
         m["Webhooks"] = "Webhooks"
         m["Webhooks (%lld)"] = "Webhooks（%lld）"
         m["Website"] = "网站"
+    }
+
+    private fun fillChunk46(m: MutableMap<String, String>) {
         m["WebView failed to load the page."] = "WebView 加载页面失败。"
         m["WebView is unavailable on this device."] = "此设备上的 WebView 不可用。"
         m["Wednesdays at %@"] = "每周三 %@"
@@ -12825,9 +12849,6 @@ object YuyuStrings {
         m["What %@ should change, if you send it back"] = "如果退回，%@ 要改什么"
         m["What agents call it. Letters, digits and dashes."] = "智能体用来称呼它的名字。可用字母、数字和短横线。"
         m["What agents may use"] = "智能体可以用什么"
-    }
-
-    private fun fillChunk46(m: MutableMap<String, String>) {
         m["What already worked is not done again"] = "已经成功的不重做"
         m["What changed in this version"] = "这个版本改了什么"
         m["What changed in this version?"] = "这个版本做了哪些改动？"
@@ -13059,6 +13080,9 @@ object YuyuStrings {
         m["Written by %@"] = "%@ 写的工作流"
         m["Written by %@  ·  Waiting for you"] = "%@ 写的  ·  等你回答"
         m["Written by %@ for this task alone"] = "%@ 为这条需求写的，只跟着这条需求"
+    }
+
+    private fun fillChunk47(m: MutableMap<String, String>) {
         m["Written by %@, editable"] = "%@ 写的，可以修改"
         m["x-api-key header"] = "x-api-key 请求头"
         m["Xcode is not installed on this computer"] = "这台电脑尚未安装 Xcode"
@@ -13078,9 +13102,6 @@ object YuyuStrings {
         m["You › English, 简体中文 or System"] = "你 › 简体中文、English 或跟随系统"
         m["You › Lock screen alerts and sound"] = "你 › 锁屏提醒与提示音"
         m["You › Offline cache and local copies"] = "你 › 离线缓存与本地副本"
-    }
-
-    private fun fillChunk47(m: MutableMap<String, String>) {
         m["You › Relay, local mode and network"] = "你 › 中继、本地模式与网络"
         m["You › Report a problem and documentation"] = "你 › 报告问题与帮助文档"
         m["You › Sign in, profile and plan"] = "你 › 登录、资料与账号额度"

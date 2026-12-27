@@ -1,0 +1,460 @@
+package com.anzhiyu.yuyucode.android.ui.routines.cards
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CornerSize
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.RoutineRunRef
+import com.anzhiyu.yuyucode.android.app.YuyuStrings.t
+import com.anzhiyu.yuyucode.android.app.YuyuStrings.tf
+import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.theme.YuyuIcon
+import com.anzhiyu.yuyucode.android.theme.YuyuIconView
+import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
+import com.anzhiyu.yuyucode.android.ui.home.cards.currentWorkText
+import com.anzhiyu.yuyucode.android.ui.routines.formatDurationMs
+import com.anzhiyu.yuyucode.kit.client.artifacts
+import com.anzhiyu.yuyucode.kit.client.cancelRun
+import com.anzhiyu.yuyucode.kit.client.markSeen
+import com.anzhiyu.yuyucode.kit.client.runs
+import com.anzhiyu.yuyucode.kit.model.*
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal class RoutineClock(val now: Long, val zone: ZoneId, val zh: Boolean, use24: Boolean) {
+    val locale = if (zh) Locale.SIMPLIFIED_CHINESE else Locale.US
+    val timeFormat: DateTimeFormatter = DateTimeFormatter.ofPattern(
+        if (use24) "HH:mm" else if (zh) "ah:mm" else "h:mm a", locale,
+    )
+    private val monthDay = DateTimeFormatter.ofPattern(if (zh) "M月d日" else "MMM d", locale)
+    private val weekday = DateTimeFormatter.ofPattern("EEE", locale)
+    private val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+
+    fun time(ms: Double): String = Instant.ofEpochMilli(ms.toLong()).atZone(zone).format(timeFormat)
+
+    fun day(date: LocalDate?): String = when (date) {
+        null -> t("Unknown")
+        today -> t("Today")
+        today.minusDays(1) -> t("Yesterday")
+        else -> if (date.isBefore(today) && date.isAfter(today.minusDays(7))) date.format(weekday)
+            else date.format(monthDay)
+    }
+
+    fun dateTime(ms: Double, includeToday: Boolean = true): String {
+        val date = Instant.ofEpochMilli(ms.toLong()).atZone(zone).toLocalDate()
+        return when (date) {
+            today -> if (includeToday) tf("Today %@", time(ms)) else time(ms)
+            today.plusDays(1) -> tf("Tomorrow %@", time(ms))
+            else -> "${day(date)} ${time(ms)}"
+        }
+    }
+
+    fun interval(ms: Long, future: Boolean = false): String {
+        val (amount, hours) = routineTimeLeft(ms, 0L)
+        return when {
+            hours -> tf(if (future) "in %lld h" else "%lld h", amount)
+            amount > 0 -> tf(if (future) "in %lld min" else "%lld min", amount)
+            else -> t(if (future) "in <1 min" else "<1 min")
+        }
+    }
+}
+
+internal class RoutineResults(val app: AppModel, val host: HostModel, private val id: String) {
+    var runs by mutableStateOf(emptyList<RoutineRun>())
+        private set
+    var artifacts by mutableStateOf(emptyMap<String, List<ArtifactSummary>>())
+        private set
+    var older by mutableStateOf<Double?>(null)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+    var loading by mutableStateOf(false)
+        private set
+    var loaded by mutableStateOf(false)
+        private set
+    var stopping by mutableStateOf<String?>(null)
+        private set
+    var fresh by mutableStateOf<Int?>(null)
+        private set
+    private val blue = mutableSetOf<String>()
+    private val expanded = mutableStateMapOf<String, Boolean>()
+    private var marked = false
+    private var revision = 0
+
+    fun blue(run: RoutineRun) = run.id in blue || run.isUnseenResult()
+    fun expanded(run: RoutineRun, history: RoutineHistory) = expanded[run.id] ?: (run.id == history.latestSuccess)
+    fun toggle(run: RoutineRun, history: RoutineHistory) {
+        expanded[run.id] = !expanded(run, history)
+    }
+
+    fun accept(run: RoutineRun) {
+        if (run.routineId != id) return
+        revision++
+        if (run.isUnseenResult()) blue += run.id
+        runs = listOf(run) + runs.filterNot { it.id == run.id }
+    }
+
+    suspend fun read(routine: Routine, earlier: Boolean = false) {
+        if (loading || !host.isOnline) return
+        val before = if (earlier) older ?: return else null
+        loading = true
+        error = null
+        try {
+            val version = revision
+            val previous = runs
+            val page = host.client.runs(id, before)
+            val incoming = page.runs.filter { it.routineId == id }
+            // A live run event can overtake the page that was read before it.
+            val live = if (version == revision) emptyList() else runs.filter { run ->
+                previous.none { it === run }
+            }
+            val ids = incoming.mapTo(mutableSetOf()) { it.id }
+            val tail = if (earlier) previous else previous.filterNot { it.id in ids }
+            val combined = (live + incoming + tail).distinctBy { it.id }
+            if (earlier || !loaded || tail.none { !it.status.isActive }) older = page.older
+            combined.filter { it.isUnseenResult() }.forEach { blue += it.id }
+            runs = combined
+            loaded = true
+            if (!marked && !earlier) {
+                // markSeen clears the whole routine, including pages not yet on screen.
+                val expected = routine.unseen.ended
+                fresh = expected
+                var cursor = page.older
+                val visited = mutableSetOf<Double>()
+                while (blue.size < expected && cursor != null && visited.add(cursor)) {
+                    val more = host.client.runs(id, before = cursor)
+                    more.runs.filter { it.routineId == id && it.isUnseenResult() }.forEach { blue += it.id }
+                    cursor = more.older
+                }
+                if (expected > 0 || blue.isNotEmpty()) host.client.markSeen(id)
+                marked = true
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = e.message ?: t("Failed to load")
+        } finally {
+            loading = false
+        }
+    }
+
+    suspend fun readArtifacts() {
+        if (!host.isOnline) return
+        try {
+            val all = host.client.artifacts()
+            artifacts = withContext(Dispatchers.Default) {
+                all.filter { it.sessionId.isNotBlank() && it.deletedAt == null }.groupBy { it.sessionId }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            app.showToast(t("Couldn’t load artifacts"))
+        }
+    }
+
+    suspend fun stop(run: RoutineRun) {
+        if (!host.isOnline || stopping != null || !run.status.isActive) return
+        stopping = run.id
+        try {
+            host.client.cancelRun(run.id)
+            app.showToast(t("Stop requested"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            app.showToast(e.message ?: t("Failed to stop run"))
+        } finally {
+            stopping = null
+        }
+    }
+}
+
+@Composable
+internal fun routineShape(radius: Dp = 20.dp): RoundedCornerShape {
+    val radii = Palette.radii
+    return RoundedCornerShape(if (radii.hasCustomRadius) radii.card.dp else radius)
+}
+
+@Composable
+internal fun RoutineSection(label: String) {
+    Text(
+        label, Modifier.padding(start = 8.dp, top = 20.dp, bottom = 8.dp).semantics { heading() },
+        color = Palette.colors.ink2, style = YuyuType.facts.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+    )
+}
+
+private fun RoutineHistory.summary(): String {
+    val parts = buildList {
+        if (succeeded > 0) add(tf("%lld succeeded", succeeded))
+        if (failed > 0) add(tf("%lld failed (routine)", failed))
+        if (skipped > 0) add(tf("%lld skipped", skipped))
+    }
+    val count = tf("Last ^[%lld run](inflect: true)", total)
+    return if (parts.isEmpty()) count else tf("%@: %@", count, parts.reduce { a, b -> tf("%@, %@", a, b) })
+}
+
+private fun skipReason(run: RoutineRun): String {
+    val n = run.count.coerceAtLeast(1)
+    val percent = run.pausePercent?.roundToInt()
+    return when {
+        run.reason == "plan_limit" && percent != null ->
+            tf("Skipped ^[%lld time](inflect: true), %@ of the plan limit used", n, "$percent%")
+        run.reason == "plan_limit" -> tf("Skipped ^[%lld time](inflect: true), near the plan limit", n)
+        n > 1 -> tf("Skipped %lld times · The last run was still working", n)
+        else -> t("Skipped · The last run was still working")
+    }
+}
+
+internal fun RoutineRun.failure(): String = error?.message?.takeIf { it.isNotBlank() }
+    ?: reason?.takeIf { it.isNotBlank() } ?: t(if (status == RunStatus.TimedOut) "Timed out" else "Failed (routine)")
+
+private fun RoutineRun.bodyText(): String = when (val state = status) {
+    RunStatus.Cancelled -> t("Cancelled")
+    RunStatus.Interrupted -> t("Interrupted")
+    is RunStatus.Other -> state.value
+    else -> null
+}?.let { listOfNotNull(it, error?.message, output).joinToString("\n") }
+    ?: if (status.isFailed) failure() else output?.takeIf { it.isNotBlank() } ?: t("Finished without leaving a message.")
+
+internal fun LazyListScope.routineResults(
+    results: RoutineResults,
+    routine: Routine,
+    history: RoutineHistory,
+    clock: RoutineClock,
+    online: Boolean,
+    onMore: () -> Unit,
+    onStop: (RoutineRun) -> Unit,
+    navigate: (AppRoute) -> Unit,
+    attention: @Composable (RoutineRun, (() -> Unit)?) -> Unit,
+) {
+    val host = results.host
+    for ((day, rows) in history.days) {
+        item("day:$day") { RoutineSection(clock.day(day)) }
+        for ((index, run) in rows.withIndex()) {
+            val sid = run.sessionId?.takeIf { it.isNotBlank() }
+            val open: (() -> Unit)? = sid?.let {
+                { navigate(AppRoute.RoutineRun(RoutineRunRef(host.id, routine.id, it, routine.name, run.time, routine.scope.level))) }
+            }
+            val gap = if (index == 0) 0.dp else 8.dp
+            val special = run.status == RunStatus.Waiting || run.id == history.latestFailure
+            val expanded = results.expanded(run, history)
+            val long = expanded && !special && !run.status.isActive && (run.output?.length ?: 0) > CHUNK
+            item("run:${run.id}") {
+                val colors = Palette.colors
+                val time = (run.time ?: run.endedAt)?.let(clock::time).orEmpty()
+                if (run.status == RunStatus.Skipped) {
+                    Text(
+                        "$time  ${skipReason(run)}", Modifier.padding(start = 16.dp, top = gap + 4.dp, bottom = 4.dp),
+                        color = colors.ink3, style = YuyuType.facts,
+                    )
+                    return@item
+                }
+                val shape = routineShape()
+                val tint = when {
+                    run.status == RunStatus.Waiting -> colors.attTint
+                    special -> colors.dangerTint
+                    else -> colors.card
+                }
+                val cardShape = if (long) shape.copy(bottomStart = CornerSize(0.dp),
+                    bottomEnd = CornerSize(0.dp)) else shape
+                val toggle = if (run.status.isActive || special) Modifier else Modifier.clickable(
+                    onClickLabel = t(if (expanded) "Show less" else "Show more"),
+                ) { results.toggle(run, history) }
+                Column(
+                    Modifier.padding(top = gap).fillMaxWidth().clip(cardShape).background(tint)
+                        .then(if (special || long) Modifier else Modifier.border(0.5.dp, colors.line, shape))
+                        .then(toggle).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = if (long) 0.dp else 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (special) {
+                        attention(run, open)
+                    } else {
+                        val elapsed = run.startedAt?.let { start ->
+                            if (run.status.isActive) clock.now - host.state.value.clockOffsetMs - start.toLong()
+                            else run.endedAt?.let { (it - start).toLong() }
+                        }
+                        val duration = when {
+                            run.status.isActive -> elapsed?.let { clock.interval(it) }
+                            run.workingMs > 0 -> formatDurationMs(run.workingMs, clock.zh)
+                            else -> elapsed?.let { formatDurationMs(it.toDouble(), clock.zh) }
+                        }
+                        ResultHeading(run, time, results.blue(run), duration)
+                        if (run.status.isActive) {
+                            val session by host.state.collectSliceAsState { state -> sid?.let { state.session(it) } }
+                            ResultText(when (run.status) {
+                                RunStatus.Queued -> t("Queued")
+                                RunStatus.Starting -> t("Starting…")
+                                else -> session?.currentWorkText() ?: t("running")
+                            })
+                            val stop = t(if (results.stopping == run.id) "Stopping…" else "Stop")
+                            RoutineCardActions(
+                                if (open == null) stop else t("Open this run"), open ?: { onStop(run) },
+                                if (open != null) stop else null, { onStop(run) },
+                                enabled = online && results.stopping == null, buttonHeight = 44.dp,
+                            )
+                        } else if (!long) {
+                            val body = remember(run, clock.zh) { run.bodyText() }
+                            ResultText(if (expanded) body else body.take(CHUNK), if (expanded) Int.MAX_VALUE else 4)
+                        }
+                    }
+                    if (!long) ResultLinks(results, run, online, if (!special && expanded && !run.status.isActive) open else null, navigate)
+                }
+            }
+            // Lay out long replies a screenful at a time, including the auto-expanded first success.
+            if (long) {
+                val output = run.bodyText()
+                itemsIndexed(outputChunks(output), key = { i, _ -> "body:${run.id}:$i" }) { _, range ->
+                    Box(Modifier.fillMaxWidth().background(Palette.colors.card)
+                        .clickable { results.toggle(run, history) }.padding(horizontal = 16.dp)) {
+                        ResultText(output.substring(range))
+                    }
+                }
+                item("links:${run.id}") {
+                    val bottom = routineShape().copy(topStart = CornerSize(0.dp), topEnd = CornerSize(0.dp))
+                    Column(Modifier.fillMaxWidth().background(Palette.colors.card,
+                        bottom)
+                        .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
+                        ResultLinks(results, run, online, open, navigate)
+                    }
+                }
+            }
+        }
+    }
+    item("historyFooter") {
+        Column(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            when {
+                results.error != null -> Text(results.error.orEmpty(), style = YuyuType.facts, color = Palette.colors.danger)
+                results.loading -> Text(t(if (results.loaded) "Loading earlier runs…" else "Loading…"), color = Palette.colors.ink3)
+                results.loaded && history.days.isEmpty() -> {
+                    val first = routine.nextRunAt
+                    val message = when {
+                        !online -> t("Hasn’t run yet")
+                        first != null -> tf("First run %@. Tap Run now to try it first.", clock.dateTime(first))
+                        else -> t("No runs yet. Run now tries it.")
+                    }
+                    Text(message, style = YuyuType.body, color = Palette.colors.ink2, textAlign = TextAlign.Center)
+                }
+            }
+            if (results.older != null && !results.loading) {
+                Row(Modifier.heightIn(min = 48.dp).clickable(enabled = online, role = Role.Button, onClick = onMore)
+                    .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(t("Earlier runs"), color = Palette.colors.ink2, style = YuyuType.facts)
+                    YuyuIconView(YuyuIcon.ChevronDown, size = 16.dp, tint = Palette.colors.ink2)
+                }
+            }
+            if (history.total > 0) Text(history.summary(), style = YuyuType.facts, color = Palette.colors.ink3)
+        }
+    }
+}
+
+private const val CHUNK = 2048
+
+private fun outputChunks(text: String): List<IntRange> = buildList {
+    var start = 0
+    while (start < text.length) {
+        var end = minOf(start + CHUNK, text.length)
+        if (end < text.length) {
+            val newline = (end - 1 downTo start + CHUNK / 2).firstOrNull { text[it] == '\n' } ?: -1
+            if (newline >= start + CHUNK / 2) end = newline + 1
+            if (text[end - 1].isHighSurrogate()) end--
+        }
+        add(start until end)
+        start = end
+    }
+}
+
+@Composable
+internal fun ResultHeading(
+    run: RoutineRun, time: String, blue: Boolean, duration: String?,
+    status: String? = if (run.status.isFailed) t("Failed (routine)") else null,
+    accent: Color = Palette.colors.ink3,
+) {
+    val colors = Palette.colors
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(time, style = YuyuType.navTitle.copy(fontSize = 16.sp, fontFeatureSettings = "tnum"),
+            color = if (blue) colors.control else colors.ink)
+        val trigger = when (val source = run.trigger) {
+            RunTrigger.Manual -> t("By hand")
+            RunTrigger.CatchUp -> t("Catch-up")
+            RunTrigger.ScheduleTrigger -> null
+            is RunTrigger.Other -> source.value
+        }
+        if (trigger != null) Text(
+            trigger, Modifier.background(colors.subtle, routineShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+            color = colors.ink2, style = YuyuType.pill,
+        )
+        Box(Modifier.weight(1f)) {
+            if (status != null) Text(status, color = if (run.status.isFailed) colors.danger else colors.att, style = YuyuType.facts)
+        }
+        if (run.status.isActive && run.status != RunStatus.Waiting) DotMatrix(size = 13.dp, color = colors.att)
+        if (duration != null) Text(duration, color = if (run.status.isActive) colors.att else accent, style = YuyuType.facts)
+    }
+}
+
+@Composable
+internal fun ResultText(text: String, lines: Int = Int.MAX_VALUE) {
+    Text(text, style = YuyuType.body.copy(fontSize = 15.5.sp, lineHeight = 23.sp), color = Palette.colors.ink,
+        maxLines = lines, overflow = TextOverflow.Ellipsis)
+}
+
+@Composable
+private fun ResultLinks(
+    results: RoutineResults, run: RoutineRun, online: Boolean, open: (() -> Unit)?, navigate: (AppRoute) -> Unit,
+) {
+    val colors = Palette.colors
+    if (run.changedFiles.isNotEmpty()) {
+        Text(tf("^[%lld file](inflect: true) changed", run.changedFiles.size), style = YuyuType.facts, color = colors.ink3)
+    }
+    results.artifacts[run.sessionId].orEmpty().forEach { artifact ->
+        Row(
+            Modifier.padding(top = 6.dp).fillMaxWidth().heightIn(min = 48.dp).clip(routineShape(16.dp))
+                .background(colors.subtle).clickable(enabled = online, role = Role.Button) {
+                    navigate(AppRoute.Artifact(results.host.id, artifact.id, sourceHostId = results.host.id,
+                        sourceSessionId = run.sessionId, sourceTitle = artifact.title, sourceArtifactType = artifact.type))
+                }.padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            YuyuIconView(YuyuIcon.File, size = 18.dp, tint = colors.ink2)
+            Text(artifact.title.ifBlank { t("Artifact") }, Modifier.weight(1f), style = YuyuType.body, color = colors.ink)
+            YuyuIconView(YuyuIcon.ChevronRight, size = 14.dp, tint = colors.ink3)
+        }
+    }
+    if (open != null) {
+        Row(Modifier.heightIn(min = 48.dp).clickable(enabled = online, role = Role.Button, onClick = open),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(t("Open this run"), color = colors.control, style = YuyuType.body)
+            YuyuIconView(YuyuIcon.ChevronRight, size = 14.dp, tint = colors.control)
+        }
+    }
+}
