@@ -3913,7 +3913,7 @@ private fun HostPickerSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProjectPickerSheet(
+internal fun ProjectPickerSheet(
     projects: List<Project>,
     selectedPath: String?,
     isZh: Boolean,
@@ -4002,7 +4002,7 @@ private fun ProjectPickerSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AgentPickerSheet(
+internal fun AgentPickerSheet(
     agents: List<AgentStatus>,
     selectedAgentId: String,
     isZh: Boolean,

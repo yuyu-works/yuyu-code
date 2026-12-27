@@ -1,0 +1,570 @@
+package com.anzhiyu.yuyucode.android.ui.routines
+
+import android.text.format.DateFormat
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.YuyuStrings.t
+import com.anzhiyu.yuyucode.android.app.YuyuStrings.tf
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
+import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.theme.YuyuIcon
+import com.anzhiyu.yuyucode.android.theme.YuyuIconView
+import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
+import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
+import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.PullToRefresh
+import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
+import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.rememberClosedBottomSafeClearanceDp
+import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
+import com.anzhiyu.yuyucode.android.ui.routines.cards.*
+import com.anzhiyu.yuyucode.kit.client.deleteRoutine
+import com.anzhiyu.yuyucode.kit.client.routines
+import com.anzhiyu.yuyucode.kit.client.runNow
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.core.obj
+import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.model.*
+import java.time.ZoneId
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.decodeFromJsonElement
+
+internal fun Routine.sameSettings(other: Routine): Boolean =
+    id == other.id && updatedAt == other.updatedAt && botId == other.botId && agentId == other.agentId &&
+        name == other.name && prompt == other.prompt && schedule == other.schedule && options == other.options &&
+        projectPath == other.projectPath && enabled == other.enabled && scope == other.scope &&
+        botFullAccess == other.botFullAccess && timeLimitMinutes == other.timeLimitMinutes
+
+internal class RoutinePageState(
+    val app: AppModel, val host: HostModel, val id: String, private val scope: CoroutineScope,
+) {
+    val coordinator = RoutineDetailAutoSaveCoordinator(host, id, scope)
+    val results = RoutineResults(app, host, id)
+    var routine by mutableStateOf(app.requests.state.value.routinesByHost[host.id]?.firstOrNull { it.id == id })
+        private set
+    var editing by mutableStateOf<Pair<Editor, Routine>?>(null)
+    var busy by mutableStateOf(false)
+        private set
+    var starting by mutableStateOf(false)
+        private set
+    var loadError by mutableStateOf<String?>(null)
+        private set
+    var saveError by mutableStateOf<String?>(null)
+        private set
+    var deleted by mutableStateOf(false)
+        private set
+    private var revision = 0L
+    private var reads = 0L
+
+    init {
+        routine?.let { coordinator.onRoutineSnapshot(it) }
+    }
+
+    fun accept(next: Routine) {
+        if (deleted || next.id != id || next.updatedAt < (routine?.updatedAt ?: 0.0)) return
+        revision++
+        routine = next
+        coordinator.onRoutineSnapshot(next)
+    }
+
+    fun acceptRun(run: RoutineRun) {
+        if (run.routineId != id || deleted) return
+        results.accept(run)
+        val current = routine ?: return
+        accept(if (run.status.isActive) current.copy(activeRun = run) else current.copy(
+            activeRun = current.activeRun?.takeUnless { it.id == run.id },
+            lastRun = run,
+        ))
+    }
+
+    fun remove() {
+        if (deleted) return
+        deleted = true
+        coordinator.markDeleted()
+        app.showToast(t("Routine deleted"))
+    }
+
+    suspend fun reload() {
+        if (deleted || !host.isOnline) return
+        val token = ++reads
+        val version = revision
+        try {
+            val list = host.client.routines()
+            if (token != reads || deleted) return
+            if (list.problem != null) {
+                loadError = list.problem?.reason ?: t("Failed to load")
+                return
+            }
+            val item = list.routines.firstOrNull { it.id == id }
+            if (revision == version) {
+                if (item == null) {
+                    loadError = t("Routine no longer exists")
+                    routine = null
+                    return
+                }
+                accept(item)
+            }
+            loadError = null
+            routine?.let { results.read(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (token == reads) loadError = e.message ?: t("Failed to load")
+        }
+    }
+
+    fun edit(editor: Editor) {
+        if (busy || !host.isOnline || deleted) return
+        saveError = null
+        routine?.let { editing = editor to it }
+    }
+
+    private fun failed(message: String) {
+        saveError = message
+        app.showToast(message)
+    }
+
+    // Snapshot the field's target when its editor opens. Re-read before sending a single
+    // delta, keeping both an outstanding write and its failure notice tied to this host.
+    fun save(base: Routine, change: RoutineChange) {
+        if (busy) return
+        val text = change is RoutineChange.Prompt || change is RoutineChange.Name
+        if (!text) editing = null
+        if (!host.isOnline || deleted || app.lock.locked.value) {
+            failed(t("The change wasn’t saved."))
+            return
+        }
+        val epoch = host.state.value.connectionEpoch
+        busy = true
+        saveError = null
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var submitted = false
+            try {
+                val list = host.client.routines()
+                val fresh = list.routines.firstOrNull { it.id == id }
+                if (list.problem != null || !host.isOnline || deleted || app.lock.locked.value ||
+                    epoch != host.state.value.connectionEpoch
+                ) {
+                    failed(t("The change wasn’t saved."))
+                    return@launch
+                }
+                if (fresh == null || !base.sameSettings(fresh) || routine?.sameSettings(base) != true) {
+                    if (fresh != null && routine?.sameSettings(base) == true) accept(fresh)
+                    failed(changedRoutineMessage())
+                    return@launch
+                }
+                if (change is RoutineChange.ScheduleChange) {
+                    val problem = change.schedule.problem(System.currentTimeMillis().toDouble())
+                    if (problem != null) {
+                        failed(describeScheduleProblem(problem, YuyuStrings.isChinese()))
+                        return@launch
+                    }
+                }
+                val pending = host.updateRoutine(id, listOf(change), t("Failed to save routine"))
+                submitted = true
+                pending.invokeOnCompletion { cause ->
+                    if (cause != null) app.showToast(t("The change wasn’t saved."))
+                }
+                pending.await().onSuccess { saved ->
+                    accept(saved)
+                    editing = null
+                }.onFailure { err ->
+                    saveError = err.message ?: t("Failed to save routine")
+                }
+            } catch (e: CancellationException) {
+                if (!submitted) app.showToast(t("The change wasn’t saved."))
+                throw e
+            } catch (e: Exception) {
+                failed(t("Failed to save routine") + " · " + (e.message ?: t("Failed to load")))
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun grant(target: Routine) {
+        if (busy) return
+        editing = null
+        busy = true
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                coordinator.confirmAccess(app, target)
+                coordinator.state.value.routine?.let(::accept)
+            } catch (e: CancellationException) {
+                if (!coordinator.state.value.saving) app.showToast(t("Full access was not saved."))
+                throw e
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun runNow() {
+        if (starting || !host.isOnline || busy || deleted || routine?.activeRun?.status?.isActive == true) return
+        starting = true
+        scope.launch {
+            try {
+                val version = revision
+                val run = host.client.runNow(id)
+                if (revision == version || results.runs.none { it.id == run.id }) acceptRun(run)
+                app.showToast(t("Run started"))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                app.showToast(e.message ?: t("Could not start run"))
+            } finally {
+                starting = false
+            }
+        }
+    }
+
+    fun delete(target: Routine) {
+        if (busy || !host.isOnline || deleted) return
+        editing = null
+        busy = true
+        scope.launch {
+            try {
+                val list = host.client.routines()
+                val fresh = list.routines.firstOrNull { it.id == id }
+                if (list.problem != null || fresh == null || !target.sameSettings(fresh) ||
+                    fresh.sessions != target.sessions || routine?.sameSettings(target) != true || !host.isOnline
+                ) {
+                    failed(changedRoutineMessage())
+                    reload()
+                    return@launch
+                }
+                host.client.deleteRoutine(id)
+                remove()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                app.showToast(e.message ?: t("Failed to delete routine"))
+            } finally {
+                busy = false
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RoutineCardPage(
+    app: AppModel, host: HostModel, routineId: String, onBack: () -> Unit, onNavigate: (AppRoute) -> Unit,
+) {
+    key(host, routineId) {
+        val scope = rememberCoroutineScope()
+        val page = remember { RoutinePageState(app, host, routineId, scope) }
+        val state by host.state.collectAsState()
+        val online = state.isRoutineHostOnline()
+        val zh = remember(LocalLanguageVersion.current) { YuyuStrings.isChinese() }
+        var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+        val zone = ZoneId.systemDefault()
+        val use24 = DateFormat.is24HourFormat(LocalContext.current)
+        val clock = remember(now, zone, zh, use24) { RoutineClock(now, zone, zh, use24) }
+        LaunchedEffect(page) {
+            while (true) {
+                delay(15_000)
+                now = System.currentTimeMillis()
+            }
+        }
+        DisposableEffect(page) {
+            onDispose { page.coordinator.flushOnDispose() }
+        }
+        LaunchedEffect(page, online, state.connectionEpoch) {
+            if (online) {
+                launch { page.results.readArtifacts() }
+                page.reload()
+            }
+        }
+        LaunchedEffect(page, host.channel) {
+            host.channel.events.collect { event ->
+                when (event.name) {
+                    "routine.changed" -> event.payload.obj("routine")?.let {
+                        runCatching { YuyuJson.decodeFromJsonElement<Routine>(it) }.getOrNull()?.let(page::accept)
+                    }
+                    "routine.run" -> event.payload.obj("run")?.let {
+                        runCatching { YuyuJson.decodeFromJsonElement<RoutineRun>(it) }.getOrNull()?.let(page::acceptRun)
+                    }
+                    "routine.removed" -> if (event.payload.str("routineId") == routineId) page.remove()
+                    "artifacts.changed" -> launch { page.results.readArtifacts() }
+                }
+            }
+        }
+        if (page.deleted) {
+            LaunchedEffect(page) { onBack() }
+        } else {
+            RoutinePageContent(page, state, clock, online, onBack, onNavigate)
+        }
+    }
+}
+
+@Composable
+private fun RoutinePageContent(
+    page: RoutinePageState, state: HostUiState, clock: RoutineClock, online: Boolean,
+    back: () -> Unit, navigate: (AppRoute) -> Unit,
+) {
+    val colors = Palette.colors
+    val routine = page.routine
+    val scope = rememberCoroutineScope()
+    val results = page.results
+    val runs = remember(results.runs, routine?.lastRun, routine?.activeRun, results.loaded) {
+        val cached = listOfNotNull(routine?.activeRun, routine?.lastRun)
+        if (results.loaded) results.runs + cached.filter { r -> results.runs.none { it.id == r.id } }
+        else cached + results.runs
+    }
+    val history = remember(runs, clock.zone) { routineHistory(runs, clock.zone) }
+    var settings by remember { mutableStateOf(false) }
+    val list = rememberLazyListState()
+    val scrolled by remember { derivedStateOf { list.firstVisibleItemIndex > 0 } }
+    val safe = rememberClosedBottomSafeClearanceDp()
+    val editable = online && !page.busy && page.loadError == null
+    val showRun = routine != null && routine.activeRun?.status?.isActive != true &&
+        results.runs.none { it.status.isActive }
+    Box(Modifier.fillMaxSize().background(colors.desk), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
+            PageBar(page, scrolled, editable, back, navigate)
+            PullToRefresh(topPadding = 0.dp, onRefresh = {
+                page.reload()
+                results.readArtifacts()
+            }) {
+                LazyColumn(
+                    state = list, modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = safe + if (showRun) 100.dp else 24.dp),
+                ) {
+                    if (routine == null) {
+                        item("loading") {
+                            Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                val error = page.loadError ?: if (!online) tf("%@ is offline", state.name) else null
+                                if (error == null) DotMatrix(size = 22.dp, color = colors.control)
+                                else {
+                                    Text(error, style = YuyuType.body, color = colors.ink2)
+                                    TextButton(enabled = online, onClick = { scope.launch { page.reload() } }) { Text(t("Reload")) }
+                                }
+                            }
+                        }
+                        return@LazyColumn
+                    }
+                    item("identity") {
+                        val bot = routine.botId?.let(state::bot)
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp)
+                            .semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            RoutineAvatar(routine.agentId, bot, page.host, 56.dp)
+                            Column(Modifier.weight(1f)) {
+                                Text(routine.name.ifBlank { t("Routine") }, style = YuyuType.navTitle.copy(
+                                    fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold),
+                                    color = colors.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(listOfNotNull(bot?.name ?: state.agentName(routine.agentId),
+                                    routine.projectLabel(state), state.name).joinToString(" · "),
+                                    color = colors.ink2, style = YuyuType.facts.copy(fontSize = 14.sp))
+                            }
+                        }
+                    }
+                    item("next") {
+                        NextCard(routine, clock, state.clockOffsetMs, editable) { page.save(routine, RoutineChange.Enabled(it)) }
+                        if (!online) Text(tf("%@ is offline · Read-only until reconnected", state.name),
+                            Modifier.padding(8.dp), style = YuyuType.facts, color = colors.att)
+                        listOfNotNull(page.loadError, page.saveError).forEach {
+                            Text(it, Modifier.padding(8.dp), style = YuyuType.facts, color = colors.danger)
+                        }
+                        RoutineTabs(settings, results.fresh ?: routine.unseen.ended) { settings = it }
+                    }
+                    if (settings) {
+                        item("settings") { RoutineCardSettings(page, state, routine, clock, editable, navigate) }
+                    } else {
+                        routineResults(results, routine, history, clock, online,
+                            onMore = { scope.launch { results.read(routine, earlier = true) } },
+                            onStop = { scope.launch { results.stop(it) } }, navigate = navigate) { run, open ->
+                            ResultText(if (run.status.isFailed) run.failure() else t("Needs you"))
+                            if (open != null) RoutineCardActions(t("Open this run"), open, enabled = online)
+                        }
+                    }
+                }
+            }
+        }
+        if (showRun) {
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(colors.desk.copy(alpha = 0f), colors.desk)))
+                .padding(top = 24.dp, bottom = maxOf(34.dp, safe)), contentAlignment = Alignment.Center) {
+                Row(Modifier.heightIn(min = 50.dp).clip(CircleShape).background(colors.card)
+                    .border(0.5.dp, colors.line, CircleShape)
+                    .clickable(enabled = editable && !page.starting, role = Role.Button, onClick = page::runNow)
+                    .padding(horizontal = 22.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val tint = if (editable) colors.control else colors.ink3
+                    YuyuIconView(YuyuIcon.Play, size = 18.dp, tint = tint)
+                    Text(t(if (page.starting) "Starting…" else "Run now"), color = tint, style = YuyuType.button)
+                }
+            }
+        }
+        RoutineEditors(page, state, clock, online)
+    }
+}
+
+@Composable
+private fun PageBar(page: RoutinePageState, scrolled: Boolean, editable: Boolean, back: () -> Unit, navigate: (AppRoute) -> Unit) {
+    val colors = Palette.colors
+    val routine = page.routine
+    var menu by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    Row(Modifier.fillMaxWidth().topSafeInsetPadding().padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        YuyuGlassIconButton(YuyuIcon.Back, t("Back"), back, visualSize = 44.dp)
+        Text(if (scrolled) routine?.name.orEmpty() else "", Modifier.weight(1f), style = YuyuType.navTitle,
+            textAlign = TextAlign.Center, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (page.busy) DotMatrix(size = 14.dp, color = colors.control)
+        Box {
+            YuyuGlassIconButton(YuyuIcon.More, t("More"), { menu = true }, enabled = routine != null, visualSize = 44.dp)
+            if (routine != null) DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = routineShape(24.dp)) {
+                @Composable
+                fun Entry(icon: YuyuIcon, label: String, enabled: Boolean = editable, action: () -> Unit) {
+                    val tint = if (icon == YuyuIcon.Trash) colors.danger else colors.ink
+                    DropdownMenuItem(
+                        text = { Text(label, color = tint) }, enabled = enabled,
+                        leadingIcon = { YuyuIconView(icon, tint = tint) }, onClick = {
+                            menu = false
+                            action()
+                        },
+                    )
+                }
+                Entry(YuyuIcon.Edit, t("Rename…")) { page.edit(Editor.NAME) }
+                Entry(YuyuIcon.Copy, t("Duplicate")) { duplicate(page.host.id, routine, navigate) }
+                Entry(YuyuIcon.Trash, t("Delete…")) { page.edit(Editor.DELETE) }
+                Entry(YuyuIcon.Refresh, t("Reload"), page.host.isOnline) {
+                    scope.launch { page.reload() }
+                }
+            }
+        }
+    }
+}
+
+// The existing creation screen consumes this package-local transfer, also used by the list.
+@Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
+private fun duplicate(hostId: String, routine: Routine, navigate: (AppRoute) -> Unit) {
+    RoutineDraftTransfer.stage(
+        RoutineDraft(tf("%@ (copy)", routine.name), routine.prompt, routine.agentId, routine.projectPath,
+            routine.options, routine.schedule, routine.scope, routine.timeLimitMinutes),
+        hostId,
+    )
+    navigate(AppRoute.NewRoutine(hostId))
+}
+
+@Composable
+internal fun DeleteRoutineDialog(page: RoutinePageState, base: Routine, zh: Boolean, enabled: Boolean, close: () -> Unit) {
+    val colors = Palette.colors
+    AlertDialog(
+        onDismissRequest = close, containerColor = colors.card,
+        title = { Text(tf("Delete %@?", base.name.ifBlank { t("Routine") }), color = colors.ink) },
+        text = { Text(routineDeleteConfirmationMessage(base.sessions, zh), color = colors.ink2) },
+        confirmButton = { TextButton(enabled = enabled, onClick = { page.delete(base) }) {
+            Text(t("Delete"), color = colors.dangerStrong)
+        } },
+        dismissButton = { TextButton(onClick = close) { Text(t("Cancel"), color = colors.ink2) } },
+    )
+}
+
+@Composable
+private fun NextCard(routine: Routine, clock: RoutineClock, offset: Long, enabled: Boolean, toggle: (Boolean) -> Unit) {
+    val colors = Palette.colors
+    val shape = routineShape(24.dp)
+    val done = routine.state == Routine.State.Done
+    val paused = routine.state == Routine.State.Paused
+    val off = routine.state == Routine.State.Off || !routine.enabled
+    val next = routine.nextRunAt
+    val cadence = routine.schedule.label(clock)
+    val value = when {
+        done -> t("Done")
+        off -> t("Off (routine)")
+        paused -> t("On hold (routine)")
+        next != null -> clock.dateTime(next, includeToday = false)
+        else -> t("No run coming")
+    }
+    val note = when {
+        done -> routine.lastRun?.time?.let { tf("Once, ran %@", clock.dateTime(it)) } ?: t("Once (routine)")
+        off -> tf("Once on, runs %@", cadence)
+        paused -> {
+            val used = routine.pause?.usedPercent?.roundToInt()?.let { "$it%" }
+            val reset = routine.pause?.resetsAt?.let { clock.dateTime(it, includeToday = false) }
+            when {
+                used != null && reset != null -> tf("%@ used, resumes %@", used, reset)
+                used != null -> tf("%@ used, paused", used)
+                reset != null -> tf("Near the plan limit until %@", reset)
+                else -> t("Paused near plan limit")
+            }
+        }
+        next != null -> clock.interval(next.toLong() + offset - clock.now, future = true) + " · " +
+            if (routine.schedule is Schedule.Once) t("Once (routine)") else cadence
+        else -> cadence
+    }
+    Row(Modifier.padding(top = 6.dp).fillMaxWidth().background(colors.card, shape).border(0.5.dp, colors.line, shape)
+        .padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
+            Text(t("Next (routine)"), style = YuyuType.facts, color = colors.ink3)
+            Text(value, style = YuyuType.navTitle.copy(fontSize = 30.sp, lineHeight = 36.sp, fontFeatureSettings = "tnum"),
+                color = if (paused) colors.att else colors.ink)
+            Text(note, style = YuyuType.facts.copy(fontSize = 14.5.sp), color = colors.ink2)
+        }
+        if (!done) YuyuSwitch(routine.enabled, toggle, enabled = enabled,
+            modifier = Modifier.semantics { contentDescription = t("Enabled") })
+    }
+}
+
+@Composable
+private fun RoutineTabs(settings: Boolean, fresh: Int, select: (Boolean) -> Unit) {
+    val colors = Palette.colors
+    val height = if (LocalDensity.current.fontScale > 1.25f) 52.dp else 40.dp
+    Row(Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.fillMaxWidth().background(colors.subtle, CircleShape)) {
+            Row(Modifier.fillMaxWidth()) {
+                listOf(false, true).forEach { tab ->
+                    val active = settings == tab
+                    Row(Modifier.weight(1f).heightIn(min = height).clip(CircleShape).semantics { selected = active }
+                        .clickable(role = Role.Tab) { select(tab) }.padding(3.dp)
+                        .then(if (active) Modifier.background(colors.card, CircleShape) else Modifier)
+                        .padding(vertical = 6.dp), horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(t(if (tab) "Settings" else "Results"), color = if (active) colors.ink else colors.ink2,
+                            style = YuyuType.body.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal))
+                        if (!tab && fresh > 0) Text(fresh.toString(), Modifier.padding(start = 6.dp),
+                            color = colors.control, style = YuyuType.facts)
+                    }
+                }
+            }
+        }
+    }
+}

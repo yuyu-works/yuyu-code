@@ -310,7 +310,7 @@ internal fun LazyListScope.routineResults(
                         }
                         ResultHeading(run, time, results.blue(run), duration)
                         if (run.status.isActive) {
-                            val session by host.state.collectSliceAsState { state -> sid?.let { state.session(it) } }
+                            val session by host.state.collectSliceAsState(sid) { state -> sid?.let { state.session(it) } }
                             ResultText(when (run.status) {
                                 RunStatus.Queued -> t("Queued")
                                 RunStatus.Starting -> t("Starting…")

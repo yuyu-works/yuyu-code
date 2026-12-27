@@ -244,7 +244,7 @@ internal fun RoutineTimeSheet(
             }
         }
         if (preview != null && next.isEmpty()) {
-            Text(error ?: t("No upcoming runs"), Modifier.padding(12.dp), style = YuyuType.body, color = colors.danger)
+            Text(error ?: t("No run coming"), Modifier.padding(12.dp), style = YuyuType.body, color = colors.danger)
         } else if (next.isNotEmpty()) {
             Box(Modifier.fillMaxWidth()) { RoutineSection(t(if (draft is Schedule.Once) "Runs once" else "Next three runs")) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
