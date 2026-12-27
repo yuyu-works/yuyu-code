@@ -27,6 +27,8 @@ export interface McpSwitches {
  */
 export interface McpRestore {
   serverId: string
+  /** Check the current project scope on both writes without claiming it for Undo. */
+  guardProjects?: true
   before: Partial<McpSwitches>
   after: Partial<McpSwitches>
 }
@@ -183,6 +185,7 @@ export function isMcpRestore(value: unknown): value is McpRestore {
   return (
     isRecord(value) &&
     typeof value.serverId === 'string' &&
+    (value.guardProjects === undefined || value.guardProjects === true) &&
     isParts(value.before) &&
     isParts(value.after)
   )

@@ -584,7 +584,8 @@ export class McpTools {
     side: 'before' | 'after',
   ): Promise<void> {
     const changesScope = restore.some((item) => item[side].projects !== undefined)
-    if (!changesScope && !restore.some((item) => item[side].toolsOff !== undefined)) {
+    const needsScope = (item: McpRestore) => item.guardProjects || item[side].toolsOff !== undefined
+    if (!changesScope && !restore.some(needsScope)) {
       await this.deps.put(put)
       return
     }
@@ -594,7 +595,7 @@ export class McpTools {
       const parts = item[side]
       // Another window may have applied the project switch before approval. Guard the
       // current scope on both writes without making Undo responsible for restoring it.
-      if (!changesScope && parts.toolsOff !== undefined) {
+      if (!changesScope && needsScope(item)) {
         return { ...mcpProjectsEdit(server, server.projects ?? null), ...parts }
       }
       return { id: server.id, expected: mcpProjectRevision(server), ...parts }
@@ -1161,7 +1162,19 @@ export class McpTools {
           )
           return done ? [done] : []
         })
-        if (restore.length > 0) await this.saveSwitches(now, [...next.values()], restore, 'after')
+        if (restore.length > 0) {
+          // A project switch may already be done, leaving only server or agent switches.
+          const guarded = restore.some(
+            ({ after }) => after.projects !== undefined || after.toolsOff !== undefined,
+          )
+          if (!guarded && wanted.some(({ target }) => target.kind === 'project')) {
+            // One scope guards the batch. A plugin owns its own scope.
+            const item =
+              restore.find(({ serverId }) => next.get(serverId)?.source !== 'plugin') ?? restore[0]!
+            item.guardProjects = true
+          }
+          await this.saveSwitches(now, [...next.values()], restore, 'after')
+        }
         const prefix = asked
           ? `The user pressed ${items.every((item) => item.to) ? 'Turn on' : 'Turn off'}: `
           : 'Switched '

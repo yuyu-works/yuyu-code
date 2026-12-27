@@ -15,7 +15,7 @@ import type { AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import type { CatalogServer, MarketServer, McpOAuth } from '@shared/marketplace'
 import type { McpServerInsight } from '@shared/mcp-insight'
-import type { McpRestore } from '@shared/mcp-switch'
+import { isMcpRestore, type McpRestore } from '@shared/mcp-switch'
 import type { McpChangeOutcome } from '@shared/thread'
 import {
   ADD_MCP_SERVER,
@@ -433,13 +433,30 @@ describe('keys an agent passes', () => {
 
 describe('undoing switches', () => {
   it.each([
-    ['confirm', 'concurrent save'],
-    ['undo', 'concurrent save'],
-    ['confirm', 'write failure'],
-    ['undo', 'write failure'],
+    ['confirm', 'concurrent save', 'tool'],
+    ['undo', 'concurrent save', 'tool'],
+    ['confirm', 'write failure', 'tool'],
+    ['undo', 'write failure', 'tool'],
+    ['confirm', 'concurrent save', 'server'],
+    ['undo', 'concurrent save', 'server'],
+    ['confirm', 'concurrent save', 'agent'],
+    ['undo', 'concurrent save', 'agent'],
   ] as const)(
-    'protects a mixed card on %s after another window disabled the project (%s)',
-    async (action, problem) => {
+    'protects a mixed card on %s after another window disabled the project (%s, %s)',
+    async (action, problem, kind) => {
+      const { target, before, after } = {
+        tool: {
+          target: { tool: 'inspect' },
+          before: { toolsOff: [] },
+          after: { toolsOff: ['inspect'] },
+        },
+        server: { target: {}, before: { on: true }, after: { on: false } },
+        agent: {
+          target: { agent: 'codex' },
+          before: { agents: 'all' },
+          after: { agents: ['claude-code'] },
+        },
+      }[kind]
       const dir = await mkdtemp(join(tmpdir(), 'mcp-switch-'))
       const path = join(dir, 'settings.json')
       const backup = join(dir, 'original.json')
@@ -484,7 +501,7 @@ describe('undoing switches', () => {
         const pending = h.tools.call(CALLER, SWITCH_MCP_SERVERS, {
           changes: [
             { server: 'notes', project: '/q', on: false },
-            { server: 'notes', tool: 'inspect', on: false },
+            { server: 'notes', ...target, on: false },
           ],
         })
         await vi.waitFor(() => expect(h.asked).toHaveLength(1))
@@ -497,9 +514,12 @@ describe('undoing switches', () => {
         settings.onChange(() => pendingAtNotification.push(settings.hasPendingWrite))
         if (action === 'undo') {
           expect((await confirm()).isError).not.toBe(true)
-          expect(h.settled[0]!.restore).toEqual([
-            { serverId: server.id, before: { toolsOff: [] }, after: { toolsOff: ['inspect'] } },
-          ])
+          const restore = h.settled[0]!.restore!
+          expect(restore).toHaveLength(1)
+          expect(isMcpRestore(restore[0])).toBe(true)
+          expect(restore[0]!.serverId).toBe(server.id)
+          expect(restore[0]!.before).toEqual(before)
+          expect(restore[0]!.after).toEqual(after)
           interrupt = true
         }
         const failure = problem === 'write failure'
@@ -517,7 +537,8 @@ describe('undoing switches', () => {
               { outcome: { kind: 'failed', message: expect.stringMatching(reason) } },
             ])
           } else {
-            await expect(h.tools.undo(h.settled[0]!.restore!)).rejects.toThrow(reason)
+            const restore = structuredClone(h.settled[0]!.restore!)
+            await expect(h.tools.undo(restore)).rejects.toThrow(reason)
           }
         } finally {
           if (failure) {
@@ -529,7 +550,7 @@ describe('undoing switches', () => {
         const expected = {
           ...server,
           projects: scope(failure ? '/q' : '/r'),
-          ...(action === 'undo' ? { toolsOff: ['inspect'] } : {}),
+          ...(action === 'undo' ? after : {}),
         }
         if (action === 'undo') expect(pendingAtNotification.shift()).toBe(false)
         expect(pendingAtNotification).toEqual(failure ? [] : [false])
