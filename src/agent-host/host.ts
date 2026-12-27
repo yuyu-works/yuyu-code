@@ -767,7 +767,7 @@ export class AgentHost {
   readonly diagnostics: Diagnostics
   /** What each ACP session sent and received since the host started, for the Requests pane. */
   private readonly acpMessages = new AcpMessages()
-  private readonly limitNotices = new LimitNotices()
+  private limitNotices = new LimitNotices()
   /** Each agent's session whose turn failed last, which a used-up window's notice may stand for. */
   private readonly lastFailed = new Map<AgentId, { sessionId: string; at: number }>()
   /** The session a used-up window stopped, by the window's key, which its reset opens. */
@@ -3926,6 +3926,7 @@ export class AgentHost {
       worktrees: this.worktrees,
       stepGit: createTaskGit(this.execRunner.exec),
       artifactAccount: () => this.artifacts.account(),
+      limitAccount: () => this.accountId,
       onThreadHistoryChanged: (sessionId) => this.media.forgetSession(sessionId),
       onThreadEntry: (_sessionId, _agentId, entry) => {
         const installed = this.settings.marketplace.skills
@@ -6458,11 +6459,17 @@ export class AgentHost {
 
   /** What a status changed in the agent's plan limit windows, said as notices. */
   private limitsNoticed(status: AgentStatus): void {
-    for (const notice of this.limitNotices.observe(status, Date.now())) {
+    const notices = this.limitNotices
+    const limitAccount = this.accountId
+    for (const notice of notices.observe(status, Date.now())) {
       // A used-up window waits a moment for the turn it stopped to fail, so the two say it once.
       if (notice.level === 'reached') {
-        setTimeout(() => this.sendLimitNotice(notice), this.options.limitMergeMs ?? LIMIT_MERGE_MS)
-      } else this.sendLimitNotice(notice)
+        setTimeout(() => {
+          if (notices !== this.limitNotices || !this.agents.has(notice.agentId)) return
+          if (!notices.stillReached(notice, this.agents.status(notice.agentId), Date.now())) return
+          this.sendLimitNotice(notice, limitAccount)
+        }, this.options.limitMergeMs ?? LIMIT_MERGE_MS)
+      } else this.sendLimitNotice(notice, limitAccount)
     }
   }
 
@@ -6489,7 +6496,8 @@ export class AgentHost {
     }
   }
 
-  private sendLimitNotice(notice: LimitNotice): void {
+  private sendLimitNotice(notice: LimitNotice, limitAccount: string | null): void {
+    if (limitAccount !== this.accountId) return
     const now = Date.now()
     let sessionId: string | undefined
     if (notice.level === 'reached') {
@@ -6544,6 +6552,7 @@ export class AgentHost {
     this.attend({
       type: 'host:attention',
       kind: 'plan-limit',
+      limitAccount,
       agentId: notice.agentId,
       level: notice.level,
       key: notice.key,
@@ -7139,6 +7148,11 @@ export class AgentHost {
     if (accountId === this.accountId) return
     this.pluginMedia.clear()
     this.accountId = accountId
+    // Invalidate pending timers even if the same account signs back in before they fire.
+    this.limitNotices = new LimitNotices()
+    this.lastFailed.clear()
+    this.stoppedBy.clear()
+    this.scheduleActivity()
     this.syncWebhookRoute()
     void this.bots.refreshViews().catch((error: unknown) => {
       writeLog('warn', 'bots', `Could not refresh Bots after the account changed: ${String(error)}`)
@@ -11386,6 +11400,7 @@ export class AgentHost {
     // 在实时活动快照层按整个工作流任务聚合，并按需读取本机活跃步骤会话的实时摘要。
     const activity = this.activityReport.next({
       now,
+      limitAccount: this.accountId,
       sessions: this.sessions.activitySummaries(now),
       tasks: this.tasks.activityViews(now),
       stepSessionSummary: (sessionId) =>

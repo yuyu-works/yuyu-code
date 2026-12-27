@@ -22,6 +22,7 @@ import { addLogSecret } from '@shared/log/process-log'
 import type { PairedDevice } from '@shared/remote/device'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
+import { isAccountId } from '@shared/remote/protocol'
 import {
   DEFAULT_CHOICES,
   encodeSealed,
@@ -430,6 +431,7 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
     const l = raw.limit as Record<string, unknown>
     if (isId(l.agentId) && typeof l.label === 'string' && l.label) {
       limit = {
+        ...(isAccountId(l.limitAccount) ? { limitAccount: l.limitAccount } : {}),
         agentId: l.agentId,
         label: cutText(l.label, 60),
         ...(typeof l.planLabel === 'string' && l.planLabel
@@ -442,6 +444,16 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
         ...(typeof l.pausedAt === 'number' && Number.isFinite(l.pausedAt) && l.pausedAt >= 0
           ? { pausedAt: l.pausedAt }
           : {}),
+      }
+      const { pausedAt, pausedSessions } = limit
+      if (
+        pausedAt !== undefined &&
+        Array.isArray(l.pauseTimes) &&
+        l.pauseTimes.length === pausedSessions &&
+        l.pauseTimes.includes(pausedAt) &&
+        l.pauseTimes.every((at) => Number.isFinite(at) && at >= 0 && at <= pausedAt)
+      ) {
+        limit.pauseTimes = l.pauseTimes
       }
     }
   }
@@ -608,7 +620,11 @@ export class DeviceNotifications {
   ): Promise<NotificationsState | 'invalid' | null> {
     const { devices } = this.options
     const before = devices.push(deviceId)
-    const target = update.target === undefined ? (before?.target ?? null) : update.target
+    // Each explicit registration has its own identity, even when the token is reused.
+    let target = before?.target ?? null
+    if (update.target !== undefined) {
+      target = update.target ? { ...update.target, apns: { ...update.target.apns } } : null
+    }
     for (const token of [target?.apns.token, target?.activity?.start, target?.activity?.update]) {
       if (token) addLogSecret(token)
     }

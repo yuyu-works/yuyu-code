@@ -167,6 +167,8 @@ export interface PushSenderOptions {
 
 interface Entry {
   job: PushJob
+  /** A rejection belongs to the registration that supplied the token. */
+  apns: NonNullable<DevicePush['target']>['apns']
   /**
    * Cancellation key: notification subject tag, transient Live Activity (`activity`), or a
    * token-scoped Live Activity end (`activity-end:<token>`), which is never cancelled by newer
@@ -286,7 +288,7 @@ export class PushSender {
     }
     const device = this.options.device(job.deviceId)
     const token = device && tokenOf(device.push, job)
-    if (!device || !token || isUnsupportedRichActivity(job, device.push)) {
+    if (!device?.push.target || !token || isUnsupportedRichActivity(job, device.push)) {
       notifyStartNotSent()
       return
     }
@@ -321,6 +323,7 @@ export class PushSender {
     const queue = this.queues.get(job.deviceId) ?? []
     queue.push({
       job,
+      apns: device.push.target.apns,
       key,
       token,
       queuedAt: this.now(),
@@ -503,6 +506,21 @@ export class PushSender {
       push,
     })
     const headers = await pushRequestHeaders(key, url, hostId, body, accessToken)
+    const quota =
+      (entry.job.type === 'alert' && entry.job.event.kind === 'plan-limit') ||
+      (entry.job.type === 'activity' && entry.job.payload?.kind === 'limit')
+    const quotaValid = (): boolean =>
+      this.options.token() !== null &&
+      this.options.shouldSend?.(entry.job, this.now() - entry.queuedAt) !== false
+    if (quota) {
+      const current = this.options.device(deviceId)?.push
+      if (
+        current?.target?.apns !== entry.apns ||
+        current.choices.details !== device.push.choices.details ||
+        !quotaValid()
+      )
+        return { retry: false }
+    }
     if (entry.cancelled || this.stopped) return { retry: false }
     const expiry =
       (entry.job.type === 'alert' && entry.job.event.kind === 'subscription-expiry') ||
@@ -555,7 +573,14 @@ export class PushSender {
       )
         return { retry: false }
       this.options.log('info', `Apple no longer takes a push token of device ${deviceId}`)
-      this.options.unregistered(deviceId, entry.token.kind, entry.token.token)
+      if (
+        !entry.cancelled &&
+        !this.stopped &&
+        this.options.device(deviceId)?.push.target?.apns === entry.apns &&
+        (!quota || quotaValid())
+      ) {
+        this.options.unregistered(deviceId, entry.token.kind, entry.token.token)
+      }
       return { retry: false }
     }
     const reason = refusal ?? `status ${response.status}`

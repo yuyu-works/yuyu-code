@@ -1,8 +1,44 @@
 // Reading a plan's limits from turns and usage windows.
 
-import type { AgentStatus, LastTurn, LastTurnLimit, PlanLimit } from '@shared/agent-host'
+import { createHash } from 'node:crypto'
+import type {
+  AgentStatus,
+  LastTurn,
+  LastTurnLimit,
+  PlanLimit,
+  SessionSummary,
+} from '@shared/agent-host'
 import type { Patch, ThreadState } from '@shared/thread'
-import type { CancelledLimitWindow } from '../storage'
+import type { CancelledLimitWindow, SessionRecord } from '../storage'
+
+/** Bind the pause to one turn without keeping the signed-in account id in session history. */
+export function limitActivityOwner(
+  account: string | null | undefined,
+  sessionId: string,
+  endedAt: number,
+): string | undefined {
+  if (!account) return undefined
+  return createHash('sha256')
+    .update(JSON.stringify([account, sessionId, endedAt]))
+    .digest('hex')
+}
+
+export type ActivitySession = SessionSummary & Pick<SessionRecord, 'limitActivityOwner'>
+
+export function markPause(
+  record: SessionRecord,
+  account: string | null | undefined,
+  at: number,
+): void {
+  record.limitActivityOwner = limitActivityOwner(account, record.id, at)
+}
+
+/** Only the host's activity builder needs the marker. Keep it off public session summaries. */
+export function activitySession(summary: SessionSummary, record: SessionRecord): ActivitySession {
+  return summary.lastTurn?.reason === 'limit' && record.limitActivityOwner
+    ? { ...summary, limitActivityOwner: record.limitActivityOwner }
+    : summary
+}
 
 /** The window that stopped a turn, as its summary names it. */
 export function lastTurnLimit(status: AgentStatus, limit: PlanLimit): LastTurnLimit {

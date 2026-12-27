@@ -963,6 +963,8 @@ export interface SessionRecord {
   instructionsAhead?: true
   /** How its last turn ended; cleared when a turn starts. */
   lastTurn?: LastTurn
+  /** Host-only fingerprint of the account, session and turn that produced a quota pause. */
+  limitActivityOwner?: string
   /** 用户主动点击「不自动继续」取消自动续跑的限额窗口签名；仅在用户主动发起新回合/重试或限额窗口变更时清除。 */
   cancelledLimit?: CancelledLimitWindow
   /** An edit from a message set the turns from it aside; its agent's session is cut at the next send. */
@@ -2584,6 +2586,9 @@ export function parseSessionsFile(
         : {}),
       ...(item.instructionsAhead === true ? { instructionsAhead: true as const } : {}),
       ...lastTurnOf(item.lastTurn),
+      ...(isString(item.limitActivityOwner) && /^[a-f0-9]{64}$/.test(item.limitActivityOwner)
+        ? { limitActivityOwner: item.limitActivityOwner }
+        : {}),
       ...cancelledLimitOf(item.cancelledLimit),
       ...rewoundOf(item.rewound),
       ...carriedOf(item.carried),

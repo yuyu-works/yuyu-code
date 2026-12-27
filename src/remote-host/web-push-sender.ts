@@ -81,7 +81,9 @@ export class WebPushSender {
   private stopped = false
   private readonly timers = new Set<NodeJS.Timeout>()
 
-  constructor(private readonly options: WebPushSenderOptions) {
+  constructor(
+    private readonly options: WebPushSenderOptions & { shouldSend?(job: WebAlert): boolean },
+  ) {
     this.retry = { ...RETRY, ...options.retry }
     this.now = options.now ?? Date.now
     this.fetch = options.fetch ?? fetch
@@ -189,6 +191,16 @@ export class WebPushSender {
     )
       return { retry: false }
     const body = encryptWebPush(payload, p256dh, secrets.auth)
+    const quota = job.event.kind === 'plan-limit'
+    if (quota) {
+      const current = this.options.device(deviceId)
+      if (
+        current?.web !== web ||
+        current.details !== device.details ||
+        this.options.shouldSend?.(job) === false
+      )
+        return { retry: false }
+    }
     const sentAt = this.now()
     const response = await this.fetch(web.endpoint, {
       method: 'POST',
@@ -231,7 +243,13 @@ export class WebPushSender {
       if (job.event.kind === 'subscription-expiry' && this.options.shouldSend?.(job) === false)
         return { retry: false }
       this.options.log('info', `The push service no longer takes device ${deviceId}'s subscription`)
-      this.options.gone(deviceId, web.endpoint)
+      if (
+        !this.stopped &&
+        this.options.device(deviceId)?.web === web &&
+        (!quota || this.options.shouldSend?.(job) !== false)
+      ) {
+        this.options.gone(deviceId, web.endpoint)
+      }
       return { retry: false }
     }
     if (response.status === 429 || response.status >= 500) {

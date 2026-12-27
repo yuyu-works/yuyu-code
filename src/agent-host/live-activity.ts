@@ -21,9 +21,11 @@ import type {
   HostActivityWaitingMeta,
 } from '@shared/host-control'
 import { template, type MessageTemplate } from '@shared/message-templates'
+import { LIMIT_ACTIVITY_MS } from '@shared/remote/limit-activity'
 import { formatStepTitle, type RoundView, type TaskNeed, type TaskView } from '@shared/workflow'
 import { displayActivityText } from '@shared/yuyu/tool-labels'
 import { currentLocale, translate, type HostMessage } from './i18n'
+import { limitActivityOwner, type ActivitySession } from './sessions/limit-windows'
 import { WORKING } from './workflow/views'
 
 /** 失败状态在实时活动中的展示窗口（15 分钟）。 */
@@ -31,7 +33,7 @@ export const HOST_ACTIVITY_ERROR_WINDOW_MS = 15 * 60_000
 /** 完成状态在实时活动中的展示窗口（2 分钟）。 */
 export const HOST_ACTIVITY_ENDED_WINDOW_MS = 2 * 60_000
 /** 套餐限额暂停状态在实时活动中的展示窗口（30 分钟）。 */
-export const HOST_ACTIVITY_LIMIT_WINDOW_MS = 30 * 60_000
+export const HOST_ACTIVITY_LIMIT_WINDOW_MS = LIMIT_ACTIVITY_MS
 
 const MAX_RUNNING_ITEMS = 50
 const MAX_RECENT_ITEMS = 10
@@ -41,7 +43,9 @@ export interface HostActivitySnapshotInput {
   /** 当前主机时间戳（ms）。 */
   now: number
   /** `sessions.activitySummaries(now)` 返回的普通公开会话摘要。 */
-  sessions: readonly SessionSummary[]
+  sessions: readonly ActivitySession[]
+  /** Only pauses recorded under this host account may contribute to the label or count. */
+  limitAccount?: string | null
   /** 当前主机上活跃及近期结束的工作流任务视图。 */
   tasks: readonly TaskView[]
   /** 按需查询工作流本机步骤会话（或原发起会话）的实时摘要，用于提取实时工具活动与权限等待元数据。 */
@@ -298,7 +302,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
   const errorIds = new Set<string>()
   const endedIds = new Set<string>()
 
-  let limitPausedCount = 0
+  const pauseTimes: number[] = []
   let latestLimitSession: SessionSummary | null = null
 
   // 1. 聚合普通公开会话（保持既有过滤、窗口与字段语义完全不变）
@@ -363,7 +367,9 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       s.lastTurn?.reason === 'limit' &&
       now - s.lastTurn.endedAt <= HOST_ACTIVITY_LIMIT_WINDOW_MS
     ) {
-      limitPausedCount++
+      const owner = limitActivityOwner(input.limitAccount, s.id, s.lastTurn.endedAt)
+      if (!owner || s.limitActivityOwner !== owner) continue
+      pauseTimes.push(s.lastTurn.endedAt)
       if (!latestLimitSession || s.lastTurn.endedAt > (latestLimitSession.lastTurn?.endedAt ?? 0)) {
         latestLimitSession = s
       }
@@ -679,14 +685,16 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
 
   // 仅当存在近期因套餐限额暂停的会话时才在实时活动展示限额卡片。
   let limit: HostActivityLimit | null = null
-  if (latestLimitSession?.lastTurn?.limit && limitPausedCount > 0) {
+  if (latestLimitSession?.lastTurn?.limit && input.limitAccount) {
     const lim = latestLimitSession.lastTurn.limit
     limit = {
+      limitAccount: input.limitAccount,
       agentId: latestLimitSession.agentId,
       label: lim.label,
       ...(lim.account ? { planLabel: lim.account } : {}),
       ...(lim.resetsAt !== null ? { resetsAt: lim.resetsAt } : {}),
-      pausedSessions: limitPausedCount,
+      pausedSessions: pauseTimes.length,
+      ...(pauseTimes.length > 1 ? { pauseTimes } : {}),
       pausedAt: latestLimitSession.lastTurn.endedAt,
     }
   }

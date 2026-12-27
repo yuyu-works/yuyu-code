@@ -701,11 +701,15 @@ export interface HostActivityBackground extends HostActivityRecent {
 }
 
 export interface HostActivityLimit {
+  /** Host-only account verified against the individual pauses before aggregation. */
+  limitAccount?: string
   agentId: string
   label: string
   planLabel?: string
   resetsAt?: number
   pausedSessions?: number
+  /** Host-only timestamps for expiring individual pauses in a cached multi-session count. */
+  pauseTimes?: number[]
   /** Timestamp (ms) of the latest session paused by this limit, bounding Live Activity TTL. */
   pausedAt?: number
 }
@@ -803,6 +807,8 @@ export type HostToMain =
       titleTemplate?: MessageTemplate
       bodyTemplate?: MessageTemplate
       kind: 'plan-limit'
+      /** Host-only account at observation, before the notice waits for a failed turn. */
+      limitAccount?: string | null
       agentId: AgentId
       level: PlanLimitNoticeLevel
       /** The account and the window, alike on every host signed in to that account. */

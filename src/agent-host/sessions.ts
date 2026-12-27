@@ -1069,9 +1069,12 @@ import {
   sameTurnWait,
 } from './sessions/thread-activity'
 import {
+  activitySession,
+  type ActivitySession,
   changesPlan,
   limitWindowOf,
   lastTurnLimit,
+  markPause,
   sameLimitWindow,
   sameTurnLimitWindow,
 } from './sessions/limit-windows'
@@ -3601,15 +3604,15 @@ export class SessionManager {
    * snapshot (live sessions, sessions with waiting suggestion cards, or sessions active within the
    * 30-minute activity window). Avoids rebuilding summaries and git PR lookups for old history.
    */
-  activitySummaries(now: number): SessionSummary[] {
+  activitySummaries(now: number): ActivitySession[] {
     const cutoff = now - 30 * 60_000
     const seen = new Set<string>()
-    const out: SessionSummary[] = []
+    const out: ActivitySession[] = []
     for (const [id, live] of this.live) {
       if (live.prepared || live.record.archivedAt !== undefined) continue
       if (!this.isListedOrigin(live.record.origin)) continue
       seen.add(id)
-      out.push(this.summary(id))
+      out.push(activitySession(this.summary(id), live.record))
     }
     for (const [id, record] of this.records) {
       if (seen.has(id) || record.archivedAt !== undefined) continue
@@ -3617,7 +3620,7 @@ export class SessionManager {
       const waiting = (this.deps.cards?.waiting(id) ?? 0) > 0
       const recentTurn = record.lastTurn !== undefined && record.lastTurn.endedAt >= cutoff
       if (!waiting && !recentTurn && record.updatedAt < cutoff) continue
-      out.push(this.summary(id))
+      out.push(activitySession(this.summary(id), record))
     }
     return out
   }
@@ -35208,6 +35211,7 @@ export class SessionManager {
     if (!cachedLimit && typeof this.deps.agents.refreshLimits === 'function') {
       void this.deps.agents.refreshLimits(agentId).catch(() => {})
     }
+    markPause(live.record, this.deps.limitAccount?.(), now)
     return { reason: 'limit', ...failure, limit: lastTurnLimit(status, limit) }
   }
 
@@ -35240,6 +35244,7 @@ export class SessionManager {
       return
     }
     const retryAt = sanitizeRetryAt(limit.resetsAt, this.now())
+    if (last.reason === 'failed') markPause(record, this.deps.limitAccount?.(), last.endedAt)
     record.lastTurn = {
       ...last,
       reason: 'limit',
