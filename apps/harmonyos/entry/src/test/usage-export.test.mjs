@@ -289,7 +289,7 @@ test('offline All time keeps the earlier start from the older computer across mi
   assert.equal((await dashboardFor(state().page, null)).facts.tokens, 90);
 });
 
-test('offline All time aligns days before the newest heatmap starts', async t => {
+test('offline All time and custom ranges align days before the newest heatmap starts', async t => {
   const shared = calendar.heatmapRange(calendar.add(2, from)).from;
   const earlier = calendar.add(-1, shared);
   const { feed, a, offline, state } = await acrossMidnight(t, { kind: 'days', days: 7 }, {
@@ -298,7 +298,18 @@ test('offline All time aligns days before the newest heatmap starts', async t =>
   feed.updateHosts([{ ...a, online: false }, offline]);
   feed.setRange({ kind: 'all' });
   const data = JSON.parse((await exported(state().page))('json').text);
+  assert.equal(data.totals.tokens, 95);
   assert.deepEqual(data.series.points.slice(0, 2).map(p => [p.timestamp, p.tokens]), [[earlier, 5], [shared, 90]]);
+  for (const [start, expected] of [[earlier, 95], [shared, 90]]) {
+    feed.setRange({ kind: 'custom', from: start, to: shared });
+    const p = state().page;
+    const dashboard = await dashboardFor(p, null);
+    const run = await exported(p, 'tokens', null);
+    assert.equal(dashboard.facts.tokens, expected);
+    assert.equal(JSON.parse(run('json').text).totals.tokens, expected);
+    assert.equal(Number(csv(run('csv').text)[0].total_tokens), expected);
+    assert.deepEqual(p.range, { from: start, to: calendar.add(1, shared) });
+  }
 });
 
 test('across midnight a previously selected day keeps matching hourly readings from both computers', async t => {

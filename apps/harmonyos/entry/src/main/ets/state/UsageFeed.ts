@@ -526,11 +526,12 @@ export class UsageFeed {
     let page: UsagePage | null = null;
     if (found.length > 0) {
       const first = fresh ?? found.reduce((a, b) => a.page.today >= b.page.today ? a : b).page;
-      // Each offline All time range starts at that computer's first record.
-      // Another computer's history can predate even the newest heatmap.
       let range = first.range;
       let starts = first.starts;
-      if (fresh === undefined && query.choice.kind === 'all' && found.length > 1) {
+      // Another computer can cover selected days before the newest heatmap starts.
+      // Combine only the ranges already clipped to each computer's coverage.
+      if (fresh === undefined && found.length > 1 &&
+        (query.choice.kind === 'all' || query.choice.kind === 'custom')) {
         range = {
           from: Math.min(...found.map(item => item.page.range.from)),
           to: Math.max(...found.map(item => item.page.range.to)),
