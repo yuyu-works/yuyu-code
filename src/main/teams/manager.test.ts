@@ -5706,6 +5706,57 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       },
     )
 
+    it('1 keeps a team stop when its list is unread and the version number is reused', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      const computer = earlierCopy()
+      const shown = () =>
+        computer.snapshot().byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId)
+      const savedStop = async () => {
+        const saved = (await secretsOf(secondDevDir, ownerId, teamId))!
+        const entries = saved.offlineCache!.withdrawals.team!.entries
+        return entries.find((e) => e.resourceId === resourceId)!
+      }
+
+      // Only the stop reaches this computer. Seeing v3 would pause the team on the next read.
+      await useNewVersion(owner, content, 'original', projectId)
+      await stopVersion(owner, content, 2)
+      drop = { path: new RegExp(`/resources/${resourceId}(/versions/2)?$`), how: 'network' }
+      await computer.syncAllTeams()
+      drop = null
+      const before = await savedStop()
+      expect(before).toMatchObject({ version: 2, mode: 'security-stop' })
+      expect(before.digestHex).toBeUndefined()
+      expect(shown()?.version).toBe(1)
+
+      const skill = `team:3:${resourceId}`
+      const table = `proj:${projectId}:4:${projectId}`
+      const [restoreOriginal, restoreTable] = lose(teamId, skill, table, `team:5:${teamId}`)
+      await syncAndAccept(owner, teamId)
+      await useNewVersion(owner, content, 'replacement')
+      drop = { path: new RegExp(`/teams/${teamId}/withdrawals$`), how: 'network' }
+      await computer.syncAllTeams()
+      drop = null
+      expect(summaryOf(computer, teamId)).toMatchObject({
+        connection: 'partial',
+        lockState: { level: 'none' },
+      })
+      const withdrawn = { mode: 'security-stop', fromScope: 'team' }
+      expect(shown()).toMatchObject({ version: 2, body: 'replacement', withdrawn })
+      expect.soft((await savedStop()).digestHex).toBeNull()
+
+      await syncAndAccept(computer, teamId)
+      lose(teamId, skill)
+      await syncAndAccept(computer, teamId)
+      restoreOriginal!()
+      restoreTable!()
+      expect(await computer.runContent(teamId, projectId)).toMatchObject({
+        resources: [{ resource: { version: 2, body: 'original' }, withdrawn }],
+      })
+      expect(shown()).toMatchObject({ version: 2, body: 'original', active: false, withdrawn })
+    })
+
     const interruptions = ['rollback', 'unread lists', 'cache write', 'state write'] as const
     it.each(interruptions)('1 keeps a project stop after an interrupted read (%s)', checkStop)
 

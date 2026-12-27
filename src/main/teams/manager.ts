@@ -1003,7 +1003,7 @@ function noteDigests(
   for (const [from, list] of Object.entries(lists)) {
     // keepList replaces a list only after a complete read. Cached stops may predate reused numbers.
     const saved = before?.withdrawals[from]
-    const cached = resources !== undefined && from !== 'team' && list === saved
+    const cached = resources !== undefined && list === saved
     const current = cached ? [] : (resources ?? [])
     const seen = [...(saved?.entries ?? []), ...(before?.detail.resources ?? []), ...current]
     list.entries = list.entries.map((entry) => {
