@@ -47,7 +47,7 @@ import {
   botRoutineTitle, buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams, buildMoveQueuedParams, commandOfInput,
   DEFAULT_WORKTREE_BRANCH_TEMPLATE, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, normalizeBotProjectPath, normalizeFileDiffTooLargeReason, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
   parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMessages,
-  parseDeviceJoin, parseMcpToolRef, parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, parseRequestTexts,
+  parseDeviceJoin, parseMcpToolRef, parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, hasOtherRequestContent, parseRequestTexts,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, parseSummarySavedCommits, parseWorktreeHolds,
   parseWorktreeInspection, parseWorktreeKept, parseWorktreeSaved, permissionCommandOf, questionFirstLine, registerDecisionEntry,
   registerKettuEvent, registerSessionContinuesAt,
@@ -523,6 +523,7 @@ export interface LiveSessionUpdate {
   archivedSessions?: SessionSummary[];
   botSessions?: SessionSummary[];
   taskSessions?: SessionSummary[];
+  routineSessions?: SessionSummary[];
   tasks?: TaskSummary[];
   taskChanged?: TaskSummary;
   taskView?: TaskViewSummary;
@@ -2101,7 +2102,9 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
           risky: typeof permission?.risky === 'boolean' ? permission.risky : undefined,
           reason: text(permission?.reason) || undefined,
           texts: raw.permissionResult == null ? parseRequestTexts(raw.content) : undefined,
+          hasOtherContent: hasOtherRequestContent(raw.content) || undefined,
           command: permissionCommandOf(category, text(raw.title), input || text(raw.command), mcpTool ?? displayMcpTool),
+          commandInput: text(raw.commandInput) || undefined,
           filePath: locationPaths[0],
           locationPaths: locationPaths.length > 0 ? locationPaths : undefined,
           mcpTool,
@@ -5182,6 +5185,7 @@ export class LiveSessions {
             archivedSessions: lists.archivedSessions,
             botSessions: lists.botSessions,
             taskSessions: lists.taskSessions,
+            routineSessions: lists.routineSessions,
             removedSessionId,
             removedSessionIds: [removedSessionId],
           };
@@ -5206,6 +5210,7 @@ export class LiveSessions {
           archivedSessions: lists.archivedSessions,
           botSessions: lists.botSessions,
           taskSessions: lists.taskSessions,
+          routineSessions: lists.routineSessions,
           summary: prepared === undefined ? this.mapSummary(summary) : undefined,
           preparedSessionId: prepared === undefined ? undefined : identifier(summary.id),
           preparedConfig: prepared === undefined ? undefined : configOptions(prepared.config),
@@ -5736,6 +5741,7 @@ export class LiveSessions {
         subSessions: lists.subSessions,
         archivedSessions: lists.archivedSessions,
         taskSessions: lists.taskSessions,
+        routineSessions: lists.routineSessions,
       };
     }
     if (request.method === 'bots.list') {
@@ -6095,6 +6101,7 @@ export class LiveSessions {
         archivedSessions: lists.archivedSessions,
         botSessions: lists.botSessions,
         taskSessions: lists.taskSessions,
+        routineSessions: lists.routineSessions,
         listedSessionIds: Array.from(summaries.keys()),
         ...(sessionListRemovedIds === undefined ? {} : { sessionListRemovedIds }),
       };
@@ -6160,6 +6167,7 @@ export class LiveSessions {
         archivedSessions: lists.archivedSessions,
         botSessions: lists.botSessions,
         taskSessions: lists.taskSessions,
+        routineSessions: lists.routineSessions,
       };
     }
     if (request.method === 'sessions.create' || request.method === 'sessions.fork' ||
@@ -6182,6 +6190,7 @@ export class LiveSessions {
         archivedSessions: lists.archivedSessions,
         botSessions: lists.botSessions,
         taskSessions: lists.taskSessions,
+        routineSessions: lists.routineSessions,
       };
     }
     if (request.method === 'sessions.requests') {
@@ -6524,6 +6533,7 @@ export class LiveSessions {
       archivedSessions: lists.archivedSessions,
       botSessions: lists.botSessions,
       taskSessions: lists.taskSessions,
+      routineSessions: lists.routineSessions,
     };
   }
 
@@ -6573,6 +6583,7 @@ export class LiveSessions {
     archivedSessions: SessionSummary[];
     botSessions: SessionSummary[];
     taskSessions: SessionSummary[];
+    routineSessions: SessionSummary[];
   } {
     const all: SessionSummary[] = [];
     const byId = new Map<string, SessionSummary>();
@@ -6590,6 +6601,7 @@ export class LiveSessions {
     const archivedSessions: SessionSummary[] = [];
     const botSessions: SessionSummary[] = [];
     const taskSessions: SessionSummary[] = [];
+    const routineSessions: SessionSummary[] = [];
     for (const s of all) {
       if (s.archivedAt !== undefined && s.origin !== 'subagent' && s.origin !== 'bot_main') {
         archivedSessions.push(s);
@@ -6604,6 +6616,10 @@ export class LiveSessions {
         continue;
       }
       if (this.isArchived(s.id, byId)) continue;
+      if (s.origin === 'routine') {
+        routineSessions.push(s);
+        continue;
+      }
       if (s.origin === 'subagent') {
         subSessions.push(s);
         continue;
@@ -6621,7 +6637,7 @@ export class LiveSessions {
       if (ta !== tb) return tb - ta;
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     });
-    return { topLevel, subSessions, archivedSessions, botSessions, taskSessions };
+    return { topLevel, subSessions, archivedSessions, botSessions, taskSessions, routineSessions };
   }
 
   private mapSummary(raw: WireObject, registerSideEffects: boolean = true): SessionSummary {
