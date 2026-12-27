@@ -3,6 +3,12 @@ import Foundation
 /// Additional limits for the short command or address printed on a routine card.
 /// The regular headline and permission checks still apply.
 public enum RoutineQuickInput {
+  /// A routine card cannot distinguish two different one-time approvals.
+  public static func soleAllowOnce(in options: [PendingPermission.Option]) -> PendingPermission.Option? {
+    let choices = options.filter { $0.kind == .allowOnce }
+    return choices.count == 1 ? choices.first : nil
+  }
+
   public static func permits(_ tool: ToolEntry, isMcp: Bool) -> Bool {
     guard !isMcp, tool.titleTemplate?.key != "codex.approval.mcpToolTitle",
       tool.permission?.mcpTool == nil, tool.permission?.displayMcpTool == nil,

@@ -17,6 +17,16 @@ struct RoutineQuickInputTests {
     return tool
   }
 
+  @Test func oneTimeApprovalMustBeUnambiguous() {
+    let first = PendingPermission.Option(id: "a", name: "Allow once in project", kind: .allowOnce)
+    let second = PendingPermission.Option(id: "b", name: "Allow once outside project", kind: .allowOnce)
+    let deny = PendingPermission.Option(id: "deny", name: "Deny", kind: .rejectOnce)
+    let cancel = PendingPermission.Option(id: "cancel", name: "Cancel", kind: .rejectOnce)
+    #expect(RoutineQuickInput.soleAllowOnce(in: [deny]) == nil)
+    #expect(RoutineQuickInput.soleAllowOnce(in: [deny, first, cancel]) == first)
+    #expect(RoutineQuickInput.soleAllowOnce(in: [first, deny, second]) == nil)
+  }
+
   @Test func executionArgumentsChangeTheReviewedRequest() throws {
     let plain = try tool("pnpm test")
     let extra = #"{"command":"pnpm test","cwd":"/other"}"#
