@@ -61,7 +61,11 @@ internal fun SessionSummary.currentWorkText(): String? =
 
 /** An open turn includes time spent waiting for approval. Other branches can still be working. */
 internal fun HomeNode.cardRunning(waiting: Boolean): Boolean {
-    if (!waiting || !running) return running
+    if (!running) return false
+    // A dispatched job can still be blocked when its approval is counted in another Bot's chat.
+    val workWaits = session?.isBotWork == true && ownWaits
+    if (!waiting && !workWaits) return true
+
     fun activeAgent(parent: SessionSummary?, agents: List<SessionSummary>) =
         parent?.waitsForTasks != true && agents.any { it.isWorking && !it.isWaitingUser }
 

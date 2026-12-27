@@ -2,12 +2,17 @@ package com.anzhiyu.yuyucode.android.ui.home.cards
 
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.NeedItem
+import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.system.BackgroundWords
 import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
 import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.BotRequestSource
+import com.anzhiyu.yuyucode.kit.model.BotRequestSourceKind
+import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.BotWorkVisibility
@@ -15,12 +20,14 @@ import com.anzhiyu.yuyucode.kit.model.HomeProjectLayout
 import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.Project
+import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StillRunning
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -44,8 +51,14 @@ class CardWorkIndexTest {
         origin = SessionOrigin.BOT_WORK, bot = BotSessionRef(bot.id, visibility = BotWorkVisibility.PROJECT),
     )
 
-    private fun snapshot(sessions: List<SessionSummary>): HomeProjectsSnapshot {
-        val state = host.state.value.copy(projects = listOf(project), bots = listOf(bot), sessions = sessions)
+    private fun snapshot(
+        sessions: List<SessionSummary>,
+        bots: List<BotView> = listOf(bot),
+        requests: List<BotRequest> = emptyList(),
+    ): HomeProjectsSnapshot {
+        val state = host.state.value.copy(
+            projects = listOf(project), bots = bots, sessions = sessions, botRequests = requests,
+        )
         return HomeProjectsSnapshot.build(
             listOf(host to state), false, HomeProjectLayout.COMPUTER, HomeProjectSort.CUSTOM,
             showEmpty = true, flatOrder = emptyList(),
@@ -96,6 +109,47 @@ class CardWorkIndexTest {
         assertEquals(1, batch.waiting)
         assertEquals(1, batch.running)
         assertEquals(home.subtitle(0L), batch.subtitle(0L))
+    }
+
+    @Test fun approvalInAssistantChatDoesNotMakeDispatchedWorkRun() = runBlocking {
+        val assistant = BotView(id = "assistant", name = "Assistant", mainSessionId = "chat", needsYouCount = 1)
+        val waiting = work("work").copy(
+            status = SessionStatus.AWAITING_PERMISSION, permissionCount = 1, attention = SessionAttention.PERMISSION,
+        )
+        val chat = waiting.copy(
+            id = "chat", origin = SessionOrigin.BOT_MAIN, bot = BotSessionRef(assistant.id, BotSessionRef.Role.MAIN),
+        )
+        val request = BotRequest(
+            id = "job", botId = bot.id, sessionId = waiting.id,
+            source = BotRequestSource(kind = BotRequestSourceKind.Handoff), status = BotRequestStatus.WaitingUser,
+            escalatedSessionId = chat.id, escalatedEntryId = "card",
+        )
+        val agent = work("agent").copy(origin = SessionOrigin.SUBAGENT, bot = null, parentId = waiting.id)
+        val store = RequestStore(this)
+        for (child in listOf(null, agent)) {
+            val snapshot = snapshot(listOfNotNull(chat, waiting, child), listOf(assistant, bot), listOf(request))
+            val project = snapshot.allFlatEditableItems.single()
+            val state = project.hostState
+            val states = mapOf(host.id to state)
+            val entries = store.collectEntries(listOf(host), states, emptyMap())
+            assertEquals(listOf(chat.id), entries.map { it.sessionId })
+            val bots = state.bots.map { HomeBotItem(host, state, it) }
+            val home = cardHomeRows(snapshot, bots, entries)
+            val questions = Questions(entries)
+            val index = CardWorkIndex(
+                CardHomeDispatch(snapshot, bots, questions), questions, states, mapOf(project.id to project),
+            )
+            val row = index.byProject.getValue(project.id).single()
+            val running = if (child == null) 0 else 1
+            assertEquals(1, home.bots.sumOf { it.waiting })
+            assertEquals(0, home.bots.sumOf { it.running })
+            assertEquals(0, home.projects.single().waiting)
+            assertEquals(running, home.projects.single().running)
+            assertEquals(bot.id, row.bot?.bot?.id)
+            assertFalse(RowFilter.Waiting.matches(row.node, questions))
+            assertEquals(running, row.running)
+            assertEquals(child != null, RowFilter.Running.matches(row.node, questions))
+        }
     }
 
     @Test fun dispatchCountsOnlyAnIndependentlyRunningAgent() {
