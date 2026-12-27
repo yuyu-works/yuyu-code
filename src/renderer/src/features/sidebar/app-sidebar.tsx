@@ -273,7 +273,7 @@ import {
 import { useSidebarStatusMatches, type SidebarStatusMatches } from './use-sidebar-status-matches'
 import { useStableActiveRows } from './use-stable-active-rows'
 import { SortableGroup, SortableList } from './sortable-list'
-import { TaskRow } from './task-row'
+import { TaskRow } from './task-row-part'
 import { RowHostName } from './row-host-name'
 import { UnreadHosts } from './unread-hosts'
 

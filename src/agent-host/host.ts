@@ -186,7 +186,6 @@ import type {
   FormValues,
   FromDevice,
   FromYuyuEvent,
-  FromSession,
   QuestionAnswer,
   UserContent,
 } from '@shared/thread'
@@ -583,15 +582,8 @@ import { WorkflowMarketTools } from './host/workflow-market-tools'
 import { WorkflowSuggestions, suggestionsFile } from './workflow/suggestions'
 import { needsYouBody } from './workflow/ask-user'
 import { publishWorkflowPrompt } from './workflow/prompts'
-import {
-  finalStepDisplayName,
-  formatWorkflowCompletionReport,
-  selectFinalTaskRounds,
-  workflowCompletionFromSession,
-  type FinalStepOutcome,
-} from './workflow/completion-report'
+import { returnWorkflow } from './host/return-workflow'
 import { TASK_ID } from './workflow/model'
-import { deliveryOf } from './workflow/views'
 import { routineAccessRevokedNotice, type RoutineSessionHooksRef } from './routines/hooks'
 import { ScratchFolders } from './scratch'
 import { createWorktreeGit } from './worktrees/git'
@@ -6570,89 +6562,8 @@ export class AgentHost {
     })
   }
 
-  private async taskEnded(view: TaskView, written: boolean): Promise<void> {
-    const from = view.from
-    if (!from) return
-    const writtenBy = written
-      ? (this.workflowSuggestions.draftAgent(view.workflowId) ??
-        this.sessions.sessionAgent(from.sessionId))
-      : null
-    const source = this.sessions.sessionInfo(from.sessionId)
-    const hold =
-      source?.origin === 'user' &&
-      !source.startedBy &&
-      !source.botId &&
-      !this.bots.botIdOfMainSession(from.sessionId) &&
-      !this.bots.botIdOfChat(from.sessionId) &&
-      !this.tasks.fromOutside(view.id) &&
-      !this.tasks.startOf(view.id)?.channel
-    const delivery = deliveryOf(view, writtenBy, Date.now())
-    try {
-      if (!hold || view.status === 'cancelled')
-        await this.sessions.taskDelivered(from.sessionId, delivery)
-    } catch (error) {
-      this.diagnostics.log('warn', `Could not deliver task ${view.id}: ${(error as Error).message}`)
-    }
-    if (view.status !== 'done' && view.status !== 'dropped') return
-    try {
-      const finalRounds = selectFinalTaskRounds(view)
-      const finalSteps: FinalStepOutcome[] = await Promise.all(
-        finalRounds.map(async (round) => {
-          let latestReply: string | null = null
-          if (round.sessionId) {
-            if (round.hostId) {
-              try {
-                const inspected = await this.dispatcher.inspectRemoteSession(
-                  round.hostId,
-                  round.sessionId,
-                )
-                latestReply = inspected.lastReply
-              } catch (error) {
-                this.diagnostics.log(
-                  'warn',
-                  `Could not inspect remote workflow step ${round.hostId}:${round.sessionId}: ${(error as Error).message}`,
-                )
-              }
-            } else if (this.sessions.has(round.sessionId)) {
-              await this.sessions.waitForTurnIdle(round.sessionId, 15_000).catch(() => {})
-              latestReply = await this.sessions.lastReply(round.sessionId).catch(() => null)
-            }
-          }
-          const agentName = round.by ? this.agents.name(round.by.agentId) || round.by.agentId : null
-          return {
-            round,
-            stepName: finalStepDisplayName(view, round),
-            agentName,
-            latestReply,
-          }
-        }),
-      )
-      const reportText = formatWorkflowCompletionReport(view, finalSteps, undefined, hold)
-      if (hold) {
-        const last = finalSteps.at(-1)
-        const conclusion = last?.round.note?.trim() || last?.latestReply?.trim()
-        await this.sessions.taskDelivered(
-          from.sessionId,
-          {
-            ...delivery,
-            heldForUser: true,
-            ...(conclusion ? { conclusion: conclusion.split('\n')[0] } : {}),
-          },
-          reportText,
-        )
-        return
-      }
-      const reportFrom: FromSession = {
-        ...workflowCompletionFromSession(view, finalSteps, Date.now()),
-        ...(this.tasks.fromOutside(view.id) ? { outside: true as const } : {}),
-      }
-      await this.sessions.deliverWorkflowReport(from.sessionId, reportText, reportFrom)
-    } catch (error) {
-      this.diagnostics.log(
-        'warn',
-        `Could not report workflow completion for task ${view.id}: ${(error as Error).message}`,
-      )
-    }
+  private taskEnded(view: TaskView, written: boolean): Promise<void> {
+    return returnWorkflow(this, view, written)
   }
 
   /** Save as my workflow, on a task that ran on a workflow its agent wrote for it and ended done. */
