@@ -5947,12 +5947,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   /** Once the Bot has a chat, what waited for it belongs there. */
-  async moveBotFirstDraft(hostId: string, botId: string, fullSessionId: string): Promise<void> {
-    const id = this.botFirstDraftId(hostId, botId);
+  moveBotFirstDraft(hostId: string, botId: string, fullSessionId: string): Promise<void> {
+    return this.moveFirstDraft(this.botFirstDraftId(hostId, botId), fullSessionId);
+  }
+
+  /** Transfer directly from the owning draft, keeping it until the session has been saved. */
+  async moveFirstDraft(id: string, fullSessionId: string): Promise<void> {
+    const hostId = id.split('/')[0];
     if (!this.drafts.retryRead(id)) return;
     let source = this.loadDraft(id);
-    if (boxIsEmpty(source) || !this.drafts.retryRead(fullSessionId)) return;
-    // Give a draft saved by an earlier version a stable identity before moving it.
+    if (source.pending || (source.outgoing?.length ?? 0) > 0 || boxIsEmpty(source)) return;
+    if (!this.drafts.retryRead(fullSessionId)) return;
+    // Give a chat draft or an older incoming share a stable identity before moving it.
     if (!source.botDraftVersion) {
       source = withSessionChanges(source, { botDraftVersion: util.generateRandomUUID() });
       this.updateDraft(id, source);
@@ -5974,6 +5980,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       });
     }
     if (!await this.persistDraft(fullSessionId) || this.loadDraft(id) !== source) return;
+    const box = this.attachmentDrafts.get(id);
+    if (box) box.releaseTiles(box.take());
     this.updateDraft(id, { text: '', held: [] });
     await this.persistDraft(id);
   }
@@ -10359,20 +10367,44 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   /** The original call can still succeed after the button timed out and restored its draft. */
   firstSendAnswered(id: string, item: HeldMessage): void {
-    this.endSend(id, item);
-    if (item.send && this.loadDraft(id).pending?.requestId === item.send.requestId) this.sendArrived(id);
+    // A timeout already retired the outgoing item. Do not invalidate a transfer started by a check.
+    const draft = this.loadDraft(id);
+    if (draft.outgoing?.some((sent: HeldMessage): boolean => sent.id === item.id)) this.endSend(id, item);
+    if (item.send && draft.pending?.requestId === item.send.requestId) this.sendArrived(id);
+  }
+
+  /** The timeout put the first text and files before the follow-up. Only retire a matching prefix. */
+  private firstFollowUp(draft: SessionDraft): PendingBotDraft | undefined {
+    const later = draft.pending?.firstFollowUp ?? '';
+    if (!later) return undefined;
+    const split = draft.text.lastIndexOf('\n\n' + later);
+    if (split < 0) return undefined;
+    const original = draft.text.slice(0, split);
+    const files = draft.attachments ?? [];
+    for (let n = files.length; n >= 0; n--) {
+      if (sentMessage(original, files.slice(0, n), draft.refs) === draft.pending?.message) {
+        return { text: draft.text.slice(split + 2), attachments: files.slice(n) };
+      }
+    }
+    return undefined;
   }
 
   /** What was written since is another message, and stays. */
   private sendArrived(id: string): void {
     const draft = this.loadDraft(id);
-    const later = draft.pending?.firstFollowUp ?? '';
-    const suffix = '\n\n' + later;
-    const joined = later.length > 0 && draft.text.endsWith(suffix) &&
-      sentMessage(draft.text.slice(0, -suffix.length), draft.attachments, draft.refs) === draft.pending?.message;
-    if (boxIsUnedited(draft) || joined) {
+    const later = this.firstFollowUp(draft);
+    if (later) {
+      const box = this.attachmentDrafts.get(id);
+      const count = (draft.attachments?.length ?? 0) - later.attachments.length;
+      if (box && count > 0) {
+        const tiles = box.take();
+        box.releaseTiles(tiles.slice(0, count));
+        box.putBack(tiles.slice(count));
+      }
+      this.changeDraft(id, { text: later.text, attachments: later.attachments, refs: [], options: undefined, pending: undefined });
+    } else if (boxIsUnedited(draft)) {
       this.attachmentDrafts.get(id)?.take();
-      this.changeDraft(id, { text: joined ? later : '', attachments: [], refs: [], options: undefined, pending: undefined });
+      this.changeDraft(id, { text: '', attachments: [], refs: [], options: undefined, pending: undefined });
     } else this.changeDraft(id, { pending: undefined });
     void this.persistDraft(id);
     this.tileWatchers.get(id)?.();

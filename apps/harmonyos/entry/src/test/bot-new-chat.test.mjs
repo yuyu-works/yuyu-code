@@ -331,6 +331,148 @@ test('first Bot receipt: typing during the timeout cannot bypass confirmation', 
   assert.equal(phone.store.draftText('h1/sess-main'), 'Two');
 });
 
+async function timedOutFollowUp(t, chatId, sent, added) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const check = Promise.withResolvers();
+  const phone = await onPage([EMPTY_MAIN, BLANK], store => { store.checkSend = () => check.promise; });
+  const key = firstMessageDraftId('h1', 'bot-busy', chatId);
+  if (chatId !== 'main') phone.show(chatId);
+  phone.type('One');
+  if (sent) phone.page.firstBox.addRecord(sent);
+  await phone.send();
+  phone.type('Two');
+  if (added) phone.page.firstBox.addRecord(added);
+  t.mock.timers.tick(30000);
+  await settled();
+  assert.equal(phone.view().typed, 'One\n\nTwo');
+  const sends = () => phone.asked.filter(call => call.method === 'bots.sendChat');
+  assert.equal(sends().length, 1);
+  assert.equal(phone.disk.get(key).pending.requestId, sends()[0].params.requestId);
+  return { phone, key, check, sends };
+}
+
+for (const chatId of ['blank', 'main']) {
+  for (const receipt of ['late reply', 'positive check']) {
+    test(`first Bot receipt: ${chatId} keeps its follow-up after a ${receipt}`, async t => {
+      const { phone, key, check, sends } = await timedOutFollowUp(t, chatId);
+      const main = chatId === 'main';
+      const target = 'h1/sess-' + chatId;
+      const chats = main ? [MAIN, BLANK] : [EMPTY_MAIN, SENT];
+      const shared = { id: 'shared', name: 'shared.txt', type: 'text/plain' };
+      await phone.store.addToBotDraft('h1', 'bot-busy', 'Shared', [shared]);
+      const reply = { sessionId: 'sess-' + chatId, bot: botAt(6000, chats) };
+      if (receipt === 'late reply') {
+        phone.answer('bots.sendChat', reply);
+      } else {
+        phone.push(reply.bot);
+        phone.page.syncSessionAndVisibility();
+        assert.equal(phone.store.draftText(target), '');
+        check.resolve(true);
+      }
+      await settled();
+      const expected = main ? 'Two\n\nShared' : 'Two';
+      assert.equal(phone.store.activeSessionId, target);
+      assert.equal(phone.store.activeDraft.text, expected);
+      // The other answer and another appearance must not append the same draft again.
+      if (receipt === 'positive check') phone.answer('bots.sendChat', reply);
+      else check.resolve(true);
+      await settled();
+      phone.page.syncSessionAndVisibility();
+      await settled();
+      assert.equal(sends().length, 0);
+      assert.equal(phone.disk.has(key), false);
+      assert.equal(phone.disk.get(target).text, expected);
+      assert.deepEqual(phone.disk.get(target).attachments ?? [], main ? [shared] : []);
+      assert.deepEqual(phone.store.botFirstDraft('h1', 'bot-busy'),
+        main ? null : { text: 'Shared', attachments: [shared] });
+      phone.page.aboutToDisappear();
+      const back = await onPage(chats, (_, disk) => {
+        for (const [id, draft] of phone.disk) disk.set(id, structuredClone(draft));
+      });
+      if (!main) {
+        assert.equal(back.view().typed, 'Shared');
+        back.show(chatId);
+      }
+      await settled();
+      assert.equal(back.store.activeDraft.text, expected);
+      assert.equal(back.asked.some(call => call.method === 'bots.sendChat'), false);
+    });
+  }
+}
+
+for (const defaultChatId of ['main', 'blank']) {
+  test('first Bot receipt: late reply while saving a checked follow-up, default ' + defaultChatId, async t => {
+    const { phone, key, check } = await timedOutFollowUp(t, 'blank');
+    const bot = botAt(6000, [EMPTY_MAIN, SENT]);
+    phone.push(bot);
+    phone.page.syncSessionAndVisibility();
+    const writing = Promise.withResolvers();
+    const write = phone.store.draftStorage.write.bind(phone.store.draftStorage);
+    phone.store.draftStorage.write = async (id, value) => {
+      if (id === key) await writing.promise;
+      await write(id, value);
+    };
+    check.resolve(true);
+    await settled();
+    // Becoming the default must not make the closed editor's text an incoming share.
+    const updated = botAt(7000, [EMPTY_MAIN, SENT], { defaultChatId });
+    phone.answer('bots.sendChat', { sessionId: 'sess-blank', bot: updated });
+    await settled();
+    assert.equal(phone.store.botDefaultChatId('h1', 'bot-busy'), defaultChatId);
+    writing.resolve();
+    await settled();
+    assert.equal(phone.store.activeDraft.text, 'Two');
+    assert.equal(phone.disk.get('h1/sess-blank').text, 'Two');
+    assert.equal(phone.disk.has(key), false);
+  });
+}
+
+test('first Bot receipt: a follow-up keeps added files and later edits in its own session', async t => {
+  const target = 'h1/sess-blank';
+  const sent = { id: 'first', name: 'first.txt', type: 'text/plain' };
+  const added = { id: 'next', name: 'next.txt', type: 'text/plain' };
+  const { phone, key, check, sends } = await timedOutFollowUp(t, 'blank', sent, added);
+  phone.type('One\n\nTwo edited');
+  phone.show('main');
+  phone.type('Other');
+  check.resolve(true);
+  await settled();
+  phone.push(botAt(6000, [EMPTY_MAIN, SENT]));
+  assert.equal(phone.view().typed, 'Other');
+  phone.store.setDraft(target, 'Existing');
+  phone.show('blank');
+  await settled();
+  assert.equal(phone.store.activeDraft.text, 'Existing\n\nTwo edited');
+  assert.deepEqual(phone.disk.get(target).attachments, [added]);
+  assert.equal(phone.disk.has(key), false);
+  phone.show('main');
+  phone.show('blank');
+  await settled();
+  assert.equal(phone.store.activeDraft.text, 'Existing\n\nTwo edited');
+  assert.deepEqual(phone.disk.get(target).attachments, [added]);
+  assert.equal(sends().length, 1);
+});
+
+test('first Bot receipt: a follow-up keeps a file still uploading when the reply arrives', async t => {
+  const { phone, key } = await timedOutFollowUp(t, 'blank');
+  const upload = Promise.withResolvers();
+  const attachment = { id: 'later', name: 'later.txt', type: 'text/plain' };
+  const client = phone.store.clients.get('h1');
+  const call = client.call.bind(client);
+  client.call = (req, ...args) => req.method === 'attachments.add' ? upload.promise : call(req, ...args);
+  const adding = phone.page.firstBox.add({ key: 'local', name: attachment.name },
+    async () => ({ bytes: new Uint8Array(2), mimeType: 'text/plain', thumb: null }));
+  await settled();
+  phone.answer('bots.sendChat', { sessionId: 'sess-blank', bot: botAt(6000, [EMPTY_MAIN, SENT]) });
+  await settled();
+  upload.resolve({ attachment });
+  await adding;
+  await settled();
+  assert.equal(phone.store.activeDraft.text, 'Two');
+  assert.deepEqual(phone.disk.get('h1/sess-blank').attachments, [attachment]);
+  assert.equal(phone.disk.has(key), false);
+});
+
 async function unansweredShare(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const receipt = Promise.withResolvers();

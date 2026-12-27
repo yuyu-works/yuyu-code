@@ -142,6 +142,7 @@ export struct BotChatPage {
   /** Only this part of the Bot's incoming draft has been shown in the editor. */
   private shownShare: PendingBotDraft | null = null;
   private firstFilesChecked: boolean = false;
+  private waitingForFirstUpload: boolean = false;
   private firstConnected: boolean = false;
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
@@ -154,6 +155,7 @@ export struct BotChatPage {
     this.firstTiles = this.firstBox.items.slice();
     this.syncFirstSend();
     this.storeFirstDraft();
+    if (this.waitingForFirstUpload) this.onChatShown();
   };
 
   onBack: () => void = () => {};
@@ -283,6 +285,7 @@ export struct BotChatPage {
   }
 
   private closeFirstDraft(): void {
+    this.waitingForFirstUpload = false;
     this.shownShare = null;
     if (this.firstDraftId.length > 0) this.store.closeDraftBox(this.firstDraftId, this.firstTilesChanged);
     this.firstDraftId = '';
@@ -483,10 +486,23 @@ export struct BotChatPage {
     this.firstFilesChecked = online;
   }
 
-  /** The default chat has a session, begun here or elsewhere: what was stored for it goes there. */
+  /** A chat owns its first draft. Only the default chat also owns the Bot's incoming shares. */
   private onChatShown(): void {
-    if (this.isSendingFirst() || this.firstUnsure || this.shownChat !== this.chatInView() ||
-      !this.showsDefaultChat()) return;
+    if (this.isSendingFirst() || this.firstUnsure || this.shownChat !== this.chatInView()) return;
+    const session = this.resolvedFullSessionId();
+    if (!session) return;
+    // Taking a tile before its upload completes would discard the arriving file.
+    this.waitingForFirstUpload = this.firstTiles.some((tile: DraftTile): boolean =>
+      tile.record === undefined && tile.error === undefined);
+    if (this.waitingForFirstUpload) return;
+    if (!this.showsDefaultChat()) {
+      const id = this.firstDraftId;
+      if (!id || this.shownShare) return;
+      this.closeFirstDraft();
+      this.firstDraft = '';
+      void this.store.moveFirstDraft(id, session);
+      return;
+    }
     // An edit after dispatch belongs in the new session alongside any later incoming share.
     const files = this.firstBox?.records() ?? [];
     if (this.shownShare || this.firstDraft.length > 0 || files.length > 0) {
@@ -496,7 +512,7 @@ export struct BotChatPage {
       this.firstBox?.take();
       this.closeFirstDraft();
     }
-    void this.store.moveBotFirstDraft(this.hostId, this.botId, this.resolvedFullSessionId());
+    void this.store.moveBotFirstDraft(this.hostId, this.botId, session);
   }
 
   private storeFirstDraft(): void {
