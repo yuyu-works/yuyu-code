@@ -14,10 +14,8 @@ interface RelayRecord {
 
 export type RelayHistory = Record<string, RelayRecord>
 export type RelayEvent =
-  | {
-      kind: 'unreachable' | 'dropped' | 'joined' | 'reachable' | 'answered' | 'closed'
-      url: string
-    }
+  | { kind: 'unreachable' | 'joined'; url: string; retry?: boolean }
+  | { kind: 'dropped' | 'reachable' | 'answered' | 'closed'; url: string }
   | { kind: 'stable'; url: string; since: number }
   | { kind: 'network' }
 
@@ -48,10 +46,8 @@ export function relayEvent(
 ): RelayHistory {
   const next = recentRelays(history, now)
   if (event.kind === 'network') {
-    for (const node of Object.values(next)) {
-      node.lastFailure = null
-      node.until = 0
-    }
+    // Outages cannot span networks. Keep the saved deadline until the retry has a result.
+    for (const node of Object.values(next)) node.lastFailure = null
     return next
   }
   const { url } = event
@@ -66,7 +62,7 @@ export function relayEvent(
     return next
   }
   if (event.kind === 'joined') {
-    if (node.until <= now) node.until = 0
+    if (event.retry || node.until <= now) node.until = 0
     node.joins.push(now)
     return next
   }
@@ -89,7 +85,8 @@ export function relayEvent(
   const frequent = count >= 3 && count * 10 >= (count + node.joins.length) * 3
   // A manual or last-resort dial during a rest cannot extend it. A failed retry can,
   // even when the failures that led to the first rest have aged out.
-  if (node.until <= now && (node.rests > 0 || frequent)) {
+  const failedRetry = event.kind === 'unreachable' && event.retry
+  if ((failedRetry || node.until <= now) && (node.rests > 0 || frequent)) {
     node.until = now + duration(++node.rests)
   }
   return next
