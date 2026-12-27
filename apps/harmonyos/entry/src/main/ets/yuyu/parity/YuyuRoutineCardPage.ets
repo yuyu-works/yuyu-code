@@ -91,6 +91,7 @@ export struct YuyuRoutineCardPage {
   private unsubEvents: HostEventUnsubscribe | null = null;
   private offConnection: (() => void) | undefined = undefined;
   private timer: number = -1;
+  private draftOwner: string = '';
   private draftId: string = '';
   private draft: RoutineEdits = {};
   @State private queuedWeb: boolean | undefined = undefined;
@@ -104,19 +105,7 @@ export struct YuyuRoutineCardPage {
       edits.clear();
       editOwner = owner;
     }
-    this.draftId = JSON.stringify([owner, this.hostId, this.routineId, this.routine()?.createdAt]);
-    const pending = edits.get(this.draftId);
-    if (pending) {
-      this.draft = { base: pending.base, prompt: pending.prompt, promptError: pending.promptError,
-        nameBase: pending.nameBase, name: pending.name };
-      edits.set(this.draftId, this.draft);
-    }
-    if (this.draft.prompt !== undefined) {
-      this.promptBase = this.draft.base;
-      this.editingPrompt = this.draft.prompt;
-      this.promptEdited = true;
-      this.promptError = this.draft.promptError ?? '';
-    }
+    this.draftOwner = owner;
     this.syncPrompt();
     this.hour24 = i18n.System.is24HourClock();
     this.timer = setInterval((): void => { this.now = Date.now(); }, 30000);
@@ -157,8 +146,31 @@ export struct YuyuRoutineCardPage {
     if (this.routineRows !== this.store.routines) this.syncPrompt();
   }
 
+  // On a cold deep link the first routine list may arrive after the page.
+  private bindDraft(rt: Routine): void {
+    if (this.draftId || !this.draftOwner || this.draftOwner !== editOwner) return;
+    this.draftId = JSON.stringify([this.draftOwner, this.hostId, this.routineId, rt.createdAt]);
+    const pending = edits.get(this.draftId);
+    if (pending) {
+      if (this.draft.name === undefined) {
+        this.draft.nameBase = pending.nameBase;
+        this.draft.name = pending.name;
+        if (this.editor === 'name') this.name = pending.name ?? rt.name;
+      }
+      if (!this.promptEdited && pending.prompt !== undefined) {
+        this.promptBase = pending.base;
+        this.editingPrompt = pending.prompt;
+        this.promptEdited = true;
+        this.promptError = pending.promptError ?? '';
+      }
+      edits.set(this.draftId, this.draft);
+    }
+    this.rememberEdits();
+  }
+
   private rememberEdits(): void {
-    if (this.unsubEvents === null && edits.get(this.draftId) !== this.draft) return;
+    if (!this.draftId || this.draftOwner !== editOwner ||
+      (this.unsubEvents === null && edits.get(this.draftId) !== this.draft)) return;
     this.draft.prompt = this.promptEdited ? this.editingPrompt : undefined;
     this.draft.promptError = this.promptEdited ? this.promptError : undefined;
     this.draft.base = this.promptEdited ? this.promptBase : undefined;
@@ -178,6 +190,7 @@ export struct YuyuRoutineCardPage {
     this.routineRows = this.store.routines;
     const rt = this.routine();
     if (rt) {
+      this.bindDraft(rt);
       if (rt.hostTimeZone) this.hostZone = rt.hostTimeZone;
       if (!this.captured) {
         this.captured = true;

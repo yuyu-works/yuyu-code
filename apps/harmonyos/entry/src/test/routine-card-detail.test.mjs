@@ -72,6 +72,7 @@ async function detail(t, options = {}) {
     t.after(() => { if (page.unsubEvents) page.aboutToDisappear(); });
     return page;
   };
+  if (options.cold) store.routines = [];
   const page = mount();
   const refresh = async (changes, local = true) => {
     row = { ...row, ...changes, updatedAt: row.updatedAt + 1 };
@@ -558,4 +559,28 @@ test('offline back and close keep the prompt, base and error without trapping th
     assert.equal(restored.promptError, error);
     assert.deepEqual(writes, []);
   }
+});
+
+test('a cold push waits for creation time before binding and restoring both drafts', async t => {
+  const { page, store, edit, mount, writes } = await detail(t, { cold: true, locked: true });
+  await tick();
+  assert.ok(page.draftId);
+  edit('name');
+  all(page, 'TextInput')[0].onChange[0]('Half written');
+  await page.goBack();
+  edit('prompt');
+  page.typePrompt('In progress');
+  page.aboutToDisappear();
+  const warm = mount();
+  assert.equal(warm.editingPrompt, 'In progress');
+  warm.aboutToDisappear();
+  store.routines = [];
+  const cold = mount();
+  assert.equal(cold.draftId, '');
+  await tick();
+  assert.equal(cold.draftId, page.draftId);
+  assert.equal(cold.editingPrompt, 'In progress');
+  cold.edit('name', cold.grantRevision);
+  assert.equal(cold.name, 'Half written');
+  assert.deepEqual(writes, []);
 });
