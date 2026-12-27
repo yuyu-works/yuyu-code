@@ -128,6 +128,7 @@ export struct RoutineCardButtons {
   @Prop agent: string = '';
   @Prop busy: boolean = false;
   @Prop canRun: boolean = true;
+  @Prop openRunLabel: string = '';
   @Prop stacked: boolean = false;
   onAnswer: (allow: boolean) => void = () => {};
   onReview: () => void = () => {};
@@ -136,7 +137,7 @@ export struct RoutineCardButtons {
 
   private title(primary: boolean): string {
     const words = routineCardWords(this.language);
-    if (this.kind === 'failed') return primary ? words.fix.replace('{agent}', this.agent) : words.again;
+    if (this.kind === 'failed') return primary ? words.fix.replace('{agent}', this.agent) : this.openRunLabel || words.again;
     if (this.kind !== 'answer') return words.review;
     return primary ? overviewStrings(this.language).detailAllowOnce : overviewStrings(this.language).detailDeny;
   }
@@ -146,6 +147,7 @@ export struct RoutineCardButtons {
     if (this.kind === 'answer') this.onAnswer(primary);
     else if (this.kind !== 'failed') this.onReview();
     else if (primary) this.onFix();
+    else if (this.openRunLabel) this.onReview();
     else if (this.canRun) this.onRun();
   }
 
@@ -155,12 +157,12 @@ export struct RoutineCardButtons {
       Text(this.title(primary)).fontWeight(600).fontSize(scaledFont(15, this.textSizeIndex))
         .fontColor(primary ? this.palette.onFill : this.palette.ink).textAlign(TextAlign.Center);
     }
-    .layoutWeight(paired ? 1 : 0).width(paired ? '50%' : '100%').constraintSize({ minHeight: 38 })
+    .layoutWeight(paired ? 1 : 0).width(paired ? '50%' : '100%').constraintSize({ minHeight: this.openRunLabel ? 44 : 38 })
     .padding({ left: 8, right: 8, top: 6, bottom: 6 })
     .backgroundColor(primary ? this.palette.control : this.palette.card)
     .border({ width: primary ? 0 : 0.5, color: this.palette.line }).borderRadius(24)
     .responseRegion({ x: 0, y: -3, width: '100%', height: '116%' })
-    .enabled(!this.busy && (primary || this.kind !== 'failed' || this.canRun))
+    .enabled(!this.busy && (primary || this.kind !== 'failed' || !!this.openRunLabel || this.canRun))
     .onClick((): void => this.press(primary));
   }
 

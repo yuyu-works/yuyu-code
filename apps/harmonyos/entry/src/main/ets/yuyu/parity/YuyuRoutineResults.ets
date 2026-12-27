@@ -457,7 +457,7 @@ export struct YuyuRoutineResults {
       }, (art: ArtifactSummary): string => JSON.stringify([art.id, art.version, art.title]));
       if (isRunActive(row.run.status)) {
         this.Actions(row.run);
-      } else if ((row.expand || row.failures) && row.run.sessionId) {
+      } else if (!isRunFailed(row.run.status) && row.expand && row.run.sessionId) {
         Row({ space: 4 }) {
           Text(resultWords(this.lang).open).fontSize(this.font(15)).fontColor(this.palette.control);
           YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.control });
@@ -469,6 +469,8 @@ export struct YuyuRoutineResults {
           RoutineCardButtons({ kind: 'failed', language: this.lang, palette: this.palette,
             agent: routineAgentLabel(this.store, this.rt, this.lang), textSizeIndex: this.store.textSizeIndex,
             busy: !this.online(), canRun: !this.rt.activeRun, stacked: this.lang === 'en',
+            openRunLabel: row.run.sessionId ? resultWords(this.lang).open : '',
+            onReview: (): void => this.openRun(row.run),
             onRun: this.onRun, onFix: (): void => this.onFix(row.run) });
         }.margin({ top: 12 });
       }

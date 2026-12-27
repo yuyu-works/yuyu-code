@@ -752,3 +752,20 @@ test('header, settings and repair share localized fallback names for unknown age
     assert.doesNotMatch(textOn(page), /not-in-roster/);
   }
 });
+
+test('failed result pairs repair with open when possible and retry only without a session', async t => {
+  for (const sessionId of ['s', undefined]) {
+    const opened = [];
+    const { page } = await detail(t, { props: { onOpenSession: id => opened.push(id) },
+      read: async () => ({ runs: [{ id: 'x', sessionId, routineId: 'daily', status: 'failed', startedAt: 1 }] }) });
+    page.act = async action => opened.push(action);
+    textOn(page);
+    await tick();
+    const labels = textOn(page);
+    assert.match(labels, /Ask Codex to fix it/);
+    assert.equal((labels.match(/Open this run/g) ?? []).length, sessionId ? 1 : 0);
+    assert.equal((labels.match(/Run again/g) ?? []).length, sessionId ? 0 : 1);
+    controls(page).find(c => c.label === (sessionId ? 'Open this run' : 'Run again')).press();
+    assert.deepEqual(opened, [sessionId ? 'h1/s' : 'run']);
+  }
+});
