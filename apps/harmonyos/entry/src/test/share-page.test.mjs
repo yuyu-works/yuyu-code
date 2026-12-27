@@ -783,6 +783,10 @@ function sharingComputer() {
     push(status, id = 'h') {
       client(id).receive({ type: 'event', event: { type: 'sharing.changed', status } });
     },
+    async disconnect() {
+      client('h').close();
+      await host.connect(-1);
+    },
     async connect(generation) {
       store.generation = generation;
       connections.forEach(fn => fn('h'));
@@ -1098,6 +1102,101 @@ test('a detached publish success is reconciled even if its reply follows a newer
   await next.act('access:public');
   assert.equal(host.writes.length, 1);
   next.close();
+});
+
+async function lostPublish(access) {
+  const host = sharingComputer();
+  const first = await host.open(11);
+  first.choose(access);
+  const result = first.act();
+  await settle();
+  assert.deepEqual(host.writes.map(w => [w.method, w.mode, w.params]), [
+    ['sharing.publish', 'noReplay', { id: 'a', version: 11, target: 'kettu', access }]
+  ]);
+  await host.disconnect();
+  await result;
+  first.close();
+  await host.connect(2);
+  return host;
+}
+
+for (const [update, access] of [['automatic', 'private'], ['manual', 'code']]) {
+  test('a refresh after a lost publish finds only the ' + update + ' update to version 12', async () => {
+    const host = await lostPublish(access);
+    const latest = page(access, { version: 12, url: url + 'latest' });
+    host.status = rawStatus([latest], { auto: { enabled: update === 'automatic' } });
+    const next = await host.open(12);
+    const reopened = next.view();
+    next.close();
+    const sheet = await host.open(12);
+    assert.equal(host.reads.filter(m => m === 'sharing.refresh').length, 3);
+    assert.deepEqual([reopened, sheet.view()].map(s => [s.data.page?.version, s.availability]),
+      [[12, 'ready'], [12, 'ready']]);
+    assert.equal(sheet.item('link')?.text, latest.url);
+    assert.equal(sheet.item('code')?.text, latest.code?.toUpperCase());
+    assert.equal(sheet.view().plan.selected, access);
+    assert.equal(sheet.view().plan.levels, 'on');
+    assert.equal(sheet.view().plan.notice, undefined);
+    void sheet.act('publish');
+    void sheet.act('update');
+    void sheet.act('access:public');
+    await settle();
+    assert.equal(host.writes.length, 1);
+    const confirmed = sheet.act('access:public', true);
+    await settle();
+    assert.deepEqual(host.writes.slice(1).map(w => [w.method, w.params]),
+      [['sharing.setAccess', { id: 'a', access: 'public' }]]);
+    host.writes[1].reply({ status: rawStatus([page('public', { version: 12, url: latest.url })]) });
+    await confirmed;
+    assert.equal(sheet.view().plan.selected, 'public');
+    sheet.close();
+  });
+}
+
+test('a later version cannot settle a publish while its request is still in flight', async () => {
+  const host = sharingComputer();
+  const first = await host.open(11);
+  const result = first.act();
+  await settle();
+  first.close();
+  host.status = rawStatus([page('private', { version: 12 })]);
+  const next = await host.open(12);
+  assert.equal(next.view().availability, 'pending');
+  host.writes[0].fail('unavailable');
+  await result;
+  await next.refresh();
+  assert.equal(next.view().plan.selected, 'private');
+  assert.equal(host.writes.length, 1);
+  next.close();
+});
+
+test('only a confirmed refresh for the same page can settle a lost publish with a later version', async () => {
+  const host = await lostPublish('public');
+  const latest = page('public', { version: 12 });
+  const sheet = await host.open(12);
+  assert.equal(sheet.view().availability, 'pending');
+  host.push(rawStatus([latest]));
+  assert.equal(sheet.view().availability, 'pending');
+  for (host.status of [
+    rawStatus([page('public', { version: 10 })]),
+    rawStatus([{ ...latest, id: 'b' }]),
+    rawStatus([{ ...latest, target: 'cloudflare' }]),
+    rawStatus([latest], { kettu: { account: { email: 'b@example.com' }, offered: true } }),
+    rawStatus([{ ...latest, otherAccount: true }]),
+    rawStatus([latest], { kettu: { ...host.status.kettu, unreached: true } }),
+    rawStatus([], { unanswered: [{ id: 'a', access: 'public', unmatched: true }] }),
+    rawStatus(),
+    rawStatus([{ ...latest, unconfirmed: 'public' }])
+  ]) {
+    await sheet.refresh();
+    assert.equal(sheet.view().availability, 'pending');
+    assert.equal(sheet.item('link'), undefined);
+  }
+  host.status = rawStatus([latest]);
+  await sheet.refresh();
+  assert.equal(sheet.view().plan.selected, 'public');
+  assert.equal(host.writes.length, 1);
+  sheet.close();
 });
 
 test('pending changes protect their own page across sign-out without mutating another account or artifact', async () => {

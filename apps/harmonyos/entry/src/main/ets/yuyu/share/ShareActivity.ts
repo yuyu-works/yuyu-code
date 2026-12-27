@@ -167,8 +167,14 @@ export class ShareActivity {
     const account = cloud ? status.cloudflare?.accountId : status.kettu.accountEmail;
     if (account !== publish.account || (!cloud && status.kettu.unreached)) return;
     if (page) {
-      if (!page.otherAccount && page.target === publish.target && page.version === publish.version &&
-        (page.access === publish.level || publish.answered)) this.finish(publish, true, source, true);
+      if (page.otherAccount || page.target !== publish.target) return;
+      // The host may have updated the page before the phone reconnected. Only a fresh read
+      // of a confirmed page can resolve a lost publish without seeing its original version.
+      const advanced = checked && !publish.waiting && !page.unconfirmed &&
+        publish.version !== undefined && page.version > publish.version;
+      if ((page.version === publish.version || advanced) && (page.access === publish.level || publish.answered)) {
+        this.finish(publish, true, source, true);
+      }
       return;
     }
     // A disconnected phone can stop waiting while the host still hides the first publish.
