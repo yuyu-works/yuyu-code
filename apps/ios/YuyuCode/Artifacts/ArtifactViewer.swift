@@ -714,6 +714,8 @@ struct ArtifactViewer: View {
         .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .topTrailing).combined(with: .opacity))
       }
     }
+    // The bar stays behind the keyboard, or it would cover the field the page is typed in.
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .onChange(of: host.state.isConnected) { _, connected in
       if connected { model.reconnected() }
     }
