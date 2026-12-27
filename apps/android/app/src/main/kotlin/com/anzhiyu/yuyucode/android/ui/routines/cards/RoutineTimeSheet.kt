@@ -47,6 +47,7 @@ import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
@@ -103,6 +104,27 @@ internal fun limitLabel(minutes: Int) = when {
     else -> tf("%lld min", minutes)
 }
 
+// The host zone can arrive after the sheet opens from cache. Keep user choices in
+// calendar units, but leave an existing interval's absolute start untouched until edited.
+internal class RoutineTimeSelection(initial: Schedule, openedAt: Long) {
+    private val opened = Instant.ofEpochMilli(openedAt)
+    private val originalFrom = (initial as? Schedule.Every)?.from
+    var chosenDate by mutableStateOf((initial as? Schedule.Once)?.let {
+        runCatching { LocalDate.parse(it.at.substringBefore('T')) }.getOrNull()
+    })
+    var chosenFrom by mutableStateOf<LocalTime?>(null)
+
+    fun date(zone: ZoneId): LocalDate = chosenDate ?: opened.atZone(zone).toLocalDate().plusDays(1)
+
+    fun from(zone: ZoneId): Double {
+        val time = chosenFrom
+        if (time == null && originalFrom != null) return originalFrom
+        val start = opened.atZone(zone)
+        val anchor = if (time == null) start else start.with(time)
+        return anchor.withSecond(0).withNano(0).toInstant().toEpochMilli().toDouble()
+    }
+}
+
 private enum class Frequency(val label: String) {
     ONCE("Once"), DAILY("Daily"), WEEKLY("Weekly"), EVERY("Every…"), CRON("Cron")
 }
@@ -114,7 +136,7 @@ internal fun RoutineTimeSheet(
     onDismiss: () -> Unit, onSave: (Schedule) -> Unit,
 ) {
     val colors = Palette.colors
-    val start = remember(clock.zone) { Instant.ofEpochMilli(clock.now).atZone(clock.zone) }
+    val selection = remember(initial) { RoutineTimeSelection(initial, clock.now) }
     val weekly = initial as? Schedule.Weekly
     val once = initial as? Schedule.Once
     val every = initial as? Schedule.Every
@@ -124,17 +146,14 @@ internal fun RoutineTimeSheet(
         is Schedule.Weekly -> if (initial.days.distinct().size == 7) Frequency.DAILY else Frequency.WEEKLY
         else -> Frequency.CRON
     }) }
-    var date by remember(clock.zone) { mutableStateOf(
-        once?.let { runCatching { LocalDate.parse(it.at.substringBefore('T')) }.getOrNull() }
-            ?: start.toLocalDate().plusDays(1),
-    ) }
+    val date = selection.date(clock.zone)
     var time by remember { mutableStateOf(
         runCatching { LocalTime.parse(weekly?.time ?: once?.at?.substringAfter('T') ?: "09:00") }
             .getOrDefault(LocalTime.of(9, 0)),
     ) }
     var days by remember { mutableStateOf(weekly?.days?.toSet()?.takeIf { it.isNotEmpty() } ?: (1..5).toSet()) }
     var minutes by remember { mutableIntStateOf(every?.minutes ?: 30) }
-    var from by remember { mutableDoubleStateOf(every?.from ?: start.withSecond(0).withNano(0).toInstant().toEpochMilli().toDouble()) }
+    val from = selection.from(clock.zone)
     var cron by remember { mutableStateOf(when (initial) {
         is Schedule.Unknown -> ""
         is Schedule.CronExpr -> initial.expression
@@ -208,8 +227,7 @@ internal fun RoutineTimeSheet(
                         val local = Instant.ofEpochMilli(from.toLong()).atZone(clock.zone)
                         Box(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
                             TimeOfDayPicker(local.hour, local.minute, clock.zh, { h, m ->
-                                from = start.withHour(h).withMinute(m).withSecond(0).withNano(0)
-                                    .toInstant().toEpochMilli().toDouble()
+                                selection.chosenFrom = LocalTime.of(h, m)
                             }, showPresets = false)
                         }
                     }
@@ -227,12 +245,11 @@ internal fun RoutineTimeSheet(
             val selectedTime = if (intervalClock) Instant.ofEpochMilli(from.toLong()).atZone(clock.zone).toLocalTime() else time
             fun pick(next: LocalTime) {
                 if (intervalClock) {
-                    if (next != selectedTime) from = start.with(next).withSecond(0).withNano(0)
-                        .toInstant().toEpochMilli().toDouble()
+                    if (next != selectedTime) selection.chosenFrom = next
                 } else time = next
             }
             val hourFormat = DateTimeFormatter.ofPattern(if (use24) "HH" else if (clock.zh) "ah" else "h a", clock.locale)
-            key(intervalClock) {
+            key(intervalClock, if (intervalClock) clock.zone else null) {
                 ClockWheels(selectedTime, hourFormat, { movingHour = it }, { movingMinute = it }, ::pick)
             }
         }
@@ -267,7 +284,9 @@ internal fun RoutineTimeSheet(
         val picker = rememberDatePickerState(initialSelectedDateMillis = date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
         DatePickerDialog(onDismissRequest = { pickingDate = false }, confirmButton = {
             TextButton(onClick = {
-                picker.selectedDateMillis?.let { date = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate() }
+                picker.selectedDateMillis?.let {
+                    selection.chosenDate = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()
+                }
                 pickingDate = false
             }) { Text(t("OK")) }
         }, dismissButton = { TextButton(onClick = { pickingDate = false }) { Text(t("Cancel")) } }) {
