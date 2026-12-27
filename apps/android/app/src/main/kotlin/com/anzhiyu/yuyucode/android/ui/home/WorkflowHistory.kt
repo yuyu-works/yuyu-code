@@ -3,7 +3,6 @@ package com.anzhiyu.yuyucode.android.ui.home
 import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -16,22 +15,23 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 
 @Composable
 internal fun WorkflowHistory(item: HomeProject, open: (String) -> Unit) {
     val context = LocalContext.current
-    val prefs = remember(context) { context.getSharedPreferences("workflow-history", Context.MODE_PRIVATE) }
+    val prefs = remember(context) { context.getSharedPreferences("kettu_app_prefs", Context.MODE_PRIVATE) }
     val firstVisit = remember(prefs) {
-        prefs.getLong("first-visit", 0).takeIf { it != 0L } ?: System.currentTimeMillis().also {
-            prefs.edit().putLong("first-visit", it).apply()
+        prefs.getLong("workflow-history-first-visit", 0).takeIf { it != 0L } ?: System.currentTimeMillis().also {
+            prefs.edit().putLong("workflow-history-first-visit", it).apply()
         }
     }
     if (item.history.isEmpty()) return
     val colors = Palette.colors
     var expanded by remember(item.id) { mutableStateOf(false) }
     var tip by remember(item.id) {
-        mutableStateOf(!prefs.getBoolean("dismissed", false) &&
+        mutableStateOf(!prefs.getBoolean("workflow-history-dismissed", false) &&
             item.history.any { (it.endedAt ?: it.updatedAt) < firstVisit })
     }
     Box {
@@ -67,8 +67,8 @@ internal fun WorkflowHistory(item: HomeProject, open: (String) -> Unit) {
         }
         if (tip) {
             LaunchedEffect(Unit) {
-                if (prefs.getBoolean("dismissed", false)) tip = false
-                else prefs.edit().putBoolean("dismissed", true).apply()
+                if (prefs.getBoolean("workflow-history-dismissed", false)) tip = false
+                else prefs.edit().putBoolean("workflow-history-dismissed", true).apply()
             }
             DropdownMenu(tip, onDismissRequest = { tip = false }) {
                 DropdownMenuItem(

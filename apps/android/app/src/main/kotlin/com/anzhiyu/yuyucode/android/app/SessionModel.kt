@@ -815,7 +815,12 @@ class SessionModel(
     }
 
     suspend fun reconsiderWorkflow(id: String) {
-        if (host.isOnline) applyLiveSuggestion(host.client.answerWorkflowSuggestion(id, WorkflowSuggestion.Reply.RECONSIDER))
+        if (!host.isOnline) return
+        val current = rawSuggestions.firstOrNull { it.id == id && it.answer is WorkflowSuggestion.Answer.Started } ?: return
+        val reply = WorkflowSuggestion.Reply.RECONSIDER
+        val proposal = ThreadRequest.WorkflowProposal(current)
+        if (!host.answers.verifyAllow(allows = answerAllows(proposal, reply.rawValue, emptyMap()))) return
+        applyLiveSuggestion(host.client.answerWorkflowSuggestion(id, reply))
     }
 
     private fun applyLiveSuggestion(suggestion: WorkflowSuggestion) {
