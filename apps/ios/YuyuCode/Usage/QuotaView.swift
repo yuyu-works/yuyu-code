@@ -52,7 +52,7 @@ struct QuotaView: View {
         order
       }
     }
-    .padding(.bottom, 12)
+    .padding(.bottom, YuyuBrand.SUBSCRIPTION_DATES ? 7 : 12)
   }
 
   private var shares: some View {
@@ -99,7 +99,7 @@ struct QuotaView: View {
   private var accountList: some View {
     let attention = board.cards.filter { $0.risk != .other }
     let detail = board.cards.first { $0.id == opened }
-    return VStack(alignment: .leading, spacing: 14) {
+    return VStack(alignment: .leading, spacing: 20) {
       if sort == .risk, !attention.isEmpty {
         rows(attention, heading: Text("Needs attention", tableName: "Yuyu"))
         rows(board.cards.filter { $0.risk == .other }, heading: Text("Others", tableName: "Yuyu"))
@@ -133,11 +133,12 @@ struct QuotaView: View {
     if !cards.isEmpty {
       VStack(alignment: .leading, spacing: 8) {
         if let heading {
-          HStack {
-            heading
-            Text(verbatim: "\(cards.count)").monospacedDigit()
+          HStack(spacing: 6) {
+            heading.fontWeight(.medium)
+            Text(verbatim: "\(cards.count)").monospacedDigit().foregroundStyle(Palette.faint)
           }
-          .font(.footnote.weight(.medium)).foregroundStyle(Palette.ink3)
+          .font(Typography.scaled(13.5, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+          .padding(.horizontal, 2)
           .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
         }
         VStack(spacing: 0) {
@@ -149,7 +150,7 @@ struct QuotaView: View {
             )
             .modifier(QuotaReorder(id: card.id, ids: board.cards.map(\.id), on: sort == .custom, move: reorder))
           }
-        }.modifier(QuotaGround())
+        }.modifier(QuotaGround(bottom: 0))
       }
     }
   }
@@ -449,12 +450,13 @@ extension EnvironmentValues {
 
 /// The ground of a card: the page's white with a hairline, a shade up in the dark.
 struct QuotaGround: ViewModifier {
+  var bottom: CGFloat = 6
   @Environment(\.colorScheme) private var scheme
 
   func body(content: Content) -> some View {
     let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
     content
-      .padding(.horizontal, 14).padding(.bottom, 6)
+      .padding(.horizontal, 14).padding(.bottom, bottom)
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(scheme == .dark ? Palette.usageWell : Palette.app, in: shape)
       .overlay(shape.strokeBorder(Palette.line, lineWidth: 1))
@@ -495,7 +497,8 @@ private struct QuotaHead<Mark: View>: View {
   private func row(placed: Bool) -> some View {
     HStack(spacing: 9) {
       mark
-      Text(verbatim: name).font(Typography.scaled(16, .semibold, relativeTo: .callout)).tracking(-0.32)
+      Text(verbatim: name).contentTransition(.opacity).font(Typography.scaled(16, .semibold, relativeTo: .callout))
+        .tracking(-0.32)
         .foregroundStyle(Palette.ink).lineLimit(placed ? 1 : nil).multilineTextAlignment(.leading).layoutPriority(1)
       if let tier, !typeSize.isAccessibilitySize {
         KindTag(Text(verbatim: tier)).layoutPriority(placed ? 0 : 2)
@@ -538,15 +541,14 @@ struct QuotaCardView: View {
       }
       if detailed && card.blocked {
         if let read = card.card.readAt {
-          Text("Last read \(UsageFormat.agoShort(read, now: UsageFormat.date(now)))")
-            .font(.footnote).foregroundStyle(Palette.ink3)
-          ForEach(Array(card.windows.enumerated()), id: \.offset) { _, window in
-            Text(
-              verbatim:
-                "\(QuotaWindowRow.name(window.limit)) · \(displayMode.spokenPercent(displayMode.shownPercent(usedPercent: window.percent)))"
-            )
-            .font(.footnote).foregroundStyle(Palette.ink3)
+          let last = String(localized: "Last read \(UsageFormat.agoShort(read, now: UsageFormat.date(now)))")
+          let readings = card.windows.map { window in
+            let percent = displayMode.shownPercent(usedPercent: window.percent)
+            return "\(QuotaWindowRow.name(window.limit)) \(displayMode.spokenPercent(percent))"
           }
+          Text(verbatim: ([last] + readings).joined(separator: " · "))
+            .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+            .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
         }
       } else {
         readings

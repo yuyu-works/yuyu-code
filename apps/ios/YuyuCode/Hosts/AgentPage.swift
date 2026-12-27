@@ -294,11 +294,11 @@ struct AgentPage: View {
           ForEach(limits.cardWindows(now: Date.now.timeIntervalSince1970 * 1000), id: \.limit.window) { window in
             Text(verbatim: QuotaWindowRow.name(window.limit) + " · " + window.formattedPercent(in: .used))
           }
-        }.font(.footnote).foregroundStyle(Palette.ink3)
+        }.font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
       }
     } else if account.subscriptionLoginExpired {
       Text("Sign in to see your plan, date and limits.", tableName: "Yuyu")
-        .font(.footnote).foregroundStyle(Palette.ink3)
+        .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
     } else {
       AgentLimits(host: host, agent: account)
     }
@@ -355,7 +355,7 @@ struct AgentPage: View {
             signingIn = SignInTarget(agent: account)
           } label: {
             if expired { Text("Sign in again", tableName: "Yuyu") } else { Text("Sign in") }
-          }.buttonStyle(.primary(.small)).disabled(!host.state.isConnected || busy)
+          }.buttonStyle(.primary(.small, pill: true)).disabled(!host.state.isConnected || busy)
         }
       } else {
         inspect

@@ -65,6 +65,8 @@ final class HostModel: Identifiable {
   private(set) var tasks: [String: TaskSummary] = [:]
   /// The host's Bots, dispatch requests, and installed plugin Bot channels; empty on older hosts.
   private(set) var bots: [BotView] = []
+  /// A real empty "main" can disappear from the cache before its archive or delete is confirmed.
+  var removingEmptyMainChats = Set<String>()
   /// Each Bot observed on its own so views reading `bot(_:)` redraw only when that Bot changes.
   @ObservationIgnored private let botById = ObservedByKey<String, BotView>()
   /// Last published Bot snapshot by id, used to diff changed Bots into `botById`.

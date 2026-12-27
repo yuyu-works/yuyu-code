@@ -40,6 +40,7 @@ struct PlanCard: Identifiable {
   /// The plan without the brand the agent's mark shows, such as Max or Plus; nil when unknown.
   var tier: String? = nil
   var email: String?
+  var namesHidden = false
   /// The account it stands for, to tell workspaces of one email apart.
   var identity: AccountIdentity? = nil
   var limits: [PlanLimit]
@@ -89,19 +90,22 @@ struct PlanCard: Identifiable {
   /// An API key or a gateway pays per request, so with nothing read it gets none. `used` gives each
   /// host's agents with usage, by the host's id.
   static func cards(
-    _ hosts: [HostModel], readings: PlanReadings, used: [String: [String]] = [:],
+    _ hosts: [HostModel], readings: PlanReadings, aliases: [String: String]?, used: [String: [String]] = [:],
     reads: [String: UsagePageModel.LimitRead] = [:]
-  ) -> (cards: [PlanCard], unreported: [AgentStatus]) {
+  ) -> (cards: [PlanCard], unreported: [String]) {
     var cards: [PlanCard] = []
-    var unreported: [AgentStatus] = []
+    var unreported: [String] = []
     for host in hosts {
       let used = used[host.id] ?? []
       for agent in host.agents.listedAgents {
-        var place = Place(hostId: host.id, hostName: host.displayName, agentId: agent.id, agentName: agent.name)
+        let key = readings.accountKey(of: agent)
+        let identifier = key.map { accountPrefix + $0 } ?? readKey(host.id, agent.id)
+        let label = aliases.map { $0[identifier] ?? String(localized: "Agent") } ?? agent.name
+        var place = Place(hostId: host.id, hostName: host.displayName, agentId: agent.id, agentName: label)
         if let providers = agent.providers, (agent.harnessId ?? AgentMark.harness(agent.id)) == "opencode" {
           let found = providerCards(agent, providers, place: place)
           cards += found
-          if found.isEmpty, used.contains(agent.id) { unreported.append(agent) }
+          if found.isEmpty, used.contains(agent.id) { unreported.append(label) }
           continue
         }
         if YuyuBrand.SUBSCRIPTION_DATES {
@@ -109,7 +113,6 @@ struct PlanCard: Identifiable {
           place.expired = agent.subscriptionLoginExpired
         }
         let hasStatus = place.subscription != nil || place.expired
-        let key = readings.accountKey(of: agent)
         let reading = key.flatMap(readings.reading)
         let limits = reading?.limits ?? agent.limits
         let balances = agent.balances ?? []
@@ -120,7 +123,7 @@ struct PlanCard: Identifiable {
           continue
         }
         if !hasStatus && limits.isEmpty && balances.isEmpty && (perRequest || agent.capabilities?.reports != true) {
-          unreported.append(agent)
+          unreported.append(label)
           continue
         }
         let id = key.map { accountPrefix + $0 } ?? agent.id
@@ -140,8 +143,9 @@ struct PlanCard: Identifiable {
           ? .failed : !limits.isEmpty || !balances.isEmpty ? .ready : read == .reading ? .reading : .notYet
         cards.append(
           PlanCard(
-            id: id, hostId: host.id, agentId: agent.id, name: agent.name,
-            plan: agent.account?.planName, tier: agent.account?.planTier, email: agent.account?.email,
+            id: id, hostId: host.id, agentId: agent.id, name: label,
+            plan: agent.account?.planName, tier: agent.account?.planTier,
+            email: aliases == nil ? agent.account?.email : nil, namesHidden: aliases != nil,
             identity: agent.accountIdentity, limits: limits, balances: balances,
             resets: AccountResets(agent, hostId: host.id), state: state,
             readAt: limits.map(\.observedAt).max(),
@@ -405,17 +409,20 @@ struct QuotaBoard {
   var empty: Bool { cards.isEmpty && money.isEmpty && sources.isEmpty }
 
   init(
-    hosts: [HostModel], readings: PlanReadings, used: [String: [String]], reads: [String: UsagePageModel.LimitRead],
+    hosts: [HostModel], readings: PlanReadings, aliases: [String: String]?, used: [String: [String]],
+    reads: [String: UsagePageModel.LimitRead],
     sort: QuotaSort, saved: [String], now: Double
   ) {
-    let found = PlanCard.cards(hosts, readings: readings, used: used, reads: reads)
-    let workspaces = WorkspaceEntry.marks(
-      found.cards.compactMap { card in
-        card.identity.map {
-          WorkspaceEntry(
-            key: card.key, identity: $0, name: PlanCard.heading(card, among: found.cards), plan: card.tier)
-        }
-      })
+    let found = PlanCard.cards(hosts, readings: readings, aliases: aliases, used: used, reads: reads)
+    let workspaces =
+      aliases == nil
+      ? WorkspaceEntry.marks(
+        found.cards.compactMap { card in
+          card.identity.map {
+            WorkspaceEntry(
+              key: card.key, identity: $0, name: PlanCard.heading(card, among: found.cards), plan: card.tier)
+          }
+        }) : [:]
     let all = found.cards.map { QuotaCard($0, among: found.cards, workspaces: workspaces, now: now) }
     let plans = all.filter { !$0.card.balanceOnly }
     let order = sort.order(
@@ -431,8 +438,16 @@ struct QuotaBoard {
     cards = order.compactMap { byKey[$0] }
     money = all.filter(\.card.balanceOnly)
     sources = QuotaSource.list(hosts, shared)
+    if aliases != nil {
+      for index in sources.indices where sources[index].card.sourceKind != "provider" {
+        let card = sources[index].card
+        if card.accountIdentityHash != nil || card.title.contains("@") {
+          sources[index].card.title = card.sourceTitle.contains("@") ? String(localized: "Agent") : card.sourceTitle
+        }
+      }
+    }
     var names: Set<String> = []
-    silent = found.unreported.map(\.name).filter { names.insert($0).inserted }
+    silent = found.unreported.filter { names.insert($0).inserted }
 
     let counted = sources.filter { source in
       !source.card.limits.isEmpty && shared.ring.contains(QuotaSources.key(source.hostId, source.card.sourceKey))

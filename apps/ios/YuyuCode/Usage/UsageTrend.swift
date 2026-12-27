@@ -5,6 +5,7 @@ import YuyuKit
 /// writes the bar's values into the title and the legend; a legend row hides its agent.
 struct UsageTrendCard: View {
   let board: UsageBoard
+  let names: UsageNames
   let rangeText: String
   var currencies: [String] = []
   var currency: String? = nil
@@ -84,7 +85,7 @@ struct UsageTrendCard: View {
           HStack(spacing: 0) {
             RoundedRectangle(cornerRadius: 3).fill(Palette.usageAgent(series.color)).frame(width: 9, height: 9)
               .padding(.trailing, 7)
-            Text(verbatim: series.name).lineLimit(1)
+            Text(verbatim: names.agentName(series.id)).contentTransition(.opacity).lineLimit(1)
             Spacer(minLength: 6)
             Text(verbatim: valueText(value)).fontWeight(.medium).strikethrough(off)
               .foregroundStyle(Palette.ink).lineLimit(1).layoutPriority(1)

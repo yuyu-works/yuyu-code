@@ -123,7 +123,7 @@ struct YouNotificationsView: View {
     let senders = senders
     if !senders.isEmpty {
       let order: [NotificationKind] = [
-        .permission, .turnEnded, .errors, .routines, .tasks, .planLimits, .updates,
+        .permission, .turnEnded, .errors, .routines, .tasks, .planLimits, .subscriptionExpiry, .updates,
       ]
       let offered = (order + NotificationKind.allCases.filter { !order.contains($0) }).filter { kind in
         senders.contains { choices($0).map { NotificationKind.offered($0).contains(kind) } ?? false }
