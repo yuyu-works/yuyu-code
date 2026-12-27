@@ -2,6 +2,8 @@
 // liquid-glass back and panel buttons, centered title with chevron badge and inline rename input,
 // branch / pull request / viewer count subtitle, and liquid-glass find-in-session bar.
 
+import { WorkflowTabs } from './WorkflowTabs';
+import type { TaskSummary } from '@yuyu/kit';
 import type { HostSignal, HostSummary, ProjectIcon, PullRequestRef, SessionSummary } from '@yuyu/kit';
 import { pullRequestIcon, subagentDisplayTitle } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
@@ -117,6 +119,8 @@ export struct SessionFindBar {
 
 @Component
 export struct SessionHeader {
+  @Prop workflow: TaskSummary | undefined = undefined;
+  onWorkflow: () => void = () => {};
   @Prop session: SessionSummary | undefined = undefined;
   @Prop @Watch('syncRestored') host: HostSummary | undefined = undefined;
   @Prop palette: ThemePalette;
@@ -301,6 +305,11 @@ export struct SessionHeader {
               .onChange((val: string): void => this.onRenameChange(val))
               .onSubmit((): void => this.onFinishRename())
               .onBlur((): void => this.onFinishRename());
+          } else if (this.workflow) {
+            WorkflowTabs({
+              title: this.resolvedTitle(), task: this.workflow, palette: this.palette, language: this.strings.language,
+              inWorkflow: false, onChat: (): void => this.onToggleSessionMenu(), onTask: this.onWorkflow,
+            });
           } else {
             Row({ space: 5 }) {
               if (this.isSubAgent) {

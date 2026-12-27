@@ -1,4 +1,5 @@
-import type { BotAvatar, BotChannelView, ProjectIcon } from '@yuyu/kit';
+import { returnCopy } from '../YuyuWorkflowReturnText';
+import type { BotAvatar, BotChannelView, ProjectIcon, TaskSummary } from '@yuyu/kit';
 import { AgentBubble, agentMarkMedia } from '../../components/AgentMark';
 import { BotAvatarView } from '../../components/BotAvatarView';
 import { BotPluginIconTile } from '../../components/BotBadges';
@@ -51,6 +52,9 @@ export interface HomeCardData {
 }
 
 export interface HomeHeadingData {
+  history?: TaskSummary[];
+  language?: string;
+  showHistoryTip?: boolean;
   kind: 'host' | 'bot' | 'project' | 'pinned' | 'section';
   title: string;
   detail?: string;
@@ -431,6 +435,26 @@ export struct YuyuHomeCard {
 
 @Component
 export struct YuyuHomeHeading {
+  onOpenRecord: (id: string) => void = () => {};
+  onDismissTip: () => void = () => {};
+
+  @Builder
+  private HistoryMenu() {
+    Menu() {
+      ForEach(this.data.history ?? [], (run: TaskSummary) => {
+        MenuItem({ content: run.title, labelInfo: this.recordLabel(run) })
+          .onClick((): void => this.onOpenRecord(run.id));
+      }, (run: TaskSummary): string => run.id);
+    }
+  }
+
+  private recordLabel(task: TaskSummary): string {
+    const copy = returnCopy(this.data.language ?? 'en');
+    if (task.status === 'dropped') return copy.ended;
+    if (task.status === 'done') return copy.returned;
+    return copy.stoppedStep.replace('{1}', String(task.at ?? 1));
+  }
+
   @Prop data: HomeHeadingData;
   @Prop palette: ThemePalette;
   @Prop clearBackground: boolean = false;
@@ -582,6 +606,14 @@ export struct YuyuHomeHeading {
           .accessibilityRole(AccessibilityRoleType.BUTTON)
           .onClick((): void => this.onTap())
           .gesture(LongPressGesture().onAction((): void => this.onLongPress()));
+        if (this.data.history?.length) {
+          Row({ space: 4 }) {
+            YuyuIcon({ icon: 'clock', iconSize: 15, tint: this.palette.ink2 });
+            Text(String(this.data.history.length)).fontSize(13).fontColor(this.palette.ink2);
+          }.height(44).padding({ left: 6, right: 6 })
+            .accessibilityText(returnCopy(this.data.language ?? 'en').history)
+            .bindMenu(this.HistoryMenu());
+        }
         if (this.data.addLabel && !this.data.offline) {
           Stack() {
             YuyuIcon({ icon: 'plus', iconSize: 20, tint: this.palette.ink3 });
@@ -590,6 +622,13 @@ export struct YuyuHomeHeading {
         }
       }.width('100%').padding({ left: 12, right: this.data.addLabel ? 4 : 16 })
         .opacity(this.data.offline ? 0.56 : 1);
+      if (this.data.showHistoryTip) {
+        Row({ space: 8 }) {
+          Text(returnCopy(this.data.language ?? 'en').moved).fontSize(13).fontColor(this.palette.ink2).layoutWeight(1);
+          Text(returnCopy(this.data.language ?? 'en').gotIt).fontSize(14).fontColor(this.palette.control)
+            .onClick((): void => this.onDismissTip());
+        }.padding(12).backgroundColor(this.palette.subtle).borderRadius(12);
+      }
     }.width('100%')
       .backgroundColor(this.card() ? this.palette.card : (this.clearBackground ? Color.Transparent : this.palette.desk))
       .borderRadius(this.card() ? {

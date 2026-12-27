@@ -1,3 +1,5 @@
+import { newestWorkflow } from '@yuyu/kit';
+import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import { showAppAlert } from '../state/AppAlert';
 import type {
   ArtifactSummary,
@@ -2406,6 +2408,11 @@ export struct SessionDetailPage {
       Column() {
         if (!this.hideHeader) {
           SessionHeader({
+            workflow: newestWorkflow(this.store.tasks, this.sessionId),
+            onWorkflow: (): void => {
+              const run = newestWorkflow(this.store.tasks, this.sessionId);
+              if (run && this.onOpenTask) this.onOpenTask(run.hostId, run.id);
+            },
             session: this.store.activeSummary,
             host: this.store.activeHost,
             projectIcon: this.store.activeSummary !== undefined
@@ -2476,6 +2483,10 @@ export struct SessionDetailPage {
           }
           .width('100%')
           .padding({ top: 4 });
+        }
+        if (!this.store.isHostConnected(this.resolvedHostId()) && newestWorkflow(this.store.tasks, this.sessionId)) {
+          Text(returnCopy(this.strings.language).offline.replace('{1}', this.store.activeSummary?.hostName ?? ''))
+            .fontSize(13).fontColor(this.palette.ink2).padding(8);
         }
         if (!this.hideHeader && (this.showsBotWorkHeaderPill() || this.showsAlsoOpenCapsule())) {
           Row({ space: 8 }) {
@@ -2613,6 +2624,9 @@ export struct SessionDetailPage {
                     onOpenBotTasks: (hostId: string, botId: string): void => this.onOpenBotTasks(hostId, botId),
                     onOpenNewBot: (hostId: string, prefill: NewBotPrefill): void => this.onOpenNewBot(hostId, prefill),
                     onOpenRoutine: this.onOpenRoutine,
+                    onContinueWorkflow: (): void => {
+                      if (!this.composerText().trim()) this.editComposer(returnCopy(this.strings.language).next, false);
+                    },
                     onOpenTask: this.onOpenTask,
                     onOpenTaskDocument: this.onOpenTaskDocument,
                     onOpenArtifact: (art: ArtifactSummary, resultSessionId?: string): void =>

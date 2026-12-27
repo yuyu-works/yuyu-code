@@ -399,11 +399,11 @@ export struct YuyuSessionList {
                 child.step?.state === 'running') {
                 Circle().width(14).height(14).fill(Color.Transparent).stroke(this.palette.lineStrong).strokeWidth(1.5);
               } else {
-                YuyuIcon({ icon: child.startedHere ? 'message' : 'user', iconSize: 16, tint: this.palette.ink3 });
+                YuyuIcon({ icon: 'user', iconSize: 16, tint: this.palette.ink3 });
               }
             }.width(26).height(26).margin({ left: child.level > 1 ? 40 : 0 }).backgroundColor(this.palette.card);
           }.width(child.level > 1 ? 66 : 38).height(42);
-          Text(child.startedHere ? homeWords(this.language).started : child.title)
+          Text(child.title)
             .fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
           if ((child.step?.rounds ?? 0) > 1) {
             Text(homeRound(child.step?.rounds ?? 0, this.language)).fontSize(scaledFont(13, this.textSizeIndex))

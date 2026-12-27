@@ -369,6 +369,8 @@ export interface TaskDeliveryWritten {
 export type TaskDeliveryStatus = 'done' | 'dropped' | 'cancelled';
 
 export interface TaskDeliveryEntry {
+  heldForUser?: boolean;
+  conclusion?: string;
   id: string;
   taskId: string;
   title: string;
@@ -392,6 +394,7 @@ export interface TaskRoundSummary {
 }
 
 export interface TaskViewSummary {
+  hasSourceRecord?: boolean;
   summary: TaskSummary;
   workflow?: WorkflowLite;
   fullWorkflow?: WorkflowDefinition;

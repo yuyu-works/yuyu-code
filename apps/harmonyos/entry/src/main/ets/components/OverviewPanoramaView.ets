@@ -6,6 +6,9 @@
 // 3. Recent Deliveries (last 24h read-only: PR / completed delivery list + horizontal Artifact strip)
 // 4. Bots Status & Upcoming Routines (with one-tap Run now; auto-hidden when unconfigured)
 
+import { activeWorkflow, currentWorkflowStep, workflowSourceId } from '@yuyu/kit';
+import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
+import { workflowCopy } from '../theme/WorkflowStrings';
 import { botFaceKey, hostMemoryPercent, nextScheduleRuns, parseArtifactLink } from '@yuyu/kit';
 import type {
   ArtifactSummary,
@@ -216,7 +219,28 @@ export struct OverviewPanoramaView {
     this.stoppingJobId = job.id;
     try {
       if (job.kind === 'workflow' && job.taskId !== undefined) {
+        const task = this.store.tasks.find(t => t.id === job.taskId && t.hostId === job.hostId);
+        if (!task || !activeWorkflow(task) || !this.store.isHostConnected(job.hostId)) return;
+        const copy = returnCopy(this.lang);
+        const id = workflowSourceId(task);
+        const name = id ? this.store.findSession(id)?.title ?? copy.original : '';
+        const answer = await this.getUIContext().getPromptAction().showDialog({
+          title: copy.confirm,
+          message: id ? copy.kept.replace('{1}', currentWorkflowStep(task)?.name ?? task.title).replace('{2}', name)
+            : workflowCopy(this.lang).cancelTaskConfirm,
+          buttons: id ? [
+            { text: workflowCopy(this.lang).cancel, color: this.palette.ink2 },
+            { text: copy.stop, color: this.palette.dangerStrong },
+            { text: copy.back, color: this.palette.control },
+          ] : [
+            { text: workflowCopy(this.lang).cancel, color: this.palette.ink2 },
+            { text: copy.stop, color: this.palette.dangerStrong },
+          ],
+        });
+        if (answer.index === 2 && id) this.onOpenSession(id);
+        if (answer.index !== 1 || !this.store.tasks.some(t => t.hostId === job.hostId && t.id === job.taskId && activeWorkflow(t))) return;
         await this.store.cancelTask(job.hostId, job.taskId);
+        if (id) this.onOpenSession(id);
       } else if (job.kind === 'routine' && job.routineRunId !== undefined) {
         await this.store.cancelRoutineRun(job.hostId, job.routineRunId);
       } else if (job.sessionId !== undefined) {

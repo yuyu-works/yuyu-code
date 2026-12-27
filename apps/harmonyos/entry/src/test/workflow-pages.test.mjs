@@ -3,9 +3,10 @@ import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { controls, load, mountedComponent, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { returnCopy } from '../main/ets/yuyu/YuyuWorkflowReturnText.ts';
 import * as copy from '../main/ets/yuyu/YuyuWorkflowText.ts';
 
-const parts = { ...kit, ...copy, ...load('theme/WorkflowStrings.ets', kit) };
+const parts = { ...kit, ...copy, returnCopy, ...load('theme/WorkflowStrings.ets', kit) };
 const { TaskScreen } = load('pages/TaskScreen.ets', parts);
 
 function deliveryFiles(write = async () => {}) {
@@ -243,4 +244,47 @@ test('workflow file errors replace the spinner with a retry for that file', asyn
   store.isHostConnected = () => false;
   assert.match(textOn(page), /Offline/);
   assert.ok(!controls(page).some(c => c.label === 'Retry'));
+});
+
+test('a linked task defaults to timeline and leaves its draft with the current step', async () => {
+  const messages = [];
+  const summary = { id: 'one', hostId: 'a', title: 'Export', status: 'running', from: { sessionId: 'source' },
+    steps: [{ state: 'running', sessionId: 'build', name: 'Build' }] };
+  const store = { workflowDrafts: new Map(), taskViewFor: () => ({ summary }), isHostConnected: () => true,
+    queueStepMessage: async (...args) => { messages.push(args); return true; } };
+  const page = Object.assign(new TaskScreen.struct(), { hostId: 'a', taskId: 'one', store });
+  assert.equal(page.activeTab, 'timeline');
+  assert.equal(page.sourceId(), 'a/source');
+  store.workflowDrafts.set(page.draftKey(), 'Check');
+  summary.steps[0].sessionId = 'review';
+  assert.equal(page.draft(), '');
+  summary.steps[0].sessionId = 'build';
+  await page.sendNote();
+  assert.deepEqual(messages, [['a', 'one', 'build', 'Check']]);
+  assert.equal(page.draft(), '');
+});
+
+test('a stopped proposal can return to editing without starting work', async () => {
+  const { WorkflowReturnCard } = load('components/WorkflowReturnCard.ets', parts);
+  const replies = [];
+  const store = { answerWorkflowSuggestion: async (...args) => replies.push(args) };
+  const card = Object.assign(new WorkflowReturnCard.struct(), { store, sessionId: 'a/source', cardId: 'card', online: false });
+  await card.restart();
+  assert.deepEqual(replies, []);
+  card.online = true;
+  await card.restart();
+  assert.deepEqual(replies, [['a/source', 'card', 'reconsider']]);
+});
+
+test('only hide a delivery when its original, matching card is loaded on the same computer', () => {
+  const { StoreThreadEntryView } = load('components/ThreadEntryView.ets', parts);
+  const task = { id: 'one', hostId: 'a', from: { sessionId: 'source' } };
+  const store = { tasks: [task], activeThread: { entries: [] },
+    workflowSuggestionsFor: () => [{ id: 'card', answer: { kind: 'started', taskId: 'one' } }] };
+  const row = Object.assign(new StoreThreadEntryView.struct(), { hostId: 'a', sessionId: 'a/source', store });
+  assert.equal(row.hasReturnCard('one'), false);
+  store.activeThread.entries.push({ workflowSuggestionId: 'card' });
+  assert.equal(row.hasReturnCard('one'), true);
+  task.hostId = 'b';
+  assert.equal(row.hasReturnCard('one'), false);
 });

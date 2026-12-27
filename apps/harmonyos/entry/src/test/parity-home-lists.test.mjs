@@ -634,3 +634,17 @@ test('running cards show the current plan step and hide completed progress', () 
   plan.done = 6;
   assert.equal(list.data(row).detail, '');
 });
+
+test('project drill-down keeps both rows together and counts only the request', () => {
+  const task = {
+    id: 'export', hostId: 'a', title: 'Transfer', projectName: 'Site', projectPath: '/work', agents: [],
+    from: { sessionId: 'origin' }, steps: [], status: 'running', needsYou: true, updatedAt: now, createdAt: now,
+  };
+  const home = snapshot([session('origin'), session('other', { title: 'Transfer' })], [], { tasks: [task] });
+  const view = project.projectListView(projectInput({ home }), '', now);
+  const waiting = view.groups.find(group => group.kind === 'waiting');
+  assert.deepEqual(waiting.rows.map(row => row.key), ['a/origin', 'a/task/export']);
+  assert.equal(waiting.count, 1);
+  const filtered = project.projectListView(projectInput({ home }), 'Transfer', now);
+  assert.deepEqual(filtered.groups.flatMap(group => group.rows.map(row => row.key)), ['a/task/export', 'a/other']);
+});

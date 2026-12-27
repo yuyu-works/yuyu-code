@@ -3,6 +3,7 @@
 // card with pace badge, round cards with outcomes & documents, user notes, and
 // deliverables summary.
 
+import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import { isKeptWorktreeUnchecked, workflowOutcomeName, workflowStepDisplayName } from '@yuyu/kit';
 import type {
   RoundView,
@@ -29,6 +30,7 @@ import { TurnDots } from './TurnDots';
 
 @Component
 export struct TaskTimeline {
+  @Prop sourceTitle: string = '';
   @ObjectLink store: AppStore;
   @Prop taskView: TaskViewSummary;
   @Prop hostId: string = '';
@@ -171,10 +173,10 @@ export struct TaskTimeline {
         }
 
         // Origin conversation jump link
-        if (this.taskView.from?.sessionId !== undefined && this.taskView.from.sessionId.length > 0) {
+        if (this.sourceTitle && this.taskView.from?.sessionId !== undefined && this.taskView.from.sessionId.length > 0) {
           Row({ space: 8 }) {
             YuyuIcon({ icon: 'chat', iconSize: 15, tint: this.palette.control });
-            Text(workflowCopy(this.lang).originConversation)
+            Text(returnCopy(this.lang).original + " · " + this.sourceTitle)
               .fontSize(13.5)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.control)
@@ -438,6 +440,14 @@ export struct TaskTimeline {
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start);
+        }
+        if (this.sourceTitle && this.taskView.from?.sessionId) {
+          Text(returnCopy(this.lang).returnTo.replace('{1}', this.sourceTitle))
+            .fontSize(14).fontColor(this.palette.control).padding(12)
+            .onClick((): void => {
+              const sid = this.taskView.from?.sessionId;
+              if (sid && this.onOpenSession) this.onOpenSession(this.fullSessionId(sid));
+            });
         }
       }
       .width('100%')

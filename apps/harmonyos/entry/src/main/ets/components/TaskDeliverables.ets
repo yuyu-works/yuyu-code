@@ -1,6 +1,8 @@
 // Task deliverables list and `task_delivery` thread entry card,
 // ported 1:1 from Kettu for iOS TaskDeliverables.swift and TaskDelivery.swift.
 
+import { currentWorkflowStep } from '@yuyu/kit';
+import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { parseGitHubPrUrl, resolveRelativeMediaPath } from '@yuyu/kit';
 import type {
@@ -195,6 +197,17 @@ export struct TaskDeliveryBlock {
   onOpenLink?: (url: string) => void;
   onSaveWorkflow?: (hostId: string, taskId: string) => void;
 
+  private conclusion(): string {
+    if (this.entry.conclusion) return this.entry.conclusion;
+    const copy = returnCopy(this.lang);
+    if (this.entry.status === 'done') return copy.completed.replace('{1}', String(this.entry.steps));
+    const task = this.store.tasks.find((row: TaskSummary): boolean => row.hostId === this.hostId && row.id === this.entry.taskId);
+    if (this.entry.status === 'dropped') return copy.ended;
+    if ((task?.at ?? 1) === 1 && !this.entry.deliverables.length) return copy.noOutput;
+    return copy.stoppedAt.replace('{1}', String(task?.at ?? 1))
+      .replace('{2}', task ? currentWorkflowStep(task)?.name ?? this.entry.title : this.entry.title);
+  }
+
   private statusIcon(): string {
     if (this.entry.status === 'done') return 'check-circle';
     if (this.entry.status === 'cancelled') return 'stop-circle';
@@ -246,6 +259,10 @@ export struct TaskDeliveryBlock {
       .width('100%')
       .alignItems(VerticalAlign.Center);
 
+      Text(this.conclusion()).fontSize(14).fontColor(this.palette.ink);
+      if (this.entry.heldForUser) {
+        Text(returnCopy(this.lang).wait).fontSize(13).fontColor(this.palette.ink2);
+      }
       if (this.entry.deliverables.length > 0) {
         TaskDeliverablesList({
           store: this.store,
@@ -268,7 +285,7 @@ export struct TaskDeliveryBlock {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 6 }) {
               YuyuIcon({ icon: 'flowchart', iconSize: 13, tint: this.palette.control });
-              Text(workflowCopy(this.lang).deliveryOpenTask)
+              Text(this.entry.status === 'done' ? returnCopy(this.lang).viewResult : returnCopy(this.lang).record)
                 .fontSize(12.5)
                 .fontWeight(600)
                 .fontColor(this.palette.control);

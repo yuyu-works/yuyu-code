@@ -3846,6 +3846,13 @@ export class LiveSessions {
     return Array.from(missing);
   }
 
+  workflowSource(id: string, update: LiveSessionUpdate): SessionSummary | null | undefined {
+    const result = object(update.result);
+    if (result.summary === null) return null;
+    const summary = optionalObject(result.summary);
+    return summary?.id === id ? this.mapSummary(summary, false) : undefined;
+  }
+
   readRemovalParent(id: string, update: LiveSessionUpdate): void {
     const result = object(update.result);
     const parent = optionalObject(result.summary);

@@ -1,5 +1,6 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
+import { currentWorkflowStep, activeWorkflow, canStopWorkflowImmediately } from '@yuyu/kit';
 import { marketControls, marketLinkNotice, yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
@@ -4269,6 +4270,41 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       return res.taskView;
     }
     throw new Error('Missing task view');
+  }
+
+  readonly workflowDrafts: Map<string, string> = new Map();
+
+  async resolveWorkflowSource(hostId: string, id: string): Promise<SessionSummary | null | undefined> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return undefined;
+    try {
+      const result = await client.call(client.wire.sessionSummary(id));
+      if (client === this.clients.get(hostId)) return client.wire.workflowSource(id, result);
+    } catch (error) {
+      if (client === this.clients.get(hostId) && (error as HostCallError).code === 'not_found') return null;
+    }
+    return undefined;
+  }
+
+  async stopEmptyWorkflow(hostId: string, taskId: string): Promise<boolean> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return false;
+    const view = (await client.call(client.wire.getTask(taskId))).taskView;
+    if (!view || this.clients.get(hostId) !== client) return false;
+    this.upsertTaskView(hostId, view);
+    if (!canStopWorkflowImmediately(view.summary, view.deliverables?.length)) return false;
+    await this.cancelTask(hostId, taskId);
+    return true;
+  }
+
+  async queueStepMessage(hostId: string, taskId: string, stepId: string, text: string): Promise<boolean> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return false;
+    const view = (await client.call(client.wire.getTask(taskId))).taskView;
+    if (!view || !activeWorkflow(view.summary) || this.clients.get(hostId) !== client || !stepId ||
+      currentWorkflowStep(view.summary)?.sessionId !== stepId || stepId === view.from?.sessionId) return false;
+    await client.call(client.wire.queueText(stepId, text));
+    return true;
   }
 
   async cancelTask(hostId: string, taskId: string): Promise<TaskViewSummary> {
@@ -11509,6 +11545,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.subSessions = [];
     this.archivedSessions = [];
     this.tasks = [];
+    this.workflowDrafts.clear();
     this.taskSessions = [];
     this.taskViews = {};
     this.threads = {};

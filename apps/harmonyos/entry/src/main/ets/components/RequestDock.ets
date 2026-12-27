@@ -3,6 +3,7 @@
 // PlanDock, PublishDock, ReportDock, and standard DockActions —
 // ported from Kettu for iOS RequestDock.swift, RequestChoices.swift, McpDocks.swift, and SheetParts.swift.
 
+import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import {
   analyzeBotChange,
   approvalCardCopy,
@@ -2977,6 +2978,9 @@ export struct RequestDock {
             .borderRadius(11);
           }
 
+          if (this.current()!.kind === 'suggestion' && this.current()!.suggestion?.purpose === 'start') {
+            Text(returnCopy(this.lang).separate).fontSize(13).fontColor(this.approvalPalette().ink2);
+          }
           // Standard DockActions (primary bar + secondary row + extra options)
           if (this.current()!.kind === 'suggestion' && this.current()!.suggestion?.answer.kind === 'starting') {
             Row({ space: 8 }) {

@@ -233,7 +233,6 @@ export struct HomeTreeChildRow {
   }
 
   private childTitle(view: TaskViewSummary | undefined): string {
-    if (this.child.startedHere) return this.strings.taskStartedHere;
     if (this.child.kind === 'session' && this.child.session !== undefined) {
       return this.child.session.title;
     }
@@ -246,7 +245,7 @@ export struct HomeTreeChildRow {
   private stateColor(state: ChildRenderState): string {
     if (state.kind === 'asks') return this.palette.att;
     if (state.kind === 'needs_you') return this.palette.warning;
-    if (state.kind === 'done') return this.child.startedHere ? this.palette.ink3 : this.palette.success;
+    if (state.kind === 'done') return this.palette.success;
     if (state.kind === 'failed') return this.palette.dangerStrong;
     return this.palette.ink3;
   }
@@ -317,15 +316,7 @@ export struct HomeTreeChildRow {
     Row({ space: 9 }) {
       // Child leading bubble mark (24vp)
       Stack({ alignContent: Alignment.Center }) {
-        if (this.child.startedHere) {
-          Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'chat', iconSize: 13, tint: this.palette.ink2 });
-          }
-          .width(CHILD_MARK_SIZE)
-          .height(CHILD_MARK_SIZE)
-          .borderRadius(CHILD_MARK_SIZE / 2)
-          .backgroundColor(this.palette.subtle);
-        } else if (this.child.agentId !== undefined && this.child.agentId.length > 0) {
+        if (this.child.agentId !== undefined && this.child.agentId.length > 0) {
           AgentBubble({
             agentId: this.child.agentId,
             agentName: this.child.session?.agentName ?? this.child.agentId,
@@ -452,22 +443,15 @@ export struct HomeTreeChildRow {
           brief: true,
         });
       } else if (resolveChildState(this.child, this.node, this.taskView(), this.strings).kind === 'done') {
-        if (this.child.startedHere && this.child.session !== undefined) {
-          Text(formatClockTime(this.child.session.updatedAt, this.strings))
+        YuyuIcon({ icon: 'check', iconSize: 12.5, tint: this.palette.success });
+        if (resolveChildState(this.child, this.node, this.taskView(), this.strings).tookMs !== undefined) {
+          Text(formatElapsedUnits(
+            (resolveChildState(this.child, this.node, this.taskView(), this.strings).tookMs ?? 0) / 1000,
+            this.strings.localeCode
+          ))
             .fontSize(scaledFont(13, this.store.textSizeIndex))
-            .fontColor(this.palette.ink3)
+            .fontColor(this.palette.success)
             .maxLines(1);
-        } else {
-          YuyuIcon({ icon: 'check', iconSize: 12.5, tint: this.palette.success });
-          if (resolveChildState(this.child, this.node, this.taskView(), this.strings).tookMs !== undefined) {
-            Text(formatElapsedUnits(
-              (resolveChildState(this.child, this.node, this.taskView(), this.strings).tookMs ?? 0) / 1000,
-              this.strings.localeCode
-            ))
-              .fontSize(scaledFont(13, this.store.textSizeIndex))
-              .fontColor(this.palette.success)
-              .maxLines(1);
-          }
         }
       } else if (resolveChildState(this.child, this.node, this.taskView(), this.strings).kind === 'failed') {
         YuyuIcon({ icon: 'alert-circle', iconSize: 13.5, tint: this.palette.dangerStrong });

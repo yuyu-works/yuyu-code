@@ -135,6 +135,8 @@ export default class EntryAbility extends UIAbility {
   };
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    PersistentStorage.persistProp('workflow.history.dismissed', false);
+    PersistentStorage.persistProp('workflow.history.firstVisit', Date.now());
     try {
       // Must run before any Web component initializes ArkWeb so off-screen inline math snapshots succeed.
       webview.WebviewController.enableWholeWebPageDrawing();

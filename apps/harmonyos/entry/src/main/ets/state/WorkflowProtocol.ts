@@ -842,6 +842,8 @@ export function parseTaskDeliveryEntry(value: unknown): TaskDeliveryEntry | unde
     if (parsed !== undefined) deliverables.push(parsed);
   }
   const entry: TaskDeliveryEntry = {
+    heldForUser: raw.heldForUser === true,
+    conclusion: optStr(raw.conclusion),
     id,
     taskId,
     title: str(raw.title),
@@ -956,6 +958,7 @@ export function parseTaskView(value: unknown, hostId: string, hostName: string):
   }
   const from = parseTaskFrom(raw.from) ?? summary.from;
   const view: TaskViewSummary = {
+    hasSourceRecord: raw.from !== undefined,
     summary,
     workflow,
     fullWorkflow,

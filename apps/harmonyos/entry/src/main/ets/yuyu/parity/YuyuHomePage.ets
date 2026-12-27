@@ -80,6 +80,8 @@ function homeFace(bot: BotView): HomeFace {
 
 @Component
 export struct YuyuHomePage {
+  @StorageLink('workflow.history.dismissed') historyDismissed: boolean = false;
+  @StorageLink('workflow.history.firstVisit') firstVisit: number = 0;
   @Prop @Watch('update') input: HomeInput;
   @Prop @Watch('update') language: AppLanguage = 'en';
   @Prop palette: ThemePalette;
@@ -200,6 +202,7 @@ export struct YuyuHomePage {
   }
 
   aboutToAppear(): void {
+    if (!this.firstVisit) this.firstVisit = Date.now();
     this.update();
   }
 
@@ -241,6 +244,8 @@ export struct YuyuHomePage {
     const w = homeWords(this.language);
     const title = bot?.name ?? project?.name ?? w.noProject;
     const data: HomeHeadingData = {
+      history: block.history, language: this.language,
+      showHistoryTip: !this.historyDismissed && !!block.history?.some(task => (task.endedAt ?? task.updatedAt) < this.firstVisit),
       kind: bot ? 'bot' : 'project', title, face: bot ? homeFace(bot) : undefined, agentId: bot?.agentId,
       icon: project?.icon, noProject: !project, collapsed: !open,
       detail: this.input.layout === 'flat' && this.input.hosts.length > 1 ? block.host.name : '',
@@ -706,12 +711,12 @@ export struct YuyuHomePage {
                 Circle().width(14).height(14).fill(Color.Transparent)
                   .stroke(this.palette.lineStrong).strokeWidth(1.5);
               } else {
-                YuyuIcon({ icon: child.startedHere ? 'message' : 'user', iconSize: 16, tint: this.palette.ink3 });
+                YuyuIcon({ icon: 'user', iconSize: 16, tint: this.palette.ink3 });
               }
             }.width(26).height(26).borderRadius(13).backgroundColor(this.palette.card)
               .margin({ left: child.level > 1 ? 40 : 0 });
           }.height(42).width(child.level > 1 ? 66 : 38);
-          Text(child.startedHere ? homeWords(this.language).started : child.title)
+          Text(child.title)
             .fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
           if ((child.step?.rounds ?? 0) > 1) {
             Text(homeRound(child.step?.rounds ?? 0, this.language))
@@ -739,6 +744,8 @@ export struct YuyuHomePage {
     if ($$.row.heading) {
       YuyuHomeHeading({ data: $$.row.heading, palette: this.palette, textSizeIndex: this.textSizeIndex,
         clearBackground: this.clearBackground, isDark: this.isDark, reduceMotion: this.reduced(),
+        onOpenRecord: (id: string): void => this.onOpenTask($$.row.block.host.id, id),
+        onDismissTip: (): void => { this.historyDismissed = true; this.update(); },
         onTap: (): void => this.headingTap($$.row.block, $$.row.mode ?? 'closed'),
         onLongPress: (): void => this.rowMenu($$.row),
         onAdd: (): void => this.add($$.row.block) });

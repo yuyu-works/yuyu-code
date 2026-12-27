@@ -1,3 +1,6 @@
+import { workflowSourceId } from '@yuyu/kit';
+import type { TaskSummary } from '@yuyu/kit';
+import { WorkflowReturnCard } from './WorkflowReturnCard';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   botJobOfResult,
@@ -547,6 +550,7 @@ export struct StoreThreadEntryView {
   onOpenBotTasks: (hostId: string, botId: string) => void = () => {};
   onOpenNewBot: (hostId: string, prefill: NewBotPrefill) => void = () => {};
   onOpenRoutine?: (hostId: string, routineId: string) => void;
+  onContinueWorkflow: () => void = () => {};
   onOpenTask?: (hostId: string, taskId: string) => void;
   onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
   onOpenArtifact?: (artifact: ArtifactSummary, resultSessionId?: string) => void;
@@ -558,6 +562,24 @@ export struct StoreThreadEntryView {
   onOpenMedia?: (item: MediaItem) => void;
   onOpenMcpServer?: (hostId: string, serverId: string) => void;
   onOpenDecisionCompare?: (entry: DecisionEntry, selectedOptionId: string) => void;
+
+  private linkedTask(id: string): TaskSummary | undefined {
+    return this.store.tasks.find((task: TaskSummary): boolean =>
+      task.id === id && task.hostId === this.hostId && workflowSourceId(task) === this.sessionId);
+  }
+
+  private returnedRun(cardId: string): TaskSummary | undefined {
+    const answer = this.workflowSuggestionFor(cardId)?.answer;
+    return answer?.kind === 'started' && answer.taskId ? this.linkedTask(answer.taskId) : undefined;
+  }
+
+  private hasReturnCard(taskId: string): boolean {
+    if (!this.linkedTask(taskId)) return false;
+    const card = this.store.workflowSuggestionsFor(this.sessionId).find((item: WorkflowSuggestionItem): boolean =>
+      item.answer.kind === 'started' && item.answer.taskId === taskId);
+    return !!card && this.store.activeThread.entries.some((entry: ThreadEntry): boolean =>
+      entry.workflowSuggestionId === card.id);
+  }
 
   private workflowSuggestionFor(cardId: string): WorkflowSuggestionItem | undefined {
     const list = this.store.workflowSuggestionsFor(this.sessionId);
@@ -895,18 +917,29 @@ export struct StoreThreadEntryView {
         });
       } else if (this.row.entries[0].kind === 'tool' && this.row.entries[0].workflowSuggestionId !== undefined &&
         this.workflowSuggestionFor(this.row.entries[0].workflowSuggestionId) !== undefined) {
-        WorkflowSuggestionCard({
-          card: this.workflowSuggestionFor(this.row.entries[0].workflowSuggestionId)!,
-          agentName: this.agentName,
-          online: this.online,
-          answersInDock: this.answersInDock,
-          palette: this.entryPalette(),
-          lang: this.strings.language,
-          textSizeIndex: this.textSizeIndex,
-          isDark: this.isDark,
-          onAnswer: (cardId: string, reply: WorkflowSuggestionReply): Promise<void> =>
-            this.store.answerWorkflowSuggestion(this.sessionId, cardId, reply),
-        });
+        if (this.returnedRun(this.row.entries[0].workflowSuggestionId)) {
+          WorkflowReturnCard({
+            task: this.returnedRun(this.row.entries[0].workflowSuggestionId)!,
+            store: this.store, cardId: this.row.entries[0].workflowSuggestionId,
+            sessionId: this.sessionId, palette: this.entryPalette(), lang: this.strings.language,
+            online: this.online && this.store.activeSummary?.archivedAt === undefined,
+            onOpenTask: this.onOpenTask, onOpenDocument: this.onOpenTaskDocument,
+            onContinue: this.onContinueWorkflow,
+          });
+        } else {
+          WorkflowSuggestionCard({
+            card: this.workflowSuggestionFor(this.row.entries[0].workflowSuggestionId)!,
+            agentName: this.agentName,
+            online: this.online,
+            answersInDock: this.answersInDock,
+            palette: this.entryPalette(),
+            lang: this.strings.language,
+            textSizeIndex: this.textSizeIndex,
+            isDark: this.isDark,
+            onAnswer: (cardId: string, reply: WorkflowSuggestionReply): Promise<void> =>
+              this.store.answerWorkflowSuggestion(this.sessionId, cardId, reply),
+          });
+        }
       } else if (this.row.entries[0].kind === 'bot_dispatch' && this.row.entries[0].botDispatch !== undefined) {
         BotDispatchCard({
           store: this.store,
@@ -1111,18 +1144,20 @@ export struct StoreThreadEntryView {
           onOpenRoutine: this.onOpenRoutine,
         });
       } else if (this.row.entries[0].kind === 'task_delivery' && this.row.entries[0].taskDelivery !== undefined) {
-        TaskDeliveryBlock({
-          store: this.store,
-          entry: this.row.entries[0].taskDelivery,
-          hostId: this.hostId,
-          palette: this.entryPalette(),
-          lang: this.strings.language,
-          onOpenTask: this.onOpenTask,
-          onOpenDocument: this.onOpenTaskDocument,
-          onSaveWorkflow: (hId: string, tId: string): void => {
-            void this.store.saveTaskWorkflow(hId, tId);
-          },
-        });
+        if (!this.hasReturnCard(this.row.entries[0].taskDelivery.taskId)) {
+          TaskDeliveryBlock({
+            store: this.store,
+            entry: this.row.entries[0].taskDelivery,
+            hostId: this.hostId,
+            palette: this.entryPalette(),
+            lang: this.strings.language,
+            onOpenTask: this.onOpenTask,
+            onOpenDocument: this.onOpenTaskDocument,
+            onSaveWorkflow: (hId: string, tId: string): void => {
+              void this.store.saveTaskWorkflow(hId, tId);
+            },
+          });
+        }
       } else if (this.row.entries[0].kind === 'artifact' && this.row.entries[0].artifactEntry !== undefined) {
         ThreadArtifactCard({
           store: this.store,

@@ -710,3 +710,26 @@ test('a remote batch disambiguates its Bot owner from its project computer', () 
   controls(page).find(c => c.label.includes('2 sessions')).press();
   assert.deepEqual(calls, [['b', 'helper', '/code', 'a']]);
 });
+
+test('workflow rows, history and offline snapshots stay with their recorded source', () => {
+  const source = session('a', 'source', { title: 'Original' });
+  const other = session('a', 'other', { title: 'Take over export', updatedAt: now + 1 });
+  const run = { hostId: 'a', hostName: 'Computer a', id: 'one', title: other.title, projectPath: project.path,
+    projectName: project.name, workflowName: 'Export', status: 'running', from: { sessionId: 'source' },
+    agents: [], steps: [], createdAt: now, updatedAt: now };
+  const tasks = [run, { ...run, id: 'two', createdAt: now + 2, needsYou: true },
+    { ...run, id: 'stopped', status: 'cancelled' }, { ...run, id: 'old', status: 'cancelled', archivedAt: now },
+    { ...run, id: 'finished', status: 'done', endedAt: now }];
+  for (const connection of ['direct', 'offline']) {
+    const view = model.homeView(input({ hosts: [host('a', { connection })], sessions: [source, other], tasks }));
+    const folder = view.sections[0].blocks.find(block => block.kind === 'project');
+    assert.deepEqual(folder.history.map(t => t.id).sort(), ['finished', 'old', 'stopped']);
+    assert.deepEqual(folder.lines.map(l => l.key), ['a/other', 'a/source', 'a/task/two', 'a/task/one']);
+    assert.equal(kit.newestWorkflow(tasks, source.id).id, 'two');
+    assert.equal(kit.newestWorkflow(tasks, other.id), undefined);
+  }
+  assert.equal(kit.canStopWorkflowImmediately(run, 0), true);
+  assert.equal(kit.canStopWorkflowImmediately(run, 1), false);
+  assert.equal(kit.canStopWorkflowImmediately({ ...run, at: 2 }, 0), false);
+  assert.equal(kit.canStopWorkflowImmediately(run), false);
+});

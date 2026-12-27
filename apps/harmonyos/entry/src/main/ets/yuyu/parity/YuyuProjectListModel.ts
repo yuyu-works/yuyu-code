@@ -1,8 +1,8 @@
 import {
-  buildHomeGroups, computeDateBucket, homeNodeMatchesQuery, homeNodeTitle, homeNodeUnseen, orderProjectTreeNodes,
+  activeWorkflow, workflowSourceId, buildHomeGroups, computeDateBucket, homeNodeMatchesQuery, homeNodeTitle, homeNodeUnseen, orderProjectTreeNodes,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { BotView, HomeNode, SessionSummary } from '../../../../../../yuyu_kit/src/main/ets/index';
-import { attachListChildren, isProjectListed } from './YuyuHomeModel';
+import { attachListChildren, isProjectListed, pairWorkflowLines } from './YuyuHomeModel';
 import type { HomeInput, HomeLine } from './YuyuHomeModel';
 
 export type ListPhase = 'reading' | 'failed' | 'offline' | 'ready';
@@ -217,9 +217,23 @@ function groupRank(kind: GroupKind): number {
 export function listGroups(rows: ListRow[], nowMs: number, byProject: boolean = false,
   byCreated: boolean = false): ListGroup[] {
   const groups = new Map<string, ListGroup>();
+  const linked = new Map<string, GroupKind>();
   for (const row of rows) {
+    const task = row.node?.task;
+    if (task && activeWorkflow(task)) {
+      const id = workflowSourceId(task);
+      if (id && linked.get(id) !== 'waiting') linked.set(id, row.waiting ? 'waiting' : 'running');
+    }
+  }
+  for (const row of rows) {
+    if (row.session && row.waiting && linked.has(row.session.id)) linked.set(row.session.id, 'waiting');
+  }
+  for (const row of pairWorkflowLines(rows)) {
+    const task = row.node?.task;
+    const id = task && activeWorkflow(task) ? workflowSourceId(task) : row.session?.id;
+    const together = id ? linked.get(id) : undefined;
     const bucket = computeDateBucket(byCreated ? row.node?.createdAt ?? row.updatedAt : row.updatedAt, nowMs);
-    const kind: GroupKind = row.main ? 'main' : row.waiting ? 'waiting' : row.running ? 'running' :
+    const kind: GroupKind = row.main ? 'main' : together ? together : row.waiting ? 'waiting' : row.running ? 'running' :
       byProject && bucket.kind !== 'today' ? 'project' : bucket.kind;
     const key = kind === 'project' ? JSON.stringify(['project', row.hostId, row.session?.scratch ? '' : row.session?.projectPath]) :
       kind === 'month' ? bucket.key : kind;
@@ -231,7 +245,7 @@ export function listGroups(rows: ListRow[], nowMs: number, byProject: boolean = 
       };
       groups.set(key, group);
     }
-    group.count += kind === 'waiting' ? (row.batch ? row.waiting : 1) :
+    group.count += kind === 'waiting' ? (row.batch ? row.waiting : row.waiting ? 1 : 0) :
       kind === 'running' ? row.running : row.batch ?? 1;
     group.rows.push(row);
   }

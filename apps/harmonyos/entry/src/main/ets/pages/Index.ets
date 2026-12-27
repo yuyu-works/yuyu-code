@@ -3582,6 +3582,7 @@ struct Index {
         store: this.store,
         hostId: route.hostId ?? '',
         taskId: route.taskId ?? '',
+        onCarry: (path: string, text: string): void => this.openNewSession(route.hostId, path, undefined, text),
         topInset: 0,
         bottomInset: this.bottomInset,
         palette: this.palette(),

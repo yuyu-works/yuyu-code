@@ -1,6 +1,7 @@
 // Workflow Suggestion cards and Inline GenUI cards (Tier-1 declarative spec & Tier-2 HTML Web),
 // ported from Kettu for iOS SuggestionCard.swift, WorkflowCards.swift & GenUiCardView.swift.
 
+import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { isWorkflowSuggestionWaiting, parseGenUiStateJson, parseMarkdown } from '@yuyu/kit';
 import type {
@@ -116,6 +117,9 @@ export struct WorkflowSuggestionCard {
     } else {
       Column({ space: 0 }) {
         Column({ space: 9 }) {
+          if (this.card.purpose === 'start') {
+            Text(returnCopy(this.lang).separate).fontSize(13).fontColor(this.palette.ink2);
+          }
           RequestAgentHeading({
             icon: 'flowchart',
             title: (this.card.purpose === 'save'

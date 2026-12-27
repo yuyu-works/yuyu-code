@@ -4,11 +4,13 @@
 // Ported 1:1 from Kettu for iOS TaskScreen.swift & TaskPanel.swift.
 
 import {
+  currentWorkflowStep, workflowSourceId,
   isNoteOnlyReview,
   workflowLocaleName,
   workflowStepDisplayName,
 } from '@yuyu/kit';
 import type {
+  SessionSummary,
   RoundView,
   StepPick,
   TaskKeptWorktree,
@@ -33,6 +35,8 @@ import { StepPickSheet } from '../components/StepPickSheet';
 import { TaskDeliverablesList } from '../components/TaskDeliverables';
 import { TaskDock, taskNeedKey } from '../components/TaskDock';
 import { TaskFlowchart } from '../components/TaskFlowchart';
+import { WorkflowTabs } from '../components/WorkflowTabs';
+import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import { TaskTimeline } from '../components/TaskTimeline';
 import { TurnDots } from '../components/TurnDots';
 import { askWorktreeRemoval } from '../components/WorktreeRemovalSheet';
@@ -64,10 +68,13 @@ export struct TaskScreen {
   onOpenDocument: (hostId: string, taskId: string, artifactId: string, version: number, title: string, reviewRoundId: string) => void = () => {};
   onOpenLink?: (url: string) => void;
 
-  @State activeTab: TaskViewTab = 'flowchart';
+  onCarry: (path: string, text: string) => void = () => {};
+  @State remoteSource: SessionSummary | undefined = undefined;
+  @State missing: boolean = false;
+  @State activeTab: TaskViewTab = 'timeline';
   @State loading: boolean = false;
   @State actionBusy: boolean = false;
-  @State noteDraft: string = '';
+  @State draftRevision: number = 0;
   @State dockNeed: string = '';
   @State pickingStep: WorkflowStep | undefined = undefined;
   @State showDocsSheet: boolean = false;
@@ -84,7 +91,12 @@ export struct TaskScreen {
     try {
       await this.store.loadTaskView(this.hostId, this.taskId);
       const sum = this.summary();
-      if (sum !== undefined && sum.unread) {
+      if (sum?.from && this.hostOnline() && !this.source()) {
+        const source = await this.store.resolveWorkflowSource(this.hostId, sum.from.sessionId);
+        this.missing = source === null;
+        this.remoteSource = source ?? undefined;
+      }
+      if (this.hostOnline() && sum !== undefined && sum.unread) {
         void this.store.updateTask(this.hostId, this.taskId, { unread: false });
       }
     } finally {
@@ -179,7 +191,7 @@ export struct TaskScreen {
   }
 
   private async runAction(work: () => Promise<void>): Promise<boolean> {
-    if (this.actionBusy) return false;
+    if (this.actionBusy || !this.hostOnline()) return false;
     this.actionBusy = true;
     try {
       await work();
@@ -192,13 +204,100 @@ export struct TaskScreen {
     }
   }
 
+  private sourceId(): string {
+    const run = this.summary();
+    return run ? workflowSourceId(run) ?? '' : '';
+  }
+
+  private source(): SessionSummary | undefined {
+    const id = this.sourceId();
+    return id ? this.store.findSession(id) ?? this.remoteSource : undefined;
+  }
+
+  private canReturn(): boolean {
+    return !!this.sourceId() && (!this.missing || !!this.source());
+  }
+
+  private sourceTitle(): string {
+    return this.source()?.title || returnCopy(this.lang).original;
+  }
+
+  private stepId(): string {
+    const run = this.summary();
+    if (!run || !run.from) return '';
+    const id = currentWorkflowStep(run)?.sessionId ?? '';
+    return id !== run.from.sessionId ? id : '';
+  }
+
+  private draftKey(): string {
+    return this.hostId + '/' + this.taskId + '/' + this.stepId();
+  }
+
+  private draft(): string {
+    const revision = this.draftRevision;
+    return this.store.workflowDrafts.get(this.draftKey()) ?? '';
+  }
+
+  private placeholder(): string {
+    const run = this.summary();
+    if (!run?.from) return workflowCopy(this.lang).notePlaceholder;
+    return returnCopy(this.lang).destination.replace('{1}', currentWorkflowStep(run)?.name ?? run.title);
+  }
+
   private async sendNote(): Promise<void> {
-    const text = this.noteDraft.trim();
-    if (text.length === 0 || !this.hostOnline()) return;
-    this.noteDraft = '';
+    const text = this.draft().trim();
+    const key = this.draftKey();
+    if (!text || !this.hostOnline()) return;
     await this.runAction(async (): Promise<void> => {
-      await this.store.addTaskNote(this.hostId, this.taskId, text);
+      if (this.sourceId()) {
+        if (!await this.store.queueStepMessage(this.hostId, this.taskId, this.stepId(), text)) return;
+      } else await this.store.addTaskNote(this.hostId, this.taskId, text);
+      if (this.store.workflowDrafts.get(key)?.trim() === text) {
+        this.store.workflowDrafts.delete(key);
+        this.draftRevision++;
+      }
     });
+  }
+
+  private carry(): void {
+    const task = this.summary();
+    if (!task) return;
+    const lines = [returnCopy(this.lang).prompt.replace('{1}', task.title), 'get_task: ' + task.id];
+    for (const output of this.taskView()?.deliverables ?? []) {
+      lines.push((output.title ?? '') + ' ' + (output.url ?? output.path ?? output.artifactId ?? ''));
+    }
+    this.onCarry(task.projectPath, lines.join('\n'));
+  }
+
+  private stopCopy(): string {
+    const run = this.summary();
+    if (!run || !this.canReturn()) return workflowCopy(this.lang).cancelTaskConfirm;
+    return returnCopy(this.lang).kept.replace('{1}', currentWorkflowStep(run)?.name ?? run.title)
+      .replace('{2}', this.sourceTitle());
+  }
+
+  @Builder
+  private SourceNotice() {
+    if (!this.hostOnline()) {
+      Text(returnCopy(this.lang).offline.replace('{1}', this.summary()?.hostName ?? ''))
+        .fontSize(13).fontColor(this.palette.ink2).padding(10);
+    } else if (this.source()?.archivedAt !== undefined) {
+      Row({ space: 8 }) {
+        Text(returnCopy(this.lang).archived).fontSize(13).layoutWeight(1).fontColor(this.palette.ink2);
+        Text(returnCopy(this.lang).restore).fontColor(this.palette.control).padding(8)
+          .onClick(async (): Promise<void> => {
+            const id = this.sourceId();
+            if (await this.store.unarchiveSession(id)) this.onOpenSession(id);
+          });
+      }.padding(10);
+    } else if ((this.missing && !this.source()) || this.taskView()?.hasSourceRecord === false) {
+      Column({ space: 5 }) {
+        Text(this.missing ? returnCopy(this.lang).deleted : returnCopy(this.lang).missing)
+          .fontSize(13).fontColor(this.palette.ink2);
+        Text(returnCopy(this.lang).carry).fontColor(this.palette.control).padding(8)
+          .onClick((): void => this.carry());
+      }.padding(8);
+    }
   }
 
   /** How many worktrees the ended task left on disk. */
@@ -229,43 +328,56 @@ export struct TaskScreen {
           .backgroundColor(this.palette.subtle)
           .onClick((): void => this.onBack());
 
-          Column({ space: 1 }) {
-            Row({ space: 6 }) {
-              if (this.summary()?.needsYou === true) {
-                Column()
-                  .width(8)
-                  .height(8)
-                  .borderRadius(4)
-                  .backgroundColor(this.palette.fox);
-              } else if (this.summary()?.status === 'running') {
-                TurnDots({
-                  phase: 'chase',
-                  color: this.palette.fox,
-                  dotGridSize: 12,
-                  reduceMotion: this.store.reduceMotion,
-                });
-              } else if (this.summary()?.status === 'done') {
-                YuyuIcon({ icon: 'check-circle', iconSize: 14, tint: this.palette.ok });
+          if (this.canReturn() && this.summary()) {
+            Column() {
+              WorkflowTabs({
+                title: this.sourceTitle(), task: this.summary()!, palette: this.palette, language: this.lang,
+                inWorkflow: true, onChat: (): void => this.onOpenSession(this.sourceId()),
+              });
+            }.layoutWeight(1);
+          } else {
+            Column({ space: 1 }) {
+              Row({ space: 6 }) {
+                if (this.summary()?.needsYou === true) {
+                  Column()
+                    .width(8)
+                    .height(8)
+                    .borderRadius(4)
+                    .backgroundColor(this.palette.fox);
+                } else if (this.summary()?.status === 'running') {
+                  TurnDots({
+                    phase: 'chase',
+                    color: this.palette.fox,
+                    dotGridSize: 12,
+                    reduceMotion: this.store.reduceMotion,
+                  });
+                } else if (this.summary()?.status === 'done') {
+                  YuyuIcon({ icon: 'check-circle', iconSize: 14, tint: this.palette.ok });
+                }
+                Text(this.taskTitle())
+                  .fontSize(15.5)
+                  .fontWeight(600)
+                  .fontColor(this.palette.ink)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1);
               }
-              Text(this.taskTitle())
-                .fontSize(15.5)
-                .fontWeight(600)
-                .fontColor(this.palette.ink)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .layoutWeight(1);
+              .width('100%')
+              .alignItems(VerticalAlign.Center);
+
+              Text(this.taskSubtitle())
+                .fontSize(11.5)
+                .fontColor(this.palette.ink3)
+                .maxLines(1);
             }
-            .width('100%')
-            .alignItems(VerticalAlign.Center);
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1);
 
-            Text(this.taskSubtitle())
-              .fontSize(11.5)
-              .fontColor(this.palette.ink3)
-              .maxLines(1);
           }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1);
-
+          if (this.hostOnline() && this.isTaskActive()) {
+            Text(returnCopy(this.lang).stop).fontSize(13).fontColor(this.palette.dangerStrong)
+              .constraintSize({ maxWidth: 68 }).padding(5).onClick((): void => { this.confirmAction = 'cancel'; });
+          }
           if (this.documentsInTask().length > 0 || (this.taskView()?.deliverables?.length ?? 0) > 0) {
             Stack({ alignContent: Alignment.Center }) {
               YuyuIcon({ icon: 'doc', iconSize: 17, tint: this.palette.ink2 });
@@ -284,6 +396,7 @@ export struct TaskScreen {
           .height(36)
           .borderRadius(18)
           .backgroundColor(this.palette.subtle)
+          .enabled(this.hostOnline())
           .bindMenu(this.TaskOverflowMenu());
         }
         .width('100%')
@@ -291,6 +404,8 @@ export struct TaskScreen {
         .backgroundColor(this.palette.app)
         .border({ width: { bottom: 0.5 }, color: this.palette.lineSubtle })
         .alignItems(VerticalAlign.Center);
+
+        this.SourceNotice();
 
         // Segmented Flowchart / Timeline bar
         Row() {
@@ -388,6 +503,7 @@ export struct TaskScreen {
             .layoutWeight(1);
           } else {
             TaskTimeline({
+              sourceTitle: this.canReturn() ? this.sourceTitle() : '',
               store: this.store,
               taskView: this.taskView()!,
               hostId: this.hostId,
@@ -545,26 +661,30 @@ export struct TaskScreen {
           });
 
         Row({ space: 8 }) {
-          TextInput({ text: this.noteDraft, placeholder: workflowCopy(this.lang).notePlaceholder })
+          TextInput({ text: this.draft(), placeholder: this.placeholder() })
+            .enabled(!this.sourceId() || !!this.stepId())
             .fontSize(14)
             .fontColor(this.palette.ink)
             .placeholderColor(this.palette.faint)
             .backgroundColor(Color.Transparent)
             .layoutWeight(1)
-            .onChange((val: string): void => { this.noteDraft = val; })
+            .onChange((val: string): void => {
+              this.store.workflowDrafts.set(this.draftKey(), val);
+              this.draftRevision++;
+            })
             .onSubmit((): void => { void this.sendNote(); });
 
           Stack({ alignContent: Alignment.Center }) {
             YuyuIcon({
               icon: 'send-up',
               iconSize: 16,
-              tint: this.noteDraft.trim().length > 0 ? '#FFFFFF' : this.palette.faint,
+              tint: this.draft().trim().length > 0 ? '#FFFFFF' : this.palette.faint,
             });
           }
           .width(32)
           .height(32)
           .borderRadius(16)
-          .backgroundColor(this.noteDraft.trim().length > 0 ? this.palette.control : this.palette.subtle)
+          .backgroundColor(this.draft().trim().length > 0 ? this.palette.control : this.palette.subtle)
           .onClick((): void => { void this.sendNote(); });
         }
         .width('100%')
@@ -613,7 +733,7 @@ export struct TaskScreen {
             });
           });
         if (this.isTaskActive() && this.hostOnline()) {
-          MenuItem({ content: workflowCopy(this.lang).cancelTask })
+          MenuItem({ content: returnCopy(this.lang).stop })
             .contentFontColor(this.palette.warning)
             .onClick((): void => { this.confirmAction = 'cancel'; });
         }
@@ -782,16 +902,20 @@ export struct TaskScreen {
       Scrim({ tint: this.palette.scrim, onBack: (): void => { this.confirmAction = ''; } });
 
       Column({ space: 12 }) {
-        Text(this.confirmAction === 'cancel' ? workflowCopy(this.lang).cancelTask : workflowCopy(this.lang).deleteTask)
+        Text(this.confirmAction === 'cancel' ? returnCopy(this.lang).confirm : workflowCopy(this.lang).deleteTask)
           .fontSize(16)
           .fontWeight(600)
           .fontColor(this.palette.ink);
         Text(this.confirmAction === 'cancel'
-          ? workflowCopy(this.lang).cancelTaskConfirm
+          ? this.stopCopy()
           : workflowCopy(this.lang).deleteTaskConfirm)
           .fontSize(13.5)
           .lineHeight(19)
           .fontColor(this.palette.ink2);
+        if (this.confirmAction === 'cancel' && this.canReturn()) {
+          Text(returnCopy(this.lang).back).fontColor(this.palette.control).padding(8)
+            .onClick((): void => { this.confirmAction = ''; this.onOpenSession(this.sourceId()); });
+        }
         Row({ space: 10 }) {
           Button({ type: ButtonType.Normal }) {
             Text(workflowCopy(this.lang).cancel).fontSize(14).fontColor(this.palette.ink);
@@ -803,7 +927,7 @@ export struct TaskScreen {
           .onClick((): void => { this.confirmAction = ''; });
 
           Button({ type: ButtonType.Normal }) {
-            Text(this.confirmAction === 'cancel' ? workflowCopy(this.lang).cancelTask : workflowCopy(this.lang).deleteTask)
+            Text(this.confirmAction === 'cancel' ? returnCopy(this.lang).stop : workflowCopy(this.lang).deleteTask)
               .fontSize(14)
               .fontWeight(600)
               .fontColor('#FFFFFF');
@@ -818,6 +942,7 @@ export struct TaskScreen {
             void this.runAction(async (): Promise<void> => {
               if (act === 'cancel') {
                 await this.store.cancelTask(this.hostId, this.taskId);
+                if (this.canReturn()) this.onOpenSession(this.sourceId());
               } else {
                 await this.store.deleteTask(this.hostId, this.taskId);
                 this.onBack();

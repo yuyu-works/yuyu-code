@@ -1,7 +1,7 @@
 import {
   allBotChats, hasOpenTurn, isBotDefaultChat, isBotChatDefaultCandidate, resumeCommandOf, buildHomeGroups, buildHomeProjectsSnapshot, homeHostFoldKey, homeNodeTitle,
   homeNodeUnseen, homeProjectFoldKey, homeTreeProjectMeta, orderBotsWithPersonalFirst, orderHomeBots,
-  orderProjectTreeNodes, resolveHomeTreeOpenStates,
+  orderProjectTreeNodes, resolveHomeTreeOpenStates, workflowInHistory, workflowSourceId, activeWorkflow,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type {
   BotChannelView, BotChat, BotView, HomeChild, HomeNode, HomeTreeProjectMeta, HomeProjectLayout, HomeProjectRowModel, HomeProjectSort,
@@ -88,6 +88,7 @@ export interface HomeLine {
 }
 
 export interface HomeBlock {
+  history?: TaskSummary[];
   key: string;
   kind: 'project' | 'bot' | 'pinned';
   host: HostSummary;
@@ -141,6 +142,29 @@ export function homeCan(host: HostSummary, reading: HomeReading | undefined, met
 
 function priority(line: HomeLine): number {
   return line.waiting > 0 ? 0 : line.running > 0 ? 1 : line.fresh ? 2 : 3;
+}
+
+export function pairWorkflowLines<T extends HomeLine>(lines: T[]): T[] {
+  const sources = new Set<string>();
+  for (const line of lines) if (line.session) sources.add(line.session.id);
+  const roots: T[] = [];
+  const after = new Map<string, T[]>();
+  for (const line of lines) {
+    const task = line.node?.task;
+    const source = task && activeWorkflow(task) ? workflowSourceId(task) : undefined;
+    if (source && sources.has(source)) {
+      const children = after.get(source) ?? [];
+      children.push(line);
+      after.set(source, children);
+    } else roots.push(line);
+  }
+  if (!after.size) return lines;
+  const result: T[] = [];
+  for (const line of roots) {
+    result.push(line);
+    if (line.session) for (const run of after.get(line.session.id) ?? []) result.push(run);
+  }
+  return result;
 }
 
 function byActivity(a: HomeLine, b: HomeLine): number {
@@ -389,6 +413,18 @@ export function homeView(input: HomeInput): HomeView {
     !hiddenSessions.has(s.id) && !work.batchedChildren.has(s.id) && !s.archivedAt && s.bot?.role !== 'main');
   const tasks = (input.tasks ?? []).filter((task: TaskSummary): boolean =>
     !task.archivedAt && !hiddenTasks.has(task.hostId + '/task/' + task.id));
+  const history = new Map<string, TaskSummary[]>();
+  const visible = new Map<string, SessionSummary>();
+  for (const s of sessions) visible.set(s.id, s);
+  for (const task of input.tasks ?? []) {
+    const source = visible.get(workflowSourceId(task) ?? '');
+    if (!workflowInHistory(task, source !== undefined)) continue;
+    const path = source?.scratch ? null : source?.projectPath ?? task.projectPath;
+    const key = homeProjectFoldKey(task.hostId, path || null);
+    const records = history.get(key) ?? [];
+    records.push(task);
+    history.set(key, records);
+  }
   const tree = buildHomeGroups(sessions, tasks, input.taskSessions ?? [], null);
   const nodes = tree.needsYou.concat(tree.running, tree.recent);
   const pinsByHost = new Map<string, HomeNode[]>();
@@ -466,7 +502,9 @@ export function homeView(input: HomeInput): HomeView {
         lines.push(line);
         total += line.batch ?? 1;
       }
-      if (!lines.length && !input.showEmpty) {
+      const records = history.get(key) ?? [];
+      records.sort((a: TaskSummary, b: TaskSummary): number => (b.endedAt ?? b.updatedAt) - (a.endedAt ?? a.updatedAt));
+      if (!lines.length && !input.showEmpty && !records.length) {
         if (!row.nodes.length) hidden++;
         continue;
       }
@@ -474,7 +512,9 @@ export function homeView(input: HomeInput): HomeView {
         lines.sort((a: HomeLine, b: HomeLine): number => b.updatedAt - a.updatedAt);
       }
       const drilldown = input.style === 'drilldown' || !lines.length;
-      const block = summarize({ kind: 'project', key, host, reading, project: row, total, lines: lines.sort(byActivity),
+      lines.sort(byActivity);
+      const block = summarize({ kind: 'project', key, host, reading, project: row, total, history: records,
+        lines: order?.sessionSort === 'custom' ? lines : pairWorkflowLines(lines),
         running: 0, waiting: 0, open: !drilldown && defaults[key], drilldown });
       blocks.push(block);
       projects.set(row.id, block);
@@ -587,7 +627,6 @@ export interface HomeNested {
   session?: SessionSummary;
   member?: SwarmSidebarMember;
   step?: TaskStepSummary;
-  startedHere?: boolean;
   running: boolean;
   waiting: boolean;
   done: boolean;
@@ -605,7 +644,7 @@ function childRow(child: HomeChild): HomeNested {
   return {
     key: child.id, title: child.session?.title ?? '', level: Math.min(2, child.level),
     session: child.session, agentId: child.agentId ?? '', sessionId: child.sessionId,
-    startedHere: child.startedHere, waiting: child.waits, running: child.running, done: false,
+    waiting: child.waits, running: child.running, done: false,
   };
 }
 
