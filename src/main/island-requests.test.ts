@@ -742,12 +742,50 @@ describe('a request on the island', () => {
     }
   })
 
+  it('keeps a legacy question choice with the request that offered it', () => {
+    const question = (requestId: string) =>
+      build(
+        pending(
+          {},
+          {
+            requestId,
+            options: [],
+            questions: [
+              {
+                header: 'Color',
+                question: 'Which color?',
+                options: [{ label: 'Blue' }],
+                multiSelect: false,
+                allowsText: false,
+                secret: false,
+              },
+            ],
+          },
+        ),
+      )
+    const first = question('r1').card.options[0]!.id
+    const next = question('r2')
+    expect(next.sent.answers.has(first)).toBe(false)
+    expect(next.sent.answers.get(next.card.options[0]!.id)).toMatchObject({
+      params: { requestId: 'r2', answers: [{ question: 0, choices: [0] }] },
+    })
+  })
+
+  it('leaves a permission without a usable host request ID to the window', () => {
+    const { card, sent } = build(pending({ rawInput: 'ls' }, { ...permission, requestId: '' }))
+    expect(card).toMatchObject({ kind: 'kettu', options: [] })
+    expect(sent.answers.size).toBe(0)
+  })
+
   it('passes on a denial but no allowing the card did not offer', async () => {
     const island = await running({})
     expect(island.card().options.map((option) => option.style)).toEqual(['deny'])
-    for (const option of ['p1', 'p2']) expect(await island.answer(option)).toBe('failed')
+    const { card: complete } = build(pending({ rawInput: 'ls' }))
+    for (const option of complete.options.filter((o) => o.style !== 'deny')) {
+      expect(await island.answer(option.id)).toBe('failed')
+    }
     expect(island.responded).not.toHaveBeenCalled()
-    expect(await island.answer('p0')).toBe('answered')
+    expect(await island.answer(island.card().options[0]!.id)).toBe('answered')
     expect(island.responded).toHaveBeenCalledWith({
       sessionId: 's1',
       requestId: 'r1',
@@ -798,13 +836,15 @@ describe('a request for a helper that draws whole texts', () => {
 
   it('is allowed only with word that this very text was seen', () => {
     const { card: drawn, sent } = whole({ rawInput: LONG })
-    const may = (option: string, seen?: string, rawInput = LONG) =>
-      mayStillAnswer(sent, option, pending({ rawInput }), seen)
-    expect(may('p1', drawn.whole)).toBe(true)
-    expect(may('p1')).toBe(false)
-    expect(may('p1', whole({ rawInput: `${LONG}\nrm a` }).card.whole)).toBe(false)
-    expect(may('p1', drawn.whole, `${LONG}\nrm a`)).toBe(false)
-    expect(may('p0')).toBe(true)
+    const may = (style: string, seen?: string, rawInput = LONG) => {
+      const option = drawn.options.find((o) => o.style === style)!.id
+      return mayStillAnswer(sent, option, pending({ rawInput }), seen)
+    }
+    expect(may('allow_once', drawn.whole)).toBe(true)
+    expect(may('allow_once')).toBe(false)
+    expect(may('allow_once', whole({ rawInput: `${LONG}\nrm a` }).card.whole)).toBe(false)
+    expect(may('allow_once', drawn.whole, `${LONG}\nrm a`)).toBe(false)
+    expect(may('deny')).toBe(true)
   })
 })
 
@@ -825,8 +865,9 @@ describe('what a helper says it can do', () => {
     expect(drawn.title).toBe('Wants to run \u00b7 not all of it shows here')
     expect(drawn.lines).toHaveLength(6)
     expect(drawn.options.map((option) => option.style)).toEqual(['deny'])
-    for (const option of ['p1', 'p2']) {
-      expect(await island.answer(option, 'x')).toBe('failed')
+    const { card: complete } = build(pending({ rawInput: LONG }), true)
+    for (const option of complete.options.filter((o) => o.style !== 'deny')) {
+      expect(await island.answer(option.id, 'x')).toBe('failed')
     }
     expect(island.responded).not.toHaveBeenCalled()
     island.quit()
@@ -1444,27 +1485,70 @@ describe('fresh re-verification before allowing on the island', () => {
       WHOLE_TEXT_FEATURE,
     ])
     island.emit({ type: 'resync' })
-    const first = island.card()
+    const { options, ...first } = island.card()
     expect(island.sent.at(-1)).toMatchObject({ type: 'view', requests: [{ requestId: 'r1' }] })
     island.emit({ type: 'collapsed' })
     await replacePermission(island)
     expect(island.sent.at(-1)).toMatchObject({
       type: 'change',
-      requests: [{ ...first, requestId: 'r2' }],
+      requests: [
+        {
+          ...first,
+          requestId: 'r2',
+          options: options.map(({ label, style }) => ({ label, style })),
+        },
+      ],
       removedRequests: [],
     })
     island.quit()
   })
 
+  it.each([
+    ['deny', undefined, 'no'],
+    ['allow_once', undefined, 'once'],
+    ['allow_always', [WHOLE_TEXT_FEATURE], 'always'],
+  ] as const)(
+    'rejects a late legacy %s after sending an identical replacement',
+    async (style, features, optionId) => {
+      const island = await runningMutable({ toolKind: 'execute', rawInput: 'ls' }, features)
+      const first = island.card()
+      const old = first.options.find((o) => o.style === style)!.id
+      await replacePermission(island)
+      const next = island.card()
+      expect(next.requestId).toBe('r2')
+      expect(next.whole).toBe(first.whole)
+      const reads = island.requestsCalls()
+      expect(await island.answerRaw('late', old, first.whole)).toMatchObject({
+        result: 'failed',
+        message: 'Answer in Yuyu Code',
+      })
+      expect(island.requestsCalls()).toBe(reads)
+      expect(island.responded).not.toHaveBeenCalled()
+      const current = next.options.find((o) => o.style === style)!.id
+      expect(await island.answerRaw('current', current, next.whole)).toMatchObject({
+        result: 'answered',
+      })
+      expect(island.responded.mock.calls).toEqual([
+        [{ sessionId: 's1', requestId: 'r2', optionId }],
+      ])
+      island.quit()
+    },
+  )
+
   it.each(['deny', 'allow_once'])('binds %s to the echoed permission request ID', async (style) => {
     const island = await runningMutable({ toolKind: 'execute', rawInput: 'ls' }, [
       WHOLE_TEXT_FEATURE,
     ])
+    const first = island.card()
+    const old = first.options.find((o) => o.style === style)!.id
+    await replacePermission(island)
     const { whole, options } = island.card()
     const option = options.find((o) => o.style === style)!.id
-    await replacePermission(island)
     const reads = island.requestsCalls()
-    expect(await island.answerRaw('old', option, whole, 'r1')).toMatchObject({ result: 'failed' })
+    expect(await island.answerRaw('old', old, first.whole, 'r1')).toMatchObject({
+      result: 'failed',
+    })
+    expect(await island.answerRaw('mixed', option, whole, 'r1')).toMatchObject({ result: 'failed' })
     expect(island.requestsCalls()).toBe(reads)
     expect(island.responded).not.toHaveBeenCalled()
     expect(await island.answerRaw('new', option, whole, 'r2')).toMatchObject({ result: 'answered' })
@@ -1484,7 +1568,10 @@ describe('fresh re-verification before allowing on the island', () => {
     const reads = island.requestsCalls()
     const deny = options.find((o) => o.style === 'deny')!.id
     const once = options.find((o) => o.style === 'allow_once')!.id
-    expect(await island.answerRaw('legacy', deny)).toMatchObject({ result: 'failed' })
+    expect(await island.answerRaw('legacy', deny)).toMatchObject({
+      result: 'failed',
+      message: 'Answer in Yuyu Code',
+    })
     expect(await island.answerRaw('deny', deny, undefined, 'r1')).toMatchObject({
       result: 'failed',
     })

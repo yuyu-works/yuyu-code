@@ -618,6 +618,9 @@ function buildRequest(
     case 'tool': {
       const { tool, permission } = pending
       const { requestId } = permission
+      if (typeof requestId !== 'string' || !requestId) {
+        return make('kettu', islandT('request.other'), [], false)
+      }
       if (permission.elicitation) {
         const { server, kind } = permission.elicitation
         const message = kind === 'form' ? permission.elicitation.message : ''
@@ -628,6 +631,9 @@ function buildRequest(
           false,
         )
       }
+      // Older helpers echo only the entry key and option ID. Scope even identical buttons to
+      // their permission, keeping IDs short and stable across redraws and fresh reads.
+      const scope = createHash('sha256').update(requestId).digest('hex').slice(0, 32)
       if (permission.questions) {
         const [first] = permission.questions
         if (!first || permission.questions.length > 1 || first.multiSelect || first.secret) {
@@ -640,11 +646,12 @@ function buildRequest(
           )
         }
         const options = first.options.map((option, i) => {
-          answers.set(`q${i}`, {
+          const id = `q${i}:${scope}`
+          answers.set(id, {
             method: 'permissions.respond',
             params: { sessionId, requestId, answers: [{ question: 0, choices: [i] }] },
           })
-          return { id: `q${i}`, label: clip(option.label), style: 'normal' as const }
+          return { id, label: clip(option.label), style: 'normal' as const }
         })
         return make('question', islandT('request.question'), [clip(first.question)], false, options)
       }
@@ -683,10 +690,9 @@ function buildRequest(
               allowOnce: !isDestructive && !isFileChange,
               allowAlways: !isDestructive && !isFileChange && !isArgsOnly,
             })
-      // Use short internal option keys (p0, p1, ...) so long provider-specific option IDs never
-      // cross the helper boundary and always resolve back to the exact original optionId.
+      // Keep long provider-specific option IDs on this side of the helper boundary.
       const options = choices.map((option, i) => {
-        const optionKey = `p${i}`
+        const optionKey = `p${i}:${scope}`
         answers.set(optionKey, {
           method: 'permissions.respond',
           params: { sessionId, requestId, optionId: option.id },

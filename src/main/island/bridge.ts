@@ -999,15 +999,23 @@ export class IslandBridge {
   private async answer(message: Extract<IslandToMain, { type: 'answer' }>): Promise<void> {
     const { id, request: requestKey, option: optionId, seen } = message
     const reply = (result: AnswerResult) => this.send({ type: 'answered', id, ...result })
+    const stale = () =>
+      reply({
+        result: 'failed',
+        message:
+          message.requestId === undefined
+            ? islandT('helper.answerInKettu')
+            : t('island.notWaiting'),
+      })
     const sent = this.sent.requests.get(requestKey)
     const call = sent?.answers.get(optionId)
     if (!sent || !call) {
       this.deps.log.warn(
         !sent
           ? `The island answered a request it was not sent (key length ${requestKey.length})`
-          : `The island answered an option it was not sent (option "${optionId.slice(0, 32)}")`,
+          : `The island answered a stale or unknown option (key length ${optionId.length})`,
       )
-      reply({ result: 'failed', message: t('island.notWaiting') })
+      stale()
       return
     }
     const host = this.hosts.get(sent.hostKey)
@@ -1024,7 +1032,7 @@ export class IslandBridge {
       (message.requestId !== undefined && message.requestId !== requestId) ||
       !matchesPendingRequest(call, cached)
     ) {
-      reply({ result: 'failed', message: t('island.notWaiting') })
+      stale()
       return
     }
     const answerKey = JSON.stringify([requestKey, requestId])
