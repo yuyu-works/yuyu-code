@@ -18646,6 +18646,45 @@
           }
         }
       }
+    },
+    "Which day (routine)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Date"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "哪天"
+          }
+        }
+      }
+    },
+    "Shorter interval": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缩短间隔"
+          }
+        }
+      }
+    },
+    "Longer interval": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "延长间隔"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
