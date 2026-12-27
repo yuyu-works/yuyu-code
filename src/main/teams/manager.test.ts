@@ -5829,6 +5829,77 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       expect(shown()).toMatchObject({ version: 2, body: 'original', active: false, withdrawn })
     }
 
+    it.each([
+      { stop: 'early', partial: true },
+      { stop: 'late', partial: true },
+      { stop: 'early', partial: false },
+      { stop: 'late', partial: false },
+    ])(
+      '1 keeps a team stop across two projects reusing v2 (stop $stop, partial $partial)',
+      async ({ stop, partial }) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const content = await teamWithContent(owner)
+        const { teamId, projectId, resourceId } = content
+        const made = await owner.createProject({ teamId, name: 'B', enableProjectRecovery: false })
+        if (!made.ok) throw new Error('create failed')
+        const other = made.data.projectId
+        const computer = earlierCopy()
+        const shown = () =>
+          computer.snapshot().byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId)
+        await useNewVersion(owner, content, 'original', projectId)
+        await stopVersion(owner, content, 2)
+        if (stop === 'early') {
+          // The stop reaches this computer before either copy of v2.
+          drop = { path: new RegExp(`/resources/${resourceId}(/versions/2)?$`), how: 503 }
+          await computer.syncAllTeams()
+          drop = null
+          expect(shown()?.version).toBe(1)
+        }
+
+        const skill = `team:3:${resourceId}`
+        const table = `proj:${projectId}:4:${projectId}`
+        const otherTable = `proj:${other}:4:${other}`
+        const stops = `team:5:${teamId}`
+        const [original, activation, stopList] = lose(teamId, skill, table, stops)
+        await syncAndAccept(owner, teamId)
+        await useNewVersion(owner, content, 'replacement', other)
+        // The owner saw the original and can distinguish the two copies.
+        expect(await owner.runContent(teamId, other)).toMatchObject({
+          resources: [{ resource: { body: 'replacement', version: 2 }, withdrawn: null }],
+        })
+        activation!()
+        if (stop === 'late') {
+          drop = { path: new RegExp(`/teams/${teamId}/withdrawals$`), how: 503 }
+          await computer.syncAllTeams()
+          drop = null
+          expect(shown()).toMatchObject({ body: 'replacement', version: 2, withdrawn: null })
+        }
+
+        stopList!()
+        if (partial) drop = { path: new RegExp(`/projects/${projectId}/activations$`), how: 503 }
+        await computer.syncAllTeams()
+        drop = null
+        const saved = (await secretsOf(secondDevDir, ownerId, teamId))!.offlineCache!
+        expect(saved.detail.summary.connection).toBe(partial ? 'partial' : 'online')
+        expect(shown()).toMatchObject({ body: 'replacement', version: 2, active: false })
+        expect(saved.activations[other]!.entries[0]!.digestHex).toBe(shown()!.digestHex)
+        const stopped = saved.withdrawals.team!.entries.find((e) => e.resourceId === resourceId)!
+        expect.soft(stopped.digestHex).toBeNull()
+        await computer.syncAllTeams()
+        await computer.syncAllTeams()
+
+        lose(teamId, skill, table, otherTable, stops)
+        await syncAndAccept(computer, teamId)
+        original!()
+        activation!()
+        const withdrawn = { mode: 'security-stop', fromScope: 'team' }
+        expect.soft(await computer.runContent(teamId, projectId)).toMatchObject({
+          resources: [{ resource: { version: 2, body: 'original' }, withdrawn }],
+        })
+        expect(shown()).toMatchObject({ body: 'original', version: 2, active: false, withdrawn })
+      },
+    )
+
     it.each([1, 3])(
       '1 keeps a project stop by number when the body precedes its table (syncs: %i)',
       async (delay) => {

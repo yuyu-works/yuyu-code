@@ -708,6 +708,7 @@ interface SyncPass {
   behind: boolean
   teamScope: ContentScope | null
   lists: Pick<StoredOfflineTeamCache, 'withdrawals' | 'activations'>
+  tablesRead: number
   withdrawn: Map<string, TeamResourceWithdrawalInfo>
   /** By project, the resource versions its activation table turns on. */
   activeIn: Map<string, Set<string>>
@@ -991,29 +992,26 @@ function keepList<T>(
   return !read || store[key]?.source === read.source
 }
 
-/** A reused number cannot identify withdrawn content without a matching activation. */
-function noteDigests(
-  { withdrawals, activations }: SyncPass['lists'],
-  before: StoredOfflineTeamCache | undefined,
-  resources?: readonly DecryptedResourceVersion[],
-): void {
-  for (const [from, list] of Object.entries(withdrawals)) {
-    const saved = before?.withdrawals[from]
+/** A different project may use the same number for a replacement while a table is unread. */
+function noteDigests(next: StoredOfflineTeamCache, prev?: StoredOfflineTeamCache, allRead = true) {
+  for (const [from, list] of Object.entries(next.withdrawals)) {
+    const saved = prev?.withdrawals[from]
     // keepList replaces only complete reads. Pair cached stops with the cache they came from.
     const cached = list === saved
-    const prior = before?.detail.resources ?? []
-    const seen = cached ? prior : [...prior, ...(resources ?? [])]
-    const tables = cached && before ? before.activations : activations
+    const prior = prev?.detail.resources ?? []
+    const seen = cached ? prior : [...prior, ...next.detail.resources]
+    const tables = cached && prev ? prev.activations : next.activations
     const ids = from === 'team' ? Object.keys(tables) : [from]
     const active = ids.flatMap((id) =>
-      cached || tables[id] !== before?.activations[id] ? (tables[id]?.entries ?? []) : [],
+      cached || tables[id] !== prev?.activations[id] ? (tables[id]?.entries ?? []) : [],
     )
     list.entries = list.entries.map((entry) => {
       const key = resourceKey(entry)
       const known = saved?.entries.find((e) => resourceKey(e) === key)?.digestHex
       if (known !== undefined) return { ...entry, digestHex: known }
       const copy = seen.find((r) => resourceKey(r) === key)
-      if (!copy) return cached && resources !== undefined ? { ...entry, digestHex: null } : entry
+      if (!copy) return cached && next !== prev ? { ...entry, digestHex: null } : entry
+      if (from === 'team' && !allRead) return { ...entry, digestHex: null }
       const matches = active.filter((e) => resourceKey(e) === key)
       const confirmed = matches.length > 0 && matches.every((e) => e.digestHex === copy.digestHex)
       return { ...entry, digestHex: confirmed ? copy.digestHex : null }
@@ -1070,13 +1068,11 @@ function goOnWith(items: readonly TeamRolledBackItem[], { secrets, localState }:
   const gone = (secrets.withdrawnContent ??= {})
   for (const [from, list] of Object.entries(lists.withdrawals)) {
     list.entries = list.entries.filter((entry) => {
-      const { reason, mode, digestHex, scope, resourceId } = entry
+      const { reason, mode, scope, resourceId } = entry
       if (!resourceRollback(items, resourceId, scope === 'team' ? null : from)) return true
-      if (!digestHex) {
-        entry.digestHex = null
-        return true
-      }
-      const name = `${from}:${digestHex}`
+      entry.digestHex ??= null
+      if (!entry.digestHex) return true
+      const name = `${from}:${entry.digestHex}`
       if (gone[name]?.mode !== 'security-stop') gone[name] = { reason, mode }
       return false
     })
@@ -2594,6 +2590,7 @@ export class TeamManager {
         withdrawals: { ...secrets?.offlineCache?.withdrawals },
         activations: { ...secrets?.offlineCache?.activations },
       },
+      tablesRead: 0,
       withdrawn: new Map(),
       activeIn: new Map(),
       resources: [],
@@ -2775,8 +2772,10 @@ export class TeamManager {
 
     if (secrets) {
       if (!localState.method4Confirmation && !isLocked(localState)) {
-        noteDigests(pass.lists, secrets.offlineCache, resources)
-        secrets.offlineCache = { detail: withoutCodes(detail), ...pass.lists }
+        const cache = { detail: withoutCodes(detail), ...pass.lists }
+        const complete = !!projectRows && pass.tablesRead === projects.length
+        noteDigests(cache, secrets.offlineCache, complete)
+        secrets.offlineCache = cache
       }
       await this.saveSecrets(ctx, teamId, secrets)
     }
@@ -3866,6 +3865,7 @@ export class TeamManager {
       }
 
       const table = await this.readPublished(pass, scope, 4, projectId, activationsIn)
+      if (!table || table.value) pass.tablesRead++
       const tableRead = keepList(lists.activations, projectId, table)
       const withdrawals = await this.readPublished(pass, scope, 5, projectId, withdrawalsIn)
       const withdrawalsRead = keepList(
