@@ -178,6 +178,13 @@ final class ThreadListScroller {
     }
   }
 
+  var coastingAtEnd: Bool {
+    guard let list = resolveLiveCollectionView(), list.isDecelerating, !list.isTracking, !list.isDragging,
+      remainingToBottom(list) <= Self.settleTolerance
+    else { return false }
+    return showsEnd(list)
+  }
+
   private func showsEnd(_ list: UICollectionView) -> Bool {
     guard !list.hasUncommittedUpdates, list.numberOfSections > 0 else { return false }
     let last = list.numberOfItems(inSection: 0) - 1

@@ -6,7 +6,7 @@ import YuyuKit
 /// that show it do, so the first move of a finger never draws the whole screen again.
 @Observable
 private final class ScrollTracking {
-  enum Motion { case earlier, later }
+  enum Motion { case earlier, later, reachedEnd }
 
   /// Whether the thread keeps its end in view.
   var following = true
@@ -1419,7 +1419,13 @@ struct SessionScreen: View {
   }
 
   private func finishedScrolling() {
-    if scrollState.motion == .later { scrollState.checkReturnToEnd(listScroller) }
+    if scrollState.motion == .reachedEnd, !scrollState.hurried {
+      // Output may already have moved the end past the resting point of this fling.
+      scrollState.follow(true)
+      scrollToEnd(animated: false)
+    } else if scrollState.motion == .later {
+      scrollState.checkReturnToEnd(listScroller)
+    }
     // A short first drag can finish before the entrance animation lets reachUp start.
     // Keep only a page the reader could request now. Landing checks it again.
     if !scrollState.landed, !scrollState.following, scrollState.motion == .earlier, wantsMoreAbove { return }
@@ -2943,8 +2949,14 @@ private struct SessionListScrollModifier: ViewModifier {
         #else
           let driven = taken
         #endif
-        let coasting = scrollState.phase == .decelerating && !scrollState.following && scrollState.motion != .later
-        if driven || (coasting && !listScroller.waitingAtTop) {
+        let coasting = scrollState.phase == .decelerating && !scrollState.following
+        let coastingUp = coasting && scrollState.motion != .later && scrollState.motion != .reachedEnd
+        if coasting, scrollState.motion == .later, !scrollState.hurried, new <= 2, new < oldToEnd,
+          scroll.offset > old.offset, listScroller.coastingAtEnd
+        {
+          // Remember the actual return until idle. A new pan cancels it like any other motion.
+          scrollState.motion = .reachedEnd
+        } else if driven || (coastingUp && !listScroller.waitingAtTop) {
           if scroll.movedUp(since: old) {
             scrollState.motion = .earlier
           } else if driven && scroll.offset > old.offset && new < oldToEnd {

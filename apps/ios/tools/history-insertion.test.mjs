@@ -136,7 +136,7 @@ function between(source, start, end) {
   return source.slice(first, last)
 }
 
-test('history preserves the reading position and follows output only after a real return', () => {
+function replay(scenarios) {
   const screen = read('Session/SessionScreen')
   const scroller = read('Session/ThreadListScroller')
   // Run the app's callbacks against a virtual clock and a synthetic list. Stay inside
@@ -157,8 +157,8 @@ enum Clock {
     await withCheckedContinuation { waiting.append((now + delay, $0)) }
     try Task.checkCancellation()
   }
-  static func tick() async {
-    now += .milliseconds(10)
+  static func tick(_ ms: Int = 10) async {
+    now += .milliseconds(ms)
     let due = waiting.filter { $0.0 <= now }
     waiting.removeAll { $0.0 <= now }
     for (_, task) in due { task.resume() }
@@ -182,12 +182,12 @@ typealias UICollectionView = ThreadListScroller
 final class ThreadListScroller {
   var isTracking = false, isDragging = false, isDecelerating = false
   var hasUncommittedUpdates = false, visible = false
-  var numberOfSections = 1, distance = 0.0, nearTop = true
+  var numberOfSections = 1, distance = 0.0, nearTop: Bool? = true
   var requestGeneration: UInt64 = 0
   var added = 0, correction = 0.0, atTop = false
   func numberOfItems(inSection: Int) -> Int { 21 + added + (atTop ? 1 : 0) }
   var indexPathsForVisibleItems: [IndexPath] {
-    [IndexPath(item: atTop ? 1 : (visible ? 20 : 19), section: 0)]
+    [IndexPath(item: atTop ? 1 : numberOfItems(inSection: 0) - (visible ? 1 : 2), section: 0)]
   }
   struct Attributes { let frame: CGRect }
   func layoutAttributesForItem(at path: IndexPath) -> Attributes? {
@@ -223,23 +223,26 @@ ${scroller.match(/^  private var sent: .*$/m)[0]}
 ${method('Session/ThreadListScroller', 'scrollCollectionToBottom')}
   func CACurrentMediaTime() -> Double { 0 }
 ${between(scroller, '  var isTakenElsewhere:', '  /// Cancels any pending scroll')}
-  func isNearTop(_ screens: CGFloat) -> Bool { screens == 1 ? atTop : nearTop }
+  func isNearTop(_ screens: CGFloat) -> Bool {
+    if let nearTop { return screens == 1 ? atTop : nearTop }
+    return contentOffset.y + adjustedContentInset.top < bounds.height * screens
+  }
 ${between(scroller, '  func confirmEnd(', '  private func remainingToBottom')}
 }
 
-struct ThreadOutlineScroll {
-  var toEnd: Double
-  var contentHeight = 4000.0, viewportHeight = 800.0
-  var offset: Double { contentHeight - viewportHeight - toEnd }
-${method('../Packages/YuyuKit/Sources/YuyuKit/ThreadOutlineTracker', 'movedUp')}
-}
+${read('../Packages/YuyuKit/Sources/YuyuKit/GeometrySafety')}
+${between(read('../Packages/YuyuKit/Sources/YuyuKit/ThreadOutlineTracker'), 'public struct ThreadOutlineScroll:', '/// Resolved reading position')}
 
 private final class Replay {
   let model = Model(), listScroller = ThreadListScroller(), scrollState = ScrollTracking()
   var hiddenAbove: Int?, windowGeneration = 0, follows = 0
   func insertingAbove(_ action: () -> Void) { action() }
-  func scrollToEnd(animated: Bool) { follows += 1 }
-  func scrollToEnd(_ animated: Bool, _ idle: Bool) { follows += 1 }
+  func scrollToEnd(animated: Bool) { scrollToEnd(animated, false) }
+  func scrollToEnd(_ animated: Bool, _ idle: Bool) {
+    follows += 1
+    listScroller.scrollToBottom(animated: animated, stopIfUserDragging: true, settle: false,
+                                onlyIf: { true }, resolveTarget: { bottomScrollTarget() })
+  }
   func follow() { follows += 1 }
   struct Pace { func pause(for duration: Duration) {} }
   let followPace = Pace(), reduceMotion = false
@@ -262,9 +265,20 @@ ${method('Session/SessionScreen', 'sentByUser')}
 ${method('Session/SessionScreen', 'olderOnly')}
 ${method('Session/SessionScreen', 'finishedScrolling')}
 
-  func move(to distance: Double) {
-    let old = ThreadOutlineScroll(toEnd: listScroller.distance)
-    let scroll = ThreadOutlineScroll(toEnd: distance)
+  var lastScroll = ThreadOutlineScroll()
+  func move(to distance: Double, top: Double? = nil) {
+    let old = lastScroll
+    let scroll: ThreadOutlineScroll
+    if let top {
+      let list = listScroller, inset = list.adjustedContentInset
+      list.contentOffset.y = top - inset.top
+      list.contentSize.height = top + distance + list.bounds.height - inset.top - inset.bottom
+      scroll = .quantized(contentOffsetY: list.contentOffset.y, contentHeight: list.contentSize.height,
+                          containerHeight: list.bounds.height, topInset: inset.top, bottomInset: inset.bottom)
+    } else {
+      scroll = ThreadOutlineScroll(offset: 3200 - distance, toEnd: distance, viewportHeight: 800, contentHeight: 4000)
+    }
+    lastScroll = scroll
     listScroller.distance = distance
 ${between(screen, '        let new = CGFloat(scroll.toEnd)', '        track.setFollowing(scrollState.following)')}
     reachUp()
@@ -454,6 +468,13 @@ ${between(screen, '          keepWindow(old, new)', '        },\n        onSessi
     print(name, hiddenAbove ?? -1, model.reads, model.inserts, state.following, follows > 0)
   }
 }
+${scenarios}
+`
+  return runSwift(input.replaceAll('Task.sleep(', 'Clock.sleep('))
+}
+
+test('history preserves the reading position and follows output only after a real return', () => {
+  const results = replay(`
 await Replay().localBounce()
 await Replay().bounce()
 await Replay().bounce(reverse: true)
@@ -467,9 +488,9 @@ for name in ["immediate", "batch", "sentinel", "reverse", "estimate", "timeout",
   "leave during check", "switch during check"] {
   await Replay().run(name, returnToEnd: true)
 }
-`
+`)
   // Check the viewport before and after insertion, then both ways to return to the end.
-  assert.deepEqual(runSwift(input.replaceAll('Task.sleep(', 'Clock.sleep(')), [
+  assert.deepEqual(results, [
     'local bounce 120 60 197',
     'during bounce 0',
     'after bounce 1 1',
@@ -499,5 +520,141 @@ for name in ["immediate", "batch", "sentinel", "reverse", "estimate", "timeout",
     'touch 0 1 0 false false',
     'leave during check 0 1 0 false false',
     'switch during check 0 1 0 false false',
+  ])
+})
+
+test('live output grows past a manual return before the fling comes to rest', () => {
+  const results = replay(`
+extension Replay {
+  func liveReturn() async {
+    let state = scrollState, list = listScroller
+    list.bounds.size.height = 874
+    list.adjustedContentInset = (116, 162)
+    list.nearTop = nil
+    model.older = 2160
+    model.rowCount = 27
+    model.onRead = { _ in try? await Clock.sleep(for: .milliseconds(250)) }
+    model.didInsert = { [weak model] in
+      model?.older = 1912
+      model?.rowCount += 94
+    }
+    settleLanding()
+    var time = 0, edit = 0
+    // Selected live frames: time, inferred phase, distances from top and bottom, edit, sentinel.
+    @MainActor func frame(_ ms: Int, _ phase: ScrollPhase, _ top: Double, _ end: Double,
+                          _ edits: Int, _ visible: Bool, pan: CGFloat? = nil) async {
+      while time < ms {
+        let step = min(10, ms - time)
+        time += step
+        await Clock.tick(step)
+      }
+      let previous = state.phase
+      state.phase = phase
+      state.dragging = phase == .interacting
+      list.isTracking = state.dragging
+      // UIKit still reported dragging during the first fling and deceleration on the next touch.
+      list.isDragging = state.dragging || (12972...14255).contains(ms)
+      list.isDecelerating = phase == .decelerating || ms == 14472
+      let extraRows = ms < 20028 ? 3 : 2
+      list.added = model.rowCount + extraRows - 21 - drawnStart(model.rowCount)
+      list.visible = visible
+      if let pan { state.panned(pan, began: previous != .interacting) }
+      move(to: end, top: top)
+      if phase == .idle && previous != .idle { finishedScrolling() }
+      if edit != edits { output(edits); edit = edits }
+    }
+    await frame(127, .idle, 4333.3, 0, 1, false)
+    model.rowCount = 28
+    await frame(4089, .idle, 3594.7, 0, 12, true)
+    model.rowCount = 29
+    await frame(4172, .interacting, 3555.7, 111, 13, true, pan: 48)
+    await frame(4506, .interacting, 3438.7, 228, 13, false, pan: 166)
+    model.rowCount = 31
+    await frame(4526, .idle, 3438.7, 332, 14, false)
+    await frame(5139, .interacting, 3836, 350.7, 15, false, pan: 28)
+    await frame(5655, .interacting, 3728, 462.3, 16, false, pan: 136)
+    await frame(5672, .idle, 3728, 462.3, 16, false)
+    await frame(5735, .idle, 8616, 462.3, 16, false)
+    print("remote page", model.older ?? -1, model.rowCount)
+    await frame(9989, .interacting, 8618.7, 459.7, 28, false, pan: -12)
+    await frame(10322, .interacting, 8690, 384.3, 28, false, pan: -84)
+    await frame(10339, .idle, 8690, 384.3, 28, false)
+    print("short reversal", model.older ?? -1, model.reads, model.inserts, state.following)
+
+    model.rowCount = 127
+    await frame(12739, .interacting, 8697.3, 481, 58, false, pan: -17)
+    await frame(12955, .interacting, 9125, 437, 58, false, pan: -444)
+    await frame(12972, .decelerating, 9134, 428, 58, false)
+    await frame(13355, .decelerating, 9626.3, -6.3, 59, true)
+    await frame(14255, .decelerating, 9736.7, 235.3, 62, false)
+    await frame(14472, .interacting, 10014, -5, 63, true, pan: -290)
+    await frame(14489, .decelerating, 10026.7, -17.7, 63, true)
+    await frame(14589, .decelerating, 10065.7, -56.7, 63, true)
+    await frame(14767, .decelerating, 10034.3, 30.3, 64, true)
+    await frame(15757, .decelerating, 10065.7, 184, 67, false)
+    print("still coasting", state.following)
+    await frame(15764, .idle, 10066, 183.7, 67, false)
+    await frame(15888, .idle, 10066, 221, 70, false)
+    // The list reaches zero after the only idle transition. No more touches or phase changes.
+    await frame(15955, .idle, 10035.3, 0, 71, true)
+    follows = 0
+    await frame(16005, .idle, 10035.3, 0, 72, true)
+    print("next edit", state.following, follows > 0)
+    await frame(16040, .idle, 10035.3, 27, 73, true)
+    model.rowCount = 128
+    await frame(18354, .idle, 8300.3, 650.3, 116, false)
+    model.rowCount = 130
+    await frame(20028, .idle, 8300.3, 916.3, 145, false)
+    stopped()
+    // The last layout adds another 52 pt after the status change.
+    let top = list.contentOffset.y + list.adjustedContentInset.top
+    var gap: Double {
+      list.contentSize.height - list.bounds.height + list.adjustedContentInset.bottom - list.contentOffset.y
+    }
+    move(to: gap, top: top)
+    await frame(20039, .idle, top, gap + 52, 145, false)
+    print("finished", model.reads, model.inserts, list.settles, (gap * 10).rounded() / 10)
+  }
+
+  func missedReturn(_ reason: String) {
+    let state = scrollState, list = listScroller
+    state.landed = true
+    state.follow(false)
+    state.panned(-84, began: true)
+    state.phase = .decelerating
+    list.isDecelerating = true
+    move(to: 38, top: 4000)
+    list.visible = reason != "estimate"
+    list.hasUncommittedUpdates = reason == "batch"
+    // 2.3 pt rounds to 2 in the outline. A shrinking row can also make it read zero.
+    move(to: reason == "near" ? 2.3 : 0, top: reason == "shrink" ? 4000 : 4038)
+    if reason == "touch" { state.panned(0, began: true) }
+    if reason == "leave" { state.endVisit() }
+    list.isDecelerating = false
+    list.hasUncommittedUpdates = false
+    list.visible = true
+    state.phase = .idle
+    move(to: 38, top: 4038)
+    finishedScrolling()
+    move(to: 0, top: 4038)
+    output(72)
+    print(reason, state.following, follows)
+  }
+}
+await Replay().liveReturn()
+for reason in ["near", "shrink", "estimate", "batch", "touch", "leave"] { Replay().missedReturn(reason) }
+`)
+  assert.deepEqual(results, [
+    'remote page 1912 125',
+    'short reversal 1912 1 1 false',
+    'still coasting false',
+    'next edit true true',
+    'finished 1 1 1 0.0',
+    'near false 0',
+    'shrink false 0',
+    'estimate false 0',
+    'batch false 0',
+    'touch false 0',
+    'leave false 0',
   ])
 })
