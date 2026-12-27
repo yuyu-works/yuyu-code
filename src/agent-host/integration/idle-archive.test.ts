@@ -343,19 +343,28 @@ const taskOf = (window: TestPort, taskId: string): Promise<TaskView> =>
 async function finish(host: TestHost, window: TestPort, taskId: string): Promise<string[]> {
   const steps: string[] = []
   for (const n of [0, 1]) {
-    const session = async () => (await taskOf(window, taskId)).rounds[n]?.sessionId
-    await expect.poll(session, PATIENT).toBeTruthy()
-    const id = (await session())!
+    // The ID is visible during startup. Reporting then can cancel the still-starting turn.
+    const id = await vi.waitUntil(async () => {
+      const round = (await taskOf(window, taskId)).rounds[n]
+      return round?.state === 'working' || round?.stuck?.reason === 'no_report'
+        ? round.sessionId
+        : null
+    }, PATIENT)
     const report = async () =>
       (await callTool(host, id, 'report_step', { outcome: 'done', note: 'Did it.' })).isError
     await expect.poll(report, PATIENT).toBeFalsy()
     steps.push(id)
   }
   await expect.poll(async () => (await taskOf(window, taskId)).status, PATIENT).toBe('done')
-  // An agent that reported still ends its turn after that.
-  const running = async () =>
-    (await window.request('tasks.sessions', { taskId })).filter((item) => item.status === 'running')
-  await expect.poll(running, PATIENT).toEqual([])
+  // A turn ending after the clock jumps would make the step active for another week.
+  await vi.waitFor(async () => {
+    const sessions = await window.request('tasks.sessions', { taskId })
+    expect(sessions.map((item) => item.id).sort()).toEqual([...steps].sort())
+    for (const session of sessions) {
+      expect(session.lastTurn).toBeTruthy()
+      expect(['ready', 'closed']).toContain(session.status)
+    }
+  }, PATIENT)
   return steps
 }
 
@@ -415,6 +424,8 @@ it('leaves a task alone while a window or a phone has it open', async () => {
   const phone = host.connect({ id: 'phone-1', name: 'Phone' })
   await phone.request('tasks.get', { taskId: ended })
   expect(await countOf(window)).toBe(0)
+  await pass(0)
+  expect((await taskOf(window, ended)).archivedAt).toBeNull()
   phone.disconnect()
   await untilCount(window, 1)
 
