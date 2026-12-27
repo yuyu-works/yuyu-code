@@ -60,10 +60,11 @@ import {
   useArchivedStatsStore,
   useHostSupportsArchivedLazy,
 } from '@renderer/stores/archived-sessions'
-import { useBotsStore, withBotStashRestore } from '@renderer/stores/bots'
+import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { archivedProjects, findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
+import { botStashAccountId } from '@renderer/stores/prompt-stash'
 import {
   archivedSessions,
   projectGroupSummaries,
@@ -580,19 +581,12 @@ export function ArchivedSection() {
     })
   }
 
-  const restoreSession = (summary: SessionSummary): Promise<void> => {
-    const restore = () => unarchiveSession(summary.id)
-    return summary.origin === 'bot_main' && summary.bot && !summary.bot.homeHostId
-      ? withBotStashRestore(summary.bot.botId, { sessionId: summary.id }, restore)
-      : restore()
-  }
-
   const restoreOne = (entry: ArchivedEntry): Promise<void> =>
     runArchivedRestore({
       key: entry.summary.id,
       restoreFlight: sessionRestoreFlight,
       rpcFlight: sessionUnarchiveFlight,
-      run: () => restoreSession(entry.summary),
+      run: () => unarchiveSession(entry.summary),
       onRestored: () => {
         if (supportsLazy) {
           pruneLazyIds([entry.summary.id])
@@ -612,6 +606,7 @@ export function ArchivedSection() {
   const restoreSelected = (): Promise<boolean> => {
     const ids = [...activeSelected]
     if (ids.length === 0) return Promise.resolve(false)
+    const owner = botStashAccountId()
     return bulkRestoreAction.run(
       async () => {
         const restoredIds: string[] = []
@@ -619,7 +614,9 @@ export function ArchivedSection() {
         let firstError: string | null = null
         for (const id of ids) {
           try {
-            await sessionUnarchiveFlight.run(id, () => restoreSession(entryById.get(id)!.summary))
+            await sessionUnarchiveFlight.run(id, () =>
+              unarchiveSession(entryById.get(id)!.summary, owner),
+            )
             restoredIds.push(id)
           } catch (error) {
             failed.add(id)

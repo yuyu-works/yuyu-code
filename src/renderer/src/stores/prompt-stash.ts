@@ -292,14 +292,23 @@ export function reloadStashedPrompts(): readonly StashedPrompt[] {
   return latestItems()
 }
 
-// An answer can arrive after an account switch and before the matching list or push.
-// With no source entry to mark, remember the destination until the view actually opens it.
-const emptyRestores = new Set<{
+// A list or answer can complete a migration before older pushes bring the empty main back.
+// Guard the destination until its own push arrives, even if the owner had nothing to move.
+const awaitingRestorePush = new Set<{
   botId: string
   chatId: string
   sessionId: string
   owner: string | null
 }>()
+
+function showsRestoredChat(
+  bot: BotView | undefined,
+  target: { chatId: string; sessionId: string },
+): boolean {
+  return !!bot?.chats?.some(
+    (c) => !c.archived && c.id === target.chatId && c.sessionId === target.sessionId,
+  )
+}
 
 /** Save the exact destination with the initiating owner's entries before the host can reply. */
 export function prepareBotStashRestore(botId: string, chatId: string, sessionId: string): boolean {
@@ -309,22 +318,21 @@ export function prepareBotStashRestore(botId: string, chatId: string, sessionId:
   // A bulk restore can start its next request before the first one's push arrives.
   const matches = (item: StashedPrompt) =>
     item.scopeKey === scope && item.botAccountId === owner && !item.botRestore
-  if (!allItems.some(matches)) {
-    emptyRestores.add({ botId, chatId, sessionId, owner })
-    return true
+  if (allItems.some(matches)) {
+    const items = allItems.map((item) =>
+      matches(item) ? { ...item, botRestore: { chatId, sessionId } } : item,
+    )
+    if (!writeIntact(items, true)) return false
+    commitItems(items, true)
   }
-  const items = allItems.map((item) =>
-    matches(item) ? { ...item, botRestore: { chatId, sessionId } } : item,
-  )
-  if (!writeIntact(items, true)) return false
-  commitItems(items, true)
+  awaitingRestorePush.add({ botId, chatId, sessionId, owner })
   return true
 }
 
 export function cancelBotStashRestore(botId: string, chatId: string, owner: string | null): void {
-  for (const entry of emptyRestores) {
+  for (const entry of awaitingRestorePush) {
     if (entry.botId === botId && entry.chatId === chatId && entry.owner === owner) {
-      emptyRestores.delete(entry)
+      awaitingRestorePush.delete(entry)
     }
   }
   const scope = botEmptyPromptStashScopeKey(botId)
@@ -345,19 +353,16 @@ export function cancelBotStashRestore(botId: string, chatId: string, owner: stri
  * Only the recorded destination may claim an empty main, including on the first view after
  * restart. A different default must not trigger the ordinary first-send or close fallback.
  */
-export function reconcileBotStashRestore(bot: BotView): boolean {
+export function reconcileBotStashRestore(bot: BotView, push?: BotView): boolean {
   const scope = botEmptyPromptStashScopeKey(bot.id)
   const pending = (item: StashedPrompt) =>
     item.scopeKey === scope && item.botAccountId !== undefined && item.botRestore !== undefined
   let protectedMain = false
-  for (const entry of emptyRestores) {
+  for (const entry of awaitingRestorePush) {
     if (entry.botId !== bot.id) continue
-    const opened = bot.chats?.some(
-      (c) => !c.archived && c.id === entry.chatId && c.sessionId === entry.sessionId,
-    )
-    if (!opened) continue
-    emptyRestores.delete(entry)
-    if (entry.sessionId === bot.mainSessionId) protectedMain = true
+    // A stale push can be displayed with the newer list's chats. Check the actual event.
+    if (showsRestoredChat(push, entry)) awaitingRestorePush.delete(entry)
+    if (entry.sessionId === bot.mainSessionId && showsRestoredChat(bot, entry)) protectedMain = true
   }
   if (!allItems.some(pending)) return protectedMain
   const sessionId = bot.mainSessionId
@@ -366,14 +371,23 @@ export function reconcileBotStashRestore(bot: BotView): boolean {
     pending(item) &&
     item.botRestore?.chatId === chat?.id &&
     item.botRestore?.sessionId === sessionId
+  const source = allItems.find(matches)
   if (
     !sessionId ||
     chat?.kind !== 'user' ||
     (bot.defaultChatId != null && bot.defaultChatId !== chat.id) ||
     bot.chats?.some((item) => item.kind === 'main' && !item.archived && !item.sessionId) ||
-    !allItems.some(matches)
+    !source?.botRestore
   ) {
     return protectedMain || allItems.some((item) => pending(item) && visible(item))
+  }
+  // On restart only the saved destination survives. A list can replay it before the push.
+  if (!protectedMain && !showsRestoredChat(push, source.botRestore)) {
+    awaitingRestorePush.add({
+      botId: bot.id,
+      ...source.botRestore,
+      owner: source.botAccountId ?? null,
+    })
   }
   latestItems()
   const items = allItems.map((item) => {

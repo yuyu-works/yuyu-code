@@ -342,13 +342,14 @@ function botPromptStashSnapshot(bot: BotView): BotPromptStashSnapshot {
   }
 }
 
-/** Settings restores by session, including chats outside the Bot's initial archive page. */
+/** Archived sessions can refer to chats outside the Bot's initial archive page. */
 export async function withBotStashRestore<T>(
   botId: string,
   name: { chatId: string } | { sessionId: string },
   restore: () => Promise<T>,
+  owner = botStashAccountId(),
 ): Promise<T> {
-  const owner = botStashAccountId()
+  if (owner !== botStashAccountId()) throw new Error(i18n.t('composer:stash.updateStorageFailed'))
   const { byId, homes } = useBotsStore.getState()
   const home = homes[botId] ?? botHost(botId)
   const before = byId[botId] ?? (await hostAt(home, 'bots.get', { botId }))
@@ -382,9 +383,13 @@ export async function withBotStashRestore<T>(
   }
 }
 
-function reconcileBotPromptStash(previous: BotView | undefined, next: BotView): void {
+function reconcileBotPromptStash(
+  previous: BotView | undefined,
+  next: BotView,
+  push?: BotView,
+): void {
   const mainScope = botEmptyPromptStashScopeKey(next.id)
-  const keepMain = reconcileBotStashRestore(next)
+  const keepMain = reconcileBotStashRestore(next, push)
   if (!previous) return
   const plan = planBotPromptStashReconciliation(
     { ...botPromptStashSnapshot(previous), chats: botChatsBefore(previous, next) ?? [] },
@@ -2269,7 +2274,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
           : {}),
       }
     })
-    reconcileBotPromptStash(previous, bot)
+    reconcileBotPromptStash(previous, bot, pushed ? received : undefined)
   },
 
   receiveRemoved(botId, hostId = null) {

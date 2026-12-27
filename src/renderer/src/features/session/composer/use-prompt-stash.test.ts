@@ -598,28 +598,78 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
     }
   }
 
-  it.each(['list', 'push'])(
-    'leaves the next account untouched when a restore without drafts answers before the %s',
-    async (source) => {
+  it.each([
+    { order: 'list', hasSource: false },
+    { order: 'push', hasSource: false },
+    { order: 'list then pushes', hasSource: false },
+    { order: 'list then pushes', hasSource: true },
+  ])(
+    'protects the next account after a restore answer and $order (source: $hasSource)',
+    async ({ order, hasSource }) => {
       const { bots, before, after, chat, scope, stash, save, switchTo, hostAt } =
         await restoreFixture()
+      bots.receiveBot(before, null, { pushed: true })
       switchTo('second')
       save(scope, 'second')
       switchTo('first')
+      if (hasSource) save(scope, 'first')
       vi.mocked(hostAt).mockResolvedValueOnce(after)
       const restoring = bots.restoreChat(before.id, chat.id)
       switchTo('second')
       await restoring
-      if (source === 'list') bots.receiveBotList({ bots: [after], requests: [], channels: [] })
-      else bots.receiveBot(after, null, { pushed: true })
+      if (order !== 'push') bots.receiveBotList({ bots: [after], requests: [], channels: [] })
+      if (order === 'list then pushes') bots.receiveBot(before, null, { pushed: true })
+      if (order !== 'list') bots.receiveBot(after, null, { pushed: true })
       stash.reloadStashedPrompts()
       expect(stash.stashedPromptsForScope(scope)).toMatchObject([
-        { text: 'second', attachments: [sampleAttachment('second')] },
+        {
+          botAccountId: 'second',
+          scopeKey: scope,
+          text: 'second',
+          attachments: [sampleAttachment('second')],
+        },
       ])
       expect(stash.stashedPromptsForScope(chat.sessionId)).toEqual([])
+      switchTo('first')
+      expect(stash.stashedPromptsForScope(chat.sessionId).map((item) => item.text)).toEqual(
+        hasSource ? ['first'] : [],
+      )
       expect(releaseUnusedSavedAttachmentsMock).not.toHaveBeenCalled()
     },
   )
+
+  it('protects the next account when a list retries a refused write on restart', async () => {
+    const { bots, before, after, chat, scope, save, switchTo, hostAt } = await restoreFixture()
+    switchTo('second')
+    save(scope, 'second')
+    switchTo('first')
+    save(scope, 'first')
+    vi.mocked(hostAt).mockResolvedValueOnce(after)
+    const restoring = bots.restoreChat(before.id, chat.id)
+    storage.failSet = true
+    await restoring
+
+    vi.resetModules()
+    vi.stubGlobal('localStorage', QuotaLocalStorage.fromSnapshot(storage.snapshot()))
+    const { useAccountStore } = await import('@renderer/stores/account')
+    const { useBotsStore } = await import('@renderer/stores/bots')
+    const cold = await import('@renderer/stores/prompt-stash')
+    useAccountStore.setState({
+      status: { state: 'signed-in', account: { id: 'second' } } as AccountStatus,
+    })
+    const restarted = useBotsStore.getState()
+    restarted.receiveBotList({ bots: [after], requests: [], channels: [] })
+    restarted.receiveBot(before, null, { pushed: true })
+    restarted.receiveBot(after, null, { pushed: true })
+    cold.reloadStashedPrompts()
+    expect(cold.stashedPrompts()).toMatchObject([
+      { botAccountId: 'second', scopeKey: scope, attachments: [sampleAttachment('second')] },
+    ])
+    useAccountStore.setState({
+      status: { state: 'signed-in', account: { id: 'first' } } as AccountStatus,
+    })
+    expect(cold.stashedPromptsForScope(chat.sessionId)).toMatchObject([{ text: 'first' }])
+  })
 
   it.each(['full', 'refused before', 'refused after', 'push only'])(
     'preserves both stashes when restoring a paged archived session (%s)',
