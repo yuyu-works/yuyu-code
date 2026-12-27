@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import YuyuKit
@@ -42,7 +43,99 @@ struct TeamLeavingTests {
       return sync
     }
 
+    /// Change just the live grants, after the phone has loaded its saved team.
+    func listProjects(_ count: Int) -> [String] {
+      let ids = (0..<count).map { TeamWorld.id(1000 + $0) }
+      world.change { state in
+        state.asked = []
+        state.instead["/projects"] = .json(200, ["projects": .array(ids.map { ["id": .string($0)] })])
+        state.instead["/members"] = state.instead["\(project)/members"]
+      }
+      return ids
+    }
+
     var posts: [String] { world.now.asked.filter { $0.hasSuffix("/leave") } }
+  }
+
+  @Test(arguments: [2, 38, 39, 48, 49, 65, 99], [0, 60])
+  func previewAndConfirmationShareTheMinute(count: Int, delay: Int) async throws {
+    let s = try Setting()
+    try await s.open().end()
+    let requests = Mutex<[TimeInterval]>([])
+    let api = TeamServer(base: TeamWorld.url) { request in
+      let now = s.world.now.elapsed
+      let limited = requests.withLock { times in
+        times.removeAll { now - $0 >= 60 }
+        times.append(now)
+        return times.count > 120
+      }
+      if limited { s.world.change { $0.front = .refusal(429, "rate_limited") } }
+      return try await s.world.fetch(request)
+    } access: { _ in
+      .token(s.me.id)
+    }
+    let sync = s.phone.start(api)
+    await sync.load()
+    let team = s.world.id
+    let ids = s.listProjects(count)
+    let members = ids.map { "GET /\(team)/projects/\($0)/members" }
+    let list = "GET /\(team)/projects"
+    let forward = ["GET ", list] + members
+    let start = s.world.now.elapsed
+    let review = try await sync.reviewLeave(team)
+    #expect(s.world.now.asked == forward)
+    s.world.pass(TimeInterval(delay))
+    #expect(try await sync.leave(review) == .cleared)
+    let reverse = [list] + members.reversed()
+    #expect(s.world.now.asked == forward + forward + reverse + ["POST /\(team)/leave"])
+    // Even at 65 projects (200 reads), the final member check and POST belong to the same minute.
+    #expect(requests.withLock { $0.count } >= 2)
+    if count == 2 || (delay == 60 && count <= 48) {
+      #expect(s.world.now.elapsed == start + TimeInterval(delay))
+    }
+  }
+
+  @Test func aRefusedLeaveIsNeverSentTwice() async throws {
+    let s = try Setting()
+    let sync = try await s.open()
+    let keys = try s.phone.keys
+    let review = try await sync.reviewLeave(s.world.id)
+    s.world.change { $0.once["/leave"] = .refusal(401, "unauthorized") }
+    await #expect(throws: TeamLeaveError.signIn) { try await sync.leave(review) }
+    #expect(s.posts.count == 1)
+    #expect(try s.phone.keys == keys)
+    #expect(await s.phone.start().team?.id == s.world.id)
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func cancellingAWaitLeavesNoPendingDeparture(signOut: Bool) async throws {
+    let s = try Setting()
+    try await s.open().end()
+    let keys = try s.phone.keys
+    let waiting = AsyncStream.makeStream(of: Void.self)
+    let resume = AsyncStream.makeStream(of: Void.self)
+    defer { resume.continuation.finish() }
+    var time = s.world.time
+    time.sleep = { _ in
+      waiting.continuation.yield()
+      for await _ in resume.stream { break }
+      try Task.checkCancellation()
+    }
+    let sync = s.phone.start(time: time)
+    await sync.load()
+    _ = s.listProjects(49)
+    let review = try await sync.reviewLeave(s.world.id)
+    let leaving = Task {
+      defer { waiting.continuation.finish() }
+      return try await sync.leave(review)
+    }
+    for await _ in waiting.stream { break }
+    #expect(s.world.now.asked.count == 99)
+    if signOut { await sync.end() } else { leaving.cancel() }
+    await #expect(throws: TeamLeaveError.self) { try await leaving.value }
+    #expect(s.world.now.asked.count == 99 && s.posts.isEmpty)
+    #expect(try s.phone.keys == keys)
+    #expect(await s.phone.start().team?.id == s.world.id)
   }
 
   @Test func onlyTheOwnerOfTheTeamHasToTransferIt() async throws {

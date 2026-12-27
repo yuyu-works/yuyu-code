@@ -204,6 +204,9 @@ public actor TeamSync {
   private var running: Task<Listing, Never>?
   private var next: Task<Listing, Never>?
   private var turns: [String: [CheckedContinuation<Void, Never>]] = [:]
+  /// All leave reviews and confirmations on this sign-in share one request window.
+  var leaveRequests: [ContinuousClock.Instant] = []
+  var leaveWaits: [String: Task<Void, any Error>] = [:]
   /// Making new keys, by team.
   var renewing: [String: Task<Void, Never>] = [:]
   private var shown: [TeamDetail] = []
@@ -322,6 +325,7 @@ public actor TeamSync {
   /// Stops for good, as when somebody else signs in. Nothing is saved after this returned.
   public func end() async {
     isOver = true
+    for wait in leaveWaits.values { wait.cancel() }
     publisher.finish()
     stopWaiting()
     _ = await next?.value

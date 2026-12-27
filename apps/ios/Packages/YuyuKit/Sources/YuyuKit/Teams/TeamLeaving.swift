@@ -54,13 +54,42 @@ private struct LeaveReceipt: Decodable, Sendable {
 }
 
 extension TeamSync {
+  /// Keep the usual headroom for other requests. A new review or a different team does not start a new minute.
+  private func takeLeaveRequest(_ team: String, submitting: Bool = false) async -> Bool {
+    // Leave room for the POST so the last grant check does not go stale waiting for another minute.
+    let limit = TeamServer.requestsPerSync - (submitting ? 0 : 1)
+    while !isOver && !Task.isCancelled {
+      let now = time.now()
+      leaveRequests.removeAll { now - $0 >= .seconds(60) }
+      guard leaveRequests.count >= limit, let first = leaveRequests.first else {
+        leaveRequests.append(now)
+        return true
+      }
+      // inTurn allows one waiter per team. Either the caller or end() can stop it.
+      let wait = Task { try await time.sleep(first + .seconds(60)) }
+      leaveWaits[team] = wait
+      defer { leaveWaits[team] = nil }
+      let result = await withTaskCancellationHandler {
+        await wait.result
+      } onCancel: {
+        wait.cancel()
+      }
+      if case .failure = result { return false }
+    }
+    return false
+  }
+
+  private func leaveChecks(_ team: String) -> TeamServer {
+    account.api.forLeaveChecks { await self.takeLeaveRequest(team) }
+  }
+
   /// Reads the current grants, not the signed history, which may still include people who left.
   public func reviewLeave(_ team: String, project: String? = nil) async throws(TeamLeaveError) -> TeamLeaveReview {
     let result = await inTurn(team) { () async -> Result<TeamLeaveReview, TeamLeaveError> in
       do throws(TeamLeaveError) {
         let held = try canLeave(team, project)
         held.leaveReview = nil
-        let review = try await review(held, project, account.api.forOneSync())
+        let review = try await review(held, project, leaveChecks(team))
         guard !isOver, !Task.isCancelled else { return .failure(.changed) }
         held.leaveReview = review.id
         return .success(review)
@@ -76,9 +105,12 @@ extension TeamSync {
         let held = try canLeave(review.team, review.project)
         guard held.leaveReview == review.id else { return .failure(.changed) }
         held.leaveReview = nil
-        let api = account.api.forOneSync()
+        let api = leaveChecks(review.team)
         _ = try await self.review(held, review.project, api, confirming: review)
-        guard !isOver, !Task.isCancelled else { return .failure(.changed) }
+        // Never persist an intent while still waiting for permission to send it.
+        guard await takeLeaveRequest(review.team, submitting: true), !isOver, !Task.isCancelled else {
+          return .failure(.changed)
+        }
         return .success(try await submitLeave(held, review.project, api))
       } catch { return .failure(error) }
     }
@@ -171,7 +203,8 @@ extension TeamSync {
     let path = "/api/v1/teams/\(held.place.team)" + (project.map { "/projects/\($0)" } ?? "")
     let failure: TeamLeaveError
     do throws(TeamServerError) {
-      let receipt: LeaveReceipt = try await api.post("\(path)/leave", .object([:]))
+      let receipt: LeaveReceipt = try await account.api.send(
+        "POST", "\(path)/leave", body: .object([:]), retryUnauthorized: false)
       if receipt.accountId == account.id, project == nil ? receipt.status == "removed" : receipt.status == nil {
         held.saved[project].departure = .confirmed
         return finishDeparture(held, project) ? .cleared : .cleanupPending
@@ -188,13 +221,13 @@ extension TeamSync {
         throw failure
       }
     }
-    guard await stillIn(held.place.team, project) else { throw .unconfirmed }
+    guard await stillIn(held.place.team, project, checking: api) else { throw .unconfirmed }
     cancelDeparture(held, project)
     throw failure
   }
 
-  func stillIn(_ team: String, _ project: String?) async -> Bool {
-    let api = account.api.forOneSync()
+  func stillIn(_ team: String, _ project: String?, checking: TeamServer? = nil) async -> Bool {
+    let api = checking ?? account.api.forOneSync()
     guard let rows = try? await api.teams(), !rows.contains(where: { $0.restoreReplayMode == true }),
       rows.contains(where: { $0.id == team })
     else { return false }

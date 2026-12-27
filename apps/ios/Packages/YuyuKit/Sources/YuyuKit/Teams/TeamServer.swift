@@ -51,6 +51,7 @@ public struct TeamServer: Sendable {
   }
 
   static let timeout: TimeInterval = 15
+  static let requestsPerSync = 100
 
   let base: URL
   private let fetch: AccountService.Fetch
@@ -81,6 +82,14 @@ public struct TeamServer: Sendable {
     TeamServer(base: base, fetch: fetch, access: access, patience: Patience())
   }
 
+  /// A leave must finish both passes. Wait for room before obtaining access, including on a renewed sign-in.
+  func forLeaveChecks(_ ready: @escaping @Sendable () async -> Bool) -> TeamServer {
+    TeamServer(base: base, fetch: fetch) { refused in
+      guard await ready() else { return .unavailable }
+      return await access(refused)
+    }
+  }
+
   /// Whether the server was given up on. One that was only asked enough for now is still there.
   var hasGivenUp: Bool { patience?.isOver == true }
 
@@ -88,7 +97,7 @@ public struct TeamServer: Sendable {
   var isSpent: Bool { !hasGivenUp && patience?.isSpent == true }
 
   private final class Patience: Sendable {
-    private let state = Mutex((left: 100, unanswered: 0, isBusy: false))
+    private let state = Mutex((left: TeamServer.requestsPerSync, unanswered: 0, isBusy: false))
     var isOver: Bool { state.withLock { $0.unanswered >= 2 || $0.isBusy } }
     var isSpent: Bool { state.withLock { $0.left < 0 } }
     /// Counts one more request, and says whether it may go out.
@@ -116,7 +125,8 @@ public struct TeamServer: Sendable {
 
   /// - Parameter body: goes out as it is given, so a repeated request says the same.
   func send<Answer: Decodable>(
-    _ method: String, _ path: String, body: JSONValue? = nil, headers: [String: String] = [:]
+    _ method: String, _ path: String, body: JSONValue? = nil, headers: [String: String] = [:],
+    retryUnauthorized: Bool = true
   ) async throws(TeamServerError) -> Answer {
     let bytes = try body.map(Self.encoded)
     var refused: String?
@@ -157,7 +167,7 @@ public struct TeamServer: Sendable {
       }
       guard let refusal = Self.refusal(data, response) else { throw .unreached }
       if refusal.status == 401 {
-        guard refused == nil else { throw .signInNeeded }
+        guard retryUnauthorized, refused == nil else { throw .signInNeeded }
         refused = token
         continue
       }
