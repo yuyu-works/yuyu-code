@@ -36,6 +36,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentati
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import com.anzhiyu.yuyucode.android.app.RoutineRunRef
+import com.anzhiyu.yuyucode.android.app.YuyuStrings.formatAppleTemplate
 import com.anzhiyu.yuyucode.android.app.YuyuStrings.t
 import com.anzhiyu.yuyucode.android.app.YuyuStrings.tf
 import com.anzhiyu.yuyucode.android.theme.Palette
@@ -272,6 +273,12 @@ private fun skipReason(run: RoutineRun): String {
         n > 1 -> tf("Skipped %lld times · The last run was still working", n)
         else -> t("Skipped · The last run was still working")
     }
+}
+
+internal fun routineRepairDraft(name: String, prompt: String, failure: String): String {
+    // Localize the template only. Locale.ROOT skips the Chinese typography pass on user text.
+    val template = t("The routine “%@” failed. Find out why and fix it.\n\nPrompt\n%@\n\nFailure\n%@")
+    return formatAppleTemplate(template, Locale.ROOT, name, prompt, failure)
 }
 
 internal fun RoutineRun.failure(): String = error?.message?.takeIf { it.isNotBlank() }
@@ -523,8 +530,9 @@ internal fun AttentionResult(
         val fix = tf("Ask %@ to fix it", host.state.value.agentName(routine.agentId))
         val repair: () -> Unit = {
             if (host.isOnline) {
-                val draft = tf("The routine “%@” failed. Find out why and fix it.\n\nPrompt\n%@\n\nFailure\n%@",
-                    routine.name, routine.prompt, listOfNotNull(why, run.error?.detail).joinToString("\n"))
+                val draft = routineRepairDraft(
+                    routine.name, routine.prompt, listOfNotNull(why, run.error?.detail).joinToString("\n"),
+                )
                 navigate(AppRoute.NewSession(NewSessionTarget(
                     hostId = host.id, projectPath = routine.projectPath, noProject = routine.projectPath == null,
                     agentId = routine.agentId, draft = draft,
