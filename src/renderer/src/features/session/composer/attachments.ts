@@ -29,6 +29,7 @@ import {
   host,
   hostAt,
   learnAttachmentHost,
+  routeOf,
 } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
@@ -184,7 +185,7 @@ async function addImage(
       void host('attachments.remove', { id: attachment.id }).catch(() => {})
       return
     }
-    patchDraftAttachment(latestDraft, item.key, { status: 'ready', attachment })
+    patchDraftAttachment(latestDraft, item.key, { status: 'ready', attachment, hostId })
   } catch (error) {
     console.warn(`Could not attach ${resolveAttachmentName(item)}`, error)
     const latestDraft = resolveAttachmentDraft(draft, item.key)
@@ -325,6 +326,7 @@ async function addBytes(
       thumb: attachment.thumb,
       size: attachment.size,
       attachment,
+      hostId,
     })
   } catch (error) {
     console.warn(`Could not attach ${resolveAttachmentName(item)}`, error)
@@ -623,6 +625,7 @@ export async function attachHostFolder(
     kind: 'folder',
     status: 'ready',
     attachment,
+    hostId,
     thumb: null,
     size: null,
     pixels: null,
@@ -657,9 +660,9 @@ async function addFromHost(
   file: File | null,
   options?: { hostId?: string | null; hostName?: string },
 ): Promise<void> {
-  const explicitHostId = options?.hostId
-  const requestHost: typeof host = (method, params) =>
-    explicitHostId !== undefined ? on(explicitHostId, method, params) : host(method, params)
+  const hostId =
+    options?.hostId !== undefined ? options.hostId : routeOf('attachments.add', { source })
+  const requestHost: typeof host = (method, params) => on(hostId, method, params)
   let attachment: Attachment | null = null
   try {
     attachment = await requestHost('attachments.add', { source, thumb: null })
@@ -713,6 +716,7 @@ async function addFromHost(
     patchDraftAttachment(latestDraft, item.key, {
       status: 'ready',
       attachment,
+      hostId,
       size: attachment.size,
     })
   } catch (error) {
@@ -737,6 +741,7 @@ async function addFromHost(
       patchDraftAttachment(latestDraft, item.key, {
         status: 'failed',
         attachment,
+        hostId,
         error: draftError,
       })
     }
@@ -903,6 +908,7 @@ function readyTile({ attachment, pixels, scaled, hostId }: SavedAttachment): Dra
     kind: attachment.type,
     status: 'ready',
     attachment,
+    hostId: hostId ?? null,
     thumb: attachment.thumb,
     size: attachment.size,
     pixels,
@@ -994,13 +1000,15 @@ export function resetAttachments(
   const wanted = contentAttachments(content)
   const ids = new Set(wanted.map((attachment) => attachment.id))
   const items = draftAttachments(draft)
-  const kept = items.filter((item) => item.attachment && ids.has(item.attachment.id))
-  if (targetHostId !== null) {
-    for (const item of kept) {
-      if (item.attachment) learnAttachmentHost(item.attachment.id, targetHostId)
+  const kept: DraftAttachment[] = []
+  for (const item of items) {
+    if (!item.attachment || !ids.has(item.attachment.id)) {
+      removeRecord(item, targetHostId)
+      continue
     }
+    if (targetHostId !== null) learnAttachmentHost(item.attachment.id, targetHostId)
+    kept.push(item.hostId === targetHostId ? item : { ...item, hostId: targetHostId })
   }
-  for (const item of items) if (!kept.includes(item)) removeRecord(item, targetHostId)
   const shown = new Set(kept.map((item) => item.attachment!.id))
   const back = wanted
     .filter((attachment) => !shown.has(attachment.id))
@@ -1023,27 +1031,47 @@ export function dropAttachments(draft: string): void {
   for (const item of items) removeRecord(item)
 }
 
+/** Only older in-memory tiles lack an owner. Saved records without a host are local. */
+export function draftAttachmentHost(item: DraftAttachment): string | null {
+  if (item.hostId !== undefined) return item.hostId
+  return item.attachment ? attachmentHost(item.attachment.id) : null
+}
+
 /** 提取草稿中已就绪附件的持久化快照，保留跨主机归属信息。 */
 export function savedAttachmentsOf(items: readonly DraftAttachment[]): SavedAttachment[] {
   return items.flatMap((item) => {
     if (item.status !== 'ready' || !item.attachment) return []
-    const hostId = attachmentHost(item.attachment.id)
+    const hostId = draftAttachmentHost(item)
     const saved = { attachment: item.attachment, pixels: item.pixels, scaled: item.scaled }
     return [hostId === null ? saved : { ...saved, hostId }]
   })
+}
+
+function collectHeldIds(
+  byHost: Map<string | null, string[]>,
+  saved: readonly SavedAttachment[],
+): void {
+  for (const { attachment, hostId } of saved) {
+    const ids = byHost.get(hostId ?? null) ?? []
+    if (!ids.includes(attachment.id)) ids.push(attachment.id)
+    byHost.set(hostId ?? null, ids)
+  }
 }
 
 /** 将已保存的附件列表恢复到目标草稿输入框，并异步校验主机端是否仍持有对应记录。 */
 export function restoreSavedAttachments(
   draft: string,
   saved: readonly SavedAttachment[],
-  hostId: string | null,
+  targetHostId: string | null,
 ): number {
   const taken = saved.slice(0, ATTACHMENT_LIMIT)
-  const tiles = taken.map(readyTile)
-  setDraftAttachments(draft, tiles)
-  const ids = tiles.flatMap((item) => (item.attachment ? [item.attachment.id] : []))
-  if (ids.length > 0) void checkHeld(hostId, ids)
+  setDraftAttachments(draft, taken.map(readyTile))
+  // Check the target first. An omitted host on a saved record still means this computer.
+  const byHost = new Map<string | null, string[]>([[targetHostId, []]])
+  collectHeldIds(byHost, taken)
+  for (const [owner, ids] of byHost) {
+    if (ids.length > 0) void checkHeld(owner, ids)
+  }
   return saved.length - taken.length
 }
 
@@ -1387,8 +1415,16 @@ export function releaseUnusedSavedAttachments(saved: readonly SavedAttachment[])
   }
 }
 
-const idsOf = (saved: readonly SavedAttachment[]) =>
-  saved.map((s) => `${s.hostId ?? ''}\0${s.attachment.id}`).join('\n')
+// A replacement can reuse the same host record id. Include the tile key without copying thumbnails.
+function readyKey(items: readonly DraftAttachment[]): string {
+  return items
+    .flatMap((item) => {
+      if (item.status !== 'ready' || !item.attachment) return []
+      const { id, name } = item.attachment
+      return [JSON.stringify([item.key, draftAttachmentHost(item), id, name])]
+    })
+    .join('\n')
+}
 
 let keeping = false
 
@@ -1406,13 +1442,10 @@ export async function restoreDraftAttachments(): Promise<void> {
   for (const draft of draftIds()) {
     const saved = readDraftAttachments(draft)
     if (saved.length === 0 || draftAttachments(draft).length > 0) continue
-    setDraftAttachments(draft, saved.map(readyTile))
-    written.set(draft, idsOf(saved))
-    for (const { attachment, hostId } of saved) {
-      const ids = byHost.get(hostId ?? null) ?? []
-      if (!ids.includes(attachment.id)) ids.push(attachment.id)
-      byHost.set(hostId ?? null, ids)
-    }
+    const tiles = saved.map(readyTile)
+    setDraftAttachments(draft, tiles)
+    written.set(draft, readyKey(tiles))
+    collectHeldIds(byHost, saved)
   }
   // 将暂存草稿箱中的附件一并上报给主机续期 heldAt，防止跨重启后因超期被误清理。
   for (const [hostId, stashedIds] of stashedAttachmentIdsByHost()) {
@@ -1432,12 +1465,10 @@ export async function restoreDraftAttachments(): Promise<void> {
       if (items === previous.byDraft[draft]) continue
       // What waits for an undo is not a draft to bring back after a restart.
       if (draft.startsWith(REMOVED_PREFIX)) continue
-      // Most changes are a tile being added; the draft is written only when its added ones change.
-      const saved = savedAttachmentsOf(items ?? [])
-      const key = idsOf(saved)
+      const key = readyKey(items ?? [])
       if ((written.get(draft) ?? '') === key) continue
       written.set(draft, key)
-      writeDraftAttachments(draft, saved)
+      writeDraftAttachments(draft, savedAttachmentsOf(items ?? []))
     }
   })
   await Promise.all([...byHost].map(([hostId, ids]) => checkHeld(hostId, ids)))
@@ -1458,14 +1489,10 @@ async function checkHeld(hostId: string | null, ids: string[]): Promise<void> {
   for (const [draft, items] of Object.entries(byDraft)) {
     for (const item of items) {
       const id = item.attachment?.id
-      if (!id || !asked.has(id) || held.has(id)) continue
+      if (!id || !asked.has(id) || held.has(id) || draftAttachmentHost(item) !== hostId) continue
       // A tile may move while the request is pending, or be replaced by one with the same id.
       const current = resolveAttachmentDraft(draft, item.key)
       if (!current || !draftAttachments(current).includes(item)) continue
-      // Two hosts can use the same id. The draft keeps its owner even when the id lookup changes.
-      const saved = readDraftAttachments(current).find((entry) => entry.attachment.id === id)
-      const owner = saved ? (saved.hostId ?? null) : attachmentHost(id)
-      if (owner !== hostId) continue
       // With no record left, removing the tile has nothing to remove.
       patchDraftAttachment(current, item.key, {
         status: 'failed',
