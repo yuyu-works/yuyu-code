@@ -147,6 +147,44 @@ function byActivity(a: HomeLine, b: HomeLine): number {
   return priority(a) - priority(b);
 }
 
+// HomeTree normally skips Bot roots. Supply a tree-only root for the
+// descendants of an already selected conversation. Keep the original summary
+// for display and routing. No visibility decisions are made on these roots.
+function treeRoot(s: SessionSummary): SessionSummary {
+  return {
+    id: s.id, hostId: s.hostId, hostName: s.hostName, title: s.title, projectName: s.projectName,
+    projectPath: s.projectPath, scratch: s.scratch, agentId: s.agentId, agentName: s.agentName, model: s.model,
+    effort: s.effort, permissionMode: s.permissionMode, phase: s.phase, pendingRequestCount: s.pendingRequestCount,
+    contextPercent: s.contextPercent, updatedAt: s.updatedAt, unread: s.unread,
+  };
+}
+
+export function attachListChildren(rows: HomeLine[], home: HomeInput): void {
+  const parents = new Map<string, HomeLine>();
+  for (const row of rows) {
+    if (!row.session || row.node || row.chat?.archived) continue;
+    parents.set(row.session.id, row);
+  }
+  if (!parents.size) return;
+  const hidden = new Set<string>(home.dustHiddenSessionIds ?? []);
+  const sessions = home.sessions.concat(home.subSessions ?? []).filter(s =>
+    !!s.parentId && !hidden.has(s.id) && s.archivedAt === undefined);
+  if (!sessions.length && !home.swarmBySession) return;
+  parents.forEach((row: HomeLine): void => {
+    if (row.session) sessions.push(treeRoot(row.session));
+  });
+  const tree = buildHomeGroups(sessions, [], [], null);
+  for (const node of tree.needsYou.concat(tree.running, tree.recent)) {
+    const row = parents.get(node.id);
+    if (!row) continue;
+    node.session = row.session;
+    row.node = node;
+    row.members = home.swarmBySession?.[node.id];
+    row.waiting = Math.max(row.waiting, node.requests);
+    row.running = !row.waiting && (node.running || row.running) ? 1 : 0;
+  }
+}
+
 function sessionLine(node: HomeNode, input: HomeInput): HomeLine {
   const s = node.session;
   const waiting = node.needsYou ? Math.max(1, node.requests) : 0;
@@ -254,10 +292,13 @@ function workLine(s: SessionSummary): HomeLine {
 interface HomeWork {
   placed: Map<string, HomeLine[]>;
   unplaced: Map<string, HomeLine[]>;
+  batchedChildren: Set<string>;
 }
 
 function homeWork(input: HomeInput, hidden: Set<string>): HomeWork {
-  const work: HomeWork = { placed: new Map<string, HomeLine[]>(), unplaced: new Map<string, HomeLine[]>() };
+  const work: HomeWork = {
+    placed: new Map<string, HomeLine[]>(), unplaced: new Map<string, HomeLine[]>(), batchedChildren: new Set<string>(),
+  };
   const batches = new Map<string, HomeLine[]>();
   const bots = new Map<string, BotView>();
   const paths = new Set<string>();
@@ -292,6 +333,14 @@ function homeWork(input: HomeInput, hidden: Set<string>): HomeWork {
       batches.set(batchKey, lines);
     }
   }
+  // Resolve all batches in one tree while each session still has its own row.
+  const members: HomeLine[] = [];
+  batches.forEach((lines: HomeLine[]): void => {
+    if (lines.length > 1 && lines[0].dispatchedBy) {
+      for (const line of lines) members.push(line);
+    }
+  });
+  attachListChildren(members, input);
   batches.forEach((lines: HomeLine[], key: string): void => {
     const first = lines[0];
     const project = homeProjectFoldKey(first.hostId, first.session?.projectPath ?? null);
@@ -305,6 +354,10 @@ function homeWork(input: HomeInput, hidden: Set<string>): HomeWork {
         dispatchedBy: bot, batch: lines.length, updatedAt: 0, waiting: 0, running: 0, fresh: false, failed: false,
       };
       for (const item of lines) {
+        // HomeTree omits Bot parents, so an attached child could also appear as a root.
+        for (const child of item.node?.children ?? []) {
+          if (child.sessionId) work.batchedChildren.add(child.sessionId);
+        }
         batch.running += item.running;
         if (item.waiting) batch.waiting++;
         batch.fresh = batch.fresh || item.fresh;
@@ -333,7 +386,7 @@ export function homeView(input: HomeInput): HomeView {
   const work = homeWork(input, hiddenSessions);
   const hiddenTasks = new Set<string>(input.dustHiddenTaskIds ?? []);
   const sessions = input.sessions.concat(input.subSessions ?? []).filter((s: SessionSummary): boolean =>
-    !hiddenSessions.has(s.id) && !s.archivedAt && s.bot?.role !== 'main');
+    !hiddenSessions.has(s.id) && !work.batchedChildren.has(s.id) && !s.archivedAt && s.bot?.role !== 'main');
   const tasks = (input.tasks ?? []).filter((task: TaskSummary): boolean =>
     !task.archivedAt && !hiddenTasks.has(task.hostId + '/task/' + task.id));
   const tree = buildHomeGroups(sessions, tasks, input.taskSessions ?? [], null);
