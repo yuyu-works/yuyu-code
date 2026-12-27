@@ -15,7 +15,7 @@ const STROKE: Record<Segment, string> = {
   error: 'stroke-danger',
   waiting: 'stroke-(--shell-line-strong)',
   not_reached: 'stroke-(--shell-line-strong)',
-  off: 'stroke-(--shell-faint)',
+  off: 'stroke-(--shell-line-strong)',
 }
 
 /** The segments of a task's ring, one per step of its workflow in order. */
