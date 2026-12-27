@@ -276,12 +276,18 @@ export struct TaskDocumentScreen {
         this.replyText = '';
       }
       this.commentError = warning;
-      if (sending && !warning) this.store.showToast(documentWords(this.lang).sent);
       const rows = await this.store.readArtifactCommentsFull(target.hostId, target.head.id);
       if (!this.sameDocument(page)) return;
       this.comments = rows;
       this.commentsRevision++;
       this.markPending = unmarkedComments(this.store, target.head, rows, this.lang);
+      if (sending && !warning) {
+        const selected = new Set<string>(threads.map(t => t.id));
+        const pendingReplies = this.pendingThreads(false).some(t => selected.has(t.id) &&
+          t.comments.some(c => c.authorSession === null && c.sentAt === null));
+        const words = documentWords(this.lang);
+        this.store.showToast(pendingReplies ? words.sentWithPendingReplies : words.sent);
+      }
     } catch (err) {
       if (this.sameDocument(page)) this.commentError = documentFailure(err as Error, this.lang, sending);
     } finally {
