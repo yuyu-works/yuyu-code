@@ -497,7 +497,7 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
       await h.updater.check()
       mockState.autoUpdater!.emit('update-available', release)
       expect(await h.admin.answer(DEVICE_A, 'host.info', undefined)).toMatchObject({
-        result: { updates: true, remoteDownloadOnly: true },
+        result: { updates: true, remoteDownloadOnly: true, remoteCancelByRequest: true },
       })
       expect(await h.admin.answer(DEVICE_B, 'host.info', undefined)).not.toMatchObject({
         result: { remoteDownloadOnly: true },
@@ -565,6 +565,44 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
         expect(h.shutDown).toHaveBeenCalledTimes(1)
       },
     )
+
+    it('checks the current request and caller at the host before a delayed stop', async () => {
+      const h = createHarness()
+      const auto = mockState.autoUpdater!
+      await h.updater.check()
+      auto.emit('update-available', release)
+      auto.downloadUpdate.mockImplementation(
+        (token) =>
+          new Promise<string[]>((_, reject) => {
+            token?.once('cancel', () => reject(new Error('cancelled')))
+          }),
+      )
+      await h.admin.answer(DEVICE_A, 'updates.download', undefined)
+      const first = h.updater.getStatus().requestId
+      expect(first).toBeTruthy()
+      await h.admin.answer(DEVICE_A, 'updates.cancel', undefined)
+      await flushMicrotasks()
+      expect(h.updater.getStatus().phase).toBe('cancelled')
+      await h.admin.answer(DEVICE_A, 'updates.downloadOnly', undefined)
+      const second = h.updater.getStatus().requestId
+      expect(second).toBeTruthy()
+      expect(second).not.toBe(first)
+      const cancel = vi.spyOn(h.updater, 'cancel')
+      const stop = (device: string, requestId: unknown) =>
+        h.admin.answer(device, 'updates.cancelRequest', { requestId })
+      expect(await stop(DEVICE_A, first)).toMatchObject({ error: { code: 'conflict' } })
+      expect(await stop(DEVICE_B, second)).toMatchObject({ error: { code: 'forbidden' } })
+      expect(await stop(DEVICE_A, '')).toMatchObject({ error: { code: 'invalid_params' } })
+      expect(cancel).not.toHaveBeenCalled()
+      expect(h.updater.getStatus()).toMatchObject({ requestId: second, phase: 'downloading' })
+      expect(await stop(DEVICE_A, second)).toMatchObject({ result: { requestId: second } })
+      await flushMicrotasks()
+      expect(cancel).toHaveBeenCalledExactlyOnceWith('remote')
+      expect(h.updater.getStatus().phase).toBe('cancelled')
+      expect(await stop(DEVICE_A, second)).toMatchObject({ error: { code: 'conflict' } })
+      expect(cancel).toHaveBeenCalledTimes(1)
+      expect(auto.quitAndInstall).not.toHaveBeenCalled()
+    })
 
     it('refuses a remote claim after macOS took the package', async () => {
       const h = createHarness({ platform: 'darwin', automatic: 'download' })
@@ -982,6 +1020,9 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
 
     // 4. Revoked update permission rejects the initiating device with forbidden.
     deviceAAllowed = false
+    expect(await h.admin.answer(DEVICE_A, 'updates.cancelRequest', { requestId })).toMatchObject({
+      error: { code: 'forbidden' },
+    })
     const revoked = await h.admin.answer(DEVICE_A, 'updates.confirm', {
       requestId,
       action: 'now',

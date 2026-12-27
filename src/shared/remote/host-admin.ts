@@ -914,6 +914,16 @@ export function canStageRemoteUpdate(status: UpdateStatus | null | undefined): b
   }
 }
 
+/** A settled update may still carry its last request ID. */
+export function canCancelRemoteUpdate(status: UpdateStatus): boolean {
+  return (
+    status.phase === 'accepted' ||
+    status.phase === 'downloading' ||
+    status.phase === 'awaiting_confirmation' ||
+    status.phase === 'waiting_for_idle'
+  )
+}
+
 /** The host's own facts, and what it can do beyond its sessions. */
 export interface HostInfo extends AppInfo {
   /** Publishing artifacts, which the desktop app has and the daemon does not. */
@@ -932,6 +942,8 @@ export interface HostInfo extends AppInfo {
   remoteUpdateFlow?: boolean
   /** Only an explicit true permits updates.downloadOnly. Legacy updates.download can install. */
   remoteDownloadOnly?: boolean
+  /** A separate method prevents old hosts from ignoring a cancel request's ID. */
+  remoteCancelByRequest?: boolean
   /**
    * Turning remote access off, which the desktop app allows; the daemon is reached only through
    * it, so it always serves it.
@@ -1229,6 +1241,7 @@ export interface HostAdminContract {
   'updates.download': { params: undefined; result: UpdateStatus }
   'updates.downloadOnly': { params: undefined; result: UpdateStatus }
   'updates.cancel': { params: undefined; result: UpdateStatus }
+  'updates.cancelRequest': { params: { requestId: string }; result: UpdateStatus }
   'updates.restart': { params: undefined; result: UpdateStatus }
   'updates.confirm': {
     params: { requestId: string; action: UpdateConfirmationAction }
@@ -1473,6 +1486,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'updates.download': true,
   'updates.downloadOnly': true,
   'updates.cancel': true,
+  'updates.cancelRequest': true,
   'updates.restart': true,
   'updates.confirm': true,
   'updates.dismiss': true,

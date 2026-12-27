@@ -30,6 +30,7 @@ import {
 } from '@shared/remote/discovery'
 import {
   assertRemoteSettingsPatchAllowed,
+  canCancelRemoteUpdate,
   canStageRemoteUpdate,
   hostSettingsPart,
   isHostAdminMethod,
@@ -252,6 +253,13 @@ function fields(params: unknown): Record<string, unknown> {
     throw invalid('params must be an object')
   }
   return params as Record<string, unknown>
+}
+
+function updateRequestId(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim() || value.length > 128) {
+    throw invalid('"requestId" must be a non-empty string')
+  }
+  return value
 }
 
 /** Remote access as the parent runs it, as Settings > Remote access uses it. */
@@ -1126,10 +1134,11 @@ export class HostAdmin {
       case 'host.info': {
         const info = await this.deps.info()
         const updates = this.deps.updates
-        if (!info.updates || !updates?.startRemoteDownloadOnly) return info
+        if (!info.updates || !updates) return info
+        const allowed = this.hasUpdatePermission(deviceId)
         const { mode, readOnly } = updates.getStatus()
-        const supported = mode === 'install' && !readOnly && this.hasUpdatePermission(deviceId)
-        return { ...info, remoteDownloadOnly: supported }
+        const stage = Boolean(updates.startRemoteDownloadOnly && mode === 'install' && !readOnly)
+        return { ...info, remoteDownloadOnly: stage && allowed, remoteCancelByRequest: allowed }
       }
       case 'host.restart': {
         const target = fields(params).process
@@ -1218,48 +1227,42 @@ export class HostAdmin {
         void updates.download(initiator).catch(() => {})
         return updates.getStatus()
       }
+      case 'updates.cancelRequest':
       case 'updates.cancel': {
         const updates = this.requireUpdatePermission(deviceId)
         let status = updates.getStatus()
-        if (
+        const scoped = method === 'updates.cancelRequest'
+        if (scoped) {
+          const requestId = updateRequestId(fields(params).requestId)
+          if (
+            !canCancelRemoteUpdate(status) ||
+            (status.confirmation ?? status).requestId !== requestId
+          ) {
+            throw new AdminError('conflict', t('hostAdmin.updateConfirmationStale'))
+          }
+        } else if (
           status.confirmation &&
           (status.confirmation.initiator.kind !== 'remote' ||
             status.confirmation.initiator.deviceId !== deviceId) &&
           updates.refreshConfirmation
         ) {
-          status = await updates.refreshConfirmation()
+          await updates.refreshConfirmation()
+          status = this.requireUpdatePermission(deviceId).getStatus()
         }
-        if (status.confirmation) {
-          if (
-            status.confirmation.initiator.kind !== 'remote' ||
-            status.confirmation.initiator.deviceId !== deviceId
-          ) {
-            log.warn(
-              `Rejected updates.cancel from ${deviceId}: confirmation belongs to ${status.confirmation.initiator.deviceId ?? status.confirmation.initiator.kind}`,
-            )
-            throw new AdminError('forbidden', t('hostAdmin.updateConfirmationWrongCaller'))
-          }
-        } else if (
-          status.restartWhenIdle &&
-          status.initiator?.kind === 'remote' &&
-          status.initiator.deviceId !== deviceId
-        ) {
+        const owner = (status.confirmation ?? status).initiator
+        const restrict =
+          scoped || status.confirmation || (status.restartWhenIdle && owner?.kind === 'remote')
+        if (restrict && (owner?.kind !== 'remote' || owner.deviceId !== deviceId)) {
           log.warn(
-            `Rejected updates.cancel from ${deviceId}: idle restart belongs to ${status.initiator.deviceId ?? status.initiator.kind}`,
+            `Rejected ${method} from ${deviceId}: update belongs to ${owner?.deviceId ?? owner?.kind}`,
           )
           throw new AdminError('forbidden', t('hostAdmin.updateConfirmationWrongCaller'))
         }
         return updates.cancel('remote') ?? updates.getStatus()
       }
       case 'updates.confirm': {
-        const { requestId, action } = fields(params)
-        if (
-          typeof requestId !== 'string' ||
-          requestId.trim().length === 0 ||
-          requestId.length > 128
-        ) {
-          throw invalid('"requestId" must be a non-empty string')
-        }
+        const { requestId: rawId, action } = fields(params)
+        const requestId = updateRequestId(rawId)
         if (!isUpdateConfirmationAction(action)) {
           throw invalid('"action" must be "now", "whenIdle", or "cancel"')
         }
