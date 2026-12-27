@@ -488,6 +488,8 @@ struct SharePageView<Thumbnail: View>: View {
         .foregroundStyle(Palette.ink3)
         .accessibilityAddTraits(.isHeader)
       picker
+        // A draft drag selects locally. Never carry it into a newly published page's release handler.
+        .id(data.page)
         .disabled(plan.levels != .on)
         .opacity(plan.levels == .on || plan.spinner != nil ? 1 : 0.42)
     }

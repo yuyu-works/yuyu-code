@@ -1,96 +1,196 @@
 import Observation
 
-/// Live viewers share the last answer. Once they leave, only unresolved writes survive.
-@MainActor
-final class ShareWrites {
-  private struct Viewer {
-    weak var state: ShareState?
-  }
-
-  private var viewers: [String: Viewer] = [:]
-  fileprivate var pending: [String: ShareWrite] = [:]
-
-  nonisolated init() {}
-
-  func state(for id: String) -> ShareState {
-    if let state = viewers[id]?.state { return state }
-    viewers = viewers.filter { $0.value.state != nil }
-    let state = ShareState(id: id, owner: self)
-    viewers[id] = Viewer(state: state)
-    return state
-  }
-}
-
+/// One in-memory view of a computer's published pages, including writes that outlive a viewer.
 @MainActor @Observable
-final class ShareState {
-  private let id: String
-  private let owner: ShareWrites
+public final class ShareWrites {
   private(set) var raw: SharingStatus?
   private(set) var status: SharingStatus?
   private(set) var revision = 0
-  private(set) var generation = 0
-  private(set) var sending: SharePage.Action?
-  private(set) var write: ShareWrite? {
-    didSet { owner.pending[id] = write }
+  private(set) var generation: [String: Int] = [:]
+  private(set) var sending: [String: SharePage.Action] = [:]
+  private(set) var pending: [String: ShareWrite] = [:]
+
+  // Access changes need not advance the artifact version or publication date.
+  // Remember superseded codes only as process-local fingerprints.
+  private struct Page: Hashable {
+    let id: String
+    let url: String
+    let target: SharingTarget
+
+    init(_ page: PublishedArtifact, original: ShareWrite? = nil) {
+      id = page.id
+      url = original?.url ?? page.url
+      target = original?.target ?? page.target
+    }
   }
 
-  init(id: String, owner: ShareWrites) {
-    self.id = id
-    self.owner = owner
-    write = owner.pending[id]
+  private struct History {
+    var codes: Set<Int> = []
+    var access: [ShareAccess: Int] = [:]
+    var removed: (date: Double, version: Int)?
   }
 
-  var publishing: ShareWrite? { write?.action == .publish ? write : nil }
+  @ObservationIgnored private var retired: [Page: History] = [:]
+
+  nonisolated init() {}
+
+  /// The drawer keeps its disabled code row while sending. Settings has no such busy state.
+  public var settings: SharingStatus? {
+    guard var value = status else { return nil }
+    for index in value.published.indices where sending[value.published[index].id] != nil {
+      value.published[index].code = nil
+    }
+    return value
+  }
+
+  /// A menu can stay up across an account switch, a write, or a replacement page.
+  public func item(for shown: PublishedArtifact, in menu: SharingStatus) -> SharePage.Item? {
+    guard let status, let page = status.page(shown.id), Page(page) == Page(shown),
+      !page.takenDown, !shown.takenDown
+    else { return nil }
+    let confirmed =
+      pending[page.id] == nil && sending[page.id] == nil && page == shown
+      && status.account(page.target) == menu.account(page.target) && page.openTo == .code
+    return SharePage.Item(url: page.url, code: confirmed ? page.code : nil, canSend: false)
+  }
+
+  public func receive(_ value: SharingStatus) {
+    receive(value, source: .event)
+  }
+
+  /// A settings read or account change must not roll back intervening events or writes.
+  public func read(
+    refresh: Bool = false, _ operation: @MainActor () async throws -> SharingStatus?
+  ) async rethrows {
+    let before = revision
+    guard let answer = try await operation(), !Task.isCancelled, before == revision else { return }
+    receive(answer, source: refresh ? .refresh : .cache)
+  }
 
   private func protectedStatus() -> SharingStatus? {
-    guard var status = raw, let write, let index = status.published.firstIndex(where: { $0.id == id })
-    else { return raw }
-    if write.action == .publish {
-      // A page on a different account cannot turn this publish into an update.
-      status.published.remove(at: index)
-    } else if sending == nil, status.published[index].target == .kettu {
-      let reported = status.published[index].unconfirmed
-      if reported == nil || reported == .private || write.access == .public {
-        status.published[index].unconfirmed = write.access
+    guard var value = raw, !pending.isEmpty else { return raw }
+    value.published = value.published.compactMap { page in
+      guard let write = pending[page.id] else { return page }
+      // A page on a different account cannot turn a first publish into an update.
+      guard write.action != .publish else { return nil }
+      guard sending[page.id] == nil, page.target == .kettu else { return page }
+      var safe = page
+      if page.unconfirmed == nil || page.unconfirmed == .private || write.access == .public {
+        safe.unconfirmed = write.access
       }
-      status.published[index].code = nil
+      safe.code = nil
+      return safe
     }
-    return status
+    return value
   }
 
-  func begin(_ write: ShareWrite) {
+  func begin(_ write: ShareWrite, id: String) {
     revision += 1
-    self.write = write
-    sending = write.action
+    pending[id] = write
+    sending[id] = write.action
   }
 
-  func finish(rejected: Bool, hostFailed: Bool) {
-    sending = nil
+  func finish(_ id: String, rejected: Bool, hostFailed: Bool = false) {
+    sending[id] = nil
     revision += 1
-    generation += 1
+    generation[id, default: 0] += 1
     if rejected {
-      write = nil
-    } else if hostFailed, publishing != nil {
-      write?.hostFailed = true
+      pending[id] = nil
+    } else if hostFailed, pending[id]?.action == .publish {
+      pending[id]?.hostFailed = true
     }
     status = protectedStatus()
   }
 
-  func receive(_ value: SharingStatus, source: ShareWrite.Source) {
+  /// Merge a write reply only for the artifact it answers. Other rows are a snapshot
+  /// from before any intervening event, even when this write succeeded.
+  func answer(_ value: SharingStatus, id: String) {
+    guard var current = raw, var write = pending[id],
+      current.account(write.target) == write.account,
+      write.url == nil || current.page(id)?.url == write.url,
+      write.resolved(by: value, id: id, source: .answer)
+    else { return }
+    current.published.removeAll { $0.id == id }
+    if let page = value.page(id) { current.published.append(page) }
+    current.unanswered?.removeAll { $0.id == id }
+    receive(current, source: .answer, answering: id)
+  }
+
+  func receive(_ value: SharingStatus, source: ShareWrite.Source, answering: String? = nil) {
     revision += 1
-    raw = value
-    defer { status = protectedStatus() }
-    guard var pending = write, source != .cache else { return }
-    if pending.resolved(by: value, id: id, source: source) {
-      write = nil
-      generation += 1
-    } else {
-      write = pending
+    let previous = Dictionary(raw?.published.map { ($0.id, $0) } ?? [], uniquingKeysWith: { first, _ in first })
+    var next = value
+    var stale = Set<String>()
+    next.published = value.published.compactMap { page in
+      let key = Page(page)
+      let old = previous[page.id].flatMap {
+        raw?.account($0.target) == value.account($0.target) && $0.otherAccount == page.otherAccount ? $0 : nil
+      }
+      let history = retired[key]
+      if let last = history?.removed, page.publishedAt <= last.date, page.version <= last.version,
+        pending[page.id]?.action != .publish
+      {
+        stale.insert(page.id)
+        return old
+      }
+      if let old, Page(old) == key,
+        page.version < old.version || page.publishedAt < old.publishedAt
+      {
+        stale.insert(page.id)
+        return old
+      }
+      if let code = page.code, history?.codes.contains(code.hashValue) == true, source != .answer {
+        stale.insert(page.id)
+        return old
+      }
+      if source == .event, let version = history?.access[page.access], page.version <= version,
+        page.unconfirmed == nil, old?.access != page.access, pending[page.id]?.action != .access(page.access)
+      {
+        stale.insert(page.id)
+        return old
+      }
+      return page
     }
+
+    for (id, var write) in pending {
+      let checking = source == .refresh && sending[id] != nil
+      if source != .cache, answering == nil || answering == id, !stale.contains(id),
+        write.resolved(by: next, id: id, source: checking ? .event : source)
+      {
+        if let old = previous[id] {
+          // The last event may have shown this artifact under a different account or URL.
+          let key = Page(old, original: write)
+          if write.action == .unpublish {
+            retired[key, default: History()].removed = (old.publishedAt, write.version)
+          }
+          if case .access = write.action, let access = write.previousAccess, access != .code {
+            retired[key, default: History()].access[access] = write.version
+          }
+          if let code = write.previousCode { retired[key, default: History()].codes.insert(code) }
+        }
+        pending[id] = nil
+        generation[id, default: 0] += 1
+      } else {
+        pending[id] = write
+        // A missing row in an event cannot turn an unresolved change into a new draft.
+        if write.action != .publish, next.page(id) == nil, let old = previous[id] {
+          next.published.append(old)
+        }
+      }
+    }
+    for page in next.published where page.unconfirmed == nil && pending[page.id] == nil {
+      guard let old = previous[page.id], Page(old) == Page(page),
+        raw?.account(page.target) == next.account(page.target), let code = old.code, code != page.code
+      else {
+        continue
+      }
+      retired[Page(old), default: History()].codes.insert(code.hashValue)
+    }
+    raw = next
+    status = protectedStatus()
   }
 }
 
-/// Keep neither the viewer nor a copy of the access code in the computer's pending writes.
 struct ShareWrite {
   enum Source { case cache, event, refresh, answer }
 
@@ -98,7 +198,7 @@ struct ShareWrite {
   let target: SharingTarget
   let account: String?
   let access: ShareAccess
-  let version: Int
+  var version: Int
   let previousUnmatched: Bool
   let url: String?
   let previousAccess: ShareAccess?
@@ -113,29 +213,64 @@ struct ShareWrite {
     if action == .publish {
       if let page {
         return page.target == target && page.version >= version && page.unconfirmed == nil
-          && (target == .cloudflare || source == .answer || reached)
+          && (target == .cloudflare || (page.access == access && (source == .answer || reached)))
       }
-      // The host hides a first publish while sending. After a transport timeout a
-      // refresh with no page means nothing unless we saw its unanswered record.
       guard let record = value.unanswered?.first(where: { $0.id == id }) else {
         return (sawUnanswered || hostFailed) && (target == .cloudflare || reached) && source == .refresh
       }
       guard target == .kettu, record.otherAccount == false, record.access == access else { return false }
       if record.unmatched == true {
-        return reached && (!previousUnmatched || (sawUnanswered && source == .refresh))
+        // A first sighting can be a historical record, even for the same audience.
+        return reached
+          && ((sawUnanswered && (source == .refresh || hostFailed))
+            || (hostFailed && !previousUnmatched && source == .refresh))
       }
       sawUnanswered = true
       return false
     }
 
     guard let page else {
-      return (source == .answer && action == .unpublish) || (source == .refresh && reached)
+      return action == .unpublish && (source == .answer || (source == .refresh && reached))
+        && value.unanswered?.contains(where: { $0.id == id }) != true
     }
-    guard page.target == .kettu, page.url == url, page.version >= version, page.unconfirmed == nil else { return false }
-    // Events carry all pages. Another page changing says nothing about this one.
-    guard reached || source == .answer else { return false }
-    return source == .refresh || page.access != previousAccess
-      || (page.code != nil && page.code?.hashValue != previousCode)
+    guard page.target == .kettu, page.url == url, page.version >= version else { return false }
+    version = page.version
+    guard page.unconfirmed == nil, reached || source == .answer else { return false }
+    // A successful list refresh can skip this artifact while the host holds its lock.
+    switch action {
+    case .access(let level): return page.access == level
+    case .newCode: return page.access == .code && page.code != nil && page.code?.hashValue != previousCode
+    default: return false
+    }
+  }
+}
+
+extension HostClient {
+  /// Settings can take down the same page as the drawer. Claim the write before yielding.
+  @MainActor public func unpublishFromSettings(_ page: PublishedArtifact, in menu: SharingStatus) async throws {
+    let id = page.id
+    let account = menu.account(page.target)
+    guard let current = shareWrites.status, current.page(id) == page,
+      account != nil, current.account(page.target) == account, !page.otherAccount,
+      shareWrites.pending[id] == nil, shareWrites.sending[id] == nil
+    else { throw SharingFailure(reason: "unconfirmed", message: nil) }
+    if page.target != .kettu {
+      try await shareWrites.read { try await unpublish(id).available() }
+      return
+    }
+    let write = ShareWrite(
+      action: .unpublish, target: page.target, account: account, access: page.access, version: page.version,
+      previousUnmatched: false, url: page.url, previousAccess: page.access, previousCode: page.code?.hashValue)
+    shareWrites.begin(write, id: id)
+    do {
+      let answer = try await unpublish(id)
+      shareWrites.answer(answer, id: id)
+      shareWrites.finish(id, rejected: false)
+    } catch {
+      let rejected = (error as? HostRequestError)?.code == "forbidden" || (error as? SharingFailure)?.unchanged == true
+      shareWrites.finish(id, rejected: rejected)
+      throw error
+    }
   }
 }
 
