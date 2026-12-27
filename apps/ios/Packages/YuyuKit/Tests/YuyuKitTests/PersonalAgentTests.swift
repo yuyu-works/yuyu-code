@@ -974,6 +974,63 @@ struct PersonalAgentTests {
     #expect(refused.mayHaveArrived == false)
   }
 
+  @Test func interruptedBotShareKeepsAttachmentWithoutAutoRetryAfterRestartAndReconnect() throws {
+    let root = FileManager.default.temporaryDirectory
+      .appending(path: "YuyuShareRecovery-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let folder = root.appending(path: "Shares")
+    let store = PendingShareStore(folder: folder)
+    let source = root.appending(path: "note.txt")
+    let bytes = Data("Weekly update".utf8)
+    try bytes.write(to: source)
+    let destination = PendingShare.Destination.bot(hostId: "h1", botId: "bot-me")
+    let dispatched = PendingShare(
+      destination: destination,
+      text: "Review this",
+      files: [.init(name: "note.txt", kind: .file)],
+      action: .sendNow,
+      queuedOffline: true,
+      deliveryStatus: .sending
+    )
+    let queued = PendingShare(
+      destination: destination,
+      text: "Still waiting",
+      files: [],
+      action: .sendNow,
+      queuedOffline: true,
+      deliveryStatus: .queued
+    )
+    try store.add(dispatched, copying: [source])
+    try store.add(queued, copying: [])
+    try FileManager.default.removeItem(at: source)
+
+    // Neither relaunch nor reconnect has an in-flight ID for the lost receipt.
+    let warning = "May have already been sent. Check the conversation before retrying."
+    for _ in 0..<2 {
+      let reopened = PendingShareStore(folder: folder)
+      let recovered = reopened.recoverInterruptedSending(inFlightIds: [], uncertainMessage: warning)
+      for shares in [recovered, reopened.pending()] {
+        #expect(shares.count == 2)
+        let interrupted = try #require(shares.first { $0.id == dispatched.id })
+        let waiting = try #require(shares.first { $0.id == queued.id })
+        #expect(interrupted.isFailed)
+        #expect(interrupted.mayHaveArrived)
+        #expect(interrupted.lastError == warning)
+        #expect(!interrupted.isAutoRetryable)
+        #expect(!interrupted.shouldSend(retrying: nil))
+        #expect(waiting.isAutoRetryable)
+        #expect(waiting.shouldSend(retrying: nil))
+
+        let files = reopened.fileURLs(for: interrupted)
+        #expect(files.count == 1)
+        let copy = try #require(files.first)
+        #expect(try Data(contentsOf: copy) == bytes)
+      }
+    }
+  }
+
   @Test func inFlightOfflineShareCannotBeDeletedAndCancelledShareNeverResurrects() async throws {
     let tempDir = FileManager.default.temporaryDirectory
       .appending(path: "YuyuShareCancel-\(UUID().uuidString)", directoryHint: .isDirectory)

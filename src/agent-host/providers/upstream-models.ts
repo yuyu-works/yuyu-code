@@ -38,6 +38,8 @@ export interface MergeUpstreamOptions {
   newModels?: ProviderNewModels | null
   /** The key or the addresses changed since the last listing. */
   reconnected?: boolean
+  /** Saved IDs checked against the old list as well as the plain one. */
+  aliasIds?: ReadonlySet<string>
   now: number
 }
 
@@ -73,7 +75,7 @@ function staysMissing(
   // What was in the menu may be in use, except that a proxy on this computer lists what it is
   // signed in to, which comes and goes. Of the rest, only what the user took out is remembered.
   return model.enabled
-    ? policy !== 'all' || !options.isLocal
+    ? policy !== 'all' || !options.isLocal || options.aliasIds?.has(model.id) === true
     : policy === 'all' && options.picked === true
 }
 
@@ -124,11 +126,11 @@ export function mergeUpstreamModels(
       : { ...model, missingUpstream: true, missingSince: options.now }
 
   if (listed.length === 0) {
-    if (!complete || !options.isLocal) return { changed: false, models: [...currentModels] }
-    const changed = currentModels.some((model) => !model.missingUpstream)
+    const gone = (model: ProviderModel) =>
+      complete && !model.missingUpstream && (options.isLocal || options.aliasIds?.has(model.id))
     return {
-      changed,
-      models: currentModels.map((model) => (model.missingUpstream ? model : missing(model))),
+      changed: currentModels.some(gone),
+      models: currentModels.map((m) => (gone(m) ? missing(m) : m)),
     }
   }
 

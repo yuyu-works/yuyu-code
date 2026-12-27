@@ -1981,7 +1981,11 @@ export class BotManager {
     )
   }
 
-  private writeBot(botId: string, write: () => Promise<void>): Promise<void> {
+  private writeBot(
+    botId: string,
+    write: () => Promise<void>,
+    options?: { activityOnly: true },
+  ): Promise<void> {
     const prev = this.botWrites.get(botId) ?? Promise.resolve()
     if (this.disposed) return prev.catch(() => {})
     const next = prev.then(write, write)
@@ -1989,6 +1993,8 @@ export class BotManager {
     void next
       .finally(() => {
         if (this.botWrites.get(botId) === next) this.botWrites.delete(botId)
+        // A late lastWorkAt write must not wake a later call before its receipt retry.
+        if (options?.activityOnly) return
         // A lower level, a lost grant or a switched agent holds for webhook sessions at once.
         return this.webhookSessions.settingsChanged(botId)
       })
@@ -1996,13 +2002,14 @@ export class BotManager {
     return next
   }
 
-  private persistBot(botId: string): Promise<void> {
-    return this.writeBot(botId, async () => {
+  private persistBot(botId: string, options?: { activityOnly: true }): Promise<void> {
+    const write = async () => {
       const latest = this.bots.get(botId)
       if (!latest) return
       // 非角色元数据变更仅原子落盘 bot.json，绝不重写 ROLE.md。
       await this.storage.saveBotConfig(latest)
-    })
+    }
+    return this.writeBot(botId, write, options)
   }
 
   /**
@@ -2436,7 +2443,7 @@ export class BotManager {
     // Persist immediately when clearing a dismissal or on first/spaced work so disk stays current
     // without hammering bot.json on back-to-back updates within the same minute.
     if (hadDismiss || prevWork === undefined || nextWork - prevWork >= 60_000) {
-      void this.persistBot(botId).catch(() => {})
+      void this.persistBot(botId, { activityOnly: true }).catch(() => {})
     }
   }
 

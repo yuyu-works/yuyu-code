@@ -5,6 +5,7 @@ import type { SyncApplyItemOutcome } from './manager'
 import { computeSyncChecksum, type CollectionItemRecord } from './merge'
 import type { ExportedSyncItems } from './provider'
 import { contentOf, type KnownPlace, type SyncRanges } from './read-ranges'
+import type { RemoteReads } from './remote-reads'
 
 export function projectDepartures(
   metas: readonly SyncRemoteItemMeta[],
@@ -147,11 +148,13 @@ export function retry<T extends PlacedItem>(
     touched: Map<string, T | undefined>
     batch: { deletes: { domain: string; itemId: string }[] }
   },
+  reads: RemoteReads,
 ): void {
   const { ranges, exported, gaps } = local
   for (const [key, entry] of Object.entries(state.items)) {
     if (!entry.pendingMemoryDelete || !entry.record.deleted || entry.record.domain !== 'memory')
       continue
+    if (reads.isItemPending(entry)) continue
     const { itemId } = entry.record
     const home = ranges.homeOf(itemId, null, state.places ?? {})
     if (!home?.folder || gaps.has('memory', home.itemId)) continue

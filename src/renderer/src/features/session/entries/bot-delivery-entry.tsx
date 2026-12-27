@@ -27,9 +27,16 @@ import { botDeliveryMerged, botDeliveryStuck, botDeliveryWaits } from '@shared/b
 import { markHidden } from '@shared/hidden-text'
 import type { BotDeliveryEntry as Delivery } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
+import {
+  Popover,
+  PopoverContent,
+  PopoverDescription,
+  PopoverTrigger,
+} from '@renderer/components/ui/popover'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { deliveryBaseName } from '@renderer/features/bots/bot-tasks'
 import { DeliveryMergeButton } from '@renderer/features/bots/delivery-merge-button'
+import { CopyButton } from '@renderer/features/git/copy-button'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -278,18 +285,24 @@ function DeliveryCard({
                   <Glyph icon={GitPullRequestIcon} size={14} />
                   {t('delivery.pushPr')}
                 </Button>
-                <DeliveryMergeButton
-                  size="dialog"
-                  disabled={kept || busy}
-                  onClick={() => run('merge')}
-                  base={delivery.base}
-                  icon={<Glyph icon={GitMergeIcon} size={14} />}
-                  label={
-                    delivery.base
-                      ? t('delivery.merge', { base: deliveryBaseName(delivery.base) })
-                      : t('delivery.mergeAny')
-                  }
-                />
+                <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+                  {delivery.base !== mergeTarget(mergeStep, delivery) && (
+                    <MergeTargetDetails target={delivery.base} />
+                  )}
+                  <DeliveryMergeButton
+                    size="dialog"
+                    className="min-w-0 shrink"
+                    disabled={kept || busy}
+                    onClick={() => run('merge')}
+                    base={delivery.base}
+                    icon={<Glyph icon={GitMergeIcon} size={14} />}
+                    label={
+                      delivery.base
+                        ? t('delivery.merge', { base: deliveryBaseName(delivery.base) })
+                        : t('delivery.mergeAny')
+                    }
+                  />
+                </span>
               </>
             ) : passed ? (
               <>
@@ -349,6 +362,38 @@ function ViewChanges({ onClick, disabled }: { onClick: () => void; disabled: boo
   )
 }
 
+function mergeTarget(step: BotDeliveryStep | undefined, delivery: BotDelivery) {
+  return step?.kind === 'merge' ? (step.into ?? delivery.base) : null
+}
+
+function MergeTargetDetails({ target }: { target: string | null }) {
+  const { t } = useTranslation(['session', 'bots'])
+  if (!target) return null
+  const short = deliveryBaseName(target)
+  if (short === target) return null
+  const label = t('changes.expandGroup', { name: short })
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={<Button variant="quiet" size="icon-xs" />}
+        aria-label={label}
+        title={label}
+      >
+        <Glyph icon={ViewIcon} size={14} />
+      </PopoverTrigger>
+      <PopoverContent
+        aria-label={t('bots:delivery.steps.mergeInto', { base: short })}
+        className="max-w-(--available-width) flex-row items-center"
+      >
+        <PopoverDescription className="min-w-0 font-mono text-xs wrap-anywhere select-text">
+          {target}
+        </PopoverDescription>
+        <CopyButton text={target} label={t('gitEvent.copyCommitId')} />
+      </PopoverContent>
+    </Popover>
+  )
+}
+
 function stepLabel(step: BotDeliveryStep, delivery: BotDelivery, t: TFunction<'bots'>): string {
   switch (step.kind) {
     case 'push':
@@ -362,7 +407,7 @@ function stepLabel(step: BotDeliveryStep, delivery: BotDelivery, t: TFunction<'b
         ? t('delivery.steps.ciRunning', { passed: step.passed ?? 0, total: step.total })
         : t('delivery.steps.ci')
     case 'merge': {
-      const into = step.into ?? delivery.base
+      const into = mergeTarget(step, delivery)
       return into
         ? t('delivery.steps.mergeInto', { base: deliveryBaseName(into) })
         : t('delivery.steps.merge')
@@ -377,6 +422,7 @@ function Steps({ delivery }: { delivery: BotDelivery }) {
   const label = (step: BotDeliveryStep): string => stepLabel(step, delivery, t)
   const parts: ReactNode[] = []
   delivery.steps.forEach((step, index) => {
+    const target = mergeTarget(step, delivery)
     if (index > 0) parts.push(<span key={`line-${step.kind}`} className="ks-botdl__line" />)
     parts.push(
       <span key={step.kind} className="ks-botdl__step" data-s={step.state}>
@@ -389,12 +435,10 @@ function Steps({ delivery }: { delivery: BotDelivery }) {
         ) : (
           <span className="ks-botdl__ring" />
         )}
-        <span
-          className="min-w-0 wrap-anywhere"
-          title={step.kind === 'merge' ? (step.into ?? delivery.base ?? undefined) : undefined}
-        >
+        <span className="min-w-0 wrap-anywhere" title={target ?? undefined}>
           {label(step)}
         </span>
+        {target && <MergeTargetDetails target={target} />}
       </span>,
     )
   })

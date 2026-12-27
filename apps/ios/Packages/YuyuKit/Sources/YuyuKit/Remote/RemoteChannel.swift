@@ -214,6 +214,8 @@ public actor RemoteChannel: HostChannel {
     var handshake: Duration?
     /// When the host last answered on it: its welcome, then each pong.
     var answeredAt = ContinuousClock.now
+    var intentionalClose = false
+    var watchingRelaySince: ContinuousClock.Instant?
 
     /// The address this connection reached the host at, when it is a direct one.
     var address: DirectAddress? {
@@ -301,6 +303,7 @@ public actor RemoteChannel: HostChannel {
     let method: String
     let params: JSONValue
     let pending: Pending
+    let shareGate: ShareRequestGate?
     let asked = ContinuousClock.now
     /// The connection it went out on; nil while it waits for one.
     var connection: Int?
@@ -475,6 +478,8 @@ public actor RemoteChannel: HostChannel {
   private var calls: [Int: Call] = [:]
   private var nextCall = 1
   private var queued: [Int] = []
+  /// Unlike new calls, these still belong to the kept session and expire with it.
+  private var pausedResends: Set<Int> = []
   /// How many calls of each batch of `requests(_:)` have come so far, by the batch's first id.
   private var holding: [Int: Int] = [:]
   /// The calls on the connection, by their requests' ids there.
@@ -677,7 +682,8 @@ public actor RemoteChannel: HostChannel {
     defer { deadline?.cancel() }
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { pending in
-        calls[id] = Call(method: method, params: params, pending: pending)
+        calls[id] = Call(
+          method: method, params: params, pending: pending, shareGate: ShareRequestGate.forRequest(method))
         if session != nil && !holdsRequests { send(id) } else { queued.append(id) }
       }
     } onCancel: {
@@ -718,7 +724,9 @@ public actor RemoteChannel: HostChannel {
     defer { deadline?.cancel() }
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { pending in
-        calls[id] = Call(method: call.method, params: call.params, pending: pending)
+        calls[id] = Call(
+          method: call.method, params: call.params, pending: pending,
+          shareGate: ShareRequestGate.forRequest(call.method))
         holding[batch, default: 0] += 1
         guard holding[batch] == count else { return }
         holding[batch] = nil
@@ -907,6 +915,7 @@ public actor RemoteChannel: HostChannel {
     // What a session on it opened peer to peer ends too, though a drop alone leaves that open.
     if session == nil || onKettuRelay(session?.reach) { closeP2pConnections() }
     if onKettuRelay(session?.reach) {
+      session?.intentionalClose = true
       session?.transport.close()
     } else if standby == nil, session?.reach.isRelay == false {
       // Allow re-joining an owner-hosted standby while on a direct path when Kettu relay goes off.
@@ -1098,6 +1107,7 @@ public actor RemoteChannel: HostChannel {
       if elsewhere || mustDrop(session.reach, session.account) {
         if elsewhere { closeP2pConnections() }
         self.session?.withdrawn = true
+        self.session?.intentionalClose = true
         keepAside = false
         session.transport.close()
       } else if closedOfficialStandby, !session.reach.isRelay {
@@ -1283,6 +1293,7 @@ public actor RemoteChannel: HostChannel {
         if let rtt = session.handshake { times.sample(session.reach.pathKey, rtt) }
         // A standby belongs to the session it was kept for.
         if !resumed { closeAsides() }
+        if onKettuRelay(session.reach) { session.watchingRelaySince = timing.now() }
         self.session = session
         connection += 1
         let installed = connection
@@ -1327,6 +1338,8 @@ public actor RemoteChannel: HostChannel {
           Task { await joinStandby() }
         }
         let ending = await serve()
+        // The connection can cross the ten-minute mark between its last pong and its end.
+        await confirmRelayStability()
         switch ending {
         case .moved(let held):
           // Left for the standby, the connection keeps being read there, from what came meanwhile.
@@ -1359,7 +1372,7 @@ public actor RemoteChannel: HostChannel {
           return end()
         }
         if !stopped, case .dropped = ending, let session = self.session {
-          await failed(session.reach, since: session.answeredAt)
+          await failed(session.reach, since: session.answeredAt, unexpectedDrop: !session.intentionalClose)
         }
         // A path that went while another connection is kept beside it: that one takes the
         // session over at once, with nothing to show.
@@ -1620,6 +1633,7 @@ public actor RemoteChannel: HostChannel {
   private func relayRoute(
     inRound: Bool = false,
     excluding: String? = nil,
+    onlyPicked: String? = nil,
     onlyInDoubt: Bool = false,
     maxTier: Int? = nil,
     exactTier: Int? = nil,
@@ -1713,7 +1727,9 @@ public actor RemoteChannel: HostChannel {
         }
 
         // Optional tier filters for priority-mode background compare & failback probes.
-        if let exactTier {
+        if let onlyPicked {
+          resolved = resolved.filter { $0.origin == onlyPicked && $0.isPicked && !$0.coolingDown }
+        } else if let exactTier {
           resolved = resolved.filter { $0.tier == exactTier }
         } else if let maxTier {
           resolved = resolved.filter { endpoint in
@@ -2012,7 +2028,7 @@ public actor RemoteChannel: HostChannel {
 
   /// Resolves the preferred relay origin for this specific host, or `nil` when neither the per-host
   /// route preference nor the global relay preference matches an available route on this host.
-  private func currentPreferredOrigin() async -> String? {
+  private func currentPreferredOrigin(comparing current: String? = nil) async -> String? {
     let main = relay?.main ?? Relay.main
     let knownOfficial = await relay?.regions?.officialOrigins() ?? []
     if case .preferOwn(let targetOrigin) = host.relayRoutePreference {
@@ -2030,7 +2046,8 @@ public actor RemoteChannel: HostChannel {
       for: host.id,
       hostRelay: host.relay,
       includeOfficial: includeOfficial,
-      routePreference: host.relayRoutePreference)
+      routePreference: host.relayRoutePreference,
+      comparing: current)
   }
 
   /// Race to the first authenticated address, using the same path selection as the control lane.
@@ -2258,10 +2275,12 @@ public actor RemoteChannel: HostChannel {
 
   /// Counts a failure of the path, which is tried after the others for a while, unless this device
   /// left since `alive`, when its connection last answered or its dial began.
-  private func failed(_ reach: HostReach, since alive: ContinuousClock.Instant) async {
+  private func failed(_ reach: HostReach, since alive: ContinuousClock.Instant, unexpectedDrop: Bool = false) async {
     guard !left(since: alive) else { return }
     times.failed(reach.pathKey)
-    if case .relay(let origin, _, _, _) = reach { await relay?.regions?.failed(origin: origin) }
+    if case .relay(let origin, _, _, _) = reach {
+      await relay?.regions?.failed(origin: origin, unexpected: unexpectedDrop)
+    }
   }
 
   /// A relay's try ended. One that did not reach it is a failure of its path, unless this device left
@@ -2364,9 +2383,9 @@ public actor RemoteChannel: HostChannel {
     defer { if suspect { leaving -= 1 } }
     // One off a failing path takes the best there is, whatever was picked.
     if !suspect { asked = false }
-    let preferredOrigin: String? = suspect ? nil : await currentPreferredOrigin()
-    let knownOfficial = await relay?.regions?.officialOrigins() ?? []
     let currentOrigin: String? = if case .relay(let origin, _, _, _) = current { origin } else { nil }
+    let preferredOrigin: String? = suspect ? nil : await currentPreferredOrigin(comparing: currentOrigin)
+    let knownOfficial = await relay?.regions?.officialOrigins() ?? []
     let (effectivePolicy, currentTier) = await effectivePolicyAndTier(for: currentOrigin)
     let failbackReady = ContinuousClock.now - lastMoveAt >= timing.failbackCooldown
     let lockedOnPreferred = !suspect && current.isRelay && preferredOrigin != nil && currentOrigin == preferredOrigin
@@ -2387,7 +2406,11 @@ public actor RemoteChannel: HostChannel {
     }
     if case .relay(let origin, _, _, _) = current {
       if !lockedOnPreferred {
-        if !suspect, effectivePolicy.mode == .priority, let currentTier {
+        if let preferredOrigin, effectivePolicy.mode == .priority, host.relayRoutePreference == .follow {
+          if let route = await relayRoute(excluding: origin, onlyPicked: preferredOrigin) {
+            candidates.append(Candidate(open: route))
+          }
+        } else if !suspect, effectivePolicy.mode == .priority, let currentTier {
           if currentTier > 0, !again {
             if failbackReady {
               if let higherRoute = await relayRoute(
@@ -2668,9 +2691,10 @@ public actor RemoteChannel: HostChannel {
 
   private func flushQueued() {
     tellRDEnded()
-    guard session != nil, !holdsRequests, !queued.isEmpty else { return }
-    let waiting = queued
+    guard session != nil, !holdsRequests, !queued.isEmpty || !pausedResends.isEmpty else { return }
+    let waiting = pausedResends.isEmpty ? queued : (queued + pausedResends).sorted()
     queued = []
+    pausedResends.removeAll()
     for id in waiting { send(id) }
   }
 
@@ -3063,6 +3087,7 @@ public actor RemoteChannel: HostChannel {
       case "pong":
         session?.answeredAt = .now
         if let step = pings?.answered(&times, at: timing.now()) { timePath(step) }
+        await confirmRelayStability()
       case "closing":
         // A reason this side does not know yet reconnects as after a drop.
         return .closing(value["reason"]?.stringValue.flatMap(ClosingReason.init(rawValue:)))
@@ -3081,6 +3106,18 @@ public actor RemoteChannel: HostChannel {
   }
 
   // MARK: Relay regions
+
+  /// Only the same session can confirm recovery. Briefly joining a relay during a
+  /// comparison, or spending ten minutes on a different path, cannot.
+  private func confirmRelayStability() async {
+    guard let since = session?.watchingRelaySince, case .relay(let origin, _, _, false)? = session?.reach else {
+      return
+    }
+    let elapsed = timing.now() - since
+    guard elapsed >= RelayHistory.stableAfter, !isGivenUp else { return }
+    session?.watchingRelaySince = nil
+    await relay?.regions?.stable(origin, after: elapsed)
+  }
 
   /// Refreshes official relay region metadata on the live session, standby, and aside connections
   /// whenever verified region lists update (for example, once a bare-IP node's name arrives).
@@ -3141,7 +3178,10 @@ public actor RemoteChannel: HostChannel {
     }
     if let kept = aside, await barred(kept.reach) { kept.close() }
     let current = connection
-    if await barred(session?.reach), connection == current { session?.transport.close() }
+    if await barred(session?.reach), connection == current {
+      session?.intentionalClose = true
+      session?.transport.close()
+    }
   }
 
   /// Re-evaluates active paths and standby connections when the relay preference changes.
@@ -3177,6 +3217,7 @@ public actor RemoteChannel: HostChannel {
   /// A relay the channel goes through says its region drains: official drains report to
   /// `RelayRegionService` while owner-hosted relay drains only trigger local path failover.
   private func regionDrained(_ origin: String, isOwn: Bool) async {
+    if case .relay(origin, _, _, isOwn)? = session?.reach { session?.intentionalClose = true }
     if !isOwn {
       await relay?.regions?.drained(origin)
     } else {
@@ -3401,6 +3442,8 @@ public actor RemoteChannel: HostChannel {
   /// The calls of the resumed session to send again: those whose requests the host did not read,
   /// with their uploads, which went with the connection. One given up meanwhile settles instead.
   private func resending(after read: Int) -> [Int] {
+    // The calls still have a connection, so this welcome will reconsider them exactly once.
+    pausedResends.removeAll()
     uploads = [:]
     var again: [Int] = []
     for (id, call) in calls where call.connection != nil {
@@ -3434,6 +3477,7 @@ public actor RemoteChannel: HostChannel {
 
   /// The device session is over: what went on it fails, and the next welcome starts a new one.
   private func endSession() {
+    pausedResends.removeAll()
     resumeToken = nil
     endPictures()
     rdEnded = []
@@ -3455,10 +3499,30 @@ public actor RemoteChannel: HostChannel {
 
   // MARK: Requests and streams
 
+  /// Check only before writing. A request the host already read still waits for its receipt.
+  private func maySend(_ id: Int, _ call: Call) -> Bool {
+    guard let gate = call.shareGate else { return true }
+    let decision = gate.decision(for: ObjectIdentifier(self)) { [weak self] in
+      Task { await self?.flushQueued() }
+    }
+    if call.cancelled || decision == .invalidated {
+      finish(id, .failure(CancellationError()))
+      return false
+    }
+    guard decision == .paused else { return true }
+    // An idle upload expires on the host. Discard the partial streams and start fresh on unlock.
+    if !call.uploads.isEmpty {
+      releaseUploads(call)
+      calls[id]?.uploads = []
+    }
+    if call.connection == nil { queued.append(id) } else { pausedResends.insert(id) }
+    return false
+  }
+
   /// Sends a call on the connection: its binary values first, each opened as an upload in its
   /// place, then the bytes, then the request that names them.
   private func send(_ id: Int) {
-    guard session != nil, var call = calls[id] else { return }
+    guard session != nil, var call = calls[id], maySend(id, call) else { return }
     if Self.binaryValues(in: call.params).contains(where: { $0.count > ByteStreams.maxUpload }) {
       return finish(id, .failure(HostRequestError(code: "invalid_params", message: Self.tooLarge)))
     }
@@ -3519,9 +3583,9 @@ public actor RemoteChannel: HostChannel {
     post(id, params)
   }
 
-  /// The transport while the call and the connection last.
+  /// App Lock can change at each drain, including the one just before the request.
   private func transport(for id: Int, on connection: Int) -> (any Transport)? {
-    guard self.connection == connection, calls[id] != nil else { return nil }
+    guard self.connection == connection, let call = calls[id], maySend(id, call) else { return nil }
     return session?.transport
   }
 
@@ -3680,7 +3744,7 @@ public actor RemoteChannel: HostChannel {
   private func cancel(_ id: Int) {
     guard let call = calls[id] else { return }
     if call.method == "account.attach" || sessionLimit(call.method) != nil
-      || (!call.uploads.isEmpty && !call.posted) || !call.waiting.isEmpty
+      || (!call.posted && (call.shareGate != nil || !call.uploads.isEmpty)) || !call.waiting.isEmpty
     {
       return finish(id, .failure(CancellationError()))
     }
@@ -3691,18 +3755,23 @@ public actor RemoteChannel: HostChannel {
   /// in, and its uploads when its request never went out.
   private func finish(_ id: Int, _ result: Result<JSONValue, any Error>, gaveUp: UInt32? = nil) {
     guard let call = calls.removeValue(forKey: id) else { return }
+    if call.shareGate != nil { pausedResends.remove(id) }
     if let wire = call.wire, inFlight[wire] == id { inFlight[wire] = nil }
     if call.connection == nil { queued.removeAll { $0 == id } }
     for stream in call.waiting {
       downloads[stream] = nil
       sendJSON(Self.cancelling(stream))
     }
+    releaseUploads(call, gaveUp: gaveUp)
+    if !awaitsAnswer { waitingSince = nil }
+    settle(call, result)
+  }
+
+  private func releaseUploads(_ call: Call, gaveUp: UInt32? = nil) {
     for stream in call.uploads {
       uploads[stream] = nil
       if !call.posted && stream != gaveUp { sendJSON(Self.cancelling(stream)) }
     }
-    if !awaitsAnswer { waitingSince = nil }
-    settle(call, result)
   }
 
   /// Gives a call its result, with a line in the log for one that failed.

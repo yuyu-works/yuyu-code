@@ -9,6 +9,32 @@ import org.junit.jupiter.api.Test
 class YuyuLinkTest {
 
     @Test
+    fun `marketplace decodes once after splitting and cannot invoke actions or OAuth`() {
+        val prefix = "yuyu://marketplace/"
+        for (path in listOf("@alex/weekly-report", "%40alex/weekly%2Dreport", "@%41lex/weekly-repor%74")) {
+            assertEquals(YuyuLink.Marketplace("alex", "weekly-report"), YuyuLink.parse(prefix + path))
+        }
+        assertEquals(YuyuLink.Marketplace("alex", "callback"), YuyuLink.parse(prefix + "@alex/callback"))
+        val paths = listOf(
+            "", "@alex", "alex/report", "@alex/report/", "@alex//report", "@-alex/report", "@alex/report-",
+            "@alex/" + "x".repeat(33), "%2540alex/report", "@alex/report%", "@alex/%FF",
+            "@alex/%E2%84%AA", "@alex/%2e%2e", "@alex/%2e%2e/@other/report", "@alex/a%2Fb", "@alex%2Freport",
+            "@alex/report%00", "@alex/report%3Finstall=1", "@alex/report?enable=1", "@alex/report#install",
+            "@alex/report?code=private", "@alex/report/install",
+        )
+        val bad = paths.map { prefix + it } + listOf(
+            "yuyu://marketplace", "yuyu://user@marketplace/@alex/report", "yuyu://marketplace:80/@alex/report",
+        )
+        for (uri in bad) {
+            assertTrue(YuyuLink.isMarketplaceUri(uri))
+            assertEquals(YuyuLink.Invalid("", YuyuLink.InvalidReason.INVALID_MARKETPLACE_LINK), YuyuLink.parse(uri))
+        }
+        assertFalse(YuyuLink.isMarketplaceUri("yuyu://marketplace.dev/@alex/report"))
+        assertFalse(YuyuLink.isMarketplaceUri("https://marketplace/@alex/report"))
+    }
+
+
+    @Test
     fun `detects kettu scheme case-insensitively and rejects control chars or other schemes`() {
         assertTrue(YuyuLink.isYuyuUri("kettu://artifact/art_01M8YG41KWYR99RSENN8EMKZHW"))
         assertTrue(YuyuLink.isYuyuUri("  KETTU://artifact/art_01M8YG41KWYR99RSENN8EMKZHW  "))

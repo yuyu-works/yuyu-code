@@ -20,7 +20,7 @@ import type {
 import type { HostWireEvent } from '../state/LiveSessions';
 import { parseArtifactVersionEvent } from '../state/ArtifactsProtocol';
 import { documentVersionChanged, passageAnchor, postDocumentComment, readDocumentHead, taskDocumentOwner, threadStamp,
-  writeDocumentThread, documentFailure, unmarkedComments } from '../yuyu/YuyuDocumentComments';
+  writeDocumentThreads, documentFailure, unmarkedComments } from '../yuyu/YuyuDocumentComments';
 import type { DocumentAction, DocumentHead, DocumentWrite } from '../yuyu/YuyuDocumentComments';
 import { documentWords } from '../yuyu/YuyuDocumentText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -207,7 +207,7 @@ export struct TaskDocumentScreen {
         this.commentError = documentWords(this.lang).session;
       } else {
         this.head = head;
-        this.markPending = unmarkedComments(this.store, this.hostId, head, rows);
+        this.markPending = unmarkedComments(this.store, head, rows, this.lang);
       }
     } catch (err) {
       if (this.sameDocument(page)) this.commentError = rpcFailureWords(err, this.lang);
@@ -246,12 +246,19 @@ export struct TaskDocumentScreen {
     return { hostId: host, head, language: this.lang, current };
   }
 
-  private async threadAction(thread: ArtifactCommentThreadFull, action: DocumentAction): Promise<void> {
-    if (!this.canComment()) return;
-    const stamp = threadStamp(thread);
-    if (!this.comments.some(t => t.id === thread.id && threadStamp(t) === stamp)) return;
+  private pendingThreads(markOnly: boolean): ArtifactCommentThreadFull[] {
+    const received = new Set<string>(this.markPending);
+    return this.comments.filter(t => t.resolvedAt === null && t.sentAt === null && received.has(t.id) === markOnly);
+  }
+
+  private async threadAction(threads: ArtifactCommentThreadFull[], action: DocumentAction): Promise<void> {
+    if (!this.canComment() || !threads.length) return;
+    const thread = threads[0];
+    if (threads.length === 1 && !this.comments.some(t => t.id === thread.id && threadStamp(t) === threadStamp(thread))) return;
     const sending = action === 'send' || action === 'mark';
-    if (sending && (this.reviewing() || thread.sentAt !== null || this.markPending.includes(thread.id) !== (action === 'mark'))) return;
+    if (sending && this.reviewing()) return;
+    if (sending && threads.length === 1 && (thread.resolvedAt !== null || thread.sentAt !== null ||
+      this.markPending.includes(thread.id) !== (action === 'mark'))) return;
     const text = this.replyText;
     if (action === 'reply' && (this.replying !== thread.id || !text.trim())) return;
     const page = this.pageId;
@@ -259,8 +266,8 @@ export struct TaskDocumentScreen {
     this.commentError = '';
     try {
       const target = this.writeTarget(page, sending);
-      await writeDocumentThread(this.store, target, thread, action, text.trim(), (): void => {
-        if (this.sameDocument(page)) this.markPending = this.markPending.concat([thread.id]);
+      const warning = await writeDocumentThreads(this.store, target, threads, action, text.trim(), (): void => {
+        if (this.sameDocument(page)) this.markPending = unmarkedComments(this.store, target.head, this.comments, this.lang);
       });
       if (!this.sameDocument(page)) return;
       if (this.replying === thread.id && this.replyText === text && (action === 'reply' || action === 'resolve')) {
@@ -268,12 +275,13 @@ export struct TaskDocumentScreen {
         this.replying = '';
         this.replyText = '';
       }
-      if (sending) this.store.showToast(documentWords(this.lang).sent);
+      this.commentError = warning;
+      if (sending && !warning) this.store.showToast(documentWords(this.lang).sent);
       const rows = await this.store.readArtifactCommentsFull(target.hostId, target.head.id);
       if (!this.sameDocument(page)) return;
       this.comments = rows;
       this.commentsRevision++;
-      this.markPending = unmarkedComments(this.store, target.hostId, target.head, rows);
+      this.markPending = unmarkedComments(this.store, target.head, rows, this.lang);
     } catch (err) {
       if (this.sameDocument(page)) this.commentError = documentFailure(err as Error, this.lang, sending);
     } finally {
@@ -641,7 +649,7 @@ export struct TaskDocumentScreen {
               Text(thr.resolvedAt === null ? documentWords(this.lang).resolve : documentWords(this.lang).reopen)
                 .fontSize(13).fontColor(this.palette.ink2).height(36)
                 .enabled(this.canComment())
-                .onClick((): void => { void this.threadAction(thr, thr.resolvedAt === null ? 'resolve' : 'reopen'); });
+                .onClick((): void => { void this.threadAction([thr], thr.resolvedAt === null ? 'resolve' : 'reopen'); });
               if (thr.sentAt !== null && thr.resolvedAt === null) {
                 Text(documentWords(this.lang).sent).fontSize(12).fontColor(this.palette.ok).layoutWeight(1);
               }
@@ -661,7 +669,7 @@ export struct TaskDocumentScreen {
                 Button(documentWords(this.lang).sendReply)
                   .height(36).fontSize(13).fontColor(this.palette.primaryInk).backgroundColor(this.palette.control)
                   .enabled(this.canComment() && this.replyText.trim().length > 0)
-                  .onClick((): void => { void this.threadAction(thr, 'reply'); });
+                  .onClick((): void => { void this.threadAction([thr], 'reply'); });
               }.width('100%');
             }
 
@@ -669,11 +677,11 @@ export struct TaskDocumentScreen {
               if (this.markPending.includes(thr.id)) {
                 Button(documentWords(this.lang).retryMark)
                   .height(36).fontSize(13).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
-                  .enabled(this.canComment()).onClick((): void => { void this.threadAction(thr, 'mark'); });
+                  .enabled(this.canComment()).onClick((): void => { void this.threadAction([thr], 'mark'); });
               } else {
                 Button(documentWords(this.lang).forward)
                   .height(36).fontSize(13).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
-                  .enabled(this.canComment()).onClick((): void => { void this.threadAction(thr, 'send'); });
+                  .enabled(this.canComment()).onClick((): void => { void this.threadAction([thr], 'send'); });
               }
             }
           }
@@ -686,6 +694,20 @@ export struct TaskDocumentScreen {
         },
         (thr: ArtifactCommentThreadFull): string => `${thr.id}:${this.commentsRevision}`,
       );
+      if (!this.reviewing() && this.head?.sessionId) {
+        if (this.pendingThreads(true).length > 0) {
+          Button(documentWords(this.lang).retryMarks(this.pendingThreads(true).length))
+            .width('100%').height(44).fontSize(14).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+            .enabled(this.canComment() && this.store.hostOnline(this.hostId))
+            .onClick((): void => { void this.threadAction(this.pendingThreads(true), 'mark'); });
+        }
+        if (this.pendingThreads(false).length > 0) {
+          Button(documentWords(this.lang).sendOpen(this.pendingThreads(false).length))
+            .width('100%').height(44).fontSize(14).fontColor(this.palette.primaryInk).backgroundColor(this.palette.control)
+            .enabled(this.canComment() && this.store.hostOnline(this.hostId))
+            .onClick((): void => { void this.threadAction(this.pendingThreads(false), 'send'); });
+        }
+      }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start);

@@ -3,6 +3,7 @@
 
 import {
   allBotChats,
+  botWorkRequestWaits,
   buildBotHomeHostSnapshots,
   buildHomeGroups,
   isPairedBotHomeHost,
@@ -58,6 +59,7 @@ export interface NeedItem {
 export interface PendingSessionAskState {
   resolutionScope: string;
   requests: OpenRequest[];
+  planDrafts?: Map<string, RequestPlanDraft>;
   askedAt?: number;
   askedAtByEntry?: Record<string, number>;
   answeredHere: boolean;
@@ -65,6 +67,41 @@ export interface PendingSessionAskState {
   loading: boolean;
   failure?: string;
   readKey: string;
+}
+
+/** Only editable fields live with a pending plan. A rebuilt card always verifies a new answer. */
+export interface RequestPlanDraft {
+  scope: string;
+  optionId: string;
+  feedback: string;
+  keepMode: boolean;
+}
+
+export interface RequestPlanEdit {
+  draft?: RequestPlanDraft;
+  save: (optionId: string, feedback: string, keepMode: boolean) => void;
+}
+
+export function pendingPlanKey(request: OpenRequest): string {
+  const work = request.entry?.botWorkRequest;
+  const plan = work ? work.step?.permission : request.entry?.permission;
+  if (!plan?.plan || !plan.requestId || plan.resolvedOptionId !== undefined ||
+    (work && (!botWorkRequestWaits(work) || !work.permission?.requestId || !work.workSessionId || !work.step?.id))) {
+    return '';
+  }
+  return JSON.stringify([request.id, request.entryId, work?.id, work?.permission?.requestId,
+    work?.workHostId, work?.workSessionId, work?.step?.id, plan.requestId, plan.planVersion, plan.plan.markdown]);
+}
+
+export function retainPlanDrafts(previous: Map<string, RequestPlanDraft>, state: PendingSessionAskState): void {
+  if (state.answeredHere) return;
+  for (const request of state.requests) {
+    const key = pendingPlanKey(request);
+    const draft = previous.get(key);
+    if (!draft) continue;
+    if (!state.planDrafts) state.planDrafts = new Map<string, RequestPlanDraft>();
+    state.planDrafts.set(key, draft);
+  }
 }
 
 export interface BuildNeedItemsInput {

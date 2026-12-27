@@ -693,17 +693,18 @@ describe('reports to a session that idle release or a close reaches first (#9176
   })
 
   it('delivers the reports of several sessions that end together once each', async () => {
-    const { settings, pi, idle, caller, owed, askFor, reports, toCaller } = await setup()
+    const { settings, pi, sessions, idle, caller, owed, askFor, reports, toCaller } = await setup()
     const workers = [await idle('worker 1'), await idle('worker 2'), await idle('worker 3')]
     const turns: SentPrompt[] = []
     for (const [i, worker] of workers.entries()) turns.push(await askFor(worker, `job ${i}`, true))
 
     settings.limit = 1
     for (const turn of turns) turn.end()
-    await vi.waitFor(async () =>
-      expect((await reports()).sort()).toEqual(workers.map((worker) => worker.id).sort()),
-    )
-    expect(toCaller()).toHaveLength(1)
+    // The thread gets the entries before the agent receives the combined prompt.
+    await vi.waitFor(() => expect(toCaller()).toHaveLength(1))
+    expect((await reports()).sort()).toEqual(workers.map((worker) => worker.id).sort())
+    for (const worker of workers) expect(toCaller()[0]!.text).toContain(worker.id)
+    expect(sessions.pendingInterSessionOf(caller.id)).toHaveLength(0)
     expect(pi.closedSessions).not.toContain(caller.sid)
     expect(owed().size).toBe(0)
   })

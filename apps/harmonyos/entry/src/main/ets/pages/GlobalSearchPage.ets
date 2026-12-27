@@ -72,7 +72,7 @@ export struct GlobalSearchPage {
   @State private projects: Project[] = [];
   @State private project: Project | null = null;
   @State private pending: number = 0;
-  @State private failed: string[] = [];
+  @State private failedHostIds: string[] = [];
   @State private indexing: boolean = false;
   @State private routineErrors: string[] = [];
   @State private detail: boolean = false;
@@ -181,19 +181,23 @@ export struct GlobalSearchPage {
     this.searchBodies();
   }
 
-  private searchBodies(): void {
-    const hosts = this.hosts().filter(h => this.online(h));
+  private searchBodies(retry: boolean = false): void {
+    // Starting another lookup cancels every outstanding reply, including other computers.
+    if (retry && (this.pending > 0 || this.failedHostIds.length === 0)) return;
+    const hosts = this.hosts().filter(h => this.online(h) && (!retry || this.failedHostIds.includes(h.id)));
     const query = this.query.trim();
-    this.failed = [];
-    this.indexing = false;
-    this.bodyHits = [];
-    this.conversations = [];
+    this.failedHostIds = [];
+    if (!retry) {
+      this.indexing = false;
+      this.bodyHits = [];
+      this.conversations = [];
+    }
     this.pending = conversationQueryReady(query) ? hosts.length : 0;
     this.lookup.run(query, hosts.map(h => h.id), (id: string, q: string) => this.store.searchConversations(id, q),
       (host: string, result: ConversationSearch | null) => {
         this.pending--;
         if (!result) {
-          this.failed = this.failed.concat(hosts.find(h => h.id === host)?.name ?? host);
+          this.failedHostIds = this.failedHostIds.concat(host);
           return;
         }
         this.bodyHits = this.bodyHits.concat(result.hits);
@@ -253,6 +257,18 @@ export struct GlobalSearchPage {
   }
   private shown(id: string): boolean { return this.scope === 'all' || this.scope === id; }
   private hasResults(): boolean { return scopes.some(id => this.shown(id) && this.count(id) > 0); }
+
+  private bodySearchComplete(): boolean {
+    if (!this.shown('conversations') || !this.query.trim()) return true;
+    return conversationQueryReady(this.query) && this.pending === 0 && this.failedHostIds.length === 0 &&
+      !this.indexing && this.hosts().every(h => this.online(h));
+  }
+
+  private retryLabel(): string {
+    const names = this.hosts().filter(h => this.failedHostIds.includes(h.id)).map(h => h.name);
+    return names.join(', ') + this.word(' · 对话查询失败，重试', ' · Search failed, retry');
+  }
+
   private date(time: number): string {
     const date = new Date(time);
     return date.toDateString() === new Date().toDateString() ?
@@ -417,7 +433,7 @@ export struct GlobalSearchPage {
         this.Action('settings', s.title, () => { this.remember(); this.onSettings(s.page); });
       }, (s: Setting) => s.page + this.query);
     }
-    if (!this.pending && !this.hasResults()) {
+    if (this.bodySearchComplete() && !this.hasResults()) {
       SearchHeading({ label: this.word('没有匹配结果', 'No matches'), tint: this.palette.ink3 });
     }
     if (this.shown('conversations') && this.query.trim()) {
@@ -427,8 +443,8 @@ export struct GlobalSearchPage {
       ForEach(this.hosts().filter(h => !this.online(h)), (host: HostSummary) => {
         SearchHeading({ label: host.name + this.word(' 已离线，无法搜索对话', ' is offline · conversations unavailable'), tint: this.palette.ink3 });
       }, (host: HostSummary) => host.id);
-      if (this.failed.length) {
-        this.Action('search', this.failed.join(', ') + this.word(' · 对话查询失败，重试', ' · Search failed, retry'), () => this.searchBodies());
+      if (this.failedHostIds.length && !this.pending) {
+        this.Action('search', this.retryLabel(), () => this.searchBodies(true));
       }
     }
     if (this.shown('routines') && this.routineErrors.length) {
