@@ -12,6 +12,7 @@ export interface DocumentWords {
   sendOpen: (count: number) => string;
   retryMarks: (count: number) => string;
   sent: string;
+  sentWithPendingReplies: string;
   retryMark: string;
   markFailed: string;
   checkReply: string;
@@ -33,6 +34,7 @@ const EN: DocumentWords = {
   add: 'Add comment', hint: 'Write a comment…', cancel: 'Cancel', select: 'Select text to comment on a passage.',
   reply: 'Reply', replyHint: 'Reply…', sendReply: 'Send reply', resolve: 'Mark resolved', reopen: 'Reopen',
   forward: 'Send to session', sent: 'Sent to the session', retryMark: 'Retry marking sent',
+  sentWithPendingReplies: 'Earlier comments sent to the session. New replies are still pending.',
   sendOpen: (count: number): string => count === 1 ? 'Send 1 open comment to the original session' :
     `Send ${count} open comments to the original session`,
   retryMarks: (count: number): string => `Retry marking ${count} as sent`,
@@ -53,6 +55,7 @@ const ZH: DocumentWords = {
   add: '添加评论', hint: '写评论…', cancel: '取消', select: '长按选中文字，给这段话写评论。',
   reply: '回复', replyHint: '写回复…', sendReply: '发送回复', resolve: '标为已解决', reopen: '重新打开',
   forward: '发到会话', sent: '已发到会话', retryMark: '重新标记已发送',
+  sentWithPendingReplies: '之前的评论已发到会话，还有新回复待发送。',
   sendOpen: (count: number): string => `把 ${count} 条未解决的评论发给原会话`,
   retryMarks: (count: number): string => `重新将 ${count} 条评论标为已发送`,
   markFailed: '已发到会话，但没能将评论标为已发送。',

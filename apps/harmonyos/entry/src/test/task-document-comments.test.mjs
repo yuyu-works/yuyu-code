@@ -45,7 +45,7 @@ async function fixture(review = false, markdown = '# Plan\n\nA short passage.', 
   const f = {
     doc: { id: 'doc', title: 'Plan', version: 2, project: '/project', sessionId: 'original', updatedAt: 1, type: 'document' },
     threads: [thread('first', 'First note'), thread('second', 'Second note')], markdown,
-    lock: { lockCount: 0, isLocked: false }, pairing: 'pair-a', writes: [], calls: [], disk: new Map(), checks: [],
+    lock: { lockCount: 0, isLocked: false }, pairing: 'pair-a', writes: [], calls: [], disk: new Map(), checks: [], toasts: [],
   };
   if (previous) {
     f.disk = previous.disk;
@@ -57,7 +57,7 @@ async function fixture(review = false, markdown = '# Plan\n\nA short passage.', 
     ...protocol, securityLock: f.lock, LiveHost: { pairingKey: () => f.pairing },
   });
   f.store = store;
-  store.showToast = () => {};
+  store.showToast = message => f.toasts.push(message);
   store.artifacts = [{ ...f.doc, hostId: 'h1' }];
   store.sessions = ['unrelated', 'original'].map(id => ({
     id: 'h1/' + id, hostId: 'h1', origin: 'user', projectPath: '/project', title: id,
@@ -69,7 +69,7 @@ async function fixture(review = false, markdown = '# Plan\n\nA short passage.', 
     f.calls.push(method);
     const reply = result => client.receive({ type: 'response', id: req.id, result: structuredClone(result) });
     if (method === 'artifacts.list') return reply([f.doc]);
-    if (method === 'artifacts.comments') return reply(f.threads);
+    if (method === 'artifacts.comments') return reply(f.readComments?.(client) ?? f.threads);
     if (method === 'sessions.checkSend') {
       f.checks.push(p);
       f.checkGuard = current;
@@ -203,6 +203,7 @@ test('document forwarding quotes only the chosen thread to its original session,
     sentComments: [{ threadId: 'second', comments: [{ n: 0, createdAt: 100 }] }] });
   assert.ok(f.writes.every(w => w.mode === 'noReplay'));
   assert.equal(controls(page).filter(c => c.label === 'Send to session').length, 1);
+  assert.deepEqual(f.toasts, ['Sent to the session']);
 });
 
 test('document edits reject changed versions, moved passages, stale threads and replacement sessions', async () => {
@@ -263,6 +264,97 @@ const sendBoth = 'Send 2 open comments to the original session';
 const markBoth = 'Retry marking 2 as sent';
 
 const queues = f => f.writes.filter(w => w.method === 'sessions.queue').map(w => w.p);
+
+test('the sent notice flags a reply added during marking until the user forwards it', async () => {
+  const f = await fixture();
+  const page = await comments(f);
+  page.lang = 'zh-CN';
+  f.beforeWrite = ({ method }) => {
+    if (method === 'artifacts.markSent') f.threads[0].comments.push(note('Later reply', 1));
+  };
+  await press(page, '发到会话');
+  assert.deepEqual(f.writes.map(w => w.method), ['sessions.queue', 'artifacts.markSent']);
+  assert.deepEqual(f.threads[0].comments.map(c => c.sentAt), [900, null]);
+  assert.doesNotMatch(queues(f)[0].content[0].text, /Later reply/);
+  assert.deepEqual(f.toasts, ['之前的评论已发到会话，还有新回复待发送。']);
+
+  f.beforeWrite = undefined;
+  await press(page, '发到会话');
+  assert.equal(queues(f).length, 2);
+  assert.match(queues(f)[1].content[0].text, /Later reply/);
+  assert.deepEqual(f.writes.at(-1).p.sentComments, [{ threadId: 'first', comments: [{ n: 1, createdAt: 101 }] }]);
+  assert.equal(f.toasts.at(-1), '已发到会话');
+});
+
+for (const delivered of [false, true]) {
+  test('the sent notice follows a reply ' + (delivered ? 'delivered' : 'added') + ' during readback', async () => {
+    const f = await fixture();
+    const page = await comments(f);
+    const first = f.threads[0];
+    let reads = 0;
+    f.beforeWrite = ({ method }) => {
+      if (method !== 'artifacts.markSent') return;
+      if (delivered) first.comments.push(note('Later reply', 1));
+      f.readComments = client => {
+        const snapshot = structuredClone(f.threads);
+        reads++;
+        if (reads === 1) {
+          if (delivered) {
+            first.sentAt = 950;
+            first.comments[1].sentAt = 950;
+          } else {
+            first.comments.push(note('Later reply', 1));
+            first.sentAt = null;
+          }
+          client.receive({ type: 'event', event: { type: 'artifacts.comments', id: 'doc' } });
+        } else {
+          client.receive({ type: 'event', event: { type: 'artifacts.comments', id: 'other' } });
+        }
+        return snapshot;
+      };
+    };
+    await press(page, 'Send to session');
+    const words = documentWords('en');
+    assert.deepEqual(f.toasts, [delivered ? words.sent : words.sentWithPendingReplies]);
+    assert.match(textOn(page), /Later reply/);
+    assert.equal(page.comments[0].comments[1].sentAt, delivered ? 950 : null);
+    assert.equal(controls(page).filter(c => c.label === words.forward).length, delivered ? 1 : 2);
+    assert.equal(reads, 2);
+    assert.deepEqual(f.writes.map(w => w.method), ['sessions.queue', 'artifacts.markSent']);
+  });
+}
+
+for (const retry of [false, true]) {
+  test('a readback timeout preserves delivery after ' + (retry ? 'retrying a mark' : 'sending'), async () => {
+    const f = await fixture();
+    const page = await comments(f);
+    const words = documentWords('en');
+    if (retry) {
+      f.reject = 'artifacts.markSent';
+      await press(page, words.forward);
+      f.reject = '';
+    }
+    f.beforeWrite = ({ method }) => {
+      if (method === 'artifacts.markSent') f.readComments = () => { throw new Error('timeout'); };
+    };
+    await press(page, retry ? words.retryMark : words.forward);
+    assert.deepEqual(f.toasts, [words.sent]);
+    assert.match(textOn(page), /refresh comments/i);
+    assert.doesNotMatch(textOn(page), /check the session|retry marking/i);
+    assert.deepEqual(page.pendingThreads(false).map(t => t.id), ['second']);
+    assert.deepEqual(page.pendingThreads(true), []);
+    assert.equal(controls(page).filter(c => c.label === words.forward).length, 1);
+
+    f.readComments = undefined;
+    f.threads[0].comments.push(note('Later reply', 1));
+    f.threads[0].sentAt = null;
+    await press(page, words.refresh);
+    assert.deepEqual(page.comments[0].comments.map(c => c.sentAt), [900, null]);
+    assert.ok(button(page, sendBoth));
+    assert.equal(queues(f).length, 1);
+    assert.equal(f.writes.length, retry ? 3 : 2);
+  });
+}
 
 test('resending a reopened thread marks an empty scope and leaves later replies sendable', async () => {
   const f = await fixture();
@@ -336,6 +428,7 @@ test('an inconclusive check keeps a changed batch reserved until the original re
   assert.equal(f.threads[0].comments[0].sentAt, 900);
   assert.equal(f.threads[0].comments[1].sentAt, null);
   assert.ok(button(page, 'Send 1 open comment to the original session'));
+  assert.deepEqual(f.toasts, ['Earlier comments sent to the session. New replies are still pending.']);
 });
 
 test('only the selected thread replaces a missing changed batch while a second page checks it', async () => {
@@ -498,6 +591,7 @@ test('a recovered mark keeps its original range when a new reply arrives in a la
   assert.deepEqual(next.writes[2].p, next.writes[1].p);
   assert.equal(next.threads[0].comments[1].sentAt, null);
   assert.ok(button(next.page, 'Send 1 open comment to the original session'));
+  assert.deepEqual(next.toasts, [documentWords('en').sentWithPendingReplies]);
 });
 
 for (const change of ['a new version', 'an app restart']) {
@@ -536,6 +630,7 @@ test('a legacy mark skips the changed thread and marks its numbered neighbor', a
   assert.equal(f.threads[1].sentAt, 900);
   assert.deepEqual(f.writes[1].p.threadIds, ['second']);
   assert.match(textOn(page), /check.*session/i);
+  assert.deepEqual(f.toasts, []);
   page.aboutToDisappear();
   const next = await fixture(false, undefined, f);
   await comments(next);
