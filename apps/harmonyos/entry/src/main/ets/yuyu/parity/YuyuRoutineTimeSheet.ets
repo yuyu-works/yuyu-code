@@ -1,6 +1,6 @@
 import { i18n } from '@kit.LocalizationKit';
 import type { RoutineSchedule } from '@yuyu/kit';
-import { previewSchedule, routineInstant, routineZone } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineZone';
+import { previewSchedule, routineInstant, routineZone, stepRoutineInterval } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineZone';
 import type { ZoneOffset } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineZone';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import type { ThemePalette } from '../../theme/Palette';
@@ -306,12 +306,13 @@ export struct YuyuRoutineTimeSheet {
     Row({ space: 8 }) {
       ForEach([-1, 0, 1], (change: number) => {
         if (change) {
-          Button(change < 0 ? '−' : '+').width(48).height(48).fontSize(this.font(24))
-            .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
-            .enabled(change < 0 ? this.minutes > 5 : this.minutes < 720)
-            .onClick((): void => { this.minutes += change; this.update(); });
+          Button({ type: ButtonType.Circle }) {
+            Text(change < 0 ? '−' : '+').fontSize(this.font(24)).fontColor(this.palette.ink);
+          }.width(48).height(48).backgroundColor(this.palette.subtle)
+          .enabled(stepRoutineInterval(this.minutes, change) !== this.minutes)
+          .onClick((): void => { this.minutes = stepRoutineInterval(this.minutes, change); this.update(); });
         } else {
-          Text(String(this.minutes) + ' ' + (this.lang === 'zh-CN' ? routineCopy(this.lang).schedEveryMinutes : 'min'))
+          Text(formatEveryChoiceMinutes(this.minutes, this.lang))
             .fontSize(this.font(25)).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1).textAlign(TextAlign.Center);
         }
       });

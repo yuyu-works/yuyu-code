@@ -103,7 +103,14 @@ test('the interval count uses the same short minute unit as the presets', t => {
   t.after(() => sheet.aboutToDisappear());
   assert.ok(textNodes(sheet).some(node => node.text === '30 min'));
   controls(sheet).find(c => c.label === '+').press();
-  assert.ok(textNodes(sheet).some(node => node.text === '31 min'));
+  assert.ok(textNodes(sheet).some(node => node.text === '1 hour'));
+  sheet.lang = 'zh-CN';
+  controls(sheet).find(c => c.label === '+').press();
+  assert.ok(textNodes(sheet).some(node => node.text === '2 小时'));
+  sheet.minutes = 5;
+  assert.equal(controls(sheet).some(c => c.label === '−'), false);
+  sheet.minutes = 720;
+  assert.equal(controls(sheet).some(c => c.label === '+'), false);
 });
 
 test('a repeated clock label survives a fall-back transition and later changes in both layouts', t => {

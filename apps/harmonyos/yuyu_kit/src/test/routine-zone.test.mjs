@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseRoutineList, encodeRoutineUpdateChanges } from '../../../entry/src/main/ets/state/RoutineProtocol.ts';
-import { previewSchedule, routineZone, untilNext } from '../main/ets/model/RoutineZone.ts';
+import { previewSchedule, routineZone, stepRoutineInterval, untilNext } from '../main/ets/model/RoutineZone.ts';
 
 const hour = 3600000;
 const ny = at => at < Date.parse('2026-03-08T07:00Z') || at >= Date.parse('2026-11-01T06:00Z') ? -5 * hour : -4 * hour;
@@ -56,4 +56,14 @@ test('spring cron collisions run once and the second autumn hour still previews 
     assert.deepEqual(previewSchedule(schedule, fall, ny).times,
       [2, 3, 4].map(day => Date.parse('2026-11-0' + day + 'T06:30Z')));
   }
+});
+
+test('interval steps move from a custom duration to its nearest neighbors and stop at both ends', () => {
+  const steps = [5, 10, 15, 20, 30, 60, 120, 180, 240, 360, 480, 720];
+  steps.forEach((n, i) => {
+    assert.equal(stepRoutineInterval(n, -1), steps[i - 1] ?? n);
+    assert.equal(stepRoutineInterval(n, 1), steps[i + 1] ?? n);
+  });
+  assert.equal(stepRoutineInterval(45, -1), 30);
+  assert.equal(stepRoutineInterval(45, 1), 60);
 });

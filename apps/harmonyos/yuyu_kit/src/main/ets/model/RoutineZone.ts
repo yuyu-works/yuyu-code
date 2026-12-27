@@ -13,6 +13,18 @@ export function routineZone(schedule: RoutineSchedule, host?: string): string {
   return host ?? '';
 }
 
+const intervalSteps: number[] = [5, 10, 15, 20, 30, 60, 120, 180, 240, 360, 480, 720];
+
+export function stepRoutineInterval(minutes: number, direction: number): number {
+  if (direction > 0) return intervalSteps.find(step => step > minutes) ?? minutes;
+  if (direction < 0) {
+    for (let i = intervalSteps.length - 1; i >= 0; i--) {
+      if (intervalSteps[i] < minutes) return intervalSteps[i];
+    }
+  }
+  return minutes;
+}
+
 export function untilNext(ms: number): number {
   return Math.max(0, Math.floor(ms / (ms >= 3600000 ? 3600000 : 60000)));
 }
