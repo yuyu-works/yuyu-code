@@ -1592,6 +1592,9 @@ struct ArtifactViewer: View {
         if let page = model.published, page.takenDown {
           Image(icon: .alert).font(Typography.icon(15))
           Text("Taken down", tableName: "Yuyu")
+        } else if model.published?.unconfirmed != nil {
+          Image(icon: .share).font(Typography.icon(15))
+          Text("Access uncertain", tableName: "Yuyu")
         } else if let page = model.published {
           Image(icon: Self.symbol(page.access)).font(Typography.icon(15))
           Text(

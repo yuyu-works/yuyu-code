@@ -245,17 +245,6 @@ struct SharePageView<Thumbnail: View>: View {
       if plan.link, let page = data.page { address(page) }
       if let notice = plan.notice {
         message(notice).padding(.top, 16)
-      } else if data.destinationChanged && !plan.link && data.destination != nil {
-        Text(
-          "The publishing destination or account changed. Check your selection before publishing.", tableName: "Yuyu"
-        )
-        .font(Typography.scaled(15, relativeTo: .subheadline))
-        .foregroundStyle(Palette.ink)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 14))
-        .padding(.top, 16)
       }
       if plan.publishTo, let destination = data.destination { targets(destination).padding(.top, 4) }
       if let selected = plan.selected {
@@ -366,7 +355,12 @@ struct SharePageView<Thumbnail: View>: View {
   }
 
   @ViewBuilder private func noticeButton(_ notice: SharePage.Notice) -> some View {
-    if notice == .newer || notice == .failed {
+    if notice == .accessUnconfirmed || data.serviceUnavailable {
+      Button("Refresh", action: refresh)
+        .buttonStyle(.ink(.small))
+        .fixedSize()
+        .disabled(data.doing != nil)
+    } else if notice == .newer || notice == .failed {
       Button {
         if notice == .newer { act(.update, false) } else { retry() }
       } label: {
@@ -532,7 +526,9 @@ struct SharePageView<Thumbnail: View>: View {
       // A press that began before the warning appeared must not finish as a new publish.
       .id(data.unmatched)
       .buttonStyle(.ink(.large, fill: true))
-      .disabled(data.doing != nil || data.head == nil)
+      .disabled(
+        data.doing != nil || data.head == nil
+          || (first == .publish && data.destination == .kettu && data.serviceUnavailable))
     case .openSharingSettings:
       Button(action: settings) {
         Text("Open Settings › Sharing", tableName: "Yuyu").lineLimit(2).multilineTextAlignment(.center)

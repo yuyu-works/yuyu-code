@@ -70,6 +70,9 @@ public final class ShareSession {
   public func receive(_ value: SharingStatus) {
     revision += 1
     let wasUnmatched = unmatched
+    let wasPending = pending
+    let wasUncertain = page?.unconfirmed != nil
+    let wasUnreached = status?.kettu.serviceUnavailable == true
     status = value
     if let failure, !matches(failure.selection) {
       resetFailure()
@@ -77,6 +80,11 @@ public final class ShareSession {
     } else if wasUnmatched != unmatched {
       // An earlier button cannot authorize another page, even with the same audience.
       resetFailure()
+    } else if doing == nil,
+      wasPending != pending || wasUncertain != (page?.unconfirmed != nil)
+        || (page == nil && wasUnreached != value.kettu.serviceUnavailable)
+    {
+      serial += 1
     }
     if page != nil { destinationChanged = false }
   }
@@ -101,10 +109,10 @@ public final class ShareSession {
     guard read == .ready, let status else { return read }
     if page == nil {
       if pending, snapshot(input).failed == nil { return .pending }
-      if input.cloudEnabled, status.kettu.account != nil, status.kettu.offered == nil,
-        status.cloudflare == nil
+      if input.cloudEnabled, status.kettu.account != nil, !status.kettu.canShare, status.cloudflare == nil,
+        status.kettu.offered == nil || status.kettu.serviceUnavailable
       {
-        return .unreached
+        return pending ? .pending : .unreached
       }
     }
     return .ready
@@ -197,7 +205,8 @@ public final class ShareSession {
     }
     let plan = SharePage(
       page: page, status: status, head: input.head, cloudEnabled: input.cloudEnabled, visitors: nil,
-      doing: doing, failed: failed, target: destination, choice: choice, unmatched: unmatched)
+      doing: doing, failed: failed, target: destination, choice: choice, unmatched: unmatched,
+      destinationChanged: destinationChanged)
     return Snapshot(selection: selection, connection: input.connection, serial: serial, failed: failed, plan: plan)
   }
 
@@ -208,6 +217,9 @@ public final class ShareSession {
     let plan = button.plan
     switch action {
     case .publish:
+      if button.failed == nil, button.destination == .kettu, status?.kettu.serviceUnavailable == true {
+        return false
+      }
       return page == nil && button.destination != nil && button.selection.version != nil
         && (plan.buttons == [.publish] || button.failed?.what == .publish)
     case .update:
@@ -279,7 +291,21 @@ public final class ShareSession {
       }
     } catch {
       guard permits(action, from: button, now: current()) else { return }
-      let reason = error as? SharingFailure ?? SharingFailure(reason: "unavailable", message: nil)
+      let refused = (error as? HostRequestError)?.code == "forbidden"
+      let reason =
+        error as? SharingFailure
+        ?? SharingFailure(reason: action == .publish && !refused ? "unconfirmed" : "unavailable", message: nil)
+      // A missing reply can precede the change event. Do not expose the old code in between.
+      if var page = selection.page, page.target == .kettu, !refused, reason.unchanged != true,
+        ["network", "unavailable", "failed"].contains(reason.reason),
+        let widest = page.possibleAccess(after: action),
+        let index = status?.published.firstIndex(where: { $0.id == id })
+      {
+        page.unconfirmed = widest
+        page.code = nil
+        status?.published[index] = page
+        return
+      }
       failure = (selection, .init(what: action, error: reason))
     }
   }
@@ -291,4 +317,14 @@ public final class ShareSession {
 
   public var pending: Bool { unanswered.map { $0.unmatched != true } ?? false }
   public var unmatched: Bool { unanswered?.unmatched == true }
+}
+
+extension PublishedArtifact {
+  fileprivate func possibleAccess(after action: SharePage.Action) -> ShareAccess? {
+    switch action {
+    case .access(let next): next == .public || access == .private ? next : access
+    case .newCode, .unpublish: access
+    case .publish, .update: nil
+    }
+  }
 }

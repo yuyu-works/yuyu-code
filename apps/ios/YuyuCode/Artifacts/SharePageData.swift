@@ -21,7 +21,15 @@ struct SharePageData {
   var unmatched = false
 
   var checking: Bool { doing == .publish && failed?.what == .publish }
-  var serviceUnavailable: Bool { cloudEnabled && status?.kettu.unreached == true && page == nil }
+  var serviceUnavailable: Bool { cloudEnabled && status?.kettu.serviceUnavailable == true && page == nil }
+
+  private var serviceMessage: String {
+    yuyuText("Can’t reach the sharing service right now. Refresh to try again.")
+  }
+
+  private var destinationMessage: String {
+    yuyuText("The publishing destination or account changed. Check your selection before publishing.")
+  }
 
   private var unmatchedMessage: String {
     yuyuText("The last publish may have succeeded, but we couldn’t identify the page.")
@@ -34,8 +42,7 @@ struct SharePageData {
     case .forbidden: yuyuText("You don’t have permission to share this page.")
     case .failed: yuyuText("Couldn’t read sharing settings from this computer.")
     case .unreached:
-      (unmatched ? unmatchedMessage + "\n" : "")
-        + yuyuText("Can’t reach the sharing service right now. Refresh to try again.")
+      (unmatched ? unmatchedMessage + "\n" : destinationChanged ? destinationMessage + "\n" : "") + serviceMessage
     case .pending: yuyuText("The last publish is still unconfirmed. Refresh to check again.")
     }
   }
@@ -43,7 +50,8 @@ struct SharePageData {
   var plan: SharePage {
     SharePage(
       page: page, status: status, head: head, cloudEnabled: cloudEnabled, visitors: visitors,
-      doing: doing, failed: failed, target: target, choice: choice, unmatched: unmatched)
+      doing: doing, failed: failed, target: target, choice: choice, unmatched: unmatched,
+      destinationChanged: destinationChanged)
   }
 
   var destination: SharingTarget? {
@@ -57,6 +65,8 @@ struct SharePageData {
     case .public: yuyuText("Anyone with the link")
     case .new: unmatched ? yuyuText("Publish again?") : yuyuText("Not published yet")
     case .publishing: checking ? yuyuText("Checking status") : yuyuText("Publishing")
+    case .accessUnconfirmed: yuyuText("Access uncertain")
+    case .publishUnconfirmed: yuyuText("Publish status\nunconfirmed")
     case .publishFailed: yuyuText("It didn’t publish")
     case .updateFailed: yuyuText("Version \(self.head ?? 0)\ndidn’t go up")
     case .takenDown: yuyuText("This page\nwas taken down")
@@ -91,11 +101,22 @@ struct SharePageData {
 
   func notice(_ kind: SharePage.Notice) -> (title: String, detail: String?) {
     switch kind {
+    case .accessUnconfirmed:
+      let risk =
+        switch page?.unconfirmed {
+        case .public: yuyuText("Anyone with the link may be able to open this page.")
+        case .code: yuyuText("People with an access code may be able to open this page.")
+        default: yuyuText("This page may still be online.")
+        }
+      return (risk, yuyuText("Refresh to check before sharing."))
+    case .unreached:
+      return (yuyuText("Can’t reach the Yuyu Code sharing service right now."), nil)
+    case .destinationChanged: return (destinationMessage, nil)
     case .unmatched:
       return (
         unmatchedMessage,
         destinationChanged
-          ? yuyuText("The publishing destination or account changed. Check your selection before publishing.")
+          ? destinationMessage
           : yuyuText("Check Settings › Sharing on your computer before publishing again.")
       )
     case .newer: return (yuyuText("Version \(head ?? 0) is ready"), subtitle(.stillOld))

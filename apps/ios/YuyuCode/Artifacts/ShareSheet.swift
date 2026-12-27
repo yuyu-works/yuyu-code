@@ -85,7 +85,7 @@ struct ShareSheet: View {
 
   private var countedPage: String? {
     guard YuyuBrand.CLOUD_SHARING, host.cloudEnabled, let status, status.kettu.offered != false,
-      let page, page.target == .kettu, !page.otherAccount, !page.takenDown, page.access != .private
+      let page, page.target == .kettu, !page.otherAccount, let access = page.openTo, access != .private
     else { return nil }
     return page.id
   }

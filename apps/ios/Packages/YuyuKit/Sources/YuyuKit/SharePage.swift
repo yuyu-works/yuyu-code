@@ -20,6 +20,7 @@ public struct SharePage: Equatable, Decodable, Sendable {
 
   public enum Head: String, Decodable, Sendable {
     case `private`, code, `public`, new, publishing, publishFailed, updateFailed, takenDown, nowhere
+    case accessUnconfirmed, publishUnconfirmed
   }
 
   public enum Sub: String, Decodable, Sendable {
@@ -28,6 +29,7 @@ public struct SharePage: Equatable, Decodable, Sendable {
 
   public enum Notice: String, Decodable, Sendable {
     case failed, closed, cloudOff, otherAccount, codeLocked, newer, nearlyFull, reason, unmatched
+    case accessUnconfirmed, destinationChanged, unreached
   }
 
   public enum Note: String, Decodable, Sendable {
@@ -68,7 +70,10 @@ public struct SharePage: Equatable, Decodable, Sendable {
   public static func targets(_ status: SharingStatus?, cloudEnabled: Bool) -> [SharingTarget] {
     guard let status else { return [] }
     var targets: [SharingTarget] = []
-    if YuyuBrand.CLOUD_SHARING && cloudEnabled && status.kettu.canShare { targets.append(.kettu) }
+    // A failed lookup must not select a public destination in place of the user's choice.
+    if YuyuBrand.CLOUD_SHARING && cloudEnabled && (status.kettu.canShare || status.kettu.serviceUnavailable) {
+      targets.append(.kettu)
+    }
     if status.cloudflare != nil { targets.append(.cloudflare) }
     return targets
   }
@@ -83,7 +88,8 @@ public struct SharePage: Equatable, Decodable, Sendable {
 
   public init(
     page: PublishedArtifact?, status: SharingStatus?, head: Int?, cloudEnabled: Bool, visitors: Int?,
-    doing: Action?, failed: Failure?, target: SharingTarget?, choice: ShareAccess, unmatched: Bool = false
+    doing: Action?, failed: Failure?, target: SharingTarget?, choice: ShareAccess, unmatched: Bool = false,
+    destinationChanged: Bool = false
   ) {
     guard let status else { return }
     let closed = status.kettu.offered == false
@@ -120,6 +126,13 @@ public struct SharePage: Equatable, Decodable, Sendable {
         if !unmatched { sub = [[.newHint]] }
         buttons = [.publish]
       }
+      if doing == nil, notice == nil {
+        if destinationChanged {
+          notice = .destinationChanged
+        } else if cloudEnabled && status.kettu.serviceUnavailable {
+          notice = .unreached
+        }
+      }
       return
     }
 
@@ -136,6 +149,14 @@ public struct SharePage: Equatable, Decodable, Sendable {
     }
 
     open = true
+    if page.unconfirmed != nil {
+      scene = Scene(rawValue: page.access.rawValue)
+      self.head = .accessUnconfirmed
+      notice = .accessUnconfirmed
+      buttons = [.copyLink]
+      unpublish = .off
+      return
+    }
     if let failed, failed.what == .update, !locked {
       showFailure(failed.error, updating: true)
       return
@@ -163,7 +184,7 @@ public struct SharePage: Equatable, Decodable, Sendable {
       sub = [[.onCloudflare]]
     }
     buttons = [code ? .copyLinkAndCode : .copyLink]
-    if access != .private { buttons.append(.send) }
+    if access != .private && doing != .unpublish && doing != .newCode { buttons.append(.send) }
 
     if let failed, failed.what != .publish, failed.what != .update {
       notice = .failed
@@ -184,7 +205,7 @@ public struct SharePage: Equatable, Decodable, Sendable {
 
   private mutating func showFailure(_ failure: SharingFailure, updating: Bool) {
     scene = .fail
-    head = updating ? .updateFailed : .publishFailed
+    head = updating ? .updateFailed : failure.reason == "unconfirmed" ? .publishUnconfirmed : .publishFailed
     if ["network", "rate_limited", "unavailable"].contains(failure.reason) {
       sub = [[.reason]]
     } else {
