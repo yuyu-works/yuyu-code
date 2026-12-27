@@ -319,17 +319,36 @@ final class TeamsModel {
   }
 
   func finishLeaving(_ team: String, project: String?, from sender: TeamSync, message: String) async {
+    guard sender === sync else { return }
+    // Stop copies before load can retry cleanup. A navigation already in flight can still finish during the wait.
+    closePages(in: team, project: project)
     let current = await sender.load()
     guard sender === sync, let app else { return }
     take(current, from: sender)
     if chosen == team, self.team(team) == nil { choose(nil) }
-    if case .team(let route) = app.paths[.home]?.last, route.team == team,
-      project == nil || route.page == project.map(TeamRoute.Page.project)
-    {
-      app.popToRoot()
-    }
+    closePages(in: team, project: project)
     app.toast = Toast(message: message, action: String(localized: "OK")) {}
     restart()
+  }
+
+  func closePages(in team: String, project: String? = nil) {
+    guard let app, var path = app.paths[.home] else { return }
+    let count = path.count
+    path.removeAll {
+      guard case .team(let route) = $0 else { return false }
+      return route.isIn(team, project: project)
+    }
+    if path.count != count { app.paths[.home] = path }
+  }
+
+  /// A read during the leave request can return nil even if the server then refuses the leave.
+  private(set) var resourceRetry = 0
+
+  func retryResourceRead(in team: String, project: String?, from sender: TeamSync) {
+    guard sender === sync, case .team(let route) = app?.paths[.home]?.last,
+      case .resource = route.page, route.isIn(team, project: project)
+    else { return }
+    resourceRetry += 1
   }
 
   /// The text of a skill or a prompt. Nil when it is not on this device.
@@ -337,7 +356,9 @@ final class TeamsModel {
     #if DEBUG
       if let staged { return staged(resource) }
     #endif
-    return await sync?.text(of: resource, in: team)
+    guard let sync else { return nil }
+    let text = await sync.text(of: resource, in: team)
+    return sync === self.sync ? text : nil
   }
 
   /// Checks a paused team again from the start of its record.

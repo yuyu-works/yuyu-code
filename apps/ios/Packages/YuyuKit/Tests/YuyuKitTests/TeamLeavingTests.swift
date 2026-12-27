@@ -99,6 +99,101 @@ struct TeamLeavingTests {
     #expect(s.posts.count == 1)
   }
 
+  @Test func leavingClosesOnlyPagesInTheDepartingScope() {
+    let id = TeamResource.ID(resource: "notes", project: "atlas", version: 1, digest: Data())
+    var shared = id
+    shared.project = nil
+    let project = TeamRoute(team: "one", page: .project("atlas"))
+    let page = TeamRoute(team: "one", page: .resource(id, from: "atlas"))
+    let fromList = TeamRoute(team: "one", page: .resource(id))
+    let fromProject = TeamRoute(team: "one", page: .resource(shared, from: "atlas"))
+    let list = TeamRoute(team: "one", page: .resources)
+    let sharedPage = TeamRoute(team: "one", page: .resource(shared))
+    let other = TeamRoute(team: "one", page: .project("maps"))
+    let otherPage = TeamRoute(team: "one", page: .resource(shared, from: "maps"))
+    let elsewhere = TeamRoute(team: "two", page: .resource(id))
+    var stack = [project, page, list, fromList, fromProject, sharedPage, other, otherPage, elsewhere]
+    stack.removeAll { $0.isIn("one", project: "atlas") }
+    #expect(stack == [list, sharedPage, other, otherPage, elsewhere])
+    stack.removeAll { $0.isIn("one", project: nil) }
+    #expect(stack == [elsewhere])
+  }
+
+  enum Reply: Sendable { case confirmed, lost, refused }
+
+  @Test(arguments: [Reply.confirmed, .lost, .refused])
+  func projectTextOpenedDuringConfirmation(_ reply: Reply) async throws {
+    let s = try Setting()
+    s.world.skill("Shared", "Team notes")
+    let paused = AsyncStream.makeStream(of: Void.self)
+    let resume = AsyncStream.makeStream(of: Void.self)
+    let api = TeamServer(base: TeamWorld.url) { request in
+      let answer = try await s.world.fetch(request)
+      let sent = request.url?.lastPathComponent == "leave"
+      let checking =
+        request.url!.path().hasSuffix("\(s.project)/members")
+        && s.world.now.asked.count(where: { $0.hasSuffix("\(s.project)/members") }) == 2
+      // A refused request briefly blocks new reads. For the other outcomes, open the text before dispatch.
+      if reply == .refused ? sent : checking {
+        paused.continuation.finish()
+        for await _ in resume.stream { break }
+      }
+      if sent, reply == .lost {
+        s.world.change { $0.isAway = true }
+        throw URLError(.networkConnectionLost)
+      }
+      return answer
+    } access: { _ in
+      .token(s.me.id)
+    }
+    let sync = s.phone.start(api)
+    let before = try await s.phone.look(sync)
+    let review = try await sync.reviewLeave(before.id, project: s.project)
+    let id = try #require(before.resources.first { $0.id.project == s.project }?.id)
+    let shared = try #require(before.resources.first { $0.id.project == nil }?.id)
+    let other = try #require(before.resources.first { $0.id.project == s.other }?.id)
+    let page = TeamRoute(team: before.id, page: .resource(id, from: s.project))
+    let fromProject = TeamRoute(team: before.id, page: .resource(shared, from: s.project))
+    let sharedPage = TeamRoute(team: before.id, page: .resource(shared))
+    let otherPage = TeamRoute(team: before.id, page: .resource(other, from: s.other))
+    if reply == .refused { s.world.change { $0.once["/leave"] = .refusal(409, "last_lead") } }
+    let leaving = Task {
+      defer { paused.continuation.finish() }
+      return try await sync.leave(review)
+    }
+    for await _ in paused.stream { break }
+    defer { resume.continuation.finish() }
+    if reply == .refused {
+      #expect(await sync.text(of: id, in: before.id) == nil)
+      resume.continuation.finish()
+      await #expect(throws: TeamLeaveError.lastLead([])) { try await leaving.value }
+      let current = try #require(await sync.team)
+      let restored = await sync.text(of: id, in: before.id)
+      #expect(TeamResourceRead(page, text: restored, in: current)?.text(in: current) == "Project notes")
+      return
+    }
+    #expect(s.posts.isEmpty)
+    let text = try #require(await sync.text(of: id, in: before.id))
+    let opened = try #require(TeamResourceRead(page, text: text, in: before))
+    let kept = try #require(TeamResourceRead(otherPage, text: "Map notes", in: before))
+    let teamText = try #require(TeamResourceRead(sharedPage, text: "Team notes", in: before))
+    let projectText = try #require(TeamResourceRead(fromProject, text: "Team notes", in: before))
+    #expect(opened.text(in: before) == "Project notes")
+
+    resume.continuation.finish()
+    if reply == .lost {
+      await #expect(throws: TeamLeaveError.unconfirmed) { try await leaving.value }
+    } else {
+      #expect(try await leaving.value == .cleared)
+    }
+    let after = try #require(await sync.team)
+    #expect(opened.text(in: after) == nil)
+    #expect(TeamResourceRead(page, text: text, in: after) == nil)
+    #expect(projectText.text(in: after) == nil)
+    #expect(teamText.text(in: after) == "Team notes")
+    #expect(kept.text(in: after) == "Map notes")
+  }
+
   @Test func leavingATeamDoesNotForgetAnotherAccount() async throws {
     let s = try Setting()
     let other = s.phone.start(as: s.world.owner)

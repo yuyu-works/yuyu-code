@@ -84,6 +84,7 @@ private struct LeaveRow: View {
           : project == nil ? yuyuText("You left the team.") : yuyuText("You left the project.")
       } catch {
         guard error == .unconfirmed else {
+          app.teams.retryResourceRead(in: team.id, project: project?.id, from: sync)
           failure = error
           return
         }

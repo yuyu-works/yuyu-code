@@ -5,23 +5,6 @@ import YuyuKit
 // The pages of a team under its home: a project, its people, its skills and prompts, and the user's devices. They
 // say what needs a computer in a line at the end.
 
-/// A page of a team. What it shows is looked up each time, since the team goes on without it.
-struct TeamRoute: Hashable {
-  enum Page: Hashable {
-    case project(String)
-    /// The projects without a name, since their key is not here.
-    case key(TeamProject.Key)
-    case members
-    case resources
-    case resource(TeamResource.ID)
-    case devices
-    case device(String)
-  }
-
-  let team: String
-  let page: Page
-}
-
 struct TeamPage: View {
   let route: TeamRoute
   @Environment(AppModel.self) private var app
@@ -33,7 +16,7 @@ struct TeamPage: View {
       if let team, !isOver { page(of: team) } else { Palette.app.ignoresSafeArea() }
     }
     // The team's home, or the list of teams, says what became of it.
-    .onChange(of: isOver, initial: true) { if isOver { app.popToRoot() } }
+    .onChange(of: isOver, initial: true) { if isOver { app.teams.closePages(in: route.team) } }
   }
 
   @ViewBuilder private func page(of team: TeamDetail) -> some View {
@@ -47,8 +30,8 @@ struct TeamPage: View {
     case .key(let key): TeamKeyPage(team: team, key: key)
     case .members: TeamMembersPage(team: team)
     case .resources: TeamResourcesPage(team: team)
-    case .resource(let id):
-      TeamResourcePage(team: team, id: id, resource: team.resources.first { $0.id == id })
+    case .resource:
+      TeamResourcePage(route: route).id(route)
     case .devices: TeamDevicesPage(team: team)
     case .device(let id):
       if let device = team.devices.first(where: { $0.id == id }) {
@@ -184,7 +167,7 @@ private struct TeamProjectPage: View {
     let here = team.resources(in: project)
     return Section {
       if let here {
-        ForEach(here) { TeamResourceLink(team: team, resource: $0, note: $0.facts) }
+        ForEach(here) { TeamResourceLink(team: team, resource: $0, note: $0.facts, from: project.id) }
         if inUse == 0 {
           EmptyLine(text: yuyuText("No active skills or prompts on this project yet."))
         } else if here.count < inUse {
@@ -397,9 +380,10 @@ private struct TeamResourceLink: View {
   let team: TeamDetail
   let resource: TeamResource
   let note: String
+  var from: String?
 
   var body: some View {
-    NavigationLink(value: AppRoute.team(TeamRoute(team: team.id, page: .resource(resource.id)))) {
+    NavigationLink(value: AppRoute.team(TeamRoute(team: team.id, page: .resource(resource.id, from: from)))) {
       TwoLineLabel(title: Text(verbatim: resource.title), note: Text(verbatim: note), icon: resource.icon)
     }
   }
@@ -435,18 +419,26 @@ private struct TeamResourcesPage: View {
 
 /// The text of a skill or a prompt and what was said of its version, to read and to copy.
 private struct TeamResourcePage: View {
-  let team: TeamDetail
-  let id: TeamResource.ID
-  /// Nil once the team has it no more.
-  let resource: TeamResource?
+  private struct ReadKey: Equatable {
+    let readAt: Date?
+    let retry: Int
+  }
+
+  let route: TeamRoute
   @Environment(AppModel.self) private var app
-  /// What was read last. It stays while the page is open, whatever becomes of it in the team.
-  @State private var shown: (resource: TeamResource, text: String?)?
+  @State private var shown: TeamResourceRead?
+
+  private var current: TeamDetail? {
+    guard app.paths[.home]?.contains(.team(route)) == true else { return nil }
+    return app.teams.team(route.team)
+  }
 
   var body: some View {
-    let resource = shown?.resource ?? resource
+    let team = current
+    let resource = route.resource(in: team)
+    let text = shown?.text(in: team)
     Group {
-      if let text = shown?.text {
+      if let text {
         ReadingText(summary: resource?.summary, text: text).ignoresSafeArea(edges: .bottom)
       } else if shown == nil, resource != nil {
         DotMatrix(phase: .chase, size: 18, tint: Palette.ink3).accessibilityLabel(Text("Loading"))
@@ -458,27 +450,34 @@ private struct TeamResourcePage: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(Palette.app.ignoresSafeArea())
     .yuyuNavigationTitle(
-      Text(verbatim: resource?.title ?? team.title),
+      Text(verbatim: resource?.title ?? team?.title ?? ""),
       subtitle: resource.map { Text(verbatim: "\($0.facts) · \($0.scope)") }
     )
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
-      if let text = shown?.text { ToolbarItem(placement: .topBarTrailing) { CopyTextButton(text: text) } }
+      if text != nil {
+        ToolbarItem(placement: .topBarTrailing) { CopyTextButton { shown?.text(in: current) } }
+      }
     }
     // Another look at the team may bring a text that was not here.
-    .task(id: team.readAt) {
-      guard shown?.text == nil, let resource = self.resource else { return }
-      shown = (resource, await app.teams.text(of: id, in: team.id))
+    .task(id: resource == nil ? nil : ReadKey(readAt: team?.readAt, retry: app.teams.resourceRetry)) {
+      guard text == nil, let resource else { return }
+      let result = await app.teams.text(of: resource.id, in: route.team)
+      guard !Task.isCancelled else { return }
+      shown = TeamResourceRead(route, text: result, in: current)
     }
+    .onChange(of: resource == nil) { if resource == nil { shown = nil } }
+    .onDisappear { shown = nil }
   }
 }
 
 private struct CopyTextButton: View {
-  let text: String
+  let text: () -> String?
   @State private var copied = false
 
   var body: some View {
     Button {
+      guard let text = text() else { return }
       UIPasteboard.general.string = text
       copied = true
       Task {
@@ -509,6 +508,11 @@ private struct ReadingText: UIViewRepresentable {
   func updateUIView(_ view: UITextView, context: Context) {
     let written = written
     if view.attributedText != written { view.attributedText = written }
+  }
+
+  static func dismantleUIView(_ view: UITextView, coordinator: ()) {
+    view.isSelectable = false
+    view.text = nil
   }
 
   private var written: NSAttributedString {
