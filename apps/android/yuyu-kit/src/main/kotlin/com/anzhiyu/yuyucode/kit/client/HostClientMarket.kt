@@ -33,6 +33,8 @@ import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.YuyuCommand
 import com.anzhiyu.yuyucode.kit.model.YuyuRole
 import com.anzhiyu.yuyucode.kit.model.ListingChange
+import com.anzhiyu.yuyucode.kit.model.ListingVisibility
+import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import com.anzhiyu.yuyucode.kit.model.PublishVisibility
 import com.anzhiyu.yuyucode.kit.model.LocalSkillPreview
 import com.anzhiyu.yuyucode.kit.model.MarketAccount
@@ -288,6 +290,48 @@ suspend fun HostClient.marketCommunity(
     if (!cursor.isNullOrEmpty()) put("cursor", cursor)
     if (refresh) put("refresh", true)
 })
+
+sealed interface MarketplaceLinkResult {
+    data class Found(val id: String) : MarketplaceLinkResult
+    data object Gone : MarketplaceLinkResult
+    data object TakenDown : MarketplaceLinkResult
+    data object Newer : MarketplaceLinkResult
+}
+
+/** Resolve through the computer so its Marketplace setting still applies. */
+suspend fun HostClient.resolveMarketplaceLink(link: YuyuLink.Marketplace): MarketplaceLinkResult {
+    fun found(id: String?): MarketplaceLinkResult.Found {
+        check(id != null && id.matches(Regex("[a-z2-7]{10}")))
+        return MarketplaceLinkResult.Found(id)
+    }
+    try {
+        val reply = request("market.sharedListing", buildJsonObject { put("address", link.address) })
+        when (reply.str("state")) {
+            "found" -> return found(reply.str("id"))
+            "taken-down" -> return MarketplaceLinkResult.TakenDown
+            "newer" -> return MarketplaceLinkResult.Newer
+            "gone" -> Unit
+            else -> error("Invalid Marketplace lookup response")
+        }
+    } catch (error: HostRpcException) {
+        if (error.code != "unknown_method" && error.code != "method_not_found") throw error
+    }
+
+    // Older computers lack the method or use a share endpoint that always answers "gone".
+    var cursor: String? = null
+    val seen = mutableSetOf<String>()
+    do {
+        currentCoroutineContext().ensureActive()
+        val page = marketCommunity(publisher = link.handle, cursor = cursor, refresh = cursor == null)
+        page.items.firstOrNull {
+            it.visibility == ListingVisibility.EVERYONE && it.handle == link.handle && it.slug == link.slug
+        }?.let { return found(it.id) }
+        check(page.error == null)
+        cursor = page.next
+        if (cursor != null) check(cursor.isNotEmpty() && seen.add(cursor))
+    } while (cursor != null)
+    return MarketplaceLinkResult.Gone
+}
 
 suspend fun HostClient.communityListing(id: String): CommunityListing =
     call("market.communityListing", buildJsonObject { put("id", id) })

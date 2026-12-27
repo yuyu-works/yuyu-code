@@ -395,7 +395,7 @@ struct UsageLimitsCardView {
                     .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
                 }
               }.width('100%').alignItems(HorizontalAlign.Start);
-            }, (balance: UsageLimitsBalance, index: number): string => `${index}:${balance.label}:${balance.amount}:${balance.currency}:${balance.expiresAt ?? ''}:${this.language}`);
+            }, (balance: UsageLimitsBalance, index: number): string => `${index}:${balance.label}:${balance.amount}:${balance.currency}:${balance.qualifiedSymbol ?? ''}:${balance.expiresAt ?? ''}:${this.language}`);
           } else {
             ForEach(usageLimitsBalanceTotals(this.card.balances), (balance: UsageLimitsBalance, index: number) => {
               Text(usageLimitsMoney(balance, this.language)).fontSize(scaledFont(index === 0 ? 22 : 12, this.textSizeIndex))

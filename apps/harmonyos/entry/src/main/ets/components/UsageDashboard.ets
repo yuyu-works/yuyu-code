@@ -1,7 +1,7 @@
 import type { ThemePalette } from '../theme/Palette';
 import { scaledFont } from '../theme/Typography';
 import { emptyParts, partsTotal } from '../state/UsageTypes';
-import type { DayRange, UsageMetric, UsagePage, UsageScope } from '../state/UsageTypes';
+import type { DayRange, UsageCurrency, UsageMetric, UsagePage, UsageScope } from '../state/UsageTypes';
 import { UsageBarChart, UsageDonut, UsageHeatmap, usageChartColors } from './UsageCharts';
 import { UsageFormat, usageText } from './UsageFormat';
 import { YuyuIcon } from './YuyuIcon';
@@ -27,12 +27,23 @@ struct UsageCardHeader {
   @Prop textSizeIndex: number;
 
   build() {
-    Row({ space: 8 }) {
-      Text(this.title).fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(600).fontColor(this.palette.ink);
-      Blank().layoutWeight(1);
-      Text(this.note).fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3)
-        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
-    }.width('100%');
+    if (this.textSizeIndex > 3) {
+      Column({ space: 4 }) {
+        Text(this.title).fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(600).fontColor(this.palette.ink)
+          .wordBreak(WordBreak.BREAK_WORD);
+        if (this.note !== '') {
+          Text(this.note).fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3)
+            .wordBreak(WordBreak.BREAK_WORD).width('100%');
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start);
+    } else {
+      Row({ space: 8 }) {
+        Text(this.title).fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(600).fontColor(this.palette.ink);
+        Blank().layoutWeight(1);
+        Text(this.note).fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
+      }.width('100%');
+    }
   }
 }
 
@@ -72,13 +83,18 @@ struct UsageLegendRow {
   build() {
     Row({ space: 5 }) {
       Rect().width(8).height(8).radius(2.5).fill(this.color);
-      Text(this.name).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2)
-        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+      if (this.textSizeIndex > 3) {
+        Text(this.name).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2)
+          .wordBreak(WordBreak.BREAK_WORD).layoutWeight(1);
+      } else {
+        Text(this.name).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+      }
       Text(this.value).fontSize(scaledFont(12.5, this.textSizeIndex)).fontWeight(FontWeight.Medium)
         .fontColor(this.palette.ink).maxLines(1).flexShrink(0);
       if (this.share !== '') {
         Text(this.share).fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink3)
-          .width(32).textAlign(TextAlign.End).maxLines(1).flexShrink(0);
+          .width(this.textSizeIndex > 3 ? 48 : 32).textAlign(TextAlign.End).maxLines(1).flexShrink(0);
       }
     }.width('100%').alignItems(VerticalAlign.Center).accessibilityGroup(true);
   }
@@ -110,6 +126,7 @@ export struct UsageDashboard {
   @State private clockValues: number[] = [];
   @State private clockBars: UsageTrendBar[] = [];
   @State private rows: UsageBreakdownRow[] = [];
+  @State private currencySymbols: Map<string, string> = new Map();
   private groups: UsageGrouping[] = ['agent', 'model', 'project'];
   private selectionRange: DayRange | null = null;
   private selectionMetric: UsageMetric = 'tokens';
@@ -138,12 +155,24 @@ export struct UsageDashboard {
     this.otherAverages = usageFigures(totals, activeRange, other, page.scope);
     this.trend = usageTrend(totals, page.range, this.metric, page.scope, page.calendar, hours !== null);
     this.activity = usageActivity(this.days, page.today, this.metric, page.scope, page.calendar);
-    this.clockValues = usageHourValues(page.summary.clock, this.metric, page.scope, this.agentId);
+    this.clockValues = page.dailyOnly ? [] : usageHourValues(page.summary.clock, this.metric, page.scope, this.agentId);
     this.clockBars = this.clockValues.map((value: number, hour: number): UsageTrendBar => {
       const agents = new Map<string, number>();
       agents.set('clock', value);
       return { from: hour, to: hour + 1, total: value, parts: emptyParts(), byAgent: agents };
     });
+    const codes: string[] = [];
+    if (this.metric === 'cost' && this.facts.priced) codes.push('USD');
+    for (const item of this.facts.parts.currencies ?? []) {
+      if (item.cost !== null) codes.push(item.currency);
+    }
+    for (const bar of this.trend.bars) {
+      if (bar.parts.currencies === undefined && bar.parts.cost !== null) codes.push('USD');
+      for (const item of bar.parts.currencies ?? []) {
+        if (item.cost !== null) codes.push(item.currency);
+      }
+    }
+    this.currencySymbols = UsageFormat.qualifiedSymbols(codes);
     this.refreshBreakdown(filtersChanged);
     if (filtersChanged || !this.trend.bars.some((bar: UsageTrendBar): boolean => bar.from === this.selected && bar.total > 0)) {
       this.selected = -1;
@@ -158,7 +187,8 @@ export struct UsageDashboard {
   }
 
   private refreshBreakdown(clearSelection: boolean = false): void {
-    this.rows = usageBreakdown(this.page.summary, this.grouping, this.metric, this.page.scope, this.agentId);
+    if (this.page.dailyOnly) this.grouping = 'agent';
+    this.rows = usageBreakdown(this.page, this.grouping, this.metric, this.agentId);
     if (clearSelection || !this.rows.some((row: UsageBreakdownRow): boolean => row.key === this.selectedSlice)) {
       this.selectedSlice = null;
     }
@@ -167,9 +197,15 @@ export struct UsageDashboard {
   private text(english: string, chinese: string): string { return usageText(this.language, english, chinese); }
   private kind(): UsageKind { return usageKind(this.metric, this.page.scope); }
   private rangeName(): string { return this.rangeLabel || UsageFormat.range(this.page.range, this.language); }
-  private amount(value: number): string { return UsageFormat.value(value, this.kind(), this.language); }
+  private dollarSign(): string { return this.currencySymbols.get('USD') ?? '$'; }
+  private amount(value: number): string {
+    return UsageFormat.value(value, this.kind(), this.language, this.dollarSign());
+  }
+  private billed(currencies: UsageCurrency[]): string {
+    return UsageFormat.costs(currencies, this.currencySymbols, this.language);
+  }
   private figure(value: number): string {
-    return this.metric === 'cost' ? UsageFormat.usd(value) : UsageFormat.figure(value, this.language);
+    return this.metric === 'cost' ? UsageFormat.usd(value, this.dollarSign()) : UsageFormat.figure(value, this.language);
   }
   private order(): string[] { return this.agentOrder.length > 0 ? this.agentOrder : this.page.summary.agents; }
   private series(): string[] { return usageSeries(this.trend.bars, this.order()); }
@@ -200,7 +236,9 @@ export struct UsageDashboard {
     const parts = bar.parts;
     const requests = this.page.scope === 'kettu' ? parts.turns : parts.requests;
     const requestKind: UsageKind = this.page.scope === 'kettu' ? 'turns' : 'requests';
-    const cost = parts.cost === null ? '' : ` · ${UsageFormat.usd(parts.cost)}`;
+    const billed = this.billed(parts.currencies ?? []);
+    const estimate = parts.cost === null ? '' : UsageFormat.usd(parts.cost, this.dollarSign());
+    const cost = billed || estimate ? ` · ${billed || estimate}` : '';
     return `${label} · ${UsageFormat.figure(partsTotal(parts),
       this.language)} ${this.text('tokens', 'Token')}${cost} · ${UsageFormat.whole(requests, this.language)} ${UsageFormat.metric(requestKind, this.language)}`;
   }
@@ -298,6 +336,11 @@ export struct UsageDashboard {
             this.text('per active hour', '/ 活跃小时') : this.text('per active day', '/ 活跃日')}`,
           palette: this.palette, textSizeIndex: this.textSizeIndex }).layoutWeight(1);
       }.width('100%').margin({ top: 14 });
+      if (this.facts.parts.currencies !== undefined && this.billed(this.facts.parts.currencies).length > 0) {
+        Text(this.billed(this.facts.parts.currencies))
+          .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2)
+          .width('100%').margin({ top: 10 });
+      }
       Divider().strokeWidth(0.5).color(this.palette.line).margin({ top: 14, bottom: 12 });
       UsageCardHeader({ title: this.text('Token composition', 'Token 构成'), note: this.facts.parts.cacheRead > 0 ?
         this.text(`${UsageFormat.share(this.facts.parts.cacheRead / Math.max(1, this.facts.tokens))} read from prompt cache`,
@@ -310,7 +353,7 @@ export struct UsageDashboard {
           }
         }, (index: number): string => index.toString());
       }.height(10).width('100%').borderRadius(5).clip(true).backgroundColor(this.palette.subtle).margin({ top: 10, bottom: 10 });
-      GridRow({ columns: 2, gutter: { x: 14, y: 6 } }) {
+      GridRow({ columns: this.textSizeIndex > 3 ? 1 : 2, gutter: { x: 14, y: 6 } }) {
         ForEach(this.tokenParts().map((_part: UsageTokenPart, index: number): number => index), (index: number) => {
           GridCol() {
             UsageLegendRow({ color: this.tokenParts()[index].color, name: this.tokenParts()[index].name,
@@ -370,9 +413,9 @@ export struct UsageDashboard {
       }
       UsageBarChart({ bars: this.trend.bars, series: this.shownSeries(),
         colors: this.shownSeries().map((id: string): string => this.agentColor(id)), palette: this.palette,
-        selected: this.selected, kind: this.kind(), unit: this.trend.unit, language: this.language, now: Date.now(),
+        selected: this.selected, kind: this.kind(), dollar: this.dollarSign(), unit: this.trend.unit, language: this.language, now: Date.now(),
         onSelect: (from: number): void => { this.selected = from; } });
-      GridRow({ columns: 2, gutter: { x: 14, y: 6 } }) {
+      GridRow({ columns: this.textSizeIndex > 3 ? 1 : 2, gutter: { x: 14, y: 6 } }) {
         ForEach(this.series(), (id: string) => {
           GridCol() {
             UsageLegendRow({ color: this.agentColor(id), name: this.agentName(id), value: this.amount(this.seriesTotal(id)),
@@ -387,48 +430,83 @@ export struct UsageDashboard {
   }
 
   @Builder
+  private groupingButtons() {
+    Row({ space: 2 }) {
+      ForEach(this.page.dailyOnly ? this.groups.slice(0, 1) : this.groups, (group: UsageGrouping) => {
+        Button(group === 'agent' ? this.text('Agent', '智能体') : group === 'model' ? this.text('Model', '模型') : this.text('Project', '项目'))
+          .type(ButtonType.Normal).fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.grouping === group ? this.palette.ink : this.palette.ink3)
+          .backgroundColor(this.grouping === group ? this.palette.card : Color.Transparent).borderRadius(7)
+          .padding({ left: 9, right: 9 }).height(30)
+          .onClick((): void => {
+            if (this.grouping !== group) { this.grouping = group; this.refreshBreakdown(true); }
+          });
+      });
+    }.padding(2).backgroundColor(this.palette.subtle).borderRadius(9);
+  }
+
+  @Builder
+  private breakdownRing() {
+    Stack() {
+      UsageDonut({ rows: this.rows, colors: this.rowColors(), selected: this.selectedSlice, palette: this.palette,
+        donutSize: 114, language: this.language, onSelect: (key: string | null): void => { this.selectedSlice = key; } });
+      Column({ space: 0 }) {
+        Text(this.amount(this.selectedRow()?.value ?? this.breakdownTotal())).fontSize(scaledFont(18, this.textSizeIndex))
+          .fontWeight(600).fontColor(this.palette.ink).maxLines(1);
+        Text(this.selectedRow() ? this.rowName(this.selectedRow()!) : this.metric === 'cost' ? this.text('est.', '估算') : UsageFormat.metric(this.kind(), this.language))
+          .fontSize(scaledFont(11.5, this.textSizeIndex)).fontColor(this.palette.ink3).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+      }.width(78).hitTestBehavior(HitTestMode.Transparent);
+    }.width(114).height(114);
+  }
+
+  @Builder
+  private breakdownRows() {
+    ForEach(this.rows.map((_row: UsageBreakdownRow, index: number): number => index), (index: number) => {
+      UsageLegendRow({ color: this.rowColors()[index], name: this.rowName(this.rows[index]),
+        value: this.rows[index].value === undefined ? this.text('No price', '无价格') : this.amount(this.rows[index].value!),
+        share: UsageFormat.share((this.rows[index].value ?? 0) / this.breakdownTotal()),
+        palette: this.palette, textSizeIndex: this.textSizeIndex })
+        .padding({ top: 3, bottom: 3 }).opacity(this.selectedSlice === null || this.selectedSlice === this.rows[index].key ? 1 : 0.4)
+        .onClick((): void => { this.selectedSlice = this.selectedSlice === this.rows[index].key ? null : this.rows[index].key; });
+    }, (index: number): string => index.toString());
+  }
+
+  @Builder
   private breakdown() {
     Column({ space: 12 }) {
-      Row({ space: 8 }) {
-        Text(this.text('Breakdown', '明细')).fontSize(scaledFont(15, this.textSizeIndex))
-          .fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
-        Row({ space: 2 }) {
-          ForEach(this.groups, (group: UsageGrouping) => {
-            Button(group === 'agent' ? this.text('Agent', '智能体') : group === 'model' ? this.text('Model', '模型') : this.text('Project', '项目'))
-              .type(ButtonType.Normal).fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.grouping === group ? this.palette.ink : this.palette.ink3)
-              .backgroundColor(this.grouping === group ? this.palette.card : Color.Transparent).borderRadius(7)
-              .padding({ left: 9, right: 9 }).height(30)
-              .onClick((): void => {
-                if (this.grouping !== group) { this.grouping = group; this.refreshBreakdown(true); }
-              });
-          });
-        }.padding(2).backgroundColor(this.palette.subtle).borderRadius(9);
-      }.width('100%');
+      if (this.textSizeIndex > 3) {
+        Column({ space: 8 }) {
+          Text(this.text('Breakdown', '明细')).fontSize(scaledFont(15, this.textSizeIndex))
+            .fontWeight(600).fontColor(this.palette.ink);
+          this.groupingButtons();
+        }.width('100%').alignItems(HorizontalAlign.Start);
+      } else {
+        Row({ space: 8 }) {
+          Text(this.text('Breakdown', '明细')).fontSize(scaledFont(15, this.textSizeIndex))
+            .fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
+          this.groupingButtons();
+        }.width('100%');
+      }
+      if (this.page.dailyOnly) {
+        Text(this.text('Only daily totals are cached for this range. Model, project and time-of-day details are unavailable.',
+          '这个日期范围只有逐日缓存，无法显示模型、项目和时段明细。'))
+          .fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink3);
+      }
       if (this.breakdownTotal() <= 0) { this.nothing(); }
       else {
-        Row({ space: 12 }) {
-          Stack() {
-            UsageDonut({ rows: this.rows, colors: this.rowColors(), selected: this.selectedSlice, palette: this.palette,
-              donutSize: 114, language: this.language, onSelect: (key: string | null): void => { this.selectedSlice = key; } });
-            Column({ space: 0 }) {
-              Text(this.amount(this.selectedRow()?.value ?? this.breakdownTotal())).fontSize(scaledFont(18, this.textSizeIndex))
-                .fontWeight(600).fontColor(this.palette.ink).maxLines(1);
-              Text(this.selectedRow() ? this.rowName(this.selectedRow()!) : this.metric === 'cost' ? this.text('est.', '估算') : UsageFormat.metric(this.kind(), this.language))
-                .fontSize(scaledFont(11.5, this.textSizeIndex)).fontColor(this.palette.ink3).maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis });
-            }.width(78).hitTestBehavior(HitTestMode.Transparent);
-          }.width(114).height(114);
+        if (this.textSizeIndex > 3) {
+          this.breakdownRing();
           Column({ space: 6 }) {
-            ForEach(this.rows.map((_row: UsageBreakdownRow, index: number): number => index), (index: number) => {
-              UsageLegendRow({ color: this.rowColors()[index], name: this.rowName(this.rows[index]),
-                value: this.rows[index].value === undefined ? this.text('No price', '无价格') : this.amount(this.rows[index].value!),
-                share: UsageFormat.share((this.rows[index].value ?? 0) / this.breakdownTotal()),
-                palette: this.palette, textSizeIndex: this.textSizeIndex })
-                .padding({ top: 3, bottom: 3 }).opacity(this.selectedSlice === null || this.selectedSlice === this.rows[index].key ? 1 : 0.4)
-                .onClick((): void => { this.selectedSlice = this.selectedSlice === this.rows[index].key ? null : this.rows[index].key; });
-            }, (index: number): string => index.toString());
-          }.layoutWeight(1);
-        }.width('100%').alignItems(VerticalAlign.Center);
+            this.breakdownRows();
+          }.width('100%');
+        } else {
+          Row({ space: 12 }) {
+            this.breakdownRing();
+            Column({ space: 6 }) {
+              this.breakdownRows();
+            }.layoutWeight(1);
+          }.width('100%').alignItems(VerticalAlign.Center);
+        }
         if (this.selectedRow()) {
           Text(this.selectedRow()?.path || this.rowName(this.selectedRow()!)).fontSize(scaledFont(12.5, this.textSizeIndex))
             .fontColor(this.palette.ink2).width('100%').textAlign(TextAlign.Start);
@@ -448,7 +526,7 @@ export struct UsageDashboard {
             .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink).width('100%').textAlign(TextAlign.Start);
         }
         UsageBarChart({ bars: this.clockBars, series: ['clock'], colors: [this.palette.attDot], palette: this.palette,
-          timeOfDay: true, busyFrom: usageBusiestHours(this.clockValues)?.from ?? -1, kind: this.kind(), language: this.language,
+          timeOfDay: true, busyFrom: usageBusiestHours(this.clockValues)?.from ?? -1, kind: this.kind(), dollar: this.dollarSign(), language: this.language,
           selected: this.selectedHour, onSelect: (hour: number): void => { this.selectedHour = hour; } });
         Text(this.busyCaption()).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2).width('100%').textAlign(TextAlign.Start);
       } else { this.nothing(); }
@@ -495,7 +573,7 @@ export struct UsageDashboard {
       this.overview();
       this.trendCard();
       this.breakdown();
-      this.timeOfDay();
+      if (!this.page.dailyOnly) { this.timeOfDay(); }
       this.activityCard();
     }.width('100%');
   }

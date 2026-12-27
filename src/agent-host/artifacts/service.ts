@@ -188,6 +188,7 @@ import {
   BROWSER_TOOLS,
   isBrowserToolName,
   type BrowserAccessDeps,
+  type BrowserToolDeps,
 } from './browser-tools'
 import {
   isPlanToolName,
@@ -483,6 +484,7 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   wrote?(sessionId: string, write: ArtifactWrite): void
   /** Runs a browser tool call of `caller`'s on main; without it every `browser_*` call fails. */
   browserCall?(request: BrowserCallRequest, caller: string): Promise<BrowserCallAnswer>
+  mainBrowser?: BrowserToolDeps['mainBrowser']
   /** How a browser tab the user opened is allowed for the agent. */
   browserAccess?: BrowserAccessDeps
   /** The session whose browser a call drives: a subagent's use the session it runs under. */
@@ -930,6 +932,7 @@ export class ArtifactService {
     this.serviceTools = deps.computer ? [...SERVICE_TOOLS, ...COMPUTER_TOOLS] : SERVICE_TOOLS
     const browserCall = deps.browserCall
     this.browserTools = new BrowserTools({
+      mainBrowser: deps.mainBrowser,
       call: (request, caller) =>
         browserCall
           ? browserCall(request, caller)

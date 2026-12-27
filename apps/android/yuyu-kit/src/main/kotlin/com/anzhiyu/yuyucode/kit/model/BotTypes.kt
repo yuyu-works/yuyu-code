@@ -1087,6 +1087,7 @@ data class BotView(
     val handoffs: List<BotHandoffView>? = null,
     val grantAsks: List<BotGrantAsk>? = null,
     val pausedCalls: List<BotPausedCall>? = null,
+    val showWorkInProjects: Boolean? = null,
 ) {
     /** Effective aggregate status, ensuring paused flag is reflected when idle. */
     val effectiveStatus: BotStatus
@@ -1803,6 +1804,7 @@ data class BotSessionRef(
     val sourceKind: BotRequestSourceKind? = null,
     val channelShortLabel: String? = null,
     val channelTitle: String? = null,
+    val visibility: BotWorkVisibility? = null,
 ) {
     val badgeLabel: String?
         get() = channelShortLabel?.takeIf { it.isNotBlank() }

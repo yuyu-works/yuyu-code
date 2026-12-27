@@ -37,6 +37,7 @@ export type SyncBackendErrorCode =
   | 'key_mismatch'
   | 'quota_exceeded'
   | 'blob_missing'
+  | 'blob_pending'
   | 'unavailable'
   | 'http_error'
   | 'network'

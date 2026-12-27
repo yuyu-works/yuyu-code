@@ -393,6 +393,7 @@ export struct MarketplacePublishSheet {
                       .fontColor(this.palette.ink3)
                       .padding({ left: 4 });
                     TextInput({ text: this.handleDraft, placeholder: this.ms().youEditHandlePlaceholder })
+                      .placeholderColor(this.palette.faint)
                       .height(42)
                       .borderRadius(16)
                       .backgroundColor(this.palette.card)

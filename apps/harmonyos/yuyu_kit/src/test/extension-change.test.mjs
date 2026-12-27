@@ -110,6 +110,7 @@ function createAppStoreHarness() {
     ...swarmProtocol,
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },
     currentHostStorageScope: () => 'official',
+    LiveHost: { pairingKey: id => id },
     AttachmentDraft,
     restoredTile,
     normalizeLoadedDraft,

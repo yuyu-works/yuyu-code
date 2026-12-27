@@ -21,6 +21,8 @@ import {
 } from '@yuyu/kit';
 import type { TerminalInfoFull } from '@yuyu/kit';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
+import { showAppAlert } from '../state/AppAlert';
+import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import { terminalPageText } from '../yuyu/YuyuProjectToolsText';
 import { parseTerminalWireEvent, terminalWriteUnconfirmed, terminalWriteUnsent } from '../state/TerminalProtocol';
 import type { HostWireEvent } from '../state/LiveSessions';
@@ -41,6 +43,18 @@ import { BackArrow } from '../components/BackStep';
 
 const CELL_W_VP: number = 7.4;
 const CELL_H_VP: number = 16.5;
+const PAD_X_VP: number = 8;
+const PAD_Y_VP: number = 6;
+
+interface PendingTerminalResize {
+  hostId: string;
+  terminalId: string;
+  pairing: string;
+  cols: number;
+  rows: number;
+  sending: boolean;
+  resume: boolean;
+}
 
 interface PausedTerminalDraft {
   hostId: string;
@@ -51,9 +65,9 @@ interface PausedTerminalDraft {
 @Component
 export struct TerminalPage {
   @ObjectLink store: AppStore;
-  @Prop @Watch('discardInput') hostId: string = '';
+  @Prop @Watch('onHostChanged') hostId: string = '';
   @Prop @Watch('onTerminalChanged') terminalId: string = '';
-  @Prop initialInfo: TerminalInfoFull | null = null;
+  @Prop @Watch('onInfoChanged') initialInfo: TerminalInfoFull | null = null;
   @Prop @Watch('onPaletteChanged') palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
@@ -84,6 +98,7 @@ export struct TerminalPage {
   private inputVersion: number = 0;
   private pausedDraft?: PausedTerminalDraft;
   private attachVersion: number = 0;
+  private disposed: boolean = false;
   private canvasSettings: RenderingContextSettings = new RenderingContextSettings(true);
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.canvasSettings, LengthMetricsUnit.PX);
   private canvasReady: boolean = false;
@@ -95,6 +110,8 @@ export struct TerminalPage {
   private flushTimer: number = -1;
   private resizeTimer: number = -1;
   private unackedChars: number = 0;
+  private pendingResize?: PendingTerminalResize;
+  private unsubResize?: () => void;
   private sentCols: number = 0;
   private sentRows: number = 0;
   private panStartScrollOffset: number = 0;
@@ -104,9 +121,13 @@ export struct TerminalPage {
   onInfoChange?: (next: TerminalInfoFull) => void;
 
   aboutToAppear(): void {
-    this.info = this.initialInfo;
+    this.disposed = false;
+    this.onInfoChanged();
+    this.unsubResize = this.store.onHostConnectionChange((id: string): void => {
+      if (!id || id === this.hostId) void this.syncResize();
+    });
     this.unsub = this.store.onHostEvent((hId: string, ev: HostWireEvent): void => {
-      if (hId !== this.hostId) return;
+      if (this.disposed || hId !== this.hostId) return;
       this.handleHostEvent(ev);
     });
     void this.attachNow();
@@ -127,6 +148,7 @@ export struct TerminalPage {
       this.tapGuardOpen = false;
       return;
     }
+    void this.syncResize();
     const draft = this.pausedDraft;
     this.pausedDraft = undefined;
     if (draft !== undefined && draft.hostId === this.hostId && draft.terminalId === this.terminalId &&
@@ -139,17 +161,23 @@ export struct TerminalPage {
     this.scheduleResize(true);
   }
 
-  onTerminalChanged(): void {
+  onHostChanged(): void {
+    this.attachVersion++;
     this.discardInput();
+    clearTimeout(this.resizeTimer);
+    this.resizeTimer = -1;
+    this.pendingResize = undefined;
+    this.sentCols = 0;
+    this.sentRows = 0;
+  }
+
+  onTerminalChanged(): void {
+    this.onHostChanged();
     clearTimeout(this.flushTimer);
     this.flushTimer = -1;
     this.pendingOutput = '';
-    clearTimeout(this.resizeTimer);
-    this.resizeTimer = -1;
-    this.sentCols = 0;
-    this.sentRows = 0;
     this.killConfirmOpen = false;
-    this.info = this.initialInfo;
+    this.info = this.initialInfo?.id === this.terminalId ? this.initialInfo : null;
     this.tapGuardOpen = false;
     this.scrollOffset = 0;
     this.emulator.reset();
@@ -159,6 +187,10 @@ export struct TerminalPage {
 
   onPaletteChanged(): void {
     this.redraw();
+  }
+
+  onInfoChanged(): void {
+    if (this.initialInfo !== null && this.initialInfo.id === this.terminalId) this.updateInfo(this.initialInfo);
   }
 
   private mapTerminalColor(raw: string): string {
@@ -191,14 +223,16 @@ export struct TerminalPage {
   }
 
   private sendInterrupt(): void {
+    this.inputVersion++;
     this.sendInput('\x03', true);
   }
 
   aboutToDisappear(): void {
-    this.attachVersion++;
-    this.discardInput();
+    this.disposed = true;
+    this.onHostChanged();
     clearTimeout(this.flushTimer);
-    clearTimeout(this.resizeTimer);
+    this.unsubResize?.();
+    this.unsubResize = undefined;
     if (this.unsub !== null) {
       this.unsub();
       this.unsub = null;
@@ -221,6 +255,11 @@ export struct TerminalPage {
     return this.info?.stale === true || this.info?.exitCode !== undefined;
   }
 
+  private updateInfo(next: TerminalInfoFull): void {
+    if ((this.info?.waiting === 'password') !== (next.waiting === 'password')) this.discardInput();
+    this.info = next;
+  }
+
   private handleHostEvent(ev: HostWireEvent): void {
     const parsed = parseTerminalWireEvent(ev.type, ev.raw);
     if (parsed === null) return;
@@ -233,7 +272,7 @@ export struct TerminalPage {
     }
     if (parsed.kind === 'terminals.restarted') {
       if (parsed.restartedIds?.includes(this.terminalId) && this.info !== null) {
-        this.info = {
+        this.updateInfo({
           id: this.info.id,
           projectPath: this.info.projectPath,
           shell: this.info.shell,
@@ -241,17 +280,13 @@ export struct TerminalPage {
           busy: false,
           createdAt: this.info.createdAt,
           stale: true,
-        };
+        });
       }
       return;
     }
     if (parsed.id !== this.terminalId) return;
     if (parsed.kind === 'terminal.info' && parsed.info !== undefined) {
-      if ((this.info?.waiting === 'password') !== (parsed.info.waiting === 'password')) {
-        this.inputDraft = '';
-        this.pausedDraft = undefined;
-      }
-      this.info = parsed.info;
+      this.updateInfo(parsed.info);
       if (parsed.info.control?.kind !== 'agent') this.tapGuardOpen = false;
       this.onInfoChange?.(parsed.info);
     } else if (parsed.kind === 'terminal.removed') {
@@ -322,10 +357,12 @@ export struct TerminalPage {
 
   private sendInput(raw: string, interrupt: boolean = false): void {
     const version = this.inputVersion;
+    const password = this.info?.waiting === 'password';
     const host = this.hostId;
     const terminal = this.terminalId;
-    const current = (): boolean => version === this.inputVersion && host === this.hostId && terminal === this.terminalId;
-    const canSend = (): boolean => current() && !this.locked && this.canInput() &&
+    const current = (): boolean => version === this.inputVersion && host === this.hostId &&
+      terminal === this.terminalId && password === (this.info?.waiting === 'password');
+    const canSend = (): boolean => !this.disposed && current() && !this.locked && this.canInput() &&
       (interrupt || !this.agentHolds()) && !this.isEnded();
     if (raw.length === 0 || !canSend()) return;
     const send = async (): Promise<void> => {
@@ -374,8 +411,8 @@ export struct TerminalPage {
   }
 
   private scheduleResize(immediate: boolean): void {
-    const cols = Math.max(20, Math.min(200, Math.floor((this.canvasWidthVp - 16) / this.cellWidth())));
-    const rows = Math.max(8, Math.min(120, Math.floor((this.canvasHeightVp - 12) / this.cellHeight())));
+    const cols = Math.max(20, Math.min(200, Math.floor((this.canvasWidthVp - 2 * PAD_X_VP) / this.cellWidth())));
+    const rows = Math.max(8, Math.min(120, Math.floor((this.canvasHeightVp - 2 * PAD_Y_VP) / this.cellHeight())));
     this.emulator.resize(cols, rows);
     if (this.scrollOffset > this.emulator.scrollbackLength) {
       this.scrollOffset = this.emulator.scrollbackLength;
@@ -383,14 +420,52 @@ export struct TerminalPage {
     this.redraw();
     clearTimeout(this.resizeTimer);
     this.resizeTimer = -1;
-    if (cols === this.sentCols && rows === this.sentRows) return;
-    const send = (): void => {
-      this.sentCols = cols;
-      this.sentRows = rows;
-      void this.store.terminalResize(this.hostId, this.terminalId, cols, rows);
+    const previous = this.pendingResize;
+    if (previous?.sending) {
+      if (previous.cols === cols && previous.rows === rows) return;
+      // The computer may already have applied this size, even without its reply.
+      this.sentCols = 0;
+      this.sentRows = 0;
+    }
+    if (cols === this.sentCols && rows === this.sentRows) {
+      this.pendingResize = undefined;
+      return;
+    }
+    this.pendingResize = {
+      hostId: this.hostId, terminalId: this.terminalId, pairing: this.store.hostPairingKey(this.hostId),
+      cols, rows, sending: false, resume: false,
     };
-    if (immediate) send();
-    else this.resizeTimer = setTimeout(send, 120);
+    if (immediate) void this.syncResize();
+    else this.resizeTimer = setTimeout((): void => {
+      this.resizeTimer = -1;
+      void this.syncResize();
+    }, 120);
+  }
+
+  private async syncResize(): Promise<void> {
+    const size = this.pendingResize;
+    if (!size || this.locked || this.resizeTimer !== -1) return;
+    const current = (): boolean => this.pendingResize === size && size.hostId === this.hostId &&
+      size.terminalId === this.terminalId && size.pairing === this.store.hostPairingKey(size.hostId);
+    if (!current()) return;
+    if (size.sending) {
+      // Unlock may arrive before the queued write reports that it could not start.
+      size.resume = true;
+      return;
+    }
+    size.sending = true;
+    size.resume = false;
+    try {
+      await this.store.terminalResize(size.hostId, size.terminalId, size.cols, size.rows,
+        (): boolean => !this.locked && current());
+      if (!current()) return;
+      this.sentCols = size.cols;
+      this.sentRows = size.rows;
+      this.pendingResize = undefined;
+    } catch {
+      size.sending = false;
+      if (size.resume && current()) void this.syncResize();
+    }
   }
 
   private redraw(): void {
@@ -400,8 +475,8 @@ export struct TerminalPage {
     const hPx = this.getUIContext().vp2px(this.canvasHeightVp);
     const cellW = this.getUIContext().vp2px(this.cellWidth());
     const cellH = this.getUIContext().vp2px(this.cellHeight());
-    const padX = this.getUIContext().vp2px(8);
-    const padY = this.getUIContext().vp2px(6);
+    const padX = this.getUIContext().vp2px(PAD_X_VP);
+    const padY = this.getUIContext().vp2px(PAD_Y_VP);
 
     const termBg = this.palette.terminalBg;
     const termCursor = this.palette.terminalCursor;
@@ -440,13 +515,45 @@ export struct TerminalPage {
     }
   }
 
+  private tapOutput(x: number, y: number): void {
+    if (this.locked || this.loading || !this.canvasReady) return;
+    const row = Math.floor((y - PAD_Y_VP) / this.cellHeight());
+    const col = Math.floor((x - PAD_X_VP) / this.cellWidth());
+    const url = this.emulator.webLinkAt(row, col, this.scrollOffset);
+    if (url !== null) this.confirmLink(url);
+    else if (this.agentHolds()) this.tapGuardOpen = true;
+  }
+
+  private confirmLink(url: string): void {
+    const version = this.attachVersion;
+    const host = this.hostId;
+    const text = terminalPageText(this.language);
+    // The terminal can itself be inside a sheet above the global link overlay.
+    showAppAlert(this.getUIContext(), {
+      title: text.openLink,
+      message: url,
+      primaryButton: { value: this.copy().cancel, action: (): void => {} },
+      secondaryButton: {
+        value: text.open,
+        action: (): void => {
+          openGuardedExternalLink(this.getUIContext().getHostContext(), url, this.language, {
+            appLinkingOnly: false,
+            onOpenFailed: (): void => this.store.showToast(terminalPageText(this.language).linkOpenFailed),
+          });
+        },
+      },
+    }, (): boolean => !this.locked && host === this.hostId && version === this.attachVersion,
+      (): void => this.confirmLink(url));
+  }
+
   private async handleTakeOver(): Promise<void> {
-    if (this.controlBusy) return;
+    if (this.disposed || this.controlBusy) return;
     this.controlBusy = true;
     this.tapGuardOpen = false;
     try {
       await this.store.terminalTakeOver(this.hostId, this.terminalId);
     } catch (err) {
+      if (this.disposed) return;
       this.store.showToast(err instanceof Error ? err.message : String(err));
     } finally {
       this.controlBusy = false;
@@ -454,11 +561,12 @@ export struct TerminalPage {
   }
 
   private async handleHandBack(): Promise<void> {
-    if (this.controlBusy) return;
+    if (this.disposed || this.controlBusy) return;
     this.controlBusy = true;
     try {
       await this.store.terminalHandBack(this.hostId, this.terminalId);
     } catch (err) {
+      if (this.disposed) return;
       this.store.showToast(err instanceof Error ? err.message : String(err));
     } finally {
       this.controlBusy = false;
@@ -466,11 +574,18 @@ export struct TerminalPage {
   }
 
   private async handleRestart(): Promise<void> {
+    if (this.disposed || this.locked || this.info?.id !== this.terminalId || !this.isEnded()) return;
+    const version = this.attachVersion;
     try {
       const next = await this.store.terminalRestart(this.hostId, this.terminalId);
-      if (next !== null) this.info = next;
+      if (version !== this.attachVersion || (next !== null && next.id !== this.terminalId)) return;
+      if (next !== null) {
+        this.updateInfo(next);
+        this.onInfoChange?.(next);
+      }
       await this.attachNow();
     } catch (err) {
+      if (version !== this.attachVersion) return;
       this.store.showToast(err instanceof Error ? err.message : String(err));
     }
   }
@@ -489,10 +604,31 @@ export struct TerminalPage {
     this.renaming = false;
     try {
       const updated = await this.store.terminalRename(this.hostId, this.terminalId, this.renameText.trim());
-      if (updated !== null) this.info = updated;
+      if (updated !== null) this.updateInfo(updated);
     } catch (err) {
       this.store.showToast(err instanceof Error ? err.message : String(err));
     }
+  }
+
+  private terminalMenu(): MenuElement[] {
+    const items: MenuElement[] = [{
+      value: this.copy().rename,
+      action: (): void => {
+        this.renameText = this.info !== null ? terminalDisplayName(this.info) : '';
+        this.renaming = true;
+      },
+    }];
+    if (this.isEnded()) {
+      items.push({ value: this.copy().restart, action: (): void => { void this.handleRestart(); } });
+    }
+    items.push({
+      value: this.copy().killTerminal,
+      action: (): void => {
+        if (this.info?.id !== this.terminalId || terminalNeedsCloseConfirm(this.info)) this.killConfirmOpen = true;
+        else void this.handleKill();
+      },
+    });
+    return items;
   }
 
   @Builder
@@ -541,23 +677,7 @@ export struct TerminalPage {
           Row() { Text('•••').fontSize(14).fontWeight(600).fontColor(this.palette.ink); }
             .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
             .justifyContent(FlexAlign.Center)
-            .bindMenu([
-              {
-                value: this.copy().rename,
-                action: (): void => {
-                  this.renameText = this.info !== null ? terminalDisplayName(this.info) : '';
-                  this.renaming = true;
-                },
-              },
-              { value: this.copy().restart, action: (): void => { void this.handleRestart(); } },
-              {
-                value: this.copy().killTerminal,
-                action: (): void => {
-                  if (this.info?.id !== this.terminalId || terminalNeedsCloseConfirm(this.info)) this.killConfirmOpen = true;
-                  else void this.handleKill();
-                },
-              },
-            ]);
+            .bindMenu(this.terminalMenu());
         }
         .width('100%').padding({ left: 14, right: 14, top: 12, bottom: 10 }).backgroundColor(this.palette.app);
       }
@@ -637,11 +757,7 @@ export struct TerminalPage {
               this.scheduleResize(false);
             }
           })
-          .onClick((): void => {
-            if (this.agentHolds()) {
-              this.tapGuardOpen = true;
-            }
-          })
+          .onClick((event: ClickEvent): void => this.tapOutput(event.x, event.y))
           .gesture(
             PanGesture({ direction: PanDirection.Vertical })
               .onActionStart((): void => {
@@ -752,9 +868,10 @@ export struct TerminalPage {
       .layoutWeight(1).width('100%');
 
       // Direct keyboard input bar + TerminalKeyBar (when editable)
-      if (!this.agentHolds() && !this.isEnded() && !this.locked) {
+      if (this.info?.id === this.terminalId && !this.agentHolds() && !this.isEnded() && !this.locked) {
         Row({ space: 8 }) {
           TextInput({ text: this.inputDraft, placeholder: this.copy().sendCommandPlaceholder })
+            .placeholderColor(this.palette.faint)
             .type(this.info?.waiting === 'password' ? InputType.Password : InputType.Normal)
             .fontSize(13.5).fontFamily(themeCodeFontFamily()).fontColor(this.palette.ink)
             .backgroundColor(this.palette.card).borderRadius(10).padding({ left: 10, right: 10, top: 7, bottom: 7 })

@@ -286,7 +286,7 @@ public enum NotificationSoundResolver {
     sessionOrigin: SessionOrigin? = nil,
     hasParentSession: Bool = false
   ) -> PushSoundDecision {
-    if isStale {
+    if isStale || (notice.kind == .subscriptionExpiry && notice.subscriptionReplay == true) {
       return PushSoundDecision(sound: .silent, interruptionLevel: .passive, scenario: nil)
     }
 
@@ -345,6 +345,9 @@ public struct NotificationSoundDedupeKey: Codable, Hashable, Sendable {
       self.init(specific: nil, broad: "ended:\(notice.host):\(notice.sessionId ?? "")")
     case .planLimit where notice.limitLevel == "reached":
       self.init(specific: nil, broad: "limit:\(notice.host):\(notice.agentId ?? "")")
+    case .subscriptionExpiry:
+      // Subscription events can arrive from several computers and have no Live Activity.
+      return nil
     case .planLimit, .routineEnded, .routinePaused, .deviceRequest, .deviceJoined:
       return nil
     }

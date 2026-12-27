@@ -113,6 +113,66 @@ final class MemorySecrets: SecretStore {
     #"{"name":"Desk","publicKey":"\#(desk.publicKey.base64EncodedString())","addresses":[]}"#
   }
 
+  @Test func reconnectRetainsUnknownFieldsAndClearsKnownValues() throws {
+    let file = file()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let extra = #""next:field":{"precise":1.2300,"labels":["x,y","a\"}"]}"#
+    let record = String(legacy.dropLast()) + #","account":"old","deviceName":"before",\#(extra)}"#
+    try write(file, entries: record)
+    let store = KnownHostStore(file: file)
+    let pairing = try #require(store.pairingID(for: desk.publicKey))
+    var connected = desk
+    connected.deviceName = "after"
+    try store.update(connected, pairing: pairing)
+    try store.update(connected, pairing: pairing)
+    #expect(KnownHostStore(file: file).hosts == [connected])
+    let result = try String(contentsOf: file, encoding: .utf8)
+    #expect(result.components(separatedBy: extra).count == 2)
+    #expect(!result.contains("before"))
+  }
+
+  @Test func activatesOnlyOneHostPerKeyAndKeepsBothRecords() throws {
+    let file = file()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let duplicate = legacy.replacingOccurrences(of: "Desk", with: "Other")
+    try write(file, entries: "\(legacy),\(damaged),\(duplicate)")
+    let store = KnownHostStore(file: file)
+    #expect(store.hosts == [desk])
+    #expect(store.notificationHosts == [desk])
+    try store.discardDamaged(confirmed: store.recovery)
+    #expect(try String(contentsOf: file, encoding: .utf8).contains(duplicate))
+    #expect(KnownHostStore(file: file).hosts == [desk])
+    try store.remove(desk.id)
+    #expect(KnownHostStore(file: file).hosts.isEmpty)
+  }
+
+  @Test func recoveryConfirmsTheBytesShownEvenAfterAnotherRead() throws {
+    let file = file()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    try write(file, entries: "\(legacy),null")
+    let store = KnownHostStore(file: file)
+    let remove = store.recovery
+    try write(file, entries: "\(legacy),17")
+    store.open()
+    #expect(throws: KnownHostStore.RecoveryError.changed) { try store.discardDamaged(confirmed: remove) }
+    #expect(try String(contentsOf: file, encoding: .utf8).contains(",17"))
+    try Data("first".utf8).write(to: file)
+    store.open()
+    let clear = store.recovery
+    try Data("second".utf8).write(to: file)
+    store.open()
+    #expect(throws: KnownHostStore.RecoveryError.changed) { try store.startOver(confirmed: clear) }
+    #expect(try Data(contentsOf: file) == Data("second".utf8))
+    try store.startOver(confirmed: store.recovery)
+    #expect(store.readout == .opened(damaged: 0))
+  }
+
+  @Test func recognizesStorageExhaustion() {
+    #expect(KnownHostStore.isOutOfSpace(CocoaError(.fileWriteOutOfSpace)))
+    #expect(KnownHostStore.isOutOfSpace(POSIXError(.ENOSPC)))
+    #expect(!KnownHostStore.isOutOfSpace(CocoaError(.fileReadNoPermission)))
+  }
+
   @Test func preservesDamagedEntriesAcrossOtherEdits() throws {
     let file = file()
     defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
@@ -131,7 +191,7 @@ final class MemorySecrets: SecretStore {
     try store.remove(desk.id)
     #expect(try String(contentsOf: file, encoding: .utf8).contains(damaged))
     #expect(KnownHostStore(file: file).hosts == [other])
-    try store.discardDamaged()
+    try store.discardDamaged(confirmed: store.recovery)
     #expect(store.readout == .opened(damaged: 0))
     #expect(KnownHostStore(file: file).hosts == [other])
     #expect(try !String(contentsOf: file, encoding: .utf8).contains(damaged))
@@ -164,8 +224,8 @@ final class MemorySecrets: SecretStore {
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 2)
     let copy = folder.appending(path: "known-hosts.damaged-1.json")
     #expect(try Data(contentsOf: copy) == broken)
-    #expect(throws: (any Error).self) { try store.discardDamaged() }
-    try store.startOver()
+    #expect(throws: (any Error).self) { try store.discardDamaged(confirmed: store.recovery) }
+    try store.startOver(confirmed: store.recovery)
     #expect(store.readout == .opened(damaged: 0))
     #expect(try Data(contentsOf: copy) == broken)
     try store.save(laptop)
@@ -184,11 +244,11 @@ final class MemorySecrets: SecretStore {
     let store = KnownHostStore(file: file)
     #expect(throws: (any Error).self) { try store.save(laptop) }
     #expect(store.readout == .damagedFile(copy: nil))
-    #expect(throws: (any Error).self) { try store.startOver() }
+    #expect(throws: (any Error).self) { try store.startOver(confirmed: store.recovery) }
     #expect(try Data(contentsOf: file) == broken)
     try FileManager.default.removeItem(at: folder.appending(path: "known-hosts.damaged-1.json"))
     #expect(!store.open())
-    try store.startOver()
+    try store.startOver(confirmed: store.recovery)
     #expect(store.readout == .opened(damaged: 0))
   }
 
@@ -202,11 +262,11 @@ final class MemorySecrets: SecretStore {
     let store = KnownHostStore(file: file)
     let replacement = Data("second".utf8)
     try replacement.write(to: file)
-    #expect(throws: (any Error).self) { try store.startOver() }
+    #expect(throws: (any Error).self) { try store.startOver(confirmed: store.recovery) }
     #expect(try Data(contentsOf: folder.appending(path: "known-hosts.damaged-1.json")) == original)
     #expect(try Data(contentsOf: folder.appending(path: "known-hosts.damaged-2.json")) == replacement)
     try write(file, entries: legacy)
-    try store.startOver()
+    try store.startOver(confirmed: store.recovery)
     #expect(store.hosts == [desk])
     #expect(KnownHostStore(file: file).hosts == [desk])
   }
@@ -221,7 +281,8 @@ final class MemorySecrets: SecretStore {
     let store = KnownHostStore(file: file)
     #expect(throws: (any Error).self) { try store.save(laptop) }
     #expect(store.readout == .unavailable)
-    #expect(throws: (any Error).self) { try store.startOver() }
+    #expect(store.notificationHosts == nil)
+    #expect(throws: (any Error).self) { try store.startOver(confirmed: store.recovery) }
     #expect(try manager.contentsOfDirectory(atPath: folder.path).count == 1)
     try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     try store.save(laptop)

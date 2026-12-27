@@ -1,7 +1,16 @@
 package com.anzhiyu.yuyucode.kit.yuyu
 
+import com.anzhiyu.yuyucode.kit.model.HostAppIssue
+
 /** Copy for the services available in this build, separate from the upstream catalogs. */
 object YuyuServiceText {
+    fun appIssue(chinese: Boolean, issue: HostAppIssue): String = when (issue) {
+        HostAppIssue.SUSPENDED -> if (chinese) "这台电脑的内存用光了，macOS 暂停了鱼鱼 Code 的窗口。到那台电脑上点「继续」，会话还在跑。"
+            else "That computer ran out of memory, so macOS paused the Yuyu Code window. Click “Resume” on that computer. Your session is still running."
+        HostAppIssue.UNRESPONSIVE -> if (chinese) "鱼鱼 Code 的窗口没有响应，会话还在跑"
+            else "The Yuyu Code window is not responding. Your session is still running."
+    }
+
     fun deviceLimit(chinese: Boolean, devices: Int?, limit: Int?): String {
         val count = if (devices != null && limit != null) " ($devices/$limit)" else ""
         return if (chinese) "已达到设备上限$count。请移除一台不用的设备后重试。"

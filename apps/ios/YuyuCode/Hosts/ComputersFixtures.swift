@@ -261,8 +261,16 @@
         case "sessions.discoverImportable": return found(now)
         case "sessions.importBatch":
           guard case .array(let items)? = params["items"] else { return nil }
-          imported.formUnion(items.compactMap { $0["clientKey"]?.stringValue })
-          return ["importedCount": .int(items.count), "failedCount": 0]
+          let results = items.map { item -> JSONValue in
+            let key = item["clientKey"] ?? .null
+            guard let harness = item["harnessId"]?.stringValue, let session = item["acpSessionId"]?.stringValue else {
+              return ["clientKey": key, "ok": false, "error": ["code": "invalid_params"]]
+            }
+            imported.insert("\(harness):\(session)")
+            return ["clientKey": key, "ok": true]
+          }
+          let count = results.count { $0["ok"] == true }
+          return ["results": .array(results), "importedCount": .int(count), "failedCount": .int(items.count - count)]
         case "fs.roots":
           return [
             "home": .string(home), "sep": "/",
@@ -464,11 +472,12 @@
           ("codex", "dotfiles", "Clean up the zsh startup", 19, 9),
         ]
         let sessions: [JSONValue] = rows.enumerated().compactMap { index, row in
-          let key = "\(row.0):\(index)"
+          let source = "found-\(index)"
+          let key = "\(row.0):\(source)"
           guard !imported.contains(key) else { return nil }
           return [
             "dedupeKey": .string(key), "harnessId": .string(row.0), "agentId": .string(row.0),
-            "acpSessionId": .string("found-\(index)"),
+            "acpSessionId": .string(source),
             "title": .string(row.2),
             "updatedAt": .string(Date(timeIntervalSince1970: now / 1000 - row.3 * 86_400).ISO8601Format()),
             "messageCount": .int(row.4), "cwd": .string("\(home)/code/\(row.1)"),

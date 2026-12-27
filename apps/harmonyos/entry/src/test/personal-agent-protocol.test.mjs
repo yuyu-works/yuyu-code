@@ -773,6 +773,31 @@ test('a deliverable file is read to its end, and a part of it never passes for t
   }
 });
 
+test('deliverable chunks must have a stable size, consecutive offsets and exact lengths', async () => {
+  const read = (media, last) => {
+    const chunk = async (_host, _project, _path, offset) => {
+      const part = offset === 0
+        ? { size: 4, offset, length: 2, bytes: Uint8Array.of(1, 2) }
+        : { size: 4, offset, length: 2, bytes: Uint8Array.of(3, 4), ...last };
+      return { kind: 'granted', ...part, media: { size: part.size } };
+    };
+    return loadDeliverableFileBytes('h1', 'bot-1', { relativePath: 'file' }, {
+      readWorkspace: async () => ({
+        path: 'file', size: 4, workspacePath: '/ws', binary: true, mediaFile: media ? { size: 4 } : undefined,
+      }),
+      readMedia: chunk,
+      readRawFile: media ? undefined : chunk,
+    });
+  };
+  for (const media of [false, true]) {
+    assert.deepEqual(await read(media, {}), Uint8Array.of(1, 2, 3, 4));
+    assert.equal(await read(media, { size: 3, length: 1, bytes: Uint8Array.of(3) }), null);
+    assert.equal(await read(media, { length: 3, bytes: Uint8Array.of(3, 4, 5) }), null);
+    assert.equal(await read(media, { offset: 0 }), null);
+    assert.equal(await read(media, { length: 1 }), null);
+  }
+});
+
 test('PDF export of an artifact on another computer names its host and session', () => {
   const remotePdfExport = buildArtifactExportParams('art_sheet_1', 3, 'pdf', {
     hostId: 'h-remote',

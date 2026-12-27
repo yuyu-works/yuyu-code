@@ -175,6 +175,7 @@ import {
   isBotRoutingMode,
   isBotWebhookAuthMode,
   parseHostMessage,
+  parseMcpToolRef,
   parsePendingConfig,
   parsePermissionRisk,
   parsePermissionRuleMeta,
@@ -975,6 +976,7 @@ function parseBotGrantAsk(value: unknown): BotGrantAsk | undefined {
     level: parseGrantLevel(raw.level, 'read'),
     expiresAt: num(raw.expiresAt, 0),
     registerProjectOnly: optBool(raw.registerProjectOnly),
+    unregisterProjectOnly: optBool(raw.unregisterProjectOnly),
     ssh,
   };
 }
@@ -1773,6 +1775,8 @@ export function parseBotHostTargets(value: unknown): BotHostTarget[] {
       online: bool(obj.online, false),
       isSelf,
       projects,
+      // A partial or missing list cannot establish that a granted project was removed.
+      projectsUnavailable: !Array.isArray(obj.projects) || projects.length !== obj.projects.length,
       extraFolders: parseBotAuthorizedFolders(obj.extraFolders),
       agents,
       load,
@@ -2412,6 +2416,7 @@ export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | 
     requestedProjectName: optStr(raw.requestedProjectName),
     requestedFolder: optBool(raw.requestedFolder),
     registerProjectOnly: optBool(raw.registerProjectOnly),
+    unregisterProjectOnly: optBool(raw.unregisterProjectOnly),
     availableProjects,
     existingProjects: strArray(raw.existingProjects),
     reason: str(raw.reason),
@@ -2566,10 +2571,9 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
   const rawPerm = asObj(raw.permission);
   if (rawPerm !== undefined) {
     const requestId = str(rawPerm.requestId) || id;
-    const rawTool = asObj(rawPerm.mcpTool);
-    const toolServer = str(rawTool?.server);
-    const toolName = str(rawTool?.tool);
-    const mcpTool = toolServer.length > 0 && toolName.length > 0 ? { server: toolServer, tool: toolName } : undefined;
+    const reason = str(rawPerm.reason);
+    const mcpTool = parseMcpToolRef(rawPerm.mcpTool);
+    const displayMcpTool = parseMcpToolRef(rawPerm.displayMcpTool);
     const options: PermissionOption[] = [];
     for (const item of asArr(rawPerm.options)) {
       const opt = asObj(item);
@@ -2597,15 +2601,16 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       toolKind,
       title: toolTitle,
       titleMessage: toolTitleMessage,
-      command: permissionCommandOf(toolKind, toolTitle, str(raw.rawInput), mcpTool),
+      command: permissionCommandOf(toolKind, toolTitle, str(raw.rawInput), mcpTool ?? displayMcpTool),
       filePath: locations.length > 0 ? locations[0].path : undefined,
       locationPaths: locations.length > 0 ? locations.map((loc: BotWorkRequestLocation): string => loc.path) : undefined,
       mcpTool,
+      displayMcpTool,
       rawInput: optStr(raw.rawInput),
       summary: str(raw.reason) || toolTitle,
       risk: parsePermissionRisk(rawPerm.risk),
       risky: typeof rawPerm.risky === 'boolean' ? rawPerm.risky : undefined,
-      reason: optStr(rawPerm.reason),
+      reason: reason.trim().length > 0 ? reason : optStr(raw.reason),
       texts: permissionResult === undefined ? parseRequestTexts(raw.content) : undefined,
       options,
       resolvedOptionId: permissionResult !== undefined
@@ -2978,12 +2983,12 @@ function encodeTargets(targets: BotTargetRef[]): WireObj[] {
   });
 }
 
-function encodeBotLimits(limits: BotLimits): WireObj {
+function encodeBotLimits(limits: Partial<BotLimits>): WireObj {
   const out: WireObj = {};
-  out.maxConcurrent = limits.maxConcurrent;
-  out.maxDaily = limits.maxDaily;
-  out.timeLimitMinutes = limits.timeLimitMinutes;
-  out.maxUnattendedRounds = limits.maxUnattendedRounds;
+  if (limits.maxConcurrent !== undefined) out.maxConcurrent = limits.maxConcurrent;
+  if (limits.maxDaily !== undefined) out.maxDaily = limits.maxDaily;
+  if (limits.timeLimitMinutes !== undefined) out.timeLimitMinutes = limits.timeLimitMinutes;
+  if (limits.maxUnattendedRounds !== undefined) out.maxUnattendedRounds = limits.maxUnattendedRounds;
   if (limits.inactivityLimitMinutes !== undefined) {
     out.inactivityLimitMinutes = limits.inactivityLimitMinutes;
   }

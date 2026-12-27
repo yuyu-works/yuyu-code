@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { sampleOf } from './host-contract.mjs';
 import { hostModule } from './host-source.mjs';
-import { controls, load, open, sheetsIn, textOn } from './ets-page.mjs';
+import { all, controls, load, open, sheetsIn, textOn } from './ets-page.mjs';
 import * as kit from '../main/ets/index.ts';
 import { newSessionCommands } from '../../../entry/src/main/ets/state/ComposerInput.ts';
 import * as format from '../../../entry/src/main/ets/state/UsageLimitsFormat.ts';
@@ -51,7 +51,7 @@ const { HostAgentsPage } = load('pages/HostAgentsPage.ets', parts);
 const { HostHarnessesPage } = load('pages/HostHarnessesPage.ets', parts);
 const { HostAgentDetailPage } = load('pages/HostAgentDetailPage.ets', parts);
 const { NewSessionAgentBlock, NewSessionAgentSheet, NewSessionProjectSheet, buildAgentDisplayRows } =
-  load('components/NewSessionBlocks.ets', { ...parts, agentMarkMedia: () => null });
+  load('components/NewSessionBlocks.ets', { ...parts, agentMarkMedia: () => null, projectStrings: () => ({ noProject: 'No project' }) });
 let projectsMenu;
 let composer;
 const { NewSessionPage } = load('pages/NewSessionPage.ets', {
@@ -125,7 +125,7 @@ function paired(agent, error) {
     hostSettingsByHost: {}, noProjectByHost: {},
     sessions: [], artifacts: [], newTiles: [], threads: {}, commandsByHost: {}, draftImageUnsupported: {}, allAgentsByHost: {}, agentProvidersByHost: {},
     agentOptionsByHost: {}, newSessionText: () => '', newSessionDraftHost() {}, shouldShowStarPrompt: () => false,
-    canUpload: () => false, workflowsForHost: () => [], defaultStartAgentForHost() {}, providersForHost: () => [],
+    canUpload: () => false, startableWorkflows: () => [], defaultStartAgentForHost() {}, providersForHost: () => [],
   }.report(agent);
 }
 
@@ -327,6 +327,51 @@ test('Overview asks to sign in a signed-out agent none of whose providers can be
 
 test('Overview asks to sign in a signed-out agent on a computer that reports neither field', () => {
   assert.match(signInAlert({}), /Out needs you to sign in again/);
+});
+
+test('a program path refill does not count as an edit until the user changes it', async () => {
+  const status = { ...installed, program: 'tool', binaryOverride: '/cached/tool' };
+  const store = paired(status);
+  const page = show(HostAgentDetailPage, store);
+  const change = all(page, 'TextInput').at(-1).onChange[0];
+  change(page.binaryDraft);
+  assert.equal(page.binaryTouched, false);
+  store.report({ ...status, binaryOverride: '/fresh/tool' });
+  await new Promise(setImmediate);
+  assert.equal(page.binaryDraft, '/fresh/tool');
+  change('/edited/tool');
+  assert.equal(page.binaryTouched, true);
+  page.syncFromAgent(false);
+  assert.equal(page.binaryDraft, '/edited/tool');
+});
+
+test('the agent program path keeps edits across the opening refresh, including an empty draft', async () => {
+  for (const edit of [undefined, '/new/tool', '']) {
+    const status = { ...installed, program: 'tool', binaryOverride: '/cached/tool' };
+    const store = paired(status);
+    const read = Promise.withResolvers();
+    store.refreshHostAgents = () => read.promise;
+    const page = show(HostAgentDetailPage, store);
+    assert.equal(page.binaryDraft, '/cached/tool');
+    if (edit !== undefined) all(page, 'TextInput').at(-1).onChange[0](edit);
+    store.report({ ...status, binaryOverride: '/fresh/tool' });
+    read.resolve();
+    await new Promise(setImmediate);
+    assert.equal(page.binaryDraft, edit ?? '/fresh/tool');
+    assert.equal(page.canSaveBinary(), edit === '/new/tool');
+  }
+});
+
+test('the agent program path stays editable after a failed refresh or save', async () => {
+  const store = paired({ ...installed, program: 'tool', binaryOverride: '/cached/tool' });
+  const page = show(HostAgentDetailPage, store);
+  all(page, 'TextInput').at(-1).onChange[0]('/custom/tool');
+  await new Promise(setImmediate);
+  store.setHostAgentBinary = async () => { throw refusal; };
+  await page.saveBinary();
+  page.syncFromAgent(false);
+  assert.equal(page.binaryDraft, '/custom/tool');
+  assert.equal(page.canSaveBinary(), true);
 });
 
 test('the agent page shows the plan and which providers are signed in, and takes a key only where the host does', () => {
@@ -634,6 +679,33 @@ test('does not mark a wrongProgram CLI override as cliInstalled in LiveSessions'
   assert.equal(byId.get('pi')?.hasInstallMethods, false);
   assert.equal(byId.get('codex')?.cliInstalled, true);
   assert.equal(byId.get('codex')?.cliTooOld, true);
+});
+
+test('only a regular new session offers No project', async () => {
+  const store = paired(installed);
+  const page = open(NewSessionPage, { store, palette: {}, strings: { language: 'en' } });
+  const resume = [];
+  store.newDraftKey = id => id;
+  const payload = kit.normalizeIncomingShareRecords('incoming', 1, [{ content: 'hello' }]);
+  const share = { owner: 'first', payload, note: '', newSession: true, hostId: 'mac', projectPath: '/x' };
+  store.shareTarget = (id, hostId, path) =>
+    id === payload.id && hostId === share.hostId && path === share.projectPath ? share : undefined;
+  Object.assign(page, {
+    initialHostId: share.hostId, initialProjectPath: share.projectPath,
+    hosts: [{ id: 'mac' }], hostId: 'mac', projects: [{ path: '/x', name: 'x' }], projectPath: '/x',
+    showProjectSheet: true, onResumeShare: (...args) => resume.push(args),
+  });
+  for (const shareId of ['incoming', '']) {
+    page.shareId = shareId;
+    textOn(page);
+    assert.equal(textOn(open(NewSessionProjectSheet, projectsMenu)).includes('No project'), !shareId);
+    assert.equal(composer.allowNoProject, !shareId);
+  }
+  page.shareId = 'incoming';
+  await page.chooseProject(null);
+  assert.deepEqual(resume, []);
+  await page.chooseProject('/y');
+  assert.deepEqual(resume, [['incoming', 'mac', '/y']]);
 });
 
 test('New session orders pinned projects before recents, including when searching', () => {

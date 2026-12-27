@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { mergeComposerCommands } from '../main/ets/state/ComposerInput.ts';
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
 import * as swarmProtocol from '../main/ets/state/SwarmProtocol.ts';
@@ -120,7 +120,6 @@ function loadHarness() {
     SessionDelegateSheet: noop,
     SessionExportSheet: noop,
     SessionInfoSheet: noop,
-    SessionOutlineSheet: noop,
     SideChatSheet: noop,
     SessionViewersSheet: noop,
     WorktreeSheet: noop,
@@ -147,6 +146,7 @@ function loadHarness() {
   ]) {
     Object.assign(parts, load(path, parts));
   }
+  parts.SessionOutlineSheet = load('components/SessionSheets.ets', parts).SessionOutlineSheet;
   const detailParts = { ...parts, mergeComposerCommands };
   const { SessionDetailPage: RealSessionDetailPage } = load('pages/SessionDetailPage.ets', detailParts);
   return { parts, RealSessionDetailPage, getLastSessionProps: () => lastSessionProps };
@@ -191,6 +191,68 @@ const makeEntries = (pairs) => pairs.map(([id, text], idx) => ({
   content: [{ type: 'text', text }],
   timestamp: 1000 + idx * 100,
 }));
+
+test('Session outline keeps its content until dismissal on close, jump and system back', (t) => {
+  const { parts, RealSessionDetailPage } = loadHarness();
+  const { store } = openApp(new Map(), { ...botHelpers, ...swarmProtocol });
+  const sessionId = 'h1/sess-main';
+  store.activeSessionId = sessionId;
+  store.activeThread = { sessionId, entries: makeEntries([['prompt', 'Check the build']]) };
+  store.isLive = () => false;
+  store.openSession = noop;
+  store.ensureSessionLimits = noop;
+  store.refreshSwarmMemberAsks = noop;
+  store.refreshAgentOptions = async () => {};
+  const page = open(RealSessionDetailPage, {
+    store, sessionId, palette, strings: { language: 'en' }, hideHeader: true,
+    getUIContext: () => ({ getFocusController: () => ({ clearFocus: noop }) }),
+  });
+  t.after(() => page.aboutToDisappear());
+  const jumps = [];
+  page.searchChanged = () => jumps.push(page.findTargetEntryId);
+  for (const action of ['close', 'back', 'jump', 'close']) {
+    page.openSheet('outline');
+    const sheet = mountedComponent(page, parts.SessionOutlineSheet);
+    const binding = all(page, 'Stack').find(set => set.bindSheet)?.bindSheet;
+    assert.equal(binding[0], true);
+    assert.ok(textOn(sheet).includes('Check the build'));
+    if (action === 'close') all(sheet, 'Stack').find(set => set.onClick).onClick[0]();
+    if (action === 'jump') controls(sheet).find(c => c.label.includes('Check the build')).press();
+    if (action !== 'back') assert.equal(page.sheetOpen, false);
+    assert.equal(page.activeSheetKind, 'outline', action);
+    binding[2].onDisappear();
+    assert.equal(page.sheetOpen, false);
+    assert.equal(page.activeSheetKind, 'none');
+    assert.equal(mountedComponent(page, parts.SessionOutlineSheet), undefined);
+  }
+  assert.deepEqual(jumps, ['prompt']);
+});
+
+test('Bot chat lists keep the main chat first and group working and waiting sessions by recency', () => {
+  const { parts } = loadHarness();
+  const bot = makeBot();
+  const sessions = new Map();
+  const add = (id, kind, updatedAt, state, archived = false) => {
+    bot.chats.push({ id, kind, updatedAt, createdAt: 1, sessionId: id, title: id, archived });
+    sessions.set('h1/' + id, { updatedAt, ...state });
+  };
+  add('busy', 'user', 10, { phase: 'running' });
+  add('ask', 'user', 20, { pendingRequestCount: 1 });
+  add('closed', 'user', 400, { phase: 'running' }, true);
+  add('recent', 'channel', 300, { phase: 'idle' });
+  add('waiting', 'channel', 30, { phase: 'needs_you' });
+  const props = { bot, hostId: 'h1', store: { findSession: id => sessions.get(id) } };
+  const sheet = Object.assign(new parts.BotChatSwitcherSheet.struct(), props);
+  const { BotPage } = load('pages/BotPage.ets', parts);
+  const page = Object.assign(new BotPage.struct(), props);
+  const ids = list => list.map(chat => chat.id);
+  assert.deepEqual(ids(sheet.directChats()), ['main', 'ask', 'busy', 'side', 'blank']);
+  assert.deepEqual(ids(page.yourChats(bot)), ['ask', 'busy', 'side', 'blank']);
+  assert.deepEqual(ids(sheet.channelChats()), ['waiting', 'recent']);
+  assert.deepEqual(ids(page.channelChats(bot)), ['waiting', 'recent']);
+  sessions.clear();
+  assert.deepEqual(ids(sheet.directChats()), ['main', 'side', 'blank', 'ask', 'busy']);
+});
 
 test('BotChatPage opens Find in session from the chat switcher menu, searches this chat, and jumps between matches (#1279)', async () => {
   const { parts, RealSessionDetailPage, getLastSessionProps } = loadHarness();

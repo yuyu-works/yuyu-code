@@ -7,7 +7,7 @@
 import { VoiceButton, VoiceRecordingBar } from './VoiceRecordingBar';
 import type { VoiceDraft } from '../state/VoiceInputController';
 import { LengthMetrics } from '@kit.ArkUI';
-import { modelRefreshFailedText, noSentMessagesText, sentMessagesText } from '../yuyu/YuyuSessionText';
+import { modelRefreshFailedText, noSentMessagesText, sentMessagesText, workflowAttachmentHint } from '../yuyu/YuyuSessionText';
 import type { SentText } from '../state/ComposerInput';
 import { camera } from '@kit.CameraKit';
 import type {
@@ -130,6 +130,7 @@ export struct NewSessionComposer {
   @Prop worktreeLabel: string = '';
   @Prop worktreeActive: boolean = false;
   @Prop canPickWorktree: boolean = false;
+  @Prop workflowMode: boolean = false;
   @Prop workflowName: string = '';
   @Prop hasWorkflows: boolean = false;
   /** When true (v21 block layout), hides the bottom Computer/Project/Local tray row. */
@@ -189,7 +190,7 @@ export struct NewSessionComposer {
     Column({ space: 2 }) {
       ForEach(this.matchingSlashCommands(), (cmd: SessionCommand) => {
         Row({ space: 8 }) {
-          Text(`/${cmd.name}`)
+          Text(cmd.inputHint ? `/${cmd.name} ${cmd.inputHint}` : `/${cmd.name}`)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '75%' })
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
@@ -213,7 +214,7 @@ export struct NewSessionComposer {
           this.caret = filled.length;
           setTimeout((): void => this.editor.caretPosition(filled.length), 0);
         });
-      }, (cmd: SessionCommand): string => JSON.stringify([cmd.name, cmd.description]));
+      }, (cmd: SessionCommand): string => JSON.stringify([cmd.name, cmd.description, cmd.inputHint]));
     }
     .width('100%')
     .padding(4)
@@ -271,6 +272,12 @@ export struct NewSessionComposer {
       Column() {
         Column({ space: 0 }) {
           if (this.items.length > 0) {
+            if (this.workflowMode) {
+              Text(workflowAttachmentHint(this.strings.language))
+                .fontSize(scaledFont(14, this.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .padding({ left: 12, right: 12, top: 8 });
+            }
             AttachmentTray({
               draftHost: this.draftHost, draftOwner: this.draftOwner, readUnsupported: this.readUnsupported,
               readDraftImage: this.readDraftImage,
@@ -315,7 +322,9 @@ export struct NewSessionComposer {
           });
         }
         Row({ space: 4 }) {
-          this.AttachButton();
+          if (!this.workflowMode) {
+            this.AttachButton();
+          }
           if (this.workflowName.length > 0) {
             Row({ space: 5 }) {
               YuyuIcon({ icon: 'flowchart', iconSize: 13, tint: this.palette.fox });
@@ -676,6 +685,7 @@ export struct ComposerMenuLayer {
   @Prop host: HostSummary | undefined = undefined;
   @Prop onlineHosts: HostSummary[] = [];
   @Prop project: LiveProject | undefined = undefined;
+  @Prop allowNoProject: boolean = true;
   @Prop noProject: boolean = false;
   @Prop projectsList: LiveProject[] = [];
   @Prop agents: LiveAgent[] = [];
@@ -961,7 +971,7 @@ export struct ComposerMenuLayer {
               }
               ForEach(this.commands, (command: SessionCommand) => {
                 this.CommandRow(command);
-              }, (command: SessionCommand): string => JSON.stringify([command.name, command.description]));
+              }, (command: SessionCommand): string => JSON.stringify([command.name, command.description, command.inputHint]));
             }
           }
           .width('100%')
@@ -1030,6 +1040,11 @@ export struct ComposerMenuLayer {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .width('100%');
+      if (command.inputHint) {
+        Text(command.inputHint)
+          .fontSize(scaledFont(12.5, this.textSizeIndex)).fontFamily(MONO_FONT_FAMILY)
+          .fontColor(this.palette.ink3).width('100%');
+      }
       if (command.description.length > 0) {
         Text(command.description)
           .fontSize(scaledFont(13, this.textSizeIndex))
@@ -1133,7 +1148,9 @@ export struct ComposerMenuLayer {
       Column() {
         Scroll() {
           Column() {
-            this.ProjectRow(null);
+            if (this.allowNoProject) {
+              this.ProjectRow(null);
+            }
             ForEach(this.projectsList, (project: LiveProject) => {
               this.ProjectRow(project);
             }, (project: LiveProject): string => project.path);

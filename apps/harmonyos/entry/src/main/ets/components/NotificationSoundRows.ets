@@ -1,5 +1,6 @@
 // The sound of each kind of notification on this device, under Settings > Notifications.
 
+import { LengthMetrics } from '@kit.ArkUI';
 import { NOTIFICATION_SOUND_CHOICES, NOTIFICATION_SOUND_SCENARIOS, notificationSoundPlan } from '@yuyu/kit';
 import type { NotificationSoundChoice, NotificationSoundPlan, NotificationSoundScenario } from '@yuyu/kit';
 import { notificationController } from '../state/NotificationController';
@@ -75,36 +76,48 @@ export struct NotificationSoundRows {
             YuyuIcon({ icon: this.icon(scenario), iconSize: 20, tint: this.palette.iconInk });
           }
           .width(24);
-          Column({ space: 2 }) {
-            Text(soundScenarioText(scenario, this.language).title)
-              .fontSize(scaledFont(16, this.textSizeIndex))
-              .fontColor(this.palette.ink);
-            Text(soundScenarioText(scenario, this.language).note)
-              .fontSize(scaledFont(12.5, this.textSizeIndex))
-              .fontColor(this.palette.ink3);
+          Flex({ wrap: this.textSizeIndex > 2 ? FlexWrap.Wrap : FlexWrap.NoWrap,
+            justifyContent: FlexAlign.End, alignItems: ItemAlign.Center,
+            space: { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(6) } }) {
+            // Reserve room for the title in the same units as its font. Move both controls together.
+            Column({ space: 2 }) {
+              Text(soundScenarioText(scenario, this.language).title)
+                .fontSize(scaledFont(16, this.textSizeIndex))
+                .fontColor(this.palette.ink);
+              Text(soundScenarioText(scenario, this.language).note)
+                .fontSize(scaledFont(12.5, this.textSizeIndex))
+                .fontColor(this.palette.ink3);
+            }
+            .alignItems(HorizontalAlign.Start)
+            .width(`${scaledFont(this.language === 'en' ? 116 : 96, this.textSizeIndex)}fp`)
+            .constraintSize({ maxWidth: '100%' })
+            .flexGrow(1)
+            .flexShrink(this.textSizeIndex > 2 ? 0 : 1);
+            Row({ space: 12 }) {
+              Row({ space: 4 }) {
+                Text(this.chosenText(scenario))
+                  .fontSize(scaledFont(13.5, this.textSizeIndex))
+                  .fontColor(this.palette.ink2);
+                YuyuIcon({ icon: 'chevron-down', iconSize: 13, tint: this.palette.ink3 });
+              }
+              .constraintSize({ minHeight: 32 })
+              .bindMenu(this.menu(scenario));
+              Stack({ alignContent: Alignment.Center }) {
+                YuyuIcon({
+                  icon: 'play', iconSize: 13, tint: this.canPreview(scenario) ? this.palette.ink2 : this.palette.faint,
+                });
+              }
+              .width(32)
+              .height(32)
+              .borderRadius(16)
+              .backgroundColor(this.palette.subtle)
+              .enabled(this.canPreview(scenario))
+              .accessibilityText(soundPreviewText(soundScenarioText(scenario, this.language).title, this.language))
+              .onClick((): void => notificationController.previewSound(scenario));
+            }
+            .flexShrink(0);
           }
-          .alignItems(HorizontalAlign.Start)
           .layoutWeight(1);
-          Row({ space: 4 }) {
-            Text(this.chosenText(scenario))
-              .fontSize(scaledFont(13.5, this.textSizeIndex))
-              .fontColor(this.palette.ink2);
-            YuyuIcon({ icon: 'chevron-down', iconSize: 13, tint: this.palette.ink3 });
-          }
-          .constraintSize({ minHeight: 32 })
-          .bindMenu(this.menu(scenario));
-          Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({
-              icon: 'play', iconSize: 13, tint: this.canPreview(scenario) ? this.palette.ink2 : this.palette.faint,
-            });
-          }
-          .width(32)
-          .height(32)
-          .borderRadius(16)
-          .backgroundColor(this.palette.subtle)
-          .enabled(this.canPreview(scenario))
-          .accessibilityText(soundPreviewText(soundScenarioText(scenario, this.language).title, this.language))
-          .onClick((): void => notificationController.previewSound(scenario));
         }
         .width('100%')
         .padding({ left: 14, right: 14, top: 11, bottom: 11 })

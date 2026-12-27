@@ -4,6 +4,8 @@ import type { ChannelCompression } from './Channel';
 
 export type ResponseFailure = 'transport' | 'invalid_message';
 
+export type ArchiveWriter = (chunk: Uint8Array) => Promise<void>;
+
 type DownloadKind = 'field' | 'response';
 
 interface StreamSlot {
@@ -31,6 +33,7 @@ interface PendingMultiDownload {
 
 interface Download {
   kind: DownloadKind;
+  writeArchive?: ArchiveWriter;
   request: number;
   result?: Record<string, unknown>;
   group?: PendingMultiDownload;
@@ -87,6 +90,7 @@ export function findStreamPlaceholders(value: unknown): StreamPlaceholder[] {
 export class HostDownloads {
   private active: Map<number, Download> = new Map();
   private rawResponseHandlers: Map<number, (bytes: Uint8Array) => void> = new Map();
+  private archiveWriters = new Map<number, ArchiveWriter>();
   private allocated: number = 0;
 
   private readonly deliver: (raw: string) => void;
@@ -114,7 +118,19 @@ export class HostDownloads {
     this.beginPlaceholders(request, result, [{ stream, size, slot: { parentObj: result, keyStr: 'bytes' } }]);
   }
 
+  expectArchive(request: number, write: ArchiveWriter): void {
+    this.archiveWriters.set(request, write);
+  }
+
   beginPlaceholders(request: number, result: unknown, placeholders: StreamPlaceholder[]): void {
+    const writeArchive = this.archiveWriters.get(request);
+    this.archiveWriters.delete(request);
+    if (writeArchive && placeholders.length > 0 && (placeholders.length !== 1 || placeholders[0].slot.parentObj !== result ||
+      placeholders[0].slot.keyStr !== 'bytes' || (result as Record<string, unknown>)?.kind !== 'granted')) {
+      for (const field of placeholders) this.rejectStream(field.stream);
+      this.fail(request);
+      return;
+    }
     if (placeholders.length === 0) {
       this.rawResponseHandlers.delete(request);
       this.deliver(JSON.stringify({ type: 'response', id: request, result }));
@@ -141,7 +157,7 @@ export class HostDownloads {
         totalSize += p.size;
       }
     }
-    if (totalSize > MAX_CHANNEL_MESSAGE - this.allocated) {
+    if (!writeArchive && totalSize > MAX_CHANNEL_MESSAGE - this.allocated) {
       for (let i = 0; i < placeholders.length; i++) {
         this.cancel(placeholders[i].stream);
       }
@@ -159,24 +175,26 @@ export class HostDownloads {
       failed: false,
       streams: streamIds,
     };
-    this.allocated += totalSize;
+    if (!writeArchive) this.allocated += totalSize;
     for (let i = 0; i < placeholders.length; i++) {
       const p = placeholders[i];
       this.active.set(p.stream, {
         kind: 'field',
+        writeArchive,
         request,
         group,
         slot: p.slot,
         deflated: false,
         expectedSize: p.size,
-        bytes: p.size !== undefined ? new Uint8Array(p.size) : undefined,
-        chunks: p.size === undefined ? [] : undefined,
+        bytes: !writeArchive && p.size !== undefined ? new Uint8Array(p.size) : undefined,
+        chunks: !writeArchive && p.size === undefined ? [] : undefined,
         offset: 0,
       });
     }
   }
 
   beginResponse(request: number, stream: number, size: number, deflated: boolean): void {
+    this.archiveWriters.delete(request);
     if (!this.validStreamId(stream) || this.active.has(stream) ||
       !Number.isSafeInteger(size) || size < 0 || size > MAX_CHANNEL_MESSAGE - this.allocated) {
       this.rejectStream(stream);
@@ -194,9 +212,10 @@ export class HostDownloads {
     });
   }
 
-  append(stream: number, data: Uint8Array): void {
+  append(stream: number, data: Uint8Array): void | Promise<void> {
     const item = this.active.get(stream);
     if (item === undefined) return; // A cancelled stream can still have bytes in transit.
+    if (item.writeArchive) return this.appendArchive(stream, item, data, item.writeArchive);
     if (item.expectedSize !== undefined && item.bytes !== undefined) {
       if (data.length > item.bytes.length - item.offset) {
         this.cancel(stream);
@@ -218,6 +237,19 @@ export class HostDownloads {
     item.chunks.push(copy);
     item.offset += data.length;
     this.allocated += data.length;
+  }
+
+  // The channel awaits each write, so an unknown-length ZIP never needs a second in-memory copy.
+  private async appendArchive(stream: number, item: Download, data: Uint8Array, write: ArchiveWriter): Promise<void> {
+    try {
+      if (item.expectedSize !== undefined && item.offset + data.length > item.expectedSize) throw new Error('size');
+      await write(data);
+      item.offset += data.length;
+    } catch {
+      if (this.active.get(stream) !== item) return;
+      this.cancel(stream);
+      await this.end(stream, false);
+    }
   }
 
   private cancelGroupSiblings(group: PendingMultiDownload, failedStream: number): void {
@@ -246,7 +278,7 @@ export class HostDownloads {
 
   private release(stream: number, item: Download): void {
     this.active.delete(stream);
-    this.allocated -= item.expectedSize ?? item.offset;
+    if (!item.writeArchive) this.allocated -= item.expectedSize ?? item.offset;
   }
 
   async end(stream: number, complete: boolean, error?: StreamErrorPayload,
@@ -261,6 +293,12 @@ export class HostDownloads {
         this.cancelGroupSiblings(item.group, stream);
       }
       this.fail(item.request, error, cause);
+      return;
+    }
+    if (item.writeArchive && item.group && item.slot?.parentObj) {
+      this.release(stream, item);
+      item.slot.parentObj.bytes = undefined;
+      this.deliver(JSON.stringify({ type: 'response', id: item.request, result: item.group.result }));
       return;
     }
     const finalBytes = this.materializeBytes(item);
@@ -324,6 +362,7 @@ export class HostDownloads {
   }
 
   clearRawResponse(request: number): void {
+    this.archiveWriters.delete(request);
     this.rawResponseHandlers.delete(request);
   }
 
@@ -336,7 +375,7 @@ export class HostDownloads {
   }
 
   cancelRequest(request: number): void {
-    this.rawResponseHandlers.delete(request);
+    this.clearRawResponse(request);
     for (const [stream, item] of this.active) {
       if (item.request !== request) continue;
       this.release(stream, item);
@@ -350,10 +389,11 @@ export class HostDownloads {
       void this.end(keys[i], false, undefined, 'transport');
     }
     this.rawResponseHandlers.clear();
+    this.archiveWriters.clear();
   }
 
   private fail(id: number, error?: StreamErrorPayload, cause: ResponseFailure = 'invalid_message'): void {
-    this.rawResponseHandlers.delete(id);
+    this.clearRawResponse(id);
     if (error !== undefined) {
       this.deliver(JSON.stringify({ type: 'error', id, error }));
     } else {

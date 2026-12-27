@@ -298,7 +298,7 @@ private fun MarketItemContent(
         loading = false
     }
 
-    LaunchedEffect(activeHost.id, itemKind, itemId) {
+    LaunchedEffect(activeHost.id, itemKind, itemId, hostUi.linkVisual == HostLinkVisual.Online) {
         if (hostUi.linkVisual == HostLinkVisual.Online) reload()
     }
 
@@ -691,6 +691,16 @@ private fun MarketItemContent(
             ) {
                 if (!error.isNullOrBlank()) {
                     item(key = "item_error") { MarketBanner(text = error!!, tone = "danger") }
+                }
+
+                // External links can arrive without a cached Discover row, or just as the computer disconnects.
+                if (itemKind == "community" && communityItem == null && communityDetail == null &&
+                    (!loading || hostUi.linkVisual != HostLinkVisual.Online)
+                ) {
+                    item(key = "listing_unreadable") {
+                        MarketBanner(text = YuyuStrings.t("Couldn't read this listing"), tone = "warn")
+                    }
+                    return@LazyColumn
                 }
 
                 if (loading && server == null && skill == null && communityItem == null && listed == null) {

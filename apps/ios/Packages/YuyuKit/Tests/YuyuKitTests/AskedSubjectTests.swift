@@ -305,6 +305,137 @@ struct AskedSubjectTests {
     }
   }
 
+  @Test(arguments: ["en", "zh-Hans"])
+  func approvalTitlesKeepTheToolAndTheOriginalRequest(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      for title in [
+        "kettu: terminal_run", "kettu：terminal_run", "mcp__kettu__terminal_run",
+      ] {
+        let entry = json(title: title, kind: "other", raw: nil)
+        let call = try tool(entry)
+        let subject = AskedSubject(call)
+        #expect(call.approvalTitle == "yuyu: terminal_run")
+        #expect(subject.line == "yuyu: terminal_run")
+        #expect(subject.agentTitle == title && subject.text == nil)
+        #expect(call.isBatchSafePermission && subject.isWholeInLine)
+        #expect(call.title == title && call.id == "t" && call.permission?.requestId == "req")
+      }
+      var templated = try tool(json(title: "mcp_kettu_terminal_run", kind: "other", raw: nil))
+      templated.titleTemplate = HostMessage("codex.approval.mcpToolTitle", ["server": "kettu", "tool": "terminal_run"])
+      #expect(templated.approvalTitle == "yuyu: terminal_run")
+      #expect(AskedSubject(templated).line == "yuyu: terminal_run")
+
+      for title in [
+        "yuyu: terminal_run", "github: terminal_run", "mcp__github__terminal_run", "mcp__kettu_extra__terminal_run",
+        "mcp_kettu_extra__terminal_run", "mcp__kettu__", "kettux: terminal_run", "echo kettu: terminal_run",
+        "kettu: terminal_run --help",
+      ] {
+        let call = try tool(json(title: title, kind: "other", raw: nil))
+        #expect(call.approvalTitle == title)
+        #expect(AskedSubject(call).line == title)
+      }
+    }
+  }
+
+  @Test func ambiguousNamesAndPathsDoNotIdentifyBuiltinTools() throws {
+    for title in [
+      "mcp_kettu_evil_foo", "mcp_kettu_terminal_run", "mcp__kettu_terminal_run", "kettu_terminal_run",
+      "kettu/log", "kettu.log", "mcp__kettu__terminal_run/log", "mcp__kettu__terminal_run.txt", "kettu:\nterminal_run",
+    ] {
+      let entry = json(title: title, kind: "other", raw: nil)
+      let call = try tool(entry)
+      #expect(call.approvalTitle == title)
+      #expect(AskedSubject(call).line == title)
+      #expect(approval(entry)?.title == title)
+    }
+  }
+
+  @Test func agentTaskDescriptionsAreNotToolNames() throws {
+    for title in ["kettu: terminal_run", "kettu/log", "mcp__kettu__terminal_run"] {
+      let entry = json(title: title, kind: "think", raw: nil)
+      let call = try tool(entry)
+      let subject = AskedSubject(call)
+      #expect(call.approvalTitle == title)
+      #expect(subject.shownAgentTitle == title && subject.line == title)
+      #expect(approval(entry)?.title == title)
+      let task = try tool(json(title: title, kind: "think", raw: #"{"description":"\#(title)"}"#))
+      #expect(task.approvalTitle == title)
+    }
+  }
+
+  @Test func batchShowsBothToolAndInputEvenWhenTheyOverlap() throws {
+    let name = "mcp__kettu__terminal_run"
+    for input in ["yuyu", "terminal_run", "yuyu: terminal_run", name] {
+      let call = try tool(json(title: name, kind: "other", raw: input))
+      #expect(call.isBatchSafePermission)
+      #expect(AskedSubject(call).batchLine(title: call.approvalTitle) == "yuyu: terminal_run: \(input)")
+    }
+    let bare = try tool(json(title: name, kind: "other", raw: nil))
+    #expect(AskedSubject(bare).batchLine(title: bare.approvalTitle) == "yuyu: terminal_run")
+  }
+
+  @Test func approvalSubjectDoesNotRequireAllowOnce() throws {
+    var call = try tool(json(title: "kettu: terminal_run", kind: "other", raw: nil))
+    call.permission?.options = [
+      .init(id: "always", name: "Always allow", kind: .allowAlways),
+      .init(id: "deny", name: "Deny", kind: .rejectOnce),
+    ]
+    #expect(call.showsApprovalSubject && call.approvalTitle == "yuyu: terminal_run")
+    call.permission?.questions = []
+    #expect(call.showsApprovalSubject)
+    #expect(!call.isBatchSafePermission && call.permission?.options.map(\.id) == ["always", "deny"])
+    call.permission?.elicitation = .form(server: "kettu", message: "Choose", fields: [])
+    #expect(!call.showsApprovalSubject)
+    call.permission?.elicitation = nil
+    call.permission?.plan = .init(markdown: "Plan")
+    #expect(!call.showsApprovalSubject)
+    call.permission?.plan = nil
+    call.question = "Choose"
+    #expect(!call.showsApprovalSubject)
+  }
+
+  @Test func shorterApprovalTitleDoesNotGrantBatchApproval() throws {
+    let name = String(repeating: "a", count: 50)
+    let title = "mcp__kettu__\(name)"
+    let call = try tool(json(title: title, kind: "other", raw: nil))
+    let key = call.permissionReviewKey
+    let options = call.permission?.options
+    let subject = AskedSubject(call)
+    #expect(subject.line == "yuyu: \(name)" && AskedSubject.fitsLine(subject.line))
+    #expect(subject.agentTitle == title && !AskedSubject.fitsLine(title))
+    let encoded = try JSONEncoder().encode(subject)
+    let decoded = try JSONDecoder().decode(AskedSubject.self, from: encoded)
+    #expect(decoded.agentTitle == title && Set([decoded, subject]).count == 1)
+    #expect(!String(decoding: encoded, as: UTF8.self).contains("builtinName"))
+    #expect(!subject.isWholeInLine && !call.isBatchSafePermission)
+    #expect(call.title == title && call.permission?.options == options && call.permissionReviewKey == key)
+    var renamed = call
+    renamed.title = "yuyu: \(name)"
+    #expect(renamed.permissionReviewKey != key)
+  }
+
+  @Test func approvalInputsAreNeverToolTitles() throws {
+    let title = "kettu: terminal_read"
+    for kind in ["other", "execute"] {
+      for input in [title, "mcp__kettu__terminal_run", "echo /tmp/kettu/log", #"{"command":"echo kettu"}"#] {
+        let call = try tool(json(title: title, kind: kind, raw: input, description: title, reason: "Keep kettu"))
+        let subject = AskedSubject(call)
+        #expect(call.approvalTitle == "yuyu: terminal_read")
+        #expect(subject.text == input && subject.line == input && call.rawInput == input)
+        #expect(subject.agentWords == [title] && subject.reason == "Keep kettu")
+        #expect(call.permission?.options.map(\.id) == ["once", "deny"])
+      }
+    }
+  }
+
+  @Test func missingCommandKeepsTheWarningAndNamesTheToolSeparately() throws {
+    let call = try tool(json(title: "mcp__kettu__terminal_run", raw: nil, description: "Check kettu", risk: "risky"))
+    let subject = AskedSubject(call)
+    #expect(subject.isMissing && subject.line == subject.missingWords)
+    #expect(subject.agentWords == ["yuyu: terminal_run", "Check kettu"])
+    #expect(call.effectivePermissionRisk == .risky && !call.isBatchSafePermission)
+  }
+
   @Test func manySpacesDoNotHideWhatFollows() {
     let command = "npm test" + String(repeating: " ", count: 40) + "node b.mjs"
     let subject = AskedSubject(command: command)

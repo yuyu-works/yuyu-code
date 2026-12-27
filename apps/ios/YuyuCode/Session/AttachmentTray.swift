@@ -41,10 +41,17 @@ struct AttachmentTray: View {
         }
       }
       ForEach(attachments.items.filter { $0.failure != nil }) { attachment in
-        Text("“\(attachment.name)” wasn't added. \(attachment.failure ?? "")")
-          .font(.footnote)
-          .foregroundStyle(Palette.danger)
-          .fixedSize(horizontal: false, vertical: true)
+        HStack {
+          Text("“\(attachment.name)” wasn't added. \(attachment.failure ?? "")")
+            .font(.footnote)
+            .foregroundStyle(Palette.danger)
+            .fixedSize(horizontal: false, vertical: true)
+          if attachment.sharedFile != nil {
+            Button("Retry") { attachments.retryShared(attachment.id) }
+              .buttonStyle(.borderless)
+              .fixedSize()
+          }
+        }
       }
     }
     .environment(\.mediaZoom, mediaZoom)
