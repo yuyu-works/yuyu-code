@@ -37,6 +37,95 @@ class McpLoginReceiptsTest {
     private fun device(id: String) = ConnectStart.Device(id, "EXAMPLE", "https://example.invalid", 0.0)
 
     @Test
+    fun `a legacy cancellation echoing another login stays unconfirmed across binding`() = runTest {
+        for (start in listOf(device("device"), ConnectStart.Browser("browser", "https://example.invalid"))) {
+            val replacement = MarketConnection.Connected(if (start is ConnectStart.Device) "new" else null)
+            val events = listOf(change("replacement", replacement), change(start.loginId, replacement.copy()))
+            for (earlyCount in 0..events.size) {
+                val logins = receipts()
+                val attempt = logins.begin()
+                val step = attempt.start({ MarketConnection.Disconnected }) {
+                    events.take(earlyCount).forEach { logins.receive("computer", it) }
+                    start
+                }
+                assertEquals(earlyCount < events.size, step != null)
+                events.drop(earlyCount).forEach { logins.receive("computer", it) }
+                logins.receive("computer", change(start.loginId, MarketConnection.Connected("late")))
+                logins.cancel()
+            }
+        }
+        assertEquals(List(6) { McpLoginResult.Unconfirmed }, results)
+        assertTrue(cancelled.isEmpty())
+    }
+
+    @Test
+    fun `the first matching success stands when another login reports it later before binding`() = runTest {
+        val logins = receipts()
+        logins.begin().start({ MarketConnection.Disconnected }) {
+            logins.receive("computer", change("mine"))
+            logins.receive("computer", change("other"))
+            logins.receive("computer", change("mine", error = "late"))
+            device("mine")
+        }
+        assertEquals(listOf(McpLoginResult.Connected("saved")), results)
+        assertTrue(cancelled.isEmpty())
+    }
+
+    @Test
+    fun `unrelated logins and failed receipts do not obscure a distinct success`() = runTest {
+        val logins = receipts()
+        logins.begin().start({ MarketConnection.Connected("previous") }) {
+            logins.receive("other", change("remote"))
+            logins.receive("computer", change("other-service").copy(serverId = "other"))
+            logins.receive("computer", change("failed", error = "cancelled"))
+            device("mine")
+        }
+        logins.receive("computer", change("other", MarketConnection.Connected("different")))
+        logins.receive("computer", change("mine"))
+        assertEquals(listOf(McpLoginResult.Connected("saved")), results)
+        assertTrue(cancelled.isEmpty())
+    }
+
+    @Test
+    fun `another login cannot redirect cancellation or affect a retry`() = runTest {
+        val logins = receipts()
+        val attempt = logins.begin()
+        attempt.start({ MarketConnection.Disconnected }) { device("mine") }
+        logins.receive("computer", change("replacement"))
+        assertTrue(attempt.isWaiting)
+        assertTrue(results.isEmpty())
+        logins.cancel()
+        logins.cancel()
+        logins.receive("computer", change("mine"))
+        logins.begin().start({ MarketConnection.Disconnected }) { device("retry") }
+        logins.receive("computer", change("retry"))
+        assertEquals(listOf("mine"), cancelled)
+        assertEquals(listOf(McpLoginResult.Connected("saved")), results)
+    }
+
+    @Test
+    fun `a matching error takes precedence over an echoed connection`() = runTest {
+        val logins = receipts()
+        logins.begin().bind("mine", MarketConnection.Disconnected)
+        logins.receive("computer", change("replacement"))
+        logins.receive("computer", change("mine", error = "cancelled"))
+        logins.cancel()
+        assertEquals(listOf(McpLoginResult.Failed("cancelled")), results)
+        assertTrue(cancelled.isEmpty())
+    }
+
+    @Test
+    fun `a full receipt history cannot confirm a connection it could not retain`() = runTest {
+        val logins = receipts()
+        logins.begin().bind("mine", MarketConnection.Disconnected)
+        repeat(32) { logins.receive("computer", change("other-$it", MarketConnection.Connected("other-$it"))) }
+        logins.receive("computer", change("replacement"))
+        logins.receive("computer", change("mine"))
+        assertEquals(listOf(McpLoginResult.Unconfirmed), results)
+        assertTrue(cancelled.isEmpty())
+    }
+
+    @Test
     fun `legacy cancellation returning the saved connection cannot confirm either sign-in flow`() = runTest {
         for (start in listOf(ConnectStart.Browser("browser", "https://example.invalid"), device("device"))) {
             val logins = receipts()

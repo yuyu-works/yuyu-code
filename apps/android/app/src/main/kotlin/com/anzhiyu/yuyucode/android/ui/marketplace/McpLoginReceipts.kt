@@ -56,7 +56,9 @@ internal class McpLoginReceipts(
     }
 
     inner class Attempt {
-        private val early = linkedMapOf<String, MarketConnectionChange>()
+        // Keep the first receipt per login in arrival order, including across the start reply.
+        private val receipts = linkedMapOf<String, MarketConnectionChange>()
+        private var missedConnection = false
         private var handle: PendingMcpLoginHandle? = null
         private var timeout: Job? = null
         private var previous: MarketConnection? = null
@@ -93,12 +95,12 @@ internal class McpLoginReceipts(
             }
             previous = before
             handle = PendingMcpLoginHandle(id, cancelLogin)
-            val receipt = early[id]
-            early.clear()
             if (id.isBlank()) {
+                stop()
                 onResult(McpLoginResult.Failed(null))
                 return false
             }
+            val receipt = receipts[id]
             if (receipt != null) {
                 finish(receipt)
                 return false
@@ -115,35 +117,47 @@ internal class McpLoginReceipts(
 
         internal fun receive(id: String, change: MarketConnectionChange) {
             if (!isCurrent) return
-            if (handle == null) {
-                // Only buffer during market.connect. Keep the first terminal event for each ID.
-                if (early.size < 32) early.putIfAbsent(id, change)
-            } else if (id == loginId && isWaiting) {
-                finish(change)
+            val connected = change.error == null && change.connection is MarketConnection.Connected
+            if (handle != null) {
+                if (!isWaiting) return
+                if (id == loginId) return finish(change)
+                if (!connected) return
+            }
+            if (receipts.size < 32) {
+                receipts.putIfAbsent(id, change)
+            } else if (connected && id !in receipts) {
+                missedConnection = true
             }
         }
 
+        private fun couldBeEcho(connection: MarketConnection.Connected): Boolean {
+            // Legacy hosts report the current connection on cancellation, even if another
+            // login saved it after our snapshot. Only receipts preceding ours can explain it.
+            if (previous == null || previous == connection) return true
+            for ((id, receipt) in receipts) {
+                if (id == loginId) return false
+                if (receipt.error == null && receipt.connection == connection) return true
+            }
+            return missedConnection
+        }
+
         private fun finish(change: MarketConnectionChange) {
+            val connection = change.connection
+            val result = when {
+                change.error != null -> McpLoginResult.Failed(change.error)
+                connection is MarketConnection.Connected && couldBeEcho(connection) -> McpLoginResult.Unconfirmed
+                connection is MarketConnection.Connected -> McpLoginResult.Connected(connection.account)
+                connection is MarketConnection.Error -> McpLoginResult.Failed(connection.message)
+                connection is MarketConnection.NeedsReconnect -> McpLoginResult.Failed(connection.reason)
+                else -> McpLoginResult.Failed(null)
+            }
             handle?.markCompleted()
             stop()
-            val connection = change.connection
-            // Legacy hosts also echo the saved connection and login ID on cancellation.
-            // A same-account success has the identical payload, even when both accounts are null.
-            onResult(
-                when {
-                    change.error != null -> McpLoginResult.Failed(change.error)
-                    connection is MarketConnection.Connected && (previous == null || previous == connection) ->
-                        McpLoginResult.Unconfirmed
-                    connection is MarketConnection.Connected -> McpLoginResult.Connected(connection.account)
-                    connection is MarketConnection.Error -> McpLoginResult.Failed(connection.message)
-                    connection is MarketConnection.NeedsReconnect -> McpLoginResult.Failed(connection.reason)
-                    else -> McpLoginResult.Failed(null)
-                },
-            )
+            onResult(result)
         }
 
         internal fun stop() {
-            early.clear()
+            receipts.clear()
             timeout?.cancel()
             timeout = null
             handle?.cancelIfPending()
