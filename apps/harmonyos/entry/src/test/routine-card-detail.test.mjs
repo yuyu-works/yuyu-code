@@ -818,3 +818,14 @@ test('the clock group takes remaining space while waiting time stays on one line
     assert.equal(elapsed[0].set.maxLines[0], 1);
   }
 });
+
+test('result tabs and schedule modes use the selection background', async t => {
+  const { page, edit } = await detail(t);
+  const selected = row => row.backgroundColor?.[0] === page.palette.selected && row.padding?.[0] === 3;
+  assert.ok(all(page, 'Row').some(selected));
+  edit('time');
+  textOn(page);
+  const sheet = mountedComponent(page, scope.YuyuRoutineTimeSheet);
+  t.after(() => sheet.aboutToDisappear());
+  assert.ok(all(sheet, 'Row').some(selected));
+});

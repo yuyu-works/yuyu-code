@@ -225,7 +225,7 @@ export struct YuyuRoutineTimeSheet {
           .responseRegion({ x: 0, y: -5, width: '100%', height: '130%' })
           .onClick((): void => { this.mode = key; this.dayWarning = ''; this.update(); });
       });
-    }.width('100%').padding(3).backgroundColor(this.palette.track).borderRadius(20);
+    }.width('100%').padding(3).backgroundColor(this.palette.selected).borderRadius(20);
   }
 
   @Builder

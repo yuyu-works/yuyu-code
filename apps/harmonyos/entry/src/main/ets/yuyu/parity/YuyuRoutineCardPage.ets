@@ -857,7 +857,7 @@ export struct YuyuRoutineCardPage {
         .responseRegion({ x: 0, y: -5, width: '100%', height: '130%' })
         .onClick((): void => { this.settings = settings; });
       });
-    }.width('100%').padding(3).margin({ top: 18 }).borderRadius(20).backgroundColor(this.palette.track);
+    }.width('100%').padding(3).margin({ top: 18 }).borderRadius(20).backgroundColor(this.palette.selected);
   }
 
   @Builder
