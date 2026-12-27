@@ -10,6 +10,8 @@ import {
   type BotDelivery,
 } from '@shared/bot-delivery'
 import { baseRefProblem, isValidBaseRef, normalizeWorktreeBaseBranch } from '@shared/branch-name'
+import enBots from '@shared/locales/en/bots.json'
+import zhBots from '@shared/locales/zh-CN/bots.json'
 import {
   deliveryActionText,
   deliveryAfterAction,
@@ -152,17 +154,19 @@ describe('Bot worktree context ROLE.md isolation (#6363)', () => {
   })
 
   it('excludes built-in English and Chinese coordinator example ROLE.md templates', () => {
-    const templates = [
-      'You are my engineering lead.\n\n- Break requirements into clear, scoped work sessions and dispatch each to the computer that owns the target project.\n- Prefer read-only review sessions on a different model after major edits.\n- Keep status summaries concise and surface blockers or approvals immediately.',
-      'You are a strict, read-only PR reviewer.\n\n- Dispatch review sessions in read-only scope.\n- Focus on correctness, security, edge cases, race conditions and test coverage.\n- Group findings by severity and quote exact file paths.',
-      'You are my CI on-call responder.\n\n- Diagnose failing builds or flaky tests on the computer where the repo lives.\n- Reproduce first, isolate root cause, then propose or dispatch a minimal fix with a regression test.',
-      '你是我的研发管家。\n\n- 把需求拆解为边界清晰的工作会话，自动派发到对应项目所在的电脑。\n- 重大改动后优先安排另一个模型做只读 Code Review。\n- 汇报简明扼要，遇到需要我拍板的风险或阻塞第一时间突出提示。',
-      '你是严格的只读 PR 审查官。\n\n- 始终以只读（read）权限派发审阅会话。\n- 重点检查逻辑正确性、并发竞态、安全隐患与测试覆盖。\n- 按严重程度分组汇报，并给出精确文件路径。',
-      '你是我的 CI 值班员。\n\n- 到对应仓库所在的电脑上复现并定位构建或测试失败原因。\n- 坚持先复现再修补，提交最小改动并附带回归测试。',
-    ]
+    for (const { examples } of [enBots, zhBots]) {
+      for (const { role } of Object.values(examples)) {
+        expect(extractWorkDeliveryRules(role)).toBe('')
+      }
+    }
+  })
 
-    for (const template of templates) {
-      expect(extractWorkDeliveryRules(template)).toBe('')
+  it('puts no-edit review instructions in the task instead of prescribing a permission mode', () => {
+    for (const { examples } of [enBots, zhBots]) {
+      for (const key of ['dev-manager', 'pr-reviewer'] as const) {
+        expect(examples[key].role).toMatch(/do not edit|不要修改/i)
+        expect(examples[key].role).not.toMatch(/read-only|只读/i)
+      }
     }
   })
 

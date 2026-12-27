@@ -488,6 +488,7 @@ function chunkGenUiChildren(children: GenUiNode[], cols: number): GenUiNode[][] 
 @Component
 export struct GenUiCard {
   @Prop @Watch('syncFromEntry') entry: GenUiEntry;
+  onOpenArtifactLink?: (url: string) => void;
   @Prop online: boolean = true;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -919,6 +920,7 @@ export struct GenUiCard {
     } else if (node.type === 'markdown') {
       MarkdownText({
         blocks: parseMarkdown(node.text ?? ''),
+        onOpenArtifactLink: this.onOpenArtifactLink,
         palette: this.palette,
         language: this.lang,
         textSizeIndex: this.textSizeIndex,
@@ -1266,6 +1268,7 @@ export struct GenUiCard {
             text: this.readString(node.bind, node.value ?? ''),
             placeholder: node.placeholder ?? '',
           })
+            .placeholderColor(this.palette.faint)
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle)
@@ -1280,6 +1283,7 @@ export struct GenUiCard {
             text: this.readString(node.bind, node.value ?? ''),
             placeholder: node.placeholder ?? '',
           })
+            .placeholderColor(this.palette.faint)
             .type(node.type === 'number_input' ? InputType.NUMBER_DECIMAL : InputType.Normal)
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontColor(this.palette.ink)
@@ -1312,6 +1316,7 @@ export struct GenUiCard {
           text: this.readString(node.bind, node.value ?? ''),
           placeholder: node.placeholder ?? '',
         })
+          .placeholderColor(this.palette.faint)
           .fontSize(scaledFont(13.5, this.textSizeIndex))
           .fontColor(this.palette.ink)
           .backgroundColor(this.palette.subtle)
@@ -1606,6 +1611,7 @@ export struct GenUiCard {
           } else if (this.entry.fallbackMarkdown !== undefined && this.entry.fallbackMarkdown.length > 0) {
             MarkdownText({
               blocks: parseMarkdown(this.entry.fallbackMarkdown),
+              onOpenArtifactLink: this.onOpenArtifactLink,
               palette: this.palette,
               language: this.lang,
               textSizeIndex: this.textSizeIndex,

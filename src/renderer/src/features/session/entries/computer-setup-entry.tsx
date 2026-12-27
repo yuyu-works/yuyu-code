@@ -211,7 +211,7 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
                 {entry.device
                   ? t('permission.answer.onDevice', {
                       answer: t('computerSetup.declinedNote'),
-                      device: entry.device.name,
+                      device: markHidden(entry.device.name),
                     })
                   : t('computerSetup.declinedNote')}
               </span>

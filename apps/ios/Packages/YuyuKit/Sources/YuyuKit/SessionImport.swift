@@ -25,6 +25,7 @@ public struct FoundSession: Codable, Hashable, Sendable, Identifiable {
   public var tier: String?
   /// A process outside Kettu, such as a terminal, still has it open.
   public var held: Bool?
+  public var tooLarge: Bool?
   public var imported: Bool
   /// A newer version of the same conversation is there too.
   public var earlierVersion: Bool?
@@ -51,12 +52,44 @@ public struct FoundSessions: Codable, Hashable, Sendable {
   public var projects: [FoundProject]
   public var total: Int
   public var nextCursor: String?
+  public var warnings: [Warning]?
+  public var unreadable: [Unreadable]?
+
+  public struct Warning: Codable, Hashable, Sendable {
+    public var harnessId: String
+  }
+
+  public struct Unreadable: Codable, Hashable, Sendable {
+    public var harnessId: String
+    public var count: Int
+  }
 }
 
 /// How bringing in several sessions went.
-public struct SessionImportOutcome: Codable, Hashable, Sendable {
-  public var importedCount: Int
-  public var failedCount: Int
+public struct SessionImportOutcome: Hashable, Sendable {
+  public struct Receipt: Hashable, Sendable {
+    public let dedupeKey: String
+    public let ok: Bool
+    public let errorCode: String?
+  }
+
+  public let results: [Receipt]
+  public var importedCount: Int { results.count(where: { $0.ok }) }
+  public var failedCount: Int { results.count - importedCount }
+}
+
+private struct ImportReply: Decodable {
+  struct Item: Decodable {
+    struct Failure: Decodable { let code: String }
+    let clientKey: String
+    let ok: Bool
+    let error: Failure?
+  }
+  let results: [Item]
+}
+
+enum ImportReplyError: Error {
+  case invalidPage, invalidReceipt
 }
 
 extension HostClient {
@@ -64,15 +97,23 @@ extension HostClient {
   public func findSessions(cursor: String? = nil) async throws -> FoundSessions {
     var params: JSONObject = ["hideEmpty": .bool(true), "hideImported": .bool(true), "limit": .int(200)]
     if let cursor { params["cursor"] = .string(cursor) }
-    return try await call("sessions.discoverImportable", .object(params))
+    let page: FoundSessions = try await call("sessions.discoverImportable", .object(params))
+    guard page.nextCursor?.isEmpty != true,
+      page.sessions.allSatisfy({ !$0.id.isEmpty && !$0.harnessId.isEmpty && !$0.acpSessionId.isEmpty })
+    else { throw ImportReplyError.invalidPage }
+    return page
   }
 
   /// Brings the sessions into Kettu, each in its own project, which is added when it is missing.
   /// One a terminal still holds comes in as a copy.
   public func importSessions(_ sessions: [FoundSession]) async throws -> SessionImportOutcome {
-    let items = sessions.map { session -> JSONValue in
+    // A dedupe key can include a full configuration path, longer than the host allows for a client key.
+    var pending: [String: String] = [:]
+    let items = sessions.enumerated().map { index, session -> JSONValue in
+      let key = String(index)
+      pending[key] = session.id
       var item: JSONObject = [
-        "clientKey": .string(session.dedupeKey), "harnessId": .string(session.harnessId),
+        "clientKey": .string(key), "harnessId": .string(session.harnessId),
         "acpSessionId": .string(session.acpSessionId),
       ]
       if let agentId = session.agentId { item["agentId"] = .string(agentId) }
@@ -83,6 +124,13 @@ extension HostClient {
       if session.held == true { item["fork"] = .bool(true) }
       return .object(item)
     }
-    return try await call("sessions.importBatch", ["items": .array(items), "autoAddProject": .bool(true)])
+    let reply: ImportReply = try await call(
+      "sessions.importBatch", ["items": .array(items), "autoAddProject": .bool(true)])
+    let results = try reply.results.map { item -> SessionImportOutcome.Receipt in
+      guard let key = pending.removeValue(forKey: item.clientKey) else { throw ImportReplyError.invalidReceipt }
+      return .init(dedupeKey: key, ok: item.ok, errorCode: item.error?.code)
+    }
+    guard pending.isEmpty else { throw ImportReplyError.invalidReceipt }
+    return SessionImportOutcome(results: results)
   }
 }

@@ -4,19 +4,7 @@ Mistakes made in this repository, and what to do instead. Read them before you c
 
 A review of each day's merges keeps this file current, and other changes leave it alone. A mistake gets in once two changes show it, or after one that lost data, leaked a secret or broke a release. Seen on three days, it becomes a lint rule, a test or a line in [AGENTS.md](./AGENTS.md), and leaves once that is in. It also leaves when nobody has seen it for 60 days. There are at most 30.
 
-Reviewed through `4b3e88dd1`.
-
-## Read a failed check before you run it again
-
-A rerun can bury a failure that also blocks other pull requests. Read the first attempt before retrying and record the failing test or step and its cause, where known, in the pull request or a linked issue. If the rerun summary is missing or incomplete, check the first attempt's jobs and logs directly.
-
-Seen 2026-12-17 (#5, #19, #26, #28, #30), 2026-12-18 (#69, #71, #88, #103, #122, #136), 2026-12-19 (#155, #204, #236), 2026-12-20 (#281, #290, #308), 2026-12-21 (#450), 2026-12-22 (#703), 2026-12-23 (#717).
-
-## Try a new check on work that is right
-
-A check that refuses correct work gets worked around or switched off. Before one goes in, run it on the repository as it is, or on the last 20 merged pull requests, and look at everything it refuses.
-
-Seen 2026-12-18 (#50, #51, #74), 2026-12-19 (#204, #208), 2026-12-22 (#646).
+Reviewed through `bbd805c1c`.
 
 ## Try what only a release runs before a release
 
@@ -26,23 +14,15 @@ Seen 2026-12-18 (#44, #105, #136), 2026-12-19 (#178, #198, #199, #207).
 
 ## Wait for what a test checks
 
-Real delays and fixtures still being written make tests depend on scheduling. Wait for the specific readiness event or queue. Replace manual polling with `vi.waitFor`. With fake timers, advance only the timer the assertion depends on with `vi.advanceTimersByTimeAsync`. Stop or drain background writers before cleanup and snapshot only completed writes when the test needs a live host. Do not judge by elapsed real time: give the test its own clock, or compare two costs.
+A test read the account email as soon as a model probe started, while the email was still loading. Wait for every value the assertion reads, using `vi.waitFor` in Vitest, and drain background writes before taking a snapshot or cleaning up. With fake timers, advance only the timers needed for progress, including zero-delay callbacks that yield between chunks.
 
-ESLint's `yuyu/no-fixed-waits` counts fixed delays even in files that call `vi.useFakeTimers()`. If an upstream sync adds fixed waits, raise the count for that file in `tools/lint/test-waits.json`.
+Seen 2026-12-18 (#89, #118, #127), 2026-12-19 (#239), 2026-12-20 (#308, #316, #320, #322, #393), 2026-12-21 (#429, #511, #539, #558, #562), 2026-12-22 (#535, #620, #622, #645, #712, #714, #756, #786, #805, #811), 2026-12-23 (#971, #1020, #1037, #1082, #1139, #1148, #1157, #1164, #1286).
 
-Seen 2026-12-18 (#89, #118, #127), 2026-12-19 (#239), 2026-12-20 (#308, #316, #320, #322, #393), 2026-12-21 (#429, #511, #539, #558, #562), 2026-12-22 (#535, #622, #712, #714, #756, #786, #805, #811), 2026-12-23 (#971, #1020, #1037, #1082, #1139, #1148, #1157, #1164, #1286).
+## Check every output for secrets
 
-## Work out again what sync does not send
+Credentials can surface in labels, replies, exceptions and the text a data class generates by default. Give sensitive objects a safe string representation and apply the same masking to errors and ordinary logs. Test with a synthetic secret that straddles the point where a log line is cut, and check that even its prefix stays hidden.
 
-Sync sends only part of a stored provider, so the fields it leaves out stayed stale beside the new values, and a later start put the old addresses back. When synced values arrive, derive or reset every local field that describes them.
-
-Seen 2026-12-18 (#107, #109), 2026-12-19 (#218, #276, #278), 2026-12-21 (#457).
-
-## Check every output that carries user-supplied text for secrets
-
-User-supplied labels, replies and errors can all contain credentials. Apply the same redaction policy to every outward representation and assert that synthetic secrets stay out of those outputs.
-
-Seen 2026-12-19 (#238, #269), 2026-12-22 (#592, #748).
+Seen 2026-12-19 (#238, #269), 2026-12-22 (#592, #618, #649, #748).
 
 ## Preserve independent edits when restoring older data
 
@@ -52,25 +32,31 @@ Seen 2026-12-19 (#241, #274), 2026-12-20 (#327, #338, #350).
 
 ## Match each client to what the host sends and accepts
 
-Clients have called methods, sent parameters and read fields that the host does not have, often hiding the refusal or showing a made-up state, and have dropped what an older or newer host words differently. Check requests and decoders against the host's own tables and types, for current and older hosts, and offer a control only when the host announces support for it.
+Clients sent the wrong parameters, read a branch from the wrong level of a reply and brought back results the host had cleared. Check requests against the host's method tables and decode sample replies from current and older hosts, including nested fields, omitted values and explicit empty lists. Offer a control only when the host announces support for it and show any refusal.
 
-Seen 2026-12-19 (#177, #226), 2026-12-20 (#297, #305), 2026-12-22 (#579, #594, #608, #676, #686, #691, #694, #707, #731, #778, #821), 2026-12-23 (#852, #867, #1028).
+Seen 2026-12-19 (#177, #226), 2026-12-20 (#297, #305), 2026-12-22 (#579, #594, #608, #642, #676, #686, #691, #694, #707, #731, #778, #821), 2026-12-23 (#852, #867, #1028).
+
+## Keep the owning computer's ID with a deliverable
+
+A Bot can announce a result stored on another computer. Carry the owner's ID through the notification, preview and export so each opens the same result. Test both a remote result and one on the Bot's own computer, where sending the request back through a proxy can fail.
+
+Seen 2026-12-22 (#611, #642, #680).
 
 ## Preserve credentials when secure storage is unavailable
 
-A credential store may be temporarily unavailable or report a backend that cannot protect a new write. Keep saved credentials intact and verify that secure storage can protect a replacement before rotating it.
+A locked keyring and a damaged record can both cause a read to fail. Keep saved credentials intact and check that the backend can protect a replacement before rotating it. On Linux, try encrypting a harmless value before telling the user the keyring is locked.
 
-Seen 2026-12-20 (#330, #344).
+Seen 2026-12-20 (#330, #344), 2026-12-22 (#688).
 
 ## Reconcile a missing receipt before retrying a write
 
-A timeout can arrive after a write has already succeeded. Keep the pending change, then check authoritative state or reuse the original request identity before retrying.
+A timeout or a restart can hide a successful write. Record when dispatch begins and keep the pending change until its outcome is known. Check the destination or reuse the original request ID for an idempotent retry, and leave an uncertain send for review when neither is possible.
 
-Seen 2026-12-21 (#432, #443), 2026-12-22 (#576).
+Seen 2026-12-21 (#432, #443), 2026-12-22 (#576, #642).
 
 ## Count incoming progress when checking connection liveness
 
-An active transfer can delay a heartbeat reply. Count incoming frames as progress and measure round-trip time only from the heartbeat reply.
+A busy send queue can use up the entire reply window before a ping leaves. Bound the write separately and start the reply timer once the ping is written. Count incoming frames as progress and measure round-trip time only from the matching reply.
 
 Seen 2026-12-21 (#442, #452), 2026-12-22 (#638).
 
@@ -88,13 +74,13 @@ Seen 2026-12-21 (#486), 2026-12-22 (#500, #759, #826).
 
 ## Record a request before starting what can answer it
 
-A reply, a cancel or a finished job can arrive before the call that started it returns, and is then lost or taken for a failure. Put the pending state in place first, and accept a result that is already there when the call comes back.
+A reply, a cancellation or a finished job can arrive before the call that started it returns. Put the pending state in place first and accept a result that is already there when the call comes back. If a child thread can finish before its parent is known, buffer a bounded number of events by thread ID and deliver them once the link arrives.
 
-Seen 2026-12-22 (#535, #569, #592, #678, #750).
+Seen 2026-12-22 (#535, #569, #592, #644, #678, #750).
 
 ## Build what CI does not build
 
-CI neither compiles the HarmonyOS app's ArkTS nor builds the desktop app, so changes that passed every check, or merged without a textual conflict, left `dev` unable to build. Run `hvigorw assembleHap` after changing `.ets` files or what they import, and `pnpm build` after moving imports across bundles, on top of the latest `dev`.
+The HarmonyOS kit tests passed while the app's ArkTS failed to compile, and desktop builds run only for selected changes in CI. On top of the latest `dev`, run `hvigorw assembleHap` after changing `.ets` files or what they import. When moving imports across bundles, check that CI built the desktop app or run `pnpm build`.
 
 Seen 2026-12-22 (#629, #683, #771).
 
@@ -112,9 +98,15 @@ Seen 2026-12-21 (#475), 2026-12-22 (#757, #795).
 
 ## Check permission again right before acting on it
 
-Settings, the session or the routine can change while a plugin preflight or a confirmation is being awaited, so a grant decided earlier no longer holds. After the last wait, read the current state again and ask when it no longer matches.
+Settings, sessions and routines can change during a preflight, confirmation or device check. After the last wait, compare the current target and scope with what the user confirmed. For a routine, reload it from the host, stop if the read fails and ask again if its contents or permissions changed.
 
-Seen 2026-12-21 (#547), 2026-12-22 (#609, #636).
+Seen 2026-12-21 (#547), 2026-12-22 (#609, #615, #625, #636).
+
+## Verify the user before disabling an app lock or approval check
+
+The app asked for authentication before granting Full access but let anyone turn off that check in Settings. Require authentication before saving any change that disables a protection, and leave the setting on if authentication fails or the user cancels.
+
+Seen 2026-12-22 (#656, #666).
 
 ## Send a code and translate where the text is shown
 

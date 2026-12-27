@@ -1020,6 +1020,7 @@ async function discoveryHostFixture({ closeReason = null, bareCloseOnCommit = fa
     pump(frame).catch(() => {});
   });
   pair.host.onClose(() => {});
+  fixture.earlyWelcome = () => hostChannel.send({ kind: 'json', value: fixture.welcome });
   fixture.accountHost = {
     relayId: HOST_RELAY_ID, publicKey: encodeBase64Url(hostKey.publicKey),
     name: 'Studio', platform: 'darwin', relays: [MAIN],
@@ -2782,4 +2783,153 @@ test('a delayed relay rechecks authorization and never gets main-only access', a
   }, { onDisconnect() {}, onReceive() {}, onVerificationCode() {} });
   await assert.rejects(link.connect(host, deviceKey), error => error.reason === 'offline');
   assert.deepEqual(calls, [MAIN], 'main-only credential escaped to a region');
+});
+
+test('phone report sends exactly four parts as binary to the signed-in service', async () => {
+  const f = sessionFixture();
+  await f.login();
+  f.requests.length = 0;
+  const { makePhoneReport } = await import('../main/ets/index.ts');
+  const report = makePhoneReport('无法启动\nAuthorization: Bearer debug-value', 'token=log-value',
+    [Uint8Array.of(255, 216, 255, 0, 128, 255, 217)]);
+  f.respond = async () => reply({ id: 'KR-7F3K2Q' });
+  assert.equal(await f.session.submitReport(report, '1.0.2', '', approved), 'KR-7F3K2Q');
+  assert.equal(f.requests.length, 1);
+  const req = f.requests[0];
+  assert.equal(req.method, 'POST');
+  assert.equal(req.path, '/api/v1/reports');
+  assert.match(req.headers.Authorization, /^Bearer access-/);
+  assert.ok(req.body instanceof ArrayBuffer);
+  assert.doesNotMatch(Buffer.from(req.body).toString(), /debug-value|log-value|refresh-|access-|test@example/);
+  const form = await new Response(req.body, { headers: { 'Content-Type': req.headers['Content-Type'] } }).formData();
+  assert.deepEqual([...form.keys()].sort(), ['bundle', 'description', 'platform', 'version']);
+  assert.equal(form.get('description'), report.description);
+  assert.equal(form.get('version'), '1.0.2');
+  assert.equal(form.get('platform'), 'harmonyos');
+  assert.equal(form.get('bundle').name, 'report.zip');
+  assert.equal(form.get('bundle').type, 'application/zip');
+  assert.deepEqual(new Uint8Array(await form.get('bundle').arrayBuffer()), report.bytes);
+});
+
+test('report consent is rechecked before bearer renewal and after it, with no replay on failure', async () => {
+  const { makePhoneReport } = await import('../main/ets/index.ts');
+  const report = makePhoneReport('offline', '', []);
+  for (const revokedAt of ['preview', 'refusal', 'refresh', 'never']) {
+    const f = sessionFixture();
+    await f.login();
+    f.requests.length = 0;
+    let allowed = revokedAt !== 'preview';
+    let uploads = 0;
+    f.respond = async path => {
+      if (path === '/api/v1/reports') {
+        uploads++;
+        if (revokedAt === 'refusal') allowed = false;
+        return uploads === 1 ? reply({ error: 'invalid_token' }, 401) : reply({ id: 'KR-123ABC' });
+      }
+      if (revokedAt === 'refresh') allowed = false;
+      return reply({ access_token: 'renewed', refresh_token: 'next', expires_in: 3600 });
+    };
+    const send = f.session.submitReport(report, '1.0', 'KR-7F3K2Q', () => allowed);
+    if (revokedAt === 'never') {
+      assert.equal(await send, 'KR-123ABC');
+      assert.equal(f.requests.at(-1).headers.Authorization, 'Bearer renewed');
+      assert.match(Buffer.from(f.requests.at(-1).body).toString(), /Computer: KR-7F3K2Q/);
+    } else {
+      await assert.rejects(send, { code: 'policy_blocked' });
+    }
+    assert.equal(f.requests.length, ['preview', 'refusal', 'refresh', 'never'].indexOf(revokedAt));
+  }
+});
+
+test('a phone report timeout or missing receipt is uncertain and never replayed', async () => {
+  const { makePhoneReport } = await import('../main/ets/index.ts');
+  const report = makePhoneReport('test', '', []);
+  const f = sessionFixture();
+  await f.login();
+  const responses = [
+    async () => { throw new Error('request timed out'); },
+    async () => { throw new AccountError('network'); },
+    async () => reply({}, 408),
+    async () => reply({}, 504),
+    async () => reply({}),
+    async () => reply({ id: 'KR-123ABC\nprivate' }),
+    async () => ({ status: 200, body: '{' }),
+  ];
+  for (const respond of responses) {
+    f.requests.length = 0;
+    f.respond = respond;
+    await assert.rejects(f.session.submitReport(report, '1', '', approved), { code: 'report_unconfirmed' });
+    assert.equal(f.requests.length, 1);
+  }
+  f.requests.length = 0;
+  f.respond = async path => {
+    if (path === '/api/v1/reports') return reply({ error: 'invalid_token' }, 401);
+    throw new Error('token refresh timed out');
+  };
+  await assert.rejects(f.session.submitReport(report, '1', '', approved), { code: 'network' });
+  assert.equal(f.requests.filter(request => request.path === '/api/v1/reports').length, 1);
+});
+
+test('phone report validates ids and maps service failures without leaking error text', async () => {
+  const { makePhoneReport } = await import('../main/ets/index.ts');
+  const report = makePhoneReport('test', '', []);
+  const f = sessionFixture();
+  await f.login();
+  f.requests.length = 0;
+  const send = () => f.session.submitReport(report, '1', '', approved);
+  await assert.rejects(f.session.submitReport(report, '1', 'KR-fake-id', approved), { code: 'invalid_request' });
+  assert.equal(f.requests.length, 0);
+  for (const code of ['report_too_large', 'report_quota_exceeded', 'reports_full', 'invalid_request', 'rate_limited']) {
+    f.respond = async () => reply({ error: code, message: 'Authorization: sensitive-text' }, 400);
+    await assert.rejects(send(), err => err.code === code && !JSON.stringify(err).includes('sensitive-text'));
+  }
+  assert.equal(f.requests.length, 5);
+});
+
+test('an early welcome cannot replace a local comparison', async () => {
+  const f = await discoveryHostFixture();
+  const steps = [];
+  const pairing = new AccountPairing(f.accountHost, f.deviceKey, () => ({ type: 'hello' }),
+    async () => ({ transport: f.deviceTransport, origin: MAIN }), step => steps.push(step));
+  const running = pairing.run();
+  await until(() => steps.some(step => step.kind === 'compare'));
+  await f.earlyWelcome();
+  await running;
+  assert.equal(steps.at(-1).kind, 'failed');
+  assert.equal(f.received.some(m => m.type === 'pair-confirm'), false);
+});
+
+test('each discovery commit carries the same sorted group and its own transcript', async () => {
+  const kit = await import('../main/ets/index.ts');
+  const targets = ['c', 'a', 'b'].map(letter => letter.repeat(26));
+  for (const ids of [[], targets.slice(0, 1), [targets[0], targets[0]], ['bad', targets[1]],
+    Array.from('abcdefghijklmnopq', c => c.repeat(26))]) {
+    assert.equal(kit.createPairGroup(ids), undefined);
+  }
+  const group = kit.createPairGroup(targets);
+  assert.equal(decodeBase64Url(group.id).length, 16);
+  assert.deepEqual(group.hosts, targets.slice().sort());
+  const parts = [];
+  for (const relayId of targets) {
+    const f = await discoveryHostFixture();
+    f.accountHost.relayId = relayId;
+    const steps = [];
+    const pairing = new AccountPairing(f.accountHost, f.deviceKey, () => ({ type: 'hello' }),
+      async () => ({ transport: f.deviceTransport, origin: MAIN }), step => steps.push(step), group);
+    const running = pairing.run();
+    await until(() => steps.some(step => step.kind === 'compare'));
+    assert.deepEqual(f.received[0].group, group);
+    assert.equal(steps.at(-1).code, await f.code());
+    assert.deepEqual(steps.at(-1).transcript, { hash: encodeBase64Url(f.handshakeHash()),
+      hostNonce: encodeBase64Url(f.hostNonce), deviceNonce: encodeBase64Url(f.deviceNonce()) });
+    parts.push({ relayId, transcript: steps.at(-1).transcript });
+    await pairing.confirm(true);
+    await running;
+    assert.equal(steps.at(-1).kind, 'added');
+  }
+  assert.equal(await kit.outgoingGroupCode(group, parts), await kit.groupCodeOf(parts, group.hosts));
+  for (const bad of [parts.slice(1), [...parts, parts[0]], [parts[1], ...parts.slice(1)],
+    [{ ...parts[0], relayId: 'z'.repeat(26) }, ...parts.slice(1)]]) {
+    assert.equal(await kit.outgoingGroupCode(group, bad), null);
+  }
 });

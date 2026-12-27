@@ -100,7 +100,7 @@ export type ThreadRequest =
       limit: number
       cutAt: string | null
     }
-  | { id: number; op: 'load'; sessionId: string }
+  | { id: number; op: 'load'; sessionId: string; strict?: boolean }
   | { id: number; op: 'window'; sessionId: string; linkless: boolean }
   | { id: number; op: 'write'; sessionId: string; change: ThreadWrite }
   | { id: number; op: 'remove'; sessionIds: string[] }

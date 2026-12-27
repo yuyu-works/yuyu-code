@@ -4,6 +4,8 @@
 // whose command, file or address did not arrive says so.
 
 import type { DiffFile, McpToolRef, PermissionRequest, ThreadEntry, ToolInputDigest, ToolKind } from './DomainModels';
+import { approvalDisplayTool, yuyuApprovalLabel } from '../yuyu/YuyuBrand';
+import type { ApprovalToolLabel } from './SessionMenuModel';
 
 export type PermissionTargetKind = 'command' | 'path' | 'url' | 'tool';
 
@@ -11,8 +13,12 @@ export interface PermissionTarget {
   kind: PermissionTargetKind;
   /** The whole command, the files a line each, the address, or the tool's name. Empty when `missing`. */
   text: string;
+  /** A translation or the original spelling of a legacy title. Only original text counts toward approval limits. */
+  toolLabel?: ApprovalToolLabel | string;
   /** The rest of what the computer sent with the call, such as a tool's input. */
   detail: string;
+  /** An input identical to the original title is still needed beside a translated name. */
+  repeatedInput?: string;
   /** The computer sent no command, file or address. */
   missing: boolean;
   /** The computer sent only how long the input of a tool is. A tool without any input is told by its name. */
@@ -356,8 +362,9 @@ function hasUnlistedFilePaths(raw: string, paths: string[], folder?: string): bo
   const base = normalize(folder ?? '');
   const known = new Set<string>(paths.map(normalize));
   const unlisted = (path: string): boolean => {
+    if (path.length === 0) return false;
     const name = normalize(path);
-    return name.trim().length > 0 && !known.has(name) && !known.has(relativePath(name, base));
+    return !known.has(name) && !known.has(relativePath(name, base));
   };
   const pending: FileArgument[] = [{ value: root, namesFiles: true, changes: false }];
   while (pending.length > 0) {
@@ -393,6 +400,7 @@ function targetOf(
   return {
     kind,
     text: missing ? '' : text,
+    toolLabel: kind === 'tool' && !missing ? yuyuApprovalLabel(permission) : undefined,
     detail,
     missing,
     inputMissing: false,
@@ -403,9 +411,14 @@ function targetOf(
 
 export function permissionTarget(permission: PermissionRequest, folder?: string): PermissionTarget {
   const raw = permission.rawInput ?? '';
-  const mcp = permission.mcpTool ?? mcpToolOfTitle(permission.title);
+  const ref = approvalDisplayTool(permission);
+  const mcp = ref ?? mcpToolOfTitle(permission.title);
   if (mcp !== undefined) {
     const target = targetOf(permission, 'tool', `${mcp.server}: ${mcp.tool}`, raw);
+    // The legacy parser also accepts paths and flat names. Keep that spelling visible.
+    if (ref === undefined && mcp.server === 'kettu' && target.toolLabel === undefined) {
+      target.toolLabel = permission.title;
+    }
     target.inputMissing = raw.trim().length === 0 && permission.rawInputDigest !== undefined;
     return target;
   }
@@ -444,7 +457,9 @@ export function permissionTarget(permission: PermissionRequest, folder?: string)
       const paths = pathsOf(permission, input, folder).join('\n');
       const detail = raw.trim().length > 0 ? raw : paths;
       if (title.length === 0) return targetOf(permission, 'tool', detail, '');
-      return targetOf(permission, 'tool', title, detail === title ? '' : detail);
+      const target = targetOf(permission, 'tool', title, detail === title ? '' : detail);
+      if (raw === title && target.toolLabel !== undefined) target.repeatedInput = raw;
+      return target;
     }
   }
 }
@@ -536,8 +551,13 @@ export function missingTargetText(target: PermissionTarget, zh: boolean): string
   }
 }
 
+export function shownTargetName(target: PermissionTarget, zh: boolean): string {
+  if (typeof target.toolLabel === 'string') return target.toolLabel;
+  return (zh ? target.toolLabel?.zh : target.toolLabel?.en) ?? target.text;
+}
+
 /** A target on one line, with a tool's input behind its name. */
-export function permissionTargetLine(target: PermissionTarget, zh: boolean): string {
+export function permissionTargetLine(target: PermissionTarget, zh: boolean, mode: 'display' | 'raw' = 'display'): string {
   if (target.missing) return missingTargetText(target, zh);
   if (target.kind === 'path') {
     const files = target.text.split('\n');
@@ -545,23 +565,27 @@ export function permissionTargetLine(target: PermissionTarget, zh: boolean): str
     const count = zh ? `${files.length} 个文件 · ` : `${files.length} files · `;
     return count + previewText(files.join(zh ? '、' : ', '), 1, TARGET_LINE_CHARS).text;
   }
-  const line = previewLine(target.text, zh, target.kind === 'command');
+  const line = previewLine(mode === 'raw' ? target.text : shownTargetName(target, zh), zh, target.kind === 'command');
   if (target.inputMissing) return `${line} · ${missingTargetText(target, zh)}`;
-  if (target.kind !== 'tool' || target.detail.trim().length === 0) return line;
-  return `${line} · ${detailLine(target.detail)}`;
+  const detail = mode === 'raw' ? target.detail : target.repeatedInput ?? target.detail;
+  if (target.kind !== 'tool' || detail.trim().length === 0) return line;
+  return `${line} · ${detailLine(detail)}`;
 }
 
 /** Everything of a target as text, or that it is missing. */
-export function permissionTargetText(target: PermissionTarget, zh: boolean): string {
-  const main = target.missing ? missingTargetText(target, zh) : target.text;
+export function permissionTargetText(target: PermissionTarget, zh: boolean, mode: 'display' | 'raw' = 'raw'): string {
+  const main = target.missing ? missingTargetText(target, zh) : mode === 'raw' ? target.text : shownTargetName(target, zh);
   if (target.inputMissing) return `${main}\n${missingTargetText(target, zh)}`;
-  return target.detail.trim().length > 0 ? `${main}\n${target.detail}` : main;
+  const detail = mode === 'raw' ? target.detail : target.repeatedInput ?? target.detail;
+  return detail.trim().length > 0 ? `${main}\n${detail}` : main;
 }
 
 /** The line that names a request: what the call does and to what. */
-export function permissionHeadline(permission: PermissionRequest, folder: string, zh: boolean): string {
+export function permissionHeadline(
+  permission: PermissionRequest, folder: string, zh: boolean, mode: 'display' | 'raw' = 'display',
+): string {
   const target = permissionTarget(permission, folder);
-  const line = permissionTargetLine(target, zh);
+  const line = permissionTargetLine(target, zh, mode);
   if (target.kind === 'tool') return line;
   const gap = target.missing ? (zh ? '：' : ': ') : ' ';
   switch (permission.toolKind) {
@@ -633,8 +657,10 @@ export function permissionNotice(permission: PermissionRequest, folder: string, 
   const target = permissionTarget(permission, folder);
   const all = previewText(permissionTargetText(target, zh), NOTICE_LINES, NOTICE_CHARS);
   const notes = permissionNotes(permission, target);
-  const parts: string[] = [all.text];
-  if (all.cut) {
+  const shown = target.toolLabel === undefined ? all
+    : previewText(permissionTargetText(target, zh, 'display'), NOTICE_LINES, NOTICE_CHARS);
+  const parts: string[] = [shown.text];
+  if (all.cut || shown.cut) {
     parts.push(zh ? `还有内容没有显示（共 ${all.lines} 行），打开可看全文。` : `More is not shown (${all.lines} lines in all). Open to read it.`);
   }
   if (notes.title.length > 0) parts.push(requestTitleText(notes.title, zh));
@@ -661,7 +687,12 @@ export function permissionFitsLine(permission: PermissionRequest, folder: string
   if (target.missing || target.inputMissing) return false;
   if (target.kind === 'command' && (filledLines(target.text, true).comments > 0 || target.detail.length > 0)) return false;
   if ((target.kind === 'url' || target.kind === 'path') && target.detail.length > 0) return false;
-  return widthUnits(permissionTargetLine(target, true)) <= TARGET_LINE_UNITS;
+  if (widthUnits(permissionTargetLine(target, true, 'raw')) > TARGET_LINE_UNITS) return false;
+  if (typeof target.toolLabel !== 'string') return true;
+  // Legacy titles can expand into escape marks. Check the whole spelling before the preview cuts it,
+  // then the actual line including its input and any line-count prefix (longer in English).
+  return widthUnits(visibleText(target.toolLabel)) <= TARGET_LINE_UNITS &&
+    widthUnits(permissionTargetLine(target, false)) <= TARGET_LINE_UNITS;
 }
 
 /** Where a request stands beside its buttons: on a line, in a box that may be cut, or in an opened box. */
@@ -775,7 +806,8 @@ export function permissionToVerify(permission: PermissionRequest | undefined, op
   return JSON.stringify([
     permission.sessionId, permission.requestId, permission.actionKind, permission.toolKind, permission.title,
     permission.titleMessage, permission.summary, permission.command, permission.filePath, permission.locationPaths,
-    permission.mcpTool, permission.rawInput, permission.rawInputDigest, permission.description, permission.questionText,
+    permission.mcpTool, permission.displayMcpTool, permission.rawInput, permission.rawInputDigest,
+    permission.description, permission.questionText,
     permission.risk, permission.risky, permission.reason, permission.texts, permission.diff, permission.diffs,
     permission.plan, permission.planVersion, permission.elicitation, permission.askedElicitation,
     permission.options.map((item): string[] => [item.optionId, item.kind ?? '']),

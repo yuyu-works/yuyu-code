@@ -3,6 +3,7 @@
 // The refresh token is kept like the host's private key: in a file only the user can read.
 
 import { setTimeout as sleep } from 'node:timers/promises'
+import { isServiceAway, REVOKE_RETRY_DELAY_MS } from '@shared/account-api'
 import type { AccountAttachParams, AccountAttachResult } from '@shared/remote/host-admin'
 import type { Account } from '../main/account'
 import { UnreadFileError } from '../main/json-file'
@@ -34,7 +35,7 @@ export interface AccountCommandDeps {
   write: (text: string) => void
   /** A line for standard error, without the `kettu: ` prefix. */
   error: (message: string) => void
-  /** Stops a login that waits, as Ctrl-C does. */
+  /** Stops a login or logout that waits, as Ctrl-C does. */
   signal: AbortSignal
   /** Whether stdout is an interactive terminal where a QR code should be rendered. */
   live?: boolean
@@ -158,21 +159,43 @@ export async function login(deps: AccountCommandDeps): Promise<number> {
   }
 }
 
-/** Signs out at the service, then forgets the sign-in here, even when the service is away. */
+/**
+ * Signs out at the service and forgets the sign-in here, even when the service is away. One that
+ * failed or could not be reached is asked once more, after the sign-in is gone from the disk.
+ */
 export async function logout(deps: AccountCommandDeps): Promise<number> {
   const stored = await readAccount(deps.file, deps.error)
   if (!stored) {
     deps.write('Not signed in.\n')
     return 0
   }
-  let ended = true
+  const wait = deps.wait ?? ((ms, signal) => sleep(ms, undefined, { signal }))
+  let token: string | null = null
+  let failure: unknown = null
   try {
-    await deps.api.revoke(DAEMON_CLIENT, await openToken(stored, deps.cipher))
+    token = await openToken(stored, deps.cipher)
+    await deps.api.revoke(DAEMON_CLIENT, token)
   } catch (error) {
-    ended = false
-    deps.error(`Could not sign out at the account service: ${message(error)}`)
+    failure = error
   }
   await removeAccount(deps.file)
+  const { signal } = deps
+  if (token !== null && isServiceAway(failure) && !signal.aborted) {
+    try {
+      await wait(REVOKE_RETRY_DELAY_MS, signal)
+      await deps.api.revoke(DAEMON_CLIENT, token, signal)
+      failure = null
+    } catch (error) {
+      failure = error
+    }
+  }
+  const ended = token !== null && failure === null
+  if (token === null) {
+    deps.error('Could not sign out at the account service: the sign-in here could not be read')
+  } else if (!ended) {
+    const why = failure instanceof AccountServiceError ? `HTTP ${failure.status}` : 'no answer'
+    deps.error(`Could not sign out at the account service: ${why}`)
+  }
   deps.write(
     ended
       ? `Signed out of ${stored.profile.email}.\n`

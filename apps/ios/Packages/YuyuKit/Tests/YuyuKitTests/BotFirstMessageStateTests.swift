@@ -5,6 +5,82 @@ import Testing
 
 @Suite("BotFirstMessageState")
 struct BotFirstMessageStateTests {
+  @Test(arguments: [false, true])
+  func adoptsOnlyAnUnsentDraftIntoAnEmptySession(cold: Bool) throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let inbox = PendingShareStore(folder: root.appending(path: "inbox"))
+    let folder = root.appending(path: "drafts")
+    func reopen() -> DraftStore { DraftStore(folder: folder, inbox: inbox) }
+    let source = root.appending(path: "source")
+    let bytes = Data([7, 8, 9])
+    try bytes.write(to: source)
+    let share = PendingShare(
+      destination: .bot(hostId: mainTarget.hostId, botId: mainTarget.botId),
+      text: "offline", files: [.init(name: "file", kind: .file)])
+    try inbox.add(share, copying: [source])
+    let first = SessionDraft(text: share.text, sharedFiles: share.draftFiles)
+    let store = reopen()
+    let key = mainTarget.draftKey
+    let host = mainTarget.hostId
+    store.save(first, for: key, on: host)
+    store.flushNow()
+    try FileManager.default.removeItem(at: source)
+    let current = cold ? reopen() : store
+    #expect(current.adoptFirstDraft(from: otherHostMain, into: "sid") == nil)
+    #expect(current.adoptFirstDraft(from: otherBotMain, into: "sid") == nil)
+    #expect(current.adoptFirstDraft(from: chatBTarget, into: "sid") == nil)
+    let existing = SessionDraft(text: "existing")
+    current.save(existing, for: "sid", on: host)
+    #expect(current.adoptFirstDraft(from: mainTarget, into: "sid") == nil)
+    current.flushNow()
+    #expect(current.adoptFirstDraft(from: mainTarget, into: "sid") == nil)
+    #expect(current.draft("sid", on: host) == existing)
+    #expect(current.draft(key, on: host) == first)
+    current.remove("sid", on: host)
+    current.flushNow()
+    #expect(current.adoptFirstDraft(from: mainTarget, into: "sid") == first)
+    let after = reopen()
+    #expect(after.draft(key, on: host) == nil)
+    #expect(after.draft("sid", on: host) == first)
+    let file = try #require(first.sharedFiles.first)
+    #expect(try Data(contentsOf: after.sharedURL(file, on: host)) == bytes)
+    after.remove("sid", on: host)
+    after.flushNow()
+    #expect(reopen().adoptFirstDraft(from: mainTarget, into: "sid") == nil)
+  }
+
+  @Test func neverAdoptsUnconfirmedOrSentFirstMessages() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftStore(folder: root, inbox: nil)
+    let target = mainTarget
+    let send = PendingSend(scope: target.botId, message: PendingSend.message(text: "sent"), options: "")
+    let draft = SessionDraft(text: "sent", pending: send.awaitingReply)
+    store.save(draft, for: target.draftKey, on: target.hostId)
+    store.flushNow()
+    let cold = DraftStore(folder: root, inbox: nil)
+    #expect(cold.adoptFirstDraft(from: target, into: "sid") == nil)
+    #expect(cold.draft(target.draftKey, on: target.hostId)?.pending?.unsure == true)
+    cold.finishFirstSend(send, for: target)
+    cold.flushNow()
+    #expect(cold.adoptFirstDraft(from: target, into: "sid") == nil)
+    #expect(cold.draft(target.draftKey, on: target.hostId) == nil)
+    var edited = draft
+    edited.text = "edited while awaiting a reply"
+    cold.save(edited, for: target.draftKey, on: target.hostId)
+    cold.finishFirstSend(send, for: target)
+    cold.flushNow()
+    #expect(cold.draft(target.draftKey, on: target.hostId)?.text == edited.text)
+    #expect(cold.draft(target.draftKey, on: target.hostId)?.pending == nil)
+    let newer = SessionDraft(text: "new draft")
+    cold.save(newer, for: target.draftKey, on: target.hostId)
+    cold.finishFirstSend(send, for: target)
+    cold.flushNow()
+    #expect(cold.draft(target.draftKey, on: target.hostId) == newer)
+  }
+
   private let mainTarget = BotFirstMessageTarget(hostId: "host-1", botId: "bot-1", chatId: "main")
   private let chatBTarget = BotFirstMessageTarget(hostId: "host-1", botId: "bot-1", chatId: "chat-b")
   private let chatCTarget = BotFirstMessageTarget(hostId: "host-1", botId: "bot-1", chatId: "chat-c")

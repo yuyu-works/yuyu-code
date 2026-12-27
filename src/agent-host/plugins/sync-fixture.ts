@@ -100,6 +100,7 @@ export function pluginRepos(): PluginRepos {
 
 export interface PluginComputer {
   plugins: PluginsService
+  servers(): PluginSettings['servers']
   /**
    * While `fails`, the list of plugins cannot be read, as when the process has no file handles.
    * While `isFull`, a plugin's skills cannot be copied.
@@ -150,6 +151,7 @@ export function pluginsOf(
   })
   return {
     plugins,
+    servers: () => settings.servers,
     disk,
     // As the Marketplace does, which shows what a plugin may do.
     install: async (url) => {

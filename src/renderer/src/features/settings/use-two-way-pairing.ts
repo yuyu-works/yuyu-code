@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import type { HostStatus } from '@shared/remote/hosts'
 import {
   twoWayDefault,
@@ -16,7 +17,8 @@ import { useSettingsStore } from '@renderer/stores/settings'
 export function useComputerName() {
   const { t } = useTranslation('settings')
   const custom = useSettingsStore((s) => s.settings.remote.name)
-  return useHostsStore((s) => custom ?? s.status?.self.name) || t('hosts.self.label')
+  const name = useHostsStore((s) => custom ?? s.status?.self.name)
+  return name ? markHidden(name) : t('hosts.self.label')
 }
 
 export function useTwoWayRequest(target: TwoWayTarget) {

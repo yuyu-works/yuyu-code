@@ -10,6 +10,67 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 class UsageTypesTest {
+    @Test
+    fun subscriptionSourcesUseDifferentClocksForWindowsAndDates() {
+        val user = AgentStatus.Subscription.Day("2026-12-31", "user", 300.0)
+        val exact = user.copy(day = "2027-01-01", source = "exact", checkedAt = 20.0)
+        val account = AgentAccount("account", "Work", "a@example.invalid")
+        val a = AgentStatus("codex", "A", "ready", account = account, signIn = "signed-in",
+            limits = listOf(PlanLimit("7d", "Weekly", 87.0, observedAt = 200.0)),
+            subscription = AgentStatus.Subscription(user, renews = true, renewsSet = true, routines = 2))
+        val b = a.copy(id = "codex~2", limits = emptyList(), limitsError = "timeout",
+            subscription = AgentStatus.Subscription(exact, stopped = AgentStatus.Subscription.Stopped(9.0), bots = 1))
+        val c = b.copy(id = "codex~3", limitsError = null, credentialExpired = true,
+            subscription = AgentStatus.Subscription(exact.copy(checkedAt = 8.0)))
+        val hosts = listOf(HostPlanSnapshot("one", listOf(a)), HostPlanSnapshot("two", listOf(b, c)))
+        val combined = summarizePlanLimitSources(hosts, subscriptions = true).single()
+        assertEquals(3, combined.hostAgentRefs.size)
+        assertEquals("one", combined.primaryHostId)
+        assertEquals(200.0, combined.readAt)
+        assertEquals(exact, combined.status.subscription?.date)
+        assertEquals(true, combined.status.subscription?.renews)
+        assertEquals(2, combined.status.subscription?.routines)
+        assertEquals(1, combined.status.subscription?.bots)
+        assertEquals(PlanAttention.STOPPED, combined.status.attention(LocalDate.parse("2027-01-01")))
+        assertEquals(setOf("two" to b.id), combined.status.errors.keys)
+        assertTrue(combined.limits.isEmpty())
+        assertEquals(a.limits, summarizePlanLimitSources(hosts, "one", subscriptions = true).single().limits)
+        assertEquals(a.limits, summarizePlanLimitSources(hosts, subscriptions = false).single().limits)
+        val estimate = AgentStatus.Subscription(user.copy(source = "estimated"), renews = true)
+        assertEquals(user, mergeSubscriptions(listOf(estimate, requireNotNull(a.subscription)))?.date)
+        val today = LocalDate.parse("2026-12-31")
+        for (n in listOf(-1L, 0L, 7L, 8L)) {
+            val date = user.copy(day = today.plusDays(n).toString())
+            val status = PlanStatus(subscription = AgentStatus.Subscription(date))
+            assertEquals(if (n in 0L..7L) PlanAttention.SOON else null, status.attention(today))
+            assertNull(PlanStatus(subscription = AgentStatus.Subscription(date, true)).attention(today))
+            assertEquals(PlanAttention.LOGIN, status.copy(loginRequired = true).attention(today))
+        }
+    }
+
+    @Test
+    fun visiblePlansIncludeFailedAndAnonymousAccountsButNotAnUnusedSignIn() {
+        val account = AgentAccount("account", "Work", "a@example.invalid")
+        val a = AgentStatus("codex", "A", "ready", account = account, limitsError = "timeout")
+        val limit = PlanLimit("model", "Model", 80.0, models = listOf("model"))
+        val provider = AgentProvider("p", "Provider", AgentProvider.Usage("ready", listOf(limit)))
+        val agents = listOf(a, a.copy(id = "codex~2", account = account.copy(label = "Other")),
+            a.copy(id = "b", account = account.copy(email = null)),
+            a.copy(id = "c", account = account.copy(email = null)),
+            AgentStatus("expired", "Expired", "ready", credentialExpired = true),
+            AgentStatus("new", "New", "ready", signIn = "required"),
+            AgentStatus("provider", "Providers", "ready", providers = listOf(provider)),
+            AgentStatus("model", "Model", "ready", limits = listOf(limit)),
+            AgentStatus("balance", "Credit", "ready", balances = listOf(ProviderBalance("USD", 1.0, "USD"))),
+            AgentStatus("dated", "Dated", "ready", subscription = AgentStatus.Subscription()),
+            a.copy(id = "disabled", disabled = true))
+        val sources = summarizePlanLimitSources(listOf(HostPlanSnapshot("one", agents)), subscriptions = true)
+        assertEquals(9, sources.size)
+        assertEquals(4, sources.count { it.status.errors.isNotEmpty() })
+        assertEquals(1, sources.count { it.status.loginRequired })
+        assertEquals(2, sources.count { it.limits == listOf(limit) })
+        assertEquals(1, sources.count { it.balances.isNotEmpty() })
+    }
 
     private val utcZone = ZoneId.of("UTC")
     private val calendar = UsageCalendar(zoneId = utcZone)

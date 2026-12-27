@@ -1,0 +1,107 @@
+{
+  "main": "main",
+  "nodes": ["main", "a", "b", "c"],
+  "cases": [
+    {
+      "name": "Only unreachable dials and unexpected drops count",
+      "events": [
+        { "at": 0, "kind": "answered", "url": "a", "reason": "offline" },
+        { "at": 1, "kind": "answered", "url": "a", "reason": "forbidden" },
+        { "at": 2, "kind": "answered", "url": "a", "reason": "too_many" },
+        { "at": 3, "kind": "answered", "url": "a", "reason": "drain" },
+        { "at": 4, "kind": "closed", "url": "a" },
+        { "at": 5, "kind": "unreachable", "url": "a" },
+        { "at": 6, "kind": "joined", "url": "a" },
+        { "at": 7, "kind": "dropped", "url": "a", "failures": 2, "until": 0 },
+        { "at": 8, "kind": "unreachable", "url": "a", "failures": 3, "until": 3600008 },
+        { "at": 9, "kind": "check", "available": ["main", "b", "c"] },
+        { "at": 10, "kind": "check", "manual": "a", "available": ["main", "a", "b", "c"] },
+        { "at": 11, "kind": "check", "candidates": ["main", "a"], "available": ["main", "a"] }
+      ]
+    },
+    {
+      "name": "Three failures out of ten outcomes rest a node, three out of eleven do not",
+      "events": [
+        { "at": 0, "kind": "joined", "url": "a" },
+        { "at": 1, "kind": "joined", "url": "a" },
+        { "at": 2, "kind": "joined", "url": "a" },
+        { "at": 3, "kind": "joined", "url": "a" },
+        { "at": 4, "kind": "joined", "url": "a" },
+        { "at": 5, "kind": "joined", "url": "a" },
+        { "at": 6, "kind": "joined", "url": "a" },
+        { "at": 7, "kind": "unreachable", "url": "a" },
+        { "at": 8, "kind": "unreachable", "url": "a" },
+        { "at": 9, "kind": "unreachable", "url": "a", "until": 3600009 },
+        { "at": 10, "kind": "joined", "url": "b" },
+        { "at": 11, "kind": "joined", "url": "b" },
+        { "at": 12, "kind": "joined", "url": "b" },
+        { "at": 13, "kind": "joined", "url": "b" },
+        { "at": 14, "kind": "joined", "url": "b" },
+        { "at": 15, "kind": "joined", "url": "b" },
+        { "at": 16, "kind": "joined", "url": "b" },
+        { "at": 17, "kind": "joined", "url": "b" },
+        { "at": 40000, "kind": "unreachable", "url": "b" },
+        { "at": 40001, "kind": "unreachable", "url": "b" },
+        { "at": 40002, "kind": "unreachable", "url": "b", "failures": 3, "until": 0 }
+      ]
+    },
+    {
+      "name": "Rolling day expires both joins and failures",
+      "events": [
+        { "at": 0, "kind": "unreachable", "url": "a" },
+        { "at": 1, "kind": "joined", "url": "a" },
+        { "at": 40000, "kind": "unreachable", "url": "a" },
+        { "at": 86400002, "kind": "unreachable", "url": "a", "failures": 2, "joins": 0, "until": 0 }
+      ]
+    },
+    {
+      "name": "Retries after one, four and twenty-four hours, capped at a day",
+      "events": [
+        { "at": 0, "kind": "unreachable", "url": "a" },
+        { "at": 100, "kind": "unreachable", "url": "a" },
+        { "at": 200, "kind": "unreachable", "url": "a", "until": 3600200 },
+        { "at": 3600199, "kind": "check", "available": ["main", "b", "c"] },
+        { "at": 3600200, "kind": "check", "available": ["main", "a", "b", "c"] },
+        { "at": 3600200, "kind": "unreachable", "url": "a", "until": 18000200 },
+        { "at": 18000200, "kind": "joined", "url": "a" },
+        { "at": 18600199, "kind": "stable", "url": "a", "since": 18000200, "rests": 2 },
+        { "at": 18600199, "kind": "dropped", "url": "a", "until": 105000199 },
+        { "at": 105000199, "kind": "unreachable", "url": "a", "until": 191400199 },
+        { "at": 191400199, "kind": "joined", "url": "a" },
+        { "at": 192000199, "kind": "stable", "url": "a", "since": 191400199, "rests": 0 },
+        { "at": 192000199, "kind": "dropped", "url": "a", "failures": 1, "until": 0 }
+      ]
+    },
+    {
+      "name": "A second node within thirty seconds cancels the first failure and its rest",
+      "events": [
+        { "at": 0, "kind": "unreachable", "url": "a" },
+        { "at": 1, "kind": "unreachable", "url": "a" },
+        { "at": 31000, "kind": "dropped", "url": "a", "until": 3631000 },
+        { "at": 61000, "kind": "dropped", "url": "b", "failures": 0 },
+        { "at": 61001, "kind": "check", "url": "a", "failures": 2, "rests": 0, "until": 0 },
+        { "at": 61002, "kind": "unreachable", "url": "c", "failures": 0 },
+        { "at": 91003, "kind": "unreachable", "url": "a", "until": 3691003 }
+      ]
+    },
+    {
+      "name": "Main never rests and a network change allows each resting node one retry",
+      "events": [
+        { "at": 0, "kind": "unreachable", "url": "main" },
+        { "at": 1, "kind": "unreachable", "url": "main" },
+        { "at": 2, "kind": "dropped", "url": "main", "until": 0 },
+        { "at": 31000, "kind": "unreachable", "url": "a" },
+        { "at": 31001, "kind": "unreachable", "url": "a" },
+        { "at": 31002, "kind": "unreachable", "url": "a" },
+        { "at": 62000, "kind": "unreachable", "url": "b" },
+        { "at": 62001, "kind": "unreachable", "url": "b" },
+        { "at": 62002, "kind": "unreachable", "url": "b" },
+        { "at": 62003, "kind": "check", "available": ["main", "c"] },
+        { "at": 62004, "kind": "network", "available": ["main", "a", "b", "c"] },
+        { "at": 62005, "kind": "unreachable", "url": "a", "until": 14462005 },
+        { "at": 62006, "kind": "joined", "url": "b" },
+        { "at": 662006, "kind": "stable", "url": "b", "since": 62006, "rests": 0 }
+      ]
+    }
+  ]
+}

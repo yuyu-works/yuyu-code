@@ -60,6 +60,8 @@ const HOME_SIGN_INS: readonly string[] = [
 const OPENCLAW_FOLDERS: readonly string[] = ['.openclaw', '.clawdbot', '.moltbot', '.moldbot']
 /** The folder of an OpenClaw profile is beside those, and has the name of the profile after this. */
 const OPENCLAW_PROFILE = '.openclaw-'
+/** The default archive may be written in any working directory. */
+export const OPENCLAW_BACKUP = /^\d{4}-\d\d-\d\dT[\d.:+Z-]+-openclaw-backup\.tar\.gz$/i
 /** Where a variable puts OpenClaw's folder or its sign-ins. */
 const OPENCLAW_MOVED: readonly string[] = [
   'OPENCLAW_STATE_DIR',

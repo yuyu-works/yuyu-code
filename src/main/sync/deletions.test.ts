@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -6,9 +6,11 @@ import type { HostSyncSnapshot } from '@shared/config-sync-bridge'
 import { MemoryService } from '../../agent-host/memory/service'
 import { AgentHostSyncBridge } from '../../agent-host/sync-bridge'
 import { SettingsStore } from '../settings'
-import { InMemorySyncKeyStore } from './crypto'
+import { SyncBackendError } from './cloud-backend'
+import { decryptSyncJson, InMemorySyncKeyStore } from './crypto'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import { ConfigSyncManager } from './manager'
+import { computeSyncChecksum } from './merge'
 import { FakeVault } from './testing/fakes'
 
 const tempDirs: string[] = []
@@ -20,6 +22,7 @@ afterEach(async () => {
 interface Project {
   path: string
   name: string
+  pinnedAt?: number
   archivedAt?: number
 }
 
@@ -70,7 +73,7 @@ async function computer(
     deps,
     read: (): Promise<HostSyncSnapshot | null> => bridge.readSnapshot(),
   }
-  const manager = new ConfigSyncManager({
+  const options = {
     accountId: 'acc',
     deviceId,
     dataDir: join(dataDir, 'sync'),
@@ -87,10 +90,23 @@ async function computer(
     enabledDomains: ['memory', 'tasks-board', ...(shared.skills ? (['skills'] as const) : [])],
     requireExecutableGate: false,
     now: shared.now,
-  })
+  } satisfies ConstructorParameters<typeof ConfigSyncManager>[0]
   const scope = () => ({ layer: 'project' as const, project: project.path })
+  const file = join(options.dataDir, 'state.json')
+  const readState = async (): Promise<{ items: Record<string, { revision: number }> }> =>
+    JSON.parse(await readFile(file, 'utf8'))
   return {
-    manager,
+    manager: new ConfigSyncManager(options),
+    readState,
+    async restart(edit?: (items: Record<string, { revision: number }>) => void) {
+      await this.manager.dispose()
+      if (edit) {
+        const state = await readState()
+        edit(state.items)
+        await writeFile(file, JSON.stringify(state))
+      }
+      this.manager = new ConfigSyncManager(options)
+    },
     project,
     projects,
     memory,
@@ -121,7 +137,8 @@ async function pair(
   skills = false,
 ) {
   const keyStore = new InMemorySyncKeyStore()
-  await keyStore.saveKey('acc', new Uint8Array(32).fill(7))
+  const masterKey = new Uint8Array(32).fill(7)
+  await keyStore.saveKey('acc', masterKey)
   let clock = 1_720_000_000_000 // The fake vault's.
   const shared = { vault: new FakeVault(), keyStore, now: () => (clock += 100), skills }
   const a = await computer('dev-a', pathA, shared, repo)
@@ -134,7 +151,7 @@ async function pair(
   }
   await settle()
   expect(await b.titles()).toEqual(BOTH)
-  return { a, b, vault: shared.vault, settle }
+  return { a, b, vault: shared.vault, masterKey, settle, advance: (ms: number) => (clock += ms) }
 }
 
 type Pair = Awaited<ReturnType<typeof pair>>
@@ -200,6 +217,222 @@ describe.each([null, 'github.com/x/app'])(
     })
   },
 )
+
+it.each(['write', 'deletion'])(
+  'postpones an older memory %s while the new revision is pending',
+  async (retry) => {
+    const { a, b, vault, settle } = await pair()
+    if (retry === 'write') {
+      await a.edit('Note', 'withdrawn')
+      expect((await a.manager.sync()).pushed).toBe(1)
+      const write = b.memory.syncUpsert
+      b.memory.syncUpsert = async () => {
+        throw new Error('EBUSY')
+      }
+      expect((await b.manager.sync()).status).toBe('ok')
+      b.memory.syncUpsert = write
+    } else {
+      b.projects.splice(0)
+      await a.remove('Note')
+      await settle()
+      b.projects.push(b.project)
+      await a.add('Note')
+    }
+    const saved = Object.values((await b.readState()).items).find(
+      (entry) => entry.revision === vault.revision,
+    )
+    expect(saved).toMatchObject(
+      retry === 'write' ? { pendingApply: 'failed' } : { pendingMemoryDelete: true },
+    )
+    const latest = retry === 'write' ? 'Note.' : 'recreated'
+    await a.edit('Note', latest)
+    expect((await a.manager.sync()).pushed).toBe(1)
+    const pending = vault.revision
+    await a.edit('Other', 'ready')
+    expect((await a.manager.sync()).pushed).toBe(1)
+    const get = vault.get.bind(vault)
+    vault.get = async (domain, itemId) => {
+      if (vault.store.get(itemId)?.revision === pending) {
+        throw new SyncBackendError('blob_pending', 'waiting')
+      }
+      return get(domain, itemId)
+    }
+
+    expect(await b.manager.sync()).toMatchObject({ status: 'ok', pulled: 1, pushed: 0 })
+    expect(await b.text('Other')).toBe('ready')
+    expect(await b.text('Note')).toBe('Note.')
+    expect(Object.values((await b.readState()).items)).toContainEqual(saved)
+    expect((await b.manager.getStatus()).cursor).toBe(pending - 1)
+
+    await b.restart()
+    vault.get = get
+    expect(await b.manager.sync({ automatic: true })).toMatchObject({
+      status: 'ok',
+      pulled: 1,
+      pushed: 0,
+      conflicts: [],
+    })
+    expect(await b.text('Note')).toBe(latest)
+    expect((await b.manager.getStatus()).cursor).toBe(vault.revision)
+    const applied = Object.values((await b.readState()).items).find(
+      (entry) => entry.revision === pending,
+    )
+    expect(applied).toMatchObject({ record: { deleted: false, value: { body: latest } } })
+    expect(applied).not.toHaveProperty('pendingApply')
+    expect(applied).not.toHaveProperty('pendingMemoryDelete')
+  },
+)
+
+describe('a memory deleted while its project is away', () => {
+  async function archived() {
+    const both = await pair()
+    both.b.project.archivedAt = 1
+    await both.a.remove('Note')
+    await both.settle()
+    return both
+  }
+
+  it.each(['archived', 'removed'])('stays deleted after the project was %s', async (how) => {
+    const { a, b, settle } = await pair()
+    if (how === 'archived') b.project.archivedAt = 1
+    else b.projects.splice(0)
+    await a.remove('Note')
+    await settle()
+    if (how === 'archived') delete b.project.archivedAt
+    else b.projects.push(b.project)
+    expect(await b.titles()).toEqual(BOTH)
+    await settle()
+    expect([await a.titles(), await b.titles()]).toEqual([['Other'], ['Other']])
+    expect(await b.manager.listConflicts()).toEqual([])
+  })
+
+  it('survives a restart and expiry of the cloud deletion', async () => {
+    const { a, b, vault, settle, advance } = await pair('github.com/x/app', '/a/app-old')
+    b.project.archivedAt = 1
+    await a.remove('Note')
+    await settle()
+    advance(91 * 86_400_000)
+    for (const [key, item] of vault.store) if (item.deleted) vault.store.delete(key)
+    await settle()
+    await b.restart()
+    delete b.project.archivedAt
+    await settle()
+    expect([await a.titles(), await b.titles()]).toEqual([['Other'], ['Other']])
+    expect(await b.manager.listConflicts()).toEqual([])
+  })
+
+  it('retries if the project disappears again before the write', async () => {
+    const { a, b, settle } = await archived()
+    delete b.project.archivedAt
+    const read = b.host.read
+    let reads = 0
+    b.host.read = async () => {
+      if (++reads === 2) b.project.archivedAt = 1
+      return read()
+    }
+    expect((await b.manager.sync()).status).toBe('ok')
+    b.host.read = read
+    delete b.project.archivedAt
+    await b.restart()
+    await settle()
+    expect([await a.titles(), await b.titles()]).toEqual([['Other'], ['Other']])
+  })
+
+  it('keeps a failed deletion pending and compares again after a restart', async () => {
+    const { a, b, settle } = await archived()
+    delete b.project.archivedAt
+    const remove = b.memory.syncDelete.bind(b.memory)
+    b.memory.syncDelete = async () => {
+      throw new Error('EBUSY')
+    }
+    await b.manager.sync()
+    b.memory.syncDelete = remove
+    expect(await b.titles()).toEqual(BOTH)
+    await b.restart()
+    await b.edit('Note', 'after failure')
+    await settle()
+    expect(await b.manager.listConflicts()).toMatchObject([
+      { localValue: { body: 'after failure' }, remoteValue: null },
+    ])
+    expect(await a.text('Note')).toBeUndefined()
+  })
+
+  it.each(['local', 'remote'] as const)('keeps an edit until choosing %s', async (choice) => {
+    const { a, b, settle } = await archived()
+    await b.restart()
+    delete b.project.archivedAt
+    await b.edit('Note', 'edited')
+    await settle()
+    expect(await b.text('Note')).toBe('edited')
+    expect(await a.text('Note')).toBeUndefined()
+    const conflicts = await b.manager.listConflicts()
+    expect(conflicts).toMatchObject([{ localValue: { body: 'edited' }, remoteValue: null }])
+    const [conflict] = conflicts
+    if (!conflict) throw new Error('Missing deletion conflict')
+    if (choice === 'remote') {
+      b.projects.splice(0)
+      await expect(b.manager.resolveConflict(conflict.id, choice)).rejects.toThrow()
+      b.projects.push(b.project)
+    }
+    await b.manager.resolveConflict(conflict.id, choice)
+    await b.restart()
+    await settle()
+    const left = choice === 'local' ? 'edited' : undefined
+    expect([await a.text('Note'), await b.text('Note')]).toEqual([left, left])
+    expect(await b.manager.listConflicts()).toEqual([])
+  })
+
+  it('asks when the deleted revision is unknown even if the content matches', async () => {
+    const { a, b, settle } = await pair()
+    b.project.archivedAt = 1
+    await b.restart((items) => {
+      for (const [key, entry] of Object.entries(items)) {
+        if (key.startsWith('memory\0')) entry.revision = 0
+      }
+    })
+    await a.remove('Note')
+    await settle()
+    expect(await b.manager.listConflicts()).toEqual([])
+    delete b.project.archivedAt
+    await settle()
+    expect(await b.titles()).toEqual(BOTH)
+    expect(await b.manager.listConflicts()).toMatchObject([
+      { localValue: { title: 'Note' }, remoteValue: null },
+    ])
+  })
+
+  it.each([true, false])(
+    'keeps a new memory under the same name (still away: %s)',
+    async (away) => {
+      const { a, b, settle } = await pair()
+      b.projects.splice(0)
+      await a.remove('Note')
+      await settle()
+      await a.add('Note')
+      await a.edit('Note', 'new')
+      expect((await a.manager.sync()).status).toBe('ok')
+      if (away) await settle()
+      b.projects.push(b.project)
+      await settle()
+      expect([await a.text('Note'), await b.text('Note')]).toEqual(['new', 'new'])
+      expect(await b.manager.listConflicts()).toEqual([])
+    },
+  )
+
+  it('keeps a local edit alongside a new cloud copy', async () => {
+    const { a, b, settle } = await archived()
+    await a.add('Note')
+    await a.edit('Note', 'new')
+    await settle()
+    delete b.project.archivedAt
+    await b.edit('Note', 'edited')
+    await settle()
+    expect([await a.text('Note'), await b.text('Note')]).toEqual(['new', 'edited'])
+    expect(await b.manager.listConflicts()).toMatchObject([
+      { localValue: { body: 'edited' }, remoteValue: { body: 'new' } },
+    ])
+  })
+})
 
 it('syncs the memories of one repository in folders of different names', async () => {
   const both = await pair('github.com/x/app', '/a/app-old')
@@ -401,5 +634,149 @@ describe('deletions from an earlier version', () => {
     await send(vault, (domain, index) => domain === 'memory' && index < 2)
     await settle()
     expect((await b.titles()).length).toBeLessThan(BOTH.length)
+  })
+
+  /** An older peer deletes the same content again, but holds a changed copy for a choice. */
+  async function leftProject() {
+    const { a, b, vault, masterKey } = await pair()
+    const live = () =>
+      [...vault.store.values()]
+        .filter(
+          ({ domain, deleted }) => !deleted && (domain === 'tasks-board' || domain === 'memory'),
+        )
+        .map((item) => {
+          const from = { ...item, masterKey, accountId: 'acc' }
+          const { value } = decryptSyncJson<{ value: unknown }>(from)
+          return { domain: item.domain, itemId: item.itemId, value }
+        })
+    const removed = new Map(live().map((item) => [item.itemId, computeSyncChecksum(item.value)]))
+    const older = async () => {
+      for (const { domain, itemId, value } of live()) {
+        if (removed.get(itemId) === computeSyncChecksum(value)) {
+          await vault.delete({ domain, itemId, vaultGeneration: vault.generation })
+        }
+      }
+    }
+    await older()
+    const sync = async () => {
+      expect((await b.manager.sync()).status).toBe('ok')
+      await older()
+    }
+    return { a, b, vault, sync, cloud: () => live().map(({ value }) => value) }
+  }
+
+  it('keeps both memories here when only the project was pinned', async () => {
+    const { b, vault, sync, cloud } = await leftProject()
+    b.project.pinnedAt = 123
+    // A full listing still includes the first deletions after the metadata is live again.
+    const list = vault.list.bind(vault)
+    vault.list = () => list()
+    for (let round = 0; round < 4; round++) await sync()
+    expect(await b.titles()).toEqual(BOTH)
+    expect(await b.manager.listConflicts()).toEqual([])
+    expect(cloud()).toEqual([expect.objectContaining({ kind: 'project_meta', pinnedAt: 123 })])
+  })
+
+  it('stops exchanging unchanged content after the first round', async () => {
+    const { b, vault, sync } = await leftProject()
+    await sync()
+    const first = vault.revision
+    for (let round = 1; round < 7; round++) await sync()
+    expect(vault.revision).toBe(first)
+    expect(await b.titles()).toEqual(BOTH)
+    expect(await b.manager.pendingLocalChanges()).toBeNull()
+    expect(await b.manager.listConflicts()).toEqual([])
+  })
+
+  it('uploads only the memory edited after the departure', async () => {
+    const { b, vault, sync, cloud } = await leftProject()
+    await sync()
+    const before = vault.revision
+    await b.edit('Note', 'edited')
+    for (let round = 0; round < 4; round++) await sync()
+    expect(vault.revision).toBe(before + 1)
+    expect(cloud()).toEqual([expect.objectContaining({ title: 'Note', body: 'edited' })])
+    expect(await b.titles()).toEqual(BOTH)
+    expect(await b.manager.listConflicts()).toEqual([])
+  })
+
+  it('keeps unchanged content local across restart and reopening an archived project', async () => {
+    const { b, vault, sync, cloud } = await leftProject()
+    await sync()
+    const first = vault.revision
+    await b.restart()
+    b.project.archivedAt = 1
+    await sync()
+    delete b.project.archivedAt
+    await sync()
+    expect(vault.revision).toBe(first)
+    expect(cloud()).toEqual([])
+    expect(await b.titles()).toEqual(BOTH)
+    expect(await b.manager.listConflicts()).toEqual([])
+  })
+
+  it('takes a new cloud copy and follows its later deletion', async () => {
+    const { a, b, sync } = await leftProject()
+    await sync()
+    await a.edit('Note', 'new')
+    expect((await a.manager.sync()).status).toBe('ok')
+    await sync()
+    expect(await b.text('Note')).toBe('new')
+    await a.remove('Note')
+    expect((await a.manager.sync()).status).toBe('ok')
+    await sync()
+    expect(await b.titles()).toEqual(['Other'])
+  })
+
+  it('can upload a memory again after deleting it here and undoing', async () => {
+    const { b, sync, cloud } = await leftProject()
+    await sync()
+    const { undo } = await b.remove('Note')
+    await sync()
+    if (!undo) throw new Error('Missing undo')
+    expect(await b.memory.undo(undo)).toBe('undone')
+    expect((await b.manager.sync()).status).toBe('ok')
+    expect(cloud()).toEqual([expect.objectContaining({ title: 'Note' })])
+  })
+
+  it('seeds a replacement vault with the content kept here', async () => {
+    const { b, vault, sync, cloud } = await leftProject()
+    await sync()
+    await vault.reset()
+    expect((await b.manager.sync({ acceptGenerationReset: true })).status).toBe('ok')
+    expect(cloud()).toHaveLength(3)
+  })
+
+  it('accepts edits after an older device left the whole project', async () => {
+    const { b, cloud } = await leftProject()
+    expect((await b.manager.sync()).status).toBe('ok')
+    expect(await b.titles()).toEqual(BOTH)
+    b.project.name = 'Renamed'
+    await b.edit('Note', 'edited')
+    for (let round = 0; round < 3; round++) {
+      expect((await b.manager.sync()).status).toBe('ok')
+      expect(cloud()).toHaveLength(2)
+      expect(cloud()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ kind: 'project_meta', name: 'Renamed' }),
+          expect.objectContaining({ title: 'Note', body: 'edited' }),
+        ]),
+      )
+      expect(await b.manager.listConflicts()).toEqual([])
+      expect(await b.titles()).toEqual(BOTH)
+      expect(await b.text('Note')).toBe('edited')
+    }
+  })
+
+  it('keep memories when an older device left the whole project', async () => {
+    const { a, b, vault, settle } = await pair()
+    b.project.archivedAt = 1
+    await send(vault, (domain) => domain === 'tasks-board' || domain === 'memory')
+    await settle()
+    expect(await a.titles()).toEqual(BOTH)
+    delete b.project.archivedAt
+    await settle()
+    expect([await a.titles(), await b.titles()]).toEqual([BOTH, BOTH])
+    expect(await b.manager.listConflicts()).toEqual([])
   })
 })

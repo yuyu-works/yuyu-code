@@ -1,8 +1,8 @@
-import YuyuKit
 import Observation
 import SwiftUI
 import UIKit
 import WebKit
+import YuyuKit
 
 /// A card's thumbnail: a version rendered offscreen in the same locked-down web view as the
 /// viewer, a page at the desktop's width and as tall as a library card's sheet, a few at a time in
@@ -124,8 +124,8 @@ final class ArtifactThumbnails {
         self.inFlight[key] = Task { [weak self] in
           guard let self else { return }
           let (thumbnail, boxes) = await self.render(client: next.client, summary: next.summary, dark: next.dark)
-          self.inFlight.removeValue(forKey: key)
           if !Task.isCancelled {
+            self.inFlight.removeValue(forKey: key)
             self.settle(key, thumbnail, boxes)
           }
           self.running -= 1
@@ -174,12 +174,13 @@ final class ArtifactThumbnails {
       guard let data = try? await handler.file(content.version, path: ArtifactPaths.canvas),
         let found = (try? CanvasDocument.parse(data))?.thumbnailPages(has: content.has)
       else { return (.failed, nil) }
-      pages = found
+      pages = ArtifactWeb.thumbnailPages(found)
     } else {
       let layout = Canvas.layout(Canvas.rows(html: content.html))
-      pages = layout.pages.count >= 2 ? layout.pages : nil
+      pages = layout.pages.count >= 2 ? ArtifactWeb.thumbnailPages(layout.pages) : nil
     }
-    guard let configuration = await ArtifactWeb.configuration(handler),
+    guard !Task.isCancelled, pages?.isEmpty != true, let configuration = await ArtifactWeb.configuration(handler),
+      !Task.isCancelled,
       let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
     else { return (.failed, nil) }
     let canvas = pages != nil
@@ -199,7 +200,10 @@ final class ArtifactThumbnails {
     view.transform = CGAffineTransform(scaleX: 0.25, y: 0.25)
     view.center = CGPoint(x: window.bounds.midX, y: window.bounds.midY)
     window.insertSubview(view, at: 0)
-    defer { view.removeFromSuperview() }
+    defer {
+      guardian.retire(view)
+      view.removeFromSuperview()
+    }
 
     let url = canvas ? handler.thumbnailURL(version: summary.version) : handler.url(version: summary.version)
     guardian.home = url
@@ -224,7 +228,7 @@ final class ArtifactThumbnails {
       group.cancelAll()
       return first
     }
-    guard finished else { return (.failed, nil) }
+    guard finished, !Task.isCancelled, !guardian.requests.invalidated else { return (.failed, nil) }
     await painted(view)
     try? await Task.sleep(for: Self.settle)
     let snapshot = WKSnapshotConfiguration()
@@ -232,7 +236,9 @@ final class ArtifactThumbnails {
     snapshot.snapshotWidth = NSNumber(value: Double(Self.outputWidth))
     // 已在 painted() 等待双 rAF + settle 完成渲染，关闭 afterScreenUpdates 避免阻塞主线程同步等窗口提交。
     snapshot.afterScreenUpdates = false
-    guard !Task.isCancelled, let image = try? await view.takeSnapshot(configuration: snapshot) else {
+    guard !Task.isCancelled, !guardian.requests.invalidated,
+      let image = try? await view.takeSnapshot(configuration: snapshot), !guardian.requests.invalidated
+    else {
       return (.failed, nil)
     }
     guard let pages else { return (.ready(image), nil) }

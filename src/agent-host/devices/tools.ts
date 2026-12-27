@@ -18,6 +18,7 @@ import {
 import type { DeviceInfo, DeviceKind } from '@shared/device-host'
 import type { Caller } from '../artifacts/tools'
 import { imageType } from '../media'
+import { heldSinceCall } from '../permission-gates'
 
 type Schema = Record<string, unknown>
 
@@ -689,6 +690,8 @@ export class DeviceTools {
     deviceId: string,
     opening: boolean,
   ): Promise<CallToolResult | null> {
+    const physical = heldSinceCall(() => this.deps.physicalDirect?.(sessionId) === true)
+    const simulator = heldSinceCall(() => this.deps.fullAccess?.(sessionId) === true)
     const listed = await this.forward({ kind: 'list', sessionId })
     const devices =
       'result' in listed ? ((listed.result.value as { devices?: DeviceInfo[] })?.devices ?? []) : []
@@ -699,12 +702,10 @@ export class DeviceTools {
     if (opening && device.kind !== 'physical' && device.sessionId !== sessionId) {
       return this.allow(sessionId, deviceId)
     }
-    if (
-      this.deps.physicalDirect?.(sessionId) ||
-      (device.kind !== 'physical' && this.deps.fullAccess?.(sessionId))
-    ) {
+    if (physical() || (device.kind !== 'physical' && simulator())) {
       this.deps.used?.(sessionId, device.name)
-      return this.allow(sessionId, deviceId)
+      // The mode covers this call only. Only the user's decision can outlive it.
+      return null
     }
     const answer = await this.deps.ask(sessionId, deviceId, device.name)
     if (answer === 'always') this.deps.allowAlways(deviceId)

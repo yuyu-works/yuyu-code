@@ -11,6 +11,7 @@ import {
   type RemoteDesktopAttachOptions,
   type RemoteDesktopSessionSnapshot,
 } from './remote-desktop-sessions'
+import { hostPlatformById, useHostPlatformsStore } from './host-platforms'
 import { useScreenWindowsStore } from './screen-window-list'
 import { openRemoteDesktop, openRemoteDesktopHub, useViewStore } from './view'
 
@@ -77,6 +78,7 @@ export function moveScreenOut(hostId: string): void {
   window.kettu.screenWindows?.open({
     hostId,
     hostName: session.hostName,
+    platform: hostPlatformById(useHostPlatformsStore.getState(), hostId),
     mode: session.mode,
     quality: session.quality,
     routeKind: session.routeKind,

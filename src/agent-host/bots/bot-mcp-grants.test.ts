@@ -1,9 +1,24 @@
-import { access, chmod, mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
+import {
+  access,
+  chmod,
+  mkdir,
+  readFile,
+  realpath,
+  rename,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent, Project } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
-import { DEFAULT_BOT_LIMITS, type Bot, type BotRemoteAnswer, type BotView } from '@shared/bots'
+import {
+  BOT_MAX_GRANTS,
+  DEFAULT_BOT_LIMITS,
+  type Bot,
+  type BotRemoteAnswer,
+  type BotView,
+} from '@shared/bots'
 import { botWorktreeForLevel, removeBotMcpToolGrant } from '@shared/bot-grants'
 import { KETTU_ALLOW_BOT_MCP_OPTION_ID } from '@shared/permission-modes'
 import type { Routine } from '@shared/routines'
@@ -18,14 +33,15 @@ import type {
 import type { AgentManager } from '../agents'
 import type { PermissionRequest, PromptBlock, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
-import type { Projects } from '../projects'
+import { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
 import { SESSION_TIMINGS, type SessionEvents } from '../sessions/deps'
-import { returnedFile, sessionsFile } from '../storage'
+import { projectsFile, returnedFile, sessionsFile } from '../storage'
 import { QuietBotManager } from '../testing/bot-manager'
 import { tempFolder } from '../testing/temp'
 import type { BotManager } from './manager'
+import type { BotStorage } from './storage'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import {
   BotTools,
@@ -236,7 +252,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
 
   async function createBotManager(options?: {
     projects?: Project[]
-    addProject?: (folderPath: string) => Promise<Project>
+    addProject?: BotManagerDeps['addProject']
     removeProject?: (projectPath: string) => Promise<boolean>
     remoteTargets?: Array<{
       hostId: string
@@ -251,13 +267,14 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     const events: HostEvent[] = []
     const addProject =
       options?.addProject ??
-      vi.fn(async (folderPath: string): Promise<Project> => {
+      vi.fn<NonNullable<BotManagerDeps['addProject']>>(async (folderPath, beforeAdd) => {
         const added: Project = {
           path: folderPath,
           name: path.basename(folderPath),
           missing: false,
           lastOpenedAt: Date.now(),
         }
+        await beforeAdd(added)
         projectList.push(added)
         return added
       })
@@ -304,6 +321,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
   }
 
   async function createSessionHarness(options: {
+    now?: () => number
     botManager?: BotManager
     ownInstructions?: boolean
     botMainContext?: (botId: string, sessionId: string) => Promise<string | null>
@@ -383,6 +401,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     }
 
     const sessions = new SessionManager({
+      now: options.now,
       platform: 'darwin',
       agents: {
         has: () => true,
@@ -998,20 +1017,23 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
   )
 
   it.each([
-    ['computer', 'read', 'full'],
-    ['computer', 'full', 'read'],
-    ['computer', 'full', undefined],
-    ['computer', 'read', undefined],
-    ['queued', 'read', 'full'],
-    ['folder', 'read', 'full'],
-    ['folder', 'full', 'read'],
-    ['ordinary', 'read', 'full'],
-    ['migration', 'read', 'full'],
-    ['migration', 'full', 'read'],
-    ['folder', 'full', 'full'],
+    ['computer', 'read', 'full', 'read'],
+    ['computer', 'full', 'read', undefined],
+    ['computer', 'full', undefined, 'read'],
+    ['computer', 'read', undefined, 'read'],
+    ['queued', 'read', 'full', 'read'],
+    ['folder', 'read', 'full', 'read'],
+    ['folder', 'full', 'read', 'read'],
+    ['ordinary', 'read', 'full', 'read'],
+    ['migration', 'read', 'full', 'read'],
+    ['migration', 'full', 'read', 'read'],
+    ['folder', 'full', 'full', 'read'],
+    ['folder', 'full', 'full', undefined],
+    ['folder', 'full', undefined, 'full'],
+    ['computer', 'read', undefined, 'full'],
   ] as const)(
-    'checks %s access before confirming a project (%s to %s)',
-    async (kind, before, after) => {
+    'checks %s access before confirming a project (%s to %s, requested %s)',
+    async (kind, before, after, requested) => {
       const migration = kind === 'migration'
       const ordinary = kind === 'ordinary'
       const hostId = migration ? 'peer-1' : null
@@ -1079,14 +1101,17 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         migration || ordinary ? REQUEST_BOT_TARGET_ACCESS : REGISTER_PROJECT,
         {
           ...(migration || ordinary ? { hostId, projectPath: dir } : { path: dir }),
-          ...(kind === 'computer' && after === 'read' ? {} : { level: 'read' }),
+          ...(requested ? { level: requested } : {}),
           reason: 'Check access',
         },
       )
       await vi.waitFor(() => expect(sessions.pendingBotTargetAsks(bot.id)).toHaveLength(1))
       const card = sessions.pendingBotTargetAsks(bot.id)[0]!
       expect(card.grantsChecked).toBe(true)
-      const answer = async () =>
+      if (card.registerProjectOnly) {
+        expect(card.level).toBe(before === 'full' || requested === 'full' ? 'full' : 'read')
+      }
+      const answer = async (revision?: number) =>
         sessions.answerBotTargetAccess(
           sessionId,
           card.entryId,
@@ -1094,11 +1119,15 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
           'selected_projects',
           [dir],
           undefined,
-          card.level,
+          sessions.pendingBotTargetAsks(bot.id)[0]?.level,
           !migration,
+          undefined,
+          undefined,
+          revision,
         )
       const entry = async () =>
         (await sessions.snapshot(sessionId)).entries.find((e) => e.id === card.entryId)
+      const level = card.level === 'full' || after === 'full' ? 'full' : 'read'
       if (before !== after) {
         let current = bot.grants
         const edit = async () => {
@@ -1121,17 +1150,23 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         expect(addProject).not.toHaveBeenCalled()
         expect((await manager.get(bot.id)).grants).toEqual(current)
         expect(await entry()).toMatchObject({ outcome: null })
+        await expect(answer()).rejects.toThrow(/access.*changed/i)
+        await expect(answer(2)).rejects.toThrow(/access.*changed/i)
+        expect(addProject).not.toHaveBeenCalled()
+        expect((await manager.get(bot.id)).grants).toEqual(current)
         const refreshed = sessions.pendingBotTargetAsks(bot.id)
         expect(refreshed).toHaveLength(1)
         expect(refreshed[0]?.entryId).toBe(card.entryId)
+        expect(refreshed[0]?.grantRevision).toBe(1)
+        expect(refreshed[0]?.level).toBe(card.registerProjectOnly ? level : card.level)
+        expect(await entry()).toMatchObject({ grantRevision: 1, outcome: null })
         expect(
           kind === 'computer' || ordinary
             ? refreshed[0]?.existingComputerGrantLevel
             : refreshed[0]?.existingFolderGrantLevel,
         ).toBe(after)
       }
-      await answer()
-      const level = card.level === 'full' || after === 'full' ? 'full' : 'read'
+      await answer(sessions.pendingBotTargetAsks(bot.id)[0]?.grantRevision)
       expect((await result).structuredContent).toMatchObject({ level, outcome: 'allow_permanent' })
       expect(addProject).toHaveBeenCalledTimes(migration ? 0 : 1)
       expect(await entry()).toMatchObject({ outcome: { decision: 'allow_permanent', level } })
@@ -1140,6 +1175,234 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         expect(saved.map((g) => g.kind)).toEqual(['computer'])
       } else {
         expect(saved).toContainEqual(expect.objectContaining({ kind: 'project', level }))
+      }
+    },
+  )
+
+  async function registrationCard(options: { now?: () => number; viaLink?: boolean } = {}) {
+    const dir = path.join(fakeHome, 'workspace', 'app')
+    await mkdir(dir, { recursive: true })
+    const requested = options.viaLink ? dir + '-link' : dir
+    if (options.viaLink) {
+      await symlink(dir, requested, process.platform === 'win32' ? 'junction' : 'dir')
+    }
+    const file = projectsFile(tmpDir, () => {})
+    const projects = new Projects({ file, platform: 'darwin' })
+    await projects.load()
+    const { manager } = await createBotManager({
+      addProject: (folder, beforeAdd) => projects.add(folder, { beforeAdd }),
+    })
+    const bot = await manager.create({
+      name: 'Reader',
+      handle: 'reader',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    const { sessions } = await createSessionHarness({ botManager: manager, now: options.now })
+    const { sessionId } = await sessions.createBotMainSession({
+      bot,
+      workspaceDir: tmpDir,
+      workspaceScoped: true,
+      title: bot.name,
+    })
+    const inspected = await manager.inspectRegisterProject({
+      botId: bot.id,
+      path: requested,
+      reason: 'Read docs',
+    })
+    if (inspected.kind !== 'ask') throw new Error('expected a registration card')
+    const { entryId, answer } = sessions.botTargetAccessAsked(sessionId, inspected.card, 60_000)!
+    const confirm = async () =>
+      sessions.answerBotTargetAccess(
+        sessionId,
+        entryId,
+        'allow_permanent',
+        'selected_projects',
+        [dir],
+        undefined,
+        'read',
+        true,
+      )
+    const decline = () => sessions.answerBotTargetAccess(sessionId, entryId, 'decline')
+    const { storage } = manager as unknown as { storage: BotStorage }
+    const grants = async () => (await manager.get(bot.id)).grants
+    return {
+      manager,
+      botId: bot.id,
+      sessions,
+      sessionId,
+      projects,
+      file,
+      dir,
+      answer,
+      confirm,
+      decline,
+      storage,
+      grants,
+    }
+  }
+
+  it('keeps registration pending when the reviewed directory changes', async () => {
+    const h = await registrationCard()
+    const save = vi.spyOn(h.storage, 'saveBotConfig')
+    const moved = h.dir + '-new'
+    await rename(h.dir, moved)
+    await symlink(moved, h.dir, process.platform === 'win32' ? 'junction' : 'dir')
+    await expect(h.confirm()).rejects.toMatchObject({
+      code: 'conflict',
+      message: expect.stringMatching(/changed.*review/i),
+    })
+    expect(save).not.toHaveBeenCalled()
+    expect(h.projects.list()).toEqual([])
+    expect(await h.grants()).toEqual([])
+    expect(h.sessions.pendingBotTargetAsks(h.botId)).toHaveLength(1)
+    await h.decline()
+    expect(await h.answer).toEqual({ decision: 'decline' })
+    await h.file.flush()
+  })
+
+  it('registers the reviewed directory when opened through a link', async () => {
+    const h = await registrationCard({ viaLink: true })
+    const canonical = await realpath(h.dir)
+    expect((await h.sessions.snapshot(h.sessionId)).entries).toContainEqual(
+      expect.objectContaining({ kind: 'bot_target_access', requestedProjectPath: canonical }),
+    )
+    await h.confirm()
+    expect(await h.answer).toMatchObject({ decision: 'allow_permanent' })
+    expect(h.projects.list()).toMatchObject([{ path: canonical }])
+    expect(await h.grants()).toMatchObject([{ kind: 'project', path: canonical, level: 'read' }])
+    await h.file.flush()
+  })
+
+  it('keeps the registration card available at the grant limit', async () => {
+    const h = await registrationCard()
+    const grants = Array.from({ length: BOT_MAX_GRANTS }, (_, i) => ({
+      kind: 'mcp_tool' as const,
+      server: 'docs',
+      tool: `read_${i}`,
+    }))
+    await h.manager.update(h.botId, { grants })
+    expect(await h.grants()).toEqual(grants)
+    const save = vi.spyOn(h.storage, 'saveBotConfig')
+    await expect(h.confirm()).rejects.toThrow(/limit.*grants.*remove/i)
+    expect(save).not.toHaveBeenCalled()
+    expect(await h.grants()).toEqual(grants)
+    expect(h.projects.list()).toEqual([])
+    await h.file.flush()
+    expect((await h.file.load()).projects).toEqual([])
+    expect(h.sessions.pendingBotTargetAsks(h.botId)).toHaveLength(1)
+
+    await h.manager.update(h.botId, { grants: grants.slice(1) })
+    await h.confirm()
+    expect(await h.answer).toMatchObject({ decision: 'allow_permanent', level: 'read' })
+    expect(h.projects.list()).toHaveLength(1)
+    expect(await h.grants()).toEqual([
+      ...grants.slice(1),
+      expect.objectContaining({ kind: 'project', path: await realpath(h.dir), level: 'read' }),
+    ])
+    await h.file.flush()
+  })
+
+  it.each(['decline', 'retry', 'existing'])(
+    'keeps project registration consistent with saved grants on %s',
+    async (choice) => {
+      const h = await registrationCard()
+      const readme = path.join(h.dir, 'README.md')
+      await writeFile(readme, 'notes')
+      if (choice === 'existing') {
+        const existing = await h.projects.add(h.dir, { name: 'Docs' })
+        h.projects.archive(h.projects.matchPrimary(existing.path))
+      }
+      const before = h.projects.list()
+      vi.spyOn(h.storage, 'saveBotConfig').mockRejectedValueOnce(new Error('write failed'))
+      await expect(h.confirm()).rejects.toThrow('write failed')
+      await h.file.flush()
+      expect(h.projects.list()).toEqual(before)
+      expect((await h.file.load()).projects).toHaveLength(before.length)
+      expect(await readFile(readme, 'utf8')).toBe('notes')
+      expect(await h.grants()).toEqual([])
+      if (choice === 'retry') {
+        await h.confirm()
+        expect(await h.answer).toMatchObject({ decision: 'allow_permanent', level: 'read' })
+        expect(h.projects.list()).toHaveLength(1)
+        expect(await h.grants()).toMatchObject([{ kind: 'project', level: 'read' }])
+      } else {
+        await h.decline()
+        expect(await h.answer).toEqual({ decision: 'decline' })
+        expect(h.projects.list()).toEqual(before)
+        expect(await h.grants()).toEqual([])
+      }
+      await h.file.flush()
+    },
+  )
+
+  it.each(['decline', 'close', 'expire', 'saving', 'saved'])(
+    'settles the project card and saved grant together on %s',
+    async (phase) => {
+      let now = Date.now()
+      const h = await registrationCard({ now: () => now })
+      const reached = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const pause = () => {
+        reached.resolve()
+        return release.promise
+      }
+      const save = h.storage.saveBotConfig.bind(h.storage)
+      const writes = vi.spyOn(h.storage, 'saveBotConfig')
+      if (phase === 'decline') {
+        const writer = h.manager as unknown as {
+          writeBot(id: string, write: () => Promise<void>): Promise<void>
+        }
+        const writeBot = writer.writeBot.bind(writer)
+        vi.spyOn(writer, 'writeBot').mockImplementationOnce(async (id, write) => {
+          await pause()
+          return writeBot(id, write)
+        })
+      } else if (phase === 'saving' || phase === 'saved') {
+        writes.mockImplementationOnce(async (...args) => {
+          if (phase === 'saving') await pause()
+          await save(...args)
+          if (phase === 'saved') await pause()
+        })
+      } else {
+        const add = h.projects.add.bind(h.projects)
+        vi.spyOn(h.projects, 'add').mockImplementationOnce(async (...args) => {
+          await pause()
+          return add(...args)
+        })
+      }
+      const pending = h.confirm().then(
+        () => 'confirmed',
+        () => 'cancelled',
+      )
+      await reached.promise
+      try {
+        await expect(h.confirm()).rejects.toMatchObject({ code: 'busy' })
+        if (phase === 'decline') await h.decline()
+        else if (phase === 'expire') {
+          now += 60_001
+          expect(h.sessions.pendingBotTargetAsks(h.botId)).toEqual([])
+        } else await h.sessions.close(h.sessionId)
+      } finally {
+        release.resolve()
+        await pending
+        await h.file.flush()
+      }
+      expect(await pending).toBe(phase === 'saved' ? 'confirmed' : 'cancelled')
+      const config = path.join(tmpDir, 'user-data', 'bots', h.botId, 'bot.json')
+      expect((JSON.parse(await readFile(config, 'utf8')) as Bot).grants).toEqual(await h.grants())
+      expect((await h.file.load()).projects).toHaveLength(phase === 'saved' ? 1 : 0)
+      if (phase === 'saved') {
+        expect(await h.answer).toMatchObject({ decision: 'allow_permanent', level: 'read' })
+        expect(h.projects.list()).toHaveLength(1)
+        expect(await h.grants()).toMatchObject([{ kind: 'project', level: 'read' }])
+        expect(writes).toHaveBeenCalledTimes(1)
+      } else {
+        const decision = phase === 'decline' ? 'decline' : phase === 'expire' ? 'expired' : 'ended'
+        expect(await h.answer).toEqual({ decision })
+        expect(h.projects.list()).toEqual([])
+        expect(await h.grants()).toEqual([])
+        if (phase !== 'saving') expect(writes).not.toHaveBeenCalled()
       }
     },
   )
@@ -1239,7 +1502,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     })
     expect(inspFolder.kind).toBe('ask')
     if (inspFolder.kind !== 'ask') throw new Error('expected ask')
-    expect(inspFolder.card.level).toBe('read')
+    expect(inspFolder.card.level).toBe('full')
     expect(inspFolder.card.existingFolderGrantLevel).toBe('full')
     expect(inspFolder.card.existingComputerGrantLevel).toBeUndefined()
     const sidFolder = await makeBotSession(folderBot)
@@ -1247,7 +1510,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     expect(sessions.pendingBotTargetAsks(folderBot.id)).toEqual([
       expect.objectContaining({
         registerProjectOnly: true,
-        level: 'read',
+        level: 'full',
         existingFolderGrantLevel: 'full',
       }),
     ])
@@ -1294,6 +1557,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     })
     expect(inspStale.kind).toBe('ask')
     if (inspStale.kind !== 'ask') throw new Error('expected ask')
+    expect(inspStale.card.level).toBe('commands')
     expect(inspStale.card.existingFolderGrantLevel).toBe('commands')
     const appliedStale = await manager.applyTargetAccessGrant({
       botId: staleBot.id,
@@ -1331,14 +1595,14 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     expect(inspCompFull.kind).toBe('ask')
     if (inspCompFull.kind !== 'ask') throw new Error('expected ask')
     expect(inspCompFull.grants).toBe(false)
-    expect(inspCompFull.card.level).toBe('read')
+    expect(inspCompFull.card.level).toBe('full')
     expect(inspCompFull.card.existingComputerGrantLevel).toBe('full')
     const sidComp = await makeBotSession(compFullBot)
     sessions.botTargetAccessAsked(sidComp, inspCompFull.card, 60_000)
     expect(sessions.pendingBotTargetAsks(compFullBot.id)).toEqual([
       expect.objectContaining({
         registerProjectOnly: true,
-        level: 'read',
+        level: 'full',
         existingComputerGrantLevel: 'full',
       }),
     ])

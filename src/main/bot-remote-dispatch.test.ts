@@ -10,6 +10,7 @@ import {
   type BotRemoteCall,
   type BotWorkSessionState,
 } from '@shared/bots'
+import { REMOTE_BOT_CALLS } from './testing/bot-remote-calls'
 import { PortRequestError } from '@shared/port-rpc'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import {
@@ -174,6 +175,140 @@ describe('dispatchRemoteBotSession', () => {
       expect(res.code).toBe('failed')
       expect(res.message).toMatch(/upgrade yuyu code/i)
     }
+  })
+
+  describe.each(['full-access', 'auto'] as const)('creating work with %s', (permissionMode) => {
+    const cases: [string, Partial<BotDispatchRemoteCall>][] = [
+      ['找不到起点 "origin/fix/example"', { baseBranch: 'origin/fix/example' }],
+      ['Base "origin/fix/example" not found', { baseBranch: 'origin/fix/example' }],
+      ['No se encuentra el punto de partida', {}],
+      ['Invalid input', {}],
+      ['scope is invalid', {}],
+      ['authorizedRoots requires a projectPath', { authorizedRoots: ['/srv'] }],
+      [
+        'authorizedRoots[0] must not contain ".." traversal segments',
+        { authorizedRoots: ['/srv/..'] },
+      ],
+      [
+        'Base "origin/from-scope/authorizedRoots" not found',
+        { baseBranch: 'origin/from-scope/authorizedRoots' },
+      ],
+      [
+        'Repository "/srv/api/authorizedRoots" is not supported',
+        { repositories: ['authorizedRoots'], authorizedRoots: ['/srv'] },
+      ],
+      ['Role "from" is not supported', { role: 'from' }],
+      ['Role "scope" is not supported', { role: 'scope' }],
+      ['Cannot read session origin from "/srv/api"', {}],
+    ]
+    it.each(cases)('preserves remote create errors: %s', async (message, options) => {
+      const host = makeHost([SESSION_SCOPE_FEATURE, SESSION_AUTHORIZED_ROOT_FEATURE])
+      const data = { reason: 'bad_input', details: { index: 0 } }
+      const error = { code: 'invalid_params' as const, message, data }
+      const call = makeCall({
+        scope: { level: 'commands', web: true },
+        permissionMode,
+        from: { sessionId: 's1', title: 'Origin' },
+        ...options,
+      })
+      const callHost = vi
+        .fn()
+        .mockRejectedValue(permissionMode === 'full-access' ? error : new PortRequestError(error))
+      const answer = await dispatchRemoteBotSession({ call, host, callHost })
+      expect(callHost).toHaveBeenCalledTimes(1)
+      expect(callHost).toHaveBeenCalledWith(
+        call.hostId,
+        'sessions.create',
+        expect.objectContaining({ permissionMode, scope: call.scope, from: call.from }),
+      )
+      expect(answer).toEqual({ ok: false, code: 'failed', remoteCode: error.code, message, data })
+    })
+  })
+
+  it.each(['git_error', 'busy', 'agent_error'] as const)(
+    'does not treat %s on a path containing offline as a lost connection',
+    async (code) => {
+      const message = 'Cannot use /srv/work/offline/closed'
+      const data = { reason: 'rejected' }
+      const callHost = vi.fn().mockRejectedValue({ code, message, data })
+      const answer = await dispatchRemoteBotSession({
+        call: makeCall({
+          scope: { level: 'edit', web: true },
+          projectPath: '/srv/work/offline/closed',
+        }),
+        host: makeHost([SESSION_SCOPE_FEATURE]),
+        callHost,
+      })
+      expect(callHost).toHaveBeenCalledTimes(1)
+      expect(answer).toEqual({ ok: false, code: 'failed', remoteCode: code, message, data })
+    },
+  )
+
+  it.each([
+    ['unknown field "scope"', 'Bot scope'],
+    ['unsupported parameter: authorizedRoots', 'Bot authorized root'],
+  ])('reports an explicit field rejection without retrying: %s', async (message, field) => {
+    const callHost = vi.fn().mockRejectedValue({ code: 'invalid_params', message })
+    const answer = await dispatchRemoteBotSession({
+      call: makeCall({ authorizedRoots: ['/srv/api'], from: { sessionId: 's1', title: 'Origin' } }),
+      host: makeHost([SESSION_SCOPE_FEATURE, SESSION_AUTHORIZED_ROOT_FEATURE]),
+      callHost,
+    })
+    expect(callHost).toHaveBeenCalledTimes(1)
+    expect(answer).toMatchObject({
+      ok: false,
+      code: 'failed',
+      message: expect.stringContaining(`${field} parameters (${message}). Upgrade`),
+    })
+  })
+
+  it('keeps outside origins even when the peer explicitly rejects from', async () => {
+    const origin = { sessionId: 's1', title: 'Origin' }
+    const { bot } = makeCall()
+    const message = 'unknown field from'
+    for (const call of [
+      makeCall({ from: { ...origin, outside: true } }),
+      makeCall({ from: { ...origin, turnOrigin: 'outside' } }),
+      makeCall({ from: { ...origin, ceiling: 'read' } }),
+      makeCall({ from: { ...origin, webhookCall: 'delivery-1' } }),
+      makeCall({ from: { ...origin, channelMessage: 'message-1' } }),
+      makeCall({ from: origin, bot: { ...bot, sourceKind: 'webhook' } }),
+      makeCall({ from: origin, bot: { ...bot, sourceKind: 'channel' } }),
+    ]) {
+      const callHost = vi.fn().mockRejectedValue({ code: 'invalid_params', message })
+      const host = makeHost([SESSION_SCOPE_FEATURE])
+      const answer = await dispatchRemoteBotSession({ call, host, callHost })
+      expect(callHost).toHaveBeenCalledTimes(1)
+      expect(answer).toMatchObject({ ok: false, code: 'failed', message })
+    }
+  })
+
+  it('only omits from once and returns the second create error intact', async () => {
+    const call = makeCall({
+      scope: { level: 'commands', web: true },
+      permissionMode: 'auto',
+      authorizedRoots: ['/srv/api'],
+      from: { sessionId: 's1', title: 'Origin' },
+    })
+    const message = '找不到起点 "origin/from-scope/authorizedRoots"'
+    const data = { reason: 'missing_base' }
+    const callHost = vi
+      .fn()
+      .mockRejectedValueOnce({ code: 'invalid_params', message: 'unknown field "from"' })
+      .mockRejectedValueOnce({ code: 'invalid_params', message, data })
+    const host = makeHost([SESSION_SCOPE_FEATURE, SESSION_AUTHORIZED_ROOT_FEATURE])
+    const answer = await dispatchRemoteBotSession({ call, host, callHost })
+    expect(callHost).toHaveBeenCalledTimes(2)
+    const { from, ...rest } = callHost.mock.calls[0]![2] as Record<string, unknown>
+    expect(from).toEqual(call.from)
+    expect(callHost.mock.calls[1]).toEqual([call.hostId, 'sessions.create', rest])
+    expect(answer).toEqual({
+      ok: false,
+      code: 'failed',
+      remoteCode: 'invalid_params',
+      message,
+      data,
+    })
   })
 
   it('forwards owner permissionMode, explicit mode, and serviceTier only for main-origin dispatches and strips them for external channels', async () => {
@@ -1371,6 +1506,49 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(asked).toEqual([HOST_ID])
   })
 
+  it('forwards the exact remote retry attempt and execution level for confirmation', async () => {
+    const params = {
+      sessionId: 'work-1',
+      action: 'confirm',
+      level: 'commands',
+      attempt: 'selected',
+    } as const
+    const callHost = vi.fn(async () => true)
+    await handleBotRemoteCall({
+      call: { kind: 'work_retry', hostId: HOST_ID, ...params },
+      hosts: [makeHost()],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'host-self', accessToken: null }),
+      callHost,
+    })
+    expect(callHost).toHaveBeenCalledWith(HOST_ID, 'bots.workRetry', params)
+  })
+
+  it.each([true, false])(
+    'returns the grant decision for the pending work check (%s)',
+    async (holds) => {
+      const summary = {
+        id: 'work-1',
+        origin: 'bot_work',
+        botReceived: 'owner',
+        botGrantCheck: 'check-1',
+      } as SessionSummary
+      const event = botRemoteSessionUpdateEvent(HOST_ID, summary)
+      expect(event).toMatchObject({ received: 'owner', grantCheck: 'check-1' })
+      const callHost = vi.fn(async () => undefined)
+      const payload = { sessionId: event.sessionId, id: event.grantCheck!, holds }
+      const result = await handleBotRemoteCall({
+        call: { kind: 'confirm_full_access', hostId: HOST_ID, ...payload },
+        hosts: [makeHost([])],
+        openHostIds: new Set([HOST_ID]),
+        getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+        callHost,
+      })
+      expect(result.ok).toBe(true)
+      expect(callHost).toHaveBeenCalledWith(HOST_ID, 'sessions.botWorkFullAccess', payload)
+    },
+  )
+
   it('does not treat missing remote work history as an empty list', async () => {
     const callHost = vi.fn(async () => ({ bots: [] }))
     const answer = await handleBotRemoteCall({
@@ -1385,7 +1563,10 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
   })
 
   it('routes all remote Bot calls and their results', async () => {
-    const onlineHost = makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE])
+    const onlineHost = {
+      ...makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      version: SINCE_KETTU_0_1_107,
+    }
     const accountContext: BotAccountContextData = {
       hostId: 'home-host',
       accessToken: 'tok-123',
@@ -1427,6 +1608,8 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
           return { requests: [{ botId: 'a' }, { botId: 'b' }] }
         case 'bots.checkFolder':
           return { ok: true, path: '/srv/api', name: 'api' }
+        case 'sessions.checkSend':
+          return { sent: true }
         case 'sessions.toolSend':
         case 'sessions.toolArchive':
         case 'sessions.deleteBotWork':
@@ -1450,6 +1633,8 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
           return { session: { id: 'copy-1', title: 'Copied' } }
         case 'bots.workRetry':
           return true
+        case 'sessions.botWorkFullAccess':
+          return null
         case 'sessions.botWorkDelivery':
           return { delivery: null }
         case 'artifacts.versions':
@@ -1469,11 +1654,24 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       })
 
     const allCalls: Record<BotRemoteCall['kind'], BotRemoteCall> = {
+      confirm_full_access: {
+        kind: 'confirm_full_access',
+        hostId: HOST_ID,
+        sessionId: 'work-1',
+        id: 'check-1',
+        holds: true,
+      },
       work_retry: { kind: 'work_retry', hostId: HOST_ID, sessionId: 'work-1', action: 'check' },
       account_context: { kind: 'account_context' },
       list_targets: { kind: 'list_targets' },
       dispatch_session: makeCall({ hostId: HOST_ID }),
       check_folder: { kind: 'check_folder', hostId: HOST_ID, path: '/srv/api' },
+      check_send: {
+        kind: 'check_send',
+        hostId: HOST_ID,
+        sessionId: 'work-1',
+        requestId: 'send-1',
+      },
       send_session: {
         kind: 'send_session',
         hostId: HOST_ID,
@@ -1520,7 +1718,8 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(21)
+    expect([...kinds].sort()).toEqual(REMOTE_BOT_CALLS)
+    for (const kind of kinds) expect(allCalls[kind].kind).toBe(kind)
 
     const results = {} as Record<BotRemoteCall['kind'], Awaited<ReturnType<typeof run>>>
     for (const kind of kinds) {
@@ -1529,6 +1728,14 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     }
 
     expect(results.count_bot_requests).toEqual({ ok: true, data: 2 })
+    expect(results.check_send).toEqual({ ok: true, data: { delivered: 'queued', arrived: true } })
+    expect(rpcCalls.filter((c) => c.method === 'sessions.checkSend')).toEqual([
+      {
+        hostId: HOST_ID,
+        method: 'sessions.checkSend',
+        payload: { scope: 'work-1', requestId: 'send-1' },
+      },
+    ])
     expect(results.account_context).toEqual({ ok: true, data: accountContext })
     expect(results.dispatch_session).toEqual({
       ok: true,
@@ -1544,6 +1751,14 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       data: { permissionResult: { optionId: 'allow', kind: 'allow_once' } },
     })
     expect(results.copy_work_session).toEqual({ ok: true, data: { id: 'copy-1', title: 'Copied' } })
+    expect(results.confirm_full_access).toEqual({ ok: true, data: null })
+    expect(rpcCalls.filter((call) => call.method === 'sessions.botWorkFullAccess')).toEqual([
+      {
+        hostId: HOST_ID,
+        method: 'sessions.botWorkFullAccess',
+        payload: { sessionId: 'work-1', id: 'check-1', holds: true },
+      },
+    ])
     expect(results.work_delivery).toEqual({ ok: true, data: { delivery: null } })
     expect(results.session_state).toEqual({
       ok: true,
@@ -1559,7 +1774,9 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     })
 
     // 校验 send_session 精确透传 from，work_delivery 去掉 kind/hostId 仅透传业务字段
-    expect(rpcCalls.find((c) => c.method === 'sessions.toolSend')?.payload).toEqual({
+    const sends = rpcCalls.filter((c) => c.method === 'sessions.toolSend')
+    expect(sends).toHaveLength(1)
+    expect(sends[0]?.payload).toEqual({
       sessionId: 'work-1',
       text: 'Please continue',
       from: { sessionId: 'main-1', title: 'Bot' },
@@ -1689,6 +1906,49 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
   })
 
   it.each([
+    ['invalid_params', 'Invalid text: "unknown method"'],
+    ['forbidden', 'Unknown method sessions.toolSend'],
+    ['not_found', 'Session "unknown method" not found'],
+  ] as const)('preserves %s from the Bot send method', async (code, message) => {
+    const data = { reason: 'rejected' }
+    const callHost = vi.fn().mockRejectedValue(new PortRequestError({ code, message, data }))
+    const answer = await handleBotRemoteCall({
+      hosts: [makeHost([SESSION_SCOPE_FEATURE])],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+      call: { kind: 'send_session', hostId: HOST_ID, sessionId: 's1', text: 'hi' },
+    })
+    expect(callHost.mock.calls.map(([, method]) => method)).toEqual(['sessions.toolSend'])
+    expect(answer).toMatchObject({
+      ok: false,
+      code: code === 'invalid_params' ? 'failed' : code,
+      message,
+      data,
+    })
+  })
+
+  it('only falls back on an untyped error naming the actual folder method', async () => {
+    const call = { kind: 'check_folder', hostId: HOST_ID, path: '/srv/api' } as const
+    const host = makeHost()
+    for (const method of ['other.method', 'bots.checkFolder']) {
+      const message = `Unknown method "${method}"`
+      const callHost = vi
+        .fn()
+        .mockRejectedValueOnce(new Error(message))
+        .mockResolvedValueOnce({ exact: { kind: 'folder' } })
+      const answer = await checkRemoteBotFolder({ call, host, callHost })
+      if (method === 'bots.checkFolder') {
+        expect(callHost).toHaveBeenCalledTimes(2)
+        expect(answer).toMatchObject({ ok: true, data: { ok: true } })
+      } else {
+        expect(callHost).toHaveBeenCalledTimes(1)
+        expect(answer).toEqual({ ok: false, code: 'failed', message })
+      }
+    }
+  })
+
+  it.each([
     ['from a Bot', { from: { sessionId: 'main-1', title: 'Bot' } }],
     ['from the owner', {}],
   ])('sends nothing %s to a computer without the method, and names it', async (_who, from) => {
@@ -1739,6 +1999,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       code: 'offline',
       message: 'Host is offline.',
     })
+    expect(botRemoteErrorAnswer(new Error('Connection closed'))).toMatchObject({ code: 'offline' })
     expect(
       botRemoteErrorAnswer({
         code: 'host_restarted',
@@ -2158,6 +2419,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     ).toEqual({
       ok: false,
       code: 'failed',
+      remoteCode: 'invalid_params',
       message: 'Target repository unavailable or closed',
     })
   })

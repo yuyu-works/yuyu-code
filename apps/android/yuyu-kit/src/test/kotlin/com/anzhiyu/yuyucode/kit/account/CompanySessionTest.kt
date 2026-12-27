@@ -737,6 +737,26 @@ class CompanySessionTest {
     }
 
     @Test
+    fun `a server that failed hears of a sign-out once more`() {
+        for (renews in listOf(true, false)) onPhone(renews) { phone ->
+            val app = phone.signedIn()
+            val token = if (renews) phone.record?.refreshToken else phone.record?.accessToken
+            phone.company.blackout = fault(503, "server_error")
+            app.account.signOut()
+            assertEquals(AccountStatus.PlainSignedOut, app.account.status.value)
+            assertTrue(phone.vault.items.isEmpty())
+            phone.company.blackout = null
+            phone.pass(1)
+            assertEquals(listOf(token), phone.company.revoked)
+            phone.pass(1)
+            assertEquals(listOf(token, token), phone.company.revoked)
+            phone.pass(60)
+            assertEquals(2, phone.company.revoked.size)
+            assertTrue(phone.log.none { token!! in it })
+        }
+    }
+
+    @Test
     fun `a renewal that comes too late leaves nothing behind`() = onPhone { phone ->
         val app = phone.signedIn()
         val token = phone.record?.refreshToken

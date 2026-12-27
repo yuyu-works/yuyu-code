@@ -8,6 +8,7 @@ import {
   RefreshIcon,
   Shield01Icon,
 } from '@hugeicons/core-free-icons'
+import { markHidden } from '@shared/hidden-text'
 import { isSyncMasterKeyExistsError, resolveSyncMasterStatusRowView } from '@shared/config-sync'
 import { Tooltip, TooltipTrigger, TooltipContent } from '@renderer/components/ui/tooltip'
 import type { TFunction } from 'i18next'
@@ -96,7 +97,9 @@ export function SyncMasterStatusRow() {
           ? t('sync.status.paused')
           : notice
             ? own('sync.peerConflict', {
-                device: notice.deviceName || own('sync.anotherComputerSubject'),
+                device: notice.deviceName
+                  ? markHidden(notice.deviceName)
+                  : own('sync.anotherComputerSubject'),
               })
             : state.relayPushEnabled
               ? t('sync.status.syncedWithRelay', { age: ageText })
@@ -255,7 +258,7 @@ export function SyncPendingConflictsRow() {
           {first.remoteDeviceName
             ? t('sync.pending.conflictSummary', {
                 title: syncConflictTitle(t, first),
-                remote: first.remoteDeviceName,
+                remote: markHidden(first.remoteDeviceName),
               })
             : t('sync.pending.conflictSummaryUnnamed', { title: syncConflictTitle(t, first) })}
         </small>
@@ -320,7 +323,7 @@ export function SyncIncomingHandoffRow() {
         </b>
         <small>
           {t('sync.pending.handoffSummary', {
-            device: handoff.peerDeviceName,
+            device: markHidden(handoff.peerDeviceName),
             code: handoff.sasCode,
           })}
         </small>

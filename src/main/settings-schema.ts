@@ -219,6 +219,7 @@ import {
 } from '@shared/workflow'
 import {
   carriedKeyTargets,
+  pluginReferences,
   fixedKeysOf,
   keyTargetList,
   mcpTargetOf,
@@ -1751,14 +1752,17 @@ function parseMarketServer(raw: unknown, path: string, strict: boolean): MarketS
     ...(projects ? { projects } : {}),
     ...(raw.terminal === undefined ? {} : { terminal: raw.terminal as boolean }),
     ...(raw.keyLeftOut === true ? { keyLeftOut: true as const } : {}),
-    ...(raw.keyTargets === undefined ? {} : { keyTargets: parseKeyTargets(raw.keyTargets, spec) }),
+    ...(raw.keyTargets === undefined
+      ? {}
+      : { keyTargets: parseKeyTargets(raw.keyTargets, spec, source as MarketServer['source']) }),
   }
 }
 
 /** What a server's keys were given for; one that cannot be read leaves its key to be asked for. */
-function parseKeyTargets(raw: unknown, spec: McpSpec): KeyTargets {
+function parseKeyTargets(raw: unknown, spec: McpSpec, source: MarketServer['source']): KeyTargets {
   const lists: Record<string, unknown> | null = isRecord(raw) ? raw : null
   const names = [...fixedKeysOf(spec), ...specInputs(spec)].map(({ name }) => name)
+  names.push(...pluginReferences({ source, spec }))
   return Object.fromEntries(
     names.flatMap((name) =>
       lists === null || Object.hasOwn(lists, name) ? [[name, keyTargetList(lists?.[name])]] : [],
@@ -2881,7 +2885,7 @@ function editedList<T extends { id: string; name: string; on: boolean; agents: '
  */
 function withOwnKeyTargets(server: MarketServer, before: readonly MarketServer[]): MarketServer {
   const next = { ...server }
-  delete next.keyTargets
+  if (server.source !== 'plugin') delete next.keyTargets
   const previous = before.find((item) => item.id === server.id)
   const keyTargets = carriedKeyTargets(previous ?? (server.keyTargets && server), next, true)
   return keyTargets ? { ...next, keyTargets } : next
@@ -2898,7 +2902,7 @@ export function withConfirmedServer(
   if (!server || mcpTargetOf(server) !== target) {
     throw new SettingsError(t('marketKeys.serverChanged'))
   }
-  if (!server.keyTargets) return current
+  if (!server.keyTargets && !pluginReferences(server).length) return current
   const next = structuredClone(current)
   next.marketplace.mcp[index] = withConfirmedKeys(server)
   return next

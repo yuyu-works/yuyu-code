@@ -41,6 +41,21 @@ struct HomeTreeRowTests {
     #expect(rows(nodes, foldingIn: nil).map(\.id) == ["a-pinned", "own-new", "a2", "b1", "a1", "own-old"])
   }
 
+  @Test func projectTotalIncludesPinsOutsideThePreview() throws {
+    let nodes = [
+      try node("pin", at: 40, pinned: true), try node("one", at: 30),
+      try node("two", at: 20), try node("three", at: 10),
+    ]
+    let preview = HomeProjectGrouping.preview(nodes, pinnedAt: \.pinnedAt)
+    #expect(preview.total == 4)
+    #expect(preview.nodes.map(\.id) == ["one", "two", "three"])
+    let plan = HomeListPlan(
+      kind: .project, items: preview.nodes.map { .init(id: $0.id, state: .run) }, max: 1)
+    #expect(plan.full == ["one"])
+    #expect(plan.fullStack?.marks == ["two", "three"])
+    #expect(plan.fullStack?.running == 2)
+  }
+
   @Test func followsTheComputersOrder() throws {
     let nodes = [try node("own", at: 50), try node("a1", bot: "a", at: 10), try node("a2", bot: "a", at: 40)]
     let fold = "bot-work:a:\(project)"

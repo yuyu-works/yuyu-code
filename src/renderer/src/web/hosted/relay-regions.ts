@@ -48,6 +48,8 @@ import {
   type RelayPreference,
   type RelayRegionsMessage,
 } from '@shared/remote/relay-regions'
+import { parseRelayHistory, type RelayHistory } from '@shared/remote/relay-rest'
+import type { Transport } from '@shared/remote/transport'
 import { RelayStats, parseRelayStats } from '@shared/remote/relay-report'
 import {
   DeviceRegions,
@@ -67,6 +69,7 @@ const FEATURES_MS = 10 * 60_000
 const TICK_MS = 60 * 60_000
 const TIMEOUT_MS = 15_000
 const STATS = 'relay-stats'
+export const RELAY_REST_STORAGE_KEY = 'yuyu.relayRest'
 /** Maximum cold-start community domain regions included when ranked host regions are empty. */
 const COLD_START_COMMUNITY_REGIONS = 3
 /** localStorage key persisting the hosted web client's preferred relay node. */
@@ -184,10 +187,22 @@ export class HostedRelay {
         this.resetAccountRelay(nextAccountId)
       }
     })
+    let history: RelayHistory = {}
+    let writable = true
+    try {
+      const raw = this.storage?.getItem(RELAY_REST_STORAGE_KEY)
+      if (raw) {
+        const saved = JSON.parse(raw) as { version?: number } | null
+        writable = (saved?.version ?? 1) <= 1
+        history = parseRelayHistory(saved, Date.now())
+      }
+    } catch {
+      // A blocked store or unreadable cache leaves all nodes available.
+    }
     this.times = new RegionTimes({
-      ping: async (_region, url) => {
+      ping: async (_region, url, reachabilityOnly) => {
         const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(5000) })
-        if (!response.ok) throw new Error(`it answered ${response.status}`)
+        if (!reachabilityOnly && !response.ok) throw new Error(`it answered ${response.status}`)
       },
       active: visible,
       measured: (region, rtt) => {
@@ -203,6 +218,16 @@ export class HostedRelay {
       source: this.source,
       times: this.times,
       pinned: false,
+      history,
+      saveHistory: (next) => {
+        if (!writable) return
+        try {
+          this.storage?.setItem(RELAY_REST_STORAGE_KEY, JSON.stringify(next))
+        } catch {
+          // Keep using the in-memory history when storage is unavailable.
+        }
+      },
+      restChanged: () => this.timesChanged(),
       preference: loadStoredPreference(this.storage),
     })
   }
@@ -222,11 +247,23 @@ export class HostedRelay {
       void this.times.measure(this.measurableTargets())
       void this.report()
     }, TICK_MS)
-    if (typeof document !== 'undefined') {
+    if (typeof window !== 'undefined') {
+      let changed = false
+      const networkChanged = (): void => {
+        if (visible()) this.devices.resumeRetries(true)
+        else changed = true
+      }
+      window.addEventListener('online', networkChanged)
+      const connection = (navigator as Navigator & { connection?: EventTarget }).connection
+      connection?.addEventListener('change', networkChanged)
       document.addEventListener('visibilitychange', () => {
-        if (visible()) void this.times.measure(this.measurableTargets())
+        if (!visible()) return this.devices.pauseRetries()
+        this.devices.resumeRetries(changed)
+        changed = false
+        void this.times.measure(this.measurableTargets())
       })
     }
+    if (visible()) this.devices.resumeRetries()
     setTimeout(() => void this.report(), 60_000)
   }
 
@@ -450,13 +487,15 @@ export class HostedRelay {
       const sponsor = isSponsorUrl(url, operator) && poolOf(url) !== 'premium'
       return sponsor ? { url, sponsor: true } : { url }
     }
+    const pref = this.preference()
+    const manual = pref.kind === 'official' ? this.officialUrlForId(pref.id, hostId) : null
     const ranked =
       this.relayOnly && cloudPermitted
         ? (this.devices.ranked(hostId) ?? []).filter((region) =>
             groupPermitted(region.url, region.id, region.group),
           )
         : []
-    const official: {
+    let official: {
       endpoint: RelayEndpoint
       slot: RelayGroup
       tier: number
@@ -515,7 +554,7 @@ export class HostedRelay {
         if (a.unknownPenalty !== b.unknownPenalty) return a.unknownPenalty - b.unknownPenalty
         return a.order - b.order
       })
-      for (const candidate of candidates) {
+      for (const candidate of this.devices.available(candidates, (c) => c.region.url, manual)) {
         if (official.some((entry) => entry.endpoint.url === candidate.region.url)) continue
         if (candidate.slot === 'official') {
           if (officialCount >= MAX_REGIONS) continue
@@ -575,6 +614,7 @@ export class HostedRelay {
       if (a.unknownPenalty !== b.unknownPenalty) return a.unknownPenalty - b.unknownPenalty
       return a.order - b.order
     }
+    official = this.devices.available(official, (entry) => entry.endpoint.url, manual)
     official.sort(compare)
 
     const owns = this.ownRelays.get(hostId) ?? []
@@ -593,7 +633,6 @@ export class HostedRelay {
       }
     })
 
-    const pref = this.preference()
     if (pref.kind === 'own') {
       const preferredOwn = ownEntries.find((entry) => entry.endpoint.url === pref.origin)
       if (preferredOwn) {
@@ -604,7 +643,7 @@ export class HostedRelay {
       }
     }
     if (pref.kind === 'official') {
-      const targetUrl = this.officialUrlForId(pref.id, hostId)
+      const targetUrl = manual
       const orderedOfficial = official.map((entry) => entry.endpoint)
       if (targetUrl) {
         const index = official.findIndex(
@@ -644,10 +683,14 @@ export class HostedRelay {
     return this.isOfficialUrl(url) || this.isSponsor(url) ? this.devices.regionPenalty(url) : 0
   }
 
+  track(url: string, transport: Transport): void {
+    if (this.isOfficialUrl(url) || this.isSponsor(url)) this.devices.track(url, transport)
+  }
+
   /** Records a connection drop or dial failure on a cloud relay and updates preferences if needed. */
-  failed(url: string): void {
+  failed(url: string, kind: 'dropped' | 'unreachable' = 'dropped'): void {
     if (!this.isOfficialUrl(url) && !this.isSponsor(url)) return
-    this.devices.recordFailure(url)
+    this.devices.recordFailure(url, kind)
     this.timesChanged()
   }
 
@@ -759,11 +802,12 @@ export class HostedRelay {
   }
 
   dialed(url: string, outcome: RelayAttempt): void {
-    if (outcome === 'answered' || !this.isOfficialUrl(url)) return
+    if (outcome === 'answered' || (!this.isOfficialUrl(url) && !this.isSponsor(url))) return
     const id = this.idOf(url)
     if (id) this.stats?.connected(id, outcome === 'joined')
+    if (outcome === 'joined') this.devices.recordJoin(url)
     if (outcome === 'unreachable') {
-      this.failed(url)
+      this.failed(url, 'unreachable')
       this.source.failed()
     }
   }

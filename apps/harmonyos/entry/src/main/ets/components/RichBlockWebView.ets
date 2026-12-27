@@ -3,6 +3,7 @@
 // wide-diagram viewport sync, exact light/dark Mermaid palettes, dark-mode SVG paper toggle,
 // equation numbering, streaming state, and full-screen zoomable DiagramViewer).
 
+import { backSteps } from '../state/BackSteps';
 import { webview } from '@kit.ArkWeb';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
@@ -377,6 +378,9 @@ export struct RichBlockWebView {
       }
     }
     .width('100%')
-    .bindSheet($$this.expandedOpen, this.ExpandedViewerSheet, { height: SheetSize.LARGE, showClose: false });
+    .bindSheet($$this.expandedOpen, this.ExpandedViewerSheet, {
+      onWillAppear: (): void => backSteps.notifyCover(),
+      height: SheetSize.LARGE, showClose: false,
+    });
   }
 }

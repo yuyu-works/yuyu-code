@@ -16,6 +16,7 @@ import {
   deviceDiscovery,
   newPairGroup,
   pairCommit,
+  parseDiscoveryEvent,
   type DiscoveryRequestEvent,
 } from '@shared/remote/discovery'
 import { isHostAdminEvent, type HostAdminEvent } from '@shared/remote/host-admin'
@@ -34,6 +35,8 @@ import { startTestHost, type TestHost } from '../agent-host/testing/harness'
 import { tempFolder } from '../agent-host/testing/temp'
 import { ActivityLog } from './activity'
 import { DeviceStore } from './devices'
+import { HostStore } from './hosts'
+import { TwoWayPairing } from './two-way'
 import { DiscoveryRequests } from './discovery'
 import { DeviceNotifications } from './notifications'
 import { PairingCodes } from './pairing'
@@ -1581,6 +1584,92 @@ describe('the handshake', () => {
     expect(t.logs).toEqual([])
   })
 
+  it('refuses a damaged grant while another device stays paired', async () => {
+    const t = await setup()
+    const key = await generateKeyPair()
+    const other = await t.devices.add({
+      publicKey: base64(key.publicKey),
+      name: 'Tablet',
+      kind: 'ios',
+      platform: 'ios',
+      model: '',
+    })
+    const file = path.join(t.dir, 'remote', 'devices.json')
+    const data = JSON.parse(await readFile(file, 'utf8')) as {
+      devices: { id: string; name: string }[]
+    }
+    for (const item of data.devices) if (item.id === t.phone.id) item.name = ''
+    await writeFile(file, JSON.stringify(data))
+    t.server.options.devices = await DeviceStore.load(t.dir, () => {})
+    expect(await (await t.connect()).closing).toBeNull()
+    expect(t.agentPorts).toEqual([])
+    expect(t.server.options.devices.withKey(key.publicKey)).toEqual(other)
+    expect(await (await t.connect(key)).first).toMatchObject({ type: 'welcome' })
+  })
+
+  it('keeps an unread link suspended instead of unlinking it on the next start', async () => {
+    const t = await setup()
+    const key = await generateKeyPair()
+    const device = await t.devices.add({
+      publicKey: base64(key.publicKey),
+      name: 'Laptop',
+      kind: 'desktop',
+      platform: 'linux',
+      model: '',
+      twoWayHostId: t.phone.id,
+    })
+    if (!device) throw new Error('Expected a linked device')
+    await writeFile(
+      path.join(t.dir, 'remote', 'hosts.json'),
+      JSON.stringify({ version: 1, hosts: [{ id: t.phone.id, name: null }] }),
+    )
+    const pairing = new TwoWayPairing({
+      client: () => null,
+      server: () => t.server,
+      own: () => null,
+      prompt: () => {},
+    })
+    await HostStore.load(t.dir, () => {})
+    const hosts = await HostStore.load(t.dir, () => {})
+    await pairing.reconcile(t.server, hosts)
+    expect(t.server.suspendedLinks.has(device.id)).toBe(true)
+    expect(t.devices.get(device.id)?.twoWayHostId).toBe(t.phone.id)
+    const denied = await t.connect(key)
+    expect(await denied.closing).toEqual({ type: 'closing', reason: 'unavailable' })
+    expect(t.agentPorts).toEqual([])
+  })
+
+  it.each([true, false])(
+    'rejects a damaged removal on reconnect (readable key: %s)',
+    async (readable) => {
+      const t = await setup({ account: 'acc_a' })
+      await t.server.removeDevice(t.phone.id)
+      const key = await generateKeyPair()
+      const peer = await t.devices.add({
+        publicKey: base64(key.publicKey),
+        name: 'Tablet',
+        kind: 'ios',
+        platform: 'ios',
+        model: '',
+      })
+      const file = path.join(t.dir, 'remote', 'devices.json')
+      const data = JSON.parse(await readFile(file, 'utf8')) as {
+        removed: Record<string, unknown>[]
+      }
+      for (const entry of data.removed) {
+        if (readable) entry.removedAt = null
+        else entry.publicKey = '?'
+      }
+      await writeFile(file, JSON.stringify(data))
+      t.server.options.devices = await DeviceStore.load(t.dir, () => {})
+      const device = await t.connect()
+      expect(await device.closing).toEqual(readable ? { type: 'closing', reason: 'removed' } : null)
+      expect(t.agentPorts).toEqual([])
+      expect(t.server.options.devices.get(t.phone.id)).toBeNull()
+      expect(t.server.options.devices.withKey(key.publicKey)).toEqual(peer)
+    },
+  )
+
   it('lets a removed device finish it and tells it why after its hello, not counting it', async () => {
     const t = await setup()
     await t.server.removeDevice(t.phone.id)
@@ -2520,6 +2609,24 @@ function heard(channel: DeviceChannel): unknown[] {
 }
 
 describe('pairing with a device of the account', () => {
+  it('requires confirmation after a damaged removal even on the next start', async () => {
+    const t = await setup()
+    await t.server.removeDevice(t.phone.id)
+    const file = path.join(t.dir, 'remote', 'devices.json')
+    await writeFile(file, JSON.stringify({ version: 1, devices: [], removed: [null] }))
+    await DeviceStore.load(t.dir, () => {})
+    t.server.options.devices = await DeviceStore.load(t.dir, () => {})
+    const exchange = await deviceDiscovery(await t.discover(t.phoneKey))
+    if (!('code' in exchange)) throw new Error('The host refused the exchange')
+    await exchange.channel.send(LAPTOP_HELLO)
+    await expect.poll(() => t.discoveryEvents.length).toBe(1)
+    expect(parseDiscoveryEvent(t.discoveryEvents[0])).toMatchObject({
+      request: { device: { known: false, requiresConfirmation: true } },
+    })
+    t.discovery.answer(1, false, '')
+    expect(t.agentPorts).toEqual([])
+  })
+
   it('adds the device only once the owner said add and the device that the codes match', async () => {
     const t = await setup()
     const laptopKey = await generateKeyPair()

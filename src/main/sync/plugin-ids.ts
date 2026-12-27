@@ -1,17 +1,157 @@
+// Match plugin installations and their credentials during desktop and daemon sync.
+
 import { sanitizeUrlSecrets } from '@shared/left-out-values'
-import { canonicalPluginId, syncedGithubSource } from '@shared/plugin-sync-id'
+import { canonicalPluginId, stablePluginSyncId, syncedGithubSource } from '@shared/plugin-sync-id'
+import type { PluginSource } from '@shared/plugins'
 import { wasUninstalled } from './deletions'
-import { computeSyncChecksum, createActiveRecord, type CollectionItemRecord } from './merge'
+import type { LocalSyncAdapter } from './manager'
+import {
+  computeSyncChecksum,
+  createActiveRecord,
+  withoutLaterFields,
+  type CollectionItemRecord,
+} from './merge'
 import { clearPendingApply, type PendingApply } from './pending-apply'
-import type { ExportedSyncItems } from './provider'
+import type { ExportedSyncItems, LocalSyncInput, PortableSecretItem } from './provider'
 
 interface PluginEntry extends PendingApply {
   record: CollectionItemRecord
   revision: number
   pendingUpload?: boolean
+  pluginValuesChecksum?: string
+  pluginSourceChecksum?: string
+  reread?: true
 }
 
 type Tracked = Readonly<Record<string, PluginEntry>>
+
+interface LocalPlugins {
+  plugins: LocalSyncInput['plugins']
+  exported: ExportedSyncItems
+}
+
+/** The local id is already matched. Legacy GitHub ids omit the ref and fold the path. */
+export function matchesSecretSource(source: PluginSource, sourceId?: string): boolean {
+  if (sourceId === undefined) return source.kind === 'kettu' || source.kind === 'local'
+  return stablePluginSyncId(source) === sourceId
+}
+
+/** Keep both comparisons across redaction without persisting individual fields. */
+export function noteSecretValues(entry: PluginEntry): void {
+  const item = entry.record.value as { kind?: string; sourceId?: string } | null
+  if (item === null && !entry.record.deleted) return
+  if (!entry.pendingApply && item?.kind === 'plugin_secret' && item.sourceId) {
+    entry.pluginValuesChecksum = computeSyncChecksum(withoutLaterFields(item))
+    entry.pluginSourceChecksum = computeSyncChecksum([entry.record.checksum, item.sourceId])
+  } else {
+    delete entry.pluginValuesChecksum
+    delete entry.pluginSourceChecksum
+  }
+}
+
+/** A change of installation alone neither assigns another device's value nor removes its tag. */
+export function keepSecretSource(
+  entry: PluginEntry | undefined,
+  local: LocalPlugins,
+  isOwn: boolean,
+  state: { cursor: number },
+): boolean {
+  if (!entry) return false
+  const { record } = entry
+  const item = local.exported.secrets[record.itemId]
+  if (item?.kind !== 'plugin_secret' || entry.pendingApply || record.deleted) return false
+  if (computeSyncChecksum(item) === record.checksum) return false
+  // Undo can hide the installation even on the first read after upgrading an older state file.
+  if (!item.sourceId && !local.plugins?.some(({ id }) => id === item.pluginId)) return true
+  const unbound = withoutLaterFields(item)
+  const checksum = computeSyncChecksum(unbound)
+  // Only the original writer can fill in a legacy record when its installation becomes visible.
+  if (checksum === record.checksum) {
+    if (isOwn) return false
+    // Merge a later tag from that writer against the actual legacy value, even after a restart.
+    record.value ??= unbound
+    return true
+  }
+  noteSecretValues(entry)
+  if (checksum === entry.pluginValuesChecksum) return true
+  if (!item.sourceId) return false
+
+  const previous = record.value as PortableSecretItem | null
+  if (previous === null) {
+    // A confirmed source can still edit its own group offline, including a pending upload.
+    if (computeSyncChecksum([record.checksum, item.sourceId]) === entry.pluginSourceChecksum)
+      return false
+    // A redacted group checksum cannot say which fields changed. Recover the baseline in memory.
+    if (!entry.pendingUpload && entry.revision > 0) rereadSecret(state, entry)
+    return true
+  }
+  if (previous.kind !== 'plugin_secret' || previous.pluginId !== item.pluginId || !previous.values)
+    return true
+  if (previous.sourceId === item.sourceId || (!previous.sourceId && isOwn)) return false
+  // A record has one source. Sending just the edited fields would delete the others on older peers.
+  return Object.entries(item.values).some(([key, value]) => previous.values[key] === value)
+}
+
+function rereadSecret(state: { cursor: number }, entry: PluginEntry): void {
+  entry.reread = true
+  state.cursor = Math.min(state.cursor, entry.revision - 1)
+}
+
+/** A held group can differ from its last synced record even without a pending upload. */
+export function hasDeferredSecretEdit(entry: PluginEntry, local: unknown): boolean {
+  const { record } = entry
+  if (
+    record.domain !== 'secrets' ||
+    !record.itemId.startsWith('plugin-secret:') ||
+    record.deleted ||
+    entry.pendingApply ||
+    entry.pendingUpload ||
+    local === undefined ||
+    computeSyncChecksum(local) === record.checksum
+  ) {
+    return false
+  }
+  // Installing, hiding or restoring a plugin can change just its source tag.
+  const baseline =
+    record.value === null
+      ? (entry.pluginValuesChecksum ?? record.checksum)
+      : computeSyncChecksum(withoutLaterFields(record.value))
+  return computeSyncChecksum(withoutLaterFields(local)) !== baseline
+}
+
+/** A reread of the exact baseline must neither overwrite a held edit nor conflict with it. */
+export function keepSecretOnReread(
+  entry: PluginEntry,
+  remote: CollectionItemRecord,
+  local: unknown,
+): boolean {
+  if (local === undefined || entry.record.checksum !== remote.checksum) return false
+  if (isSecretRetry(entry)) entry.record.value ??= remote.value
+  if (!hasDeferredSecretEdit(entry, local)) return false
+  delete entry.reread
+  return true
+}
+
+export function isSecretRetry({ reread, record }: PluginEntry): boolean {
+  return (
+    reread === true && record.domain === 'secrets' && record.itemId.startsWith('plugin-secret:')
+  )
+}
+
+/** After uninstall cleanup, read the cloud copy again and let the adapter check the new install. */
+export function retrySecret(
+  state: { cursor: number },
+  entry: PluginEntry,
+  local: LocalPlugins,
+  adapter: LocalSyncAdapter,
+): void {
+  const { record, revision } = entry
+  if (!record.itemId.startsWith('plugin-secret:') || entry.pendingUpload || revision <= 0) return
+  const pluginId = record.itemId.slice('plugin-secret:'.length)
+  if (adapter.pluginClearState?.(pluginId)) return
+  if (!local.plugins?.some(({ id, source }) => id === pluginId && source?.kind === 'github')) return
+  rereadSecret(state, entry)
+}
 
 function priority(entry: PluginEntry): number {
   if (entry.record.deleted) return 0

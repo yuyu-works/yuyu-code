@@ -527,7 +527,7 @@ struct SwarmLanesView: View {
   private func subjectTitle(_ subject: AskedSubject) -> Text {
     switch subject.kind {
     case .command: Text("Run a command")
-    case .file, .address, .input: Text(verbatim: subject.agentTitle ?? String(localized: "Approval requested"))
+    case .file, .address, .input: Text(verbatim: subject.shownAgentTitle ?? String(localized: "Approval requested"))
     }
   }
 

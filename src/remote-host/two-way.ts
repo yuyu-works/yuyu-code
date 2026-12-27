@@ -462,6 +462,9 @@ export class TwoWayPairing {
           continue
         }
         if (host?.removed && hosts.get(id) === host) await this.dropRemovedHost(hosts, id)
+      } else if (hosts.mayBeDamaged(id)) {
+        // An unread host may have been revoked. Keep the link, but never serve it.
+        server.suspendedLinks.add(device.id)
       } else if (!host) {
         // Never committed, or automatically expired. Preserve the original grant.
         await server.options.devices.unlinkHost(device, id)

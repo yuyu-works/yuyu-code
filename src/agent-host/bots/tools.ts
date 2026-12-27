@@ -102,6 +102,7 @@ import {
 import type { ChannelPairedTarget, ChannelSendResult } from './channels/types'
 import { parseDeliveryReport, REPORT_DELIVERY, type BotDeliveryReport } from './delivery'
 import type { BotTargets } from './bot-targets'
+import { projectPermission } from './project-permission'
 import type { BotTargetAccessCardDraft } from './manager-deps'
 import {
   ATTACH_REPLY_FILES,
@@ -1131,16 +1132,7 @@ export interface BotToolsDeps {
     | { kind: 'not_registered'; missingPaths: string[] }
     | { kind: 'ask'; card: BotTargetAccessAsk; notRegistered: string[] }
   >
-  applyUnregisterProjects?(params: {
-    botId: string
-    projectPaths: readonly string[]
-    cleanupGrants?: boolean
-  }): Promise<{
-    hostName: string
-    removedProjects: { path: string; name: string }[]
-    alreadyGone: string[]
-    removedGrantCount: number
-  }>
+  applyUnregisterProjects?: BotTargets['applyUnregisterProjects']
   applyTargetAccessGrant?: BotTargets['applyTargetAccessGrant']
   /** How long a grant card waits: a day for work from outside, otherwise ten minutes. */
   accessWaitMs?(sessionId: string): number
@@ -2431,7 +2423,10 @@ export class BotTools {
     o: Record<string, unknown>,
   ): Promise<CallToolResult> {
     const turnCeiling = this.deps.turnCeiling?.(caller.sessionId)
-    const direct = heldSinceCall(() => this.grantsDirectly(caller.sessionId))
+    const direct = projectPermission(
+      () => !turnCeiling && this.passes(caller.sessionId, 'project.register'),
+      () => !turnCeiling && this.grantsDirectly(caller.sessionId),
+    )
     const botId = this.resolveCallerBotId(caller, o.botId)
     if (typeof o.path !== 'string' || !o.path.trim()) {
       throw new Refusal('path must be a non-empty local directory path.')
@@ -2475,12 +2470,9 @@ export class BotTools {
       name: card.requestedProjectName ?? targetPath,
     }
     const askedLevel = card.level ?? level ?? 'read'
-    // Access that the Bot does not have yet is a change of the Bot, and goes by the rule for those.
-    if (
-      !turnCeiling &&
-      (direct() || (!grants && this.passes(caller.sessionId, 'project.register')))
-    ) {
-      const applied = await this.deps.applyTargetAccessGrant({
+    const applied = await direct(grants, (check) => {
+      let changesGrant = grants
+      return this.deps.applyTargetAccessGrant!({
         botId,
         sessionId: caller.sessionId,
         hostId: null,
@@ -2490,7 +2482,20 @@ export class BotTools {
         level: askedLevel,
         folder: cardFolder,
         registerProject: true,
+        review: {
+          check(plan) {
+            changesGrant = !plan.inheritedByComputer || !!plan.snapshot.existingFolderGrantLevel
+            check(changesGrant)
+          },
+          async commit(_applied, publish) {
+            // The file queue may have waited. Publishing always needs the Bot grant gate.
+            check(changesGrant || !!publish)
+            await publish?.()
+          },
+        },
       })
+    })
+    if (applied) {
       this.deps.recordTargetAccessApplied?.(caller.sessionId, card, {
         decision: 'allow_permanent',
         projectMode: applied.projectMode,
@@ -2566,6 +2571,10 @@ export class BotTools {
     o: Record<string, unknown>,
   ): Promise<CallToolResult> {
     const botId = this.resolveCallerBotId(caller, o.botId)
+    const direct = projectPermission(
+      () => this.passes(caller.sessionId, 'project.register'),
+      () => this.passes(caller.sessionId, 'bot.change'),
+    )
     const rawPaths: string[] = []
     if (o.path !== undefined) {
       if (typeof o.path !== 'string' || !o.path.trim()) {
@@ -2629,13 +2638,15 @@ export class BotTools {
     }
 
     const { card, notRegistered } = inspected
-    if (this.passes(caller.sessionId, 'project.register')) {
-      const targetPaths = card.availableProjects.map((p) => p.path)
-      const applied = await this.deps.applyUnregisterProjects({
+    const applied = await direct(false, (review) =>
+      this.deps.applyUnregisterProjects!({
         botId,
-        projectPaths: targetPaths,
+        projectPaths: card.availableProjects.map((p) => p.path),
         cleanupGrants,
-      })
+        review,
+      }),
+    )
+    if (applied) {
       this.deps.recordTargetAccessApplied?.(caller.sessionId, card, {
         decision: 'allow_permanent',
         projectMode: 'selected_projects',

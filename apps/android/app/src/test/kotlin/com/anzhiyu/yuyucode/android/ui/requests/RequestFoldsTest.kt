@@ -28,6 +28,16 @@ class RequestFoldsTest {
         "ui/session/SessionTimelineItems.kt",
     )
 
+    @Test
+    fun manualMemoryExpansionUsesTheApprovalPause() {
+        val root = File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui")
+        val proposal = File(root, "bots/BotMemoryView.kt").readText().substringAfter("fun BotMemoryProposalCard(")
+        val preview = File(root, "requests/RequestDockAndCards.kt").readText()
+            .substringAfter("internal fun ExpandableRequestText(").substringBefore("internal fun RequestReasonQuote(")
+        assertTrue(proposal.contains("onExpand = folds::openAll"))
+        assertTrue(preview.contains("if (!expanded && onExpand != null) onExpand()"))
+    }
+
     private val foldControlCallRegex = Regex(
         """\b(ExpandableRequestText|RequestCodePreviewBox|RequestKeyValueList|CompactDiffPreview|AskedAccessRows|SshTargetChipList|PermissionRequestDetails)\s*\(""",
     )

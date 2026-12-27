@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { HostFilesState, uploadDestination } from '../../../entry/src/main/ets/state/HostFilesState.ts';
+import { HostCallError } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { hostFolderJoin, MAX_UPLOAD_BYTES } from '../main/ets/index.ts';
 
@@ -232,6 +233,17 @@ test('a file change refused before sending reports offline without a missing rec
   assert.equal(f.state.uncertain, false);
 });
 
+test('the host saying offline cannot clear an in-flight file receipt as unsent', async () => {
+  const f = phone();
+  await f.state.start();
+  const refusal = new HostCallError('offline', 'Remote folder offline');
+  f.answer = () => { throw refusal; };
+  const pending = [];
+  const editor = f.state.editor(f.state.entries[0]);
+  await assert.rejects(editor.write('new', 'old', flag => pending.push(flag)), error => error === refusal);
+  assert.deepEqual(pending, [true]);
+});
+
 test('lost mutation receipts stay uncertain and reconnect refreshes only the current directory', async () => {
   for (const action of ['rename', 'delete', 'upload', 'write']) {
     const f = phone();
@@ -321,7 +333,8 @@ test('downloads discard short, empty, failed, changed or stale streams before ex
     assert.equal(ok, mode === 'ok' || mode === 'zero', mode);
     assert.equal(discarded, !ok, mode);
     if (mode === 'ok') assert.deepEqual(parts, [3, 2]);
-    if (!ok && mode !== 'stale') assert.equal(f.state.error, 'incomplete', mode);
+    const reasons = { failed: 'offline', size: 'fileChanged', short: 'localWrite', disk: 'localWrite' };
+    if (!ok && mode !== 'stale') assert.equal(f.state.error, reasons[mode] ?? 'incomplete', mode);
   }
 });
 

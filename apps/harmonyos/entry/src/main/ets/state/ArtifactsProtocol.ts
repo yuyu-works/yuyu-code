@@ -180,12 +180,15 @@ export function parseArtifactCommentThreadFull(raw: unknown): ArtifactCommentThr
       const c = obj(o.comments[i]);
       if (c === undefined) continue;
       const authObj = obj(c.author);
-      comments.push({
+      const message: ArtifactCommentMessage = {
         authorPerson: str(authObj?.person, 'user'),
         authorSession: typeof authObj?.session === 'string' && authObj.session.length > 0 ? authObj.session : null,
         createdAt: num(c.createdAt),
         body: str(c.body),
-      });
+      };
+      if (typeof c.n === 'number' && Number.isSafeInteger(c.n) && c.n >= 0) message.n = c.n;
+      if (c.sentAt === null || typeof c.sentAt === 'number') message.sentAt = optNum(c.sentAt) ?? null;
+      comments.push(message);
     }
   }
   return {

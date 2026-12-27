@@ -1,6 +1,8 @@
 // Dedicated Plan Approval card, LCS Plan Changes diff view, Full Plan sheet, and settled line,
 // ported from Kettu for iOS AskCards.swift (PlanApprovalCard, PlanChanges) & FullPlanPage.swift.
 
+import { backSteps } from '../state/BackSteps';
+import type { RequestPlanEdit } from '../state/RequestStore';
 import {
   diffPlanLines,
   parseMarkdown,
@@ -49,9 +51,12 @@ export struct PlanApprovalCard {
   });
   onRespond: (requestId: string, optionId: string, note?: string) => Promise<void> = async () => {};
   onOpenArtifactLink?: (rawUrl: string) => void;
+  planEdit?: RequestPlanEdit;
 
   aboutToAppear(): void {
-    this.selectedOptionId = preferredPlanOptionId(this.request.options);
+    const draft = this.planEdit?.draft;
+    this.selectedOptionId = draft?.optionId || preferredPlanOptionId(this.request.options);
+    this.feedbackText = draft?.feedback ?? '';
   }
 
   aboutToDisappear(): void {
@@ -436,6 +441,7 @@ export struct PlanApprovalCard {
               .onClick((): void => {
                 this.selectedOptionId = opt.optionId;
                 this.feedbackText = '';
+                this.planEdit?.save(opt.optionId, '', false);
               });
             }, (opt: PermissionOption): string => opt.optionId);
 
@@ -456,7 +462,10 @@ export struct PlanApprovalCard {
                 })
                 .constraintSize({ minHeight: 42, maxHeight: 100 })
                 .enabled(this.online && !this.isBusy())
-                .onChange((val: string): void => { this.feedbackText = val; });
+                .onChange((val: string): void => {
+                  this.feedbackText = val;
+                  this.planEdit?.save(this.selectedOptionId, val, false);
+                });
             }
 
             Button() {
@@ -507,6 +516,7 @@ export struct PlanApprovalCard {
         this.sight.report(permissionOpenKey(this.request), part, true);
       })
       .bindSheet($$this.fullPlanOpen, this.FullPlanSheet, {
+        onWillAppear: (): void => backSteps.notifyCover(),
         height: SheetSize.LARGE,
         dragBar: true,
         showClose: false,

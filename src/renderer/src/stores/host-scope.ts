@@ -53,7 +53,6 @@ import { askHostPath, type HostPathPurpose } from '@renderer/web/host-path-reque
 import {
   createAgentsStore,
   setHostAgentOrder,
-  setHostAgents,
   useAgentsStore,
   type AgentsStoreHook,
 } from './agents'
@@ -853,7 +852,7 @@ function createScope(hostId: string): OtherScope {
     },
   }))
   const agents = createAgentsStore(request, {
-    onStatuses: (statuses) => setHostAgents(hostId, statuses),
+    hostId,
     getAgentOrder: () => settings.getState().settings.agentOrder,
   })
   const follow = (): void => {

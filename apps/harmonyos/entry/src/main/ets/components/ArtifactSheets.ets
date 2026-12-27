@@ -264,6 +264,7 @@ export struct ArtifactCommentsSheet {
                 if (this.replyingThreadId === thread.id) {
                   Row({ space: 8 }) {
                     TextInput({ text: this.replyBody, placeholder: this.copy().replyPlaceholder })
+                      .placeholderColor(this.palette.faint)
                       .fontSize(13.5).fontColor(this.palette.ink).backgroundColor(this.palette.card)
                       .borderRadius(10).padding(8).layoutWeight(1)
                       .onChange((v: string): void => { this.replyBody = v; });
@@ -282,6 +283,7 @@ export struct ArtifactCommentsSheet {
             // Add new comment row
             Row({ space: 8 }) {
               TextInput({ text: this.newBody, placeholder: this.copy().addCommentPlaceholder })
+                .placeholderColor(this.palette.faint)
                 .fontSize(14).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
                 .borderRadius(12).padding(10).layoutWeight(1)
                 .onChange((v: string): void => { this.newBody = v; });

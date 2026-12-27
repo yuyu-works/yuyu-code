@@ -815,6 +815,19 @@ describe('moving a picture from a relay to a better way', () => {
     expect(modes).toEqual(['control'])
   })
 
+  it('keeps a zoom gesture on the same control connection through its end', async () => {
+    const t = await relayed(3_500)
+    const zoom = (phase: 'begin' | 'end') =>
+      t.session.control({ type: 'input', event: { kind: 'zoom', phase, amount: 0 } })
+    zoom('begin')
+    await passed(10_000)
+    const [node, punched] = t.viewers()
+    expect(t.host.controller).toBe(node!.id)
+    zoom('end')
+    await passed(1_000)
+    expect(t.host.controller).toBe(punched!.id)
+  })
+
   it('does not move the control while a key is held', async () => {
     const t = await relayed(3_500)
     t.type('ShiftLeft', 'down')

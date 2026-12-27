@@ -127,6 +127,8 @@ function availableBinaryDetection(program: string, args: string[] = ['acp']): De
 /** 创建轻量化 AgentManager 测试夹具，不启动真实外部进程。 */
 async function createManager(options: {
   catalog: readonly AgentDefinition[]
+  platform?: DetectContext['platform']
+  node?: DetectContext['node']
   settings: () => HostSettings
   detect: (def: AgentDefinition, ctx: DetectContext) => Promise<Detection>
   probeCli?: (
@@ -142,7 +144,7 @@ async function createManager(options: {
   const program = path.join(root, process.platform === 'win32' ? 'agent.cmd' : 'agent')
   await writeFile(program, '')
   await chmod(program, 0o755)
-  const platform = process.platform === 'win32' ? 'win32' : process.platform
+  const platform = options.platform ?? process.platform
   const nodeRuntime = { command: process.execPath, env: {} }
   const emitted: AgentStatus[] = []
   const rememberedSnapshots: AgentsFile[] = []
@@ -162,7 +164,7 @@ async function createManager(options: {
         durationMs: 0,
         warning: null,
       }),
-      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+      probe: async () => options.node ?? { nodeVersion: null, npmPath: null, nodePath: null },
     }),
     diagnostics: new Diagnostics(),
     launcher: {
@@ -200,6 +202,136 @@ describe('agent install location', () => {
       path.join(drive, ...path.win32.relative('D:\\', file).split('\\'))
     return { root, local }
   }
+
+  it.each(['win32', 'darwin', 'linux'] as const)(
+    'keeps Codex npm installs, updates and removal in the selected prefix on %s',
+    async (platform) => {
+      const drive = await realpath(await tempFolder('开发 tools-'))
+      const root = path.join(drive, INSTALL_FOLDER)
+      await mkdir(path.join(root, 'codex'), { recursive: true })
+      await writeFile(path.join(root, ROOT_MARKER), INSTALL_FOLDER)
+      const notes = path.join(root, 'codex', 'notes.txt')
+      await writeFile(notes, 'keep')
+      const settings = makeSettings({ agentInstall: { location: root, previous: [] } })
+      const win = platform === 'win32'
+      const p = win ? path.win32 : path.posix
+      const prefix = p.join(root, 'codex')
+      const launcher = p.join(prefix, win ? 'codex.cmd' : 'bin/codex')
+      const pkg = p.join(prefix, win ? 'node_modules' : 'lib/node_modules', '@openai/codex')
+      const entry = p.join(pkg, 'bin/codex.js')
+      const triple = {
+        win32: 'x86_64-pc-windows-msvc',
+        darwin: 'aarch64-apple-darwin',
+        linux: 'x86_64-unknown-linux-musl',
+      }[platform]
+      const binary = p.join(pkg, 'vendor', triple, 'bin', win ? 'codex.exe' : 'codex')
+      const npmPath = win ? 'C:\\Program Files\\nodejs\\npm.cmd' : '/usr/bin/npm'
+      const calls: string[][] = []
+      const { agents } = await createManager({
+        catalog: [CODEX],
+        platform,
+        node: { nodePath: process.execPath, nodeVersion: '22.19.0', npmPath },
+        settings: () => settings,
+        detect: (def, ctx) =>
+          detectAgent(def, {
+            ...ctx,
+            isExecutable: async (file) => calls.length > 0 && file === launcher,
+            cliFiles: {
+              isFile: async (file) => file === entry || file === binary,
+              realpath: async (file) => (file === launcher ? entry : file),
+              readText: async () =>
+                '"node.exe" "%~dp0node_modules\\@openai\\codex\\bin\\codex.js" %*',
+            },
+          }),
+        probeCli: async (program, env) => {
+          expect(program).toBe(binary)
+          expect(env.PATH ?? '').not.toContain(prefix)
+          return { version: calls.length === 1 ? '0.177.0' : '0.178.0' }
+        },
+        runProgram: async ({ program, args }) => {
+          expect(program).toBe(npmPath)
+          calls.push([...args])
+          expect(args.slice(1, 4)).toEqual(['-g', '--prefix', prefix])
+          return {
+            code: 0,
+            signal: null,
+            output: new TextRing(1024),
+            stdout: '',
+            timedOut: false,
+            aborted: false,
+          }
+        },
+      })
+      onTestFinished(() => agents.stopAll())
+      await agents.install('codex', 'npm')
+      expect(agents.status('codex').cli?.method).toBe('npm')
+      settings.agentInstall = { location: null, previous: [root] }
+      await agents.redetect()
+      await rm(path.join(root, ROOT_MARKER))
+      await expect(agents.updateCli('codex')).rejects.toThrow()
+      expect(calls).toHaveLength(1)
+      await agents.redetect()
+      expect(agents.status('codex').binaryPath).toBeNull()
+      await writeFile(path.join(root, ROOT_MARKER), INSTALL_FOLDER)
+      await agents.redetect()
+      await agents.updateCli('codex')
+      expect(calls[0]?.slice(0, 5)).toEqual(['install', '-g', '--prefix', prefix, '@openai/codex'])
+      expect(calls[1]?.slice(0, 5)).toEqual([
+        'install',
+        '-g',
+        '--prefix',
+        prefix,
+        '@openai/codex@latest',
+      ])
+      expect((await agents.uninstall('codex', true)).error).toBeNull()
+      expect(calls[2]).toEqual(['uninstall', '-g', '--prefix', prefix, '@openai/codex'])
+      expect(await readFile(notes, 'utf8')).toBe('keep')
+    },
+  )
+
+  it('keeps an existing Codex on PATH ahead of a custom npm prefix', async () => {
+    const { root } = await windowsFolder()
+    const settings = makeSettings({ agentInstall: { location: root, previous: [] } })
+    const existing = '/opt/tools/bin/codex'
+    const { agents } = await createManager({
+      catalog: [CODEX],
+      platform: 'linux',
+      settings: () => settings,
+      detect: (def, ctx) =>
+        detectAgent(def, {
+          ...ctx,
+          env: { PATH: '/opt/tools/bin' },
+          isExecutable: async (file) =>
+            file === existing || file === path.posix.join(root, 'codex/bin/codex'),
+        }),
+      probeCli: async () => ({ version: '0.177.0' }),
+    })
+    onTestFinished(() => agents.stopAll())
+    await agents.list()
+    expect(agents.status('codex').binaryPath).toBe(existing)
+    expect(await agents.uninstall('codex')).toEqual({ command: null, error: null })
+  })
+
+  it('checks the selected drive again before running npm', async () => {
+    const { root } = await windowsFolder()
+    const settings = makeSettings({ agentInstall: { location: root, previous: [] } })
+    const calls: string[] = []
+    const { agents } = await createManager({
+      catalog: [CODEX],
+      node: { nodePath: process.execPath, nodeVersion: '22.19.0', npmPath: '/usr/bin/npm' },
+      settings: () => settings,
+      detect: (def, ctx) => detectAgent(def, { ...ctx, isExecutable: async () => false }),
+      runProgram: async ({ program }) => {
+        calls.push(program)
+        throw new Error('Unexpected install')
+      },
+    })
+    onTestFinished(() => agents.stopAll())
+    await agents.list()
+    await rm(path.join(root, ROOT_MARKER))
+    await expect(agents.install('codex', 'npm')).rejects.toThrow()
+    expect(calls).toEqual([])
+  })
 
   const sdk = '@anthropic-ai/claude-agent-sdk'
   async function install(root: string, version: string, installedAt: number, name = version) {

@@ -418,6 +418,26 @@ public enum RelayPreference: Hashable, Sendable {
 }
 
 public enum RelayRegions {
+  /// Apply rests to a complete set of eligible candidates, preserving order, the main
+  /// relay and a manual selection. Never leave the main relay as the sole fallback.
+  static func available<T>(
+    _ candidates: [T], origin: KeyPath<T, String>, history: RelayHistory, main: String,
+    manual: String?, at now: Int64, retrying: (String) -> Bool = { _ in false }
+  ) -> [T] {
+    func resting(_ url: String) -> Bool {
+      (history.nodes[url]?.until ?? 0) > now || retrying(url)
+    }
+    let usable = candidates.contains {
+      let url = $0[keyPath: origin]
+      return url != main && !resting(url)
+    }
+    guard usable else { return candidates }
+    return candidates.filter {
+      let url = $0[keyPath: origin]
+      return url == main || url == manual || !resting(url)
+    }
+  }
+
   /// The text the list's signature covers starts with this line, followed by the payload.
   public static let context = "kettu-regions/1\n"
   /// The same of the list of nodes other people share, so neither list passes for the other.

@@ -723,7 +723,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       ['main', 'report'],
       ['main', 'continued'],
     ] as const)(
-      'answers its tool requests for work from %s sent in %s, and leaves other gates alone',
+      'answers its tool requests and honors the local tier for work from %s sent in %s',
       async (sourceKind, sentIn) => {
         const work = await startWork({ sourceKind, sentIn })
         expect(await answerOf(work)).toEqual({ optionId: 'allow-once' })
@@ -735,7 +735,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
           }),
         ).toEqual({ optionId: 'allow-once' })
         expect(work.sessions.isSessionFullAccess(work.id)).toBe(false)
-        expect(work.sessions.accessTier(work.id)).toBe('ask')
+        expect(work.sessions.accessTier(work.id)).toBe('full')
       },
     )
 
@@ -1081,7 +1081,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
       expect(sessions.surfaceAccessOf(id).fullAccess).toBe(true)
       expect(sessions.sshSessionMode(id)).toMatchObject({
-        mode: 'ask',
+        mode: sourceKind === 'standalone routine' ? 'full_access' : 'ask',
         unattended: true,
       })
       if (sourceKind !== 'standalone routine') {

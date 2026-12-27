@@ -100,7 +100,7 @@ describe('another computer’s answer', () => {
     const old = Object.assign(new Error('Unknown method "host.shortage.watch"'), {
       code: 'unknown_method',
     })
-    await expect(shortageAnswer(Promise.reject(old))).resolves.toBeNull()
+    await expect(shortageAnswer(Promise.reject(old))).resolves.toEqual({ shortage: null })
   })
 
   it('keeps any other failure apart from there being room', async () => {

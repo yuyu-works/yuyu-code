@@ -2,6 +2,7 @@
 // avatars, cross-computer targets, plugin-provided external channels, Routines,
 // 6-step dispatch ledger, confirmation cards and starter templates.
 
+import type { MemoryAction } from './memory'
 import type { ErrorTemplate, MessageTemplate } from './message-templates'
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
 import type { SheetResults } from './artifact-sheet'
@@ -44,6 +45,7 @@ import {
   type WorkflowPermissionMode,
 } from './permission-modes'
 import type { Platform } from './platform'
+import type { PortErrorCode } from './port-rpc'
 import {
   isBotChannelReplyLength,
   isBotChannelReplySend,
@@ -2452,6 +2454,8 @@ export interface BotGrantAsk {
   requestedFolder?: boolean
   /** The host checked both path and computer grants, including when neither exists. */
   grantsChecked?: true
+  /** Revision of the grant preview, present after the host refreshes it. */
+  grantRevision?: number
   /** True when this card asks to register an unregistered local folder as a sidebar project. */
   registerProjectOnly?: true
   /** True when this card asks to unregister one or more registered local sidebar projects. */
@@ -2817,6 +2821,13 @@ export interface BotRequest extends ErrorTemplate {
   baseBranch?: string
   /** The last time the user sent the session on over there, by that computer's clock, seen here. */
   remoteResumedAt?: number
+  /** The turn replaced by a remote retry, in the runner's clock. Kept only on the host. */
+  remoteRetry?: {
+    sessionId: string
+    from: AgentId
+    priorEnd: number | null
+    completedAt?: number
+  }
   /** Source base branch the created worktree was actually cut from (e.g. `dev`), persisted for delivery. */
   worktreeBase?: string | null
   branch: string | null
@@ -3321,6 +3332,13 @@ export interface BotMemoryProposal {
   entryId: string
   title: string
   description: string
+  /** The session draft, absent on older hosts and when it cannot be shown in full. */
+  body?: string
+  bodyIncomplete?: boolean
+  action?: MemoryAction
+  targetTitle?: string
+  /** The draft and target revision presented for this answer. */
+  digest?: string
   createdAt: number
 }
 
@@ -3403,15 +3421,15 @@ export const BOT_WORKSPACE_READ_MAX_BYTES = 512 * 1024
 export type BotWorkPermissionAnswer =
   { optionId: string; note?: string } | { answers: QuestionAnswer[] } | { values: FormValues }
 
+/** Only the final check of a particular retry can authorize a takeover. */
+export type BotWorkRetryParams =
+  | { sessionId: string; action: 'check' }
+  | { sessionId: string; action: 'prepare' | 'rollback'; attempt: string }
+  | { sessionId: string; action: 'confirm' | 'start'; attempt: string; level: BotGrantLevel }
+
 /** Bridge calls from local AgentHost to main/remote-host for cross-computer dispatch and cloud auth. */
 export type BotRemoteCall =
-  | {
-      kind: 'work_retry'
-      hostId: string
-      sessionId: string
-      action: 'check' | 'begin' | 'rollback'
-      attempt?: string
-    }
+  | ({ kind: 'work_retry'; hostId: string } & BotWorkRetryParams)
   | { kind: 'list_targets' }
   | { kind: 'account_context' }
   | {
@@ -3455,6 +3473,8 @@ export type BotRemoteCall =
       tools?: BotToolSet
     }
   | { kind: 'check_folder'; hostId: string; path: string }
+  /** Ask about an earlier send without authorizing a new one. */
+  | { kind: 'check_send'; hostId: string; sessionId: string; requestId: string }
   | ({
       kind: 'send_session'
       hostId: string
@@ -3505,6 +3525,7 @@ export type BotRemoteCall =
     }
   | { kind: 'count_bot_requests'; hostId: string }
   | { kind: 'move_bot'; hostId: string; bundle: BotMoveBundle }
+  | { kind: 'confirm_full_access'; hostId: string; sessionId: string; id: string; holds: boolean }
   | ({ kind: 'work_delivery'; hostId: string; sessionId: string } & BotWorkDeliveryOp)
 
 /**
@@ -3568,6 +3589,8 @@ export type BotRemoteAnswer =
         | 'forbidden'
         | 'failed'
       message: string
+      /** The original RPC code when the bridge reports a business error as failed. */
+      remoteCode?: PortErrorCode
       data?: unknown
       /** The computer was not connected, so the call never left this one. */
       unsent?: true
@@ -3663,6 +3686,8 @@ export type BotRemoteEvent =
       resumedAt?: number
       /** The least trusted of all the work session ever received; absent when unknown. */
       received?: TurnOrigin
+      /** The work session is waiting for its home computer to check the grant. */
+      grantCheck?: string
       /** Set once the user looked at the work session there after its last change. */
       seen?: true
       /** Webhook calls the work session took but never ran, by delivery id. */

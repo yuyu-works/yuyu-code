@@ -233,13 +233,18 @@ jobs:
           CSC_NAME="$(security find-identity -v -p codesigning |
             awk '/"Developer ID Application: / {print $2; exit}')"
           export CSC_NAME
-          # A step that stopped is taken up again: what Apple already has is not sent twice.
+          # Exit 2 means Apple refused or the script already waited out the outage.
           for attempt in 1 2 3; do
-            if node tools/yuyu/release.mjs sign "$RUN" "$RUNNER_TEMP/release"; then exit 0; fi
+            if node tools/yuyu/release.mjs sign "$RUN" "$RUNNER_TEMP/release"; then
+              exit 0
+            else
+              status=$?
+            fi
+            case "$status" in 2|129|130|143) exit "$status" ;; esac
+            if [ "$attempt" = 3 ]; then exit 1; fi
             echo "::warning::Attempt $attempt stopped"
             sleep 30
           done
-          exit 1
       - name: Remove the keychain
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true

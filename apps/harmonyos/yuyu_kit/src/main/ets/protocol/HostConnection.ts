@@ -4,8 +4,9 @@ import type { RdRelayAccess } from '../remote-desktop/RdRelay';
 import type { X25519KeyPair } from '../crypto/Primitives';
 import { EncryptedChannel, MAX_CHANNEL_BYTES } from './Channel';
 import { findStreamPlaceholders, HostDownloads } from './HostDownloads';
-import type { DaemonClientInfo } from './AccountClient';
-import type { ChannelCompression, ChannelMessage } from './Channel';
+import type { ArchiveWriter, ResponseFailure } from './HostDownloads';
+import type { DaemonClientInfo, RdCredential } from './AccountClient';
+import type { ChannelCompression, ChannelMessage, ChannelSendCheck } from './Channel';
 import { linkPairingCode } from './Pairing';
 import type { PairingPayload } from './Pairing';
 import {
@@ -31,7 +32,12 @@ import { isCloudRelayGroupAllowed, ownRelayEndpoint, relaySlotTierIndex, resolve
 import { CancelController } from '../transport/Transport';
 import type { CancelSignal, FrameTransport, SponsorTarget, TransportDialer } from '../transport/Transport';
 
+export type { ArchiveWriter } from './HostDownloads';
+
 export { HostClosedError } from './RelayDial';
+
+/** Local lookup failure, not a refusal by the computer or a relay. */
+export class AccountUnreachableError extends Error {}
 
 /** Idle keepalive quiet interval before sending a ping (10s). */
 export const IDLE_KEEPALIVE_QUIET_MS = 10000;
@@ -89,9 +95,7 @@ export interface ResolveRelayOptions {
 }
 
 /** A sponsor node this device may dial now. */
-export interface SponsorNode extends SponsorTarget {
-  token: string;
-}
+export interface SponsorNode extends SponsorTarget, RdCredential {}
 
 // The owner can finish while the account is still silent. A failure on either side
 // leaves the other in the race, and two simultaneous joins must not leak a socket.
@@ -184,7 +188,8 @@ export interface LiveHostOptions {
   hasRelayPreference?: () => boolean;
   matchesRelayPreference?: (origin: string, relay: HostRelay) => boolean;
   /** Host-scoped preferred relay origin, or null when global preference does not apply to this host. */
-  getPreferredRelayOrigin?: (relay: HostRelay, hostId: string, routePreference?: HostRelayRoutePreference) => string | null;
+  getPreferredRelayOrigin?: (relay: HostRelay, hostId: string, routePreference?: HostRelayRoutePreference,
+    currentOrigin?: string) => string | null;
   /** Official pins from a verified region list, never from host metadata or pairing codes. */
   getRelayPin?: (origin: string) => string | null;
   /** The sponsor node at an origin with the token made for it alone, or null when it may not be dialed. */
@@ -200,9 +205,11 @@ export interface LiveHostOptions {
   /** Whether official Kettu relays may be dialed (signed in and relay enabled). */
   isOfficialRelayAllowed?: () => boolean;
   /** Reports each official relay dial attempt outcome (iOS RelayRegionService.dialed). */
-  onRelayAttempted?: (origin: string, attempt: RelayAttempt) => void;
+  onRelayAttempted?: (origin: string, attempt: RelayAttempt, sent?: SponsorNode) => void;
   /** Reports a relay drop, keepalive timeout, welcome/handshake timeout, or failed move/probe. */
-  onRelayFailed?: (origin: string) => void;
+  onRelayFailed?: (origin: string, unexpected: boolean) => void;
+  /** A live relay session has been stable since this Unix millisecond timestamp. */
+  onRelayStable?: (origin: string, since: number) => void;
   /** Server-reported load penalty in milliseconds for an official relay origin (0 for own/unknown). */
   getRelayPenalty?: (origin: string) => number;
   /** Resolves the cloud relay tier (`'official' | 'community' | 'main'`) for a cloud relay origin. */
@@ -218,7 +225,7 @@ export interface LiveHostOptions {
   /** Optional keepalive timing overrides; omitted fields default to DEFAULT_HOST_KEEPALIVE_TIMINGS. */
   keepaliveTimings?: HostKeepaliveOverrides;
   /** A relay region reports it drains: the session should move off it. `official` is false for own relays. */
-  onRelayDrain?: (origin: string, official?: boolean) => void;
+  onRelayDrain?: (origin: string, official?: boolean, probe?: boolean) => void;
   /** Extra channel features this client implements, appended to the hello's feature list
    * (e.g. `relay-regions`). Declare only features whose messages are both parsed and used. */
   features?: string[];
@@ -227,10 +234,12 @@ export interface LiveHostOptions {
 export interface LiveHostCallbacks {
   onReceive: (rawJson: string) => void;
   expectsResponse?: (id: number) => boolean;
+  onResponseFailure?: (id: number, cause: ResponseFailure) => void;
   onDisconnect: (error: Error) => void;
   onVerificationCode: (code: string) => void;
   /** Reports a round trip measured while no PathPings times the path, as on a standby. */
   onRoundTrip?: (ms: number) => void;
+  onPong?: () => void;
   trialAllowed?: () => boolean;
   /** Called once per waiting-request relay ping after relayWaitingEarlyCompareMs without dropping the socket. */
   onEarlyCompare?: () => void;
@@ -252,12 +261,31 @@ interface ConnectionOptions {
   onTokenWait?: (waiting: boolean) => void;
 }
 
+/** A paused transfer keeps its stream and position until access returns or the source goes away. */
+export interface UploadGate {
+  current: () => boolean;
+  paused: () => boolean;
+  watch: (wake: () => void) => () => void;
+}
+
 interface HostUpload {
   request: number;
   cancelled: boolean;
+  stage?: 'open' | 'submitted';
+  wake?: () => void;
 }
 
 export class HostUploadError extends Error {}
+
+/** The request reached the host, but the reply was lost or unreadable here. */
+export class HostResponseError extends Error {
+  readonly code: ResponseFailure;
+
+  constructor(code: ResponseFailure) {
+    super(code);
+    this.code = code;
+  }
+}
 
 export interface HostRoute {
   key: string;
@@ -451,8 +479,18 @@ export function parseHostWelcome(raw: unknown, endpoint: PairedHost): PairedHost
   return out;
 }
 
+const ROLLBACK_FEATURE = 'pairing-rollback-v2';
+const ROLLBACK_ID = 2147483647;
+export type PairingCleanup = 'removed' | 'preserved' | 'unknown' | 'clear';
+
 /** One authenticated connection. Create another instance to reconnect. */
 export class HostConnection {
+  private beforePairingHello?: () => Promise<void>;
+  private rollbackChannel: EncryptedChannel | null = null;
+  private cleanup: Promise<PairingCleanup> | null = null;
+  private resolveCleanup: ((result: PairingCleanup) => void) | null = null;
+  private rollbackSent: boolean = false;
+  private awaitingPairing: boolean = false;
   private reader: FrameReader | null = null;
   private channel: EncryptedChannel | null = null;
   private ended: Error | null = null;
@@ -527,6 +565,7 @@ export class HostConnection {
   private uploading: number = 0;
   private downloads: HostDownloads;
   private prepared: AuthenticatedRoute | null = null;
+  private probeOrigin: string | undefined;
   private endpoint: PairedHost | null = null;
   private held: boolean = false;
   private heldMessage: ChannelMessage | null = null;
@@ -580,10 +619,12 @@ export class HostConnection {
       (raw: string): void => this.callbacks.onReceive(raw),
       (stream: number): void => { void this.control({ type: 'stream.cancel', stream }); },
       compression,
+      (id: number, cause: ResponseFailure): void => this.callbacks.onResponseFailure?.(id, cause),
     );
   }
 
-  pair(payload: PairingPayload, key: X25519KeyPair): Promise<PairedHost> {
+  pair(payload: PairingPayload, key: X25519KeyPair, beforeHello?: () => Promise<void>): Promise<PairedHost> {
+    this.beforePairingHello = beforeHello;
     const hostKey = encodeBase64Url(payload.hostKey);
     const endpoint: PairedHost = {
       id: hostKey, hostKey, name: '', platform: '', version: '', route: 'direct',
@@ -726,6 +767,21 @@ export class HostConnection {
 
   cancelDownload(request: number): void { this.downloads.cancelRequest(request); }
 
+  cancelUpload(request: number): void {
+    for (const [stream, pending] of this.uploads) {
+      if (pending.request !== request || pending.stage === 'submitted') continue;
+      this.uploads.delete(stream);
+      pending.cancelled = true;
+      pending.wake?.();
+      if (pending.stage === 'open') void this.control({ type: 'stream.cancel', stream });
+      return;
+    }
+  }
+
+  expectArchive(request: number, write: ArchiveWriter): void {
+    this.downloads.expectArchive(request, write);
+  }
+
   expectRawResponse(request: number, onBytes: (bytes: Uint8Array) => void): void {
     this.downloads.expectRawResponse(request, onBytes);
   }
@@ -738,7 +794,7 @@ export class HostConnection {
     this.pings = null;
     this.aside = true;
     this.standing = false;
-    this.uploads.clear();
+    this.clearUploads();
     this.release();
   }
 
@@ -808,6 +864,38 @@ export class HostConnection {
     }
   }
 
+  commitPairing(): void {
+    this.rollbackChannel = null;
+    this.awaitingPairing = false;
+  }
+
+  /** A pairing owner is a single socket. Never queue this call through a resumable HostLink. */
+  abandonPairing(attachSent: boolean): Promise<PairingCleanup> {
+    if (this.cleanup !== null) return this.cleanup;
+    const channel = this.rollbackChannel;
+    this.rollbackChannel = null;
+    const original = this.pairing && !this.beforeHello && !this.aside && this.resume === undefined;
+    if (!original || attachSent || this.ended !== null || channel === null || channel !== this.channel) {
+      // Stop a pending pairing hello immediately. Never tear down a trial or a live session here.
+      if (original && this.welcome === null) this.disconnect();
+      return Promise.resolve(this.awaitingPairing ? 'unknown' : 'clear');
+    }
+    this.cleanup = new Promise<PairingCleanup>((resolve): void => {
+      const timer = setTimeout((): void => this.disconnect(), 2000);
+      this.resolveCleanup = (result: PairingCleanup): void => {
+        clearTimeout(timer);
+        this.resolveCleanup = null;
+        resolve(result);
+      };
+      void channel.send({ kind: 'json', value: {
+        type: 'request', id: ROLLBACK_ID, method: 'pairing.rollback', params: {},
+      } }).then((): void => {
+        this.rollbackSent = true;
+      }).catch((): void => this.disconnect());
+    });
+    return this.cleanup;
+  }
+
   confirmPairing(matches: boolean): void {
     if (!this.pairing || !this.codeShown || this.ended !== null) {
       throw new Error('Pairing is not waiting for verification');
@@ -821,14 +909,14 @@ export class HostConnection {
     this.finishWelcome();
   }
 
-  async send(rawJson: string, upload?: Uint8Array): Promise<void> {
+  async send(rawJson: string, upload?: Uint8Array, canSend?: ChannelSendCheck, gate?: UploadGate): Promise<void> {
     if (!this.online || this.channel === null || this.ended !== null) {
       throw this.ended ?? new Error('Host is not connected');
     }
     const value = objectValue(JSON.parse(rawJson));
     if (value === null) throw new Error('A host message must be a JSON object');
     if (upload === undefined) {
-      await this.channel.send({ kind: 'json', value });
+      await this.channel.send({ kind: 'json', value }, canSend ? { canSend } : undefined);
       return;
     }
     const params = objectValue(value.params);
@@ -858,18 +946,64 @@ export class HostConnection {
     this.uploading++;
     this.waitingSince = 0;
     this.scheduleHeartbeat();
+    const channel = this.channel;
+    const sendPart = (part: ChannelMessage, submit: boolean = false): Promise<void> => {
+      if (!this.uploadActive(pending)) return Promise.resolve();
+      if (gate) {
+        if (!gate.current()) throw new HostUploadError('Upload cancelled');
+        if (gate.paused()) {
+          return new Promise<void>((resolve): void => {
+            const off = gate.watch((): void => pending.wake?.());
+            pending.wake = (): void => {
+              pending.wake = undefined;
+              off();
+              resolve();
+            };
+          }).then((): Promise<void> => sendPart(part, submit));
+        }
+        // A heartbeat may hold this part in the channel. Only retry before its first write.
+        let deferred = false;
+        const canWrite = (writing: boolean): boolean => {
+          if (pending.cancelled || !gate.current()) return false;
+          if (gate.paused()) {
+            deferred = !writing;
+            return false;
+          }
+          if (writing) pending.stage = submit ? 'submitted' : 'open';
+          return true;
+        };
+        return channel.send(part, { canSend: canWrite }).catch((error: Error): Promise<void> => {
+          if (!this.uploadActive(pending)) return Promise.resolve();
+          if (!gate.current()) throw new HostUploadError('Upload cancelled');
+          if (deferred) return sendPart(part, submit);
+          throw error;
+        });
+      }
+      // An ordinary draft is one transfer from stream.open on this channel. File and Bot
+      // workspace changes stay staged until their final JSON request. Shares use the gate above.
+      if (canSend) {
+        const startsWrite = submit || value.method === 'attachments.add';
+        return channel.send(part, { canSend: (writing: boolean): boolean => {
+          if (!canSend(writing && startsWrite)) return false;
+          if (writing) pending.stage = submit ? 'submitted' : 'open';
+          return true;
+        } });
+      }
+      pending.stage = submit ? 'submitted' : 'open';
+      return channel.send(part);
+    };
     try {
-      await this.channel.send({ kind: 'json', value: { type: 'stream.open', stream, size: upload.length } });
+      await sendPart({ kind: 'json', value: { type: 'stream.open', stream, size: upload.length } });
       for (let offset = 0; offset < upload.length; offset += MAX_CHANNEL_BYTES) {
         if (!this.uploadActive(pending)) return;
-        await this.channel.send({ kind: 'bytes', stream, data: upload.subarray(offset, offset + MAX_CHANNEL_BYTES) });
+        await sendPart({ kind: 'bytes', stream, data: upload.subarray(offset, offset + MAX_CHANNEL_BYTES) });
       }
       if (!this.uploadActive(pending)) return;
-      await this.channel.send({ kind: 'json', value: { type: 'stream.end', stream } });
+      await sendPart({ kind: 'json', value: { type: 'stream.end', stream } });
       if (!this.uploadActive(pending)) return;
-      await this.channel.send({ kind: 'json', value });
+      await sendPart({ kind: 'json', value }, true);
     } catch (error) {
-      if (this.uploads.delete(stream) && this.ended === null) {
+      if (this.uploads.delete(stream) && pending.stage !== undefined && this.ended === null) {
         await this.control({ type: 'stream.cancel', stream });
       }
       throw error;
@@ -882,6 +1016,14 @@ export class HostConnection {
     }
   }
 
+  private clearUploads(): void {
+    for (const pending of this.uploads.values()) {
+      pending.cancelled = true;
+      pending.wake?.();
+    }
+    this.uploads.clear();
+  }
+
   private uploadActive(upload: HostUpload): boolean {
     if (this.ended !== null) throw this.ended;
     return !upload.cancelled;
@@ -890,11 +1032,12 @@ export class HostConnection {
   disconnect(error: Error = new Error('Disconnected')): void {
     if (this.ended !== null) return;
     this.ended = error;
+    this.resolveCleanup?.('unknown');
     this.release();
     this.pings?.stop();
     this.online = false;
     this.downloads.close();
-    this.uploads.clear();
+    this.clearUploads();
     clearTimeout(this.heartbeat);
     this.heartbeat = undefined;
     clearTimeout(this.earlyCompareTimer);
@@ -1023,7 +1166,7 @@ export class HostConnection {
               const dialOpts = signal !== undefined || timeoutMs !== undefined ? { signal, timeoutMs } : undefined;
               try {
                 return await this.dialer.dialRelay(url, relay.id, token,
-                  (origin: string): void => this.options.onRelayDrain?.(origin, takes), pin, dialOpts);
+                  (origin: string): void => this.relayDrained(origin, takes), pin, dialOpts);
               } catch (error) {
                 // An official relay that refused the token as forbidden or unauthorized gets one retry with a fresh one.
                 if (!(error instanceof HostClosedError) ||
@@ -1036,7 +1179,7 @@ export class HostConnection {
                 if (this.ended !== null) throw this.ended;
                 if (signal?.aborted) throw new RelayDialCancelledError();
                 return this.dialer.dialRelay(url, relay.id, fresh,
-                  (origin: string): void => this.options.onRelayDrain?.(origin, takes), pin, dialOpts);
+                  (origin: string): void => this.relayDrained(origin, takes), pin, dialOpts);
               }
             },
           });
@@ -1075,6 +1218,7 @@ export class HostConnection {
     if (joined === null) {
       return false;
     }
+    this.probeOrigin = joined.route.origin;
     const selected = await this.authenticateRoute(joined.route, key, publicKey, undefined, joined.transport);
     this.prepared = selected;
     this.reader = selected.reader;
@@ -1086,6 +1230,13 @@ export class HostConnection {
     this.routeSendsToken = selected.sendsToken;
     this.roundTrip = selected.rtt;
     return true;
+  }
+
+  private relayDrained(origin: string, official: boolean): void {
+    // A comparison can dial the same relay as the live session. Only this socket is leaving.
+    const probe = this.probeOrigin === origin && !this.online;
+    if (probe) this.disconnect(new Error('Relay probe is draining'));
+    this.options.onRelayDrain?.(origin, official, probe);
   }
 
   /** Rank official endpoints only after their token arrives. Owner relays need no credential. */
@@ -1347,6 +1498,7 @@ export class HostConnection {
 
       const dialMode: RelayRoutingMode = options.preferredOnly === true ? 'auto' : effective.mode;
       const runDial = (list: RelayEndpoint[], currentToken: string | null): Promise<RelayDialResult> => {
+        const sent = new Map<RelayEndpoint, SponsorNode>();
         const check = currentToken === null ? undefined : this.options.relayCredentialCheck?.(currentToken);
         return dialRelays({
           endpoints: list,
@@ -1363,7 +1515,7 @@ export class HostConnection {
             // Strict zero-token-leakage invariant: own relays NEVER receive Kettu tokens.
             const sendsTok = target.own !== true && target.sendsToken;
             if (sendsTok && !allowed()) throw new RelayDialCancelledError();
-            if (target.node !== undefined) return this.dialSponsor(target, relay.id, timeout(), attemptSignal);
+            if (target.node !== undefined) return this.dialSponsor(target, relay.id, timeout(), attemptSignal, sent);
             const canSend = (): boolean => !sendsTok || (allowed() && currentToken !== null &&
               (target.origin === RELAY_URL || fetchToken !== this.options.getMainRelayToken) &&
               (!target.pin || this.options.getRelayPin?.(target.origin) === target.pin) &&
@@ -1373,7 +1525,7 @@ export class HostConnection {
               target.origin,
               relay.id,
               sendsTok ? currentToken : null,
-              (origin: string): void => this.options.onRelayDrain?.(origin, sendsTok),
+              (origin: string): void => this.relayDrained(origin, sendsTok),
               sendsTok ? undefined : (target.pin ?? undefined),
               {
                 timeoutMs: timeout(),
@@ -1384,12 +1536,20 @@ export class HostConnection {
             );
           },
           attempted: (origin: string, attempt: RelayAttempt, target: RelayEndpoint): void => {
-            this.relayAttempted(origin, attempt, target.own === true ? false : target.sendsToken);
+            this.relayAttempted(origin, attempt, target.own === true ? false : target.sendsToken,
+              attempt === 'refusedNodeToken' ? sent.get(target) : undefined);
           },
         });
       };
 
       const official = async (request: Promise<string | null>, split: boolean): Promise<RelayDialResult> => {
+        const missingCredential = (): RelayDialResult => {
+          const account = this.options.getAccount === undefined ? this.options.account : this.options.getAccount();
+          if (account && allowed() && !split && !race.signal.aborted && !this.pairing && !ranked(false).length) {
+            throw new AccountUnreachableError('Account service unreachable');
+          }
+          return { kind: 'unreachable' };
+        };
         const targets = (): RelayEndpoint[] => {
           const list = ranked(allowed());
           return split ? list.filter(ep => ep.sendsToken) : list;
@@ -1402,12 +1562,12 @@ export class HostConnection {
           if (this.options.getAccount && !this.options.getAccount()) {
             throw new Error('Signed out of Yuyu Code account');
           }
-          return { kind: 'unreachable' };
+          return missingCredential();
         }
         let result = await runDial(targets(), token);
         if ((result.kind === 'forbidden' || result.kind === 'unauthorized') && token && fetchToken && allowed()) {
           const fresh = await prepare(fetchToken(token));
-          if (fresh === null) return { kind: 'unreachable' };
+          if (fresh === null) return missingCredential();
           if (fresh !== token) {
             token = fresh;
             result = await runDial(targets(), token);
@@ -1487,13 +1647,14 @@ export class HostConnection {
 
   /** Dials a sponsor node with what it may have by now, if anything: the token that names it. */
   private async dialSponsor(target: RelayEndpoint, relayId: string, timeoutMs: number,
-    signal: CancelSignal): Promise<FrameTransport> {
+    signal: CancelSignal, sent: Map<RelayEndpoint, SponsorNode>): Promise<FrameTransport> {
     const node = this.options.getSponsorNode?.(target.origin) ?? null;
     if (node === null || node.id !== target.node || relayTokenNode(node.token) !== node.id) {
       throw new RelayDialCancelledError();
     }
+    sent.set(target, node);
     return this.dialer.dialRelay(target.origin, relayId, node.token,
-      (origin: string): void => this.options.onRelayDrain?.(origin, true), undefined,
+      (origin: string): void => this.relayDrained(origin, true), undefined,
       { timeoutMs, signal, sponsor: { id: node.id, pin: node.pin },
         canSend: (): boolean => this.options.isOfficialRelayAllowed?.() !== false &&
           this.options.getSponsorNode?.(target.origin)?.token === node.token });
@@ -1608,13 +1769,13 @@ export class HostConnection {
   }
 
   /** A relay's try ended. One that did not reach it is its failure, unless this device left meanwhile. */
-  private relayAttempted(origin: string, attempt: RelayAttempt, sendsToken: boolean): void {
+  private relayAttempted(origin: string, attempt: RelayAttempt, sendsToken: boolean, sent?: SponsorNode): void {
     if (attempt === 'unreachable') {
       if (this.callbacks.hasLeft?.(this.answeredAt) === true) return;
       this.callbacks.onRelayDialUnreachable?.(origin, sendsToken);
     }
     if (sendsToken) {
-      this.options.onRelayAttempted?.(origin, attempt);
+      this.options.onRelayAttempted?.(origin, attempt, sent);
     }
   }
 
@@ -1624,7 +1785,9 @@ export class HostConnection {
     this.nextStream = options.nextUploadStream ?? 1;
     this.holdAfterWelcome = options.holdMessages ?? false;
     this.aside = options.standby === 'join';
-    return this.greet(this.endpoint, this.prepared, options.standby);
+    const host = await this.greet(this.endpoint, this.prepared, options.standby);
+    this.probeOrigin = undefined;
+    return host;
   }
 
   private async open(endpoint: PairedHost, key: X25519KeyPair, secret?: Uint8Array,
@@ -1719,7 +1882,9 @@ export class HostConnection {
       const account = this.options.getAccount === undefined ? this.options.account : this.options.getAccount();
       this.sentLogin = account;
       const hello = buildHarmonyHello(this.options.appVersion, this.options.osVersion,
-        this.pairing ? this.options.device : undefined, account, this.helloFeatures);
+        this.pairing ? this.options.device : undefined, account,
+        this.pairing ? this.helloFeatures.concat(ROLLBACK_FEATURE) :
+          this.helloFeatures.filter(feature => feature !== ROLLBACK_FEATURE));
       if (this.resume !== undefined) {
         hello.resume = this.resume;
         if (standby !== undefined) {
@@ -1728,8 +1893,13 @@ export class HostConnection {
       }
       const code = this.pairing ? await linkPairingCode(handshake.handshakeHash) : null;
       if (this.ended !== null) throw this.ended;
+      if (this.pairing && this.beforePairingHello) {
+        await this.beforePairingHello();
+        if (this.ended !== null) throw this.ended;
+      }
       const ready = this.waitForWelcome();
       this.beforeHello = false;
+      this.awaitingPairing = this.pairing && !fromTrial;
       if (!fromTrial) void this.serve(selected.reader, channel);
       void channel.send({ kind: 'json', value: hello }).then((): void => {
         if (code !== null && this.ended === null) {
@@ -1829,7 +1999,7 @@ export class HostConnection {
           })
           .then((result: AuthenticatedRoute): void => finishResolve(result))
           .catch((error: Error): void => {
-            if (error instanceof HostClosedError) {
+            if (error instanceof HostClosedError || error instanceof AccountUnreachableError) {
               relayFailure = error;
             } else if (error !== noRoute || directRoutes.length === 0) {
               lastFailure = error;
@@ -1953,14 +2123,26 @@ export class HostConnection {
     if (message.kind === 'bytes') {
       this.pings?.hold();
       if (!this.online || this.aside || this.promoting) return;
-      this.downloads.append(message.stream, message.data);
+      const writing = this.downloads.append(message.stream, message.data);
+      if (writing) return writing.then((): void => {
+        if (this.ended === null && !this.aside) this.countReceived();
+      });
       this.countReceived();
       return;
     }
     if (value === null || typeof value.type !== 'string') throw new Error('Invalid host message');
     if (value.type === 'closing') {
       const reason = typeof value.reason === 'string' ? value.reason : 'unknown';
+      if (this.rollbackSent && reason === 'removed') this.resolveCleanup?.('removed');
+      if (this.welcome === null && reason === 'rejected') this.awaitingPairing = false;
       this.disconnect(new HostClosedError(reason));
+      return;
+    }
+    if (this.resolveCleanup !== null && value.id === ROLLBACK_ID &&
+      (value.type === 'response' || value.type === 'error')) {
+      this.resolveCleanup(this.rollbackSent && value.type === 'response' && value.result === 'preserved'
+        ? 'preserved' : 'unknown');
+      this.disconnect();
       return;
     }
     if (value.type === 'ping') {
@@ -1970,6 +2152,7 @@ export class HostConnection {
     }
     if (value.type === 'pong') {
       this.answeredAt = this.lastRead;
+      this.callbacks.onPong?.();
       const behind = typeof value.behind === 'number' && Number.isFinite(value.behind) && value.behind >= 0
         ? value.behind : undefined;
       if (this.pings !== null) this.pings.pong(this.lastRead, behind);
@@ -2004,6 +2187,10 @@ export class HostConnection {
         }
       }
       this.hostFeatures = featureList;
+      if (this.awaitingPairing && this.resume === undefined && value.resumed === undefined &&
+        featureList.includes(ROLLBACK_FEATURE)) {
+        this.rollbackChannel = this.channel;
+      }
       this.bytesSupported = featureList.includes(BYTES_FEATURE);
       this.terminalPermitted = value.terminal === true;
       this.pushPermitted = featureList.includes(PUSH_FEATURE);
@@ -2052,11 +2239,7 @@ export class HostConnection {
       } else if (encoding !== undefined && encoding !== null && encoding !== 'deflate') {
         this.downloads.clearRawResponse(value.id);
         this.downloads.rejectStream(stream);
-        this.callbacks.onReceive(JSON.stringify({
-          type: 'error',
-          id: value.id,
-          error: { code: 'stream', message: 'Unsupported response stream encoding' },
-        }));
+        this.callbacks.onResponseFailure?.(value.id, 'invalid_message');
       } else {
         this.downloads.beginResponse(value.id, stream, size, encoding === 'deflate');
       }
@@ -2069,18 +2252,20 @@ export class HostConnection {
     } else if ((value.type === 'stream.end' || value.type === 'stream.cancel') &&
       typeof value.stream === 'number' && value.stream % 2 === 0) {
       const errObj = objectValue(value.error);
-      const errPayload = errObj !== null && typeof errObj.code === 'string' && typeof errObj.message === 'string'
-        ? { code: errObj.code, message: errObj.message }
+      const errPayload = value.type === 'stream.cancel' && errObj !== null &&
+        typeof errObj.code === 'string' && typeof errObj.message === 'string'
+        ? { code: errObj.code, message: errObj.message, data: errObj.data }
         : undefined;
       const done = this.downloads.end(value.stream, value.type === 'stream.end', errPayload);
       return done.then((): void => {
-        this.countReceived();
+        if (this.ended === null && !this.aside) this.countReceived();
       });
     } else if (value.type === 'stream.cancel') {
       const stream = value.stream;
       const pending = typeof stream === 'number' ? this.uploads.get(stream) : undefined;
       if (pending !== undefined) {
         pending.cancelled = true;
+        pending.wake?.();
         this.uploads.delete(stream as number);
         const error = objectValue(value.error) ?? { code: 'cancelled', message: 'Host cancelled upload' };
         this.callbacks.onReceive(JSON.stringify({ type: 'error', id: pending.request, error }));

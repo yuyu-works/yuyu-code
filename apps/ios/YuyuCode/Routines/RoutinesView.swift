@@ -355,6 +355,7 @@ final class RoutinesStore {
   struct HostRoutines {
     var routines: [Routine]?
     var problem: RoutineList.Problem?
+    var timeZone: String?
     var readAt: Date?
     var error: String?
   }
@@ -363,6 +364,7 @@ final class RoutinesStore {
   var actionError: String?
   /// Each routine's latest runs as read, newest first, by host and routine.
   private(set) var runs: [String: RunPage] = [:]
+  @ObservationIgnored private var runReads: [String: RoutineHistory.Reads] = [:]
 
   /// A routine's runs, newest first: what its list says until they are read.
   func history(_ hostId: String, _ routine: Routine) -> [RoutineRun] {
@@ -373,22 +375,39 @@ final class RoutinesStore {
 
   /// Reads a routine's latest runs, keeping the earlier ones already read.
   func loadRuns(_ host: HostModel, _ routineId: String) async {
-    guard let page = try? await host.client.runs(routineId) else { return }
+    _ = try? await readRuns(host, routineId, unseen: .init(failed: 0, ended: 0)) { _ in }
+  }
+
+  func readRuns(
+    _ host: HostModel, _ routineId: String, unseen: Routine.Unseen, remember: ([RoutineRun]) -> Void
+  ) async throws -> RoutineHistory.ReadResult {
     let key = "\(host.id)/\(routineId)"
-    let fresh = Set(page.runs.map(\.id))
-    let tail = runs[key]?.runs.filter { !fresh.contains($0.id) } ?? []
-    let reaches = tail.isEmpty || page.older == nil
-    runs[key] = RunPage(runs: page.runs + (reaches ? [] : tail), older: reaches ? page.older : runs[key]?.older)
+    let read = runReads[key, default: .init()].begin(keeping: runs[key])
+    defer { runReads[key]?.end(read) }
+    do {
+      return try await RoutineHistory.readUnseen(unseen) { cursor in
+        try await host.client.runs(routineId, before: cursor)
+      } publish: { page in
+        guard let shown = runReads[key]?.publish(page, for: read) else { return false }
+        runs[key] = shown
+        remember(page.runs)
+        return true
+      }
+    } catch {
+      if runReads[key]?.isSuperseded(read) == true { return .superseded }
+      throw error
+    }
   }
 
   func loadEarlierRuns(_ host: HostModel, _ routineId: String) async {
     let key = "\(host.id)/\(routineId)"
-    guard let known = runs[key], let cursor = known.older else { return }
+    guard let cursor = runs[key]?.older else { return }
     do {
       let page = try await host.client.runs(routineId, before: cursor)
-      let seen = Set(known.runs.map(\.id))
-      let more = page.runs.filter { !seen.contains($0.id) }
-      runs[key] = RunPage(runs: known.runs + more, older: more.isEmpty ? nil : page.older)
+      // A refresh or run event may have replaced the visible page while waiting.
+      if let extended = runReads[key]?.appendEarlier(page, before: cursor, to: runs[key]) {
+        runs[key] = extended
+      }
     } catch {
       actionError = host.words(for: error)
     }
@@ -399,7 +418,7 @@ final class RoutinesStore {
   }
 
   func apply(_ hostId: String, list: RoutineList) {
-    lists[hostId] = HostRoutines(routines: list.routines, problem: list.problem, readAt: .now)
+    lists[hostId] = HostRoutines(routines: list.routines, problem: list.problem, timeZone: list.timeZone, readAt: .now)
   }
 
   func load(_ host: HostModel) async {
@@ -446,6 +465,7 @@ final class RoutinesStore {
   /// A run's change, into its routine's active and last run.
   private func record(_ hostId: String, _ run: RoutineRun) {
     let key = "\(hostId)/\(run.routineId)"
+    runReads[key]?.record(run)
     if var known = runs[key] {
       if let at = known.runs.firstIndex(where: { $0.id == run.id }) {
         known.runs[at] = run
@@ -468,7 +488,13 @@ final class RoutinesStore {
   func update(_ host: HostModel, _ id: String, _ changes: [RoutineChange]) {
     Task {
       do {
-        put(host.id, try await host.client.updateRoutine(id, changes))
+        let preserved = changes.map { change -> RoutineChange in
+          guard case .schedule(let schedule) = change, let zone = routine(host.id, id)?.trigger.timeZone else {
+            return change
+          }
+          return .trigger(RoutineTrigger(schedule: schedule, timeZone: zone))
+        }
+        put(host.id, try await host.client.updateRoutine(id, preserved))
       } catch {
         actionError = host.words(for: error)
       }
@@ -503,14 +529,17 @@ final class RoutinesStore {
 
   /// Makes a copy of a routine, off, so it runs nothing until it is turned on.
   func duplicate(_ host: HostModel, _ routine: Routine) {
+    let generation = host.welcomeGeneration
     Task {
       do {
-        let draft = RoutineDraft(
-          name: String(localized: "\(routine.name) copy"), prompt: routine.prompt, agentId: routine.agentId,
-          projectPath: routine.projectPath, options: routine.options, schedule: routine.schedule,
-          scope: routine.scope, timeLimitMinutes: routine.timeLimitMinutes)
-        let copy = try await host.client.createRoutine(draft)
-        put(host.id, try await host.client.updateRoutine(copy.id, [.enabled(false)]))
+        let result = try await host.client.duplicateRoutine(
+          routine, name: String(localized: "\(routine.name) copy"),
+          isCurrent: { host.state.isConnected && host.welcomeGeneration == generation },
+          apply: { put(host.id, $0) })
+        if result == .mayBeEnabled {
+          actionError = String(
+            localized: "The copy may still be on. Check the routines list and turn it off.", table: "Yuyu")
+        }
       } catch {
         actionError = host.words(for: error)
       }

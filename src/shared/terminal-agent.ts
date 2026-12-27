@@ -29,6 +29,8 @@ export type TerminalCall =
       name?: string
       /** 指定要复用的已有终端 ID；省略时自动优先复用同目录空闲 Agent 终端或按限额新建。 */
       terminalId?: string
+      /** Only this local call may use the user's terminal without a stored grant. */
+      allowOnce?: true
       /** 规划模式下禁止向用户自行打开的终端写入命令。 */
       readOnly?: boolean
       /** 允许 Agent 在等待密码的终端中输入（由用户配置决定）。 */
@@ -76,9 +78,9 @@ export type TerminalCall =
   | { kind: 'rename'; sessionId: string; terminalId: string; name: string; asked: boolean }
   /** The user is asked whether the agent may use the terminal, which its tab shows meanwhile. */
   | { kind: 'asking'; sessionId: string; terminalId: string; asking: boolean }
-  | { kind: 'read'; sessionId: string; terminalId: string; lines: number }
+  | { kind: 'read'; sessionId: string; terminalId: string; lines: number; allowOnce?: true }
   /** Returns once the command ends, the terminal waits for a password, or it goes quiet. */
-  | { kind: 'wait'; sessionId: string; terminalId: string; lines: number }
+  | { kind: 'wait'; sessionId: string; terminalId: string; lines: number; allowOnce?: true }
   /**
    * `readOnly`: the session plans, so a terminal the user opened is only read. `passwords`: the
    * user lets agents type passwords, so the call does not wait while the terminal waits for one.
@@ -87,6 +89,7 @@ export type TerminalCall =
       kind: 'input'
       sessionId: string
       terminalId: string
+      allowOnce?: true
       text: string
       enter: boolean
       readOnly?: boolean
@@ -96,6 +99,7 @@ export type TerminalCall =
       kind: 'stop'
       sessionId: string
       terminalId: string
+      allowOnce?: true
       close: boolean
       readOnly?: boolean
       passwords?: boolean

@@ -549,3 +549,28 @@ test('backlog trials only pad the best two eligible paths and respect recent mea
   await active;
   assert.equal(times.pace('1'), null);
 });
+
+test('carrier candidates skip the current path and standby, rank by rate and keep ties in host order', async () => {
+  const { carriers } = await import('../main/ets/protocol/PathTrial.ts');
+  const times = new PathTimes(() => 0);
+  const origins = ['here', 'near', 'slow', 'new', 'enough', 'fast', 'fast'];
+  for (const [key, rate] of [['here', 20], ['near', 90], ['slow', 29], ['enough', 30], ['fast', 60]]) {
+    times.carries('relay ' + key, rate);
+  }
+  assert.deepEqual(carriers(times, origins, 'relay here', 'relay near'), ['fast', 'enough']);
+  assert.deepEqual(carriers(times, origins.slice(0, 4), 'relay here', 'relay near'), ['new']);
+  assert.deepEqual(carriers(times, ['b', 'b', 'a', 'c'], 'relay here'), ['b', 'a']);
+});
+
+test('a candidate that drains as its final reply arrives cannot publish a rate', async t => {
+  clock(t);
+  const { trial, closed, cut, channel } = await trialChannel();
+  const times = new PathTimes();
+  const active = trial.tryPaths(times, [{ ...other, channel }], cut.signal);
+  await new Promise(setImmediate);
+  channel.receivedBytes = 10000;
+  for (let i = 0; i < 5; i++) channel.padded.receive('reply');
+  closed.abort();
+  await active;
+  assert.equal(times.pace(other.key), null);
+});

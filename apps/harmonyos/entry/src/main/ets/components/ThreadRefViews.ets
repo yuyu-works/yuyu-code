@@ -5,7 +5,8 @@ import { text } from '@kit.ArkGraphics2D';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { image } from '@kit.ImageKit';
 import { threadRefMark } from '@yuyu/kit';
-import type { ThreadRefMark, ThreadRefRecord, ThreadRefTarget } from '@yuyu/kit';
+import type { ThreadRefMark, ThreadRefRange, ThreadRefRecord, ThreadRefTarget } from '@yuyu/kit';
+import { SYSTEM_REDUCE_MOTION_KEY } from '../entryability/EntryAbility';
 import type { AppStore } from '../state/AppStore';
 import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
 import { botStrings } from '../theme/BotStrings';
@@ -17,6 +18,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { threadRefStrings } from '../theme/ThreadRefStrings';
 import { scaledFont, themeCodeFontFamily } from '../theme/Typography';
 import { agentMarkMedia } from './AgentMark';
+import { TurnDots } from './TurnDots';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 
@@ -28,7 +30,6 @@ const markImages: Map<string, image.PixelMap> = new Map();
 function markColor(mark: ThreadRefMark, palette: ThemePalette): string {
   switch (mark) {
     case 'waiting': return palette.attDot;
-    case 'running': return palette.fox;
     case 'background': return palette.fox;
     case 'interrupted': return palette.warning;
     case 'failed': return palette.dangerStrong;
@@ -64,18 +65,12 @@ function drawIcon(canvas: drawing.Canvas, paths: IconPathData[], color: number, 
 }
 
 function drawMark(canvas: drawing.Canvas, mark: ThreadRefMark, color: number, side: number): void {
-  if (mark === 'running' || mark === 'background') {
+  if (mark === 'background') {
     const brush = new drawing.Brush();
     brush.setAntiAlias(true);
     brush.setColor(color);
     canvas.attachBrush(brush);
-    if (mark === 'running') {
-      for (let i = 0; i < 9; i++) {
-        canvas.drawCircle(side * (0.17 + (i % 3) * 0.33), side * (0.17 + Math.floor(i / 3) * 0.33), side * 0.115);
-      }
-    } else {
-      for (let i = 0; i < 3; i++) canvas.drawCircle(side * (0.15 + i * 0.35), side / 2, side * 0.125);
-    }
+    for (let i = 0; i < 3; i++) canvas.drawCircle(side * (0.15 + i * 0.35), side / 2, side * 0.125);
     canvas.detachBrush();
     return;
   }
@@ -88,10 +83,7 @@ function drawMark(canvas: drawing.Canvas, mark: ThreadRefMark, color: number, si
   drawIcon(canvas, YUYU_ICON_PATHS.get(icon) ?? SESSION_ICON_PATHS.get(icon) ?? [], color, side);
 }
 
-/**
- * The mark on a square of `sidePx`: a dot, a ring, the nine dots, three in a row, a circled mark, a
- * triangle, a check or a small dot, so each is told apart without its color.
- */
+/** The seven static marks share cached images across text and details. */
 export function threadRefMarkImage(mark: ThreadRefMark, sidePx: number, palette: ThemePalette): image.PixelMap {
   const side = Math.max(1, Math.round(sidePx));
   const color = markColor(mark, palette);
@@ -111,13 +103,6 @@ export function threadRefMarkImage(mark: ThreadRefMark, sidePx: number, palette:
 }
 
 // MARK: - Long press
-
-/** The place of a reference in a text, in UTF-16 characters. */
-export interface ThreadRefRange {
-  start: number;
-  end: number;
-  target: ThreadRefTarget;
-}
 
 // Shorter than the system's own long press, which starts a selection.
 const PRESS_MS = 400;
@@ -178,6 +163,7 @@ export const NO_THREAD_REF_PRESS: GestureModifier = new NoPress();
 @Component
 export struct ThreadRefDetailsSheet {
   @ObjectLink store: AppStore;
+  @StorageProp(SYSTEM_REDUCE_MOTION_KEY) private systemReduceMotion: boolean = false;
   @Prop target: ThreadRefTarget;
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
@@ -279,11 +265,21 @@ export struct ThreadRefDetailsSheet {
       Column({ space: 10 }) {
         if (this.record() !== null) {
           Row({ space: 7 }) {
-            Image(threadRefMarkImage(this.mark(), this.getUIContext().fp2px(this.fontOf(14)), this.palette))
-              .width(`${this.fontOf(14)}fp`)
-              .height(`${this.fontOf(14)}fp`)
-              .draggable(false)
-              .accessibilityLevel('no');
+            if (this.mark() === 'running') {
+              TurnDots({
+                phase: 'chase',
+                color: this.palette.fox,
+                dotGridSize: this.getUIContext().px2vp(this.getUIContext().fp2px(this.fontOf(14))),
+                reduceMotion: this.store.reduceMotion || this.systemReduceMotion,
+              })
+                .accessibilityLevel('no-hide-descendants');
+            } else {
+              Image(threadRefMarkImage(this.mark(), this.getUIContext().fp2px(this.fontOf(14)), this.palette))
+                .width(`${this.fontOf(14)}fp`)
+                .height(`${this.fontOf(14)}fp`)
+                .draggable(false)
+                .accessibilityLevel('no');
+            }
             Text(this.statusLine())
               .fontSize(this.fontOf(13))
               .fontColor(this.palette.ink2)

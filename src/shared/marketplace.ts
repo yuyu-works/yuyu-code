@@ -202,6 +202,8 @@ export type MarketKeyState = Record<string, string[]>
  * after a sync. They go nowhere until their user confirms them on the host or types them again.
  */
 export interface HeldMarketKeys {
+  /** A connected desktop can confirm this plugin server on a host without a window. */
+  confirmOnHost?: true
   /** The names of their inputs, headers, variables, arguments or parameters of the address. */
   names: string[]
   /**

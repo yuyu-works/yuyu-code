@@ -742,7 +742,8 @@ describe('RoutinesManager', () => {
               }
               expect(stopSession).toHaveBeenCalledExactlyOnceWith('local')
               expect(addNotice).toHaveBeenCalledWith('local', notice)
-              expect(h.cancelledSessions).toEqual([])
+              // The workspace session itself now has Full access until the run is revoked.
+              expect(h.cancelledSessions).toEqual(action === 'restart' ? [] : ['s-1'])
               await vi.waitFor(() =>
                 expect(remote).toContainEqual({
                   kind: 'stop_session',
@@ -758,8 +759,7 @@ describe('RoutinesManager', () => {
               ).toEqual(['cancelled', 'cancelled'])
             }
             if (action === 'downgrade' || action === 'revocation') {
-              if (directProject) expect(h.runEvents.at(-1)?.status).toBe('cancelled')
-              else h.manager.hooks.turnEnded('s-1', ENDED)
+              expect(h.runEvents.at(-1)?.status).toBe('cancelled')
               if (trigger === 'manual') await h.manager.runNow(routine.id)
               else h.advance(NOW + 10 * 60_000)
               await vi.waitFor(() => expect(h.createdRuns).toHaveLength(2))
@@ -804,7 +804,9 @@ describe('RoutinesManager', () => {
             timeout: 5000,
           })
           expect(h.createdRuns[0]?.routine.trigger).toBe(trigger)
-          expect(h.createdRuns[0]?.permissionMode).toBeUndefined()
+          expect(h.createdRuns[0]?.permissionMode).toBe(
+            optIn && level === 'commands' ? 'full-access' : undefined,
+          )
           expect(h.createdRuns[0]?.scope).toEqual({ level, web: false })
           const dispatch = {
             botId: bot.id,

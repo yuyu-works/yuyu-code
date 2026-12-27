@@ -236,9 +236,37 @@ extension HostRequestError {
   }
 }
 
+/// One choice on a particular control connection. A return after failure has no live viewer.
+public struct RDNodeSwitch: Sendable {
+  private let remote: RemoteChannel
+  private let connection: Int
+  private let viewer: RemoteDesktopBinarySession?
+
+  public init?(via remote: RemoteChannel, from viewer: RemoteDesktopBinarySession?) {
+    guard let connection = remote.desktopConnection, viewer?.canSwitchNode != false else { return nil }
+    self.remote = remote
+    self.connection = connection
+    self.viewer = viewer
+  }
+
+  public var isCurrent: Bool {
+    remote.desktopConnection == connection && viewer?.canSwitchNode != false
+  }
+
+  /// Ask without saving anything until the answer and the original route have both been checked.
+  public func awaitApproval(
+    _ node: RDNode, approve: @escaping @Sendable (RDNode) async -> Bool
+  ) async throws -> ClientDataLane.ApprovalOutcome {
+    guard isCurrent else { return .answered(false) }
+    let answer = try await ClientDataLane.awaitApproval(
+      node, timeout: RDViewerBinding.approvalTimeout, approve: approve)
+    return isCurrent ? answer : .answered(false)
+  }
+}
+
 extension ClientDataLane {
   /// How somebody asked about a node answered.
-  enum ApprovalOutcome: Sendable {
+  public enum ApprovalOutcome: Sendable {
     case answered(Bool)
     case timedOut
   }
@@ -282,7 +310,8 @@ extension ClientDataLane {
   /// `RDViewerFailure`, or the host's answer to every way there is.
   static func dialNode(
     via remote: RemoteChannel, context: RemoteChannel.DataLaneContext, viewerId: String,
-    purpose: RDViewerPurpose? = nil, last: RDNode? = nil, keepalive: Keepalive = .standard,
+    purpose: RDViewerPurpose? = nil, last: RDNode? = nil, allowFallback: Bool = true,
+    keepalive: Keepalive = .standard,
     welcomeTimeout: Duration = DataLaneConstants.welcomeTimeout,
     approve: (RDNode, @Sendable () async -> Bool) async throws -> ApprovalOutcome, onAttempt: @Sendable () -> Void,
     onStep: @Sendable (TraceLine) -> Void = { _ in }, onClose: @escaping @Sendable (RDViewerFailure) -> Void
@@ -298,7 +327,7 @@ extension ClientDataLane {
       await regions.rdAllowed(hostId: context.host.id, hostRelay: hostRelay)
     else { throw RDViewerFailure(reason: "policy") }
     var found = await regions.rdGrant(for: last)
-    if found == nil, last != nil { found = await regions.rdGrant() }
+    if allowFallback, found == nil, last != nil { found = await regions.rdGrant() }
     guard let grant = found else { throw RDViewerFailure(reason: "no_rd_node") }
     try Task.checkCancellation()
     onStep("listed")
@@ -438,18 +467,21 @@ final class RDNodeWay: Sendable {
   private let context: RemoteChannel.DataLaneContext
   private let consent: Consent
   private let last: RDNode?
+  private let allowFallback: Bool
   private let keepalive: ClientDataLane.Keepalive
   private let state: Mutex<State>
 
   /// `last` is the node the desktop came through before.
   init(
     via remote: RemoteChannel, context: RemoteChannel.DataLaneContext, consent: Consent, last: RDNode?,
+    allowFallback: Bool,
     keepalive: ClientDataLane.Keepalive
   ) {
     self.remote = remote
     self.context = context
     self.consent = consent
     self.last = last
+    self.allowFallback = allowFallback
     self.keepalive = keepalive
     state = Mutex(State(node: last))
   }
@@ -464,7 +496,7 @@ final class RDNodeWay: Sendable {
     do {
       let (lane, node) = try await ClientDataLane.dialNode(
         via: remote, context: context, viewerId: attempt.viewerId, last: state.withLock { $0.node },
-        keepalive: keepalive, welcomeTimeout: Self.answer,
+        allowFallback: allowFallback, keepalive: keepalive, welcomeTimeout: Self.answer,
         approve: { try await self.approve($0, valid: $1, for: attempt, of: dial) },
         onAttempt: onAttempt, onStep: { dial.reached($0, by: attempt) },
         onClose: { failure in ended.withLock { $0 = $0 ?? failure } })

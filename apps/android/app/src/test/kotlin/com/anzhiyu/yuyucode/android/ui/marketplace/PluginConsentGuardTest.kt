@@ -27,6 +27,26 @@ class PluginConsentGuardTest {
     }
 
     @Test
+    fun scriptOnlyUpdateDisclosesExecutionBeforeApply() {
+        val held = Json.decodeFromString<PluginHeldUpdate>(
+            """{"revision":"next","script":true,"permissions":[],"updateToken":"review"}""",
+        )
+        val plugin = InstalledYuyuPlugin(
+            id = "example", source = PluginSource.Yuyu("example"),
+            contents = PluginContents(name = "Demo"), held = held,
+        )
+        assertTrue(held.script && held.permissions.isEmpty() && held.contents == null)
+        assertFalse(plugin.updateNeedsComputer())
+
+        val source = File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/PluginHomeScreen.kt").readText()
+        val card = source.substringAfter("item(key = \"plugin_held_update\")", "")
+        val review = card.substringBefore("YuyuStrings.t(\"Apply update\")", "")
+        val script = review.substringBefore("if (held.permissions.isNotEmpty())")
+            .substringAfter("if (held.script) {", "").substringBefore("}")
+        assertTrue("YuyuStrings.t(\"Now runs a script\")" in script, "Disclose the script even without new permissions")
+    }
+
+    @Test
     fun heldUpdateRetainsDesktopReviewRequirement() {
         val json = Json { ignoreUnknownKeys = true }
         val held = json.decodeFromString<PluginHeldUpdate>("""{"revision":"next","updateToken":"review"}""")
@@ -37,7 +57,12 @@ class PluginConsentGuardTest {
             held = PluginHeldUpdate(revision = "next"),
         )
         assertFalse(ordinary.updateNeedsComputer())
-        assertTrue(ordinary.copy(held = held).updateNeedsComputer())
+        assertFalse(ordinary.copy(held = held).updateNeedsComputer())
+        val review = json.decodeFromString<PluginHeldUpdate>(
+            """{"revision":"next","contents":{"name":"Demo"},"updateToken":"review"}""",
+        )
+        assertTrue(ordinary.copy(held = review).updateNeedsComputer())
+        assertTrue(ordinary.copy(held = review.copy(updateToken = null)).updateNeedsComputer())
         assertTrue(ordinary.copy(source = PluginSource.GitHub("example")).updateNeedsComputer())
         val high = listOf("process.run")
         assertTrue(ordinary.copy(contents = ordinary.contents.copy(permissions = high)).updateNeedsComputer())

@@ -77,5 +77,7 @@ it('knows the input that may copy', () => {
   expect(mayCopy({ kind: 'key', code: 'KeyC', action: 'up' })).toBe(false)
   expect(mayCopy({ kind: 'key', code: 'KeyA', action: 'down' })).toBe(false)
   expect(mayCopy({ kind: 'mouseButton', button: 'left', action: 'up', x: 0, y: 0 })).toBe(true)
+  expect(mayCopy({ kind: 'mouseButton', button: 'back', action: 'up' })).toBe(false)
+  expect(mayCopy({ kind: 'zoom', phase: 'end', amount: 0 })).toBe(false)
   expect(mayCopy({ kind: 'mouseMove', x: 0, y: 0 })).toBe(false)
 })

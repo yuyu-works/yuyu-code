@@ -12,6 +12,7 @@ import type {
   TerminalInfoFull,
 } from '@yuyu/kit';
 import {
+  IOS_PARITY_UI,
   browserTabDisplayName,
   browserTabSubtitle,
   directSubagentsOf,
@@ -51,10 +52,9 @@ import type { SessionSheetPanelKind } from './SessionBarMenus';
 import { SiteIconBadge } from './SiteIconBadge';
 import { SwarmMemberMark } from './SwarmMarks';
 import { UsageFormat } from './UsageFormat';
-import { ArtifactViewerPage } from '../pages/ArtifactViewerPage';
+import { EmbeddedArtifactViewer } from './ArtifactLinkHosts';
 import { DeviceViewerPage } from '../pages/DeviceViewerPage';
 import { SurfacesPage } from '../pages/SurfacesPage';
-import { TerminalPage } from '../pages/TerminalPage';
 import { modelRequestStatusLabel } from '../yuyu/YuyuServerCopy';
 import { gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { BackArrow } from './BackStep';
@@ -73,6 +73,7 @@ export struct SessionPanelSheet {
 
   // Files state
   @State private loading: boolean = false;
+  @State private fileRefresh: number = 0;
   @State private errorText: string = '';
   @State private filePaths: string[] = [];
   @State private filesTruncated: boolean = false;
@@ -90,10 +91,7 @@ export struct SessionPanelSheet {
   @State private detailArtifact: ArtifactSummary | undefined = undefined;
   @State private artifactScope: 'project' | 'session' = 'project';
   // Interactive Surfaces state (Terminals & Mobile Devices)
-  @State private activeTerminalId: string = '';
-  @State private activeTerminalInfo: TerminalInfoFull | null = null;
   @State private activeDevice: MobileDeviceInfo | null = null;
-  @State private surfaceBusy: boolean = false;
   @State private fullTerminals: TerminalInfoFull[] = [];
   @State private fullDevices: MobileDeviceInfo[] = [];
 
@@ -171,18 +169,17 @@ export struct SessionPanelSheet {
   }
 
   private async loadPanel(): Promise<void> {
+    // FilesPage owns both live and offline listings. A parent read would block it when disconnected.
+    if (this.panel === 'files') {
+      this.fileRefresh++;
+      return;
+    }
     this.loading = true;
     this.errorText = '';
     const hId = this.hostId();
     const dir = this.folder();
     try {
-      if (this.panel === 'files') {
-        if (dir.length > 0) {
-          const res = await this.store.listProjectFiles(hId, dir);
-          this.filePaths = res.paths;
-          this.filesTruncated = res.truncated;
-        }
-      } else if (this.panel === 'changes') {
+      if (this.panel === 'changes') {
         if (dir.length > 0) {
           this.changedFiles = await this.store.gitChanges(hId, dir);
         }
@@ -301,31 +298,10 @@ export struct SessionPanelSheet {
     return this.store.allHostSessions(this.hostId());
   }
 
-  private async createAndOpenTerminal(folderRel: string = ''): Promise<void> {
-    if (this.surfaceBusy) return;
-    const hId = this.hostId();
-    const dir = this.folder();
-    if (hId.length === 0 || dir.length === 0) return;
-    this.surfaceBusy = true;
-    try {
-      const rawSid = rawSessionIdOf(this.sessionId);
-      const created = await this.store.terminalCreate(hId, dir, 80, 24, rawSid, folderRel.length > 0 ? folderRel : undefined);
-      if (created !== null) {
-        this.activeTerminalInfo = created;
-        this.activeTerminalId = created.id;
-        this.fullTerminals = this.fullTerminals.concat([created]);
-      }
-    } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      this.surfaceBusy = false;
-    }
-  }
-
   private hasSubView(): boolean {
     return this.selectedFile !== undefined || this.selectedDiff !== undefined ||
       this.detailArtifact !== undefined || this.taskOutputTitle.length > 0 ||
-      this.activeTerminalId.length > 0 || this.activeDevice !== null;
+      this.activeDevice !== null;
   }
 
   private closeSubView(): void {
@@ -334,8 +310,6 @@ export struct SessionPanelSheet {
     this.detailArtifact = undefined;
     this.taskOutputTitle = '';
     this.taskOutputText = '';
-    this.activeTerminalId = '';
-    this.activeTerminalInfo = null;
     this.activeDevice = null;
   }
 
@@ -365,7 +339,8 @@ export struct SessionPanelSheet {
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1);
 
-          if (!this.hasSubView() && this.panel !== 'board') {
+          if (!this.hasSubView() && this.panel !== 'board' &&
+            (this.panel !== 'files' || this.store.hostOnline(this.hostId()))) {
             Row() {
               YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 });
             }
@@ -423,6 +398,8 @@ export struct SessionPanelSheet {
           store: this.store,
           hostId: this.hostId(),
           projectPath: this.folder(),
+          sessionId: this.sessionId,
+          refreshVersion: this.fileRefresh,
           palette: this.palette,
           language: this.strings.language,
           isDark: this.isDark,
@@ -431,9 +408,6 @@ export struct SessionPanelSheet {
               this.onHandoffToComposer(`@${rel} `);
               this.onClose();
             }
-          },
-          onOpenInTerminal: (folderRel: string): void => {
-            void this.createAndOpenTerminal(folderRel);
           },
         }).layoutWeight(1).width('100%');
       } else if (this.panel === 'changes') {
@@ -681,7 +655,7 @@ export struct SessionPanelSheet {
   private ArtifactsBody() {
     if (this.detailArtifact !== undefined) {
       Column() {
-        ArtifactViewerPage({
+        EmbeddedArtifactViewer({
           store: this.store,
           art: this.detailArtifact,
           palette: this.palette,
@@ -817,6 +791,7 @@ export struct SessionPanelSheet {
       language: this.strings.language,
       isDark: this.isDark,
       embedded: true,
+      onClose: (): void => { if (!this.embedded) this.onClose(); },
       onReferenceInConversation: (snippet: string): void => {
         if (this.onHandoffToComposer !== undefined) {
           this.onHandoffToComposer(snippet);
@@ -1014,6 +989,21 @@ export struct SessionPanelSheet {
 
   // MARK: Model Requests
 
+  private emptyRequestsText(): string {
+    const totals = this.reqOverview;
+    if (IOS_PARITY_UI && totals && (totals.requests !== 0 || (totals.costUsd ?? 0) > 0 ||
+      (totals.input ?? 0) + (totals.cacheRead ?? 0) + (totals.cacheWrite ?? 0) + (totals.output ?? 0) > 0)) {
+      return this.zh() ? '电脑没有给出逐条明细' : 'No per-request details from this computer';
+    }
+    return this.zh() ? '暂无模型请求记录' : 'No model requests recorded';
+  }
+
+  private hasRequestDetails(): boolean {
+    const turns = this.reqPage?.turns ?? [];
+    return IOS_PARITY_UI ? turns.some((turn: ModelRequestTurnGroup): boolean => turn.requests.length > 0) :
+      turns.length > 0;
+  }
+
   @Builder
   private RequestsBody() {
     Scroll() {
@@ -1065,14 +1055,21 @@ export struct SessionPanelSheet {
           .backgroundColor(this.palette.subtle);
         }
 
-        if (this.reqPage === null || this.reqPage.turns.length === 0) {
-          Text(this.zh() ? '暂无模型请求记录' : 'No model requests recorded')
+        if (IOS_PARITY_UI && (this.reqPage === null || this.reqOverview === null)) {
+          Text(this.zh() ? '未能读取模型请求记录' : 'Could not load model requests')
+            .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.danger);
+          Button(this.strings.retry)
+            .fontColor(this.palette.control).backgroundColor(this.palette.subtle)
+            .onClick((): void => { void this.loadPanel(); });
+        } else if (!this.hasRequestDetails()) {
+          Text(this.emptyRequestsText())
             .fontSize(scaledFont(14.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink3)
             .width('100%')
             .textAlign(TextAlign.Center)
             .padding({ top: 36 });
-        } else {
+        }
+        if (this.reqPage !== null && this.hasRequestDetails()) {
           ForEach(this.reqPage.turns, (turn: ModelRequestTurnGroup) => {
             Column({ space: 8 }) {
               if (turn.prompt.length > 0) {

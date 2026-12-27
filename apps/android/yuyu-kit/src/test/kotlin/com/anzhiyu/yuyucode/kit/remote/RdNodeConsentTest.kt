@@ -28,6 +28,31 @@ class RdNodeConsentTest {
         assertNull(saved)
     }
 
+    @Test fun switchRequiresConsentForTheCurrentAuthorization() = runBlocking {
+        val fixture = RdTestCatalog("acct_1", consent = consent)
+        val service = fixture.service
+        try {
+            service.setActive(true)
+            val grant = checkNotNull(service.rdGrant())
+            val target = checkNotNull(service.desktopNode(grant.id))
+            assertFalse(service.confirmDesktopSwitch(target, "en", { true }) { false })
+            assertNull(saved)
+            assertFalse(service.confirmDesktopSwitch(target, "en", { true }) {
+                service.setOfficialOnly(true)
+                true
+            })
+            assertNull(saved)
+            assertNull(service.desktopNode(grant.id))
+            service.setOfficialOnly(false)
+            val next = checkNotNull(service.rdGrant())
+            assertFalse(service.confirmDesktopSwitch(target, "en", { true }) { error("stale target") })
+            assertTrue(service.confirmDesktopSwitch(RdNodeRef(next), "en", { true }) { it == fixture.name })
+            assertTrue(consent.approved(fixture.account, next))
+        } finally {
+            service.close()
+        }
+    }
+
     @Test fun anAnswerAfterSignOutOrWithdrawalIsNotSaved() = runBlocking {
         val fixture = RdTestCatalog("acct_1")
         val service = fixture.service

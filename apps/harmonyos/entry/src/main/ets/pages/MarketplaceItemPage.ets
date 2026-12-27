@@ -1,6 +1,6 @@
 // Pre-install Marketplace item page (single-column phone layout matching m-hos-item.png,
 // p4-skill, p5-workflow, and p6-plugin):
-// Hero -> 3-column Facts strip -> Before you install -> Kind-specific details -> About -> Publisher.
+// Hero -> Facts strip -> Before you install -> Kind-specific details -> About -> Publisher.
 
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -11,6 +11,8 @@ import {
   formatCompactInstalls,
   formatDiscoverPublisherName,
   formatItemKindFull,
+  formatMemoryLayerList,
+  marketplaceListingUrl,
   formatShortMarketDate,
   isVerifiedDiscoverItem,
   KETTU_THEME_BUILTIN_ID,
@@ -58,10 +60,22 @@ import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { formatThemeInstallError } from '../state/ThemesProtocol';
-import { yuyuEnglishOriginal } from '../yuyu/YuyuMarketText';
+import { showAppAlert } from '../state/AppAlert';
+import {
+  MarketInstallation, marketHostGuard, marketInstallFailure, readMarketInstallation, removeMarketInstallation,
+} from '../state/MarketTargets';
+import { marketControls, yuyuEnglishOriginal } from '../yuyu/YuyuMarketText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { BackArrow } from '../components/BackStep';
+
+interface ItemComputer {
+  id: string;
+  name: string;
+  installation: MarketInstallation | null;
+  status: 'loading' | 'ready' | 'unreadable' | 'unconfirmed';
+  revision: number;
+}
 
 interface ItemFactCell {
   label: string;
@@ -84,6 +98,7 @@ export struct MarketplaceItemPage {
   @StorageLink(THEME_SELECTED_ID_KEY) selectedThemeId: string = KETTU_THEME_BUILTIN_ID;
   @ObjectLink store: AppStore;
   @Prop item: MarketplaceDiscoverItem;
+  initialDetail: CommunityListingDetail | null = null;
   @Prop hostId: string = '';
   @Prop installed: boolean = false;
   @Prop palette: ThemePalette = DARK_PALETTE;
@@ -100,8 +115,10 @@ export struct MarketplaceItemPage {
   @State private detail: CommunityListingDetail | null = null;
   @State private workflowDetail: CommunityWorkflowDetail | null = null;
   @State private installingOneTap: boolean = false;
-  @State private justInstalled: boolean = false;
+  @State private justInstalled: string[] = [];
   @State private installSheetOpen: boolean = false;
+  private installLead: string = '';
+  private installDismiss: (() => void) | null = null;
   @State private hostSheetOpen: boolean = false;
   @State private reportSheetOpen: boolean = false;
   @State private reportText: string = '';
@@ -111,14 +128,19 @@ export struct MarketplaceItemPage {
   @State private themeConflictName: string = '';
   @State private themeConflictBusy: boolean = false;
   private loadGen: number = 0;
+  @State private computers: ItemComputer[] = [];
+  @State private removing: string = '';
+  private computerGuards: Map<string, () => boolean> = new Map();
 
   aboutToAppear(): void {
-    this.justInstalled = this.installed;
+    this.detail = this.initialDetail;
+    this.loadComputers();
     void this.loadRemoteDetails();
   }
 
   aboutToDisappear(): void {
     this.loadGen++;
+    this.computerGuards.clear();
   }
 
   private ms(): MarketplaceStrings {
@@ -129,15 +151,173 @@ export struct MarketplaceItemPage {
     return this.palette.app === DARK_PALETTE.app;
   }
 
+  private loadComputers(): void {
+    if (this.item.kind === 'workflow' || !this.store?.hosts?.length) return;
+    const list: ItemComputer[] = [];
+    for (const host of this.store.hosts) {
+      const current = marketHostGuard(this.store, host.id);
+      if (!current()) continue;
+      this.computerGuards.set(host.id, current);
+      list.push({ id: host.id, name: host.name, installation: null, status: 'loading', revision: 0 });
+    }
+    this.computers = list;
+    for (const row of list) void this.checkComputer(row);
+  }
+
+  private currentComputer(row: ItemComputer): boolean {
+    return this.computerGuards.get(row.id)?.() === true;
+  }
+
+  private async checkComputer(row: ItemComputer): Promise<void> {
+    const guard = this.computerGuards.get(row.id);
+    if (!guard?.()) return;
+    const key = this.installKey(row.id, this.item);
+    const revision = ++row.revision;
+    const checkingRemoval = row.status === 'unconfirmed';
+    row.status = 'loading';
+    this.computers = this.computers.slice();
+    const current = (): boolean => revision === row.revision && guard === this.computerGuards.get(row.id) &&
+      guard() && key === this.installKey(row.id, this.item);
+    try {
+      const installation = await readMarketInstallation(this.store, row.id, this.item);
+      if (!current()) return;
+      row.installation = installation;
+      row.status = 'ready';
+      if (checkingRemoval && !installation) this.markRemoved(row.id);
+    } catch {
+      if (!current()) return;
+      row.status = checkingRemoval ? 'unconfirmed' : 'unreadable';
+    }
+    this.computers = this.computers.slice();
+  }
+
+  private hasInstallations(): boolean {
+    return this.computers.some((row: ItemComputer): boolean => row.installation !== null && this.currentComputer(row));
+  }
+
+  private computerRows(): ItemComputer[] {
+    return this.computers.filter((row: ItemComputer): boolean => this.currentComputer(row) &&
+      (row.installation !== null || row.status === 'unreadable'));
+  }
+
+  private openInstallSheet(): void {
+    // The sheet closes on an initialHostId change. Keep its lead stable as each success refreshes the list.
+    this.installLead = this.installHostId();
+    this.installSheetOpen = true;
+  }
+
+  private installHostId(): string {
+    const available = this.computers.filter((row: ItemComputer): boolean =>
+      row.status === 'ready' && !row.installation && this.currentComputer(row));
+    return available.find((row: ItemComputer): boolean => row.id === this.hostId)?.id ??
+      available[0]?.id ?? this.hostId;
+  }
+
+  private canInstallMore(): boolean {
+    return this.hasInstallations() &&
+      this.computers.some((row: ItemComputer): boolean => row.status === 'ready' &&
+        row.installation === null && this.currentComputer(row));
+  }
+
+  private markRemoved(host: string): void {
+    const key = this.installKey(host, this.item);
+    this.justInstalled = this.justInstalled.filter((value: string): boolean => value !== key);
+    this.store.marketInstalledByHost?.delete(host);
+    this.onInstalledChanged(host);
+  }
+
+  private removalMessage(installation: MarketInstallation): string {
+    if (!installation.plugin) return '';
+    const message = marketControls(this.lang).removePluginContents;
+    const layers = installation.plugin.activeMemoryLayers;
+    if (!layers?.length) return message;
+    const ms = this.ms();
+    const names = formatMemoryLayerList(layers, ms.memoryLayerGlobal, ms.memoryLayerProject, ms.memoryLayerBot, this.lang);
+    return message + '\n\n' + ms.pluginUninstallMemoryGuard.replace('{layers}', names);
+  }
+
+  private askRemoval(row: ItemComputer): void {
+    const installation = row.installation;
+    const guard = this.computerGuards.get(row.id);
+    if (!installation || row.status !== 'ready' || this.removing || !guard?.()) return;
+    const key = this.installKey(row.id, this.item);
+    const revision = row.revision;
+    const current = (): boolean => guard === this.computerGuards.get(row.id) && guard() &&
+      key === this.installKey(row.id, this.item) && revision === row.revision;
+    showAppAlert(this.getUIContext(), {
+      title: marketControls(this.lang).confirmRemoval.replace('{name}', this.localizedTitle()).replace('{host}', row.name),
+      message: this.removalMessage(installation),
+      primaryButton: { value: this.ms().actionCancel, action: (): void => {} },
+      secondaryButton: { value: this.ms().themeActionRemove, action: (): void => {
+        void this.removeFromComputer(row, installation, current);
+      } },
+    }, current, (): void => this.askRemoval(row));
+  }
+
+  private async removeFromComputer(row: ItemComputer, installed: MarketInstallation,
+    current: () => boolean): Promise<void> {
+    if (!current() || this.removing || row.status !== 'ready') return;
+    this.removing = row.id;
+    const copy = marketControls(this.lang);
+    let sent = false;
+    try {
+      const fresh = await readMarketInstallation(this.store, row.id, this.item);
+      if (!current()) return;
+      if (!fresh || fresh.id !== installed.id || fresh.plugin?.revision !== installed.plugin?.revision ||
+        this.removalMessage(fresh) !== this.removalMessage(installed)) {
+        row.installation = fresh;
+        this.store.showToast(copy.removeChanged.replace('{host}', row.name), '', undefined, 'alert');
+        return;
+      }
+      sent = true;
+      await removeMarketInstallation(this.store, row.id, this.item, fresh, current);
+      if (!current()) return;
+      row.installation = null;
+      this.markRemoved(row.id);
+    } catch (err) {
+      if (!current()) return;
+      if (!sent) row.status = 'unreadable';
+      else if (marketInstallFailure(err as Error) === 'unconfirmed') row.status = 'unconfirmed';
+      else this.store.showToast(copy.removeFailed.replace('{host}', row.name)
+        .replace('{name}', this.localizedTitle()), '', undefined, 'alert');
+    } finally {
+      if (current()) {
+        row.revision++;
+        this.computers = this.computers.slice();
+      }
+      this.removing = '';
+    }
+  }
+
   private isInstalledNow(): boolean {
+    const row = this.computers.find((computer: ItemComputer): boolean => computer.id === this.hostId);
+    if (row?.status === 'ready' && this.currentComputer(row)) return row.installation !== null;
     if (this.item.kind === 'theme' && this.matchingInstalledTheme() !== null) {
       return true;
     }
-    return this.installed || this.justInstalled;
+    return this.installed || this.justInstalled.includes(this.installKey(this.hostId, this.item));
+  }
+
+  private installKey(host: string, item: MarketplaceDiscoverItem): string {
+    return JSON.stringify([host, item.kind, item.source, item.id]);
+  }
+
+  private markInstalled(host: string, item: MarketplaceDiscoverItem): void {
+    const key = this.installKey(host, item);
+    if (!this.justInstalled.includes(key)) this.justInstalled = this.justInstalled.concat(key);
+    const row = this.computers.find((computer: ItemComputer): boolean => computer.id === host);
+    if (row && this.installKey(host, this.item) === key) void this.checkComputer(row);
+    this.onInstalledChanged(host);
+  }
+
+  private installCallback(item: MarketplaceDiscoverItem): (hostId: string) => void {
+    return (hostId: string): void => this.markInstalled(hostId, item);
   }
 
   private matchingInstalledTheme(): InstalledTheme | null {
     if (this.item.kind !== 'theme') return null;
+    const row = this.computers.find((computer: ItemComputer): boolean => computer.id === this.hostId);
+    if (row?.status === 'ready' && this.currentComputer(row)) return row.installation?.theme ?? null;
     if (this.themeRev < 0) return null;
     for (let i = 0; i < themeStore.installed.length; i++) {
       const t = themeStore.installed[i];
@@ -170,15 +350,16 @@ export struct MarketplaceItemPage {
   }
 
   private async confirmThemeConflictReplace(): Promise<void> {
+    const host = this.hostId;
+    const item = this.item;
     if (this.themeConflictBusy || this.themeConflictToken.length === 0) return;
     this.themeConflictBusy = true;
     try {
-      const res = await themeStore.confirmReplaceConflict(this.store, this.themeConflictToken, true, this.hostId);
+      const res = await themeStore.confirmReplaceConflict(this.store, this.themeConflictToken, true, host);
       this.themeConflictOpen = false;
       this.themeConflictToken = '';
       if (res.status === 'installed') {
-        this.justInstalled = true;
-        this.onInstalledChanged(this.hostId);
+        this.markInstalled(host, item);
         this.store.showToast(
           this.ms().themeInstalledToast.replace('{name}', this.localizedTitle()),
           '',
@@ -256,9 +437,8 @@ export struct MarketplaceItemPage {
     const gen = ++this.loadGen;
     this.loadingDetail = true;
     try {
-      const listingPromise = this.store.fetchCommunityListing(this.hostId, this.item.id).catch(
-        (): CommunityListingDetail | null => null,
-      );
+      const listingPromise = this.initialDetail !== null ? Promise.resolve(this.initialDetail) :
+        this.store.fetchCommunityListing(this.hostId, this.item.id).catch((): CommunityListingDetail | null => null);
       const workflowPromise = this.item.kind === 'workflow'
         ? this.store.fetchCommunityWorkflow(this.hostId, this.item.id).catch(
           (): CommunityWorkflowDetail | null => null,
@@ -279,7 +459,14 @@ export struct MarketplaceItemPage {
   }
 
   private async handlePrimaryInstallTap(): Promise<void> {
+    const host = this.hostId;
+    const item = this.item;
     const mode = this.installMode();
+    if ((mode === 'one_tap_skill' || mode === 'one_tap_theme') && this.store.hosts.length > 1 &&
+      !this.isInstalledNow()) {
+      this.openInstallSheet();
+      return;
+    }
     if (mode === 'one_tap_theme') {
       const existing = this.matchingInstalledTheme();
       const needsUpdate = this.themeUpdateAvailable();
@@ -287,21 +474,20 @@ export struct MarketplaceItemPage {
         if (existing.id === this.selectedThemeId) {
           this.onOpenInstalledItem(this.item);
         } else {
-          themeStore.selectTheme(existing.id, this.store, this.hostId);
+          themeStore.selectTheme(existing.id, this.store, host);
         }
         return;
       }
       if (this.installingOneTap) return;
       this.installingOneTap = true;
       try {
-        const res = await themeStore.installFromMarketplace(this.store, this.hostId, this.item.id, needsUpdate, true);
+        const res = await themeStore.installFromMarketplace(this.store, host, item.id, needsUpdate, true);
         if (res.status === 'conflict' && res.conflictToken !== undefined) {
           this.themeConflictToken = res.conflictToken;
           this.themeConflictName = res.existingName ?? this.localizedTitle();
           this.themeConflictOpen = true;
         } else if (res.status === 'installed') {
-          this.justInstalled = true;
-          this.onInstalledChanged(this.hostId);
+          this.markInstalled(host, item);
           this.store.showToast(
             (needsUpdate ? this.ms().themeUpdatedToast : this.ms().themeInstalledToast)
               .replace('{name}', this.localizedTitle()),
@@ -338,9 +524,8 @@ export struct MarketplaceItemPage {
       this.installingOneTap = true;
       try {
         const srcKind: 'catalog' | 'kettu' = this.item.source === 'community' ? 'kettu' : 'catalog';
-        await this.store.installMarketSkill(this.hostId, srcKind, this.item.id, 'all');
-        this.justInstalled = true;
-        this.onInstalledChanged(this.hostId);
+        await this.store.installMarketSkill(host, srcKind, item.id, 'all', this.store.hostWriteGuard(host));
+        this.markInstalled(host, item);
         this.store.showToast(
           this.ms().itemToastSkillInstalled
             .replace('{name}', this.localizedTitle())
@@ -357,9 +542,8 @@ export struct MarketplaceItemPage {
       if (this.installingOneTap) return;
       this.installingOneTap = true;
       try {
-        await this.store.addCommunityWorkflow(this.hostId, this.item.id, true);
-        this.justInstalled = true;
-        this.onInstalledChanged(this.hostId);
+        await this.store.addCommunityWorkflow(host, item.id, true);
+        this.markInstalled(host, item);
         this.store.showToast(
           this.ms().itemToastWorkflowInstalled
             .replace('{name}', this.localizedTitle())
@@ -372,16 +556,17 @@ export struct MarketplaceItemPage {
       }
       return;
     }
-    this.installSheetOpen = true;
+    this.openInstallSheet();
   }
 
   private async handleAddWorkflowWithoutApproving(): Promise<void> {
+    const host = this.hostId;
+    const item = this.item;
     if (this.installingOneTap || this.isInstalledNow()) return;
     this.installingOneTap = true;
     try {
-      await this.store.addCommunityWorkflow(this.hostId, this.item.id, false);
-      this.justInstalled = true;
-      this.onInstalledChanged(this.hostId);
+      await this.store.addCommunityWorkflow(host, item.id, false);
+      this.markInstalled(host, item);
       this.store.showToast(
         this.ms().itemToastWorkflowInstalled
           .replace('{name}', this.localizedTitle())
@@ -396,6 +581,7 @@ export struct MarketplaceItemPage {
 
   private primaryInstallButtonLabel(): string {
     if (this.installingOneTap) return this.ms().actionInstalling;
+    if (!this.isInstalledNow() && this.canInstallMore()) return marketControls(this.lang).installMore;
     if (this.item.kind === 'theme') {
       if (this.themeUpdateAvailable()) return this.ms().themeActionUpdate;
       if (this.isThemeActive()) return `\u2713 ${this.ms().themeActionActive}`;
@@ -408,22 +594,16 @@ export struct MarketplaceItemPage {
   }
 
   private shareLinkUrl(): string {
-    if (this.item.source === 'community') {
-      const handle = (this.detail?.handle ?? this.item.publisher).replace(/^@/, '');
-      const slug = this.detail?.slug ?? this.item.slug;
-      if (handle.length > 0 && slug.length > 0) {
-        return `https://code.anzhiyu.com/marketplace/@${handle}/${slug}`;
-      }
-    }
-    return this.effectiveWebsiteUrl() || this.effectiveRepoUrl() || `yuyu://marketplace/${this.item.id}`;
+    if (this.item.source !== 'community') return '';
+    return marketplaceListingUrl(this.detail?.handle || this.item.publisher, this.detail?.slug || this.item.slug);
   }
 
   private effectiveWebsiteUrl(): string {
-    return this.detail?.serverWebsite ?? this.item.websiteUrl ?? '';
+    return (this.detail?.serverWebsite ?? this.item.websiteUrl ?? '').trim();
   }
 
   private effectiveRepoUrl(): string {
-    return this.detail?.serverRepository ?? this.item.repositoryUrl ?? '';
+    return (this.detail?.serverRepository ?? this.item.repositoryUrl ?? '').trim();
   }
 
   private openExternalUrl(url: string): void {
@@ -457,14 +637,13 @@ export struct MarketplaceItemPage {
     const ms = this.ms();
     const out: ItemFactCell[] = [];
     // Column 1: Source or Version
-    const ver = this.detail?.version ?? this.detail?.serverVersion ?? this.item.version;
-    if (ver !== null && ver.length > 0) {
+    const ver = (this.detail?.version ?? this.detail?.serverVersion ?? this.item.version ?? '').trim();
+    const source = this.item.official ? ms.itemSourceOfficial
+      : (this.item.source === 'community' ? ms.itemSourceCommunity : ms.itemSourceRegistry);
+    if (ver.length > 0) {
       out.push({ label: ms.itemFactVersion, value: ver.startsWith('v') ? ver : `v${ver}` });
     } else {
-      const src = this.item.official
-        ? ms.itemSourceOfficial
-        : (this.item.source === 'community' ? ms.itemSourceCommunity : ms.itemSourceRegistry);
-      out.push({ label: ms.itemFactSource, value: src });
+      out.push({ label: ms.itemFactSource, value: source });
     }
 
     // Column 2: Kind-specific highlight
@@ -488,11 +667,8 @@ export struct MarketplaceItemPage {
     const updated = formatShortMarketDate(this.detail?.updatedAt ?? this.item.updatedAt, this.lang);
     if (updated.length > 0) {
       out.push({ label: ms.itemFactUpdated, value: updated });
-    } else {
-      const src = this.item.official
-        ? ms.itemSourceOfficial
-        : (this.item.source === 'community' ? ms.itemSourceCommunity : ms.itemSourceRegistry);
-      out.push({ label: ms.itemFactSource, value: src });
+    } else if (ver.length > 0) {
+      out.push({ label: ms.itemFactSource, value: source });
     }
     return out;
   }
@@ -508,25 +684,57 @@ export struct MarketplaceItemPage {
     );
   }
 
+  private publisherHandle(): string {
+    return (this.detail?.handle?.trim() || this.item.publisher.trim()).replace(/^@/, '').trim();
+  }
+
+  private publisherName(): string {
+    return formatDiscoverPublisherName(this.item).trim() || this.publisherHandle();
+  }
+
+  private canReport(): boolean {
+    return this.item.source === 'community' && !this.item.official;
+  }
+
+  private canAddWithoutApproving(): boolean {
+    return !this.isInstalledNow() && this.installMode() === 'one_tap_workflow';
+  }
+
+  private hasOverflowActions(): boolean {
+    return this.canAddWithoutApproving() || this.shareLinkUrl().length > 0 ||
+      this.effectiveRepoUrl().length > 0 || this.canReport();
+  }
+
+  @Builder
+  private LinkDivider() {
+    Column()
+      .width('100%')
+      .height(0.5)
+      .backgroundColor(this.palette.lineSubtle)
+      .margin({ left: 16 });
+  }
+
   @Builder
   private OverflowMenu() {
     Menu() {
-      if (!this.isInstalledNow() && this.installMode() === 'one_tap_workflow') {
+      if (this.canAddWithoutApproving()) {
         MenuItem({ content: this.ms().actionAddWithoutApproving })
           .onClick((): void => {
             void this.handleAddWorkflowWithoutApproving();
           });
       }
-      MenuItem({ content: this.ms().itemCopyLink })
-        .onClick((): void => {
-          copyLinkText(this.shareLinkUrl());
-          this.store.showToast(this.ms().actionCopied);
-        });
+      if (this.shareLinkUrl().length > 0) {
+        MenuItem({ content: this.ms().itemCopyLink })
+          .onClick((): void => {
+            copyLinkText(this.shareLinkUrl());
+            this.store.showToast(this.ms().actionCopied);
+          });
+      }
       if (this.effectiveRepoUrl().length > 0) {
         MenuItem({ content: this.ms().itemSourceCode })
           .onClick((): void => this.openExternalUrl(this.effectiveRepoUrl()));
       }
-      if (this.item.source === 'community' && !this.item.official) {
+      if (this.canReport()) {
         MenuItem({ content: this.ms().itemReportProblem })
           .onClick((): void => {
             this.reportSheetOpen = true;
@@ -575,23 +783,74 @@ export struct MarketplaceItemPage {
   }
 
   @Builder
+  private InstalledComputers() {
+    if (this.computerRows().length > 0) {
+      Column({ space: 8 }) {
+        if (this.hasInstallations()) {
+          Text(marketControls(this.lang).installedComputers)
+            .fontSize(scaledFont(15, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink);
+        }
+        ForEach(this.computerRows(), (row: ItemComputer) => {
+          if (row.status === 'ready') {
+            Button(marketControls(this.lang).removeFrom.replace('{host}', row.name))
+              .width('100%')
+              .height(44)
+              .fontSize(scaledFont(14.5, this.textSizeIndex))
+              .fontColor(this.palette.danger)
+              .backgroundColor(this.palette.subtle)
+              .enabled(!this.removing && !this.installingOneTap)
+              .onClick((): void => this.askRemoval(row));
+          } else if (row.status !== 'loading') {
+            Text(row.status === 'unconfirmed' ? marketControls(this.lang).removeUnconfirmed :
+              marketControls(this.lang).installReadFailed)
+              .fontSize(scaledFont(13, this.textSizeIndex))
+              .fontColor(this.palette.ink2);
+            Button(marketControls(this.lang).checkComputer.replace('{host}', row.name))
+              .width('100%')
+              .height(44)
+              .fontColor(this.palette.control)
+              .backgroundColor(this.palette.subtle)
+              .enabled(!this.removing)
+              .onClick((): void => { void this.checkComputer(row); });
+          }
+        }, (row: ItemComputer): string => JSON.stringify([row.id, row.name, row.revision, row.status, this.removing, this.installingOneTap, this.lang]));
+
+        if (this.isInstalledNow() && this.canInstallMore()) {
+          Button(marketControls(this.lang).installMore)
+            .width('100%')
+            .height(44)
+            .fontColor(this.palette.control)
+            .backgroundColor(this.palette.subtle)
+            .enabled(!this.removing && !this.installingOneTap)
+            .onClick((): void => this.openInstallSheet());
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding(16)
+      .borderRadius(20)
+      .backgroundColor(this.palette.card);
+    }
+  }
+
+  @Builder
   private InstallSheetBuilder() {
     MarketplaceInstallSheet({
       store: this.store,
       item: this.item,
       detail: this.detail,
       mode: this.installMode(),
-      initialHostId: this.hostId,
+      initialHostId: this.installLead || this.hostId,
       palette: this.palette,
       lang: this.lang,
       textSizeIndex: this.textSizeIndex,
-      onInstalled: (installedHostId: string): void => {
-        this.justInstalled = true;
-        this.onInstalledChanged(installedHostId);
-      },
+      onInstalled: this.installCallback(this.item),
       onTryInSession: (targetHostId: string, prompt: string): void => {
         this.onTryInSession(targetHostId, prompt);
       },
+      bindDismiss: (handler: (() => void) | null): void => { this.installDismiss = handler; },
       onClose: (): void => {
         this.installSheetOpen = false;
       },
@@ -735,13 +994,15 @@ export struct MarketplaceItemPage {
 
         Blank();
 
-        Button({ type: ButtonType.Circle }) {
-          YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
+        if (this.hasOverflowActions()) {
+          Button({ type: ButtonType.Circle }) {
+            YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
+          }
+          .width(40)
+          .height(40)
+          .backgroundColor(this.palette.card)
+          .bindMenu(this.OverflowMenu);
         }
-        .width(40)
-        .height(40)
-        .backgroundColor(this.palette.card)
-        .bindMenu(this.OverflowMenu);
       }
       .width('100%')
       .height(56)
@@ -805,14 +1066,16 @@ export struct MarketplaceItemPage {
 
                   // Publisher + single D2 trust signal + kind
                   Row({ space: 4 }) {
-                    Text(formatDiscoverPublisherName(this.item))
-                      .fontSize(scaledFont(13.5, this.textSizeIndex))
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.ink2);
-                    if (isVerifiedDiscoverItem(this.item)) {
-                      VerifiedBadge({ badgeSize: 13, fillColor: this.palette.control });
+                    if (this.publisherHandle().length > 0) {
+                      Text(this.publisherName())
+                        .fontSize(scaledFont(13.5, this.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.ink2);
+                      if (isVerifiedDiscoverItem(this.item)) {
+                        VerifiedBadge({ badgeSize: 13, fillColor: this.palette.control });
+                      }
                     }
-                    Text(`· ${formatItemKindFull(this.item.kind, this.lang)}`)
+                    Text((this.publisherHandle().length > 0 ? '· ' : '') + formatItemKindFull(this.item.kind, this.lang))
                       .fontSize(scaledFont(13.5, this.textSizeIndex))
                       .fontColor(this.palette.ink3);
                     if (resolveDiscoverTrustSignal(this.item).kind === 'installs' && this.item.installs !== null) {
@@ -849,7 +1112,7 @@ export struct MarketplaceItemPage {
                     ? this.palette.ink : this.palette.onFill)
                   .backgroundColor((this.item.kind === 'theme' ? this.isThemeActive() : this.isInstalledNow())
                     ? this.palette.subtle : this.palette.control)
-                  .enabled(!this.installingOneTap)
+                  .enabled(!this.installingOneTap && !this.removing)
                   .onClick((): void => {
                     void this.handlePrimaryInstallTap();
                   });
@@ -881,7 +1144,9 @@ export struct MarketplaceItemPage {
             .borderRadius(20)
             .backgroundColor(this.palette.card);
 
-            // 2. Facts strip (3 evenly spaced columns)
+            this.InstalledComputers();
+
+            // 2. Facts strip
             Row({ space: 0 }) {
               ForEach(this.factsRow(), (cell: ItemFactCell, idx: number) => {
                 if (idx > 0) {
@@ -1247,101 +1512,102 @@ export struct MarketplaceItemPage {
             }
 
             // 6. Publisher & links card
-            Column({ space: 6 }) {
-              Text(this.ms().itemPublisherCard)
-                .fontSize(scaledFont(13, this.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink3)
-                .padding({ left: 4 });
+            if (this.publisherHandle().length > 0 || this.effectiveWebsiteUrl().length > 0 ||
+              this.effectiveRepoUrl().length > 0 || this.canReport()) {
+              Column({ space: 6 }) {
+                if (this.publisherHandle().length > 0) {
+                  Text(this.ms().itemPublisherCard)
+                    .fontSize(scaledFont(13, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink3)
+                    .padding({ left: 4 });
+                }
 
-              Column({ space: 0 }) {
-                Row({ space: 10 }) {
-                  Row({ space: 5 }) {
-                    Text(formatDiscoverPublisherName(this.item))
-                      .fontSize(scaledFont(15, this.textSizeIndex))
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.ink);
-                    if (isVerifiedDiscoverItem(this.item)) {
-                      VerifiedBadge({ badgeSize: 14, fillColor: this.palette.control });
+                Column({ space: 0 }) {
+                  if (this.publisherHandle().length > 0) {
+                    Row({ space: 10 }) {
+                      Row({ space: 5 }) {
+                        Text(this.publisherName())
+                          .fontSize(scaledFont(15, this.textSizeIndex))
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.palette.ink);
+                        if (isVerifiedDiscoverItem(this.item)) {
+                          VerifiedBadge({ badgeSize: 14, fillColor: this.palette.control });
+                        }
+                      }
+                      .layoutWeight(1)
+                      .alignItems(VerticalAlign.Center);
+
+                      YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.ink3 });
                     }
+                    .width('100%')
+                    .padding({ left: 16, right: 14, top: 14, bottom: 14 })
+                    .onClick((): void => {
+                      this.onOpenPublisher(this.publisherHandle(), this.publisherName(), this.item.official);
+                    });
                   }
-                  .layoutWeight(1)
-                  .alignItems(VerticalAlign.Center);
 
-                  YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.ink3 });
+                  if (this.effectiveWebsiteUrl().length > 0) {
+                    if (this.publisherHandle().length > 0) {
+                      this.LinkDivider();
+                    }
+                    Row({ space: 10 }) {
+                      YuyuIcon({ icon: 'globe', iconSize: 16, tint: this.palette.ink2 });
+                      Text(this.ms().itemWebsite)
+                        .fontSize(scaledFont(14.5, this.textSizeIndex))
+                        .fontColor(this.palette.ink)
+                        .layoutWeight(1);
+                      YuyuIcon({ icon: 'external', iconSize: 14, tint: this.palette.ink3 });
+                    }
+                    .width('100%')
+                    .padding({ left: 16, right: 14, top: 13, bottom: 13 })
+                    .onClick((): void => this.openExternalUrl(this.effectiveWebsiteUrl()));
+                  }
+
+                  if (this.effectiveRepoUrl().length > 0) {
+                    if (this.publisherHandle().length > 0 || this.effectiveWebsiteUrl().length > 0) {
+                      this.LinkDivider();
+                    }
+                    Row({ space: 10 }) {
+                      YuyuIcon({ icon: 'github', iconSize: 16, tint: this.palette.ink2 });
+                      Text(this.ms().itemSourceCode)
+                        .fontSize(scaledFont(14.5, this.textSizeIndex))
+                        .fontColor(this.palette.ink)
+                        .layoutWeight(1);
+                      YuyuIcon({ icon: 'external', iconSize: 14, tint: this.palette.ink3 });
+                    }
+                    .width('100%')
+                    .padding({ left: 16, right: 14, top: 13, bottom: 13 })
+                    .onClick((): void => this.openExternalUrl(this.effectiveRepoUrl()));
+                  }
+
+                  if (this.canReport()) {
+                    if (this.publisherHandle().length > 0 || this.effectiveWebsiteUrl().length > 0 ||
+                      this.effectiveRepoUrl().length > 0) {
+                      this.LinkDivider();
+                    }
+                    Row({ space: 10 }) {
+                      YuyuIcon({ icon: 'alert', iconSize: 16, tint: this.palette.danger });
+                      Text(this.ms().itemReportProblem)
+                        .fontSize(scaledFont(14.5, this.textSizeIndex))
+                        .fontColor(this.palette.danger)
+                        .layoutWeight(1);
+                    }
+                    .width('100%')
+                    .padding({ left: 16, right: 14, top: 13, bottom: 13 })
+                    .onClick((): void => {
+                      this.reportSheetOpen = true;
+                    });
+                  }
                 }
                 .width('100%')
-                .padding({ left: 16, right: 14, top: 14, bottom: 14 })
-                .onClick((): void => {
-                  const handle = (this.detail?.handle ?? this.item.publisher).replace(/^@/, '');
-                  this.onOpenPublisher(handle, formatDiscoverPublisherName(this.item), this.item.official);
-                });
-
-                if (this.effectiveWebsiteUrl().length > 0) {
-                  Column()
-                    .width('100%')
-                    .height(0.5)
-                    .backgroundColor(this.palette.lineSubtle)
-                    .margin({ left: 16 });
-                  Row({ space: 10 }) {
-                    YuyuIcon({ icon: 'globe', iconSize: 16, tint: this.palette.ink2 });
-                    Text(this.ms().itemWebsite)
-                      .fontSize(scaledFont(14.5, this.textSizeIndex))
-                      .fontColor(this.palette.ink)
-                      .layoutWeight(1);
-                    YuyuIcon({ icon: 'external', iconSize: 14, tint: this.palette.ink3 });
-                  }
-                  .width('100%')
-                  .padding({ left: 16, right: 14, top: 13, bottom: 13 })
-                  .onClick((): void => this.openExternalUrl(this.effectiveWebsiteUrl()));
-                }
-
-                if (this.effectiveRepoUrl().length > 0) {
-                  Column()
-                    .width('100%')
-                    .height(0.5)
-                    .backgroundColor(this.palette.lineSubtle)
-                    .margin({ left: 16 });
-                  Row({ space: 10 }) {
-                    YuyuIcon({ icon: 'github', iconSize: 16, tint: this.palette.ink2 });
-                    Text(this.ms().itemSourceCode)
-                      .fontSize(scaledFont(14.5, this.textSizeIndex))
-                      .fontColor(this.palette.ink)
-                      .layoutWeight(1);
-                    YuyuIcon({ icon: 'external', iconSize: 14, tint: this.palette.ink3 });
-                  }
-                  .width('100%')
-                  .padding({ left: 16, right: 14, top: 13, bottom: 13 })
-                  .onClick((): void => this.openExternalUrl(this.effectiveRepoUrl()));
-                }
-
-                if (this.item.source === 'community' && !this.item.official) {
-                  Column()
-                    .width('100%')
-                    .height(0.5)
-                    .backgroundColor(this.palette.lineSubtle)
-                    .margin({ left: 16 });
-                  Row({ space: 10 }) {
-                    YuyuIcon({ icon: 'alert', iconSize: 16, tint: this.palette.danger });
-                    Text(this.ms().itemReportProblem)
-                      .fontSize(scaledFont(14.5, this.textSizeIndex))
-                      .fontColor(this.palette.danger)
-                      .layoutWeight(1);
-                  }
-                  .width('100%')
-                  .padding({ left: 16, right: 14, top: 13, bottom: 13 })
-                  .onClick((): void => {
-                    this.reportSheetOpen = true;
-                  });
-                }
+                .borderRadius(20)
+                .backgroundColor(this.palette.card)
+                .clip(true);
               }
               .width('100%')
-              .borderRadius(20)
-              .backgroundColor(this.palette.card)
-              .clip(true);
+              .alignItems(HorizontalAlign.Start);
             }
-            .width('100%')
-            .alignItems(HorizontalAlign.Start);
           }
           .width('100%')
           .padding({ left: 16, right: 16, top: 4, bottom: 32 + this.bottomInset });
@@ -1354,6 +1620,10 @@ export struct MarketplaceItemPage {
       // Separate zero-size sheet anchors to avoid ArkUI overwriting sibling bindSheets
       Column().width(0).height(0).bindSheet($$this.installSheetOpen, this.InstallSheetBuilder, {
         height: SheetSize.LARGE,
+        onWillDismiss: (action: DismissSheetAction): void => {
+          if (this.installDismiss) this.installDismiss();
+          else action.dismiss();
+        },
         showClose: false,
         backgroundColor: this.palette.desk,
       });

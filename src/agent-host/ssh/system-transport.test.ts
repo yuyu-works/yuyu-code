@@ -557,7 +557,9 @@ describe('SystemSshTransport and SSH problem classification', () => {
     expect(result.error).toContain(dir)
     expect(result.error).toContain('EISDIR')
     expect(result.fingerprint).toBeUndefined()
-    await expect(transport.isHostKeyTrusted(makeServer())).resolves.toBe(false)
+    await expect(transport.isHostKeyTrusted(makeServer())).rejects.toMatchObject({
+      knownHostsError: expect.stringContaining(dir),
+    })
     expect(await readLoggedCalls()).toEqual([])
   })
 

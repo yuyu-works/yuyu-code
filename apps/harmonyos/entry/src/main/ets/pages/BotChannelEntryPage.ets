@@ -377,6 +377,7 @@ export struct BotChannelEntryPage {
                         ? '••••••••'
                         : (field.defaultText ?? ''),
                     })
+                      .placeholderColor(this.palette.faint)
                       .type(pluginSettingIsSecret(field) ? InputType.Password : InputType.Normal)
                       .fontSize(scaledFont(14, this.store.textSizeIndex))
                       .fontFamily(MONO_FONT_FAMILY)

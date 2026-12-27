@@ -565,7 +565,7 @@ export function PermissionEntry({
     return {
       headline: t(`permission.answer.${key}`),
       note: result.device
-        ? t('permission.answer.onDevice', { answer: note, device: result.device.name })
+        ? t('permission.answer.onDevice', { answer: note, device: markHidden(result.device.name) })
         : note,
     }
   }

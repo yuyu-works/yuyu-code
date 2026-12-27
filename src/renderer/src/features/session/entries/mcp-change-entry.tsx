@@ -264,7 +264,7 @@ function McpCard({
   const where = name !== null ? 'Other' : isMac ? 'Mac' : 'Computer'
   const who = t(`mcpChange.who${where}_${add ? 'add' : 'switch'}`, {
     agent: asker,
-    ...(name !== null ? { computer: name } : {}),
+    ...(name !== null ? { computer: markHidden(name) } : {}),
   })
   const title = t(`mcpChange.title_${kind}`)
   const button = add ? t('mcpChange.add') : on ? t('mcpChange.turnOn') : t('mcpChange.turnOff')
@@ -337,8 +337,8 @@ function useNotes(entry: Entry, computer: string | null): string[] {
   const { t } = useTranslation('session')
   const outcome = entry.outcome!
   return [
-    computer,
-    entry.device ? t('settingsChange.answeredOn', { device: entry.device.name }) : null,
+    computer && markHidden(computer),
+    entry.device ? t('settingsChange.answeredOn', { device: markHidden(entry.device.name) }) : null,
     outcome.kind === 'expired' ? t('settingsChange.noAnswer') : null,
     outcome.kind === 'failed' ? outcome.message : null,
   ].filter((note): note is string => !!note)

@@ -2,6 +2,10 @@ import { encodeBase64Url } from '../crypto/BaseEncoding';
 import { decodeChannelText, MAX_CHANNEL_MESSAGE } from './Channel';
 import type { ChannelCompression } from './Channel';
 
+export type ResponseFailure = 'transport' | 'invalid_message';
+
+export type ArchiveWriter = (chunk: Uint8Array) => Promise<void>;
+
 type DownloadKind = 'field' | 'response';
 
 interface StreamSlot {
@@ -29,6 +33,7 @@ interface PendingMultiDownload {
 
 interface Download {
   kind: DownloadKind;
+  writeArchive?: ArchiveWriter;
   request: number;
   result?: Record<string, unknown>;
   group?: PendingMultiDownload;
@@ -85,20 +90,24 @@ export function findStreamPlaceholders(value: unknown): StreamPlaceholder[] {
 export class HostDownloads {
   private active: Map<number, Download> = new Map();
   private rawResponseHandlers: Map<number, (bytes: Uint8Array) => void> = new Map();
+  private archiveWriters = new Map<number, ArchiveWriter>();
   private allocated: number = 0;
 
   private readonly deliver: (raw: string) => void;
   private readonly cancel: (stream: number) => void;
   private readonly compression?: ChannelCompression;
+  private readonly onFailure?: (id: number, cause: ResponseFailure) => void;
 
   constructor(
     deliver: (raw: string) => void,
     cancel: (stream: number) => void,
     compression?: ChannelCompression,
+    onFailure?: (id: number, cause: ResponseFailure) => void,
   ) {
     this.deliver = deliver;
     this.cancel = cancel;
     this.compression = compression;
+    this.onFailure = onFailure;
   }
 
   private validStreamId(stream: number): boolean {
@@ -109,8 +118,21 @@ export class HostDownloads {
     this.beginPlaceholders(request, result, [{ stream, size, slot: { parentObj: result, keyStr: 'bytes' } }]);
   }
 
+  expectArchive(request: number, write: ArchiveWriter): void {
+    this.archiveWriters.set(request, write);
+  }
+
   beginPlaceholders(request: number, result: unknown, placeholders: StreamPlaceholder[]): void {
+    const writeArchive = this.archiveWriters.get(request);
+    this.archiveWriters.delete(request);
+    if (writeArchive && placeholders.length > 0 && (placeholders.length !== 1 || placeholders[0].slot.parentObj !== result ||
+      placeholders[0].slot.keyStr !== 'bytes' || (result as Record<string, unknown>)?.kind !== 'granted')) {
+      for (const field of placeholders) this.rejectStream(field.stream);
+      this.fail(request);
+      return;
+    }
     if (placeholders.length === 0) {
+      this.rawResponseHandlers.delete(request);
       this.deliver(JSON.stringify({ type: 'response', id: request, result }));
       return;
     }
@@ -119,13 +141,15 @@ export class HostDownloads {
     for (let i = 0; i < placeholders.length; i++) {
       const p = placeholders[i];
       if (!this.validStreamId(p.stream) || this.active.has(p.stream) || seen.has(p.stream)) {
-        throw new Error('Invalid download stream');
+        for (const field of placeholders) this.rejectStream(field.stream);
+        this.fail(request);
+        return;
       }
       seen.add(p.stream);
       if (p.size !== undefined) {
         if (!Number.isSafeInteger(p.size) || p.size < 0) {
           for (let j = 0; j < placeholders.length; j++) {
-            if (this.validStreamId(placeholders[j].stream)) this.cancel(placeholders[j].stream);
+            this.rejectStream(placeholders[j].stream);
           }
           this.fail(request);
           return;
@@ -133,7 +157,7 @@ export class HostDownloads {
         totalSize += p.size;
       }
     }
-    if (totalSize > MAX_CHANNEL_MESSAGE - this.allocated) {
+    if (!writeArchive && totalSize > MAX_CHANNEL_MESSAGE - this.allocated) {
       for (let i = 0; i < placeholders.length; i++) {
         this.cancel(placeholders[i].stream);
       }
@@ -151,30 +175,30 @@ export class HostDownloads {
       failed: false,
       streams: streamIds,
     };
-    this.allocated += totalSize;
+    if (!writeArchive) this.allocated += totalSize;
     for (let i = 0; i < placeholders.length; i++) {
       const p = placeholders[i];
       this.active.set(p.stream, {
         kind: 'field',
+        writeArchive,
         request,
         group,
         slot: p.slot,
         deflated: false,
         expectedSize: p.size,
-        bytes: p.size !== undefined ? new Uint8Array(p.size) : undefined,
-        chunks: p.size === undefined ? [] : undefined,
+        bytes: !writeArchive && p.size !== undefined ? new Uint8Array(p.size) : undefined,
+        chunks: !writeArchive && p.size === undefined ? [] : undefined,
         offset: 0,
       });
     }
   }
 
   beginResponse(request: number, stream: number, size: number, deflated: boolean): void {
+    this.archiveWriters.delete(request);
     if (!this.validStreamId(stream) || this.active.has(stream) ||
       !Number.isSafeInteger(size) || size < 0 || size > MAX_CHANNEL_MESSAGE - this.allocated) {
-      if (this.validStreamId(stream)) {
-        this.cancel(stream);
-      }
-      this.fail(request, { code: 'stream', message: 'Response stream failed' });
+      this.rejectStream(stream);
+      this.fail(request);
       return;
     }
     this.allocated += size;
@@ -188,9 +212,10 @@ export class HostDownloads {
     });
   }
 
-  append(stream: number, data: Uint8Array): void {
+  append(stream: number, data: Uint8Array): void | Promise<void> {
     const item = this.active.get(stream);
     if (item === undefined) return; // A cancelled stream can still have bytes in transit.
+    if (item.writeArchive) return this.appendArchive(stream, item, data, item.writeArchive);
     if (item.expectedSize !== undefined && item.bytes !== undefined) {
       if (data.length > item.bytes.length - item.offset) {
         this.cancel(stream);
@@ -214,14 +239,26 @@ export class HostDownloads {
     this.allocated += data.length;
   }
 
+  // The channel awaits each write, so an unknown-length ZIP never needs a second in-memory copy.
+  private async appendArchive(stream: number, item: Download, data: Uint8Array, write: ArchiveWriter): Promise<void> {
+    try {
+      if (item.expectedSize !== undefined && item.offset + data.length > item.expectedSize) throw new Error('size');
+      await write(data);
+      item.offset += data.length;
+    } catch {
+      if (this.active.get(stream) !== item) return;
+      this.cancel(stream);
+      await this.end(stream, false);
+    }
+  }
+
   private cancelGroupSiblings(group: PendingMultiDownload, failedStream: number): void {
     for (let i = 0; i < group.streams.length; i++) {
       const sid = group.streams[i];
       if (sid === failedStream) continue;
       const sibling = this.active.get(sid);
-      if (sibling !== undefined) {
-        this.active.delete(sid);
-        this.allocated -= sibling.expectedSize ?? sibling.offset;
+      if (sibling?.group === group) {
+        this.release(sid, sibling);
         this.cancel(sid);
       }
     }
@@ -239,28 +276,34 @@ export class HostDownloads {
     return merged;
   }
 
-  async end(stream: number, complete: boolean, error?: StreamErrorPayload): Promise<void> {
+  private release(stream: number, item: Download): void {
+    this.active.delete(stream);
+    if (!item.writeArchive) this.allocated -= item.expectedSize ?? item.offset;
+  }
+
+  async end(stream: number, complete: boolean, error?: StreamErrorPayload,
+    cause: ResponseFailure = 'invalid_message'): Promise<void> {
     const item = this.active.get(stream);
     if (item === undefined) return;
-    this.active.delete(stream);
-    this.allocated -= item.expectedSize ?? item.offset;
     const sizeMismatch = item.expectedSize !== undefined && item.offset !== item.expectedSize;
     if (!complete || sizeMismatch) {
+      this.release(stream, item);
       if (item.group !== undefined) {
-        if (!item.group.failed) {
-          item.group.failed = true;
-          this.cancelGroupSiblings(item.group, stream);
-          this.fail(item.request, error);
-        }
-        return;
+        item.group.failed = true;
+        this.cancelGroupSiblings(item.group, stream);
       }
-      this.fail(item.request, error ?? (item.kind === 'response'
-        ? { code: 'stream', message: 'Response stream failed' }
-        : undefined));
+      this.fail(item.request, error, cause);
+      return;
+    }
+    if (item.writeArchive && item.group && item.slot?.parentObj) {
+      this.release(stream, item);
+      item.slot.parentObj.bytes = undefined;
+      this.deliver(JSON.stringify({ type: 'response', id: item.request, result: item.group.result }));
       return;
     }
     const finalBytes = this.materializeBytes(item);
     if (item.kind === 'field') {
+      this.release(stream, item);
       const encoded = encodeBase64Url(finalBytes);
       if (item.group !== undefined && item.slot !== undefined) {
         if (item.slot.parentObj !== undefined && item.slot.keyStr !== undefined) {
@@ -270,6 +313,7 @@ export class HostDownloads {
         }
         item.group.remaining--;
         if (item.group.remaining === 0 && !item.group.failed) {
+          this.rawResponseHandlers.delete(item.request);
           this.deliver(JSON.stringify({ type: 'response', id: item.group.request, result: item.group.result }));
         }
         return;
@@ -279,36 +323,36 @@ export class HostDownloads {
       this.deliver(JSON.stringify({ type: 'response', id: item.request, result: resultObj }));
       return;
     }
-    const expectedRaw = this.rawResponseHandlers.has(item.request);
+    // Keep ownership until the last await. A close or cancellation can retire the
+    // download while decoding, and a new request can reuse both IDs.
     try {
       let payload = finalBytes;
       if (item.deflated) {
-        if (this.compression === undefined) {
-          this.fail(item.request, { code: 'stream', message: 'Decompressor unavailable for response stream' });
-          return;
-        }
-        const inflated = await this.compression.inflate(finalBytes, MAX_CHANNEL_MESSAGE);
-        if (inflated === null) {
-          if (expectedRaw && !this.rawResponseHandlers.has(item.request)) return;
-          this.fail(item.request, { code: 'stream', message: 'Response stream inflates past limit' });
+        const inflated = await this.compression?.inflate(finalBytes, MAX_CHANNEL_MESSAGE);
+        if (this.active.get(stream) !== item) return;
+        if (inflated === undefined || inflated === null) {
+          this.release(stream, item);
+          this.fail(item.request);
           return;
         }
         payload = inflated;
       }
       const rawHandler = this.rawResponseHandlers.get(item.request);
       if (rawHandler !== undefined) {
+        this.release(stream, item);
         this.rawResponseHandlers.delete(item.request);
         rawHandler(payload);
         return;
       }
-      if (expectedRaw) {
-        return;
-      }
-      const parsed: unknown = JSON.parse(await decodeChannelText(payload));
-      this.deliver(JSON.stringify({ type: 'response', id: item.request, result: parsed }));
+      const text = await decodeChannelText(payload);
+      if (this.active.get(stream) !== item) return;
+      const raw = JSON.stringify({ type: 'response', id: item.request, result: JSON.parse(text) });
+      this.release(stream, item);
+      this.deliver(raw);
     } catch {
-      if (expectedRaw && !this.rawResponseHandlers.has(item.request)) return;
-      this.fail(item.request, { code: 'stream', message: 'Malformed streamed response' });
+      if (this.active.get(stream) !== item) return;
+      this.release(stream, item);
+      this.fail(item.request);
     }
   }
 
@@ -318,6 +362,7 @@ export class HostDownloads {
   }
 
   clearRawResponse(request: number): void {
+    this.archiveWriters.delete(request);
     this.rawResponseHandlers.delete(request);
   }
 
@@ -330,11 +375,10 @@ export class HostDownloads {
   }
 
   cancelRequest(request: number): void {
-    this.rawResponseHandlers.delete(request);
+    this.clearRawResponse(request);
     for (const [stream, item] of this.active) {
       if (item.request !== request) continue;
-      this.active.delete(stream);
-      this.allocated -= item.expectedSize ?? item.offset;
+      this.release(stream, item);
       this.cancel(stream);
     }
   }
@@ -342,14 +386,18 @@ export class HostDownloads {
   close(): void {
     const keys = Array.from(this.active.keys());
     for (let i = 0; i < keys.length; i++) {
-      void this.end(keys[i], false);
+      void this.end(keys[i], false, undefined, 'transport');
     }
     this.rawResponseHandlers.clear();
+    this.archiveWriters.clear();
   }
 
-  private fail(id: number, error?: StreamErrorPayload): void {
-    this.rawResponseHandlers.delete(id);
-    const err = error ?? { code: 'download', message: 'File download failed' };
-    this.deliver(JSON.stringify({ type: 'error', id, error: err }));
+  private fail(id: number, error?: StreamErrorPayload, cause: ResponseFailure = 'invalid_message'): void {
+    this.clearRawResponse(id);
+    if (error !== undefined) {
+      this.deliver(JSON.stringify({ type: 'error', id, error }));
+    } else {
+      this.onFailure?.(id, cause);
+    }
   }
 }

@@ -2129,15 +2129,13 @@ describe('list_agents models', () => {
     })
   })
 
-  it('documents that start_session mode should be omitted in Full access and avoid intermediate modes', () => {
+  it('describes inherited start_session permissions separately from review instructions', () => {
     const startTool = SESSION_TOOLS.find((tool) => tool.name === 'start_session')
-    const modeDesc = (
-      startTool?.inputSchema.properties as Record<string, { description?: string }> | undefined
-    )?.mode?.description
-    expect(modeDesc).toContain('Omit to inherit')
-    expect(modeDesc).toContain('Full access')
-    expect(modeDesc).toContain('workspace-write')
-    expect(modeDesc).toContain('agent')
+    const fields = startTool?.inputSchema.properties as Record<string, { description?: string }>
+    expect(fields.mode.description).toContain('Omit to inherit')
+    expect(fields.mode.description).toContain('Full access')
+    expect(fields.mode.description).toContain('unless the user specifies a mode')
+    expect(fields.prompt.description).toMatch(/do not edit/i)
   })
 
   it('exposes effort levels for Claude aliases even when cached levels only recorded default', async () => {

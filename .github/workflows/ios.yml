@@ -5,6 +5,7 @@ name: iOS
 # The shared language packs do not start it: what the app takes from them are the Bot avatar names,
 # which CI compares with the app's catalog on Linux (tools/yuyu/bot-figures.mjs --check).
 on:
+  workflow_call:
   pull_request:
     branches: [dev, main]
     paths:
@@ -31,7 +32,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-${{ github.ref }}
+  group: ios-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -85,9 +86,26 @@ jobs:
           key: ios-spm-${{ runner.os }}-${{ hashFiles('apps/ios/Packages/YuyuKit/Package.resolved', 'apps/ios/YuyuCode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
           restore-keys: |
             ios-spm-${{ runner.os }}-
+      # Temporarily ease the dev PR queue until the given Unix time. PRs to main always run in full.
+      - name: Select checks
+        id: checks
+        env:
+          LIGHT_CHECKS_UNTIL: ${{ vars.LIGHT_CHECKS_UNTIL }}
+        run: |
+          light=false
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_BASE_REF" == dev ]] &&
+             [[ "$LIGHT_CHECKS_UNTIL" =~ ^[0-9]+$ ]] && [ "$LIGHT_CHECKS_UNTIL" -gt "$(date +%s)" ]; then
+            light=true
+          fi
+          echo "light=$light" >> "$GITHUB_OUTPUT"
+      - name: Compile YuyuKit tests without running them
+        if: steps.checks.outputs.light == 'true'
+        timeout-minutes: 15
+        run: swift build --build-tests --build-system swiftbuild --package-path apps/ios/Packages/YuyuKit
       # Run serially with Swift Build so .xcstrings catalogs compile into .lproj bundles on Xcode 26
       # and timing-sensitive relay and channel tests are not starved on 3-vCPU runners.
       - name: Test YuyuKit
+        if: steps.checks.outputs.light != 'true'
         timeout-minutes: 15
         run: swift test --build-system swiftbuild --no-parallel --package-path apps/ios/Packages/YuyuKit
       # Run even if YuyuKit tests fail so a single run reports both package and app build issues.

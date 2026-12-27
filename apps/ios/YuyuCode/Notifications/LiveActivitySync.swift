@@ -623,7 +623,7 @@ enum LiveActivityPicker {
     case .move: return "Move \(subject)"
     case .read: return "Read \(subject)"
     case .fetch: return "Fetch \(subject)"
-    default: return tool.displayTitle
+    default: return tool.approvalTitle
     }
   }
 

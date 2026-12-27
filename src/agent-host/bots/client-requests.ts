@@ -32,6 +32,7 @@ export function projectRequestForClient(request: BotRequest): BotRequest {
     prompt === request.prompt &&
     summary === request.summary &&
     error === request.error &&
+    request.remoteRetry === undefined &&
     request.turnCeiling === undefined &&
     request.reportCeiling === undefined &&
     asked === request.source.asked &&
@@ -47,6 +48,7 @@ export function projectRequestForClient(request: BotRequest): BotRequest {
     error,
     source: asked === request.source.asked ? request.source : { ...request.source, asked },
   }
+  delete view.remoteRetry
   delete view.turnCeiling
   delete view.reportCeiling
   delete view.joinedDedupKeys

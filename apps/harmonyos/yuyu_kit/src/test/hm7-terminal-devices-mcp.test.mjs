@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
+import { HostCallError, HostRequestNotStarted, isUnsentHostRequest } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { devicePreviewText } from '../../../entry/src/main/ets/yuyu/YuyuDeviceText.ts';
 
 import {
   Vt100Emulator,
@@ -111,6 +113,64 @@ test('Vt100Emulator handles ANSI SGR, cursor movement, alt screen, DECCKM, scrol
   assert.equal(lock.onForeground(1000 + 5 * 60 * 1000), true);
   lock.unlock();
   assert.equal(lock.locked, false);
+});
+
+test('terminal link hits use printed cells, keep balanced punctuation and reject other schemes', () => {
+  const emu = new Vt100Emulator(100, 8);
+  const first = 'http://[::1]:5173/';
+  const second = 'https://example.org/a(b)?q=字#here';
+  emu.feed('  <\x1b[32m' + first + '\x1b[0m> (' + second + ').\r\n');
+  const line = emu.plainLines()[0];
+  for (let col = 0; col < emu.cols; col++) {
+    const expected = [first, second].find(url => col >= line.indexOf(url) && col < line.indexOf(url) + url.length);
+    assert.equal(emu.webLinkAt(0, col, 0), expected ?? null, 'column ' + col);
+  }
+  emu.feed('参见：HTTPS://example.org/path。\r\n');
+  assert.equal(emu.webLinkAt(1, 5, 0), 'HTTPS://example.org/path');
+  for (const bad of ['file:///etc/test', 'ftp://example.org', 'javascript:https://example.org',
+    'xhttps://example.org', 'https:///empty', 'https://a@b', 'http://host:99999', 'https://x/\\bad']) {
+    emu.feed('\r\x1b[2K' + bad);
+    for (let i = 0; i < bad.length; i++) assert.equal(emu.webLinkAt(2, i, 0), null, bad);
+  }
+});
+
+test('link taps follow actual wraps across scrollback but never hard breaks or a different screen', () => {
+  const emu = new Vt100Emulator(20, 8);
+  const url = 'https://example.org/this/path/is/long?foo=one&bar=two';
+  emu.feed(' '.repeat(17) + url.slice(0, 3));
+  emu.feed(url.slice(3) + '\r\n' + 'line\r\n'.repeat(5));
+  assert.equal(emu.scrollbackLength, 2);
+  assert.equal(emu.webLinkAt(0, 1, 0), url);
+  assert.equal(emu.webLinkAt(0, 17, 2), url);
+  assert.equal(emu.webLinkAt(3, 3, 2), url);
+  assert.equal(emu.webLinkAt(0, 16, 2), null);
+  assert.equal(emu.webLinkAt(0, 20, 2), null);
+  assert.equal(emu.webLinkAt(-1, 1, 0), null);
+  emu.feed('\x1b[?1049hhttps://example.org/\r\nother');
+  assert.equal(emu.webLinkAt(0, 1, 2), 'https://example.org/');
+  assert.equal(emu.webLinkAt(1, 1, 2), null);
+  emu.feed('\x1b[?1049l');
+  assert.equal(emu.webLinkAt(0, 1, 0), url);
+  emu.resize(40, 10);
+  assert.equal(emu.webLinkAt(1, 7, 0), url);
+  emu.feed('\x1b[2;1H\x1b[2Kother');
+  assert.equal(emu.webLinkAt(1, 2, 0), null);
+  emu.reset();
+  assert.equal(emu.webLinkAt(0, 17, 0), null);
+});
+
+test('terminal line operations move at most one screen at a time', () => {
+  const emu = new Vt100Emulator(20, 8);
+  emu.feed('one\r\ntwo\x1b[99S');
+  assert.equal(emu.scrollbackLength, emu.rows);
+  assert.equal(emu.plainLines()[0], '');
+
+  emu.feed('\x1b[Hfirst\r\nsecond\x1b[1S');
+  assert.equal(emu.scrollbackLength, emu.rows + 1);
+  assert.equal(emu.plainLines()[0], 'second');
+  emu.feed('\x1b[99T');
+  assert.equal(emu.scrollbackLength, emu.rows + 1);
+  assert.ok(emu.plainLines().every(line => !line));
 });
 
 test('Vt100Emulator.resize keeps newest lines and prompt on shrink, restores from scrollback on grow, and handles alt screen', () => {
@@ -603,3 +663,501 @@ test('an MCP server whose saved keys wait to be confirmed is told from one that 
   assert.equal(summary.attentionCounts.mcpKeys, 1);
   assert.equal(summary.attentionCounts.mcpError, 1);
 });
+
+const avcDescription = [1, 100, 0, 31, 255, 225, 0, 2, 103, 66, 1, 0, 2, 104, 206];
+const keyPicture = [0, 0, 0, 2, 101, 136];
+const deltaPicture = [0, 0, 0, 2, 65, 154];
+const portrait = { width: 540, height: 960, orientation: 'portrait', codec: 'avc1.64001f' };
+
+async function preview() {
+  const { MobileDevicePreview } = await import('../main/ets/index.ts');
+  const sent = [], done = [], shown = [], resets = [];
+  const port = {
+    configure(screen, codec, sets) { sent.push([codec, ...sets.slice(0, 5)]); return true; },
+    submit(key, data) { sent.push([key, ...data]); return true; },
+    reset() { resets.push('closed'); },
+    done(seq) { done.push(seq); },
+    shown(frame) { shown.push(frame.seq); },
+    lost(reason) { resets.push(reason); },
+  };
+  const stream = new MobileDevicePreview(port);
+  function frame(seq, kind, data) {
+    const event = parseMobileDeviceWireEvent('device.frame', {
+      deviceId: 'sim', seq, kind, data: Buffer.from(data).toString('base64'),
+    });
+    return stream.frame(event.seq, event.frameKind, new Uint8Array(Buffer.from(event.frameData, 'base64')));
+  }
+  return { stream, frame, sent, done, shown, resets };
+}
+
+test('device replay waits for screen and cumulatively acknowledges only completed pictures', async () => {
+  const { stream, frame, sent, done, shown } = await preview();
+  frame(1, 'description', avcDescription);
+  assert.equal(frame(2, 'seed', [255, 216, 255, 217]), true);
+  frame(3, 'delta', deltaPicture);
+  frame(4, 'key', keyPicture);
+  frame(5, 'delta', deltaPicture);
+  stream.screen(portrait);
+  frame(6, 'delta', deltaPicture);
+  frame(7, 'seed', [255, 216, 255, 217]);
+  assert.deepEqual(sent, [['avc',0,0,0,1,103], [true,0,0,0,1,101,136],
+    [false,0,0,0,1,65,154], [false,0,0,0,1,65,154]]);
+  assert.equal(done.at(-1), 3);
+  stream.completed(1);
+  assert.equal(done.at(-1), 4);
+  stream.completed(2);
+  assert.deepEqual(shown, [4,5,6]);
+  assert.equal(done.at(-1), 7);
+  assert.equal(frame(8, 'seed', [255, 216, 255, 217]), false);
+});
+
+test('rotation, invalid NALs and decoder loss all require a fresh key', async () => {
+  const { stream, frame, sent, shown, resets } = await preview();
+  stream.screen(portrait);
+  frame(1, 'description', avcDescription);
+  frame(2, 'key', keyPicture);
+  stream.screen({ ...portrait, width: 960, height: 540, orientation: 'landscape_left' });
+  stream.completed(1);
+  frame(3, 'delta', deltaPicture);
+  frame(4, 'key', [0,0,0,7,101]);
+  frame(5, 'delta', deltaPicture);
+  assert.deepEqual(shown, []);
+  assert.equal(sent.filter(([key]) => typeof key === 'boolean').length, 1);
+  frame(6, 'key', keyPicture);
+  stream.fail();
+  frame(7, 'delta', deltaPicture);
+  frame(8, 'key', keyPicture);
+  stream.completed(1);
+  assert.deepEqual(shown, [8]);
+  assert.ok(resets.includes('lost'));
+  stream.screen({ ...portrait, width: 9000 });
+  assert.equal(resets.at(-1), 'unsupported');
+});
+
+test('device HEVC uses VPS/SPS/PPS and rejects a mislabeled AVC picture', async () => {
+  const { stream, frame, sent } = await preview();
+  stream.screen({ ...portrait, codec: 'hvc1.1.6.L153.B0' });
+  frame(1, 'description', [1,...Array(20).fill(0),255,3,...[32,33,34].flatMap(n => [n,0,1,0,2,n*2,1])]);
+  frame(2, 'key', [0,0,0,3,38,1,12]);
+  frame(3, 'key', keyPicture);
+  assert.deepEqual(sent, [['hevc',0,0,0,1,64], [true,0,0,0,1,38,1,12]]);
+});
+
+test('watch returns the screen inside its response envelope', async () => {
+  const { parseMobileDeviceScreen } = await import('../../../entry/src/main/ets/state/MobileDeviceProtocol.ts');
+  assert.deepEqual(parseMobileDeviceScreen({ screen: portrait }), portrait);
+});
+
+test('device replay acknowledges delivered sequence numbers across gaps', async () => {
+  const { stream, frame, done } = await preview();
+  stream.screen(portrait);
+  frame(1, 'description', avcDescription);
+  frame(17, 'key', keyPicture);
+  frame(19, 'delta', deltaPicture);
+  assert.deepEqual(done, [1]);
+  stream.completed(1);
+  assert.deepEqual(done, [1, 17]);
+});
+
+async function devicePage(t, options = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 10000 });
+  const kit = await import('../main/ets/index.ts');
+  const { load } = await import('./ets-page.mjs');
+  const { parseMobileDeviceWireEvent } = await import('../../../entry/src/main/ets/state/MobileDeviceProtocol.ts');
+  const { mediaBytesToDataUrl } = await import('../../../entry/src/main/ets/state/MediaProtocol.ts');
+  const calls = [];
+  const device = { id: 'sim', state: 'booted', kind: 'simulator', sessionId: 's', problems: [], input: true };
+  let online = true;
+  const store = {
+    desktopReachable: () => online, isHostConnected: () => online, hostById: () => ({}),
+    onHostEvent: () => () => {}, retainDeviceListWatch() {}, releaseDeviceListWatch() {},
+    listMobileDevicesFull: async () => [device],
+    deviceWatch: async (...args) => {
+      calls.push(['watch', ...args]);
+      if (options.pending) return options.pending;
+      if (options.watch) throw new HostCallError(options.watch, options.watch);
+      return portrait;
+    },
+    deviceUnwatch: async (...args) => { calls.push(['unwatch', ...args]); },
+    deviceFrame: async () => null, deviceAppearance: async () => null,
+    deviceScreenshot: async () => {
+      calls.push(['shot']);
+      if (options.noShot) throw new HostCallError('unknown_method', 'unknown_method');
+      return options.shot ? options.shot() : 'AA==';
+    },
+    showToast: message => calls.push(['toast', message]),
+    deviceSendInput: async (...args) => {
+      calls.push(['input', ...args]);
+      if (options.send) await options.send();
+    },
+    deviceAck: async (...args) => { calls.push(['ack', ...args]); },
+  };
+  const { deviceDisconnectLabel } = load('components/LiveSurfaceParts.ets', kit);
+  const { DeviceViewerPage } = load('pages/DeviceViewerPage.ets', {
+    ...kit, ...load('theme/TerminalDevicesStrings.ets'), HostCallError, HostRequestNotStarted, isUnsentHostRequest, parseMobileDeviceWireEvent,
+    ...await import('../../../entry/src/main/ets/yuyu/YuyuDeviceText.ts'),
+    deviceDisconnectLabel, mediaBytesToDataUrl, emptySecuritySnapshot: () => ({ locked: false }),
+    systemDateTime: { getUptime: Date.now, TimeType: {} },
+    util: { Base64Helper: class { decodeSync(s) { return new Uint8Array(Buffer.from(s, 'base64')); } } },
+    DeviceVideoController: class { surfaceId = '1'; },
+    createDeviceDecoder: () => ({
+      submit: () => true, poll: () => ({ completed: 1, width: 540, height: 960 }), close() {},
+    }),
+  });
+  const page = Object.assign(new DeviceViewerPage.struct(), { store, hostId: 'h', sessionId: 's', initialDevice: device });
+  const tick = async ms => { t.mock.timers.tick(ms); await new Promise(resolve => setImmediate(resolve)); };
+  page.aboutToAppear();
+  t.after(() => page.aboutToDisappear());
+  await tick(0);
+  function event(type, raw) { page.handleHostEvent({ type, raw: { deviceId: 'sim', ...raw } }); }
+  function frame(seq, kind, bytes) { event('device.frame', { seq, kind, data: Buffer.from(bytes).toString('base64') }); }
+  return { calls, page, frame, tick, event, online: value => { online = value; page.syncVisibility(); } };
+}
+
+test('ten seconds live never poll screenshots and a late seed cannot replace decoded video', async t => {
+  const { calls, page, frame, tick } = await devicePage(t);
+  frame(1, 'description', avcDescription);
+  frame(2, 'key', keyPicture);
+  await tick(4);
+  assert.deepEqual(calls.filter(c => c[0] === 'ack').map(c => c.at(-1)), [1]);
+  await tick(20);
+  frame(3, 'seed', [255,216,255,217]);
+  await tick(10000);
+  assert.equal(page.frameDataUrl, '');
+  assert.equal(page.liveVideo, true);
+  assert.equal(calls.filter(c => c[0] === 'shot').length, 0);
+});
+
+test('device reconnect, lock and restart each retire the old watch before reconnecting', async t => {
+  const { calls, page, tick, event, online, frame } = await devicePage(t);
+  frame(1, 'description', avcDescription);
+  online(false);
+  await tick(1000);
+  online(true);
+  await tick(1100);
+  page.security = { locked: true };
+  page.syncVisibility();
+  page.security.locked = false;
+  page.syncVisibility();
+  await tick(1100);
+  event('devices.restarted');
+  event('devices.restarted');
+  await tick(1100);
+  assert.deepEqual(calls.map(c => c[0]), ['watch','unwatch','watch','unwatch','watch','unwatch','watch']);
+  page.hostId = 'other';
+  page.onHostChanged();
+  assert.deepEqual(calls.at(-1), ['unwatch','h','sim','s']);
+});
+
+test('a restricted watch or changed owner stops requests, including screenshots', async t => {
+  const { calls, page, tick, event } = await devicePage(t, { watch: 'restricted' });
+  await tick(10000);
+  assert.equal(page.streamState, 'error');
+  assert.equal(calls.filter(c => c[0] === 'shot').length, 0);
+  const before = calls.length;
+  event('devices.restarted');
+  event('devices.changed', { devices: [{ id: 'sim', sessionId: 'other', state: 'booted' }] });
+  await tick(10000);
+  assert.equal(calls.length, before);
+});
+
+test('fallback has a reason, a single flight and ignores old screenshots on ownership loss', async t => {
+  let resolve;
+  const pending = new Promise(r => { resolve = r; });
+  const { calls, page, event, tick } = await devicePage(t, { watch: 'unknown_method', shot: () => pending });
+  await tick(10000);
+  assert.ok(page.fallbackReason);
+  assert.equal(calls.filter(c => c[0] === 'shot').length, 1);
+  event('devices.changed', { devices: [] });
+  resolve('AA==');
+  await tick(3000);
+  assert.equal(page.frameDataUrl, '');
+  assert.equal(calls.filter(c => c[0] === 'shot').length, 1);
+});
+
+test('an older computer without watch or screenshots stops with an explanation', async t => {
+  const { calls, page, tick } = await devicePage(t, { watch: 'method_not_found', noShot: true });
+  await tick(5000);
+  assert.equal(calls.filter(c => c[0] === 'shot').length, 1);
+  assert.equal(page.streamState, 'error');
+  assert.equal(page.streamError, 'This computer cannot preview this device.');
+});
+
+test('a pending watch cannot trigger snapshot fallback before a rejection', async t => {
+  let reject;
+  const pending = new Promise((_, r) => { reject = r; });
+  const { calls, event, frame, page, tick } = await devicePage(t, { pending });
+  event('device.screen', { screen: { ...portrait, codec: 'vp9' } });
+  frame(1, 'seed', [255,216,255,217]);
+  await tick(20);
+  reject(new Error('restricted'));
+  await tick(1000);
+  assert.equal(page.streamState, 'error');
+  assert.deepEqual(calls.map(c => c[0]), ['watch','unwatch']);
+});
+
+test('owner loss clears the live watch and an unsent acknowledgement', async t => {
+  const { calls, event, frame, page, tick } = await devicePage(t);
+  frame(1, 'description', avcDescription);
+  event('devices.changed', { devices: [{ id: 'sim', state: 'booted', sessionId: 'another' }] });
+  await tick(3000);
+  assert.equal(page.streamState, 'error');
+  assert.deepEqual(calls.map(c => c[0]), ['watch','unwatch']);
+});
+
+test('simulator turns once and touch coordinates stay in the displayed orientation', async t => {
+  const { page, event } = await devicePage(t);
+  event('device.screen', { screen: { ...portrait, orientation: 'landscape_left' } });
+  assert.equal(page.deviceAspectRatio(), 960 / 540);
+  assert.equal(page.pictureRotation(), 90);
+  page.stageWidth = 480;
+  page.stageHeight = 270;
+  page.device.input = true;
+  const inputs = [];
+  page.inputQueue = { enqueue: input => inputs.push(input), clear() {} };
+  page.handleTouchEvent({ type: 'TouchType.Down', touches: [{ x: 120, y: 216 }] });
+  assert.deepEqual(inputs, [{ type: 'touch', phase: 'begin', x: 0.25, y: 0.8, finger: 0 }]);
+  event('device.screen', { screen: { ...portrait, orientation: 'landscape_right' } });
+  assert.equal(page.pictureRotation(), -90);
+  event('device.screen', { screen: { ...portrait, orientation: 'portrait_upside_down' } });
+  assert.equal(page.pictureRotation(), 180);
+  event('device.screen', { screen: { ...portrait, width: 960, height: 540, orientation: 'landscape_left' } });
+  assert.equal(page.deviceAspectRatio(), 960 / 540);
+  assert.equal(page.pictureRotation(), 0);
+});
+
+test('snapshot mode retains ordered input only while the session holds the device', async t => {
+  const { page, event, calls, tick } = await devicePage(t, { watch: 'unknown_method' });
+  page.sendHardwareButton('home');
+  await tick(1);
+  event('device.opened', { sessionId: 'other' });
+  page.sendHardwareButton('back');
+  await tick(1);
+  assert.deepEqual(calls.filter(([key]) => key === 'input'), [
+    ['input','h','sim','s',{ type: 'button', button: 'home' }],
+  ]);
+});
+
+test('a missing key after reconfiguration recovers once without opening the device', async t => {
+  const { calls, frame, tick } = await devicePage(t);
+  frame(1, 'description', avcDescription);
+  frame(2, 'key', keyPicture);
+  await tick(40);
+  frame(3, 'description', [...avcDescription.slice(0,-1), 207]);
+  frame(4, 'delta', deltaPicture);
+  await tick(3000);
+  await tick(1);
+  assert.equal(calls.filter(([key]) => key === 'watch').length, 2);
+  assert.equal(calls.filter(([key]) => key === 'unwatch').length, 1);
+});
+
+test('pending and stopped previews keep device text until a working preview sends it', async t => {
+  let resolve;
+  const pending = new Promise(r => { resolve = r; });
+  const { calls, page, event, tick } = await devicePage(t, { pending });
+  const keyboard = () => page.moreMenu().find(item => item.value === page.copy().typeOnDevice);
+  page.textDraft = 'keep me';
+  page.sendText();
+  assert.equal(page.textDraft, 'keep me');
+  assert.equal(calls.at(-1)[0], 'toast');
+  assert.equal(keyboard(), undefined);
+  resolve(portrait);
+  await tick(0);
+  const oldMenu = keyboard();
+  assert.ok(oldMenu);
+  event('device.stream', { state: 'stopped' });
+  assert.equal(keyboard(), undefined);
+  oldMenu.action();
+  assert.equal(page.keyboardOpen, false);
+  page.sendText();
+  assert.equal(page.textDraft, 'keep me');
+  assert.equal(calls.filter(c => c[0] === 'input').length, 0);
+  await page.startStream();
+  page.sendText();
+  await tick(0);
+  assert.equal(calls.find(c => c[0] === 'input').at(-1).text, 'keep me');
+  assert.equal(page.textDraft, '');
+});
+
+test('device input keeps unsent chunks and never clears a newer draft', async t => {
+  let count = 0;
+  const { page, tick } = await devicePage(t, { send: async () => {
+    if (++count === 2) throw new HostCallError('restricted', 'Input refused');
+  } });
+  page.textDraft = 'x'.repeat(4096) + 'tail';
+  page.sendText();
+  await tick(0);
+  assert.equal(page.textDraft, 'tail');
+  await page.startStream();
+  page.sendText();
+  page.textDraft = 'later';
+  await tick(0);
+  assert.equal(page.textDraft, 'later');
+  page.hostId = 'other';
+  page.onHostChanged();
+  assert.equal(page.textDraft, '');
+});
+
+test('text typed while an input is pending is the only text sent next', async t => {
+  const ack = Promise.withResolvers();
+  const { page, calls, tick } = await devicePage(t, { send: () => ack.promise });
+  page.textDraft = 'first';
+  page.sendText();
+  assert.equal(page.textDraft, '');
+  page.textDraft += 'next';
+  page.sendText();
+  ack.resolve();
+  await tick(0);
+  assert.equal(page.textDraft, 'next');
+  page.sendText();
+  await tick(0);
+  assert.deepEqual(calls.filter(c => c[0] === 'input').map(c => c.at(-1).text), ['first', 'next']);
+  assert.equal(page.textDraft, '');
+});
+
+test('failed device text restores only the unconfirmed suffix before later edits', async t => {
+  const ack = Promise.withResolvers();
+  let n = 0;
+  const { page, calls, tick } = await devicePage(t, { send: async () => {
+    if (++n === 2) await ack.promise;
+  } });
+  const rest = 'b'.repeat(4096) + 'last';
+  page.textDraft = 'a'.repeat(4096) + rest;
+  page.sendText();
+  await tick(0);
+  page.textDraft = 'next';
+  ack.reject(new HostCallError('restricted', 'Input refused'));
+  await tick(0);
+  assert.equal(page.textDraft, rest + 'next');
+  assert.equal(calls.filter(c => c[0] === 'input').length, 2);
+  await page.startStream();
+  assert.equal(page.textDraft, rest + 'next');
+});
+
+test('a late device success leaves only unsent chunks and newer typing after a pause', async t => {
+  const ack = Promise.withResolvers();
+  const { page, calls, tick } = await devicePage(t, { send: () => ack.promise });
+  const first = 'a'.repeat(4096);
+  page.textDraft = first + 'tail';
+  page.sendText();
+  page.textDraft = 'later';
+  page.foreground = false;
+  page.syncVisibility();
+  assert.equal(page.textDraft, 'taillater');
+  page.foreground = true;
+  page.syncVisibility();
+  await tick(0);
+  page.sendText();
+  assert.equal(calls.filter(c => c[0] === 'input').length, 1);
+  ack.resolve();
+  await tick(0);
+  assert.equal(page.textDraft, 'taillater');
+  page.sendText();
+  await tick(0);
+  assert.deepEqual(calls.filter(c => c[0] === 'input').map(c => c.at(-1).text), [first, 'taillater']);
+});
+
+test('a late device refusal restores the rejected chunk once without stopping the new stream', async t => {
+  const ack = Promise.withResolvers();
+  const { page, tick, online } = await devicePage(t, { send: () => ack.promise });
+  page.textDraft = 'first';
+  page.sendText();
+  online(false);
+  assert.equal(page.textDraft, '');
+  online(true);
+  await tick(0);
+  page.textDraft = 'second';
+  ack.reject(new HostCallError('restricted', 'Input refused'));
+  await tick(0);
+  assert.equal(page.textDraft, 'firstsecond');
+  assert.equal(page.canType(), true);
+});
+
+for (const paused of [true, false]) {
+  test('an uncertain device reply asks the user to check before typing again, paused=' + paused, async t => {
+    const ack = Promise.withResolvers();
+    const { page, calls, tick } = await devicePage(t, { send: () => ack.promise });
+    page.language = paused ? 'zh-CN' : 'en';
+    page.textDraft = 'first';
+    page.sendText();
+    page.textDraft = 'later';
+    if (paused) {
+      page.foreground = false;
+      page.syncVisibility();
+    }
+    ack.reject(new Error('host_restarted'));
+    await tick(0);
+    assert.equal(page.textDraft, 'later');
+    if (paused) {
+      assert.equal(calls.some(c => c[0] === 'toast'), false);
+      page.foreground = true;
+      page.syncVisibility();
+      await tick(0);
+    }
+    page.syncVisibility();
+    const notice = devicePreviewText(page.language).textUnconfirmed;
+    assert.ok(notice);
+    assert.deepEqual(calls.filter(c => c[0] === 'toast'), [['toast', notice]]);
+  });
+}
+
+test('a late text refusal belongs to the original preview even after switching back', async t => {
+  const ack = Promise.withResolvers();
+  const { page, tick } = await devicePage(t, { send: () => ack.promise });
+  page.textDraft = 'original';
+  page.sendText();
+  page.hostId = 'other';
+  page.onHostChanged();
+  assert.equal(page.textDraft, '');
+  page.hostId = 'h';
+  page.onHostChanged();
+  await tick(0);
+  page.textDraft = 'new draft';
+  ack.reject(new HostCallError('restricted', 'Input refused'));
+  await tick(0);
+  assert.equal(page.textDraft, 'new draft');
+});
+
+test('losing input while typing returns the queued text once and preserves the end of a touch', async t => {
+  const ack = Promise.withResolvers();
+  const { page, calls, tick } = await devicePage(t, { send: () => ack.promise });
+  const rest = 'b'.repeat(4096) + 'tail';
+  page.textDraft = 'a'.repeat(4096) + rest;
+  page.sendText();
+  page.inputQueue.enqueue({ type: 'touch', phase: 'end', x: 0.5, y: 0.5, finger: 0 });
+  page.textDraft = 'more';
+  page.device.input = false;
+  ack.resolve();
+  await tick(0);
+  assert.equal(page.textDraft, rest + 'more');
+  assert.equal(calls.filter(c => c[0] === 'toast').length, 1);
+  assert.deepEqual(calls.filter(c => c[0] === 'input').map(c => c.at(-1).type), ['text', 'touch']);
+});
+
+for (const paused of [false, true]) {
+  test('device text keeps the unsent input before newer edits, paused=' + paused, async t => {
+    const ack = Promise.withResolvers();
+    const { page, calls, tick } = await devicePage(t, { send: () => ack.promise });
+    page.language = paused ? 'zh-CN' : 'en';
+    const input = 'a'.repeat(4096) + 'tail';
+    page.textDraft = input;
+    page.sendText();
+    page.textDraft = 'later';
+    if (paused) {
+      page.foreground = false;
+      page.syncVisibility();
+    }
+    ack.reject(new HostRequestNotStarted('unavailable'));
+    await tick(0);
+    assert.equal(page.textDraft, input + 'later');
+    if (paused) {
+      assert.equal(calls.some(c => c[0] === 'toast'), false);
+      page.foreground = true;
+      page.syncVisibility();
+      await tick(0);
+    }
+    page.syncVisibility();
+    assert.deepEqual(calls.filter(c => c[0] === 'toast'), [['toast', devicePreviewText(page.language).textNotSent]]);
+    assert.equal(calls.filter(c => c[0] === 'input').length, 1);
+  });
+}

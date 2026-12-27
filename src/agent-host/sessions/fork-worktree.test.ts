@@ -853,7 +853,7 @@ it.each([
       ? { bot: { botId: 'bot-1', role: 'work', sourceKind: 'main' }, received: 'owner' }
       : {}),
     workOrigin: 'report',
-    stillOwn: true,
+    ownSince: 0,
     description: null,
     branch: null,
   }
@@ -864,12 +864,12 @@ it.each([
       ? await h.sessions.fork('src', undefined, 'same')
       : await h.sessions.copyBotWorkSession('src')
   await h.sessions.flush()
-  // As it was written: one that is read back has no `stillOwn` without an origin.
+  // As it was written: one that is read back has no `ownSince` without an origin.
   const written = await readFile(path.join(dir, 'state', 'sessions.json'), 'utf8')
   const { sessions } = JSON.parse(written) as { sessions: SessionRecord[] }
   const copy = sessions.find((item) => item.id === id)
   expect(copy).toMatchObject({ origin: 'user' })
-  for (const key of ['workOrigin', 'stillOwn', 'received']) expect(copy).not.toHaveProperty(key)
+  for (const key of ['workOrigin', 'ownSince', 'received']) expect(copy).not.toHaveProperty(key)
 })
 
 describe('pre-takeover reply fork worktree handling (#7214)', () => {

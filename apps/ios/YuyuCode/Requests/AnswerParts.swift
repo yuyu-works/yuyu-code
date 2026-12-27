@@ -319,6 +319,7 @@ struct AskCode: View {
   var foldId: String? = nil
   /// Reports whether all of the text is currently visible (not clipped, or expanded via Show all).
   var onWholeChange: ((Bool) -> Void)? = nil
+  var onExpand: (() -> Void)? = nil
   @Environment(\.requestFoldGate) private var foldGate
   @State private var foldOwner = UUID()
   @State private var open = false
@@ -403,6 +404,9 @@ struct AskCode: View {
           withAnimation(.easeOut(duration: 0.2)) { open = true }
         }
       }
+    }
+    .onChange(of: open) { _, expanded in
+      if expanded { onExpand?() }
     }
     .onChange(of: isWhole, initial: true) { _, next in
       onWholeChange?(next)
@@ -639,7 +643,7 @@ extension ToolEntry {
     case .move: return String(localized: "Move \(line)")
     case .read: return String(localized: "Read file \(line)")
     case .fetch: return String(localized: "Fetch \(line)")
-    default: return title.isEmpty ? line : title
+    default: return title.isEmpty ? line : approvalTitle
     }
   }
 }
@@ -669,7 +673,7 @@ struct PermissionWords {
     case .move: return .init(icon: .fileEdit, title: Text("Move a file"))
     case .read: return .init(icon: .fileView, title: Text("Read a file"))
     case .search: return .init(icon: .search, title: Text("Search"))
-    default: return .init(icon: tool.kindIcon, title: Text(verbatim: tool.title))
+    default: return .init(icon: tool.kindIcon, title: Text(verbatim: tool.approvalTitle))
     }
   }
 

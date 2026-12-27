@@ -98,6 +98,12 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
   /// What the last weeks used, for the Usage widget; nil until a computer has answered.
   public var spend: Spend?
 
+  /// A cached reading from another local day cannot answer what was used today.
+  public func spend(on date: Date, calendar: UsageCalendar = UsageCalendar()) -> Spend? {
+    guard spend?.day == calendar.day(of: date.timeIntervalSince1970 * 1000) else { return nil }
+    return spend
+  }
+
   /// Tokens and their estimated cost over all computers.
   public struct Spend: Codable, Hashable, Sendable {
     public struct CurrencyAmount: Codable, Hashable, Sendable {
@@ -281,7 +287,7 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
     snapshot.spend = Spend(
       days: (0..<Spend.shownDays).map { day in shares[(day * 3) % 7].map { $0 * (900_000 + day * 40_000) } },
       agents: ["Claude", "Codex", "Gemini"], today: 105_000_000, todayCost: 43, month: 4_900_000_000, monthCost: 1996,
-      day: ms)
+      day: UsageCalendar().day(of: ms))
     snapshot.hostNames = ["": "MacBook Pro"]
     snapshot.hostSystems = ["": "macOS"]
     return snapshot

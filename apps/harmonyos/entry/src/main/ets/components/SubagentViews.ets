@@ -29,6 +29,7 @@ import { TurnDots } from './TurnDots';
 import { showAppToast } from './ToastOverlay';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
+import { subSessionWaitingCount } from '../yuyu/YuyuWaitingText';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 
 function qualifyChildId(hostId: string, rawSessionId: string): string {
@@ -457,7 +458,7 @@ export struct SubSessionsPage {
     const waiting = this.waitingChildren().length;
     const running = this.runningChildren().length;
     const parts: string[] = [];
-    if (waiting > 0) parts.push(copy.subSessionsNeedsYou.replace('{count}', `${waiting}`));
+    if (waiting > 0) parts.push(subSessionWaitingCount(this.strings.language, waiting));
     if (running > 0) parts.push(copy.subSessionsRunning.replace('{count}', `${running}`));
     return parts.join(' · ');
   }

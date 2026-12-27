@@ -918,8 +918,10 @@ function BotChangeLine({
   const botName = done ? (outcome.botName ?? entry.bot.name) : entry.bot.name
   const opens = done && entry.action !== 'delete' ? outcome.botId : null
   const notes = [
-    sessionHostName,
-    entry.device ? t('session:settingsChange.answeredOn', { device: entry.device.name }) : null,
+    sessionHostName && markHidden(sessionHostName),
+    entry.device
+      ? t('session:settingsChange.answeredOn', { device: markHidden(entry.device.name) })
+      : null,
   ].filter((note): note is string => !!note)
 
   const body = failed ? (

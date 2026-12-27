@@ -497,17 +497,16 @@ extension HostClient {
 
   /// 在 Bot 面板中同意或忽略一条外部记忆提议（`bots.answerMemoryProposal`）。
   public func answerBotMemoryProposal(
-    botId: String, sessionId: String, entryId: String, remember: Bool
+    botId: String, sessionId: String, entryId: String, remember: Bool, digest: String? = nil
   ) async throws {
-    try await send(
-      "bots.answerMemoryProposal",
-      [
-        "botId": .string(botId),
-        "sessionId": .string(sessionId),
-        "entryId": .string(entryId),
-        "decision": .string(remember ? "remember" : "skip"),
-      ]
-    )
+    var params: JSONObject = [
+      "botId": .string(botId),
+      "sessionId": .string(sessionId),
+      "entryId": .string(entryId),
+      "decision": .string(remember ? "remember" : "skip"),
+    ]
+    if remember, let digest { params["digest"] = .string(digest) }
+    try await send("bots.answerMemoryProposal", .object(params))
   }
 
   // MARK: - 一对一与共享外部渠道

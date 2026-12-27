@@ -128,7 +128,6 @@ import {
   modeOf,
   resolveServiceTier,
   sandboxPolicyFor,
-  sandboxPolicyWithAdditionalDirs,
   SERVICE_TIER_ID,
   serviceTierParam,
   sideQuestionSettings,
@@ -145,6 +144,7 @@ import {
   isRecord,
   type ConfiguredMcpServers,
 } from './configured-mcp'
+import { extractConfiguredServiceTier, matchingRelayConfig, userTier } from './configured-provider'
 import { estimateMcpServers, estimateSkills } from './context'
 import { codexLoginOutput } from './login'
 import { codexBrowserCallback } from './callback'
@@ -217,12 +217,14 @@ import type {
   TokenUsageBreakdown,
   Turn,
   TurnError,
+  TurnStartParams,
   UserInput,
 } from './protocol'
 import { neutralCodexCwd } from './neutral-cwd'
 import { readCodexDefaultMode } from './originator'
 import { codexContextWindows, type CodexContextWindows, type ThreadWindow } from './context-windows'
 import { messageStream, methodNotFound, RpcClosed, RpcError, RpcPeer } from './rpc'
+import { botModeAtStart, holdTurnPolicy, nativeOverrides, type TurnPolicy } from './turn-policy'
 import {
   isSubagentNotification,
   shouldWrapSubagentNotification,
@@ -239,6 +241,7 @@ import {
   ThreadLifecycle,
   type ThreadLifecycleHost,
 } from './thread-lifecycle'
+import { readThreadHistory } from './thread-history'
 import { SkillLists, type SkillPlan } from './skill-lists'
 import { firstUserItemText, listedTitle, subagentParentId, subagentTitle } from './thread-titles'
 
@@ -449,39 +452,6 @@ function sandboxMode(policy: SandboxPolicy): SandboxMode {
   if (policy.type === 'readOnly') return 'read-only'
   if (policy.type === 'dangerFullAccess') return 'danger-full-access'
   return 'workspace-write'
-}
-
-/**
- * Extracts the effective `service_tier` from `config/read`, honoring `projectTrusted` so
- * untrusted project layers cannot override the user's configured tier.
- */
-function extractConfiguredServiceTier(
-  response: ConfigReadResponse,
-  projectTrusted: boolean,
-): string | null {
-  const readTier = (value: unknown): string | null => {
-    if (!isRecord(value)) return null
-    const raw = typeof value.service_tier === 'string' ? value.service_tier : value.serviceTier
-    if (typeof raw !== 'string') return null
-    const trimmed = raw.trim()
-    return trimmed === '' ? null : trimmed
-  }
-  if (Array.isArray(response.layers) && response.layers.length > 0) {
-    let tier: string | null = null
-    let ignoredProjectTier = false
-    for (const layer of [...response.layers].reverse()) {
-      const layerTier = readTier(layer.config)
-      if (layerTier === null) continue
-      const active = projectTrusted || layer.name?.type !== 'project'
-      if (!active) {
-        ignoredProjectTier = true
-        continue
-      }
-      tier = layerTier
-    }
-    if (tier !== null || ignoredProjectTier) return tier
-  }
-  return readTier(response.config)
 }
 
 /**
@@ -727,6 +697,7 @@ interface CodexSuggestionState {
 }
 
 interface Prompting {
+  botTurn?: PromptOptions['botTurn']
   turnId: string | null
   cancel: boolean
   /** Turn id for which `turn/interrupt` has already been dispatched for this prompt. */
@@ -811,12 +782,8 @@ interface ThreadRecord {
   planProposeTimer: ReturnType<typeof setTimeout> | null
   /** The items of questions Codex asked without waiting, each asked of the user once. */
   asked: Set<string>
-  /**
-   * Sandbox type active for the currently running turn, or null while idle. Prevents mid-turn
-   * `thread/settings/update` from flipping MCP approval policy to `never` while the running turn
-   * stays locked to a restricted sandbox.
-   */
-  activeTurnSandbox: SandboxPolicy['type'] | null
+  /** Null between turns and when Codex started a turn without telling us its policy. */
+  activeTurnPolicy: TurnPolicy | null
   /** Whether a Full access `approvalPolicy: 'never'` sync was deferred until the running turn ends. */
   deferredModeSync: boolean
   /**
@@ -896,7 +863,7 @@ function threadRecord(
     plan: null,
     planProposeTimer: null,
     asked: new Set(),
-    activeTurnSandbox: null,
+    activeTurnPolicy: null,
     deferredModeSync: false,
     sandboxConstrained: false,
     lastCompletedTurnId: null,
@@ -1124,7 +1091,7 @@ export class CodexConnection implements AgentConnection {
         if (record.agentTurnId === null) continue
         record.agentTurnId = null
         record.running = null
-        record.activeTurnSandbox = null
+        record.activeTurnPolicy = null
         const target = this.targets.get(record.id)
         if (target) {
           target.apply({
@@ -1729,15 +1696,30 @@ export class CodexConnection implements AgentConnection {
     return [...new Set([...dirs, ...all.flat()])]
   }
 
-  private async readConfigForSession(cwd: string): Promise<ConfigReadResponse | null> {
+  private async readConfigForSession(
+    cwd: string,
+    optional = false,
+  ): Promise<ConfigReadResponse | null> {
+    const params = { includeLayers: true, cwd }
     try {
-      return await this.call<ConfigReadResponse>('config/read', {
-        includeLayers: true,
-        cwd,
-      })
+      if (!optional || !this.initialized) {
+        return await this.call<ConfigReadResponse>('config/read', params)
+      }
+      const abort = new AbortController()
+      const timer = setTimeout(() => abort.abort(), 5_000)
+      try {
+        return await this.rpc.request<ConfigReadResponse>(
+          'config/read',
+          params,
+          undefined,
+          abort.signal,
+        )
+      } finally {
+        clearTimeout(timer)
+      }
     } catch (error) {
       if (this.isClosed || (error instanceof AgentRequestError && error.kind === 'closed')) {
-        throw error
+        throw this.toError(error)
       }
       // Older Codex releases without `config/read` fall back cleanly.
       return null
@@ -1748,17 +1730,27 @@ export class CodexConnection implements AgentConnection {
     cwd: string,
     options: SessionOptions,
   ): Promise<{ mcp: ConfiguredMcpServers | null; response: ConfigReadResponse | null }> {
+    const managed = Boolean(options.providerLaunch?.codexThreadConfig)
+    const needsMcp =
+      (options.mcpServers?.length ?? 0) > 0 ||
+      (options.projectServers?.length ?? 0) > 0 ||
+      options.disableNativeComputerUse ||
+      options.leaveOwnOut
+    if (!needsMcp && !managed) return { mcp: null, response: null }
+    // Reading speed is optional. A slow isolation read must still disable local servers and plugins.
+    const response = await this.readConfigForSession(cwd, !needsMcp)
     if (
-      (options.mcpServers?.length ?? 0) === 0 &&
-      (options.projectServers?.length ?? 0) === 0 &&
-      !options.disableNativeComputerUse &&
-      !options.leaveOwnOut
+      managed &&
+      (options.leaveOwnOut || options.disableNativeComputerUse) &&
+      !isRecord(response?.config)
     ) {
-      return { mcp: null, response: null }
+      throw new AgentRequestError('agent_error', t('codex.unknownError'))
     }
-    const response = await this.readConfigForSession(cwd)
     return {
-      mcp: response ? extractConfiguredMcp(response, options.projectTrusted === true) : null,
+      mcp:
+        response && needsMcp
+          ? extractConfiguredMcp(response, options.projectTrusted === true)
+          : null,
       response,
     }
   }
@@ -1813,6 +1805,19 @@ export class CodexConnection implements AgentConnection {
     if (built.skills) this.skillLists.opened(record.id, cwd, options, built.skills, saved)
   }
 
+  private async relayServiceTier(options: SessionOptions, built: BuiltSessionConfig) {
+    const provider = options.providerLaunch?.codexThreadConfig
+    if (!provider || options.hidden !== undefined || !built.configResponse) {
+      return STANDARD_SERVICE_TIER
+    }
+    const choice =
+      options.initialServiceTier ??
+      extractConfiguredServiceTier(built.configResponse, options.projectTrusted === true)
+    if (!choice) return STANDARD_SERVICE_TIER
+    const model = findModel(await this.listModels(), provider.model)
+    return resolveServiceTier(choice === true ? 'fast' : choice, model) ?? STANDARD_SERVICE_TIER
+  }
+
   private async buildConfigOf(cwd: string, options: SessionOptions): Promise<BuiltSessionConfig> {
     const [folders, configured] = await Promise.all([
       this.trustRoots(cwd, options),
@@ -1824,12 +1829,16 @@ export class CodexConnection implements AgentConnection {
       const window = provider.window
         ? await this.windows.prepare(provider.model, provider.window)
         : undefined
-      const providerConfig = provider.config as Record<string, JsonValue>
+      const matched =
+        configured.response &&
+        matchingRelayConfig(configured.response, options.projectTrusted === true, provider)
+      const providerConfig = (matched ?? provider.config) as Record<string, JsonValue>
       return {
         config: { ...built.config, ...providerConfig, ...window?.config },
         window,
         dynamicMcpServers: built.dynamicMcpServers,
-        configResponse: configured.response,
+        // Only this relay can opt the managed thread into a more expensive native tier.
+        configResponse: matched ? configured.response : null,
       }
     }
     const explicitProvider = explicitCodexModelProvider(options)
@@ -2004,6 +2013,7 @@ export class CodexConnection implements AgentConnection {
     const explicitMode = explicitModeId ? modeOf(explicitModeId) : null
     const projectCwd = options.canonicalCwd ?? cwd
     const builtConfig = await this.buildSessionConfig(projectCwd, options)
+    const serviceTier = await this.relayServiceTier(options, builtConfig)
     const rawInitialModel =
       !codexProvider && typeof options.initialModel === 'string' ? options.initialModel.trim() : ''
     const initialModel =
@@ -2020,12 +2030,14 @@ export class CodexConnection implements AgentConnection {
             sandbox: sandboxMode(explicitMode.sandbox),
           }
         : {}),
-      config: builtConfig.config,
+      config: codexProvider
+        ? { ...builtConfig.config, service_tier: serviceTier }
+        : builtConfig.config,
       ...(codexProvider
         ? {
             modelProvider: codexProvider.modelProvider,
             model: codexProvider.model,
-            serviceTier: STANDARD_SERVICE_TIER,
+            serviceTier,
           }
         : {
             ...(explicitProvider ? { modelProvider: explicitProvider } : {}),
@@ -2036,7 +2048,7 @@ export class CodexConnection implements AgentConnection {
       experimentalRawEvents: false,
     })
     const effectiveResponse = codexProvider?.model
-      ? { ...response, model: codexProvider.model, serviceTier: STANDARD_SERVICE_TIER }
+      ? { ...response, model: codexProvider.model, serviceTier }
       : response
     const record = await this.record(
       response.thread.id,
@@ -2051,6 +2063,10 @@ export class CodexConnection implements AgentConnection {
         ),
       options.providerLaunch?.effortLevels,
     )
+    const automatic = options.initialServiceTier === undefined
+    if (codexProvider && automatic && serviceTier !== STANDARD_SERVICE_TIER) {
+      record.settings.inheritedServiceTier = true
+    }
     this.noteOpened(record, cwd, options, builtConfig, false)
     if (!codexProvider && !record.customProvider && effectiveResponse.serviceTier === null) {
       const configuredTier = await this.configuredServiceTierFallback(
@@ -2102,6 +2118,13 @@ export class CodexConnection implements AgentConnection {
     const mode = resolvedModeId ? modeOf(resolvedModeId) : null
     const projectCwd = options.canonicalCwd ?? cwd
     const builtConfig = await this.buildSessionConfig(projectCwd, options)
+    const speed = options.initialServiceTier
+    const serviceTier =
+      codexProvider && !hidden && speed !== undefined
+        ? userTier(speed, findModel(await this.listModels(), codexProvider.model))
+        : (options.followRelayTier ?? known?.inheritedServiceTier)
+          ? await this.relayServiceTier(options, builtConfig)
+          : STANDARD_SERVICE_TIER
     const resumeKnownModel =
       !codexProvider &&
       known?.model &&
@@ -2118,12 +2141,14 @@ export class CodexConnection implements AgentConnection {
             sandbox: sandboxMode(mode.sandbox),
           }
         : {}),
-      config: builtConfig.config,
+      config: codexProvider
+        ? { ...builtConfig.config, service_tier: serviceTier }
+        : builtConfig.config,
       ...(codexProvider
         ? {
             modelProvider: codexProvider.modelProvider,
             model: codexProvider.model,
-            serviceTier: STANDARD_SERVICE_TIER,
+            serviceTier,
           }
         : {
             ...(explicitProvider ? { modelProvider: explicitProvider } : {}),
@@ -2139,13 +2164,13 @@ export class CodexConnection implements AgentConnection {
         ? {
             ...resumedKnown,
             model: codexProvider.model || response.model,
-            serviceTier: null,
+            serviceTier: serviceTier === STANDARD_SERVICE_TIER ? null : serviceTier,
           }
         : resumedKnown && seen?.customProvider && !isCustomModelProvider(response.modelProvider)
           ? { ...resumedKnown, model: response.model }
           : resumedKnown
     const effectiveResponse = codexProvider?.model
-      ? { ...response, model: codexProvider.model, serviceTier: STANDARD_SERVICE_TIER }
+      ? { ...response, model: codexProvider.model, serviceTier }
       : response
     const record = await this.record(
       threadId,
@@ -2160,6 +2185,10 @@ export class CodexConnection implements AgentConnection {
         ),
       options.providerLaunch?.effortLevels,
     )
+    if (codexProvider) {
+      record.settings.inheritedServiceTier =
+        speed === undefined && serviceTier !== STANDARD_SERVICE_TIER
+    }
     this.noteOpened(record, cwd, options, builtConfig)
     if (
       !known &&
@@ -2324,6 +2353,32 @@ export class CodexConnection implements AgentConnection {
     return this.setup(record, record.customProvider ? null : record.settings.serviceTier)
   }
 
+  async replayHistory(
+    sessionId: string,
+    cwd: string,
+    target: Pick<SessionTarget, 'context' | 'apply'>,
+  ): Promise<void> {
+    const { thread } = await this.call<ThreadReadResponse>('thread/read', {
+      threadId: sessionId,
+      includeTurns: false,
+    })
+    if (thread.status?.type === 'active' || this.activeThreads.state(sessionId) === 'active') {
+      throw new AgentRequestError('agent_error', t('codex.heldElsewhere'))
+    }
+    const { entries } = await this.readHistory(sessionId, true, thread.historyMode === 'legacy')
+    const mapper = this.makeMapper(sessionId, { codexHome: this.codexHome, cwd })
+    const home = this.effectiveCodexHome()
+    const replay = mapper.historyReplay(sessionId)
+    await paced(entries, ({ item, turnId }) => {
+      const apply = (value: ThreadItem): void =>
+        target.apply(replay(value, target.context(), turnId))
+      if (home && lacksGeneratedImage(item)) {
+        return this.hydrateGeneratedImage(sessionId, home, item).then(apply)
+      }
+      apply(item)
+    })
+  }
+
   /** Replays a thread, then those of its subagents that Kettu shows. */
   private async replayTree(
     record: ThreadRecord,
@@ -2387,45 +2442,17 @@ export class CodexConnection implements AgentConnection {
     return (await this.readHistory(threadId)).entries
   }
 
-  /** The thread's history, oldest first, each item with its turn and optional thread metadata. */
-  private async readHistory(
+  private readHistory(
     threadId: string,
     hasPreview = false,
+    legacy = this.threads.get(threadId)?.historyMode === 'legacy',
   ): Promise<{ entries: ThreadItemsListResponse['data']; thread: Thread | null }> {
-    const readTurns = async (): Promise<{
-      entries: ThreadItemsListResponse['data']
-      thread: Thread | null
-    }> => {
-      const { thread } = await this.call<ThreadReadResponse>('thread/read', {
-        threadId,
-        includeTurns: true,
-      })
-      return {
-        entries: (thread.turns ?? []).flatMap((turn) =>
-          turn.items.map((item) => ({ turnId: turn.id, item })),
-        ),
-        thread,
-      }
-    }
-    // Legacy rollouts store history in one file and serve turns through `thread/read`.
-    if (this.threads.get(threadId)?.historyMode === 'legacy') return readTurns()
-    try {
-      const entries: ThreadItemsListResponse['data'] = []
-      let cursor: string | null = null
-      do {
-        const page: ThreadItemsListResponse = await this.call<ThreadItemsListResponse>(
-          'thread/items/list',
-          { threadId, cursor, limit: 200, sortDirection: 'asc' },
-        )
-        entries.push(...page.data)
-        cursor = page.nextCursor
-      } while (cursor)
-      // The item listing can be empty while the stored thread still has turns.
-      if (entries.length > 0 || !hasPreview) return { entries, thread: null }
-    } catch (error) {
-      if (!isUnsupportedRpcError(error)) throw error
-    }
-    return readTurns()
+    return readThreadHistory(
+      (method, params) => this.call(method, params),
+      threadId,
+      hasPreview,
+      legacy,
+    )
   }
 
   /** Replays a thread's items to its target; returns discovered subagents and metadata. */
@@ -3562,8 +3589,8 @@ export class CodexConnection implements AgentConnection {
     if (record.sandboxConstrained) return 'on-request'
     if (
       forSettingsUpdate &&
-      record.activeTurnSandbox !== null &&
-      record.activeTurnSandbox !== 'dangerFullAccess'
+      record.activeTurnPolicy !== null &&
+      record.activeTurnPolicy.sandbox?.type !== 'dangerFullAccess'
     ) {
       return 'on-request'
     }
@@ -3606,14 +3633,34 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
+  async holdTurn(sessionId: string, signal = AbortSignal.timeout(2500)): Promise<boolean> {
+    const record = this.threads.get(sessionId)
+    const active = record?.activeTurnPolicy
+    if (!record || !active) return false
+    const mode = modeOf(record.settings.mode)
+    if (!mode) return false
+    const wanted = {
+      sandbox: sandboxPolicyFor(mode, record.additionalDirectories),
+      approvalsReviewer: mode.approvalsReviewer,
+    }
+    const turnId = record.prompting?.turnId ?? record.running?.id ?? null
+    const held = await holdTurnPolicy(this.rpc, sessionId, turnId, active, wanted, signal)
+    // Changing the parent's reviewer does not establish the policy of a running child.
+    return (
+      held &&
+      record.activeTurnPolicy === active &&
+      !this.descendantsOf(sessionId).some((id) => this.threads.get(id)?.running)
+    )
+  }
+
   /** Pushes updated permission settings to Codex app-server and any discovered native subagents. */
   private async syncModeSettings(record: ThreadRecord): Promise<void> {
     const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
     const midTurnRestrictedUpgrade =
       mode.approvalPolicy === 'never' &&
       !record.sandboxConstrained &&
-      record.activeTurnSandbox !== null &&
-      record.activeTurnSandbox !== 'dangerFullAccess'
+      record.activeTurnPolicy !== null &&
+      record.activeTurnPolicy.sandbox?.type !== 'dangerFullAccess'
     record.deferredModeSync = midTurnRestrictedUpgrade
     const approvalPolicy = this.approvalPolicyFor(record, mode, true)
     try {
@@ -4527,7 +4574,7 @@ export class CodexConnection implements AgentConnection {
     try {
       const {
         turn: { id: turnId },
-      } = await this.startTurn(record, [])
+      } = await this.startTurn(record, [], prompting.botTurn)
       if (record.prompting !== prompting || prompting.turnId !== null) return
       if (prompting.limit?.turnId === turnId) return
       prompting.turnId = turnId
@@ -4535,7 +4582,7 @@ export class CodexConnection implements AgentConnection {
     } catch {
       if (record.prompting !== prompting) return
       record.prompting = null
-      record.activeTurnSandbox = null
+      record.activeTurnPolicy = null
       prompting.reject(this.turnFailure(error, !this.isCustomProviderThread(record.id)))
     }
   }
@@ -4548,7 +4595,7 @@ export class CodexConnection implements AgentConnection {
     }
     const running = record.running?.id === turn.id ? record.running : null
     record.running = null
-    record.activeTurnSandbox = null
+    record.activeTurnPolicy = null
     record.lastCompletedTurnId = turn.status === 'completed' && turn.id ? turn.id : null
     if (record.deferredModeSync) {
       record.deferredModeSync = false
@@ -4909,9 +4956,13 @@ export class CodexConnection implements AgentConnection {
   // Turns.
 
   /** The session's settings as Codex takes them, for a turn or for the thread's next turns. */
-  private settingsParams(record: ThreadRecord, forSettingsUpdate = false): Record<string, unknown> {
+  private settingsParams(
+    record: ThreadRecord,
+    forSettingsUpdate = false,
+    botMode: ModeId | null = null,
+  ): Omit<TurnStartParams, 'input'> {
     const { settings } = record
-    const mode = modeOf(settings.mode) ?? modeOf(DEFAULT_MODE)!
+    const mode = modeOf(botMode ?? settings.mode) ?? modeOf(DEFAULT_MODE)!
     const collaborationMode: CollaborationMode | null = settings.model
       ? {
           mode: settings.collaboration,
@@ -4924,21 +4975,14 @@ export class CodexConnection implements AgentConnection {
       : null
     const model = findModel(this.knownModels, settings.model)
     const serviceTier = serviceTierParam(settings, model)
-    const permissionOverrides: Record<string, unknown> = record.followConfigPolicy
-      ? (() => {
-          const extraSandbox = record.nativePolicy
-            ? sandboxPolicyWithAdditionalDirs(
-                record.nativePolicy.sandbox,
-                record.additionalDirectories,
-              )
-            : null
-          return extraSandbox ? { sandboxPolicy: extraSandbox } : {}
-        })()
-      : {
-          approvalPolicy: this.approvalPolicyFor(record, mode, forSettingsUpdate),
-          approvalsReviewer: mode.approvalsReviewer,
-          sandboxPolicy: sandboxPolicyFor(mode, record.additionalDirectories),
-        }
+    const permissionOverrides =
+      record.followConfigPolicy && botMode === null
+        ? nativeOverrides(record.nativePolicy?.sandbox, record.additionalDirectories)
+        : {
+            approvalPolicy: this.approvalPolicyFor(record, mode, forSettingsUpdate),
+            approvalsReviewer: mode.approvalsReviewer,
+            sandboxPolicy: sandboxPolicyFor(mode, record.additionalDirectories),
+          }
     return {
       threadId: record.id,
       ...permissionOverrides,
@@ -4949,10 +4993,6 @@ export class CodexConnection implements AgentConnection {
       ...(serviceTier !== undefined ? { serviceTier } : {}),
       ...(collaborationMode ? { collaborationMode } : {}),
     }
-  }
-
-  private turnParams(record: ThreadRecord, input: UserInput[]): Record<string, unknown> {
-    return { ...this.settingsParams(record, false), input }
   }
 
   async prompt(
@@ -5000,18 +5040,24 @@ export class CodexConnection implements AgentConnection {
     void this.publishCommands(record.id)
   }
 
-  private async startTurn(record: ThreadRecord, input: UserInput[]): Promise<{ turn: Turn }> {
-    const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
-    const turnSandbox = record.followConfigPolicy
-      ? (record.nativePolicy?.sandbox.type ?? mode.sandbox.type)
-      : mode.sandbox.type
-    record.activeTurnSandbox = record.sandboxConstrained ? 'workspaceWrite' : turnSandbox
-    record.deferredModeSync = false
+  private async startTurn(
+    record: ThreadRecord,
+    input: UserInput[],
+    bot?: PromptOptions['botTurn'],
+  ): Promise<{ turn: Turn }> {
     const undoTrack = this.trackSentUserInputs(record, input)
     try {
-      return await this.skillLists.startTurn(record.id, () =>
-        this.call<{ turn: Turn }>('turn/start', this.turnParams(record, input)),
-      )
+      return await this.skillLists.startTurn(record.id, () => {
+        const mode = botModeAtStart(record.settings, bot)
+        const params = { ...this.settingsParams(record, false, mode), input }
+        const native = record.followConfigPolicy ? record.nativePolicy : null
+        record.activeTurnPolicy = {
+          sandbox: params.sandboxPolicy ?? native?.sandbox ?? null,
+          reviewer: params.approvalsReviewer ?? native?.approvalsReviewer ?? null,
+        }
+        record.deferredModeSync = false
+        return this.call<{ turn: Turn }>('turn/start', params)
+      })
     } catch (error) {
       undoTrack()
       throw error
@@ -5026,11 +5072,13 @@ export class CodexConnection implements AgentConnection {
     beforeTurn?: (models: readonly Model[]) => void,
   ): Promise<PromptResult> {
     return this.runTurn(record, async (prompting) => {
+      prompting.botTurn = options?.botTurn
       await this.followSkills(record)
       const models = await this.listModels()
       if (this.cancelPendingTurn(record, prompting)) return null
       beforeTurn?.(models)
-      const response = await this.startTurn(record, userInputs(prompt, options))
+      const input = userInputs(prompt, options)
+      const response = await this.startTurn(record, input, prompting.botTurn)
       sent?.(response.turn.id)
       return response.turn.id
     })
@@ -5041,7 +5089,7 @@ export class CodexConnection implements AgentConnection {
     prompting.cancelledBeforeDispatch = true
     if (record.prompting === prompting) {
       record.prompting = null
-      record.activeTurnSandbox = null
+      record.activeTurnPolicy = null
     }
     prompting.resolve(stopped('cancelled'))
     return true
@@ -5064,7 +5112,7 @@ export class CodexConnection implements AgentConnection {
         this.finishCodexSuggestion(record, this.targets.get(record.id), 'abort')
         record.abandonedTurnIds.add(turnId)
         record.prompting = null
-        record.activeTurnSandbox = null
+        record.activeTurnPolicy = null
         if (record.running?.id === turnId) record.running = null
         prompting.resolve(stopped('cancelled'))
       }
@@ -5113,14 +5161,14 @@ export class CodexConnection implements AgentConnection {
     } catch (error) {
       if (record.prompting === prompting) {
         record.prompting = null
-        record.activeTurnSandbox = null
+        record.activeTurnPolicy = null
       }
       throw error
     }
     void this.closed.then(() => {
       if (record.prompting !== prompting) return
       record.prompting = null
-      record.activeTurnSandbox = null
+      record.activeTurnPolicy = null
       prompting.reject(new AgentRequestError('closed', 'The agent connection closed'))
     })
     return done

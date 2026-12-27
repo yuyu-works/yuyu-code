@@ -375,6 +375,50 @@ describe('pairDevice 非交互 --yes 模式与二维码保留', () => {
     expect(output).toContain('Auto-approving Edge · Mac (--yes).')
   })
 
+  it('never auto-approves account discovery with a damaged removal list', async () => {
+    const answered: unknown[] = []
+    const socket = await startControl({
+      'pair.open': async () => ({ codeId: 1 }),
+      'requests.subscribe': async (_, conn) => {
+        conn.notify({
+          type: 'discovery',
+          event: {
+            requestId: 42,
+            request: {
+              state: 'confirm',
+              code: '314159',
+              startedAt: 0,
+              expiresAt: 120_000,
+              deviceConfirmed: true,
+              transcript: { hash: 'a', hostNonce: 'b', deviceNonce: 'c' },
+              device: { ...sampleDevice(), requiresConfirmation: true },
+            },
+          },
+        })
+        return null
+      },
+      'requests.answer': async (params, conn) => {
+        answered.push(params)
+        conn.notify({
+          type: 'discovery',
+          event: {
+            requestId: params.requestId,
+            request: { state: 'closed', reason: 'added' },
+          },
+        })
+        return null
+      },
+    })
+    const result = await pairDevice(
+      await connectControl(socket),
+      { ...PIPED, write: () => {}, ask: async () => null },
+      new AbortController().signal,
+      { yes: true, watchDiscovery: true },
+    )
+    expect(answered).toEqual([])
+    expect(result).toBe(1)
+  })
+
   it('在无 TTY 下启用 --yes 时同样自动确认同账号发现请求并打印完整识别日志', async () => {
     const link = samplePairingLink()
     let watcher: ControlConnection | null = null

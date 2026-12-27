@@ -9,6 +9,7 @@ export interface YuyuInstanceCopy {
   serverSwitcherTitle: string;
   serverOfficialName: string;
   serverOfficialShort: string;
+  shortcutOfficialOnly: string;
   serverOfficialSubtitle: string;
   serverSwitchBackSubtitle: string;
   serverAddCompanyAction: string;
@@ -269,6 +270,7 @@ const ZH: YuyuInstanceCopy = {
   serverSwitcherTitle: '服务器',
   serverOfficialName: '鱼鱼 Code 官方服务',
   serverOfficialShort: '官方服务',
+  shortcutOfficialOnly: '桌面快捷方式仅支持官方服务。请先从公司服务器切回官方服务，再点一次。',
   serverOfficialSubtitle: '你自己的电脑和会话',
   serverSwitchBackSubtitle: '切回去就能用',
   serverAddCompanyAction: '添加公司服务器…',
@@ -519,6 +521,7 @@ const EN: YuyuInstanceCopy = {
   serverSwitcherTitle: 'Servers',
   serverOfficialName: 'Yuyu Code official service',
   serverOfficialShort: 'Official service',
+  shortcutOfficialOnly: 'Shortcuts only work on the official service. Switch back from the company server and try again.',
   serverOfficialSubtitle: 'Your own computers and sessions',
   serverSwitchBackSubtitle: 'Switch back to use it',
   serverAddCompanyAction: 'Add company server…',

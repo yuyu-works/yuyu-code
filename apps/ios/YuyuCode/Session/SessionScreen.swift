@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// Where the thread is scrolled to. `SessionScreen`'s own body reads none of it, only the small views
 /// that show it do, so the first move of a finger never draws the whole screen again.
@@ -843,6 +843,22 @@ struct SessionScreen: View {
   @ViewBuilder
   private func threadBottomInset(_ session: SessionView) -> some View {
     KeyboardSafeBottomBar(observer: keyboard) {
+      if model.host.state.isConnected, let issue = model.host.appIssue {
+        Group {
+          switch issue {
+          case .suspended:
+            Text(
+              "That computer ran out of memory, so macOS paused the Yuyu Code window. Click “Resume” on that computer. Your session is still running.",
+              tableName: "Yuyu")
+          case .unresponsive:
+            Text("The Yuyu Code window is not responding. Your session is still running.", tableName: "Yuyu")
+          }
+        }
+        .font(.footnote)
+        .foregroundStyle(Palette.dangerStrong)
+        .padding(.horizontal)
+        .padding(.vertical, 4)
+      }
       if model.retryingSnapshot, model.host.state.isConnected {
         HStack {
           Text("This session may be out of date. Retrying…", tableName: "Yuyu")
@@ -1698,7 +1714,13 @@ struct SessionScreen: View {
           .row(String(localized: "Open project"), icon: .folder) { openProject(path: project.path) })
       }
     }
-    if canRetry { items.append(.row(String(localized: "Retry"), icon: .refresh) { model.retry() }) }
+    if summary.origin == .botWork {
+      if canRetry, let retry = model.botWorkRetry, retry.failure != .summary, !model.retrying {
+        items.append(.row(retry.actionTitle, icon: .refresh) { model.retryBotWork(retry) })
+      }
+    } else if canRetry {
+      items.append(.row(String(localized: "Retry"), icon: .refresh) { model.retry() })
+    }
     if model.session?.status.isRunning == true {
       items.append(.row(String(localized: "Stop"), icon: .stop) { model.stop() })
     }
