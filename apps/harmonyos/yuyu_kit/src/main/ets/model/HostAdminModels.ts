@@ -1006,6 +1006,8 @@ export interface PublishedArtifact {
   access: ShareAccess;
   code?: string;
   codeLocked: boolean;
+  takenDown?: boolean;
+  unconfirmed?: ShareAccess;
 }
 
 export function publishedArtifactShortUrl(url: string): string {
@@ -1022,6 +1024,8 @@ export interface SharingKettuStorage {
 }
 
 export interface SharingKettuInfo {
+  offered?: boolean;
+  unreached?: boolean;
   accountEmail?: string;
   storage?: SharingKettuStorage;
 }
@@ -1042,7 +1046,15 @@ export interface SharingAutoInfo {
   blocked: SharingAutoBlocked[];
 }
 
+export interface UnansweredArtifact {
+  id: string;
+  access?: ShareAccess;
+  otherAccount?: boolean;
+  unmatched?: boolean;
+}
+
 export interface SharingStatus {
+  unanswered?: UnansweredArtifact[];
   kettu: SharingKettuInfo;
   cloudflare?: SharingCloudflareInfo;
   published: PublishedArtifact[];

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as kit from '@yuyu/kit';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
 import { openApp } from './app-store.mjs';
 
@@ -392,6 +393,28 @@ test('last removal with a failed list cannot reuse a prepared session', async ()
   page.syncAgentsFromStore();
   await turn();
   assert.equal(page.preparedId, 'held-' + B);
+});
+
+test('account removal and sharing events invalidate only their own pending reads', () => {
+  const wire = new LiveSessions('h1', 'Mac');
+  const reply = (request, result) => wire.receive({ type: 'response', id: request.id, result });
+  const removal = wire.removeAgent(B, false);
+  const oldList = wire.listAgents();
+  const oldShare = wire.refreshSharing();
+  assert.equal(reply(removal, null).removedAgentId, B);
+
+  const currentList = wire.listAgents();
+  const replacement = account(A);
+  replacement.account.id = 'replacement';
+  wire.receive({ type: 'agent.status', status: replacement });
+  wire.receive({ type: 'sharing.changed', status: { kettu: { offered: false }, published: [] } });
+
+  assert.deepEqual(reply(oldList, [account(B)]), { ack: { requestId: oldList.id, method: 'agents.list' } });
+  const late = reply(oldShare, { kettu: { offered: true }, published: [] });
+  assert.equal(late.ack.requestId, oldShare.id);
+  assert.equal(late.sharingStatus, undefined);
+  assert.equal(late.publishedMarks, undefined);
+  assert.equal(reply(currentList, [account(A)]).richAgents[0].account.id, 'replacement');
 });
 
 test('an automatic draft follows the new default and another host does not inherit a choice', async () => {
