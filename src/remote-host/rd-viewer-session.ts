@@ -608,8 +608,10 @@ export class ViewerSession {
     const connect: ConnectWay = (way, options) => this.connect(way, options)
     const direct = new Attempt('direct', connect, signal, true)
     await Promise.race([direct.settled, sleep(TRIAL_DIRECT_MS, signal)])
-    if (direct.path || signal.aborted) return direct
+    if (direct.path) return direct
     direct.giveUp()
+    if (this.paused) await this.watched(signal)
+    if (signal.aborted) return direct
     return new Attempt('p2p', connect, signal, true)
   }
 

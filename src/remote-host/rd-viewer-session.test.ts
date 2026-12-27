@@ -949,6 +949,45 @@ describe('moving a picture from a relay to a better way', () => {
     expect(t.tried.length).toBeGreaterThan(before)
   })
 
+  it.each(['shown', 'closed'])(
+    'waits to try P2P when hidden again during a direct retry (then %s)',
+    async (when) => {
+      const plan: Plan = { node: { at: 0 } }
+      const t = open(plan)
+      await until(() => t.lives().length === 1)
+      const before = t.tried.length
+      t.session.control({ type: 'video.pause', paused: true })
+      plan.direct = null
+      plan.p2p = { at: 0 }
+      await passed(30_000)
+      expect(t.tried).toHaveLength(before)
+
+      t.session.control({ type: 'video.pause', paused: false })
+      await passed(RTT)
+      expect(t.ways().slice(before)).toEqual(['direct'])
+      const direct = t.tried.at(-1)!
+      expect(direct.signal.aborted).toBe(false)
+      t.session.control({ type: 'video.pause', paused: true })
+      await passed(3_000)
+      expect(direct.signal.aborted).toBe(true)
+      expect(t.ways().slice(before)).toEqual(['direct'])
+
+      if (when === 'closed') t.session.close()
+      t.session.control({ type: 'video.pause', paused: false })
+      await passed(5_000)
+      if (when === 'shown') {
+        expect(t.ways().slice(before)).toEqual(['direct', 'p2p'])
+        expect(t.lives()[1]).toMatch(/^p2p at /)
+        t.session.close()
+      } else {
+        expect(t.ways().slice(before)).toEqual(['direct'])
+      }
+      expect(t.ended()).toBe(1)
+      expect(t.tried.every(({ signal }) => signal.aborted)).toBe(true)
+      expect(vi.getTimerCount()).toBe(0)
+    },
+  )
+
   describe('when nobody sees the picture', () => {
     /** The viewers the host sends a picture to: those that opened one and were not paused. */
     const streaming = (t: Awaited<ReturnType<typeof relayed>>): string[] =>
