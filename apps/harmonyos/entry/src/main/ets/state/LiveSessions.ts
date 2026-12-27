@@ -1131,6 +1131,8 @@ function mapBackgroundTasks(value: unknown): BackgroundTask[] | undefined {
         ? rawStatus : 'other';
     const task: BackgroundTask = {
       id,
+      daemon: raw.daemon === true,
+      schedule: optionalObject(raw.schedule) !== undefined,
       kind: text(raw.kind) || 'other',
       title: text(raw.title),
       status,
@@ -7052,6 +7054,7 @@ function buildMappedThread(
       title: threadTitle, agentId: threadAgentId, projectPath: threadProjectPath,
       sideChat: mapSideChatView(raw.session.sideChat),
       background: mapBackgroundTasks(raw.session.background),
+      hasSwarm: optionalObject(raw.session.swarm) !== undefined,
       suggestion: queueWaiting ? undefined : text(raw.session.suggestion).trim() || undefined,
       status: text(raw.session.status) as SessionStatus,
       updatedAt: optionalNumber(raw.session.updatedAt),

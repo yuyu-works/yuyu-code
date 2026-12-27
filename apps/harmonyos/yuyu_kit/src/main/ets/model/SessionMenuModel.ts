@@ -3,6 +3,7 @@
 
 import type {
   ArtifactSummary,
+  BackgroundTask,
   SessionPullRequest,
   SessionSummary,
   SessionThread,
@@ -355,26 +356,88 @@ export function panelArtifactsCount(
   return { projectCount, sessionCount, badge: shown > 0 ? String(shown) : '' };
 }
 
-/** Count of running sub-agents plus running background tasks for the Board row badge. */
+export interface SessionBoardWork {
+  agents: SessionSummary[];
+  runningAgents: SessionSummary[];
+  tasks: BackgroundTask[];
+  runningTasks: BackgroundTask[];
+  live: boolean;
+  lastCount: number;
+  runningCount: number;
+}
+
+export function boardAgentWaiting(child: SessionSummary): boolean {
+  return sessionNeedsAnswer(child) || child.status === 'awaiting_permission' || child.needsYouReason === 'awaiting_permission';
+}
+
+export function boardAgentRunning(child: SessionSummary): boolean {
+  return !boardAgentWaiting(child) && isSessionRunning(child);
+}
+
+/** Only follow sub-agent edges on this host. Nested approvals stay on their own parent's board. */
+export function sessionBoardWork(
+  sessions: ReadonlyArray<SessionSummary>,
+  sessionId: string,
+  thread: SessionThread | undefined,
+  live: boolean,
+  hasSwarm: boolean = thread?.hasSwarm === true,
+): SessionBoardWork {
+  const hostId = sessionId.includes('/') ? sessionId.substring(0, sessionId.indexOf('/')) : '';
+  const root = rawSessionIdOf(sessionId);
+  const latest = new Map<string, SessionSummary>();
+  for (const row of sessions) {
+    if (hostId.length === 0 || row.hostId === hostId) latest.set(rawSessionIdOf(row.id, hostId), row);
+  }
+  const children = new Map<string, SessionSummary[]>();
+  latest.forEach((row: SessionSummary): void => {
+    if (row.origin !== 'subagent' || row.archivedAt !== undefined || row.prepared || !row.parentId) return;
+    const parent = rawSessionIdOf(row.parentId, row.hostId);
+    const list: SessionSummary[] = children.get(parent) ?? [];
+    list.push(row);
+    children.set(parent, list);
+  });
+  const seen = new Set<string>([root]);
+  const parents: string[] = [root];
+  const agents: SessionSummary[] = [];
+  const runningAgents: SessionSummary[] = [];
+  for (let i = 0; i < parents.length; i++) {
+    const rows: SessionSummary[] = children.get(parents[i]) ?? [];
+    for (const child of rows) {
+      const id = rawSessionIdOf(child.id, hostId);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      parents.push(id);
+      const running = boardAgentRunning(child);
+      if (running) runningAgents.push(child);
+      if (running || i === 0) agents.push(child);
+    }
+  }
+  agents.sort((a: SessionSummary, b: SessionSummary): number => (a.createdAt ?? a.updatedAt) - (b.createdAt ?? b.updatedAt));
+  const byId = new Map<string, BackgroundTask>();
+  if (thread?.sessionId === sessionId && thread.background !== undefined) {
+    for (const task of thread.background) byId.set(task.id, task);
+  }
+  const tasks: BackgroundTask[] = [];
+  const runningTasks: BackgroundTask[] = [];
+  byId.forEach((task: BackgroundTask): void => {
+    if (task.status === 'running') {
+      if (!task.schedule && ((task.daemon && task.kind !== 'monitor') ||
+        (hasSwarm && runningAgents.length === 0 && task.kind === 'shell'))) return;
+      runningTasks.push(task);
+    }
+    tasks.push(task);
+  });
+  const lastCount = runningAgents.length + runningTasks.length;
+  return { agents, runningAgents, tasks, runningTasks, live, lastCount, runningCount: live ? lastCount : 0 };
+}
+
 export function panelBoardRunningCount(
   sessions: ReadonlyArray<SessionSummary>,
   sessionId: string,
   thread?: SessionThread,
+  live: boolean = true,
 ): number {
-  const agents = directSubagentsOf(sessions, sessionId);
-  let count = 0;
-  for (let i = 0; i < agents.length; i++) {
-    if (!sessionNeedsAnswer(agents[i]) && isSessionAtWork(agents[i])) {
-      count++;
-    }
-  }
-  const bg = thread?.background ?? [];
-  for (let i = 0; i < bg.length; i++) {
-    if (bg[i].status === 'running') {
-      count++;
-    }
-  }
-  return count;
+  return sessionBoardWork(sessions, sessionId, thread, live).runningCount;
 }
 
 /** True when the last thread entry is an error notice. Mirrors iOS `SessionScreen.endsInError`. */

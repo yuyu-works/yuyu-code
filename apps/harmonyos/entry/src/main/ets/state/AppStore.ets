@@ -348,6 +348,8 @@ import {
   decodeBase64Url,
   encodeBase64Url,
   rawSessionIdOf,
+  sessionBoardWork,
+  SessionBoardWork,
   RemoteAccessSettingsData,
   RemoteAccessStatusData,
   ArtifactCommentAnchor,
@@ -12650,6 +12652,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         this.mutedSessionsByHost = recordSet(this.mutedSessionsByHost, hostId, res.mutedSessions);
       }
     } catch { /* Push notifications are optional on older hosts. */ }
+  }
+
+  boardWork(id: string): SessionBoardWork {
+    const hostId = id.split('/')[0];
+    return sessionBoardWork(this.allHostSessions(hostId), id, this.getThread(id), this.isLive(id));
   }
 
   allHostSessions(hostId: string): SessionSummary[] {

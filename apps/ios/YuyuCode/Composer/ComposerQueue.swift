@@ -24,6 +24,11 @@ struct ComposerQueue: View {
   var keyboardFocused: Bool = false
   /// Whether the queue sits directly above `ComposerTray` and can tuck behind its upper edge.
   var tuckedUnderTray: Bool = true
+  var board: SessionBoardWork?
+  var openBoard: (() -> Void)?
+
+  private var hasWork: Bool { openBoard != nil && (board?.lastCount ?? 0) > 0 }
+  private var extraHeight: CGFloat { hasWork ? max(0, 44 - CGFloat(ComposerQueueStackLayout.topBarHeight)) : 0 }
 
   @State private var selected: String?
   @State private var scrollOffset: Double = 0
@@ -63,7 +68,8 @@ struct ComposerQueue: View {
   }
 
   private var topBarReserve: CGFloat {
-    showsTopBar ? CGFloat(ComposerQueueStackLayout.topBarHeight + ComposerQueueStackLayout.topBarSpacing) : 0
+    showsTopBar
+      ? extraHeight + CGFloat(ComposerQueueStackLayout.topBarHeight + ComposerQueueStackLayout.topBarSpacing) : 0
   }
 
   private var bottomTuck: CGFloat {
@@ -82,7 +88,7 @@ struct ComposerQueue: View {
   }
 
   private var containerHeight: CGFloat {
-    totalVisibleHeight + bottomTuck
+    totalVisibleHeight + bottomTuck + extraHeight
   }
 
   private var frontIndex: Int {
@@ -108,7 +114,7 @@ struct ComposerQueue: View {
     ZStack(alignment: .top) {
       if showsTopBar {
         floatingTopBar
-          .frame(height: CGFloat(ComposerQueueStackLayout.topBarHeight))
+          .frame(height: CGFloat(ComposerQueueStackLayout.topBarHeight) + extraHeight)
           .padding(.horizontal, CGFloat(ComposerQueueStackLayout.horizontalMargin))
           .zIndex(200)
           .transition(.opacity)
@@ -197,7 +203,11 @@ struct ComposerQueue: View {
           pausedBadge
         }
         if effectiveOpen {
-          if queue.count > capacity && !paused {
+          if paused && hasWork {
+            Text(verbatim: String(queue.count))
+              .monospacedDigit()
+              .accessibilityLabel(Text("\(queue.count) queued"))
+          } else if queue.count > capacity && !paused {
             let start = min(queue.count, frontIndex + 1)
             let end = min(queue.count, start + capacity - 1)
             Text(verbatim: "\(start)–\(end) / \(queue.count)")
@@ -234,15 +244,21 @@ struct ComposerQueue: View {
       .frame(height: 24)
       .background(Palette.app.opacity(0.92), in: Capsule())
       .overlay(Capsule().strokeBorder(Palette.lineSubtle, lineWidth: 0.5))
+      .layoutPriority(1)
 
-      Spacer(minLength: 4)
+      if hasWork, let board, let openBoard {
+        BoardWorkButton(work: board, compact: true, open: openBoard)
+          .frame(maxWidth: .infinity, alignment: effectiveOpen ? .center : .trailing)
+      } else {
+        Spacer(minLength: 4)
+      }
 
       if effectiveOpen {
         Button {
           collapseStack()
         } label: {
           HStack(spacing: 3) {
-            Text("Collapse")
+            if !hasWork || !paused { Text("Collapse") }
             Image(icon: .chevronDown).font(Typography.icon(11.5, .semibold))
           }
           .font(.system(size: 11.5, weight: .medium))
@@ -255,6 +271,9 @@ struct ComposerQueue: View {
           .contentShape(Capsule().inset(by: -6))
         }
         .buttonStyle(.plain)
+        .frame(minWidth: 44, minHeight: hasWork ? 44 : 24)
+        .contentShape(Rectangle())
+        .layoutPriority(1)
         .accessibilityLabel("Collapse")
       }
     }

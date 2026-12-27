@@ -1,6 +1,94 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "1 background task": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 个后台任务"
+          }
+        }
+      }
+    },
+    "%lld background tasks": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个后台任务"
+          }
+        }
+      }
+    },
+    "1 sub-agent": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 个子智能体"
+          }
+        }
+      }
+    },
+    "Tasks %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台 %lld"
+          }
+        }
+      }
+    },
+    "Agents %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "子智能体 %lld"
+          }
+        }
+      }
+    },
+    "Last running: %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次有 %lld 项运行中"
+          }
+        }
+      }
+    },
+    "Connection lost": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接中断"
+          }
+        }
+      }
+    },
+    "Reconnect to update the board.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新连接后会自动刷新看板。"
+          }
+        }
+      }
+    },
     "Manage subscription": {
       "extractionState": "manual",
       "localizations": {

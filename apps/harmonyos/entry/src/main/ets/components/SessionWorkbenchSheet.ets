@@ -426,7 +426,7 @@ export struct SessionWorkbenchGrid {
 
     // 8. Board (session-scoped)
     if (hasSession) {
-      const runningBg = (this.store.activeThread.background ?? []).filter((b): boolean => b.status === 'running').length;
+      const runningBg = this.store.boardWork(this.sessionId).runningCount;
       out.push({
         id: 'tile:board',
         kind: 'board',

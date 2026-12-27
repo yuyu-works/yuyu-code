@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.ui.board.rememberBoardWork
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
@@ -259,16 +260,16 @@ fun SessionWorkbenchContent(
         ?.let { rememberChangedFilesCount(host = host, projectPath = it) }
 
     // Derive live summary from host & session models when caller omits explicit WorkbenchLiveSummary
-    val effectiveSummary = remember(summary, hostUi, sessionUi, sessionRef, changedFiles) {
+    val bgRunning = if (sessionRef != null && sessionUi != null) {
+        rememberBoardWork(sessionRef, host, hostUi, sessionUi).runningCount
+    } else 0
+    val effectiveSummary = remember(summary, hostUi, sessionUi, sessionRef, changedFiles, bgRunning) {
         if (summary != null) {
             summary
         } else {
             val sid = sessionRef?.sessionId
             val browserTabs = sid?.let { hostUi.browserTabsBySession[it] }.orEmpty()
             val computer = sessionUi?.thread?.session?.computer
-            val bgRunning = sessionUi?.thread?.session?.background?.count {
-                it.status.rawValue == "running"
-            } ?: 0
             val subs = if (sid != null) hostUi.sessions.count { it.parentId == sid } else 0
             val usage = sessionUi?.thread?.session?.usage
             val ctxFrac = if (usage != null && usage.size > 0) {

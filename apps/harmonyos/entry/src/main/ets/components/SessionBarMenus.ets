@@ -145,6 +145,7 @@ export struct SessionBarMenuLayer {
   @Prop thread: SessionThread | undefined = undefined;
   @Prop host: HostSummary | undefined = undefined;
   @Prop hostSessions: SessionSummary[] = [];
+  @Prop boardLive: boolean = false;
   @Prop parentSession: SessionSummary | undefined = undefined;
   @Prop agentDisplayName: string = '';
   @Prop hostAgents: LiveAgent[] = [];
@@ -325,7 +326,7 @@ export struct SessionBarMenuLayer {
   }
 
   private boardBadge(): string {
-    const count = panelBoardRunningCount(this.hostSessions, this.sessionId, this.thread);
+    const count = panelBoardRunningCount(this.hostSessions, this.sessionId, this.thread, this.boardLive);
     if (count <= 0) return '';
     return sessionStrings(this.strings.language).runningCount.replace('{count}', `${count}`);
   }

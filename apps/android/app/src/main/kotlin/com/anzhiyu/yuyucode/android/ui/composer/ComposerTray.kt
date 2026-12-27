@@ -201,6 +201,10 @@ import com.anzhiyu.yuyucode.kit.model.RunningSendMode
 import com.anzhiyu.yuyucode.kit.model.SessionBrowserTab
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionUsage
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.anzhiyu.yuyucode.android.ui.board.BoardWorkButton
+import com.anzhiyu.yuyucode.kit.model.SessionBoardWork
 import com.anzhiyu.yuyucode.kit.model.QueuePresentationState
 import com.anzhiyu.yuyucode.kit.model.ReplyAnnotation
 import com.anzhiyu.yuyucode.kit.model.SlashCommand
@@ -411,6 +415,8 @@ fun YuyuGlassComposerTray(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ComposerTray(
+    board: SessionBoardWork,
+    openBoard: () -> Unit,
     sessionModel: SessionModel,
     host: HostModel,
     onNavigate: (AppRoute) -> Unit,
@@ -542,10 +548,13 @@ fun ComposerTray(
     var showFilePickerSheet by remember { mutableStateOf(false) }
     var showCommandsSheet by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
-    var queuePresentation by remember(sessionState.ref.sessionId) {
+    var queuePresentation by rememberSaveable(
+        sessionState.ref,
+        stateSaver = Saver<QueuePresentationState, Boolean>({ it.expanded }, { QueuePresentationState(it) }),
+    ) {
         mutableStateOf(QueuePresentationState(expanded = false))
     }
-    LaunchedEffect(sessionState.queuedPrompts.size) {
+    LaunchedEffect(sessionState.ref, sessionState.queuedPrompts.size) {
         queuePresentation = queuePresentation.onQueueSizeChanged(sessionState.queuedPrompts.size)
     }
 
@@ -950,6 +959,10 @@ fun ComposerTray(
             )
         }
 
+        val shareHeader = sessionState.queuedPrompts.isNotEmpty() &&
+            (view?.queuePaused == true || (sessionState.queuedPrompts.size > 1 && queuePresentation.expanded))
+        if (!shareHeader) BoardWorkButton(board, imeVisible, openBoard, Modifier.fillMaxWidth())
+
         // 3. Message queue preview above the composer (default collapsed, expand on tap).
         AnimatedVisibility(
             visible = sessionState.queuedPrompts.isNotEmpty(),
@@ -957,6 +970,8 @@ fun ComposerTray(
             exit = shrinkVertically() + fadeOut(),
         ) {
             QueuedPromptsStrip(
+                board = board,
+                openBoard = openBoard,
                 prompts = sessionState.queuedPrompts,
                 paused = view?.queuePaused == true,
                 isRunning = sessionState.isRunning,

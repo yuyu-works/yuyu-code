@@ -148,6 +148,7 @@ import { PlanStrip, planStripVisible } from '../components/PlanStrip';
 import { askWorktreeRemoval } from '../components/WorktreeRemovalSheet';
 import { RequestDock } from '../components/RequestDock';
 import { RunStatusLine } from '../components/RunStatusLine';
+import { BoardWorkButton } from '../components/BoardWorkButton';
 import { SessionBarMenuLayer } from '../components/SessionBarMenus';
 import type { SessionBarMenuKind, SessionPanelKind, SessionSheetPanelKind } from '../components/SessionBarMenus';
 import { SessionFindBar, SessionHeader } from '../components/SessionHeader';
@@ -1531,6 +1532,15 @@ export struct SessionDetailPage {
     }
     this.activePanel = panel;
     this.openSheet('panel');
+  }
+
+  @Builder
+  private BoardButton() {
+    BoardWorkButton({
+      work: this.store.boardWork(this.sessionId), reduceMotion: this.store.reduceMotion,
+      language: this.strings.language, palette: this.palette,
+      textSizeIndex: this.store.textSizeIndex, onOpen: (): void => this.openPanel('board'),
+    });
   }
 
   private openSwarmPanel(): void {
@@ -2961,6 +2971,7 @@ export struct SessionDetailPage {
             .backgroundColor(this.palette.card);
         } else if (this.store.activeSummary && this.store.activeHost?.signal === 'offline') {
           Column() {
+            this.BoardButton();
             AwayBar({
               hostName: this.store.activeSummary.hostName,
               offlineSince: this.store.hostOfflineSince[this.resolvedHostId()] ?? 0,
@@ -2978,6 +2989,7 @@ export struct SessionDetailPage {
             .width('100%').padding({ left: 16, right: 16, top: 16, bottom: 16 + this.bottomInset }).fontColor(this.palette.ink3).fontSize(scaledFont(14, this.store.textSizeIndex));
         } else if (this.shouldShowRequestDock()) {
           Column() {
+            this.BoardButton();
             RequestDock({
               store: this.store,
               sessionId: this.sessionId,
@@ -3007,6 +3019,7 @@ export struct SessionDetailPage {
           .padding({ left: 10, right: 10, top: 4, bottom: 10 + this.bottomInset });
         } else if (this.isBotWorkSession()) {
           Column({ space: 0 }) {
+            this.BoardButton();
             if (this.hasBotWorkRestrictedPending()) {
               Column() {
                 Row({ space: 9 }) {
@@ -3111,6 +3124,8 @@ export struct SessionDetailPage {
             .border({ width: { top: 0.5 }, color: this.palette.attRing });
           }
           ComposerBar({
+            board: this.store.boardWork(this.sessionId),
+            openBoard: (): void => this.openPanel('board'),
             onOpenVoiceSettings: this.onOpenVoiceSettings,
             currentSession: (): string => this.store.activeSessionId ?? '',
             currentPrompt: (): string => this.composerText(),
@@ -3236,6 +3251,7 @@ export struct SessionDetailPage {
           thread: this.store.activeThread,
           host: this.store.activeHost,
           hostSessions: this.store.allHostSessions(this.resolvedHostId()),
+          boardLive: this.store.isLive(this.sessionId),
           parentSession: this.parentSessionSummary(),
           agentDisplayName: this.store.agentNameForHost(
             this.resolvedHostId(), this.store.activeThread.agentId || this.store.activeSummary?.agentId || ''),

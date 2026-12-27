@@ -15,12 +15,12 @@ import {
   IOS_PARITY_UI,
   browserTabDisplayName,
   browserTabSubtitle,
-  directSubagentsOf,
-  isSessionAtWork,
+  boardAgentRunning,
   rawSessionIdOf,
   resolveGitFileDiffView,
   sessionFolderOf,
-  sessionNeedsAnswer,
+  boardAgentWaiting,
+  SessionBoardWork,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { SwarmSidebarMember } from '../state/SwarmProtocol';
@@ -294,10 +294,6 @@ export struct SessionPanelSheet {
     return mine.length > 0 ? mine : list;
   }
 
-  private hostSessions(): SessionSummary[] {
-    return this.store.allHostSessions(this.hostId());
-  }
-
   private hasSubView(): boolean {
     return this.selectedFile !== undefined || this.selectedDiff !== undefined ||
       this.detailArtifact !== undefined || this.taskOutputTitle.length > 0 ||
@@ -429,7 +425,7 @@ export struct SessionPanelSheet {
       } else if (this.panel === 'surfaces') {
         this.SurfacesBody();
       } else if (this.panel === 'board') {
-        this.BoardBody();
+        this.BoardBody(this.store.boardWork(this.sessionId));
       } else if (this.panel === 'requests') {
         this.RequestsBody();
       }
@@ -813,8 +809,18 @@ export struct SessionPanelSheet {
     return undefined;
   }
 
+  private backgroundStatus(task: BackgroundTask): string {
+    switch (task.status) {
+      case 'running': return this.zh() ? '运行中' : 'Running';
+      case 'completed': return this.zh() ? '已完成' : 'Completed';
+      case 'failed': return this.zh() ? '失败' : 'Failed';
+      case 'stopped': return this.zh() ? '已停止' : 'Stopped';
+      default: return this.zh() ? '状态未知' : 'Unknown status';
+    }
+  }
+
   @Builder
-  private BoardBody() {
+  private BoardBody(work: SessionBoardWork) {
     if (this.taskOutputTitle.length > 0) {
       Scroll() {
         Column() {
@@ -838,8 +844,11 @@ export struct SessionPanelSheet {
     } else {
       Scroll() {
         Column({ space: 14 }) {
-          if (directSubagentsOf(this.hostSessions(), this.sessionId).length === 0 &&
-            (this.store.activeThread.background ?? []).length === 0) {
+          if (!work.live) {
+            Text(this.zh() ? '连接中断，重新连接后会自动刷新看板。' : 'Disconnected. The board will update on reconnect.')
+              .fontColor(this.palette.ink3);
+          } else if (work.agents.length === 0 &&
+            work.tasks.length === 0) {
             Text(this.zh() ? '当前没有子智能体或后台命令' : 'No sub-agents or background commands')
               .fontSize(scaledFont(14.5, this.store.textSizeIndex))
               .fontColor(this.palette.ink3)
@@ -848,12 +857,12 @@ export struct SessionPanelSheet {
               .padding({ top: 48 });
           }
 
-          if (directSubagentsOf(this.hostSessions(), this.sessionId).length > 0) {
+          if (work.live && work.agents.length > 0) {
             Text(this.zh() ? '子智能体' : 'Sub-agents')
               .fontSize(scaledFont(13, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink3);
-            ForEach(directSubagentsOf(this.hostSessions(), this.sessionId), (sub: SessionSummary) => {
+            ForEach(work.agents, (sub: SessionSummary) => {
               Row({ space: 10 }) {
                 if (this.swarmMemberForSubagent(sub) !== undefined) {
                   SwarmMemberMark({
@@ -879,7 +888,7 @@ export struct SessionPanelSheet {
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1);
                 if (this.swarmMemberForSubagent(sub) !== undefined) {
-                  if (this.swarmMemberForSubagent(sub)!.needsYou) {
+                  if (boardAgentWaiting(sub)) {
                     Text(this.zh() ? '等你处理' : 'Needs you')
                       .fontSize(scaledFont(11, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
@@ -887,7 +896,7 @@ export struct SessionPanelSheet {
                       .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
                       .borderRadius(999)
                       .backgroundColor(this.palette.attTint);
-                  } else if (this.swarmMemberForSubagent(sub)!.working) {
+                  } else if (boardAgentRunning(sub)) {
                     TurnDots({
                       phase: 'chase',
                       color: this.palette.fox,
@@ -896,22 +905,22 @@ export struct SessionPanelSheet {
                     });
                   }
                 } else {
-                  Text(sessionNeedsAnswer(sub)
+                  Text(boardAgentWaiting(sub)
                     ? (this.zh() ? '等你处理' : 'Needs you')
                     : sub.phase === 'background'
                       ? (this.zh() ? '后台任务' : 'Background')
-                      : isSessionAtWork(sub)
+                      : boardAgentRunning(sub)
                         ? (this.zh() ? '运行中' : 'Running')
                         : (this.zh() ? '已完成' : 'Done'))
                     .fontSize(scaledFont(11, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(sessionNeedsAnswer(sub) ? this.palette.att
+                    .fontColor(boardAgentWaiting(sub) ? this.palette.att
                       : sub.phase === 'background' ? this.palette.ink2
-                      : isSessionAtWork(sub) ? this.palette.fox
+                      : boardAgentRunning(sub) ? this.palette.fox
                       : this.palette.ok)
                     .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
                     .borderRadius(999)
-                    .backgroundColor(sessionNeedsAnswer(sub) || isSessionAtWork(sub)
+                    .backgroundColor(boardAgentWaiting(sub) || boardAgentRunning(sub)
                       ? this.palette.attTint
                       : sub.phase === 'background'
                         ? this.palette.card
@@ -927,15 +936,15 @@ export struct SessionPanelSheet {
                 this.onClose();
                 this.onOpenSession(sub.id);
               });
-            }, (sub: SessionSummary): string => `${sub.id}:${sub.status}:${sub.pendingRequestCount}:${this.store.swarmRevision}`);
+            }, (sub: SessionSummary): string => `${sub.id}:${sub.status}:${sub.pendingRequestCount}:${sub.attention}:${sub.phase}:${this.store.swarmRevision}`);
           }
 
-          if ((this.store.activeThread.background ?? []).length > 0) {
+          if (work.live && work.tasks.length > 0) {
             Text(this.zh() ? '后台任务' : 'Background tasks')
               .fontSize(scaledFont(13, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink3);
-            ForEach(this.store.activeThread.background ?? [], (task: BackgroundTask) => {
+            ForEach(work.tasks, (task: BackgroundTask) => {
               Row({ space: 10 }) {
                 YuyuIcon({
                   icon: 'terminal',
@@ -950,7 +959,7 @@ export struct SessionPanelSheet {
                     .fontColor(this.palette.ink)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis });
-                  Text(task.summary || task.status)
+                  Text(task.summary || this.backgroundStatus(task))
                     .fontSize(scaledFont(12, this.store.textSizeIndex))
                     .fontColor(this.palette.ink3)
                     .maxLines(1)
@@ -974,7 +983,7 @@ export struct SessionPanelSheet {
               .borderRadius(12)
               .backgroundColor(this.palette.subtle)
               .onClick((): void => { void this.openTaskOutput(task); });
-            }, (task: BackgroundTask): string => `${task.id}:${task.status}`);
+            }, (task: BackgroundTask): string => `${this.sessionId}:${task.id}:${task.status}:${task.title}:${task.summary}`);
           }
         }
         .width('100%')

@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The panel's Board: what the session has going on now in one card, its sub-agents and the
 /// commands its agent left running, then what ended, and the artifacts it wrote. A sub-agent that
@@ -9,26 +9,21 @@ struct BoardPage: View {
 
   var body: some View {
     BoardList(session: session)
-      .panelPage(Text("Board"), subtitle: Self.summary(session.host, session: session))
+      .panelPage(Text("Board"), subtitle: Self.summary(session: session))
   }
 
   /// "2 running · 1 needs you", under the title.
-  static func summary(_ host: HostModel, session: SessionModel) -> String? {
-    let agents = host.subagents(of: session.id)
-    let waiting = agents.count(where: \.needsAnswer)
-    let running = running(host, session: session)
+  static func summary(session: SessionModel) -> String? {
+    let work = session.boardWork
+    if !work.live, work.lastCount > 0 { return String(localized: "Last running: \(work.lastCount)", table: "Yuyu") }
+    let waiting = work.live ? work.waitingAgents.count : 0
+    let running = work.runningCount
     let parts = [
       running > 0 ? String(localized: "\(running) running") : nil,
       waiting > 0 ? String(localized: "\(waiting) needs you") : nil,
     ]
     let line = parts.compactMap(\.self).joined(separator: " \u{00B7} ")
     return line.isEmpty ? nil : line
-  }
-
-  /// The sub-agents and commands running now.
-  static func running(_ host: HostModel, session: SessionModel) -> Int {
-    host.subagents(of: session.id).count { !$0.needsAnswer && $0.isLive }
-      + (session.session?.background?.count { $0.status == .running } ?? 0)
   }
 }
 
@@ -44,7 +39,7 @@ struct BoardDrawer: View {
         BackgroundTaskPage(session: session, taskId: task)
       } else {
         DrawerHead(
-          title: Text("Board"), note: BoardPage.summary(session.host, session: session).map { Text(verbatim: $0) })
+          title: Text("Board"), note: BoardPage.summary(session: session).map { Text(verbatim: $0) })
         BoardList(session: session) { task = $0 }
       }
     }
@@ -68,18 +63,20 @@ struct BoardList: View {
   @Environment(\.drawerPulledUp) private var pulledUp
 
   private var host: HostModel { session.host }
-  private var tasks: [YuyuKit.BackgroundTask] { session.session?.background ?? [] }
 
   var body: some View {
-    let agents = host.subagents(of: session.id)
-    let waiting = agents.filter(\.needsAnswer)
-    let running = agents.filter { !$0.needsAnswer && $0.isLive }
-    let ended = agents.filter { !$0.needsAnswer && !$0.isLive }.sorted { $0.updatedAt > $1.updatedAt }
-    let live = tasks.filter { $0.status == .running }.sorted { $0.startedAt > $1.startedAt }
-    let done = tasks.filter { $0.status != .running }.sorted { ($0.endedAt ?? 0) > ($1.endedAt ?? 0) }
+    let work = session.boardWork
+    let waiting = work.live ? work.waitingAgents : []
+    let running = work.live ? work.runningAgents : []
+    let ended = work.endedAgents
+    let live = work.live ? work.runningTasks : []
+    let done = work.finishedTasks
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
-        if agents.isEmpty && tasks.isEmpty && artifacts.isEmpty {
+        if !work.live && work.lastCount > 0 {
+          Text("Reconnect to update the board.", tableName: "Yuyu")
+            .foregroundStyle(Palette.ink2).padding()
+        } else if work.lastCount == 0 && waiting.isEmpty && ended.isEmpty && done.isEmpty && artifacts.isEmpty {
           PanelEmpty(
             icon: .taskDaily, title: Text("Nothing on the board"),
             detail: Text("Sub-agents, commands the agent leaves running and the artifacts it writes show here.")
@@ -363,11 +360,6 @@ struct BoardList: View {
   }
 }
 
-extension SessionSummary {
-  /// Its turn runs, or it is starting.
-  fileprivate var isLive: Bool { status.isRunning || status == .starting }
-}
-
 /// Stop on a running command's row: red on the danger tint.
 private struct StopTask: View {
   let session: SessionModel
@@ -554,12 +546,13 @@ struct BackgroundTaskPage: View {
         (Text(verbatim: [task.note(agent: nil), took].compactMap(\.self).joined(separator: " \u{00B7} ")), .ok)
       default: (Text(verbatim: "\(task.note(agent: nil) ?? String(localized: "Stopped")) \u{00B7} \(took)"), .neutral)
       }
-    return text
+    return
+      text
       .font(Typography.pill)
-    .foregroundStyle(tone.ink)
-    .padding(.horizontal, 8)
-    .frame(minHeight: 22)
-    .background(tone.tint, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+      .foregroundStyle(tone.ink)
+      .padding(.horizontal, 8)
+      .frame(minHeight: 22)
+      .background(tone.tint, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
   }
 
   private func label(_ text: Text, end: Text? = nil) -> some View {

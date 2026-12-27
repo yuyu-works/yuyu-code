@@ -1,6 +1,6 @@
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// Core session panels kept backward-compatible with `AppRoute.sessionPanel` and existing callers.
 enum SessionPanel: String, Identifiable, CaseIterable, Hashable {
@@ -598,7 +598,7 @@ private struct SessionToolsGrid: View {
       deviceTile
       computerTile
       if swarm.hasSwarm { SwarmTile(swarm: swarm) { onSelectPanel(.swarm) } }
-      BoardTile(host: host, session: session) { onSelectPanel(.board) }
+      BoardTile(session: session) { onSelectPanel(.board) }
       artifactsTile
       PluginTiles(host: host, plugins: plugins, onSelectPanel: onSelectPanel)
       SessionToolTile(.plus, Text("Add a panel")) {
@@ -757,15 +757,17 @@ private struct SubSessionsRow: View {
 
 /// What the board holds, apart from the grid since it follows the host's whole list.
 private struct BoardTile: View {
-  let host: HostModel
   let session: SessionModel
   let action: () -> Void
 
   var body: some View {
-    let waiting = host.subagents(of: session.id).count(where: \.needsAnswer)
-    let running = BoardPage.running(host, session: session)
+    let work = session.boardWork
+    let waiting = work.live ? work.waitingAgents.count : 0
+    let running = work.runningCount
     SessionToolTile(.overview, Text("Board"), waiting: waiting > 0, action: action) {
-      if waiting > 0 {
+      if !work.live && work.lastCount > 0 {
+        Text("Connection lost", tableName: "Yuyu")
+      } else if waiting > 0 {
         Text("\(waiting) need you")
       } else if running > 0 {
         Text("\(running) running")

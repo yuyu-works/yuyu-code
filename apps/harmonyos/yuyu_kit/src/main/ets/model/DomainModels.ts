@@ -294,6 +294,8 @@ export interface BackgroundTask {
   title: string;
   command?: string;
   status: BackgroundTaskStatus;
+  daemon?: boolean;
+  schedule?: boolean;
   startedAt: number;
   endedAt?: number;
   summary?: string;
@@ -1122,6 +1124,7 @@ export interface SessionThread {
   mcpChanged?: string[];
   sideChat?: SideChatView;
   background?: BackgroundTask[];
+  hasSwarm?: boolean;
   queuePaused?: boolean;
   config?: SessionConfig[];
   commands?: SessionCommand[];
