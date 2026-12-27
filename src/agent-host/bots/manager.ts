@@ -403,6 +403,7 @@ import {
   type MainTurnSlot,
   CoalescedWriter,
   type BotRequestReworkBoundary,
+  beginRework,
   completedAfterBoundary,
   type WorkStallMonitor,
   type BotChatTitleRollback,
@@ -778,7 +779,7 @@ export class BotManager {
       !this.bots.has(r.botId) ||
       !r.sessionId ||
       this.isStoppingSession(r.targetHostId, r.sessionId),
-    lastEnd: (r) => this.lastWorkTurnEndedAt.get(r.id) ?? r.remoteRetry?.completedAt,
+    lastEnd: (r) => this.knownTurnEnd(r),
     read: async (r) => {
       const probe = await this.readWorkStateProbe(r)
       return probe.kind === 'found' ? probe.state : null
@@ -15373,7 +15374,10 @@ export class BotManager {
 
   private knownTurnEnd(request: BotRequest): number | null {
     return (
-      this.lastWorkTurnEndedAt.get(request.id) ?? requestTimes(request)?.remoteTurnEndedAt ?? null
+      this.lastWorkTurnEndedAt.get(request.id) ??
+      requestTimes(request)?.remoteTurnEndedAt ??
+      request.remoteRetry?.completedAt ??
+      null
     )
   }
 
@@ -15408,52 +15412,14 @@ export class BotManager {
     ).filter((ts): ts is number => typeof ts === 'number')
     const priorTurnEndedAt = priorCandidates.length > 0 ? Math.max(...priorCandidates) : null
 
-    const snapshot: BotRequestReworkSnapshot = {
+    const snapshot = beginRework(request, wasRunningUnarchived, options.clearArchived, {
       token,
-      status: request.status,
-      endedAt: request.endedAt,
-      summary: request.summary,
-      error: request.error,
-      errorCode: request.errorCode,
-      errorParams: request.errorParams,
-      failureSeen: request.failureSeen,
-      archivedAt: request.archivedAt,
-      updatedAt: request.updatedAt,
-      delivery: request.delivery,
-      interruptions: request.interruptions,
-      cutAt: request.cutAt,
-      reconnectedAt: request.reconnectedAt,
-      releasedAt: request.releasedAt,
-      waitingUserSince: request.waitingUserSince,
-      askedAt: request.askedAt,
-      waitingTitle: request.waitingTitle,
-      escalatedEntryId: request.escalatedEntryId,
-      escalatedSessionId: request.escalatedSessionId,
-      reportPolicy: request.source.reportPolicy,
       hadFolderReported,
       hadPendingReport,
       hadSuppressedDelivery,
       previousRework,
       heldAnswer,
-      rearmedUpdatedAt: 0,
-      rearmedDelivery: undefined,
-    }
-
-    // 在发送前同步切换为 running，避免随后迅速到达的 session_update 被 #3681 终态保护忽略。
-    request.status = 'running'
-    request.endedAt = null
-    delete request.interruptions
-    if (!wasRunningUnarchived) request.summary = null
-    setWorkErrorTemplate(request, null)
-    if (options.clearArchived) request.archivedAt = null
-    delete request.cutAt
-    delete request.reconnectedAt
-    delete request.releasedAt
-    delete request.waitingUserSince
-    delete request.askedAt
-    if (request.waitingTitle !== undefined) request.waitingTitle = null
-    if (request.escalatedEntryId !== undefined) request.escalatedEntryId = null
-    if (request.escalatedSessionId !== undefined) request.escalatedSessionId = null
+    })
     const rearmedAt = this.now()
     // Resuming a turn clears its stall and hands it over to the new instruction.
     if (request.delivery) {
@@ -15587,7 +15553,7 @@ export class BotManager {
       await this.requests.recallSession(sessionId)
     }
     const request = this.findLatestRequestForSession(targetHostId, sessionId)
-    if (!request) return null
+    if (!request || (targetHostId !== null && request.supersededBy)) return null
     const bot = this.bots.get(request.botId)
     if (!bot) return null
     if (options.remoteRetry && !this.remoteRetries.current(request, options.remoteRetry)) {
@@ -18412,7 +18378,8 @@ export class BotManager {
     const now = this.now()
     const cut: BotRequest[] = []
     for (const request of this.requests.values()) {
-      if (request.targetHostId !== hostId || request.cutAt !== undefined) continue
+      if (request.targetHostId !== hostId || request.cutAt !== undefined || request.supersededBy)
+        continue
       if (request.status !== 'running' || request.archivedAt !== null || !request.sessionId) {
         continue
       }
@@ -18446,6 +18413,7 @@ export class BotManager {
       const cut = [...this.requests.values()].filter(
         (r) =>
           r.cutAt !== undefined &&
+          !r.supersededBy &&
           r.sessionId !== null &&
           !isUnreadWork(r) &&
           (hostId === undefined || r.targetHostId === hostId),

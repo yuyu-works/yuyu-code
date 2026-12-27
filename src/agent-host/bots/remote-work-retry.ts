@@ -13,7 +13,7 @@ interface RetryHost {
   request(id: string): BotRequest | undefined
   allowed(request: BotRequest, level?: BotGrantLevel): boolean
   stopped(request: BotRequest): boolean
-  lastEnd(request: BotRequest): number | undefined
+  lastEnd(request: BotRequest): number | null
   read(request: BotRequest): Promise<BotWorkSessionState | null>
   rearm(request: BotRequest, retry: RemoteWorkRetry): Promise<BotReworkRearmHandle | null>
   apply(request: BotRequest, state: BotWorkSessionState): Promise<void>
@@ -126,6 +126,7 @@ export class RemoteWorkRetries {
     if (!this.current(request, retry)) return false
     const state = await this.host.read(request)
     if (!state || !this.current(request, retry)) return false
+    if (this.priorFailure(request, state)) return false
     if (retry.turnSeen(state)) {
       if (!(await this.confirm(request, retry))) return false
     } else if (state.archivedAt == null) {
@@ -149,10 +150,10 @@ export class RemoteWorkRetries {
 
   /** Ignore a late failure before it can put the old agent back on the request. */
   ignore(request: BotRequest, event: Update): boolean {
+    // Replacement survives a restart even when the pending attempt does not.
+    if (request.supersededBy) return true
     if (!request.remoteRetry && !this.attempts.has(request)) return false
-    if (request.supersededBy || request.archivedAt !== null || request.status === 'cancelled') {
-      return true
-    }
+    if (request.archivedAt !== null || request.status === 'cancelled') return true
     return this.priorFailure(request, event)
   }
 
@@ -179,7 +180,14 @@ export class RemoteWorkRetries {
     const retry = request.remoteRetry
     if (!retry || updateTurnFailureError(update) === null) return false
     if (isAgentId(update.agentId) && request.agentId !== retry.from) {
-      return update.agentId === retry.from
+      if (update.agentId !== retry.from) return false
+      // A new attempt can switch back to the first worker. Its old failure can
+      // still arrive while we wait for the first result of that attempt.
+      return (
+        !this.pending.has(request.id) ||
+        update.lastTurnEndedAt == null ||
+        update.lastTurnEndedAt === retry.priorEnd
+      )
     }
     return (
       retry.priorEnd !== null &&
@@ -197,9 +205,9 @@ export class RemoteWorkRetry {
   constructor(
     request: BotRequest,
     readonly attempt: string,
-    endedAt: number | undefined,
+    priorEnd: number | null,
   ) {
-    this.turn = { sessionId: request.sessionId!, from: request.agentId, priorEnd: endedAt ?? null }
+    this.turn = { sessionId: request.sessionId!, from: request.agentId, priorEnd }
   }
 
   get sessionId(): string {

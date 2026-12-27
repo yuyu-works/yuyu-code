@@ -200,6 +200,64 @@ export interface BotRequestReworkSnapshot extends ErrorTemplate {
   rearmedDelivery: BotRequest['delivery']
 }
 
+/** Mark the request running before the send so even an immediate result can settle it. */
+export function beginRework(
+  request: BotRequest,
+  running: boolean,
+  clearArchived: boolean,
+  saved: Pick<
+    BotRequestReworkSnapshot,
+    | 'token'
+    | 'hadFolderReported'
+    | 'hadPendingReport'
+    | 'hadSuppressedDelivery'
+    | 'previousRework'
+    | 'heldAnswer'
+  >,
+): BotRequestReworkSnapshot {
+  const snapshot: BotRequestReworkSnapshot = {
+    ...saved,
+    status: request.status,
+    endedAt: request.endedAt,
+    summary: request.summary,
+    error: request.error,
+    errorCode: request.errorCode,
+    errorParams: request.errorParams,
+    failureSeen: request.failureSeen,
+    archivedAt: request.archivedAt,
+    updatedAt: request.updatedAt,
+    delivery: request.delivery,
+    interruptions: request.interruptions,
+    cutAt: request.cutAt,
+    reconnectedAt: request.reconnectedAt,
+    releasedAt: request.releasedAt,
+    waitingUserSince: request.waitingUserSince,
+    askedAt: request.askedAt,
+    waitingTitle: request.waitingTitle,
+    escalatedEntryId: request.escalatedEntryId,
+    escalatedSessionId: request.escalatedSessionId,
+    reportPolicy: request.source.reportPolicy,
+    rearmedUpdatedAt: 0,
+    rearmedDelivery: undefined,
+  }
+
+  request.status = 'running'
+  request.endedAt = null
+  delete request.interruptions
+  if (!running) request.summary = null
+  setWorkErrorTemplate(request, null)
+  if (clearArchived) request.archivedAt = null
+  delete request.cutAt
+  delete request.reconnectedAt
+  delete request.releasedAt
+  delete request.waitingUserSince
+  delete request.askedAt
+  if (request.waitingTitle !== undefined) request.waitingTitle = null
+  if (request.escalatedEntryId !== undefined) request.escalatedEntryId = null
+  if (request.escalatedSessionId !== undefined) request.escalatedSessionId = null
+  return snapshot
+}
+
 export type MainTurnSlot = BotMainTurnSlot
 
 /** Per-request runtime tracking for post-reply/delivery stall notices and inactivity timeouts. */
