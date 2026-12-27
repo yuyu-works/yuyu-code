@@ -39,7 +39,7 @@ const scope = {
   $r: name => name, systemScaleStepIndex: () => 2, scaledFont: n => n, securityLock: { lockCount: 0 },
   ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
 };
-for (const path of ['theme/Strings', 'theme/OverviewStrings', 'theme/ProjectStrings', 'theme/RequestStrings',
+for (const path of ['theme/PullColors', 'theme/Strings', 'theme/OverviewStrings', 'theme/ProjectStrings', 'theme/RequestStrings',
   'theme/SessionStrings', 'theme/BotStrings', 'theme/RoutineStrings', 'theme/AnswerColors',
   'components/RequestCopy', 'components/OverviewReviewTypes', 'yuyu/parity/YuyuRoutineActions',
   'yuyu/parity/YuyuNeedActions', 'yuyu/parity/YuyuRoutineCardParts', 'theme/Palette',
@@ -716,4 +716,18 @@ test('quick approval needs exactly one allow_once without a note and may retain 
   controls(page).find(c => c.label.includes('Deny')).press();
   await tick();
   assert.deepEqual(sent, [['a/s', 'permission', 'no']]);
+});
+
+test('agent profiles keep a single tinted ground and the example icons use their own wash', t => {
+  const { store, page } = fixture(t);
+  const palette = LIGHT_PALETTE;
+  for (const [agentId, ground] of [['claude-code~work', palette.attTint], ['codex~home', palette.violetTint],
+    ['another', palette.subtle]]) {
+    const avatar = open(scope.RoutineCardAvatar, { store, agentId, palette });
+    assert.equal(all(avatar, 'Stack')[0].backgroundColor[0], ground);
+  }
+  store.routines = [];
+  page.update();
+  const colors = all(page, 'Stack').filter(row => row.width?.[0] === 40).map(row => row.backgroundColor[0]);
+  assert.deepEqual(colors, [palette.control, palette.violet, palette.fox, palette.ok].map(c => scope.withAlpha(c, 0.1)));
 });

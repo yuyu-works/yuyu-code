@@ -22,6 +22,7 @@ import type { NeedItem } from '../../state/RequestStore';
 import { answerColors } from '../../theme/AnswerColors';
 import { BarSize, HomeSize } from '../../theme/Metrics';
 import { DARK_PALETTE, LIGHT_PALETTE } from '../../theme/Palette';
+import { withAlpha } from '../../theme/PullColors';
 import type { ThemePalette } from '../../theme/Palette';
 import type { PopAnchor } from '../../theme/PopPlace';
 import { projectStrings } from '../../theme/ProjectStrings';
@@ -806,13 +807,16 @@ export struct RoutineChecklist {
     return label.replace(/\d{1,2}:\d{2}$/, clock);
   }
 
+  private exampleColor(index: number): string {
+    return [this.palette.control, this.palette.violet, this.palette.fox, this.palette.ok][index];
+  }
+
   @Builder
   private Example(example: RoutineExample, index: number) {
     Column({ space: 6 }) {
       Stack() {
-        YuyuIcon({ icon: example.icon, iconSize: 22,
-          tint: [this.palette.control, this.palette.violet, this.palette.fox, this.palette.ok][index] });
-      }.width(40).height(40).borderRadius(12).backgroundColor(this.palette.subtle).margin({ bottom: 6 });
+        YuyuIcon({ icon: example.icon, iconSize: 22, tint: this.exampleColor(index) });
+      }.width(40).height(40).borderRadius(12).backgroundColor(withAlpha(this.exampleColor(index), 0.1)).margin({ bottom: 6 });
       Text(example.name).fontSize(scaledFont(16, this.textSizeIndex)).fontColor(this.palette.ink).fontWeight(600);
       Text(this.exampleSchedule(example)).fontSize(scaledFont(13, this.textSizeIndex))
         .fontColor(this.palette.ink2);

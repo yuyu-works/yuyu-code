@@ -1,3 +1,5 @@
+import { harnessIdOf } from '@yuyu/kit';
+import { withAlpha } from '../../theme/PullColors';
 import type { Routine } from '@yuyu/kit';
 import { formatRoutineSchedule } from '../../theme/RoutineStrings';
 import { AgentBubble } from '../../components/AgentMark';
@@ -33,6 +35,14 @@ export struct RoutineCardAvatar {
   @Prop isDark: boolean = false;
   @Prop reduceMotion: boolean = false;
 
+  private ground(): string {
+    if (this.botId && this.store.botById(this.hostId, this.botId)) return this.palette.controlTint;
+    const harness = harnessIdOf(this.agentId);
+    if (harness === 'claude-code') return this.palette.attTint;
+    if (harness === 'codex') return this.palette.violetTint;
+    return this.palette.subtle;
+  }
+
   build() {
     Stack() {
       if (this.botId && this.store.botById(this.hostId, this.botId)) {
@@ -46,10 +56,10 @@ export struct RoutineCardAvatar {
         });
       } else {
         AgentBubble({ agentId: this.agentId, agentName: this.agentId, isDark: this.isDark,
-          bubbleColor: this.palette.controlTint, ink: this.palette.ink, bubbleSize: this.faceSize });
+          bubbleColor: withAlpha(this.ground(), 0), ink: this.palette.ink, bubbleSize: this.faceSize });
       }
     }.width(this.faceSize).height(this.faceSize).borderRadius(this.faceSize * 0.28)
-    .backgroundColor(this.palette.controlTint).clip(true).accessibilityLevel('no');
+    .backgroundColor(this.ground()).clip(true).accessibilityLevel('no');
   }
 }
 
