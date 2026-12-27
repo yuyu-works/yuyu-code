@@ -32,10 +32,11 @@ private fun CardHomeRow.item() = HomeListItem(
         fresh -> HomeListState.NEW
         else -> HomeListState.READ
     },
-    running,
+    running = running,
+    waiting = waiting,
 )
 
-private fun CardHomeSection.plan(limits: HomeListLimits, previous: Map<String, Int>): CardList {
+internal fun CardHomeSection.plan(limits: HomeListLimits, previous: Map<String, Int>): CardList {
     val main = if (bot != null) rows.firstOrNull()?.key else null
     val sort = project?.let { item ->
         if (item.project == null) item.hostState.noProject?.sessionSort else item.project.sessionSort
@@ -120,7 +121,7 @@ internal fun LazyListScope.cardList(section: CardHomeSection, state: CardHomeSta
     }
 }
 
-private data class StackDetail(
+internal data class StackDetail(
     val text: String,
     val agents: List<String>,
     val running: Int,
@@ -137,13 +138,13 @@ internal fun homeStackCounts(running: Int, waiting: Int, fresh: Int, dispatchOnl
     }.joinToString(" · ")
 
 /** The standalone dispatch stack and the combined stack both count only hidden work. */
-private fun stackDetail(
+internal fun stackDetail(
     stack: HomeListStack?,
     list: CardList,
     dispatched: List<CardHomeRow>,
 ): StackDetail {
     val running = (stack?.running ?: 0) + dispatched.sumOf { it.running }
-    val waiting = (stack?.waiting ?: 0) + dispatched.count { it.waiting > 0 }
+    val waiting = (stack?.waiting ?: 0) + dispatched.sumOf { it.waiting }
     val fresh = (stack?.fresh ?: 0) + dispatched.count { it.priority == 2 }
     val detail = homeStackCounts(running, waiting, fresh, dispatchOnly = stack == null).ifEmpty {
         buildList {
