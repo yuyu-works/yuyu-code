@@ -222,8 +222,9 @@ struct RoutinePage: View {
       case .waiting:
         let since = waiting.first?.since ?? run.time
         DeskHeader(
-          since.map { Text("Waiting for you since \(RoutineFormat.pastLong($0, now: context.date))") }
-            ?? Text("Waiting for you"), tone: .fox)
+          since.map {
+            Text("Waiting since \(RoutineFormat.pastLong($0, now: context.date)) · Timer running", tableName: "Yuyu")
+          } ?? Text("Waiting for you · Timer still running", tableName: "Yuyu"), tone: .fox)
       case .failed, .timedOut:
         DeskHeader(
           run.time.map { Text("Failed \(RoutineFormat.pastLong($0, now: context.date)) (routine)", tableName: "Yuyu") }
@@ -551,10 +552,9 @@ private struct RoutineScopePage: View {
                 "Each project session uses the lower of this Routine’s permissions and the Bot’s grant for that target. The Bot’s own workspace is limited to editing and running commands."
               )
             } else {
-              Text(
-                "A run asks you before anything else. It stops at the time limit, not counting the time it waits for you."
-              )
+              Text("For anything else, the run asks you first.", tableName: "Yuyu")
             }
+            Text("A run stops at its time limit, including time spent waiting for approval.", tableName: "Yuyu")
           }
         }
       } else if !host.state.isConnected {

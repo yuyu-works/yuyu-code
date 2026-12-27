@@ -255,6 +255,12 @@ for (const [table, key, en, zh] of [
   ['RoutineStrings', 'sectionOff', 'Off', '关着'],
   [
     'RoutineStrings',
+    'sectionLimits',
+    'A run stops at its time limit, including time spent waiting for approval.',
+    '每次运行到时限就会停止，等你批准的时间也算在内。',
+  ],
+  [
+    'RoutineStrings',
     'runsEmptyHint',
     'No runs yet. Tap “Run now” to try it.',
     '还没跑过。点「现在跑」可以先试一次。',

@@ -30,6 +30,7 @@ import {
   MAC_SCREEN,
   MOBILE_ACCOUNT_TEXT,
   OLD_DEVICE_LIMIT_KEYS,
+  OLD_ROUTINE_LIMIT_KEYS,
 } from './ios-strings.mjs'
 
 export const ANDROID = fileURLToPath(new URL('../../apps/android/', import.meta.url))
@@ -229,6 +230,11 @@ function brandTable(source) {
     ['Routines paused', '定时任务先停着'],
     ['Routines paused near a plan limit', '套餐额度快用完了，定时任务先停着'],
     ['Off (routine)', '关着'],
+    [
+      'A run stops at its time limit, including time spent waiting for approval.',
+      '每次运行到时限就会停止，等你批准的时间也算在内。',
+    ],
+    ['Waiting for you · Timer still running', '正在等你确认，等待时间计入时限'],
     ['Started "%@"', '「%@」开始跑了'],
     [
       'The %@ data connection opened, but the host blocked Remote Desktop. Other route results are unavailable.',
@@ -1264,9 +1270,10 @@ function brandTable(source) {
     if (en !== key) english.set(key, ours(english.get(key), en))
     chinese.set(key, ours(chinese.get(key), zh))
   }
-  // Drop old pairing prompts and dormant Pro relay entitlement copy.
+  // Drop superseded prompts and dormant Pro relay entitlement copy.
   for (const key of [
     ...STALE_DEVICE_KEYS,
+    ...OLD_ROUTINE_LIMIT_KEYS,
     'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
   ]) {
     if (chinese.delete(key)) changed++

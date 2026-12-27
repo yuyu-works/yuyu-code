@@ -12339,6 +12339,50 @@
         }
       }
     },
+    "For anything else, the run asks you first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "除此之外的事，运行时都会先问你。"
+          }
+        }
+      }
+    },
+    "A run stops at its time limit, including time spent waiting for approval.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每次运行到时限就会停止，等你批准的时间也算在内。"
+          }
+        }
+      }
+    },
+    "Waiting since %@ · Timer running": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 %@ 开始等你，仍在计时"
+          }
+        }
+      }
+    },
+    "Waiting for you · Timer still running": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等你确认，等待时间计入时限"
+          }
+        }
+      }
+    },
     "The copy may still be on. Check the routines list and turn it off.": {
       "extractionState": "manual",
       "localizations": {

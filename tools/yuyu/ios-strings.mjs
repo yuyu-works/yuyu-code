@@ -163,9 +163,16 @@ export const OLD_DEVICE_LIMIT_KEYS = [
   'Your plan allows up to %lld signed-in devices (%lld used). Sign out an unused device or upgrade your plan to add this host.',
 ]
 
+export const OLD_ROUTINE_LIMIT_KEYS = [
+  'A run asks you before anything else. It stops at the time limit, not counting the time it waits for you.',
+  'What its runs may do without asking. A run stops at the time limit, not counting the time it waits for you.',
+  'A run is already going. Runs due meanwhile are skipped, and the time it waits doesn’t count toward its time limit.',
+]
+
 // Remove superseded keys from the main app catalog on sync.
 const STALE_APP_KEYS = [
   ...OLD_DEVICE_LIMIT_KEYS,
+  ...OLD_ROUTINE_LIMIT_KEYS,
   "Ask before anything that isn't only reading",
   'Each time still asks you',
   'Kettu checks a folder containing SKILL.md, plugin.json, workflow.yaml, or server.json before uploading anything.',
