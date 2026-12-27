@@ -1,0 +1,985 @@
+import { i18n } from '@kit.LocalizationKit';
+import { routineRunTime, schedulesEqual } from '@yuyu/kit';
+import type { ArtifactSummary, PermissionScope, Routine, RoutineRun, RoutineSchedule, RoutineUpdatePatch } from '@yuyu/kit';
+import { previewSchedule, routineZone, untilNext } from '../../../../../../yuyu_kit/src/main/ets/model/RoutineZone';
+import { BackArrow } from '../../components/BackStep';
+import { RoutineWhereRows } from '../../components/RoutineForm';
+import type { RoutineWhereSelection } from '../../components/RoutineForm';
+import { YuyuIcon } from '../../components/YuyuIcon';
+import { NewSessionPage } from '../../pages/NewSessionPage';
+import { accountScopeKey, accountSession } from '../../state/AccountState';
+import { showAppAlert } from '../../state/AppAlert';
+import type { AppStore, HostEventUnsubscribe } from '../../state/AppStore';
+import type { HostWireEvent } from '../../state/LiveSessions';
+import {
+  canGrantRoutineAccess, executeRoutineFullAccessGrant, hasRoutineFullAccess, matchesRoutineGrantContext,
+  matchesRoutineGrantTarget, matchesRoutineScopeTarget, parseRoutineRun, shouldShowRoutineFullAccess, supportsRoutineFullAccess,
+} from '../../state/RoutineProtocol';
+import type { RoutineFullAccessGrantOutcome } from '../../state/RoutineProtocol';
+import { securityLock } from '../../state/SecurityLockStore';
+import type { ThemePalette } from '../../theme/Palette';
+import { routineCopy, routineDeleteSessionsNote, routineDeleteTitle } from '../../theme/RoutineStrings';
+import { stringsFor } from '../../theme/Strings';
+import type { AppLanguage } from '../../theme/Strings';
+import { scaledFont } from '../../theme/Typography';
+import { yuyuRoutineText } from '../YuyuRoutineText';
+import { performRoutineAction, routineChanged, routineRevision } from './YuyuRoutineActions';
+import { RoutineCardAvatar, routineLargeText } from './YuyuRoutineCardParts';
+import { RoutineCardSize, routineCardWords } from './YuyuRoutineCards';
+import { routineElapsed, routineUnread } from './YuyuRoutineCardsModel';
+import { YuyuRoutineLevelSheet } from './YuyuRoutineLevelSheet';
+import type { RoutineLevel } from './YuyuRoutineLevelSheet';
+import { YuyuRoutineResults } from './YuyuRoutineResults';
+import { DetailSwitch, projectTitle, YuyuRoutineSettings } from './YuyuRoutineSettings';
+import { RoutineSheetHeader, scheduleLine, YuyuRoutineTimeSheet, zoneClock, zoneDay, zoneOffset } from './YuyuRoutineTimeSheet';
+
+interface RoutineEdits {
+  base?: Routine;
+  prompt?: string;
+  promptError?: string;
+  nameBase?: string;
+  name?: string;
+}
+
+// The compact shell unmounts a covered page. Keep only unsaved edits, scoped to the signed-in owner.
+const edits = new Map<string, RoutineEdits>();
+let editOwner = '';
+
+@Component
+export struct YuyuRoutineCardPage {
+  @ObjectLink @Watch('routineListChanged') store: AppStore;
+  @Prop hostId: string = '';
+  @Prop routineId: string = '';
+  @Prop topInset: number = 0;
+  @Prop bottomInset: number = 0;
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+  @Prop isDark: boolean = false;
+  onBack: () => void = () => {};
+  onOpenSession: (sessionId: string) => void = () => {};
+  onDuplicate: (routine: Routine) => void = () => {};
+  onOpenBot: (hostId: string, botId: string) => void = () => {};
+  onOpenArtifact: (art: ArtifactSummary) => void = () => {};
+
+  @State private editingPrompt: string = '';
+  @State private promptError: string = '';
+  @State private grantRevision: number = 0;
+  @State private savingScope: boolean = false;
+  @State private errorText: string = '';
+  @State private editor: string = '';
+  @State private name: string = '';
+  @State private settings: boolean = false;
+  @State private compact: boolean = false;
+  @State private now: number = Date.now();
+  @State private hour24: boolean = true;
+  @State private hostZone: string = '';
+  @State private fresh: number = 0;
+  @State private historyRevision: number = 0;
+  @State private switchVersion: number = 0;
+  @State private refreshing: boolean = false;
+  @State private writing: boolean = false;
+  @State private showTime: boolean = false;
+  @State private showLevel: boolean = false;
+  @State private sheetTarget: Routine | undefined = undefined;
+  @State private sheetRevision: number = 0;
+  @State private repair: Routine | undefined = undefined;
+  private promptBase: Routine | undefined = undefined;
+  private promptEdited: boolean = false;
+  private promptSave: Promise<boolean> | undefined = undefined;
+  private routineRows: Routine[] = [];
+  private unsubEvents: HostEventUnsubscribe | null = null;
+  private offConnection: (() => void) | undefined = undefined;
+  private timer: number = -1;
+  private draftId: string = '';
+  private draft: RoutineEdits = {};
+  private queuedWeb: boolean | undefined = undefined;
+  private scopeRevision: number = -1;
+  private captured: boolean = false;
+  private scroll: Scroller = new Scroller();
+
+  aboutToAppear(): void {
+    const owner = JSON.stringify([accountScopeKey(), accountSession.sessionGeneration, this.store.workflowOwner()]);
+    if (owner !== editOwner) {
+      edits.clear();
+      editOwner = owner;
+    }
+    this.draftId = JSON.stringify([owner, this.hostId, this.routineId, this.routine()?.createdAt]);
+    const pending = edits.get(this.draftId);
+    if (pending) {
+      this.draft = { base: pending.base, prompt: pending.prompt, promptError: pending.promptError,
+        nameBase: pending.nameBase, name: pending.name };
+      edits.set(this.draftId, this.draft);
+    }
+    if (this.draft.prompt !== undefined) {
+      this.promptBase = this.draft.base;
+      this.editingPrompt = this.draft.prompt;
+      this.promptEdited = true;
+      this.promptError = this.draft.promptError ?? '';
+    }
+    this.syncPrompt();
+    this.hour24 = i18n.System.is24HourClock();
+    this.timer = setInterval((): void => { this.now = Date.now(); }, 30000);
+    this.unsubEvents = this.store.onHostEvent((id: string, event: HostWireEvent): void => {
+      if (id !== this.hostId) return;
+      if (event.type === 'routine.changed') this.syncPrompt();
+      if (event.type === 'routine.run') {
+        const run = parseRoutineRun((event.raw as Record<string, Object>)['run']);
+        if (run?.routineId === this.routineId) this.historyRevision++;
+      }
+    });
+    this.offConnection = this.store.onHostConnectionChange((id: string): void => {
+      if (id !== this.hostId) return;
+      this.grantRevision++;
+      this.historyRevision++;
+      if (this.hostOnline()) void this.reloadAll();
+    });
+    if (this.hostOnline()) {
+      void this.store.refreshArtifacts(this.hostId);
+      if (!this.routine() || !this.hostZone) void this.reloadAll();
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.rememberEdits();
+    if (this.promptEdited && !this.promptError && !securityLock.snapshot().locked) void this.flushPromptIfNeeded();
+    this.unsubEvents?.();
+    this.unsubEvents = null;
+    this.offConnection?.();
+    clearInterval(this.timer);
+  }
+
+  private routine(): Routine | undefined {
+    return this.store.routineFor(this.hostId, this.routineId);
+  }
+
+  private routineListChanged(): void {
+    if (this.routineRows !== this.store.routines) this.syncPrompt();
+  }
+
+  private rememberEdits(): void {
+    if (this.unsubEvents === null && edits.get(this.draftId) !== this.draft) return;
+    this.draft.prompt = this.promptEdited ? this.editingPrompt : undefined;
+    this.draft.promptError = this.promptEdited ? this.promptError : undefined;
+    this.draft.base = this.promptEdited ? this.promptBase : undefined;
+    if (this.promptEdited || this.draft.name !== undefined) edits.set(this.draftId, this.draft);
+    else edits.delete(this.draftId);
+  }
+
+  // Mirror RoutinePage.setPromptBase and syncPrompt. A refresh must not replace an edited prompt.
+  private setPromptBase(rt: Routine | undefined): void {
+    if (this.promptBase !== rt && (!this.promptBase || !matchesRoutineScopeTarget(this.promptBase, rt))) {
+      this.grantRevision++;
+    }
+    this.promptBase = rt;
+  }
+
+  private syncPrompt(): void {
+    this.routineRows = this.store.routines;
+    const rt = this.routine();
+    if (rt) {
+      if (rt.hostTimeZone) this.hostZone = rt.hostTimeZone;
+      if (!this.captured) {
+        this.captured = true;
+        this.fresh = routineUnread(rt);
+      }
+      if (this.editor === 'name' && this.draft.name === undefined) this.name = rt.name;
+    }
+    if (this.promptEdited) {
+      if (!this.promptSave && rt && rt.prompt !== this.promptBase?.prompt) {
+        this.promptError = yuyuRoutineText(this.lang).promptConflict;
+      }
+      return;
+    }
+    this.setPromptBase(rt);
+    this.editingPrompt = rt?.prompt ?? '';
+  }
+
+  private hostOnline(): boolean {
+    return this.store.isHostConnected(this.hostId);
+  }
+
+  private async reloadAll(): Promise<void> {
+    if (this.refreshing || !this.hostOnline()) return;
+    this.refreshing = true;
+    try {
+      await this.store.refreshRoutines(this.hostId);
+      this.syncPrompt();
+      this.errorText = this.store.routinesErrorByHost[this.hostId] ?? '';
+      this.historyRevision++;
+    } finally {
+      this.refreshing = false;
+    }
+  }
+
+  // Same checks and order as RoutinePage.requestFullAccess, changeScope and saveScope.
+  private supportsFullAccess(rt: Routine): boolean {
+    return this.hostOnline() && supportsRoutineFullAccess(rt, this.store.hostWelcomeFeatures(this.hostId));
+  }
+
+  private showFullAccess(rt: Routine): boolean {
+    return shouldShowRoutineFullAccess(rt, this.hostOnline(), this.store.hostWelcomeFeatures(this.hostId));
+  }
+
+  private reviewChanges(): void {
+    this.switchVersion++;
+    this.syncPrompt();
+    const message = this.promptError || yuyuRoutineText(this.lang).routineChangedReconfirm;
+    this.errorText = message;
+    this.store.showToast(message, '', undefined, 'alert');
+  }
+
+  private async requestFullAccess(revision: number): Promise<void> {
+    if (this.unsubEvents === null || this.savingScope) return;
+    if (revision !== this.grantRevision) {
+      this.reviewChanges();
+      return;
+    }
+    const shown = this.promptBase;
+    if (!shown || shown.botFullAccess === true ||
+      shown.scope.level !== 'commands' || !this.supportsFullAccess(shown)) return;
+    const hostId = this.hostId;
+    const generation = this.store.hostConnectionGeneration(hostId);
+    if (this.promptError) {
+      this.store.showToast(this.promptError, '', undefined, 'alert');
+      return;
+    }
+    if (this.promptEdited || this.promptSave) {
+      const prompt = this.editingPrompt;
+      this.savingScope = true;
+      try {
+        if (!await this.flushPromptIfNeeded() || this.unsubEvents === null || this.hostId !== hostId ||
+          this.store.hostConnectionGeneration(hostId) !== generation) return;
+      } finally {
+        this.savingScope = false;
+      }
+      const saved = this.promptBase;
+      if (!saved || saved.prompt !== prompt || !matchesRoutineGrantContext(shown, saved)) {
+        this.reviewChanges();
+        return;
+      }
+    }
+    const rt = this.routine();
+    if (rt === undefined || rt.botFullAccess === true || !this.supportsFullAccess(rt) ||
+      rt.scope.level !== 'commands') return;
+    if (this.promptEdited || !this.promptBase || this.editingPrompt !== rt.prompt ||
+      !matchesRoutineGrantTarget(this.promptBase, rt)) {
+      this.reviewChanges();
+      return;
+    }
+    const copy = routineCopy(this.lang);
+    const fullCopy = yuyuRoutineText(this.lang);
+    const confirmedRevision = this.grantRevision;
+    showAppAlert(this.getUIContext(), {
+      title: fullCopy.fullAccessQuestion,
+      message: fullCopy.fullAccessConfirmMessage,
+      primaryButton: { value: copy.cancel, action: (): void => {} },
+      secondaryButton: {
+        value: fullCopy.allowFullAccess,
+        fontColor: this.palette.dangerStrong,
+        action: (): void => { void this.saveScope(rt, rt.scope, true, generation); },
+      },
+    }, (): boolean => this.unsubEvents !== null && this.hostId === hostId && this.routine()?.id === rt.id,
+      (): void => { void this.requestFullAccess(confirmedRevision); });
+  }
+
+  private changeScope(revision: number, scope: PermissionScope, revoke?: boolean): void {
+    if (this.unsubEvents === null || this.savingScope) return;
+    const shown = this.promptBase;
+    if (revision !== this.grantRevision || !shown) {
+      this.reviewChanges();
+      return;
+    }
+    void this.saveScope(shown, scope, revoke ? false : undefined, this.store.hostConnectionGeneration(shown.hostId));
+  }
+
+  private async saveScope(
+    target: Routine, scope: PermissionScope, full: boolean | undefined, generation: number,
+  ): Promise<void> {
+    if (this.savingScope || !this.hostOnline() || this.unsubEvents === null) return;
+    const revision = this.grantRevision;
+    const ready = (): boolean => this.unsubEvents !== null && !this.promptEdited && this.hostOnline() &&
+      this.hostId === target.hostId && this.routineId === target.id &&
+      this.store.hostConnectionGeneration(this.hostId) === generation;
+    const scopeCurrent = (): boolean => ready() && revision === this.grantRevision && !this.promptSave &&
+      !this.promptError && this.editingPrompt === target.prompt && matchesRoutineScopeTarget(target, this.routine());
+    let receipt: Routine | undefined = undefined;
+    this.scopeRevision = full === true ? -1 : revision;
+    this.savingScope = true;
+    try {
+      if (full === true) {
+        const fullCopy = yuyuRoutineText(this.lang);
+        const current = (): boolean => ready() && this.editingPrompt === target.prompt &&
+          canGrantRoutineAccess(target, this.routine(), this.store.hostWelcomeFeatures(this.hostId));
+        const outcome: RoutineFullAccessGrantOutcome = await executeRoutineFullAccessGrant(target, {
+          isReady: ready,
+          currentRoutine: (): Routine | undefined => this.routine(),
+          features: (): string[] => this.store.hostWelcomeFeatures(this.hostId),
+          verify: async (): Promise<boolean> => await securityLock.confirmRoutineFullAccess(fullCopy.allowFullAccess),
+          fetchFresh: (): Promise<Routine | undefined> => this.store.fetchFreshRoutine(target.hostId, target.id, ready),
+          submit: async (patch: RoutineUpdatePatch): Promise<void> => {
+            this.errorText = '';
+            await this.store.updateRoutine(target.hostId, target.id, patch, current);
+          },
+        });
+        if (outcome === 'target_changed') this.reviewChanges();
+        if (outcome === 'aborted') this.fail(fullCopy.routineChangedReconfirm);
+        return;
+      }
+      const fresh = scopeCurrent() ? await this.store.fetchFreshRoutine(target.hostId, target.id, scopeCurrent) : undefined;
+      if (this.unsubEvents === null) return;
+      if (!scopeCurrent() || !matchesRoutineScopeTarget(target, fresh)) {
+        this.reviewChanges();
+        return;
+      }
+      const patch: RoutineUpdatePatch = { scope };
+      if (full !== undefined && this.supportsFullAccess(target)) patch.botFullAccess = full;
+      this.errorText = '';
+      const saved = await this.store.updateRoutine(target.hostId, target.id, patch, scopeCurrent);
+      if (saved.hostId !== target.hostId || saved.id !== target.id || !matchesRoutineScopeTarget(saved, this.routine()) ||
+        saved.scope.level !== scope.level || saved.scope.web !== scope.web ||
+        (patch.botFullAccess === false && saved.botFullAccess === true)) {
+        this.reviewChanges();
+        return;
+      }
+      receipt = saved;
+    } catch (e) {
+      if (full !== true && this.unsubEvents !== null && !scopeCurrent()) this.reviewChanges();
+      else this.fail((e as Error).message);
+    } finally {
+      const web = this.queuedWeb;
+      this.queuedWeb = undefined;
+      this.scopeRevision = -1;
+      this.savingScope = false;
+      this.switchVersion++;
+      if (web !== undefined && receipt && ready() && receipt.prompt === target.prompt &&
+        receipt.botId === target.botId && receipt.projectPath === target.projectPath && receipt.agentId === target.agentId &&
+        matchesRoutineScopeTarget(receipt, this.routine())) {
+        this.syncPrompt();
+        if (web !== receipt.scope.web) this.changeWeb(this.grantRevision, web);
+      } else if (web !== undefined && !this.errorText) this.reviewChanges();
+    }
+  }
+
+  // Match RoutinePage.flushPromptIfNeeded and savePrompt, including the receipt and connection checks.
+  private async flushPromptIfNeeded(): Promise<boolean> {
+    if (this.promptSave) return this.promptSave;
+    if (!this.promptEdited) return true;
+    const rt = this.routine();
+    if (!rt || !this.hostOnline()) {
+      this.promptError = routineCopy(this.lang).offlineNote;
+      return false;
+    }
+    if (rt.prompt !== this.promptBase?.prompt) {
+      this.promptError = yuyuRoutineText(this.lang).promptConflict;
+      return false;
+    }
+    if (!this.editingPrompt.trim()) {
+      this.promptError = yuyuRoutineText(this.lang).promptRequired;
+      return false;
+    }
+    this.promptError = '';
+    this.promptSave = this.savePrompt(rt, this.editingPrompt);
+    try {
+      return await this.promptSave;
+    } finally {
+      this.promptSave = undefined;
+      this.rememberEdits();
+    }
+  }
+
+  private async savePrompt(base: Routine, prompt: string): Promise<boolean> {
+    const generation = this.store.hostConnectionGeneration(base.hostId);
+    const current = (): boolean => {
+      const rt = this.routine();
+      return this.hostId === base.hostId && this.routineId === base.id && this.hostOnline() &&
+        this.store.hostConnectionGeneration(base.hostId) === generation &&
+        rt?.prompt === base.prompt && rt.updatedAt === base.updatedAt;
+    };
+    try {
+      const saved = await this.store.updateRoutine(base.hostId, base.id, { prompt }, current);
+      const latest = this.routine();
+      if (!latest || saved.hostId !== base.hostId || saved.id !== base.id || saved.prompt !== prompt ||
+        latest.prompt !== prompt || latest.updatedAt !== saved.updatedAt ||
+        this.store.hostConnectionGeneration(base.hostId) !== generation) {
+        this.promptError = yuyuRoutineText(this.lang).promptConflict;
+        return false;
+      }
+      this.setPromptBase(saved);
+      this.promptEdited = this.editingPrompt !== prompt;
+      return !this.promptEdited;
+    } catch (e) {
+      this.promptError = (e as Error).message || yuyuRoutineText(this.lang).promptNotSaved;
+      return false;
+    }
+  }
+
+  private changeWeb(revision: number, web: boolean): void {
+    const shown = this.promptBase;
+    if (!shown || shown.unknownScope || !this.hostOnline() || this.unsubEvents === null) return;
+    if (this.savingScope && this.scopeRevision === revision && revision === this.grantRevision &&
+      !this.promptEdited && !this.promptError && !this.promptSave && matchesRoutineScopeTarget(shown, this.routine())) {
+      // Only queue the intent. Merge it into the acknowledged level, then recheck on the host.
+      this.queuedWeb = web;
+      return;
+    }
+    if (this.savingScope) {
+      this.reviewChanges();
+      return;
+    }
+    this.changeScope(revision, { level: shown.scope.level, web });
+  }
+
+  private applyLevel(value: RoutineLevel): void {
+    if (!this.showLevel || this.savingScope || !this.hostOnline()) return;
+    const target = this.sheetTarget;
+    this.showLevel = false;
+    if (!target || this.sheetRevision !== this.grantRevision || !matchesRoutineScopeTarget(target, this.routine())) {
+      this.reviewChanges();
+      return;
+    }
+    if (value === 'full') {
+      if (!hasRoutineFullAccess(target)) void this.requestFullAccess(this.sheetRevision);
+    } else if (target.unknownScope || value !== target.scope.level || hasRoutineFullAccess(target)) {
+      this.changeScope(this.sheetRevision, { level: value, web: target.scope.web }, this.showFullAccess(target));
+    }
+  }
+
+  private fail(reason: string): void {
+    this.errorText = reason || (this.lang === 'zh-CN' ? '未能保存，请重试。' : 'Couldn’t save. Try again.');
+    this.store.showToast(this.errorText, '', undefined, 'alert');
+  }
+
+  private async patch(target: Routine, patch: RoutineUpdatePatch): Promise<boolean> {
+    if (this.writing || this.savingScope || !this.hostOnline()) {
+      this.fail(!this.hostOnline() ? routineCopy(this.lang).offlineNote : routineChanged(this.lang));
+      return false;
+    }
+    const generation = this.store.hostConnectionGeneration(target.hostId);
+    const current = (): boolean => this.unsubEvents !== null && this.hostOnline() &&
+      generation === this.store.hostConnectionGeneration(target.hostId) && matchesRoutineScopeTarget(target, this.routine());
+    this.writing = true;
+    this.errorText = '';
+    try {
+      if (!current()) {
+        this.reviewChanges();
+        return false;
+      }
+      const fresh = await this.store.fetchFreshRoutine(target.hostId, target.id, current);
+      if (!current() || !matchesRoutineScopeTarget(target, fresh) || !fresh || fresh.name !== target.name ||
+        (patch.schedule && (fresh.hostTimeZone ?? '') !== this.hostZone)) {
+        this.reviewChanges();
+        return false;
+      }
+      const saved = await this.store.updateRoutine(target.hostId, target.id, patch, current);
+      if (saved.id !== target.id || saved.hostId !== target.hostId ||
+        generation !== this.store.hostConnectionGeneration(target.hostId) || saved.updatedAt !== this.routine()?.updatedAt ||
+        (patch.name !== undefined && saved.name !== patch.name) ||
+        (patch.schedule && (!schedulesEqual(saved.trigger.schedule, patch.schedule) ||
+          (routineZone(patch.schedule) && routineZone(patch.schedule) !== routineZone(saved.trigger.schedule)))) ||
+        (patch.timeLimitMinutes !== undefined && saved.timeLimitMinutes !== patch.timeLimitMinutes)) {
+        this.reviewChanges();
+        return false;
+      }
+      this.syncPrompt();
+      return true;
+    } catch (e) {
+      this.fail((e as Error).message);
+      return false;
+    } finally {
+      this.writing = false;
+      this.switchVersion++;
+    }
+  }
+
+  private async applyTime(schedule: RoutineSchedule): Promise<void> {
+    const target = this.sheetTarget;
+    if (!this.showTime || !target || this.writing) return;
+    const result = previewSchedule(schedule, Date.now(), zoneOffset(routineZone(schedule, this.hostZone)));
+    if (result.problem) return;
+    if (schedulesEqual(target.trigger.schedule, schedule) || await this.patch(target, { schedule })) {
+      this.showTime = false;
+    }
+  }
+
+  private async saveName(): Promise<void> {
+    const target = this.routine();
+    const name = this.name.trim();
+    if (!target || !name || this.writing) return;
+    if (this.draft.name === undefined || name === target.name) {
+      this.discardName();
+      return;
+    }
+    if (this.draft.nameBase !== target.name) {
+      this.reviewChanges();
+      return;
+    }
+    if (await this.patch(target, { name }) && this.name.trim() === name) this.discardName();
+  }
+
+  private discardName(): void {
+    this.draft.name = undefined;
+    this.draft.nameBase = undefined;
+    this.rememberEdits();
+    this.editor = '';
+  }
+
+  private typePrompt(value: string): void {
+    this.editingPrompt = value;
+    this.promptEdited = this.promptSave !== undefined || value !== this.promptBase?.prompt;
+    if (this.promptError || !this.promptEdited) {
+      this.promptError = '';
+      this.syncPrompt();
+    }
+    this.rememberEdits();
+  }
+
+  private async closeEditor(retry: boolean = false): Promise<void> {
+    if (this.editor === 'prompt') {
+      if (this.promptError && !retry) {
+        this.store.showToast(this.promptError, '', undefined, 'alert');
+        return;
+      }
+      if (this.promptEdited && !await this.flushPromptIfNeeded()) return;
+      if (this.promptEdited || this.unsubEvents === null) return;
+    }
+    this.rememberEdits();
+    this.editor = '';
+  }
+
+  private async goBack(): Promise<void> {
+    if (this.repair) {
+      this.repair = undefined;
+      return;
+    }
+    if (this.editor) {
+      await this.closeEditor();
+      return;
+    }
+    if (this.routine() && (this.promptError || (this.promptEdited && !await this.flushPromptIfNeeded()))) {
+      this.editor = 'prompt';
+      return;
+    }
+    if (this.unsubEvents !== null) this.onBack();
+  }
+
+  private edit(key: string, revision: number): void {
+    const rt = this.routine();
+    if (!rt || this.writing || this.savingScope || !this.hostOnline()) return;
+    this.errorText = '';
+    if (revision !== this.grantRevision) {
+      this.reviewChanges();
+      return;
+    }
+    if (key === 'bot' && rt.botId) {
+      this.onOpenBot(this.hostId, rt.botId);
+      return;
+    }
+    this.sheetTarget = rt;
+    this.sheetRevision = revision;
+    if (key === 'level') this.showLevel = true;
+    else if (key === 'time') this.showTime = true;
+    else {
+      if (key === 'name') this.name = this.draft.name ?? rt.name;
+      this.editor = key;
+    }
+  }
+
+  private async chooseWhere(sel: RoutineWhereSelection): Promise<void> {
+    const rt = this.sheetTarget;
+    if (!rt || sel.hostId !== rt.hostId || !this.hostOnline() || this.writing) return;
+    const patch: RoutineUpdatePatch = {};
+    if (sel.projectPath !== (rt.projectPath ?? null)) {
+      patch.projectPathSet = true;
+      patch.projectPath = sel.projectPath;
+    } else if (!rt.botId) {
+      if (sel.agentId !== rt.agentId) patch.agentId = sel.agentId;
+      patch.options = sel.options;
+    } else return;
+    if (await this.patch(rt, patch)) this.editor = '';
+  }
+
+  private fix(run: RoutineRun): void {
+    const rt = this.routine();
+    if (!rt || !this.hostOnline() || rt.id !== run.routineId) return;
+    const draft = this.store.newSessionDraftId;
+    const words = routineCardWords(this.lang);
+    const why = [run.error?.message || run.output || (run.status === 'timed_out' ?
+      routineCopy(this.lang).runTimedOutReason : words.failed), run.error?.detail].filter(line => !!line).join('\n');
+    const prompt = words.repairPrompt.replace(/\{(name|prompt|why)\}/g, (token: string): string =>
+      token === '{name}' ? rt.name : token === '{prompt}' ? rt.prompt : why);
+    if (!this.store.prepareDraftSend(draft) || this.store.draftIsUnsure(draft) || this.store.newSessionDraftHost(true) ||
+      (this.store.draftText(draft) && this.store.draftText(draft) !== prompt)) {
+      this.fail(words.draftBusy);
+      return;
+    }
+    this.store.setDraftOptions(draft, { hostId: rt.hostId, agentId: rt.agentId,
+      projectPath: rt.projectPath, noProject: !rt.projectPath });
+    this.store.setDraft(draft, prompt);
+    this.repair = rt;
+  }
+
+  private async act(action: 'run' | 'delete' | 'toggle', rt: Routine, enabled: boolean = false): Promise<void> {
+    if (this.writing || this.savingScope || !this.hostOnline()) return;
+    const generation = this.store.hostConnectionGeneration(this.hostId);
+    const connected = (): boolean => this.unsubEvents !== null && this.hostOnline() &&
+      this.store.hostConnectionGeneration(this.hostId) === generation && this.routineId === rt.id;
+    this.writing = true;
+    this.errorText = '';
+    try {
+      await performRoutineAction(this.store, action, rt, enabled, this.lang, connected,
+        (host: string, id: string): void => { if (host === this.hostId && connected()) this.onOpenSession(id); });
+      if (action === 'delete' && connected() && !this.routine()) {
+        edits.delete(this.draftId);
+        this.draft = {};
+        this.promptEdited = false;
+        this.onBack();
+      } else if (action === 'run' && connected()) this.historyRevision++;
+    } catch (e) {
+      this.fail((e as Error).message);
+    } finally {
+      this.writing = false;
+      this.switchVersion++;
+    }
+  }
+
+  private confirmDelete(): void {
+    const rt = this.routine();
+    if (!rt || !this.hostOnline()) return;
+    const generation = this.store.hostConnectionGeneration(rt.hostId);
+    const current = (): boolean => this.unsubEvents !== null && !!this.routine() && this.hostOnline() &&
+      routineRevision(rt) === routineRevision(this.routine()!) && this.store.hostConnectionGeneration(rt.hostId) === generation;
+    showAppAlert(this.getUIContext(), {
+      title: routineDeleteTitle(rt.name, this.lang),
+      message: routineDeleteSessionsNote(rt.sessions, this.lang),
+      primaryButton: { value: routineCopy(this.lang).cancel, action: (): void => {} },
+      secondaryButton: { value: routineCopy(this.lang).delete, fontColor: this.palette.dangerStrong,
+        action: (): void => { if (current()) void this.act('delete', rt); } },
+    }, current, (): void => this.confirmDelete());
+  }
+
+  private hostName(): string {
+    return this.store.hosts.find(host => host.id === this.hostId)?.name || this.hostId;
+  }
+
+  private byline(): string {
+    const r = this.routine()!;
+    const name = r.botId ? this.store.botById(this.hostId, r.botId)?.name || 'Bot' :
+      this.store.agentDisplayName(this.hostId, r.agentId);
+    return [name, projectTitle(r, this.store), this.hostName()].filter(s => s.length > 0).join(' · ');
+  }
+
+  private font(n: number): number {
+    return scaledFont(n, this.store.textSizeIndex);
+  }
+
+  private wall(at: number): number {
+    return at + zoneOffset(routineZone(this.routine()!.trigger.schedule, this.hostZone))(at);
+  }
+
+  private when(at: number, today: boolean): string {
+    const wall = this.wall(at);
+    const day = zoneDay(wall, this.wall(this.now), this.lang, today);
+    return (day ? day + ' ' : '') + zoneClock(wall, this.lang, this.hour24);
+  }
+
+  private next(): number {
+    const r = this.routine()!;
+    if (!r.enabled || r.state !== 'on' || !r.nextRunAt) return 0;
+    return r.nextRunAt;
+  }
+
+  private title(): string {
+    const rt = this.routine()!;
+    const c = routineCopy(this.lang);
+    if (rt.state === 'done') return c.done;
+    if (rt.state === 'paused') return this.lang === 'zh-CN' ? '先停着' : 'On hold';
+    if (rt.state === 'owed') return routineCardWords(this.lang).owed;
+    if (rt.state === 'off' || !rt.enabled) return routineCardWords(this.lang).off;
+    if (rt.state !== 'on') return this.lang === 'zh-CN' ? '未知状态' : 'Unknown status';
+    return c.schedNoUpcoming;
+  }
+
+  private subtitle(): string {
+    const rt = this.routine()!;
+    const zh = this.lang === 'zh-CN';
+    const cadence = scheduleLine(rt.trigger.schedule, this.lang, this.hour24);
+    if (rt.state === 'done') {
+      const at = rt.lastRun ? routineRunTime(rt.lastRun) ?? rt.lastRun.endedAt : undefined;
+      if (!at) return routineCardWords(this.lang).once;
+      return zh ? '只一次，' + this.when(at, true) + ' 跑过了' : 'Once, ran ' + this.when(at, true);
+    }
+    if (rt.state === 'paused' || rt.state === 'owed') {
+      const percent = rt.pause?.usedPercent;
+      const reset = rt.pause?.resetsAt;
+      const used = percent === undefined ? (zh ? '额度快用完了' : 'Near the plan limit') :
+        (zh ? '额度用了 ' + Math.round(percent) + '%' : Math.round(percent) + '% used');
+      if (rt.state === 'owed') return used + (zh ? '，恢复后补跑一次' : ', runs once when it resets');
+      return reset ? used + (zh ? '，' + this.when(reset, false) + ' 恢复' : ', resumes ' + this.when(reset, false)) : used;
+    }
+    if (rt.state === 'off' || !rt.enabled) return zh ? '打开以后，' + cadence + ' 跑' : 'Once on, runs ' + cadence;
+    if (!this.next()) return cadence;
+    const wait = this.next() - this.now;
+    const elapsed = routineElapsed(wait, this.lang);
+    const remaining = untilNext(wait) === 0 && wait <= 0 ? (zh ? '即将运行' : 'Starting soon') :
+      (zh ? elapsed + '后' : 'In ' + elapsed);
+    return remaining + ' · ' + cadence;
+  }
+
+  private firstRun(): string {
+    if (!this.next()) return '';
+    return this.lang === 'zh-CN' ? '第一次在' + this.when(this.next(), true) + '。点「现在跑」可以先试一次。' :
+      'First run ' + this.when(this.next(), true) + '. Tap “Run now” to try it.';
+  }
+
+  @Builder
+  private More() {
+    Menu() {
+      MenuItem({ content: routineCopy(this.lang).renameEllipsis })
+        .onClick((): void => this.edit('name', this.grantRevision));
+      MenuItem({ content: routineCopy(this.lang).duplicate })
+        .onClick((): void => { if (this.hostOnline() && this.routine()) this.onDuplicate(this.routine()!); });
+      MenuItem({ content: routineCopy(this.lang).reload }).onClick((): void => { void this.reloadAll(); });
+      MenuItem({ content: routineCopy(this.lang).deleteEllipsis }).contentFontColor(this.palette.danger)
+        .onClick((): void => this.confirmDelete());
+    }
+  }
+
+  @Builder
+  private Bar() {
+    Row({ space: 10 }) {
+      Stack() {
+        BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => { void this.goBack(); } });
+      }.height(44).width(44).backgroundColor(this.palette.card).border({ width: 0.5, color: this.palette.line })
+      .borderRadius(22).accessibilityText(stringsFor(this.lang).back).onClick((): void => { void this.goBack(); });
+      Text(this.compact ? this.routine()?.name ?? '' : '').fontSize(this.font(17)).fontWeight(600)
+        .fontColor(this.palette.ink).textAlign(TextAlign.Center).layoutWeight(1).maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis });
+      Stack() {
+        YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
+      }.height(44).width(44).backgroundColor(this.palette.card).border({ width: 0.5, color: this.palette.line })
+      .borderRadius(22).enabled(this.hostOnline() && !!this.routine() && !this.writing && !this.savingScope)
+      .accessibilityText(this.lang === 'zh-CN' ? '更多' : 'More').bindMenu(this.More());
+    }.width('100%').padding({ left: 16, right: 16, top: this.topInset + 8, bottom: 10 });
+  }
+
+  @Builder
+  private Head() {
+    Row({ space: 12 }) {
+      RoutineCardAvatar({ store: this.store, palette: this.palette, hostId: this.hostId,
+        agentId: this.routine()!.agentId, botId: this.routine()!.botId ?? '', faceSize: 56,
+        isDark: this.isDark, reduceMotion: this.store.reduceMotion });
+      Column({ space: 2 }) {
+        Text(this.routine()!.name || this.routine()!.id).fontWeight(700).fontSize(this.font(26))
+          .fontColor(this.palette.ink).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
+        Text(this.byline()).fontColor(this.palette.ink2).fontSize(this.font(14));
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+    }.width('100%').padding({ left: 8, right: 8, top: 6, bottom: 18 }).accessibilityGroup(true);
+    Row({ space: 8 }) {
+      Column({ space: 3 }) {
+        if (this.next()) {
+          Text(this.lang === 'zh-CN' ? '下一次' : 'Next').fontColor(this.palette.ink3).fontSize(this.font(13));
+          Text() {
+            Span(zoneDay(this.wall(this.next()), this.wall(this.now), this.lang, false) +
+              (zoneDay(this.wall(this.next()), this.wall(this.now), this.lang, false) ? ' ' : ''))
+              .fontSize(this.font(18));
+            Span(zoneClock(this.wall(this.next()), this.lang, this.hour24)).fontSize(this.font(30));
+          }.fontColor(this.palette.ink).fontWeight(600).fontFeature("'tnum' 1");
+        } else {
+          Text(this.title()).fontSize(this.font(30)).fontWeight(600).fontColor(this.palette.ink);
+        }
+        Text(this.subtitle()).fontSize(this.font(14.5)).fontColor(this.palette.ink2);
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start).accessibilityGroup(true)
+      .onClick((): void => this.edit('time', this.grantRevision));
+      if (this.routine()!.state !== 'done') {
+        DetailSwitch({ palette: this.palette, label: this.routine()!.name, value: this.routine()!.enabled,
+          usable: this.hostOnline() && !this.writing && !this.savingScope, version: this.switchVersion,
+          onToggle: (value: boolean): void => { if (this.routine()) void this.act('toggle', this.routine()!, value); } });
+      }
+    }.width('100%').padding({ top: 16, bottom: 16, left: 18, right: 16 }).backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.lineSubtle }).borderRadius(24);
+    Row() {
+      ForEach([false, true], (settings: boolean) => {
+        Row({ space: 6 }) {
+          Text(settings ? stringsFor(this.lang).navSettings : (this.lang === 'zh-CN' ? '结果' : 'Results'))
+            .fontSize(this.font(15)).fontColor(this.settings === settings ? this.palette.ink : this.palette.ink2)
+            .fontWeight(this.settings === settings ? 600 : 400);
+          if (!settings && this.fresh) {
+            Text(String(this.fresh)).fontSize(this.font(13)).fontColor(this.palette.control);
+          }
+        }.justifyContent(FlexAlign.Center).layoutWeight(1).constraintSize({ minHeight: 34 })
+        .backgroundColor(this.settings === settings ? this.palette.card : Color.Transparent).borderRadius(20)
+        .accessibilityGroup(true).accessibilitySelected(this.settings === settings)
+        .responseRegion({ x: 0, y: -5, width: '100%', height: '130%' })
+        .onClick((): void => { this.settings = settings; });
+      });
+    }.width('100%').padding(3).margin({ top: 18 }).borderRadius(20).backgroundColor(this.palette.track);
+  }
+
+  @Builder
+  private Time() {
+    YuyuRoutineTimeSheet({ initial: this.sheetTarget!.trigger.schedule, hostName: this.hostName(), hostZone: this.hostZone,
+      palette: this.palette, lang: this.lang, sizeIndex: this.store.textSizeIndex, hour24: this.hour24,
+      usable: this.hostOnline() && !this.writing, error: this.hostOnline() ? this.errorText : routineCopy(this.lang).offlineNote,
+      onCancel: (): void => { this.showTime = false; },
+      onSave: (schedule: RoutineSchedule): void => { void this.applyTime(schedule); } });
+  }
+
+  @Builder
+  private Level() {
+    YuyuRoutineLevelSheet({ initial: this.sheetTarget!, palette: this.palette, lang: this.lang,
+      sizeIndex: this.store.textSizeIndex, usable: this.hostOnline() && !this.savingScope,
+      showFull: this.showFullAccess(this.sheetTarget!), error: this.hostOnline() ? this.errorText : routineCopy(this.lang).offlineNote,
+      onCancel: (): void => { this.showLevel = false; }, onSave: (level: RoutineLevel): void => this.applyLevel(level) });
+  }
+
+  @Builder
+  private Body() {
+    Scroll(this.scroll) {
+      Column() {
+        if (!this.hostOnline() || this.errorText || this.promptError) {
+          Text(!this.hostOnline() ? routineCopy(this.lang).offlineNote : this.promptError || this.errorText)
+            .fontSize(this.font(14)).fontColor(this.hostOnline() ? this.palette.danger : this.palette.warning)
+            .width('100%').padding(12);
+        }
+        if (this.routine()) {
+          this.Head();
+          YuyuRoutineResults({ store: this.store, rt: this.routine()!, palette: this.palette, lang: this.lang,
+            hour24: this.hour24, now: this.now, firstRun: this.firstRun(), revision: this.historyRevision,
+            onOpenSession: this.onOpenSession, onOpenArtifact: this.onOpenArtifact,
+            onFix: (run: RoutineRun): void => this.fix(run) })
+            .visibility(this.settings ? Visibility.None : Visibility.Visible);
+          if (this.settings) {
+            ForEach([this.grantRevision], (revision: number) => {
+              YuyuRoutineSettings({ store: this.store, rt: this.routine()!, palette: this.palette, lang: this.lang,
+                isDark: this.isDark, hour24: this.hour24, hostName: this.hostName(), online: this.hostOnline(),
+                prompt: this.editingPrompt, busy: this.writing, switchVersion: this.switchVersion,
+                onEdit: (key: string): void => this.edit(key, revision),
+                onWeb: (web: boolean): void => this.changeWeb(revision, web),
+                onLimit: (minutes: number): void => {
+                  const rt = this.routine();
+                  if (rt && rt.timeLimitMinutes !== minutes) void this.patch(rt, { timeLimitMinutes: minutes });
+                } });
+            }, (revision: number): string => String(revision));
+          }
+        } else if (!this.refreshing) {
+          Text(routineCopy(this.lang).rcSettledDeleted).fontSize(this.font(17)).fontColor(this.palette.ink2).padding(24);
+          Button(routineCopy(this.lang).reload).enabled(this.hostOnline()).onClick((): void => { void this.reloadAll(); });
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
+      .padding({ left: 12, right: 12, bottom: this.bottomInset + (this.settings ? 40 : 124) });
+    }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
+    .onDidScroll((): void => { this.compact = this.scroll.currentOffset().yOffset > 60; });
+  }
+
+  @Builder
+  private RunButton() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column().height(110 + this.bottomInset).width('100%')
+        .linearGradient({ angle: 180, colors: [[Color.Transparent, 0], [this.palette.desk, 1]] })
+        .hitTestBehavior(HitTestMode.None);
+      Button({ type: ButtonType.Capsule }) {
+        Row({ space: 8 }) {
+          YuyuIcon({ icon: 'play', iconSize: 18, tint: this.palette.control });
+          Text(routineCopy(this.lang).runNow).fontSize(this.font(16)).fontWeight(600).fontColor(this.palette.control);
+        }
+      }.padding({ left: 20, right: 20 }).constraintSize({ minHeight: 50 }).backgroundColor(this.palette.card)
+      .border({ width: 0.5, color: this.palette.line }).borderRadius(25)
+      .enabled(!this.writing && !this.savingScope && this.hostOnline())
+      .onClick((): void => { if (this.routine()) void this.act('run', this.routine()!); })
+      .margin({ bottom: Math.max(34, this.bottomInset + 12) });
+    }.width('100%').hitTestBehavior(HitTestMode.Transparent);
+  }
+
+  @Builder
+  private Editor() {
+    Column({ space: 12 }) {
+      if (this.editor === 'prompt' || this.editor === 'name') {
+        RoutineSheetHeader({ palette: this.palette, lang: this.lang, sizeIndex: this.store.textSizeIndex,
+          title: this.editor === 'prompt' ? routineCopy(this.lang).sectionPrompt : routineCopy(this.lang).rename,
+          usable: this.hostOnline() && !this.writing && (this.editor === 'prompt' || !!this.name.trim()),
+          onCancel: (): void => { void this.closeEditor(); },
+          onSave: (): void => {
+            if (this.editor === 'name') void this.saveName();
+            else void this.closeEditor(true);
+          } });
+      } else {
+        Button(stringsFor(this.lang).back).onClick((): void => { void this.closeEditor(); });
+      }
+      if (!this.hostOnline() || this.errorText || this.promptError) {
+        Text(!this.hostOnline() ? routineCopy(this.lang).offlineNote : this.promptError || this.errorText)
+          .fontSize(this.font(14)).fontColor(this.palette.danger);
+      }
+      if (this.editor === 'prompt') {
+        TextArea({ text: this.editingPrompt, placeholder: routineCopy(this.lang).fieldPromptPlaceholder })
+          .placeholderColor(this.palette.faint).fontColor(this.palette.ink).fontSize(this.font(16))
+          .backgroundColor(this.palette.card).layoutWeight(1).width('100%').padding(16)
+          .enabled(this.hostOnline()).onChange((value: string): void => this.typePrompt(value))
+          .onBlur((): void => { if (!this.promptError && this.editor === 'prompt') void this.flushPromptIfNeeded(); });
+        if (this.promptError) {
+          Button(yuyuRoutineText(this.lang).discardPrompt).fontColor(this.palette.danger)
+            .backgroundColor(this.palette.dangerTint).onClick((): void => {
+              this.promptEdited = false;
+              this.promptError = '';
+              this.syncPrompt();
+              this.rememberEdits();
+            });
+        }
+      } else if (this.editor === 'name') {
+        TextInput({ text: this.name, placeholder: routineCopy(this.lang).fieldNamePlaceholder })
+          .placeholderColor(this.palette.faint).fontColor(this.palette.ink).fontSize(this.font(16))
+          .backgroundColor(this.palette.card).enabled(this.hostOnline() && !this.writing)
+          .onChange((value: string): void => {
+            this.name = value;
+            if (this.draft.name === undefined) this.draft.nameBase = this.sheetTarget?.name;
+            this.draft.name = value === this.draft.nameBase ? undefined : value;
+            this.rememberEdits();
+          });
+        if (this.errorText) {
+          Button(yuyuRoutineText(this.lang).discardPrompt).onClick((): void => this.discardName());
+        }
+      } else if (this.sheetTarget) {
+        Scroll() {
+          RoutineWhereRows({ store: this.store, hostId: this.hostId, allowHostChange: false, expandedPicker: this.editor,
+            projectPath: this.sheetTarget.projectPath ?? null, agentId: this.sheetTarget.agentId, options: this.sheetTarget.options,
+            palette: this.palette, lang: this.lang, disabled: !this.hostOnline() || this.writing,
+            onChange: (selection: RoutineWhereSelection): void => { void this.chooseWhere(selection); } });
+        }.align(Alignment.Top).layoutWeight(1).width('100%');
+      }
+    }.width('100%').height('100%').backgroundColor(this.palette.desk)
+    .padding({ left: 12, right: 12, top: this.topInset + 12, bottom: this.bottomInset + 12 });
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Top }) {
+      Stack({ alignContent: Alignment.Bottom }) {
+        Column() {
+          this.Bar();
+          Refresh({ refreshing: $$this.refreshing }) {
+            this.Body();
+          }.layoutWeight(1).width('100%').onRefreshing((): void => { void this.reloadAll(); });
+        }.width('100%').height('100%').visibility(this.editor || this.repair ? Visibility.Hidden : Visibility.Visible);
+        if (!this.settings && !this.editor && !this.repair && this.routine() && !this.routine()!.activeRun && this.hostOnline()) {
+          this.RunButton();
+        }
+        if (this.editor) {
+          this.Editor();
+        }
+        Column().width(0).height(0).bindSheet($$this.showTime, this.Time, {
+          height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false,
+          radius: { topLeft: 34, topRight: 34 }, backgroundColor: this.palette.desk,
+        });
+        Column().width(0).height(0).bindSheet($$this.showLevel, this.Level, {
+          height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false,
+          radius: { topLeft: 34, topRight: 34 }, backgroundColor: this.palette.desk,
+        });
+      }.width('100%').constraintSize({ maxWidth: RoutineCardSize.width }).height('100%');
+      if (this.repair) {
+        NewSessionPage({ store: this.store, hosts: this.store.hosts, palette: this.palette, strings: stringsFor(this.lang),
+          isDark: this.isDark, topInset: this.topInset, bottomInset: this.bottomInset, initialHostId: this.repair.hostId,
+          initialProjectPath: this.repair.projectPath ?? '', initialNoProject: !this.repair.projectPath,
+          onBack: (): void => { this.repair = undefined; },
+          onCreated: (id: string): void => { this.repair = undefined; this.onOpenSession(id); } });
+      }
+    }.width('100%').height('100%').backgroundColor(this.palette.desk);
+  }
+}
