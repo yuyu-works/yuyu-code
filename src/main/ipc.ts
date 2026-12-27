@@ -168,6 +168,7 @@ import type { GenUiFrames } from './genui/frames'
 import { AVATAR_SOURCE_MAX_CHARS, type AvatarDrawings } from './avatar-drawings'
 import type { Avatars } from './avatars'
 import { ReportError, type Reports } from './report'
+import { registerReportSubmissionIpc } from './report-ipc'
 import type { ResultFiles } from './result-files'
 import type { BrowserViews } from './browser/views'
 import type { ExternalBrowserManager } from './browser/external'
@@ -1623,14 +1624,7 @@ export function registerIpcHandlers({
   handle('report:view', 2, (_, id, path) => reports.view(id, path))
   handle('report:save', 1, ({ window }, id) => reports.save(window, id))
   handle('report:discard', 1, (_, id) => reports.discard(id))
-  handle('report:assistant-offer', 1, (_, id) =>
-    typeof id === 'string' ? account.reportAssistantOffer(id) : null,
-  )
-  handle('report:submit', 2, async (_, id, offer) => {
-    if (offer !== null && typeof offer !== 'string') throw new Error('Invalid report offer')
-    actionLog.info('report.submit')
-    return reports.submit(id, offer)
-  })
+  registerReportSubmissionIpc(handle, account, reports)
   handle('report:recording', 0, () => reports.recordingState())
   handle('report:record', 1, (_, on) => {
     if (typeof on !== 'boolean') throw new Error('"report:record" takes a boolean')
