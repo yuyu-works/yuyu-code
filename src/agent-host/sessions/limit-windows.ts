@@ -50,6 +50,16 @@ export function lastTurnLimit(status: AgentStatus, limit: PlanLimit): LastTurnLi
   }
 }
 
+export function canUpgradeTurnLimit(last: LastTurn, limit: Pick<PlanLimit, 'resetsAt'>): boolean {
+  return (
+    last.reason === 'failed' ||
+    (last.reason === 'limit' &&
+      last.limit?.resetsAt == null &&
+      last.continuesAt === undefined &&
+      limit.resetsAt !== null)
+  )
+}
+
 /** 同一限额重置周期允许的时间戳精度差（兼容 `/usage` 分钟级与事件秒级精度差异）。 */
 const LIMIT_WINDOW_TOLERANCE_MS = 60_000
 
