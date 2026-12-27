@@ -13,6 +13,7 @@ import {
   type QueuedPrompt,
   type UserContent,
 } from '@shared/thread'
+import type { HeldUnqueuedPrompt } from './live'
 import type { PromptBlock } from '../connection'
 import { HostError } from '../errors'
 import { t } from '../i18n'
@@ -270,4 +271,42 @@ export function interSessionWireContent(batch: readonly QueuedPrompt[]): UserCon
       .trim(),
   )
   return [{ type: 'text', text: combineReportTexts(texts) }]
+}
+
+export function queueAnchor(queue: readonly QueuedPrompt[], index: number): QueueAnchor {
+  return { index, beforeId: queue[index + 1]?.id ?? null, afterId: queue[index - 1]?.id ?? null }
+}
+
+/** Include the Undo slot when comparing orders, without publishing or persisting the held prompt. */
+export function queueWithUndo(
+  queue: readonly QueuedPrompt[],
+  held: HeldUnqueuedPrompt | undefined,
+): readonly QueuedPrompt[] {
+  if (!held) return queue
+  const order = [...queue]
+  order.splice(restoreQueueIndex(queue, held), 0, held.item)
+  return order
+}
+
+export function rollbackQueueMove(
+  original: readonly QueuedPrompt[],
+  queue: readonly QueuedPrompt[],
+  held: HeldUnqueuedPrompt | undefined,
+): QueuedPrompt[] {
+  // Undo may have replaced an object or changed which ID is held during the write.
+  // Reorder surviving IDs only, keeping new arrivals in their current slots.
+  const current = queueWithUndo(queue, held)
+  const byId = new Map(current.map((item) => [item.id, item]))
+  const surviving = original.filter((item) => byId.has(item.id))
+  const originalIds = new Set(surviving.map((item) => item.id))
+  let index = 0
+  const restored = current.map((item) =>
+    originalIds.has(item.id) ? byId.get(surviving[index++]!.id)! : item,
+  )
+  if (held) {
+    const slot = restored.indexOf(held.item)
+    Object.assign(held, queueAnchor(restored, slot))
+    restored.splice(slot, 1)
+  }
+  return restored
 }

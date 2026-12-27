@@ -1116,6 +1116,7 @@ import { EmptyRetry } from './sessions/empty-retry'
 import { PluginRequests } from './sessions/plugin-requests'
 import { denialAnswer, requestFacts, type RequestFacts } from './plugin-runtime/hooks'
 import { PlanNotes, unfinishedPlan } from './sessions/plan-notes'
+import { withWorkflowReturns } from './sessions/workflow-returns'
 import { ToolReminders } from './sessions/tool-reminders'
 import { PluginSteering } from './sessions/plugin-steering'
 import { FollowedBrowser } from './sessions/followed-browser'
@@ -1130,7 +1131,9 @@ import {
   steerRequeueContent,
   notQueued,
   HELD_UNQUEUED_TTL_MS,
-  type QueueAnchor,
+  queueAnchor,
+  queueWithUndo,
+  rollbackQueueMove,
   restoreQueueIndex,
   promptAttachmentIds,
   queuedAttachments,
@@ -1301,44 +1304,6 @@ function reopenedWorkScope(record: SessionRecord): PermissionScope | null {
     !record.bot?.homeHostId &&
     !record.permissionPolicy
   return asksUser ? null : (record.botWorkScope ?? null)
-}
-
-function queueAnchor(queue: readonly QueuedPrompt[], index: number): QueueAnchor {
-  return { index, beforeId: queue[index + 1]?.id ?? null, afterId: queue[index - 1]?.id ?? null }
-}
-
-/** Include the Undo slot when comparing orders, without publishing or persisting the held prompt. */
-function queueWithUndo(
-  queue: readonly QueuedPrompt[],
-  held: HeldUnqueuedPrompt | undefined,
-): readonly QueuedPrompt[] {
-  if (!held) return queue
-  const order = [...queue]
-  order.splice(restoreQueueIndex(queue, held), 0, held.item)
-  return order
-}
-
-function rollbackQueueMove(
-  original: readonly QueuedPrompt[],
-  queue: readonly QueuedPrompt[],
-  held: HeldUnqueuedPrompt | undefined,
-): QueuedPrompt[] {
-  // Undo may have replaced an object or changed which ID is held during the write.
-  // Reorder surviving IDs only, keeping new arrivals in their current slots.
-  const current = queueWithUndo(queue, held)
-  const byId = new Map(current.map((item) => [item.id, item]))
-  const surviving = original.filter((item) => byId.has(item.id))
-  const originalIds = new Set(surviving.map((item) => item.id))
-  let index = 0
-  const restored = current.map((item) =>
-    originalIds.has(item.id) ? byId.get(surviving[index++]!.id)! : item,
-  )
-  if (held) {
-    const slot = restored.indexOf(held.item)
-    Object.assign(held, queueAnchor(restored, slot))
-    restored.splice(slot, 1)
-  }
-  return restored
 }
 
 type CreateParams = Parameters<SessionManager['create']>[0]
@@ -5576,15 +5541,12 @@ export class SessionManager {
     return this.requestCards.settingsRecorded(sessionId, items)
   }
 
-  /**
-   * A task this session's suggestion card started ended: what it delivered goes at the end of
-   * the conversation, which is read back from storage if it is not open, without its agent.
-   */
   taskDelivered(
     sessionId: string,
     delivery: Omit<TaskDeliveryEntry, 'kind' | 'id' | 'after'>,
+    report?: string,
   ): Promise<void> {
-    return this.requestCards.taskDelivered(sessionId, delivery)
+    return this.requestCards.taskDelivered(sessionId, delivery, report)
   }
 
   /** The delivery of a task in the conversation it started from, for Save and Publish. */
@@ -30194,6 +30156,15 @@ export class SessionManager {
         steerWire = [{ type: 'text', text: `${botMentionGuidance}\n\n` }, ...steerWire]
       }
       steerWire = this.withChannelBlocks(steerWire, item.channel)
+      const returns = withWorkflowReturns(
+        live.record,
+        steerWire,
+        isUserMessage &&
+          !item.channel &&
+          (!item.source || item.source === 'user') &&
+          !opensWithSlash(resolved.wire),
+      )
+      steerWire = returns.wire
       const requeueContent = steerRequeueContent(resolved.shown)
       const outcome = await live.connection.steer(
         live.record.acpSessionId,
@@ -30202,6 +30173,7 @@ export class SessionManager {
       )
       if (outcome === 'promptRequired') return queueAtFront()
       this.outsideTurns.joined(live, item)
+      returns.sent()
       this.toolReminders.sent(live)
       if (botContext) this.dirtyBotContextSessions.delete(live.id)
       const now = this.now()
@@ -30796,6 +30768,15 @@ export class SessionManager {
         const added = this.pluginMessages.fitting(steerWire, offered?.attached ?? [])
         if (added) steerWire = [...steerWire, ...added.blocks]
         steerWire = this.withChannelBlocks(steerWire, item.channel)
+        const returns = withWorkflowReturns(
+          live.record,
+          steerWire,
+          isUserMessage &&
+            !item.channel &&
+            (!item.source || item.source === 'user') &&
+            !opensWithSlash(resolved.wire),
+        )
+        steerWire = returns.wire
         const requeueContent = steerRequeueContent(resolved.shown)
         let outcome
         try {
@@ -30815,6 +30796,7 @@ export class SessionManager {
         }
         taken = true
         this.outsideTurns.joined(live, item)
+        returns.sent()
         this.toolReminders.sent(live)
         if (botContext) this.dirtyBotContextSessions.delete(live.id)
         const now = this.now()
@@ -33364,7 +33346,14 @@ export class SessionManager {
           this.deps.onBotWorkActivity?.(live.id, 'activity')
         }
         const entryId = turn.entryId
+        const returns = withWorkflowReturns(
+          live.record,
+          wire,
+          isUserMessage && !slash && !opening.channel && (!turn.source || turn.source === 'user'),
+        )
+        wire = returns.wire
         const sent = (ref: string): void => {
+          if (returns.sent()) this.persist(live)
           if (entryId && live.thread.byId[entryId]?.kind === 'user') {
             this.emit(live, [{ op: 'entry.update', id: entryId, changes: { agentRef: ref } }])
           }
@@ -33526,6 +33515,7 @@ export class SessionManager {
         } else {
           result = await sending
         }
+        if (returns.sent()) this.persist(live)
         this.disarmSilentStallTimer(turn)
         if (turn.ended || live.turn !== turn) return
         if (
@@ -47500,10 +47490,6 @@ export class SessionManager {
     await this.deliverReport(params.originSessionId, text, from)
   }
 
-  /**
-   * Delivers a finished workflow task's final step outcomes and replies back to the originating
-   * session over the independent inter-session report channel.
-   */
   async deliverWorkflowReport(sessionId: string, text: string, from: FromSession): Promise<void> {
     await this.deliverReport(sessionId, text, from)
   }
@@ -47518,10 +47504,6 @@ export class SessionManager {
     return this.deliverReport(sessionId, text, from, undefined, source)
   }
 
-  /**
-   * Shows a Bot's report in the session's thread without waking its agent, as when reports there
-   * are paused: the user still sees how the work they handed out ended.
-   */
   async showBotReport(sessionId: string, text: string, from: FromSession): Promise<void> {
     await this.putReport(sessionId, (live) => {
       const entry: ThreadEntry = {
@@ -48005,6 +47987,7 @@ export class SessionManager {
     this.pluginSessions.keep(record.id, this.lastSummaries.has(record.id))
     delete record.archivedAt
     record.unarchivedAt = this.now()
+    await this.requestCards.restoreDeliveries(record)
     this.syncRecordWaitingDecision(record)
     this.syncSessionBusy(record.id)
     this.takeBackSubSessions(record)

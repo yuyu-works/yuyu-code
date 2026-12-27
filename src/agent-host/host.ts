@@ -5722,6 +5722,13 @@ export class AgentHost {
       },
       tasks: {
         start: (params, from, given) => this.tasks.start(params, from, given),
+        stopped: (id, sessionId) => {
+          const task = this.tasks.get(id)
+          return (
+            task.from?.sessionId === sessionId &&
+            (task.status === 'cancelled' || task.status === 'dropped')
+          )
+        },
         cancel: (taskId, sessionId) =>
           this.cancelTask({ taskId, archive: 'if-no-output' }, sessionId),
         started: (taskId, portId) => this.sessions.followedBrowser.workStarted(taskId, { portId }),
@@ -6563,7 +6570,6 @@ export class AgentHost {
     })
   }
 
-  /** A task that ended tells the conversation it started from what it delivered. */
   private async taskEnded(view: TaskView, written: boolean): Promise<void> {
     const from = view.from
     if (!from) return
@@ -6571,8 +6577,19 @@ export class AgentHost {
       ? (this.workflowSuggestions.draftAgent(view.workflowId) ??
         this.sessions.sessionAgent(from.sessionId))
       : null
+    const source = this.sessions.sessionInfo(from.sessionId)
+    const hold =
+      source?.origin === 'user' &&
+      !source.startedBy &&
+      !source.botId &&
+      !this.bots.botIdOfMainSession(from.sessionId) &&
+      !this.bots.botIdOfChat(from.sessionId) &&
+      !this.tasks.fromOutside(view.id) &&
+      !this.tasks.startOf(view.id)?.channel
+    const delivery = deliveryOf(view, writtenBy, Date.now())
     try {
-      await this.sessions.taskDelivered(from.sessionId, deliveryOf(view, writtenBy, Date.now()))
+      if (!hold || view.status === 'cancelled')
+        await this.sessions.taskDelivered(from.sessionId, delivery)
     } catch (error) {
       this.diagnostics.log('warn', `Could not deliver task ${view.id}: ${(error as Error).message}`)
     }
@@ -6610,7 +6627,21 @@ export class AgentHost {
           }
         }),
       )
-      const reportText = formatWorkflowCompletionReport(view, finalSteps)
+      const reportText = formatWorkflowCompletionReport(view, finalSteps, undefined, hold)
+      if (hold) {
+        const last = finalSteps.at(-1)
+        const conclusion = last?.round.note?.trim() || last?.latestReply?.trim()
+        await this.sessions.taskDelivered(
+          from.sessionId,
+          {
+            ...delivery,
+            heldForUser: true,
+            ...(conclusion ? { conclusion: conclusion.split('\n')[0] } : {}),
+          },
+          reportText,
+        )
+        return
+      }
       const reportFrom: FromSession = {
         ...workflowCompletionFromSession(view, finalSteps, Date.now()),
         ...(this.tasks.fromOutside(view.id) ? { outside: true as const } : {}),

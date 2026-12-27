@@ -710,6 +710,7 @@ export class RequestCards {
   async taskDelivered(
     sessionId: string,
     delivery: Omit<TaskDeliveryEntry, 'kind' | 'id' | 'after'>,
+    report?: string,
   ): Promise<void> {
     if (!this.host.records.has(sessionId)) return
     const live = await this.host.revive(sessionId)
@@ -719,8 +720,39 @@ export class RequestCards {
       ...delivery,
       after: agentEntryBefore(live.thread),
     }
+    if (report) {
+      const pending = (live.record.workflowReturns ??= [])
+      if (pending.some((item) => item.taskId === delivery.taskId)) return
+      const waiting = live.record.archivedAt !== undefined
+      pending.push({
+        taskId: delivery.taskId,
+        text: report,
+        ...(waiting ? { waiting: entry } : {}),
+      })
+      if (waiting) {
+        this.host.persist(live)
+        return
+      }
+    }
+    this.showDelivery(live, entry)
+  }
+
+  async restoreDeliveries(record: SessionRecord): Promise<void> {
+    if (!record.workflowReturns?.some((item) => item.waiting)) return
+    const live = await this.host.revive(record.id)
+    if (live.record.archivedAt !== undefined) return
+    for (const item of live.record.workflowReturns ?? []) {
+      if (!item.waiting) continue
+      this.showDelivery(live, item.waiting)
+      delete item.waiting
+    }
+    this.host.persist(live)
+  }
+
+  private showDelivery(live: Live, entry: TaskDeliveryEntry): void {
     this.host.emit(live, [{ op: 'entry.add', entry }])
     if (!this.host.inFrontForUnread(live.id, live.sender)) live.unread = true
+    this.host.persist(live)
     this.host.touch(live.id)
     this.host.updateBadge()
   }

@@ -395,6 +395,69 @@ describe('independent inter-session communication channel', () => {
     fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
   })
 
+  it('waits for an archived source to be restored before returning a result', async () => {
+    const { sessions, fake } = setup(true)
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    await sessions.archive(id, false, { withoutAgent: true })
+    await sessions.taskDelivered(
+      id,
+      {
+        taskId: 'review',
+        title: 'Review',
+        status: 'done',
+        steps: 1,
+        durationMs: 123,
+        written: null,
+        deliverables: [],
+        heldForUser: true,
+      },
+      'Review passed',
+    )
+    expect((await sessions.open(id)).entries.some((e) => e.kind === 'task_delivery')).toBe(false)
+    await sessions.unarchive(id)
+    expect(
+      (await sessions.open(id)).entries.filter((e) => e.kind === 'task_delivery'),
+    ).toHaveLength(1)
+    expect(fake.prompts).toHaveLength(0)
+    await sessions.prompt(id, [{ type: 'text', text: 'Next?' }])
+    await vi.waitFor(() => expect(fake.prompts[0]?.text).toContain('Review passed'))
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it.each(['bot', 'channel', 'outside'])('keeps automatic %s workflow reports', async (kind) => {
+    const { sessions, fake, diagnostics } = setup(true)
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    const host = {
+      sessions,
+      diagnostics,
+      bots: {
+        botIdOfMainSession: () => (kind === 'bot' ? 'helper' : null),
+        botIdOfChat: () => null,
+      },
+      tasks: {
+        fromOutside: () => kind === 'outside',
+        startOf: () => ({ channel: kind === 'channel', from: [id] }),
+      },
+    } as unknown as AgentHost
+    const task = {
+      id: 'sample',
+      title: 'Review',
+      workflowName: 'Review',
+      createdAt: 1,
+      status: 'done',
+      workflow: { steps: [] },
+      steps: [],
+      rounds: [],
+      from: { sessionId: id },
+      deliverables: [],
+    } as unknown as TaskView
+    await AgentHost.prototype['taskEnded'].call(host, task, false)
+    await vi.waitFor(() => expect(fake.prompts[0]?.interSession).toBe(true))
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
   it('keeps display-only bot reports out of the next prompt', async () => {
     const { sessions, fake } = setup(true)
     await sessions.load()
