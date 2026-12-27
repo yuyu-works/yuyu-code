@@ -1,5 +1,8 @@
 // What a Mac needs besides the input itself.
 //
+// On a Mac host, Ctrl+Arrow controls Spaces and Mission Control. Keep Ctrl literal for those
+// chords only, even when the viewer maps Ctrl to Cmd for shortcuts such as copy and paste.
+//
 // A key or click comes with the modifiers it was pressed with. macOS takes the modifiers of the last
 // event for the ones held now, and gives them to whatever is entered next: after a Cmd+V, a plain
 // Enter is a Cmd+Enter. A keyboard also lets go of the modifier, so this does it too. And it lets go
@@ -19,6 +22,17 @@ const KEYS: Record<RemoteDesktopModifier, readonly [string, string]> = {
   shift: ['ShiftLeft', 'ShiftRight'],
 }
 const MODIFIERS = Object.keys(KEYS) as RemoteDesktopModifier[]
+const ARROWS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])
+
+function isControlArrow(event: RemoteDesktopInputEvent): boolean {
+  return (
+    event.kind === 'key' &&
+    ARROWS.has(event.code) &&
+    event.modifiers?.includes('ctrl') === true &&
+    !event.modifiers.includes('meta')
+  )
+}
+
 /**
  * How long macOS may take to notice that a modifier went up. What is entered within a millisecond
  * or two still gets it.
@@ -63,12 +77,24 @@ export class MacInput {
   }
 
   private queue(messages: Message[]): Promise<void> {
+    // A later setModifierMap can already have been planned when this write runs.
+    const mapCtrl = this.ctrlIsCommand
     const sent = this.sending.then(async () => {
       for (const message of messages) {
         const event = message.type === 'input' ? message.event : null
         const left = this.settledAt - performance.now()
         if (event && left > 0) await delay(left)
-        await this.write(message)
+        if (mapCtrl && event && isControlArrow(event)) {
+          // The helper maps per session. Scope the exception to this write in the same queue.
+          await this.write({ type: 'session.setModifierMap', mapPrimaryModifier: false })
+          try {
+            await this.write(message)
+          } finally {
+            await this.write({ type: 'session.setModifierMap', mapPrimaryModifier: true })
+          }
+        } else {
+          await this.write(message)
+        }
         if (event?.kind === 'key' && event.action !== 'down' && modifierOf(event.code)) {
           this.settledAt = performance.now() + SETTLE_MS
         }
@@ -163,7 +189,7 @@ export class MacInput {
   /** The modifiers the program gives the event. */
   private modifiersOf(event: RemoteDesktopInputEvent): Set<RemoteDesktopModifier> {
     const named = 'modifiers' in event ? (event.modifiers ?? []) : []
-    const command = this.ctrlIsCommand && !named.includes('meta')
+    const command = this.ctrlIsCommand && !named.includes('meta') && !isControlArrow(event)
     return new Set(named.map((name) => (name === 'ctrl' && command ? 'meta' : name)))
   }
 }

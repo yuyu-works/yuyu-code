@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import type {
-  RemoteDesktopHostToPluginControl,
-  RemoteDesktopInputEvent,
-  RemoteDesktopModifier,
+import {
+  RemoteDesktopKeyTracker,
+  type RemoteDesktopHostToPluginControl,
+  type RemoteDesktopInputEvent,
+  type RemoteDesktopModifier,
 } from '@shared/remote-desktop'
 import { MacInput } from './mac-input'
 
@@ -138,6 +139,76 @@ describe('MacInput', () => {
       'left up alt',
       'AltLeft up',
       'mouseMove',
+    ])
+  })
+
+  it.each(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])(
+    'keeps Ctrl on captured %s repeats and maps subsequent copy and paste',
+    async (code) => {
+      const received: [string, boolean][] = []
+      let mapping = true
+      const input = new MacInput(async (message) => {
+        if (message.type === 'session.start' || message.type === 'session.setModifierMap') {
+          mapping = message.mapPrimaryModifier
+        }
+        if (message.type === 'input') received.push([brief(message), mapping])
+      })
+      await input.send(start(true))
+      const tracker = new RemoteDesktopKeyTracker()
+      const arrow = { code, ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }
+      const capture = { mode: 'control', captureShortcuts: true } as const
+      const events = [
+        ...tracker.plan('down', arrow, capture).events,
+        ...tracker.plan('down', { ...arrow, repeat: true }, capture).events,
+        ...tracker.plan('up', arrow, capture).events,
+        key('KeyC', 'press', 'ctrl'),
+        key('KeyV', 'press', 'ctrl'),
+      ]
+      await Promise.all(events.map((event) => input.send({ type: 'input', event })))
+      expect(received).toEqual([
+        [`${code} down ctrl`, false],
+        [`${code} down ctrl`, false],
+        [`${code} up ctrl`, false],
+        ['ControlLeft up', true],
+        ['KeyC press ctrl', true],
+        ['MetaLeft up', true],
+        ['KeyV press ctrl', true],
+        ['MetaLeft up', true],
+      ])
+    },
+  )
+
+  it('restores the queued map after a failed arrow before applying a later choice', async () => {
+    const maps: boolean[] = []
+    const input = new MacInput(async (message) => {
+      if (message.type === 'session.setModifierMap') maps.push(message.mapPrimaryModifier)
+      if (message.type === 'input') throw new Error('Arrow write failed')
+    })
+    await input.send(start(true))
+    const arrow = input.send({ type: 'input', event: key('ArrowUp', 'press', 'ctrl') })
+    const change = input.send({ type: 'session.setModifierMap', mapPrimaryModifier: false })
+    await expect(arrow).rejects.toThrow('Arrow write failed')
+    await change
+    expect(maps).toEqual([false, true, false])
+  })
+
+  it('leaves a held Control key alone when mapping is disabled', async () => {
+    const { input, send } = mac()
+    await input.send(start(false))
+    expect(
+      await send(
+        key('ControlRight', 'down', 'ctrl'),
+        key('ArrowLeft', 'press', 'ctrl', 'shift'),
+        key('ControlRight', 'up'),
+        key('KeyC', 'press', 'ctrl'),
+      ),
+    ).toEqual([
+      'ControlRight down ctrl',
+      'ArrowLeft press ctrl shift',
+      'ShiftLeft up',
+      'ControlRight up',
+      'KeyC press ctrl',
+      'ControlLeft up',
     ])
   })
 
