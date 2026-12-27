@@ -68,6 +68,17 @@ struct AskedSubjectTests {
     }
   }
 
+  @Test func maskedCommandChangesInvalidateTheSameApproval() throws {
+    var entry = json(raw: "pwd")
+    entry["commandInput"] = #"{"command":"pwd","env":{"DEMO_TOKEN":"first"}}"#
+    let shown = try tool(entry)
+    entry["commandInput"] = #"{"command":"pwd","env":{"DEMO_TOKEN":"second"}}"#
+    let changed = try tool(entry)
+    #expect(AskedSubject(shown).reviewText == AskedSubject(changed).reviewText)
+    #expect(shown.permissionReviewKey != changed.permissionReviewKey)
+    #expect(AskedSubject(shown) != AskedSubject(changed))
+  }
+
   @Test func commandReferencesAndClippedArguments() throws {
     var entry = json(raw: "echo a b")
     entry["commandInput"] = #"{"command":{"lengths":[4,3]},"cwd":"/demo"}"#

@@ -159,10 +159,19 @@ class RequestAnswererTest {
             computerName = { "Test" },
             currentRequest = { _, _ -> current },
         )
-        answers.answer("s", at("/demo"), "allow_once")
+        val shown = at("/demo")
+        for (language in listOf("en", "zh-CN")) {
+            YuyuStrings.currentLocale = language
+            val failures = mutableListOf<String>()
+            assertTrue(answers.answer("s", shown, "allow_once", onFailed = { failures += it }))
+            assertEquals(YuyuStrings.t("Couldn't send your answer"), failures.single())
+            assertEquals(failures.single(), answers.of("s").failure(shown))
+            assertFalse(answers.of("s").hides(shown))
+        }
         assertTrue(channel.recorded.isEmpty())
         answers.answer("s", current, "allow_once")
         assertEquals(listOf("permissions.respond"), channel.recorded.map { it.method })
+        assertNull(answers.of("s").failure(current))
     }
 
     @Test
@@ -194,6 +203,7 @@ class RequestAnswererTest {
         assertEquals(listOf("progress"), result.dispatchedIds)
         assertEquals(1, channel.recorded.size)
         assertFalse(answers.of("changed").hides(request))
+        assertNull(answers.of("changed").failure(request))
         assertFalse(answers.of("gone").hides(request))
         assertTrue(answers.of("progress").hides(request))
     }
