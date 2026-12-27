@@ -13797,10 +13797,13 @@ export class BotManager {
   private shouldProbeRemoteAfterDispatchError(
     answer: Extract<BotRemoteAnswer, { ok: false }>,
   ): boolean {
+    // A rejected base or path can contain "timeout" without any uncertainty about creation.
     return (
       answer.code === 'offline' ||
       answer.code === 'timeout' ||
-      /timed?\s*out|timeout/i.test(answer.message)
+      (answer.code === 'failed' &&
+        answer.remoteCode === undefined &&
+        /timed?\s*out|timeout/i.test(answer.message))
     )
   }
 

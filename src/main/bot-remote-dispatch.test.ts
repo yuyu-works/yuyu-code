@@ -225,6 +225,25 @@ describe('dispatchRemoteBotSession', () => {
     })
   })
 
+  it.each(['git_error', 'busy', 'agent_error'] as const)(
+    'does not treat %s on a path containing offline as a lost connection',
+    async (code) => {
+      const message = 'Cannot use /srv/work/offline/closed'
+      const data = { reason: 'rejected' }
+      const callHost = vi.fn().mockRejectedValue({ code, message, data })
+      const answer = await dispatchRemoteBotSession({
+        call: makeCall({
+          scope: { level: 'edit', web: true },
+          projectPath: '/srv/work/offline/closed',
+        }),
+        host: makeHost([SESSION_SCOPE_FEATURE]),
+        callHost,
+      })
+      expect(callHost).toHaveBeenCalledTimes(1)
+      expect(answer).toEqual({ ok: false, code: 'failed', remoteCode: code, message, data })
+    },
+  )
+
   it.each([
     ['unknown field "scope"', 'Bot scope'],
     ['unsupported parameter: authorizedRoots', 'Bot authorized root'],
@@ -250,6 +269,9 @@ describe('dispatchRemoteBotSession', () => {
     for (const call of [
       makeCall({ from: { ...origin, outside: true } }),
       makeCall({ from: { ...origin, turnOrigin: 'outside' } }),
+      makeCall({ from: { ...origin, ceiling: 'read' } }),
+      makeCall({ from: { ...origin, webhookCall: 'delivery-1' } }),
+      makeCall({ from: { ...origin, channelMessage: 'message-1' } }),
       makeCall({ from: origin, bot: { ...bot, sourceKind: 'webhook' } }),
       makeCall({ from: origin, bot: { ...bot, sourceKind: 'channel' } }),
     ]) {
@@ -1888,6 +1910,26 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     })
   })
 
+  it('only falls back on an untyped error naming the actual folder method', async () => {
+    const call = { kind: 'check_folder', hostId: HOST_ID, path: '/srv/api' } as const
+    const host = makeHost()
+    for (const method of ['other.method', 'bots.checkFolder']) {
+      const message = `Unknown method "${method}"`
+      const callHost = vi
+        .fn()
+        .mockRejectedValueOnce(new Error(message))
+        .mockResolvedValueOnce({ exact: { kind: 'folder' } })
+      const answer = await checkRemoteBotFolder({ call, host, callHost })
+      if (method === 'bots.checkFolder') {
+        expect(callHost).toHaveBeenCalledTimes(2)
+        expect(answer).toMatchObject({ ok: true, data: { ok: true } })
+      } else {
+        expect(callHost).toHaveBeenCalledTimes(1)
+        expect(answer).toEqual({ ok: false, code: 'failed', message })
+      }
+    }
+  })
+
   it.each([
     ['from a Bot', { from: { sessionId: 'main-1', title: 'Bot' } }],
     ['from the owner', {}],
@@ -1939,6 +1981,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       code: 'offline',
       message: 'Host is offline.',
     })
+    expect(botRemoteErrorAnswer(new Error('Connection closed'))).toMatchObject({ code: 'offline' })
     expect(
       botRemoteErrorAnswer({
         code: 'host_restarted',

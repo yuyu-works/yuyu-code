@@ -1075,6 +1075,10 @@ describe('main host-bridge', () => {
         },
       },
       {
+        thrown: new Error('Connection closed'),
+        expected: { ok: false, code: 'offline', message: 'Connection closed' },
+      },
+      {
         thrown: {
           code: 'host_restarted',
           message: 'The connection to the host ended',
@@ -1208,6 +1212,30 @@ describe('main host-bridge', () => {
 
   describe('remote parameter errors', () => {
     const hostId = 'peer'
+    it.each([
+      ['git_error', 'failed'],
+      ['forbidden', 'failed'],
+      ['restricted', 'failed'],
+      ['agent_error', 'failed'],
+      ['busy', 'conflict'],
+      ['host_offline', 'offline'],
+      ['host_restarted', 'offline'],
+      ['unavailable', 'offline'],
+    ] as const)('uses %s even when the path contains offline', async (code, expected) => {
+      const projectPath = '/srv/work/offline/closed'
+      const message = `Cannot use ${projectPath}`
+      const data = { reason: 'rejected' }
+      const callHost = vi.fn().mockRejectedValue(new PortRequestError({ code, message, data }))
+      const answer = await handleHostBridgeCall({
+        call: { kind: 'create_session', hostId, params: { agentId: 'codex', projectPath } },
+        hosts: [makeHost({ id: hostId })],
+        openHostIds: new Set([hostId]),
+        callHost,
+      })
+      expect(callHost).toHaveBeenCalledTimes(1)
+      expect(answer).toEqual({ ok: false, code: expected, remoteCode: code, message, data })
+    })
+
     const from = { sessionId: 's0', title: 'Origin' }
     const bot = {
       id: 'bot-1',
@@ -1228,6 +1256,7 @@ describe('main host-bridge', () => {
       ],
       [send, 'sessions.toolSend', 'Delivery option is not supported'],
       [send, 'sessions.toolSend', 'Unknown method "sessions.other"'],
+      [send, 'sessions.toolSend', 'sessions.toolSend not found'],
       [{ ...send, from }, 'sessions.toolSend', 'Unknown method in message text'],
       [{ ...send, from: { ...from, bot } }, 'sessions.botSend', 'Role is not supported'],
       [{ ...send, from: { ...from, bot }, now: true }, 'sessions.botSend', 'Invalid text'],
@@ -1237,7 +1266,7 @@ describe('main host-bridge', () => {
         'Mode "x" is not supported',
       ],
     ]
-    it.each(cases)('keeps the original method and error in case %#', async (call, method, message) => {
+    it.each(cases)('preserves the refusal in case %#', async (call, method, message) => {
       const data = { reason: 'invalid_option' }
       const callHost = vi.fn().mockRejectedValue({ code: 'invalid_params', message, data })
       const answer = await handleHostBridgeCall({
@@ -1246,7 +1275,8 @@ describe('main host-bridge', () => {
         openHostIds: new Set([hostId]),
         callHost,
       })
-      expect(callHost.mock.calls.map(([, name]) => name), message).toEqual([method])
+      const methods = callHost.mock.calls.map(([, name]) => name)
+      expect(methods, message).toEqual([method])
       expect(answer, message).toEqual({
         ok: false,
         code: 'invalid',
