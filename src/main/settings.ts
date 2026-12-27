@@ -641,6 +641,17 @@ export class SettingsStore {
     return this.unread ? null : this.current.marketplace.mcp
   }
 
+  // Only the first install can be rolled back. A later sign-in (including one from an
+  // older client) permanently retires that right, even if it subsequently disconnects.
+  private readonly mcpInstalls = new Map<string, { id: string; started: boolean }>()
+
+  claimMcpInstall(serverId: string, installId?: string): void {
+    const install = this.mcpInstalls.get(serverId)
+    if (!install) return
+    if (install.started || install.id !== installId) this.mcpInstalls.delete(serverId)
+    else install.started = true
+  }
+
   /**
    * Reads settings.json again after it could not be read. Once it does, its settings replace the
    * stand-ins, with what was changed of them, and changes are saved again.
@@ -685,6 +696,15 @@ export class SettingsStore {
   update(patch: unknown, options: MergeOptions = {}): SettingsFile {
     const checked = validateSettingsPatch(patch)
     const merged = mergeSettings(this.current, checked, options)
+    const edit = checked.marketplace?.mcpEdit
+    const removed = edit?.remove?.[0]
+    if (
+      edit?.installId &&
+      removed !== undefined &&
+      this.mcpInstalls.get(removed)?.id !== edit.installId
+    ) {
+      return this.current
+    }
     let edited = false
     if (this.recovery) {
       for (const key of Object.keys(this.recovery)) {
@@ -714,6 +734,10 @@ export class SettingsStore {
     const chosen = [...this.unset].filter((key) => valueAt(checked, key) !== undefined)
     for (const key of chosen) this.unset.delete(key)
     const next = this.replace(withDirectPort(merged, randomDirectPort))
+    const added = edit?.put?.[0]
+    if (added && edit?.installId && !before.marketplace.mcp.some((item) => item.id === added.id)) {
+      this.mcpInstalls.set(added.id, { id: edit.installId, started: false })
+    }
     if (next === before && (edited || chosen.length > 0)) this.save()
     return next
   }
@@ -876,6 +900,13 @@ export class SettingsStore {
   private replace(next: SettingsFile): SettingsFile {
     const changed = changedSections(this.current, next)
     if (changed.size === 0) return this.current
+    if (changed.has('marketplace')) {
+      for (const id of this.mcpInstalls.keys()) {
+        const before = this.current.marketplace.mcp.find((item) => item.id === id)
+        const after = next.marketplace.mcp.find((item) => item.id === id)
+        if (!isDeepStrictEqual(before, after)) this.mcpInstalls.delete(id)
+      }
+    }
     for (const key of this.unset) {
       if (!isDeepStrictEqual(valueAt(this.current, key), valueAt(next, key))) this.unset.delete(key)
     }

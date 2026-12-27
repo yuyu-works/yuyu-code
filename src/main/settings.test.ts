@@ -50,6 +50,8 @@ import {
 } from './sync/provider'
 import { setLocale } from './i18n'
 import { heldKeys, mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
+import { answerSettingsCall } from './settings-call'
+import { MarketConnectionsService } from '../agent-host/marketplace/connections'
 import { SettingsStore } from './settings'
 import { pathIssue, prepareInstallLocation } from './agent-install-location'
 import { installRoots, ownsInstallRoot, readableRoots } from '../agent-host/agent-install-roots'
@@ -1876,6 +1878,86 @@ describe('edits to the servers and skills Kettu keeps', () => {
     on: true,
   })
   const names = (list: { name: string }[]) => list.map((item) => item.name)
+
+  it.each([
+    ['starting', 'takeover'],
+    ['waiting', 'takeover'],
+    ['starting', 'disconnect'],
+    ['waiting', 'disconnect'],
+    ['starting', 'exclusive'],
+    ['waiting', 'exclusive'],
+  ])('checks fresh install ownership when the rollback arrives (%s, %s)', async (phase, action) => {
+    const settings = await SettingsStore.load(dir)
+    const item = server('notes', 'notes', {
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://notes.example/mcp',
+        headers: [],
+        oauth: { flow: 'browser' },
+      },
+    })
+    const installId = '00000000-0000-4000-8000-000000000001'
+    const servers = () => settings.get().marketplace.mcp
+    const probe = Promise.withResolvers<Response>()
+    const receipts: string[] = []
+    const service = new MarketConnectionsService({
+      servers,
+      log: () => {},
+      headers: () => ({}),
+      keep: () => {},
+      changed: (_, state, loginId) => {
+        if (loginId && state.state === 'connected') receipts.push(loginId)
+      },
+      fetch: (async () => probe.promise) as typeof fetch,
+      claimInstall: async (serverId, id) => {
+        const answer = await answerSettingsCall(
+          { kind: 'mcpConnect', serverId, installId: id },
+          { settings, desktop: true, facts: () => ({}) },
+        )
+        if ('error' in answer) throw new Error(answer.error)
+      },
+    })
+    settings.update({ marketplace: { mcpEdit: { put: [item], installId } } })
+    const first = service.connect(item.id, { installId })
+    if (phase === 'waiting') probe.resolve(Response.json({}))
+    const start = phase === 'starting' ? null : await first
+    if (action === 'disconnect') service.disconnect(item.id)
+    const next = action === 'exclusive' ? null : service.connect(item.id)
+    if (start) service.cancel(start.loginId)
+    settings.update({ marketplace: { mcpEdit: { remove: [item.id], installId } } })
+    if (!start) {
+      probe.resolve(Response.json({}))
+      if (next) {
+        const code = action === 'disconnect' ? 'unavailable' : 'conflict'
+        await expect(first).rejects.toMatchObject({ code })
+      } else {
+        service.cancel((await first).loginId)
+      }
+    }
+    const replacement = await next
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(receipts).toEqual(replacement ? [replacement.loginId] : [])
+    expect(names(servers())).toEqual(replacement ? ['notes'] : [])
+    await settings.flush()
+  })
+
+  it('only accepts an install ID on a single server edit and never rolls back a reinstall', async () => {
+    const store = await SettingsStore.load(dir)
+    const item = server('notes')
+    const installId = '00000000-0000-4000-8000-000000000001'
+    const remove = [item.id]
+    const put = [item]
+    expect(() => store.update({ marketplace: { mcpEdit: { put, installId: 'bad' } } })).toThrow()
+    expect(() => store.update({ marketplace: { mcpEdit: { put, remove, installId } } })).toThrow()
+    expect(() => store.update({ marketplace: { mcp: [], mcpEdit: { put, installId } } })).toThrow()
+    store.update({ marketplace: { mcpEdit: { put, installId } } })
+    store.update({ marketplace: { mcpEdit: { remove } } })
+    store.update({ marketplace: { mcpEdit: { put } } })
+    store.update({ marketplace: { mcpEdit: { remove, installId } } })
+    expect(names(store.get().marketplace.mcp)).toEqual(['notes'])
+    await store.flush()
+  })
 
   it('adds each server to the list the host holds, not the one its sender read', async () => {
     const store = await SettingsStore.load(dir)

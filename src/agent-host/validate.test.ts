@@ -723,6 +723,10 @@ describe('createValidators', () => {
   })
 
   it('checks the connection methods: servers Kettu keeps and logins of Connect', () => {
+    const installId = '00000000-0000-4000-8000-000000000001'
+    const fresh = { serverId: 'app.linear/linear', installId }
+    expect(posix['market.connect'](fresh)).toEqual(fresh)
+    rejects(() => posix['market.connect']({ ...fresh, installId: 'bad' }))
     expect(posix['market.connect']({ serverId: 'app.linear/linear' })).toEqual({
       serverId: 'app.linear/linear',
     })

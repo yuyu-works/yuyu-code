@@ -121,6 +121,8 @@ export interface ConnectFlow {
   serverId: string
   /** Added to the settings by this Connect, so removed again if it does not finish. */
   fresh: boolean
+  /** Undefined until saved, null for a host without guarded rollbacks. */
+  installId?: string | null
   phase: 'starting' | 'waiting' | 'failed'
   start: ConnectStart | null
   error: string | null

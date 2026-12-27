@@ -63,6 +63,17 @@ export type MarketConnection =
   | { state: 'error'; message: string; superseded?: true }
 export type MarketConnections = Record<string, MarketConnection>
 
+export interface MarketConnectParams {
+  serverId: string
+  openOnHost?: boolean
+  /** Identifies the edit that first installed the server, before a login ID exists. */
+  installId?: string
+}
+
+export function isMarketInstallId(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value)
+}
+
 /** What Connect starts: a page to open in the browser, or a code to enter at the service. */
 export type ConnectStart =
   | {

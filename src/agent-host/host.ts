@@ -2480,6 +2480,9 @@ export class AgentHost {
     this.marketConnections = new MarketConnectionsService({
       log,
       servers: () => this.settings.marketplace.mcp,
+      claimInstall: async (serverId, installId) => {
+        await this.settingsCall({ kind: 'mcpConnect', serverId, installId })
+      },
       headers: (server) => {
         const env = this.env.agentEnv()
         const headers = serverHeaders(server, this.marketKeys, { env, platform })
@@ -11954,11 +11957,8 @@ export class AgentHost {
         void this.checkMcpServer(server, this.marketKeys.get(server.id) ?? new Map())
       },
       'market.mcpChecks': () => this.mcpChecks(),
-      'market.connect': ({ serverId, openOnHost }) =>
-        this.marketConnections.connect(
-          serverId,
-          openOnHost === undefined ? undefined : { openOnHost },
-        ),
+      'market.connect': ({ serverId, ...options }) =>
+        this.marketConnections.connect(serverId, options),
       'market.openConnect': ({ loginId }) => this.marketConnections.openConnect(loginId),
       'market.detectSignIn': async ({ url, headers }) => ({
         oauth: await this.marketConnections.detect(

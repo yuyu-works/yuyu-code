@@ -15666,21 +15666,31 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
     })
 
-    async function freshInstallFixture(phase: string) {
+    async function freshInstallFixture(phase: string, legacy = false) {
       const market = await import('./marketplace')
       const actions = await import('@renderer/features/marketplace/actions')
       const { applyListEdit } = await import('@shared/settings')
       const server = makeOAuthCatalogServer()
       const serverId = server.id
       const marketplace = { mcp: [] as import('@shared/marketplace').MarketServer[] }
+      let owner: string | undefined
       const update = vi.fn(async (patch: import('@shared/settings').SettingsPatch) => {
         const edit = patch.marketplace?.mcpEdit
-        if (edit) marketplace.mcp = applyListEdit(marketplace.mcp, edit)
+        if (!edit) return
+        if (legacy && edit.installId) {
+          throw new Error('Unknown setting "marketplace.mcpEdit.installId"')
+        }
+        if (edit.put) owner = edit.installId
+        if (edit.remove && edit.installId && edit.installId !== owner) return
+        marketplace.mcp = applyListEdit(marketplace.mcp, edit)
       })
       const client = () => {
         const start = deferred<import('@shared/marketplace').ConnectStart>()
-        const request = vi.fn((method: string) => {
-          if (method === 'market.connect') return start.promise
+        const request = vi.fn((method: string, params?: { installId?: string }) => {
+          if (method === 'market.connect') {
+            if (params?.installId !== owner) owner = undefined
+            return start.promise
+          }
           if (method === 'market.connections') return Promise.resolve({})
           return Promise.resolve(undefined)
         })
@@ -15713,6 +15723,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
       const installing = first.connect()
       await flushMicrotasks()
+      if (legacy) await flushMicrotasks()
       if (phase === 'waiting') {
         first.start.resolve({ loginId: 'first', kind: 'open' })
         await flushMicrotasks()
@@ -15752,6 +15763,62 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(next.request).toHaveBeenCalledWith('market.checkMcp', { serverId })
       },
     )
+
+    it.each(['starting', 'waiting'])(
+      'keeps a fresh install when cancelled before the takeover reaches the %s client',
+      async (phase) => {
+        const { first, next, installing, serverId, marketplace, broadcast } =
+          await freshInstallFixture(phase)
+        const replacement = next.connect()
+        await first.cancel()
+        if (phase === 'starting') {
+          first.start.reject(Object.assign(new Error('Cancelled'), { code: 'conflict' }))
+        } else {
+          broadcast({
+            loginId: 'first',
+            connection: { state: 'error', message: 'Cancelled', superseded: true },
+            error: 'Cancelled',
+          })
+        }
+        expect(await installing).toBe(false)
+        expect(marketplace.mcp.map((s) => s.id)).toEqual([serverId])
+        next.start.resolve({ loginId: 'next', kind: 'open' })
+        broadcast({ loginId: 'next', connection: { state: 'connected', account: null } })
+        expect(await replacement).toBe(true)
+        expect(next.request).toHaveBeenCalledWith('market.checkMcp', { serverId })
+      },
+    )
+
+    it.each(['starting', 'waiting'])(
+      'keeps a fresh install when a new login precedes delayed %s disconnect cleanup',
+      async (phase) => {
+        const { first, next, installing, serverId, marketplace, broadcast } =
+          await freshInstallFixture(phase)
+        broadcast({ connection: { state: 'disconnected' } })
+        const replacement = next.connect()
+        if (phase === 'starting') {
+          first.start.reject(Object.assign(new Error('Cancelled'), { code: 'unavailable' }))
+        } else {
+          broadcast({
+            loginId: 'first',
+            connection: { state: 'error', message: 'Cancelled' },
+            error: 'Cancelled',
+          })
+        }
+        expect(await installing).toBe(false)
+        expect(marketplace.mcp.map((s) => s.id)).toEqual([serverId])
+        next.start.resolve({ loginId: 'next', kind: 'open' })
+        broadcast({ loginId: 'next', connection: { state: 'connected', account: null } })
+        expect(await replacement).toBe(true)
+      },
+    )
+
+    it('still rolls back a fresh install on a host without install IDs', async () => {
+      const { first, installing, marketplace } = await freshInstallFixture('waiting', true)
+      await first.cancel()
+      expect(await installing).toBe(false)
+      expect(marketplace.mcp).toEqual([])
+    })
 
     it.each(['starting', 'waiting'])(
       'removes an exclusive fresh install on explicit cancellation while %s',
@@ -15984,7 +16051,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             targets: [],
           }),
         ).toBe('remote-7554')
-        expect(connectParams).toEqual([{ serverId: server.id, openOnHost: true }])
+        expect(connectParams).toEqual([
+          { serverId: server.id, openOnHost: true, installId: expect.any(String) },
+        ])
 
         // Host starts browser OAuth -> dialog shows browser waiting view.
         connectDeferred.resolve({

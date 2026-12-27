@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import type {
   ConnectStart,
+  MarketConnectParams,
   MarketConnection,
   MarketConnections,
   MarketServer,
@@ -45,6 +46,8 @@ export interface ConnectionsDeps {
   log: LogFn
   /** The servers the settings keep. */
   servers(): readonly MarketServer[]
+  /** Register the attempt with the settings owner before starting the sign-in. */
+  claimInstall?(serverId: string, installId?: string): Promise<void>
   /**
    * The probe sends the same headers as agents. Throws before the probe when a required value
    * is missing or saved keys await confirmation for this address.
@@ -187,9 +190,14 @@ export class MarketConnectionsService {
   }
 
   /** Starts signing in to a server of the settings; a sign-in already on its way for it ends. */
-  async connect(serverId: string, options?: { openOnHost?: boolean }): Promise<ConnectStart> {
+  async connect(
+    serverId: string,
+    options?: Omit<MarketConnectParams, 'serverId'>,
+  ): Promise<ConnectStart> {
     const server = oauthServer(this.deps.servers().find((item) => item.id === serverId))
     if (!server) throw new HostError('not_found', t('marketConnect.noServer'))
+    // Notify the settings owner before broadcasting the previous attempt's cancellation.
+    const claim = this.deps.claimInstall?.(serverId, options?.installId)
     for (const [loginId, held] of this.logins) {
       if (held.serverId !== serverId) continue
       held.superseded = true
@@ -202,7 +210,7 @@ export class MarketConnectionsService {
     this.logins.set(loginId, held)
     try {
       const start = await Promise.race([
-        this.startLogin(server, loginId, options?.openOnHost === true),
+        this.startLogin(server, loginId, options?.openOnHost === true, claim),
         cancelled.promise,
       ])
       if (!this.logins.has(loginId)) throw cancelledStart()
@@ -233,7 +241,12 @@ export class MarketConnectionsService {
     server: OAuthServer,
     loginId: string,
     openOnHost: boolean,
+    claim?: Promise<void>,
   ): Promise<ConnectStart> {
+    if (claim) {
+      await claim
+      if (!this.logins.has(loginId)) throw cancelledStart()
+    }
     const allowLocalFetch = allowsLocalMcpFetch(server)
     const fetcher = this.fetcherFor(allowLocalFetch)
     const { url } = server.spec

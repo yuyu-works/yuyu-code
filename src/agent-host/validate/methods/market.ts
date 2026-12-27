@@ -64,6 +64,7 @@ import { MAX_TOOLS_OFF, type McpShownTool } from '@shared/mcp-insight'
 import {
   skillRepositoryId,
   skillNameProblem,
+  isMarketInstallId,
   type ExternalSkillConflictStrategy,
 } from '@shared/marketplace'
 import { type AgentId, isAgentId } from '@shared/thread'
@@ -216,9 +217,14 @@ export function marketValidators(
     'market.connect': (params) => {
       const o = fields(params)
       const openOnHost = optionalFlag(o, 'openOnHost')
+      const { installId } = o
+      if (installId !== undefined && !isMarketInstallId(installId)) {
+        throw invalidParams('Invalid MCP install ID')
+      }
       return {
         serverId: marketServerId(o),
         ...(openOnHost === undefined ? {} : { openOnHost }),
+        ...(installId === undefined ? {} : { installId }),
       }
     },
     'market.openConnect': (params) => {

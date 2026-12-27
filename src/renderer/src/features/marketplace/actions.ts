@@ -32,6 +32,7 @@ import {
 } from '@shared/marketplace'
 import type { AgentId } from '@shared/thread'
 import { listingIdOf } from '@shared/market-community'
+import { randomId } from '@shared/random-id'
 import type { MarketInspectItem } from '@shared/market-inspect'
 import type { BatchUpdateOutcome } from '@shared/marketplace-updates'
 import { applyMarketServerChange, type MarketServerChangeResult } from '@shared/mcp-server-edit'
@@ -822,10 +823,31 @@ export function connectionProblem(connection: MarketConnection): string | null {
   return null
 }
 
-/** Takes a server that a Connect added out of the settings again. */
-async function dropFresh(scope: HostScope, serverId: string, title: string): Promise<void> {
+async function installForConnect(scope: HostScope, server: MarketServer): Promise<string | null> {
+  const installId = randomId()
+  const put = [server]
   try {
-    await editServers(scope, { remove: [serverId] })
+    await scope.useSettingsStore.getState().update({ marketplace: { mcpEdit: { put, installId } } })
+    return installId
+  } catch (e) {
+    // Only negotiate compatibility at install time. Never retry a guarded removal by ID alone.
+    if (!/Unknown setting "marketplace\.mcpEdit(\.installId)?"/.test(errorMessage(e))) throw e
+    await editServers(scope, { put })
+    return null
+  }
+}
+
+/** The settings owner checks whether this login still owns the install at removal time. */
+async function dropFresh(scope: HostScope, flow: ConnectFlow, title: string): Promise<void> {
+  const { serverId, installId } = flow
+  if (installId === undefined) return
+  const remove = [serverId]
+  try {
+    if (installId === null) await editServers(scope, { remove })
+    else {
+      const { update } = scope.useSettingsStore.getState()
+      await update({ marketplace: { mcpEdit: { remove, installId } } })
+    }
   } catch (e) {
     const server = keptServers(scope).find((s) => s.id === serverId)
     const name = server ? serverTitle(scope, server) : title
@@ -843,7 +865,7 @@ async function failConnect(
 ): Promise<void> {
   const { serverId } = flow
   if (flowOf(scope, serverId) !== flow) return
-  if (flow.fresh && !superseded) await dropFresh(scope, serverId, title)
+  if (flow.fresh && !superseded) await dropFresh(scope, flow, title)
   if (flowOf(scope, serverId) !== flow) return
   setConnectFlow(scope.useMarketplaceStore, serverId, {
     serverId,
@@ -888,7 +910,7 @@ export async function connectServer(
   if (current && current.phase !== 'failed') return false
   const openOnHost = opensBrowserOnHost(scope, server.spec)
   const kept = keptServers(scope)
-  const starting: ConnectFlow = {
+  let starting: ConnectFlow = {
     serverId,
     fresh: !kept.some((s) => s.id === serverId) && 'publisher' in server,
     phase: 'starting',
@@ -898,20 +920,17 @@ export async function connectServer(
   setConnectFlow(scope.useMarketplaceStore, serverId, starting)
   if (starting.fresh && 'publisher' in server) {
     const others = kept.filter((s) => s.id !== serverId)
+    let installId: string | null
     try {
-      await editServers(scope, {
-        put: [
-          {
-            id: serverId,
-            name: nameOf(server, others),
-            title: server.title,
-            source: sourceOf(server),
-            version: server.version,
-            spec: server.spec,
-            agents: scope.forBot ? [] : agents,
-            on: true,
-          },
-        ],
+      installId = await installForConnect(scope, {
+        id: serverId,
+        name: nameOf(server, others),
+        title: server.title,
+        source: sourceOf(server),
+        version: server.version,
+        spec: server.spec,
+        agents: scope.forBot ? [] : agents,
+        on: true,
       })
     } catch (e) {
       if (flowOf(scope, serverId) !== starting) return false
@@ -926,17 +945,20 @@ export async function connectServer(
     }
     // Cancelled while it was saved: the cancel found nothing to take out yet.
     if (flowOf(scope, serverId) !== starting) {
-      if (!flowOf(scope, serverId)) await dropFresh(scope, serverId, server.title)
+      if (!flowOf(scope, serverId)) await dropFresh(scope, { ...starting, installId }, server.title)
       return false
     }
+    starting = { ...starting, installId }
+    setConnectFlow(scope.useMarketplaceStore, serverId, starting)
   }
 
   let start: ConnectStart
   try {
-    start = await scope.request(
-      'market.connect',
-      openOnHost ? { serverId, openOnHost: true } : { serverId },
-    )
+    start = await scope.request('market.connect', {
+      serverId,
+      ...(openOnHost ? { openOnHost: true } : {}),
+      ...(starting.installId ? { installId: starting.installId } : {}),
+    })
   } catch (e) {
     await failConnect(scope, starting, server.title, errorMessage(e), errorCode(e) === 'conflict')
     return false
@@ -1043,7 +1065,7 @@ export async function cancelConnect(
   setConnectFlow(scope.useMarketplaceStore, serverId, null)
   flow.finish?.(null)
   if (flow.start) cancelLogin(scope, flow.start.loginId)
-  if (flow.fresh) await dropFresh(scope, serverId, title)
+  if (flow.fresh) await dropFresh(scope, flow, title)
 }
 
 /** Forgets a Connect that failed, once its popover closes. */
