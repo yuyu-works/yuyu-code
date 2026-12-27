@@ -563,3 +563,18 @@ test('result parsing and list keys stay bounded, with reuse by routine and run u
   page.update();
   assert.equal(page.results.size, 0);
 });
+
+test('skipped runs neither extend nor break a failure streak', t => {
+  const { page, routine, store } = fixture(t);
+  delete routine.activeRun;
+  const history = ['failed', 'skipped', 'timed_out', 'skipped', 'skipped', 'failed', 'succeeded', 'failed']
+    .map((status, i) => ({ routineId: 'r', id: String(i), status }));
+  routine.lastRun = history[0];
+  store.routineRunsFor = () => history;
+  page.update();
+  assert.equal(page.list.entries[0].source.failures, 3);
+  assert.match(textOn(page), /Failed 3 times in a row/);
+  history[1].status = 'cancelled';
+  page.update();
+  assert.equal(page.list.entries[0].source.failures, 1);
+});

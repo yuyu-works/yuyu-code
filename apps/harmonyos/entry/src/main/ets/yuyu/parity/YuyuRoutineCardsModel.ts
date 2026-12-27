@@ -107,7 +107,7 @@ export function routineSource(card: RoutineCard, history: RoutineRun[], needs: N
     if (head?.id === last.id) {
       for (let i = first + 1; i < history.length; i++) {
         const run = history[i];
-        if (run.routineId !== routine.id || isRunActive(run.status)) continue;
+        if (run.routineId !== routine.id || run.status === 'skipped' || isRunActive(run.status)) continue;
         if (!isRunFailed(run.status)) break;
         failures++;
       }
