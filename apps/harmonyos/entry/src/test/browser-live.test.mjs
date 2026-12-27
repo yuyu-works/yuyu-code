@@ -110,6 +110,102 @@ test('a cached list cannot send a pick while reading, after failure or on a diff
   assert.deepEqual(picks(), []);
 });
 
+test('a failed first tab read offers a retry until the computer confirms an empty list', async t => {
+  const first = Promise.withResolvers();
+  const { page, env, calls } = await picker(t, ['browser-select-tab', 'browser-control'], first.promise);
+  assert.equal(all(page, 'TurnDots').length, 1);
+  first.reject(new Error('timeout'));
+  await settle();
+  assert.match(textOn(page), /Could not refresh the tab list/);
+  assert.doesNotMatch(textOn(page), /No page open|Docs|Notes/);
+  const retry = controls(page).find(c => c.label === 'Retry').press;
+  const next = Promise.withResolvers();
+  env.read = next.promise;
+  retry();
+  retry();
+  assert.equal(all(page, 'TurnDots').length, 1);
+  assert.doesNotMatch(textOn(page), /No page open|Retry/);
+  next.reject(new Error('timeout'));
+  await settle();
+  page.language = 'zh-CN';
+  assert.match(textOn(page), /标签页列表更新失败/);
+  assert.doesNotMatch(textOn(page), /尚未打开网页/);
+  env.read = { tabs: [] };
+  controls(page).find(c => c.label === '重试').press();
+  await settle();
+  assert.match(textOn(page), /尚未打开网页/);
+  assert.doesNotMatch(textOn(page), /标签页列表更新失败|重试/);
+  assert.equal(all(page, 'TurnDots').length, 0);
+  assert.deepEqual(calls.map(c => c.method), ['browser.tabs', 'browser.tabs', 'browser.tabs']);
+});
+
+test('a failed tab read on return can retry without replaying a pick across a disconnect', async t => {
+  const { page, store, link, env, calls, strip, sheet, picks } = await picker(t);
+  link.setForeground = () => {};
+  Object.assign(store, { refreshDevices: async () => {}, readChangingLists() {}, connectDeferredPairs() {} });
+  strip('Notes')();
+  await settle();
+  const stale = strip('Docs');
+  store.setForeground(false);
+  textOn(page);
+  env.read = Promise.reject(new Error('timeout'));
+  store.setForeground(true);
+  await settle();
+  assert.match(textOn(page), /Could not refresh the tab list/);
+  assert.doesNotMatch(textOn(page), /No page open|Docs|Notes/);
+  const before = calls.length;
+  assert.equal(sheet('Notes'), undefined);
+  const retries = controls(page).filter(c => c.label === 'Retry');
+  assert.equal(retries.length, 2);
+  const late = Promise.withResolvers();
+  env.read = late.promise;
+  retries[1].press();
+  assert.equal(all(page, 'TurnDots').length, 2);
+  store.hosts[0].signal = 'offline';
+  store.notifyHostConnectionChanged('h1');
+  retries[0].press();
+  assert.match(textOn(page), /isn't connected/);
+  assert.doesNotMatch(textOn(page), /No page open|Retry|Could not refresh/);
+  assert.equal(all(page, 'TurnDots').length, 0);
+  link.connectionGeneration++;
+  store.hosts[0].signal = 'connected';
+  env.read = Promise.reject(new Error('timeout'));
+  store.notifyHostConnectionChanged('h1');
+  await settle();
+  late.resolve({ tabs: [notes] });
+  await settle();
+  assert.doesNotMatch(textOn(page), /No page open|Notes/);
+  env.read = { tabs: [docs, notes] };
+  controls(page).find(c => c.label === 'Retry').press();
+  await settle();
+  stale();
+  assert.equal(page.selectedTabId, docs.id);
+  assert.deepEqual(calls.slice(before).map(c => c.method).filter(m => m.startsWith('browser.')), [
+    'browser.tabs', 'browser.tabs', 'browser.tabs',
+  ]);
+  assert.equal(picks().length, 1);
+  strip('Notes')();
+  assert.equal(picks().length, 2);
+});
+
+test('an older computer without cached tabs needs a readable list before showing the empty state', async t => {
+  const { page, store, env, calls } = await picker(t, [], []);
+  assert.match(textOn(page), /No page open/);
+  store.browserTabsBySession = {};
+  env.read = Promise.reject(new Error('timeout'));
+  textOn(page);
+  await settle();
+  for (const reply of [{}, { tabs: [{}] }, []]) {
+    assert.doesNotMatch(textOn(page), /No page open/);
+    env.read = reply;
+    controls(page).find(c => c.label === 'Retry').press();
+    await settle();
+  }
+  assert.match(textOn(page), /No page open/);
+  assert.doesNotMatch(textOn(page), /Retry/);
+  assert.ok(calls.every(c => c.method === 'browser.tabs'));
+});
+
 test('retrying a failed tab refresh only reads the list and restores both pickers', async t => {
   for (const inSheet of [false, true]) {
     const features = inSheet ? ['browser-select-tab'] : ['browser-select-tab', 'browser-control'];
@@ -481,7 +577,7 @@ function preview() {
   const tab = { id: 't', by: 'user', title: 'Example', url: 'https://example.org/path', allowed: true };
   const calls = [];
   const page = Object.assign(new BrowserLivePage.struct(), {
-    hostId: 'mac', sessionId: 'mac/s', palette: {}, loading: false,
+    hostId: 'mac', sessionId: 'mac/s', palette: {}, tabRefresh: 'ready',
     tabs: [tab], selectedTabId: 't', addressDraft: tab.url,
     store: { hostById: () => undefined, findSession: () => undefined, hostWelcomeFeatures: () => [kit.BROWSER_CONTROL_FEATURE] },
     runBrowserRpc: async (...args) => { calls.push(args); },
