@@ -46,6 +46,16 @@ const CELL_H_VP: number = 16.5;
 const PAD_X_VP: number = 8;
 const PAD_Y_VP: number = 6;
 
+interface PendingTerminalResize {
+  hostId: string;
+  terminalId: string;
+  pairing: string;
+  cols: number;
+  rows: number;
+  sending: boolean;
+  resume: boolean;
+}
+
 interface PausedTerminalDraft {
   hostId: string;
   terminalId: string;
@@ -55,7 +65,7 @@ interface PausedTerminalDraft {
 @Component
 export struct TerminalPage {
   @ObjectLink store: AppStore;
-  @Prop @Watch('discardInput') hostId: string = '';
+  @Prop @Watch('onHostChanged') hostId: string = '';
   @Prop @Watch('onTerminalChanged') terminalId: string = '';
   @Prop initialInfo: TerminalInfoFull | null = null;
   @Prop @Watch('onPaletteChanged') palette: ThemePalette;
@@ -99,6 +109,8 @@ export struct TerminalPage {
   private flushTimer: number = -1;
   private resizeTimer: number = -1;
   private unackedChars: number = 0;
+  private pendingResize?: PendingTerminalResize;
+  private unsubResize?: () => void;
   private sentCols: number = 0;
   private sentRows: number = 0;
   private panStartScrollOffset: number = 0;
@@ -109,6 +121,9 @@ export struct TerminalPage {
 
   aboutToAppear(): void {
     this.info = this.initialInfo;
+    this.unsubResize = this.store.onHostConnectionChange((id: string): void => {
+      if (!id || id === this.hostId) void this.syncResize();
+    });
     this.unsub = this.store.onHostEvent((hId: string, ev: HostWireEvent): void => {
       if (hId !== this.hostId) return;
       this.handleHostEvent(ev);
@@ -131,6 +146,7 @@ export struct TerminalPage {
       this.tapGuardOpen = false;
       return;
     }
+    void this.syncResize();
     const draft = this.pausedDraft;
     this.pausedDraft = undefined;
     if (draft !== undefined && draft.hostId === this.hostId && draft.terminalId === this.terminalId &&
@@ -143,15 +159,20 @@ export struct TerminalPage {
     this.scheduleResize(true);
   }
 
-  onTerminalChanged(): void {
+  onHostChanged(): void {
     this.discardInput();
+    clearTimeout(this.resizeTimer);
+    this.resizeTimer = -1;
+    this.pendingResize = undefined;
+    this.sentCols = 0;
+    this.sentRows = 0;
+  }
+
+  onTerminalChanged(): void {
+    this.onHostChanged();
     clearTimeout(this.flushTimer);
     this.flushTimer = -1;
     this.pendingOutput = '';
-    clearTimeout(this.resizeTimer);
-    this.resizeTimer = -1;
-    this.sentCols = 0;
-    this.sentRows = 0;
     this.killConfirmOpen = false;
     this.info = this.initialInfo;
     this.tapGuardOpen = false;
@@ -201,9 +222,10 @@ export struct TerminalPage {
 
   aboutToDisappear(): void {
     this.attachVersion++;
-    this.discardInput();
+    this.onHostChanged();
     clearTimeout(this.flushTimer);
-    clearTimeout(this.resizeTimer);
+    this.unsubResize?.();
+    this.unsubResize = undefined;
     if (this.unsub !== null) {
       this.unsub();
       this.unsub = null;
@@ -391,14 +413,52 @@ export struct TerminalPage {
     this.redraw();
     clearTimeout(this.resizeTimer);
     this.resizeTimer = -1;
-    if (cols === this.sentCols && rows === this.sentRows) return;
-    const send = (): void => {
-      this.sentCols = cols;
-      this.sentRows = rows;
-      void this.store.terminalResize(this.hostId, this.terminalId, cols, rows);
+    const previous = this.pendingResize;
+    if (previous?.sending) {
+      if (previous.cols === cols && previous.rows === rows) return;
+      // The computer may already have applied this size, even without its reply.
+      this.sentCols = 0;
+      this.sentRows = 0;
+    }
+    if (cols === this.sentCols && rows === this.sentRows) {
+      this.pendingResize = undefined;
+      return;
+    }
+    this.pendingResize = {
+      hostId: this.hostId, terminalId: this.terminalId, pairing: this.store.hostPairingKey(this.hostId),
+      cols, rows, sending: false, resume: false,
     };
-    if (immediate) send();
-    else this.resizeTimer = setTimeout(send, 120);
+    if (immediate) void this.syncResize();
+    else this.resizeTimer = setTimeout((): void => {
+      this.resizeTimer = -1;
+      void this.syncResize();
+    }, 120);
+  }
+
+  private async syncResize(): Promise<void> {
+    const size = this.pendingResize;
+    if (!size || this.locked || this.resizeTimer !== -1) return;
+    const current = (): boolean => this.pendingResize === size && size.hostId === this.hostId &&
+      size.terminalId === this.terminalId && size.pairing === this.store.hostPairingKey(size.hostId);
+    if (!current()) return;
+    if (size.sending) {
+      // Unlock may arrive before the queued write reports that it could not start.
+      size.resume = true;
+      return;
+    }
+    size.sending = true;
+    size.resume = false;
+    try {
+      await this.store.terminalResize(size.hostId, size.terminalId, size.cols, size.rows,
+        (): boolean => !this.locked && current());
+      if (!current()) return;
+      this.sentCols = size.cols;
+      this.sentRows = size.rows;
+      this.pendingResize = undefined;
+    } catch {
+      size.sending = false;
+      if (size.resume && current()) void this.syncResize();
+    }
   }
 
   private redraw(): void {

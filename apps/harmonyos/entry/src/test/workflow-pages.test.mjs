@@ -8,13 +8,21 @@ import * as copy from '../main/ets/yuyu/YuyuWorkflowText.ts';
 const parts = { ...kit, ...copy, ...load('theme/WorkflowStrings.ets', kit) };
 const { TaskScreen } = load('pages/TaskScreen.ets', parts);
 
-function deliveryFiles() {
+function deliveryFiles(write = async () => {}) {
   const reads = [];
   const copies = [];
+  const notices = [];
+  const pasteboard = {
+    createData: (_, text) => text,
+    getSystemPasteboard: () => ({
+      setDataSync() { throw new Error('busy'); },
+      setData(path) { copies.push(path); return write(); },
+    }),
+  };
   const { LocalFilePreviewSheet } = load('components/MediaViewerSheet.ets', { ...parts, ...load('theme/Typography.ets') });
   const cards = load('components/TaskDeliverables.ets', {
     ...parts, LocalFilePreviewSheet, ...load('theme/ArtifactStrings.ets'),
-    copyArtifactText: path => { copies.push(path); return true; },
+    pasteboard, ...load('components/ArtifactExportHelper.ets', { pasteboard }),
   });
   const { TaskTimeline } = load('components/TaskTimeline.ets', { ...parts, ...cards });
   const { TaskScreen } = load('pages/TaskScreen.ets', { ...parts, ...cards, TaskTimeline });
@@ -26,7 +34,7 @@ function deliveryFiles() {
   const store = {
     tasks: [{ ...summary, hostId: 'other', worktreePath: '/wrong' }],
     taskViewFor: (host, id) => host === 'mac' && id === 'release' ? view : undefined,
-    isHostConnected: () => true, showToast() {}, textSizeIndex: 2,
+    isHostConnected: () => true, showToast(message) { notices.push(message); }, textSizeIndex: 2,
     readProjectFile: async (...args) => { reads.push(args); return { kind: 'text', text: 'ok' }; },
   };
   const props = { hostId: 'mac', store, palette: {}, taskId: 'release' };
@@ -42,7 +50,7 @@ function deliveryFiles() {
     controls(rows).find(c => c.label.includes('Report')).press();
     textOn(rows);
   }
-  return { reads, copies, file, store, summary, task, chat, tap };
+  return { reads, copies, notices, file, store, summary, task, chat, tap };
 }
 
 test('the task timeline, delivery menu and chat open files from the task computer and worktree', () => {
@@ -71,6 +79,23 @@ test('delivery files use the matching task project or offer Copy path without gu
   assert.equal(f.reads.length, 1);
 });
 
+test('Copy path reports the result of the clipboard write for a delivery outside the project', async () => {
+  for (const succeeds of [true, false]) {
+    const pending = Promise.withResolvers();
+    const f = deliveryFiles(() => pending.promise);
+    f.file.path = '/elsewhere/out/report.md';
+    f.tap(f.chat);
+    assert.deepEqual(f.copies, [f.file.path]);
+    assert.deepEqual(f.notices, []);
+    if (succeeds) pending.resolve();
+    else pending.reject(new Error('busy'));
+    await settle();
+    assert.equal(f.notices.length, 1);
+    assert.match(f.notices[0], succeeds ? /copied path/i : /could not copy/i);
+    assert.deepEqual(f.reads, []);
+  }
+});
+
 test('a task with no view distinguishes offline from a failed read and retries the same task', async () => {
   const reads = [];
   const store = { isHostConnected: () => false, tasks: [], taskViewFor: () => undefined,
@@ -96,6 +121,78 @@ function library(rows = []) {
   };
   return Object.assign(new WorkflowLibraryPage.struct(), { hostId: 'A', palette: {}, store });
 }
+
+test('the library plus opens workflow discovery for the selected computer and returns to it', () => {
+  const { store } = library();
+  store.hosts.push({ id: 'B', name: 'Home' });
+  store.selectedHostId = 'A';
+  store.refreshWorkflows = () => {};
+  store.onHostEvent = () => () => {};
+  const instance = { initialized: true, policy: { allowPublicMarketplace: true } };
+  const { SearchMarketplace } = load('pages/SearchMarketplace.ets', {
+    ...kit, emptyInstanceSnapshot: () => instance, themeStore: { initialize() {} },
+  });
+  let page;
+  let market;
+  const { Index } = load('pages/Index.ets', {
+    WorkflowLibraryPage: props => {
+      page = Object.assign(new WorkflowLibraryPage.struct(), props);
+      page.aboutToAppear();
+    },
+    SearchMarketplace: props => {
+      market = Object.assign(new SearchMarketplace.struct(), props, { reloadAllSpaces() {} });
+      market.aboutToAppear();
+    },
+  });
+  const shell = Object.assign(Object.create(Index.struct.prototype), {
+    store, navStack: [], nextRouteId: () => shell.navStack.length + 1,
+    palette: () => ({}), strings: () => ({ language: 'en' }), instanceState: instance, security: { locked: false },
+  });
+  shell.openWorkflowLibrary('A');
+  const show = () => shell.ActiveNavRoute(shell.topRoute());
+  const find = label => controls(page).find(button => button.label.includes(label));
+  show();
+  find('Home').press();
+  find('plus').press();
+  assert.ok(find('GitHub URL') && find('YAML'));
+  const fromMarket = find('From the Marketplace');
+  assert.ok(fromMarket);
+  page.adding = true;
+  fromMarket.press();
+  assert.equal(page.showAddModal, true);
+  page.adding = false;
+  store.isHostConnected = () => false;
+  assert.equal(find('From the Marketplace'), undefined);
+  fromMarket.press();
+  assert.equal(page.showAddModal, true);
+  store.isHostConnected = () => true;
+  page.lang = 'zh-CN';
+  assert.ok(find('从市场找'));
+  instance.policy.allowPublicMarketplace = false;
+  fromMarket.press();
+  assert.equal(shell.navStack.length, 1);
+  show();
+  find('plus').press();
+  assert.equal(find('From the Marketplace'), undefined);
+  assert.ok(find('GitHub URL') && find('YAML'));
+  instance.initialized = false;
+  instance.policy.allowPublicMarketplace = true;
+  show();
+  find('plus').press();
+  assert.equal(find('From the Marketplace'), undefined);
+  instance.initialized = true;
+  show();
+  find('Home').press();
+  find('plus').press();
+  find('From the Marketplace').press();
+  assert.equal(page.showAddModal, false);
+  show();
+  assert.deepEqual([market.primarySpace, market.discoverCategory, market.activeHostId], ['discover', 'workflow', 'B']);
+  market.onBack();
+  show();
+  assert.equal(page.hostId, 'B');
+  assert.equal(page.showAddModal, false);
+});
 
 test('the workflow library only reports empty after a successful read', () => {
   const page = library();

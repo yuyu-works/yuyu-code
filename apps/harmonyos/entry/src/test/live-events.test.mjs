@@ -67,6 +67,7 @@ const EVENTS = {
   'projects.changed': { projects: [{ path: '/demo', name: 'Demo' }], noProject: {} },
   'artifacts.changed': {},
   'session.viewers': { sessionId: 's1', viewers: [] },
+  'files.changed': { projectPath: '/demo' },
   'git.changed': { status: { projectPath: '/demo', branch: 'main', files: [] } },
   'bot.changed': { bot: { id: 'b1', name: 'Bot' } },
   'bot.removed': { botId: 'b1' },

@@ -262,7 +262,9 @@ import {
   HostRelay,
   HostRelayRoutePreference,
   hostOwnRelays,
+  ArchiveWriter,
   HostSendCheck,
+  HostSendMode,
   HostSignal,
   HostUpdateStatus,
   HostUpdateTrackerState,
@@ -420,7 +422,12 @@ import {
   waitingOpenRequests,
   permissionAnswerKey,
   HostConnectionKind,
+  isOwnRelay,
   normalizeShortPairingCode,
+  ownHostIdOf,
+  pairingInputText,
+  PairingPayload,
+  parseHttpOrigin,
   parsePairingLink,
   redeemShortPairingCode,
   QueuedMessage,
@@ -769,6 +776,7 @@ import {
   pendingShares,
   removePendingShare,
   shareOwner,
+  readOfflineShareClaims,
   readOfflineShares,
   writeOfflineShares,
 } from './OfflineShareStore';
@@ -865,6 +873,11 @@ import {
 import { i18n } from '@kit.LocalizationKit';
 
 type HostSwitchGroup = 'settings' | 'notifications' | 'memory';
+
+interface BotShareClaim {
+  item: QueuedBotShare;
+  result: Promise<boolean>;
+}
 
 interface PendingHostSwitch {
   field: string;
@@ -981,13 +994,25 @@ interface AccountPairingRound {
   code: string;
 }
 
+/** Display fields only. The link and its pairing secret stay with the pending submission. */
+export interface PairingPreview {
+  id: number;
+  code: string;
+  addresses: string[];
+  official: boolean;
+  ownRelays: string[];
+  fingerprint: string;
+  canConfirm: boolean;
+}
+
 export interface PairingFlowState {
+  preview?: PairingPreview;
   members?: PairingMemberView[];
   retryAttempt?: number;
   active: boolean;
   /** link: pairing link or QR scan; account: quick-connect to an account or own-relay computer. */
   kind: 'link' | 'account';
-  step: 'input' | 'connecting' | 'verifying' | 'daemonAdd' | 'adding' | 'paired' | 'error';
+  step: 'input' | 'review' | 'resolving' | 'preparing' | 'connecting' | 'verifying' | 'daemonAdd' | 'adding' | 'paired' | 'error';
   computerName?: string;
   accountLabel?: string;
   decisionId?: number;
@@ -1039,6 +1064,11 @@ interface PendingSessionShow {
 interface GitWatchConnection {
   link: LiveHost;
   generation: number;
+}
+
+interface ProjectFileWatch {
+  listeners: Set<() => void>;
+  ready: Promise<boolean>;
 }
 
 interface GitPanelWatch {
@@ -1259,7 +1289,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   /** What was shared to Bots and has not reached them, as `botShares` last reported it. */
   private queuedBotShares: QueuedBotShare[] = [];
   private botShares: BotShareQueue | null = null;
-  private readonly botShareClaims: Map<string, Promise<boolean>> = new Map();
+  private readonly botShareClaims: Map<string, BotShareClaim> = new Map();
   private sharesPaused: boolean = false;
   private shareWaiters: Set<() => void> = new Set();
   private botChatsOrder: BotChatsOrder = new BotChatsOrder();
@@ -1271,6 +1301,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private listReadSequence: number = 0;
   private lastBotList: WeakMap<HostSessions, number> = new WeakMap();
   private lastProjectList: WeakMap<HostSessions, number> = new WeakMap();
+  private projectListGeneration: WeakMap<HostSessions, number> = new WeakMap();
   private notifiedBotRequestIds: Set<string> = new Set();
   private notifiedDeliverableRequestIds: Set<string> = new Set();
   sshServersByHost: Record<string, ManagedSshServer[]> = {};
@@ -1347,6 +1378,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   sessionTerminalsByHost: Record<string, HostTerminalInfo[]> = {};
   sessionDevicesByHost: Record<string, HostMobileDevice[]> = {};
   workflowSuggestionsBySession: Record<string, WorkflowSuggestionItem[]> = {};
+  private projectFileWatches: Map<string, ProjectFileWatch> = new Map();
   private gitPanelWatches: Map<string, GitPanelWatch> = new Map();
   private gitWatchConnections: Map<string, GitWatchConnection> = new Map();
   private hostEventListeners: Set<HostEventListener> = new Set();
@@ -1750,6 +1782,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private usageHostId: string | undefined;
   pairingReviews: string[] = [];
   private pendingPair: LiveHost | null = null;
+  private pairingReviewId: number = 0;
+  private pairingDecision: ((approved: boolean) => void) | null = null;
   private readonly deferredPairConnections = new Map<string, PairedHost>();
   private accountRound: AccountPairingRound | null = null;
   private accountAttempt = 0;
@@ -1800,7 +1834,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private attachmentDrafts: Map<string, AttachmentDraft> = new Map();
   private draftImageReads: Map<string, DraftImageRead> = new Map();
   draftImageUnsupported: Record<string, boolean> = {};
-  private unusedAttachments: Map<string, Set<string>> = new Map();
+  private unusedAttachments: Map<string, Map<string, string>> = new Map();
   sessionIssue: string = '';
   queuedSend: string = '';
   pageLoading: boolean = false;
@@ -3249,16 +3283,19 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   // Only a successful write supersedes earlier reads. A newer request may still fail.
   private async readProjectList(hostId: string, client: HostSessions): Promise<LiveProject[] | undefined> {
     const owner = this.cardOwner?.();
+    const generation = this.hostConnectionGeneration(hostId);
     const request = ++this.listReadSequence;
     const res = await client.call(client.wire.listProjects());
-    if (res.projects !== undefined && this.clients.get(hostId) === client &&
-      request >= (this.lastProjectList.get(client) ?? 0)) {
-      this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
-      this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
-      this.lastProjectList.set(client, request);
-      this.saveListsToCache(hostId);
-      if (owner === this.cardOwner?.()) this.onCardProjects?.(hostId);
-    }
+    if (this.clients.get(hostId) !== client || this.hostConnectionGeneration(hostId) !== generation ||
+      res.projects === undefined) return undefined;
+    // Edits replace whole folder lists, so callers must also see the winning reply or event.
+    if (request < (this.lastProjectList.get(client) ?? 0)) return this.hostProjectsByHost[hostId];
+    this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
+    this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
+    this.lastProjectList.set(client, request);
+    this.projectListGeneration.set(client, generation);
+    this.saveListsToCache(hostId);
+    if (owner === this.cardOwner?.()) this.onCardProjects?.(hostId);
     return res.projects;
   }
 
@@ -3349,10 +3386,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
+  // Keep the cached projects visible, but only count ownership confirmed on this connection.
+  private hasCurrentProjectList(hostId: string, client: HostSessions): boolean {
+    return this.projectsLoadedHosts[hostId] === true &&
+      this.projectListGeneration.get(client) === this.hostConnectionGeneration(hostId);
+  }
+
   projectRemovalImpact(hostId: string, path: string, checked?: ProjectRemovalWork): ProjectRemovalImpact | undefined {
     const client = this.clients.get(hostId);
     if (!client || !client.wire.sessionListReady || this.failedListHosts.includes(hostId) ||
-      !this.projectsLoadedHosts[hostId] || (this.listRequests.get(hostId) ?? 0) !== 0) return undefined;
+      !this.hasCurrentProjectList(hostId, client) || (this.listRequests.get(hostId) ?? 0) !== 0) return undefined;
     return client.wire.projectRemovalImpact(this.hostProjectsByHost[hostId] ?? [], path,
       this.hostById(hostId)?.platform ?? '', this.tasks, this.routines, checked);
   }
@@ -3364,7 +3407,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const same = (): boolean => this.clients.get(hostId) === client &&
       this.hostConnectionGeneration(hostId) === connection && (!current || current());
     const reads: Promise<void>[] = [];
-    if (!this.projectsLoadedHosts[hostId]) {
+    if (!this.hasCurrentProjectList(hostId, client)) {
       reads.push(this.readProjectList(hostId, client).then((): void => {}, (): void => {}));
     }
     if ((!client.wire.sessionListReady || this.failedListHosts.includes(hostId)) &&
@@ -3398,7 +3441,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         if (!initial) return undefined;
       }
       // Read known sessions and the host's list of running steps and routines concurrently.
-      const work = initial.activeIds.length > 0 ? this.fetchRunningWork(hostId, initial.activeIds) :
+      const work = initial.activeIds.length > 0 ? this.readRunningWork(hostId, initial.activeIds, same) :
         Promise.resolve<RunningWork[]>([]);
       let busy: string[] = [];
       try {
@@ -3407,8 +3450,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       } catch (error) {
         if (!this.isMethodUnavailable(error as Error)) return undefined;
       }
-      const checked: ProjectRemovalWork = { work: await work, busy, hidden: new Map<string, LiveSessionUpdate>() };
-      if (!same()) return undefined;
+      const sessions = await work;
+      if (!sessions || !same()) return undefined;
+      const checked: ProjectRemovalWork = { work: sessions, busy, hidden: new Map<string, LiveSessionUpdate>() };
       const known = client.wire.allSummaries();
       for (const id of checked.busy) {
         if (known.has(id) || checked.hidden.has(id) || initial.activeIds.includes(hostId + '/' + id)) continue;
@@ -3517,14 +3561,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async fetchRunningWork(hostId: string, fullSessionIds: string[]): Promise<RunningWork[]> {
+    return (await this.readRunningWork(hostId, fullSessionIds)) ?? [];
+  }
+
+  // Removal needs a confirmed list. A failed read cannot establish that nothing is running.
+  private async readRunningWork(hostId: string, fullSessionIds: string[], current?: () => boolean): Promise<RunningWork[] | undefined> {
     const client = this.clients.get(hostId);
-    if (client === undefined || !this.hostOnline(hostId) || fullSessionIds.length === 0) return [];
+    if (client === undefined || !this.hostOnline(hostId)) return undefined;
+    if (fullSessionIds.length === 0) return [];
     const rawIds = fullSessionIds.map((id: string): string => rawSessionIdOf(id));
     try {
-      const res = await client.call(client.wire.runningWork(rawIds));
-      return res.runningWork ?? [];
+      const res = await client.call(client.wire.runningWork(rawIds), undefined, current);
+      return res.runningWork;
     } catch {
-      return [];
+      return undefined;
     }
   }
 
@@ -6015,8 +6065,21 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   loadOfflineBotShares(): void {
-    this.botShareQueue().load(readOfflineShares() ?? []);
+    const saved = readOfflineShares() ?? [];
+    // Restore ownership before a host connects and drains the queue.
+    for (const item of saved.concat(readOfflineShareClaims())) {
+      if (!this.botShareClaims.has(item.id)) {
+        this.botShareClaims.set(item.id, { item, result: Promise.resolve(true) });
+      }
+    }
+    this.botShareQueue().load(saved);
     this.botShareQueue().accountChanged();
+  }
+
+  finishBotShare(shareId: string): void {
+    if (!removePendingShare(shareId, false)) return;
+    const account = shareAccountOf(accountSession.state);
+    this.botShareClaims.delete(JSON.stringify([currentHostStorageScope(), account.id, shareId]));
   }
 
   /**
@@ -6035,12 +6098,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const account = shareAccountOf(accountSession.state);
     const id = shareId ? JSON.stringify([currentHostStorageScope(), account.id, shareId]) : util.generateRandomUUID();
     const claimed = this.botShareClaims.get(id);
-    if (claimed) return claimed;
-    // A restart can leave both the incoming share and its saved queue entry.
-    if (this.queuedBotShares.some(item => item.id === id)) {
-      const saved = Promise.resolve(true);
-      this.botShareClaims.set(id, saved);
-      return saved;
+    const original = claimed?.item ?? this.queuedBotShares.find(item => item.id === id);
+    if (original) {
+      if (original.hostId !== bot.hostId || original.botId !== bot.id || !this.sameShareRecipient(original) ||
+        original.promptText !== promptText || JSON.stringify(original.fileUris) !== JSON.stringify(fileUris) ||
+        JSON.stringify(original.fileNames) !== JSON.stringify(fileNames) ||
+        JSON.stringify(original.fileKinds) !== JSON.stringify(fileKinds)) {
+        return Promise.reject(new Error('share_claim_changed'));
+      }
+      return claimed?.result ?? Promise.resolve(true);
     }
     const item: QueuedBotShare = {
       id,
@@ -6052,9 +6118,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       botName: bot.name,
       promptText,
       previewTitle,
-      fileUris,
-      fileNames,
-      fileKinds,
+      fileUris: fileUris.slice(),
+      fileNames: fileNames.slice(),
+      fileKinds: fileKinds.slice(),
       createdAt: Date.now(),
       status: 'waiting_host',
     };
@@ -6070,7 +6136,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       }
       return this.enqueueBotShare(item);
     });
-    this.botShareClaims.set(id, result);
+    this.botShareClaims.set(id, { item, result });
     return result;
   }
 
@@ -8983,7 +9049,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         try {
           const request = target.client.wire.undoExtensionChange(target.id, entryId);
           await target.client.call(request, undefined, (): boolean => {
-            // The link checks this once, after the app lock and before the first write.
+            // Keep the confirmation current until the first write.
             passedSendCheck = canSend();
             return passedSendCheck;
           });
@@ -9734,28 +9800,48 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return client;
   }
 
+  private attachmentOwner(hostId: string): string {
+    return JSON.stringify([this.hostPairingKey(hostId), accountSession.sessionGeneration, accountSession.state.status,
+      accountSession.state.reading?.account.id, this.savedHosts.get(hostId)?.account]);
+  }
+
   private discardAttachment(hostId: string, id: string): void {
     let unused = this.unusedAttachments.get(hostId);
     if (unused === undefined) {
-      unused = new Set<string>();
+      unused = new Map<string, string>();
       this.unusedAttachments.set(hostId, unused);
     }
-    unused.add(id);
+    unused.set(id, this.attachmentOwner(hostId));
     this.releaseAttachments(hostId);
+  }
+
+  private resumeAttachmentCleanup(): void {
+    for (const id of this.unusedAttachments.keys()) this.releaseAttachments(id);
   }
 
   private releaseAttachments(hostId: string): void {
     const client = this.clients.get(hostId);
     const unused = this.unusedAttachments.get(hostId);
-    if (!this.canUpload(hostId) || client === undefined || unused === undefined) return;
-    for (const id of Array.from(unused)) {
+    if (!unused || !unused.size || !this.foreground || this.isAppLocked() || !this.canUpload(hostId) || !client) return;
+    unused.forEach((owner: string, id: string): void => {
       unused.delete(id);
-      void client.call(client.wire.removeAttachment(id)).catch((): void => { unused.add(id); });
-    }
+      const current = (): boolean => owner === this.attachmentOwner(hostId);
+      if (!current()) return;
+      const locks = securityLock.lockCount;
+      void client.call(client.wire.removeAttachment(id), undefined, current).catch((error: Error): void => {
+        if (!current()) return;
+        unused.set(id, owner);
+        // Unlock can precede the rejection of a queued request.
+        if (locks !== securityLock.lockCount && (isUnsentHostRequest(error) || error instanceof HostRequestNotStarted)) {
+          this.releaseAttachments(hostId);
+        }
+      });
+    });
   }
 
   makeAttachmentDraft(hostId: string, saved: AttachmentRecord[], changed: () => void,
     current?: () => boolean): AttachmentDraft {
+    const owner = this.attachmentOwner(hostId);
     return new AttachmentDraft(hostId, saved, {
       add: async (name: string, data: UploadData): Promise<AttachmentRecord> => {
         const client = this.clientFor(hostId);
@@ -9771,7 +9857,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         return result.attachment;
       },
       remove: (recordId: string): void => {
-        if (!current || current()) this.discardAttachment(hostId, recordId);
+        if (owner === this.attachmentOwner(hostId) && (!current || current())) this.discardAttachment(hostId, recordId);
       },
       held: async (ids: string[]): Promise<string[]> => {
         const client = this.clientFor(hostId);
@@ -10857,7 +10943,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   setDesktopLocked(locked: boolean): void {
     if (this.desktopLocked === locked) {
-      if (!locked) this.resumeShares();
+      if (!locked) {
+        this.resumeShares();
+        this.resumeAttachmentCleanup();
+      }
       return;
     }
     this.desktopLocked = locked;
@@ -10866,6 +10955,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     for (const link of this.connections.values()) link.setDesktopLocked(locked);
     if (!locked) {
       this.resumeShares();
+      this.resumeAttachmentCleanup();
       this.connectDeferredPairs();
       this.notifyHostAvailabilityChanged('');
       for (const id of this.mcpInstalls.keys()) void this.retryMcpRestores(id);
@@ -10885,8 +10975,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     this.foreground = foreground;
     if (returning) this.hostUpdatesRevision++;
-    // A QR scan can background the input sheet. Once a connection starts, leaving cancels it.
-    if (!foreground && (this.pairing.step === 'connecting' || this.pairing.step === 'verifying' ||
+    // A QR scan can background the input sheet. Leaving during review or pairing cancels it.
+    if (!foreground && (this.pairing.step === 'review' || this.pairing.step === 'resolving' ||
+      this.pairing.step === 'preparing' || this.pairing.step === 'connecting' || this.pairing.step === 'verifying' ||
       this.pairing.step === 'daemonAdd' || this.pairing.step === 'adding')) {
       this.closePairingSheet();
     }
@@ -10903,6 +10994,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.notifyReadAheadUpdate();
     if (returning) {
       this.resumeShares();
+      this.resumeAttachmentCleanup();
       this.connectDeferredPairs();
       // The store may be readable by now.
       if (this.hostsUnread) void this.restoreHosts();
@@ -11459,6 +11551,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (update.viewers !== undefined) {
       this.sessionViewers = recordSet(this.sessionViewers, hostId + '/' + update.viewers.sessionId, update.viewers.viewers);
     }
+    if (update.filesChanged !== undefined) {
+      const key = this.projectFileWatchKey(hostId, update.filesChanged);
+      this.projectFileWatches.get(key)?.listeners.forEach((notify: () => void): void => notify());
+    }
     if (update.gitStatus !== undefined) {
       this.gitStatusByKey = recordSet(this.gitStatusByKey, hostId + '\n' + update.gitStatus.projectPath, update.gitStatus);
     }
@@ -11474,7 +11570,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (update.projects !== undefined && update.ack?.method !== 'projects.list') {
       const client = this.clients.get(hostId);
       this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, update.projects);
-      if (client) this.lastProjectList.set(client, ++this.listReadSequence);
+      if (client) {
+        this.lastProjectList.set(client, ++this.listReadSequence);
+        this.projectListGeneration.set(client, this.hostConnectionGeneration(hostId));
+      }
       if (update.ack === undefined && this.onCardProjects) this.onCardProjects(hostId);
       else this.onSessionCardChange?.();
       this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
@@ -12714,33 +12813,74 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     path: string,
     oldPath: string | null = null,
     ref: string | null = null,
+    current?: () => boolean,
   ): Promise<GitFileDiffResult> {
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const diff = (await client.call(client.wire.fileDiff(folder, path, oldPath, ref))).gitFileDiff;
+    const diff = (await client.call(client.wire.fileDiff(folder, path, oldPath, ref), undefined, current)).gitFileDiff;
     if (!diff) throw new Error('Missing diff');
     return diff;
   }
 
-  async listProjectFiles(hostId: string, folder: string): Promise<HostFileList> {
+  canReadProjectFiles(hostId: string): boolean {
+    return this.desktopReachable(hostId) && !this.isAppLocked();
+  }
+
+  private projectFileWatchKey(hostId: string, folder: string): string {
+    return JSON.stringify([hostId, folder, this.hostConnectionGeneration(hostId)]);
+  }
+
+  // The host keeps one watch per project and connection, even with several open panels.
+  watchProjectFiles(hostId: string, folder: string, changed: () => void, ready: () => void): () => void {
+    const client = this.clients.get(hostId);
+    if (!client || !this.canReadProjectFiles(hostId)) return (): void => {};
+    const key = this.projectFileWatchKey(hostId, folder);
+    const connected = (): boolean => this.clients.get(hostId) === client && this.hostOnline(hostId) &&
+      key === this.projectFileWatchKey(hostId, folder);
+    let watch = this.projectFileWatches.get(key);
+    if (!watch) {
+      const listeners = new Set<() => void>();
+      listeners.add(changed);
+      const started = client.call(client.wire.watchFiles(folder, true), undefined,
+        (): boolean => connected() && listeners.size > 0 && this.canReadProjectFiles(hostId), 'noReplay')
+        .then((): boolean => true).catch((): boolean => false);
+      watch = { listeners, ready: started };
+      this.projectFileWatches.set(key, watch);
+    } else {
+      watch.listeners.add(changed);
+    }
+    const listeners = watch.listeners;
+    void watch.ready.then((ok: boolean): void => {
+      if (ok && connected() && listeners.has(changed)) ready();
+    });
+    return (): void => {
+      if (!listeners.delete(changed) || listeners.size > 0) return;
+      this.projectFileWatches.delete(key);
+      if (!connected()) return;
+      void client.call(client.wire.watchFiles(folder, false), undefined,
+        (): boolean => connected() && !this.projectFileWatches.has(key), 'noReplay').catch((): void => {});
+    };
+  }
+
+  async listProjectFiles(hostId: string, folder: string, current?: () => boolean): Promise<HostFileList> {
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const files = (await client.call(client.wire.listFiles(folder))).fileList;
+    const files = (await client.call(client.wire.listFiles(folder), undefined, current)).fileList;
     return files ?? { paths: [], truncated: false };
   }
 
-  async listProjectFolder(hostId: string, folder: string, path: string): Promise<ProjectFolderList> {
+  async listProjectFolder(hostId: string, folder: string, path: string, current?: () => boolean): Promise<ProjectFolderList> {
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const list = (await client.call(client.wire.listProjectFolder(folder, path))).projectFolder;
+    const list = (await client.call(client.wire.listProjectFolder(folder, path), undefined, current)).projectFolder;
     if (!list) throw new Error('Missing folder listing');
     return list;
   }
 
-  async readProjectFile(hostId: string, folder: string, path: string): Promise<HostFileContent> {
+  async readProjectFile(hostId: string, folder: string, path: string, current?: () => boolean): Promise<HostFileContent> {
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const content = (await client.call(client.wire.readFile(folder, path))).fileContent;
+    const content = (await client.call(client.wire.readFile(folder, path), undefined, current)).fileContent;
     if (!content) throw new Error('Missing file content');
     return content;
   }
@@ -13331,6 +13471,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   closePairingSheet(): void {
     this.pairingScanRequested = false;
     this.pairingGeneration++;
+    this.pairingDecision?.(false);
+    this.pairingDecision = null;
     this.answerDaemonAdd(this.daemonDecisionId, false);
     const link = this.pendingPair;
     this.pendingPair = null;
@@ -14759,8 +14901,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       id,
       shownHostName(host),
       (raw: string, upload?: Uint8Array, onRawResponse?: (bytes: Uint8Array) => void,
-        canSend?: HostSendCheck, mode?: 'noReplay', uploadGate?: UploadGate): Promise<void> =>
-        link.send(raw, upload, onRawResponse, canSend, mode, uploadGate),
+        canSend?: HostSendCheck, mode?: HostSendMode, uploadGate?: UploadGate, writeArchive?: ArchiveWriter): Promise<void> =>
+        link.send(raw, upload, onRawResponse, canSend, mode, uploadGate, writeArchive),
       (update: LiveSessionUpdate): void => this.receiveUpdate(id, update),
       (requestId: number): void => link.cancelRequest(requestId),
       (slow: boolean): void => this.setHostSlow(id, slow),
@@ -14768,6 +14910,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       (): void => this.notifyReadAheadUpdate(),
     );
     client.isAppLocked = (): boolean => this.isAppLocked();
+    client.writeGuard = (): (() => boolean) => {
+      if (this.clients.get(id) !== client || !this.hostOnline(id)) return (): boolean => false;
+      return this.hostWriteGuard(id);
+    };
     client.wire.connectionGeneration = (): number => this.hostConnectionGeneration(id);
     this.clients.set(id, client);
     this.stopReadAhead(id);
@@ -14867,14 +15013,70 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
+  private pairingTarget(payload: PairingPayload, hex: string): PairingPreview {
+    const addresses = payload.addresses.map(address => {
+      const host = address.host.includes(':') ? '[' + address.host + ']' : address.host;
+      return host + ':' + String(address.port);
+    });
+    const ownRelays: string[] = [];
+    let official = false;
+    const relay = payload.relay;
+    if (relay) {
+      const origins = relay.urls.slice();
+      if (relay.groups !== undefined ? relay.groups.length > 0 : !isOwnRelay(relay, RELAY_URL)) {
+        origins.push(RELAY_URL);
+      }
+      if (relay.own) origins.push(relay.own.url);
+      for (const own of relay.owns ?? []) origins.push(own.url);
+      for (const origin of origins) {
+        if (relayRegions.isOfficialOrigin(origin)) {
+          official = true;
+        } else {
+          const host = parseHttpOrigin(origin)?.host;
+          if (host && !ownRelays.includes(host)) ownRelays.push(host);
+        }
+      }
+    }
+    // Match the desktop's four groups of four hex digits, even for computers sharing a relay.
+    const fingerprint = [hex.slice(0, 4), hex.slice(4, 8), hex.slice(8, 12), hex.slice(12, 16)].join(' ');
+    return { id: ++this.pairingReviewId, code: '', addresses, official, ownRelays, fingerprint,
+      canConfirm: addresses.length > 0 || official || ownRelays.length > 0 };
+  }
+
+  private reviewPairing(preview: PairingPreview): Promise<boolean> {
+    return new Promise<boolean>((resolve: (approved: boolean) => void): void => {
+      this.pairingDecision = resolve;
+      this.pairing = { active: true, kind: 'link', step: 'review', preview,
+        verificationCode: '', errorMessage: '', failure: '' };
+    });
+  }
+
+  answerPairingReview(id: number, approved: boolean): void {
+    const preview = this.pairing.preview;
+    const decide = this.pairingDecision;
+    if (this.pairing.step !== 'review' || !preview || preview.id !== id || !decide) return;
+    if (!approved || !preview.canConfirm) {
+      this.closePairingSheet();
+      return;
+    }
+    this.pairingDecision = null;
+    decide(true);
+  }
+
   async submitPairingLink(rawLink: string): Promise<boolean> {
     this.closePairingSheet();
     const generation = this.pairingGeneration;
     const session = accountSession.sessionGeneration;
     const account = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined;
-    const current = (): boolean => this.pairingCurrent(generation, session, account);
-    if (!current()) return false;
-    const trimmed = rawLink.trim();
+    const scope = currentHostStorageScope();
+    const current = (): boolean => this.pairingCurrent(generation, session, account) && currentHostStorageScope() === scope;
+    const allowed = (requireForeground: boolean): boolean => {
+      if (current() && (!requireForeground || this.foreground) && this.onAddComputerRefused?.() !== true) return true;
+      if (this.pairingGeneration === generation) this.closePairingSheet();
+      return false;
+    };
+    if (!allowed(false)) return false;
+    const trimmed = pairingInputText(rawLink);
     let resolvedLink = trimmed;
     let parsed = parsePairingLink(trimmed);
     if (!parsed) {
@@ -14883,9 +15085,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         this.pairing = { active: true, kind: 'link', step: 'error', verificationCode: '', errorMessage: 'invalid_link', failure: '' };
         return false;
       }
-      this.pairing = { active: true, kind: 'link', step: 'connecting', verificationCode: '', errorMessage: '', failure: '' };
+      // Permission to send a short code to the account service never authorizes a connection.
+      const lookup: PairingPreview = { id: ++this.pairingReviewId, code: shortCode, addresses: [],
+        official: false, ownRelays: [], fingerprint: '', canConfirm: true };
+      if (!(await this.reviewPairing(lookup)) || !allowed(true)) return false;
+      this.pairing = { active: true, kind: 'link', step: 'resolving', verificationCode: '', errorMessage: '', failure: '' };
       const redeemed = await redeemShortPairingCode(shortCode, accountTransport);
-      if (!current()) { return false; }
+      if (!allowed(true)) return false;
       if (!redeemed.ok) {
         const errKey = redeemed.reason === 'not_found'
           ? 'code_not_found'
@@ -14905,6 +15111,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       }
     }
     const id = encodeBase64Url(parsed.hostKey);
+    this.pairing = { active: true, kind: 'link', step: 'preparing', verificationCode: '', errorMessage: '', failure: '' };
+    const hex = await ownHostIdOf(id).catch(() => null);
+    if (!allowed(false)) return false;
+    if (hex === null) {
+      this.pairing = { active: true, kind: 'link', step: 'error', verificationCode: '', errorMessage: 'connection', failure: '' };
+      return false;
+    }
+    if (!(await this.reviewPairing(this.pairingTarget(parsed, hex))) || !allowed(true)) return false;
     const link = this.newLink(id);
     this.pendingPair = link;
     let needsReview = false;
@@ -15525,6 +15739,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const answer = await send();
       if (check.readable(answer)) return;
     } catch (err) {
+      if (err instanceof HostRequestNotStarted) throw err as Error;
       if (isUnsentHostRequest(err as Error)) {
         throw new Error(this.effectiveAppLanguage() === 'zh-CN' ?
           '设置未发出，请重试。' : 'Change not sent. Try again.');
@@ -15593,7 +15808,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.savedHosts.get(hostId)?.account === pairedOwner &&
       (!sharing || shareAccountOf(accountSession.state).known) &&
       (pairedOwner === undefined || (status === 'signedIn' && owner === pairedOwner) ||
-        (sharing && status === 'signedOut' && this.hosts.some(host => host.id === hostId && host.connection === 'direct')));
+        (status === 'signedOut' && this.hosts.some(host => host.id === hostId && host.connection === 'direct')));
   }
 
   async updateHostSettingsPatch(
@@ -16835,8 +17050,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return parseGitToolsInfo(raw);
   }
 
-  async gitChangesDetailed(hostId: string, projectPath: string): Promise<GitChangedFileItem[]> {
-    const raw = await this.requestHost(hostId, 'git.changes', buildGitProjectPathParams(projectPath));
+  async gitChangesDetailed(hostId: string, projectPath: string, current?: () => boolean): Promise<GitChangedFileItem[]> {
+    const raw = await this.requestHost(hostId, 'git.changes', buildGitProjectPathParams(projectPath), undefined, current);
     return parseGitChangedFiles(raw);
   }
 
@@ -16861,57 +17076,73 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return parseGitCommitMessage(raw);
   }
 
-  async gitCommitChanges(hostId: string, projectPath: string, message: string, paths: string[]): Promise<GitOperationResult> {
-    const raw = await this.requestHost(hostId, 'git.commitChanges', buildGitCommitChangesParams(projectPath, message, paths));
+  private async gitWrite(hostId: string, method: string, params: Object, current?: () => boolean): Promise<Object | null> {
+    if (!current) return this.requestHost(hostId, method, params);
+    const allowed = this.hostWriteGuard(hostId);
+    const canSend = (): boolean => current() && allowed();
+    if (!canSend()) throw new Error('offline');
+    return this.requestHost(hostId, method, params, undefined, canSend, 'noReplay');
+  }
+
+  async gitCommitChanges(hostId: string, projectPath: string, message: string, paths: string[],
+    current?: () => boolean): Promise<GitOperationResult> {
+    const raw = await this.gitWrite(hostId, 'git.commitChanges', buildGitCommitChangesParams(projectPath, message, paths), current);
     const parsed = parseGitOperationResult(raw);
     if (parsed === null) throw new Error('Invalid git commit response');
     return parsed;
   }
 
-  async gitDiscardChanges(hostId: string, projectPath: string, paths: string[]): Promise<GitOperationResult> {
-    const raw = await this.requestHost(hostId, 'git.discardChanges', buildGitDiscardChangesParams(projectPath, paths));
+  async gitDiscardChanges(hostId: string, projectPath: string, paths: string[],
+    current?: () => boolean): Promise<GitOperationResult> {
+    const raw = await this.gitWrite(hostId, 'git.discardChanges', buildGitDiscardChangesParams(projectPath, paths), current);
     const parsed = parseGitOperationResult(raw);
     if (parsed === null) throw new Error('Invalid git discard response');
     return parsed;
   }
 
-  async gitFetch(hostId: string, projectPath: string): Promise<GitOperationResult> {
-    const raw = await this.requestHost(hostId, 'git.fetch', buildGitProjectPathParams(projectPath));
+  async gitFetch(hostId: string, projectPath: string,
+    current?: () => boolean): Promise<GitOperationResult> {
+    const raw = await this.gitWrite(hostId, 'git.fetch', buildGitProjectPathParams(projectPath), current);
     const parsed = parseGitOperationResult(raw);
     if (parsed === null) throw new Error('Invalid git fetch response');
     return parsed;
   }
 
-  async gitPull(hostId: string, projectPath: string): Promise<GitOperationResult> {
-    const raw = await this.requestHost(hostId, 'git.pull', buildGitProjectPathParams(projectPath));
+  async gitPull(hostId: string, projectPath: string,
+    current?: () => boolean): Promise<GitOperationResult> {
+    const raw = await this.gitWrite(hostId, 'git.pull', buildGitProjectPathParams(projectPath), current);
     const parsed = parseGitOperationResult(raw);
     if (parsed === null) throw new Error('Invalid git pull response');
     return parsed;
   }
 
-  async gitPush(hostId: string, projectPath: string, remote: string, branch: string, tags?: string[]): Promise<GitOperationResult> {
-    const raw = await this.requestHost(hostId, 'git.push', buildGitPushParams(projectPath, remote, branch, tags));
+  async gitPush(hostId: string, projectPath: string, remote: string, branch: string, tags?: string[],
+    current?: () => boolean): Promise<GitOperationResult> {
+    const raw = await this.gitWrite(hostId, 'git.push', buildGitPushParams(projectPath, remote, branch, tags), current);
     const parsed = parseGitOperationResult(raw);
     if (parsed === null) throw new Error('Invalid git push response');
     return parsed;
   }
 
-  async gitSwitchBranch(hostId: string, projectPath: string, branch: string, create: boolean): Promise<GitOperationResult> {
-    const raw = await this.requestHost(hostId, 'git.switchBranch', buildGitSwitchBranchParams(projectPath, branch, create));
+  async gitSwitchBranch(hostId: string, projectPath: string, branch: string, create: boolean,
+    current?: () => boolean): Promise<GitOperationResult> {
+    const raw = await this.gitWrite(hostId, 'git.switchBranch', buildGitSwitchBranchParams(projectPath, branch, create), current);
     const parsed = parseGitOperationResult(raw);
     if (parsed === null) throw new Error('Invalid git switch branch response');
     return parsed;
   }
 
-  async gitPublishBranch(hostId: string, projectPath: string, remote: string, tags?: string[]): Promise<GitOperationResult> {
-    const raw = await this.requestHost(hostId, 'git.publishBranch', buildGitPublishBranchParams(projectPath, remote, tags));
+  async gitPublishBranch(hostId: string, projectPath: string, remote: string, tags?: string[],
+    current?: () => boolean): Promise<GitOperationResult> {
+    const raw = await this.gitWrite(hostId, 'git.publishBranch', buildGitPublishBranchParams(projectPath, remote, tags), current);
     const parsed = parseGitOperationResult(raw);
     if (parsed === null) throw new Error('Invalid git publish branch response');
     return parsed;
   }
 
-  async gitPublishRepo(hostId: string, projectPath: string, name: string, visibility: 'private' | 'public'): Promise<GitOperationResult> {
-    const raw = await this.requestHost(hostId, 'git.publish', buildGitPublishRepoParams(projectPath, name, visibility));
+  async gitPublishRepo(hostId: string, projectPath: string, name: string, visibility: 'private' | 'public',
+    current?: () => boolean): Promise<GitOperationResult> {
+    const raw = await this.gitWrite(hostId, 'git.publish', buildGitPublishRepoParams(projectPath, name, visibility), current);
     const parsed = parseGitOperationResult(raw);
     if (parsed === null) throw new Error('Invalid git publish response');
     return parsed;
@@ -16929,11 +17160,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     body: string,
     base: string,
     draft: boolean,
+    current?: () => boolean,
   ): Promise<GitPullRequestFull> {
-    const raw = await this.requestHost(
+    const raw = await this.gitWrite(
       hostId,
       'git.createPullRequest',
       buildGitCreatePullRequestParams(projectPath, title, body, base, draft),
+      current,
     );
     const parsed = parseGitPullRequestFull(raw);
     if (parsed === null) throw new Error('Invalid pull request response');
@@ -17183,8 +17416,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     await this.requestTerminalWrite(hostId, 'terminals.input', buildTerminalsInputParams(terminalId, data), canSend);
   }
 
-  async terminalResize(hostId: string, terminalId: string, cols: number, rows: number): Promise<void> {
-    await this.requestHost(hostId, 'terminals.resize', buildTerminalsResizeParams(terminalId, cols, rows));
+  async terminalResize(hostId: string, terminalId: string, cols: number, rows: number,
+    current: () => boolean): Promise<void> {
+    await this.requestHost(hostId, 'terminals.resize', buildTerminalsResizeParams(terminalId, cols, rows), undefined, current);
   }
 
   async terminalAck(hostId: string, terminalId: string, chars: number): Promise<void> {

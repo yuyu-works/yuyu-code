@@ -4,7 +4,7 @@ import type { RdRelayAccess } from '../remote-desktop/RdRelay';
 import type { X25519KeyPair } from '../crypto/Primitives';
 import { EncryptedChannel, MAX_CHANNEL_BYTES } from './Channel';
 import { findStreamPlaceholders, HostDownloads } from './HostDownloads';
-import type { ResponseFailure } from './HostDownloads';
+import type { ArchiveWriter, ResponseFailure } from './HostDownloads';
 import type { DaemonClientInfo, RdCredential } from './AccountClient';
 import type { ChannelCompression, ChannelMessage, ChannelSendCheck } from './Channel';
 import { linkPairingCode } from './Pairing';
@@ -31,6 +31,8 @@ import type { EffectiveRelayPolicy } from './RelayRegions';
 import { isCloudRelayGroupAllowed, ownRelayEndpoint, relaySlotTierIndex, resolveEffectiveRelayPolicy } from './RelayRegions';
 import { CancelController } from '../transport/Transport';
 import type { CancelSignal, FrameTransport, SponsorTarget, TransportDialer } from '../transport/Transport';
+
+export type { ArchiveWriter } from './HostDownloads';
 
 export { HostClosedError } from './RelayDial';
 
@@ -776,6 +778,10 @@ export class HostConnection {
     }
   }
 
+  expectArchive(request: number, write: ArchiveWriter): void {
+    this.downloads.expectArchive(request, write);
+  }
+
   expectRawResponse(request: number, onBytes: (bytes: Uint8Array) => void): void {
     this.downloads.expectRawResponse(request, onBytes);
   }
@@ -972,6 +978,16 @@ export class HostConnection {
           if (deferred) return sendPart(part, submit);
           throw error;
         });
+      }
+      // An ordinary draft is one transfer from stream.open on this channel. File and Bot
+      // workspace changes stay staged until their final JSON request. Shares use the gate above.
+      if (canSend) {
+        const startsWrite = submit || value.method === 'attachments.add';
+        return channel.send(part, { canSend: (writing: boolean): boolean => {
+          if (!canSend(writing && startsWrite)) return false;
+          if (writing) pending.stage = submit ? 'submitted' : 'open';
+          return true;
+        } });
       }
       pending.stage = submit ? 'submitted' : 'open';
       return channel.send(part);
@@ -2107,7 +2123,10 @@ export class HostConnection {
     if (message.kind === 'bytes') {
       this.pings?.hold();
       if (!this.online || this.aside || this.promoting) return;
-      this.downloads.append(message.stream, message.data);
+      const writing = this.downloads.append(message.stream, message.data);
+      if (writing) return writing.then((): void => {
+        if (this.ended === null && !this.aside) this.countReceived();
+      });
       this.countReceived();
       return;
     }

@@ -3,6 +3,7 @@ import test from 'node:test';
 import { fileDrafts } from '../main/ets/state/FileDrafts.ts';
 import { DeviceCache } from '../main/ets/state/DeviceCache.ts';
 import { projectFilesText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
+import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
@@ -16,13 +17,15 @@ function browser(listing, read, kept = {}, extra = {}) {
   }) } });
   prefs.initializeAppearancePrefs({});
   const { FilesPage } = load('components/FilesPage.ets', {
-    ...kit, ...prefs, fileDrafts, projectFilesText, ...load('theme/GitFilesStrings.ets'), scaledFont: n => n,
+    emptySecuritySnapshot: () => ({ locked: false }), ...kit, ...prefs, fileDrafts, projectFilesText, hostFilesCopy, ...load('theme/GitFilesStrings.ets'), scaledFont: n => n,
   });
   const page = open(FilesPage, { hostId: 'h', projectPath: '/p', palette: {}, language: 'en', store: {
-    hostOnline: () => true,
-    listProjectFiles: async (...args) => { calls.push(['files.list', ...args]); return listing(...args); },
+    hostOnline: () => true, hostConnectionGeneration: () => 0,
+    hostById: () => ({ terminalAllowed: false }),
+    canReadProjectFiles(id) { return this.hostOnline(id); }, watchProjectFiles: () => () => {},
+    listProjectFiles: async (h, p) => { calls.push(['files.list', h, p]); return listing(h, p); },
     gitChangesDetailed: async () => { calls.push(['changes']); return []; },
-    listProjectFolder: async (...args) => { calls.push(['files.listFolder', ...args]); return read(...args); },
+    listProjectFolder: async (h, p, path) => { calls.push(['files.listFolder', h, p, path]); return read(h, p, path); },
     ...extra,
   } });
   const menu = () => all(page, 'Row').find(row => row.bindMenu).bindMenu[0];
@@ -322,11 +325,16 @@ test('tablet session changes send one file list and one changes request for the 
     await tick();
     textOn(view.page);
     const sent = [];
-    view.page.store.listProjectFiles = async (...args) => {
-      sent.push(['files.list', ...args]);
+    view.page.store.listProjectFiles = async (host, project, current) => {
+      assert.ok(current());
+      sent.push(['files.list', host, project]);
       return { paths: ['after'] };
     };
-    view.page.store.gitChangesDetailed = async (...args) => { sent.push(['git.changes', ...args]); return []; };
+    view.page.store.gitChangesDetailed = async (host, project, current) => {
+      assert.ok(current());
+      sent.push(['git.changes', host, project]);
+      return [];
+    };
     const next = { hostId: 'B', projectPath: '/B' };
     for (const key of order) {
       view.page[key] = next[key];

@@ -941,6 +941,7 @@ test('AppStore integrates read-ahead across connect, offline open, archive, dele
     homeHostFoldKey: (id) => `host:${id}`,
     HOME_DISPLAY_STORAGE_KEYS: { hostOrder: 'k_ho', flatProjectOrder: 'k_fpo' },
     LiveHost: {
+      pairingKey: id => id,
       forgetHost: async () => {},
       loadScopeHosts: async () => [],
       loadPairedHosts: async () => ({ hosts: [], unreadable: [], removable: [] }),

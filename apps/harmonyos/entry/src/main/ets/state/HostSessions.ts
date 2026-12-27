@@ -1,4 +1,4 @@
-import type { DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage, HostSendCheck, UploadGate } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { ArchiveWriter, DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage, HostSendCheck, HostSendMode, UploadGate } from '../../../../../yuyu_kit/src/main/ets/index';
 import { hostMessage, HostResponseError, shownLanguage, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
 import { needsUnlockedApp } from './AppLockActions';
 import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
@@ -13,8 +13,9 @@ type SendRequest = (
   upload?: Uint8Array,
   onRawResponse?: (bytes: Uint8Array) => void,
   canSend?: HostSendCheck,
-  mode?: 'noReplay',
+  mode?: HostSendMode,
   uploadGate?: UploadGate,
+  writeArchive?: ArchiveWriter,
 ) => Promise<void>;
 
 const REQUEST_TIMEOUT_MS: Map<string, number> = new Map<string, number>([
@@ -101,6 +102,7 @@ function saysSomething(update: LiveSessionUpdate): boolean {
  */
 export class HostSessions {
   isAppLocked: () => boolean = (): boolean => false;
+  writeGuard?: () => () => boolean;
   readonly wire: LiveSessions;
   private calls = new Map<number, PendingCall>();
   private frame: ReturnType<typeof setTimeout> | undefined;
@@ -229,6 +231,10 @@ export class HostSessions {
     return this.rawCall(request, upload, undefined, canSend, mode, uploadGate);
   }
 
+  archive(request: LiveSessionRequest, valid: HostSendCheck, write: ArchiveWriter): Promise<LiveSessionUpdate> {
+    return this.rawCall(request, undefined, undefined, valid, 'noReplay', undefined, write);
+  }
+
   private rawCall(
     request: LiveSessionRequest,
     upload?: Uint8Array,
@@ -236,6 +242,7 @@ export class HostSessions {
     current?: HostSendCheck,
     mode?: 'noReplay',
     uploadGate?: UploadGate,
+    writeArchive?: ArchiveWriter,
   ): Promise<LiveSessionUpdate> {
     return new Promise((resolve, reject) => {
       const call: PendingCall = { method: request.method, resolve, reject, onSettled };
@@ -249,19 +256,32 @@ export class HostSessions {
       }
       this.calls.set(request.id, call);
       const needsUnlock = needsUnlockedApp(request.method);
-      if (this.isAppLocked() && needsUnlock) {
+      const locked = (): boolean => {
+        if (!needsUnlock || !this.isAppLocked()) return false;
+        // Let the share remember a local pause without marking its message as dispatched.
+        if (uploadGate) current?.(false, false);
+        return true;
+      };
+      if (locked()) {
         this.fail(request.id, new HostRequestNotStarted(yuyuSecurityText(shownLanguage()).unlockFirst));
         return;
       }
-      // An earlier upload can keep the request queued until after the app locks.
+      // Shared transfers have their own owner and pause gate. Other changes belong to
+      // the foreground session and computer that accepted the tap.
+      const allowed = needsUnlock && !uploadGate ? this.writeGuard?.() : undefined;
+      if (allowed && !allowed()) {
+        this.fail(request.id, new HostRequestNotStarted('offline'));
+        return;
+      }
       const canSend = (resending?: boolean, writing: boolean = true): boolean => {
-        if (needsUnlock && this.isAppLocked()) return false;
-        if (current !== undefined && (this.calls.get(request.id) !== call || !current(resending, writing))) return false;
+        if (locked() || (allowed && !allowed())) return false;
+        if (this.calls.get(request.id) !== call || (current && !current(resending, writing))) return false;
         // The link can drop and trigger prefix cancellation before its rejection reaches this call.
         if (writing) call.started = true;
         return true;
       };
-      void this.send(JSON.stringify(request), upload, undefined, canSend, mode, uploadGate)
+      const sendMode: HostSendMode | undefined = mode ?? (needsUnlock ? 'guarded' : undefined);
+      void this.send(JSON.stringify(request), upload, undefined, canSend, sendMode, uploadGate, writeArchive)
         .catch((error: Error) => this.fail(request.id, error));
     });
   }

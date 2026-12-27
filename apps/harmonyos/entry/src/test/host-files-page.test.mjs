@@ -6,6 +6,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, load, open, textOn, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { projectFilesText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
 import * as drafts from '../main/ets/state/FileDrafts.ts';
 import * as state from '../main/ets/state/HostFilesState.ts';
 const { HostFilesState } = state;
@@ -386,20 +387,23 @@ function transfers() {
     fsync: async () => {}, close: async () => ops.push('close'), stat: async () => ({ size: diskSize }),
     unlink: async () => ops.push('unlink'), rmdir: async () => ops.push('rmdir'),
   };
-  const client = new HostSessions('mac', 'Mac', async raw => {
+  const client = new HostSessions('mac', 'Mac', async (raw, upload, response, guard, mode, gate, chunk) => {
     const { id, method, params } = JSON.parse(raw);
-    if (method === 'file.read') {
-      pending.push({ id, params });
+    if (method === 'file.read' || method === 'file.archive') {
+      pending.push({ id, method, params, guard, mode, chunk });
       return;
     }
     const result = method === 'fs.roots' ? { home: '/p', sep: '/', roots: [] } :
-      { path: '/p', entries: [{ path: '/p/file.bin', name: 'file.bin', kind: 'file', size: 5, readable: true }] };
+      { path: '/p', entries: [{ path: '/p/file.bin', name: 'file.bin', kind: 'file', size: 5, readable: true },
+        { path: '/p/文 #1', name: '文 #1', kind: 'dir', readable: true }] };
     client.receive({ type: 'response', id, result });
   }, () => {}, id => cancelled.push(id));
   const store = {
     requireHostClient: () => client, hostConnectionGeneration: () => 1, hostOnline: () => true,
     onHostConnectionChange: () => () => {}, hostById: () => ({ platform: 'darwin' }), projectsForHost: () => [],
     hostWriteGuard: () => () => store.allowed, allowed: true, textSizeIndex: 2,
+    listProjectFiles: async () => ({ paths: ['sub/file.bin'], truncated: false }),
+    gitChangesDetailed: async () => [], canReadProjectFiles: () => true, watchProjectFiles: () => () => {},
     readProjectFile: async (_, __, path) => ({ path, kind: 'media', mediaSize: 5 }),
     gitFileDiff: async () => null,
   };
@@ -419,13 +423,23 @@ function transfers() {
   const parts = {
     ...kit, ...state, ...drafts, fileExportError, hostFilesCopy, ...load('theme/GitFilesStrings.ets'), ...load('theme/HostAdminStrings.ets'),
     ...load('state/HostFileTransfer.ets', { ...kit, ...state, ...platform, hostFilesCopy }),
-    scaledFont: n => n, LazyForEach() {}, MONO_FONT_FAMILY: 'mono',
+    scaledFont: n => n, LazyForEach() {}, MONO_FONT_FAMILY: 'mono', emptySecuritySnapshot: () => ({ locked: false }),
   };
   const { HostFilesPage } = load('pages/HostFilesPage.ets', parts);
   const { FilePreviewPage } = load('pages/FileEditorPage.ets', parts);
+  const { FilesPage } = load('components/FilesPage.ets', { ...parts, ...load('state/AppearancePrefs.ets'), projectFilesText });
   const props = { hostId: 'mac', store, palette: {}, strings: { language: 'en' }, language: 'en',
     getUIContext: () => ({ getHostContext: () => ({ tempDir: '/temp' }) }) };
   const host = () => open(HostFilesPage, props);
+  const rows = () => open(FilesPage, { ...props, projectPath: '/p' });
+  const project = () => {
+    const { FilesPage } = load('components/FilesPage.ets', {
+      ...parts, projectFilesText, ...load('state/AppearancePrefs.ets'), backSteps: {},
+    });
+    store.listProjectFiles = async () => ({ paths: ['sub/文 #1/notes.txt'] });
+    store.gitChangesDetailed = async () => [];
+    return open(FilesPage, { ...props, projectPath: '/p' });
+  };
   const preview = () => open(FilePreviewPage, { ...props, projectPath: '/p', relativePath: 'sub/file.bin' });
   const reply = (result = {}) => {
     const { id, params } = pending.at(-1);
@@ -433,8 +447,81 @@ function transfers() {
     client.receive({ type: 'response', id, result: { kind: 'granted', size: 5, mtimeMs: 1,
       offset: params.offset, length, bytes: Buffer.alloc(length, 7).toString('base64url'), ...result } });
   };
-  return { host, preview, ops, writes, pending, client, cancelled, store, reply };
+  return { host, rows, project, preview, ops, writes, pending, client, cancelled, store, reply, fileIo };
 }
+
+for (const action of ['share', 'save']) {
+  test('project row ' + action + ' streams the original without opening a preview', async () => {
+    const f = transfers();
+    const page = f.rows();
+    await settle();
+    const words = hostFilesCopy('en');
+    const item = () => controls(page).find(b => b.label === (action === 'save' ? words.hostDownload : words.hostShare + '…'));
+    assert.equal(item(), undefined, 'no single-file export on a folder');
+    page.toggleFolder('sub');
+    const button = item();
+    button.press();
+    button.press();
+    await settle();
+    assert.equal(page.previewOpen, false);
+    assert.equal(f.pending.length, 1);
+    assert.equal(f.pending[0].params.projectPath, '/p');
+    assert.equal(f.pending[0].params.path, 'sub/file.bin');
+    f.reply();
+    await settle();
+    assert.match(textOn(page), /60%/);
+    f.reply();
+    await settle();
+    assert.ok(f.ops.includes(action + ':file.bin'));
+    page.aboutToDisappear();
+    await settle();
+    assert.deepEqual(f.ops.slice(-2), ['unlink', 'rmdir']);
+  });
+}
+
+test('only valid, present project files offer localized single-file exports', async () => {
+  const f = transfers();
+  const page = f.rows();
+  await settle();
+  page.language = 'zh-CN';
+  page.toggleFolder('sub');
+  const file = page.visibleRows().find(row => row.path === 'sub/file.bin');
+  const exports = row => page.rowMenu(row).map(item => item.value).filter(word => ['分享…', '保存到本机'].includes(word));
+  assert.deepEqual(exports(file), ['分享…', '保存到本机']);
+  assert.deepEqual(exports({ ...file, gitStatus: 'deleted' }), []);
+  for (const path of ['../secret', '/etc/file', '~/file', 'C:/file']) assert.deepEqual(exports({ ...file, path }), []);
+  page.aboutToDisappear();
+});
+
+test('project row exports stop on cancel, project switch or permission loss', async () => {
+  for (const end of ['cancel', 'switch', 'revoked']) {
+    const f = transfers();
+    const page = f.rows();
+    await settle();
+    page.toggleFolder('sub');
+    const share = () => controls(page).find(b => b.label === hostFilesCopy('en').hostShare + '…');
+    const item = share();
+    item.press();
+    await settle();
+    if (end === 'cancel') controls(page).find(b => b.label === page.copy().cancel).press();
+    if (end === 'switch') {
+      page.projectPath = '/other';
+      page.projectChanged();
+      await settle();
+      item.press();
+    }
+    if (end === 'revoked') f.store.allowed = false;
+    f.reply();
+    await settle();
+    assert.equal(f.pending.length, 1);
+    assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
+    if (end === 'revoked') assert.ok(textOn(page).includes(fileExportError('en', 'hostChanged')));
+    else assert.deepEqual(f.cancelled, [f.pending[0].id]);
+    f.store.hostOnline = () => false;
+    assert.equal(share(), undefined);
+    page.aboutToDisappear();
+  }
+});
 
 for (const action of ['share', 'save', 'preview']) {
   test('host file ' + action + ' shows progress and removes the temp file at the right time', async () => {
@@ -581,4 +668,150 @@ test('text sharing uses the preview snapshot and never fetches a newer file or s
   page.aboutToDisappear();
   await settle();
   assert.deepEqual(f.ops.slice(-2), ['unlink', 'rmdir']);
+});
+
+test('saving checks the open source and page before replacing an existing destination', async () => {
+  for (const scenario of ['source gone', 'page closed', 'ready']) {
+    const ops = [];
+    let active = true;
+    const picker = {
+      DocumentSaveOptions: class {},
+      DocumentViewPicker: class { async save() { return ['file://report']; } },
+    };
+    const fileIo = {
+      OpenMode: { READ_ONLY: 0, WRITE_ONLY: 1, TRUNC: 2 },
+      async open(path, mode) {
+        if (mode === 0) {
+          ops.push('source');
+          if (scenario === 'source gone') throw new Error('missing');
+          if (scenario === 'page closed') active = false;
+        } else {
+          ops.push('replace');
+        }
+        return { fd: path };
+      },
+      async copyFile(from, to) { ops.push([from, to]); },
+      async close(file) { ops.push('close ' + file.fd); },
+    };
+    const { saveLocalDeliverables } = load('components/ArtifactExportHelper.ets', { picker, fileIo });
+    const result = saveLocalDeliverables({}, [{ name: 'report', path: '/tmp/report' }], () => active);
+    if (scenario === 'source gone') {
+      await assert.rejects(result, /missing/);
+      assert.deepEqual(ops, ['source']);
+    } else if (scenario === 'page closed') {
+      assert.equal(await result, false);
+      assert.deepEqual(ops, ['source', 'close /tmp/report']);
+    } else {
+      assert.equal(await result, true);
+      assert.deepEqual(ops, ['source', 'replace', ['/tmp/report', 'file://report'],
+        'close file://report', 'close /tmp/report']);
+    }
+  }
+});
+
+for (const source of ['current', 'child', 'project']) {
+  test('save a ZIP from the ' + source + ' folder with a scoped request and live byte count', async () => {
+    const f = transfers();
+    const page = source === 'project' ? f.project() : f.host();
+    await settle();
+    if (source === 'current') controls(page).find(b => b.label === 'Save folder as ZIP').press();
+    if (source === 'child') page.menu(page.files.entries[1]).find(i => i.value === 'Save as ZIP…').action();
+    if (source === 'project') {
+      const folder = { path: 'sub/文 #1', folder: true };
+      page.rowMenu(folder).find(i => i.value === 'Download as ZIP…').action();
+    }
+    await settle();
+    assert.equal(f.pending.length, 1);
+    const { id, method, params, chunk, mode } = f.pending[0];
+    const archiveName = source === 'current' ? 'p.zip' : '文 #1.zip';
+    assert.equal(method, 'file.archive');
+    assert.equal(mode, 'noReplay');
+    assert.deepEqual(params, source === 'project' ?
+      { projectPath: '/p', paths: ['sub/文 #1'], archiveName } :
+      { paths: [source === 'current' ? '/p' : '/p/文 #1'], archiveName });
+    await chunk(Uint8Array.of(80, 75, 3, 4));
+    assert.match(textOn(page), /4 B/);
+    assert.deepEqual(f.ops, []);
+    await chunk(Uint8Array.of(1, 2));
+    f.client.receive({ type: 'response', id, result: { kind: 'granted', archiveName, entryCount: 1 } });
+    await settle();
+    assert.deepEqual(f.writes.map(b => b.length), [4, 2]);
+    assert.deepEqual(f.ops, ['close', 'save:' + archiveName, 'unlink', 'rmdir']);
+    page.aboutToDisappear();
+  });
+}
+
+test('cancelling an archive releases the stream and discards its partial file', async () => {
+  const f = transfers();
+  const page = f.host();
+  await settle();
+  controls(page).find(b => b.label === 'Save folder as ZIP').press();
+  await settle();
+  const { id, chunk } = f.pending[0];
+  await chunk(Uint8Array.of(1, 2));
+  controls(page).find(b => b.label === 'Cancel').press();
+  await settle();
+  assert.deepEqual(f.cancelled, [id]);
+  assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
+  assert.equal(page.errorText(), '');
+  page.aboutToDisappear();
+});
+
+test('cancelling while a ZIP write is in flight closes the file only after the write', async () => {
+  const f = transfers();
+  const page = f.host();
+  const disk = Promise.withResolvers();
+  f.fileIo.write = () => disk.promise;
+  await settle();
+  controls(page).find(b => b.label === 'Save folder as ZIP').press();
+  await settle();
+  const { id, chunk } = f.pending[0];
+  const writing = assert.rejects(chunk(Uint8Array.of(1, 2)), /hostChanged/);
+  controls(page).find(b => b.label === 'Cancel').press();
+  await settle();
+  assert.deepEqual(f.cancelled, [id]);
+  assert.deepEqual(f.ops, []);
+  disk.resolve(2);
+  await writing;
+  await settle();
+  assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
+  assert.equal(page.errorText(), '');
+  page.aboutToDisappear();
+});
+
+test('empty or refused ZIPs never open the save picker', async () => {
+  const f = transfers();
+  const page = f.host();
+  await settle();
+  for (const kind of ['granted', 'not_found']) {
+    controls(page).find(b => b.label === 'Save folder as ZIP').press();
+    await settle();
+    f.client.receive({ type: 'response', id: f.pending.at(-1).id, result: { kind } });
+    await settle();
+    assert.equal(page.errorText(), fileExportError('en', kind === 'granted' ? 'archiveFailed' : kind));
+    assert.deepEqual(f.ops.splice(0), ['close', 'unlink', 'rmdir']);
+  }
+  page.aboutToDisappear();
+});
+
+test('project ZIP action requires a current online folder and cancels when leaving', async () => {
+  const f = transfers();
+  const page = f.project();
+  await settle();
+  const folder = { path: 'sub', folder: true };
+  const action = row => page.rowMenu(row).find(i => i.value === 'Download as ZIP…');
+  assert.equal(action({ path: 'sub/file', folder: false }), undefined);
+  const saved = action(folder);
+  f.store.hostOnline = () => false;
+  assert.equal(action(folder), undefined);
+  saved.action();
+  await settle();
+  assert.equal(f.pending.length, 0);
+  f.store.hostOnline = () => true;
+  action(folder).action();
+  await settle();
+  page.aboutToDisappear();
+  await settle();
+  assert.deepEqual(f.cancelled, [f.pending[0].id]);
+  assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
 });

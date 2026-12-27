@@ -1570,3 +1570,56 @@ test('the approved Bot handle must still match when creation reaches the front o
   await page.submitCreate();
   assert.equal(canSend, false);
 });
+
+test('an SSH execution grant stays in a proposal until its server can be confirmed', async () => {
+  const dialogs = [];
+  const { page, current, calls } = proposalForm({}, {
+    getUIContext: () => ({ showAlertDialog: dialog => dialogs.push(dialog) }),
+  });
+  current.bot.grants = [sshExec];
+  page.prefill.sourceProposal = JSON.stringify(current.bot);
+  page.grants = [sshExec];
+  const reads = [];
+  page.store.refreshSshServers = async host => {
+    reads.push(host);
+    if (reads.length > 1) page.store.sshServersByHost[host] = [server];
+    return page.store.sshServersForHost(host);
+  };
+  page.store.getSshVault = async () => ({ enabled: true, servers: [server] });
+  const created = [];
+  page.store.createBot = async (_host, draft) => { created.push(draft.grants); return { id: 'made' }; };
+  await page.submitCreate();
+  assert.deepEqual(page.grants, [sshExec]);
+  assert.match(page.createError, /SSH/);
+  assert.equal(dialogs.length, 0);
+  await page.submitCreate();
+  assert.deepEqual(reads, ['a', 'a']);
+  assert.deepEqual(created, []);
+  assert.deepEqual(calls, []);
+  assert.match(dialogs[0].message, /ops@build.test:2222/);
+  dialogs.shift().secondaryButton.action();
+  await setImmediate();
+  await page.submitCreate();
+  await setImmediate();
+  assert.deepEqual(created, [[sshExec]]);
+  assert.equal(calls.filter(call => call[0] === 'answer').length, 1);
+});
+
+test('a late SSH list cannot confirm a grant after the draft changes', async () => {
+  const { page, dialogs, creates } = accessForm();
+  page.grants = [sshExec];
+  page.store.sshServersByHost.a = [];
+  const read = Promise.withResolvers();
+  page.store.refreshSshServers = async host => {
+    page.store.sshServersByHost[host] = await read.promise;
+    return page.store.sshServersForHost(host);
+  };
+  const pending = page.submitCreate();
+  page.name = 'Another Bot';
+  read.resolve([server]);
+  await pending;
+  assert.equal(dialogs.length, 0);
+  assert.deepEqual(creates, []);
+  assert.deepEqual(page.grants, [sshExec]);
+  assert.equal(page.canCreate(), true);
+});

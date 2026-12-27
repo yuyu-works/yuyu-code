@@ -1,4 +1,6 @@
 export interface ProjectFilesText {
+  openInTerminal: string;
+  downloadZip: string;
   empty: string;
   noNames: string;
   hidden: string;
@@ -9,6 +11,8 @@ export interface ProjectFilesText {
   searchHint: string;
   searchFailed: string;
   filterLoaded: string;
+  changedOnHost: string;
+  offlinePreview: string;
   offlineCache: string;
   offlineSearch: string;
   offlineEmpty: string;
@@ -19,6 +23,8 @@ export interface ProjectFilesText {
 
 export function projectFilesText(language: string): ProjectFilesText {
   return language === 'zh-CN' ? {
+    openInTerminal: '在终端里打开',
+    downloadZip: '打包下载 ZIP…',
     empty: '这个项目里没有文件。',
     noNames: '没有匹配的文件。',
     hidden: '显示隐藏文件',
@@ -28,6 +34,8 @@ export function projectFilesText(language: string): ProjectFilesText {
     searchHint: '在问号后输入要搜索的文件内容。',
     searchFailed: '搜索文件失败。',
     filterLoaded: '筛选已载入的文件',
+    changedOnHost: '电脑上的文件变了',
+    offlinePreview: '电脑已离线，重新连接后可预览文件。',
     offlineCache: '电脑已离线。只显示之前载入的文件，列表可能已过期。',
     offlineSearch: '电脑已离线。搜索文件内容需要连接电脑。',
     offlineEmpty: '电脑已离线。这台设备还没载入过此项目的文件，电脑上线后会显示。',
@@ -36,6 +44,8 @@ export function projectFilesText(language: string): ProjectFilesText {
     partialList: '只列出了前面一部分。',
     retry: '重试',
   } : {
+    openInTerminal: 'Open in terminal',
+    downloadZip: 'Download as ZIP…',
     empty: 'No files in this project.',
     noNames: 'No matching files.',
     hidden: 'Show hidden files',
@@ -45,6 +55,8 @@ export function projectFilesText(language: string): ProjectFilesText {
     searchHint: 'Type after ? to search inside the files.',
     searchFailed: 'Could not search files.',
     filterLoaded: 'Filter loaded files',
+    changedOnHost: 'Files changed on the computer.',
+    offlinePreview: 'Computer offline. Reconnect to preview the file.',
     offlineCache: 'Computer offline. Only previously loaded files are shown. This list may be out of date.',
     offlineSearch: 'Computer offline. Searching contents needs the computer.',
     offlineEmpty: 'Computer offline. This device hasn’t loaded this project’s files yet. They’ll appear when the computer is online.',

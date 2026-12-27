@@ -1833,6 +1833,7 @@ export struct BotWorkRequestCard {
   @Prop lang: AppLanguage = 'en';
   /** Stands in the Bot's chat, and not in Overview or the Needs you panel. */
   @Prop inThread: boolean = false;
+  onOpenArtifactLink?: (url: string, hostId: string) => void;
   @Prop isDark: boolean = false;
   @State private pendingTick: number = 0;
   @State actionError: string = '';
@@ -2234,6 +2235,8 @@ export struct BotWorkRequestCard {
       } else if (this.planOrForm()?.plan !== undefined) {
         PlanApprovalCard({
           request: this.planOrForm()!,
+          onOpenArtifactLink: this.onOpenArtifactLink !== undefined && this.workHostId().length > 0
+            ? (url: string): void => this.onOpenArtifactLink?.(url, this.workHostId()) : undefined,
           palette: this.cardPalette(),
           strings: stringsFor(this.lang),
           textSizeIndex: this.store.textSizeIndex,

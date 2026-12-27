@@ -666,8 +666,16 @@ export struct McpServerPage {
       let next = cloneServer(latest);
       if (!edit(next)) {
         this.displayServer(latest);
-        // Keep the input. A second Save compares it with the version just acknowledged.
-        if (submitted) this.draftBase = settingsFields(latest);
+        // Only acknowledge values that were submitted and are still in the form.
+        const base = this.draftBase;
+        if (submitted && base) {
+          const fields = settingsFields(latest);
+          if (this.editCommand === submitted.command) base.command = fields.command;
+          if (this.editUrl === submitted.url) base.url = fields.url;
+          if (this.editRunMode === submitted.mode) base.mode = fields.mode;
+          if (this.editIdleMinutes === submitted.idle) base.idle = fields.idle;
+          if (this.editStartSeconds === submitted.start) base.start = fields.start;
+        }
         this.errorText = marketControls(this.strings.language).restoreChanged;
         this.toggleRevision++;
         return false;
@@ -859,8 +867,13 @@ export struct McpServerPage {
       const allowed = this.store.hostWriteGuard(this.hostId);
       const canSend = (): boolean => current() && allowed();
       if (!canSend()) return;
+      // Older computers only accept the instance id. Refresh it before sending on the same connection.
+      const latest = await this.store.fetchMcpInstances(this.hostId, this.serverId);
+      if (!canSend()) return;
+      this.instances = latest;
+      if (!canSend()) return;
       await this.store.requestHost(this.hostId, 'market.mcpStop',
-        buildMcpStopInstanceParams(instance.id, this.serverId), undefined, canSend, 'noReplay');
+        buildMcpStopInstanceParams(instance.id, this.serverId, instance.startedAt), undefined, canSend, 'noReplay');
       if (!current()) return;
       const list = await this.store.fetchMcpInstances(this.hostId, this.serverId);
       if (current()) this.instances = list;

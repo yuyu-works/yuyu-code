@@ -815,7 +815,19 @@ test('stale project replies never reach the cache or widgets and project events 
   reply(5, 'Current');
   assert.equal((await fresh)[0].name, 'Current');
   reply(4, 'Old');
-  assert.equal((await lookup).name, 'Old');
+  assert.equal((await lookup).name, 'Current');
   assert.equal(name(), 'Current');
   assert.ok(!seen.includes('Old'));
+
+  const removed = store.readHostProject('h1', projects[0].path);
+  client.receive({ type: 'event', event: { type: 'projects.changed', projects: [] } });
+  reply(6, 'Old');
+  await assert.rejects(removed);
+  assert.equal(name(), undefined);
+
+  const disconnected = store.readHostProject('h1', projects[0].path);
+  store.connections.get('h1').connectionGeneration = 2;
+  reply(7, 'Old');
+  await assert.rejects(disconnected);
+  assert.equal(name(), undefined);
 });

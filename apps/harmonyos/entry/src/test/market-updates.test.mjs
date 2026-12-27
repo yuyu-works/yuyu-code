@@ -19,7 +19,7 @@ const parts = {
     installedUpdateFoundToast: 'Found {version}', installedUpdateCheckFailedToast: 'Check failed',
     installedStatusUpdateAvailable: 'Available', installedStatusReady: 'Ready',
   }),
-  themeStore: { applyHostThemes() {} }, parseHostThemes: raw => raw,
+  themeStore: { initialize() {}, applyHostThemes() {} }, parseHostThemes: raw => raw,
   emptyInstanceSnapshot: () => ({ policy: {} }),
 };
 const { SearchMarketplace } = load('pages/SearchMarketplace.ets', parts);
@@ -179,6 +179,42 @@ function installedReplies(plugins, extra = {}) {
     'market.communityInstalled': { standings: {} }, 'market.checkSkillUpdates': { updates: {} }, ...extra,
   };
   return async (_, method) => replies[method] ?? null;
+}
+
+for (const refresh of ['available', 'changed', 'unreadable']) {
+  test('Update All waits for the plugin event refresh when the next offer is ' + refresh, async () => {
+    const plugins = [offer, { ...offer, id: 'second', name: 'Second' }];
+    const { store, page, messages } = listing(plugins);
+    const calls = [];
+    const check = Promise.withResolvers();
+    let receive;
+    store.onHostEvent = handler => { receive = handler; return () => {}; };
+    page.reloadAllSpaces = async () => {};
+    page.aboutToAppear();
+    store.requestHost = installedReplies(plugins);
+    await page.loadInstalled();
+    store.applyHostPluginUpdate = async (host, item) => {
+      calls.push([host, item.id]);
+      const index = plugins.findIndex(p => p.id === item.id);
+      plugins[index] = { ...plugins[index], revision: 'r2', availableUpdate: undefined };
+      if (item.id === 'auto') {
+        if (refresh === 'changed') plugins[1] = { ...plugins[1], availableUpdate: { revision: 'r3', version: '3' } };
+        store.requestHost = installedReplies(refresh === 'unreadable' ? null : plugins,
+          { 'market.checkSkillUpdates': check.promise });
+        receive(host, { type: 'plugins.changed' });
+        store.requestHost = installedReplies(plugins);
+      }
+    };
+    const batch = page.runUpdateAll();
+    await settle();
+    assert.deepEqual(calls, [['A', 'auto']]);
+    check.resolve({ updates: {} });
+    await batch;
+    const expected = refresh === 'available' ? [['A', 'auto'], ['A', 'second']] : [['A', 'auto']];
+    assert.deepEqual(calls, expected);
+    assert.deepEqual(messages, ['Updated ' + expected.length + ' of 2 items.']);
+    page.aboutToDisappear();
+  });
 }
 
 test('a failed plugin read keeps the current list until a successful empty retry', async () => {

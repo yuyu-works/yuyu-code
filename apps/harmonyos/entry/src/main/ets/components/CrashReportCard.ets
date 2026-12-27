@@ -54,13 +54,18 @@ export struct CrashReportCard {
   private locks: number = -1;
   private visible: boolean = false;
   private expiry: number = -1;
+  private stopWatching?: () => void;
 
   aboutToAppear(): void {
     this.visible = true;
+    this.stopWatching?.();
+    this.stopWatching = crashReports.onSendChanged((id: string): void => this.syncSend(id));
     this.refresh();
   }
 
   aboutToDisappear(): void {
+    this.stopWatching?.();
+    this.stopWatching = undefined;
     this.visible = false;
     this.refresh();
   }
@@ -94,6 +99,20 @@ export struct CrashReportCard {
     }
   }
 
+  private syncSend(id: string): void {
+    if (!this.current() || !this.drafts.some((draft: ExitDraft): boolean => draft.id === id)) return;
+    this.drafts = crashReports.list();
+    if (this.selected !== id) return;
+    const draft = this.drafts.find((item: ExitDraft): boolean => item.id === id);
+    if (!draft) {
+      this.refresh();
+      return;
+    }
+    this.confirming = false;
+    this.busy = crashReports.isSending(id);
+    this.checkFeedback = !this.busy && draft.checkFeedback;
+  }
+
   private canSend(): boolean {
     return this.current() && this.account?.status === 'signedIn' && accountSession.state.status === 'signedIn' &&
       reportServiceAllowed(this.store, this.instance);
@@ -113,7 +132,8 @@ export struct CrashReportCard {
     }
     this.selected = draft.id;
     this.preview = phone;
-    this.checkFeedback = draft.checkFeedback;
+    this.busy = crashReports.isSending(draft.id);
+    this.checkFeedback = !this.busy && draft.checkFeedback;
     this.message = '';
     this.receipt = '';
   }
@@ -163,18 +183,14 @@ export struct CrashReportCard {
     try {
       const receipt = await accountSession.submitReport(phone, getAppVersionName(), '', allowed);
       if (!validReportId(receipt)) throw new AccountError('report_unconfirmed');
+      const showReceipt = this.current() && phone === this.preview;
       crashReports.finishSend(id, 'received');
-      if (this.current() && phone === this.preview) {
-        this.refresh();
-        this.receipt = receipt;
-      }
+      if (showReceipt) this.receipt = receipt;
     } catch (err) {
       const refused = err instanceof AccountError && ['report_quota_exceeded', 'report_too_large', 'reports_full',
         'rate_limited', 'invalid_request', 'policy_blocked'].includes(err.code);
       crashReports.finishSend(id, refused ? 'refused' : 'unknown');
       if (!this.current() || phone !== this.preview) return;
-      this.busy = false;
-      this.checkFeedback = !refused;
       if (refused) this.message = formatReportSubmitError(err, this.language, this.words().failed);
     }
   }
@@ -196,7 +212,10 @@ export struct CrashReportCard {
           Button(phoneReportWords(this.language).save).width('100%').height(44).borderRadius(12)
             .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
             .onClick((): void => { void this.save(); })
-          if (this.checkFeedback) {
+          if (this.busy && crashReports.isSending(this.selected)) {
+            Text(this.words().sending)
+              .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+          } else if (this.checkFeedback) {
             Text(phoneReportWords(this.language).uncertain)
               .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink)
             Button(phoneReportWords(this.language).feedbackChecked).width('100%').height(44).borderRadius(12)
@@ -254,7 +273,7 @@ export struct CrashReportCard {
                 }
               }.width('100%').padding({ top: 8, bottom: 8 })
               .onClick((): void => this.openDraft(draft))
-            }, (draft: ExitDraft): string => draft.id + String(draft.seen))
+            }, (draft: ExitDraft): string => draft.id + String(draft.seen) + String(draft.checkFeedback))
           }
         }
         if (this.message.length > 0) {

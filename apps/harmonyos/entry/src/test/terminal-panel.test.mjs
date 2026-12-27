@@ -139,7 +139,7 @@ test('TerminalPage discards a pending resize when the original size is restored'
     clearTimeout(id) { pending.delete(id); },
   });
   const page = Object.assign(new Page(), {
-    sentCols: 40, sentRows: 20, canvasWidthVp: 336, canvasHeightVp: 172,
+    store: { hostPairingKey: () => 'pair' }, sentCols: 40, sentRows: 20, canvasWidthVp: 336, canvasHeightVp: 172,
   });
   page.scheduleResize(false);
   assert.equal(pending.size, 1);

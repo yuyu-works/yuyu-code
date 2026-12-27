@@ -269,7 +269,13 @@ export struct EditProjectSheet {
     this.saving = true;
     this.errorMessage = '';
     // Only what was changed here goes out, so the rest stays as it is on the computer.
+    const hostId = this.hostId;
+    const generation = this.store.hostConnectionGeneration(hostId);
     const params: ProjectUpdateParams = { path: this.project.path };
+    let base: Project | undefined;
+    const current = (): boolean => this.hostId === hostId && this.project.path === params.path &&
+      this.store.hostConnectionGeneration(hostId) === generation &&
+      (base === undefined || this.store.projectFor(hostId, params.path) === base);
     if (this.nameEdited()) {
       const trimmedName = this.nameDraft.trim();
       params.name = trimmedName.length > 0 ? trimmedName : null;
@@ -280,18 +286,19 @@ export struct EditProjectSheet {
     try {
       if (this.foldersEdited() || this.ignoredEdited()) {
         // These replace the whole list, so what was added elsewhere meanwhile is read first.
-        const current = await this.store.readHostProject(this.hostId, this.project.path);
+        base = await this.store.readHostProject(hostId, params.path);
         if (this.foldersEdited()) {
           params.folders = [this.project.path]
-            .concat(withEdits(this.openedFolders, this.foldersDraft, extraFolders(current)));
+            .concat(withEdits(this.openedFolders, this.foldersDraft, extraFolders(base)));
         }
         if (this.ignoredEdited()) {
           params.ignoreRepositories =
-            withEdits(this.openedIgnored, this.ignoredDraft, current.ignoreRepositories ?? []);
+            withEdits(this.openedIgnored, this.ignoredDraft, base.ignoreRepositories ?? []);
         }
       }
-      await this.store.requestHost(this.hostId, 'projects.update', params);
-      await this.store.refreshHostProjects(this.hostId);
+      if (!current()) throw new Error('');
+      await this.store.requestHost(hostId, 'projects.update', params, undefined, current, 'noReplay');
+      await this.store.refreshHostProjects(hostId);
       this.onSaved();
       this.onDismiss();
     } catch (error) {

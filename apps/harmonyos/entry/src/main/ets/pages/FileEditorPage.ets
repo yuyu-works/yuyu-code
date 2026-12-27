@@ -49,8 +49,9 @@ import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { DiffBlock } from '../components/DiffBlock';
 import { YuyuIcon } from '../components/YuyuIcon';
-import { MarkdownText } from '../components/MarkdownText';
+import { HostMarkdownText } from '../components/ArtifactLinkHosts';
 import { TurnDots } from '../components/TurnDots';
+import { projectFilesText } from '../yuyu/YuyuProjectToolsText';
 import { gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { BackArrow, BackStep } from '../components/BackStep';
 
@@ -59,6 +60,9 @@ const EDITOR_LINE_HEIGHT: number = 20;
 
 export interface FileEditorExit {
   cancel?: () => void;
+  canRead?: () => boolean;
+  needsRead?: () => boolean;
+  refresh?: (changed: boolean, current: () => boolean) => void;
 }
 
 interface EditorLineItem {
@@ -118,6 +122,7 @@ export struct FileEditorPage {
   draft?: FileDraftSession;
   exit?: FileEditorExit;
   @Prop writeLimit: number = 0;
+  @Prop changedOnHost: boolean = false;
   @Prop initialText: string = '';
   @Prop initialVersion: string = '';
   @Prop baselineOldText: string = '';
@@ -796,6 +801,11 @@ export struct FileEditorPage {
 
       Divider().color(this.palette.lineSubtle);
 
+      if (this.changedOnHost) {
+        Text(projectFilesText(this.language).changedOnHost)
+          .fontSize(12.5).fontColor(this.palette.warning).padding(8).width('100%')
+          .backgroundColor(this.palette.warningTint);
+      }
       if (this.saveUnconfirmed && !this.saving && this.errorText !== hostFilesCopy(this.language).hostSaveUnconfirmed) {
         Text(hostFilesCopy(this.language).hostSaveUnconfirmed)
           .fontSize(12.5).fontColor(this.palette.warning).width('100%')
@@ -1025,6 +1035,16 @@ export struct FilePreviewPage {
   @State private markdownReading: boolean = true;
   @State private showingDiff: boolean = false;
   @State private editing: boolean = false;
+  @State private changedOnHost: boolean = false;
+  private readVersion: number = 0;
+  private refresh = (changed: boolean, current: () => boolean): void => {
+    if (!this.draft?.current() || !current()) return;
+    if (this.editing || this.draft.snapshot() !== undefined) {
+      if (changed) this.changedOnHost = true;
+      return;
+    }
+    if (this.content === null || this.content.kind === 'text') void this.reload(current, changed);
+  };
   private autoEditTriggered: boolean = false;
   private exporter?: HostFileExport;
   @State private exportPercent: number = -1;
@@ -1033,11 +1053,20 @@ export struct FilePreviewPage {
 
   aboutToAppear(): void {
     this.draft = fileDrafts(this.store).scope(this.hostId, this.projectPath).open(this.relativePath);
+    if (this.exit) {
+      this.exit.refresh = this.refresh;
+      this.exit.needsRead = (): boolean => this.content === null;
+    }
     this.markdownReading = isMarkdownPath(this.relativePath) && this.focusLine <= 0 && !this.editOnOpen;
     void this.reload();
   }
 
   aboutToDisappear(): void {
+    this.readVersion++;
+    if (this.exit?.refresh === this.refresh) {
+      this.exit.refresh = undefined;
+      this.exit.needsRead = undefined;
+    }
     this.exporter?.close();
     this.exporter = undefined;
     this.draft?.detach();
@@ -1051,31 +1080,51 @@ export struct FilePreviewPage {
     return this.language === 'zh-CN';
   }
 
-  async reload(): Promise<void> {
-    if (this.hostId.length === 0 || this.projectPath.length === 0 || this.relativePath.length === 0) {
+  async reload(active?: () => boolean, changed: boolean = false): Promise<void> {
+    const version = ++this.readVersion;
+    if (!this.hostId || !this.projectPath || !this.relativePath) {
       this.loading = false;
       return;
     }
-    this.loading = true;
+    const previous = this.content;
+    const quiet = active !== undefined && previous !== null;
+    const current = (): boolean => version === this.readVersion && !!this.draft?.current() &&
+      (this.exit?.canRead?.() ?? true) && (!active || active());
+    const protectedText = (): boolean => active !== undefined && (this.editing || this.draft?.snapshot() !== undefined);
+    const canSend = (): boolean => current() && !protectedText();
+    if (!canSend()) {
+      this.loading = false;
+      if (!this.store.hostOnline(this.hostId)) this.errorText = projectFilesText(this.language).offlinePreview;
+      return;
+    }
+    this.loading = !quiet;
     this.errorText = '';
     try {
       const results = await Promise.all([
-        this.store.readProjectFile(this.hostId, this.projectPath, this.relativePath),
-        this.store.gitFileDiff(this.hostId, this.projectPath, this.relativePath, null, null)
+        this.store.readProjectFile(this.hostId, this.projectPath, this.relativePath, canSend),
+        this.store.gitFileDiff(this.hostId, this.projectPath, this.relativePath, null, null, canSend)
           .catch((): GitFileDiffResult | null => null),
       ]);
-      if (!this.draft?.current()) return;
+      if (!current() || this.content !== previous) return;
+      if (protectedText()) {
+        if (changed) this.changedOnHost = true;
+        return;
+      }
       if (results[0].path !== this.relativePath) throw new Error(hostFilesCopy(this.language).hostReadOnly);
+      this.changedOnHost = false;
+      if (quiet && previous?.version && previous.version === results[0].version) return;
       this.content = results[0];
       this.setDiffResult(results[1]);
-      if ((this.editOnOpen || this.draft.snapshot() !== undefined) && !this.autoEditTriggered && this.canEdit()) {
+      if ((this.editOnOpen || this.draft?.snapshot() !== undefined) && !this.autoEditTriggered && this.canEdit()) {
         this.autoEditTriggered = true;
         this.editing = true;
       }
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      if (!current()) return;
+      if (changed && protectedText()) this.changedOnHost = true;
+      if (!quiet) this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
-      this.loading = false;
+      if (version === this.readVersion) this.loading = false;
     }
   }
 
@@ -1255,6 +1304,7 @@ export struct FilePreviewPage {
         draft: this.draft,
         exit: this.exit,
         writeLimit: this.writeLimit(),
+        changedOnHost: this.changedOnHost,
         initialText: this.fileText(),
         initialVersion: this.content?.version ?? '',
         baselineOldText: this.diffResult?.oldText ?? '',
@@ -1264,8 +1314,10 @@ export struct FilePreviewPage {
         isDark: this.isDark,
         onClose: (): void => {
           this.editing = false;
+          if (this.changedOnHost && !this.draft?.snapshot()) void this.reload((): boolean => !this.editing);
         },
         onSaved: (nextText: string, nextVersion: string, nextSize: number): void => {
+          this.changedOnHost = false;
           if (this.content !== null) {
             const updated: HostFileContent = {
               kind: 'text',
@@ -1428,6 +1480,9 @@ export struct FilePreviewPage {
             Text(fileExportError(this.language, this.exportError))
               .fontColor(this.palette.dangerStrong).fontSize(14).width('100%').padding(12);
           }
+          if (this.changedOnHost) {
+            Text(projectFilesText(this.language).changedOnHost).fontSize(12.5).fontColor(this.palette.warning);
+          }
           if (this.localDrafts().length > 0) {
             Column({ space: 8 }) {
               if (this.loading) {
@@ -1469,7 +1524,9 @@ export struct FilePreviewPage {
           } else if (isMarkdownPath(this.relativePath) && this.markdownReading) {
             Scroll() {
               Column({ space: 12 }) {
-                MarkdownText({
+                HostMarkdownText({
+                  store: this.store,
+                  hostId: this.hostId,
                   blocks: this.markdownBlocks(),
                   palette: this.palette,
                   language: this.language,
@@ -1527,7 +1584,7 @@ export struct FilePreviewPage {
                   .border(this.lineChanges().removedBeforeLines.includes(item.num)
                     ? { width: { top: 2 }, color: this.palette.removed }
                     : { width: 0 });
-                }, (item: EditorLineItem): string => `l:${item.num}:${item.text.length}`);
+                }, (item: EditorLineItem): string => `l:${item.num}:${item.text}`);
 
                 Column() {
                   this.FactsFooter();

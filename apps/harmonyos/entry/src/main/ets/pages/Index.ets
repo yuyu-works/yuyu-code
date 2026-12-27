@@ -725,9 +725,9 @@ struct Index {
     this.phoneWorkbenchOpen = true;
   }
 
-  private openWorkbenchPlugins(pluginId?: string): void {
-    const hostId = this.activeSessionHostId();
-    if (hostId.length === 0 || pluginId === '') return;
+  private openWorkbenchPlugins(hostId: string, pluginId?: string): void {
+    if (!hostId || pluginId === '' || hostId !== this.activeSessionHostId() ||
+      !this.store.activeSessionId?.startsWith(hostId + '/')) return;
     this.phoneWorkbenchOpen = false;
     if (pluginId === undefined) {
       this.openMarketplace('discover', 'plugin', hostId);
@@ -1336,6 +1336,10 @@ struct Index {
 
   private openWorkflowLibrary(hostId: string = ''): void {
     this.pushRoute({ id: this.nextRouteId(), kind: 'workflow_library', hostId });
+  }
+
+  private canBrowseWorkflowMarket(): boolean {
+    return this.instanceState.initialized && this.instanceState.policy.allowPublicMarketplace;
   }
 
   private openWorkflowDetail(hostId: string, workflowId: string): void {
@@ -2560,8 +2564,10 @@ struct Index {
   private closeShare(ending: ShareEnding, id: string): void {
     if (id !== (this.shareView.payload?.id ?? '')) return;
     if (!this.shareIntake.close(ending)) return;
-    if (id && (ending === 'handed_over' || ending === 'drafted' || ending === 'discarded')) {
-      if (removePendingShare(id, ending !== 'handed_over') && ending === 'discarded') this.store.discardSharedDraft(id);
+    if (id && ending === 'handed_over') {
+      this.store.finishBotShare(id);
+    } else if (id && (ending === 'drafted' || ending === 'discarded')) {
+      if (removePendingShare(id, true) && ending === 'discarded') this.store.discardSharedDraft(id);
     }
     this.shareInbox = this.security.locked || this.isGated() ? [] : pendingShares();
   }
@@ -3587,6 +3593,12 @@ struct Index {
       WorkflowLibraryPage({
         store: this.store,
         initialHostId: route.hostId ?? '',
+        allowPublicMarketplace: this.canBrowseWorkflowMarket(),
+        onOpenMarketplace: (hostId: string): void => {
+          if (this.topRoute()?.id !== route.id || this.security.locked || !this.canBrowseWorkflowMarket()) return;
+          route.hostId = hostId;
+          this.openMarketplace('discover', 'workflow', hostId);
+        },
         topInset: 0,
         bottomInset: this.bottomInset,
         palette: this.palette(),
@@ -3945,33 +3957,35 @@ struct Index {
               .onClick((): void => { this.phoneWorkbenchOpen = false; });
 
             Column() {
-              SessionWorkbenchSheet({
-                store: this.store,
-                hostId: this.activeSessionHostId(),
-                sessionId: this.store.activeSessionId,
-                projectPath: this.activeSessionFolder(),
-                sessionTitle: this.store.activeSummary?.title ?? this.store.activeThread.title ?? '',
-                turnsCount: this.activeSessionTurnsCount(),
-                initialTarget: this.phoneWorkbenchTarget,
-                palette: this.palette(),
-                strings: this.strings(),
-                isDark: this.isDark(),
-                onClose: (): void => { this.phoneWorkbenchOpen = false; },
-                onSessionAction: (action: WorkbenchSessionAction): void => {
-                  this.phoneWorkbenchOpen = false;
-                  this.triggerSessionAction(action);
-                },
-                onOpenSession: (fullId: string): void => {
-                  this.phoneWorkbenchOpen = false;
-                  this.openSessionInStack(fullId);
-                },
-                onHandoffToComposer: (prompt: string): void => {
-                  this.phoneWorkbenchOpen = false;
-                  this.handoffToActiveComposer(prompt);
-                },
-                onOpenPluginSettings: (pluginId: string): void => this.openWorkbenchPlugins(pluginId),
-                onOpenMarketplace: (): void => this.openWorkbenchPlugins(),
-              });
+              ForEach([this.activeSessionHostId()], (hostId: string) => {
+                SessionWorkbenchSheet({
+                  store: this.store,
+                  hostId: hostId,
+                  sessionId: this.store.activeSessionId ?? '',
+                  projectPath: this.activeSessionFolder(),
+                  sessionTitle: this.store.activeSummary?.title ?? this.store.activeThread.title ?? '',
+                  turnsCount: this.activeSessionTurnsCount(),
+                  initialTarget: this.phoneWorkbenchTarget,
+                  palette: this.palette(),
+                  strings: this.strings(),
+                  isDark: this.isDark(),
+                  onClose: (): void => { this.phoneWorkbenchOpen = false; },
+                  onSessionAction: (action: WorkbenchSessionAction): void => {
+                    this.phoneWorkbenchOpen = false;
+                    this.triggerSessionAction(action);
+                  },
+                  onOpenSession: (fullId: string): void => {
+                    this.phoneWorkbenchOpen = false;
+                    this.openSessionInStack(fullId);
+                  },
+                  onHandoffToComposer: (prompt: string): void => {
+                    this.phoneWorkbenchOpen = false;
+                    this.handoffToActiveComposer(prompt);
+                  },
+                  onOpenPluginSettings: (pluginId: string): void => this.openWorkbenchPlugins(hostId, pluginId),
+                  onOpenMarketplace: (): void => this.openWorkbenchPlugins(hostId),
+                });
+              }, (hostId: string): string => hostId);
             }
             .width('100%')
             .height('90%')
@@ -4947,23 +4961,25 @@ struct Index {
   @Builder
   private SplitWorkbenchSlot() {
     if (this.workbenchContextKind() === 'session' && this.store.activeSessionId !== null) {
-      SessionWorkbenchPane({
-        store: this.store,
-        hostId: this.activeSessionHostId(),
-        sessionId: this.store.activeSessionId,
-        projectPath: this.activeSessionFolder(),
-        turnsCount: this.activeSessionTurnsCount(),
-        initialTarget: this.workbenchTarget,
-        palette: this.palette(),
-        strings: this.strings(),
-        isDark: this.isDark(),
-        onCollapsePane: (): void => { this.workbenchOpen = false; },
-        onSessionAction: (action: WorkbenchSessionAction): void => this.triggerSessionAction(action),
-        onOpenSession: (fullId: string): void => this.openSessionInStack(fullId),
-        onHandoffToComposer: (prompt: string): void => this.handoffToActiveComposer(prompt),
-        onOpenPluginSettings: (pluginId: string): void => this.openWorkbenchPlugins(pluginId),
-        onOpenMarketplace: (): void => this.openWorkbenchPlugins(),
-      });
+      ForEach([this.activeSessionHostId()], (hostId: string) => {
+        SessionWorkbenchPane({
+          store: this.store,
+          hostId: hostId,
+          sessionId: this.store.activeSessionId ?? '',
+          projectPath: this.activeSessionFolder(),
+          turnsCount: this.activeSessionTurnsCount(),
+          initialTarget: this.workbenchTarget,
+          palette: this.palette(),
+          strings: this.strings(),
+          isDark: this.isDark(),
+          onCollapsePane: (): void => { this.workbenchOpen = false; },
+          onSessionAction: (action: WorkbenchSessionAction): void => this.triggerSessionAction(action),
+          onOpenSession: (fullId: string): void => this.openSessionInStack(fullId),
+          onHandoffToComposer: (prompt: string): void => this.handoffToActiveComposer(prompt),
+          onOpenPluginSettings: (pluginId: string): void => this.openWorkbenchPlugins(hostId, pluginId),
+          onOpenMarketplace: (): void => this.openWorkbenchPlugins(hostId),
+        });
+      }, (hostId: string): string => hostId);
     } else if (this.workbenchContextKind() === 'bot') {
       TabletWorkbenchColumn({
         contextKind: 'bot',

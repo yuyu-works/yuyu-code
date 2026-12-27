@@ -25,9 +25,15 @@ export interface ExitDraft extends ExitRecord {
 }
 
 export const EXIT_KEEP_MS: number = 7 * 86400000;
+const CLOCK_TOLERANCE_MS = 5 * 60 * 1000;
 const LIMIT = 8;
 const MAX_BYTES = 512;
 const FILE = /^\d{13}-[a-f0-9]{64}\.json$/;
+
+function withinRetention(at: number, now: number): boolean {
+  const age = now - at;
+  return age >= -CLOCK_TOLERANCE_MS && age < EXIT_KEEP_MS;
+}
 
 function exitKind(reason: AbilityConstant.LastExitReason): ExitKind | 'system' | 'normal' | 'unknown' {
   switch (reason) {
@@ -115,6 +121,7 @@ export class CrashReportStore {
   private directory: string = '';
   private now: () => number;
   private sending: Set<string> = new Set();
+  private sendListeners: Set<(id: string) => void> = new Set();
 
   constructor(now: () => number = Date.now) {
     this.now = now;
@@ -167,14 +174,14 @@ export class CrashReportStore {
     for (const name of names) {
       const path = this.directory + name;
       if (FILE.test(name)) {
-        const age = now - Number(name.slice(0, 13));
-        if (age >= 0 && age < EXIT_KEEP_MS && kept.length < LIMIT && fileIo.statSync(path).size <= MAX_BYTES) {
+        const at = Number(name.slice(0, 13));
+        if (withinRetention(at, now) && kept.length < LIMIT && fileIo.statSync(path).size <= MAX_BYTES) {
           kept.push(name);
           continue;
         }
       } else if (name === 'last-exit') {
         const at = fileIo.statSync(path).size === 13 ? Number(fileIo.readTextSync(path)) : 0;
-        if (at <= now && now - at < EXIT_KEEP_MS) continue;
+        if (withinRetention(at, now)) continue;
       } else if (!name.endsWith('.tmp')) {
         continue;
       }
@@ -208,7 +215,7 @@ export class CrashReportStore {
     if (!this.directory || securityLock.isLocked || !FILE.test(id)) return undefined;
     const owner = ownerSuffix();
     const at = Number(id.slice(0, 13));
-    if (!owner || !id.endsWith(owner) || this.now() - at >= EXIT_KEEP_MS) return undefined;
+    if (!owner || !id.endsWith(owner) || !withinRetention(at, this.now())) return undefined;
     return read(this.directory + id, at);
   }
 
@@ -220,6 +227,15 @@ export class CrashReportStore {
     return write(this.directory + id, JSON.stringify(record));
   }
 
+  onSendChanged(listener: (id: string) => void): () => void {
+    this.sendListeners.add(listener);
+    return (): void => { this.sendListeners.delete(listener); };
+  }
+
+  isSending(id: string): boolean {
+    return this.sending.has(id);
+  }
+
   // Mark the outcome unknown before leaving the device, including across an app restart.
   beginSend(id: string): boolean {
     const record = this.current(id);
@@ -227,6 +243,7 @@ export class CrashReportStore {
     record.checkFeedback = true;
     if (!write(this.directory + id, JSON.stringify(record))) return false;
     this.sending.add(id);
+    this.sendListeners.forEach((notify: (id: string) => void): void => notify(id));
     return true;
   }
 
@@ -236,8 +253,15 @@ export class CrashReportStore {
     if (result === 'received') {
       try { fileIo.unlinkSync(this.directory + id); } catch { /* Keep the check reminder. */ }
     } else if (result === 'refused') {
-      this.checked(id);
+      // Settle only the original file, including when the phone has since locked or changed accounts.
+      const path = this.directory + id;
+      const record = read(path, Number(id.slice(0, 13)));
+      if (record?.checkFeedback) {
+        record.checkFeedback = false;
+        write(path, JSON.stringify(record));
+      }
     }
+    this.sendListeners.forEach((notify: (id: string) => void): void => notify(id));
   }
 
   checked(id: string): boolean {

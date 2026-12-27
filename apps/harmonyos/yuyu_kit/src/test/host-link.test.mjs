@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   ClientDataLane, currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, formatDiskBytes, HostLink, MAX_CHANNEL_BYTES,
   MAX_UPLOAD_BYTES, NoiseHandshake, RemoteDesktopClient, LaneRequestError, encodeRemoteDesktopControlMessage,
+  Vt100Emulator,
 } from '../main/ets/index.ts';
 import { controls, load, open, textOn } from './ets-page.mjs';
 import { HostImportState } from '../../../entry/src/main/ets/state/HostImportState.ts';
@@ -12,6 +13,7 @@ import { HostStorageState, canClean } from '../../../entry/src/main/ets/state/Ho
 import { DesktopChoices, RemoteDesktopViewer } from '../../../entry/src/main/ets/state/RemoteDesktopViewer.ts';
 import { candidate, peerSystem, sdp } from './rd-p2p-fixture.mjs';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
+import { buildTerminalsResizeParams } from '../../../entry/src/main/ets/state/TerminalProtocol.ts';
 import { parseBotView } from '../../../entry/src/main/ets/state/BotProtocol.ts';
 import { mayHaveArrived } from '../../../entry/src/main/ets/state/PendingSend.ts';
 import { shareFailureText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
@@ -558,6 +560,151 @@ test('reconnecting never sends a storage cleanup or an import batch again', asyn
   await read;
   assert.deepEqual(f.rounds[1].requests.map(r => r.method), ['storage.scan'], 'writes replayed on resume');
   assert.deepEqual(await Promise.all(writes), ['Request cancelled', 'Request cancelled']);
+});
+
+async function linkedApp(t, overrides = {}, account) {
+  const { link, rounds, connections } = await fixture(t, () => ({ features: ['bytes'], account }));
+  const securityLock = { isLocked: false, lockCount: 0 };
+  const { store } = openApp(new Map(), { securityLock, ...overrides });
+  const connection = {
+    connectionGeneration: 1, connect: async () => {}, send: (...args) => link.send(...args),
+    cancelRequest: id => link.cancelRequest(id),
+  };
+  store.newLink = () => connection;
+  store.savedHosts.set('h1', { id: 'h1', name: 'Mac', account: connections[0].host.account });
+  store.connections.delete('h1');
+  store.hostOnline = () => true;
+  store.receiveUpdate = () => {};
+  await store.reconnect('h1');
+  const client = store.clients.get('h1');
+  t.after(() => client.close());
+  link.callbacks.onReceive = raw => client.receive(JSON.parse(raw));
+  await until(() => rounds[0].began);
+  return { store, securityLock, link, client, peer: rounds[0], connection };
+}
+
+test('a queued task change waits for a new tap after locking, while a sent retry keeps its reply', async t => {
+  const { store, securityLock, link, peer, client } = await linkedApp(t);
+  const { TaskScreen } = load('pages/TaskScreen.ets', {});
+  const page = Object.assign(new TaskScreen.struct(), { store, hostId: 'h1', taskId: 'task' });
+  const failures = [];
+  store.showToast = text => failures.push(text);
+  const retry = () => page.runAction(() => store.retryTaskStep('h1', 'task', 'step'));
+  const held = Promise.withResolvers();
+  t.after(held.resolve);
+  peer.blockWrites = held.promise;
+  link.connection.sendPing();
+  const first = retry();
+  await until(() => link.connection.channel.normalQueue.length === 1);
+  assert.equal(page.actionBusy, true);
+  securityLock.isLocked = true;
+  securityLock.lockCount++;
+  held.resolve();
+  const refresh = client.call(client.wire.request('sessions.list'));
+  await until(() => peer.requests.at(-1)?.method === 'sessions.list');
+  assert.deepEqual(peer.requests.map(r => r.method), ['sessions.list']);
+  await peer.send({ type: 'response', id: peer.requests[0].id, result: [] });
+  await Promise.all([first, refresh]);
+  assert.equal(page.actionBusy, false);
+  assert.equal(failures.length, 1);
+  securityLock.isLocked = false;
+  assert.deepEqual(peer.requests.map(r => r.method), ['sessions.list']);
+  const second = retry();
+  await until(() => peer.requests.at(-1)?.method === 'tasks.retry');
+  securityLock.isLocked = true;
+  securityLock.lockCount++;
+  await peer.send({ type: 'response', id: peer.requests.at(-1).id,
+    result: { id: 'task', status: 'running', updatedAt: 2, needs: [] } });
+  await second;
+  assert.equal(page.actionBusy, false);
+  assert.equal(failures.length, 1);
+  assert.equal(store.tasks[0].id, 'task');
+  assert.deepEqual(peer.requests.map(r => r.method), ['sessions.list', 'tasks.retry']);
+});
+
+test('an upload behind a heartbeat checks access before opening the stream', async t => {
+  const { link, peer, client, securityLock } = await linkedApp(t);
+  const held = Promise.withResolvers();
+  t.after(held.resolve);
+  peer.blockWrites = held.promise;
+  link.connection.sendPing();
+  const upload = client.call(client.wire.request('files.upload', { source: { bytes: null } }),
+    Uint8Array.of(1)).catch(error => error);
+  await until(() => link.connection.channel.normalQueue.length === 1);
+  securityLock.isLocked = true;
+  securityLock.lockCount++;
+  held.resolve();
+  const read = link.send(JSON.stringify({ type: 'request', id: 200, method: 'sessions.list' }));
+  await until(() => peer.requests.at(-1)?.method === 'sessions.list');
+  assert.equal(peer.messages.some(message => message.type === 'stream.open'), false);
+  assert.deepEqual(peer.requests.map(request => request.method), ['sessions.list']);
+  assert.ok(isUnsentHostRequest(await upload));
+  await peer.send({ type: 'response', id: peer.requests[0].id, result: [] });
+  await read;
+});
+
+test('an ordinary queued change belongs to the same unlocked foreground, computer and account', async t => {
+  const { store, connection, link, peer, securityLock } = await linkedApp(t);
+  peer.onMessage = message => {
+    if (message.value?.type === 'request') return peer.send({ type: 'response', id: message.value.id, result: null });
+  };
+  for (const change of [
+    () => securityLock.lockCount++, () => connection.connectionGeneration++,
+    () => store.accountConnectionEpoch++, () => { store.foreground = false; },
+    () => { store.savedHosts.get('h1').account = 'another'; },
+  ]) {
+    const held = Promise.withResolvers();
+    t.after(held.resolve);
+    peer.blockWrites = held.promise;
+    link.connection.sendPing();
+    const push = store.requestHost('h1', 'git.push', {}).catch(error => error);
+    await until(() => link.connection.channel.normalQueue.length === 1);
+    change();
+    held.resolve();
+    const error = await push;
+    assert.equal(peer.requests.length, 0);
+    assert.ok(isUnsentHostRequest(error));
+    store.foreground = true;
+  }
+});
+
+test('a lock after staging an upload cancels the stream before the file change', async t => {
+  const { peer, client, securityLock } = await linkedApp(t);
+  peer.onMessage = message => {
+    if (message.value?.type === 'stream.end') {
+      securityLock.isLocked = true;
+      securityLock.lockCount++;
+    }
+  };
+  const upload = client.call(client.wire.request('files.upload', { source: { bytes: null } }),
+    Uint8Array.of(1)).catch(error => error);
+  await until(() => peer.requests.length || peer.messages.some(message => message.type === 'stream.cancel'));
+  assert.deepEqual(peer.requests, []);
+  assert.ok(isUnsentHostRequest(await upload));
+  assert.equal(peer.closed, false);
+});
+
+test('a change already writing its first frame finishes and receives its reply under the lock', async t => {
+  const { store, link, peer, securityLock } = await linkedApp(t);
+  const channel = link.connection.channel;
+  const write = channel.writeFrame.bind(channel);
+  let frames = 0;
+  channel.writeFrame = async (...args) => {
+    await write(...args);
+    if (++frames === 1) {
+      securityLock.isLocked = true;
+      securityLock.lockCount++;
+    }
+  };
+  const retry = store.retryTaskStep('h1', 'task', 'step', 'x'.repeat(MAX_CHANNEL_BYTES), () => true)
+    .catch(error => error);
+  await until(() => peer.requests.length || peer.closed);
+  assert.deepEqual(peer.requests.map(request => request.method), ['tasks.retry']);
+  assert.ok(frames > 1);
+  await peer.send({ type: 'response', id: peer.requests[0].id,
+    result: { id: 'task', status: 'running', updatedAt: 2, needs: [] } });
+  assert.equal((await retry).summary.id, 'task');
+  assert.equal(peer.closed, false);
 });
 
 test('app lock blocks extension undo at enqueue and behind an upload until a new tap', async t => {
@@ -2726,20 +2873,17 @@ test('prefix cancellation removes waiting writes and leaves sent outcomes unconf
   assert.deepEqual(await Promise.all([sent, waiting]), ['Request cancelled', 'offline']);
 });
 
-for (const boundary of ['message', 'account change', 'disconnect', 'bytes', 'attachments.add']) {
+for (const boundary of ['message', 'file message', 'account change', 'disconnect', 'bytes', 'attachments.add']) {
   test('a share behind a heartbeat checks access at the channel before ' + boundary, async t => {
-    const { link, rounds: [peer] } = await fixture(t, () => ({ features: ['bytes'] }));
-    const channel = link.connection.channel;
-    const securityLock = { isLocked: false, canProcessShares: true, snapshot: () => ({ enabled: true }) };
     const accountSession = { state: { status: 'signedIn', reading: { account: { id: 'one' } } }, sessionGeneration: 1 };
-    const { store } = openApp(new Map(), {
-      accountSession, securityLock, mayHaveArrived, shareFailureText, SharedFileError: class extends Error {},
+    const { link, peer, store, connection, securityLock } = await linkedApp(t, {
+      accountSession, mayHaveArrived, shareFailureText, SharedFileError: class extends Error {},
     });
-    const client = new HostSessions('h1', 'Mac', (...args) => link.send(...args), () => {});
-    t.after(() => client.close());
-    link.callbacks.onReceive = raw => client.receive(JSON.parse(raw));
-    store.clients.set('h1', client);
-    store.connections.get('h1').setDesktopLocked = () => {};
+    const channel = link.connection.channel;
+    securityLock.canProcessShares = true;
+    securityLock.snapshot = () => ({ enabled: true });
+    connection.carriesBytes = true;
+    connection.setDesktopLocked = () => {};
     const bot = { id: 'bot-pa', name: 'Assistant', handle: 'me', agentId: 'claude-code', targets: [],
       scope: { level: 'commands', web: false }, status: 'idle', createdAt: 1, updatedAt: 1 };
     store.bots = [parseBotView(bot, 'h1')];
@@ -2749,15 +2893,16 @@ for (const boundary of ['message', 'account change', 'disconnect', 'bytes', 'att
       peer.blockWrites = blocked.promise;
       return channel.send({ kind: 'json', value: { type: 'ping' } }, { priority: 'high' });
     };
-    const file = boundary === 'bytes' || boundary === 'attachments.add';
-    const after = boundary === 'bytes' ? 'stream.open' : 'stream.end';
+    const file = ['bytes', 'attachments.add', 'file message'].includes(boundary);
+    const after = boundary === 'bytes' ? 'stream.open' :
+      boundary === 'file message' ? 'attachments.add' : 'stream.end';
     const observed = [];
     let ping;
     peer.onMessage = frame => {
       const m = frame.value;
       if (m?.type === 'ping') return;
       observed.push(m?.method ?? m?.type ?? frame.kind);
-      if (m?.type === after && !ping) ping = block();
+      if ((m?.method ?? m?.type) === after && !ping) ping = block();
       if (m?.type === 'request') return peer.send({ type: 'response', id: m.id,
         result: m.method === 'attachments.add' ? { id: 'file', type: 'file', name: 'a.txt' } : { bot, sessionId: 's' } });
     };
@@ -2766,7 +2911,7 @@ for (const boundary of ['message', 'account change', 'disconnect', 'bytes', 'att
       file ? ['a.txt'] : [], file ? ['file'] : [], 'original');
     await until(() => ping && channel.normalQueue.length > 0);
     const before = [...observed];
-    assert.deepEqual(peer.requests, []);
+    assert.deepEqual(peer.requests.map(r => r.method), boundary === 'file message' ? ['attachments.add'] : []);
     if (boundary === 'disconnect') {
       peer.drop();
       blocked.resolve();
@@ -2792,6 +2937,7 @@ for (const boundary of ['message', 'account change', 'disconnect', 'bytes', 'att
     store.setDesktopLocked(false);
     await until(() => store.botShareQueue().running.size === 0);
     assert.deepEqual(store.offlineBotShares, []);
+    await store.flushOfflineBotShares('h1');
     assert.deepEqual(observed, boundary === 'account change' ? [] :
       file ? ['stream.open', 'bytes', 'stream.end', 'attachments.add', 'bots.sendMain'] : ['bots.sendMain']);
   });
@@ -2881,3 +3027,209 @@ for (const stop of ['removed', 'disconnect', 'cancel', 'local cancel']) {
     }
   });
 }
+
+test('file.archive writes each ZIP chunk before the response ends and cancels only its own stream', async t => {
+  const { link, rounds } = await fixture(t, () => ({ features: ['bytes'] }));
+  const peer = rounds[0];
+  const client = new HostSessions('mac', 'Mac', (...args) => link.send(...args), () => {}, id => link.cancelRequest(id));
+  link.callbacks.onReceive = raw => client.receive(JSON.parse(raw));
+  t.after(() => client.close());
+  const seen = [];
+  const start = async (stream, cancel) => {
+    const req = client.wire.archiveFiles(['docs'], '/proj', 'docs.zip');
+    const index = peer.requests.length;
+    const finished = client.archive(req, () => true, async bytes => { seen.push([...bytes]); });
+    const result = cancel ? assert.rejects(finished, /cancelled/) : finished;
+    await until(() => peer.requests.length > index);
+    const { id } = peer.requests[index];
+    await peer.send({ type: 'response', id, result: { kind: 'granted', archiveName: 'docs.zip', bytes: { $stream: stream } } });
+    await peer.sendBytes(stream, Uint8Array.of(stream, 42));
+    await until(() => seen.some(bytes => bytes[0] === stream));
+    if (cancel) {
+      client.cancelRequest(req.id);
+      await until(() => peer.messages.some(m => m.type === 'stream.cancel' && m.stream === stream));
+    }
+    await peer.send({ type: 'stream.end', stream });
+    return result;
+  };
+  await start(2, true);
+  const response = await start(4, false);
+  assert.deepEqual(seen, [[2, 42], [4, 42]]);
+  assert.deepEqual(response.result, { kind: 'granted', archiveName: 'docs.zip' });
+});
+
+async function cameraDraft(t) {
+  const released = [];
+  const uri = 'file:///camera/image.jpg';
+  const f = await linkedApp(t, {
+    pickAttachments: async () => [uri],
+    isImageAttachment: () => true,
+    prepareAttachment: async () => ({ mimeType: 'image/jpeg', bytes: new Uint8Array(MAX_CHANNEL_BYTES + 1) }),
+    releaseCameraCapture: async value => { released.push(value); },
+  });
+  f.connection.carriesBytes = true;
+  const draft = f.store.makeAttachmentDraft('h1', [], () => {});
+  const add = () => f.store.pickDraftFiles(draft, 'camera', {}, 'en', () => true);
+  const result = { id: 'taken', name: 'Image 1', type: 'image/jpeg' };
+  return { ...f, draft, add, released, result };
+}
+
+for (const change of ['lock', 'background']) {
+  test('an ordinary camera draft finishes its active upload on ' + change, async t => {
+    const { store, peer, draft, add, securityLock, released, result } = await cameraDraft(t);
+    const frames = [];
+    peer.onMessage = frame => {
+      const m = frame.value;
+      frames.push(m?.method ?? m?.type ?? frame.kind);
+      if (frame.kind === 'bytes' && !frames.slice(0, -1).includes('bytes')) {
+        if (change === 'lock') {
+          securityLock.isLocked = true;
+          securityLock.lockCount++;
+        } else store.foreground = false;
+      }
+      if (m?.method === 'attachments.add') return peer.send({ type: 'response', id: m.id, result });
+    };
+    await add();
+    assert.deepEqual(frames.filter(s => s !== 'ack'), ['stream.open', 'bytes', 'bytes', 'stream.end', 'attachments.add']);
+    assert.deepEqual(released, []);
+    assert.equal(draft.ready, true);
+    assert.equal(draft.records()[0].id, 'taken');
+  });
+}
+
+test('a paired direct computer accepts session changes from a signed-out phone', async t => {
+  const accountSession = { state: { status: 'signedOut' }, sessionGeneration: 1 };
+  const { store, peer, client, link, securityLock } = await linkedApp(t, { accountSession }, 'computer-account');
+  assert.equal(peer.hello.account, undefined);
+  assert.equal(store.savedHosts.get('h1').account, 'computer-account');
+  peer.onMessage = ({ value }) => {
+    if (value?.type === 'request') return peer.send({ type: 'response', id: value.id,
+      result: value.method === 'sessions.list' ? [] : null });
+  };
+  await client.call(client.wire.listSessions());
+  assert.equal(await store.pinSession('h1/work', true), true);
+  assert.equal(await store.renameSession('h1/work', 'Build'), true);
+  assert.deepEqual(peer.requests.map(r => r.method), ['sessions.list', 'sessions.pin', 'sessions.rename']);
+  const held = Promise.withResolvers();
+  t.after(held.resolve);
+  peer.blockWrites = held.promise;
+  link.connection.sendPing();
+  const queued = store.renameSession('h1/work', 'Draft');
+  await until(() => link.connection.channel.normalQueue.length === 1);
+  accountSession.sessionGeneration++;
+  held.resolve();
+  assert.equal(await queued, false);
+  securityLock.isLocked = true;
+  assert.equal(await store.pinSession('h1/work', false), false);
+  securityLock.isLocked = false;
+  accountSession.state = { status: 'signedIn', reading: { account: { id: 'other' } } };
+  assert.equal(await store.pinSession('h1/work', false), false);
+  assert.equal(peer.requests.length, 3);
+});
+
+test('a queued camera cleanup follows an unlock that precedes the local refusal', async t => {
+  const { store, peer, draft, add, securityLock, connection, result, link } = await cameraDraft(t);
+  connection.setDesktopLocked = () => {};
+  peer.onMessage = ({ value }) => {
+    if (value?.type === 'request') return peer.send({ type: 'response', id: value.id,
+      result: value.method === 'attachments.add' ? result : null });
+  };
+  await add();
+  const held = Promise.withResolvers();
+  t.after(held.resolve);
+  peer.blockWrites = held.promise;
+  link.connection.sendPing();
+  draft.remove(draft.items[0].key);
+  await until(() => link.connection.channel.normalQueue.length === 1);
+  securityLock.isLocked = true;
+  securityLock.lockCount++;
+  store.setDesktopLocked(true);
+  securityLock.isLocked = false;
+  store.setDesktopLocked(false);
+  held.resolve();
+  await until(() => peer.requests.length === 2);
+  assert.deepEqual(peer.requests.map(r => r.method), ['attachments.add', 'attachments.remove']);
+  assert.equal(peer.requests[1].params.id, result.id);
+});
+
+for (const resume of ['unlock', 'foreground', 'different pairing', 'different account']) {
+  test('a removed camera attachment is released on the original computer after ' + resume, async t => {
+    const { store, peer, draft, add, securityLock, connection, result } = await cameraDraft(t);
+    connection.setDesktopLocked = () => {};
+    connection.setForeground = () => {};
+    store.refreshDevices = async () => {};
+    store.readChangingLists = () => {};
+    store.loadHostList = async () => {};
+    store.scheduleNotificationSync = () => {};
+    store.pruneExpiredPairingRequests = () => {};
+    const upload = add();
+    await until(() => peer.requests.length === 1);
+    assert.equal(peer.requests[0].method, 'attachments.add');
+    draft.remove(draft.items[0].key);
+    securityLock.isLocked = true;
+    securityLock.lockCount++;
+    store.setDesktopLocked(true);
+    await peer.send({ type: 'response', id: peer.requests[0].id, result });
+    await upload;
+    await delay(0);
+    assert.equal(draft.items.length, 0);
+    assert.equal(peer.requests.length, 1);
+    if (resume === 'different pairing') store.hostPairingKey = () => 'replacement';
+    if (resume === 'different account') store.savedHosts.get('h1').account = 'other';
+    if (resume === 'foreground') store.foreground = false;
+    securityLock.isLocked = false;
+    store.setDesktopLocked(false);
+    if (resume === 'foreground') {
+      await delay(0);
+      assert.equal(peer.requests.length, 1);
+      store.setForeground(true);
+    }
+    store.setDesktopLocked(false);
+    if (!resume.startsWith('different')) {
+      await until(() => peer.requests.length === 2);
+      assert.equal(peer.requests[1].method, 'attachments.remove');
+      assert.equal(peer.requests[1].params.id, result.id);
+      await peer.send({ type: 'response', id: peer.requests[1].id, result: null });
+    }
+    await delay(0);
+    assert.equal(peer.requests.length, resume.startsWith('different') ? 1 : 2);
+  });
+}
+
+test('the terminal grid follows the latest layout on unlock with the same connection', async t => {
+  const { store, peer, securityLock, connection } = await linkedApp(t, { buildTerminalsResizeParams });
+  connection.setDesktopLocked = () => {};
+  store.terminalAttach = async () => '';
+  let timer;
+  const { TerminalPage } = load('pages/TerminalPage.ets', {
+    Vt100Emulator, setTimeout(fn) { timer = fn; return 1; }, clearTimeout() { timer = undefined; },
+  });
+  const page = Object.assign(new TerminalPage.struct(), {
+    store, hostId: 'h1', terminalId: 'term', locked: false, canvasWidthVp: 312, canvasHeightVp: 342,
+  });
+  page.aboutToAppear();
+  t.after(() => page.aboutToDisappear());
+  await until(() => peer.requests.length === 1);
+  await peer.send({ type: 'response', id: peer.requests[0].id, result: null });
+  await until(() => page.sentCols === 40);
+  page.canvasWidthVp = 608;
+  page.scheduleResize(false);
+  securityLock.isLocked = true;
+  securityLock.lockCount++;
+  store.setDesktopLocked(true);
+  timer();
+  await delay(0);
+  assert.equal(peer.requests.length, 1);
+  assert.equal(page.sentCols, 40);
+  securityLock.isLocked = false;
+  store.setDesktopLocked(false);
+  await until(() => peer.requests.length === 2);
+  assert.deepEqual(peer.requests.map(r => [r.method, r.params.id, r.params.cols, r.params.rows]),
+    [['terminals.resize', 'term', 40, 20], ['terminals.resize', 'term', 80, 20]]);
+  assert.equal(page.sentCols, 40);
+  await peer.send({ type: 'response', id: peer.requests[1].id, result: null });
+  await until(() => page.sentCols === 80);
+  page.scheduleResize(true);
+  await delay(0);
+  assert.equal(peer.requests.length, 2);
+});

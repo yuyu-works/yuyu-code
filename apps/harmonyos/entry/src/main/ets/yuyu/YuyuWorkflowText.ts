@@ -88,6 +88,10 @@ export function workflowRetryText(lang: string, list: boolean): string {
   return zh ? '重试' : 'Retry';
 }
 
+export function deliveryPathCopyFailed(language: string): string {
+  return language.toLowerCase().startsWith('zh') ? '未能复制文件路径，请重试。' : 'Could not copy the file path. Try again.';
+}
+
 export function taskReadFailed(language: string): string {
   return language.startsWith('zh') ? '未能打开这条需求' : "Couldn't open this task";
 }
@@ -106,4 +110,8 @@ export function workflowUsage(language: string, count: number, enabled: boolean)
 
 export function noMatchingWorkflows(language: string): string {
   return language.startsWith('zh') ? '没有匹配的工作流' : 'No matching workflows';
+}
+
+export function workflowFromMarketplace(language: string): string {
+  return language.startsWith('zh') ? '从市场找' : 'From the Marketplace';
 }

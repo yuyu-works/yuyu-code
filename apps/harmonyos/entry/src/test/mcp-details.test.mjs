@@ -490,7 +490,7 @@ test('MCP instances stop only the displayed running process on the original conn
   const writes = [];
   const pending = Promise.withResolvers();
   store.requestHost = (...args) => { writes.push(args); return pending.promise; };
-  store.fetchMcpInstances = async () => [stopped];
+  store.fetchMcpInstances = async () => writes.length === 0 ? [running, stopped] : [stopped];
   const stop = controls(page).find(c => c.label === 'Stop').press;
   allowed = false;
   stop();
@@ -498,8 +498,9 @@ test('MCP instances stop only the displayed running process on the original conn
   allowed = true;
   stop();
   stop();
+  await settle();
   assert.equal(writes.length, 1);
-  assert.deepEqual(writes[0].slice(0, 3), ['A', 'market.mcpStop', { serverId: 'test', instance: 'p1' }]);
+  assert.deepEqual(writes[0].slice(0, 3), ['A', 'market.mcpStop', { serverId: 'test', instance: 'p1', startedAt: 1000 }]);
   assert.equal(writes[0][5], 'noReplay');
   allowed = false;
   assert.equal(writes[0][4](), false);
@@ -607,4 +608,69 @@ test('MCP history and running processes open only sessions still known on the ow
   instance();
   errorLink();
   assert.equal(opened.length, 3);
+});
+
+test('a conflicting MCP save only acknowledges the fields it submitted', async () => {
+  const { page, store, server, writes } = detail();
+  const read = Promise.withResolvers();
+  library(store, () => read.promise);
+  page.editIdleMinutes = '25';
+  page.saveSettingsForm();
+  page.editCommand = 'draft';
+  const latest = { ...server.raw, spec: { type: 'stdio', command: 'updated' }, run: { idleMinutes: 20 } };
+  read.resolve({ marketplace: { mcp: [latest] } });
+  await settle();
+  assert.equal(writes.length, 0);
+  assert.match(page.errorText, /changed/i);
+  assert.equal(page.editCommand, 'draft');
+  assert.equal(page.editIdleMinutes, '25');
+  page.saveSettingsForm();
+  await settle();
+  assert.equal(writes.length, 0);
+  assert.match(page.errorText, /changed/i);
+  page.saveSettingsForm();
+  await settle();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].spec.command, 'draft');
+  assert.equal(writes[0].run.idleMinutes, 25);
+});
+
+test('MCP stop refreshes the instance and leaves a new process with the same id running', async () => {
+  const { page, store } = detail();
+  const instance = { id: 'i1', folder: 'Project', running: true, startedAt: 1000 };
+  store.hostWriteGuard = () => () => true;
+  store.fetchMcpInstances = async () => [instance];
+  await page.loadAll();
+  const writes = [];
+  store.requestHost = async (...args) => { writes.push(args); };
+  store.fetchMcpInstances = async () => [{ ...instance, startedAt: 2000 }];
+  await page.stopInstance(page.instances[0]);
+  assert.equal(writes.length, 0);
+  assert.equal(page.instances[0].startedAt, 2000);
+  assert.equal(page.stopping, false);
+});
+
+test('MCP stop rechecks the connection and permission after reading the process', async () => {
+  for (const change of ['connection', 'permission', 'removed', 'failed']) {
+    const { page, store } = detail();
+    const instance = { id: 'i1', folder: 'Project', running: true, startedAt: 1000 };
+    let allowed = true;
+    let generation = 1;
+    store.hostWriteGuard = () => () => allowed;
+    store.hostConnectionGeneration = () => generation;
+    store.fetchMcpInstances = async () => [instance];
+    await page.loadAll();
+    const writes = [];
+    store.requestHost = async (...args) => { writes.push(args); };
+    const read = Promise.withResolvers();
+    store.fetchMcpInstances = () => read.promise;
+    const pending = page.stopInstance(page.instances[0]);
+    if (change === 'connection') generation++;
+    if (change === 'permission') allowed = false;
+    if (change === 'failed') read.reject(new Error('offline'));
+    else read.resolve(change === 'removed' ? [] : [instance]);
+    await pending;
+    assert.equal(writes.length, 0, change);
+    assert.equal(page.stopping, false);
+  }
 });

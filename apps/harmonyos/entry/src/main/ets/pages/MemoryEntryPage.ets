@@ -28,7 +28,7 @@ import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { scaledFont } from '../theme/Typography';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { askLinkConfirmation } from '../components/LinkConfirmationSheet';
-import { MarkdownText } from '../components/MarkdownText';
+import { HostMarkdownText } from '../components/ArtifactLinkHosts';
 import { MemoryReadOnlyPill } from '../components/MemoryProviderParts';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast } from '../components/ToastOverlay';
@@ -263,7 +263,9 @@ export struct MemoryEntryPage {
               }
               if (this.bodyDraft.trim().length > 0) {
                 Divider().color(this.palette.lineSubtle).strokeWidth(0.5);
-                MarkdownText({
+                HostMarkdownText({
+                  store: this.store,
+                  hostId: this.hostId,
                   blocks: parseMarkdown(this.bodyDraft),
                   palette: this.palette,
                   language: this.strings.language,

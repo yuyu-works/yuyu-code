@@ -2,10 +2,12 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { terminalPageText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
+import { projectFilesText, terminalPageText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
+import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
+import { fileDrafts } from '../main/ets/state/FileDrafts.ts';
 import { hasNoDeviceAuth } from '../main/ets/state/SecurityLockModel.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as protocol from '../main/ets/state/TerminalProtocol.ts';
 import { parseMobileDeviceWireEvent } from '../main/ets/state/MobileDeviceProtocol.ts';
 
@@ -13,8 +15,9 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 const { deviceDisconnectLabel, SurfaceTabPill } = load('components/LiveSurfaceParts.ets', kit);
 const info = (id, projectPath = '/p') => protocol.parseTerminalInfoFull({ id, projectPath, title: id });
 
-function surfaces(options = {}) {
+function surfaceParts(options) {
   const created = [], guards = [], listed = [], deviceCalls = [], toasts = [], prompts = [];
+  const folders = [];
   let connection, tell, closed = 0;
   const kept = options.kept ?? {};
   const prefs = load('state/AppearancePrefs.ets', { preferences: { getPreferencesSync: () => ({
@@ -57,16 +60,22 @@ function surfaces(options = {}) {
     terminalCreate: async (...args) => {
       created.push(args.slice(0, 5));
       guards.push(args[5]);
+      folders.push(args[6]);
       return options.create?.() ?? info('new', args[1]);
     },
   };
-  const page = open(SurfacesPage, {
-    store, hostId: 'h', projectPath: options.project ?? '', language: 'en', palette: {},
-    terminalOnly: !options.session, sessionId: options.session ?? '', initialFocus: 'terminal',
-    onClose: () => { closed++; },
-  });
-  return { page, kept, created, guards, listed, deviceCalls, toasts, prompts, security, closed: () => closed,
+  return { SurfacesPage, store, prefs, kept, created, guards, folders, listed, deviceCalls, toasts, prompts, security,
+    close: () => { closed++; }, closed: () => closed,
     reconnect: () => connection('h'), event: (type, data) => tell('h', { type, raw: { type, ...data } }) };
+}
+
+function surfaces(options = {}) {
+  const view = surfaceParts(options);
+  const page = open(view.SurfacesPage, {
+    store: view.store, hostId: 'h', projectPath: options.project ?? '', language: 'en', palette: {},
+    terminalOnly: !options.session, sessionId: options.session ?? '', initialFocus: 'terminal', onClose: view.close,
+  });
+  return { ...view, page };
 }
 
 test('only new background output marks a terminal, once, until selected or removed', async t => {
@@ -347,13 +356,88 @@ test('changing terminal font resizes the live grid immediately', () => {
   const sizes = [];
   const { TerminalPage } = load('pages/TerminalPage.ets', { ...kit, ...protocol });
   const page = Object.assign(new TerminalPage.struct(), {
-    hostId: 'h', terminalId: 't', store: { terminalResize: (...args) => sizes.push(args) },
+    hostId: 'h', terminalId: 't', locked: false, store: {
+      hostPairingKey: () => 'pair', terminalResize: async (...args) => sizes.push(args.slice(0, 4)),
+    },
     canvasWidthVp: 386, canvasHeightVp: 342, fontSize: 12,
   });
   page.scheduleResize(true);
   page.fontSize = 18;
   page.onFontChanged();
   assert.deepEqual(sizes, [['h', 't', 50, 20], ['h', 't', 33, 13]]);
+});
+
+function resizePage() {
+  const requests = [];
+  let pairing = 'one';
+  const { TerminalPage } = load('pages/TerminalPage.ets', { ...kit, ...protocol });
+  const page = Object.assign(new TerminalPage.struct(), {
+    hostId: 'h', terminalId: 't', locked: false, canvasWidthVp: 312, canvasHeightVp: 342,
+    store: {
+      hostPairingKey: () => pairing,
+      terminalResize: (_host, _id, cols, rows, current) => {
+        const result = Promise.withResolvers();
+        requests.push({ cols, rows, current, ...result });
+        return result.promise;
+      },
+    },
+  });
+  return { page, requests, replace: () => { pairing = 'two'; } };
+}
+
+test('terminal resize keeps the latest acknowledgement and retries only the active pairing', async () => {
+  const { page, requests, replace } = resizePage();
+  page.scheduleResize(true);
+  page.canvasWidthVp = 608;
+  page.scheduleResize(true);
+  assert.equal(requests.length, 2);
+  assert.equal(page.sentCols, 0);
+  requests[1].resolve();
+  await tick();
+  requests[0].resolve();
+  await tick();
+  assert.equal(page.sentCols, 80);
+  page.canvasWidthVp = 386;
+  page.scheduleResize(true);
+  page.locked = true;
+  page.onLockChanged();
+  page.locked = false;
+  page.onLockChanged();
+  requests[2].reject(new Error('offline'));
+  await tick();
+  assert.deepEqual(requests.map(r => r.cols), [40, 80, 50, 50]);
+  assert.equal(requests[3].current(), true);
+  page.locked = true;
+  page.onLockChanged();
+  assert.equal(requests[3].current(), false);
+  requests[3].reject(new Error('offline'));
+  await tick();
+  replace();
+  page.locked = false;
+  page.onLockChanged();
+  assert.equal(requests.length, 4);
+  page.aboutToDisappear();
+});
+
+test('terminal resize restores the original layout even with an earlier size in flight', async () => {
+  const { page, requests } = resizePage();
+  page.scheduleResize(true);
+  requests[0].resolve();
+  await tick();
+  page.canvasWidthVp = 608;
+  page.scheduleResize(true);
+  page.canvasWidthVp = 386;
+  page.scheduleResize(false);
+  page.canvasWidthVp = 312;
+  page.scheduleResize(true);
+  assert.deepEqual(requests.map(r => r.cols), [40, 80, 40]);
+  assert.equal(requests[1].current(), false);
+  page.aboutToDisappear();
+  assert.equal(requests[2].current(), false);
+  requests[1].resolve();
+  requests[2].resolve();
+  await tick();
+  assert.equal(page.sentCols, 0);
 });
 
 test('closing the view or disconnecting during a read cannot start a terminal', async () => {
@@ -469,6 +553,7 @@ test('an old attach reply cannot replace the active terminal replay', async () =
   const { TerminalPage } = load('pages/TerminalPage.ets', { ...kit, ...protocol });
   const page = Object.assign(new TerminalPage.struct(), {
     hostId: 'h', terminalId: 'old', store: {
+      hostPairingKey: () => 'pair',
       terminalAttach: (_host, id) => id === 'old' ? late.promise : Promise.resolve('active'),
       terminalResize: async () => {},
     },
@@ -562,36 +647,124 @@ test('queued input and interrupt stay on their original computer and report unce
   }
 });
 
+async function filePanel(route, options = {}) {
+  const view = surfaceParts(options);
+  Object.assign(view.store, {
+    hostWriteGuard: () => () => !options.expired,
+    listProjectFiles: async () => ({ paths: ['src/a.ts', 'top.txt'], truncated: false }),
+    gitChangesDetailed: async () => [],
+    canReadProjectFiles: () => true, hostConnectionGeneration: () => 1, watchProjectFiles: () => () => {},
+  });
+  const { FilesPage } = load('components/FilesPage.ets', {
+    emptySecuritySnapshot: () => ({ locked: false }), ...kit, ...view.prefs, ...load('theme/GitFilesStrings.ets'), fileDrafts, projectFilesText, terminalPageText, hostFilesCopy,
+    SurfacesPage: view.SurfacesPage, scaledFont: n => n,
+  });
+  const parts = { ...load('theme/WorkbenchSwarmStrings.ets'), FilesPage };
+  const sheet = load('components/SessionWorkbenchSheet.ets', parts);
+  const { SessionWorkbenchPane } = load('components/SessionWorkbenchPane.ets', { ...parts, ...sheet });
+  const { SessionPanelSheet } = load('components/SessionPanelSheets.ets', { FilesPage });
+  const props = { store: view.store, strings: { language: options.language ?? 'en' }, palette: {},
+    sessionId: options.session ?? 'h/s' };
+  const parent = route === 'panel'
+    ? open(SessionPanelSheet, { ...props, panel: 'files', embedded: true, hostIdOverride: 'h', projectPathOverride: '/work' })
+    : open(route === 'pane' ? SessionWorkbenchPane : sheet.SessionWorkbenchSheet,
+      { ...props, initialTarget: { kind: 'files' }, hostId: 'h', projectPath: '/work' });
+  const files = mountedComponent(parent, FilesPage);
+  await tick();
+  files.toggleFolder('src');
+  const item = path => files.rowMenu(files.visibleRows().find(row => row.path === path))
+    .find(entry => entry.value === (options.language === 'zh-CN' ? '在终端里打开' : 'Open in terminal'));
+  const terminal = () => mountedComponent(files, view.SurfacesPage);
+  return { ...view, files, item, terminal };
+}
+
+for (const [route, path, folder] of [['sheet', 'src/a.ts', 'src'], ['pane', 'src', 'src'], ['panel', 'top.txt', undefined]]) {
+  test(route + ' opens the selected project folder in a new terminal, even with an existing tab', async () => {
+    const view = await filePanel(route, { list: () => [info('old', '/work')], language: route === 'pane' ? 'zh-CN' : 'en' });
+    view.item(path).action();
+    const terminal = view.terminal();
+    await tick();
+    assert.deepEqual(view.created, [['h', '/work', 80, 24, 's']]);
+    assert.deepEqual(view.folders, [folder]);
+    assert.equal(terminal.selectedId, 'new');
+    view.reconnect();
+    await tick();
+    assert.equal(view.created.length, 1);
+    terminal.onClose();
+    assert.equal(view.terminal(), undefined);
+    view.files.aboutToDisappear();
+  });
+}
+
+test('project menus recheck terminal permission, connection and session before opening', async () => {
+  const options = { allowed: false };
+  const view = await filePanel('pane', options);
+  const menu = () => controls(view.files).filter(c => c.label === 'Open in terminal');
+  assert.equal(menu().length, 0);
+  options.allowed = true;
+  const button = menu()[0];
+  options.online = false;
+  assert.equal(menu().length, 0);
+  button.press();
+  assert.equal(view.terminal(), undefined);
+  options.online = true;
+  options.allowed = false;
+  button.press();
+  assert.equal(view.terminal(), undefined);
+  options.allowed = true;
+  view.files.sessionId = 'h/other';
+  button.press();
+  assert.equal(view.terminal(), undefined);
+  assert.deepEqual(view.created, []);
+  view.files.aboutToDisappear();
+});
+
+test('a file terminal waits for unlock and never replays a stale folder request', async () => {
+  for (const expired of [true, false]) {
+    const options = { session: '', kept: { 'terminal.leftAt': Date.now() - 300000 }, auth: () => 'canceled' };
+    const view = await filePanel('sheet', options);
+    view.item('src').action();
+    const terminal = view.terminal();
+    await tick();
+    assert.equal(terminal.locked, true);
+    assert.deepEqual(view.created, []);
+    options.expired = expired;
+    options.auth = () => 'success';
+    await terminal.unlockTerminal(false);
+    await tick();
+    assert.deepEqual(view.created, expired ? [] : [['h', '/work', 80, 24, undefined]]);
+    options.expired = false;
+    view.reconnect();
+    await tick();
+    assert.equal(view.created.length, expired ? 0 : 1);
+    view.files.aboutToDisappear();
+  }
+});
+
 test('file menu creation checks its active session and waits for a fresh list on a lost reply', async () => {
-  const sent = Promise.withResolvers(), list = Promise.withResolvers(), notices = [], reads = [];
-  let guard;
-  const { SessionPanelSheet } = load('components/SessionPanelSheets.ets', {
-    ...kit, ...protocol, terminalPageText, rawSessionIdOf: id => id.split('/')[1],
-  });
-  const panel = open(SessionPanelSheet, {
-    hostIdOverride: 'h', projectPathOverride: '/work', sessionId: 'h/s', panel: 'files', strings: { language: 'zh-CN' },
-    store: {
-      listProjectFiles: async () => ({ paths: [], truncated: false }),
-      terminalCreate: (...args) => { guard = args[5]; return sent.promise; },
-      listTerminalsFull: (...args) => { reads.push(args); return list.promise; },
-      showToast: text => notices.push(text),
-    },
-  });
-  const pending = panel.createAndOpenTerminal('src');
-  assert.equal(typeof guard, 'function');
+  const sent = Promise.withResolvers(), list = Promise.withResolvers();
+  const options = { language: 'zh-CN', create: () => sent.promise };
+  const view = await filePanel('panel', options);
+  view.item('src').action();
+  const terminal = view.terminal();
+  await tick();
+  const guard = view.guards[0];
   assert.ok(guard());
-  panel.sessionId = 'h/other';
+  view.files.sessionId = 'h/other';
   assert.equal(guard(), false);
-  panel.sessionId = 'h/s';
+  view.files.sessionId = 'h/s';
+  options.list = () => list.promise;
   sent.reject(new Error('host_restarted'));
   await tick();
-  assert.deepEqual(reads, [['h', '/work']]);
-  assert.match(notices[0], /不确定有没有执行/);
-  assert.equal(panel.surfaceBusy, true);
+  assert.deepEqual(view.listed, [{ projectPath: '/work' }, { projectPath: '/work' }]);
+  assert.match(view.toasts[0], /不确定有没有执行/);
+  await terminal.createNewTerminal();
+  assert.equal(view.created.length, 1);
   list.resolve([info('t', '/work')]);
-  await pending;
-  assert.equal(panel.surfaceBusy, false);
-  panel.aboutToDisappear();
+  await tick();
+  assert.equal(terminal.selectedId, 't');
+  assert.equal(view.created.length, 1);
+  view.files.aboutToDisappear();
   assert.equal(guard(), false);
 });
 

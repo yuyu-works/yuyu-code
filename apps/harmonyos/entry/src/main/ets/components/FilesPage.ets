@@ -4,13 +4,17 @@
 //   Duplicate & Cut/Copy/Paste (`files.copy` / `files.rename`), and Two-Stage Trash -> Permanent Delete (`files.delete`)
 // - Mention in conversation, Copy path / Copy relative path, Open in terminal, and rich LocalFilePreviewSheet.
 
+import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
+import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { backSteps } from '../state/BackSteps';
+import type { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   buildFileTreeRows,
   fileMatchSpans,
   findEditorMatches,
   foldersAbove,
+  formatDiskBytes,
   isLazyIgnoredFolder,
   isValidProjectRelativePath,
   mediaKindOfPath,
@@ -21,17 +25,22 @@ import type { FileTreeRow, GitChangedFileItem, HighlightSpan, IgnoredFileTree, P
 import type { AppStore } from '../state/AppStore';
 import { isTrashUnavailableError } from '../state/GitFilesProtocol';
 import { HostCallError } from '../state/HostSessions';
+import { HostFileExport } from '../state/HostFileTransfer';
+import type { HostFileDownload, HostFileSink } from '../state/HostFilesState';
 import {
   APPEARANCE_KEY_FILES_HIDDEN, APPEARANCE_KEY_FILES_IGNORED, loadStoredBooleanPref, writeAppearancePref,
 } from '../state/AppearancePrefs';
 import type { FileSearchMatch, HostFileList } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
-import { projectFilesText } from '../yuyu/YuyuProjectToolsText';
+import { projectFilesText, terminalPageText } from '../yuyu/YuyuProjectToolsText';
+import { fileExportError, hostFilesCopy } from '../yuyu/YuyuHostFilesText';
 import { gitFilesCopy } from '../theme/GitFilesStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { confirmFileDrafts, FileDraftReview, FilePreviewPage } from '../pages/FileEditorPage';
 import type { FileEditorExit } from '../pages/FileEditorPage';
+import { SurfacesPage } from '../pages/SurfacesPage';
+import type { FileTerminalRequest } from '../pages/SurfacesPage';
 import type { FileDraftItem } from '../state/FileDrafts';
 import { fileDrafts } from '../state/FileDrafts';
 import { YuyuIcon } from './YuyuIcon';
@@ -72,12 +81,23 @@ function groupFileHits(matches: FileSearchMatch[], query: string): FileHitGroup[
 @Component
 export struct FilesPage {
   @ObjectLink @Watch('storeChanged') store: AppStore;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('storeChanged') foreground: boolean = true;
+  @StorageProp(APP_INACTIVE_PRIVACY_KEY) @Watch('storeChanged') inactive: boolean = false;
+  @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('storeChanged') security: SecurityLockSnapshot = emptySecuritySnapshot();
+  private stopWatching?: () => void;
+  private watchSupported: boolean = false;
+  private filesChanged: boolean = false;
+  private changeTimer: number = -1;
+  private readable: boolean = false;
+  private connection: number = 0;
+  private readEpoch: number = 0;
   private draftRevision: number = 0;
   private treeRevision: string = '';
   private online: boolean = false;
   private projectReady: boolean = false;
   @Prop @Watch('projectChanged') hostId: string = '';
   @Prop @Watch('projectChanged') projectPath: string = '';
+  @Prop @Watch('closeTerminal') sessionId: string = '';
   @Prop @Watch('refreshRequested') refreshVersion: number = 0;
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
@@ -107,6 +127,10 @@ export struct FilesPage {
   @State private previewLine: number = 0;
   @State private previewEditOnOpen: boolean = false;
   @State private previewOpen: boolean = false;
+  private exporter?: HostFileExport;
+  private exportBusy: boolean = false;
+  @State private exportPercent: number = -1;
+  @State private exportError: string = '';
   // Write dialog state
   @State private promptMode: 'none' | 'createFile' | 'createFolder' | 'rename' = 'none';
   @State private promptOpen: boolean = false;
@@ -120,9 +144,13 @@ export struct FilesPage {
   @State private deletePermanent: boolean = false;
   @State private deleteConfirmOpen: boolean = false;
   onMentionPath?: (relPath: string) => void;
-  onOpenInTerminal?: (folderRel: string) => void;
+  @State private terminalOpen: boolean = false;
+  private fileTerminal?: FileTerminalRequest;
   onOpenMediaPath?: (relPath: string) => void;
 
+  private archive?: HostFileExport;
+  @State private archiveBytes: number = -1;
+  @State private archiveError: string = '';
   private editorExit: FileEditorExit = {};
   private projectRevision: number = 0;
   private reviewItems: FileDraftItem[] = [];
@@ -134,9 +162,20 @@ export struct FilesPage {
     this.openProject();
   }
 
+  private closeArchive(): void {
+    this.archive?.close();
+    this.archive = undefined;
+    this.archiveBytes = -1;
+    this.archiveError = '';
+  }
+
   aboutToDisappear(): void {
+    this.closeArchive();
     this.projectReady = false;
+    this.stopFileWatch();
     this.projectRevision++;
+    this.closeTerminal();
+    this.closeExports();
     this.loadVersion++;
     this.resetReads();
   }
@@ -154,7 +193,65 @@ export struct FilesPage {
       this.projectChanged();
       return;
     }
-    if (this.online !== this.store.hostOnline(this.hostId)) this.refreshRequested();
+    const online = this.store.hostOnline(this.hostId);
+    const connection = this.store.hostConnectionGeneration(this.hostId);
+    const readable = this.canRead();
+    const reconnect = this.online !== online || this.connection !== connection;
+    if (!reconnect && this.readable === readable) return;
+    this.readable = readable;
+    this.online = online;
+    this.connection = connection;
+    this.readEpoch++;
+    this.loadVersion++;
+    clearTimeout(this.changeTimer);
+    if (reconnect) this.stopFileWatch();
+    if (!readable) {
+      this.resetReads(true);
+      if (!online) this.refreshRequested();
+      return;
+    }
+    this.startFileWatch();
+    if (reconnect || this.watchSupported || this.filesChanged || !this.hasListing) {
+      this.refreshInPlace();
+      if ((reconnect || this.searchingText) && this.contentSearch()) void this.runContentSearch(this.query);
+    }
+  }
+
+  private canRead(): boolean {
+    return this.projectReady && this.foreground && !this.inactive && !this.security.locked &&
+      this.store.canReadProjectFiles(this.hostId);
+  }
+
+  private startFileWatch(): void {
+    if (this.stopWatching || !this.readable || !this.projectPath || !this.hostId) return;
+    this.stopWatching = this.store.watchProjectFiles(this.hostId, this.projectPath, (): void => {
+      this.filesChanged = true;
+      clearTimeout(this.changeTimer);
+      if (this.canRead()) {
+        this.changeTimer = setTimeout((): void => this.refreshInPlace(), 1000);
+      }
+    }, (): void => { this.watchSupported = true; });
+  }
+
+  private stopFileWatch(): void {
+    clearTimeout(this.changeTimer);
+    this.stopWatching?.();
+    this.stopWatching = undefined;
+  }
+
+  private refreshInPlace(): void {
+    if (!this.canRead() || this.draftRevision !== this.store.fileDraftRevision ||
+      this.treeRevision !== this.cacheRevision()) return;
+    clearTimeout(this.changeTimer);
+    const changed = this.filesChanged;
+    this.filesChanged = false;
+    void this.reload(true);
+    if (this.previewOpen && (changed || this.watchSupported || this.editorExit.needsRead?.())) {
+      const epoch = this.readEpoch;
+      const path = this.previewPath;
+      this.editorExit.refresh?.(changed, (): boolean => epoch === this.readEpoch && this.previewOpen &&
+        this.previewPath === path && this.canRead());
+    }
   }
 
   private refreshRequested(): void {
@@ -164,8 +261,12 @@ export struct FilesPage {
   }
 
   private projectChanged(): void {
+    this.closeArchive();
     this.projectReady = false;
+    this.stopFileWatch();
     const revision = ++this.projectRevision;
+    this.closeTerminal();
+    this.closeExports();
     this.loadVersion++;
     this.resetReads();
     this.list = { paths: [], truncated: false };
@@ -193,11 +294,17 @@ export struct FilesPage {
   }
 
   private openProject(): void {
-    this.editorExit = {};
+    this.readEpoch++;
+    this.editorExit = { canRead: (): boolean => this.canRead() };
+    this.filesChanged = false;
+    this.watchSupported = false;
     const drafts = fileDrafts(this.store).scope(this.hostId, this.projectPath);
     this.draftRevision = this.store.fileDraftRevision;
     this.treeRevision = this.cacheRevision();
     this.projectReady = true;
+    this.connection = this.store.hostConnectionGeneration(this.hostId);
+    this.readable = this.canRead();
+    this.startFileWatch();
     drafts.detach();
     this.previewPath = drafts.activePath;
     this.previewLine = 0;
@@ -240,7 +347,7 @@ export struct FilesPage {
     if (this.showIgnored) this.updateIgnoredRoots();
   }
 
-  async reload(): Promise<void> {
+  async reload(quiet: boolean = false): Promise<void> {
     const version = ++this.loadVersion;
     this.online = this.store.hostOnline(this.hostId);
     this.errorText = '';
@@ -255,21 +362,25 @@ export struct FilesPage {
       this.loading = false;
       return;
     }
-    this.loading = true;
+    if (!this.canRead()) return;
+    const keepTree = quiet && this.hasListing;
+    this.loading = !keepTree;
+    const current = (): boolean => version === this.loadVersion && this.canRead() &&
+      this.draftRevision === this.store.fileDraftRevision && this.treeRevision === this.cacheRevision() &&
+      this.connection === this.store.hostConnectionGeneration(this.hostId);
     try {
       const results = await Promise.all([
-        this.store.listProjectFiles(this.hostId, this.projectPath),
-        this.store.gitChangesDetailed(this.hostId, this.projectPath).catch((): GitChangedFileItem[] | null => null),
+        this.store.listProjectFiles(this.hostId, this.projectPath, current),
+        this.store.gitChangesDetailed(this.hostId, this.projectPath, current).catch((): GitChangedFileItem[] | null => null),
       ]);
-      if (version !== this.loadVersion || this.draftRevision !== this.store.fileDraftRevision ||
-        this.treeRevision !== this.cacheRevision() || !this.store.hostOnline(this.hostId)) return;
-      this.resetReads();
+      if (!current()) return;
+      this.resetReads(keepTree && this.showIgnored);
       this.list = results[0];
       this.hasListing = true;
       this.rememberTree();
       if (this.showIgnored) {
         this.updateIgnoredRoots();
-        this.loadOpenFolders();
+        this.loadOpenFolders(keepTree);
       }
       const changes = results[1];
       if (changes === null) {
@@ -280,7 +391,7 @@ export struct FilesPage {
         this.changesMap = map;
       }
     } catch (err) {
-      if (version === this.loadVersion) this.errorText = err instanceof Error ? err.message : String(err);
+      if (!keepTree && current()) this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
       if (version === this.loadVersion) this.loading = false;
     }
@@ -299,19 +410,19 @@ export struct FilesPage {
     this.searchTruncated = false;
     this.searchingText = false;
     const q = rawQuery.slice(1).trim();
-    if (!this.contentSearch() || q.length === 0 || !this.store.hostOnline(host)) return;
+    if (!this.contentSearch() || q.length === 0 || !this.canRead()) return;
     const owner = this.store.fileDraftRevision;
     const revision = this.projectRevision;
     this.searchingText = true;
     if (typing) {
       await new Promise<void>((resolve) => { setTimeout(resolve, 250); });
       if (version !== this.searchVersion || revision !== this.projectRevision ||
-        owner !== this.store.fileDraftRevision || rawQuery !== this.query || !this.store.hostOnline(host)) return;
+        owner !== this.store.fileDraftRevision || rawQuery !== this.query || !this.canRead()) return;
     }
     const result = await this.store.searchProjectFiles(host, project, q).catch((): null => null);
     if (version !== this.searchVersion || revision !== this.projectRevision ||
       owner !== this.store.fileDraftRevision || host !== this.hostId ||
-      project !== this.projectPath || rawQuery !== this.query || !this.store.hostOnline(host)) return;
+      project !== this.projectPath || rawQuery !== this.query || !this.canRead()) return;
     this.searchGroups = groupFileHits(result?.matches ?? [], q);
     this.searchTruncated = result?.truncated === true;
     this.searchFailed = result === null;
@@ -332,15 +443,15 @@ export struct FilesPage {
     this.ignoredRoots = roots;
   }
 
-  private loadOpenFolders(): void {
+  private loadOpenFolders(refresh: boolean = false): void {
     if (!this.showIgnored || this.ignoredRoots.size === 0) return;
     for (const path of this.expandedList) {
-      if (!this.folderErrors.has(path)) void this.loadFolder(path);
+      if (!this.folderErrors.has(path) && (!refresh || this.ignoredRoots.has(path))) void this.loadFolder(path, refresh);
     }
   }
 
-  private async loadFolder(path: string): Promise<void> {
-    if (!this.store.hostOnline(this.hostId) || !this.showIgnored || this.loadingFolders.has(path) || this.folderReads.has(path) ||
+  private async loadFolder(path: string, refresh: boolean = false): Promise<void> {
+    if (!this.canRead() || !this.showIgnored || this.loadingFolders.has(path) || (!refresh && this.folderReads.has(path)) ||
       !this.expandedList.includes(path) || !isLazyIgnoredFolder(path, this.ignoredRoots, this.folderReads)) return;
     if (foldersAbove(path).some((parent: string): boolean => !this.expandedList.includes(parent))) return;
     const reads = this.folderReads;
@@ -349,14 +460,15 @@ export struct FilesPage {
     this.loadingFolders.add(path);
     this.folderErrors.delete(path);
     try {
-      const list = await this.store.listProjectFolder(host, project, path);
+      const list = await this.store.listProjectFolder(host, project, path,
+        (): boolean => reads === this.folderReads && this.canRead());
       if (reads !== this.folderReads || host !== this.hostId || project !== this.projectPath ||
         this.draftRevision !== this.store.fileDraftRevision || this.treeRevision !== this.cacheRevision() ||
-        !this.store.hostOnline(host)) return;
+        !this.canRead()) return;
       this.folderReads.set(path, list);
       this.rememberTree();
       for (const child of list.folders) {
-        if (this.expandedList.includes(child)) void this.loadFolder(child);
+        if (this.expandedList.includes(child)) void this.loadFolder(child, refresh);
       }
     } catch (err) {
       if (reads === this.folderReads && host === this.hostId && project === this.projectPath) {
@@ -606,8 +718,103 @@ export struct FilesPage {
     return this.store.hostById(this.hostId)?.name ?? (this.zh() ? '这台电脑' : 'this computer');
   }
 
+  private closeExports(): void {
+    this.exporter?.close();
+    this.exporter = undefined;
+    this.exportBusy = false;
+    this.exportPercent = -1;
+    this.exportError = '';
+  }
+
+  private async exportRow(row: FileTreeRow, revision: number, action: 'share' | 'save'): Promise<void> {
+    if (this.exportBusy || !this.projectReady || revision !== this.projectRevision ||
+      !this.store.hostOnline(this.hostId) || this.changesMap?.get(row.path) === 'deleted') return;
+    const host = this.hostId;
+    const project = this.projectPath;
+    const exporter = this.exporter ?? new HostFileExport();
+    this.exporter = exporter;
+    const current = (): boolean => this.exporter === exporter && this.projectRevision === revision &&
+      this.hostId === host && this.projectPath === project;
+    this.exportBusy = true;
+    this.exportError = '';
+    try {
+      const guard = this.store.hostWriteGuard(host);
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const error = await exporter.run(context, row.name, action, (): boolean => current() && guard(),
+        (percent: number): void => { if (current()) this.exportPercent = percent; },
+        async (task: HostFileDownload, sink: HostFileSink): Promise<boolean> => {
+          await task.receive(this.store.requireHostClient(host), row.path, project, undefined, sink);
+          return true;
+        });
+      if (current()) this.exportError = error;
+    } catch {
+      if (current()) this.exportError = 'offline';
+    } finally {
+      if (current()) {
+        this.exportBusy = false;
+        this.exportPercent = -1;
+      }
+    }
+  }
+
+  private async saveFolder(path: string, revision: number): Promise<void> {
+    if (!this.projectReady || this.projectRevision !== revision || this.archive || this.busy ||
+      !this.store.hostOnline(this.hostId)) return;
+    const host = this.hostId;
+    const project = this.projectPath;
+    const archive = new HostFileExport();
+    this.archive = archive;
+    this.archiveError = '';
+    const current = (): boolean => this.archive === archive && this.projectRevision === revision &&
+      this.hostId === host && this.projectPath === project && this.draftRevision === this.store.fileDraftRevision;
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const error = await archive.saveFolder(context, this.store, host, path, project, current,
+        (bytes: number): void => { if (current()) this.archiveBytes = bytes; });
+      if (current()) this.archiveError = error;
+    } finally {
+      if (this.archive === archive) {
+        this.archive = undefined;
+        this.archiveBytes = -1;
+      }
+    }
+  }
+
+  private canOpenTerminal(): boolean {
+    return this.store.hostOnline(this.hostId) && this.store.hostById(this.hostId)?.terminalAllowed === true &&
+      (!this.sessionId.includes('/') || this.sessionId.startsWith(this.hostId + '/'));
+  }
+
+  private closeTerminal(): void {
+    this.terminalOpen = false;
+    this.fileTerminal = undefined;
+  }
+
+  private openTerminal(folder: string, revision: number, session: string): void {
+    if (!this.projectReady || this.terminalOpen || revision !== this.projectRevision ||
+      session !== this.sessionId || !this.canOpenTerminal()) return;
+    const host = this.hostId;
+    const project = this.projectPath;
+    let guard: () => boolean;
+    try {
+      guard = this.store.hostWriteGuard(host);
+    } catch {
+      this.store.showToast(terminalPageText(this.language).notSent);
+      return;
+    }
+    const request: FileTerminalRequest = {
+      folder,
+      started: false,
+      current: (): boolean => this.terminalOpen && this.fileTerminal === request && this.sessionId === session &&
+        this.hostId === host && this.projectPath === project && this.canOpenTerminal() && guard(),
+    };
+    this.fileTerminal = request;
+    this.terminalOpen = true;
+  }
+
   private rowMenu(row: FileTreeRow): MenuElement[] {
     const items: MenuElement[] = [];
+    const revision = this.projectRevision;
     const folder = row.folder ? row.path : parentFolderOf(row.path);
     const online = this.store.hostOnline(this.hostId);
     if (online) {
@@ -623,11 +830,22 @@ export struct FilesPage {
       items.push({ value: this.copy().mentionInChat, action: (): void => { this.onMentionPath?.(row.path); } });
     }
     if (!online) return items;
-    if (this.onOpenInTerminal !== undefined) {
+    const validPath = isValidProjectRelativePath(row.path) && row.path !== '~' && !/^(?:[A-Za-z]:|~[\\/])/.test(row.path);
+    if (row.folder && validPath) {
+      items.push({ value: projectFilesText(this.language).downloadZip,
+        action: (): void => { void this.saveFolder(row.path, revision); } });
+    }
+    if (validPath && this.canOpenTerminal()) {
+      const session = this.sessionId;
       items.push({
-        value: this.copy().openInTerminal,
-        action: (): void => { this.onOpenInTerminal?.(folder); },
+        value: projectFilesText(this.language).openInTerminal,
+        action: (): void => this.openTerminal(folder, revision, session),
       });
+    }
+    if (validPath && !row.folder && row.gitStatus !== 'deleted') {
+      const words = hostFilesCopy(this.language);
+      items.push({ value: words.hostShare + '…', action: (): void => { void this.exportRow(row, revision, 'share'); } });
+      items.push({ value: words.hostDownload, action: (): void => { void this.exportRow(row, revision, 'save'); } });
     }
     items.push({ value: this.copy().rename, action: (): void => this.openRenamePrompt(row.path) });
     items.push({ value: this.copy().duplicate, action: (): void => { void this.duplicateItem(row.path); } });
@@ -655,6 +873,25 @@ export struct FilesPage {
       this.list.folders,
       ignored,
     );
+  }
+
+  @Builder
+  private TerminalSheet() {
+    if (this.terminalOpen && this.fileTerminal !== undefined) {
+      SurfacesPage({
+        store: this.store,
+        hostId: this.hostId,
+        sessionId: this.sessionId,
+        projectPath: this.projectPath,
+        terminalOnly: true,
+        initialFocus: 'terminal',
+        fileTerminal: this.fileTerminal,
+        palette: this.palette,
+        language: this.language,
+        isDark: this.isDark,
+        onClose: (): void => this.closeTerminal(),
+      });
+    }
   }
 
   @Builder
@@ -869,7 +1106,8 @@ export struct FilesPage {
           }
         }
       }, (row: FileTreeRow): string =>
-        JSON.stringify([row.path, row.folder, row.expanded, row.changed, row.ignored, row.depth, this.query]));
+        JSON.stringify([row.path, row.folder, row.expanded, row.changed, row.gitStatus, row.ignored, row.depth,
+          this.query, this.projectRevision, this.sessionId, this.store.hostOnline(this.hostId), this.canOpenTerminal()]));
     }.layoutWeight(1).width('100%').padding({ left: 6, right: 6, top: 4, bottom: 16 });
   }
 
@@ -919,6 +1157,17 @@ export struct FilesPage {
 
   build() {
     Column({ space: 0 }) {
+      if (this.archiveBytes >= 0) {
+        Row({ space: 12 }) {
+          Text(hostFilesCopy(this.language).hostPacking + ' ' + formatDiskBytes(this.archiveBytes))
+            .fontSize(14).fontColor(this.palette.ink).layoutWeight(1);
+          Button(this.copy().cancel).height(34).fontSize(14).fontColor(this.palette.control)
+            .backgroundColor(this.palette.controlTint).onClick((): void => this.archive?.cancel());
+        }.width('100%').padding({ left: 14, right: 14, top: 8 });
+      } else if (this.archiveError) {
+        Text(fileExportError(this.language, this.archiveError)).fontSize(14)
+          .fontColor(this.palette.dangerStrong).width('100%').padding(10);
+      }
       // Search & actions bar
       Column({ space: 8 }) {
         Row({ space: 8 }) {
@@ -966,6 +1215,17 @@ export struct FilesPage {
 
       Divider().color(this.palette.lineSubtle);
 
+      if (this.exportPercent >= 0) {
+        Row({ space: 12 }) {
+          Text(hostFilesCopy(this.language).hostDownloading + ' ' + this.exportPercent + '%')
+            .fontSize(14).fontColor(this.palette.ink).layoutWeight(1);
+          Button(this.copy().cancel).height(34).fontSize(14).fontColor(this.palette.control)
+            .backgroundColor(this.palette.controlTint).onClick((): void => this.exporter?.cancel());
+        }.width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 });
+      } else if (this.exportError) {
+        Text(fileExportError(this.language, this.exportError))
+          .fontColor(this.palette.dangerStrong).fontSize(14).width('100%').padding(12);
+      }
       if (!this.store.hostOnline(this.hostId) && this.hasListing && !this.contentSearch()) {
         Text(projectFilesText(this.language).offlineCache).fontSize(13).fontColor(this.palette.ink2).padding(10);
       }
@@ -1009,6 +1269,10 @@ export struct FilesPage {
       } else {
         this.Tree({ rows: this.visibleRows() });
       }
+      Column().width(0).height(0).bindSheet($$this.terminalOpen, this.TerminalSheet, {
+        onWillAppear: (): void => backSteps.notifyCover(),
+        height: SheetSize.LARGE, showClose: false,
+      });
       Column().width(0).height(0).bindSheet($$this.reviewOpen, this.ReviewSheet, {
         onWillAppear: (): void => backSteps.notifyCover(),
         height: SheetSize.LARGE, showClose: false,

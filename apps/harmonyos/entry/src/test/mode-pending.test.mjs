@@ -1310,3 +1310,35 @@ test('neither a saved grant button nor a quick answer can confirm sidebar remova
   assert.equal(calls.length, 1);
   assert.equal(calls[0].params.decision, 'decline');
 });
+
+test('Bot grant edits wait for the previous receipt before using the next grant list', async () => {
+  const lock = gate();
+  const first = { ...folder, path: '/first' };
+  const second = { ...folder, path: '/second', level: 'read' };
+  const bot = { id: 'bot', hostId: 'h1', name: 'Helper', grants: [first, second] };
+  const pending = Promise.withResolvers();
+  const writes = [];
+  const page = modePage('BotSettingsPage', lock, {
+    store: {
+      isHostConnected: () => true, botById: () => bot, hostById: () => ({ name: 'Home' }),
+      hostConnectionGeneration: () => 1,
+      updateBot: async (_host, _id, change, current) => {
+        assert.equal(current(), true);
+        writes.push(change.grants);
+        await pending.promise;
+        bot.grants = change.grants;
+      },
+    },
+  });
+  page.removeGrant(bot, first);
+  page.removeGrant(bot, second);
+  page.updateGrantLevel(bot, second, 'write');
+  page.addGrants(bot, [{ ...second, path: '/third' }]);
+  assert.deepEqual(writes, [[second]]);
+  pending.resolve();
+  await setImmediate();
+  page.removeGrant(bot, second);
+  await setImmediate();
+  assert.deepEqual(writes, [[second], []]);
+  assert.equal(lock.prompts, 0);
+});
