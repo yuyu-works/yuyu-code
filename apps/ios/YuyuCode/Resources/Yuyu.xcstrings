@@ -18608,23 +18608,6 @@
         }
       }
     },
-    "No runs yet (routine)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No runs yet"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "还没跑过"
-          }
-        }
-      }
-    },
     "First run %@.": {
       "extractionState": "manual",
       "localizations": {
@@ -18789,23 +18772,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "下一次"
-          }
-        }
-      }
-    },
-    "Tomorrow (routine run)": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tomorrow"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "明天"
           }
         }
       }

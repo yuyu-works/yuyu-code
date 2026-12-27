@@ -45,7 +45,7 @@ struct RoutineCardResults: View {
               host: host, routine: routine, run: run, store: store,
               artifacts: run.sessionId.flatMap { artifacts[$0] } ?? [],
               fresh: visit.unread.contains(run.id),
-              latest: run.id == history.latestFinished,
+              failures: run.id == history.latestFinished ? history.consecutiveFailures : 0,
               expanded: visit.expanded[run.id] ?? (run.id == history.latestSuccess)
             ) { visit.expanded[run.id] = $0 }
             .padding(.top, 8)
@@ -90,7 +90,7 @@ struct RoutineCardResults: View {
 
   private var empty: some View {
     VStack(spacing: 5) {
-      Text("No runs yet (routine)", tableName: "Yuyu")
+      Text("Not run yet (routine)", tableName: "Yuyu")
         .font(Typography.scaled(17, .semibold, relativeTo: .headline))
         .foregroundStyle(Palette.ink)
       if let at = routine.nextRunAt {
@@ -162,7 +162,7 @@ private struct RoutineResultCard: View {
   let store: RoutinesStore
   let artifacts: [ArtifactSummary]
   let fresh: Bool
-  let latest: Bool
+  let failures: Int
   let expanded: Bool
   let setExpanded: (Bool) -> Void
   @Environment(AppModel.self) private var app
@@ -170,18 +170,33 @@ private struct RoutineResultCard: View {
   @Environment(\.dynamicTypeSize) private var type
 
   private var working: Bool { run.status.isActive }
-  private var failure: Bool { latest && run.status.isFailed }
+  private var failure: Bool { failures > 0 }
+  private var waiting: Bool { run.status == .waiting }
   private var live: Bool { host.state.isConnected }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      if working {
+      if waiting {
         header
-        let activity = run.sessionId.flatMap { host.summary($0)?.activity?.shownText }
-        Text(verbatim: activity ?? RoutineFormat.outcome(run)).padding(.top, 4)
-        ViewThatFits(in: .horizontal) {
-          HStack(spacing: 10) { runningActions }
-          VStack(spacing: 8) { runningActions }
+        RoutineWaitingResult(host: host, routine: routine, run: run, open: open)
+          .id(run.id)
+          .padding(.top, 4)
+          .disabled(!live)
+      } else if working {
+        header
+        let summary = run.sessionId.flatMap(host.summary)
+        let activity = summary?.activity?.shownText ?? summary?.plan?.current?.text
+        Text(verbatim: run.status == .running ? activity ?? RoutineFormat.outcome(run) : RoutineFormat.outcome(run))
+          .padding(.top, 4)
+        Group {
+          if type.isAccessibilitySize {
+            VStack(spacing: 8) { runningActions }
+          } else {
+            ViewThatFits(in: .horizontal) {
+              HStack(spacing: 10) { runningActions }
+              VStack(spacing: 8) { runningActions }
+            }
+          }
         }
         .padding(.top, 12)
         .disabled(!live)
@@ -197,8 +212,9 @@ private struct RoutineResultCard: View {
               Text(verbatim: RoutineFormat.outcome(run))
                 .fontWeight(failure ? .semibold : .regular)
                 .lineLimit(expanded ? nil : 4)
-              if (failure || expanded), let detail = run.error?.detail, !detail.isEmpty {
-                Text(verbatim: detail).lineLimit(8)
+              if run.status.isFailed, failure || expanded, let detail = run.error?.detail ?? run.output, !detail.isEmpty
+              {
+                Text(TaskText.inline(String(detail.prefix(1200)))).lineLimit(8)
               }
             }
           }
@@ -227,7 +243,9 @@ private struct RoutineResultCard: View {
         .disabled(!live)
         .padding(.top, 10)
       }
-      if !working, expanded, run.sessionId != nil {
+      if failure {
+        failedActions.padding(.top, 12).disabled(!live)
+      } else if !working, expanded, run.sessionId != nil {
         Button(action: open) {
           HStack(spacing: 5) {
             Text("Open this run")
@@ -249,8 +267,7 @@ private struct RoutineResultCard: View {
     .padding(.horizontal, 16)
     .padding(.top, 12)
     .padding(.bottom, 14)
-    .background(failure ? Palette.dangerTint : Palette.card, in: RoundedRectangle(cornerRadius: 20))
-    .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(Palette.lineSubtle, lineWidth: 0.5) }
+    .modifier(RoutineCardSurface(fill: waiting ? Palette.attTint : failure ? Palette.dangerTint : Palette.card))
   }
 
   private var header: some View {
@@ -274,9 +291,25 @@ private struct RoutineResultCard: View {
         .padding(.vertical, 2)
         .background(Palette.selected, in: RoundedRectangle(cornerRadius: 5))
       }
-      if run.status.isFailed { Text("Failed (routine)", tableName: "Yuyu").foregroundStyle(Palette.danger) }
+      if waiting {
+        Text("Waiting for you", tableName: "Yuyu").foregroundStyle(Palette.att)
+      } else if failures > 1 {
+        Text("Failed \(failures) times in a row", tableName: "Yuyu").foregroundStyle(Palette.danger)
+      } else if run.status.isFailed {
+        Text("Failed (routine)", tableName: "Yuyu").foregroundStyle(Palette.danger)
+      }
       if !type.isAccessibilitySize { Spacer(minLength: 0) }
-      if working {
+      if waiting {
+        let since =
+          run.sessionId.flatMap { app.requests.asks.askedAt(host, $0) }
+          ?? run.startedAt.map { $0 + run.workingMs } ?? run.time
+        if let since {
+          TimelineView(.everyMinute) { context in
+            Text("Waiting \(RoutineFormat.waited(since, now: context.date))", tableName: "Yuyu")
+              .foregroundStyle(Palette.att)
+          }
+        }
+      } else if working {
         HStack(spacing: 8) {
           DotMatrix(phase: run.status == .running ? .chase : .think, size: 15, tint: Palette.fox)
           if let start = run.startedAt {
@@ -294,6 +327,26 @@ private struct RoutineResultCard: View {
     .monospacedDigit()
     .font(Typography.scaled(14, relativeTo: .subheadline))
     .accessibilityElement(children: .combine)
+  }
+
+  private var failedActions: some View {
+    let fixAction = RoutineCardButtons.Action(title: Text("Ask \(host.agentName(routine.agentId)) to fix it")) {
+      app.startNewSession(
+        NewSessionTarget(
+          hostId: host.id, projectPath: routine.projectPath, noProject: routine.projectPath == nil,
+          agentId: routine.agentId, draft: fix(routine, run)))
+    }
+    let show = RoutineCardButtons.Action(title: Text("Open this run"), perform: open)
+    return RoutineCardButtons(
+      first: run.sessionId == nil ? fixAction : show, second: run.sessionId == nil ? nil : fixAction, height: 44)
+  }
+
+  private func fix(_ routine: Routine, _ run: RoutineRun) -> String {
+    let why = [run.error?.message, run.error?.detail].compactMap(\.self).joined(separator: "\n")
+    return String(
+      localized:
+        "The routine “\(routine.name)” failed. Find out why and fix it.\n\nWhat it was told:\n\(routine.prompt)\n\nWhy it stopped:\n\(why)"
+    )
   }
 
   @ViewBuilder private var runningActions: some View {
@@ -353,5 +406,159 @@ private struct RoutineOutput: View {
       }.value
       if !Task.isCancelled { full = value }
     }
+  }
+}
+
+/// Answer only the request whose full subject is on this card. The shared answerer handles
+/// authentication, a changed request, optimistic hiding and restoration on failure.
+private struct RoutineWaitingResult: View {
+  let host: HostModel
+  let routine: Routine
+  let run: RoutineRun
+  let open: () -> Void
+  @Environment(AppModel.self) private var app
+  @State private var loadedKey: String?
+
+  private var asks: PendingAsks { app.requests.asks }
+
+  var body: some View {
+    let waiting = RoutineNeeds.waiting([(host, routine)]).filter {
+      $0.run.id == run.id && $0.sessionId == run.sessionId
+    }
+    let sources = RoutineNeeds.sources(waiting)
+    let key = asks.key(sources)
+    VStack(alignment: .leading, spacing: 4) {
+      if let item = waiting.first {
+        request(item.sessionId, loaded: key == loadedKey)
+      } else {
+        Text("Waiting for you", tableName: "Yuyu")
+        review
+      }
+    }
+    .task(id: key) {
+      guard !sources.isEmpty else { return }
+      await asks.refresh(sources)
+      if !Task.isCancelled { loadedKey = key }
+    }
+  }
+
+  @ViewBuilder private func request(_ session: String, loaded: Bool) -> some View {
+    let requests = asks.asks(for: host, session)
+    let suggestions = asks.suggestions(for: host, session)
+    let count = max(requests.count + suggestions.count, host.summary(session)?.permissionCount ?? 0)
+    if asks.answeredHere(host, session) {
+      HStack(spacing: 8) {
+        ProgressView().controlSize(.small)
+        Text("Sending…").foregroundStyle(Palette.ink2)
+      }
+      .frame(maxWidth: .infinity, minHeight: 44)
+    } else if count > 1 {
+      Text("\(count) requests need your OK", tableName: "Yuyu")
+      review
+    } else if let ask = requests.first {
+      let quick = loaded ? quickAnswer(ask, session: session) : nil
+      VStack(alignment: .leading, spacing: 4) {
+        if let quick, let target = quick.subject.text {
+          subjectLine(quick.subject, target: target)
+          RoutineCardButtons(
+            first: .init(title: quick.deny.title) { quickAnswer(ask, session: session)?.deny.action() },
+            second: .init(title: quick.allow.title) { quickAnswer(ask, session: session)?.allow.action() }, height: 44
+          )
+          .padding(.top, 8)
+        } else {
+          summary(ask)
+          review
+        }
+      }
+      .id(ask.scrollKey)
+    } else {
+      if let suggestion = suggestions.first {
+        Text("Run \(Text(verbatim: suggestion.title ?? suggestion.task)) as a workflow")
+      } else {
+        Text("Waiting for you", tableName: "Yuyu")
+      }
+      review
+    }
+    ForEach(requests) { ask in
+      if let failure = asks.failure(host, session, entryId: ask.id) {
+        Text(verbatim: failure).foregroundStyle(Palette.danger)
+      }
+    }
+  }
+
+  /// Check the same session and request again at the tap, before the answerer's own checks.
+  private func quickAnswer(_ ask: OpenRequest, session: String) -> RoutineQuickAnswer? {
+    guard host.state.isConnected, let current = app.requests.routines.routine(host.id, routine.id),
+      current.activeRun?.status == .waiting, current.activeRun?.id == run.id, current.activeRun?.sessionId == session,
+      current.projectPath == routine.projectPath, (host.summary(session)?.permissionCount ?? 0) <= 1,
+      !asks.answeredHere(host, session), asks.askerName(host, session, entryId: ask.id) == nil,
+      loadedKey == asks.key(RoutineNeeds.sources(RoutineNeeds.waiting([(host, current)])))
+    else { return nil }
+    let requests = asks.asks(for: host, session)
+    guard requests.first == ask else { return nil }
+    return RoutineQuickAnswer(
+      requests, suggestions: asks.suggestions(for: host, session).count, folder: current.projectPath,
+      answerer: asks.answerer(host, session, entryId: ask.id))
+  }
+
+  @ViewBuilder private func summary(_ ask: OpenRequest) -> some View {
+    switch ask {
+    case .permission(let tool):
+      let subject = AskedSubject(tool, folder: routine.projectPath)
+      if tool.effectivePermissionRisk == .destructive {
+        Text("Destructive")
+          .font(Typography.scaled(12, .medium, relativeTo: .caption))
+          .foregroundStyle(Palette.danger)
+          .padding(.horizontal, 6)
+          .padding(.vertical, 2)
+          .background(Palette.danger.opacity(0.1), in: RoundedRectangle(cornerRadius: 5))
+      }
+      if subject.kind == .command || subject.kind == .address, let preview = subject.preview {
+        subjectLine(subject, target: VisibleText.marked(preview))
+      } else {
+        ask.headline(computer: host.displayName, folder: routine.projectPath, mono: 14)
+        if let reason = subject.primaryReason { Text(verbatim: reason) }
+      }
+    case .questions(let tool):
+      let question = tool.permission?.questions?.first?.question ?? tool.question ?? tool.displayTitle
+      Text("Asks (routine): \(question)", tableName: "Yuyu")
+      if let reason = tool.permission?.reason ?? tool.description, reason != question {
+        Text(verbatim: reason)
+      }
+    default:
+      ask.headline(computer: host.displayName, folder: routine.projectPath, mono: 14)
+    }
+  }
+
+  private func subjectLine(_ subject: AskedSubject, target: String) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 5) { subjectParts(subject, target: target) }.fixedSize(horizontal: true, vertical: true)
+        VStack(alignment: .leading, spacing: 4) { subjectParts(subject, target: target) }
+      }
+      if let reason = subject.primaryReason { Text(verbatim: reason) }
+    }
+    .lineLimit(nil)
+    .fixedSize(horizontal: false, vertical: true)
+    .accessibilityElement(children: .combine)
+  }
+
+  @ViewBuilder private func subjectParts(_ subject: AskedSubject, target: String) -> some View {
+    if subject.kind == .command {
+      Text("Wants to run", tableName: "Yuyu")
+    } else {
+      Text("Wants to open", tableName: "Yuyu")
+    }
+    Text(verbatim: target)
+      .font(Typography.mono(14, protected: true))
+      .padding(.horizontal, 6)
+      .padding(.vertical, 2)
+      .background(Palette.att.opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
+  }
+
+  private var review: some View {
+    RoutineCardButtons(first: .init(title: Text("Review (routine)", tableName: "Yuyu"), perform: open), height: 44)
+      .disabled(run.sessionId == nil)
+      .padding(.top, 8)
   }
 }

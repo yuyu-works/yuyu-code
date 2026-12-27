@@ -286,7 +286,7 @@ private struct RoutineNextCard: View {
         HStack(alignment: .firstTextBaseline, spacing: 7) {
           let days = RoutineFormat.dayDelta(at, now: now)
           if days == 1 {
-            Text("Tomorrow (routine run)", tableName: "Yuyu")
+            Text("Tomorrow", tableName: "Yuyu")
           } else if days != 0 {
             Text(verbatim: RoutineFormat.weekday(at, now: now))
           }
@@ -295,7 +295,7 @@ private struct RoutineNextCard: View {
             .monospacedDigit()
         }
         .font(Typography.scaled(19, .semibold, relativeTo: .headline))
-        let cadence = routine.schedule.isOnceOnly ? RoutineFormat.cadence(routine.schedule) : words
+        let cadence = routine.schedule.isOnceOnly ? String(localized: "once (routine)", table: "Yuyu") : words
         subtitle(Text(verbatim: "\(away(at, now: now)) · \(cadence)"))
       } else {
         Text("No run coming")
