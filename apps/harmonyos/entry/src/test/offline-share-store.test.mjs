@@ -12,6 +12,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { all, load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { openApp } from './app-store.mjs';
 
 const SOURCE = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/OfflineShareStore.ets', import.meta.url), 'utf8'))
   .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
@@ -67,15 +70,16 @@ function inbox(t) {
   const accountSession = { state: { status: 'signedOut' } };
   const prefs = new Map();
   let scope = 'official';
+  const storage = {
+    getSync: (key, fallback) => prefs.get(key) ?? fallback,
+    putSync: (key, value) => prefs.set(key, value),
+    deleteSync: key => prefs.delete(key),
+    flush: async () => {},
+  };
   const deps = {
     ...kit, accountSession, currentHostStorageScope: () => scope,
     util: { generateRandomUUID: randomUUID },
-    preferences: { getPreferencesSync: () => ({
-      getSync: (key, fallback) => prefs.get(key) ?? fallback,
-      putSync: (key, value) => prefs.set(key, value),
-      deleteSync: key => prefs.delete(key),
-      flush: async () => {},
-    }) },
+    preferences: { getPreferencesSync: () => storage },
     fileUri: {
       getUriFromPath: (path) => pathToFileURL(path).href,
       FileUri: class { constructor(uri) { this.path = fileURLToPath(uri); } },
@@ -105,7 +109,189 @@ function inbox(t) {
     return store;
   };
   deps.stagePath = join(filesDir, 'shared-intake');
-  return { restart, filesDir, accountSession, switchScope: (next) => { scope = next; }, deps };
+  return { restart, filesDir, accountSession, switchScope: (next) => { scope = next; }, deps, storage, prefs };
+}
+
+function incoming(disk) {
+  const payload = kit.normalizeIncomingShareRecords('share-one', 1, [{ content: 'Hello' }]);
+  const item = { owner: disk.shareOwner(), payload, note: '', hostId: '', projectPath: '', newSession: false };
+  assert.ok(disk.savePendingShare(item));
+  return item;
+}
+
+function offlineApp(disk) {
+  const { store } = openApp(new Map(), { ...disk, readOfflineShareClaims: disk.claims });
+  store.hosts[0].signal = 'offline';
+  store.connections.get('h1').setDesktopLocked = () => {};
+  store.bots = [{ hostId: 'h1', id: 'bot-a', name: 'Writer', chats: [] }];
+  store.loadOfflineBotShares();
+  return store;
+}
+
+test('a missed receipt read cannot reopen a completed handoff', async (t) => {
+  const { restart, deps, storage, prefs } = inbox(t);
+  const first = restart();
+  const { payload } = incoming(first);
+  const id = JSON.stringify(['official', '', payload.id]);
+  await first.writeOfflineShares([{ id, hostId: 'h1', botId: 'bot-a', promptText: 'Hello' }]);
+  deps.fileIo.renameSync = () => { throw new Error('full'); };
+  assert.equal(first.removePendingShare(payload.id, false), false);
+  await first.writeOfflineShares([]);
+  assert.equal(JSON.parse(prefs.get('claims'))[0].id, id);
+  deps.fileIo.renameSync = fs.renameSync;
+  const read = storage.getSync;
+  let missed = false;
+  storage.getSync = (key, fallback) => {
+    if (key === 'claims' && !missed) {
+      missed = true;
+      throw new Error('unavailable');
+    }
+    return read(key, fallback);
+  };
+  const second = restart();
+  assert.deepEqual(second.pendingShares(), []);
+  offlineApp(second);
+  assert.deepEqual(second.pendingShares(), []);
+  assert.deepEqual(restart().pendingShares(), []);
+});
+
+test('queue recovery and the next handoff use the same startup snapshot', async (t) => {
+  const { restart, storage, prefs } = inbox(t);
+  const first = offlineApp(restart());
+  await first.handOverToBot(first.bots[0], 'Hello', '', [], [], [], 'share-one');
+  const read = storage.getSync;
+  let reads = 0;
+  storage.getSync = (key, fallback) => {
+    if (key === 'queue' && ++reads === 3) throw new Error('unavailable');
+    return read(key, fallback);
+  };
+  const disk = restart();
+  const second = offlineApp(disk);
+  await second.handOverToBot(second.bots[0], 'Next', '', [], [], [], 'share-two');
+  assert.deepEqual(JSON.parse(prefs.get('queue')).map(item => item.promptText), ['Hello', 'Next']);
+  assert.equal(reads, 1);
+  assert.deepEqual(disk.readOfflineShares().map(item => item.promptText), ['Hello', 'Next']);
+  // The live queue can update a recipient before its next save.
+  disk.readOfflineShares()[0].accountId = 'changed';
+  assert.equal(disk.readOfflineShares()[0].accountId, undefined);
+});
+
+for (const missing of ['queue', 'claims']) {
+  test('unreadable ' + missing + ' keeps the inbox, preferences and staged files intact', async (t) => {
+    const { restart, deps, prefs, storage, filesDir } = inbox(t);
+    const first = restart();
+    const item = incoming(first);
+    const file = join(deps.stagePath, '123456789abc-kept.txt');
+    fs.writeFileSync(file, 'copy');
+    const path = join(filesDir, 'shared-inbox.json');
+    const original = fs.readFileSync(path, 'utf8');
+    prefs.set('queue', JSON.stringify([{ id: 'older', hostId: 'h1', botId: 'bot-a' }]));
+    const before = new Map(prefs);
+    const read = storage.getSync;
+    storage.getSync = (key, fallback) => key === missing ? '{' : read(key, fallback);
+    const second = restart();
+    const app = offlineApp(second);
+    assert.deepEqual(second.pendingShares(), []);
+    assert.equal(second.savePendingShare({ ...item, note: 'changed' }), false);
+    assert.equal(second.removePendingShare(item.payload.id, true), false);
+    await assert.rejects(app.handOverToBot(app.bots[0], 'Next', '', [], [], [], 'share-two'));
+    assert.deepEqual(prefs, before);
+    assert.equal(fs.readFileSync(path, 'utf8'), original);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'copy');
+    const payload = kit.normalizeIncomingShareRecords('share-new', 2, [{ content: 'Next' }]);
+    assert.ok(second.savePendingShare({ ...item, payload }));
+    assert.deepEqual(second.pendingShares().map(entry => entry.payload.id), ['share-new']);
+    storage.getSync = read;
+    app.loadOfflineBotShares();
+    assert.deepEqual(second.pendingShares().map(entry => entry.payload.id), ['share-one', 'share-new']);
+    assert.deepEqual(second.readOfflineShares().map(entry => entry.id), ['older']);
+  });
+}
+
+function sharePage(disk, store, payload) {
+  const { Index } = load('pages/Index.ets', {
+    ...kit, ...disk, backSteps: { notifyCover() {} }, emptyInstanceSnapshot: () => ({}),
+    emptySecuritySnapshot: () => ({ locked: false }), $rawfile: () => '',
+  });
+  const index = Object.assign(new Index.struct(), { store, isGated: () => false });
+  index.shareIntake.arrived({ seq: 1, owner: disk.shareOwner(), loading: false, payload });
+  const { SystemShareSheet } = load('components/SystemShareSheet.ets', {
+    ...kit, personalAgentCopy, scaledFont: size => size,
+  });
+  const sheet = () => open(SystemShareSheet, {
+    store, palette: {}, lang: 'en', payload: index.shareView.payload,
+    saved: id => index.savedShare(id), save: disk.savePendingShare,
+    onBusyChange: busy => index.shareIntake.setBusy(busy),
+    onClose: (ending, id) => index.closeShare(ending, id),
+  });
+  return { index, sheet };
+}
+
+test('an old draft completion keeps a newer inbox revision open', async (t) => {
+  const { restart } = inbox(t);
+  const disk = restart();
+  const item = incoming(disk);
+  const store = offlineApp(disk);
+  const { index, sheet } = sharePage(disk, store, item.payload);
+  const finish = Promise.withResolvers();
+  store.saveSharedToDraft = () => finish.promise;
+  const first = sheet();
+  const pending = first.submitSaveDraft();
+  assert.ok(first.submitting);
+  first.aboutToDisappear();
+  assert.ok(disk.savePendingShare({ ...item, note: 'Revised' }));
+  const second = sheet();
+  finish.resolve();
+  await pending;
+  assert.ok(index.shareView.open);
+  assert.equal(second.noteText, 'Revised');
+  assert.equal(restart().pendingShares()[0].note, 'Revised');
+});
+
+for (const fail of [false, true]) {
+  test('a rebuilt sheet waits for the original handoff to ' + (fail ? 'fail' : 'finish'), async (t) => {
+    const { restart, storage } = inbox(t);
+    const disk = restart();
+    const { payload } = incoming(disk);
+    const store = offlineApp(disk);
+    const started = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    storage.flush = async () => {
+      started.resolve();
+      await finish.promise;
+      if (fail) throw new Error('full');
+    };
+    const { index, sheet } = sharePage(disk, store, payload);
+    const first = sheet();
+    const pending = first.submitHandToIt();
+    await started.promise;
+    store.setDesktopLocked(true);
+    first.aboutToDisappear();
+    store.setDesktopLocked(false);
+    const second = sheet();
+    const [input] = all(second, 'TextInput');
+    input.onChange[0]('Late edit');
+    const before = [input.enabled[0], second.canSaveDraft(), second.canSubmitNow(), disk.pendingShares()[0].note];
+    const replaced = disk.savePendingShare({ ...disk.pendingShares()[0], note: 'Stale input' });
+    finish.resolve();
+    await pending;
+    assert.deepEqual(before, [false, false, false, '']);
+    assert.equal(replaced, false);
+    assert.equal(index.shareView.open, fail);
+    if (fail) {
+      const [retry] = all(second, 'TextInput');
+      assert.equal(retry.enabled[0], true);
+      retry.onChange[0]('Keep this edit');
+      assert.equal(disk.pendingShares()[0].note, 'Keep this edit');
+      storage.flush = async () => {};
+      await second.submitHandToIt();
+      assert.match(store.offlineBotShares[0].promptText, /Keep this edit/);
+      assert.equal(index.shareView.open, false);
+    } else {
+      assert.deepEqual(disk.pendingShares(), []);
+      assert.deepEqual(store.offlineBotShares.map(item => item.promptText), ['Hello']);
+    }
+  });
 }
 
 test('the inbox survives a sweep, belongs to one account and server, and deletes only on discard', async (t) => {

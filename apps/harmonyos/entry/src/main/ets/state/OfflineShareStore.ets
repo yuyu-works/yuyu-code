@@ -27,6 +27,9 @@ let sharePrefs: preferences.Preferences | undefined;
 let stageDir: string = '';
 let inboxPath: string = '';
 let inbox: PendingSystemShare[] | undefined;
+let queueSnapshot: string | undefined;
+let writingClaims: Set<string> | undefined;
+const unverified = new Set<string>();
 const botClaims: Map<string, QueuedBotShare> = new Map();
 let arrivalSequence: number = 0;
 let persistTail: Promise<void> = Promise.resolve();
@@ -63,7 +66,7 @@ export function readOfflineShareClaims(): QueuedBotShare[] {
 
 function pruneStoredClaims(): void {
   persistTail = persistTail.then(async (): Promise<void> => {
-    const saved = readStoredShares(PREFS_KEY_CLAIMS);
+    const saved = readStoredClaims();
     if (!sharePrefs || !saved?.length) return;
     const retained = saved.filter((item: QueuedBotShare): boolean => botClaims.has(item.id));
     if (retained.length === saved.length) return;
@@ -77,8 +80,10 @@ function pruneStoredClaims(): void {
 
 export function pendingShares(): PendingSystemShare[] {
   const owner = shareOwner();
-  return !owner ? [] : (inbox ?? []).filter((share: PendingSystemShare): boolean =>
-    share.owner === owner && !botClaims.has(claimId(share)));
+  return !owner ? [] : (inbox ?? []).filter((share: PendingSystemShare): boolean => {
+    const id = claimId(share);
+    return share.owner === owner && !unverified.has(id) && !botClaims.has(id);
+  });
 }
 
 function stagedPath(uri: string): string {
@@ -144,7 +149,9 @@ function writeInbox(next: PendingSystemShare[]): boolean {
 export function savePendingShare(share: PendingSystemShare): boolean {
   if (!share.owner || inbox === undefined) return false;
   try {
-    if (!validShare(share) || botClaims.has(claimId(share))) return false;
+    if (!validShare(share)) return false;
+    const id = claimId(share);
+    if (unverified.has(id) || writingClaims?.has(id) || botClaims.has(id)) return false;
     const next = inbox.filter((item: PendingSystemShare): boolean =>
       item.owner !== share.owner || item.payload.id !== share.payload.id);
     next.push(share);
@@ -158,11 +165,14 @@ export function removePendingShare(id: string, discard: boolean): boolean {
   const owner = shareOwner();
   if (!owner || !inbox) return false;
   const share = inbox.find((item: PendingSystemShare): boolean => item.owner === owner && item.payload.id === id);
-  if (!share || !writeInbox(inbox.filter((item: PendingSystemShare): boolean => item !== share))) return false;
-  if (botClaims.delete(claimId(share))) pruneStoredClaims();
+  if (!share) return false;
+  const claim = claimId(share);
+  if (unverified.has(claim) || writingClaims?.has(claim)) return false;
+  if (!writeInbox(inbox.filter((item: PendingSystemShare): boolean => item !== share))) return false;
+  if (botClaims.delete(claim)) pruneStoredClaims();
   if (discard) {
     // A crash after a Bot accepted the files may have left both records.
-    const queued = readOfflineShares();
+    const queued = queueSnapshot === undefined ? undefined : parseStoredBotShares(queueSnapshot);
     if (queued) {
       const files = share.payload.fileItems.map((item: IncomingShareItem): string => item.uri ?? '');
       cleanupStagedShareFiles(files.filter((uri: string): boolean =>
@@ -188,19 +198,39 @@ export function initializeOfflineShares(context: common.Context): void {
   }
   inboxPath = context.filesDir + '/shared-inbox.json';
   inbox = readInbox();
-  const retained = readStoredShares(PREFS_KEY_CLAIMS) ?? [];
-  keepInboxClaims(retained.concat(readOfflineShares() ?? []));
+  queueSnapshot = undefined;
+  botClaims.clear();
+  unverified.clear();
+  const queued = restoreShareQueue();
+  if (!queued) {
+    // Only new arrivals can be edited until we know which older shares the Bot owns.
+    for (const item of inbox ?? []) unverified.add(claimId(item));
+    return;
+  }
+  sweepStagedFiles(queued);
+}
+
+/** Reconcile receipts and the inbox with the exact queue the app will resume. */
+function restoreShareQueue(): QueuedBotShare[] | undefined {
+  const retained = readStoredClaims();
+  const raw = readStoredText(PREFS_KEY_QUEUE);
+  if (!retained || raw === undefined) return undefined;
+  const queued = parseStoredBotShares(raw);
+  if (!queued) return undefined;
+  queueSnapshot = raw;
+  unverified.clear();
+  keepInboxClaims(retained.concat(queued));
   if (inbox) {
     // A failed replacement leaves the old inbox in place so the sweep keeps its files.
     const owned = inbox.filter((item: PendingSystemShare): boolean => !!item.owner && !botClaims.has(claimId(item)));
     if (owned.length !== inbox.length && writeInbox(owned)) botClaims.clear();
     if (retained.length) pruneStoredClaims();
   }
-  sweepStagedFiles();
+  return queued;
 }
 
 /** Removes copies left by a share that was never handed over. Runs before a new share is staged. */
-function sweepStagedFiles(): void {
+function sweepStagedFiles(queued: QueuedBotShare[]): void {
   try {
     if (inbox === undefined) return;
     const kept = new Set<string>();
@@ -208,7 +238,7 @@ function sweepStagedFiles(): void {
       for (const item of share.payload.fileItems) kept.add(stagedPath(item.uri ?? ''));
     }
     const names = fileIo.listFileSync(stageDir).filter((name: string): boolean => !kept.has(stageDir + '/' + name));
-    const orphans = orphanStagedShareFiles(names, readOfflineShares());
+    const orphans = orphanStagedShareFiles(names, queued);
     for (let i = 0; i < orphans.length; i++) {
       fileIo.unlink(`${stageDir}/${orphans[i]}`).catch((): void => {});
     }
@@ -321,23 +351,31 @@ export function cleanupStagedShareFiles(uris: ReadonlyArray<string>): void {
   }
 }
 
-function readStoredShares(key: string): QueuedBotShare[] | undefined {
+function readStoredText(key: string): string | undefined {
   if (sharePrefs === undefined) return undefined;
   try {
     const raw = sharePrefs.getSync(key, '');
-    return typeof raw === 'string' ? parseStoredBotShares(raw) : undefined;
+    return typeof raw === 'string' ? raw : undefined;
   } catch {
     return undefined;
   }
 }
 
+function readStoredClaims(): QueuedBotShare[] | undefined {
+  const raw = readStoredText(PREFS_KEY_CLAIMS);
+  return raw === undefined ? undefined : parseStoredBotShares(raw);
+}
+
 /** The stored queue; undefined when it could not be read, which is not the same as empty. */
 export function readOfflineShares(): QueuedBotShare[] | undefined {
-  return readStoredShares(PREFS_KEY_QUEUE);
+  // A failed startup read can be retried when the app loads the queue. Never retry on a
+  // write: the caller may have built its replacement from an incomplete list.
+  return queueSnapshot === undefined ? restoreShareQueue() : parseStoredBotShares(queueSnapshot);
 }
 
 /** Resolves once the queue is on disk; rejects when it could not be written. */
 export function writeOfflineShares(items: ReadonlyArray<QueuedBotShare>): Promise<void> {
+  if (queueSnapshot === undefined) return Promise.reject(new Error('Share storage is unavailable.'));
   const encoded = JSON.stringify(items);
   const next = persistTail.then(async (): Promise<void> => {
     if (sharePrefs === undefined) throw new Error('Share storage is unavailable.');
@@ -352,8 +390,15 @@ export function writeOfflineShares(items: ReadonlyArray<QueuedBotShare>): Promis
     } else {
       sharePrefs.putSync(PREFS_KEY_QUEUE, encoded);
     }
-    await sharePrefs.flush();
-    keepInboxClaims(retained.concat(items));
+    // Keep the inbox version stable until the queue has taken ownership or the save fails.
+    writingClaims = queued;
+    try {
+      await sharePrefs.flush();
+      queueSnapshot = encoded;
+      keepInboxClaims(retained.concat(items));
+    } finally {
+      writingClaims = undefined;
+    }
   });
   persistTail = next.catch((): void => {});
   return next;
