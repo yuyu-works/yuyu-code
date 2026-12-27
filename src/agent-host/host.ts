@@ -324,7 +324,7 @@ import {
 import { Diagnostics } from './diagnostics'
 import { isDiskFullError } from './disk-full'
 import { HostError, invalidParams, notFound, personalAgentV1DisabledError } from './errors'
-import { setLocale, t, tSettings, tSettingsEnglish } from './i18n'
+import { currentLocale, setLocale, t, tSettings, tSettingsEnglish } from './i18n'
 import { answerFileList, FilesService } from './files'
 import { statOutsidePath } from './outside-path'
 import { FilesWatches } from './files-watch'
@@ -745,6 +745,8 @@ import { sessionChangeRequests } from './host/session-changes'
 import { BridgeCalls } from './host/bridge-calls'
 import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
+import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
+import { SubscriptionNotices } from './subscription-notices'
 import { SubscriptionUses } from './host/subscription-use'
 import { IdleArchivePause, jsonFileSource } from './host/idle-archive-pause'
 import { type HostOptions, harnessesFolder, moveHarnessInstalls } from './host/options'
@@ -765,7 +767,7 @@ export class AgentHost {
   readonly diagnostics: Diagnostics
   /** What each ACP session sent and received since the host started, for the Requests pane. */
   private readonly acpMessages = new AcpMessages()
-  private readonly limitNotices = new LimitNotices()
+  private limitNotices = new LimitNotices()
   /** Each agent's session whose turn failed last, which a used-up window's notice may stand for. */
   private readonly lastFailed = new Map<AgentId, { sessionId: string; at: number }>()
   /** The session a used-up window stopped, by the window's key, which its reset opens. */
@@ -914,6 +916,7 @@ export class AgentHost {
   })
   /** What cloud sync covers and changed here; a quit has it told at once. */
   readonly syncedChanges: SyncedChanges
+  private subscriptionNotices?: SubscriptionNotices
   private readonly subscriptionUses = new SubscriptionUses({
     routines: () => this.routines.list(),
     bots: async () => (await this.bots.list()).bots,
@@ -3686,11 +3689,15 @@ export class AgentHost {
       status: (status) => {
         this.hub.broadcast({ type: 'agent.status', status })
         this.limitsNoticed(status)
+        this.subscriptionNotices?.changed()
         this.routines.limitsChanged(status.id)
         this.tasks?.recheck()
         this.scheduleActivity()
       },
-      removed: (agentId) => this.hub.broadcast({ type: 'agent.removed', agentId }),
+      removed: (agentId) => {
+        this.hub.broadcast({ type: 'agent.removed', agentId })
+        this.subscriptionNotices?.changed()
+      },
       processes: (processes) => this.reportProcesses(processes),
       trees: this.trees,
       authCommands: (commands) => options.send({ type: 'host:auth-commands', commands }),
@@ -3919,6 +3926,7 @@ export class AgentHost {
       worktrees: this.worktrees,
       stepGit: createTaskGit(this.execRunner.exec),
       artifactAccount: () => this.artifacts.account(),
+      limitAccount: () => this.accountId,
       onThreadHistoryChanged: (sessionId) => this.media.forgetSession(sessionId),
       onThreadEntry: (_sessionId, _agentId, entry) => {
         const installed = this.settings.marketplace.skills
@@ -6137,7 +6145,20 @@ export class AgentHost {
     await host.syncExternalMcp()
     host.sendServicePorts()
     await host.writeConnect()
+    if (SUBSCRIPTION_NOTICES) {
+      try {
+        host.subscriptionNotices = await SubscriptionNotices.load(options.userDataPath, {
+          statuses: () => host.agents.statuses(),
+          locale: () => (currentLocale() === 'zh-CN' ? 'zh-CN' : 'en'),
+          send: (notice) => host.attend({ type: 'host:attention', ...notice }),
+        })
+        host.agents.subscriptions.onRefused = (id) => host.subscriptionNotices?.refused(id)
+      } catch {
+        writeLog('warn', 'host', 'Could not load subscription reminders')
+      }
+    }
     options.send({ type: 'host:ready' })
+    host.subscriptionNotices?.changed()
     host.reminders.start()
     void host.subscriptionUses.start().catch((error: unknown) => {
       writeLog('warn', 'host', `Could not count what each agent runs: ${(error as Error).message}`)
@@ -6438,11 +6459,17 @@ export class AgentHost {
 
   /** What a status changed in the agent's plan limit windows, said as notices. */
   private limitsNoticed(status: AgentStatus): void {
-    for (const notice of this.limitNotices.observe(status, Date.now())) {
+    const notices = this.limitNotices
+    const limitAccount = this.accountId
+    for (const notice of notices.observe(status, Date.now())) {
       // A used-up window waits a moment for the turn it stopped to fail, so the two say it once.
       if (notice.level === 'reached') {
-        setTimeout(() => this.sendLimitNotice(notice), this.options.limitMergeMs ?? LIMIT_MERGE_MS)
-      } else this.sendLimitNotice(notice)
+        setTimeout(() => {
+          if (notices !== this.limitNotices || !this.agents.has(notice.agentId)) return
+          if (!notices.stillReached(notice, this.agents.status(notice.agentId), Date.now())) return
+          this.sendLimitNotice(notice, limitAccount)
+        }, this.options.limitMergeMs ?? LIMIT_MERGE_MS)
+      } else this.sendLimitNotice(notice, limitAccount)
     }
   }
 
@@ -6469,7 +6496,8 @@ export class AgentHost {
     }
   }
 
-  private sendLimitNotice(notice: LimitNotice): void {
+  private sendLimitNotice(notice: LimitNotice, limitAccount: string | null): void {
+    if (limitAccount !== this.accountId) return
     const now = Date.now()
     let sessionId: string | undefined
     if (notice.level === 'reached') {
@@ -6524,6 +6552,7 @@ export class AgentHost {
     this.attend({
       type: 'host:attention',
       kind: 'plan-limit',
+      limitAccount,
       agentId: notice.agentId,
       level: notice.level,
       key: notice.key,
@@ -7119,6 +7148,11 @@ export class AgentHost {
     if (accountId === this.accountId) return
     this.pluginMedia.clear()
     this.accountId = accountId
+    // Invalidate pending timers even if the same account signs back in before they fire.
+    this.limitNotices = new LimitNotices()
+    this.lastFailed.clear()
+    this.stoppedBy.clear()
+    this.scheduleActivity()
     this.syncWebhookRoute()
     void this.bots.refreshViews().catch((error: unknown) => {
       writeLog('warn', 'bots', `Could not refresh Bots after the account changed: ${String(error)}`)
@@ -9616,7 +9650,10 @@ export class AgentHost {
   power(state: 'suspend' | 'resume'): void {
     // While runs are held the schedule stays stopped, and goes on once they are released.
     if (state === 'suspend' || !this.folderChange.held) this.routines.power(state)
-    if (state === 'resume') this.reminders.store.woke()
+    if (state === 'resume') {
+      this.reminders.store.woke()
+      this.subscriptionNotices?.check()
+    }
     void this.bots.power(state).catch((error: unknown) => {
       writeLog('warn', 'bots', `Could not settle Bot work after ${state}: ${String(error)}`)
     })
@@ -11363,6 +11400,7 @@ export class AgentHost {
     // 在实时活动快照层按整个工作流任务聚合，并按需读取本机活跃步骤会话的实时摘要。
     const activity = this.activityReport.next({
       now,
+      limitAccount: this.accountId,
       sessions: this.sessions.activitySummaries(now),
       tasks: this.tasks.activityViews(now),
       stepSessionSummary: (sessionId) =>
@@ -11432,6 +11470,7 @@ export class AgentHost {
       this.autofix.beginShutdown()
       const log: LogFn = (level, message) => this.diagnostics.log(level, message)
       const teamStopped = this.teamIsolation.shutdown() // yuyu: ours
+      this.subscriptionNotices?.stop()
       const routinesSaved = this.routines.shutdown()
       this.webhookConnector.dispose()
       const botsSaved = this.bots.dispose()

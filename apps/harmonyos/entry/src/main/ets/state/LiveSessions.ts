@@ -422,6 +422,7 @@ export interface LiveSessionError {
   params?: unknown;
   /** Why the Marketplace refused, where the host passes that on: its `data.code`. */
   marketCode?: string;
+  sharingUnchanged?: boolean;
   serverMessage?: string;
   requestId?: number;
   method?: string;
@@ -457,6 +458,7 @@ export interface ArtifactContent {
 export interface HostWireEvent {
   type: string;
   raw: Object;
+  sharingStatus?: SharingStatus;
 }
 
 export interface PublishedArtifactMark {
@@ -485,7 +487,9 @@ function resultFailure(method: string, result: unknown): LiveSessionError | unde
   const answer = optionalObject(result);
   const reason = text(answer?.failed);
   if (reason.length === 0) return undefined;
-  return { code: 'sharing_failed', message: text(answer?.message) || 'Host request failed', reason, method };
+  const refusal: LiveSessionError = { code: 'sharing_failed', message: text(answer?.message) || 'Host request failed', reason, method };
+  if (answer?.unchanged === true) refusal.sharingUnchanged = true;
+  return refusal;
 }
 
 function publishedMarks(status: unknown): PublishedArtifactMark[] {
@@ -2551,6 +2555,8 @@ export class LiveSessions {
   private clockThrough: number = 0;
   private clockOffset: number = 0;
   private nextId: number = 1;
+  private sharingThrough: number = 0;
+  private latestSharing?: SharingStatus;
   private settingsThrough: number = 0;
   private notificationsThrough: number = 0;
   private pending: Map<number, PendingRequest> = new Map();
@@ -4861,6 +4867,7 @@ export class LiveSessions {
   // Clear pending requests on transport loss. Request IDs stay monotonic to reject late replies.
   reset(): void {
     this.pending.clear();
+    this.latestSharing = undefined;
     this.summaries.clear();
     this.removalParents.clear();
     this.setupFailures.clear();
@@ -4933,6 +4940,18 @@ export class LiveSessions {
         }
         if (pending.readAhead !== true && readsThread(request)) resyncSessionId = sessionId;
         const update = this.response(pending, raw.result);
+        if (update.sharingStatus !== undefined) {
+          // A later event must win in the viewer cache as well as in the drawer.
+          if (id <= this.sharingThrough) {
+            // Refresh can itself cause the event. Only the identical reply confirms that read.
+            update.sharingStatus = request.method === 'sharing.refresh' && this.latestSharing &&
+              JSON.stringify(this.latestSharing) === JSON.stringify(update.sharingStatus) ? this.latestSharing : undefined;
+            update.publishedMarks = undefined;
+          } else {
+            this.sharingThrough = id;
+            this.latestSharing = update.sharingStatus;
+          }
+        }
         if (pending.clockGeneration !== undefined) {
           this.takeHostClock(pending, optionalNumber(object(raw.result).hostNow));
         }
@@ -4950,10 +4969,18 @@ export class LiveSessions {
       }
       const event = raw.type === 'event' ? object(raw.event) : raw;
       if (event.type === 'sharing.changed') {
+        const hostEvent = wireEvent(event);
+        try {
+          hostEvent.sharingStatus = parseSharingStatus(event.status);
+        } catch {
+          return { hostEvent };
+        }
+        this.sharingThrough = this.nextId - 1;
+        this.latestSharing = hostEvent.sharingStatus;
         return {
           publishedMarks: publishedMarks(event.status),
-          sharingStatus: parseSharingStatus(event.status),
-          hostEvent: wireEvent(event),
+          sharingStatus: this.latestSharing,
+          hostEvent,
         };
       }
       if (event.type === 'diagnostics.changed') {
@@ -5490,7 +5517,9 @@ export class LiveSessions {
       return snapshot !== undefined ? { hostLoad: snapshot } : {};
     }
     if (request.method === 'sharing.setAuto' || request.method === 'sharing.refresh' ||
-      request.method === 'sharing.remove' || request.method === 'sharing.unpublish') {
+      request.method === 'sharing.remove' || request.method === 'sharing.unpublish' ||
+      request.method === 'sharing.publish' || request.method === 'sharing.update' ||
+      request.method === 'sharing.setAccess' || request.method === 'sharing.newCode') {
       const statusObj = optionalObject(result)?.status ?? result;
       return {
         publishedMarks: publishedMarks(statusObj),
