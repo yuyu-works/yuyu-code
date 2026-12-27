@@ -750,7 +750,7 @@ test('illustrations retain only the current and outgoing images and respect redu
 });
 
 import { stripTypeScriptTypes } from 'node:module';
-import { setImmediate as settle } from 'node:timers/promises';
+import { setImmediate as settle, setTimeout as delay } from 'node:timers/promises';
 
 // Run the sheet, store calls and wire decoder together. Only the transport and platform APIs are fake.
 const appStore = readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8');
@@ -791,7 +791,8 @@ function sharingComputer() {
     async open(version = 11, id = 'a', hostId = 'h') {
       const sheet = open(ArtifactShareSheet, { store, art: { id, hostId }, headVersion: version, shownVersion: version });
       sheet.getUIContext = () => ({ getHostContext: () => ({}) });
-      await settle();
+      for (let n = 0; n < 1000 && sheet.snapshot.availability === 'loading'; n++) await delay(1);
+      assert.notEqual(sheet.snapshot.availability, 'loading');
       return {
         view: () => sheet.snapshot,
         choose: value => sheet.session.select(sheet.snapshot.serial, value),
@@ -1222,6 +1223,159 @@ test('a partial reply in the retry itself does not drop the storage error or ret
   assert.deepEqual(sheet.view().plan.buttons, ['refresh']);
   assert.equal(host.writes.length, 1);
   sheet.close();
+});
+
+for (const [field, broken] of [
+  ['missing receipt id', { unanswered: [{ unmatched: true }] }],
+  ['blank receipt id', { unanswered: [{ id: ' ' }] }],
+  ['invalid receipt list', { unanswered: {} }],
+  ['missing access', { published: [page('code', { access: undefined })] }],
+  ['invalid access', { published: [page('unknown')] }]
+]) {
+  test('a sharing query with ' + field + ' preserves the refusal and never retries a write', async () => {
+    const host = sharingComputer();
+    const sheet = await host.open();
+    const publish = sheet.act();
+    await settle();
+    host.writes[0].reply({ failed: 'storage_full' });
+    await publish;
+    const partial = { ...rawStatus(), ...broken };
+    host.refresh = () => partial;
+    const retry = sheet.act();
+    await settle();
+    assert.equal(host.writes.length, 1);
+    await retry;
+    host.push(partial);
+    await sheet.refresh();
+    assert.equal(sheet.view().data.failed?.reason, 'storage_full');
+    assert.deepEqual(sheet.view().plan.buttons, ['refresh']);
+    assert.throws(() => parseSharingStatus(partial));
+    host.refresh = () => ({ kettu: { account: { email: 'a@example.com' }, offered: true }, published: [] });
+    await sheet.refresh();
+    assert.deepEqual(sheet.view().plan.buttons, ['publish']);
+    assert.equal(host.writes.length, 1);
+    sheet.close();
+  });
+}
+
+test('a lost republish needs an ordered receipt from the original account and access level', async () => {
+  const host = sharingComputer();
+  const receipt = (unmatched, changes = {}) => rawStatus([], {
+    unanswered: [{ id: 'a', access: 'private', otherAccount: false, unmatched, ...changes }]
+  });
+  host.status = receipt(true);
+  const sheet = await host.open();
+  const write = sheet.act();
+  await settle();
+  host.writes[0].fail('unavailable');
+  await write;
+  sheet.close();
+  const next = await host.open();
+  for (host.status of [receipt(false, { otherAccount: true }), receipt(true), receipt(false, { access: 'public' }),
+    receipt(true), rawStatus(), receipt(false), receipt(true, { otherAccount: true }), receipt(true, { access: 'code' })]) {
+    await next.refresh();
+    assert.equal(next.view().availability, 'pending');
+    await next.act();
+  }
+  host.status = receipt(true);
+  await next.refresh();
+  assert.equal(next.view().plan.notice, 'unmatched');
+  assert.equal(host.writes.length, 1);
+  const retry = next.act();
+  await settle();
+  assert.equal(host.writes.length, 2);
+  host.writes[1].reply({ status: rawStatus([page('private')]) });
+  await retry;
+  assert.equal(next.view().plan.selected, 'private');
+  next.close();
+});
+
+for (const action of ['newCode', 'access:public', 'access:private', 'unpublish']) {
+  test(action + ' cannot be settled by an unchanged list while the host may still be queued', async () => {
+    const host = sharingComputer();
+    host.status = rawStatus([page()]);
+    const sheet = await host.open();
+    const write = sheet.act(action, true);
+    await settle();
+    host.writes[0].fail('internal');
+    await write;
+    await sheet.refresh();
+    linkOnly(sheet);
+    sheet.close();
+    const next = await host.open();
+    linkOnly(next);
+    host.push(rawStatus([page('code', { code: 'second' })], {
+      kettu: { account: { email: 'other@example.com' }, offered: true }
+    }));
+    host.push(host.status);
+    await next.refresh();
+    linkOnly(next);
+    await next.transfer('copy');
+    await next.transfer('code');
+    await next.transfer('send');
+    assert.deepEqual([host.copied, host.sent], [[url], []]);
+    assert.equal(host.writes.length, 1);
+    const access = action === 'newCode' ? 'code' : action.slice(7);
+    host.status = rawStatus(action === 'unpublish' ? [] : [page(access, { code: access === 'code' ? 'next' : null })]);
+    await next.refresh();
+    assert.equal(next.view().plan.selected, action === 'unpublish' ? 'private' : access);
+    assert.equal(next.item('code')?.text, action === 'newCode' ? 'NEXT' : undefined);
+    assert.equal(next.view().plan.link, action !== 'unpublish');
+    next.close();
+  });
+}
+
+test('a delayed offline event cannot roll a confirmed code back', async () => {
+  const host = sharingComputer();
+  host.status = rawStatus([page()]);
+  const offline = rawStatus([page()], { kettu: { ...host.status.kettu, unreached: true } });
+  const sheet = await host.open();
+  host.push(offline);
+  assert.equal(sheet.item('code').text, 'TEST');
+  host.push(host.status);
+  const write = sheet.act('newCode');
+  await settle();
+  host.status = rawStatus([page('code', { code: 'next' })]);
+  host.writes[0].reply({ status: host.status });
+  await write;
+  assert.equal(sheet.item('code').text, 'NEXT');
+  host.push(offline);
+  await sheet.transfer('copy');
+  await sheet.transfer('code');
+  await sheet.transfer('send');
+  assert.equal(sheet.item('code')?.text, 'NEXT');
+  assert.deepEqual(host.copied, [url + '\nAccess code: next', 'NEXT']);
+  assert.deepEqual(host.sent, [url + '\nAccess code: next']);
+  sheet.close();
+});
+
+test('switching accounts and reopening cannot revive a superseded offline code', async () => {
+  const host = sharingComputer();
+  host.status = rawStatus([page()]);
+  const sheet = await host.open();
+  const write = sheet.act('newCode');
+  await settle();
+  const latest = page('code', { code: 'next' });
+  host.writes[0].reply({ status: rawStatus([latest]) });
+  await write;
+  assert.equal(sheet.item('code').text, 'NEXT');
+  host.push(rawStatus([page('code', { code: 'second' })], {
+    kettu: { account: { email: 'b@example.com' }, offered: true, unreached: true }
+  }));
+  assert.equal(sheet.item('code').text, 'SECOND');
+  host.status.kettu.unreached = true;
+  host.push(host.status);
+  linkOnly(sheet);
+  sheet.close();
+  const next = await host.open();
+  linkOnly(next);
+  await next.transfer('code');
+  await next.transfer('send');
+  assert.deepEqual([host.copied, host.sent], [[], []]);
+  host.status.published = [latest];
+  await next.refresh();
+  assert.equal(next.item('code').text, 'NEXT');
+  next.close();
 });
 
 test('an unreachable empty cache cannot turn an uncertain unpublish into a fresh publish', async () => {

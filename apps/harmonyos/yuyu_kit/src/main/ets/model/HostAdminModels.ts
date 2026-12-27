@@ -1045,6 +1045,8 @@ export interface SharingAutoInfo {
 
 export interface UnansweredArtifact {
   id: string;
+  access?: ShareAccess;
+  otherAccount?: boolean;
   unmatched?: boolean;
 }
 

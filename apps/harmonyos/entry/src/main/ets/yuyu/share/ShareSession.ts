@@ -132,7 +132,7 @@ export class ShareSession {
       account: target === 'cloudflare' ? status?.cloudflare?.accountId : status?.kettu.accountEmail,
       auto: page?.target === 'kettu' && status?.auto?.enabled === true,
       closed: target === 'kettu' && status?.kettu.offered === false,
-      receipt: !receipt ? 'none' : receipt.unmatched ? 'unmatched' : 'pending'
+      receipt: !receipt ? 'none' : receipt.unmatched && !receipt.otherAccount ? 'unmatched' : 'pending'
     };
   }
 
@@ -158,11 +158,25 @@ export class ShareSession {
     return next;
   }
 
-  receive(status: SharingStatus, checked: boolean = false): void {
+  receive(status: SharingStatus, checked: boolean = false, replacement?: ShareAttempt): void {
     if (!this.active) return;
     const changed = this.status?.kettu.unreached !== status.kettu.unreached;
     const revision = this.activity.revision;
-    this.activity.observe(this.id, status, this.status, checked, this.activityChanged);
+    const previous = this.selection?.page;
+    // An outage is useful information, but its cached credentials cannot replace a newer
+    // confirmation. Keep the comparison local to this viewer, account and page.
+    if (status.kettu.unreached && previous?.target === 'kettu' && !previous.otherAccount && this.status &&
+      !this.activity.staleCode(this.status, previous) &&
+      this.status.kettu.accountEmail === status.kettu.accountEmail && !previous.unconfirmed) {
+      status = {
+        kettu: status.kettu, cloudflare: status.cloudflare, auto: status.auto, unanswered: status.unanswered,
+        published: status.published.map(page => page.id === this.id && page.target === 'kettu' &&
+          !page.otherAccount && !page.unconfirmed && !page.takenDown && page.url === previous.url &&
+          (page.code !== previous.code || page.access !== previous.access || this.activity.staleCode(status, page))
+          ? previous : page)
+      };
+    }
+    this.activity.observe(this.id, status, this.status, checked, this.activityChanged, replacement);
     this.status = status;
     this.revision++;
     this.sync();
@@ -176,20 +190,22 @@ export class ShareSession {
     const change = status ? this.activity.change(status, selected.page) : undefined;
     let availability = this.read;
     if (!this.active || selected.connection < 0) availability = 'failed';
+    if (availability === 'ready' && this.activity.publish && this.doing !== 'publish' &&
+      this.failure?.what !== 'publish') availability = 'pending';
     if (availability === 'ready' && !selected.page) {
-      if (change || selected.receipt === 'pending' || (this.activity.publish && this.doing !== 'publish' &&
-        this.failure?.what !== 'publish')) availability = 'pending';
+      if (change || selected.receipt === 'pending') availability = 'pending';
       else if (!selected.companyOff && !this.failure && selected.cloudEnabled && status?.kettu.accountEmail &&
         !status.cloudflare && status.kettu.offered !== true &&
         (status.kettu.unreached || status.kettu.offered === undefined)) availability = 'unreached';
     }
     let page = selected.page;
-    if (page && change && (!this.doing || this.doing !== change.action)) {
+    const pending = change && (!this.doing || this.doing !== change.action);
+    if (page && status && (pending || this.activity.staleCode(status, page))) {
       // Only redact this snapshot. The store and other viewers may still need the original status.
       page = {
         id: page.id, url: page.url, version: page.version, publishedAt: page.publishedAt, target: page.target,
         otherAccount: page.otherAccount, accountEmail: page.accountEmail, access: page.access,
-        codeLocked: page.codeLocked, takenDown: page.takenDown, unconfirmed: page.unconfirmed ?? change.level
+        codeLocked: page.codeLocked, takenDown: page.takenDown, unconfirmed: page.unconfirmed ?? change?.level ?? page.access
       };
     }
     const data: SharePageData = {
@@ -209,8 +225,13 @@ export class ShareSession {
     const activity = this.activity.revision;
     const status = await this.client.refresh();
     if (turn !== this.turn || !status) return false;
+    const page = status.published.find(item => item.id === this.id);
+    const replacement = page?.code ? await this.activity.checkCode(status, page) : undefined;
+    if (turn !== this.turn) return false;
+    // Another viewer may have started a new write during the read or code comparison.
+    if (activity !== this.activity.revision) return JSON.stringify(status) === JSON.stringify(this.status);
     if (before !== this.revision && JSON.stringify(status) !== JSON.stringify(this.status)) return false;
-    this.receive(status, activity === this.activity.revision);
+    this.receive(status, true, replacement);
     return true;
   }
 
@@ -366,8 +387,9 @@ export class ShareSession {
         params = buildSharingNewCodeParams(this.id);
       }
       attempt = this.activity.begin(action, selected.target, selected.account, selected.access,
-        selected.receipt === 'unmatched', this.activityChanged);
+        selected.version, selected.page, selected.receipt === 'unmatched', this.activityChanged);
       const answer = await this.client.write(method, params, current);
+      if (attempt && answer && (action === 'publish' || action === 'unpublish')) attempt.answered = true;
       if (turn !== this.turn) {
         if (attempt) this.activity.finish(attempt, false, this.activityChanged, true);
         return;
@@ -395,6 +417,7 @@ export class ShareSession {
       const refused = problem !== 'failed' || error instanceof HostRequestNotStarted || isUnsentHostRequest(error as Error) ||
         refusal?.sharingUnchanged === true || (action === 'publish' && refusal?.code === 'sharing_failed' &&
         !['unconfirmed', 'network', 'unavailable', 'failed'].includes(reason));
+      if (attempt && refusal?.code === 'sharing_failed') attempt.answered = true;
       if (attempt) this.activity.finish(attempt, refused, this.activityChanged, false);
       if (!this.active || turn !== this.turn) return;
       if (problem !== 'failed') {

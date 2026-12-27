@@ -798,17 +798,20 @@ export function parseHostLoad(raw: unknown): HostLoad | undefined {
 // sharing.* & sharing.changed
 // ---------------------------------------------------------------------------
 
+function shareAccess(value: unknown): ShareAccess {
+  if (value === 'private' || value === 'code' || value === 'public') return value;
+  throw new Error('Invalid sharing access');
+}
+
 function parsePublishedArtifact(raw: unknown): PublishedArtifact | undefined {
   const o = obj(raw);
   if (o === undefined) return undefined;
   const id = optStr(o.id);
   const url = optStr(o.url);
-  if (id === undefined || url === undefined) return undefined;
+  if (!id?.trim() || !url?.trim()) return undefined;
   const rawTarget = str(o.target);
   const target: SharingTarget = rawTarget === 'cloudflare' ? 'cloudflare' : rawTarget === 'kettu' || rawTarget.length === 0 ? 'kettu' : 'other';
-  const rawAccess = str(o.access);
   const uncertain = optStr(o.unconfirmed);
-  const access: ShareAccess = rawAccess === 'private' ? 'private' : rawAccess === 'code' ? 'code' : 'public';
   return {
     id,
     url,
@@ -817,7 +820,7 @@ function parsePublishedArtifact(raw: unknown): PublishedArtifact | undefined {
     target,
     otherAccount: bool(o.otherAccount, false),
     accountEmail: optStr(o.accountEmail),
-    access,
+    access: shareAccess(o.access),
     takenDown: optBool(o.takenDown),
     unconfirmed: uncertain === 'private' || uncertain === 'code' || uncertain === 'public' ? uncertain : undefined,
     code: uncertain === undefined && o.takenDown !== true ? optStr(o.code) : undefined,
@@ -842,11 +845,18 @@ export function parseSharingStatus(raw: unknown): SharingStatus {
   }
 
   const unanswered: UnansweredArtifact[] = [];
-  if (Array.isArray(o.unanswered)) {
+  if (o.unanswered !== undefined) {
+    if (!Array.isArray(o.unanswered)) throw new Error('Invalid unanswered list');
     for (let i = 0; i < o.unanswered.length; i++) {
       const entry = obj(o.unanswered[i]);
       const id = optStr(entry?.id);
-      if (id !== undefined) unanswered.push({ id, unmatched: optBool(entry?.unmatched) });
+      if (!entry || !id?.trim()) throw new Error('Missing unanswered page');
+      unanswered.push({
+        id,
+        access: entry.access === undefined ? undefined : shareAccess(entry.access),
+        otherAccount: optBool(entry.otherAccount),
+        unmatched: optBool(entry.unmatched),
+      });
     }
   }
 
