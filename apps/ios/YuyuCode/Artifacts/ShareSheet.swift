@@ -30,7 +30,8 @@ struct ShareSheet: View {
     SharePageData(
       title: model.title, computer: host.displayName, page: page, status: status, head: model.head,
       publishedAt: page.map { host.clock.local($0.publishedAt) }, cloudEnabled: host.cloudEnabled,
-      visitors: visitors, doing: session.doing, failed: snapshot.failed, target: snapshot.destination,
+      visitors: visitors, doing: session.doing, failed: snapshot.failed,
+      target: state == .pending ? session.pendingTarget : snapshot.destination,
       choice: session.choice, availability: state, destinationChanged: session.destinationChanged,
       unmatched: session.unmatched, refreshProblem: snapshot.plan.refreshProblem)
   }
@@ -121,7 +122,7 @@ struct ShareSheet: View {
   static func failureText(_ failure: SharingFailure) -> String {
     switch failure.reason {
     case "unconfirmed":
-      yuyuText("Tap “Try again” to check. If the page wasn’t published, we’ll retry once with the same settings.")
+      yuyuText("The last publish is still unconfirmed. Refresh to check again.")
     case "network": String(localized: "The sharing service could not be reached. Check your connection and try again.")
     case "signed_out": String(localized: "Sign in to Kettu to publish.")
     case "other_account": String(localized: "This page was published with another account.")

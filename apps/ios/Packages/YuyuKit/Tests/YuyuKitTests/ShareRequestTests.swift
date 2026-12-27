@@ -12,10 +12,15 @@ private final class ShareComputer: HostChannel {
   var reply: JSONValue = .null
   var write: JSONValue = ["failed": "network"]
   var duringRequest: ((String) -> Void)?
+  var beforeReply: (@MainActor () async -> Void)?
 
   func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
     requests.append((method, params))
     duringRequest?(method)
+    if let beforeReply {
+      self.beforeReply = nil
+      await beforeReply()
+    }
     if method == refused { throw HostRequestError(code: "forbidden", message: "") }
     if method == timedOut { throw HostRequestError(code: "timeout", message: "") }
     switch method {
@@ -35,12 +40,14 @@ private final class ShareComputer: HostChannel {
   private func status(
     _ email: String? = "a@example.com", cloud: String? = "one", page: Int? = nil,
     access: ShareAccess = .private, unconfirmed: ShareAccess? = nil, code: String = "test",
-    pending: String? = nil, unmatched: Bool? = nil, unreached: Bool = false, offered: Bool? = true
+    pending: String? = nil, unmatched: Bool? = nil, unreached: Bool = false, offered: Bool? = true,
+    target: SharingTarget = .kettu, pendingAccess: ShareAccess = .private
   ) -> JSONValue {
     let pages: [JSONValue] =
       page.map {
         var item: JSONObject = [
           "id": "a", "version": .int($0), "access": .string(access.rawValue),
+          "target": .string(target.rawValue),
           "code": access == .code ? .string(code) : .null, "publishedAt": 0, "url": "https://example.org/a",
         ]
         if let unconfirmed { item["unconfirmed"] = .string(unconfirmed.rawValue) }
@@ -57,7 +64,8 @@ private final class ShareComputer: HostChannel {
     ]
     if let pending {
       var entry: JSONObject = [
-        "id": .string(pending), "access": "private", "otherAccount": .bool(email != "a@example.com"),
+        "id": .string(pending), "access": .string(pendingAccess.rawValue),
+        "otherAccount": .bool(email != "a@example.com"),
       ]
       if let unmatched { entry["unmatched"] = .bool(unmatched) }
       result["unanswered"] = [.object(entry)]
@@ -75,6 +83,218 @@ private final class ShareComputer: HostChannel {
 
   private let input = ShareSession.Input(head: 11, shown: 11, cloudEnabled: true, connection: 1, allowed: true)
 
+  @Test(arguments: [SharingTarget.cloudflare, .kettu], [11, 12])
+  func firstPublishSurvivesNewViewers(target: SharingTarget, version: Int) async throws {
+    let client = HostClient(channel: computer)
+    let first = ShareSession(id: "a", client: client)
+    let next = ShareSession(id: "a", client: client)
+    let reopened = ShareSession.Input(head: version, shown: version, cloudEnabled: true, connection: 2, allowed: true)
+    let access: ShareAccess = target == .cloudflare ? .public : .code
+    computer.reply = status()
+    computer.write = ["status": status(page: 11, access: access, target: target)]
+    await first.open()
+    first.select(target)
+    first.select(.code)
+    await next.open()
+    let held = next.snapshot(reopened)
+    computer.beforeReply = {
+      first.close()
+      computer.reply = target == .cloudflare ? status(cloud: nil) : status(nil)
+      await first.open()
+      let same = first.snapshot(input)
+      #expect(same.destination == target)
+      let audience: SharePage.Sub = access == .public ? .willBePublic : .willBeCode
+      #expect(same.plan.sub == [[audience]])
+      first.close()
+      computer.reply = status()
+      let fresh = ShareSession(id: "a", client: client)
+      await fresh.prefetch()
+      await fresh.open()
+      for viewer in [next, fresh] {
+        viewer.select(target == .cloudflare ? SharingTarget.kettu : .cloudflare)
+        viewer.select(.private)
+        let button = viewer.snapshot(reopened)
+        #expect(button.destination == target)
+        #expect(button.plan.buttons == [.publishing])
+        #expect(button.plan.sub == same.plan.sub)
+        await viewer.perform(.publish, from: button) { reopened }
+      }
+      await next.perform(.publish, from: held) { reopened }
+    }
+    await first.perform(.publish, from: first.snapshot(input)) { input }
+    await next.perform(.publish, from: held) { reopened }
+    let writes = computer.requests.filter { $0.method == "sharing.publish" }
+    #expect(writes.count == 1)
+    #expect(writes.first?.params["target"] == .string(target.rawValue))
+    #expect(writes.first?.params["access"] == .string(access.rawValue))
+    #expect(writes.first?.params["version"] == 11)
+    #expect(next.page?.target == target && next.page?.version == 11)
+    #expect(next.snapshot(reopened).plan.notice == (version == 12 ? .newer : nil))
+  }
+
+  @Test(arguments: [false, true])
+  func aLateRefusalAndALostReplyAfterDisconnect(denied: Bool) async throws {
+    let client = HostClient(channel: computer)
+    computer.reply = status()
+    let original = ShareSession(id: "a", client: client)
+    await original.open()
+    original.select(.code)
+    let first = original.snapshot(input)
+    var connection = input
+    if denied {
+      computer.refused = "sharing.publish"
+    } else {
+      computer.timedOut = "sharing.publish"
+    }
+    computer.duringRequest = { method in
+      guard method == "sharing.publish" else { return }
+      connection.connection = nil
+      original.discardStaleFailure(connection)
+      original.close()
+    }
+    await original.perform(.publish, from: first) { connection }
+    computer.duringRequest = nil
+    computer.refused = nil
+    computer.timedOut = nil
+    connection.connection = 2
+    let next = ShareSession(id: "a", client: client)
+    await next.open()
+    await next.perform(.publish, from: first) { connection }
+    #expect(next.pending == !denied)
+    if denied {
+      #expect(next.availability(connection) == .ready)
+      #expect(next.snapshot(connection).plan.buttons == [.publish])
+    } else {
+      #expect(next.availability(connection) == .pending)
+      #expect(next.pendingTarget == .kettu && next.choice == .code)
+      next.receive(try status(page: 10, access: .code).decode())
+      next.receive(try status(page: 11, access: .code, unreached: true).decode())
+      next.receive(try status("b@example.com", page: 11, access: .code).decode())
+      next.receive(try status(pending: "a", unmatched: true).decode())
+      #expect(next.pending)
+      computer.reply = status(pending: "a", unmatched: true, pendingAccess: .code)
+      await next.open()
+      #expect(!next.pending && next.unmatched)
+    }
+    #expect(computer.requests.filter { $0.method == "sharing.publish" }.count == 1)
+  }
+
+  @Test(arguments: [false, true])
+  func aPublishCheckNeverRepeatsAnUncertainWrite(timeout: Bool) async throws {
+    let session = await session()
+    if timeout { computer.timedOut = "sharing.publish" }
+    await session.perform(.publish, from: session.snapshot(input)) { input }
+    computer.timedOut = nil
+    let check = session.snapshot(input)
+    session.receive(try status().decode())
+    #expect(session.pending)
+    await session.perform(.publish, from: check) { input }
+    await session.perform(.publish, from: check) { input }
+    #expect(computer.requests.map(\.method) == ["sharing.publish", "sharing.refresh"])
+    // Only the host's own failure means its queue has completed the call.
+    #expect(session.pending == timeout)
+    if timeout {
+      session.receive(try status(pending: "a").decode())
+      computer.duringRequest = { method in
+        if method == "sharing.refresh", let empty = try? computer.reply.decode(as: SharingStatus.self) {
+          session.receive(empty)
+        }
+      }
+      await session.open()
+      computer.duringRequest = nil
+      #expect(!session.pending)
+    }
+    #expect(session.snapshot(input).plan.buttons == [.publish])
+  }
+
+  @Test func lostPublishOutlivesTheViewerButOnlyOnItsComputerAndArtifact() async throws {
+    let client = HostClient(channel: computer)
+    weak var released: ShareSession?
+    computer.reply = status()
+    do {
+      let first = ShareSession(id: "a", client: client)
+      released = first
+      await first.open()
+      first.select(SharingTarget.cloudflare)
+      computer.timedOut = "sharing.publish"
+      await first.perform(.publish, from: first.snapshot(input)) { input }
+      first.close()
+    }
+    #expect(released == nil)
+    computer.timedOut = nil
+    computer.write = ["failed": "storage_full"]
+    let viewer = ShareSession(id: "a", client: client)
+    var newer = input
+    newer.connection = 3
+    newer.head = 12
+    newer.shown = 12
+    for value in [
+      status(), status(cloud: nil), status(cloud: "two", page: 11, access: .public, target: .cloudflare),
+      status(page: 11), status(pending: "a", unmatched: true), status(),
+    ] {
+      computer.reply = value
+      await viewer.open()
+      viewer.select(.private)
+      viewer.select(SharingTarget.kettu)
+      let button = viewer.snapshot(newer)
+      #expect(button.destination == .cloudflare && viewer.pending)
+      await viewer.perform(.publish, from: button) { newer }
+    }
+    #expect(computer.requests.filter { $0.method == "sharing.publish" }.count == 1)
+    let other = ShareComputer()
+    other.reply = status()
+    for independent in [
+      ShareSession(id: "b", client: client), ShareSession(id: "a", client: HostClient(channel: other)),
+    ] {
+      await independent.open()
+      await independent.perform(.publish, from: independent.snapshot(input)) { input }
+    }
+    #expect(other.requests.last?.method == "sharing.publish")
+    #expect(computer.requests.last?.params["id"] == "b")
+    viewer.receive(try status(page: 11, access: .public, target: .cloudflare).decode())
+    #expect(!viewer.pending && viewer.snapshot(newer).plan.notice == .newer)
+  }
+
+  @Test(arguments: [false, true])
+  func onlyANewUnansweredRecordCanSettleARepublish(unmatched: Bool) async throws {
+    let client = HostClient(channel: computer)
+    let first = ShareSession(id: "a", client: client)
+    let old = status(pending: "a", unmatched: true)
+    computer.reply = old
+    await first.open()
+    computer.timedOut = "sharing.publish"
+    await first.perform(.publish, from: first.snapshot(input)) { input }
+    first.close()
+    computer.timedOut = nil
+    let next = ShareSession(id: "a", client: client)
+    for replay in [
+      old, status(), old, status("b@example.com", pending: "a"), status("b@example.com", pending: "a", unmatched: true),
+      status(pending: "a", pendingAccess: .public), old,
+    ] {
+      computer.reply = replay
+      await next.open()
+      #expect(next.pending && !next.unmatched)
+      await next.perform(.publish, from: next.snapshot(input)) { input }
+    }
+    next.receive(try status(pending: "a").decode())
+    next.receive(try status().decode())
+    #expect(next.pending)
+    computer.reply = status(unreached: true)
+    await next.open()
+    #expect(next.pending)
+    computer.reply = unmatched ? old : status()
+    await next.open()
+    #expect(!next.pending && next.unmatched == unmatched)
+    #expect(computer.requests.filter { $0.method == "sharing.publish" }.count == 1)
+    computer.write = ["failed": "storage_full"]
+    await next.perform(.publish, from: next.snapshot(input)) { input }
+    next.close()
+    let afterRefusal = ShareSession(id: "a", client: client)
+    await afterRefusal.open()
+    #expect(!afterRefusal.pending && afterRefusal.snapshot(input).plan.buttons == [.publish])
+    #expect(computer.requests.filter { $0.method == "sharing.publish" }.count == 2)
+  }
+
   @Test func unavailableDestinationEndsRetry() throws {
     let failure = SharePage.Failure(what: .publish, error: SharingFailure(reason: "storage_full", message: nil))
     func plan(_ status: SharingStatus) -> SharePage {
@@ -91,6 +311,7 @@ private final class ShareComputer: HostChannel {
   @Test(arguments: [ShareAccess.private, .code])
   func oldButtonsNeverPublishToTheRemainingAccount(access: ShareAccess) async throws {
     let session = await session()
+    computer.write = ["failed": "storage_full"]
     session.select(access)
     let first = session.snapshot(input)
     let cloudOnly: SharingStatus = try status(nil).decode()
@@ -116,6 +337,7 @@ private final class ShareComputer: HostChannel {
 
   @Test func changedChoiceAccountAndVersionRejectTheOldButton() async throws {
     let session = await session()
+    computer.write = ["failed": "storage_full"]
     var selected = input
     selected.shown = 9
     await session.perform(.publish, from: session.snapshot(selected)) { selected }
@@ -170,7 +392,7 @@ private final class ShareComputer: HostChannel {
     if lostReceipt { computer.timedOut = "sharing.publish" }
     await session.perform(.publish, from: session.snapshot(input)) { input }
     computer.timedOut = nil
-    if lostReceipt { session.receive(try status(pending: "a").decode()) }
+    if lostReceipt { session.receive(try status(pending: "a", pendingAccess: .code).decode()) }
     let retry = session.snapshot(input)
     #expect(retry.plan.head == (lostReceipt ? .publishUnconfirmed : .publishFailed))
     computer.reply = status(pending: "other")
@@ -179,6 +401,12 @@ private final class ShareComputer: HostChannel {
     async let first: Void = session.perform(.publish, from: retry) { input }
     async let second: Void = session.perform(.publish, from: retry) { input }
     _ = await (first, second)
+    if lostReceipt {
+      #expect(computer.requests.map(\.method) == ["sharing.refresh"])
+      let fresh = session.snapshot(input)
+      #expect(fresh.failed == nil && fresh.plan.buttons == [.publish])
+      await session.perform(.publish, from: fresh) { input }
+    }
     #expect(computer.requests.map(\.method) == ["sharing.refresh", "sharing.publish"])
     #expect(computer.requests.last?.params == ["id": "a", "version": 11, "target": "kettu", "access": "code"])
     #expect(session.snapshot(input).plan.buttons == [.copyLinkAndCode, .send])
@@ -307,6 +535,7 @@ private final class ShareComputer: HostChannel {
 
   @Test func unmatchedEventDuringRetryCannotSwitchToPublicCloudflare() async throws {
     let session = await session()
+    computer.write = ["failed": "storage_full"]
     await session.perform(.publish, from: session.snapshot(input)) { input }
     let retry = session.snapshot(input)
     let changed: SharingStatus = try status(nil, pending: "a", unmatched: true).decode()
@@ -329,6 +558,7 @@ private final class ShareComputer: HostChannel {
 
   @Test func failedRepublishCanBeCheckedWhenTheSameUnmatchedRecordRemains() async {
     let session = await session(status(pending: "a", unmatched: true))
+    computer.write = ["failed": "storage_full"]
     await session.perform(.publish, from: session.snapshot(input)) { input }
     let retry = session.snapshot(input)
     #expect(retry.failed?.what == .publish)
@@ -605,6 +835,94 @@ private final class ShareComputer: HostChannel {
     #expect(computer.requests.first?.params["access"] == "private")
   }
 
+  @Test(arguments: [SharePage.Action.access(.private), .access(.public), .newCode, .unpublish])
+  func cachedStatusCannotReturnAnUnconfirmedCode(_ action: SharePage.Action) async throws {
+    let client = HostClient(channel: computer)
+    let cached = status(page: 11, access: .code, unreached: true)
+    let original = status(page: 11, access: .code)
+    let viewer = ShareSession(id: "a", client: client)
+    computer.reply = original
+    await viewer.open()
+    let held = viewer.snapshot(input)
+    computer.beforeReply = {
+      viewer.close()
+      computer.reply = cached
+      let concurrent = ShareSession(id: "a", client: client)
+      await concurrent.open()
+      let item = concurrent.item(from: concurrent.snapshot(input), now: input)
+      #expect(item?.url == "https://example.org/a" && item?.code == nil && item?.canSend == false)
+    }
+    await viewer.perform(action, from: held, confirmed: true) { input }
+    await viewer.open()
+    #expect(viewer.item(from: held, now: input) == nil)
+    func checkAddressOnly(_ session: ShareSession) {
+      let button = session.snapshot(input)
+      #expect(button.plan.open && button.plan.canRefresh)
+      #expect(!button.plan.code && !button.plan.canSend)
+      #expect(button.plan.buttons == [.copyLink])
+      #expect(session.page?.code == nil)
+      #expect(session.page?.unconfirmed == (action == .access(.public) ? .public : .code))
+      let live = session.item(from: button, now: input)
+      #expect(live?.url == "https://example.org/a" && live?.code == nil && live?.canSend == false)
+    }
+    checkAddressOnly(viewer)
+    viewer.close()
+    let next = ShareSession(id: "a", client: client)
+    await next.open()
+    checkAddressOnly(next)
+    var unrelated: SharingStatus = try original.decode()
+    var other = try #require(unrelated.page("a"))
+    other.id = "b"
+    other.code = "next"
+    unrelated.published.append(other)
+    next.receive(unrelated)
+    #expect(next.status?.page("b") == other)
+    checkAddressOnly(next)
+    var replaced: SharingStatus = try status(page: 11, access: .code, code: "next").decode()
+    replaced.published[0].url = "https://example.org/other"
+    next.receive(replaced)
+    for value in [
+      status("b@example.com", page: 11, access: .code, code: "next"),
+      status(page: 12, access: .code, code: "next", unreached: true), cached,
+    ] {
+      next.receive(try value.decode())
+      checkAddressOnly(next)
+      computer.reply = value
+      await next.open()
+      checkAddressOnly(next)
+    }
+    computer.reply = action == .newCode ? status(page: 11, access: .code, code: "next") : original
+    await next.open()
+    let restored = next.item(from: next.snapshot(input), now: input)
+    #expect(restored?.code == (action == .newCode ? "next" : "test") && restored?.canSend == true)
+    #expect(computer.requests.filter { !["host.info", "sharing.refresh"].contains($0.method) }.count == 1)
+  }
+
+  @Test(arguments: [false, true])
+  func codeRecoveryDoesNotRequireKeepingTheViewer(unchanged: Bool) async throws {
+    let client = HostClient(channel: computer)
+    computer.reply = status(page: 11, access: .code)
+    computer.write = ["failed": "network", "unchanged": .bool(unchanged)]
+    if !unchanged { computer.timedOut = "sharing.newCode" }
+    weak var released: ShareSession?
+    do {
+      let session = ShareSession(id: "a", client: client)
+      released = session
+      await session.open()
+      await session.perform(.newCode, from: session.snapshot(input)) { input }
+    }
+    #expect(released == nil)
+    computer.reply = status(page: 11, access: .code, unreached: true)
+    let next = ShareSession(id: "a", client: client)
+    await next.prefetch()
+    await next.open()
+    let cached = next.item(from: next.snapshot(input), now: input)
+    #expect(cached?.canSend == unchanged)
+    #expect(cached?.code == (unchanged ? "test" : nil))
+    next.receive(try status(page: 11, access: .code, code: "next").decode())
+    #expect(next.item(from: next.snapshot(input), now: input)?.code == "next")
+  }
+
   @Test(arguments: [SharePage.Action.access(.private), .newCode, .unpublish])
   func uncertainChangeWithholdsTheOldCodeUntilConfirmed(_ action: SharePage.Action) async throws {
     let session = await session(status(page: 11, access: .code))
@@ -681,10 +999,13 @@ private final class ShareComputer: HostChannel {
     #expect(session.snapshot(input).plan.buttons == [.copyLink])
     initial.published[0].unconfirmed = .public
     session.receive(initial)
+    #expect(!session.snapshot(input).plan.canSend)
+    computer.reply = status(page: 11, access: .code)
+    await session.open()
     #expect(session.snapshot(input).plan.canSend)
     #expect(session.page?.code == "test")
     await session.perform(.access(.public), from: button, confirmed: true) { input }
-    #expect(computer.requests.map(\.method) == ["sharing.setAccess"])
+    #expect(computer.requests.map(\.method) == ["sharing.setAccess", "host.info", "sharing.refresh"])
   }
 
   @Test(arguments: [false, true])
@@ -715,7 +1036,11 @@ private final class ShareComputer: HostChannel {
     #expect(session.snapshot(input).plan.refreshProblem == .unreached)
     computer.reply = status(pending: "a", unmatched: true, unreached: true)
     await session.open()
-    #expect(session.snapshot(input).plan.notice == .unmatched)
+    if timeout {
+      #expect(session.pending && !session.unmatched)
+    } else {
+      #expect(session.snapshot(input).plan.notice == .unmatched)
+    }
     #expect(session.snapshot(input).plan.refreshProblem == .unreached)
     #expect(session.snapshot(input).plan.canRefresh)
     await session.perform(.publish, from: unknown) { input }

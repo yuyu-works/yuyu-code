@@ -459,7 +459,7 @@ struct SharePageView<Thumbnail: View>: View {
         }
       }
     }
-    .disabled(data.doing != nil)
+    .disabled(data.doing != nil || data.failed?.error.reason == "unconfirmed")
   }
 
   private func levels(_ selected: ShareAccess) -> some View {
@@ -609,7 +609,9 @@ struct SharePageView<Thumbnail: View>: View {
       Button {
         if first == .retry { retry() } else { act(.publish) }
       } label: {
-        if first == .retry {
+        if first == .retry, data.failed?.error.reason == "unconfirmed" {
+          Text("Refresh")
+        } else if first == .retry {
           Text("Try again", tableName: "Yuyu")
         } else {
           Text("Publish")

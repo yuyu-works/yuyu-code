@@ -37,6 +37,7 @@ public final class ShareSession {
       fileprivate let selection: Selection
       fileprivate let connection: Int?
       fileprivate let serial: Int
+      fileprivate let generation: Int
     }
 
     public let id: ID
@@ -63,33 +64,43 @@ public final class ShareSession {
   public private(set) var destinationChanged = false
   private let id: String
   private let client: HostClient
-  public private(set) var status: SharingStatus?
-  public private(set) var doing: SharePage.Action?
-  public private(set) var choice = ShareAccess.private
+  private let shared: ShareState
+  public var status: SharingStatus? { shared.status }
+  private var performing: SharePage.Action?
+  public var doing: SharePage.Action? { performing ?? shared.sending }
+  private var selected = ShareAccess.private
+  public var choice: ShareAccess { shared.publishing?.access ?? unansweredAccess ?? selected }
+  public var pendingTarget: SharingTarget? { shared.publishing?.target ?? (unansweredAccess == nil ? nil : .kettu) }
   private var target: SharingTarget?
   private var failure: (selection: Selection, detail: SharePage.Failure, refusalConnection: Int?)?
   private var checkFailed = false
   private var serial = 0
-  private var revision = 0
   private var requestNumber = 0
 
   public init(id: String, client: HostClient) {
     self.id = id
     self.client = client
+    shared = client.shareWrites.state(for: id)
   }
 
   public var page: PublishedArtifact? { status?.page(id) }
 
   public func receive(_ value: SharingStatus) {
-    revision += 1
+    receive(value, source: .event)
+  }
+
+  private func receive(_ value: SharingStatus, source: ShareWrite.Source) {
     // An unreachable service during the retry is itself a failed check.
     if doing != .publish || !value.kettu.serviceUnavailable { failure?.refusalConnection = nil }
     let wasUnmatched = unmatched
     let wasPending = pending
     let wasUncertain = page?.unconfirmed != nil
     let wasUnreached = status?.kettu.serviceUnavailable == true
-    status = value
-    if let failure, !matches(failure.selection) {
+    let wasPublishing = shared.publishing != nil
+    shared.receive(value, source: source)
+    if wasPublishing, shared.publishing == nil {
+      resetFailure()
+    } else if let failure, !matches(failure.selection) {
       resetFailure()
       destinationChanged = failure.detail.what == .publish && page == nil
     } else if wasUnmatched != unmatched {
@@ -109,16 +120,8 @@ public final class ShareSession {
     if page != nil { destinationChanged = false }
   }
 
-  private func account(_ destination: SharingTarget?) -> String? {
-    switch destination {
-    case .kettu: status?.kettu.account?.email
-    case .cloudflare: status?.cloudflare?.accountId
-    default: nil
-    }
-  }
-
   private func matches(_ selection: Selection) -> Bool {
-    guard selection.page == page, selection.account == account(selection.target) else { return false }
+    guard selection.page == page, selection.account == status?.account(selection.target) else { return false }
     if page != nil { return true }
     return selection.target == SharePage.destination(target, status, cloudEnabled: selection.cloudEnabled)
   }
@@ -133,6 +136,7 @@ public final class ShareSession {
     }
     guard read == .ready, let status else { return read }
     if page == nil {
+      if shared.sending == .publish { return .ready }
       if pending, snapshot(input).failed == nil { return .pending }
       if failure == nil, input.cloudEnabled, status.kettu.account != nil, !status.kettu.canShare,
         status.cloudflare == nil,
@@ -165,16 +169,16 @@ public final class ShareSession {
       if checkFailed, let failure, failure.refusalConnection != nil, !pending {
         problem = .checkFailed(failure.detail.error)
       }
-      let before = revision
+      let before = shared.revision
       let loaded = try await load()
       guard turn == opening, !Task.isCancelled else { return }
-      // A read-only refresh settles the old attempt, even when the same unmatched record remains.
+      // A read-only refresh can dismiss a refusal. An unresolved write survives the drawer.
       if loaded, failure?.detail.what == .publish,
         failure?.selection.target != .kettu || status?.kettu.unreached != true
       {
         resetFailure()
       }
-      read = loaded || before != revision ? .ready : .failed
+      read = loaded || before != shared.revision ? .ready : .failed
     } catch {
       guard turn == opening, !Task.isCancelled else { return }
       if (error as? HostRequestError)?.code == "forbidden" {
@@ -195,23 +199,28 @@ public final class ShareSession {
   private func load(refresh: Bool = true) async throws -> Bool {
     requestNumber += 1
     let request = requestNumber
-    let before = revision
+    let before = shared.revision
+    let generation = shared.generation
+    let checking = shared.sending == nil
     let answer = try await (refresh ? client.refreshSharing() : client.sharingStatus())
     guard !Task.isCancelled, request == requestNumber else { return false }
-    guard before == revision else { return answer == status }
-    receive(answer)
+    if before != shared.revision {
+      guard answer == shared.raw else { return false }
+      guard generation == shared.generation, shared.sending == nil else { return true }
+    }
+    receive(answer, source: refresh ? (checking ? .refresh : .event) : .cache)
     return true
   }
 
   public func select(_ next: SharingTarget) {
-    guard doing == nil, page == nil else { return }
+    guard doing == nil, page == nil, !pending else { return }
     target = next
     resetFailure()
   }
 
   public func select(_ next: ShareAccess) {
-    guard doing == nil, page == nil else { return }
-    choice = next
+    guard doing == nil, page == nil, !pending else { return }
+    selected = next
     resetFailure()
   }
 
@@ -219,7 +228,7 @@ public final class ShareSession {
     opening += 1
     read = .loading
     target = nil
-    choice = .private
+    selected = .private
     resetFailure()
   }
 
@@ -236,9 +245,10 @@ public final class ShareSession {
   }
 
   public func snapshot(_ input: Input) -> Snapshot {
-    let destination = page?.target ?? SharePage.destination(target, status, cloudEnabled: input.cloudEnabled)
+    let destination =
+      pendingTarget ?? page?.target ?? SharePage.destination(target, status, cloudEnabled: input.cloudEnabled)
     let selection = Selection(
-      page: page, target: destination, account: account(destination),
+      page: page, target: destination, account: status?.account(destination),
       access: page?.access ?? (destination == .cloudflare ? .public : choice),
       version: page == nil ? input.shown ?? input.head : input.head, cloudEnabled: input.cloudEnabled,
       auto: page?.target == .kettu && status?.auto?.enabled == true,
@@ -251,7 +261,8 @@ public final class ShareSession {
       page: page, status: status, head: input.head, cloudEnabled: input.cloudEnabled, visitors: nil,
       doing: doing, failed: failed, target: destination, choice: choice, unmatched: unmatched,
       destinationChanged: destinationChanged, checkFailed: failed?.what == .publish && checkFailed)
-    let id = Snapshot.ID(selection: selection, connection: input.connection, serial: serial)
+    let id = Snapshot.ID(
+      selection: selection, connection: input.connection, serial: serial, generation: shared.generation)
     return Snapshot(id: id, failed: failed, plan: plan)
   }
 
@@ -298,31 +309,39 @@ public final class ShareSession {
       selection = button.id.selection
     }
     destinationChanged = false
-    doing = action
+    performing = action
     defer {
-      doing = nil
+      performing = nil
       serial += 1
     }
     if action == .publish, button.failed?.what == .publish {
+      let checkingOnly = pending
       let checked = (try? await load()) == true
       guard permits(action, from: button, now: current()), failure != nil else { return }
       // Only the publish or a matching unanswered record can establish a missing receipt.
       checkFailed = !checked || (selection.target == .kettu && status?.kettu.unreached == true)
-      guard !checkFailed, !pending else { return }
+      guard !checkingOnly, !checkFailed, !pending else { return }
       // A refused republish can leave the same unmatched record on the computer.
       if unmatched {
         resetFailure()
         return
       }
     }
-    guard !Task.isCancelled, permits(action, from: button, now: current()),
+    guard !Task.isCancelled, shared.write == nil, shared.sending == nil, permits(action, from: button, now: current()),
       action != .publish || !pending
     else { return }
     failure = nil
     checkFailed = false
     requestNumber += 1
     let request = requestNumber
-    let before = revision
+    let write = protection(for: action, selection: selection)
+    if let write { shared.begin(write) }
+    var rejected = false
+    var hostFailed = false
+    defer {
+      if write != nil { shared.finish(rejected: rejected, hostFailed: hostFailed) }
+    }
+    let before = shared.revision
     do {
       let answer: SharingStatus
       switch action {
@@ -336,33 +355,51 @@ public final class ShareSession {
       case .newCode: answer = try await client.newShareCode(id)
       case .unpublish: answer = try await client.unpublish(id)
       }
-      if request == requestNumber, before == revision { receive(answer) }
+      if request == requestNumber, before == shared.revision {
+        receive(answer, source: .answer)
+      } else if let write, shared.write != nil, status?.account(write.target) == write.account,
+        answer.account(write.target) == write.account, write.url == nil || write.url == page?.url
+      {
+        // A reopened drawer can read the old page while the computer is still writing.
+        receive(answer, source: .answer)
+      }
       if action == .unpublish {
         target = nil
-        choice = .private
+        selected = .private
       }
     } catch {
-      guard permits(action, from: button, now: current()) else { return }
       let refused = (error as? HostRequestError)?.code == "forbidden"
       let reason =
         error as? SharingFailure
         ?? SharingFailure(reason: action == .publish && !refused ? "unconfirmed" : "unavailable", message: nil)
-      // A missing reply can precede the change event. Do not expose the old code in between.
-      if var page = selection.page, page.target == .kettu, !refused, reason.unchanged != true,
-        ["network", "unavailable", "failed"].contains(reason.reason),
-        let widest = page.possibleAccess(after: action),
-        let index = status?.published.firstIndex(where: { $0.id == id })
-      {
-        page.unconfirmed = widest
-        page.code = nil
-        status?.published[index] = page
-        return
-      }
-      let rejected =
-        action == .publish && error is SharingFailure
-        && !["network", "unavailable", "failed", "unconfirmed"].contains(reason.reason)
-      failure = (selection, .init(what: action, error: reason), rejected ? button.id.connection : nil)
+      // Retire an explicit refusal even when its viewer or connection has gone away.
+      hostFailed = error is SharingFailure && reason.reason != "unconfirmed"
+      rejected =
+        refused || reason.unchanged == true
+        || (action == .publish && hostFailed && !["network", "unavailable", "failed"].contains(reason.reason))
+      if write != nil, action != .publish, !rejected { return }
+      guard permits(action, from: button, now: current()) else { return }
+      let connection = action == .publish && rejected ? button.id.connection : nil
+      failure = (selection, .init(what: action, error: reason), connection)
     }
+  }
+
+  private func protection(for action: SharePage.Action, selection: Selection) -> ShareWrite? {
+    let page = selection.page
+    guard let target = selection.target else { return nil }
+    let access: ShareAccess
+    if action == .publish {
+      access = selection.access
+    } else if let page, target == .kettu, let widest = page.possibleAccess(after: action) {
+      access = widest
+    } else {
+      return nil
+    }
+    guard let version = page?.version ?? selection.version else { return nil }
+    return ShareWrite(
+      action: action, target: target, account: selection.account, access: access, version: version,
+      previousUnmatched: unmatched && unanswered?.access == access, url: page?.url, previousAccess: page?.access,
+      previousCode: page?.code?.hashValue)
   }
 
   private var unanswered: SharingStatus.Unanswered? {
@@ -370,8 +407,13 @@ public final class ShareSession {
     return status?.unanswered?.first { $0.id == id }
   }
 
-  public var pending: Bool { unanswered.map { $0.unmatched != true } ?? false }
-  public var unmatched: Bool { unanswered?.unmatched == true }
+  private var unansweredAccess: ShareAccess? {
+    guard let unanswered, unanswered.unmatched != true else { return nil }
+    return unanswered.access
+  }
+
+  public var pending: Bool { shared.publishing != nil || (unanswered.map { $0.unmatched != true } ?? false) }
+  public var unmatched: Bool { shared.publishing == nil && unanswered?.unmatched == true }
 }
 
 extension PublishedArtifact {

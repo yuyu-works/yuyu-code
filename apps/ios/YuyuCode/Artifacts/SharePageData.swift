@@ -38,6 +38,18 @@ struct SharePageData {
     yuyuText("The last publish may have succeeded, but we couldn’t identify the page.")
   }
 
+  private var pendingAudience: String? {
+    guard let target else { return nil }
+    let destination = target == .cloudflare ? "Cloudflare" : YuyuBrand.shownName
+    let audience: SharePage.Sub =
+      switch choice {
+      case .private: .willBePrivate
+      case .code: .willBeCode
+      case .public: .willBePublic
+      }
+    return [destination, subtitle(audience)].joined(separator: " · ")
+  }
+
   var readProblem: String? {
     switch availability {
     case .loading, .ready: nil
@@ -55,6 +67,7 @@ struct SharePageData {
     case .pending:
       [
         yuyuText("The last publish is still unconfirmed. Refresh to check again."),
+        pendingAudience,
         destinationChanged ? destinationMessage : nil, refreshProblem == .unreached ? serviceMessage : nil,
       ].compactMap { $0 }.joined(separator: "\n")
     }
@@ -68,7 +81,8 @@ struct SharePageData {
   }
 
   var destination: SharingTarget? {
-    SharePage.destination(target, status, cloudEnabled: cloudEnabled)
+    if doing == .publish || failed?.error.reason == "unconfirmed" { return target }
+    return SharePage.destination(target, status, cloudEnabled: cloudEnabled)
   }
 
   func heading(_ head: SharePage.Head) -> String {

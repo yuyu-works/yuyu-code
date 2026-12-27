@@ -120,17 +120,19 @@ public struct SharePage: Equatable, Decodable, Sendable {
     guard let page else {
       if unmatched, doing == nil, failed == nil { notice = .unmatched }
       let targets = Self.targets(status, cloudEnabled: cloudEnabled)
-      guard let destination = Self.destination(target, status, cloudEnabled: cloudEnabled) else {
+      let fixed = doing == .publish || failed?.error.reason == "unconfirmed"
+      let chosen = fixed ? target : Self.destination(target, status, cloudEnabled: cloudEnabled)
+      guard let destination = chosen else {
         scene = Scene.none
         self.head = .nowhere
         note = closed ? .closedOrCloudflare : cloudEnabled ? .signInOrCloudflare : .cloudOffOrCloudflare
         buttons = [.openSharingSettings]
         return
       }
-      publishTo = targets.count > 1
+      publishTo = targets.count > 1 || !targets.contains(destination)
       note = destination == .cloudflare ? .cloudflarePublic : .cdn
       if destination == .kettu {
-        levels = doing == nil ? .on : .off
+        levels = doing == nil && !fixed ? .on : .off
         selected = choice
       }
       if doing == .publish {
