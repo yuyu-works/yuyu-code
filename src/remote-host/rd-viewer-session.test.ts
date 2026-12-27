@@ -1337,6 +1337,66 @@ describe('choosing a separate media connection', () => {
     expect(t.starts).toHaveLength(9)
   })
 
+  async function hiddenWithRetries(mediaRunsFor: number, direct: Plan['direct']) {
+    const plan: Plan = { node: { at: 0 } }
+    const t = watch(plan)
+    await until(() => t.starts.length === 1)
+    // A stable media run retries in 3 s, ahead of the route. An immediate failure retries after it.
+    if (mediaRunsFor) {
+      t.switchNow('node')
+      await passed(mediaRunsFor)
+    }
+    t.back()
+    t.session.control({ type: 'video.pause', paused: true })
+    const before = t.tried.length
+    plan.direct = direct
+    await passed(60_000)
+    expect(t.tried).toHaveLength(before)
+    expect(t.starts).toHaveLength(1)
+    return t
+  }
+
+  it.each([0, 10_000])(
+    'resumes both direct and media retries after hiding (media ran for %i ms)',
+    async (duration) => {
+      const t = await hiddenWithRetries(duration, { at: 0 })
+      const before = t.tried.length
+      t.session.control({ type: 'video.pause', paused: false })
+      await passed(RTT)
+      expect(t.ways().slice(before)).toEqual(['direct'])
+      expect(t.starts).toHaveLength(2)
+      expect(t.starts[1]!.viewer).toBe(t.starts[0]!.viewer)
+      await passed(5_000)
+      expect(t.lives()[1]).toMatch(/^lan-direct at /)
+      expect(t.viewers()[0]!.closed).toBe(true)
+      t.session.close()
+    },
+  )
+
+  it.each(['hidden', 'retrying'])(
+    'cancels both direct and media retries when closed while %s',
+    async (when) => {
+      const t = await hiddenWithRetries(10_000, null)
+      if (when === 'retrying') {
+        t.session.control({ type: 'video.pause', paused: false })
+        await passed(RTT)
+        expect(t.ways().at(-1)).toBe('direct')
+      }
+      const before = t.tried.length
+      const starts = t.starts.length
+      t.session.close()
+      t.back()
+      t.session.control({ type: 'video.pause', paused: false })
+      await passed(0)
+      expect(t.ended()).toBe(1)
+      expect(t.tried).toHaveLength(before)
+      expect(t.starts).toHaveLength(starts)
+      expect(t.tried.every(({ signal }) => signal.aborted)).toBe(true)
+      expect(t.starts[0]!.viewer.signal.aborted).toBe(true)
+      expect(vi.getTimerCount()).toBe(0)
+    },
+  )
+
   it('closes the old viewer and tests the new route after handing over control', async () => {
     const t = watch({ direct: { failsAt: 50 }, p2p: { at: 6000 }, node: { at: 500 } })
     await passed(4000)
