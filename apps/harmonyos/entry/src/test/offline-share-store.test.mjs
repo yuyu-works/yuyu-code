@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { personalAgentCopy, shareFailureText } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { openApp } from './app-store.mjs';
 
 const SOURCE = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/OfflineShareStore.ets', import.meta.url), 'utf8'))
@@ -124,12 +124,17 @@ function incoming(disk) {
 }
 
 function offlineApp(disk) {
-  const { store } = openApp(new Map(), { ...disk, readOfflineShareClaims: disk.claims });
+  return offlinePhone(disk).store;
+}
+
+function offlinePhone(disk) {
+  const app = openApp(new Map(), { ...disk, shareFailureText, readOfflineShareClaims: disk.claims });
+  const { store } = app;
   store.hosts[0].signal = 'offline';
   store.connections.get('h1').setDesktopLocked = () => {};
-  store.bots = [{ hostId: 'h1', id: 'bot-a', name: 'Writer', chats: [] }];
+  store.bots = [{ hostId: 'h1', id: 'bot-a', name: 'Writer', chats: [], avatar: { kind: 'preset', preset: 'owl' } }];
   store.loadOfflineBotShares();
-  return store;
+  return app;
 }
 
 test('a missed receipt read cannot reopen a completed handoff', async (t) => {
@@ -369,6 +374,102 @@ test('a recreated page keeps a failed cancellation even if the failure cannot be
   await recovered.handOverToBot(recovered.bots[0], 'Second', '', [], [], [], 'share-two');
   assert.deepEqual(restart().readOfflineShares().map(row => [row.promptText, row.status, row.failure?.kind]),
     [['First', 'failed', 'cancel_failed'], ['Second', 'waiting_host', undefined]]);
+});
+
+for (const failure of ['a failed pre-send save', 'an empty startup read']) {
+  test('removal after ' + failure + ' blocks reconnect until explicit retry', async (t) => {
+    const { restart, context, deps, storage, prefs } = inbox(t);
+    const disk = restart();
+    const first = offlinePhone(disk);
+    const { item, path, submit } = fileShare(disk, deps);
+    await submit(first.store);
+    first.store.finishBotShare(item.payload.id);
+    const id = first.store.offlineBotShares[0].id;
+    const before = new Map(prefs);
+    const { flush, getSync, hasSync } = storage;
+    storage.flush = async () => { throw new Error('full'); };
+    if (failure === 'a failed pre-send save') {
+      first.store.hosts[0].signal = 'connected';
+      await first.store.flushOfflineBotShares('h1');
+      assert.equal(first.store.offlineBotShares[0].failure.kind, 'not_saved');
+    } else {
+      storage.getSync = (_, fallback) => fallback;
+      storage.hasSync = () => false;
+      disk.initializeOfflineShares(context);
+      assert.equal(disk.readOfflineShares(), undefined);
+    }
+    deps.fileIo.renameSync = () => { throw new Error('full'); };
+    assert.equal(await first.store.cancelOfflineBotShare(id), false);
+    assert.deepEqual(prefs, before);
+    assert.deepEqual(first.calls, []);
+    Object.assign(storage, { flush, getSync, hasSync });
+    deps.fileIo.renameSync = fs.renameSync;
+    if (failure === 'a failed pre-send save') disk.initializeOfflineShares(context);
+    const { store, calls } = offlinePhone(disk);
+    await store.shareReader.pending;
+    store.hosts[0].signal = 'connected';
+    await store.flushOfflineBotShares('h1');
+    assert.deepEqual(calls.map(call => call.method), []);
+    assert.deepEqual(store.offlineBotShares.map(row => [row.id, row.status, row.failure?.kind]),
+      [[id, 'failed', 'cancel_failed']]);
+    assert.equal(fs.readFileSync(path, 'utf8'), 'copy');
+    await store.retryOfflineBotShare(id);
+    await store.flushOfflineBotShares('h1');
+    assert.deepEqual(calls.map(call => call.method), ['attachments.add', 'bots.sendMain']);
+    assert.deepEqual(restart().readOfflineShares(), []);
+    assert.equal(fs.existsSync(path), false);
+  });
+}
+
+test('a failed removal survives restart when only the inbox file writer still works', async (t) => {
+  const { restart, deps, storage, prefs } = inbox(t);
+  const disk = restart();
+  const first = offlineApp(disk);
+  const { item, path, submit } = fileShare(disk, deps);
+  await submit(first);
+  first.finishBotShare(item.payload.id);
+  await first.handOverToBot(first.bots[0], 'Second', '', [], [], [], 'share-two');
+  const [one, two] = first.offlineBotShares;
+  const before = new Map(prefs);
+  const { flush } = storage;
+  storage.flush = async () => { throw new Error('full'); };
+  assert.equal(await first.cancelOfflineBotShare(one.id), false);
+  assert.deepEqual(prefs, before);
+  storage.flush = flush;
+
+  const next = offlineApp(restart());
+  assert.deepEqual(next.offlineBotShares.map(row => [row.id, row.status, row.failure?.kind]),
+    [[one.id, 'failed', 'cancel_failed'], [two.id, 'waiting_host', undefined]]);
+  assert.equal(fs.readFileSync(path, 'utf8'), 'copy');
+  await next.retryOfflineBotShare(one.id);
+  const { store, calls } = offlinePhone(restart());
+  store.hosts[0].signal = 'connected';
+  await store.flushOfflineBotShares('h1');
+  assert.deepEqual(calls.map(call => call.method), ['attachments.add', 'bots.sendMain', 'bots.sendMain']);
+  assert.deepEqual(restart().readOfflineShares(), []);
+});
+
+test('an unreadable cancellation record keeps the queue and files untouched until recovery', async (t) => {
+  const { restart, deps, storage, prefs } = inbox(t);
+  const disk = restart();
+  const first = offlineApp(disk);
+  const { item, path, submit } = fileShare(disk, deps);
+  await submit(first);
+  first.finishBotShare(item.payload.id);
+  const before = new Map(prefs);
+  const { flush } = storage;
+  storage.flush = async () => { throw new Error('full'); };
+  assert.equal(await first.cancelOfflineBotShare(first.offlineBotShares[0].id), false);
+  storage.flush = flush;
+  const read = deps.fileIo.readTextSync;
+  deps.fileIo.readTextSync = path => path.endsWith('shared-cancellations.json') ? '{' : read(path);
+  const next = restart();
+  assert.equal(next.readOfflineShares(), undefined);
+  await assert.rejects(next.writeOfflineShares([]));
+  assert.deepEqual(prefs, before);
+  assert.equal(fs.readFileSync(path, 'utf8'), 'copy');
+  deps.fileIo.readTextSync = read;
+  assert.equal(next.readOfflineShares()[0].failure.kind, 'cancel_failed');
 });
 
 test('a recreated ability and its predecessor dispatch the same handoff only once', async (t) => {

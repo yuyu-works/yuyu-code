@@ -412,8 +412,9 @@ export class BotShareQueue {
         await this.io.save(next);
       } catch (error) {
         // Record the stop in this same write slot, before another page can resume delivery.
-        // Keep any earlier uncertain receipt and never include a later, unconfirmed addition.
-        if (removing && this.find(removing.id) === removing && removing.status === 'waiting_host') {
+        // A failed pre-send save also leaves a waiting share on disk. Keep any uncertain receipt.
+        if (removing && this.find(removing.id) === removing &&
+          (removing.status === 'waiting_host' || removing.failure?.kind === 'not_saved')) {
           this.replace(withStatus(removing, 'failed', { kind: 'cancel_failed' }));
           await this.io.save(this.items.filter(item => ids.has(item.id)));
         }
