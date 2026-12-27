@@ -207,10 +207,10 @@ private fun BotLists(
     val chatSections = remember(shown, main, nodes, now, questions) {
         sessionListSections(shown.map { chat ->
             val node = nodes.getValue(chat.id)
+            val waiting = !chat.archived && questions.forChat(owner, chat, chat.id == main).isNotEmpty()
             SessionListEntry(
-                chat, ProjectSessionOrder.day(chat.updatedAt, now),
-                !chat.archived && questions.forChat(owner, chat, chat.id == main).isNotEmpty(),
-                !chat.archived && node.running,
+                chat, ProjectSessionOrder.day(chat.updatedAt, now), waiting,
+                !chat.archived && node.cardRunning(waiting),
                 main = !chat.archived && chat.id == main,
             )
         })
@@ -222,7 +222,7 @@ private fun BotLists(
         }.map { row ->
             val n = row.node
             SessionListEntry(
-                row, ProjectSessionOrder.day(n.updatedAt, now), row.waiting > 0, n.running,
+                row, ProjectSessionOrder.day(n.updatedAt, now), row.waiting > 0, row.running > 0,
                 project = if (batch == null) row.project?.id ?: "${n.host.id}/:none" else null,
             )
         })
