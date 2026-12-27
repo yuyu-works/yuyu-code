@@ -689,7 +689,11 @@ fun SecondaryRouteHost(
         is AppRoute.RoutineDetail -> {
             val host = resolveHost(route.hostId)
             if (host != null) {
-                RoutineDetailScreen(
+                if (com.anzhiyu.yuyucode.android.ui.routines.cards.routineCardsEnabled()) {
+                    com.anzhiyu.yuyucode.android.ui.routines.RoutineCardPage(
+                        app = app, host = host, routineId = route.routineId, onBack = onBack, onNavigate = onNavigate,
+                    )
+                } else RoutineDetailScreen(
                     app = app,
                     host = host,
                     routineId = route.routineId,
