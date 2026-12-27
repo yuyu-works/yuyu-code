@@ -28,7 +28,12 @@ import {
   type BotChat,
   type BotRequest,
 } from '@shared/bots'
-import { isNonLimitTurnError, parseAgentQuotaError } from '@shared/plan-limits'
+import {
+  hasQuotaExhaustion,
+  isLocalTurnError,
+  isQuotaRefusal,
+  isTransientRateLimit,
+} from '@shared/plan-limits'
 import { hostWords } from '@renderer/lib/host-words'
 import { i18n } from '@renderer/lib/i18n'
 
@@ -208,9 +213,14 @@ export function botNotDoneBuckets(
 const BALANCE_REFUSAL =
   /^(?:insufficient[ _]balance|(?:your )?(?:ai )?credits? balance is too low|credit_balance_too_low)\b/i
 const QUOTA_CODE = /^(?:insufficient_(?:user_)?quota|key_quota_exhausted|usage_limit)$/i
+// Preserve the original detail when a provider also reports a different refusal.
+const OTHER_REFUSAL =
+  /concurren(?:t|cy)|in[-_ ]flight|content[ _-](?:policy|filter|restrict)|safety|copyright|moderation|(?:invalid|unknown|missing) model|context[_ ]length|inline media|并发|内容(?:命中|受限|违规)|安全策略|版权限制/i
+const ACCOUNT_OR_SERVICE_ERROR =
+  /(?:account|user|api[ _]key)(?:[ _](?:is|has been))?[ _](?:disabled|suspended|deactivated|revoked)|token[ _](?:expired|invalid|revoked)|overload|temporar(?:y|ily) (?:busy|unavailable)|账号已?(?:停用|禁用)|请求频率/i
 
-function providerRefusal(reply: string): string | null {
-  if (!reply.startsWith('{')) return reply
+function providerRefusal(reply: string): { reason: string; codes: string[] } | null {
+  if (!reply.startsWith('{')) return { reason: reply, codes: [] }
   try {
     const body = JSON.parse(reply) as Record<string, unknown>
     const error = body.error ?? body
@@ -218,7 +228,11 @@ function providerRefusal(reply: string): string | null {
     const { code, type, message } = error as Record<string, unknown>
     const kind = code ?? type
     const reason = !kind || kind === 'invalid_request_error' ? message : kind
-    return typeof reason === 'string' ? reason : null
+    if (typeof reason !== 'string') return null
+    return {
+      reason,
+      codes: [code, type].filter((item): item is string => typeof item === 'string'),
+    }
   } catch {
     return null
   }
@@ -229,17 +243,25 @@ export function botQuotaReason(error: string | null): string | null {
   if (!text) return null
   const reply = text.replace(/^(?:API Error:\s*)?(?:HTTP\s+)?(?:400|402|403|429)[:\s]+/i, '')
   const refusal = providerRefusal(reply)
-  if (!refusal || AUTH_RE.test(reply)) return null
+  if (!refusal || AUTH_RE.test(reply) || OTHER_REFUSAL.test(reply) || isLocalTurnError(reply)) {
+    return null
+  }
   // A 429 can wrap insufficient_quota. Otherwise keep the status and any short retry hint.
-  const quotaCode = QUOTA_CODE.test(refusal)
-  if (isNonLimitTurnError(quotaCode ? reply : text)) return null
-  if (BALANCE_REFUSAL.test(refusal)) {
+  const { reason, codes } = refusal
+  const quotaCode = QUOTA_CODE.test(reason)
+  if (isTransientRateLimit(quotaCode ? reply : text)) return null
+  if (ACCOUNT_OR_SERVICE_ERROR.test(reply)) {
+    // A status wrapper must not turn an ambiguous message into an explicit refusal.
+    const detail = ACCOUNT_OR_SERVICE_ERROR.test(reason) ? reason : text
+    if (!hasQuotaExhaustion(detail, codes)) return null
+  }
+  if (BALANCE_REFUSAL.test(reason)) {
     return i18n.t('settings:providers.errors.insufficientBalanceTitle')
   }
-  if (refusal === 'out_of_credit') {
+  if (reason === 'out_of_credit') {
     return i18n.t('session:sessionReport.failureReason.out_of_credit')
   }
-  if (quotaCode || parseAgentQuotaError(refusal, Date.now())) {
+  if (quotaCode || isQuotaRefusal(reason)) {
     return i18n.t('session:sessionReport.failureReason.usage_limit')
   }
   return null

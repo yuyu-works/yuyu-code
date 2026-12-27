@@ -432,6 +432,17 @@ function collectEmbeddedJsonMeta(text: string, out: { codes: string[]; texts: st
   }
 }
 
+/** The quota signals that take precedence over an account or service error in the same reply. */
+export function hasQuotaExhaustion(text: string, codes: readonly string[]): boolean {
+  return (
+    codes.some((code) => QUOTA_EXHAUSTED_CODE_RE.test(code)) ||
+    (text !== '' &&
+      (EXPLICIT_QUOTA_EXHAUSTED_RE.test(text) ||
+        (AGY_RESOURCE_EXHAUSTED_RE.test(text) && AGY_EXPLICIT_QUOTA_CUE_RE.test(text)) ||
+        (AGY_HTTP_429_RE.test(text) && AGY_EXPLICIT_QUOTA_CUE_RE.test(text))))
+  )
+}
+
 /**
  * Classifies a turn/connect error into strict categories so account switching only happens on
  * explicit quota exhaustion or disabled/revoked accounts, and never on content/policy/copyright
@@ -482,16 +493,7 @@ export function classifyTurnError(
   // keeping pay-as-you-go out-of-credit errors on their dedicated flow.
   const isOutOfCreditMessage = combinedText !== '' && AGY_OUT_OF_CREDIT_RE.test(combinedText)
   const isNetworkError = combinedText !== '' && NON_LIMIT_NETWORK_ERROR_RE.test(combinedText)
-  if (
-    !isOutOfCreditMessage &&
-    !isNetworkError &&
-    (meta.codes.some((code) => QUOTA_EXHAUSTED_CODE_RE.test(code)) ||
-      (combinedText !== '' &&
-        (EXPLICIT_QUOTA_EXHAUSTED_RE.test(combinedText) ||
-          (AGY_RESOURCE_EXHAUSTED_RE.test(combinedText) &&
-            AGY_EXPLICIT_QUOTA_CUE_RE.test(combinedText)) ||
-          (AGY_HTTP_429_RE.test(combinedText) && AGY_EXPLICIT_QUOTA_CUE_RE.test(combinedText)))))
-  ) {
+  if (!isOutOfCreditMessage && !isNetworkError && hasQuotaExhaustion(combinedText, meta.codes)) {
     return { kind: 'quota_exhausted', allowAccountSwitch: true }
   }
 
@@ -626,6 +628,11 @@ export function isTransientRateLimit(text: string, data?: unknown): boolean {
   // A 429 can call a short throttle "quota exceeded". Use the provider's one-minute retry window.
   const include429 = !explicitQuota || (delay !== null && delay <= 60_000)
   return (include429 && /\b429\b/.test(text)) || hasThrottleCode(data, include429)
+}
+
+/** The provider's reason, after checking the full reply for throttling. */
+export function isQuotaRefusal(text: string): boolean {
+  return !OUT_OF_CREDIT_RE.test(text) && hasExplicitQuotaError(text)
 }
 
 const QUOTA_RESET_PHRASE_RE = /\b(?:resets?|reset)\s+(?:in|after)\s+([0-9a-z\s,]+?)(?=[.!\r\n]|$)/i
@@ -794,8 +801,7 @@ export function parseAgentQuotaError(
 ): AgentQuotaError | null {
   if (typeof message !== 'string') return null
   const text = message.trim()
-  if (!text || isNonLimitTurnError(text) || OUT_OF_CREDIT_RE.test(text)) return null
-  if (!hasExplicitQuotaError(text)) return null
+  if (!text || isNonLimitTurnError(text) || !isQuotaRefusal(text)) return null
 
   const durationMs = parseQuotaResetDurationMs(text)
   const resetsAt = durationMs !== null ? now + durationMs : null

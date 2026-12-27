@@ -804,7 +804,11 @@ describe('a job handed to a Bot that brought nothing back', () => {
     for (const reason of [
       "You've hit your usage limit.",
       'Plan limit reached.',
+      'Quota pool exhausted.',
+      '本周配额已用完',
+      'HTTP 429: quota reached. Retry after 120 seconds.',
       'HTTP 429: {"error":{"code":"insufficient_quota"}}',
+      '{"error":{"code":"insufficient_quota","message":"Account disabled"}}',
     ]) {
       expect(botErrorOneLine(request({ error: reason }))).toBe(quota)
     }
@@ -824,11 +828,19 @@ describe('a job handed to a Bot that brought nothing back', () => {
     for (const error of [
       'HTTP 429: Too many requests',
       'HTTP 429: quota exceeded. Please retry in 12s.',
+      'HTTP 429: quota reached. Retry-After: 60',
       'HTTP 429: {"error":{"code":"quota_exceeded","message":"Retry in 12s."}}',
+      'Quota exceeded for requests per minute.',
+      '并发请求过多，配额已耗尽',
+      'Content policy violation: usage limit reached',
+      'Invalid model: quota exceeded',
       'Network disconnected while checking quota: quota pool exhausted',
       '401 Unauthorized: invalid API key',
       'Insufficient Balance: connection reset by peer',
       'Insufficient Balance: authentication required',
+      'Insufficient Balance: account disabled',
+      'Quota pool exhausted: temporary overload',
+      '{"error":{"code":"out_of_credit","message":"Token expired"}}',
       '{"error":{"message":"Invalid input"},"example":{"code":"insufficient_balance"}}',
       'Disk quota exceeded',
       'The bank reported insufficient balance for the transfer.',
