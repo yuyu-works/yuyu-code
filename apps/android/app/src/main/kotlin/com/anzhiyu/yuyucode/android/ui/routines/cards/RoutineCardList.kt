@@ -127,20 +127,25 @@ import kotlinx.coroutines.withContext
 
 private fun tr(isZh: Boolean, en: String, zh: String) = if (isZh) zh else en
 
-private class ListClock(val now: Long, val zone: ZoneId, val zh: Boolean, use24: Boolean) {
+internal class ListClock(val now: Long, val zone: ZoneId, val zh: Boolean, use24: Boolean) {
     val locale = if (zh) Locale.SIMPLIFIED_CHINESE else Locale.US
     private val timeFormat = DateTimeFormatter.ofPattern(if (use24) "HH:mm" else if (zh) "ah:mm" else "h:mm a", locale)
     private val dateFormat = DateTimeFormatter.ofPattern(if (zh) "M月d日" else "MMM d", locale)
+    private val weekday = DateTimeFormatter.ofPattern("EEE", locale)
     private val today = local(now).toLocalDate()
     private fun local(at: Long) = Instant.ofEpochMilli(at).atZone(zone)
     fun time(at: Long) = local(at).format(timeFormat)
     fun time(at: String) = LocalTime.parse(at).format(timeFormat)
     fun date(at: Long) = local(at).format(dateFormat)
 
-    fun day(at: Long): String? = when (local(at).toLocalDate()) {
-        today -> null
-        today.plusDays(1) -> tr(zh, "tomorrow", "明天")
-        else -> date(at)
+    fun day(at: Long): String? {
+        val date = local(at).toLocalDate()
+        return when (date.toEpochDay() - today.toEpochDay()) {
+            0L -> null
+            1L -> tr(zh, "tomorrow", "明天")
+            in 2L..6L -> date.format(weekday)
+            else -> date.format(dateFormat)
+        }
     }
 
     fun summary(plan: RoutineListPlan): String {
@@ -853,7 +858,7 @@ private fun resultLine(entry: ListEntry, line: Line?, clock: ListClock): String 
             val last = entry.last ?: return ""
             val said = runResult(last, zh)
             val date = (last.endedAt ?: last.time)?.toLong()?.let(clock::date)
-            if (line == Line.LAST_RAN && date != null) tr(zh, "Last on $date: $said", "上次$date：$said") else said
+            if (line == Line.LAST_RAN && date != null) tr(zh, "Last on $date: $said", "上次 $date：$said") else said
         }
         Line.NEVER_RAN, null -> tr(zh, "Hasn’t run yet", "还没跑过")
     }

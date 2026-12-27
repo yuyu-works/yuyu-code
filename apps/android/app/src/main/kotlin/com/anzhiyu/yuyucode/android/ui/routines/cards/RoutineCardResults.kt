@@ -75,8 +75,10 @@ internal data class RoutineClock(val now: Long, val zone: ZoneId, val zh: Boolea
         null -> t("Unknown")
         today -> t("Today")
         today.minusDays(1) -> t("Yesterday")
-        else -> if (date.isBefore(today) && date.isAfter(today.minusDays(7))) date.format(weekday)
-            else date.format(monthDay)
+        else -> when (date.toEpochDay() - today.toEpochDay()) {
+            in -6L..-2L, in 2L..6L -> date.format(weekday)
+            else -> date.format(monthDay)
+        }
     }
 
     fun dateTime(ms: Double, includeToday: Boolean = true): String {
