@@ -179,7 +179,7 @@ import {
   parsePendingConfig,
   parsePermissionRisk,
   parsePermissionRuleMeta,
-  parseRequestTexts,
+  hasOtherRequestContent, parseRequestTexts,
   permissionCommandOf,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 
@@ -2612,6 +2612,7 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       risky: typeof rawPerm.risky === 'boolean' ? rawPerm.risky : undefined,
       reason: reason.trim().length > 0 ? reason : optStr(raw.reason),
       texts: permissionResult === undefined ? parseRequestTexts(raw.content) : undefined,
+      hasOtherContent: hasOtherRequestContent(raw.content) || undefined,
       options,
       resolvedOptionId: permissionResult !== undefined
         ? (permissionResult.optionId ?? permissionResult.kind)

@@ -51,6 +51,20 @@ function singleCommand(command: string): boolean {
   return !/[\r\n]|(^|[^<>])&(?!>)/.test(command);
 }
 
+// A pending command has no output yet. Only one wrapper around an exact echo is safe.
+function commandEcho(text: string, command: string): boolean {
+  let body = text.trim();
+  if (body === command || body === '$ ' + command) return true;
+  if (body.startsWith('```')) {
+    const fence = /^```[\w.+-]*[ \t]*\r?\n([\s\S]*?)\r?\n```$/.exec(body);
+    if (!fence) return false;
+    body = fence[1].trim();
+  } else if (body.startsWith('`') && body.endsWith('`')) {
+    body = body.slice(1, -1).trim();
+  }
+  return body === command || body === '$ ' + command;
+}
+
 // permissionNotice includes noticeAllowsOnce and also checks that the preview was not cut.
 // Its current policy rules out URLs. Do not substitute a different option when Allow once is absent.
 export function routineQuickTarget(items: NeedItem[], pending: PendingSessionAskState | undefined,
@@ -66,7 +80,10 @@ export function routineQuickTarget(items: NeedItem[], pending: PendingSessionAsk
   if (!permission || permission.resolvedOptionId !== undefined || !permissionFitsLine(permission)) return '';
   const target = permissionTarget(permission);
   if (target.kind !== 'command' && target.kind !== 'url') return '';
-  if (permission.commandInput || permission.texts?.length || permission.diff || permission.diffs?.length ||
+  if (permission.hasOtherContent || pending.requests[0].entry?.permission?.hasOtherContent ||
+    permission.commandInput || permission.mcpTool || permission.displayMcpTool || permission.diff || permission.diffs?.length ||
+    permission.texts?.some(part => part.access !== undefined || target.kind !== 'command' ||
+      !commandEcho(part.text, target.text.trim())) ||
     permission.title.split(',').every(name => mcpToolOfTitle(name) !== undefined)) return '';
   if (target.kind === 'url') return permissionNotice(permission, '', false).allowOnce ? target.text : '';
   const command = target.text.trim();

@@ -11,7 +11,7 @@ import * as words from '../main/ets/yuyu/parity/YuyuNeedText.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { openApp } from './app-store.mjs';
 import { buildGlobalNeedItems } from '../main/ets/state/RequestStore.ts';
-import { parseBotView } from '../main/ets/state/BotProtocol.ts';
+import { parseBotView, parseBotWorkRequestEntry } from '../main/ets/state/BotProtocol.ts';
 import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 
 class GalleryStore {
@@ -396,8 +396,7 @@ test('only a complete single command can be answered from the routine, including
     assert.equal(page.list.entries[0].row.card, 'open', JSON.stringify(input));
   }
   for (const rawInput of ['git status 2>&1', 'ls &>file', '\n  git status \n']) {
-    const req = fromComputer({ rawInput, content: [{ type: 'command', text: 'terminal output' }] });
-    assert.equal(req.entry.permission.toolOutput, 'terminal output');
+    const req = fromComputer({ rawInput, content: [{ type: 'markdown', markdown: rawInput }] });
     pending.requests = [req];
     page.update();
     assert.equal(page.list.entries[0].row.card, 'answer', rawInput);
@@ -653,4 +652,34 @@ test('repair uses the host agent name, built-in names or a generic label before 
   live.hostAgentsByHost.a = [{ id: 'custom-xyz', name: 'Local Assistant' }];
   page.update();
   assert.match(textOn(page), /让 Local Assistant 修复/);
+});
+
+test('both wire paths retain attachments and accept only unadorned command echoes', async t => {
+  const { page, pending, sent } = fixture(t);
+  const original = controls(page).find(c => c.label.includes('Allow once'));
+  const markdown = text => ({ type: 'markdown', markdown: text });
+  const bot = content => parseBotWorkRequestEntry({
+    id: 'entry', workSessionId: 's', toolKind: 'execute', toolTitle: 'Bash', rawInput: 'git status',
+    permission: { requestId: 'permission', risk: 'safe', options: [
+      { id: 'yes', name: 'Allow once', kind: 'allow_once' }, { id: 'no', name: 'Deny', kind: 'reject_once' },
+    ] }, content,
+  }).permission;
+  for (const [content, allowed] of [
+    [[{ type: 'ref', uri: 'file:///link' }], false], [[{ type: 'ref', mimeType: 'image/png' }], false],
+    [[{ type: 'digest', of: 'diff' }], false], [[{ type: 'command', text: 'git status' }], false],
+    [[markdown(' git status\n'), markdown('`$ git status`')], true],
+    [[markdown('```bash\n$ git status\n```')], true], [[markdown('```\n`git status`\n```')], false],
+    [[markdown('git status\nmore')], false], [[markdown('git status'), markdown('more')], false],
+    [[{ ...markdown('git status'), permissionLines: [] }], false],
+  ]) {
+    for (const perm of [fromComputer({ content }).entry.permission, bot(content)]) {
+      pending.requests = [request(perm)];
+      page.update();
+      assert.equal(page.list.entries[0].row.card, allowed ? 'answer' : 'open', JSON.stringify(content));
+    }
+  }
+  pending.requests = [request({ hasOtherContent: true })];
+  original.press();
+  await tick();
+  assert.deepEqual(sent, []);
 });

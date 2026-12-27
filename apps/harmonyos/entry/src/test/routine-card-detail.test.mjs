@@ -490,3 +490,13 @@ test('the debug demo routine displays both summaries through the real host proto
   assert.match(textOn(page), /Reviewed 6 PRs/);
   assert.match(textOn(page), /Reviewed 4 PRs/);
 });
+
+test('an attachment added after the result was shown invalidates its answer', async t => {
+  const { page, pending, sent } = await waiting(t);
+  const allow = controls(page).find(c => c.label.includes('Allow once'));
+  pending.requests[0].entry.permission.hasOtherContent = true;
+  allow.press();
+  await tick();
+  assert.deepEqual(sent, []);
+  assert.doesNotMatch(textOn(page), /Allow once/);
+});
