@@ -1021,7 +1021,10 @@ export class IslandBridge {
       reply({ result: 'elsewhere' })
       return
     }
-    const active = this.answering.get(requestKey)
+    // The helper reuses the entry key when a tool asks for another permission.
+    const requestId = call.method === 'permissions.respond' ? call.params.requestId : null
+    const answerKey = JSON.stringify([requestKey, requestId])
+    const active = this.answering.get(answerKey)
     const granting = sent.granting.has(optionId)
     if (
       active
@@ -1038,9 +1041,9 @@ export class IslandBridge {
     try {
       let current = cached
       if (granting) {
-        this.answering.set(requestKey, attempt)
+        this.answering.set(answerKey, attempt)
         const freshList = await host.feed.refreshRequests(sent.sessionId, 3_000)
-        if (this.answering.get(requestKey) !== attempt) return
+        if (this.answering.get(answerKey) !== attempt) return
         if (freshList === null) {
           this.deps.log.warn('Could not refresh the island request before allowing')
           reply({ result: 'failed', message: t('island.openToAllow') })
@@ -1059,7 +1062,7 @@ export class IslandBridge {
         return
       }
       attempt.refreshing = null
-      this.answering.set(requestKey, attempt)
+      this.answering.set(answerKey, attempt)
       if (active) this.send({ type: 'answered', id: active.id, result: 'elsewhere' })
       await host.request(call.method, call.params as never)
       reply({ result: 'answered' })
@@ -1073,7 +1076,7 @@ export class IslandBridge {
         reply({ result: 'failed', message: errorText(error) })
       }
     } finally {
-      if (this.answering.get(requestKey) === attempt) this.answering.delete(requestKey)
+      if (this.answering.get(answerKey) === attempt) this.answering.delete(answerKey)
     }
   }
 

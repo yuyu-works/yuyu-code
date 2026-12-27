@@ -1417,6 +1417,57 @@ describe('fresh re-verification before allowing on the island', () => {
     return { island, deny, refresh }
   }
 
+  async function replacePermission(island: Awaited<ReturnType<typeof runningMutable>>) {
+    island.summary(0)
+    island.setRequestsHandler(null)
+    island.setEntry({ rawInput: 'ls', permission: { ...permission, requestId: 'r2' } })
+    island.summary(1)
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    const next = island.card()
+    expect(next.lines).toEqual(['ls'])
+    return next.options.find((o) => o.style === 'deny')!.id
+  }
+
+  it('denies a new permission on the same entry during the previous allow refresh', async () => {
+    const { island, refresh } = await holdAllow()
+    const deny = await replacePermission(island)
+    expect(await island.answerRaw('deny', deny)).toMatchObject({ result: 'answered' })
+    refresh.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.responded.mock.calls).toEqual([
+      [{ sessionId: 's1', requestId: 'r2', optionId: 'no' }],
+    ])
+    expect(island.sent.filter((m) => m.type === 'answered' && m.id === 'allow')).toHaveLength(1)
+    island.quit()
+  })
+
+  it('keeps a new denial pending when the previous permission receipt arrives late', async () => {
+    const island = await runningMutable({ title: 'Run', toolKind: 'execute', rawInput: 'ls' })
+    const once = island.card().options.find((o) => o.style === 'allow_once')!.id
+    const first = Promise.withResolvers<void>()
+    const second = Promise.withResolvers<void>()
+    island.responded.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    expect(await island.answerRaw('allow', once)).toBeUndefined()
+    expect(island.responded).toHaveBeenCalledTimes(1)
+    const deny = await replacePermission(island)
+    expect(await island.answerRaw('deny', deny)).toBeUndefined()
+    first.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await island.answerRaw('again', deny)).toMatchObject({ result: 'failed' })
+    second.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.responded.mock.calls).toEqual([
+      [{ sessionId: 's1', requestId: 'r1', optionId: 'once' }],
+      [{ sessionId: 's1', requestId: 'r2', optionId: 'no' }],
+    ])
+    expect(island.sent.filter((m) => m.type === 'answered')).toEqual([
+      { type: 'answered', id: 'allow', result: 'answered' },
+      expect.objectContaining({ id: 'again', result: 'failed' }),
+      { type: 'answered', id: 'deny', result: 'answered' },
+    ])
+    island.quit()
+  })
+
   it('sends only the denial when it arrives during an allow refresh', async () => {
     const { island, deny, refresh } = await holdAllow()
     const reads = island.requestsCalls()
