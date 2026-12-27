@@ -281,14 +281,15 @@ final class ArtifactViewerModel {
   }
 
   /// Takes what a sharing call answered, or says why it failed.
-  func share(_ action: @escaping () async throws -> SharingStatus) async {
-    guard publishes else { return }
+  func share(_ action: () async throws -> SharingStatus) async -> SharingFailure? {
+    guard publishes else { return SharingFailure(reason: "sharing_disabled", message: nil) }
     do {
       sharing = try await action()
+      return nil
     } catch let failure as SharingFailure {
-      actionError = ShareSheet.failureText(failure)
+      return failure
     } catch {
-      actionError = host.words(for: error)
+      return host.words(for: error).map { SharingFailure(reason: "failed", message: $0) }
     }
   }
 
