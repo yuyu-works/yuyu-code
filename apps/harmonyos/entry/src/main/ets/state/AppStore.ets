@@ -9675,7 +9675,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (box && box.items.length > 0) return box.hostId;
     const state = this.loadDraft(key);
     if (attachmentsOnly) return state.attachments?.length ? state.attachmentHost : undefined;
-    return state.attachmentHost || this.draftOptions(key)?.hostId;
+    // An empty editor binds edits immediately, but has nothing to reopen on that computer.
+    if (boxIsEmpty(state)) return undefined;
+    return state.attachmentHost || state.options?.hostId;
   }
 
   flushDraft(id: string): void { this.drafts.flush(id); }

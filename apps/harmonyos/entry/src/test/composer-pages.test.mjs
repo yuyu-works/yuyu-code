@@ -9,6 +9,7 @@ import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import * as input from '../main/ets/state/ComposerInput.ts';
 import { openApp } from './app-store.mjs';
 import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
+import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -552,6 +553,7 @@ test('legacy drafts keep both texts on the same computer after the first upgrade
 function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder } = {}) {
   const disk = new Map();
   const { store, calls, answers } = openApp(disk, {
+    APPEARANCE_KEY_HOST_FILTER: 'hostFilter',
     pendingShares: () => shareId ? [{ payload: { id: shareId }, newSession: true, hostId: 'h1', projectPath: project }] : [],
     loadStoredStringPref: (key, fallback) => disk.get(key) ?? fallback,
     writeAppearancePref: (key, value) => disk.set(key, value),
@@ -577,7 +579,7 @@ function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder 
   if (folder) index.navStack.push({ id: 0, kind: 'host_files', hostId: 'h1' });
   if (shortcut) index.routeExternalDeepLink({ kind: 'new_session', fromShortcut: true, hostId: 'h1' });
   else index.openNewSession('h1', project, workflow, prompt, shareId);
-  const route = index.navStack.at(-1);
+  const initialRoute = index.navStack.at(-1);
   const { NewSessionPage } = load('pages/NewSessionPage.ets', {
     ...parts, attachmentsReady, ...load('theme/HomeNewSessionStrings.ets'),
   });
@@ -585,11 +587,11 @@ function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder 
     index.navStack = [];
     index.newSessionRoutesChanged?.();
   };
-  const show = async previous => {
+  const show = async (previous, route = initialRoute) => {
     previous?.aboutToDisappear();
     const page = Object.assign(new NewSessionPage.struct(), {
       store, hosts: store.hosts, strings, roleDraft: route.roleDraft, shareId: route.shareId ?? '',
-      initialHostId: route.hostId, initialProjectPath: route.projectPath ?? '', initialNoProject: !!route.noProject,
+      initialHostId: route.hostId ?? '', initialProjectPath: route.projectPath ?? '', initialNoProject: !!route.noProject,
       initialWorkflowId: route.workflowId ?? '',
       getUIContext: () => ({ getHostContext: () => ({}) }),
       loadRoles() {}, prepare() {}, refreshGitSummary() {}, discardCurrentPrepared() {}, defaultAgentIdFor: () => 'pi',
@@ -601,7 +603,12 @@ function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder 
     assert.equal(page.failed, false);
     return page;
   };
-  return { store, calls, answers, disk, projects, show, route };
+  const openFromHome = hostId => {
+    store.pickComputer(hostId);
+    index.openNewSession();
+    return show(undefined, index.navStack.at(-1));
+  };
+  return { store, calls, answers, disk, projects, show, route: initialRoute, openFromHome };
 }
 
 function twoComputers(workflow) {
@@ -615,6 +622,56 @@ function twoComputers(workflow) {
     return app.show();
   };
   return { ...app, openSecond, key: store.newSessionDraftId };
+}
+
+for (const exit of ['leaving a blank draft', 'sending successfully', 'removing the last file']) {
+  test('new session from Home uses the selected computer after ' + exit, async () => {
+    const { store, show, openFromHome, calls, key, disk } = twoComputers();
+    const first = await show();
+    if (exit === 'sending successfully') {
+      first.editPrompt('first');
+      await first.start();
+      assert.equal(calls.at(-1).method, 'sessions.create');
+      assert.equal(first.failed, false);
+    } else {
+      if (exit === 'removing the last file') {
+        await first.pickAttachment('files');
+        first.removeFile(first.tiles()[0].key);
+      }
+      first.onBack();
+    }
+    first.aboutToDisappear();
+
+    const requests = [];
+    const file = { id: 'file-B', name: 'note.txt', type: 'text/plain' };
+    store.connections.set('h2', { carriesBytes: true });
+    store.clients.set('h2', {
+      wire: new LiveSessions('h2', 'Other'),
+      async call(request) {
+        requests.push(request);
+        if (request.method === 'attachments.add') return { attachment: file };
+        if (request.method === 'sessions.create') return { summary: { id: 'new-B' } };
+        return {};
+      },
+    });
+    const second = await openFromHome('h2');
+    assert.equal(second.prompt, '');
+    assert.deepEqual(second.tiles(), []);
+    second.editPrompt('second');
+    await second.pickAttachment('files');
+    store.flushDraft(key);
+    const saved = disk.get(key);
+    await second.start();
+    assert.equal(second.failed, false);
+    assert.equal(second.hostId, 'h2');
+    assert.equal(saved.attachmentHost, 'h2');
+    assert.equal(saved.text, 'second');
+    assert.deepEqual(saved.attachments, [file]);
+    assert.deepEqual(requests.map(r => r.method), ['attachments.add', 'sessions.create']);
+    assert.equal(requests[1].params.prompt[0].text, 'second');
+    assert.deepEqual(requests[1].params.prompt[1].ref.attachment, file);
+    second.aboutToDisappear();
+  });
 }
 
 test('new drafts bind before the agents arrive and survive an immediate exit', async () => {
