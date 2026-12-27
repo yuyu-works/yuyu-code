@@ -694,7 +694,7 @@
     "promotedLine": "Added as project & authorized: <b>{{name}}</b> ({{level}})",
     "registrationIncomplete": "The grant for {{name}} ({{level}}) was saved. Project registration and current folder access are unconfirmed.",
     "registrationAvailable": "Couldn’t confirm project registration. The Bot can still access {{name}} ({{level}}). Try adding the project again.",
-    "registrationUnavailable": "The grant for {{name}} ({{level}}) was saved, but the Bot can’t access the folder yet. Try adding the project again.",
+    "registrationUnavailable": "Couldn’t confirm project registration. The Bot can’t access {{name}} yet. Try adding the project again.",
     "registrationArchived": "“{{name}}” is archived. To show it in the sidebar, restore it from Archived projects in Settings.",
     "unregisteredLine": "Removed from sidebar: <b>{{name}}</b>",
     "migratedLine": "Migrated to project grant: <b>{{name}}</b> ({{level}})",

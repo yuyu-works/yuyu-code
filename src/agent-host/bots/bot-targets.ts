@@ -46,6 +46,7 @@ import type { Platform } from '@shared/platform'
 import { HostError, ProjectRegistrationWriteError, invalidParams, notFound } from '../errors'
 import { tYuyu } from '../i18n'
 import { canonicalizePath } from '../paths'
+import type { BeforeProjectAdd } from '../projects'
 import type { BotStorage } from './storage'
 import type { WatchedMap } from './manager-state'
 import type { BotManagerDeps, BotTargetAccessCardDraft } from './manager-deps'
@@ -80,6 +81,7 @@ interface AppliedGrant {
   promotedProject?: boolean
   registrationIncomplete?: true
   registrationStatus?: BotRegistrationStatus
+  grantSaved?: false
 }
 
 interface ReviewGrant {
@@ -1768,9 +1770,15 @@ export class BotTargets {
     let effectiveLevel = level
     const result = (): AppliedGrant => {
       const base = { host, projectMode: 'selected_projects' as const, level: effectiveLevel }
-      // The grant can be committed before the sidebar write finishes, including during teardown.
+      // A receipt during teardown may precede the final project scan.
       if (register && !added) {
-        return { ...base, unlockedProjects: [], registrationIncomplete: true, registrationStatus }
+        return {
+          ...base,
+          unlockedProjects: [],
+          registrationIncomplete: true,
+          registrationStatus,
+          ...(!grantSaved && registrationStatus ? { grantSaved: false as const } : {}),
+        }
       }
       const key = normalizeBotProjectPath(project.path, host.platform)
       const known = host.projects.some(
@@ -1792,8 +1800,7 @@ export class BotTargets {
       if (!current) throw notFound(`Bot ${bot.id} not found`)
       const plan = await resolve(current)
       review?.check(plan)
-      let change: ReturnType<typeof projectGrantChange>
-      const save = async (target: typeof folder) => {
+      const save: BeforeProjectAdd = async (target, writeRegistration) => {
         if (
           registrationPath &&
           normalizeBotProjectPath(target.path, host.platform) !==
@@ -1804,71 +1811,54 @@ export class BotTargets {
         review?.check(plan)
         project = target
         effectiveLevel = plan.effectiveLevel
-        change = projectGrantChange(current.grants, host, project, plan, register)
-        if (change) {
-          const draft: Bot = { ...current, grants: change.grants, updatedAt: this.host.now() }
-          const { storage } = this.host
-          const writer = review
-            ? {
-                saveBotConfig: (next: Bot) =>
-                  storage.saveBotConfig(next, undefined, (publish) =>
-                    review.commit(result(), publish),
-                  ),
-              }
-            : storage
-          await requireBotPatch(this.host.bots, writer, current, draft)
-        } else if (review) {
-          await review.commit(result())
+        const grants = projectGrantChange(current.grants, host, project, plan, register)
+        // Leave the config in its temporary file until the project list is durable.
+        // The final review still runs after both file queues, immediately before publication.
+        const commit = (publish?: () => Promise<void>) => {
+          review?.check(plan)
+          return writeRegistration(async () => {
+            if (review) await review.commit(result(), publish)
+            else await publish?.()
+          })
         }
+        if (grants) {
+          const draft: Bot = { ...current, grants, updatedAt: this.host.now() }
+          const writer = {
+            saveBotConfig: (next: Bot) => this.host.storage.saveBotConfig(next, undefined, commit),
+          }
+          await requireBotPatch(this.host.bots, writer, current, draft)
+        } else await commit()
         grantSaved = true
       }
-      if (!registrationPath) return save(folder)
+      if (!registrationPath) return save(folder, (publish) => publish())
       try {
         added = await this.host.deps.addProject!(registrationPath, save)
       } catch (error) {
-        if (!grantSaved) throw error
-        this.host.deps.log('warn', 'Could not complete sidebar registration after saving access.')
+        if (!grantSaved && !(error instanceof ProjectRegistrationWriteError)) throw error
+        this.host.deps.log('warn', 'Could not complete sidebar registration.')
         const accessLevel = async (record: Bot, local: BotHostTarget) => {
           const verdict = await this.authorizeTarget(record, null, project.path, [local])
           if (!verdict.ok) return null
           const target = { ...verdict, hostId: null, path: verdict.project.path }
           return grantLevelForTarget(record.grants, [], target, host.platform)
         }
-        // A new child grant can mask a parent project or raise inherited folder access.
-        const previousLevel =
-          change && error instanceof ProjectRegistrationWriteError
-            ? (plan.snapshot.existingFolderGrantLevel ?? (await accessLevel(current, host)))
-            : null
         const key = normalizeBotProjectPath(project.path, host.platform)
         const projects = this.host.deps.projects()
         const existing = projects.find(
           (p) => normalizeBotProjectPath(p.path, host.platform) === key,
         )
-        // A scan or notification can also fail after publication. Never undo a live project.
-        if (!existing && previousLevel && change) {
-          const latest = this.host.bots.get(bot.id)
-          if (!latest) throw notFound(`Bot ${bot.id} not found`)
-          const grants = change.restore(latest.grants)
-          if (grants) {
-            try {
-              const draft = { ...latest, grants, updatedAt: this.host.now() }
-              await requireBotPatch(this.host.bots, this.host.storage, latest, draft)
-              effectiveLevel = previousLevel
-            } catch {
-              this.host.deps.log('warn', 'Could not restore the original access.')
-            }
-          }
-        }
         const live = this.host.bots.get(bot.id)
         if (!live) throw notFound(`Bot ${bot.id} not found`)
         const local = {
           ...host,
-          projects: this.host.deps
-            .projects()
+          projects: projects
             .filter((p) => !p.missing)
             .map((p) => toHostTargetProject(p, host.platform)),
         }
         registrationStatus = { availableLevel: await accessLevel(live, local) }
+        if (!grantSaved && registrationStatus.availableLevel) {
+          effectiveLevel = registrationStatus.availableLevel
+        }
         if (existing?.archivedAt != null) registrationStatus.archived = true
       }
     })

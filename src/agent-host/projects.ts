@@ -72,12 +72,16 @@ import { moveClientPath } from '@shared/client-moves'
 import { KeyedTurns, mergeDuplicateProjects } from './project-duplicates'
 import { folderGone } from './project-move/gone'
 import { newMoves, type ProjectFolderMove } from '@shared/project-move'
-import type { JsonFile, ProjectRecord, ProjectsFile } from './storage'
+import type { CommitWrite, JsonFile, ProjectRecord, ProjectsFile } from './storage'
 
 export const PROJECT_NAME_MAX = 200
 export const MAX_PROJECT_FOLDERS = 50
 
-type BeforeProjectAdd = (project: Pick<Project, 'path' | 'name'>) => Promise<void>
+/** Stage the grant and pass its final replacement to the project list writer. */
+export type BeforeProjectAdd = (
+  project: Pick<Project, 'path' | 'name'>,
+  writeRegistration: CommitWrite,
+) => Promise<void>
 
 // A separate turn for the project list, never a canonical directory key.
 const REGISTRATION_WRITE = ''
@@ -1095,39 +1099,54 @@ export class Projects {
    * share the same file, so serialize these snapshots inside their per-folder turns. */
   private writeRegistration(
     record: ProjectRecord,
+    beforeAdd: BeforeProjectAdd,
     reopen?: (item: ProjectRecord) => void,
   ): Promise<ProjectRecord> {
     return this.adding.run(REGISTRATION_WRITE, async () => {
-      if (this.deps.file.readOnly || (reopen && !this.records.includes(record))) {
-        throw new ProjectRegistrationWriteError()
-      }
-      const { archivedAt } = record
-      const opened = { ...record }
-      reopen?.(opened)
-      this.save(
-        reopen
-          ? this.records.map((item) => (item === record ? opened : item))
-          : [...this.records, record],
-      )
-      const writing = { changed: false }
-      this.registrationWrite = writing
-      let written = false
-      try {
-        written = await this.deps.file.flushWritten().catch(() => false)
-        if (!written) throw new ProjectRegistrationWriteError()
-        if (reopen) {
-          if (!this.records.includes(record)) {
-            throw new HostError('unavailable', 'The project was removed during registration.')
-          }
-          if (record.archivedAt === archivedAt) reopen(record)
-        } else this.records.push(record)
-        return record
-      } finally {
-        this.registrationWrite = undefined
-        // Supersede the file's automatic retry with the live list, including any other edits.
-        if (!written || writing.changed) this.save()
-      }
+      await beforeAdd(record, (publish) => this.persistRegistration(record, publish, reopen))
+      return record
     })
+  }
+
+  private async persistRegistration(
+    record: ProjectRecord,
+    publish: () => Promise<void>,
+    reopen?: (item: ProjectRecord) => void,
+  ): Promise<void> {
+    if (this.deps.file.readOnly || (reopen && !this.records.includes(record))) {
+      throw new ProjectRegistrationWriteError()
+    }
+    const { archivedAt } = record
+    const opened = { ...record }
+    reopen?.(opened)
+    this.save(
+      reopen
+        ? this.records.map((item) => (item === record ? opened : item))
+        : [...this.records, record],
+    )
+    const writing = { changed: false }
+    this.registrationWrite = writing
+    let written = false
+    let registered = false
+    try {
+      written = await this.deps.file.flushWritten().catch(() => false)
+      if (!written) throw new ProjectRegistrationWriteError()
+      if (reopen && !this.records.includes(record)) {
+        throw new HostError('unavailable', 'The project was removed during registration.')
+      }
+      await publish()
+      if (reopen) {
+        if (record.archivedAt === archivedAt) reopen(record)
+      } else this.records.push(record)
+      registered = true
+    } finally {
+      this.registrationWrite = undefined
+      // Supersede the file's automatic retry with the live list, including any other edits.
+      if (!registered || writing.changed) this.save()
+      // Try to restore the live list immediately without masking the original refusal.
+      // JsonFile retries failed writes with the latest snapshot.
+      if (written && !registered) await this.deps.file.flushWritten().catch(() => false)
+    }
   }
 
   private async openOrCreate(
@@ -1140,7 +1159,6 @@ export class Projects {
     const asNew = wantsNew && (await this.lostOwners(canonical)).length > 0
     const current = asNew ? undefined : await this.projectToOpen(canonical)
     if (current) {
-      if (beforeAdd) await beforeAdd(current)
       const openedAt = this.now()
       const reopen = (existing: ProjectRecord) => {
         const wasArchived = existing.archivedAt !== undefined
@@ -1166,7 +1184,7 @@ export class Projects {
           }
         }
       }
-      if (beforeAdd) return this.writeRegistration(current, reopen)
+      if (beforeAdd) return this.writeRegistration(current, beforeAdd, reopen)
       reopen(current)
       return current
     }
@@ -1185,10 +1203,7 @@ export class Projects {
       // Once the user has an order, a new project goes to its end.
       ...(places.length > 0 ? { order: Math.max(...places) + 1 } : {}),
     }
-    if (beforeAdd) {
-      await beforeAdd(created)
-      return this.writeRegistration(created)
-    }
+    if (beforeAdd) return this.writeRegistration(created, beforeAdd)
     this.records.push(created)
     return created
   }

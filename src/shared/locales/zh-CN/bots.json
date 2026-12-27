@@ -664,7 +664,7 @@
     "promotedLine": "已添加为项目并授权：<b>{{name}}</b>（{{level}}）",
     "registrationIncomplete": "已保存“{{name}}”的授权记录（{{level}}）。暂时无法确认项目是否已添加、Bot 能否访问文件夹。",
     "registrationAvailable": "未能确认项目已添加。Bot 仍可访问“{{name}}”（{{level}}），请重试添加项目。",
-    "registrationUnavailable": "已保存“{{name}}”的授权记录（{{level}}），但 Bot 暂时无法访问该文件夹。请重试添加项目。",
+    "registrationUnavailable": "未能确认项目已添加。Bot 暂时无法访问“{{name}}”，请重试添加项目。",
     "registrationArchived": "“{{name}}”已归档。如需在侧边栏显示，请到设置的“已归档项目”中恢复。",
     "unregisteredLine": "已从侧边栏移除：<b>{{name}}</b>",
     "migratedLine": "已迁移为项目授权：<b>{{name}}</b>（{{level}}）",

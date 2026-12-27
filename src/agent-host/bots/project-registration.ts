@@ -12,7 +12,7 @@ export interface ResolvedProjectGrant extends ProjectGrantPlan {
   oldProjects: PathGrant[]
 }
 
-/** Keep the exact replacement so a failed registration can undo just this change. */
+/** Compute the proposed grants without changing the live Bot. */
 export function projectGrantChange(
   current: BotGrant[],
   host: BotHostTarget,
@@ -25,7 +25,6 @@ export function projectGrantChange(
   )
   const kept = current.filter((grant) => !removed.has(grant))
   let grants: BotGrant[]
-  let replacement: BotGrant | undefined
   if (plan.inheritedByComputer) {
     if (!removed.size) return
     grants = normalizeBotGrants(kept)
@@ -41,7 +40,7 @@ export function projectGrantChange(
         level: plan.effectiveLevel,
       },
     ])
-    replacement = grants.find(
+    const replacement = grants.find(
       (g) =>
         g.kind === 'project' &&
         g.hostId === host.hostId &&
@@ -55,17 +54,5 @@ export function projectGrantChange(
     if (register && sameBotGrantPermissions(current, grants)) return
   }
 
-  return {
-    grants,
-    restore(latest: BotGrant[]) {
-      if (replacement && !latest.includes(replacement)) return
-      // Inherited access has no entry at this path. Removing our project restores it.
-      const restored = latest.filter((g) => g !== replacement)
-      for (const [index, grant] of current.entries()) {
-        if (removed.has(grant)) restored.splice(index, 0, grant)
-      }
-      if (normalizeBotGrants(restored).length !== restored.length) return
-      return restored
-    },
-  }
+  return grants
 }

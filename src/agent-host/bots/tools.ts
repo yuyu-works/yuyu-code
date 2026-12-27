@@ -1387,11 +1387,11 @@ function incompleteRegistration(applied: AppliedTargetGrant, path: string): Call
     ? `The project is archived. ${RESTORE_PROJECT}`
     : `Retry register_project for "${path}" without requesting more access.`
   return errResult(
-    `A grant was saved at level ${applied.level}, but saving the sidebar project list was not confirmed. ${access} ${next}`,
+    `Project registration was not confirmed. ${access} ${next}`,
     'registration_incomplete',
     {
       outcome: 'registration_incomplete',
-      grantSaved: true,
+      grantSaved: applied.grantSaved ?? true,
       ...applied.registrationStatus,
       ...(availableLevel !== undefined ? { accessRetained: availableLevel !== null } : {}),
       projectPath: path,

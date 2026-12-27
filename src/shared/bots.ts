@@ -470,7 +470,7 @@ export type BotTargetAccessOutcome =
       level?: BotGrantLevel
       /** True when the local folder was saved as a sidebar project. */
       promotedProject?: true
-      /** The grant was committed, but the sidebar write was not confirmed. */
+      /** Registration was not confirmed. Only registrationStatus describes current access. */
       registrationIncomplete?: true
       /** Absent for older hosts and receipts issued before the sidebar write finishes. */
       registrationStatus?: BotRegistrationStatus

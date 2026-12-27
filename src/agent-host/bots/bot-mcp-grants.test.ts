@@ -275,7 +275,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
           missing: false,
           lastOpenedAt: Date.now(),
         }
-        await beforeAdd(added)
+        await beforeAdd(added, (publish) => publish())
         projectList.push(added)
         return added
       })
@@ -1274,7 +1274,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
   })
 
   it.each(['write failure', 'read-only list'])(
-    'reports an incomplete registration after saving access and retries once (%s)',
+    'leaves access unchanged until a registration retry succeeds (%s)',
     async (failure) => {
       const h = await registrationCard()
       const other = path.join(fakeHome, 'workspace', 'other')
@@ -1309,7 +1309,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       )
       expect(h.sessions.pendingBotTargetAsks(h.botId)).toEqual([])
       const saved = await h.grants()
-      expect(saved).toMatchObject([{ kind: 'project', path: canonical, level: 'read' }])
+      expect(saved).toEqual([])
       const config = path.join(tmpDir, 'user-data', 'bots', h.botId, 'bot.json')
       expect((JSON.parse(await readFile(config, 'utf8')) as Bot).grants).toEqual(saved)
       const stored = async () => (await projectsFile(tmpDir, () => {}).load()).projects
@@ -1339,15 +1339,15 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         { path: canonical },
       ])
       expect((await h.manager.inspectRegisterProject(request)).kind).toBe('already_registered')
-      expect(await h.grants()).toEqual(saved)
-      expect(saveGrant).not.toHaveBeenCalled()
+      expect(await h.grants()).toMatchObject([{ kind: 'project', path: canonical, level: 'read' }])
+      expect(saveGrant).toHaveBeenCalledTimes(1)
       expect(await readFile(readme, 'utf8')).toBe('keep')
       await h.file.flush()
     },
   )
 
   it.each(['promoted', 'covered by computer'])(
-    'restores only the original folder grant after a failed registration (%s)',
+    'preserves the original folder grant and independent edits on failure (%s)',
     async (mode) => {
       const h = await registrationCard({
         grants: (dir) => {
@@ -1366,11 +1366,10 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       expect(before).toMatchObject({ ok: true, source: 'extra_folder', folderAccess: 'write' })
       const other = { kind: 'mcp_tool' as const, server: 'docs', tool: 'list' }
       const original = await h.grants()
+      let edit: Promise<unknown> | undefined
       if (mode === 'promoted') {
         vi.spyOn(h.file, 'flushWritten').mockImplementationOnce(async () => {
-          const { bots } = h.manager as unknown as { bots: Map<string, Bot> }
-          const live = bots.get(h.botId)!
-          bots.set(h.botId, { ...live, grants: [...live.grants, other] })
+          edit = h.manager.update(h.botId, { grants: [...original, other] })
           return false
         })
       } else {
@@ -1379,6 +1378,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       }
 
       await h.confirm()
+      await edit
       expect(h.projects.list()).toEqual([])
       expect((await h.manager.checkDispatchTarget(target)).verdict).toMatchObject({
         ok: true,
@@ -1494,21 +1494,25 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     await h.file.flush()
   })
 
-  it('reports unavailable access if restoring the original folder grant also fails', async () => {
+  it('needs no second config write to preserve access on a list failure', async () => {
     const h = await registrationCard({
+      level: 'write',
       grants: (dir) => [{ kind: 'folder', hostId: null, path: dir, level: 'read' }],
     })
+    const original = await h.grants()
+    const save = vi.spyOn(h.storage, 'saveBotConfig')
     vi.spyOn(h.file, 'flushWritten').mockImplementationOnce(async () => {
-      vi.spyOn(h.storage, 'saveBotConfig').mockRejectedValueOnce(new Error('write failed'))
+      save.mockRejectedValueOnce(new Error('write failed'))
       return false
     })
     await h.confirm()
     expect(await h.answer).toMatchObject({
       registrationIncomplete: true,
-      registrationStatus: { availableLevel: null },
+      registrationStatus: { availableLevel: 'read' },
       applied: { unlockedProjects: [] },
     })
-    expect(await h.grants()).toMatchObject([{ kind: 'project', level: 'read' }])
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(await h.grants()).toEqual(original)
     expect(h.projects.list()).toEqual([])
     await h.file.flush()
   })
@@ -1551,7 +1555,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     await h.confirm()
     expect(await h.answer).toMatchObject({
       registrationIncomplete: true,
-      registrationStatus: { archived: true, availableLevel: 'read' },
+      registrationStatus: { archived: true, availableLevel: null },
     })
     const retry = await h.manager.inspectRegisterProject({
       botId: h.botId,

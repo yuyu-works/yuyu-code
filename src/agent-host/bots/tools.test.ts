@@ -2873,7 +2873,7 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     expect(ask).not.toHaveBeenCalled()
   })
 
-  it.each(['direct', 'card', 'folder', 'archived'])(
+  it.each(['direct', 'card', 'folder', 'archived', 'unsaved'])(
     'reports an incomplete registration without unlocking a project (%s)',
     async (source) => {
       const h = createHarness()
@@ -2895,6 +2895,7 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
         unlockedProjects: [],
         level: 'read' as const,
         registrationIncomplete: true as const,
+        ...(source === 'unsaved' ? { grantSaved: false as const } : {}),
         registrationStatus: {
           availableLevel: source === 'folder' || source === 'archived' ? ('read' as const) : null,
           ...(source === 'archived' ? { archived: true as const } : {}),
@@ -2930,7 +2931,7 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
       expect(result.isError).toBe(true)
       expect(result.structuredContent).toMatchObject({
         outcome: 'registration_incomplete',
-        grantSaved: true,
+        grantSaved: source !== 'unsaved',
         accessRetained: source === 'folder' || source === 'archived',
         availableLevel: applied.registrationStatus.availableLevel,
         projectPath: path,
@@ -2942,6 +2943,7 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
         expect(resultText(result)).toMatch(/restore.*archive/i)
         expect(resultText(result)).not.toMatch(/retry/i)
       } else {
+        if (source === 'unsaved') expect(resultText(result)).not.toMatch(/grant was saved/i)
         expect(resultText(result)).toMatch(/retry.*register_project/i)
         if (source !== 'folder') expect(resultText(result)).toMatch(/not currently available/i)
       }
