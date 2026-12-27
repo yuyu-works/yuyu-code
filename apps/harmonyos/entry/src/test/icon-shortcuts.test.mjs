@@ -4,6 +4,7 @@ import { setImmediate as settle } from 'node:timers/promises';
 import { load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { openApp } from './app-store.mjs';
 import { launch } from './external-arrival.mjs';
+import { yuyuInstanceCopy } from '../main/ets/yuyu/YuyuInstanceText.ts';
 
 const shortcuts = ['new_session', 'overview', 'usage', 'scan_pair'];
 const input = yuyuShortcut => ({ parameters: { yuyuShortcut } });
@@ -13,8 +14,8 @@ function phone() {
   const instanceStore = { activePolicy: () => policy, markServerChosen: assert.fail };
   const securityLock = { isLocked: false };
   const accountSession = { state: { status: 'signedOut' }, sessionGeneration: 1 };
-  const { page, ability, restored } = launch({
-    TEAM_INSTANCES: true, instanceStore, securityLock, accountSession, SUBSCRIPTION_DATES: false,
+  const { page, ability, restored, messages } = launch({
+    TEAM_INSTANCES: true, instanceStore, securityLock, accountSession, SUBSCRIPTION_DATES: false, yuyuInstanceCopy,
     showComputers() {}, emptyInstanceSnapshot: () => ({ gate: '', certAlert: null }),
   });
   const { store } = openApp(undefined, { accountSession, securityLock });
@@ -24,7 +25,7 @@ function phone() {
     ability.onNewWant(input(kind));
     page.consumeDeepLink();
   };
-  return { page, ability, restored, store, policy, instanceStore, securityLock, accountSession, tap };
+  return { page, ability, restored, messages, store, policy, instanceStore, securityLock, accountSession, tap };
 }
 
 test('only four exact shortcut values navigate and no extra fields reach the destination', () => {
@@ -126,8 +127,8 @@ test('a cold shortcut waits for computers even when signed in, and a warm one wa
   checkDestination(page, 'usage');
 });
 
-test('a warm shortcut waits for the foreground, unlock, splash, server gate and personal computers', async () => {
-  const { page, policy, store, tap, restored, instanceStore } = phone();
+test('a shortcut on a company server explains the restriction and never replays', async () => {
+  const { page, policy, store, tap, restored, instanceStore, messages } = phone();
   page.account.status = 'signedIn';
   page.aboutToAppear();
   page.hostForeground = false;
@@ -151,15 +152,40 @@ test('a warm shortcut waits for the foreground, unlock, splash, server gate and 
   policy.isPrivateInstance = true;
   page.instanceState.gate = '';
   page.onInstanceStateChanged();
-  assert.ok(page.pendingDeepLink);
+  assert.equal(page.pendingDeepLink, '');
+  assert.match(messages.at(-1), /official/i);
+  for (const kind of shortcuts) {
+    tap(kind);
+    assert.equal(page.pendingDeepLink, '');
+  }
+  assert.equal(messages.length, 1 + shortcuts.length);
   const personal = Promise.withResolvers();
   store.handleInstanceSwitched = () => personal.promise;
   policy.isPrivateInstance = false;
   instanceStore.onInstanceSwitched();
   page.onInstanceStateChanged();
-  assert.ok(page.pendingDeepLink);
+  assert.equal(page.pendingDeepLink, '');
   store.hosts = [{ id: 'A' }];
   personal.resolve();
+  await settle();
+  assert.deepEqual(page.navStack, []);
+  assert.equal(page.currentTab, 0);
+  assert.equal(store.pairing.active, false);
+});
+
+test('a new shortcut while returning to the official service waits for the computers', async () => {
+  const { page, store, tap, restored, instanceStore } = phone();
+  page.account.status = 'signedIn';
+  page.aboutToAppear();
+  restored.resolve();
+  await settle();
+  const switching = Promise.withResolvers();
+  store.handleInstanceSwitched = () => switching.promise;
+  instanceStore.onInstanceSwitched();
+  tap('new_session');
+  assert.ok(page.pendingDeepLink);
+  store.hosts = [{ id: 'A' }];
+  switching.resolve();
   await settle();
   checkDestination(page, 'new_session');
 });

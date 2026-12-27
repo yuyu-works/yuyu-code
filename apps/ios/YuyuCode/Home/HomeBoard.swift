@@ -21,9 +21,9 @@ final class HomeBoard {
     let showEmpty: Bool
     let projectOrder: [String]
     let botOrder: String
-    let botFolds: [String: Bool]
+    let limits: HomeLimits
 
-    init(_ app: AppModel, hosts: [HostModel], botOrder: String) {
+    init(_ app: AppModel, hosts: [HostModel], botOrder: String, limits: HomeLimits) {
       self.hosts = hosts.map(ObjectIdentifier.init)
       only = app.homeOnly
       layout = app.homeProjectLayout
@@ -31,7 +31,7 @@ final class HomeBoard {
       showEmpty = app.homeShowEmptyProjects
       projectOrder = app.homeFlatProjectOrder
       self.botOrder = botOrder
-      botFolds = app.folds.savedStates.filter { $0.key.hasPrefix("bot:") || $0.key.hasPrefix("host:") }
+      self.limits = limits
     }
   }
 
@@ -43,7 +43,7 @@ final class HomeBoard {
   private var version = 0
   @ObservationIgnored private var kept = HomeContent()
   @ObservationIgnored private var key: Key?
-  @ObservationIgnored private var make: (() -> HomeContent)?
+  @ObservationIgnored private var make: ((HomeContent) -> HomeContent)?
   /// The reading whose changes count; an older one's are of a list already made again.
   @ObservationIgnored private var reading = 0
   @ObservationIgnored private var madeAt = ContinuousClock.now
@@ -57,7 +57,7 @@ final class HomeBoard {
   init() { Self.boards.add(self) }
 
   /// The list as `make` builds it, from the last reading unless the key changed.
-  func content(_ key: Key, make: @escaping () -> HomeContent) -> HomeContent {
+  func content(_ key: Key, make: @escaping (HomeContent) -> HomeContent) -> HomeContent {
     _ = version
     if self.key != key {
       self.key = key
@@ -92,12 +92,14 @@ final class HomeBoard {
     for board in boards.allObjects where board.stale && !board.covered { board.refresh() }
   }
 
-  private func read(_ make: () -> HomeContent) -> HomeContent {
+  private func read(_ make: (HomeContent) -> HomeContent) -> HomeContent {
     reading += 1
     let reading = reading
     madeAt = .now
     stale = false
-    return withObservationTracking(make) { [weak self] in
+    return withObservationTracking {
+      make(kept)
+    } onChange: { [weak self] in
       // Before the new value is there, on the main actor with everything Home reads.
       MainActor.assumeIsolated { self?.changed(reading) }
     }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as kit from '../main/ets/index.ts';
 import * as serverCopy from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
+import * as removalText from '../../../entry/src/main/ets/yuyu/YuyuBotRemovalText.ts';
 import * as extText from '../../../entry/src/main/ets/yuyu/YuyuExtensionChangeText.ts';
 import { formatFileCount, yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
 import { botAsksText, personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
@@ -40,6 +41,7 @@ const parts = {
   ...kit,
   ...serverCopy,
   ...extText,
+  ...removalText,
   yuyuUiCopy,
   formatFileCount,
   botAsksText,
@@ -1304,5 +1306,61 @@ test('extra grant fields stay visible as unlisted changes on both approval surfa
       assert.ok(controls(view).some(c => c.label.includes('拒绝')));
       assert.ok(!controls(view).some(c => /允许|应用|确认修改/.test(c.label)));
     }
+  }
+});
+
+test('project removal lists the computer and each project, with only Deny on the phone', async () => {
+  const entry = parseBotTargetAccessEntry({
+    id: 'remove', hostId: null, hostName: 'Desk\nMac', botName: 'Helper', requestedFolder: true,
+    requestedProjectPath: '/work/a', requestedProjectName: 'A', unregisterProjectOnly: true,
+    availableProjects: [{ path: '/work/a', name: 'A' }, { path: '/work/b', name: 'B\u202e' }],
+  });
+  assert.equal(entry.unregisterProjectOnly, true);
+  const answers = [];
+  const store = {
+    textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
+    async answerBotTargetAccess(...args) { answers.push(args); },
+  };
+  const raw = { id: 'remove', kind: 'bot_target_access', createdAt: 1, botTargetAccess: entry };
+  const request = { id: 'remove', entryId: 'remove', kind: raw.kind, calm: false, answeredInline: false,
+    closesOnExpire: true, entry: raw };
+  const card = open(BotTargetAccessCard, {
+    store, fullSessionId: 'h1/s1', entry, online: true, palette, lang: 'zh-CN',
+  });
+  const dock = open(RequestDock, {
+    store, sessionId: 'h1/s1', hostId: 'h1', hostName: 'Mac',
+    requests: [request], online: true, palette, lang: 'zh-CN', inSheet: true,
+  });
+  for (const page of [card, dock]) {
+    const text = textOn(page);
+    assert.match(text, /从侧栏移除项目/);
+    assert.match(text, /Desk↵Mac/);
+    assert.equal(text.split('/work/a').length, 2);
+    assert.match(text, /\/work\/b/);
+    assert.match(text, /文件.*会话.*电脑/);
+    assert.doesNotMatch(text, /允许|授权|访问|\u202e|2 个项目/);
+    await press(page, '拒绝');
+    page.lang = 'en';
+    assert.match(textOn(page), /Remove projects from the sidebar/);
+    assert.match(textOn(page), /Review on the computer/);
+    page.aboutToDisappear?.();
+  }
+  assert.deepEqual(answers.map(args => args.slice(0, 3)), [
+    ['h1/s1', 'remove', 'decline'], ['h1/s1', 'remove', 'decline'],
+  ]);
+  const { openRequestHeadline } = load('components/RequestCopy.ets', parts);
+  assert.match(openRequestHeadline(request, '', '', 'en'), /Remove projects from the sidebar/);
+  const { extractPendingAsk } = await import('../../../entry/src/main/ets/state/BotHelpers.ts');
+  assert.match(extractPendingAsk('h1', 's1', { entries: [raw] }).headline, /Remove projects from the sidebar/);
+  const { parseBotView } = await import('../../../entry/src/main/ets/state/BotProtocol.ts');
+  const bot = parseBotView({ id: 'b', name: 'Helper', grantAsks: [
+    { sessionId: 's', entryId: 'a', unregisterProjectOnly: true },
+    { sessionId: 's', entryId: 'b' },
+  ] }, 'h1');
+  assert.equal(bot.grantAsks[0].unregisterProjectOnly, true);
+  assert.ok(!bot.grantAsks[1].unregisterProjectOnly);
+  for (const [decision, expected] of [['allow_permanent', /Removed from the sidebar/], ['decline', /Project removal declined/]]) {
+    card.entry = parseBotTargetAccessEntry({ id: 'remove', unregisterProjectOnly: true, outcome: { decision } });
+    assert.match(textOn(card), expected);
   }
 });

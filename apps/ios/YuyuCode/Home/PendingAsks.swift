@@ -1,6 +1,6 @@
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// A request waiting in a session: a tool's permission, a question or a plan to approve, an
 /// agent's first use of a mobile device, a change to Kettu's settings, or a use of a terminal or
@@ -134,6 +134,24 @@ final class PendingAsks {
     let key = source.host.requestRounds.key(
       source.sessionId, changedAt: source.changedAt, connected: source.host.state.isConnected)
     return "\(key)/\(visits)"
+  }
+
+  /// A refresh can leave the old buttons in place, but only a successful read can authorize a tap.
+  func keepsAnswers(_ source: AskSource) -> Bool {
+    source.host.state.isConnected && reader.keepsAnswers(Self.ref(source))
+  }
+
+  func isCurrent(_ source: AskSource) -> Bool {
+    source.host.state.isConnected && reader.isCurrent(Self.ref(source), key: key(source))
+  }
+
+  /// Wait for the shared read, then recheck the host round and page visit as well.
+  func waitUntilCurrent(_ source: AskSource) async -> Bool {
+    let round = key(source)
+    guard source.host.state.isConnected, await reader.waitUntilCurrent(Self.ref(source), key: round) else {
+      return false
+    }
+    return key(source) == round && isCurrent(source)
   }
 
   /// A page that shows the requests came up: they are read again, and what is shown stays meanwhile.

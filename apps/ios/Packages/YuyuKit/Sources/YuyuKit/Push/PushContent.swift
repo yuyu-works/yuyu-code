@@ -151,6 +151,7 @@ public struct PushContent: Hashable, Sendable {
     case feedback(tone: String)
     /// Lock Screen plan limit notification (90% warning, 100% reached, or window reset).
     case planLimit(agentId: String)
+    case subscriptionExpiry(SubscriptionAlert)
     /// A Live Activity's attributes, fixed while it runs.
     case activity
     /// A device of the account asks to join the host, by its request's id.
@@ -179,7 +180,7 @@ public struct PushContent: Hashable, Sendable {
     case .permission(let id, _, _), .turnEnded(let id), .error(let id), .routineEnded(let id), .running(let id): id
     case .withdraw(let id), .waiting(_, let id): id
     case .feedback: nil
-    case .routinePaused, .limit, .planLimit, .activity, .deviceRequest, .deviceJoined: nil
+    case .routinePaused, .limit, .planLimit, .subscriptionExpiry, .activity, .deviceRequest, .deviceJoined: nil
     }
   }
 
@@ -189,11 +190,12 @@ public struct PushContent: Hashable, Sendable {
   }
 
   /// The content of version 1, or nil when it is not one or of a kind this version does not know.
-  init?(json: JSONValue) {
+  init?(json: JSONValue, subscriptions: Bool = YuyuBrand.SUBSCRIPTION_DATES) {
     guard json["v"]?.intValue == 1, let host = json["host"]?.stringValue, Relay.isHostId(host),
       let hostName = json["hostName"]?.stringValue, let at = json["at"]?.numberValue, at >= 0,
       let tag = json["tag"]?.stringValue, !tag.isEmpty, tag.utf8.count <= 64, let kind = Self.kind(json)
     else { return nil }
+    if case .subscriptionExpiry = kind, !subscriptions { return nil }
     self.host = host
     self.hostName = hostName
     self.at = Date(timeIntervalSince1970: at / 1000)
@@ -202,6 +204,11 @@ public struct PushContent: Hashable, Sendable {
     body = json["body"]?.stringValue.map { HostMessage(json: json["bodyTemplate"])?.text ?? $0 }
     self.kind = kind
     facts = ActivityFacts(json: json)
+    if case .subscriptionExpiry(let alert) = kind, !alert.safe(title: title, body: body, hostName: hostName) {
+      title = nil
+      body = nil
+      facts.redacted = true
+    }
   }
 
   private static func kind(_ json: JSONValue) -> Kind? {
@@ -229,6 +236,8 @@ public struct PushContent: Hashable, Sendable {
     case "feedback":
       let tone = json["tone"]?.stringValue ?? "allow"
       return .feedback(tone: tone)
+    case "subscription-expiry":
+      return SubscriptionAlert(json).map(Kind.subscriptionExpiry)
     case "plan-limit":
       return json["agentId"]?.stringValue.flatMap { isPushId($0) ? .planLimit(agentId: $0) : nil }
     case "activity": return .activity

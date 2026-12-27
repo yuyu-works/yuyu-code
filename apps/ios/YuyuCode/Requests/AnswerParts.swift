@@ -643,7 +643,7 @@ extension ToolEntry {
     case .move: return String(localized: "Move \(line)")
     case .read: return String(localized: "Read file \(line)")
     case .fetch: return String(localized: "Fetch \(line)")
-    default: return title.isEmpty ? line : title
+    default: return title.isEmpty ? line : approvalTitle
     }
   }
 }
@@ -673,7 +673,7 @@ struct PermissionWords {
     case .move: return .init(icon: .fileEdit, title: Text("Move a file"))
     case .read: return .init(icon: .fileView, title: Text("Read a file"))
     case .search: return .init(icon: .search, title: Text("Search"))
-    default: return .init(icon: tool.kindIcon, title: Text(verbatim: tool.title))
+    default: return .init(icon: tool.kindIcon, title: Text(verbatim: tool.approvalTitle))
     }
   }
 

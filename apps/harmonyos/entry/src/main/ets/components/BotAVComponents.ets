@@ -46,7 +46,7 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { loadStoredStringPref, writeAppearancePref } from '../state/AppearancePrefs';
-import { botHandoffAskedIn, botHandoffTodayCount, isBotHandoffCutOff } from '../state/BotHelpers';
+import { botHandoffAskedIn, botHandoffTodayCount, isBotHandoffCutOff, prioritizeBotChats } from '../state/BotHelpers';
 import type { BotHandoffTasks } from '../state/BotHelpers';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -69,6 +69,7 @@ import {
   botStatusSubtitle,
 } from './BotBadges';
 import type { BotAVStatusInfo } from './BotBadges';
+import { botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { YuyuIcon } from './YuyuIcon';
 import { MemorySourcePill, memoryStateSuffix } from './MemoryProviderParts';
 import { TurnDots } from './TurnDots';
@@ -538,8 +539,8 @@ export struct BotAVSegmentPreview {
 
         ForEach(this.grantAsks().slice(0, 2), (ask: BotGrantAsk) => {
           Row({ space: 8 }) {
-            YuyuIcon({ icon: ask.ssh !== undefined ? 'server' : 'shield', iconSize: 13, tint: this.palette.att });
-            Text(ask.ssh !== undefined
+            YuyuIcon({ icon: ask.unregisterProjectOnly === true ? 'trash' : ask.ssh !== undefined ? 'server' : 'shield', iconSize: 13, tint: this.palette.att });
+            Text(ask.unregisterProjectOnly === true ? botRemovalTitle(this.lang) : ask.ssh !== undefined
               ? `${botV2Strings(this.lang).sshAccessAskTitle}: ${ask.ssh.alias}`
               : (ask.projectName ?? ask.hostName))
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -555,7 +556,7 @@ export struct BotAVSegmentPreview {
           .backgroundColor(this.palette.attTint)
           .borderRadius(10)
           .onClick((): void => this.onOpenSession(`${this.hostId}/${ask.sessionId}`));
-        }, (ask: BotGrantAsk): string => `pv-ga-${ask.id}`);
+        }, (ask: BotGrantAsk): string => `pv-ga-${ask.id}:${ask.unregisterProjectOnly === true}:${ask.hostName}:${ask.projectName ?? ''}`);
 
         ForEach(this.channelReplies().slice(0, 2), (rep: BotChannelReplyWait) => {
           Row({ space: 8 }) {
@@ -1290,19 +1291,17 @@ export struct BotChatSwitcherSheet {
 
   private directChats(): BotChat[] {
     const defId = defaultBotChat(this.bot)?.id ?? '';
-    return allBotChats(this.bot)
+    const chats = allBotChats(this.bot)
       .filter((c: BotChat): boolean => !c.archived && c.kind !== 'channel')
-      .sort((a: BotChat, b: BotChat): number => {
-        if (a.id === defId) return -1;
-        if (b.id === defId) return 1;
-        return (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt);
-      });
+      .sort((a: BotChat, b: BotChat): number => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+    return prioritizeBotChats(chats, (chat: BotChat): SessionSummary | undefined => this.sessionFor(chat), defId);
   }
 
   private channelChats(): BotChat[] {
-    return allBotChats(this.bot)
+    const chats = allBotChats(this.bot)
       .filter((c: BotChat): boolean => !c.archived && c.kind === 'channel')
       .sort((a: BotChat, b: BotChat): number => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+    return prioritizeBotChats(chats, (chat: BotChat): SessionSummary | undefined => this.sessionFor(chat));
   }
 
   private archivedCount(): number {

@@ -1,6 +1,7 @@
 const homeCardStorage = new LocalStorage();
 
 interface HomeLine {
+  key?: string;
   title: string;
   label: string;
   link: string;
@@ -22,12 +23,14 @@ struct HomeCard {
     Column({ space: 4 }) {
       Row({ space: 6 }) {
         Text(this.heading)
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
           .fontSize(16)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.card_ink'))
         if (!this.small) {
           Text(this.updated)
-            .layoutWeight(1)
             .textAlign(TextAlign.End)
             .fontSize(12)
             .fontColor($r('app.color.card_secondary'))
@@ -44,8 +47,8 @@ struct HomeCard {
           .textAlign(TextAlign.Center)
       } else {
         ForEach(this.rows, (row: HomeLine) => {
-          Flex({ direction: this.small ? FlexDirection.Column : FlexDirection.Row,
-            alignItems: this.small ? ItemAlign.Start : ItemAlign.Center, justifyContent: FlexAlign.SpaceBetween }) {
+          Flex({ direction: this.small && this.rows.length === 1 ? FlexDirection.Column : FlexDirection.Row,
+            alignItems: this.small && this.rows.length === 1 ? ItemAlign.Start : ItemAlign.Center, justifyContent: FlexAlign.SpaceBetween }) {
             Text(row.title)
               .fontSize(15)
               .fontColor($r('app.color.card_ink'))
@@ -61,6 +64,9 @@ struct HomeCard {
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .margin({ left: this.small ? 0 : 6 })
               .flexShrink(0)
+              .maxLines(1)
+              .minFontSize(10)
+              .maxFontSize(14)
             if (row.detail) {
               Text(row.detail)
                 .margin({ left: this.small ? 0 : 6 })
@@ -74,7 +80,7 @@ struct HomeCard {
           .onClick(() => {
             postCardAction(this, { action: 'router', abilityName: 'EntryAbility', params: { homeCard: row.link } });
           })
-        }, (row: HomeLine): string => JSON.stringify(row))
+        }, (row: HomeLine): string => row.key ?? JSON.stringify(row))
       }
       if (this.small) {
         Text(this.updated)

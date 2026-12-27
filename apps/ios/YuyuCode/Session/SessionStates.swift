@@ -363,7 +363,7 @@ struct WorktreeGoneBar: View {
 
   var body: some View {
     NoComposerBar(icon: .branch) {
-      if case .notice = model.botWorkFailure {
+      if model.botWorkRetry?.recreatesWorktree == true {
         Text(
           "This session's worktree and its branch were removed. Retry runs the request again in a new worktree.",
           tableName: "Yuyu")
@@ -414,6 +414,8 @@ struct SignInNeededCard: View {
       }
       if model.botWorkFailure == .startup {
         BotWorkRetryActions(model: model, failure: .startup)
+      } else if let retry = model.botWorkRetry {
+        BotWorkSwitchButton(model: model, retry: retry)
       }
     }
     .font(.system(size: 15))

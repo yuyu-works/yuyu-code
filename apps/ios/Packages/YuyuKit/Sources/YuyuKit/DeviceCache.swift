@@ -343,6 +343,27 @@ public final class DeviceCache: Sendable {
 
   // MARK: Saving
 
+  /// A copy must be recorded before the request can leave the device. Unlike
+  /// cached lists, these small writes cannot wait for the next scheduled save.
+  func importCopies(
+    on hostId: String, updating change: @Sendable (inout [String: SessionImportCopy]) -> Void
+  ) throws -> [String: SessionImportCopy] {
+    try queue.sync {
+      guard !isDiscarded else { throw CancellationError() }
+      let file = hostFolder(hostId).appending(path: "import-copies.json")
+      let saved: [String: SessionImportCopy]
+      do {
+        saved = try JSONDecoder().decode([String: SessionImportCopy].self, from: Data(contentsOf: file))
+      } catch CocoaError.fileReadNoSuchFile {
+        saved = [:]
+      }
+      var copies = saved
+      change(&copies)
+      if copies != saved { try write(JSONEncoder().encode(copies), to: file) }
+      return copies
+    }
+  }
+
   public func save(_ lists: CachedLists, for hostId: String) {
     put(.lists(lists), at: listsFile(hostId), for: hostId)
   }

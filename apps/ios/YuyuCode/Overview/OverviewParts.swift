@@ -119,11 +119,7 @@ enum InboxCopy {
         let subject = AskedSubject(tool, folder: item.folder)
         return whole ? (subject.text ?? subject.missingWords) : subject.line
       }
-      let line = tool.askedLine(folder: item.folder)
-      if ![.edit, .delete, .move, .read, .fetch].contains(tool.toolKind), !tool.title.isEmpty, line == tool.title {
-        return tool.displayTitle
-      }
-      return line
+      return tool.askedLine(folder: item.folder)
     case .botWorkUnshownEdit(let e):
       return e.syntheticToolEntry.askedLine(folder: item.folder)
     case .decision(let entry):

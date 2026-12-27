@@ -2,6 +2,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as kit from '../main/ets/index.ts';
 
+test('path filtering ranks file names and marks the tightest case-insensitive character run', () => {
+  const rows = kit.buildFileTreeRows(['.hidden/fb.ts', 'fb/index', 'FooBar.ts', 'fFb.ts', 'bf.ts'],
+    new Set(), false, new Map(), false, 'F b');
+  assert.deepEqual(rows.map(r => r.path), ['fFb.ts', 'fb/index', 'FooBar.ts']);
+  const marks = row => kit.fileMatchSpans(row.path, row.matchRanges).filter(s => s.matched).map(s => s.text);
+  assert.deepEqual(rows.map(marks), [['Fb'], ['fb'], ['F', 'B']]);
+  const unicode = kit.buildFileTreeRows(['İ🚀/文档.ts', '🛰/文档.ts'], new Set(), true,
+    new Map(), false, '🚀文');
+  assert.deepEqual(unicode.map(marks), [['🚀', '文']]);
+});
+
+test('a more relevant name beyond the first page can still rank first', () => {
+  const paths = Array.from({ length: 1500 }, (_, i) => 'foo/long-' + i);
+  paths.push('foo');
+  const rows = kit.buildFileTreeRows(paths, new Set(), true, new Map(), false, 'foo');
+  assert.equal(rows[0].path, 'foo');
+  assert.ok(rows.length < paths.length);
+});
+
 test('the tree merges empty folders and lazy ignored descendants without duplicating tracked files', () => {
   const open = new Set(['out', 'out/lib', 'src', 'tmp']);
   const ignored = {

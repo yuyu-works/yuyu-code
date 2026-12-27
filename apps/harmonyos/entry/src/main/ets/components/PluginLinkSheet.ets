@@ -38,7 +38,8 @@ export struct PluginLinkSheet {
   build() {
     Column({ space: 12 }) {
       Row({ space: 10 }) {
-        Text(this.target.title).fontSize(17).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
+        Text(this.target.title).fontSize(17).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
         Button() {
           YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 });
         }.width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
@@ -48,7 +49,8 @@ export struct PluginLinkSheet {
       Scroll() {
         Column({ space: 12 }) {
           if (this.result.card) {
-            Text(this.result.card.title).fontSize(19).fontWeight(600).fontColor(this.palette.ink);
+            Text(this.result.card.title).fontSize(19).fontWeight(600).fontColor(this.palette.ink)
+              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
             if (this.result.card.badges.length > 0) {
               Flex({ wrap: FlexWrap.Wrap }) {
                 ForEach(this.result.card.badges, (badge: PluginViewBadge) => {
@@ -58,7 +60,8 @@ export struct PluginLinkSheet {
               }
             }
             if (this.result.card.subtitle) {
-              Text(this.result.card.subtitle).fontSize(14).fontColor(this.palette.ink2);
+              Text(this.result.card.subtitle).fontSize(14).fontColor(this.palette.ink2)
+                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
             }
             if (this.result.card.body) {
               Text(this.result.card.body).fontSize(15).fontColor(this.palette.ink);

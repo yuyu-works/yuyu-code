@@ -6,7 +6,8 @@ import { isMarketplaceUri, parseMarketplaceLink } from './MarketplaceLink';
 import type { SessionOrigin } from './DomainModels';
 import { homeProjectFoldKey } from './HomeDisplay';
 import type { HomeProjectStyle } from './HomeDisplay';
-import { YUYU_BUNDLE_NAME, YUYU_URL_SCHEME } from '../yuyu/YuyuBrand';
+import { normalizeShortPairingCode } from '../protocol/Pairing';
+import { YUYU_BUNDLE_NAME, YUYU_PAIRING_URL, YUYU_URL_SCHEME } from '../yuyu/YuyuBrand';
 
 export type ExternalNavTab = 'sessions' | 'artifacts' | 'routines' | 'usage';
 
@@ -617,6 +618,21 @@ function artifactPageLink(uri: string): string {
   return uri;
 }
 
+function hasPairingFragment(uri: string): boolean {
+  const hash = uri.indexOf('#');
+  if (hash < 0) return false;
+  const base = uri.slice(0, hash).split('?')[0];
+  return base === YUYU_PAIRING_URL || base === ALT_SCHEME_PREFIX + 'pairing';
+}
+
+/** Scans, pasted text and opened links use only the fragment of a recognized pairing URL. */
+export function pairingInputText(raw: string): string {
+  const uri = raw.trim();
+  if (!hasPairingFragment(uri)) return uri;
+  const fragment = uri.slice(uri.indexOf('#') + 1);
+  return normalizeShortPairingCode(fragment) ?? YUYU_PAIRING_URL + '#' + fragment;
+}
+
 // A URI can restore a destination, including for old notification links. Only
 // the app's notification button registry can supply an action.
 export function parseExternalDeepLink(
@@ -676,7 +692,7 @@ export function parseExternalDeepLink(
     return { kind: 'team_unsupported', teamTarget };
   }
 
-  if (uri.includes('/pair#')) {
+  if (uri.includes('/pair#') || hasPairingFragment(uri)) {
     return { kind: 'pairing_link', rawUri: uri };
   }
 

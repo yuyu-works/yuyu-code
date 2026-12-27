@@ -228,6 +228,11 @@ export class MobileDeviceInputQueue {
     void this.drain();
   }
 
+  /** Remove text returned to the editor without dropping other input, such as touch-up. */
+  discardText(): void {
+    this.pending = this.pending.filter(input => input.type !== 'text');
+  }
+
   clear(): void {
     this.pending = [];
   }

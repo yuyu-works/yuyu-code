@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, load, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
 const prefix = 'yuyu://marketplace/';
 const parse = path => kit.parseExternalDeepLink(prefix + path);
@@ -61,4 +61,48 @@ test('a missing slug in the detail does not turn its id into a page address', ()
     name: 'Report', id: 'abcdefgh23', handle: 'alex',
   } });
   assert.equal(item.shareLinkUrl(), 'https://code.anzhiyu.com/marketplace/@alex/report');
+});
+
+function registryItem(lang, overrides = {}) {
+  const { MarketplaceItemPage } = load('pages/MarketplaceItemPage.ets', {
+    ...kit, ...load('theme/MarketplaceStrings.ets'), scaledFont: size => size, resolveProtectedPalette: () => ({}),
+  });
+  return Object.assign(new MarketplaceItemPage.struct(), {
+    lang, palette: {}, store: { hosts: [] },
+    item: {
+      id: 'workspace', name: 'Workspace', kind: 'mcp', source: 'mcp-registry', official: false, publisher: '', slug: '',
+      version: null, updatedAt: '', installs: null, description: '', locales: {}, steps: [], waits: [], license: null,
+      ...overrides,
+    },
+  });
+}
+
+test('marketplace facts list a missing version and date as one source and omit blank publishers', () => {
+  for (const lang of ['en', 'zh-CN']) {
+    const page = registryItem(lang);
+    const copy = page.ms();
+    const labels = page.factsRow().map(cell => cell.label);
+    assert.deepEqual(labels, [copy.itemFactSource, copy.itemFactSetup]);
+    assert.ok(!textNodes(page).some(node => node.text === copy.itemPublisherCard));
+    assert.ok(!textOn(page).includes('chevron-right'));
+    const linked = registryItem(lang, { websiteUrl: 'https://example.org' });
+    assert.ok(textOn(linked).includes(copy.itemWebsite));
+    assert.ok(!textOn(linked).includes('chevron-right'));
+    const full = registryItem(lang, { publisher: 'Example', version: '1.2', updatedAt: '2026-01-02' });
+    assert.deepEqual(full.factsRow().map(cell => cell.label), [copy.itemFactVersion, copy.itemFactSetup, copy.itemFactUpdated]);
+    assert.ok(textOn(full).includes('Example chevron-right'));
+  }
+});
+
+test('marketplace more button appears only for available actions', () => {
+  const hasMenu = page => all(page, 'Button').some(button => button.bindMenu);
+  assert.equal(hasMenu(registryItem('en')), false);
+  assert.equal(hasMenu(registryItem('en', { websiteUrl: 'https://example.org' })), false);
+  assert.equal(hasMenu(registryItem('en', { repositoryUrl: 'https://example.org/source' })), true);
+  assert.equal(hasMenu(registryItem('en', { source: 'community', publisher: 'alex' })), true);
+  assert.equal(hasMenu(registryItem('en', { source: 'community', publisher: 'alex', slug: 'example', official: true })), true);
+  const workflow = registryItem('en', { kind: 'workflow' });
+  assert.equal(hasMenu(workflow), true);
+  workflow.installed = true;
+  assert.equal(hasMenu(workflow), false);
 });

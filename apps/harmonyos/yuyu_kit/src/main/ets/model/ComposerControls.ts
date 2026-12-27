@@ -1,4 +1,4 @@
-import type { QueuedMessage, SessionStatus, ThreadEntry } from './DomainModels';
+import type { PermissionRequest, QueuedMessage, SessionStatus, ThreadEntry } from './DomainModels';
 import { effectiveRunningSendMode } from './ComposerPreferences';
 import type { RunningSendMode } from './ComposerPreferences';
 import { isQueuedMessageSendable } from './ComposerQueueState';
@@ -13,9 +13,13 @@ export interface ComposerControls {
   item?: QueuedMessage;
 }
 
+export function waitingPermissionRequest(entries: ThreadEntry[]): PermissionRequest | undefined {
+  return entries.find((entry: ThreadEntry): boolean => entry.permission !== undefined &&
+    entry.permission.resolvedOptionId === undefined && entry.permission.options.some((option): boolean => option.tone === 'danger'))?.permission;
+}
+
 export function waitingPermission(entries: ThreadEntry[]): boolean {
-  return entries.some((entry: ThreadEntry): boolean => entry.permission !== undefined &&
-    entry.permission.resolvedOptionId === undefined && entry.permission.options.some((option): boolean => option.tone === 'danger'));
+  return waitingPermissionRequest(entries) !== undefined;
 }
 
 export function composerControls(

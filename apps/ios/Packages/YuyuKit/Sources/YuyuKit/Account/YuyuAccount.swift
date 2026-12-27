@@ -920,10 +920,13 @@ public actor YuyuAccount {
 
   /// Sends a problem report of this device with the account; its id. Throws `AccountNotSignedIn`
   /// while signed out, and what the service answered otherwise.
-  public func submitReport(bundle: Data, description: String, version: String, platform: String) async throws
-    -> String
-  {
-    let policy = policy()
+  public func submitReport(
+    bundle: Data, description: String, version: String, platform: String, owner: PairingAccount? = nil
+  ) async throws -> String {
+    let owner = owner ?? pairingAccount
+    guard owner === pairingAccount, owner.isCurrent else { throw AccountNotSignedIn() }
+    let readPolicy = self.policy
+    let policy = readPolicy()
     guard policy.allowsProblemReportUpload else {
       throw InstanceEgressBlockedError(
         reason: .policyBlocked(policy.blockingReasons),
@@ -931,7 +934,11 @@ public actor YuyuAccount {
     }
     let service = service
     return try await authorized(retryUnauthorized: true) {
-      try await service.submitReport(
+      // Refreshing a token or retrying a refusal can outlive the reviewed account or policy.
+      guard owner.isCurrent, readPolicy().allowsProblemReportUpload, !Task.isCancelled else {
+        throw CancellationError()
+      }
+      return try await service.submitReport(
         $0, bundle: bundle, description: description, version: version, platform: platform)
     }
   }

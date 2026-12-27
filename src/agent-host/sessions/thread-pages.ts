@@ -54,12 +54,14 @@ import {
 } from '../light-model'
 import {
   imageBlobs,
+  LEFT_KINDS,
   opensTurn,
   PAGE_ENTRIES,
   PAGE_LIMIT,
   pageStart,
   settled,
   splitLinks,
+  WINDOW_TURNS,
   withImageBytes,
   type ImageMode,
   type OutlineRow,
@@ -76,7 +78,7 @@ import { markPageDigested } from '../threads/digest'
 import type { ThreadStore } from '../threads/store'
 import type { Live } from './live'
 import type { SessionManagerDeps } from './deps'
-import { SEARCH_SESSIONS, FIND_MESSAGES } from './constants'
+import { SEARCH_SESSIONS, FIND_MESSAGES, TRIM_BATCH } from './constants'
 import { sanitizedTitle, fallbackTitle, isIgnoredCodexTitle } from './titles'
 import { hasReadableStoredThread, sanitizeEntries, storedSide } from './stored-entries'
 import { dismissedReferenceKeys, githubReferenceKey } from './pull-requests'
@@ -105,6 +107,7 @@ export interface ThreadPagesHost {
   botWorkVisibilityOf(record: Pick<SessionSummary, 'origin' | 'bot'>): BotWorkVisibility
   flushPatches(live: Live): void
   flushed(live: Live): Promise<void>
+  hasActiveTransition(live: Live): boolean
   leftOut(live: Live): number
   readPage<T extends ThreadPage>(
     record: SessionRecord,
@@ -351,6 +354,68 @@ export class ThreadPages {
       }
     }
     return page?.digested ? markPageDigested(snapshot) : snapshot
+  }
+
+  /**
+   * Once what memory holds is stored, lets the agent's messages, thoughts and tool calls before the
+   * recent turns go, as a window read leaves them: the store keeps them, and they are read back
+   * when something needs them. An entry still changing, or one a running task shows, stays.
+   */
+  trim(live: Live): void {
+    if (
+      live.inFlightWrites > 0 ||
+      live.replaying ||
+      live.partial ||
+      live.rewrite ||
+      live.cutAt !== null ||
+      live.setAsideDirty ||
+      this.host.hasActiveTransition(live) ||
+      live.wholeLoading ||
+      live.wholeUntil > this.host.now() ||
+      live.record.rewound ||
+      live.closing ||
+      live.removing
+    ) {
+      return
+    }
+    const { order, byId } = live.thread
+    const held = this.indexAt(live, live.windowFrom)
+    if (order.length - held < PAGE_LIMIT + TRIM_BATCH) return
+    // The window opens at a turn, with PAGE_LIMIT entries and WINDOW_TURNS turns from it.
+    let opens = -1
+    let turns = 0
+    for (let i = order.length - 1; i > held; i--) {
+      if (!opensTurn(byId[order[i]!]!, byId[order[i - 1]!]!)) continue
+      turns++
+      if (order.length - i >= PAGE_LIMIT && turns >= WINDOW_TURNS) {
+        opens = i
+        break
+      }
+    }
+    const from = opens > held ? live.positions.get(order[opens]!) : undefined
+    if (from === undefined) return
+    const shown = new Set<string>()
+    for (const task of live.thread.session.background ?? []) {
+      if (task.entryId) shown.add(task.entryId)
+    }
+    const going = new Set<string>()
+    for (let i = held; i < opens; i++) {
+      const id = order[i]!
+      const entry = byId[id]!
+      if (!LEFT_KINDS.includes(entry.kind) || live.dirty.has(id) || shown.has(id)) continue
+      // A plan stays, for the revision of the next one.
+      if (entry.kind === 'tool' && entry.planVersion !== undefined) continue
+      if (settled(entry) !== entry) continue
+      going.add(id)
+    }
+    if (going.size < TRIM_BATCH) return
+    let kept = 0
+    for (const id of order) {
+      if (!going.has(id)) order[kept++] = id
+    }
+    order.length = kept
+    for (const id of going) delete byId[id]
+    live.windowFrom = from
   }
 
   /** The index of the first entry at or after a position. */

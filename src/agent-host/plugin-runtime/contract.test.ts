@@ -1,5 +1,7 @@
 // Compares the published plugin API, `packages/plugin-api/contract.json`, with the code. What the
 // list may not lose is checked against the base branch by `tools/yuyu/plugin-contract.mjs`.
+// The v0.2.13 to v0.2.14 manifest diff covers setting types and view kinds. Platform tool
+// inputs ship separately with yuyu.tools@1.
 
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -426,6 +428,87 @@ describe('the plugin API contract', () => {
     expect(sorted(fields.filter((match) => !match[2]).map((match) => match[1]!))).toEqual(
       sorted(contract.platforms['2']!.required!),
     )
+  })
+
+  it('dates the script API additions shipped in 0.2.14', () => {
+    const check = (group: string, table: Record<string, Entry> | undefined, keys: string): void => {
+      for (const key of keys.trim().split(/\s+/)) {
+        expect(table?.[key]?.since, `${group}/${key}`).toBe('0.2.14')
+      }
+    }
+    check(
+      'permissions',
+      contract.permissions,
+      `
+        sessions.control prompt.rewrite requests.decide files.read files.write files.anywhere
+        process.run native terminal git.read git.write system.notify system.open system.clipboard
+        system.shortcuts background network:* network.listen models.ask providers.register
+        agents.register extensions.register plugins.call workspace.read projects.paths artifacts
+        memory automation bots.manage settings.write browser.control devices.control
+        computer.control ssh
+      `,
+    )
+    check(
+      'calls',
+      contract.calls,
+      `
+        agents.register agents.unregister background.cancel background.list background.schedule
+        extensions.addCommand extensions.addMcpServer extensions.addSkill extensions.list
+        extensions.remove files.copy files.delete files.list files.mkdir files.move files.read
+        files.search files.stat files.unwatch files.watch files.write git.branches git.changes
+        git.commit git.createBranch git.createPullRequest git.diff git.discard git.fetch git.log
+        git.mergePullRequest git.pull git.pullRequest git.push git.stash git.status git.switch
+        models.ask native.send native.start native.stop network.close network.finish network.listen
+        network.open network.read network.start network.upload network.write plugins.call
+        process.kill process.list process.run process.start process.write providers.register
+        providers.unregister providers.update sessions.archive sessions.clearQueue sessions.fork
+        sessions.get sessions.limits sessions.pin sessions.queue sessions.rename sessions.resume
+        sessions.search sessions.setAgent sessions.stop sessions.unarchive system.available
+        system.clipboard.read system.clipboard.write system.notify system.open
+        system.shortcuts.register system.shortcuts.unregister tools.call tools.list tools.read
+        ui.focusSession ui.openArtifact ui.openView ui.postMessage ui.setBadge ui.setItem ui.toast
+        usage.buckets.list views.refresh workspace.agents workspace.artifacts workspace.bots
+        workspace.commands workspace.mcpServers workspace.projects workspace.roles
+        workspace.routines workspace.tasks workspace.workflows
+      `,
+    )
+    check(
+      'events',
+      contract.events,
+      `
+        ui.message slot.run slot.item slot.search slot.export network.request models.delta
+        background.wake system.notificationClicked system.shortcut session.created session.renamed
+        session.archived session.unarchived session.activityChanged session.output
+        session.beforeTool workspace.changed files.changed process.output process.exit git.changed
+        native.message native.exited
+      `,
+    )
+    check('fields/sh.kettu', contract.fields['sh.kettu'], 'slots background provides requires')
+    check('fields/settings', contract.fields['settings'], 'min max step unit showWhen')
+    check('fields/botChannels', contract.fields['botChannels'], 'roles replyReview')
+  })
+
+  it('dates the setting types and view kinds first accepted in 0.2.14', () => {
+    expect(contract.values['setting.type']).toMatchObject({
+      text: '0.2.14',
+      number: '0.2.14',
+      multiselect: '0.2.14',
+      folder: '0.2.14',
+      file: '0.2.14',
+      model: '0.2.14',
+      agent: '0.2.14',
+      color: '0.2.14',
+      shortcut: '0.2.14',
+      date: '0.2.14',
+    })
+    expect(contract.values['view.kind']).toMatchObject({ page: '0.2.14', custom: '0.2.14' })
+  })
+
+  it('dates the original platform tool input types with yuyu.tools@1', () => {
+    const since = contract.capabilities['yuyu.tools@1']?.since ?? 'unreleased'
+    for (const type of ['string', 'number', 'integer', 'boolean', 'media[]', 'jobRef']) {
+      expect(contract.values['yuyu.tools.input.type']?.[type], type).toBe(since)
+    }
   })
 
   it('dates every accepted value whose capability has shipped', () => {

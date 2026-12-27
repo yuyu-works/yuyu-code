@@ -3,6 +3,7 @@
 import { useId, useMemo, useState, type FormEvent } from 'react'
 import { Add01Icon, Alert02Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { copyProviderLink } from '@shared/provider-link-export'
 import {
   PROVIDER_PROTOCOLS,
   isLocalEndpoints,
@@ -11,6 +12,7 @@ import {
   type ModelProvider,
   type ProviderAuthKind,
   type ProviderEndpoints,
+  type ProviderPreset,
   type ProviderProtocol,
   type ProviderUpdatePatch,
 } from '@shared/providers'
@@ -27,6 +29,8 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Dialog } from '@renderer/components/ui/dialog'
+import { toast } from '@renderer/components/ui/toast'
+import { copyText } from '@renderer/lib/copy-text'
 import { errorMessage } from '@renderer/lib/host'
 import { ControlError, DangerButton, SetButton, SettingSelect } from '../controls'
 import {
@@ -516,6 +520,49 @@ export function EditEndpointsDialog({
         </form>
       </SettingsDialogContent>
     </Dialog>
+  )
+}
+
+export function CopyProviderLinkDialog({
+  provider,
+  presets,
+  open,
+  onOpenChange,
+}: {
+  provider: ModelProvider
+  presets: readonly ProviderPreset[] | undefined
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  const { t } = useTranslation(['settings', 'common'])
+  const copy = async () => {
+    const writing = copyProviderLink(provider, presets, copyText)
+    onOpenChange(false)
+    const result = await writing
+    toast(t(`providers.detail.copyLink.${result}`), undefined, {
+      tone: result === 'copied' ? 'success' : 'warning',
+    })
+  }
+
+  return (
+    <AlertDialog protected surface="confirm" open={open} onOpenChange={onOpenChange}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t('providers.detail.copyLink.action')}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {provider.presetId
+              ? t('providers.detail.copyLink.preset')
+              : t('providers.detail.copyLink.custom')}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+          <AlertDialogAction onClick={() => void copy()}>
+            {t('common:actions.copy')}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   )
 }
 

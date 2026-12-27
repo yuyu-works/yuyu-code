@@ -182,6 +182,7 @@ import { loadYuyuRoles } from '@renderer/stores/yuyu-roles'
 import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
 import { findProjectForSession, projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import { refreshStashVisibility } from '@renderer/stores/prompt-stash'
 import {
   explainStoppedHost,
   receiveFolderChange,
@@ -215,6 +216,7 @@ import { hostLoadClosed, hostLoadOpened, receiveLoad } from '@renderer/stores/ho
 import {
   hostShortageClosed,
   hostShortageOpened,
+  receiveAppIssue,
   receiveShortage,
 } from '@renderer/stores/host-shortage' // yuyu: ours
 import { receiveLetter } from '@renderer/stores/letter' // yuyu: ours
@@ -584,6 +586,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'host.load':
       receiveLoad(hostId, event.load)
+      return
+    case 'host.app':
+      receiveAppIssue(hostId, event.issue)
       return
     case 'host.shortage': // yuyu: ours
       receiveShortage(hostId, event)
@@ -1184,6 +1189,7 @@ export function bootstrap(): Promise<unknown> {
   })
   useViewStore.subscribe(() => showFront())
   useSessionsStore.subscribe((state, prev) => {
+    if (state.byId !== prev.byId) refreshStashVisibility()
     if (windowHidden) return
     const visibleIds = visibleFrontSessionIds()
     if (visibleIds.some((id) => unreadByItself(state.byId[id]) && !unreadByItself(prev.byId[id]))) {
@@ -1290,7 +1296,11 @@ export function bootstrap(): Promise<unknown> {
     const pages = initSessionPages()
     initHostSessions({
       event: (hostId, event) => onHostEvent(event, hostId),
-      connected: (hostId) => rewatchHost(hostId),
+      connected: (hostId) => {
+        // A fresh notice can arrive before the lists finish loading and opened runs.
+        receiveAppIssue(hostId, null)
+        rewatchHost(hostId)
+      },
       opened: (hostId) => {
         pages?.opened(hostId)
         draftReportHostOpened(hostId)

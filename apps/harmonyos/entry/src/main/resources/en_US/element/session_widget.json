@@ -31,6 +31,38 @@
     {
       "name": "overview_card_description",
       "value": "See what needs you, Bots and plan limits"
+    },
+    {
+      "name": "bot_card_name",
+      "value": "Bot"
+    },
+    {
+      "name": "bot_card_description",
+      "value": "See what a Bot is doing and open its chat"
+    },
+    {
+      "name": "bots_card_name",
+      "value": "Bots"
+    },
+    {
+      "name": "bots_card_description",
+      "value": "See which Bots need you first"
+    },
+    {
+      "name": "project_card_name",
+      "value": "Project"
+    },
+    {
+      "name": "project_card_description",
+      "value": "See sessions that need you, are running or ready to review"
+    },
+    {
+      "name": "projects_card_name",
+      "value": "Projects"
+    },
+    {
+      "name": "projects_card_description",
+      "value": "See your busiest projects"
     }
   ]
 }

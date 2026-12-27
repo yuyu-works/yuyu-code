@@ -23,6 +23,8 @@ final class NotificationsModel {
   private(set) var authorization: UNAuthorizationStatus = .notDetermined
   /// Each host's notifications as it last said them, by host id.
   private(set) var states: [String: NotificationsState] = [:]
+  private(set) var savingExpiry: Set<String> = []
+  @ObservationIgnored private var expiryRevision: [String: Int] = [:]
   /// The hosts that cannot tell whether the user is at them, as the daemon, which has no screen.
   private(set) var screenless: Set<String> = []
   /// Device-local notification sound preferences shared with `YuyuNotifications` and hosts.
@@ -149,6 +151,7 @@ final class NotificationsModel {
     }
     set {
       withMutation(keyPath: \.showDetails) { UserDefaults.standard.set(newValue, forKey: Self.detailsKey) }
+      if YuyuBrand.SUBSCRIPTION_DATES { keepPushHosts() }
       syncLiveActivitiesNow(force: true)
       syncAll()
     }
@@ -286,7 +289,7 @@ final class NotificationsModel {
     } else if changed {
       deviceToken = nil
       sent.removeAll()
-      keepPushHosts()
+      keepPushHosts(clearForPolicy: true)
     }
     if changed { syncAll() }
   }
@@ -368,8 +371,45 @@ final class NotificationsModel {
   /// Changes this device's choices on a host, as its notifications page sets them.
   func setChoices(_ update: NotificationsUpdate, on host: HostModel) async throws {
     guard let remote = host.remote else { return }
-    states[host.id] = try await remote.setNotifications(update)
+    if let choice = update.subscriptionExpiry {
+      guard YuyuBrand.SUBSCRIPTION_DATES, host.state.isConnected,
+        let before = states[host.id], before.choices.subscriptionExpiry != nil,
+        savingExpiry.insert(host.id).inserted
+      else { throw PushError.unsupported }
+      expiryRevision[host.id, default: 0] += 1
+      defer {
+        savingExpiry.remove(host.id)
+        expiryRevision[host.id, default: 0] += 1
+      }
+      let generation = host.welcomeGeneration
+      let response = try await remote.setNotifications(update)
+      guard host.state.isConnected, generation == host.welcomeGeneration, app?.host(host.id) === host,
+        states[host.id]?.hostId == response.hostId, response.hostId == before.hostId,
+        response.choices.subscriptionExpiry == choice
+      else { throw PushError.invalidState }
+      if update == NotificationsUpdate(subscriptionExpiry: choice) {
+        states[host.id]?.choices.subscriptionExpiry = choice
+      } else {
+        // The per-computer master switch changes all supported choices in a single request.
+        states[host.id] = response
+      }
+    } else {
+      let revision = expiryRevision[host.id]
+      let response = try await remote.setNotifications(update)
+      accept(response, on: host, since: revision)
+    }
     keepPushHosts()
+  }
+
+  /// A refresh or a change to another switch may have read the previous expiry choice.
+  private func accept(_ state: NotificationsState, on host: HostModel, since revision: Int?) {
+    var next = state
+    if YuyuBrand.SUBSCRIPTION_DATES, savingExpiry.contains(host.id) || expiryRevision[host.id] != revision,
+      let existing = states[host.id], existing.hostId == state.hostId, state.choices.subscriptionExpiry != nil
+    {
+      next.choices.subscriptionExpiry = existing.choices.subscriptionExpiry
+    }
+    states[host.id] = next
   }
 
   /// Mutes a session on its host, or unmutes it.
@@ -440,8 +480,12 @@ final class NotificationsModel {
   private func sync(_ host: HostModel?) async {
     guard let host, let remote = host.remote, host.features.contains(Push.feature) else { return }
     do {
+      let revision = expiryRevision[host.id]
+      let generation = host.welcomeGeneration
       var state = try await remote.notifications()
-      states[host.id] = state
+      guard !YuyuBrand.SUBSCRIPTION_DATES || (generation == host.welcomeGeneration && app?.host(host.id) === host)
+      else { return }
+      accept(state, on: host, since: revision)
       keepPushHosts()
       // The desktop app can turn remote access off; the daemon, which has no screen, cannot.
       if let info = try? await host.client.channel.request("host.info", .null),
@@ -465,7 +509,9 @@ final class NotificationsModel {
       }
       guard update != NotificationsUpdate() else { return }
       state = try await remote.setNotifications(update)
-      states[host.id] = state
+      guard !YuyuBrand.SUBSCRIPTION_DATES || (generation == host.welcomeGeneration && app?.host(host.id) === host)
+      else { return }
+      accept(state, on: host, since: revision)
       sent[host.id] = target
       sentLiveActivitySound[host.id] = liveActivitySound
       sentLiveActivitySounds[host.id] = soundMap
@@ -500,13 +546,22 @@ final class NotificationsModel {
   /// Keeps the keys of the hosts this device knows where the extensions read them.
   /// Serializes writes on a dedicated queue; when `sync` is true (background transition), flushes
   /// synchronously so `push-hosts.json` is atomically readable before APNs updates arrive.
-  private func keepPushHosts(sync: Bool = false) {
+  private func keepPushHosts(sync: Bool = false, clearForPolicy: Bool = false) {
     #if DEBUG
       if SystemGallery.isOn { return }
     #endif
     guard let app, let folder = AppGroup.container else { return }
     let file = AppGroupFile.pushHosts(in: folder)
+    if YuyuBrand.SUBSCRIPTION_DATES {
+      let policy = SubscriptionPushPolicy(
+        details: showDetails, muted: Set(states.values.filter { $0.choices.subscriptionExpiry == false }.map(\.hostId)))
+      pushHostsQueue.async {
+        let preferences = SubscriptionPushPolicy.file(in: folder)
+        if preferences.read() != policy { try? preferences.write(policy) }
+      }
+    }
     if !allowsVendorPush {
+      guard clearForPolicy || app.knownHosts.readout != .unavailable else { return }
       let empty = PushHosts(known: [], liveKeys: [:])
       let work: @Sendable () -> Void = {
         guard file.read() != empty else { return }
@@ -515,8 +570,8 @@ final class NotificationsModel {
       if sync { pushHostsQueue.sync(execute: work) } else { pushHostsQueue.async(execute: work) }
       return
     }
+    guard let known = app.knownHosts.notificationHosts else { return }
     let visibleHosts = app.hosts
-    let known = app.knownHosts.hosts
     let ids = Set(visibleHosts.map(\.id))
     let preserveNonEmpty = visibleHosts.isEmpty && !app.allHosts.isEmpty
     let filtered =
@@ -524,8 +579,10 @@ final class NotificationsModel {
       ? known.filter { !$0.wasRemoved }
       : known.filter { ids.contains($0.id) }
     let liveKeys = Dictionary(uniqueKeysWithValues: states.map { ($0.key, $0.value.hostKey) })
-    let clockOffsets = Dictionary(uniqueKeysWithValues: visibleHosts.map { ($0.id, $0.clock.measured) })
-      .compactMapValues(\.self)
+    let clockOffsets = Dictionary(
+      visibleHosts.map { ($0.id, $0.clock.measured) }, uniquingKeysWith: { first, _ in first }
+    )
+    .compactMapValues(\.self)
     let read = PushHosts(known: filtered, liveKeys: liveKeys, clockOffsets: clockOffsets)
     let work: @Sendable () -> Void = {
       let existing = file.read()
@@ -607,6 +664,12 @@ final class NotificationsModel {
           stale.append(request.identifier)
           continue
         }
+        if notice.kind == .subscriptionExpiry {
+          if notice.subscriptionReplay == true || states[host.id]?.choices.subscriptionExpiry == false {
+            stale.append(request.identifier)
+          }
+          continue
+        }
         guard host.isLive, let sessionId = notice.sessionId else { continue }
         let summary = host.summaries[sessionId]
         let applies =
@@ -614,7 +677,7 @@ final class NotificationsModel {
           case .permission: (summary?.permissionCount ?? 0) > 0
           case .turnEnded: summary?.attention == .unread
           case .error: summary?.attention == .error
-          case .routineEnded, .routinePaused, .planLimit, .deviceRequest, .deviceJoined: true
+          case .routineEnded, .routinePaused, .planLimit, .subscriptionExpiry, .deviceRequest, .deviceJoined: true
           }
         if !applies { stale.append(request.identifier) }
       }

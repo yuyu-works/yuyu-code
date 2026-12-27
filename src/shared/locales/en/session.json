@@ -325,6 +325,8 @@
       "trust": "Trust folder"
     },
     "outsideScope": "Outside this routine's permissions: {{level}}.",
+    "routineModeUnavailable": "The agent doesn’t offer Full access for this run. This action still needs your approval.",
+    "routineNeedsApproval": "This action still needs your approval.",
     "autoReview": {
       "escalated": "Auto review · Escalated",
       "approved": "Auto review · Approved",
@@ -2023,6 +2025,10 @@
     "retryWithBackup": "Retry with {{agent}}",
     "switchAgent": "Switch agent",
     "viewUsage": "View usage",
+    "unconfirmed": "The computer running this task hasn’t confirmed that you can switch agents.",
+    "loadingAgents": "Loading agents on this computer…",
+    "offline": "Reconnect to the computer running this session to switch agents.",
+    "unavailable": "You can’t switch agents in this session right now.",
     "noOtherAgent": "No other available agents to switch to",
     "heldOutside": "Release this session from the terminal before switching agents"
   },

@@ -264,6 +264,7 @@ import type {
   BotReassignParams,
   BotReassignResult,
   BotRoutingMode,
+  BotWorkRetryParams,
   BotWorkVisibility,
   BotRequest,
   BotSessionRef,
@@ -324,7 +325,11 @@ import type {
   ToolSendParams,
 } from './host-dispatch'
 import type { HostLoad, HostLoadWatch } from './host-load'
-import type { HostShortageState, ShortageStopResult } from './yuyu/host-shortage' // yuyu: ours
+import type {
+  HostShortageAnswer,
+  HostShortageState,
+  ShortageStopResult,
+} from './yuyu/host-shortage' // yuyu: ours
 import type { LetterClaim, LetterMark, LetterState, LetterYear } from './yuyu/letter' // yuyu: ours
 import type { IdleReleaseState } from './idle-release'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
@@ -457,6 +462,7 @@ import type {
   McpInstanceInfo,
   McpServerInsight,
   McpServerLog,
+  McpStopContract,
   McpToolChanges,
   McpToolDiff,
   McpToolsAcceptance,
@@ -1328,6 +1334,7 @@ export interface AgentStatus {
   followsTerminals?: boolean
   capabilities: {
     loadSession: boolean
+    rereadHistory?: true // Can replay to a separate target without resuming the session.
     listSessions: boolean
     listAllSessions?: boolean // lists sessions across every folder, for moved/worktree imports
     /** True when the host can discover this agent's local sessions directly from disk without spawning it. */
@@ -2535,7 +2542,7 @@ export interface RetrySwitchAgentParams {
 export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
-export interface HostContract extends PluginContract, ArtifactEditsContract {
+export interface HostContract extends PluginContract, ArtifactEditsContract, McpStopContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -2752,8 +2759,6 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'market.mcpCalls': { params: McpCallQuery; result: { calls: McpCallRecord[] } }
   // The last stderr of each instance of a command server, its keys masked.
   'market.mcpLogs': { params: { serverId: string }; result: McpServerLog[] }
-  // Stops one instance; the next request of its sessions starts it again.
-  'market.mcpStop': { params: { serverId: string; instance: string }; result: void }
   // Any window's or device's answer to a card an agent's MCP tool shows: do it or not; the first
   // counts.
   'market.answerMcpChange': {
@@ -3387,7 +3392,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     result: BotRequest
   }
   'bots.workRetry': {
-    params: { sessionId: string; action: 'check' | 'begin' | 'rollback'; attempt?: string }
+    params: BotWorkRetryParams
     result: boolean
   }
   'bots.retryPending': { params: { requestId: string }; result: BotRequest }
@@ -4093,14 +4098,11 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // of LOAD_LEASE_MS ends; asking again renews it. The host reads its load only while watched.
   'host.load.watch': { params: void; result: HostLoadWatch }
   'host.load.unwatch': { params: void; result: void }
-  // yuyu: whether the host's computer is short of memory or disk space, then `host.shortage` while
-  // it is and once it no longer is, until the watch's lease of SHORTAGE_LEASE_MS ends; asking again
-  // renews it. With `list` the news names what uses the most.
-  'host.shortage.watch': { params: { list: boolean }; result: HostShortageState }
+  // yuyu: renews SHORTAGE_LEASE_MS for memory and disk updates. Set `list` for top consumers.
+  'host.shortage.watch': { params: { list: boolean }; result: HostShortageAnswer }
   'host.shortage.unwatch': { params: void; result: void }
-  // yuyu: stops one row of that list; a row that is not the app's own only once `confirmed`
   'host.shortage.stop': {
-    params: { id: string; confirmed: boolean }
+    params: { id: string; confirmed: boolean } // yuyu: confirm rows the app did not start.
     result: ShortageStopResult
   }
   // yuyu: the files that did not all read since the last time anyone asked, each told once
@@ -4196,11 +4198,9 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     params: { sessionId: string; entryId?: string; worktree?: 'new' | 'same' }
     result: SessionSummary
   }
+  'sessions.rereadHistory': { params: { sessionId: string }; result: boolean }
   // Reads the native conversation branch tree inside a single session (Pi).
-  'sessions.branches': {
-    params: { sessionId: string }
-    result: SessionBranchesResult
-  }
+  'sessions.branches': { params: { sessionId: string }; result: SessionBranchesResult }
   // Switches the session's active native branch to `branchId`, syncing history and next-turn context.
   'sessions.switchBranch': {
     params: { sessionId: string; branchId: string }
@@ -5636,7 +5636,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   /** Shows a worktree in this computer's file manager. */
   'teamIsolation.openWorktree': { params: { runId: string }; result: void }
   'teamIsolation.cleanupWorktree': {
-    params: { runId: string; confirmed: boolean }
+    params: { runId: string; confirmed: boolean; expectedDigest?: string }
     result: { removed: boolean }
   }
   /** Makes a worktree read-only, once its member may no longer work on the task. */
@@ -5952,6 +5952,7 @@ export const HOST_METHODS = [
   'sessions.previewUndoTurn',
   'sessions.undoTurn',
   'sessions.fork',
+  'sessions.rereadHistory',
   'sessions.branches',
   'sessions.switchBranch',
   'worktrees.inspect',
@@ -6472,6 +6473,7 @@ export interface SessionListDelta {
 /** One that has a session in front: the host's own windows as one, or a paired device. */
 export type SessionViewer = { kind: 'host' } | { kind: 'device'; id: string; name: string }
 
+export type HostAppIssue = 'suspended' | 'unresponsive'
 export type HostEvent =
   | { type: 'session.patches'; batch: PatchBatch }
   | { type: 'sessions.importProgress'; id: string; done: number }
@@ -6564,8 +6566,8 @@ export type HostEvent =
   | { type: 'idleArchive.changed'; pause: IdleArchivePause } // yuyu: ours
   // To a port watching the host's load: the reading.
   | { type: 'host.load'; load: HostLoad }
-  // yuyu: to a port watching for a shortage; null once there is room again
-  | ({ type: 'host.shortage' } & HostShortageState)
+  | { type: 'host.app'; issue: HostAppIssue | null } // Paired devices, even without a watch.
+  | ({ type: 'host.shortage' } & HostShortageState) // yuyu: watchers get null on recovery.
   | { type: 'artifacts.changed' } // the list changed; a page showing it reads again
   | { type: 'artifacts.version'; id: string; version: number }
   // To every port: the owner's seen version of the artifact moved, as `artifacts.seen` recorded it.

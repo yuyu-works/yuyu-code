@@ -1,5 +1,113 @@
 import Foundation
 
+/// Device-local history across hosts and launches. Unlike short path cooldowns, deadlines
+/// must survive a restart, so all times here are Unix milliseconds.
+struct RelayHistory: Codable, Sendable {
+  static let stableAfter: Duration = .seconds(600)
+  private static let day: Int64 = 86_400_000
+  private static let outage: Int64 = 30_000
+
+  struct Node: Codable, Sendable {
+    var failures: [Int64] = []
+    var joins: [Int64] = []
+    var rests = 0
+    var until: Int64 = 0
+    var lastFailure: Int64?
+
+    var duration: Int64 {
+      switch rests {
+      case 1: 3_600_000
+      case 2: 14_400_000
+      default: RelayHistory.day
+      }
+    }
+  }
+
+  private var version = 1
+  private(set) var nodes: [String: Node] = [:]
+
+  static func milliseconds(_ date: Date) -> Int64 {
+    Int64((date.timeIntervalSince1970 * 1000).rounded())
+  }
+
+  static func restored(_ data: Data?, at now: Int64) -> Self {
+    guard let data, var history = try? JSONDecoder().decode(Self.self, from: data), history.version == 1,
+      history.nodes.allSatisfy({ origin, node in
+        Relay.origin(of: origin) == origin && (0...Int(Int32.max)).contains(node.rests)
+          && (0...(now + node.duration)).contains(node.until)
+          && (node.until == 0 || node.rests > 0)
+          && node.joins.allSatisfy { (0...now).contains($0) }
+          && node.failures.allSatisfy { (0...now).contains($0) }
+          && (0...now).contains(node.lastFailure ?? 0)
+      })
+    else { return Self() }
+    history.trim(at: now)
+    return history
+  }
+
+  private mutating func trim(at now: Int64) {
+    nodes = nodes.compactMapValues { node in
+      var kept = node
+      kept.failures.removeAll { $0 <= now - Self.day }
+      kept.joins.removeAll { $0 <= now - Self.day }
+      if let last = kept.lastFailure, last < now - Self.outage { kept.lastFailure = nil }
+      return kept.failures.isEmpty && kept.joins.isEmpty && kept.rests == 0 && kept.lastFailure == nil ? nil : kept
+    }
+  }
+
+  mutating func joined(_ origin: String, at now: Int64) {
+    trim(at: now)
+    nodes[origin, default: Node()].joins.append(now)
+    if let until = nodes[origin]?.until, until <= now { nodes[origin]?.until = 0 }
+  }
+
+  mutating func failed(_ origin: String, main: String, at now: Int64) {
+    trim(at: now)
+    nodes[origin, default: Node()].lastFailure = now
+    // A second origin implicates the network. Undo even a rest just started, but keep
+    // the last observations so more nodes in the same outage are discounted too.
+    let cutoff = now - Self.outage
+    if nodes.contains(where: { $0.key != origin && $0.value.lastFailure != nil }) {
+      for key in nodes.keys {
+        guard var node = nodes[key] else { continue }
+        node.failures.removeAll { $0 >= cutoff }
+        if node.until > now && node.until - node.duration >= cutoff {
+          node.until = 0
+          node.rests -= 1
+        }
+        nodes[key] = node
+      }
+      return
+    }
+    guard origin != main, var node = nodes[origin] else { return }
+    node.failures.append(now)
+    let count = node.failures.count
+    let frequent = count >= 3 && count * 10 >= (count + node.joins.count) * 3
+    if node.until <= now && (node.rests > 0 || frequent) {
+      node.rests += 1
+      node.until = now + node.duration
+    }
+    nodes[origin] = node
+  }
+
+  mutating func stable(_ origin: String, after elapsed: Duration) {
+    if elapsed >= Self.stableAfter { nodes[origin] = nil }
+  }
+
+  mutating func networkChanged(at now: Int64) {
+    trim(at: now)
+    for origin in nodes.keys {
+      nodes[origin]?.lastFailure = nil
+      if let until = nodes[origin]?.until, until > now { nodes[origin]?.until = now }
+    }
+  }
+
+  /// Claim a due retry once. Keep its escalation level until a real session is stable.
+  mutating func retried(_ origin: String) {
+    nodes[origin]?.until = 0
+  }
+}
+
 /// A path to a host as ranking knows it: a key that names it, whether it goes through a relay,
 /// and an optional server-reported load penalty in milliseconds for relay paths.
 struct PathRef: Hashable, Sendable {

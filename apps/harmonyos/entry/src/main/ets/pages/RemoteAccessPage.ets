@@ -1872,6 +1872,7 @@ export struct RemoteAccessPage {
                         text: this.directPortDraft,
                         placeholder: this.strings.language === 'zh-CN' ? '0（自动）' : '0 (auto)',
                       })
+                        .placeholderColor(this.palette.faint)
                         .type(InputType.Number)
                         .height(38)
                         .layoutWeight(1)

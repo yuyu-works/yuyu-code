@@ -5,7 +5,7 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { COMPACT_SPLIT_MIN_VP } from '@yuyu/kit';
 import { WINDOW_WIDTH_KEY } from '../entryability/EntryAbility';
-import type { AppStore, PairingMemberView } from '../state/AppStore';
+import type { AppStore, PairingMemberView, PairingPreview } from '../state/AppStore';
 import { accountSession, openAccountDevices } from '../state/AccountState';
 import { canScanQr, scanPairingQrDetailed } from '../state/PairingScanner';
 import { securityLock } from '../state/SecurityLockStore';
@@ -35,6 +35,12 @@ export struct PairingSheet {
   @State scanError: string = '';
   @Prop @Watch('consumeScanRequest') scanRequested: boolean = false;
   private scanning: boolean = false;
+  // Order edits, scans and pastes by when they start, even if a scan is cancelled.
+  private inputRevision: number = 0;
+  private inputLookupId?: number;
+  @State private expandedReview: number = -1;
+  private shownReview: number = -1;
+  private shownAt: number = 0;
 
   aboutToAppear(): void {
     this.consumeScanRequest();
@@ -62,18 +68,38 @@ export struct PairingSheet {
     return scaledFont(base, this.store.textSizeIndex);
   }
 
+  private changeInput(value: string): void {
+    this.inputLookupId = undefined;
+    this.linkInput = value;
+    this.scanError = '';
+  }
+
+  private submitInput(): Promise<boolean> {
+    const result = this.store.submitPairingLink(this.linkInput);
+    // A short code opens its review synchronously. Keep its ID, never a copy of the code.
+    this.inputLookupId = this.store.pairing.preview?.id;
+    return result;
+  }
+
   private async launchQrScanner(): Promise<void> {
     const sheet = this.store.pairing;
-    if (this.scanning || securityLock.isLocked || !sheet.active || sheet.step !== 'input') return;
+    if (this.scanning || securityLock.isLocked || !sheet.active) return;
+    const linkError = sheet.kind === 'link' && sheet.step === 'error' && sheet.failure === '';
+    if (sheet.step !== 'input' && !linkError) return;
     const session = accountSession.sessionGeneration;
+    const revision = ++this.inputRevision;
     this.scanning = true;
     this.scanError = '';
     try {
       const outcome = await scanPairingQrDetailed(this.getUIContext().getHostContext());
-      if (this.store.pairing !== sheet || accountSession.sessionGeneration !== session || securityLock.isLocked) return;
+      if (this.store.pairing !== sheet || accountSession.sessionGeneration !== session ||
+        securityLock.isLocked || this.inputRevision !== revision) return;
       if (outcome.status === 'ok') {
-        this.linkInput = outcome.rawValue;
-        await this.store.submitPairingLink(outcome.rawValue);
+        this.changeInput(outcome.rawValue);
+        await this.submitInput();
+      } else if (outcome.status === 'cancelled' && sheet.expiredLookupId !== undefined &&
+        sheet.expiredLookupId === this.inputLookupId) {
+        this.changeInput('');
       } else if (outcome.status === 'permission_denied') {
         this.scanError = this.st().pairScanCameraDenied;
       } else if (outcome.status === 'invalid_payload') {
@@ -85,12 +111,13 @@ export struct PairingSheet {
   }
 
   private async pasteFromClipboard(): Promise<void> {
+    const revision = ++this.inputRevision;
     try {
       const data = await pasteboard.getSystemPasteboard().getData();
+      if (this.inputRevision !== revision) return;
       const text = data.getPrimaryText();
       if (text !== undefined && text !== null && text.trim().length > 0) {
-        this.linkInput = text.trim();
-        this.scanError = '';
+        this.changeInput(text.trim());
       }
     } catch {
       // Clipboard empty or unavailable.
@@ -276,6 +303,103 @@ export struct PairingSheet {
     }
   }
 
+  private relayLabels(preview: PairingPreview): string {
+    const copy = pairingText(this.strings.language);
+    const labels = preview.ownRelays.map(host => copy.ownRelay.replace('%s', host));
+    if (preview.official) labels.unshift(copy.officialRelay);
+    return labels.join('\n');
+  }
+
+  @Builder
+  private Review(preview: PairingPreview) {
+    Column({ space: 12 }) {
+      Text(preview.code ? pairingText(this.strings.language).lookupTitle : pairingText(this.strings.language).targetTitle)
+        .fontSize(this.ts(17))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.ink);
+      Text(preview.code ? pairingText(this.strings.language).lookupNote : pairingText(this.strings.language).targetNote)
+        .fontSize(this.ts(13.5))
+        .fontColor(this.palette.ink2)
+        .textAlign(TextAlign.Center);
+      if (preview.code) {
+        Text(preview.code)
+          .fontFamily(MONO_FONT_FAMILY)
+          .fontSize(this.ts(28))
+          .fontColor(this.palette.ink);
+      } else {
+        Column({ space: 8 }) {
+          if (preview.addresses.length > 0) {
+            Text(pairingText(this.strings.language).address)
+              .fontSize(this.ts(13))
+              .fontColor(this.palette.ink2);
+            Text(this.expandedReview === preview.id ? preview.addresses.join('\n') : preview.addresses[0])
+              .fontFamily(MONO_FONT_FAMILY)
+              .fontSize(this.ts(14))
+              .fontColor(this.palette.ink);
+            if (preview.addresses.length > 1) {
+              Button(this.expandedReview === preview.id ? pairingText(this.strings.language).showLess :
+                pairingText(this.strings.language).moreAddresses.replace('%d', String(preview.addresses.length - 1)))
+                .fontSize(this.ts(13.5))
+                .fontColor(this.palette.control)
+                .backgroundColor(this.palette.card)
+                .onClick((): void => {
+                  this.expandedReview = this.expandedReview === preview.id ? -1 : preview.id;
+                });
+            }
+          }
+          if (preview.official || preview.ownRelays.length > 0) {
+            Text(pairingText(this.strings.language).relay)
+              .fontSize(this.ts(13))
+              .fontColor(this.palette.ink2);
+            Text(this.relayLabels(preview))
+              .fontSize(this.ts(14))
+              .fontColor(this.palette.ink);
+          }
+          Text(pairingText(this.strings.language).fingerprint)
+            .fontSize(this.ts(13))
+            .fontColor(this.palette.ink2);
+          Text(preview.fingerprint)
+            .fontFamily(MONO_FONT_FAMILY)
+            .fontSize(this.ts(14))
+            .fontColor(this.palette.ink);
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(14)
+        .borderRadius(14)
+        .backgroundColor(this.palette.subtle);
+        Text(preview.canConfirm ? pairingText(this.strings.language).fingerprintNote : pairingText(this.strings.language).noAddress)
+          .fontSize(this.ts(13.5))
+          .fontColor(this.palette.ink2)
+          .textAlign(TextAlign.Center);
+      }
+      YuyuButton({
+        text: preview.code ? pairingText(this.strings.language).lookup : pairingText(this.strings.language).pair,
+        palette: this.palette,
+        enabledState: preview.canConfirm,
+        textSizeIndex: this.store.textSizeIndex,
+        onTap: (): void => {
+          // A second tap on the previous action must not accept the newly displayed target.
+          if (this.shownReview === preview.id && Date.now() - this.shownAt >= 500) {
+            this.store.answerPairingReview(preview.id, true);
+          }
+        },
+      });
+      YuyuButton({
+        text: this.st().onbCancel,
+        palette: this.palette,
+        buttonStyle: 'subtle',
+        textSizeIndex: this.store.textSizeIndex,
+        onTap: (): void => this.store.answerPairingReview(preview.id, false),
+      });
+    }
+    .width('100%')
+    .onAppear((): void => {
+      this.shownReview = preview.id;
+      this.shownAt = Date.now();
+    });
+  }
+
   @Builder
   private DaemonAdd(decisionId: number) {
     Column({ space: 12 }) {
@@ -435,6 +559,28 @@ export struct PairingSheet {
         Column({ space: 14 }) {
           if (this.store.pairing.members !== undefined) {
             this.GroupVerification();
+          } else if (this.store.pairing.step === 'review' && this.store.pairing.preview !== undefined) {
+            ForEach([this.store.pairing.preview], (preview: PairingPreview) => {
+              this.Review(preview);
+            }, (preview: PairingPreview): string => String(preview.id));
+          } else if (this.store.pairing.step === 'resolving' || this.store.pairing.step === 'preparing') {
+            TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 18, reduceMotion: this.store.reduceMotion });
+            if (this.store.pairing.step === 'resolving') {
+              Text(pairingText(this.strings.language).resolving)
+                .fontSize(this.ts(17))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink);
+              Text(pairingText(this.strings.language).resolvingNote)
+                .fontSize(this.ts(13.5))
+                .fontColor(this.palette.ink2);
+              YuyuButton({
+                text: this.st().onbCancel,
+                buttonStyle: 'subtle',
+                palette: this.palette,
+                textSizeIndex: this.store.textSizeIndex,
+                onTap: (): void => this.store.closePairingSheet(),
+              });
+            }
           } else if (this.store.pairing.step === 'daemonAdd') {
             this.DaemonAdd(this.store.pairing.decisionId ?? 0);
           } else if (this.store.pairing.step === 'adding') {
@@ -646,7 +792,7 @@ export struct PairingSheet {
               textSizeIndex: this.store.textSizeIndex,
               onTap: (): void => {
                 if (this.store.pairing.kind === 'link') {
-                  this.linkInput = '';
+                  this.changeInput('');
                   this.store.openPairingSheet();
                 } else if (this.store.pairing.retryAttempt !== undefined) {
                   void this.store.retryPairingMember(this.store.pairing.retryAttempt);
@@ -767,7 +913,7 @@ export struct PairingSheet {
                 .fontSize(this.ts(12.5))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.primaryInk)
-                .backgroundColor(this.palette.primaryBg)
+                .backgroundColor(this.palette.subtle)
                 .borderRadius(8)
                 .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                 .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
@@ -790,8 +936,8 @@ export struct PairingSheet {
               .borderRadius(12)
               .padding({ left: 12, right: 12 })
               .onChange((val: string) => {
-                this.linkInput = val;
-                this.scanError = '';
+                this.inputRevision++;
+                this.changeInput(val);
               });
 
             if (this.store.pairing.step === 'error') {
@@ -830,7 +976,7 @@ export struct PairingSheet {
               palette: this.palette,
               textSizeIndex: this.store.textSizeIndex,
               onTap: (): void => {
-                void this.store.submitPairingLink(this.linkInput);
+                void this.submitInput();
               },
             });
 

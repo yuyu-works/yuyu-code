@@ -1087,6 +1087,36 @@ describe('SshTools production servers below Full access (#8807)', () => {
     h.tools.disconnectAll()
   })
 
+  it('checks the current mode after verifying the host', async () => {
+    const h = start(FULL)
+    vi.spyOn(h.tools.pool, 'isServerHostTrusted').mockImplementation(async () => {
+      h.state.info = ASK
+      return true
+    })
+    const result = await h.tools.call(
+      SSH_EXEC,
+      { servers: ['stage-web-01'], command: 'uptime' },
+      caller,
+    )
+    expect(result.isError).toBe(true)
+    expect(h.reached).not.toHaveBeenCalled()
+    expect(h.tools.leases.listActive()).toEqual([])
+    h.tools.disconnectAll()
+  })
+
+  it('requires a confirmed lease for ordinary servers after a downgrade', async () => {
+    const h = start(FULL)
+    const exec = () =>
+      h.tools.call(SSH_EXEC, { servers: ['stage-web-01'], command: 'uptime' }, caller)
+    await exec()
+    expect(h.reached).toHaveBeenCalledTimes(1)
+    h.state.info = ASK
+    await exec()
+    await h.tools.call(SSH_READ_FILE, { server: 'stage-web-01', path: '/etc/hosts' }, caller)
+    expect(h.reached).toHaveBeenCalledTimes(1)
+    h.tools.disconnectAll()
+  })
+
   it('asks for a Bot without a grant, except in Full access', async () => {
     const grantBotAccess = vi.fn(() => Promise.resolve())
     const askBotAccess = vi.fn(() => ({

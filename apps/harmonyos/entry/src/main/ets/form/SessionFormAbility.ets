@@ -1,12 +1,17 @@
 import { FormExtensionAbility, formBindingData, formProvider, formInfo } from '@kit.FormKit';
 import type { Want } from '@kit.AbilityKit';
-import { storedSessionCard } from './SessionCardData';
+import { removeSelection, storedSessionCard } from './SessionCardData';
 
 export default class SessionFormAbility extends FormExtensionAbility {
   onAddForm(want: Want): formBindingData.FormBindingData {
     const name = want.parameters?.[formInfo.FormParam.NAME_KEY] as string;
     const dimension = want.parameters?.[formInfo.FormParam.DIMENSION_KEY] as number;
-    return storedSessionCard(this.context.filesDir, name, dimension, this.context.config.fontSizeScale);
+    const id = want.parameters?.[formInfo.FormParam.IDENTITY_KEY] as string;
+    return storedSessionCard(this.context.filesDir, name, dimension, this.context.config.fontSizeScale, id);
+  }
+
+  onRemoveForm(formId: string): void {
+    removeSelection(this.context.filesDir, formId);
   }
 
   async onUpdateForm(formId: string): Promise<void> {
@@ -15,7 +20,7 @@ export default class SessionFormAbility extends FormExtensionAbility {
       for (const form of forms) {
         if (form.formId === formId) {
           await formProvider.updateForm(formId, storedSessionCard(this.context.filesDir, form.formName,
-            form.dimension, this.context.config.fontSizeScale));
+            form.dimension, this.context.config.fontSizeScale, formId));
           return;
         }
       }

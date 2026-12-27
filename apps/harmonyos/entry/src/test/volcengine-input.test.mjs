@@ -412,7 +412,7 @@ test('a test needs consent, does not save, and late results after closing are ig
   page.aboutToDisappear();
   probes[0].complete();
   assert.equal(page.apiKey, '');
-  assert.equal(page.feedback, '');
+  assert.equal(page.feedback(), '');
 });
 
 test('activation masks credentials and failed removal stays visible until retry', () => {
@@ -429,7 +429,7 @@ test('activation masks credentials and failed removal stays visible until retry'
   data.removeError = true;
   page.confirmClear();
   alerts.at(-1).secondaryButton.action();
-  assert.equal(page.feedback, voiceText('en').clearError);
+  assert.equal(page.feedback(), voiceText('en').clearError);
   data.removeError = false;
   page.confirmClear();
   alerts.at(-1).secondaryButton.action();
@@ -445,14 +445,14 @@ test('a failed marker write never claims removal or deletes the saved record', (
   page.confirmClear();
   alerts.at(-1).secondaryButton.action();
   assert.equal(data.row, saved);
-  assert.equal(page.feedback, voiceText('en').clearError);
-  assert.doesNotMatch(page.feedback, /disabled/i);
+  assert.equal(page.feedback(), voiceText('en').clearError);
+  assert.doesNotMatch(page.feedback(), /disabled/i);
   assert.doesNotMatch(voiceText('zh').clearError, /已停用/);
   data.writeError = false;
   page.confirmClear();
   alerts.at(-1).secondaryButton.action();
   assert.equal(data.row, null);
-  assert.equal(page.feedback, voiceText('en').cleared);
+  assert.equal(page.feedback(), voiceText('en').cleared);
 });
 
 test('only fresh credentials and consent can replace a pending removal', () => {
@@ -466,7 +466,7 @@ test('only fresh credentials and consent can replace a pending removal', () => {
   assert.equal(page.editing, true);
   assert.equal(page.maskedKey, '');
   page.submit(false);
-  assert.equal(page.feedback, voiceText('en').invalid);
+  assert.equal(page.feedback(), voiceText('en').invalid);
   page.apiKey = 'replacement-key';
   page.submit(false);
   assert.equal(alerts.at(-1).title, voiceText('en').consentTitle);

@@ -906,14 +906,27 @@ export class DemoHostResponder {
           },
           {
             id: 'mode',
-            name: 'Permission mode',
+            name: 'Mode',
+            nameTemplate: { key: 'claude.option.mode' },
             category: 'mode',
             type: 'select',
             value: 'acceptEdits',
             choices: [
-              { value: 'default', name: 'Ask before edits' },
-              { value: 'acceptEdits', name: 'Accept edits' },
-              { value: 'plan', name: 'Plan mode' },
+              {
+                value: 'default', name: 'Ask before edits', nameTemplate: { key: 'claude.mode.default.name' },
+                description: 'Asks before it changes a file or runs a command',
+                descriptionTemplate: { key: 'claude.mode.default.description' },
+              },
+              {
+                value: 'acceptEdits', name: 'Accept edits', nameTemplate: { key: 'claude.mode.acceptEdits.name' },
+                description: 'Edits files freely; still asks before commands',
+                descriptionTemplate: { key: 'claude.mode.acceptEdits.description' },
+              },
+              {
+                value: 'plan', name: 'Plan only', nameTemplate: { key: 'claude.mode.plan.name' },
+                description: 'Reads and plans. Changes nothing',
+                descriptionTemplate: { key: 'claude.mode.plan.description' },
+              },
             ],
           },
         ],

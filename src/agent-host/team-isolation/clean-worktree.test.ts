@@ -4,8 +4,10 @@ import {
   chmod,
   lstat,
   mkdir,
+  open,
   readdir,
   readFile,
+  rename,
   rm,
   stat,
   symlink,
@@ -26,8 +28,10 @@ import {
   validateApprovedTeamSkills,
   verifySourceRepository,
 } from './clean-worktree'
+import { TeamIsolationExecutor } from './executor'
 import {
   validateTeamAnswerConfirmation,
+  validateTeamCleanupWorktree,
   validateTeamHold,
   validateTeamRevoke,
   validateTeamStartRun,
@@ -523,6 +527,153 @@ describe('clean-worktree resource validation', () => {
     const added = ['my notes.txt', '\u8bf4\u660e.md']
     for (const name of added) await writeFile(path.join(workspacePath, name), 'unfinished\n')
     expect(await changed()).toEqual(['lib/run.sh', ...added])
+  })
+
+  async function preservedWorktree() {
+    const { root, params } = await attemptWorktree()
+    const trash = path.join(root, 'trash')
+    const host = new TeamIsolationExecutor({
+      isolationRoot: root,
+      platform: 'linux',
+      trash: ([folder]) => rename(folder!, trash),
+    })
+    const runId = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
+    const run = path.join(root, 'runs', runId)
+    const workspace = path.join(run, 'workspace')
+    await mkdir(run, { recursive: true })
+    await rename(params.workspacePath, workspace)
+    await writeFile(
+      path.join(run, 'worktree.json'),
+      JSON.stringify({
+        branch: params.branch,
+        baseCommit: params.baseCommit,
+        gitConfigSha256: params.expectedConfigSha256,
+      }),
+    )
+    return { root, trash, host, runId, workspace, inspect: () => host.inspectWorktree(runId) }
+  }
+
+  it('keeps late writes through open handles recoverable after the final departure scan', async () => {
+    const { host, runId, workspace, trash, inspect } = await preservedWorktree()
+    await writeFile(path.join(workspace, '.gitignore'), '*.local\n')
+    const names = ['notes.txt', 'draft.local']
+    for (const name of names) await writeFile(path.join(workspace, name), 'one')
+    const handles = await Promise.all(names.map((name) => open(path.join(workspace, name), 'r+')))
+    try {
+      const preview = await inspect()
+      expect(preview.contentDigest).toBeDefined()
+      expect(preview.dirtyFiles).toEqual(['.gitignore', 'notes.txt'])
+      await makeReadOnly(workspace)
+      const scan = host.inspectWorktree.bind(host)
+      host.inspectWorktree = async (id) => {
+        const result = await scan(id)
+        // The host has consumed both files but has not acted on the result yet.
+        for (const handle of handles) await handle.write('two', 0)
+        return result
+      }
+      expect(await host.cleanupWorktree(runId, true, preview.contentDigest)).toEqual({
+        removed: true,
+      })
+      await expect(stat(workspace)).rejects.toMatchObject({ code: 'ENOENT' })
+      for (const [index, handle] of handles.entries()) {
+        const saved = path.join(trash, 'workspace', names[index]!)
+        expect(await readFile(saved, 'utf8')).toBe('two')
+        await handle.write('end', 0)
+        expect(await readFile(saved, 'utf8')).toBe('end')
+      }
+    } finally {
+      await Promise.all(handles.map((handle) => handle.close()))
+      await removeIsolatedDirectory(trash)
+      await removeIsolatedDirectory(workspace)
+    }
+  })
+
+  it('keeps the run in place when recoverable departure cleanup is unavailable', async () => {
+    const { root, runId, workspace, inspect } = await preservedWorktree()
+    const preview = await inspect()
+    expect(preview.contentDigest).toBeDefined()
+    for (const trash of [
+      undefined,
+      async () => {
+        throw new Error('No trash')
+      },
+    ]) {
+      const host = new TeamIsolationExecutor({ isolationRoot: root, platform: 'linux', trash })
+      expect(await host.cleanupWorktree(runId, true, preview.contentDigest)).toEqual({
+        removed: false,
+      })
+      expect(await host.worktreeFolder(runId)).toBe(workspace)
+    }
+  })
+
+  it('keeps ignored files added or rewritten after the departure preview', async () => {
+    const { host, runId, workspace, inspect } = await preservedWorktree()
+    await writeFile(path.join(workspace, '.gitignore'), '*.local\ndrafts/\n')
+    await mkdir(path.join(workspace, 'drafts'))
+    const notes = path.join(workspace, 'notes.local')
+    const draft = path.join(workspace, 'drafts', 'copy.txt')
+    await writeFile(notes, 'one')
+    await writeFile(draft, 'one')
+    for (const file of [notes, draft, path.join(workspace, 'new.local')]) {
+      const preview = await inspect()
+      expect(preview.dirtyFiles).toEqual(['.gitignore'])
+      expect(preview.contentDigest).toMatch(/^[a-f0-9]{64}$/)
+      await writeFile(file, 'two')
+      expect(await host.cleanupWorktree(runId, true, preview.contentDigest)).toEqual({
+        removed: false,
+      })
+      expect(await readFile(file, 'utf8')).toBe('two')
+    }
+
+    // A replacement character could stand for bytes lost when decoding Git's output.
+    const preview = await inspect()
+    expect(preview.contentDigest).toBeDefined()
+    await writeFile(path.join(workspace, '\uFFFD.local'), 'unknown')
+    expect((await inspect()).contentDigest).toBeUndefined()
+    expect(await host.cleanupWorktree(runId, true, preview.contentDigest)).toEqual({
+      removed: false,
+    })
+    expect(await readFile(notes, 'utf8')).toBe('two')
+  })
+
+  it('checks the preview against file and index contents at cleanup, even after a restart', async () => {
+    const { host, runId, workspace, inspect, trash } = await preservedWorktree()
+    const code = path.join(workspace, 'code.ts')
+    await writeFile(code, 'one')
+    const preview = await inspect()
+    expect(preview.contentDigest).toMatch(/^[a-f0-9]{64}$/)
+    const request = { runId, confirmed: true, expectedDigest: preview.contentDigest }
+    expect(validateTeamCleanupWorktree(request)).toEqual(request)
+    expect(() => validateTeamCleanupWorktree({ ...request, expectedDigest: '' })).toThrow()
+    await writeFile(code, 'two')
+    expect(await inspect()).toMatchObject({
+      headCommit: preview.headCommit,
+      dirtyFiles: ['code.ts'],
+    })
+    expect(await host.cleanupWorktree(runId, true, preview.contentDigest)).toEqual({
+      removed: false,
+    })
+    expect(await readFile(code, 'utf8')).toBe('two')
+
+    await gitRun(['add', 'code.ts'], workspace)
+    await writeFile(code, 'abc')
+    const staged = await inspect()
+    await writeFile(code, 'xyz')
+    await gitRun(['add', 'code.ts'], workspace)
+    await writeFile(code, 'abc')
+    expect((await inspect()).contentDigest).not.toBe(staged.contentDigest)
+    const latest = await inspect()
+    expect(latest.contentDigest).toMatch(/^[a-f0-9]{64}$/)
+    const config = path.join(workspace, '.git', 'config')
+    await rename(config, config + '.away')
+    expect(await host.cleanupWorktree(runId, true, latest.contentDigest)).toEqual({
+      removed: false,
+    })
+    await rename(config + '.away', config)
+    await makeReadOnly(workspace)
+    expect((await inspect()).contentDigest).toBe(latest.contentDigest)
+    expect(await host.cleanupWorktree(runId, true, latest.contentDigest)).toEqual({ removed: true })
+    await removeIsolatedDirectory(trash)
   })
 
   it('names the last commit of a worktree while there is one', async () => {
