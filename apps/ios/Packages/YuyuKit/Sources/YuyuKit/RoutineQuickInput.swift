@@ -5,6 +5,7 @@ import Foundation
 public enum RoutineQuickInput {
   public static func permits(_ tool: ToolEntry, isMcp: Bool) -> Bool {
     guard !isMcp, tool.titleTemplate?.key != "codex.approval.mcpToolTitle",
+      tool.permission?.mcpTool == nil, tool.permission?.displayMcpTool == nil,
       tool.commandInput?.isEmpty != false, let input = tool.rawInput
     else { return false }
     let command = input.trimmingCharacters(in: .whitespacesAndNewlines)

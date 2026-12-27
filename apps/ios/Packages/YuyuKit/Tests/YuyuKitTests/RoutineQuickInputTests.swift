@@ -3,11 +3,14 @@ import Testing
 import YuyuKit
 
 struct RoutineQuickInputTests {
-  private func tool(_ input: String, extra: String? = nil) throws -> ToolEntry {
+  private func tool(_ input: String, extra: String? = nil, identity: JSONObject = [:]) throws -> ToolEntry {
+    var permission = identity
+    permission["requestId"] = "req"
+    permission["options"] = []
     var json: JSONObject = [
       "kind": "tool", "id": "t", "title": "Run", "toolKind": "execute", "status": "pending",
       "content": [], "locations": [], "rawInput": .string(input),
-      "permission": ["requestId": "req", "options": []],
+      "permission": .object(permission),
     ]
     if let extra { json["commandInput"] = .string(extra) }
     guard case .tool(let tool) = ThreadEntry(json: json) else { throw CancellationError() }
@@ -30,6 +33,25 @@ struct RoutineQuickInputTests {
     var mcp = plain
     mcp.titleTemplate = HostMessage("codex.approval.mcpToolTitle")
     #expect(!RoutineQuickInput.permits(mcp, isMcp: false))
+  }
+
+  @Test(arguments: ["mcpTool", "displayMcpTool"])
+  func hostToolIdentityOverridesAPlainTitle(_ field: String) throws {
+    let plain = try tool("pwd")
+    #expect(plain.permission?.mcpTool == nil)
+    #expect(plain.permission?.displayMcpTool == nil)
+    #expect(RoutineQuickInput.permits(plain, isMcp: false))
+    let call = try tool("pwd", identity: [field: ["server": "one", "tool": "run"]])
+    let identity = field == "mcpTool" ? call.permission?.mcpTool : call.permission?.displayMcpTool
+    #expect(identity?.server == "one")
+    #expect(identity?.tool == "run")
+    #expect(!RoutineQuickInput.permits(call, isMcp: false))
+    let otherServer = try tool("pwd", identity: [field: ["server": "two", "tool": "run"]])
+    let otherTool = try tool("pwd", identity: [field: ["server": "one", "tool": "other"]])
+    for changed in [plain, otherServer, otherTool] {
+      #expect(call != changed)
+      #expect(call.permissionReviewKey != changed.permissionReviewKey)
+    }
   }
 
   @Test(arguments: [
