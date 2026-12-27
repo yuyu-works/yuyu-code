@@ -258,6 +258,7 @@ export class RemoteDesktopViewer {
   private initialPicture = true;
   private sleep?: DisplaySleep;
   private captureOffsetUs?: number;
+  private lastCaptureUs = 0;
   private pictureQueued = false;
   private early: DesktopEvent[] = [];
   private earlyVideo: RemoteDesktopVideoPacket[] = [];
@@ -797,17 +798,20 @@ export class RemoteDesktopViewer {
   }
 
   // Notice and video have separate queues. Estimate the notice time on the capture clock
-  // using the shortest observed delay, as on desktop. A restarted clock can lag briefly.
+  // using the shortest observed delay since the last capture clock restart.
   private watchWake(captureUs: number): void {
     const receivedUs = this.output.nowMs() * 1000;
+    const restarted = captureUs > 0 && captureUs < this.lastCaptureUs;
     if (captureUs > 0) {
+      this.lastCaptureUs = captureUs;
       const offset = receivedUs - captureUs;
-      this.captureOffsetUs = Math.min(this.captureOffsetUs ?? offset, offset);
+      this.captureOffsetUs = restarted ? offset : Math.min(this.captureOffsetUs ?? offset, offset);
     }
     const sleep = this.sleep;
     if (!sleep || sleep.awaitingDraw) return;
-    if (sleep.captureUs !== undefined && captureUs <= sleep.captureUs &&
-      receivedUs - sleep.receivedUs <= 3000000) return;
+    // Only untimed frames can use arrival time as a fallback.
+    const untimed = captureUs === 0 && receivedUs - sleep.receivedUs > 3000000;
+    if (sleep.captureUs !== undefined && captureUs <= sleep.captureUs && !restarted && !untimed) return;
     if (this.streaming()) this.deadline(15000);
     this.awaitPicture(sleep);
   }

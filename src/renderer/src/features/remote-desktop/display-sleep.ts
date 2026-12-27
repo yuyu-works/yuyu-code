@@ -1,7 +1,7 @@
 import type { RemoteDesktopInputEvent } from '@shared/remote-desktop'
 
-/** By then, pictures sent before a display_asleep notice have arrived. */
-const STALE_PICTURE_US = 3_000_000
+/** Only fall back to arrival time for frames without a capture timestamp. */
+const UNTIMED_PICTURE_WAIT_US = 3_000_000
 
 /** Video and notices travel on separate lanes. A wake starts with fresh video and
  * ends only when the viewer draws it, including any replacement for a bad frame. */
@@ -25,20 +25,20 @@ export class DisplaySleep {
   }
 
   fresh(captureUs: number, recvAtUs: number): boolean {
-    const previousUs = this.lastCaptureUs
+    // Video arrives in order. A capture clock that restarts needs a new offset.
+    const restarted = captureUs > 0 && captureUs < this.lastCaptureUs
     if (captureUs > 0) {
       this.lastCaptureUs = captureUs
       // Estimate host time from the smallest gap between capture and arrival.
       const offset = recvAtUs - captureUs
-      this.captureOffsetUs = Math.min(this.captureOffsetUs ?? offset, offset)
+      this.captureOffsetUs = restarted ? offset : Math.min(this.captureOffsetUs ?? offset, offset)
     }
     if (!this.notice || this.waking) return true
     this.waking =
       this.notice.captureUs === null ||
       captureUs > this.notice.captureUs ||
-      // Video arrives in order, so the clock only goes back when capture started anew.
-      (captureUs > 0 && captureUs < previousUs) ||
-      recvAtUs - this.notice.atUs > STALE_PICTURE_US
+      restarted ||
+      (captureUs === 0 && recvAtUs - this.notice.atUs > UNTIMED_PICTURE_WAIT_US)
     return this.waking
   }
 

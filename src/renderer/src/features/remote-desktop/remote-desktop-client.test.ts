@@ -1903,6 +1903,22 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.inputs()).toEqual([click])
   })
 
+  it('uses the restarted capture clock on the next sleep and still accepts untimed video', async () => {
+    const t = cursorSession()
+    t.frame(1000)
+    await flushMicrotasks()
+    for (const seq of [1, 2, 0]) {
+      t.control({ type: 'notice', code: 'display_asleep', message: '' })
+      if (seq === 0) {
+        fakeNow += 3001
+        await vi.advanceTimersByTimeAsync(3001)
+      }
+      t.frame(seq)
+      await flushMicrotasks()
+      expect(t.snapshot()).toMatchObject({ hasFirstFrame: true, notice: null })
+    }
+  })
+
   it.each(['initial', 'painted'])(
     'requests a throttled replacement after the first wake JPEG fails (%s)',
     async (start) => {
@@ -2223,7 +2239,9 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         displays,
         activeDisplayIndex,
       })
-    const frame = (displayIndex: number) =>
+    const sleep = () =>
+      emit({ type: 'remoteDesktop.notice', viewerId: 'rpc', code: 'display_asleep', message: '' })
+    const frame = (displayIndex: number, timestampUs = 1000) =>
       emit({
         type: 'remoteDesktop.frame',
         viewerId: 'rpc',
@@ -2234,7 +2252,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         height: 600,
         cursorIncluded: true,
         hardwareEncoded: false,
-        timestampUs: 1000,
+        timestampUs,
         data: new Uint8Array([1]),
       })
     const snapshot = () => useRemoteDesktopSessionsStore.getState().byKey.rpc!
@@ -2243,8 +2261,53 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     const inputs = () => request.mock.calls.filter(([, method]) => method === 'remoteDesktop.input')
     const status = (displays: typeof screens) =>
       emit({ type: 'remoteDesktop.status', status: makeStatus({ displays }) })
-    return { first, back, replies, request, report, frame, snapshot, inputs, status, drawFrame }
+    return {
+      first,
+      back,
+      replies,
+      request,
+      report,
+      frame,
+      snapshot,
+      inputs,
+      status,
+      drawFrame,
+      sleep,
+    }
   }
+
+  it.each(['binary', 'rpc'])(
+    'keeps delayed pre-sleep pictures from enabling clicks over %s',
+    async (lane) => {
+      const t = lane === 'binary' ? await paintedSession() : await rpcDisplaySession()
+      const host = lane === 'binary' ? 'pointer' : 'rpc'
+      const picture = async (timestampUs: number) => {
+        if ('fake' in t) t.fake.emit({ type: 'video', packet: { ...jpeg(0), timestampUs } })
+        else t.frame(0, timestampUs)
+        await flushMicrotasks()
+        sendRemoteDesktopInput(host, click)
+      }
+      fakeNow += 100
+      if ('control' in t) t.control({ type: 'notice', code: 'display_asleep', message: '' })
+      else t.sleep()
+      for (const [delay, capture] of [
+        [3000, 50_000],
+        [1, 60_000],
+      ] as const) {
+        fakeNow += delay
+        await vi.advanceTimersByTimeAsync(delay)
+        await picture(capture)
+        expect(t.inputs()).toEqual([])
+        expect(t.snapshot()).toMatchObject({
+          hasFirstFrame: false,
+          notice: { code: 'display_asleep' },
+        })
+      }
+      await picture(3_100_000)
+      expect(t.inputs()).toHaveLength(1)
+      expect(t.snapshot()).toMatchObject({ hasFirstFrame: true, notice: null })
+    },
+  )
 
   it.each(['receipt', 'report', 'new index only'])(
     'restores a painted display by ID after its index is reused (%s)',
@@ -2318,17 +2381,27 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     },
   )
 
-  it.each(['queued', 'sequential', 'repeated old report'])(
+  it.each(['queued', 'sequential', 'repeated old report', 'during return', 'during queued return'])(
     'waits for the actual screen after a failed return on a reporting host (%s)',
     async (order) => {
-      const { first, back, report, status, frame, inputs, snapshot } = await rpcDisplaySession()
+      const { first, back, replies, report, status, frame, inputs, snapshot } =
+        await rpcDisplaySession()
       report(0)
       const select = selectRemoteDesktopDisplay('rpc', 1)
       first.resolve({ activeDisplayIndex: 1, display: screen(1) })
-      if (order !== 'queued') await select
+      if (order !== 'queued' && order !== 'during queued return') await select
       if (order === 'repeated old report') report(0)
       const returning = selectRemoteDesktopDisplay('rpc', 0)
       await flushMicrotasks()
+      if (order === 'during return' || order === 'during queued return') {
+        expect(replies).toHaveLength(0)
+        report(0)
+        frame(0)
+        await flushMicrotasks()
+        sendRemoteDesktopInput('rpc', click)
+        expect(inputs()).toEqual([])
+        expect(snapshot().hasFirstFrame).toBe(false)
+      }
       back.reject(new Error('failed'))
       await Promise.all([select, returning])
       status(screens)
@@ -2505,11 +2578,12 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     },
   )
 
-  it.each(['late removal', 'late reuse', 'reported removal', 'moved before return'])(
+  it.each(['late removal', 'late reuse', 'reported removal', 'moved before return', 'only screen'])(
     'allows input only on the surviving display after a failed return (%s)',
     async (scenario) => {
       const { first, back, report, frame, snapshot, inputs, status } = await rpcDisplaySession()
       const wheel = wheelCanvas('darwin', 'darwin', 1, 'rpc')
+      if (scenario === 'only screen') report(0)
       const select = selectRemoteDesktopDisplay('rpc', 1)
       first.resolve({ activeDisplayIndex: 1, display: screen(1) })
       await select
@@ -2518,6 +2592,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       if (scenario === 'reported removal') report(1)
       const returning = selectRemoteDesktopDisplay('rpc', 0)
       if (scenario === 'reported removal') status([screen(0)])
+      if (scenario === 'only screen') report(0, [screen(0)])
       back.reject(new Error('failed'))
       await returning
       if (scenario === 'late removal') status([screen(0)])

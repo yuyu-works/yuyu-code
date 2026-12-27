@@ -195,8 +195,9 @@ export class RemoteDesktopPictureTarget {
     if (displays.length) this.displays = displays
     const pending = this.rejected ? undefined : (this.pending ?? this.receipt)
     this.rejected = undefined
-    if (this.confirmed !== undefined) this.reports = true
-    const switched = this.confirmed !== undefined && this.confirmed.index !== index
+    const previous = this.confirmed
+    if (previous !== undefined) this.reports = true
+    const switched = previous !== undefined && previous.index !== index
     if (displays.length || pending || switched) this.numbered = true
     this.confirmed = { index, id: displayId(this.displays.find((d) => d.index === index)) }
     if (pending) {
@@ -206,8 +207,19 @@ export class RemoteDesktopPictureTarget {
         pending.index = wanted.index
         pending.id ??= displayId(wanted)
       }
-      if ((this.queued || index !== pending.index) && (wanted || !displays.length)) {
-        // A repeated report for the old display cannot settle an outstanding write.
+      // While the return write is in flight, a repeat of the original screen
+      // cannot cancel the unconfirmed receipt for the intervening switch.
+      const repeatedDuringReturn =
+        this.writing &&
+        this.receipt &&
+        previous &&
+        sameDisplay(previous, this.confirmed) &&
+        !sameDisplay(this.receipt, this.confirmed) &&
+        (!displays.length || findDisplay(this.receipt, displays) !== undefined)
+      if (
+        (this.queued || repeatedDuringReturn || index !== pending.index) &&
+        (wanted || !displays.length)
+      ) {
         if (this.receipt && sameDisplay(this.receipt, this.confirmed)) this.receipt = undefined
         this.pending = pending
         return pending.index

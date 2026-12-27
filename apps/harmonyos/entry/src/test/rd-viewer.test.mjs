@@ -553,6 +553,24 @@ test('initial sleep allows wake input and releases, then waits for the new pictu
   assert.deepEqual(inputs(), [move, down, up, enterKey]);
 });
 
+test('the next sleep uses the restarted capture clock and still accepts untimed video', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  f.video(1000);
+  f.presented();
+  for (const seq of [1, 2, 0]) {
+    f.control('notice', { code: 'display_asleep' });
+    if (seq === 0) {
+      f.now += 3001;
+      t.mock.timers.tick(3001);
+    }
+    f.video(seq);
+    f.presented();
+    assert.equal(f.state.notice, '');
+  }
+});
+
 test('a second sleep cancels wake recovery and retires its draw callback', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture(t);
@@ -615,6 +633,36 @@ test('sleep retires pending paste and wheel input even across a late draw', asyn
 });
 
 for (const lane of [false, true]) {
+  test('delayed pre-sleep pictures cannot enable clicks on ' + (lane ? 'binary' : 'legacy'), async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = lane ? await binary(t) : fixture(t);
+    if (lane) f.ready();
+    else await f.start();
+    const picture = lane ? f.video : f.frame;
+    const inputs = () => lane ? f.messages.filter(m => m.type === 'input') : f.sent('input');
+    const tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+    picture(1);
+    f.presented();
+    tick(100);
+    if (lane) f.control('notice', { code: 'display_asleep' });
+    else f.emit('notice', { code: 'display_asleep' });
+    for (const [delay, capture] of [[3000, 50], [1, 60]]) {
+      tick(delay);
+      picture(capture);
+      f.presented();
+      f.viewer.input(buttonEvent('click'));
+      assert.deepEqual(inputs(), []);
+      assert.equal(f.state.notice, 'display_asleep');
+    }
+    picture(3100);
+    f.viewer.input(buttonEvent('click'));
+    assert.deepEqual(inputs(), []);
+    f.presented();
+    f.viewer.input(buttonEvent('click'));
+    assert.equal(inputs().length, 1);
+    assert.equal(f.state.notice, '');
+  });
+
   test('a failed wake JPEG requests a throttled replacement on ' + (lane ? 'binary' : 'legacy'), async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const f = lane ? await binary(t) : fixture(t);
