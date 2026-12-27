@@ -7,6 +7,7 @@ import type {
   ArchivedSessionsPage,
   ArchivedSessionsStats,
   HostParams,
+  HostResult,
   Project,
   SessionSummary,
 } from '@shared/agent-host'
@@ -20756,10 +20757,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           ref: { kind: 'attachment', attachment: file(name) },
         })),
       ]
-      let finish = (): void => {}
+      const retry = Promise.withResolvers<HostResult<'sessions.retry'>>()
       hostMock.mockImplementation((method: string) => {
         if (method === 'sessions.takeReturned') return Promise.resolve([{ sessionId, content }])
-        if (method === 'sessions.retry') return new Promise<void>((resolve) => (finish = resolve))
+        if (method === 'sessions.retry') return retry.promise
         return Promise.resolve(undefined)
       })
       await app.actions.takeReturnedMessages(sessionId)
@@ -20785,8 +20786,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         comments: app.drafts.readDraftComments(sessionId).map((item) => item.comment),
         delegate: app.delegation.draftDelegateTarget(sessionId)?.agentId ?? null,
       })
-      const finishRetry = async () => {
-        finish()
+      const finishRetry = async (result: HostResult<'sessions.retry'>) => {
+        retry.resolve(result)
         await retried
       }
       return { ...app, sessionId, content, keep, add, snapshot, finishRetry }
@@ -20811,9 +20812,20 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         artifacts: [ARTIFACT.id],
         annotations: ['#save'],
       })
-      await app.finishRetry()
+      await app.finishRetry('resent')
       expect(app.snapshot()).toEqual(EMPTY)
     })
+
+    it.each(['skipped', 'started', undefined] as const)(
+      'keeps the entire draft when the host did not confirm a resend (%s)',
+      async (result) => {
+        const app = await setUp('retry-unconfirmed')
+        const before = app.snapshot()
+        expect(before.attachments).toEqual(['front.txt', 'side.txt'])
+        await app.finishRetry(result)
+        expect(app.snapshot()).toEqual(before)
+      },
+    )
 
     it.each<[string, (app: SetUp) => void]>([
       ['the text is edited', (a) => a.drafts.writeDraft(a.sessionId, 'Please review these')],
@@ -20878,7 +20890,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const app = await setUp(`retry-${name.replaceAll(' ', '-')}`)
       edit(app)
       const edited = app.snapshot()
-      await app.finishRetry()
+      await app.finishRetry('resent')
       expect(app.snapshot()).toEqual(edited)
       // The host tells every client of the retry, this one too.
       const [part] = app.content

@@ -37515,6 +37515,92 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
     }
   }
 
+  it.each(['sign-in', 'retry', 'switch'])(
+    'recovers after %s without replaying a dispatched card answer',
+    async (recovery) => {
+      const repo = path.join(dir, 'repo-card-auth')
+      await mkdir(repo, { recursive: true })
+      const h = createMultiAccountHarness(1_800_000_000_000)
+      const { sessions, agents } = h.makeManager()
+      await sessions.load()
+      const agentId = 'antigravity'
+      const { id } = await sessions.create({
+        agentId,
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Start' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      h.setPromptHandler(async () => {
+        if (h.promptCalls.length === 2) {
+          throw new AgentRequestError('auth_required', 'Sign in required')
+        }
+        return { stopReason: 'end_turn', tokens: null }
+      })
+      await sessions.sendCardAnswer(id, 'Card answer')
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('auth_required'))
+      expect(h.promptCalls[1]?.blocks).toEqual([{ type: 'text', text: 'Card answer' }])
+
+      if (recovery === 'sign-in') agents.hooks.signedIn(agentId)
+      else if (recovery === 'switch')
+        await sessions.retry(id, undefined, { agentId: 'antigravity~2' })
+      else await sessions.retry(id)
+
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      expect(h.promptCalls).toHaveLength(2)
+      await sessions.prompt(id, [{ type: 'text', text: 'New request' }])
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+      expect(h.promptCalls[2]?.agentId).toBe(recovery === 'switch' ? 'antigravity~2' : agentId)
+      expect(JSON.stringify(h.promptCalls[2]?.blocks)).toContain('New request')
+    },
+  )
+
+  it.each(['role resolution', 'handoff', 'handoff completion'])(
+    'drops a staged retry superseded by output during %s',
+    async (phase) => {
+      const repo = path.join(dir, 'repo-stale-switch')
+      await mkdir(repo, { recursive: true })
+      const h = createMultiAccountHarness(1_800_000_000_000)
+      const { sessions, agents } = h.makeManager()
+      let target: SessionTarget | undefined
+      h.setPromptHandler(async (_agentId, _acpId, _blocks, current) => {
+        target = current
+        if (phase === 'handoff') h.emitReply(current, 'Partial progress')
+        throw new AgentRequestError('agent_error', 'Temporary failure')
+      })
+      await sessions.load()
+      const { id } = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Failed request' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('failed'))
+      const connection = h.getRuntime('antigravity').connection
+      const unregister = connection.unregister
+      if (phase === 'handoff') {
+        connection.unregister = (key) => {
+          h.emitReply(target, 'Late result')
+          unregister(key)
+        }
+      } else if (phase === 'handoff completion') {
+        agents.sessionsChanged = (agentId) => {
+          if (agentId === 'antigravity~2') queueMicrotask(() => h.emitReply(target, 'Late result'))
+        }
+      }
+      const retry = sessions.retry(id, undefined, { agentId: 'antigravity~2' })
+      if (phase === 'role resolution') h.emitReply(target, 'Late result')
+      const result = await retry
+      const snapshot = await sessions.snapshot(id)
+      expect(snapshot.entries).toContainEqual(expect.objectContaining({ markdown: 'Late result' }))
+      if (phase !== 'handoff completion') {
+        expect(snapshot.session.agentId).toBe('antigravity')
+        expect(snapshot.entries.some((entry) => entry.kind === 'takeover')).toBe(false)
+      }
+      expect(h.promptCalls).toHaveLength(1)
+      expect(snapshot.session.status).not.toBe('running')
+      expect(result).toBe('skipped')
+    },
+  )
+
   it('sessions.retry 携带 switchAgent 时先交接上下文到新账号并重跑失败回合，且不把失败消息重复塞进 earlier_conversation', async () => {
     const repo = path.join(dir, 'repo-retry-switch-account')
     await mkdir(repo, { recursive: true })
@@ -41706,7 +41792,8 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
       ]),
     ).toBe(true)
     expect((await sessions.snapshot(created.id)).entries.at(-1)?.kind).toBe('plan')
-    await Promise.all([sessions.retry(created.id), sessions.retry(created.id)])
+    const retries = await Promise.all([sessions.retry(created.id), sessions.retry(created.id)])
+    expect(retries.sort()).toEqual(['resent', 'skipped'])
     await vi.waitFor(() => {
       expect(sessions.summary(created.id).status).toBe('ready')
     })
@@ -41811,7 +41898,7 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
       ],
       effects: [],
     })
-    await retry
+    expect(await retry).toBe('skipped')
     expect(returnedCleared).not.toHaveBeenCalled()
     expect(sessions.summary(created.id).status).toBe('ready')
 

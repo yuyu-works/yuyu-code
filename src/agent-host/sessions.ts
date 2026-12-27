@@ -95,6 +95,7 @@ import {
   type DelegateTargetAgent,
   type DelegateUnavailableReason,
   type HostParams,
+  type HostResult,
   type ImportableSession,
   type LocalImportResult,
   type ConversationHit,
@@ -1338,6 +1339,7 @@ function rollbackQueueMove(
 }
 
 type CreateParams = Parameters<SessionManager['create']>[0]
+type RetryResult = NonNullable<HostResult<'sessions.retry'>>
 
 /** What of a create a prepared session can take: what it was opened with, or `adopt` applies. */
 const PREPARED_CREATE_PARAMS: ReadonlySet<string> = new Set<keyof CreateParams>([
@@ -22612,8 +22614,8 @@ export class SessionManager {
     sessionId: string,
     portId?: string,
     switchAgent?: RetrySwitchAgentParams,
-  ): Promise<void> {
-    await this.retryInternal(sessionId, portId, switchAgent ? { switchAgent } : undefined)
+  ): Promise<RetryResult> {
+    return this.retryInternal(sessionId, portId, switchAgent ? { switchAgent } : undefined)
   }
 
   /**
@@ -22636,7 +22638,10 @@ export class SessionManager {
       throw busyError(live?.thread.session.status ?? 'closed')
     }
     live.startOver = true
-    if (live.failure?.action === 'prompt') return this.retry(sessionId, portId)
+    if (live.failure?.action === 'prompt') {
+      await this.retry(sessionId, portId)
+      return
+    }
     // Nothing waits to be sent, so the next message opens the new conversation.
     live.failure = null
     this.update(live, { status: 'closed', error: null })
@@ -22655,7 +22660,11 @@ export class SessionManager {
     if (this.deps.botWorkSuperseded?.(sessionId)) {
       throw new HostError('restricted', t('session.botWork.readOnly'))
     }
-    return this.retryInternal(sessionId, portId, { recoverGoneWorktree: true, switchAgent })
+    const result = await this.retryInternal(sessionId, portId, {
+      recoverGoneWorktree: true,
+      switchAgent,
+    })
+    return result !== 'skipped'
   }
 
   private resumeBackgroundQueue(live: Live): void {
@@ -22691,7 +22700,7 @@ export class SessionManager {
     sessionId: string,
     portId?: string,
     options?: { recoverGoneWorktree?: boolean; switchAgent?: RetrySwitchAgentParams },
-  ): Promise<boolean> {
+  ): Promise<RetryResult> {
     this.refuseWhileHeld()
     this.assertRegistered(sessionId)
     // A subagent recovers with its parent; its own failures are the agent's to retry.
@@ -22717,7 +22726,7 @@ export class SessionManager {
           !canSend(live.thread.session.status) ||
           (!retryableTurn(live.thread) && !trailingRetryableNotice(live.thread))
         ) {
-          return false
+          return 'skipped'
         }
       } else {
         // A failed turn is sent again after a restart too, from its stored thread. If the latest
@@ -22727,7 +22736,7 @@ export class SessionManager {
           !retryableTurn(thread) &&
           !(snapshot.older !== null && hasTrailingRetryableNotice(thread))
         ) {
-          return false
+          return 'skipped'
         }
         live = await this.revive(sessionId)
       }
@@ -22738,7 +22747,7 @@ export class SessionManager {
         live.errorSeen = true
         if (this.clearUnseenError(live.id, live.record)) this.touch(live.id)
       }
-      return true
+      return 'started'
     }
     if (this.hasActiveTransition(live) || this.isTeardownPending(sessionId)) {
       throw busyError(live.thread.session.status)
@@ -22769,13 +22778,13 @@ export class SessionManager {
         this.hasActiveTransition(live) ||
         this.isTeardownPending(sessionId)
       ) {
-        return false
+        return 'skipped'
       }
       // Another retry or a late reply may have taken this failure while options loaded.
       if (failed) {
         const current = retryableTurn(live.thread)
-        if (current?.notice !== failed.notice || current.prompt !== failed.prompt) return false
-      } else if (trailingRetryableNotice(live.thread) !== trailing) return false
+        if (current?.notice !== failed.notice || current.prompt !== failed.prompt) return 'skipped'
+      } else if (trailingRetryableNotice(live.thread) !== trailing) return 'skipped'
       this.resumeBackgroundQueue(live)
       live.used = true
       // 用户主动点击重试开启新一轮尝试，清除先前针对该限额窗口的取消自动继续标记。
@@ -22796,7 +22805,7 @@ export class SessionManager {
           undefined,
           options?.recoverGoneWorktree,
         )
-        return true
+        return 'started'
       }
       this.clearReturnedForRetry(sessionId, failed.prompt.content)
       // The same prompt again, under its own entry; the turn attaches the session if it has to.
@@ -22811,16 +22820,16 @@ export class SessionManager {
         options?.recoverGoneWorktree,
         failed.notice.cause === 'turn_failed' ? failed.notice.id : null,
       )
-      return true
+      return 'resent'
     }
     const failure = live.failure
-    if (status !== 'failed' && status !== 'auth_required') return false
+    if (status !== 'failed' && status !== 'auth_required') return 'skipped'
     if (this.deps.agents.status(live.record.agentId).state === 'failed') {
       await this.deps.agents.retry(live.record.agentId).catch(() => {})
       // A retry that came in meanwhile took the session: it sends what is left, once.
       const taken = live.thread.session.status
       if ((taken !== 'failed' && taken !== 'auth_required') || live.failure !== failure) {
-        return false
+        return 'skipped'
       }
     }
     delete live.record.cancelledLimit
@@ -22832,14 +22841,14 @@ export class SessionManager {
       this.canReopen(live)
     ) {
       await this.detachStale(live)
-      if (!this.isLiveCurrent(sessionId, live) || live.failure !== failure) return false
+      if (!this.isLiveCurrent(sessionId, live) || live.failure !== failure) return 'skipped'
     }
     switch (failure?.action) {
       case 'create':
         this.update(live, { status: 'starting', error: null })
         this.touch(live.id)
         await this.startNew(live).catch(() => {})
-        return true
+        return 'started'
       case 'prompt':
         // The turn attaches the session again if it has to.
         await this.recoverMissingStartOptionsForRetry(live)
@@ -22852,7 +22861,7 @@ export class SessionManager {
           this.hasActiveTransition(live) ||
           this.isTeardownPending(sessionId)
         ) {
-          return false
+          return 'skipped'
         }
         if (
           !live.startOver &&
@@ -22870,11 +22879,11 @@ export class SessionManager {
             this.hasActiveTransition(live) ||
             this.isTeardownPending(sessionId)
           ) {
-            return false
+            return 'skipped'
           }
           if (live.thread.session.status !== 'ready') {
             live.failure = failure
-            return true
+            return 'started'
           }
           this.clearReturnedForRetry(sessionId, failure.content)
           if (live.thread.session.queuePaused) this.update(live, { queuePaused: false })
@@ -22897,16 +22906,16 @@ export class SessionManager {
             (sent ?? unsent)?.channel,
             options?.recoverGoneWorktree,
           )
-          return true
+          return 'resent'
         }
         this.resumeBackgroundQueue(live)
         this.retryUnsentPrompt(live, failure, portId, options?.recoverGoneWorktree)
-        return true
+        return 'resent'
       case 'load':
       case 'resume':
         // "Reopen": a resume that failed falls back to replaying the history.
         await this.runOpening(live)
-        return true
+        return 'started'
       default:
         if (!live.record.acpSessionId) {
           this.update(live, { status: 'starting', error: null })
@@ -22915,7 +22924,7 @@ export class SessionManager {
         } else {
           await this.runOpening(live)
         }
-        return true
+        return 'started'
     }
   }
 
@@ -22929,7 +22938,7 @@ export class SessionManager {
     switchAgent: RetrySwitchAgentParams,
     portId?: string,
     recoverGoneWorktree?: boolean,
-  ): Promise<boolean> {
+  ): Promise<RetryResult> {
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     if (!this.deps.agents.has(switchAgent.agentId)) {
       throw invalidParams(t('agent.unknown', { agent: switchAgent.agentId }))
@@ -22939,7 +22948,7 @@ export class SessionManager {
 
     const live = this.live.get(sessionId) ?? (await this.revive(sessionId))
     if (live.opening) await live.opening
-    if (live.closing || this.live.get(sessionId) !== live) return false
+    if (live.closing || this.live.get(sessionId) !== live) return 'skipped'
 
     const prevStatus = live.thread.session.status
     if (
@@ -22960,31 +22969,49 @@ export class SessionManager {
 
     const botWork = live.record.origin === 'bot_work'
     const failed = canSend(prevStatus) ? retryableTurn(live.thread, botWork) : null
-    const hasTrailing =
-      !failed && canSend(prevStatus) && trailingRetryableNotice(live.thread, botWork) !== null
-    const hadLimitLastTurn = live.record.lastTurn?.reason === 'limit'
+    const trailing =
+      !failed && canSend(prevStatus) ? trailingRetryableNotice(live.thread, botWork) : null
+    const lastTurn = live.record.lastTurn
+    const hadLimitLastTurn = lastTurn?.reason === 'limit'
     const prevFailure = live.failure
     if (
       !failed &&
-      !hasTrailing &&
+      !trailing &&
       !hadLimitLastTurn &&
       prevStatus !== 'failed' &&
       prevStatus !== 'auth_required'
     ) {
-      return false
+      return 'skipped'
     }
 
+    // The takeover itself, like a late plan or git update, does not start new work.
+    const retryTail = () =>
+      live.thread.order.findLast((id) => {
+        const kind = live.thread.byId[id]?.kind
+        return kind !== 'takeover' && kind !== 'plan' && kind !== 'git'
+      })
+    const tail = retryTail()
+    const current = () => {
+      if (
+        live.record.lastTurn !== lastTurn ||
+        live.failure !== prevFailure ||
+        live.thread.session.status !== prevStatus ||
+        this.blockingWaitingCount(live) > 0
+      )
+        return false
+      if (!failed && !trailing) return retryTail() === tail
+      const turn = retryableTurn(live.thread, botWork)
+      if (failed) return turn?.notice === failed.notice && turn.prompt === failed.prompt
+      // Loading the full thread during handoff may have brought back the opening prompt.
+      return (turn?.notice ?? trailingRetryableNotice(live.thread, botWork)) === trailing
+    }
     const failedAfterEnd = failed ? failedAfterTurnEnd(live.thread, failed) : false
     const hadNoAgentOutput = failed
       ? agentAddedNothing(live.thread, failed.prompt.id)
       : prevFailure?.action === 'prompt'
         ? agentAddedNothing(live.thread, prevFailure.entryId)
         : false
-    const isInterSession: false | InterSessionKind = failed
-      ? interSessionKindOfEntry(live.thread, failed.prompt)
-      : prevFailure?.action === 'prompt'
-        ? (prevFailure.interSession ?? false)
-        : false
+    const isInterSession = failed && interSessionKindOfEntry(live.thread, failed.prompt)
 
     const roleTransition = botWork
       ? undefined
@@ -22997,6 +23024,7 @@ export class SessionManager {
     ) {
       throw busyError(live.thread.session.status)
     }
+    if (!current()) return 'skipped'
     const providerChanged =
       switchAgent.provider !== undefined &&
       ((live.record.provider?.providerId ?? null) !== (switchAgent.provider?.providerId ?? null) ||
@@ -23018,10 +23046,12 @@ export class SessionManager {
         await this.applyRewind(live).catch((error: unknown) => {
           throw agentError(error)
         })
-        if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return false
+        if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation))
+          return 'skipped'
       }
-      if (changing() || live.record.carry) {
-        startNew = await this.handOver(
+      const changingAgent = changing() || !!live.record.carry
+      if (changingAgent) {
+        const handedOver = await this.handOver(
           live,
           switchAgent.agentId,
           botWork
@@ -23029,96 +23059,67 @@ export class SessionManager {
             : (switchAgent.options ?? {}),
           switchAgent.summarize === true,
           switchAgent.provider,
-          { ...activeHandoff, retry: confirm },
+          { ...activeHandoff, retry: { confirm, current } },
           roleTransition,
         )
-        if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return false
+        if (handedOver === null) return 'skipped'
+        startNew = handedOver
+      } else {
+        await confirm()
+        if (!current()) return 'skipped'
+      }
+      if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation))
+        return 'skipped'
+      if (changingAgent) {
         this.applyBotChatLevelToTakeover(live)
-        live.failure = null
-      } else await confirm()
-      if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) return false
-
-      if (failed) {
-        live.used = true
-        delete live.record.cancelledLimit
-        if (hadNoAgentOutput && !failedAfterEnd) {
-          this.clearReturnedForRetry(sessionId, failed.prompt.content)
-          this.startTurn(
-            live,
-            [CARRIED_ON],
-            failed.prompt.content,
-            this.now(),
-            failed.prompt.id,
-            portId,
-            isInterSession,
-            recoverGoneWorktree,
-          )
-          return true
-        }
-        this.sendPrompt(
-          live,
-          'resume',
-          [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
-          retryContinueFrom(),
-          portId,
-          undefined,
-          undefined,
-          true,
-          undefined,
-          switchAgent.language,
-          undefined,
-          recoverGoneWorktree,
-        )
-        return true
-      }
-
-      // Bot work cannot wait for a new message after a load/resume failure. Prefer the
-      // unsent prompt (including auth failures) to a generic continuation after a limit.
-      if (hasTrailing || (botWork ? prevFailure?.action !== 'prompt' : hadLimitLastTurn)) {
-        live.used = true
-        delete live.record.cancelledLimit
-        this.sendPrompt(
-          live,
-          'resume',
-          [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
-          retryContinueFrom(),
-          portId,
-          undefined,
-          undefined,
-          true,
-          undefined,
-          switchAgent.language,
-          undefined,
-          recoverGoneWorktree,
-        )
-        return true
-      }
-
-      if (prevFailure?.action === 'prompt') {
-        live.used = true
-        delete live.record.cancelledLimit
-        if (hadNoAgentOutput) {
-          this.retryUnsentPrompt(live, prevFailure, portId, recoverGoneWorktree)
-          return true
-        }
-        this.sendPrompt(
-          live,
-          'resume',
-          [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
-          retryContinueFrom(),
-          portId,
-          undefined,
-          undefined,
-          true,
-          undefined,
-          switchAgent.language,
-          undefined,
-          recoverGoneWorktree,
-        )
-        return true
+        // Output can arrive even as the completed handoff returns to this caller.
+        if (retryTail() !== tail) return 'skipped'
       }
 
       delete live.record.cancelledLimit
+      if (failed && hadNoAgentOutput && !failedAfterEnd) {
+        live.used = true
+        this.clearReturnedForRetry(sessionId, failed.prompt.content)
+        this.startTurn(
+          live,
+          [CARRIED_ON],
+          failed.prompt.content,
+          this.now(),
+          failed.prompt.id,
+          portId,
+          isInterSession ?? false,
+          recoverGoneWorktree,
+        )
+        return 'resent'
+      }
+      // Bot work cannot wait for a new message after a load/resume failure. Prefer its
+      // unsent prompt (including auth failures) to a generic continuation after a limit.
+      const continueTurn =
+        failed || trailing || (botWork ? prevFailure?.action !== 'prompt' : hadLimitLastTurn)
+      if (!continueTurn && prevFailure?.action === 'prompt' && hadNoAgentOutput) {
+        live.used = true
+        this.retryUnsentPrompt(live, prevFailure, portId, recoverGoneWorktree)
+        return 'resent'
+      }
+      if (continueTurn || prevFailure?.action === 'prompt') {
+        live.used = true
+        this.sendPrompt(
+          live,
+          'resume',
+          [{ type: 'text', text: RETRY_CONTINUE_PROMPT }],
+          retryContinueFrom(),
+          portId,
+          undefined,
+          undefined,
+          true,
+          undefined,
+          switchAgent.language,
+          undefined,
+          recoverGoneWorktree,
+        )
+        return 'started'
+      }
+
       if (startNew) {
         this.update(live, { status: 'starting', error: null })
         this.touch(live.id)
@@ -23126,7 +23127,7 @@ export class SessionManager {
       } else {
         await this.runOpening(live)
       }
-      return true
+      return 'started'
     } finally {
       if (live.handoff === activeHandoff.token) live.handoff = null
       if (this.isLiveCurrent(sessionId, live)) {
@@ -28573,7 +28574,7 @@ export class SessionManager {
   /**
    * The session's agent becomes `agentId`: its subagents and its own session close, the thread
    * marks the takeover, and what the new agent is to be given waits for its first turn.
-   * Returns whether a retry must still complete the original creation with startNew.
+   * Returns whether a retry still needs startNew, or null if its failure was superseded.
    */
   private async handOver(
     live: Live,
@@ -28581,10 +28582,14 @@ export class SessionManager {
     values: Record<string, string | boolean>,
     summarize: boolean,
     provider?: SessionProviderView | null,
-    handoff?: { token: symbol; generation: number; retry?: () => Promise<void> },
+    handoff?: {
+      token: symbol
+      generation: number
+      retry?: { confirm(): Promise<void>; current(): boolean }
+    },
     roleTransition?: { kind: 'set'; role: FoundRole } | { kind: 'clear'; previousTitle: string },
     maxRank?: ModeRank,
-  ): Promise<boolean> {
+  ): Promise<boolean | null> {
     this.noteOwnerWidened(live)
     const ownsLock = handoff === undefined
     let active: { token: symbol; generation: number }
@@ -28638,6 +28643,7 @@ export class SessionManager {
           : { ...values }
       await this.closeAll(this.descendants(live.id, 'subagent'), true)
       assertOwned()
+      if (handoff?.retry && !handoff.retry.current()) return null
       await this.letGo(live)
       assertOwned()
       if (live.connection !== null) {
@@ -28698,8 +28704,10 @@ export class SessionManager {
       })
       assertOwned()
       if (handoff?.retry) {
-        await handoff.retry()
+        await handoff.retry.confirm()
         assertOwned()
+        // Check before adding the takeover entry, which itself supersedes the failed notice.
+        if (!handoff.retry.current()) return null
       }
       const { back, earlier, fromTurn } = result
       const first =
@@ -37017,15 +37025,18 @@ export class SessionManager {
     }
     const pendingRewound = this.pendingRewoundView(live)
     if (authRequired) {
-      // A turn the agent started has no message to send again; Retry reopens the session.
-      live.failure = turn.byAgent
-        ? null
-        : {
-            action: 'prompt',
-            content: turn.content,
-            entryId: turn.entryId,
-            ...(turn.interSession ? { interSession: turn.interSession } : {}),
-          }
+      // Reopen without sending agent turns or dispatched card answers as user prompts.
+      const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
+      const answered = turn.promptDispatched && entry?.kind === 'user' && entry.approval
+      live.failure =
+        turn.byAgent || answered
+          ? null
+          : {
+              action: 'prompt',
+              content: turn.content,
+              entryId: turn.entryId,
+              ...(turn.interSession ? { interSession: turn.interSession } : {}),
+            }
       this.deps.agents.authRequired(live.record.agentId, { credentialExpired: true })
       this.update(live, {
         status: 'auth_required',

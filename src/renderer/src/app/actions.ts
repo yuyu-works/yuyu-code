@@ -1041,11 +1041,14 @@ export async function retrySession(
   const continuesInPlace =
     state !== null && state !== undefined && failed !== null && failedAfterTurnEnd(state, failed)
   const retryContent = options?.content ?? failed?.prompt.content
-  await host('sessions.retry', switchAgent ? { sessionId, switchAgent } : { sessionId })
+  const params = switchAgent ? { sessionId, switchAgent } : { sessionId }
+  const result = await host('sessions.retry', params)
+  if (result === 'skipped') return
   if (pending || options?.switchAgent) {
     setPendingSwitch(sessionId, null)
   }
-  if (continuesInPlace || !retryContent || retryContent.length === 0) return
+  // A reopen, a continuation or a reply from an older host does not confirm a resend.
+  if (result !== 'resent' || continuesInPlace || !retryContent || retryContent.length === 0) return
   clearReturnedDraft(
     sessionId,
     promptText(retryContent),

@@ -4127,7 +4127,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Mcp
   'sessions.retry': {
     // `startOver` goes on in a new conversation of the agent, where the error offers it.
     params: { sessionId: string; switchAgent?: RetrySwitchAgentParams; startOver?: boolean }
-    result: void
+    result: 'skipped' | 'started' | 'resent' | void
   }
   // Drops the continuation Kettu planned after the plan window that stopped the last turn resets.
   'sessions.cancelContinue': { params: { sessionId: string }; result: void }
