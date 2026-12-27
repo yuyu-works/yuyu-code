@@ -506,7 +506,9 @@
       "estimate": "around {{date}}",
       "asOf": "{{date}} (as of {{checked}})",
       "week": "New sessions won’t start after {{date}}. Open to mark this subscription as auto-renewing and stop these reminders.",
+      "routines_one": "{{count}} routine",
       "routines_other": "{{count}} routines",
+      "bots_one": "{{count}} Bot",
       "bots_other": "{{count}} Bots",
       "both": "{{routines}} and {{bots}}",
       "day": "New sessions won’t start after expiry. You can switch accounts now.",
@@ -517,9 +519,7 @@
       "pair": "{{first}}. {{second}}.",
       "more": "{{first}}. {{count}} more accounts need your attention.",
       "privateTitle": "Subscription expiry",
-      "privateBody": "A subscription needs your attention.",
-      "routines_one": "1 routine",
-      "bots_one": "1 Bot"
+      "privateBody": "A subscription needs your attention."
     },
     "browserOrigin": "Wants to open {{site}}",
     "deviceAccess": "Wants to use {{device}}",
