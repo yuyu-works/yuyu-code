@@ -8,6 +8,18 @@ import YuyuKit
       id: id, routineId: "routine", trigger: .schedule, scheduledFor: at, count: count, status: status, seen: false)
   }
 
+  @Test func resultHeadingsUseDayDistanceAcrossWeekBoundaries() {
+    typealias Heading = RoutineHistory.DayHeading
+    #expect(Heading(dayDelta: 0) == .today)
+    #expect(Heading(dayDelta: -1) == .yesterday)
+    // On Sunday the preceding Friday is still a weekday heading.
+    #expect(Heading(dayDelta: -2) == .weekday)
+    #expect(Heading(dayDelta: -6) == .weekday)
+    #expect(Heading(dayDelta: -7) == .date)
+    #expect(Heading(dayDelta: 6) == .weekday)
+    #expect(Heading(dayDelta: 7) == .date)
+  }
+
   @Test func usesLocalMidnightAndActualCatchUpTime() throws {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = try #require(TimeZone(secondsFromGMT: 8 * 3600))

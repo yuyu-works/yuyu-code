@@ -107,17 +107,13 @@ struct RoutineCardResults: View {
   }
 
   private func dayTitle(_ date: Date, now: Date) -> Text {
-    let calendar = Calendar.current
-    if calendar.isDate(date, inSameDayAs: now) { return Text("Today") }
-    if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
-      calendar.isDate(date, inSameDayAs: yesterday)
-    {
-      return Text("Yesterday")
+    let days = RoutineFormat.dayDelta(date.timeIntervalSince1970 * 1000, now: now)
+    switch RoutineHistory.DayHeading(dayDelta: days) {
+    case .today: return Text("Today")
+    case .yesterday: return Text("Yesterday")
+    case .weekday: return Text(date, format: .dateTime.weekday(.abbreviated))
+    case .date: return Text(date, format: .dateTime.month(.abbreviated).day())
     }
-    if calendar.isDate(date, equalTo: now, toGranularity: .weekOfYear) {
-      return Text(date, format: .dateTime.weekday(.abbreviated))
-    }
-    return Text(date, format: .dateTime.month(.abbreviated).day())
   }
 
   private func skip(_ run: RoutineRun) -> some View {

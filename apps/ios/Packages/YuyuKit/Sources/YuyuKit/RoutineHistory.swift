@@ -8,6 +8,20 @@ public struct RoutineHistory: Sendable {
     public let runs: [RoutineRun]
   }
 
+  public enum DayHeading: Equatable, Sendable {
+    case today, yesterday, weekday, date
+
+    /// The last seven calendar days can span two calendar weeks.
+    public init(dayDelta: Int) {
+      switch dayDelta {
+      case 0: self = .today
+      case -1: self = .yesterday
+      case -6...6: self = .weekday
+      default: self = .date
+      }
+    }
+  }
+
   public let days: [Day]
   public let latestSuccess: String?
   public let latestFinished: String?
