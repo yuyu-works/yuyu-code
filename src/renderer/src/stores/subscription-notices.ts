@@ -1,8 +1,12 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { localDay } from '@shared/remote/relay-report'
-import { subscriptionReminders, type SubscriptionReminder } from '@shared/subscription-reminders'
+import {
+  isSubscriptionDismissal,
+  subscriptionReminders,
+  type SubscriptionReminder,
+} from '@shared/subscription-reminders'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useClock } from '@renderer/lib/use-now'
@@ -17,9 +21,7 @@ const EMPTY: SubscriptionReminder[] = []
 
 function readDismissals(): string[] {
   const saved = readJson<unknown>(KEY, [])
-  return Array.isArray(saved)
-    ? saved.filter((key): key is string => typeof key === 'string' && /^[a-f0-9]{64}$/.test(key))
-    : []
+  return Array.isArray(saved) ? saved.filter(isSubscriptionDismissal) : []
 }
 
 const useDismissed = create<{ keys: string[] }>()(() => ({
@@ -28,8 +30,12 @@ const useDismissed = create<{ keys: string[] }>()(() => ({
 
 export function dismissSubscriptions(items: readonly SubscriptionReminder[]): void {
   if (!enabled || !items.length) return
+  rememberDismissals(items.flatMap((item) => item.keys))
+}
+
+function rememberDismissals(events: string[]): void {
   const keys = [...useDismissed.getState().keys, ...readDismissals()]
-  const added = new Set(items.flatMap((item) => item.keys))
+  const added = new Set(events)
   // A batch can be larger than the history. Always retain the entire dismissal.
   const kept = [...new Set(keys)].filter((key) => !added.has(key))
   const next = [...kept, ...added].slice(-Math.max(256, added.size))
@@ -52,7 +58,7 @@ function useActiveNotices(overviewHosts?: readonly (string | null)[]): Subscript
   const providers = useAgentProvidersStore((s) => s.byHost)
   const dismissed = useDismissed((s) => s.keys)
   const today = useClock(localDay)
-  return useMemo(() => {
+  const { notices, linked } = useMemo(() => {
     // The sidebar and Overview can show disjoint hosts. Resolve accounts and link their
     // refusals against the same full snapshot before selecting a target in each view.
     const hosts = [null, ...Object.keys(agents.hostsLoaded)].map((hostId) => {
@@ -63,8 +69,16 @@ function useActiveNotices(overviewHosts?: readonly (string | null)[]): Subscript
         agents: list ? withOfficialDisabledAgents(listedAgents(list), providers, hostId) : [],
       }
     })
-    return subscriptionReminders(hosts, today, dismissed, ids)
+    const linked: string[] = []
+    const notices = subscriptionReminders(hosts, today, dismissed, ids, linked)
+    return { notices, linked }
   }, [ids, agents, providers, today, dismissed])
+  useEffect(() => {
+    if (!linked.length || useDismissed.getState().keys !== dismissed) return
+    const saved = new Set(dismissed)
+    if (linked.some((key) => !saved.has(key))) rememberDismissals(linked)
+  }, [dismissed, linked])
+  return notices
 }
 
 export const useSubscriptionNotices = enabled ? useActiveNotices : () => EMPTY

@@ -64,6 +64,6 @@ export async function openSubscriptionAccount(item: SubscriptionReminder): Promi
     if (request !== latestOpen || !check(current())) return
     const scope = hostId === null ? null : cachedHostScopeOf(hostId)?.useAgentsStore.getState()
     if (scope?.loaded && !check(listedAgents(scope))) return
-    openHostSettingsItem(hostId, 'agents', agentId)
+    openHostSettingsItem(hostId, 'agents', agentId, { fromSubscription: true })
   })
 }

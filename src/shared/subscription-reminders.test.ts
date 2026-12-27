@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentSubscription } from './agent-subscription'
 import {
+  isSubscriptionDismissal,
   subscriptionReminders,
   subscriptionTarget,
   type ReminderAgent,
@@ -40,7 +41,12 @@ describe('subscriptionReminders', () => {
       subscriptionReminders([here(agent(sub))], today, dismissed)
     const dismissed = show(stopped).flatMap((item) => item.keys)
     expect(dismissed).toHaveLength(1)
-    expect(dismissed[0]).toMatch(/^[a-f0-9]{64}$/)
+    expect(dismissed[0]).toMatch(/^[a-f0-9]{64}\.[a-f0-9]{64}$/)
+    expect(isSubscriptionDismissal(dismissed[0])).toBe(true)
+    const legacy = show(stopped)[0]!.targetKey
+    expect(isSubscriptionDismissal(legacy)).toBe(true)
+    expect(show(stopped, [legacy])).toEqual([])
+    expect(isSubscriptionDismissal(`studio.${legacy}`)).toBe(false)
     expect(show(undefined, dismissed)).toEqual([])
     expect(show({ ...stopped, routines: 1 }, dismissed)).toEqual([])
     expect(show({ renews: true }, dismissed)).toEqual([])
@@ -72,6 +78,7 @@ describe('subscriptionReminders', () => {
     }
     const chosen = agent({ renews: true, renewsSet: true })
     expect(subscriptionReminders([here(chosen), away(exact)], today)).toEqual([])
+    expect(subscriptionReminders([here(chosen), away(exact)], today, [], ['other'])).toEqual([])
     expect(subscriptionReminders([here(estimate)], today)).toEqual([])
     const manual = agent({ renews: false, renewsSet: true })
     expect(subscriptionReminders([here(estimate), away(manual)], today)).toMatchObject([
@@ -81,6 +88,17 @@ describe('subscriptionReminders', () => {
     expect(subscriptionReminders([here(agent()), away(disabled)], today)).toEqual([])
     expect(subscriptionReminders([here(agent(ending))], '2027-03-02')).toEqual([])
     expect(subscriptionReminders([here(agent(ending))], '2027-02-21')).toEqual([])
+  })
+
+  it('uses the best known day but only opens a profile in the selected view', () => {
+    const local = here(agent({ date: { day: today, source: 'user' }, renews: false }))
+    const remote = away(agent(ending))
+    const [notice] = subscriptionReminders([local, remote], today, [], [null])
+    expect(notice).toMatchObject({ kind: 'soon', hostId: null, days: 4, date: ending.date })
+    expect(subscriptionTarget(notice!, { ...local, online: true })).toBe('account')
+    expect(subscriptionReminders([local, remote], today, notice!.keys, ['other'])).toEqual([])
+    const later = away(agent({ date: { day: '2027-04-01', source: 'exact' }, renews: false }))
+    expect(subscriptionReminders([local, later], today, [], [null])).toEqual([])
   })
 
   it('keeps workspaces and unnamed profiles separate and never exposes account labels', () => {
@@ -121,6 +139,45 @@ describe('subscriptionReminders', () => {
     expect(subscriptionReminders([other, here(next)], today, dismissed, ['other'])).toEqual([])
   })
 
+  it('links a late report to a dismissed stop until the account recovers', () => {
+    const local = here(agent(stopped))
+    const remote = away(agent({ ...stopped, stopped: { at: 90 } }))
+    const [first] = subscriptionReminders([local, away()], today)
+    const keys = first!.keys
+    expect(subscriptionReminders([local, remote], today, keys, ['other'])).toEqual([])
+    expect(subscriptionReminders([remote, local], today, keys)).toEqual([])
+    const different = away(agent(stopped, 'second'))
+    expect(subscriptionReminders([local, different], today, keys)).toMatchObject([
+      { hostId: 'other', kind: 'stopped' },
+    ])
+    const recovered = here(agent({ renews: true }))
+    const next = away(agent({ ...stopped, stopped: { at: 200 } }))
+    expect(subscriptionReminders([recovered, next], today, keys)).toMatchObject([
+      { hostId: 'other', kind: 'stopped' },
+    ])
+  })
+
+  it('keeps a late dismissal after reload and detects a new refusal on that computer', () => {
+    const local = here(agent(stopped))
+    const remote = away(agent({ ...stopped, stopped: { at: 110 } }))
+    const keys = subscriptionReminders([local], today)[0]!.keys
+    const linked: string[] = []
+    expect(subscriptionReminders([remote, local], today, keys, [null], linked)).toEqual([])
+    expect(linked).toHaveLength(2)
+    const saved = linked.filter(isSubscriptionDismissal)
+    expect(subscriptionReminders([remote], today, saved)).toEqual([])
+    expect(subscriptionReminders([local, away(agent())], today, saved)).toEqual([])
+    const recovered = away(agent({ renews: true }))
+    expect(subscriptionReminders([local, recovered], today, saved)).toEqual([])
+    const next = away(agent({ ...stopped, stopped: { at: 200 } }))
+    expect(subscriptionReminders([local, next], today, saved)).toMatchObject([
+      { kind: 'stopped', hostId: 'other' },
+    ])
+    const again: string[] = []
+    expect(subscriptionReminders([local, remote], today, saved, undefined, again)).toEqual([])
+    expect(new Set(again)).toEqual(new Set(saved))
+  })
+
   it('tracks a new refusal per profile even if another profile first stopped at that time', () => {
     const another = { ...agent({ ...stopped, stopped: { at: 110 } }), id: 'codex~two' as const }
     const show = (one: ReminderAgent, keys: string[] = []) =>
@@ -128,6 +185,22 @@ describe('subscriptionReminders', () => {
     const dismissed = show(agent(stopped))[0]!.keys
     expect(show(agent({ renews: true }), dismissed)).toEqual([])
     expect(show(agent(another.subscription), dismissed)).toMatchObject([{ agentId: 'codex' }])
+  })
+
+  it('does not mistake a previously healthy profile for a late snapshot', () => {
+    const local = here(agent(stopped))
+    const remote = away(agent({ renews: true }))
+    const keys = subscriptionReminders([local, remote], today)[0]!.keys
+    const next = away(agent({ ...stopped, stopped: { at: 210 } }))
+    expect(subscriptionReminders([local, next], today, keys)).toMatchObject([
+      { kind: 'stopped', hostId: 'other' },
+    ])
+    const first = subscriptionReminders([local], today)[0]!.keys
+    const linked: string[] = []
+    expect(subscriptionReminders([local, remote], today, first, [], linked)).toEqual([])
+    expect(subscriptionReminders([local, next], today, linked)).toMatchObject([
+      { kind: 'stopped', hostId: 'other' },
+    ])
   })
 
   it('links a stop dismissed from either filtered view to all known readings of that account', () => {

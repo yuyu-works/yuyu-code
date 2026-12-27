@@ -37,7 +37,7 @@ export type SubscriptionReminder = {
   agentId: ReminderAgent['id']
   name: string | null
   targetKey: string
-  /** Only these opaque event keys may be kept on dismissal. */
+  /** Only these opaque keys may be kept on dismissal. */
   keys: string[]
 } & (
   | { kind: 'stopped'; routines?: number; bots?: number }
@@ -53,6 +53,16 @@ function opaqueKey(...parts: (string | number | null)[]): string {
 function profileEvent({ hostId, agent, subscription }: Reading): string {
   const event = subscription.stopped?.at ?? subscription.date?.day ?? null
   return opaqueKey(planAccountKey(agent), hostId, agent.id, event)
+}
+
+export function isSubscriptionDismissal(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}(\.[a-f0-9]{64})?$/.test(value)
+}
+
+// A profile reporting a different stop has recovered in between. A profile that only
+// just loaded can still be reporting the same stop as another computer.
+function stopProfile({ hostId, agent }: Reading): string {
+  return opaqueKey('profile', planAccountKey(agent), hostId, agent.id)
 }
 
 function target(reading: Reading, targetKey = profileEvent(reading)) {
@@ -90,12 +100,13 @@ function total(readings: Reading[], field: 'bots' | 'routines'): number | undefi
   return count
 }
 
-/** One event per account, from the enabled profiles of the computers in view. */
+/** One event per account. Collect linked dismissals even for computers outside the view. */
 export function subscriptionReminders(
   hosts: readonly ReminderHost[],
   today: string,
   dismissed: readonly string[] = [],
   visibleHosts?: readonly (string | null)[],
+  linked?: string[],
 ): SubscriptionReminder[] {
   const accounts = planAccountKeys(hosts.flatMap((host) => host.agents))
   const groups = new Map<string, Reading[]>()
@@ -112,44 +123,59 @@ export function subscriptionReminders(
   const stopped: SubscriptionReminder[] = []
   const soon: SubscriptionReminder[] = []
   const hidden = new Set(dismissed)
+  const known = new Set(dismissed.map((key) => key.split('.')[0]!))
   const shown = visibleHosts && new Set(visibleHosts)
   const visible = (item: Reading) => !shown || shown.has(item.hostId)
   for (const [account, readings] of groups) {
     const group = readings.filter(visible)
-    if (!group.length) continue
-    if (group.some((item) => item.subscription.stopped)) {
-      // Link every known report for dismissal, but only open a visible, undismissed one.
-      const active = new Map<string, Reading>()
-      for (const item of readings) {
+    if (readings.some((item) => item.subscription.stopped)) {
+      const healthy: string[] = []
+      const stops = readings.flatMap((item) => {
+        const profile = stopProfile(item)
         const stop = item.subscription.stopped
-        if (!stop) continue
-        const key = profileEvent(item)
-        // Older dismissals were keyed by account and timestamp alone.
-        if (hidden.has(key) || (hidden.size && hidden.has(opaqueKey(account, stop.at)))) continue
-        active.set(key, item)
-      }
-      const first = [...active].find(([, item]) => visible(item))
+        if (!stop) {
+          healthy.push(profile)
+          return []
+        }
+        const event = profileEvent(item)
+        const key = `${profile}.${event}`
+        // Keep recognizing both earlier event-only formats.
+        const dismissed =
+          hidden.has(key) ||
+          hidden.has(event) ||
+          (hidden.size > 0 && hidden.has(opaqueKey(account, stop.at)))
+        return [{ item, profile, event, key, dismissed }]
+      })
+      const continuing = stops.some((stop) => stop.dismissed)
+      // Remember healthy profiles too: their next refusal cannot be a late first reading.
+      if (continuing) linked?.push(...healthy)
+      const active = stops.filter(({ dismissed, profile, key }) => {
+        if (!dismissed && (!continuing || known.has(profile))) return true
+        linked?.push(key)
+        return false
+      })
+      const first = active.find(({ item }) => visible(item))
       if (first) {
-        const [key, item] = first
         stopped.push({
-          ...target(item, key),
+          ...target(first.item, first.event),
           kind: 'stopped',
-          keys: [...active.keys()],
+          keys: [...active.map((stop) => stop.key), ...healthy],
           routines: total(group, 'routines'),
           bots: total(group, 'bots'),
         })
       }
-      continue
+      if (group.some((item) => item.subscription.stopped)) continue
     }
 
-    const merged = acrossComputers(group.map((item) => item.subscription))
+    if (!group.length) continue
+    const merged = acrossComputers(readings.map((item) => item.subscription))
     if (!merged?.date || !endsSoon(merged, today)) continue
     const { date } = merged
     const key = opaqueKey(account, date.day)
     if (hidden.has(key)) continue
     // ISO calendar days parse at UTC midnight, so clock changes cannot shorten a day here.
     soon.push({
-      ...target(group.find((item) => item.subscription.date === date)!),
+      ...target(group.find((item) => item.subscription.date === date) ?? group[0]!),
       kind: 'soon',
       keys: [key],
       date,

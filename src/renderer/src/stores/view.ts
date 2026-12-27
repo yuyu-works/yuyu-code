@@ -616,6 +616,8 @@ interface ViewStore {
     open: boolean
     section: SettingsSection | null
     item: string | null
+    /** A reminder's agent id is meaningful only on the computer the user followed it to. */
+    subscriptionHostId?: string | null
     /** A row to scroll to and flash once its page shows, as an agent's open_settings asks. */
     row?: string | null
   }
@@ -4209,6 +4211,7 @@ export function clearArchivedFilter(): void {
 }
 
 export interface OpenSettingsItemOptions {
+  subscriptionHostId?: string | null
   /**
    * Optional host-scoped project filter when opening Settings › Archived (`storage/archived`).
    * Omit for direct entry points so Archived opens unfiltered (`projectFilter = null`).
@@ -4240,7 +4243,9 @@ export function openSettings(section: SettingsPart | null = null): void {
         ? { open: true, ...place, ...(defaultRow ? { row: defaultRow } : {}) }
         : list
           ? { open: true, section: null, item: null }
-          : { ...s.settings, open: true }
+          : !s.settings.open && s.settings.subscriptionHostId !== undefined
+            ? { open: true, section: s.settings.section, item: null }
+            : { ...s.settings, open: true }
       const archivedFilter = place
         ? isArchivedSettingsPlace(place)
           ? nextArchivedFilter(null)
@@ -4276,7 +4281,10 @@ export function openSettingsItem(
         ? nextArchivedFilter(options.archivedFilter.projectFilter, options.archivedFilter.hostId)
         : nextArchivedFilter(null)
       : null
-    useViewStore.setState({ settings: { open: true, ...place }, archivedFilter })
+    const settings: ViewStore['settings'] = { open: true, ...place }
+    if (options?.subscriptionHostId !== undefined)
+      settings.subscriptionHostId = options.subscriptionHostId
+    useViewStore.setState({ settings, archivedFilter })
   }
   if (current.open && (current.section !== place.section || current.item !== place.item)) {
     guardSettingsNavigation(apply)
