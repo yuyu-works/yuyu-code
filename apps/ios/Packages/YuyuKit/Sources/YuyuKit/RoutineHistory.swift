@@ -62,13 +62,14 @@ public struct RoutineHistory: Sendable {
     return run.time ?? run.endedAt
   }
 
-  /// Keep manually loaded pages visible while the newest pages refresh. As in
-  /// loadRuns, the fresh list wins by ID, including when it reaches the end.
-  /// Cached runs are for display only and cannot authorize a markSeen.
+  /// Only the oldest freshly read run can join the cached tail. A live event
+  /// may already have put the newest run in the cache despite a gap in between.
   public static func pageForDisplay(_ fresh: RunPage, keeping cached: RunPage?) -> RunPage {
-    guard fresh.older != nil, let cached else { return fresh }
+    guard fresh.older != nil, let oldest = fresh.runs.last, let cached,
+      let boundary = cached.runs.firstIndex(where: { $0.id == oldest.id })
+    else { return fresh }
     var ids = Set(fresh.runs.map(\.id))
-    let earlier = cached.runs.filter { ids.insert($0.id).inserted }
+    let earlier = cached.runs.dropFirst(boundary + 1).filter { ids.insert($0.id).inserted }
     guard !earlier.isEmpty else { return fresh }
     return RunPage(runs: fresh.runs + earlier, older: cached.older)
   }

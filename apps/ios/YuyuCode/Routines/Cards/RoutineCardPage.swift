@@ -256,11 +256,12 @@ struct RoutineCardPage: View {
     await store.load(host)
     guard !Task.isCancelled, let target = routine else { return }
     let readList = store.lists[host.id]?.error == nil
+    // A later page can reach the previous history even when the first one did not.
+    let cached = store.runs["\(host.id)/\(routineId)"]
     do {
       let complete = try await RoutineHistory.readUnseen(target.unseen) { cursor in
         try await host.client.runs(routineId, before: cursor)
       } publish: { page in
-        let cached = store.runs["\(host.id)/\(routineId)"]
         store.putRuns(host.id, routineId, RoutineHistory.pageForDisplay(page, keeping: cached))
         remember(target, runs: page.runs)
       }

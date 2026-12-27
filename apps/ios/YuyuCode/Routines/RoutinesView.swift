@@ -380,10 +380,7 @@ final class RoutinesStore {
   func loadRuns(_ host: HostModel, _ routineId: String) async {
     guard let page = try? await host.client.runs(routineId) else { return }
     let key = "\(host.id)/\(routineId)"
-    let fresh = Set(page.runs.map(\.id))
-    let tail = runs[key]?.runs.filter { !fresh.contains($0.id) } ?? []
-    let reaches = tail.isEmpty || page.older == nil
-    runs[key] = RunPage(runs: page.runs + (reaches ? [] : tail), older: reaches ? page.older : runs[key]?.older)
+    runs[key] = RoutineHistory.pageForDisplay(page, keeping: runs[key])
   }
 
   func loadEarlierRuns(_ host: HostModel, _ routineId: String) async {
