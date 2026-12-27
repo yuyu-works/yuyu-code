@@ -718,6 +718,7 @@ async function start(): Promise<void> {
       },
       wiped: (teamId, teamDir) => teamTasks?.leftTeam(teamId, teamDir),
       leftProject: (...left) => teamTasks?.leftProject(...left),
+      holdProject: (...held) => teamTasks?.holdProject(...held),
       log: createLogger('teams'),
     })
     if (TEAM_TASKS) {
@@ -3222,8 +3223,8 @@ async function start(): Promise<void> {
       cloudOn,
       [accountBase],
     ),
-    changed: (status) => {
-      broadcast('sharing:changed', status)
+    changed: (status, audience) => {
+      if (audience !== 'remote') broadcast('sharing:changed', status)
       hostAdmin?.sharingChanged(status)
     },
   })

@@ -5,6 +5,7 @@ import type {
   CreateProjectInput,
   CreateTeamInput,
   GitHostType,
+  LeaveMembershipInput,
   ProjectRole,
   PublishResourceInput,
   RegisterRepoInput,
@@ -74,6 +75,19 @@ function parseBooleanField(value: unknown, label: string): boolean {
 function parseOptionalBooleanField(value: unknown, label: string): boolean | undefined {
   if (value === undefined) return undefined
   return parseBooleanField(value, label)
+}
+
+export function parseLeaveInput(value: unknown): LeaveMembershipInput {
+  const input = asPlainObject(value, 'leave')
+  const ids = input.confirmedEmptyProjects
+  if (ids !== null && !Array.isArray(ids)) throw new TypeError('Expected a list of projects')
+  return {
+    instanceId: parseStringField(input.instanceId, 'instanceId', 128),
+    myAccountId: parseUuidField(input.myAccountId, 'myAccountId'),
+    teamId: parseUuidField(input.teamId, 'teamId'),
+    projectId: input.projectId === null ? null : parseUuidField(input.projectId, 'projectId'),
+    confirmedEmptyProjects: ids && ids.map((id) => parseUuidField(id, 'projectId')),
+  }
 }
 
 function parseConfirmedGroups(

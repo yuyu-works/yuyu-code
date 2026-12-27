@@ -482,6 +482,7 @@
   "Any OpenAI-compatible or Anthropic-compatible endpoint": "任意 OpenAI 或 Anthropic 兼容端点",
   "Any project on demand · ^[%lld computer](inflect: true)": "按需调度任意项目 · %lld 台电脑",
   "Anyone can find and install it.": "所有人都可以搜索并安装。",
+  "Anything else needs your approval. The run stops at the time limit, including time spent waiting for approval.": "除此之外的事，运行时都会先问你。到时限就停止，等你批准的时间也算在内。",
   "API key (optional for local)": "API 密钥（本地服务可选）",
   "API key cleared": "已清除 API 密钥",
   "API key saved": "API key 已保存",

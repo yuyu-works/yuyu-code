@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as market from '../main/ets/state/MarketplaceProtocol.ts';
 import * as copy from '../main/ets/yuyu/YuyuMarketText.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
@@ -140,9 +140,9 @@ test('pulling either shelf refreshes its data without changing the search', asyn
 
 function importServers(mcpRows) {
   const parts = { ...kit, ...copy, ...load('theme/McpStrings.ets'), ...load('theme/MarketplaceStrings.ets'),
-    scaledFont: n => n, DARK_PALETTE: {} };
-  const { McpImportSheet } = load('components/McpImportSheet.ets', parts);
-  const { MarketplaceImportAllSheet } = load('components/MarketplaceAddSheets.ets', { ...parts, McpImportSheet });
+    scaledFont: n => n, DARK_PALETTE: {}, yuyuUiCopy };
+  const picker = load('components/McpImportSheet.ets', parts);
+  const { MarketplaceImportAllSheet } = load('components/MarketplaceAddSheets.ets', { ...parts, ...picker });
   const calls = [];
   const page = open(MarketplaceImportAllSheet, {
     store: { importMcp: async (...args) => calls.push(args), hostWriteGuard: () => () => true, showToast() {} },
@@ -263,6 +263,237 @@ test('choosing a key source selects just that server and preserves legacy discov
   press('Customize');
   assert.ok(!controls(page).some(c => c.label.startsWith('Import selected')));
   press('Second');
+  press('Import selected');
+  assert.deepEqual(calls, [['A', [{ id: 'docs', name: 'docs', sourceId: 'b', agents: 'all', another: undefined }]]]);
+});
+
+function projectServer() {
+  const shared = { agentId: 'codex', name: 'docs', path: '/config/shared.json', keys: ['hidden-key'] };
+  return {
+    ...server('docs'), differentKeys: ['hidden-key'],
+    spec: { type: 'http', url: 'https://example.invalid/hidden-path?key=hidden-query' },
+    sources: [
+      { ...shared, id: 'source-a', project: '/east/docs' },
+      { ...shared, id: 'source-b', project: '/west/docs' },
+    ],
+  };
+}
+
+test('MCP import distinguishes projects sharing an agent, file, name and endpoint', () => {
+  const { page, calls, press } = importServers([projectServer()]);
+  press('Customize');
+  assert.match(textOn(page), /codex.*east\/docs/);
+  assert.match(textOn(page), /codex.*west\/docs/);
+  assert.doesNotMatch(textOn(page), /hidden-|source-[ab]/);
+  press('/east/docs');
+  press('/west/docs');
+  assert.deepEqual(calls, []);
+  press('Import selected');
+  assert.deepEqual(calls, [['A', [{ id: 'docs', name: 'docs', sourceId: 'source-b', agents: 'all', another: undefined }]]]);
+});
+
+test('MCP import refuses missing, duplicate or indistinguishable sources', () => {
+  for (const change of [{ id: '' }, { id: ' ' }, { id: 'source-a' }, { project: '/east/docs' },
+    { project: 'https://hidden-user@example.invalid' }]) {
+    const row = projectServer();
+    Object.assign(row.sources[1], change);
+    const { page, calls, press } = importServers([row]);
+    press('Customize');
+    assert.doesNotMatch(textOn(page), /hidden-user/);
+    all(page, 'Stack').find(node => node.onClick).onClick[0]();
+    all(page, 'Text').filter(node => node.onClick).at(-1).onClick[0]();
+    assert.ok(!controls(page).some(c => c.label.startsWith('Import selected')));
+    all(page, 'Button').at(-1).onClick[0]();
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('losing a chosen MCP source blocks the whole batch instead of using another project', () => {
+  const row = { ...projectServer(), differentKeys: [] };
+  const { page, calls, press } = importServers([server('other'), row]);
+  press('Customize');
+  const projects = controls(page).filter(c => c.label.startsWith('codex'));
+  assert.equal(projects.length, 2);
+  projects[1].press();
+  const confirm = controls(page).find(c => c.label.startsWith('Import selected')).press;
+  page.mcpRows = [server('other'), { ...row, sources: [row.sources[0]] }];
+  assert.doesNotMatch(textOn(page), /west\/docs/);
+  confirm();
+  assert.deepEqual(calls, []);
+});
+
+test('MCP import checks the chosen project again on confirmation even with matching keys', () => {
+  const row = { ...projectServer(), differentKeys: [] };
+  const { page, calls, press } = importServers([row]);
+  press('Customize');
+  assert.ok(!controls(page).some(c => c.label.startsWith('Import selected')));
+  press('/west/docs');
+  const confirm = controls(page).find(c => c.label.startsWith('Import selected')).press;
+  page.mcpRows = [{ ...row, sources: [row.sources[0], { ...row.sources[1], project: '/north/docs' }] }];
+  assert.match(textOn(page), /north\/docs/);
+  confirm();
+  assert.deepEqual(calls, []);
+  press('/north/docs');
+  press('Import selected');
+  assert.equal(calls[0][1][0].sourceId, 'source-b');
+});
+
+test('MCP source selection keeps command arguments and import errors private', async () => {
+  const row = projectServer();
+  row.spec = { type: 'stdio', command: 'example', args: ['--key', 'hidden-argument'] };
+  const { page, press } = importServers([row]);
+  page.store.importMcp = async () => { throw new Error('hidden-error'); };
+  press('Customize');
+  assert.doesNotMatch(textOn(page), /hidden-/);
+  press('/west/docs');
+  press('Import selected');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(textOn(page), /Import failed/);
+  assert.doesNotMatch(textOn(page), /hidden-/);
+});
+
+function sameProject(id, path) {
+  return {
+    ...server(id), name: 'docs',
+    spec: { type: 'http', url: 'https://example.invalid/hidden-' + id + '?key=hidden-query' },
+    sources: [{ ...projectServer().sources[0], id: 'source-' + id, path }],
+  };
+}
+
+test('MCP rows with identical redacted endpoints retain their configuration across reordering', () => {
+  const east = sameProject('one', '/profiles/east/config.json');
+  const west = sameProject('two', '/profiles/west/config.json');
+  for (const rows of [[east, west], [west, east]]) {
+    const { page, calls, press } = importServers(rows);
+    assert.equal(page.totalSelected(), 0);
+    assert.match(textOn(page), /west\/config.json/);
+    assert.doesNotMatch(textOn(page), /hidden-|source-/);
+    press('Customize');
+    press('west/config.json');
+    all(page, 'TextInput')[0].onChange[0]('western');
+    page.mcpRows = rows.slice().reverse();
+    assert.doesNotMatch(textOn(page), /hidden-|source-/);
+    assert.equal(all(page, 'TextInput').length, 1);
+    press('Import selected');
+    assert.deepEqual(calls, [['A', [{ id: 'two', name: 'western', sourceId: 'source-two', agents: 'all', another: undefined }]]]);
+  }
+});
+
+test('MCP rows differing only in private URL details stay blocked in both sheets', async () => {
+  for (const path of ['/config/shared.json', 'https://hidden-user@host.invalid/hidden-path']) {
+    const first = sameProject('one', path);
+    const last = sameProject('two', path);
+    const { page, calls, press } = importServers([first, last]);
+    await page.submitImportAll();
+    assert.deepEqual(calls, []);
+    press('Customize');
+    page.mcpRows = [last, first];
+    assert.match(textOn(page), /Cannot identify/);
+    assert.doesNotMatch(textOn(page), /hidden-|source-/);
+    all(page, 'Stack').find(node => node.onClick).onClick[0]();
+    all(page, 'Text').find(node => node.onClick).onClick[0]();
+    all(page, 'Button').at(-1).onClick[0]();
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('quick MCP import routes matching keys in different projects to the source picker', async () => {
+  for (const app of [undefined, 'Second']) {
+    const row = { ...projectServer(), differentKeys: [] };
+    row.sources[1].app = app;
+    const { page, calls, press } = importServers([row]);
+    await page.submitImportAll();
+    assert.deepEqual(calls, []);
+    press('docs');
+    press('/west/docs');
+    page.mcpRows = [{ ...row, sources: row.sources.slice().reverse() }];
+    press('Import selected');
+    assert.equal(calls[0][1][0].sourceId, 'source-b');
+  }
+});
+
+test('quick MCP import hides URL details, command arguments and raw failures', async () => {
+  const rows = [
+    sameProject('one', '/config/shared.json'),
+    { ...server('two'), spec: { type: 'http', url: 'https://hidden-user@host.invalid/#hidden-fragment' } },
+    { ...server('three'), spec: { type: 'stdio', command: 'example', args: ['--key', 'hidden-argument'] } },
+  ];
+  const { page } = importServers(rows);
+  assert.match(textOn(page), /https:\/\/example.invalid/);
+  assert.doesNotMatch(textOn(page), /hidden-|--key/);
+  page.store.importMcp = async () => { throw new Error('hidden-error'); };
+  await page.submitImportAll();
+  assert.match(textOn(page), /Import failed/);
+  assert.doesNotMatch(textOn(page), /hidden-/);
+});
+
+test('a new MCP row id clears the old highlight and accepts a fresh source choice', () => {
+  const row = projectServer();
+  const { page, calls, press } = importServers([row]);
+  press('Customize');
+  press('/west/docs');
+  const confirm = controls(page).find(c => c.label.startsWith('Import selected')).press;
+  page.mcpRows = [{ ...row, id: 'rescan', sources: row.sources.slice().reverse() }];
+  const labels = textNodes(page).filter(n => n.text.startsWith('codex'));
+  assert.deepEqual(labels.map(n => n.set.fontWeight[0]), ['FontWeight.Normal', 'FontWeight.Normal']);
+  assert.equal(all(page, 'TextInput').length, 0);
+  confirm();
+  assert.deepEqual(calls, []);
+  press('/east/docs');
+  press('Import selected');
+  assert.deepEqual(calls, [['A', [{ id: 'rescan', name: 'docs', sourceId: 'source-a', agents: 'all', another: undefined }]]]);
+});
+
+test('quick MCP choices follow row and source ids through reordering and expire on rescan', async () => {
+  const docs = server('docs');
+  const other = server('other');
+  const { page, calls, press } = importServers([docs, other]);
+  press('other');
+  page.mcpRows = [other, { ...docs, sources: docs.sources.slice().reverse() }];
+  assert.match(textOn(page), /check docs/);
+  await page.submitImportAll();
+  assert.deepEqual(calls, [['A', [{ id: 'docs', name: 'docs', sourceId: 'a', agents: 'all', another: undefined }]]]);
+
+  const fresh = importServers([docs]);
+  textOn(fresh.page);
+  fresh.page.mcpRows = [{ ...docs, id: 'rescan' }];
+  assert.doesNotMatch(textOn(fresh.page), /check docs/);
+  await fresh.page.submitImportAll();
+  assert.deepEqual(fresh.calls, []);
+  fresh.press('docs');
+  await fresh.page.submitImportAll();
+  assert.equal(fresh.calls[0][1][0].id, 'rescan');
+});
+
+test('a new matching MCP row invalidates the default even when the original source still exists', async () => {
+  const east = sameProject('one', '/config/shared.json');
+  const west = sameProject('two', '/config/shared.json');
+  west.sources[0].project = '/west/docs';
+  const { page, calls, press } = importServers([east]);
+  assert.equal(page.canSubmit(), true);
+  textOn(page);
+  page.mcpRows = [east, west];
+  await page.submitImportAll();
+  assert.deepEqual(calls, []);
+  press('Customize');
+  assert.ok(!controls(page).some(c => c.label.startsWith('Import selected')));
+  press('/east/docs');
+  press('Import selected');
+  assert.equal(calls[0][1][0].sourceId, 'source-one');
+});
+
+test('rebuilt MCP rows keep the checked service and ignore clicks from its former position', () => {
+  const docs = server('docs');
+  const other = server('other');
+  const { page, calls, press } = importServers([docs, other]);
+  press('other');
+  press('Customize');
+  press('Second');
+  const oldToggle = all(page, 'Stack').find(node => node.onClick).onClick[0];
+  page.mcpRows = [other, { ...docs, sources: docs.sources.slice().reverse() }];
+  assert.match(textOn(page), /check docs/);
+  assert.doesNotMatch(textOn(page), /check other/);
+  oldToggle();
   press('Import selected');
   assert.deepEqual(calls, [['A', [{ id: 'docs', name: 'docs', sourceId: 'b', agents: 'all', another: undefined }]]]);
 });
