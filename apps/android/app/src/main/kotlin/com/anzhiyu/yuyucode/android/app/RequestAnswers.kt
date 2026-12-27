@@ -425,13 +425,17 @@ class RequestAnswerer(
                     if (!authorized) return@launch
                 }
                 fun changedWhileWaiting(): Boolean {
-                    val command = when (subject) {
-                        is ThreadRequest.Permission -> subject.tool.toolKind == ToolEntry.Kind.EXECUTE || subject.tool.commandInput != null
-                        is ThreadRequest.BotWorkRequest -> subject.entry.toolKind == ToolEntry.Kind.EXECUTE || subject.entry.commandInput != null
+                    fun isCommand(item: ThreadRequest?): Boolean = when (item) {
+                        is ThreadRequest.Permission -> item.tool.toolKind == ToolEntry.Kind.EXECUTE || item.tool.commandInput != null
+                        is ThreadRequest.BotWorkRequest -> item.entry.toolKind == ToolEntry.Kind.EXECUTE || item.entry.commandInput != null
                         else -> false
                     }
-                    if ((command || waited || batchAllow) && currentRequest(sessionId, requestId)?.approvalSubject() != subject) {
-                        return true
+                    val mustMatch = waited || batchAllow
+                    if (mustMatch || subject is ThreadRequest.Permission || subject is ThreadRequest.BotWorkRequest) {
+                        // A read or search can gain commandInput when its working directory changes.
+                        val current = currentRequest(sessionId, requestId)
+                        val compare = mustMatch || isCommand(subject) || isCommand(current)
+                        if (compare && current?.approvalSubject() != subject) return true
                     }
                     val change = (subject as? ThreadRequest.BotChange)?.entry ?: return false
                     if (change.increasedSshGrants().isEmpty()) return false

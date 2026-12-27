@@ -445,6 +445,70 @@ class RequestAnswererTest {
         assertEquals(listOf("permissions.respond"), channel.recorded.map { it.method })
     }
 
+    private fun requestsGainingCommandContext(): List<Pair<ThreadRequest, ThreadRequest>> {
+        val read = request.copy(tool = request.tool.copy(
+            title = "List files", toolKind = ToolEntry.Kind.READ, commandInput = null,
+        ))
+        val search = ThreadRequest.BotWorkRequest(BotWorkRequestEntry(
+            id = "work", permission = permission, toolTitle = "Search for term",
+            toolKind = ToolEntry.Kind.SEARCH, commandInput = null,
+        ))
+        return listOf(
+            read to read.copy(tool = read.tool.copy(commandInput = """{"command":"ls","cwd":"/demo/sub"}""")),
+            search to search.copy(entry = search.entry.copy(
+                commandInput = """{"command":"rg term","cwd":"/demo/sub"}""",
+            )),
+        )
+    }
+
+    @Test
+    fun immediateAnswerRechecksNewCommandContext() {
+        for ((initial, updated) in requestsGainingCommandContext()) {
+            val channel = FixtureChannel().respondOk("permissions.respond")
+            var current = updated
+            val answers = RequestAnswerer(
+                client = HostClient(channel), scope = scope, mayAuthorize = { _, _ -> true },
+                computerName = { "Test" }, currentRequest = { _, _ -> current },
+            )
+            assertTrue(answers.answer("s", initial, "allow_once"))
+            assertTrue(channel.recorded.isEmpty())
+            assertFalse(answers.of("s").hides(updated))
+            assertFalse(answers.isSending("s", initial.answerKey))
+
+            current = initial
+            assertTrue(answers.answer("s", initial, "allow_once"))
+            assertEquals("permissions.respond", channel.recorded.single().method)
+            assertNull(answers.of("s").failure(initial))
+        }
+    }
+
+    @Test
+    fun restrictedFallbackRechecksNewCommandContext() {
+        for ((initial, updated) in requestsGainingCommandContext()) {
+            for (next in listOf(initial, updated)) {
+                var current = initial
+                val primary = FixtureChannel().handle("permissions.respond") {
+                    current = next
+                    throw HostRpcException("restricted", "restricted")
+                }
+                val fallback = FixtureChannel().respondOk("permissions.respond")
+                val answers = RequestAnswerer(
+                    client = HostClient(primary), scope = scope, mayAuthorize = { _, _ -> true },
+                    computerName = { "Test" }, currentRequest = { _, _ -> current },
+                )
+                assertTrue(answers.answerWithFallback(
+                    trackingSessionId = "chat", targetSessionId = "work", request = initial, decision = "allow_once",
+                    fallbackClient = HostClient(fallback), fallbackSessionId = "chat",
+                ))
+                assertEquals(1, primary.recorded.size)
+                assertEquals(if (next == initial) 1 else 0, fallback.recorded.size)
+                assertEquals(next == initial, answers.of("chat").hides(next))
+                assertEquals(next == initial, answers.of("chat").failure(next) == null)
+                assertFalse(answers.isSending("chat", initial.answerKey))
+            }
+        }
+    }
+
     @Test
     fun restrictedFallbackRestoresTheCardAndReportsChangedCommand() {
         val initial = request.copy(tool = request.tool.copy(
