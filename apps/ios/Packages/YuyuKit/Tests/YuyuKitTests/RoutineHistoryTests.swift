@@ -227,6 +227,21 @@ import YuyuKit
     #expect(shown == cached)
   }
 
+  @Test(arguments: [RunStatus.queued, .starting, .running, .waiting])
+  func activeTailNeedsAFreshPageUnlessAnEventEndedTheRun(status: RunStatus) {
+    let skipped = run("2", .skipped, 2)
+    let cached = RunPage(runs: [skipped, run("1", status, 1)], older: nil)
+    let fresh = RunPage(runs: page(3...51, older: 3).runs + [skipped], older: 2)
+    let shown = RoutineHistory.pageForDisplay(fresh, keeping: cached, newestReadID: skipped.id)
+    #expect(shown == fresh)
+    #expect(shown.older == 2)
+
+    let ended = run("1", .succeeded, 1)
+    let joined = RoutineHistory.pageForDisplay(
+      fresh, keeping: cached, newestReadID: skipped.id, events: [ended.id: ended])
+    #expect(joined == RunPage(runs: fresh.runs + [ended], older: nil))
+  }
+
   @Test(arguments: [true, false])
   func laterPageJoinsOnlyTheTailAfterItsOldestRun(allLoaded: Bool) async throws {
     let newest = run("80", .succeeded, 80)

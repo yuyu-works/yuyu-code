@@ -130,12 +130,12 @@ public struct RoutineHistory: Sendable {
     }
   }
 
-  /// Events received during this read take precedence, but never decide where
-  /// pages meet or which runs count towards the host's unread total.
+  /// Events received during this read take precedence, but cannot establish
+  /// a page boundary or count towards the host's unread total.
   public static func pageForDisplay(
     _ fresh: RunPage, keeping cached: RunPage?, newestReadID: String?, events: [String: RoutineRun] = [:]
   ) -> RunPage {
-    let page = joiningTail(fresh, keeping: cached, newestReadID: newestReadID)
+    let page = joiningTail(fresh, keeping: cached, newestReadID: newestReadID, events: events)
     guard !events.isEmpty else { return page }
     let read = Set(fresh.runs.map(\.id))
     let newest = fresh.runs.first.flatMap(time) ?? -.infinity
@@ -151,14 +151,18 @@ public struct RoutineHistory: Sendable {
 
   /// The oldest freshly read run must reach the paged portion of the cache.
   /// Events ahead of it can be separated from that history by a gap.
-  private static func joiningTail(_ fresh: RunPage, keeping cached: RunPage?, newestReadID: String?) -> RunPage {
+  private static func joiningTail(
+    _ fresh: RunPage, keeping cached: RunPage?, newestReadID: String?, events: [String: RoutineRun]
+  ) -> RunPage {
     guard fresh.older != nil, let oldest = fresh.runs.last, let cached, let newestReadID,
       let start = cached.runs.firstIndex(where: { $0.id == newestReadID }),
       let boundary = cached.runs[start...].firstIndex(where: { $0.id == oldest.id })
     else { return fresh }
     var ids = Set(fresh.runs.map(\.id))
     let earlier = cached.runs.dropFirst(boundary + 1).filter { ids.insert($0.id).inserted }
-    guard !earlier.isEmpty else { return fresh }
+    // A cached active run may have finished while disconnected. Keep the fresh
+    // cursor so it can be read again unless an event already supplied its result.
+    guard !earlier.isEmpty, !earlier.contains(where: { (events[$0.id] ?? $0).status.isActive }) else { return fresh }
     return RunPage(runs: fresh.runs + earlier, older: cached.older)
   }
 
