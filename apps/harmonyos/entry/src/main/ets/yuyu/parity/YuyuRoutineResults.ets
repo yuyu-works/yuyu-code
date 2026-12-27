@@ -351,15 +351,7 @@ export struct YuyuRoutineResults {
   private Waiting(row: RoutineResultRow, view: RunAsk) {
     Column({ space: 10 }) {
       Column({ space: 5 }) {
-        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-          Text(this.time(row)).fontSize(this.font(16)).fontWeight(600).fontColor(this.palette.ink);
-          Text(routineCopy(this.lang).runStatusWaiting).fontSize(this.font(13)).fontColor(this.palette.att).margin({ left: 8 });
-          Blank().width(8).flexGrow(1);
-          if (view.since !== undefined) {
-            Text(routineCardWords(this.lang).waited.replace('{time}', routineElapsed(this.now - view.since, this.lang)))
-              .fontSize(this.font(13)).fontColor(this.palette.att);
-          }
-        }.width('100%');
+        this.Header(row, view.since);
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
           if (view.dangerous) {
             Text(requestStrings(this.lang).destructive).fontSize(this.font(12)).fontColor(this.palette.dangerStrong)
@@ -392,26 +384,50 @@ export struct YuyuRoutineResults {
   }
 
   @Builder
-  private Header(row: RoutineResultRow) {
-    Flex({ alignItems: ItemAlign.Center, wrap: FlexWrap.Wrap }) {
-      Text(this.time(row)).fontSize(this.font(16)).fontWeight(600).fontFeature("'tnum' 1")
-        .fontColor(row.unread ? this.palette.control : this.palette.ink);
-      if (row.run.trigger === 'manual' || row.run.trigger === 'catch-up') {
-        Text(row.run.trigger === 'manual' ? routineCopy(this.lang).runTriggerManual : routineCopy(this.lang).runTriggerCatchUp)
-          .fontSize(this.font(12)).fontColor(this.palette.ink2).padding({ left: 6, right: 6, top: 2, bottom: 2 })
-          .backgroundColor(this.palette.subtle).borderRadius(6).margin({ left: 8 });
+  private Duration(row: RoutineResultRow, since?: number) {
+    Row({ space: 6 }) {
+      if (row.run.status === 'waiting') {
+        if (since !== undefined) {
+          Text(routineCardWords(this.lang).waited.replace('{time}', routineElapsed(this.now - since, this.lang)))
+            .fontSize(this.font(13)).fontColor(this.palette.att).maxLines(1);
+        }
+      } else {
+        if (isRunActive(row.run.status)) {
+          TurnDots({ color: this.palette.fox, dotGridSize: 14, reduceMotion: this.store.reduceMotion });
+        }
+        Text(this.duration(row.run)).fontSize(this.font(13)).maxLines(1)
+          .fontColor(row.failures ? this.palette.danger : isRunActive(row.run.status) ? this.palette.att : this.palette.ink3);
       }
-      if (isRunFailed(row.run.status)) {
-        Text(row.failures > 1 ? routineCardWords(this.lang).failures.replace('{n}', String(row.failures)) :
-          routineCardWords(this.lang).failed).fontSize(this.font(13)).fontColor(this.palette.danger).margin({ left: 8 });
+    }
+  }
+
+  @Builder
+  private Header(row: RoutineResultRow, since?: number) {
+    Column({ space: 4 }) {
+      Row({ space: 8 }) {
+        Flex({ alignItems: ItemAlign.Center, wrap: FlexWrap.Wrap }) {
+          Text(this.time(row)).fontSize(this.font(16)).fontWeight(600).fontFeature("'tnum' 1")
+            .fontColor(row.unread ? this.palette.control : this.palette.ink);
+          if (row.run.status === 'waiting') {
+            Text(routineCopy(this.lang).runStatusWaiting).fontSize(this.font(13)).fontColor(this.palette.att).margin({ left: 8 });
+          } else if (row.run.trigger === 'manual' || row.run.trigger === 'catch-up') {
+            Text(row.run.trigger === 'manual' ? routineCopy(this.lang).runTriggerManual : routineCopy(this.lang).runTriggerCatchUp)
+              .fontSize(this.font(12)).fontColor(this.palette.ink2).padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .backgroundColor(this.palette.subtle).borderRadius(6).margin({ left: 8 });
+          }
+          if (isRunFailed(row.run.status)) {
+            Text(row.failures > 1 ? routineCardWords(this.lang).failures.replace('{n}', String(row.failures)) :
+              routineCardWords(this.lang).failed).fontSize(this.font(13)).fontColor(this.palette.danger).margin({ left: 8 });
+          }
+        }.layoutWeight(1);
+        if (!routineLargeText(this.store.textSizeIndex)) {
+          this.Duration(row, since);
+        }
+      }.width('100%');
+      if (routineLargeText(this.store.textSizeIndex)) {
+        this.Duration(row, since);
       }
-      Blank().width(8).flexGrow(1);
-      if (isRunActive(row.run.status)) {
-        TurnDots({ color: this.palette.fox, dotGridSize: 14, reduceMotion: this.store.reduceMotion });
-      }
-      Text(this.duration(row.run)).fontSize(this.font(13)).margin({ left: 6 })
-        .fontColor(row.failures ? this.palette.danger : isRunActive(row.run.status) ? this.palette.att : this.palette.ink3);
-    }.width('100%');
+    }.width('100%').alignItems(HorizontalAlign.End);
   }
 
   @Builder

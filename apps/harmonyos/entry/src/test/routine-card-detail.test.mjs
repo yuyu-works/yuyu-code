@@ -3,7 +3,7 @@ import test from 'node:test';
 import { openApp } from './app-store.mjs';
 import { DEMO_MAC_HOST_ID, DEMO_LINUX_HOST_ID, DemoHostResponder } from '../main/ets/state/DemoHostResponder.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
-import { all, controls, load, open, textOn, mountedComponent } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textNodes, textOn, mountedComponent } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as zone from '../../../yuyu_kit/src/main/ets/model/RoutineZone.ts';
 import * as results from '../../../yuyu_kit/src/main/ets/model/RoutineResults.ts';
@@ -804,5 +804,17 @@ test('the run button fades from the same desk RGB, replacing any existing alpha'
     page.palette = { ...page.palette, desk };
     const fade = all(page, 'Column').find(row => row.linearGradient);
     assert.deepEqual(fade.linearGradient[0].colors, [['#00' + desk.slice(-6), 0], [desk, 1]]);
+  }
+});
+
+test('the clock group takes remaining space while waiting time stays on one line at both sizes', async t => {
+  const { page, store } = await waiting(t);
+  for (const size of [2, 5]) {
+    store.textSizeIndex = size;
+    const list = mountedComponent(page, scope.YuyuRoutineResults);
+    assert.ok(all(list, 'Flex').some(set => set.layoutWeight?.[0] === 1));
+    const elapsed = textNodes(list).filter(({ text }) => /^Waiting [<0-9]/.test(text));
+    assert.equal(elapsed.length, 1);
+    assert.equal(elapsed[0].set.maxLines[0], 1);
   }
 });
