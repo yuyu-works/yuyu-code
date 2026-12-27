@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import * as kit from '@yuyu/kit';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { openApp } from './app-store.mjs';
 import { ComposerDrafts, decodeDraft, firstMessageDraftId } from '../main/ets/state/ComposerDrafts.ts';
 
 const DELAY = 20;
@@ -32,6 +35,116 @@ function composer(drafts) {
 
 const page = { kind: 'page', id: 'tab-1', name: 'Docs', token: '@page:Docs' };
 const file = { id: 'att-1', name: 'a.png', type: 'image' };
+
+function pairedDevice() {
+  const old = JSON.stringify({ text: 'old', held: [{ id: 'held', text: 'waiting' }], attachments: [file], refs: [page] });
+  const disk = new Map([['h1/s', old], ['h1/unopened', old], ['h1/s.unreadable', 'old backup'],
+    ['h10/s', old], ['h10/s.unreadable', 'other backup']]);
+  const device = { blocked: true, disk, start };
+  function start() {
+    const saved = new Map(disk);
+    const prefs = {
+      hasSync: key => saved.has(key), getSync: (key, fallback) => saved.get(key) ?? fallback,
+      getAllSync: () => Object.fromEntries(saved), putSync: (key, value) => saved.set(key, value),
+      deleteSync(key) {
+        if (device.blocked) throw new Error('cannot delete');
+        saved.delete(key);
+      },
+      async flush() {
+        disk.clear();
+        for (const [key, value] of saved) disk.set(key, value);
+      },
+    };
+    const storage = load('state/DraftStore.ets', { ...kit, preferences: { getPreferencesSync: () => prefs } });
+    storage.initializeDrafts({}, 'official', { status: 'signedOut' });
+    const { store } = openApp(new Map(), {
+      PreferencesDraftStorage: storage.PreferencesDraftStorage,
+      LiveHost: { async forgetHost() {} }, writeStoredStringListPref() {}, writeAppearancePref() {},
+      relayRegions: { officialPinOf: () => null, setHostRoutePreference() {} },
+    });
+    store.connections.clear();
+    store.clients.clear();
+    store.refreshDevices = async () => {};
+    return store;
+  }
+  return device;
+}
+
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+for (const action of ['forget', 'damaged']) {
+  test('pairing again after ' + action + ' saves a fresh draft while deletion keeps failing', async () => {
+    const phone = pairedDevice();
+    const store = phone.start();
+    const id = 'h1/s';
+    assert.equal(store.drafts.open(id).text, 'old');
+    if (action === 'forget') await store.removeHost('h1');
+    else {
+      store.removableHostIds = ['h1'];
+      assert.equal(await store.removeUnreadableHosts(), null);
+    }
+    await tick();
+    const drafts = store.drafts;
+    drafts.open(id);
+    drafts.type(id, 'fresh');
+    assert.equal(await drafts.save(id), true);
+    assert.equal(drafts.load(id).text, 'fresh');
+    assert.equal(drafts.needsDiscardConfirmation(id), false);
+    await store.draftStorage.write(id + '.unreadable', 'new backup');
+    drafts.flushAll();
+    await tick();
+    const current = phone.start().drafts.load(id);
+    assert.equal(current.text, 'fresh');
+    assert.deepEqual(current.held, []);
+    assert.deepEqual(current.attachments ?? [], []);
+    assert.deepEqual(current.refs ?? [], []);
+    assert.deepEqual(drafts.load('h1/unopened'), { text: '', held: [] });
+    phone.blocked = false;
+    drafts.type(id, 'edited');
+    drafts.flushAll();
+    await tick();
+    const after = phone.start();
+    assert.equal(after.drafts.load(id).text, 'edited');
+    assert.equal(phone.disk.has('h1/unopened'), false);
+    assert.equal(after.draftStorage.read(id + '.unreadable'), 'new backup');
+    assert.equal(after.drafts.load('h10/s').text, 'old');
+    assert.equal(after.draftStorage.read('h10/s.unreadable'), 'other backup');
+  });
+}
+
+test('pairing again never restores an unopened draft, even before the first new write', async () => {
+  const phone = pairedDevice();
+  const { drafts } = phone.start();
+  const pending = drafts.discardPrefix('h1/');
+  assert.deepEqual(drafts.open('h1/s'), { text: '', held: [] });
+  await pending;
+  const restarted = phone.start();
+  assert.deepEqual(restarted.drafts.open('h1/s'), { text: '', held: [] });
+  assert.equal(restarted.draftStorage.read('h1/s.unreadable'), '');
+});
+
+test('pairing again twice retires both earlier drafts and retries cleanup after restart', async () => {
+  const phone = pairedDevice();
+  const { drafts } = phone.start();
+  const id = 'h1/s';
+  await drafts.discard(id);
+  for (const text of ['second', 'third']) {
+    const removing = drafts.discardPrefix('h1/');
+    drafts.open(id);
+    drafts.type(id, text);
+    assert.equal(await drafts.save(id), true);
+    await removing;
+    assert.equal(phone.start().drafts.load(id).text, text);
+  }
+  const restarted = phone.start();
+  assert.equal(restarted.drafts.open(id).text, 'third');
+  phone.blocked = false;
+  restarted.drafts.flushAll();
+  await tick();
+  assert.equal(phone.disk.has('h1/unopened'), false);
+  assert.equal([...phone.disk.values()].some(value => String(value).includes('second')), false);
+  assert.equal(phone.start().drafts.load(id).text, 'third');
+});
 
 test('unread draft: choosing options alone leaves the saved text untouched', () => {
   const phone = device();

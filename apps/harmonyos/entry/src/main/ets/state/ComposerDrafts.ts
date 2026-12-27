@@ -87,8 +87,10 @@ export interface DraftStorage {
   read(id: string): string;
   /** Null removes the saved draft. */
   write(id: string, encoded: string | null): Promise<void>;
-  /** Enumerate inside the same queue as writes, including records never loaded here. */
+  /** Retire this pairing before allowing its old records to be collected. */
   removePrefix(prefix: string): Promise<void>;
+  /** Retry only the cleanup, without retiring the current pairing. */
+  retryCleanup?(failed: (prefix: string) => void): void;
 }
 
 /** A storage failure, a draft moved aside after decoding failed, or an uncertain delivery. */
@@ -372,7 +374,6 @@ export class ComposerDrafts {
   private readonly automaticHosts: Set<string> = new Set();
   private readonly dirty: Set<string> = new Set();
   private readonly deleting: Set<string> = new Set();
-  private readonly deletingHosts: Set<string> = new Set();
   private readonly moves: Map<string, Promise<boolean>> = new Map();
   private readonly recovered?: (id: string, draft: SessionDraft) => void;
   private readonly timers: Map<string, number> = new Map();
@@ -456,7 +457,7 @@ export class ComposerDrafts {
   }
 
   private removing(id: string): boolean {
-    return this.deleting.has(id) || this.deletingHosts.has(id.slice(0, id.indexOf('/') + 1));
+    return this.deleting.has(id);
   }
 
   /** Retry only on a write or an explicit action, never on a render or an options refresh. */
@@ -612,7 +613,7 @@ export class ComposerDrafts {
     for (const id of this.dirty) pending.add(id);
     for (const id of this.deleting) pending.add(id);
     for (const id of pending) this.flush(id);
-    for (const prefix of this.deletingHosts) void this.discardPrefix(prefix);
+    this.storage.retryCleanup?.((prefix: string): void => this.problem(prefix, 'draft'));
   }
 
   private cancelTimer(id: string): void {
@@ -643,13 +644,14 @@ export class ComposerDrafts {
   }
 
   async discardPrefix(prefix: string): Promise<void> {
-    this.deletingHosts.add(prefix);
     for (const id of this.drafts.keys()) {
-      if (id.startsWith(prefix)) this.clear(id);
+      if (id.startsWith(prefix)) {
+        this.clear(id);
+        this.deleting.delete(id);
+      }
     }
     try {
       await this.storage.removePrefix(prefix);
-      this.deletingHosts.delete(prefix);
     } catch {
       this.problem(prefix, 'draft');
     }
