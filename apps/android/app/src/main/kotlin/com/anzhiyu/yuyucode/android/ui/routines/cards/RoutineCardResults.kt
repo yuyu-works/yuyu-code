@@ -108,11 +108,50 @@ internal class RoutineRunPages(private val load: suspend (Double?) -> RunPage) {
     suspend fun read(before: Double?, visible: List<RoutineRun>): RunPage {
         val cached = before?.let { pending.remove(it) } ?: return load(before)
         // A run event or a refresh may have delivered a newer copy since the scan.
-        val current = visible.mapTo(mutableSetOf()) { it.id }
-        return cached.copy(runs = cached.runs.filterNot { it.id in current })
+        // Keep its position in the computer's page even when the visible copy wins.
+        val current = visible.associateBy { it.id }
+        return cached.copy(runs = cached.runs.map { current[it.id] ?: it })
     }
 
     fun reset() = pending.clear()
+}
+
+internal data class RoutineRunMerge(
+    val runs: List<RoutineRun>,
+    val older: Double?,
+    val pagedIds: List<String>,
+    val reset: Boolean,
+)
+
+internal fun mergeRoutineRunPage(
+    previous: RunPage,
+    pagedIds: List<String>,
+    page: RunPage,
+    live: List<RoutineRun>,
+    earlier: Boolean,
+): RoutineRunMerge {
+    // The computer pages by descending sequence, not by time. Events move rows to
+    // the front of the visible list, so only IDs read in page order prove continuity.
+    val incomingIds = page.runs.map { it.id }
+    if (earlier) {
+        return RoutineRunMerge(
+            (live + page.runs + previous.runs).distinctBy { it.id }, page.older,
+            (pagedIds + incomingIds).distinct(), reset = false,
+        )
+    }
+
+    val byId = previous.runs.associateBy { it.id }
+    val oldest = page.runs.lastOrNull { !it.status.isActive }
+    val boundary = oldest?.takeIf { byId[it.id]?.status?.isActive == false }
+        ?.let { pagedIds.indexOf(it.id) } ?: -1
+    val tail = if (boundary < 0) emptyList() else {
+        pagedIds.drop(boundary + 1).mapNotNull { byId[it] }.filterNot { it.status.isActive }
+    }
+    return RoutineRunMerge(
+        (live + page.runs + tail).distinctBy { it.id },
+        if (boundary < 0) page.older else previous.older,
+        (incomingIds + tail.map { it.id }).distinct(), reset = boundary < 0,
+    )
 }
 
 internal class RoutineRunActions(run: RoutineRun?) {
@@ -147,6 +186,7 @@ internal class RoutineResults(val app: AppModel, val host: HostModel, private va
     var fresh by mutableStateOf<Int?>(null)
         private set
     private val pages = RoutineRunPages { before -> host.client.runs(id, before) }
+    private var pagedIds = emptyList<String>()
     private val blue = mutableSetOf<String>()
     private val expanded = mutableStateMapOf<String, Boolean>()
     private var marked = false
@@ -181,20 +221,14 @@ internal class RoutineResults(val app: AppModel, val host: HostModel, private va
                 val baseline = previous.associateBy { it.id }
                 runs.filter { baseline[it.id] !== it }
             }
-            val ids = incoming.mapTo(mutableSetOf()) { it.id }
-            // After a long disconnect the newest page may have no overlap with our cache.
-            // Restart pagination in that case so the gap cannot hide intervening runs.
-            val overlaps = previous.any { it.id in ids && !it.status.isActive }
-            if (!earlier && !overlaps && previous.isNotEmpty()) pages.reset()
-            val tail = when {
-                earlier -> previous
-                !overlaps -> emptyList()
-                else -> previous.filterNot { it.id in ids || it.status.isActive }
-            }
-            val combined = (live + incoming + tail).distinctBy { it.id }
-            if (earlier || tail.isEmpty()) older = page.older
-            combined.filter { it.isUnseenResult() }.forEach { blue += it.id }
-            runs = combined
+            val merged = mergeRoutineRunPage(
+                RunPage(previous, older), pagedIds, page.copy(runs = incoming), live, earlier,
+            )
+            if (merged.reset) pages.reset()
+            pagedIds = merged.pagedIds
+            older = merged.older
+            merged.runs.filter { it.isUnseenResult() }.forEach { blue += it.id }
+            runs = merged.runs
             loaded = true
             if (!marked && !earlier) {
                 // markSeen clears the whole routine, including pages not yet on screen.
