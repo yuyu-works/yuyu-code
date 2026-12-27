@@ -6,15 +6,17 @@ import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as artifactsProtocol from '../main/ets/state/ArtifactsProtocol.ts';
-import { HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
+import { HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
 import * as mobileDeviceProblems from '../main/ets/state/MobileDeviceProblems.ts';
 import * as mobileDeviceProtocol from '../main/ets/state/MobileDeviceProtocol.ts';
 import * as providerEdits from '../main/ets/state/ProviderEdits.ts';
 import * as providersProtocol from '../main/ets/state/ProvidersProtocol.ts';
 import * as sshVaultEdits from '../main/ets/state/SshVaultEdits.ts';
 import * as sshVaultProtocol from '../main/ets/state/SshVaultProtocol.ts';
+import * as marketText from '../main/ets/yuyu/YuyuMarketText.ts';
 import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { subscriptionExpiryTitle } from '../main/ets/yuyu/YuyuSoundText.ts';
 import * as sshText from '../main/ets/yuyu/YuyuSshText.ts';
@@ -33,10 +35,11 @@ afterEach(async () => {
 });
 
 const parts = {
+  tabComputers,
   SUBSCRIPTION_DATES: false, subscriptionExpiryTitle,
-  isUnsentHostRequest,
+  HostRequestNotStarted, isUnsentHostRequest,
   ...kit,
-  ...serverCopy,
+  ...serverCopy, ...marketText,
   ...artifactsProtocol,
   ...mobileDeviceProblems,
   ...mobileDeviceProtocol,
@@ -498,6 +501,44 @@ function startServer(page) {
   page.openAddServer();
   page.srvHost = SSH_ADDED.host;
 }
+
+test('a locked memory switch is retryable without checking a receipt', async () => {
+  const { store, asked } = paired();
+  const client = store.clients.get('h1');
+  client.isAppLocked = () => true;
+  await assert.rejects(store.setMemoryEnabled('h1', true), /Unlock the app|请先解锁应用/);
+  assert.equal(store.hostSwitchStatus('h1', 'memory'), '');
+  assert.deepEqual(asked, []);
+});
+
+test('SSH keeps a server edit ready to save again after an app lock', async () => {
+  const mac = paired({ 'sshVault.get': SSH_LIST, 'sshVault.upsertServer': SSH_ADDED });
+  const page = await openPage(SshServersPage, mac);
+  const client = mac.store.clients.get('h1');
+  startServer(page);
+  client.isAppLocked = () => true;
+  await page.saveServer();
+  assert.equal(mac.asked.includes('sshVault.upsertServer'), false);
+  assert.equal(page.srvHost, SSH_ADDED.host);
+  assert.equal(page.canSave(), true);
+  assert.match(textOn(page), /not sent/i);
+  client.isAppLocked = () => false;
+  await page.saveServer();
+  assert.equal(mac.asked.filter(method => method === 'sshVault.upsertServer').length, 1);
+  assert.equal(page.viewMode, 'main');
+});
+
+test('SSH retains the import selection when the app locks before submission', async () => {
+  const { mac, page } = await chooseSshServer();
+  const client = mac.store.clients.get('h1');
+  const selected = [...page.importer.selected];
+  client.isAppLocked = () => true;
+  await press(page, 'Import 1');
+  assert.equal(mac.asked.includes('sshVault.importServers'), false);
+  assert.equal(page.importer.uncertain, false);
+  assert.deepEqual(page.importer.selected, selected);
+  assert.match(textOn(page), /Import request was not sent/);
+});
 
 test('SSH server edits clear the saved credential when None is selected', async () => {
   let record = { ...SSH_DB, credentialId: SSH_LOGIN.id };
@@ -2038,4 +2079,27 @@ test('a pairing notification read that finishes offline cannot authorize another
   assert.deepEqual(mac.asked, ['notifications.set', 'notifications.get', 'notifications.get']);
   assert.equal(dismissed, false);
   assert.ok(mac.store.hostSwitchStatus('h1', 'notifications'));
+});
+
+test('a panel link opens just its settings, survives retry and reports a removed plugin', async () => {
+  const board = { ...PLUGIN, id: 'board', contents: { ...PLUGIN.contents, title: 'Board', description: '',
+    settings: [{ key: 'summary', title: 'Show summary', type: 'boolean' }] } };
+  for (const language of ['en', 'zh-CN']) {
+    const missing = language === 'en' ? 'This plugin isn’t installed on this computer.' : '这台电脑上没有安装这个插件。';
+    const mac = paired({ 'plugins.list': rpcError('internal', REASON) });
+    const page = open(HostPluginsSettingsPage, {
+      store: mac.store, hostId: 'h1', pluginId: 'board', palette: {}, strings: { language },
+    });
+    await settled();
+    assert.ok(textOn(page).includes(REASON));
+    assert.ok(!textOn(page).includes(missing));
+    mac.handlers['plugins.list'] = [PLUGIN, board];
+    await press(page, parts.hostAdminStrings(language).retry);
+    assert.match(textOn(page), /Board.*Show summary/);
+    assert.doesNotMatch(textOn(page), /Linear/);
+    mac.handlers['plugins.list'] = [PLUGIN];
+    await page.load();
+    assert.ok(textOn(page).includes(missing));
+    assert.doesNotMatch(textOn(page), /Linear|Show summary/);
+  }
 });

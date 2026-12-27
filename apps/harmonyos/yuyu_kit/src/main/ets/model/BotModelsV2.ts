@@ -7,6 +7,7 @@
 
 import { wordedText } from '../yuyu/HostMessage';
 import type { HostMessage } from '../yuyu/HostMessage';
+import { approvalToolTitle } from '../yuyu/YuyuBrand';
 import type { ConfigChoice, PermissionRequest, SessionConfig, SessionSummary, ThreadEntry, ToolKind } from './DomainModels';
 import type { FromDevice } from './ThreadRequestModels';
 import { standardBotLimits } from './BotLimits';
@@ -270,8 +271,8 @@ export function botGrantDisplayName(grant: BotGrant): string {
 }
 
 export function botGrantIsFullAccess(grant: BotGrant): boolean {
-  if (grant.kind === 'ssh' || grant.kind === 'mcp_tool') return false;
-  return grant.level === 'full';
+  if (grant.kind === 'ssh') return grant.level === 'exec';
+  return grant.kind !== 'mcp_tool' && grant.level === 'full';
 }
 
 export function botGrantWithLevel(grant: BotGrant, level: BotGrantLevel): BotGrant {
@@ -688,6 +689,7 @@ export interface BotGrantAsk {
   level: BotGrantLevel;
   expiresAt: number;
   registerProjectOnly?: boolean;
+  unregisterProjectOnly?: boolean;
   ssh?: BotGrantSshAsk;
 }
 
@@ -1165,6 +1167,7 @@ export interface BotTargetAccessEntry {
   requestedProjectName?: string;
   requestedFolder?: boolean;
   registerProjectOnly?: boolean;
+  unregisterProjectOnly?: boolean;
   availableProjects: BotTargetAccessProjectItem[];
   existingProjects: string[];
   reason: string;
@@ -1257,6 +1260,8 @@ export function botWorkRequestWaits(entry: BotWorkRequestEntry): boolean {
 }
 
 export function botWorkRequestTitle(entry: BotWorkRequestEntry, shown: string): string {
+  const title = entry.permission !== undefined ? approvalToolTitle(entry.permission, shown) : undefined;
+  if (title !== undefined) return title;
   return entry.toolTitle.length > 0 ? wordedText(entry.toolTitleMessage, entry.toolTitle, shown) : entry.workSessionTitle;
 }
 

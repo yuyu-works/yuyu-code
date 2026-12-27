@@ -11,6 +11,8 @@ import * as marketText from '../main/ets/yuyu/YuyuMarketText.ts';
 import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { openApp } from './app-store.mjs';
+import { tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
+import * as batchUpdates from '../main/ets/yuyu/YuyuUpdateBatch.ts';
 
 const REASON = 'The disk is full';
 const settled = async () => { for (let i = 0; i < 20; i++) await new Promise(setImmediate); };
@@ -25,7 +27,7 @@ afterEach(async () => {
 });
 
 const parts = {
-  ...kit, ...serverCopy, ...marketText, yuyuUiCopy, scaledFont: (size) => size, setTimeout: () => 0, clearTimeout() {},
+  ...kit, ...serverCopy, ...marketText, ...batchUpdates, yuyuUiCopy, scaledFont: (size) => size, setTimeout: () => 0, clearTimeout() {},
   AppStorage: { setOrCreate: (_, toast) => told.push(toast.message), get: () => undefined },
   pasteboard: { getSystemPasteboard: () => ({ setData: async () => {} }), createData: () => ({}) },
 };
@@ -69,9 +71,11 @@ const ASKING = update({ kind: 'ready', version: '1.1.0' }, {
 });
 
 /** A phone paired with one computer, which refuses with an error, or with `refusal` as its answer. */
-async function paired(status = READY) {
-  const { store } = openApp(new Map(), { rpcFailureWords: serverCopy.rpcFailureWords, ...marketText });
-  const mac = { store, asked: [], refuse: undefined, plugin, applied: [] };
+async function paired(status = READY, system = {}) {
+  const lock = { isLocked: false, lockCount: 0 };
+  const { store } = openApp(new Map(), { rpcFailureWords: serverCopy.rpcFailureWords, ...marketText,
+    ...batchUpdates, tabComputers, ...system, securityLock: lock, LiveHost: { pairingKey: id => id + '/' + mac.pairing } });
+  const mac = { store, lock, pairing: 1, answered: [], asked: [], refuse: undefined, plugin, applied: [] };
   const answers = {
     'plugins.list': () => [mac.plugin], 'sharing.status': () => sharing, 'updates.status': () => status,
     'sharing.refresh': () => sharing, 'sharing.remove': () => ({ ...sharing, cloudflare: null }),
@@ -82,10 +86,11 @@ async function paired(status = READY) {
   const client = new HostSessions('h1', 'Mac', async (raw) => {
     const { id, method, params } = JSON.parse(raw);
     if (method === 'plugins.applyUpdate') mac.applied.push(params);
+    if (method === 'updates.confirm') mac.answered.push(params);
     mac.asked.push(method);
     const reply = (rest) => client.receive(JSON.parse(JSON.stringify({ id, ...rest })));
     if (mac.refuse === undefined || method === 'plugins.list') {
-      const answer = answers[method] ?? (method.startsWith('updates.') ? () => status : () => plugin);
+      const answer = answers[method] ?? (method.startsWith('updates.') ? () => mac.updateReply ?? status : () => plugin);
       return reply({ type: 'response', result: answer() });
     }
     if (mac.refuse.failed !== undefined) return reply({ type: 'response', result: mac.refuse });
@@ -289,6 +294,570 @@ test('a page the computer could not take back stays listed, and goes once it is'
   assert.ok(!textOn(page).includes('art-1') && textOn(page).includes(copy.sharingNoPublished), textOn(page));
 });
 
+function statusEvent(mac, status) {
+  mac.store.clients.get('h1').receive({ type: 'event', event: { type: 'updates.changed', status } });
+}
+
+const changedQuestion = (patch) => ({ ...ASKING, confirmation: { ...ASKING.confirmation, ...patch } });
+
+test('update answers belong to the question and computer shown when the button was drawn', async () => {
+  for (const type of [HostUpdatesPage, FleetUpdateSheet]) {
+    for (const change of ['gone', 'request', 'choices', 'unsaved', 'connection', 'pairing', 'lock']) {
+      const mac = await paired(ASKING);
+      const page = await show(type, mac);
+      const old = controls(page).filter(c => c.label === copy.updateRestartNow).at(-1);
+      if (change === 'gone') statusEvent(mac, READY);
+      if (change === 'request') statusEvent(mac, changedQuestion({ requestId: 'r2' }));
+      if (change === 'choices') statusEvent(mac, changedQuestion({ choices: ['now', 'cancel'] }));
+      if (change === 'unsaved') statusEvent(mac, changedQuestion({ busy: { ...ASKING.confirmation.busy, unsavedFiles: 1 } }));
+      if (change === 'connection') mac.store.connections.get('h1').connectionGeneration = 2;
+      if (change === 'pairing') mac.pairing++;
+      if (change === 'lock') mac.lock.lockCount++;
+      old.press();
+      await settled();
+      assert.deepEqual(mac.asked, [], change);
+      if (change === 'unsaved') assert.ok(textOn(page).includes(copy.updateUnsavedWarning));
+      if (change === 'request') {
+        await press(page, copy.updateRestartNow, -1);
+        assert.deepEqual(mac.answered, [{ requestId: 'r2', action: 'now' }]);
+      }
+    }
+  }
+});
+
+// Hold the first write as an earlier attachment would, then use the link's send check.
+function holdUpdate(mac) {
+  const client = mac.store.clients.get('h1');
+  client.isAppLocked = () => mac.store.isAppLocked();
+  const send = client.send;
+  const gate = Promise.withResolvers();
+  let queued = false;
+  client.send = async (raw, upload, timeout, current, mode) => {
+    if (JSON.parse(raw).method.startsWith('updates.')) {
+      queued = true;
+      await gate.promise;
+      if (!current()) throw new Error('cancelled');
+    }
+    return send(raw, upload, timeout, current, mode);
+  };
+  return async () => {
+    assert.ok(queued);
+    gate.resolve();
+    await settled();
+  };
+}
+
+test('individual update buttons keep the computer and unlocked session seen at render and first write', async () => {
+  for (const pageType of [HostUpdatesPage, FleetUpdateSheet]) {
+    for (const change of ['lock', 'background', 'connection', 'pairing', 'account']) {
+      const mac = await paired(READY);
+      const page = await show(pageType, mac);
+      const release = holdUpdate(mac);
+      await press(page, pageType === HostUpdatesPage ? copy.updateRestartToInstall : copy.updateRestartNow, -1);
+      if (change === 'lock') {
+        mac.lock.isLocked = true;
+        mac.lock.lockCount++;
+      }
+      if (change === 'background') mac.store.foreground = false;
+      if (change === 'connection') mac.store.connections.get('h1').connectionGeneration = 2;
+      if (change === 'pairing') mac.pairing++;
+      if (change === 'account') mac.store.accountConnectionEpoch++;
+      await release();
+      assert.deepEqual(mac.asked, [], change);
+      assert.equal(mac.store.hostUpdateBusy('h1'), false);
+    }
+    const mac = await paired(AVAILABLE);
+    const page = await show(pageType, mac);
+    const old = controls(page).find(c => c.label === copy.updateDownloadNow);
+    mac.pairing++;
+    old.press();
+    await settled();
+    assert.deepEqual(mac.asked, []);
+    await press(page, copy.updateDownloadNow);
+    assert.deepEqual(mac.asked, ['updates.download']);
+  }
+});
+
+test('update answers recheck the choices and unsaved work as the send queue drains', async () => {
+  const mac = await paired(ASKING);
+  const page = await show(HostUpdatesPage, mac);
+  const release = holdUpdate(mac);
+  await press(page, copy.updateRestartNow);
+  statusEvent(mac, changedQuestion({ busy: { ...ASKING.confirmation.busy, unsavedFiles: 1 } }));
+  await release();
+  assert.deepEqual(mac.asked, []);
+  assert.equal(mac.store.hostUpdateErrorByHost.h1, undefined);
+  assert.ok(textOn(page).includes(copy.updateUnsavedWarning));
+});
+
+const started = { ...DOWNLOADING, phase: 'downloading', requestId: 'r1', initiator: ASKING.confirmation.initiator };
+const prompt = { ...ASKING, requestId: 'r1', initiator: started.initiator };
+
+async function beginBatch(reply = started, rejected = false) {
+  const mac = await paired(AVAILABLE);
+  mac.store.hostDeviceIds.set('h1', 'me');
+  const sheet = await show(FleetUpdateSheet, mac);
+  await press(sheet, copy.fleetStrategyNow);
+  mac.refuse = rejected ? ERROR : undefined;
+  mac.updateReply = reply;
+  await press(sheet, copy.fleetUpdateAll);
+  mac.refuse = undefined;
+  mac.updateReply = READY;
+  return { mac, sheet };
+}
+
+test('a cancelled or refused batch cannot answer a later individual update', async () => {
+  for (const rejected of [false, true]) {
+    const { mac, sheet } = await beginBatch(started, rejected);
+    if (!rejected) await press(sheet, copy.updateCancel);
+    statusEvent(mac, AVAILABLE);
+    const single = await show(HostUpdatesPage, mac);
+    await press(single, copy.updateDownloadNow);
+    statusEvent(mac, changedQuestion({ requestId: 'solo-2' }));
+    await settled();
+    assert.deepEqual(mac.asked, rejected ? ['updates.download', 'updates.download'] :
+      ['updates.download', 'updates.cancel', 'updates.download']);
+  }
+});
+
+test('a batch answers only its own acknowledged update once, including an immediate question', async () => {
+  for (const reply of [started, prompt]) {
+    const { mac } = await beginBatch(reply);
+    statusEvent(mac, prompt);
+    await settled();
+    statusEvent(mac, prompt);
+    await settled();
+    assert.deepEqual(mac.answered, [{ requestId: 'r1', action: 'now' }]);
+  }
+});
+
+test('a batch stops at a new request, version, owner, pairing, cancellation or completion', async () => {
+  for (const change of ['request', 'version', 'device', 'pairing', 'owner', 'cancel', 'complete', 'missing', 'unsaved']) {
+    const { mac } = await beginBatch(change === 'missing' ? DOWNLOADING : started);
+    if (change === 'request') statusEvent(mac, changedQuestion({ requestId: 'another' }));
+    if (change === 'version') statusEvent(mac, changedQuestion({ version: '3.0.0' }));
+    if (change === 'device') statusEvent(mac, changedQuestion({ initiator: { kind: 'remote', deviceId: 'elsewhere' } }));
+    if (change === 'pairing') mac.pairing++;
+    if (change === 'owner') mac.store.accountConnectionEpoch++;
+    if (change === 'cancel') statusEvent(mac, { ...started, phase: 'cancelled' });
+    if (change === 'complete') statusEvent(mac, update({ kind: 'idle' }, { current: '1.1.0' }));
+    if (change === 'unsaved') statusEvent(mac, changedQuestion({ busy: { ...ASKING.confirmation.busy, unsavedFiles: 1 } }));
+    statusEvent(mac, prompt);
+    await settled();
+    assert.deepEqual(mac.answered, [], change);
+  }
+});
+
+function leaveAndReturn(mac) {
+  const { store } = mac;
+  Object.assign(store.connections.get('h1'), { setForeground() {} });
+  Object.assign(store, { refreshDevices: async () => {}, readChangingLists() {}, connectDeferredPairs() {} });
+  store.setForeground(false);
+  store.setForeground(true);
+}
+
+test('backgrounding retires queued update choices even on the same connection', async () => {
+  for (const [type, status, label] of [
+    [HostUpdatesPage, prompt, copy.updateRestartNow],
+    [HostUpdatesPage, READY, copy.updateRestartToInstall],
+    [FleetUpdateSheet, READY, copy.fleetUpdateAll],
+  ]) {
+    const mac = await paired(status);
+    const page = await show(type, mac);
+    const release = holdUpdate(mac);
+    const old = controls(page).find(c => c.label === label);
+    await press(page, label);
+    leaveAndReturn(mac);
+    await release();
+    const updates = () => mac.asked.filter(method => method.startsWith('updates.'));
+    assert.deepEqual(updates(), [], label);
+    old.press();
+    await settled();
+    assert.deepEqual(updates(), [], label);
+    await press(page, label);
+    assert.equal(updates().length, 1);
+  }
+});
+
+test('backgrounding retires an accepted batch decision before the timing question arrives', async () => {
+  const { mac, sheet } = await beginBatch();
+  leaveAndReturn(mac);
+  statusEvent(mac, prompt);
+  await settled();
+  assert.deepEqual(mac.answered, []);
+  await press(sheet, copy.updateRestartNow, -1);
+  assert.deepEqual(mac.answered, [{ requestId: 'r1', action: 'now' }]);
+});
+
+test('update all uses only the computers, actions and strategy shown together', async () => {
+  for (const change of ['add', 'replace', 'strategy', 'version', 'action', 'device', 'pairing', 'connection', 'account']) {
+    const mac = await paired(READY);
+    const { store } = mac;
+    const calls = [];
+    const other = new HostSessions('h2', 'Other', async raw => {
+      const req = JSON.parse(raw);
+      calls.push(req.method);
+      other.receive({ type: 'response', id: req.id, result: READY });
+    }, update => store.receiveUpdate('h2', update));
+    store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Other' });
+    store.clients.set('h2', other);
+    const sheet = await show(FleetUpdateSheet, mac);
+    const old = controls(sheet).find(c => c.label === copy.fleetUpdateAll);
+    assert.deepEqual(store.fleetUpdateSummary().primaryHosts.map(h => h.id), ['h1']);
+    if (change === 'add' || change === 'replace') {
+      other.receive({ type: 'event', event: { type: 'updates.changed', status: READY } });
+      if (change === 'replace') statusEvent(mac, update({ kind: 'idle' }, { current: '1.1.0' }));
+    }
+    if (change === 'strategy') await press(sheet, copy.fleetStrategyNow);
+    if (change === 'version') statusEvent(mac, update({ kind: 'ready', version: '1.2.0' }));
+    if (change === 'action') statusEvent(mac, AVAILABLE);
+    if (change === 'device') store.hostDeviceIds.set('h1', 'another');
+    if (change === 'pairing') mac.pairing++;
+    if (change === 'connection') store.connections.get('h1').connectionGeneration = 2;
+    if (change === 'account') store.accountConnectionEpoch++;
+    old.press();
+    await settled();
+    assert.deepEqual([mac.asked, calls], [[], []], change);
+    await press(sheet, copy.fleetUpdateAll);
+    assert.deepEqual(mac.asked, change === 'replace' ? [] : [change === 'action' ? 'updates.download' : 'updates.restart']);
+    assert.deepEqual(calls, ['add', 'replace'].includes(change) ? ['updates.restart'] : []);
+    other.close();
+  }
+});
+
+test('update starts keep the offered version and phase through the first write', async () => {
+  for (const [status, label, type] of [
+    [READY, copy.updateRestartToInstall, HostUpdatesPage],
+    [READY, copy.updateRestartNow, FleetUpdateSheet],
+    [READY, copy.fleetUpdateAll, FleetUpdateSheet],
+    [AVAILABLE, copy.updateDownloadNow, HostUpdatesPage],
+    [AVAILABLE, copy.updateDownloadNow, FleetUpdateSheet],
+    [AVAILABLE, copy.fleetUpdateAll, FleetUpdateSheet],
+  ]) {
+    const changes = [update({ kind: status.state.kind, version: '1.2.0' }), status === READY ? prompt : started];
+    if (status === AVAILABLE) changes.push(update({ ...status.state, mode: 'link' }));
+    for (const next of changes) {
+      const mac = await paired(status);
+      const page = await show(type, mac);
+      const old = controls(page).filter(c => c.label === label).at(-1);
+      const release = holdUpdate(mac);
+      await press(page, label, -1);
+      statusEvent(mac, next);
+      await release();
+      old.press();
+      await settled();
+      assert.deepEqual(mac.asked, [], label);
+      assert.equal(mac.store.hostUpdateBusy('h1'), false);
+      assert.equal(mac.store.hostUpdateErrorByHost.h1, undefined);
+      assert.equal(mac.store.hostUpdateTrackersByHost.h1.status.stateKind, next.state.kind);
+    }
+  }
+});
+
+test('update cancellation stays with the displayed timing question', async () => {
+  const mac = await paired(prompt);
+  mac.store.hostDeviceIds.set('h1', 'me');
+  const page = await show(HostUpdatesPage, mac);
+  const old = controls(page).find(c => c.label === copy.updateCancel);
+  const release = holdUpdate(mac);
+  await press(page, copy.updateCancel);
+  statusEvent(mac, { ...prompt, requestId: 'r2', confirmation: { ...prompt.confirmation, requestId: 'r2' } });
+  await release();
+  old.press();
+  await settled();
+  assert.deepEqual(mac.asked, []);
+  await press(page, copy.updateCancel);
+  assert.deepEqual(mac.asked, ['updates.confirm']);
+  assert.deepEqual(mac.answered, [{ requestId: 'r2', action: 'cancel' }]);
+});
+
+test('update cancellation tracks a download or idle wait, allowing progress on the same request', async () => {
+  const waiting = { ...READY, phase: 'waiting_for_idle', requestId: 'r1', initiator: started.initiator,
+    restartWhenIdle: { sessions: 1, terminals: 0 } };
+  for (const type of [HostUpdatesPage, FleetUpdateSheet]) {
+    for (const next of [{ ...started, requestId: 'r2' }, waiting, { ...started, progress: 40 }]) {
+      const mac = await paired(started);
+      mac.store.hostDeviceIds.set('h1', 'me');
+      const page = await show(type, mac);
+      const release = holdUpdate(mac);
+      await press(page, copy.updateCancel);
+      statusEvent(mac, next);
+      await release();
+      assert.deepEqual(mac.asked, next.progress === 40 ? ['updates.cancel'] : []);
+      if (next === waiting) {
+        const old = controls(page).find(c => c.label === copy.updateCancel);
+        statusEvent(mac, { ...waiting, requestId: 'r2' });
+        old.press();
+        await settled();
+        assert.deepEqual(mac.asked, []);
+        await press(page, copy.updateCancel);
+        assert.deepEqual(mac.asked, ['updates.cancel']);
+      }
+    }
+  }
+});
+
+test('accepted updates show progress on the single page until the next phase', async () => {
+  const accepted = { ...READY, requestId: 'r1', initiator: started.initiator, phase: 'accepted' };
+  for (const [type, status, label] of [
+    [HostUpdatesPage, READY, copy.updateRestartToInstall],
+    [FleetUpdateSheet, READY, copy.fleetUpdateAll],
+    [HostUpdatesPage, prompt, copy.updateRestartNow],
+  ]) {
+    const mac = await paired(status);
+    const page = await show(HostUpdatesPage, mac);
+    const first = type === HostUpdatesPage ? page : await show(type, mac);
+    mac.updateReply = accepted;
+    await press(first, label);
+    assert.equal(mac.store.hostUpdateBusy('h1'), false);
+    const again = controls(page).find(c => c.label === copy.updateRestartToInstall);
+    if (again) await press(page, copy.updateRestartToInstall);
+    assert.deepEqual(mac.asked, [status === prompt ? 'updates.confirm' : 'updates.restart']);
+    assert.equal(again, undefined);
+    assert.ok(textOn(page).includes(batchUpdates.updateProcessingText('en')));
+    if (type === FleetUpdateSheet) {
+      assert.ok(textOn(first).includes(batchUpdates.updateProcessingText('en')));
+      assert.ok(!controls(first).some(c => c.label === copy.fleetUpdateAll || c.label === copy.updateCancel));
+    }
+    statusEvent(mac, READY);
+    assert.ok(controls(page).some(c => c.label === copy.updateRestartToInstall));
+  }
+});
+
+test('update actions share one pending call per computer across both pages', async () => {
+  for (const [status, label, method] of [
+    [READY, copy.updateRestartToInstall, 'restart'], [AVAILABLE, copy.updateDownloadNow, 'download'],
+    [ASKING, copy.updateRestartNow, 'confirm'], [DOWNLOADING, copy.updateCancel, 'cancel'],
+    [READY, copy.updateCheckNow, 'check'], [READY, copy.updateDismiss, 'dismiss'],
+  ]) {
+    const mac = await paired(status);
+    const page = await show(HostUpdatesPage, mac);
+    const sheet = await show(FleetUpdateSheet, mac);
+    const button = controls(page).find(c => c.label === label);
+    const client = mac.store.clients.get('h1');
+    const original = client.send;
+    const gate = Promise.withResolvers();
+    const writes = [];
+    client.send = async (raw, ...args) => {
+      writes.push(JSON.parse(raw).method);
+      await gate.promise;
+      return original(raw, ...args);
+    };
+    try {
+      button.press();
+      statusEvent(mac, status);
+      button.press();
+      void mac.store.fleetUpdateAll();
+      await settled();
+      assert.deepEqual(writes, ['updates.' + method]);
+      assert.ok(!controls(page).some(c => c.label === label));
+      assert.ok(!controls(sheet).some(c => c.label === copy.fleetUpdateAll || c.label === copy.fleetCheckAll));
+    } finally {
+      gate.resolve();
+      await settled();
+    }
+    assert.ok(controls(page).some(c => c.label === label), method);
+  }
+});
+
+test('update actions on another computer proceed, and disconnect retires only the old call', async () => {
+  const mac = await paired(READY);
+  const { store } = mac;
+  const calls = [];
+  const other = new HostSessions('h2', 'Other', async raw => {
+    const req = JSON.parse(raw);
+    calls.push(req.method);
+    other.receive({ type: 'response', id: req.id, result: READY });
+  }, change => store.receiveUpdate('h2', change));
+  store.hosts.push({ ...store.hosts[0], id: 'h2' });
+  store.clients.set('h2', other);
+  await other.call(other.wire.updatesStatus());
+  const old = Promise.withResolvers();
+  const next = Promise.withResolvers();
+  const client = store.clients.get('h1');
+  let started = 0;
+  client.call = () => ++started === 1 ? old.promise : next.promise;
+  const first = store.fleetUpdateAll();
+  await settled();
+  assert.deepEqual(calls, ['updates.status', 'updates.restart']);
+  store.markHostUpdateDisconnected('h1');
+  const second = store.restartHostUpdate('h1');
+  old.reject(new Error('offline'));
+  await first;
+  const duplicate = store.restartHostUpdate('h1');
+  assert.equal(started, 2);
+  assert.equal(store.hostUpdateErrorByHost.h1, undefined);
+  next.resolve({ updateStatus: store.hostUpdateTrackersByHost.h1.status });
+  await Promise.all([second, duplicate]);
+  assert.equal(store.hostUpdateBusy('h1'), false);
+});
+
+async function switchingComputer() {
+  const accountSession = { state: { status: 'signedIn', reading: { account: { id: 'A' } } } };
+  const mac = await paired(READY, { relayRegions: { accountChanged() {} }, accountSession, shownHostName: h => h.name });
+  const { store } = mac;
+  store.signedInAccount = 'A';
+  store.botShareQueue = () => ({ accountChanged() {} });
+  store.selectNewSessionDraft = store.syncSelection = store.updateUsageHosts = () => {};
+  store.refreshDevices = async () => {};
+  store.connections.get('h1').accountChanged = () => {
+    store.showHost({ id: 'h1', name: 'Computer A', addresses: [], platform: 'darwin', version: '1.0', account: 'A' },
+      'unreachable', 'other_account');
+    store.connections.get('h1').carriesBytes = false;
+  };
+  mac.changeAccount = signedOut => {
+    accountSession.state = signedOut ? { status: 'signedOut' } : { status: 'signedIn', reading: { account: { id: 'B' } } };
+    store.accountChanged();
+  };
+  return mac;
+}
+
+test('account updates exclude the previous computer, its error and its batch choices after logout or a switch', async () => {
+  for (const signedOut of [false, true]) {
+    const mac = await switchingComputer();
+    const { store } = mac;
+    mac.refuse = ERROR;
+    await assert.rejects(store.checkHostUpdate('h1'));
+    store.setFleetUpdateStrategy('now');
+    store.setFleetHostSkipped('h1', true);
+    mac.changeAccount(signedOut);
+    store.hosts.push({ id: 'h2', name: 'Computer B', connection: 'direct', signal: 'connected' });
+    const sheet = await show(FleetUpdateSheet, mac);
+    assert.doesNotMatch(textOn(sheet), /Computer A|The disk is full/);
+    assert.deepEqual(store.fleetUpdateSummary().hosts.map(h => h.id), ['h2']);
+    assert.deepEqual(store.hostUpdateErrorByHost, {});
+    assert.deepEqual(store.hostUpdateTrackersByHost, {});
+    assert.deepEqual(store.hostUpdateSupportedByHost, {});
+    assert.deepEqual(store.fleetSkippedHosts, {});
+    assert.equal(store.fleetStrategy, 'whenIdle');
+    statusEvent(mac, READY);
+    assert.deepEqual(store.hostUpdateTrackersByHost, {});
+  }
+});
+
+test('account updates ignore late responses and events even when the next account uses the same computer', async () => {
+  const mac = await switchingComputer();
+  const { store } = mac;
+  const client = store.clients.get('h1');
+  const pending = [];
+  client.send = async raw => { pending.push(JSON.parse(raw)); };
+  const check = store.fleetCheckAll();
+  const read = store.reconcileHostUpdateOnConnect('h1', '1.0.0');
+  await settled();
+  assert.deepEqual(pending.map(r => r.method), ['updates.check', 'updates.status']);
+  mac.changeAccount(false);
+  Object.assign(store.hosts[0], { signal: 'connected', connectionReason: undefined, connection: 'direct' });
+  statusEvent(mac, AVAILABLE);
+  const fresh = store.fleetCheckAll();
+  await settled();
+  for (const req of pending.slice(0, 2)) client.receive({ type: 'response', id: req.id, result: READY });
+  await Promise.all([check, read]);
+  assert.equal(store.hostUpdateTrackersByHost.h1.status.stateKind, 'available');
+  assert.equal(store.fleetCheckingAll, true);
+  assert.equal(pending.length, 3);
+  client.receive({ type: 'response', id: pending[2].id, result: DOWNLOADING });
+  await fresh;
+  assert.equal(store.hostUpdateTrackersByHost.h1.status.stateKind, 'downloading');
+  assert.equal(store.fleetCheckingAll, false);
+});
+
+test('account updates drop a resolved read and a rejected action that resume after the switch', async () => {
+  const mac = await switchingComputer();
+  const { store } = mac;
+  const client = store.clients.get('h1');
+  const status = store.hostUpdateTrackersByHost.h1.status;
+  client.call = async req => {
+    if (req.method === 'updates.status') return { updateStatus: status };
+    throw new Error(REASON);
+  };
+  const action = store.fleetUpdateAll();
+  const read = store.reconcileHostUpdateOnConnect('h1', '1.0.0');
+  mac.changeAccount(false);
+  await Promise.all([read, action]);
+  assert.deepEqual(store.hostUpdateTrackersByHost, {});
+  assert.deepEqual(store.hostUpdateSupportedByHost, {});
+  assert.deepEqual(store.hostUpdateErrorByHost, {});
+});
+
+const restarting = { ...READY, phase: 'restarting', requestId: 'restart-1' };
+
+async function restartPage(mac, delay = 0) {
+  const timers = new Map();
+  let now = (mac.store.hostUpdateTrackersByHost.h1.restartSession?.startedAt ?? Date.now()) + delay;
+  let id = 0;
+  const { HostUpdatesPage: Page } = load('pages/HostUpdatesPage.ets', {
+    ...parts, Date: { now: () => now },
+    setTimeout: (run, ms) => { timers.set(++id, { run, at: now + ms }); return id; },
+    clearTimeout: key => timers.delete(key),
+  });
+  const page = await show(Page, mac);
+  page.strings.hostsReconnect = 'Reconnect';
+  const advanceTo = when => {
+    now = when;
+    for (const [key, timer] of [...timers]) {
+      if (timer.at <= now) {
+        timers.delete(key);
+        timer.run();
+      }
+    }
+  };
+  return { page, timers, advanceTo };
+}
+
+function disconnectForRestart(mac) {
+  mac.store.markHostUpdateDisconnected('h1');
+  Object.assign(mac.store.hosts[0], { signal: 'unreachable', connection: 'offline' });
+}
+
+test('restart timeout refreshes the open page and reconnects only the original computer without another install', async () => {
+  const mac = await paired();
+  const { page, timers, advanceTo } = await restartPage(mac);
+  textOn(page);
+  statusEvent(mac, restarting);
+  disconnectForRestart(mac);
+  const end = mac.store.hostUpdateTrackersByHost.h1.restartSession.startedAt + kit.DEFAULT_RESTART_TIMEOUT_MS;
+  assert.ok(textOn(page).includes(copy.updateRestarting));
+  assert.equal(timers.size, 1);
+  advanceTo(end - 1);
+  assert.ok(textOn(page).includes(copy.updateRestarting));
+  advanceTo(end);
+  assert.equal(timers.size, 0);
+  assert.match(textOn(page), /check the computer/i);
+  assert.ok(!controls(page).some(c => c.label === copy.updateRestartToInstall));
+  const retried = [];
+  mac.store.reconnect = async id => retried.push(id);
+  const retry = controls(page).find(c => c.label === 'Reconnect');
+  retry.press();
+  mac.pairing++;
+  retry.press();
+  await settled();
+  assert.deepEqual(retried, ['h1']);
+  assert.deepEqual(mac.asked, []);
+  mac.store.hosts[0].signal = 'connected';
+  statusEvent(mac, update({ kind: 'idle' }, { current: '1.1.0' }));
+  assert.ok(textOn(page).includes(copy.updateCompleted));
+  assert.ok(!controls(page).some(c => c.label === 'Reconnect'));
+});
+
+test('restart timeout already elapsed on entry, or retired on departure or a completed update', async () => {
+  const mac = await paired(restarting);
+  disconnectForRestart(mac);
+  const expired = await restartPage(mac, 3600000);
+  expired.page.strings.language = 'zh-CN';
+  assert.match(textOn(expired.page), /可能还没装好.*电脑/);
+  assert.equal(expired.timers.size, 0);
+  const open = await restartPage(mac);
+  assert.equal(open.timers.size, 1);
+  open.page.aboutToDisappear();
+  assert.equal(open.timers.size, 0);
+  const active = await restartPage(mac);
+  textOn(active.page);
+  mac.store.hosts[0].signal = 'connected';
+  statusEvent(mac, update({ kind: 'idle' }, { current: '1.1.0' }));
+  assert.ok(textOn(active.page).includes(copy.updateCompleted));
+  assert.equal(active.timers.size, 0);
+});
+
 const updates = [
   [copy.updateRestartToInstall, 'restart', READY], [copy.updateDismiss, 'dismiss', READY],
   [copy.updateDownloadNow, 'download', AVAILABLE], [copy.updateCancel, 'cancel', DOWNLOADING],
@@ -350,7 +919,7 @@ test('a computer that drops the connection to restart as asked did not refuse', 
 });
 
 Object.assign(parts, load('theme/ProvidersThemesStrings.ets', parts), await import('../main/ets/yuyu/YuyuRoutineText.ts'));
-Object.assign(parts, load('theme/GitFilesStrings.ets', parts));
+Object.assign(parts, load('theme/GitFilesStrings.ets', parts), await import('../main/ets/yuyu/YuyuHostText.ts'));
 const { HostGeneralSettingsPage } = load('pages/HostGeneralSettingsPage.ets', parts);
 
 async function computerSettings(light) {
@@ -593,14 +1162,14 @@ for (const [index, draft, edited, refreshed] of [
     const { page, settings } = await computerSettings();
     const change = all(page, 'TextInput')[index].onChange[0];
     change(page[draft]);
-    assert.equal(page[edited], false);
+    assert.equal(page[edited](), false);
     settings.terminal.shellPath = '/bin/sh';
     settings.git.worktreeRoot = '/new';
     await page.load(false);
     assert.equal(page[draft], refreshed);
     assert.equal(page.canSavePaths(), false);
     change('/edited');
-    assert.equal(page[edited], true);
+    assert.equal(page[edited](), true);
     await page.load(false);
     assert.equal(page[draft], '/edited');
     assert.equal(page.canSavePaths(), true);
@@ -695,6 +1264,56 @@ test('saving paths checks for changes since the last push and between the two wr
   assert.deepEqual(sent, [{ path: '/local/sh' }]);
   assert.equal(page.canSavePaths(), false);
   folder.onChange[0]('/trees');
+  assert.equal(page.worktreeDirDraft, '/remote');
+  assert.equal(page.canSavePaths(), false);
+});
+
+test('saving both paths waits for the latest computer values and never resends a saved edit', async () => {
+  const mac = await computerSettings();
+  const { page, settings, sent } = mac;
+  const [shell, folder] = all(page, 'TextInput');
+  shell.onChange[0](' /bin/sh ');
+  folder.onChange[0](' /new ');
+  const hold = mac.holdRead = Promise.withResolvers();
+  await press(page, copy.save);
+  assert.equal(page.saving, true);
+  settings.git.worktreeRoot = '/remote';
+  pushSettings(mac);
+  mac.holdRead = undefined;
+  hold.resolve();
+  await settled();
+  assert.deepEqual(sent, []);
+  assert.equal(page.worktreeDirDraft, ' /new ');
+  await press(page, 'Keep mine');
+  await press(page, copy.save);
+  assert.deepEqual(sent, [{ path: '/bin/sh' }, { patch: { git: { worktreeRoot: '/new' } } }]);
+  assert.equal(told.at(-1), 'Saved');
+  assert.equal(page.canSavePaths(), false);
+  await page.saveTextFields();
+  assert.equal(sent.length, 2);
+});
+
+test('a failed read after saving the shell cannot overwrite a newer worktree folder', async () => {
+  const mac = await computerSettings();
+  const { page, settings, sent, store } = mac;
+  const [shell, folder] = all(page, 'TextInput');
+  shell.onChange[0]('/bin/sh');
+  folder.onChange[0]('/mine');
+  const saveShell = store.setHostShellPath.bind(store);
+  store.setHostShellPath = async (...args) => {
+    settings.git.worktreeRoot = '/remote';
+    mac.failRead = true;
+    await saveShell(...args);
+  };
+  await press(page, copy.save);
+  assert.deepEqual(sent, [{ path: '/bin/sh' }]);
+  assert.equal(settings.git.worktreeRoot, '/remote');
+  assert.equal(page.worktreeDirDraft, '/mine');
+  assert.equal(page.canSavePaths(), false);
+  mac.failRead = false;
+  await press(page, copy.retry);
+  assert.match(textOn(page), /\/remote/);
+  await press(page, 'Reload');
   assert.equal(page.worktreeDirDraft, '/remote');
   assert.equal(page.canSavePaths(), false);
 });
@@ -821,6 +1440,7 @@ test('permission switches disclose the same access and password handling as the 
     const file = new URL(`../../../../../src/shared/locales/${language}/settings.json`, import.meta.url);
     const { general } = JSON.parse(readFileSync(file, 'utf8'));
     page.strings = { language };
+    assert.match(textOn(page), language === 'zh-CN' ? /不会再次询问/ : /without asking again/);
     for (const field of ['agentPasswords', 'strictPermissions']) {
       assert.equal(page.switchNote(field), general[field].description);
     }

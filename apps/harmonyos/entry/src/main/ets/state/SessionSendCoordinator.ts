@@ -231,7 +231,7 @@ export class SessionSendCoordinator {
     if (input.explicitSwitch !== undefined && this.isSwitchTaken(sessionId)) return false;
 
     const hasWaitingAhead = initialDraft.held.some((entry: HeldMessage): boolean =>
-      entry.sending !== true && !entry.send?.needsReview);
+      entry.sending !== true && entry.denyRequestId === undefined && !entry.send?.needsReview);
     let deny: (() => Promise<boolean>) | undefined;
     if (action === 'deny') {
       if (hasWaitingAhead) {
@@ -329,9 +329,9 @@ export class SessionSendCoordinator {
     if (nextSwitch !== undefined) clearedDraft.switchTo = nextSwitch;
     else delete clearedDraft.switchTo;
     if (input.compactBeforeSend || deny !== undefined) {
-      // A restart during summary or denial must restore the draft, never replay a permission
-      // response as a prompt. Only the subsequent message gets a receipt and a sent mark.
+      // Only a separate message after a confirmed denial gets a message receipt.
       const waiting: HeldMessage = { ...item, sending: true };
+      if (deny !== undefined) waiting.denyRequestId = input.denyRequestId;
       clearedDraft.held = clearedDraft.held.concat([waiting]);
     }
     this.adapter.updateDraft(sessionId, clearedDraft);
@@ -411,7 +411,7 @@ export class SessionSendCoordinator {
       while ((this.sessionEpoch.get(sessionId) ?? 0) === epoch &&
           this.adapter.isLive(sessionId) && this.adapter.canSend(sessionId)) {
         const next = this.adapter.loadDraft(sessionId).held.find((item: HeldMessage): boolean =>
-          item.sending !== true && !skipped.has(item.id));
+          item.sending !== true && item.denyRequestId === undefined && !skipped.has(item.id));
         if (next === undefined) break;
         const queuedId = next.sendNow ? next.send?.queuedItemId : undefined;
         let status: PendingSendStatus | undefined = queuedId ? 'arrived' : undefined;
@@ -425,8 +425,10 @@ export class SessionSendCoordinator {
           if (!this.adapter.loadDraft(sessionId).held.some((item: HeldMessage): boolean => item.id === next.id)) continue;
           if (next.sendNow && (!this.adapter.isLive(sessionId) || !this.adapter.canSend(sessionId))) break;
         }
-        // checkSend confirms only the body. Send now also needs the fresh queue below.
-        if (status === 'arrived' && (!next.sendNow || !next.sent)) {
+        // Once review starts, the user can queue an identical message. A late receipt
+        // confirms the original body, but only its saved queue ID can authorize Send now.
+        const needsQueueId = next.sendNow === true && next.send?.needsReview === true && !queuedId;
+        if (status === 'arrived' && (!next.sendNow || !next.sent || needsQueueId)) {
           if (next.sendNow) this.adapter.onStillQueued?.();
           this.markArrived(sessionId, [next.id], next.switchTo !== undefined, true);
           await this.adapter.persistDraft(sessionId);
@@ -436,7 +438,7 @@ export class SessionSendCoordinator {
         const age = next.sent === undefined ? -1 : this.adapter.now() - next.sent.at;
         const review = next.send?.needsReview === true || (next.send?.unsure === true &&
           !(status === 'missing' && age >= 0 && age < AUTO_RETRY_MS));
-        if (next.sent !== undefined) {
+        if (next.sent !== undefined && !needsQueueId) {
           if (this.pendingResync.has(sessionId)) break;
           const raw = this.adapter.rawThread(sessionId);
           if (raw === undefined) break;
@@ -776,7 +778,8 @@ export class SessionSendCoordinator {
       // then put them back into the composer in order.
       const latest = this.adapter.loadDraft(sessionId);
       const toPutBack = latest.held.filter(
-        (entry: HeldMessage): boolean => entry.id === item.id || (entry.sending !== true && !entry.send?.needsReview),
+        (entry: HeldMessage): boolean => entry.id === item.id ||
+          (entry.sending !== true && entry.denyRequestId === undefined && !entry.send?.needsReview),
       );
       const putBackIds = new Set(toPutBack.map((entry: HeldMessage): string => entry.id));
       for (const entry of toPutBack) this.clearLateTimer(entry.id);

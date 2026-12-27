@@ -3,6 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as kit from '../main/ets/index.ts';
+import { openApp } from '../../../entry/src/test/app-store.mjs';
+import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { rpcFailureWords } from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
 import { controls, load, open } from './ets-page.mjs';
@@ -34,7 +36,8 @@ function sheet(raw, { fail } = {}) {
     hostId: 'mac', project: read(raw), palette: {}, strings: { language: 'zh-CN' },
     store: {
       isHostConnected: () => true, hostById: () => undefined, refreshHostProjects: async () => {},
-      readHostProject: async () => read(computer.raw),
+      hostConnectionGeneration: () => 1, projectFor: () => page.project,
+      readHostProject: async () => page.project,
       requestHost: async (_, method, params) => {
         if (fail !== undefined) throw fail;
         if (method === 'projects.rescan') return { path: APP, ...computer.raw };
@@ -55,6 +58,38 @@ function sheet(raw, { fail } = {}) {
 }
 
 const FULL = { icon: PICTURE, folders: [APP, '/code/docs'], ignoreRepositories: ['old'], repositories: [repo('lib')] };
+
+test('a project edit keeps changes received while reading the folder list', async () => {
+  const { store } = openApp();
+  const edit = sheet({ folders: [APP] });
+  const requests = [];
+  const client = new HostSessions('h1', 'Mac', async raw => requests.push(JSON.parse(raw)),
+    update => store.receiveUpdate('h1', update));
+  store.clients.set('h1', client);
+  const project = { path: APP, name: 'app', folders: [APP] };
+  const change = folder => client.receive({ type: 'event', event: {
+    type: 'projects.changed', projects: [{ ...project, folders: [APP, folder] }],
+  } });
+  let canSend;
+  Object.assign(edit.page.store, {
+    readHostProject: (_, path) => store.readHostProject('h1', path),
+    projectFor: (_, path) => store.projectFor('h1', path),
+    hostConnectionGeneration: () => store.hostConnectionGeneration('h1'),
+    requestHost: async (_, method, params, start, current) => {
+      edit.sent.push(params);
+      canSend = current;
+    },
+  });
+  edit.addFolder('/mobile');
+  const saving = edit.save();
+  change('/computer');
+  client.receive({ type: 'response', id: requests[0].id, result: [project] });
+  assert.deepEqual((await saving).folders, [APP, '/computer', '/mobile']);
+  assert.equal(canSend(), true);
+  change('/new');
+  assert.equal(canSend(), false);
+  client.close();
+});
 
 test('a new name goes out alone, also without a rescan', async () => {
   for (const raw of [{}, FULL]) {

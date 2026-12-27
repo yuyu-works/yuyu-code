@@ -176,6 +176,7 @@ function computers(records = [photo], disk = new Map(), previousUploads = 0) {
       wire: first.wire,
       async call(req, bytes, guard, mode) {
         if (req.method === 'projects.list') return { projects: state.projects };
+        if (req.method === 'agents.list') return { agents: await store.availableAgents(id) };
         if (req.method === 'attachments.held') return { heldAttachments: state.expired ? [] : req.params.ids };
         if (guard && !guard()) throw new Error('stale');
         state.writes.push([id, req.method, req.params, mode]);
@@ -195,7 +196,7 @@ function computers(records = [photo], disk = new Map(), previousUploads = 0) {
     save: (next) => { state.record = next; return true; },
     onNewSession: (...args) => state.routes.push(args),
   });
-  const editor = () => open(NewSessionPage, {
+  const editor = (route = {}) => open(NewSessionPage, {
     store, hosts: store.hosts, palette: {}, strings: { language: 'en' },
     agentDisplayRows: () => [], availableSlashCommands: () => [],
     shareId: record.payload.id, initialHostId: state.record.hostId, initialProjectPath: state.record.projectPath,
@@ -203,6 +204,7 @@ function computers(records = [photo], disk = new Map(), previousUploads = 0) {
     onResumeShare: (...args) => { state.reselect = args; },
     hasNoModelSources: () => false, effectiveConfig: () => [], providerArgForStart() {},
     defaultAgentIdFor: () => 'pi', onCreated: (id) => { state.created = id; },
+    ...route,
   });
   return Object.assign(state, { store, sheet, disk, editor });
 }
@@ -320,6 +322,72 @@ test('a late project list cannot redirect a photo, and only Send creates a sessi
   assert.equal(again.writes[0][2].prompt.length, 2);
   assert.equal(disk.get('new-session').text, 'keep me');
   assert.deepEqual(store.offlineBotShares, []);
+});
+
+test('a project share restores its agent, keeps later edits and opens the created session once', async () => {
+  const app = computers([{ content: 'review this' }]);
+  const agents = [{ id: 'pi', name: 'Pi' }, { id: 'codex', name: 'Codex' }];
+  app.store.hostAgentsByHost = { h2: agents };
+  app.store.availableAgents = async () => agents;
+  await choose(app);
+  const original = app.editor();
+  await tick();
+  original.picks = new Map([['old', true]]);
+  original.aboutToDisappear();
+  assert.equal(app.store.draftOptions(original.draftId()).agentId, 'pi');
+
+  app.sheet.agentMenu().find(item => item.value === 'Codex').action();
+  assert.equal(app.record.agentId, 'codex');
+  await app.sheet.submitSaveDraft();
+  const opened = [];
+  let props;
+  const { Index } = load('pages/Index.ets', {
+    ...kit, securityLock: app.lock, shareOwner: () => app.owner,
+    pendingShares: () => app.removed ? [] : [app.record],
+    savePendingShare: record => { app.record = record; return true; },
+    emptyInstanceSnapshot: () => ({}), emptySecuritySnapshot: () => ({ locked: false }),
+    backSteps: { tick: () => 3 }, NewSessionPage: args => { props = args; },
+  });
+  const home = Object.assign(new Index.struct(), {
+    store: app.store, inboxOwner: app.owner, isGated: () => false,
+    palette: () => ({}), strings: () => ({ language: 'en' }), isDark: () => false,
+    openSessionInStack: id => opened.push(id),
+  });
+  home.openNewSession('h2', '/p', undefined, undefined, app.record.payload.id);
+  home.ActiveNavRoute(home.topRoute());
+  const page = app.editor(props);
+  await tick();
+  assert.equal(page.agentId, 'codex');
+  assert.equal(page.picks.size, 0);
+  app.lock.isLocked = true;
+  assert.equal(page.chooseAgent('pi'), false);
+  assert.equal(app.record.agentId, 'codex');
+  app.lock.isLocked = false;
+  assert.equal(page.chooseAgent('pi'), true);
+  assert.equal(app.record.agentId, 'pi');
+  assert.equal(page.chooseAgent('codex'), true);
+  assert.equal(app.record.agentId, 'codex');
+  assert.deepEqual(app.writes, []);
+  await page.start();
+  assert.equal(app.writes[0][2].agentId, 'codex');
+  assert.equal(app.writes[0][3], 'noReplay');
+  assert.deepEqual(opened, ['h2/created']);
+  assert.deepEqual(home.navStack, []);
+});
+
+test('an agent removed after sharing is named before the draft can be sent with the available agent', async () => {
+  const app = computers([{ content: 'hello' }]);
+  app.store.hostAgentsByHost = { h2: [{ id: 'pi', name: 'Pi' }, { id: 'codex', name: 'Codex' }] };
+  await app.sheet.loadProjects('h2');
+  app.sheet.pickProject('/p');
+  app.sheet.agentMenu()[1].action();
+  await app.sheet.submitSaveDraft();
+  app.store.availableAgents = async () => [{ id: 'pi', name: 'Pi' }];
+  const page = app.editor();
+  await tick();
+  assert.equal(page.agentId, 'pi');
+  assert.match(page.agentSwitchNote, /codex.*Pi/);
+  assert.deepEqual(app.writes, []);
 });
 
 test('a shared draft stays in session mode when a remembered workflow loads', async () => {
@@ -1074,3 +1142,24 @@ for (const stage of ['moving', 'moved', 'reopened']) {
     assert.equal(disk.has(key + '.unreadable'), false);
   });
 }
+
+test('a late shared session error retains its request until the outcome is known', async () => {
+  for (const code of ['internal', 'timeout', 'host_restarted', 'forbidden']) {
+    const { app, page, sent, reply } = await sendingShare();
+    const id = app.writes.at(-1)[2].requestId;
+    app.lock.isLocked = true;
+    app.lock.lockCount++;
+    reply.reject(new HostCallError(code, code));
+    await sent;
+    assert.equal(app.removed, undefined);
+    const stored = app.disk.get(page.draftId());
+    assert.deepEqual(stored.shareSends?.map(send => send.requestId) ?? [], code === 'forbidden' ? [] : [id]);
+    page.aboutToDisappear();
+    const next = computers([photo, { content: 'first' }], app.disk);
+    await choose(next);
+    const reopened = next.editor();
+    await tick();
+    assert.equal(reopened.shareUnconfirmed, code !== 'forbidden');
+    assert.deepEqual(next.writes, []);
+  }
+});

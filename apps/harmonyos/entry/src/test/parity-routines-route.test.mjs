@@ -3,7 +3,7 @@ import test from 'node:test';
 import { openApp } from './app-store.mjs';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as protocol from '../main/ets/state/RoutineProtocol.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuRoutinesModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuRoutinesText.ts';
@@ -94,6 +94,60 @@ test('retry reloads the failed list only, without changing the global selection 
   assert.equal(child.view.rows.length, 2);
 });
 
+test('refresh retries only failed history on the selected computer until it arrives', async t => {
+  const history = [];
+  const rows = [routine('a', 'Sunrise'), routine('a', 'Noon', 'noon'), routine('b', 'Sunset')];
+  let attempts = 0;
+  const { page, child } = mount(t, {
+    routines: rows, routinesLoadedByHost: { a: true, b: true }, routineRunsByKey: {},
+    requestHost: async (host, method, params) => {
+      if (method === 'routines.list') return { routines: rows.filter(r => r.hostId === host) };
+      history.push([host, params.routineId]);
+      if (host !== 'a' || params.routineId !== 'daily') return { runs: [] };
+      if (++attempts < 3) throw new Error('timeout');
+      return { runs: [run('Morning report')] };
+    },
+  });
+  await tick();
+  assert.doesNotMatch(textOn(page), /Morning report/);
+  assert.deepEqual(history.sort(), [['a', 'daily'], ['a', 'noon'], ['b', 'daily']]);
+  history.length = 0;
+  child.onRefresh('b');
+  await tick();
+  assert.deepEqual(history, []);
+  refresh(page);
+  await tick();
+  assert.deepEqual(history, [['a', 'daily']]);
+  refresh(page);
+  await tick();
+  assert.match(textOn(page), /Morning report/);
+  refresh(page);
+  await tick();
+  assert.deepEqual(history, [['a', 'daily'], ['a', 'daily']]);
+});
+
+test('history refresh skips removed routines and unsupported computers', async t => {
+  const history = [];
+  const { page, store } = mount(t, {
+    routines: [routine('a', 'Sunrise'), routine('a', 'Noon', 'noon'), routine('b', 'Sunset')],
+    routinesLoadedByHost: { a: true, b: true }, routineRunsByKey: {},
+    requestHost: async (host, method, params) => {
+      if (method === 'routines.list') return { routines: store.routines.filter(r => r.hostId === host) };
+      history.push([host, params.routineId]);
+      if (host === 'b') throw new Error('method_not_found');
+      throw new Error('timeout');
+    },
+  });
+  await tick();
+  assert.equal(history.length, 3);
+  store.routines = store.routines.filter(r => r.name !== 'Sunrise');
+  textOn(page);
+  history.length = 0;
+  refresh(page);
+  await tick();
+  assert.deepEqual(history, [['a', 'noon']]);
+});
+
 test('a late list from a previous connection or owner cannot hide current routines', async t => {
   const pending = [];
   const { page, reconnect, store } = mount(t, { requestHost: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) });
@@ -129,6 +183,53 @@ test('history follows the routine id and is cancelled on removal and page exit',
   close();
   assert.deepEqual(cancelled, ['daily', 'noon']);
   assert.equal(events.size + connections.size, 0);
+});
+
+test('a cached unsupported computer is distinct from a successful empty routine list', async t => {
+  const { store } = openApp();
+  store.refreshPendingAsks = () => {};
+  const client = store.clients.get('h1');
+  const { RoutinesTabView } = load('pages/RoutinesTabView.ets', { ...scope, Scroller: class {} });
+  const legacy = open(RoutinesTabView, { store, lang: 'zh-CN', palette: LIGHT_PALETTE });
+  const cached = () => mount(t, {
+    hosts: [{ id: 'h1', name: 'Mac', online: true }], routines: store.routines,
+    routinesLoadedByHost: store.routinesLoadedByHost, routinesErrorByHost: store.routinesErrorByHost,
+    routinesUnsupportedByHost: store.routinesUnsupportedByHost,
+  }, { language: 'zh-CN' });
+  for (const code of ['unknown_method', 'method_not_found']) {
+    client.call = async () => { throw new Error(code); };
+    await store.refreshRoutines('h1');
+    const { page, child, calls } = cached();
+    assert.match(textOn(page), /这台电脑的版本还不支持定时任务/);
+    assert.equal(child.view.empty, false);
+    assert.equal(child.view.canCreate, false);
+    assert.deepEqual(calls, []);
+    assert.match(textOn(legacy), /这台电脑的版本还不支持定时任务/);
+    assert.equal(all(legacy, 'RoutinesEmptyState').length, 0);
+    client.call = async () => ({ fullRoutines: [] });
+    await store.refreshRoutines('h1');
+    const upgraded = cached();
+    assert.equal(upgraded.child.view.empty, true);
+    assert.equal(upgraded.child.view.canCreate, true);
+    assert.doesNotMatch(textOn(legacy), /不支持定时任务/);
+    assert.equal(all(legacy, 'RoutinesEmptyState').length, 1);
+  }
+});
+
+test('an old connection cannot mark an upgraded computer unsupported', async () => {
+  const { store } = openApp();
+  store.refreshPendingAsks = () => {};
+  const old = Promise.withResolvers();
+  const client = store.clients.get('h1');
+  client.call = () => old.promise;
+  const first = store.refreshRoutines('h1');
+  store.connections.get('h1').connectionGeneration = 2;
+  client.call = async () => ({ fullRoutines: [] });
+  await store.refreshRoutines('h1');
+  old.reject(new Error('unknown_method'));
+  await first;
+  assert.equal(store.routinesLoadedByHost.h1, true);
+  assert.equal(store.routinesUnsupportedByHost.h1, undefined);
 });
 
 test('a missing list hides its actions and a missing history method leaves the routine usable', async t => {

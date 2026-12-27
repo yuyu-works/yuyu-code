@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { posix } from 'node:path';
-import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostRequestNotStarted } from '../main/ets/state/HostSessions.ts';
 import { HostStorageState } from '../main/ets/state/HostStorageState.ts';
 import { HostImportState } from '../main/ets/state/HostImportState.ts';
 
@@ -239,6 +239,29 @@ test('late cleanup and import replies cannot update another host', async () => {
   assert.equal(imports.imported, 0, 'old import counted on new host');
   assert.equal(imports.rows.length, 1);
   assert.equal(imports.selected.size, 0);
+});
+
+test('a lock before cleanup or import keeps the scan and the selected sessions for retry', async () => {
+  const client = { async requestHost(id, method) {
+    if (method === 'storage.scan') return scan(category('caches'));
+    if (method === 'sessions.discoverImportable') return { sessions: sessions(1) };
+    throw new HostRequestNotStarted('locked');
+  } };
+  const storage = new HostStorageState(client, silent);
+  await storage.sync('a', true);
+  storage.toggle('caches');
+  storage.prepare();
+  await storage.clean();
+  assert.equal(storage.cleanNotSent, true);
+  assert.equal(storage.cleaning, false);
+  assert.deepEqual([...storage.selected], ['caches']);
+  const imports = new HostImportState(client, silent);
+  await imports.sync('a', true);
+  imports.selectAll('');
+  await imports.run();
+  assert.equal(imports.notSent, true);
+  assert.equal(imports.uncertain.size, 0);
+  assert.deepEqual([...imports.selected], [imports.rows[0].dedupeKey]);
 });
 
 test('a cancelled cleanup or a host error with offline text still needs a new scan', async () => {

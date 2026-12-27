@@ -104,9 +104,9 @@ export struct YuyuUsagePage {
     this.update();
   }
 
-  private get usage(): UsageState | null { return this.input ? this.input.usage : this.store.usage; }
+  private usage(): UsageState | null { return this.input ? this.input.usage : this.store.usage; }
 
-  private get failedHosts(): string[] { return this.input?.failedHosts ?? this.store.usageLimitsFailedHosts; }
+  private failedHosts(): string[] { return this.input?.failedHosts ?? this.store.usageLimitsFailedHosts; }
 
   private update(): void {
     this.now = Date.now();
@@ -290,7 +290,7 @@ export struct YuyuUsagePage {
       .justifyContent(FlexAlign.Center).accessibilityText(this.hostTitle())
       .onClick((): void => { if (this.board.hosts.length > 1) this.showMenu('hosts'); });
       GlassButton({ icon: 'refresh', label: this.words().again, palette: this.palette, isDark: this.isDark,
-        usable: this.board.online && !(this.input?.busy ?? this.store.usageLimitsBusy) && !this.usage?.loading,
+        usable: this.board.online && !(this.input?.busy ?? this.store.usageLimitsBusy) && !this.usage()?.loading,
         onTap: (): void => this.onRefresh(this.hostId) });
     }.constraintSize({ minHeight: BarSize.top }).width('100%');
   }
@@ -386,9 +386,9 @@ export struct YuyuUsagePage {
             .fontSize(scaledFont(TypeSize.facts, this.textSizeIndex)).fontColor(this.palette.ink2);
         }
       }
-      if (this.board.quota !== 'ready' || this.failedHosts.length) {
-        Text(this.failedHosts.length ?
-          this.failedHosts.join(' · ') + ' · ' + this.words().failed : this.quotaLine())
+      if (this.board.quota !== 'ready' || this.failedHosts().length) {
+        Text(this.failedHosts().length ?
+          this.failedHosts().join(' · ') + ' · ' + this.words().failed : this.quotaLine())
           .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex));
       }
       ForEach(this.input?.missingLimits ?? [], (name: string) => {
@@ -485,12 +485,12 @@ export struct YuyuUsagePage {
   @Builder
   private StatsTools() {
     UsageFilters({ palette: this.palette, language: this.language, isDark: this.isDark,
-      textSizeIndex: this.textSizeIndex, range: effectiveUsageRange(this.usage!.range, this.board.page), scope: this.usage!.scope,
+      textSizeIndex: this.textSizeIndex, range: effectiveUsageRange(this.usage()!.range, this.board.page), scope: this.usage()!.scope,
       metric: this.metric, agentId: this.agent, hostId: this.hostId, hosts: this.board.hosts,
       agents: this.board.agents, allHostsValue: this.board.allHostsValue, allAgentsValue: this.board.allAgentsValue,
       onOpenFilters: this.onOpenFilters, firstUsage: this.board.page?.summary.first ?? null,
       firstWeekday: this.board.page?.calendar.firstWeekday ?? 0, usedDays: this.board.usedDays,
-      fromComputer: this.usage?.status?.fromComputer === true,
+      fromComputer: this.usage()?.status?.fromComputer === true,
       onHostChange: (id: string): void => this.selectHost(id),
       onAgentChange: (id: string): void => this.selectAgent(id),
       onRangeChange: (range: UsageRange): void => this.selectRange(range),
@@ -530,14 +530,14 @@ export struct YuyuUsagePage {
   @Builder
   private Statistics() {
     Column({ space: 10 }) {
-      if (this.usage) {
+      if (this.usage()) {
         this.StatsTools();
       }
       ForEach(this.board.issues, (issue: UsageIssue) => {
         Text(this.issueText(issue)).fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex))
           .padding(10).backgroundColor(this.palette.subtle).borderRadius(14);
       });
-      if (this.exportError || this.usage?.syncError) {
+      if (this.exportError || this.usage()?.syncError) {
         Text(this.exportError ? this.words().exportFailed : this.words().syncFailed)
           .fontColor(this.palette.dangerStrong).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
       }

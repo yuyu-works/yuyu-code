@@ -1,4 +1,4 @@
-import type { DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { ArchiveWriter, DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage, HostSendCheck, HostSendMode, UploadGate } from '../../../../../yuyu_kit/src/main/ets/index';
 import { hostMessage, HostResponseError, shownLanguage, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
 import { needsUnlockedApp } from './AppLockActions';
 import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
@@ -12,8 +12,10 @@ type SendRequest = (
   message: string,
   upload?: Uint8Array,
   onRawResponse?: (bytes: Uint8Array) => void,
-  canSend?: (resending?: boolean) => boolean,
-  mode?: 'noReplay',
+  canSend?: HostSendCheck,
+  mode?: HostSendMode,
+  uploadGate?: UploadGate,
+  writeArchive?: ArchiveWriter,
 ) => Promise<void>;
 
 const REQUEST_TIMEOUT_MS: Map<string, number> = new Map<string, number>([
@@ -45,6 +47,7 @@ interface PendingCall {
   method: string;
   timer?: ReturnType<typeof setTimeout>;
   readAhead?: boolean;
+  shareDelivery?: boolean;
   started?: boolean;
   resolve(update: LiveSessionUpdate): void;
   reject(error: Error): void;
@@ -99,6 +102,7 @@ function saysSomething(update: LiveSessionUpdate): boolean {
  */
 export class HostSessions {
   isAppLocked: () => boolean = (): boolean => false;
+  writeGuard?: () => () => boolean;
   readonly wire: LiveSessions;
   private calls = new Map<number, PendingCall>();
   private frame: ReturnType<typeof setTimeout> | undefined;
@@ -158,11 +162,11 @@ export class HostSessions {
     if (this.probeId !== undefined) this.cancelRequest(this.probeId);
   }
 
-  call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: (resending?: boolean) => boolean,
-    mode?: 'noReplay'): Promise<LiveSessionUpdate> {
-    if (this.pictures === undefined) return this.watchedCall(request, upload, canSend, mode);
+  call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: HostSendCheck,
+    mode?: 'noReplay', uploadGate?: UploadGate): Promise<LiveSessionUpdate> {
+    if (this.pictures === undefined) return this.watchedCall(request, upload, canSend, mode, uploadGate);
     return this.pictures.following(request, upload,
-      (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload, canSend, mode));
+      (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload, canSend, mode, uploadGate));
   }
 
   /** Reads a session snapshot beside user-awaited requests: no slow-line wait, no 60s timer, no UI publish. */
@@ -210,50 +214,74 @@ export class HostSessions {
     };
   }
 
-  private watchedCall(request: LiveSessionRequest, upload?: Uint8Array, canSend?: (resending?: boolean) => boolean,
-    mode?: 'noReplay'): Promise<LiveSessionUpdate> {
+  private watchedCall(request: LiveSessionRequest, upload?: Uint8Array, canSend?: HostSendCheck,
+    mode?: 'noReplay', uploadGate?: UploadGate): Promise<LiveSessionUpdate> {
     // A panel refresh after reconnect must not interrupt an in-flight read-ahead.
-    if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload, undefined, canSend, mode);
+    if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload, undefined, canSend, mode, uploadGate);
     if (isSlowWatchedMethod(request.method)) {
       const finishSlow = this.slowMonitor.begin();
       return this.rawCall(request, upload, (): void => {
         finishSlow();
         if (this.slowMonitor.waitingCount === 0) this.cancelProbe();
-      }, canSend, mode);
+      }, canSend, mode, uploadGate);
     }
     if (isReadAheadYieldMethod(request.method)) {
-      return this.rawCall(request, upload, this.beginReadAheadWait(), canSend, mode);
+      return this.rawCall(request, upload, this.beginReadAheadWait(), canSend, mode, uploadGate);
     }
-    return this.rawCall(request, upload, undefined, canSend, mode);
+    return this.rawCall(request, upload, undefined, canSend, mode, uploadGate);
+  }
+
+  archive(request: LiveSessionRequest, valid: HostSendCheck, write: ArchiveWriter): Promise<LiveSessionUpdate> {
+    return this.rawCall(request, undefined, undefined, valid, 'noReplay', undefined, write);
   }
 
   private rawCall(
     request: LiveSessionRequest,
     upload?: Uint8Array,
     onSettled?: () => void,
-    current?: (resending?: boolean) => boolean,
+    current?: HostSendCheck,
     mode?: 'noReplay',
+    uploadGate?: UploadGate,
+    writeArchive?: ArchiveWriter,
   ): Promise<LiveSessionUpdate> {
     return new Promise((resolve, reject) => {
       const call: PendingCall = { method: request.method, resolve, reject, onSettled };
+      // The share owner applies this receipt after checking access and the destination.
+      if (uploadGate && (request.method === 'bots.sendMain' || request.method === 'bots.sendChat')) {
+        call.shareDelivery = true;
+      }
       const timeout = REQUEST_TIMEOUT_MS.get(request.method.startsWith('roles.') ? 'roles.*' : request.method);
       if (timeout !== undefined) {
         call.timer = setTimeout((): void => this.cancelRequest(request.id, 'Request timed out'), timeout);
       }
       this.calls.set(request.id, call);
       const needsUnlock = needsUnlockedApp(request.method);
-      if (this.isAppLocked() && needsUnlock) {
+      const locked = (): boolean => {
+        if (!needsUnlock || !this.isAppLocked()) return false;
+        // Let the share remember a local pause without marking its message as dispatched.
+        if (uploadGate) current?.(false, false);
+        return true;
+      };
+      if (locked()) {
         this.fail(request.id, new HostRequestNotStarted(yuyuSecurityText(shownLanguage()).unlockFirst));
         return;
       }
-      // An earlier upload can keep the request queued until after the app locks.
-      const canSend = (resending?: boolean): boolean => {
-        if ((needsUnlock && this.isAppLocked()) || (current !== undefined && !current(resending))) return false;
+      // Shared transfers have their own owner and pause gate. Other changes belong to
+      // the foreground session and computer that accepted the tap.
+      const allowed = needsUnlock && !uploadGate ? this.writeGuard?.() : undefined;
+      if (allowed && !allowed()) {
+        this.fail(request.id, new HostRequestNotStarted('offline'));
+        return;
+      }
+      const canSend = (resending?: boolean, writing: boolean = true): boolean => {
+        if (locked() || (allowed && !allowed())) return false;
+        if (this.calls.get(request.id) !== call || (current && !current(resending, writing))) return false;
         // The link can drop and trigger prefix cancellation before its rejection reaches this call.
-        call.started = true;
+        if (writing) call.started = true;
         return true;
       };
-      void this.send(JSON.stringify(request), upload, undefined, canSend, mode)
+      const sendMode: HostSendMode | undefined = mode ?? (needsUnlock ? 'guarded' : undefined);
+      void this.send(JSON.stringify(request), upload, undefined, canSend, sendMode, uploadGate, writeArchive)
         .catch((error: Error) => this.fail(request.id, error));
     });
   }
@@ -299,7 +327,7 @@ export class HostSessions {
         this.probeId = undefined;
         return;
       }
-      if (call.readAhead === true) {
+      if (call.readAhead === true || call.shareDelivery === true) {
         return;
       }
     }

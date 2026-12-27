@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as kit from '@yuyu/kit';
+import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
-import { all, load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { prioritizeBotChats } from '../main/ets/state/BotHelpers.ts';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { voiceFailure, voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
+import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts';
 
 function setup(t, options = {}) {
@@ -50,6 +55,36 @@ test('a final result edits once at the original caret and only after completion'
   assert.deepEqual(changes, [['mac/session', 'ahellob', 6]]);
   assert.deepEqual(calls, ['start', 'finish', 'shutdown']);
   assert.equal(controller.active, false);
+});
+
+test('only an explicitly finished recording sends the inserted final draft, exactly once', async t => {
+  const { controller, engines, changes } = setup(t);
+  const sent = [];
+  const send = text => sent.push([text, changes.at(-1)]);
+  await controller.start();
+  engines[0].result('early', true);
+  controller.finish(send);
+  controller.finish(send);
+  assert.deepEqual(sent, []);
+  engines[0].result('final', true);
+  engines[0].complete();
+  engines[0].complete();
+  assert.deepEqual(sent, [['afinalb', ['mac/session', 'afinalb', 6]]]);
+
+  for (const end of ['done', 'timer', 'cancel', 'failure', 'empty', 'changed', 'spontaneous']) {
+    await controller.start();
+    const listener = engines.at(-1);
+    if (end !== 'empty') listener.result('partial', true);
+    if (end === 'timer') t.mock.timers.tick(59000);
+    if (end === 'done') controller.finish();
+    if (end !== 'spontaneous') controller.finish(send);
+    if (end === 'cancel') controller.cancel();
+    if (end === 'failure') listener.failed('network');
+    if (end === 'changed') controller.interrupt('locked');
+    listener.complete();
+  }
+  assert.equal(sent.length, 1);
+  assert.deepEqual(changes.slice(1).map(change => change[1]), Array(4).fill('apartialb'));
 });
 
 test('dictation keeps every final clause in order until completion', async t => {
@@ -292,14 +327,14 @@ function recordingBar(t, options = {}) {
     backSteps: options.backSteps ?? new BackSteps(),
     commonEventManager, VoiceInputController, createVoiceEngine: system.createVoiceEngine,
     VOLCENGINE_SELECTED: 'cloud', voiceVault: options.vault, VolcengineVoiceInput: options.cloudEngine,
-    supportsVoiceInput: () => true, voiceText: () => ({}), emptySecuritySnapshot: () => security,
+    supportsVoiceInput: () => options.supported ?? true, voiceText, voiceFailure, emptySecuritySnapshot: () => security,
     HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',
     AppStorage: { get: key => ({ foreground: true, inactive: false, security, cloud: options.cloud })[key] },
     requestMicrophone: async () => { calls.push('request'); return options.permission ?? true; },
   });
   const draft = () => ({ target: 'mac/session', text: 'ab', caret: 1 });
   const bar = Object.assign(new VoiceRecordingBar.struct(), {
-    original: draft(), draft, insert: text => changes.push(text),
+    palette: {}, language: 'en', original: draft(), draft, insert: text => changes.push(text),
     getUIContext: () => ({ getHostContext: () => ({}), getPromptAction: () => ({ showToast() {} }) }),
     ...options.props,
   });
@@ -307,6 +342,8 @@ function recordingBar(t, options = {}) {
   bar.aboutToAppear();
   return {
     bar, calls, changes,
+    preview: result => callbacks.onResult(session, { result, isFinal: false }),
+    fail: () => callbacks.onError(session),
     lock: () => screenChanged?.(null, { event: 'lock' }),
     complete: () => {
       callbacks.onResult(session, { result: 'late', isFinal: true });
@@ -370,6 +407,77 @@ test('a failed screen subscription is removed without requesting the microphone'
   const { calls } = recordingBar(t, { failSubscribe: true });
   await settled();
   assert.deepEqual(calls, ['subscribe', 'unsubscribe']);
+});
+
+test('finish and send needs speech, a sendable composer and a still-current host', async t => {
+  const sent = [];
+  let connection = 1;
+  const props = {
+    canSendDirectly: true, onDirectSend: text => sent.push(text),
+    guardSend: () => {
+      const original = connection;
+      return () => original === connection;
+    },
+  };
+  for (const reconnect of [false, true]) {
+    const { bar, preview, complete, changes } = recordingBar(t, { props });
+    await settled();
+    const button = () => all(bar, 'Button').find(b => b.accessibilityText?.[0] === 'Finish and send');
+    assert.equal(button().enabled[0], false);
+    preview('interim');
+    bar.canSendDirectly = false;
+    assert.equal(button().enabled[0], false);
+    bar.canSendDirectly = true;
+    assert.equal(button().enabled[0], true);
+    button().onClick[0]();
+    assert.equal(button().enabled[0], false);
+    if (reconnect) connection++;
+    complete();
+    assert.deepEqual(changes, ['alateb']);
+    assert.deepEqual(sent, ['alateb']);
+  }
+  const regular = recordingBar(t, { props });
+  await settled();
+  regular.preview('interim');
+  controls(regular.bar).find(button => button.label === 'Done').press();
+  regular.complete();
+  assert.deepEqual(regular.changes, ['alateb']);
+  assert.deepEqual(sent, ['alateb']);
+  const previewOnly = recordingBar(t);
+  await settled();
+  assert.equal(all(previewOnly.bar, 'Button').length, 2);
+});
+
+test('dictation uses the primary composer action and never answers an incoming approval', async () => {
+  const { ComposerBar } = load('components/ComposerBar.ets', {
+    ...kit, attachmentsReady, PendingActionTracker, resolvePromptCacheSnapshot: () => ({ expiry: null }),
+  });
+  const sent = [];
+  const refs = [{ path: 'notes.md' }];
+  const composer = Object.assign(new ComposerBar.struct(), {
+    session: { id: 'mac/session' }, thread: { status: 'running', entries: [], queuedMessages: [] },
+    draft: { text: 'spoken', refs, switchAgentId: '' }, items: [{ record: { id: 'file' } }],
+    canSend: true, online: true, supportsSteering: true, recalledText: 'old text',
+    currentPrompt: () => 'spoken',
+    onSend: async (...args) => { sent.push(args); return true; },
+    onDeny: async () => { sent.push('deny'); return true; },
+  });
+  assert.equal(composer.canSendVoice(), true);
+  composer.sendVoice('spoken');
+  await settled();
+  composer.runningSendMode = 'steer';
+  composer.sendVoice('spoken');
+  await settled();
+  composer.items[0].confirming = true;
+  composer.sendVoice('spoken');
+  composer.items[0].confirming = false;
+  composer.thread.entries.push({ permission: { options: [{ tone: 'danger' }] } });
+  composer.sendVoice('spoken');
+  await settled();
+  assert.deepEqual(sent, [
+    ['spoken', 'send', refs, true, false],
+    ['spoken', 'now', refs, true, false],
+  ]);
 });
 
 test('a command replacing recalled text survives dictation completing before redraw', async t => {
@@ -502,7 +610,7 @@ for (const [name, file, overlay] of [
         all(open(NewSessionProjectSheet, { projects: [], palette: {}, selectedPath: null }), 'Stack');
       } else {
         const { BotChatSwitcherSheet } = load('components/BotAVComponents.ets', {
-          Scrim, scaledFont: size => size,
+          Scrim, prioritizeBotChats, scaledFont: size => size,
           allBotChats: () => [], defaultBotChat: () => undefined, botV2Strings: () => ({ botChatsTitle: '' }),
         });
         all(open(BotChatSwitcherSheet, { bot: {}, palette: {}, store: { isHostConnected: () => true } }), 'Stack');
@@ -578,6 +686,106 @@ test('a native confirmation releases capture before the dialog appears', async t
   complete();
   assert.deepEqual(changes, []);
   assert.deepEqual(calls.slice(-4), ['cancel', 'shutdown', 'unsubscribe', 'dialog']);
+});
+
+test('cloud errors offer a fresh system recording only once without saving a preference or sending', async t => {
+  const { ComposerBar } = load('components/ComposerBar.ets');
+  const composer = Object.assign(Object.create(ComposerBar.struct.prototype), {
+    currentSession: () => 'mac/session', currentPrompt: () => 'ab', caret: 1,
+  });
+  const issues = [];
+  const engines = [];
+  let reads = 0;
+  const options = {
+    cloud: true,
+    vault: { load() { reads++; return { selected: true }; }, revision: 1 },
+    cloudEngine: class {
+      start(listener) { engines.push(listener); listener.started(); }
+      finish() {}
+      cancel() {}
+      shutdown() {}
+    },
+    props: {
+      onFailure: issue => issues.push(issue), onDirectSend: () => assert.fail('unexpected send'),
+      guardSend: () => () => true, canSendDirectly: true,
+    },
+  };
+  const first = recordingBar(t, options);
+  await settled();
+  engines[0].result('partial', true);
+  first.bar.finishAndSend();
+  engines[0].failed('network');
+  assert.deepEqual(first.changes, ['apartialb']);
+  assert.equal(issues[0].kind, 'cloud');
+  const { VoiceErrorBanner } = load('components/VoiceRecordingBar.ets', {
+    voiceText, voiceFailure, supportsVoiceInput: () => true,
+  });
+  let dismissed = false;
+  let retry;
+  const banner = open(VoiceErrorBanner, {
+    issue: issues[0], palette: {}, language: 'en', onDismiss: () => { dismissed = true; },
+    onRetry: () => {
+      retry = recordingBar(t, { ...options, props: { ...options.props, original: composer.voiceDraft(true) } });
+    },
+  });
+  assert.ok(textOn(banner).includes(voiceText('en').network));
+  controls(banner).find(b => b.label === 'Use system recognition').press();
+  assert.equal(dismissed, true);
+  await settled();
+  assert.equal(retry.calls.includes('startListening'), true);
+  assert.equal(reads, 1);
+  controls(retry.bar).find(b => b.label === 'Done').press();
+  retry.complete();
+  assert.deepEqual(retry.changes, ['alateb']);
+  recordingBar(t, { ...options, props: { ...options.props, original: composer.voiceDraft() } });
+  await settled();
+  assert.equal(reads, 2);
+  assert.equal(engines.length, 2);
+});
+
+test('failed services link to voice settings and only offer a usable fallback', async t => {
+  const issues = [];
+  const props = { onFailure: issue => issues.push(issue) };
+  const local = recordingBar(t, { props });
+  await settled();
+  local.fail();
+  recordingBar(t, { cloud: true, vault: { load: () => null }, props });
+  assert.deepEqual(issues.map(issue => issue.kind), ['system', 'readError']);
+  for (const issue of issues) {
+    const { VoiceErrorBanner } = load('components/VoiceRecordingBar.ets', {
+      voiceText, voiceFailure, supportsVoiceInput: () => issue.kind === 'system',
+    });
+    const actions = [];
+    const banner = open(VoiceErrorBanner, {
+      issue, palette: {}, language: 'zh-CN', onDismiss: () => actions.push('dismiss'),
+      onSettings: () => actions.push('settings'),
+    });
+    assert.doesNotMatch(textOn(banner), /本次改用系统识别/);
+    assert.ok(textOn(banner).includes(issue.kind === 'system' ? voiceText('zh').systemFailed : voiceText('zh').readError));
+    controls(banner).find(b => b.label === '语音设置').press();
+    assert.deepEqual(actions, ['dismiss', 'settings']);
+  }
+});
+
+test('both session layouts and Bot chats open the voice subpage directly', () => {
+  let page;
+  const remember = props => { page = props; };
+  const { Index } = load('pages/Index.ets', { SessionDetailPage: remember, BotChatPage: remember });
+  for (const route of [{ kind: 'session' }, { kind: 'bot_chat', botId: 'bot' }, undefined]) {
+    const routes = [];
+    const shell = Object.assign(Object.create(Index.struct.prototype), {
+      store: { activeSessionId: 'mac/session' }, palette: () => ({}), strings: () => ({}),
+      topRoute: () => route, activeBotId: '', currentTab: 0, showsSplitWorkbenchToggle: () => false,
+      isDark: () => false, isSwarmPanelOpen: () => false,
+      settingsScroll: { clear() {} }, nextRouteId: () => 1, pushRoute: item => routes.push(item.kind),
+    });
+    page = undefined;
+    if (route) shell.ActiveNavRoute(route);
+    else shell.SplitDetailSlot();
+    page.onOpenVoiceSettings();
+    assert.deepEqual(routes, ['settings']);
+    assert.equal(shell.settingsSubPage, 'voice');
+  }
 });
 
 test('switching engines during microphone permission cancels the pending recording', async t => {
@@ -670,4 +878,25 @@ test('opening the widget picker stops dictation and rejects its late transcript'
   assert.deepEqual(calls.slice(-3), ['cancel', 'shutdown', 'unsubscribe']);
   complete();
   assert.deepEqual(changes, []);
+});
+
+test('recording shows elapsed time and the active engine in both languages', async t => {
+  const local = recordingBar(t, { props: { language: 'zh-CN' } });
+  await settled();
+  assert.match(local.bar.status(), /本机识别 · 0:00/);
+  local.bar.cancel();
+  const options = {
+    cloud: true, props: { language: 'en' },
+    vault: { load: () => ({ selected: true }), revision: 1 },
+    cloudEngine: class {
+      start(listener) { listener.started(); }
+      cancel() {}
+      shutdown() {}
+    },
+  };
+  const { bar } = recordingBar(t, options);
+  await settled();
+  options.cloud = false;
+  bar.seconds = 9;
+  assert.equal(bar.status(), 'Volcengine · 0:09');
 });

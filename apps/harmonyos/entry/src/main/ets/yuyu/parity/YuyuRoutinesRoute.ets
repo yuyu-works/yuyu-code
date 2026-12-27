@@ -13,6 +13,8 @@ import { openRoutineRequest, performRoutineAction, routineAt, routineChanged, ro
 import type { RoutineAction } from './YuyuRoutinesModel';
 import { RoutineReading, YuyuRoutinesPage } from './YuyuRoutinesPage';
 
+type HistoryRead = 'requested' | 'failed';
+
 interface RoutineCall {
   hostId: string;
   routineId: string;
@@ -62,7 +64,7 @@ export struct YuyuRoutinesRoute {
   private connections: Map<string, string> = new Map();
   private reads: Map<string, RoutineCall> = new Map();
   private generation: number = 0;
-  private visible: Map<string, Set<string>> = new Map();
+  private visible: Map<string, Map<string, HistoryRead>> = new Map();
   private selected: string = '';
   private offConnection?: () => void;
   private offEvent?: () => void;
@@ -112,20 +114,21 @@ export struct YuyuRoutinesRoute {
   private sync(): void {
     if (!this.offConnection) return;
     const store = this.store;
+    const hostIds = new Set(store.hosts.map(h => h.id));
+    const routineKeys = new Set(store.routines.map(r => JSON.stringify([r.hostId, r.id])));
     for (const id of Array.from(this.connections.keys())) {
-      if (store.hosts.some(h => h.id === id) && this.stamp(id) === this.connections.get(id)) continue;
+      if (hostIds.has(id) && this.stamp(id) === this.connections.get(id)) continue;
       this.connections.delete(id);
       this.actionGeneration++;
       if (this.pendingDelete?.hostId === id) this.pendingDelete = null;
       this.support = this.support.filter(r => r.hostId !== id);
     }
     this.reads.forEach((call, key) => {
-      if (!this.connections.has(call.hostId) || (call.routineId && !store.routines.some(r =>
-        r.hostId === call.hostId && r.id === call.routineId))) this.cancel(key);
+      if (!this.connections.has(call.hostId) || (call.routineId && !routineKeys.has(key))) this.cancel(key);
     });
-    this.visible.forEach((ids, hostId) => {
-      ids.forEach(id => {
-        if (!store.routines.some(r => r.hostId === hostId && r.id === id)) ids.delete(id);
+    this.visible.forEach((items, hostId) => {
+      items.forEach((_, id) => {
+        if (!routineKeys.has(JSON.stringify([hostId, id]))) items.delete(id);
       });
     });
     for (const h of store.hosts) {
@@ -135,8 +138,8 @@ export struct YuyuRoutinesRoute {
       const entry: RoutineReading = { hostId: id, missing: [] };
       this.support = this.support.concat(entry);
       // The store refreshes the full list on welcome and applies routine changes and removals.
-      if (!store.isHostConnected(id)) continue;
-      this.visible.get(id)?.forEach(routineId => { void this.read(id, routineId); });
+      if (!store.isHostConnected(id) || store.routinesUnsupportedByHost?.[id]) continue;
+      this.visible.get(id)?.forEach((_, routineId) => { void this.read(id, routineId); });
       if (store.routinesLoadedByHost[id] || store.routinesErrorByHost[id]) continue;
       void this.read(id);
     }
@@ -155,6 +158,11 @@ export struct YuyuRoutinesRoute {
     const hosts = this.support.filter(r => (!id || id === r.hostId) && this.store.isHostConnected(r.hostId));
     const failed = hosts.filter(r => r.phase === 'failed' || (!r.phase && this.store.routinesErrorByHost[r.hostId]));
     for (const row of failed.length ? failed : hosts) void this.read(row.hostId);
+    for (const row of hosts) {
+      this.visible.get(row.hostId)?.forEach((state, routineId) => {
+        if (state === 'failed') void this.read(row.hostId, routineId);
+      });
+    }
   }
 
   private async read(id: string, routineId: string = ''): Promise<void> {
@@ -164,8 +172,8 @@ export struct YuyuRoutinesRoute {
     if (this.reads.has(key)) return;
     if (routineId) {
       if (this.selected && this.selected !== id) return;
-      if (!this.visible.has(id)) this.visible.set(id, new Set<string>());
-      this.visible.get(id)?.add(routineId);
+      if (!this.visible.has(id)) this.visible.set(id, new Map<string, HistoryRead>());
+      this.visible.get(id)?.set(routineId, 'requested');
       if (row.missing.includes('routines.runs') ||
         row.history?.some(h => h.routineId === routineId) || this.store.routineRunsByKey[id + '/' + routineId]) return;
     } else {
@@ -198,6 +206,8 @@ export struct YuyuRoutinesRoute {
       const runs = live.concat(parseRoutineRunPage(result).runs.filter(run =>
         run.routineId === routineId && !live.some(newer => newer.id === run.id)));
       target.history = (target.history ?? []).concat({ routineId, runs });
+    } else {
+      this.visible.get(id)?.set(routineId, 'failed');
     }
     this.support = this.support.slice();
   }

@@ -143,7 +143,7 @@ function createAppStoreHarness({ deviceId = 'dev-harmony', initialDrafts = {}, o
     HostSessions,
     effectiveAppLanguageTag,
     rpcFailureWords,
-    LiveHost: { forgetHost: async () => {} },
+    LiveHost: { forgetHost: async () => {}, pairingKey: id => id },
     normalizeLoadedDraft,
     SessionSendCoordinator,
     showAppToast: () => {},
@@ -463,6 +463,40 @@ for (const old of [true, false]) {
   });
 }
 
+for (const lateReceipt of [false, true]) {
+  test('Send now under review leaves a later identical queue choice alone, late receipt=' + lateReceipt, async t => {
+    const { h, notices } = await loseNowReply(t);
+    const { store, fullSessionId: id } = h;
+    let received = false;
+    h.setRpcHandler((req, client) => {
+      if (req.method === 'sessions.checkSend') {
+        const answer = received ? { type: 'response', result: { sent: true } }
+          : { type: 'error', error: { code: 'unknown_method', message: 'Unknown method' } };
+        client.receive({ ...answer, id: req.id });
+        return true;
+      }
+      if (req.method === 'sessions.queue') {
+        client.receive({ type: 'response', id: req.id, result: { itemId: 'later' } });
+        return true;
+      }
+      return false;
+    });
+    await h.reconnect({ nextSnapshot: makeSnapshot('s1', { status: 'running', seq: 1 }) });
+    const [original] = store.loadDraft(id).held;
+    assert.equal(original.send.needsReview, true);
+    store.setDraft(id, 'Instead');
+    assert.equal(await store.sendMessage(id, 'Instead', 'send', [], true), true);
+    h.disconnect();
+    received = lateReceipt;
+    await h.reconnect({ nextSnapshot: makeSnapshot('s1', { status: 'running', queue: [queuedNow('later')], seq: 2 }) });
+    await flushMicrotasks(40);
+    assert.deepEqual(h.rpcCalls.filter(c => c.method === 'sessions.sendNow'), []);
+    assert.equal(h.rpcCalls.filter(c => c.method === 'sessions.queue').length, 2);
+    assert.deepEqual(store.loadDraft(id).held, lateReceipt ? [] : [original]);
+    if (lateReceipt) assert.match(notices.at(-1), /queue.*Send now/i);
+  });
+}
+
 test('Send now leaves ambiguous copies in the queue and explains the manual action', async t => {
   const { recover, notices } = await loseNowReply(t);
   assert.deepEqual(await recover([queuedNow('first'), queuedNow('second')]), []);
@@ -474,6 +508,25 @@ test('Send now does not interrupt a turn again after the message reached the thr
   const { recover, notices } = await loseNowReply(t);
   const entries = [makeUserEntry('delivered', 'Instead', Date.now())];
   assert.deepEqual(await recover([], { entries }), []);
+  assert.deepEqual(notices, []);
+});
+
+for (const old of [true, false]) {
+  test('Send now warns when an earlier copy entered the thread, old computer=' + old, async t => {
+    const { recover, notices } = await loseNowReply(t, { before: [queuedNow('prior')] });
+    const entries = [makeUserEntry('prior-entry', 'Instead', Date.now())];
+    assert.deepEqual(await recover([queuedNow('target')], { entries, old }), []);
+    assert.equal(notices.length, 1);
+    assert.match(notices[0], /queue.*Send now/i);
+  });
+}
+
+test('Send now ignores earlier, foreign and already expedited copies beside a delivered message', async t => {
+  const prior = queuedNow('prior');
+  const { recover, notices } = await loseNowReply(t, { before: [prior] });
+  const entries = [makeUserEntry('delivered', 'Instead', Date.now())];
+  const queue = [prior, queuedNow('foreign', 'another-phone'), { ...queuedNow('target'), now: true }];
+  assert.deepEqual(await recover(queue, { entries }), []);
   assert.deepEqual(notices, []);
 });
 
@@ -1627,3 +1680,57 @@ for (const outcome of ['sent', 'refused', 'other session', 'same text', 'discard
     if (outcome === 'other session') assert.equal(store.activeDraft.text, 'Other');
   });
 }
+
+for (const files of [false, true]) {
+  test('A pending denial keeps its review draft' + (files ? ' with attachments and refs' : ' as a note'), async t => {
+    const snapshot = approvalSnapshot('shown');
+    snapshot.entries[0].permission.options[0].note = true;
+    const h = await actionSession(t, snapshot);
+    const { store, fullSessionId: id } = h;
+    const image = { id: 'a', type: 'image', name: 'a.png', mimeType: 'image/png', size: 10 };
+    const refs = files ? [{ kind: 'page', id: 'page', name: 'Page', token: '@page:Page' }] : [];
+    if (files) store.attachmentBox(id, h.hostId).addRecord(image);
+    store.setDraft(id, 'Instead');
+    store.setDraftRefs(id, refs);
+    h.setRpcHandler(req => req.method === 'permissions.respond');
+    const pending = store.sendMessage(id, 'Instead', 'deny', refs, true, false, 'shown');
+    await flushMicrotasks(40);
+    assert.equal(h.rpcCalls[0].method, 'permissions.respond');
+    assert.equal(h.rpcCalls[0].params.note, files ? undefined : 'Instead');
+    const disk = structuredClone(h.persisted.get(id));
+    h.disconnect();
+    await pending;
+    const next = createAppStoreHarness({ initialDrafts: { [id]: disk } });
+    t.after(() => next.store.closeConnections());
+    next.setSnapshot(approvalSnapshot('shown', true));
+    await next.store.openSession(id);
+    await next.store.flushHeld(id);
+    await next.store.flushHeld(id);
+    assert.deepEqual(next.rpcCalls.filter(c => ['sessions.queue', 'sessions.checkSend', 'sessions.prompt',
+      'sessions.sendNow', 'permissions.respond'].includes(c.method)), []);
+    assert.equal(disk.held[0].denyRequestId, 'shown');
+    const held = next.store.activeDraft.held[0];
+    assert.equal(held.denyRequestId, 'shown');
+    assert.equal(held.sending, false);
+    assert.equal(next.store.loadDraft(id).text, '');
+    next.store.setDraft(id, 'New text');
+    next.store.restoreHeld(id, held.id);
+    assert.equal(next.store.loadDraft(id).text, 'Instead\n\nNew text');
+    assert.deepEqual(next.store.activeDraft.refs, refs);
+    assert.deepEqual(next.store.attachmentBox(id, h.hostId).records(), files ? [image] : []);
+    assert.deepEqual(next.store.activeDraft.held, []);
+  });
+}
+
+test('A pending denial stays for review alongside a queued message', async t => {
+  const id = 'h1/s1';
+  const held = [{ id: 'first', text: 'Note', denyRequestId: 'shown', sending: false },
+    { id: 'second', text: 'Later' }];
+  const h = createAppStoreHarness({ initialDrafts: { [id]: { text: '', held } } });
+  t.after(() => h.store.closeConnections());
+  await h.store.openSession(id);
+  await h.store.flushHeld(id);
+  await flushMicrotasks(40);
+  assert.deepEqual(h.rpcCalls.filter(c => c.method === 'sessions.queue').map(c => c.params.content[0].text), ['Later']);
+  assert.equal(h.store.loadDraft(id).held[0]?.denyRequestId, 'shown');
+});

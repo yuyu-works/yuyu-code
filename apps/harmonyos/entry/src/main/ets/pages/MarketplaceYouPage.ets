@@ -46,11 +46,12 @@ export struct MarketplaceYouPage {
   @Prop publishingState: string = 'failed';
   verifyPublisher: (revision: number) => Promise<boolean> = async () => false;
   @Prop loading: boolean = false;
+  @State private refreshing: boolean = false;
   @Prop palette: ThemePalette = DARK_PALETTE;
   @Prop strings: YuyuStrings;
   @Prop textSizeIndex: number = 2;
   onBack: () => void = () => {};
-  onReload: () => void = () => {};
+  onReload: () => Promise<void> = async () => {};
   onOpenSignIn: () => void = () => {};
   onOpenPublicPage: (handle: string, displayName: string, official: boolean) => void = () => {};
   onStartNewSession: (hostId: string, prompt: string, projectPath?: string) => void = () => {};
@@ -146,7 +147,7 @@ export struct MarketplaceYouPage {
     try {
       if (!await this.verifyPublisher(this.publisherRevision)) return;
       await this.store.discardMarketDraft(this.hostId, draftId);
-      this.onReload();
+      void this.onReload();
     } catch (err) {
       this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
     }
@@ -161,7 +162,7 @@ export struct MarketplaceYouPage {
       await this.store.setPublisherHandle(this.hostId, cleaned);
       this.editHandleOpen = false;
       this.store.showToast(this.ms().youHandleSavedToast);
-      this.onReload();
+      void this.onReload();
     } catch (err) {
       this.store.showToast(err instanceof Error ? err.message : String(err), '', undefined, 'alert');
     } finally {
@@ -199,7 +200,7 @@ export struct MarketplaceYouPage {
       strings: this.strings,
       textSizeIndex: this.textSizeIndex,
       onPublished: (): void => {
-        this.onReload();
+        void this.onReload();
       },
       onClose: (): void => {
         this.publishSheetOpen = false;
@@ -293,7 +294,7 @@ export struct MarketplaceYouPage {
           this.selectedListing = null;
         },
         onChanged: (): void => {
-          this.onReload();
+          void this.onReload();
         },
         onPublishNewVersion: (originPath: string): void => {
           this.selectedListing = null;
@@ -305,6 +306,21 @@ export struct MarketplaceYouPage {
         },
       });
     } else {
+      this.PublisherView();
+    }
+  }
+
+  private async refreshPublished(): Promise<void> {
+    try {
+      if (!this.loading) await this.onReload();
+    } finally {
+      this.refreshing = false;
+    }
+  }
+
+  @Builder
+  private PublisherView() {
+    Refresh({ refreshing: $$this.refreshing }) {
       Column({ space: 0 }) {
         // Top bar
         Row({ space: 10 }) {
@@ -359,7 +375,7 @@ export struct MarketplaceYouPage {
             Button(this.ms().youCheckSignInStatus)
               .backgroundColor(this.palette.subtle)
               .fontColor(this.palette.ink)
-              .onClick((): void => this.onReload());
+              .onClick((): void => { void this.onReload(); });
           }.padding(24).width('100%');
         } else if (this.publishedResult === null || !this.publishedResult.signedIn) {
           // Signed-out computer guide (matching g10-market/notes.html & iOS MarketYouPage.swift)
@@ -395,7 +411,7 @@ export struct MarketplaceYouPage {
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink)
                   .backgroundColor(this.palette.subtle)
-                  .onClick((): void => this.onReload());
+                  .onClick((): void => { void this.onReload(); });
               }
               .width('100%')
               .alignItems(HorizontalAlign.Center)
@@ -820,5 +836,8 @@ export struct MarketplaceYouPage {
       .height('100%')
       .backgroundColor(this.palette.desk);
     }
+    .width('100%')
+    .height('100%')
+    .onRefreshing((): void => { void this.refreshPublished(); });
   }
 }

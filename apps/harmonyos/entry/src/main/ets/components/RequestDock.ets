@@ -140,9 +140,12 @@ import { extensionChangeHeading } from '../yuyu/YuyuExtensionChangeText';
 import { botAsksText } from '../yuyu/YuyuPersonalAgentText';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { AskedAccessRows, showsAskedAccess } from './AskedAccessRows';
-import { DecisionDock, submitDecisionAnswer } from './DecisionCards';
+import { backSteps } from '../state/BackSteps';
+import { HostMarkdownText } from './ArtifactLinkHosts';
+import { DecisionCompareSheet, DecisionDock, submitDecisionAnswer } from './DecisionCards';
 import { DiffBlock } from './DiffBlock';
 import { ExtensionChangeDock } from './ExtensionChangeCards';
+import { botRemovalDetails, botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { YuyuIcon } from './YuyuIcon';
 import { ExpandableCode, PermissionTargetBox } from './PermissionTargetBox';
 import { MarkdownText } from './MarkdownText';
@@ -171,6 +174,15 @@ interface DockActionSpec {
 
 /** The action that opens a request to be read whole, never sent to the computer. */
 const OPEN_TARGET: string = '__open_target__';
+
+interface DockComparison {
+  sessionId: string;
+  hostId: string;
+  entry: DecisionEntry;
+  optionId: string;
+  check: AnswerCheck;
+  onAnswered: () => void;
+}
 
 @Component
 export struct RequestDock {
@@ -231,7 +243,8 @@ export struct RequestDock {
   /** Asked right before an answer is sent; throws to stop it. */
   check: AnswerCheck | undefined = undefined;
   onAnswered: () => void = () => {};
-  onOpenDecisionCompare: (entry: DecisionEntry, selectedOptionId: string) => void = () => {};
+  onOpenDecisionCompare?: (entry: DecisionEntry, selectedOptionId: string) => void;
+  @State private comparison: DockComparison | undefined = undefined;
   onOpenArtifactLink?: (rawUrl: string) => void;
 
   aboutToAppear(): void {
@@ -327,6 +340,10 @@ export struct RequestDock {
   }
 
   onRequestsChanged(): void {
+    if (this.comparison !== undefined &&
+      JSON.stringify(this.currentDecisionEntry()) !== JSON.stringify(this.comparison.entry)) {
+      this.comparison = undefined;
+    }
     if (this.requests.length === 0) {
       this.activeIndex = 0;
       this.lastRequestId = '';
@@ -550,7 +567,8 @@ export struct RequestDock {
         this.botChangeSummaryFor(req.entry.botChange).unlistedDiff) {
         return 'never';
       }
-      if (req.kind === 'bot_target_access' && req.entry?.botTargetAccess?.unknownLevel === true) {
+      if (req.kind === 'bot_target_access' && (req.entry?.botTargetAccess?.unregisterProjectOnly === true ||
+        req.entry?.botTargetAccess?.unknownLevel === true)) {
         return 'never';
       }
       if (req.kind === 'bot_ssh_access' && req.entry?.botSshAccess?.unknownLevel === true) {
@@ -672,7 +690,9 @@ export struct RequestDock {
       case 'extension_change': return 'marketplace';
       case 'mcp_change': return 'mcp';
       case 'bot_change': return 'bot';
-      case 'bot_target_access': return req.entry?.botTargetAccess?.handoff !== undefined ? 'bot' : (req.entry?.botTargetAccess?.requestedProjectPath === undefined ? 'computer' : 'folder');
+      case 'bot_target_access':
+        if (req.entry?.botTargetAccess?.unregisterProjectOnly === true) return 'trash';
+        return req.entry?.botTargetAccess?.handoff !== undefined ? 'bot' : (req.entry?.botTargetAccess?.requestedProjectPath === undefined ? 'computer' : 'folder');
       case 'bot_ssh_access': return 'terminal';
       case 'ssh_access': return 'server';
       case 'ssh_exec': return 'terminal';
@@ -792,6 +812,7 @@ export struct RequestDock {
       case 'bot_target_access': {
         const e = req.entry?.botTargetAccess;
         if (e === undefined) return '';
+        if (e.unregisterProjectOnly === true) return botRemovalTitle(this.lang);
         if (e.handoff !== undefined) return handoffTitleText(e.handoff, this.lang);
         const botName = visibleInlineText(e.botName);
         const target = e.requestedProjectPath === undefined
@@ -1031,6 +1052,7 @@ export struct RequestDock {
       }
       case 'bot_target_access': {
         const e = req.entry?.botTargetAccess;
+        if (e?.unregisterProjectOnly === true) return [decline('decline', s.deny)];
         if (e?.handoff !== undefined) {
           return [main('allow_once', s.allowOnce), decline('decline', s.deny)];
         }
@@ -1433,6 +1455,55 @@ export struct RequestDock {
     return decisionEntryOf(req.entry);
   }
 
+  /** Embedded docks can have no enclosing request sheet to present the comparison. */
+  private openComparison(entry: DecisionEntry, optionId: string): void {
+    if (this.onOpenDecisionCompare !== undefined) {
+      this.onOpenDecisionCompare(entry, optionId);
+      return;
+    }
+    const hostId = this.hostId;
+    const sessionId = this.sessionId;
+    const shown = JSON.stringify(entry);
+    if (JSON.stringify(this.currentDecisionEntry()) !== shown) return;
+    const check = this.check;
+    const answered = this.onAnswered;
+    this.comparison = {
+      hostId, sessionId, entry, optionId,
+      check: (id: string): void => {
+        if (this.comparison === undefined || !this.online || this.hostId !== hostId || this.sessionId !== sessionId ||
+          id !== entry.id || JSON.stringify(this.currentDecisionEntry()) !== shown) {
+          throw new AnswerNotShown('');
+        }
+        if (check !== undefined) check(id);
+      },
+      onAnswered: (): void => {
+        this.comparison = undefined;
+        answered();
+      },
+    };
+  }
+
+  @Builder
+  private CompareSheet() {
+    if (this.comparison !== undefined) {
+      DecisionCompareSheet({
+        store: this.store,
+        hostId: this.comparison.hostId,
+        fullSessionId: this.comparison.sessionId,
+        entry: this.comparison.entry,
+        initialOptionId: this.comparison.optionId,
+        online: this.online,
+        palette: this.approvalPalette(),
+        lang: this.lang,
+        textSizeIndex: this.textSizeIndex,
+        isDark: this.isDark,
+        check: this.comparison.check,
+        onDismiss: (): void => { this.comparison = undefined; },
+        onAnswered: this.comparison.onAnswered,
+      });
+    }
+  }
+
   private botTargetGrantLevels(): BotGrantLevel[] {
     const e = this.current()?.entry?.botTargetAccess;
     if (e === undefined) return [];
@@ -1744,13 +1815,25 @@ export struct RequestDock {
       if (this.inSheet && this.current()!.kind === 'plan' &&
         (this.current()!.entry?.permission?.plan?.markdown?.length ?? 0) > 0) {
         Scroll() {
-          MarkdownText({
-            blocks: parseMarkdown(this.current()!.entry!.permission!.plan!.markdown),
-            palette: this.approvalPalette(),
-            language: this.lang,
-            textSizeIndex: this.textSizeIndex,
-            onOpenArtifactLink: this.onOpenArtifactLink,
-          });
+          if (this.onOpenArtifactLink !== undefined) {
+            MarkdownText({
+              blocks: parseMarkdown(this.current()!.entry!.permission!.plan!.markdown),
+              palette: this.approvalPalette(),
+              language: this.lang,
+              textSizeIndex: this.textSizeIndex,
+              onOpenArtifactLink: this.onOpenArtifactLink,
+            });
+          } else {
+            HostMarkdownText({
+              store: this.store,
+              hostId: this.hostId,
+              blocks: parseMarkdown(this.current()!.entry!.permission!.plan!.markdown),
+              palette: this.approvalPalette(),
+              language: this.lang,
+              isDark: this.isDark,
+              textSizeIndex: this.textSizeIndex,
+            });
+          }
         }
         .width('100%')
         .constraintSize({ maxHeight: 160 })
@@ -2153,11 +2236,15 @@ export struct RequestDock {
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
             onOpenCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
-              this.onOpenDecisionCompare(decEntry, selectedOptionId);
+              this.openComparison(decEntry, selectedOptionId);
             },
             onSubmitDecision: (kind: DecisionAnswerKind, optionId?: string, note?: string): void => {
               void this.submitDecision(this.current()!, kind, optionId, note);
             },
+          })
+          .bindContentCover(this.comparison !== undefined, this.CompareSheet, {
+            onWillAppear: (): void => backSteps.notifyCover(),
+            onDisappear: (): void => { this.comparison = undefined; },
           });
         } else if (this.current()!.kind === 'ssh_rollout' && this.current()!.entry?.sshExec !== undefined) {
           SshRolloutDock({
@@ -2311,7 +2398,18 @@ export struct RequestDock {
               textSizeIndex: this.textSizeIndex,
             });
           } else if (this.current()!.kind === 'bot_target_access' && this.current()!.entry?.botTargetAccess !== undefined) {
-            if (this.current()!.entry!.botTargetAccess!.handoff !== undefined) {
+            if (this.current()!.entry!.botTargetAccess!.unregisterProjectOnly === true) {
+              Scroll() {
+                Text(botRemovalDetails(this.current()!.entry!.botTargetAccess!, this.lang))
+                  .fontSize(scaledFont(12.5, this.textSizeIndex))
+                  .fontColor(this.approvalPalette().ink2)
+                  .wordBreak(WordBreak.BREAK_ALL)
+                  .width('100%');
+              }
+              .width('100%')
+              .constraintSize({ maxHeight: 260 })
+              .scrollBar(BarState.Auto);
+            } else if (this.current()!.entry!.botTargetAccess!.handoff !== undefined) {
               Column({ space: 6 }) {
                 Text(`${visibleText(this.current()!.entry!.botTargetAccess!.botName)} → ${visibleText(handoffTargetDisplay(this.current()!.entry!.botTargetAccess!.handoff!))}`)
                   .fontSize(scaledFont(12, this.textSizeIndex))

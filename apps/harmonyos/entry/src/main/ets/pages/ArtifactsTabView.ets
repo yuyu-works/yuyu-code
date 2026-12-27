@@ -28,7 +28,7 @@ import {
   openPublishedArtifactInBrowser,
 } from '../components/ArtifactExportHelper';
 import { ArtifactPreview } from '../components/ArtifactPreview';
-import { ArtifactViewerPage } from './ArtifactViewerPage';
+import { EmbeddedArtifactViewer } from '../components/ArtifactLinkHosts';
 import { RecentlyDeletedArtifactsPage } from './RecentlyDeletedArtifactsPage';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { ProjectIconMark } from '../components/ProjectIconMark';
@@ -465,6 +465,19 @@ export struct ArtifactsTabView {
 
   @Builder
   private Card(a: ArtifactSummary) {
+    if (!this.selecting && !this.deletingBatch && this.online(a)) {
+      Stack() {
+        this.CardContent(a);
+      }
+      .width('100%')
+      .bindContextMenu(this.Actions(a), ResponseType.LongPress);
+    } else {
+      this.CardContent(a);
+    }
+  }
+
+  @Builder
+  private CardContent(a: ArtifactSummary) {
     Stack({ alignContent: Alignment.TopEnd }) {
       Column() {
         Text(a.title).fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
@@ -533,12 +546,7 @@ export struct ArtifactsTabView {
       } else {
         this.open(a);
       }
-    })
-    .bindContextMenu((): void => {
-      if (!this.selecting && this.online(a)) {
-        this.Actions(a);
-      }
-    }, ResponseType.LongPress);
+    });
   }
 
   @Builder
@@ -585,7 +593,7 @@ export struct ArtifactsTabView {
   @Builder
   private Detail() {
     if (this.selected !== undefined) {
-      ArtifactViewerPage({
+      EmbeddedArtifactViewer({
         store: this.store,
         art: this.selected,
         inTrash: false,

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { openApp } from './app-store.mjs';
+import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { worktreeSetupText } from '../main/ets/yuyu/YuyuWorktreeText.ts';
 import { voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import { projectWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
@@ -43,6 +44,32 @@ test('session cards and project rows translate known reasons and hide unknown on
       }
     }
   }
+});
+
+test('the home menu stops an unopened session and reports a failed stop', async () => {
+  const { HomeSessionsTab } = load('pages/HomeSessionsTab.ets', {
+    ...parts, PersistentStorage: { persistProp() {} }, emptyInstanceSnapshot: () => ({}),
+    primaryPullRequestOf: () => undefined, userSubSessionsOf: () => [],
+  });
+  const { store, calls } = openApp();
+  const session = { id: 'h1/work', hostId: 'h1', phase: 'running' };
+  store.sessions = [session];
+  store.readySession = 'h1/other';
+  const alerts = [];
+  store.showToast = message => alerts.push(message);
+  const tab = Object.assign(new HomeSessionsTab.struct(), { store, strings: parts.stringsFor('en') });
+  tab.build = () => tab.SessionFullContextMenu({ id: session.id, hostId: 'h1', session, children: [] });
+  const stop = async () => {
+    controls(tab).find(item => item.label === parts.homeNewSessionStrings('en').stopAction).press();
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await stop();
+  assert.deepEqual(calls.map(c => [c.method, c.params.sessionId]), [['sessions.cancel', 'work']]);
+  assert.equal(store.readySession, 'h1/other');
+  assert.deepEqual(alerts, []);
+  store.clients.get('h1').call = async () => { throw new Error('disconnected'); };
+  await stop();
+  assert.deepEqual(alerts, [parts.sessionStrings('en').actionFailed]);
 });
 
 test('home cards give up title space before splitting a status or count', () => {
@@ -159,13 +186,23 @@ test('the native Skip dialog chooses its own cancel color without losing the des
   assert.equal(card.asking, false);
 });
 
-test('the pairing paste button uses an opaque surface behind its blue label', () => {
-  const { PairingSheet } = load('pages/PairingSheet.ets', {
-    ...parts, ...load('theme/SystemTabletStrings.ets'), canScanQr: () => true,
-  });
-  const palette = { primaryInk: '#0A59CC', primaryBg: '#170060E2', subtle: '#F4F4F5' };
-  const page = open(PairingSheet, { palette, strings: parts.stringsFor('zh-CN'), store: { pairing: { kind: 'link' } } });
-  const [paste] = all(page, 'PasteButton');
-  assert.deepEqual(paste.backgroundColor, [palette.subtle]);
-  assert.deepEqual(paste.fontColor, [palette.primaryInk]);
+test('pairing and welcome paste buttons use opaque backgrounds in light and dark themes', () => {
+  const { LIGHT_PALETTE, DARK_PALETTE } = load('theme/Palette.ets', kit);
+  const deps = { ...parts, ...load('theme/SystemTabletStrings.ets'), ...load('theme/Typography.ets') };
+  const { PairingSheet } = load('pages/PairingSheet.ets', { ...deps, canScanQr: () => true });
+  const { WelcomeView } = load('pages/WelcomeView.ets', { ...deps, emptyNotificationSnapshot: () => ({}) });
+  for (const palette of [LIGHT_PALETTE, DARK_PALETTE]) {
+    const props = {
+      palette, isDark: palette === DARK_PALETTE, strings: parts.stringsFor('zh-CN'),
+      store: { pairing: { kind: 'link' }, textSizeIndex: 2 },
+    };
+    const welcome = Object.assign(new WelcomeView.struct(), props);
+    welcome.build = () => welcome.PasteCard();
+    for (const page of [open(PairingSheet, props), welcome]) {
+      const [paste] = all(page, 'PasteButton');
+      assert.deepEqual(paste.backgroundColor, [palette.subtle]);
+      assert.match(paste.backgroundColor[0], /^#[0-9a-f]{6}$/i);
+      assert.deepEqual(paste.fontColor, [palette.primaryInk]);
+    }
+  }
 });

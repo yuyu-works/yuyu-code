@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { openApp } from './app-store.mjs';
+import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { setImmediate as settle } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
@@ -17,7 +19,7 @@ const parts = {
     installedUpdateFoundToast: 'Found {version}', installedUpdateCheckFailedToast: 'Check failed',
     installedStatusUpdateAvailable: 'Available', installedStatusReady: 'Ready',
   }),
-  themeStore: { applyHostThemes() {} }, parseHostThemes: raw => raw,
+  themeStore: { initialize() {}, applyHostThemes() {} }, parseHostThemes: raw => raw,
   emptyInstanceSnapshot: () => ({ policy: {} }),
 };
 const { SearchMarketplace } = load('pages/SearchMarketplace.ets', parts);
@@ -177,6 +179,42 @@ function installedReplies(plugins, extra = {}) {
     'market.communityInstalled': { standings: {} }, 'market.checkSkillUpdates': { updates: {} }, ...extra,
   };
   return async (_, method) => replies[method] ?? null;
+}
+
+for (const refresh of ['available', 'changed', 'unreadable']) {
+  test('Update All waits for the plugin event refresh when the next offer is ' + refresh, async () => {
+    const plugins = [offer, { ...offer, id: 'second', name: 'Second' }];
+    const { store, page, messages } = listing(plugins);
+    const calls = [];
+    const check = Promise.withResolvers();
+    let receive;
+    store.onHostEvent = handler => { receive = handler; return () => {}; };
+    page.reloadAllSpaces = async () => {};
+    page.aboutToAppear();
+    store.requestHost = installedReplies(plugins);
+    await page.loadInstalled();
+    store.applyHostPluginUpdate = async (host, item) => {
+      calls.push([host, item.id]);
+      const index = plugins.findIndex(p => p.id === item.id);
+      plugins[index] = { ...plugins[index], revision: 'r2', availableUpdate: undefined };
+      if (item.id === 'auto') {
+        if (refresh === 'changed') plugins[1] = { ...plugins[1], availableUpdate: { revision: 'r3', version: '3' } };
+        store.requestHost = installedReplies(refresh === 'unreadable' ? null : plugins,
+          { 'market.checkSkillUpdates': check.promise });
+        receive(host, { type: 'plugins.changed' });
+        store.requestHost = installedReplies(plugins);
+      }
+    };
+    const batch = page.runUpdateAll();
+    await settle();
+    assert.deepEqual(calls, [['A', 'auto']]);
+    check.resolve({ updates: {} });
+    await batch;
+    const expected = refresh === 'available' ? [['A', 'auto'], ['A', 'second']] : [['A', 'auto']];
+    assert.deepEqual(calls, expected);
+    assert.deepEqual(messages, ['Updated ' + expected.length + ' of 2 items.']);
+    page.aboutToDisappear();
+  });
 }
 
 test('a failed plugin read keeps the current list until a successful empty retry', async () => {
@@ -373,4 +411,89 @@ test('a failed recheck during repository refresh blocks the pending skill instal
   gate.resolve({});
   await pending;
   assert.equal(installs, 0);
+});
+
+function legacySettings(kind, rows) {
+  const { store } = openApp(new Map(), parts);
+  const writes = [];
+  const field = kind === 'mcp' ? 'mcp' : 'skills';
+  const edit = field + 'Edit';
+  store.effectiveAppLanguage = () => 'en';
+  store.requestHost = async (host, method, params) => {
+    assert.equal(host, 'h1');
+    if (method === 'settings.get') return { marketplace: { [field]: structuredClone(rows) } };
+    if (method === 'market.addSkill') return skill;
+    assert.equal(method, 'settings.update');
+    const market = params.patch.marketplace;
+    if (market[edit]) throw new HostCallError('invalid_params', 'marketplace.' + edit);
+    writes.push(market[field]);
+  };
+  const put = items => kind === 'mcp' ? store.putMcpLibraryServers('h1', items) : store.putKeptMarketSkills('h1', items);
+  const remove = id => kind === 'mcp' ? store.removeMcpLibraryServer('h1', id) : store.removeKeptMarketSkill('h1', id);
+  return { store, writes, put, remove };
+}
+
+for (const kind of ['mcp', 'skill']) {
+  const before = kind === 'mcp' ? { id: 'server', name: 'Example', spec: { type: 'http', url: 'https://example.org/a' } }
+    : { ...skill, on: true };
+  const latest = { ...before, version: '3', agents: ['new'], future: 'keep', on: true };
+  if (kind === 'mcp') latest.spec = { type: 'http', url: 'https://example.org/b', extra: true };
+  const other = { ...latest, id: 'other', on: false };
+  const toggle = () => {
+    const row = kind === 'mcp' ? mcp.parseMcpLibraryServer(before) : kit.parseKeptMarketSkill(before);
+    row.on = false;
+    return row;
+  };
+
+  test('legacy ' + kind + ' edits require the target on a complete fresh list', async () => {
+    for (const rows of [[other], [latest, latest], [latest, {}], null]) {
+      const { writes, put } = legacySettings(kind, rows);
+      await assert.rejects(put([toggle()]), /not found|read|verify/i);
+      assert.deepEqual(writes, []);
+    }
+  });
+
+  test('legacy ' + kind + ' edits only change the selected switch on the latest list', async () => {
+    const { writes, put } = legacySettings(kind, [other, latest]);
+    await put([toggle()]);
+    assert.deepEqual(writes, [[other, { ...latest, on: false }]]);
+  });
+
+  test('legacy ' + kind + ' removal leaves other rows intact and requires a complete list', async () => {
+    const { remove, writes } = legacySettings(kind, [other, latest]);
+    await remove(latest.id);
+    assert.deepEqual(writes, [[other]]);
+    const broken = legacySettings(kind, [other, {}]);
+    await assert.rejects(broken.remove(latest.id), /read|verify/i);
+    assert.deepEqual(broken.writes, []);
+  });
+}
+
+test('explicit skill installation can still add a new entry on a legacy computer', async () => {
+  const { store, writes } = legacySettings('skill', []);
+  const installed = await store.installMarketSkill('h1', 'kettu', 'skill', ['one']);
+  assert.deepEqual(writes, [[market.encodeKeptSkillForPut(installed)]]);
+});
+
+test('legacy mcp detail edits rerun against current tools and honor a conflicting change', async () => {
+  const row = { id: 'server', name: 'Example', spec: { type: 'http', url: 'https://example.org/b' },
+    toolsOff: ['added'], future: true };
+  const { store, writes } = legacySettings('mcp', [row]);
+  const older = mcp.parseMcpLibraryServer({ ...row, toolsOff: ['other'] });
+  await store.putMcpLibraryServers('h1', [older], fresh => {
+    fresh.toolsOff.push('other');
+    return true;
+  });
+  assert.deepEqual(writes, [[{ ...row, toolsOff: ['added', 'other'] }]]);
+  await assert.rejects(store.putMcpLibraryServers('h1', [older], () => false));
+  assert.equal(writes.length, 1);
+});
+
+test('legacy skill agent edits preserve the current enabled state', async () => {
+  const row = { ...skill, on: true, version: '4', future: true };
+  const { store, writes } = legacySettings('skill', [row]);
+  const older = kit.parseKeptMarketSkill({ ...skill, agents: ['old'] });
+  older.agents = ['one'];
+  await store.putKeptMarketSkills('h1', [older], 'agents');
+  assert.deepEqual(writes, [[{ ...row, agents: ['one'] }]]);
 });

@@ -195,8 +195,10 @@ export struct BotAddResourceSheet {
   }
 
   private commitSelection(): void {
-    if (this.selectedGrants.length === 0) return;
-    const hasFull = this.selectedGrants.some((g: BotGrant): boolean => botGrantIsFullAccess(g));
+    if (this.closed || !this.store.isHostConnected(this.hostId) || this.selectedGrants.length === 0 ||
+      this.selectedGrants.some((grant: BotGrant): boolean => this.isAlreadyGranted(grant))) return;
+    // The parent names the Bot, home computer and exact SSH endpoint before accepting execution.
+    const hasFull = this.selectedGrants.some((g: BotGrant): boolean => g.kind !== 'ssh' && botGrantIsFullAccess(g));
     if (hasFull) {
       const s = botV2Strings(this.lang);
       const hostId = this.hostId;
@@ -214,9 +216,9 @@ export struct BotAddResourceSheet {
             this.onDismiss();
           },
         },
-      }, (): boolean => !this.closed && this.hostId === hostId &&
+      }, (): boolean => !this.closed && this.hostId === hostId && this.store.isHostConnected(hostId) &&
         this.selectedGrants.length === grants.length &&
-        grants.every((grant: BotGrant, i: number): boolean => grant === this.selectedGrants[i]),
+        grants.every((grant: BotGrant, i: number): boolean => grant === this.selectedGrants[i] && !this.isAlreadyGranted(grant)),
         (): void => this.commitSelection());
       return;
     }
