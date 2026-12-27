@@ -46,7 +46,7 @@ export function openApp(disk = new Map(), system = {}) {
   }
   const deps = {
     ...kit, SUBSCRIPTION_DATES, ...agentSettings, ...drafts, ...sends, ATTACHMENT_COUNT, AttachmentDraft, HostCallError,
-    HostRequestNotStarted, HostSessions, isUnsentHostRequest, allowsNotificationKind,
+    HostRequestNotStarted, HostSessions, isUnsentHostRequest,
     joinDraftText, normalizeLoadedDraft, PreferencesDraftStorage,
     personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withSessionChanges, withThread,
     currentHostStorageScope: () => 'official',
@@ -75,6 +75,7 @@ export function openApp(disk = new Map(), system = {}) {
       }
     },
     fullAccessVerifyPrompt, rpcFailureWords, yuyuSecurityText, tabComputers,
+    allowsNotificationKind,
     notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
     securityLock: { mayChooseFullAccess: async () => true, confirmRoutineFullAccess: async () => true },
     ...system,
