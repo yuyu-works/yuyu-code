@@ -991,31 +991,32 @@ function keepList<T>(
   return !read || store[key]?.source === read.source
 }
 
-/** Remember the original digest before a later version displaces the content from the cache. */
+/** A reused number cannot identify withdrawn content without a matching activation. */
 function noteDigests(
   { withdrawals, activations }: SyncPass['lists'],
   before: StoredOfflineTeamCache | undefined,
   resources?: readonly DecryptedResourceVersion[],
 ): void {
   for (const [from, list] of Object.entries(withdrawals)) {
-    // keepList replaces a list only after a complete read. Cached stops may predate reused numbers.
     const saved = before?.withdrawals[from]
-    const cached = resources !== undefined && list === saved
+    // keepList replaces only complete reads. Pair cached stops with the cache they came from.
+    const cached = list === saved
     const prior = before?.detail.resources ?? []
     const seen = cached ? prior : [...prior, ...(resources ?? [])]
-    const tables = from === 'team' ? Object.values(activations) : [activations[from]]
+    const tables = cached && before ? before.activations : activations
+    const ids = from === 'team' ? Object.keys(tables) : [from]
+    const active = ids.flatMap((id) =>
+      cached || tables[id] !== before?.activations[id] ? (tables[id]?.entries ?? []) : [],
+    )
     list.entries = list.entries.map((entry) => {
       const key = resourceKey(entry)
       const known = saved?.entries.find((e) => resourceKey(e) === key)?.digestHex
       if (known !== undefined) return { ...entry, digestHex: known }
       const copy = seen.find((r) => resourceKey(r) === key)
-      if (!copy) return cached ? { ...entry, digestHex: null } : entry
-      if (list === saved) return { ...entry, digestHex: copy.digestHex }
-      // A late stop can arrive with an activation for a different copy under the same number.
-      const reused = tables.some((table) =>
-        table?.entries.some((e) => resourceKey(e) === key && e.digestHex !== copy.digestHex),
-      )
-      return { ...entry, digestHex: reused ? null : copy.digestHex }
+      if (!copy) return cached && resources !== undefined ? { ...entry, digestHex: null } : entry
+      const matches = active.filter((e) => resourceKey(e) === key)
+      const confirmed = matches.length > 0 && matches.every((e) => e.digestHex === copy.digestHex)
+      return { ...entry, digestHex: confirmed ? copy.digestHex : null }
     })
   }
 }
@@ -1057,6 +1058,7 @@ function resourceRollback(items: readonly TeamRolledBackItem[], id: string, from
 function goOnWith(items: readonly TeamRolledBackItem[], { secrets, localState }: LocalTeam): void {
   const accepted = (localState.acceptedVersions ??= {})
   const lists = secrets?.offlineCache
+  if (lists) noteDigests(lists, lists)
   for (const item of items) {
     const { kind, id, projectId, known, found } = item
     const name = recordName(projectId, RECORD_KINDS.indexOf(kind) + 1, id)
@@ -1065,7 +1067,6 @@ function goOnWith(items: readonly TeamRolledBackItem[], { secrets, localState }:
     if (kind === 'activations') delete lists?.activations[id]
   }
   if (!secrets || !lists) return
-  noteDigests(lists, lists)
   const gone = (secrets.withdrawnContent ??= {})
   for (const [from, list] of Object.entries(lists.withdrawals)) {
     list.entries = list.entries.filter((entry) => {
