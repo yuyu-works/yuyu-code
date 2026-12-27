@@ -126,22 +126,30 @@ describe('Protected surface isolation on delivery and workflow suggestion cards'
     }
   }
 
-  async function checkTarget(card: HTMLElement, section: string, target: string, count = 1) {
+  async function checkTarget(card: HTMLElement, section: string, target: string, context?: string) {
     const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
     const short = target.slice(0, 7)
     const row = card.querySelector(section)!
     expect(row.textContent).toContain(`Merge into ${short}`)
     expect(card.textContent).not.toContain(target.slice(0, 8))
     const selector = 'button[aria-haspopup="dialog"]'
-    expect(card.querySelectorAll(selector)).toHaveLength(count)
+    expect(card.querySelectorAll(selector)).toHaveLength(context ? 2 : 1)
     const trigger = row.querySelector<HTMLButtonElement>(selector)!
     expect(trigger.getAttribute('aria-label')).toContain(short)
+    if (context) {
+      expect(trigger.getAttribute('aria-label')).toContain(context)
+      expect(trigger.title).toContain(context)
+    }
     pressEnter(trigger)
     await settle()
 
     expect(trigger.getAttribute('aria-expanded')).toBe('true')
     // The popover shares the card's shadow root but sits outside the card.
     const details = (card.getRootNode() as ShadowRoot).querySelector('[role="dialog"]')!
+    if (context) {
+      expect(details.getAttribute('aria-label')).toContain(context)
+      expect(details.textContent).toContain(context)
+    }
     expect(details.textContent).toContain(target)
     expect(write).not.toHaveBeenCalled()
     pressEnter(details.querySelector<HTMLButtonElement>('button[aria-label="Copy commit id"]')!)
@@ -167,10 +175,13 @@ describe('Protected surface isolation on delivery and workflow suggestion cards'
     await checkTarget(card, '.ks-botdl__steps', sha1)
   })
 
-  it('keeps the merge base accessible when a failed step shares its prefix', async () => {
-    const into = sha1.slice(0, -1) + '0'
+  const into = sha1.slice(0, -1) + '0'
+  it.each([
+    ['Original merge target', '.ks-botdl__steps', into],
+    ['Retry merge target', '.ks-botdl__acts', sha1],
+  ])('identifies and copies the %s when both targets share a prefix', async (context, row, id) => {
     const { card } = await renderDelivery(sha1, [{ kind: 'merge', state: 'failed', into }])
-    await checkTarget(card, '.ks-botdl__acts', sha1, 2)
+    await checkTarget(card, row, id, context)
   })
 
   it('renders WorkflowSuggestionCard approval controls inside a protected shadow root', async () => {

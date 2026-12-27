@@ -87,6 +87,8 @@ function DeliveryCard({
   const settled = discarded || delivery.cleanedAt !== undefined
   const passed = delivery.passedAt !== undefined && !settled && !merged
   const mergeStep = delivery.steps.find((step) => step.kind === 'merge')
+  const stepTarget = mergeTarget(mergeStep, delivery)
+  const hasRetryTarget = waits && !!stepTarget && !!delivery.base && stepTarget !== delivery.base
   const canHold = !settled && !passed && mergeStep !== undefined && mergeStep.state !== 'done'
   const showNoRule = !empty && waits && !stuck && delivery.rule === null && !delivery.choice
   const showRoute =
@@ -212,7 +214,9 @@ function DeliveryCard({
                   </div>
                 )
               )}
-              {delivery.steps.length > 0 && <Steps delivery={delivery} />}
+              {delivery.steps.length > 0 && (
+                <Steps delivery={delivery} hasRetryTarget={hasRetryTarget} />
+              )}
               {stuck && (
                 <div className="ks-botdl__rule" data-tone="danger">
                   <Glyph icon={AlertCircleIcon} size={13} />
@@ -286,8 +290,11 @@ function DeliveryCard({
                   {t('delivery.pushPr')}
                 </Button>
                 <span className="inline-flex min-w-0 max-w-full items-center gap-1">
-                  {delivery.base !== mergeTarget(mergeStep, delivery) && (
-                    <MergeTargetDetails target={delivery.base} />
+                  {delivery.base !== stepTarget && (
+                    <MergeTargetDetails
+                      target={delivery.base}
+                      source={hasRetryTarget ? 'retry' : undefined}
+                    />
                   )}
                   <DeliveryMergeButton
                     size="dialog"
@@ -366,12 +373,23 @@ function mergeTarget(step: BotDeliveryStep | undefined, delivery: BotDelivery) {
   return step?.kind === 'merge' ? (step.into ?? delivery.base) : null
 }
 
-function MergeTargetDetails({ target }: { target: string | null }) {
-  const { t } = useTranslation(['session', 'bots'])
+function MergeTargetDetails({
+  target,
+  source,
+}: {
+  target: string | null
+  source?: 'original' | 'retry'
+}) {
+  const { t } = useTranslation(['session', 'bots', 'git'])
   if (!target) return null
   const short = deliveryBaseName(target)
   if (short === target) return null
-  const label = t('changes.expandGroup', { name: short })
+  const context = source && t(`git:merge.${source}Target`)
+  const expand = t('changes.expandGroup', { name: short })
+  const label = context ? `${context} · ${expand}` : expand
+  const name = context
+    ? `${context} · ${short}`
+    : t('bots:delivery.steps.mergeInto', { base: short })
   return (
     <Popover>
       <PopoverTrigger
@@ -381,11 +399,13 @@ function MergeTargetDetails({ target }: { target: string | null }) {
       >
         <Glyph icon={ViewIcon} size={14} />
       </PopoverTrigger>
-      <PopoverContent
-        aria-label={t('bots:delivery.steps.mergeInto', { base: short })}
-        className="max-w-(--available-width) flex-row items-center"
-      >
+      <PopoverContent aria-label={name} className="max-w-(--available-width) flex-row items-center">
         <PopoverDescription className="min-w-0 font-mono text-xs wrap-anywhere select-text">
+          {context && (
+            <span aria-hidden="true" className="font-sans select-none">
+              {context}{' '}
+            </span>
+          )}
           {target}
         </PopoverDescription>
         <CopyButton text={target} label={t('gitEvent.copyCommitId')} />
@@ -417,7 +437,7 @@ function stepLabel(step: BotDeliveryStep, delivery: BotDelivery, t: TFunction<'b
   }
 }
 
-function Steps({ delivery }: { delivery: BotDelivery }) {
+function Steps({ delivery, hasRetryTarget }: { delivery: BotDelivery; hasRetryTarget: boolean }) {
   const { t } = useTranslation('bots')
   const label = (step: BotDeliveryStep): string => stepLabel(step, delivery, t)
   const parts: ReactNode[] = []
@@ -438,7 +458,9 @@ function Steps({ delivery }: { delivery: BotDelivery }) {
         <span className="min-w-0 wrap-anywhere" title={target ?? undefined}>
           {label(step)}
         </span>
-        {target && <MergeTargetDetails target={target} />}
+        {target && (
+          <MergeTargetDetails target={target} source={hasRetryTarget ? 'original' : undefined} />
+        )}
       </span>,
     )
   })
