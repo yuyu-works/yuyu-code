@@ -521,6 +521,199 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
     stop()
   })
 
+  async function restoreFixture({ paged = false, explicitMain = false } = {}) {
+    const { botChats } = await import('@shared/bots')
+    const { botChatDraftId } = await import('@shared/sidebar-drafts')
+    const { useBotsStore, withBotStashRestore } = await import('@renderer/stores/bots')
+    const { useAccountStore } = await import('@renderer/stores/account')
+    const { hostAt } = await import('@renderer/lib/host')
+    const stash = await import('@renderer/stores/prompt-stash')
+    const switchTo = (id: string) =>
+      useAccountStore.setState({ status: { state: 'signed-in', account: { id } } as AccountStatus })
+    const chat = {
+      id: 'personal',
+      kind: 'user',
+      sessionId: 'existing-session',
+      archived: true,
+      title: 'Earlier',
+      createdAt: 1,
+      updatedAt: 2,
+    } as const
+    const before = {
+      id: 'helper',
+      createdAt: 1,
+      updatedAt: 2,
+      mainSessionId: null,
+      chats: paged
+        ? Array.from({ length: 20 }, (_, i) => ({ ...chat, id: `c${i}`, sessionId: `s${i}` }))
+        : [chat],
+      ...(paged
+        ? {
+            chatPage: {
+              open: { total: 1, before: null },
+              archived: { total: 21, before: { at: 2, id: 'c19' } },
+              removed: [],
+            },
+          }
+        : {}),
+    } as BotView
+    const after = {
+      ...before,
+      updatedAt: 3,
+      defaultChatId: chat.id,
+      mainSessionId: chat.sessionId,
+      chats: [{ ...chat, archived: false, updatedAt: 3 }],
+    }
+    if (explicitMain) before.chats = botChats(before)
+    const bots = useBotsStore.getState()
+    switchTo('first')
+    bots.receiveBot(before)
+    const save = (scopeKey: string, text: string) => {
+      const attachments = [sampleAttachment(text)]
+      const input = {
+        scopeKey,
+        text,
+        attachments,
+        mentions: [],
+        quotes: [],
+        artifacts: [],
+        browserAnnotations: [],
+      }
+      expect(stash.stashPrompt(input, undefined, { requirePersist: true }).persisted).toBe(true)
+    }
+    const scope = botChatDraftId(before.id, botChats(before)[0]!)
+    return {
+      bots,
+      before,
+      after,
+      chat,
+      scope,
+      stash,
+      save,
+      switchTo,
+      hostAt,
+      withBotStashRestore,
+      useBotsStore,
+      useAccountStore,
+    }
+  }
+
+  it.each(['list', 'push'])(
+    'leaves the next account untouched when a restore without drafts answers before the %s',
+    async (source) => {
+      const { bots, before, after, chat, scope, stash, save, switchTo, hostAt } =
+        await restoreFixture()
+      switchTo('second')
+      save(scope, 'second')
+      switchTo('first')
+      vi.mocked(hostAt).mockResolvedValueOnce(after)
+      const restoring = bots.restoreChat(before.id, chat.id)
+      switchTo('second')
+      await restoring
+      if (source === 'list') bots.receiveBotList({ bots: [after], requests: [], channels: [] })
+      else bots.receiveBot(after, null, { pushed: true })
+      stash.reloadStashedPrompts()
+      expect(stash.stashedPromptsForScope(scope)).toMatchObject([
+        { text: 'second', attachments: [sampleAttachment('second')] },
+      ])
+      expect(stash.stashedPromptsForScope(chat.sessionId)).toEqual([])
+      expect(releaseUnusedSavedAttachmentsMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['full', 'refused before', 'refused after', 'push only'])(
+    'preserves both stashes when restoring a paged archived session (%s)',
+    async (mode) => {
+      const { bots, before, after, chat, scope, stash, save, hostAt, withBotStashRestore } =
+        await restoreFixture({ paged: true })
+      save(chat.sessionId, 'target')
+      save(scope, 'source')
+      const saved = storage.snapshot()
+      storage.quotaCodeUnits = storage.usedCodeUnits()
+      const unarchive = vi.fn(async () => {
+        if (mode === 'refused after') storage.failSet = true
+      })
+      if (mode !== 'push only') {
+        vi.mocked(hostAt).mockResolvedValueOnce({ chats: [chat], before: null })
+        storage.failSet = mode === 'refused before'
+        const restoring = withBotStashRestore(before.id, { sessionId: chat.sessionId }, unarchive)
+        if (mode === 'refused before') {
+          await expect(restoring).rejects.toThrow()
+          expect(unarchive).not.toHaveBeenCalled()
+          expect(storage.snapshot()).toEqual(saved)
+          return
+        }
+        await restoring
+        expect(hostAt).toHaveBeenCalledWith(null, 'bots.chats', {
+          botId: before.id,
+          sessionId: chat.sessionId,
+        })
+        expect(unarchive).toHaveBeenCalledOnce()
+      }
+      bots.receiveBot(after, null, { pushed: true })
+      const expected = ['source', 'target'].map((text) => ({
+        text,
+        attachments: [sampleAttachment(text)],
+      }))
+      expect(stash.stashedPromptsForScope(chat.sessionId)).toMatchObject(expected)
+      const restart = QuotaLocalStorage.fromSnapshot(storage.snapshot())
+      vi.resetModules()
+      vi.stubGlobal('localStorage', restart)
+      const cold = await import('@renderer/stores/prompt-stash')
+      const { useBotsStore } = await import('@renderer/stores/bots')
+      const { useAccountStore } = await import('@renderer/stores/account')
+      useBotsStore.getState().receiveBotList({ bots: [after], requests: [], channels: [] })
+      expect(cold.stashedPromptsForScope(chat.sessionId)).toEqual([])
+      useAccountStore.setState({
+        status: { state: 'signed-in', account: { id: 'first' } } as AccountStatus,
+      })
+      cold.reloadStashedPrompts()
+      expect(cold.stashedPromptsForScope(chat.sessionId)).toMatchObject(expected)
+      expect(cold.stashedPromptsForScope(scope)).toEqual([])
+      expect(releaseUnusedSavedAttachmentsMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it('keeps the first restore destination when a bulk unarchive outruns its push', async () => {
+    const { bots, before, after, chat, scope, stash, save, withBotStashRestore } =
+      await restoreFixture({ paged: true })
+    save(scope, 'source')
+    const unarchive = () => Promise.resolve()
+    await withBotStashRestore(before.id, { sessionId: 's0' }, unarchive)
+    await withBotStashRestore(before.id, { sessionId: 's1' }, unarchive)
+    expect(stash.stashedPromptsForScope(scope)[0]?.botRestore).toEqual({
+      chatId: 'c0',
+      sessionId: 's0',
+    })
+    const [first, second] = before.chats!
+    bots.receiveBot(
+      {
+        ...after,
+        defaultChatId: first!.id,
+        mainSessionId: first!.sessionId,
+        chats: [{ ...first!, archived: false }, { ...second!, archived: false }, chat],
+      },
+      null,
+      { pushed: true },
+    )
+    stash.reloadStashedPrompts()
+    expect(stash.stashedPromptsForScope('s0')).toMatchObject([{ text: 'source' }])
+    expect(stash.stashedPromptsForScope('s1')).toEqual([])
+  })
+
+  it('keeps the original scope on an unsolicited restore when no write is possible', async () => {
+    const { bots, after, chat, scope, stash, save } = await restoreFixture({ paged: true })
+    save(chat.sessionId, 'target')
+    save(scope, 'source')
+    const saved = storage.snapshot()
+    storage.failSet = true
+    bots.receiveBot(after, null, { pushed: true })
+    expect(storage.snapshot()).toEqual(saved)
+    expect(stash.stashedPromptsForScope(scope)).toMatchObject([{ text: 'source' }])
+    expect(stash.stashedPromptsForScope(chat.sessionId)).toMatchObject([{ text: 'target' }])
+    expect(releaseUnusedSavedAttachmentsMock).not.toHaveBeenCalled()
+  })
+
   const restoreSources = [
     'answer',
     'push',
@@ -538,46 +731,22 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
   it.each(restoreSources)(
     'keeps a replaced empty main stash recoverable after a Bot restore via %s',
     async (source) => {
-      const { useBotsStore } = await import('@renderer/stores/bots')
-      const { useAccountStore } = await import('@renderer/stores/account')
-      const { hostAt } = await import('@renderer/lib/host')
       const { botChats } = await import('@shared/bots')
       const { botChatDraftId } = await import('@shared/sidebar-drafts')
       const drafts = await import('./drafts')
-      const stash = await import('@renderer/stores/prompt-stash')
+      const {
+        bots,
+        before,
+        after,
+        chat,
+        scope,
+        stash,
+        switchTo,
+        hostAt,
+        useBotsStore,
+        useAccountStore,
+      } = await restoreFixture({ explicitMain: source === 'push' })
       const { usePromptStash } = await import('./use-prompt-stash')
-      const switchTo = (id: string) =>
-        useAccountStore.setState({
-          status: { state: 'signed-in', account: { id } } as AccountStatus,
-        })
-      switchTo('first')
-      const bots = useBotsStore.getState()
-      const chat = {
-        id: 'personal',
-        kind: 'user',
-        sessionId: 'existing-session',
-        archived: true,
-        title: 'Earlier',
-        createdAt: 1,
-        updatedAt: 2,
-      } as const
-      const before = {
-        id: 'helper',
-        createdAt: 1,
-        updatedAt: 2,
-        mainSessionId: null,
-        chats: [chat],
-      } as BotView
-      const after = {
-        ...before,
-        updatedAt: 3,
-        defaultChatId: chat.id,
-        mainSessionId: chat.sessionId,
-        chats: [{ ...chat, archived: false, updatedAt: 3 }],
-      }
-      if (source === 'push') before.chats = botChats(before)
-      bots.receiveBot(before)
-      const scope = botChatDraftId(before.id, botChats(before)[0]!)
       const stashText = (key: string, text: string) => {
         const fake = createFakeBox(key, text, drafts)
         const hook = mountHook(() => usePromptStash({ box: fake.box, hostId: null }))

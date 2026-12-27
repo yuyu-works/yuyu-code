@@ -292,13 +292,27 @@ export function reloadStashedPrompts(): readonly StashedPrompt[] {
   return latestItems()
 }
 
+// An answer can arrive after an account switch and before the matching list or push.
+// With no source entry to mark, remember the destination until the view actually opens it.
+const emptyRestores = new Set<{
+  botId: string
+  chatId: string
+  sessionId: string
+  owner: string | null
+}>()
+
 /** Save the exact destination with the initiating owner's entries before the host can reply. */
 export function prepareBotStashRestore(botId: string, chatId: string, sessionId: string): boolean {
   const scope = botEmptyPromptStashScopeKey(botId)
   const owner = botStashAccountId()
   latestItems()
-  const matches = (item: StashedPrompt) => item.scopeKey === scope && item.botAccountId === owner
-  if (!allItems.some(matches)) return true
+  // A bulk restore can start its next request before the first one's push arrives.
+  const matches = (item: StashedPrompt) =>
+    item.scopeKey === scope && item.botAccountId === owner && !item.botRestore
+  if (!allItems.some(matches)) {
+    emptyRestores.add({ botId, chatId, sessionId, owner })
+    return true
+  }
   const items = allItems.map((item) =>
     matches(item) ? { ...item, botRestore: { chatId, sessionId } } : item,
   )
@@ -308,6 +322,11 @@ export function prepareBotStashRestore(botId: string, chatId: string, sessionId:
 }
 
 export function cancelBotStashRestore(botId: string, chatId: string, owner: string | null): void {
+  for (const entry of emptyRestores) {
+    if (entry.botId === botId && entry.chatId === chatId && entry.owner === owner) {
+      emptyRestores.delete(entry)
+    }
+  }
   const scope = botEmptyPromptStashScopeKey(botId)
   const matches = (item: StashedPrompt) =>
     item.scopeKey === scope && item.botAccountId === owner && item.botRestore?.chatId === chatId
@@ -330,7 +349,17 @@ export function reconcileBotStashRestore(bot: BotView): boolean {
   const scope = botEmptyPromptStashScopeKey(bot.id)
   const pending = (item: StashedPrompt) =>
     item.scopeKey === scope && item.botAccountId !== undefined && item.botRestore !== undefined
-  if (!allItems.some(pending)) return false
+  let protectedMain = false
+  for (const entry of emptyRestores) {
+    if (entry.botId !== bot.id) continue
+    const opened = bot.chats?.some(
+      (c) => !c.archived && c.id === entry.chatId && c.sessionId === entry.sessionId,
+    )
+    if (!opened) continue
+    emptyRestores.delete(entry)
+    if (entry.sessionId === bot.mainSessionId) protectedMain = true
+  }
+  if (!allItems.some(pending)) return protectedMain
   const sessionId = bot.mainSessionId
   const chat = bot.chats?.find((item) => item.sessionId === sessionId && !item.archived)
   const matches = (item: StashedPrompt) =>
@@ -344,7 +373,7 @@ export function reconcileBotStashRestore(bot: BotView): boolean {
     bot.chats?.some((item) => item.kind === 'main' && !item.archived && !item.sessionId) ||
     !allItems.some(matches)
   ) {
-    return allItems.some((item) => pending(item) && visible(item))
+    return protectedMain || allItems.some((item) => pending(item) && visible(item))
   }
   latestItems()
   const items = allItems.map((item) => {
@@ -559,6 +588,10 @@ export function migratePromptStashScope(
     ...options,
     compact: options?.allowEviction === false,
   })
+  // An unsolicited restore has no saved destination to replay after a failed write.
+  if (!persisted && options?.allowEviction === false) {
+    return { migrated: 0, evicted: [], persisted: false }
+  }
   commitItems(kept, persisted)
   return { migrated, evicted: persisted ? evicted : [], persisted }
 }

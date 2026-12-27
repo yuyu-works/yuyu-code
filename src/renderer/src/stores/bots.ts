@@ -342,14 +342,49 @@ function botPromptStashSnapshot(bot: BotView): BotPromptStashSnapshot {
   }
 }
 
-const restoringChats = new Set<{ botId: string; chatId: string; account: string | null }>()
+/** Settings restores by session, including chats outside the Bot's initial archive page. */
+export async function withBotStashRestore<T>(
+  botId: string,
+  name: { chatId: string } | { sessionId: string },
+  restore: () => Promise<T>,
+): Promise<T> {
+  const owner = botStashAccountId()
+  const { byId, homes } = useBotsStore.getState()
+  const home = homes[botId] ?? botHost(botId)
+  const before = byId[botId] ?? (await hostAt(home, 'bots.get', { botId }))
+  if (owner !== botStashAccountId()) throw new Error(i18n.t('composer:stash.updateStorageFailed'))
+  const chats = botChats(before)
+  if (
+    before.mainSessionId ||
+    !chats.some((c) => c.kind === 'main' && !c.archived && !c.sessionId)
+  ) {
+    return restore()
+  }
+  const matches = (c: BotChat) =>
+    'chatId' in name ? c.id === name.chatId : c.sessionId === name.sessionId
+  let target = chats.find(matches)
+  if (!target && botHasMoreChats(before, 'archived')) {
+    const page = await hostAt(home, 'bots.chats', { botId, ...name })
+    target = page.chats.find(matches)
+    if (!target || owner !== botStashAccountId()) {
+      throw new Error(i18n.t('composer:stash.updateStorageFailed'))
+    }
+  }
+  if (!target?.archived || target.kind !== 'user' || !target.sessionId) return restore()
+  if (!prepareBotStashRestore(botId, target.id, target.sessionId)) {
+    throw new Error(i18n.t('composer:stash.updateStorageFailedHint'))
+  }
+  try {
+    return await restore()
+  } catch (error) {
+    cancelBotStashRestore(botId, target.id, owner)
+    throw error
+  }
+}
 
 function reconcileBotPromptStash(previous: BotView | undefined, next: BotView): void {
   const mainScope = botEmptyPromptStashScopeKey(next.id)
-  // Even a restore with no stashes of its own must not pick up the next account's entries.
-  const keepMain =
-    reconcileBotStashRestore(next) ||
-    [...restoringChats].some((r) => r.botId === next.id && r.account !== botStashAccountId())
+  const keepMain = reconcileBotStashRestore(next)
   if (!previous) return
   const plan = planBotPromptStashReconciliation(
     { ...botPromptStashSnapshot(previous), chats: botChatsBefore(previous, next) ?? [] },
@@ -358,7 +393,8 @@ function reconcileBotPromptStash(previous: BotView | undefined, next: BotView): 
   for (const { fromScope, toScope } of plan.migrations) {
     if (keepMain && fromScope === mainScope) continue
     const { evicted } = migratePromptStashScope(fromScope, toScope, {
-      allowEviction: !botChatOfSession(previous, toScope)?.archived,
+      // A restored personal chat may have been outside the previous archive page.
+      allowEviction: fromScope !== mainScope || botChatOfSession(next, toScope)?.kind !== 'user',
     })
     if (evicted.length > 0) releaseStashedAttachments(evicted)
   }
@@ -1649,34 +1685,14 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async restoreChat(botId, chatId) {
     const home = get().homes[botId] ?? botHost(botId)
-    const pending = { botId, chatId, account: botStashAccountId() }
-    const before = get().byId[botId]
-    if (before && before.mainSessionId === null) {
-      const chats = botChats(before)
-      const target = chats.find((chat) => chat.id === chatId)
-      if (
-        target?.archived &&
-        target.kind === 'user' &&
-        target.sessionId &&
-        chats.some((chat) => chat.kind === 'main' && !chat.archived && !chat.sessionId) &&
-        !prepareBotStashRestore(botId, chatId, target.sessionId)
-      ) {
-        throw new Error(i18n.t('composer:stash.updateStorageFailedHint'))
-      }
-    }
-    restoringChats.add(pending)
-    try {
+    const owner = botStashAccountId()
+    return withBotStashRestore(botId, { chatId }, async () => {
       const bot = scopeBotView(home, await hostAt(home, 'bots.restoreChat', { botId, chatId }))
-      if (pending.account !== botStashAccountId()) return bot
+      if (owner !== botStashAccountId()) return bot
       get().receiveBot(bot, home)
       get().showChat(botId, chatId)
       return bot
-    } catch (error) {
-      cancelBotStashRestore(botId, chatId, pending.account)
-      throw error
-    } finally {
-      restoringChats.delete(pending)
-    }
+    })
   },
 
   async deleteChat(botId, chatId) {
