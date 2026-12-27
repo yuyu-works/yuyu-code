@@ -10,6 +10,7 @@ import { UnreadableEntries } from '../unreadable'
 import { localBotRecords } from './bot-records'
 import type { BotRecordStore } from './records/calls'
 import { BOT_RECORDS_FILE, BotRecordsError } from './records/db'
+import { noteInterruptedWait, noteTurnEnd, requestTimes } from './request-times'
 import { BotStorage } from './storage'
 
 const BOT = 'bot-aabbcc112233'
@@ -264,6 +265,54 @@ describe('requests saved before the database', () => {
       }
     },
   )
+
+  it('keeps turn times private and recovers an equal-time change through the fallback file', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    const records = flakyRecords(dir)
+    const store = openStorage(dir, records)
+    const waiting = request(1, {
+      status: 'waiting_user',
+      interruptions: 4,
+      updatedAt: 200,
+      endedAt: null,
+    })
+    const remote = request(2, { targetHostId: 'devbox', endedAt: 130, updatedAt: 200 })
+    expect(await store.saveRequests([waiting, remote])).toBe(true)
+    noteInterruptedWait(waiting, 150, 180)
+    noteTurnEnd(remote, 100)
+    for (const work of [waiting, remote]) {
+      expect(store.records.isRequestSaved(work)).toBe(false)
+      expect(JSON.parse(JSON.stringify(work))).not.toHaveProperty('requestTimes')
+      expect(requestTimes(structuredClone(work))).toBeUndefined()
+    }
+    records.down = true
+    expect(await store.saveRequests([waiting, remote])).toBe(false)
+    await store.close()
+    for (let i = 0; i < 2; i++) {
+      const next = openStorage(dir)
+      const loaded = await next.loadRequests()
+      expect(requestTimes(loaded.find((r) => r.id === waiting.id)!)).toEqual({
+        wait: { since: 150, priorTurnEndedAt: 180 },
+      })
+      expect(requestTimes(loaded.find((r) => r.id === remote.id)!)).toEqual({
+        remoteTurnEndedAt: 100,
+      })
+      await next.close()
+    }
+  })
+
+  it('reads older requests without inventing turn times from the home clock', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    const remote = request(1, { targetHostId: 'devbox', remoteResumedAt: 95, endedAt: 130 })
+    const waiting = request(2, { status: 'waiting_user', interruptions: 4, updatedAt: 200 })
+    writeOlderRequests(dir, [
+      remote,
+      { ...waiting, requestTimes: { wait: { since: '150' }, remoteTurnEndedAt: -1 } },
+    ])
+    const loaded = await openStorage(dir).loadRequests()
+    expect(loaded).toHaveLength(2)
+    for (const work of loaded) expect(requestTimes(work)).toBeUndefined()
+  })
 
   it('leave the newest and the open ones for an older version, whose texts come back whole', async () => {
     const dir = await tempFolder('kettu-bot-storage-')

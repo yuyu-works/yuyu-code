@@ -25,6 +25,7 @@ import type {
   StoredRequest,
 } from './records/calls'
 import { BOT_RECORDS_FILE, BotRecordsDb } from './records/db'
+import { requestForStorage, requestTimes } from './request-times'
 import { isUnseenFailure } from './unseen-failures'
 
 /** Requests the host starts with for each Bot, besides the open ones and those of today. */
@@ -68,6 +69,7 @@ export function isOpenBotRequest(request: BotRequest): boolean {
 /** What a request looked like when it was saved; the host changes requests in place. */
 interface SavedRequest {
   fields: Record<string, unknown>
+  times: ReturnType<typeof requestTimes>
   nested: string
   digest: string
 }
@@ -79,11 +81,16 @@ function snapshotOf(request: BotRequest, json: string): SavedRequest {
   }
   // Match the actual row on restart, before parsing fills in defaults or normalizes fields.
   const digest = createHash('sha256').update(json).digest('hex')
-  return { fields: { ...request }, nested: JSON.stringify(nested), digest }
+  return {
+    fields: { ...request },
+    times: requestTimes(request),
+    nested: JSON.stringify(nested),
+    digest,
+  }
 }
 
 function isSaved(saved: SavedRequest | undefined, request: BotRequest): boolean {
-  if (!saved) return false
+  if (!saved || saved.times !== requestTimes(request)) return false
   const fields = request as unknown as Record<string, unknown>
   const nested: unknown[] = []
   for (const key in fields) {
@@ -125,7 +132,7 @@ function requestRow(request: BotRequest): BotRequestRow {
     archived: request.archivedAt !== null,
     createdAt: request.createdAt,
     updatedAt: request.updatedAt,
-    json: JSON.stringify(request),
+    json: JSON.stringify(requestForStorage(request)),
   }
 }
 

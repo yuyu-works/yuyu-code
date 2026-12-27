@@ -11,6 +11,7 @@ import type { BotRecords } from './bot-records'
 import type { BotRequestStart } from './records/calls'
 import { BOT_RECORDS_FILE } from './records/db'
 import type { RequestSource } from './request-ledger'
+import { requestForStorage } from './request-times'
 
 /** The most requests the file left for older versions holds, which is what those keep. */
 export const OLDER_REQUESTS = 500
@@ -214,7 +215,11 @@ export class RequestStore implements RequestSource {
     retryAgainst?: Record<string, string>,
   ): Promise<void> {
     if (this.stuck) return
-    const payload: RequestsEnvelope = { version: 1, requests: [...requests], retryAgainst }
+    const payload: RequestsEnvelope = {
+      version: 1,
+      requests: requests.map(requestForStorage),
+      retryAgainst,
+    }
     await writeFileAtomic(this.file, `${JSON.stringify(payload)}\n`)
   }
 

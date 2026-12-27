@@ -561,6 +561,7 @@ import type { BotRequestStart } from './records/calls'
 import { BotPages } from './bot-pages'
 import { BotChatViews } from './chat-view'
 import { RequestLedger } from './request-ledger'
+import { noteInterruptedWait, noteTurnEnd, requestTimes } from './request-times'
 import { WebhookCallLog } from './webhook-calls'
 import { takeOverForCall } from './webhook-follow'
 
@@ -775,10 +776,6 @@ export class BotManager {
   private readonly wakeBoundaries = new Map<
     string,
     { wokeAt: number; priorTurnEndedAt: number | null }
-  >()
-  private readonly interruptedWaits = new WeakMap<
-    BotRequest,
-    { since: number; priorTurnEndedAt: number | null }
   >()
   /** Local request IDs currently being reconciled against live session state to prevent overlap. */
   private readonly reconcilingRequestIds = new Set<string>()
@@ -13814,6 +13811,8 @@ export class BotManager {
   private resetRequestForRestart(request: BotRequest): void {
     this.reworkRearmTokens.delete(request)
     this.rememberIgnoredRemoteSession(request)
+    this.lastWorkTurnEndedAt.delete(request.id)
+    noteTurnEnd(request, null)
     // The next session starts from the prompt, which lacks what was sent into the last one.
     if (request.startedAt !== null) {
       if (request.joinedDedupKeys?.length) {
@@ -15340,6 +15339,12 @@ export class BotManager {
     return elsewhere
   }
 
+  private knownTurnEnd(request: BotRequest): number | null {
+    return (
+      this.lastWorkTurnEndedAt.get(request.id) ?? requestTimes(request)?.remoteTurnEndedAt ?? null
+    )
+  }
+
   /** 将任务原地重新武装为运行中状态，并返回用于发送失败时恢复的完整快照。 */
   private applyReworkRearm(
     request: BotRequest,
@@ -15359,7 +15364,7 @@ export class BotManager {
     this.releaseStartupAutoResumeSlot(request.id)
 
     const wasRunningUnarchived = request.status === 'running' && request.archivedAt === null
-    const knownTurnEndedAt = this.lastWorkTurnEndedAt.get(request.id) ?? null
+    const knownTurnEndedAt = this.knownTurnEnd(request)
     const localTurnEndedAt =
       request.targetHostId === null && request.sessionId
         ? (this.deps.sessions.workState?.(request.sessionId)?.lastTurnEndedAt ?? null)
@@ -18747,7 +18752,7 @@ export class BotManager {
   }
 
   private completedAfterWait(request: BotRequest, ended: number | null | undefined): boolean {
-    const wait = this.interruptedWaits.get(request)
+    const wait = requestTimes(request)?.wait
     return (
       typeof ended === 'number' &&
       ended > (wait?.since ?? request.updatedAt) &&
@@ -19297,11 +19302,7 @@ export class BotManager {
       if (isLeftToUser(request)) {
         // The last automatic wake is over. Neither it nor the publication time dates this wait.
         this.wakeBoundaries.delete(request.id)
-        this.interruptedWaits.set(request, {
-          since,
-          priorTurnEndedAt:
-            options.priorTurnEndedAt ?? this.lastWorkTurnEndedAt.get(request.id) ?? null,
-        })
+        noteInterruptedWait(request, since, options.priorTurnEndedAt ?? this.knownTurnEnd(request))
       }
       this.touchRequest(request, since)
       request.status = 'waiting_user'
@@ -20189,7 +20190,8 @@ export class BotManager {
         update.workPending !== true &&
         update.lastTurnEndedAt != null
       ) {
-        const prevEnded = this.lastWorkTurnEndedAt.get(request.id) ?? request.endedAt ?? null
+        const prevEnded =
+          this.knownTurnEnd(request) ?? (request.targetHostId === null ? request.endedAt : null)
         if (prevEnded === null || update.lastTurnEndedAt > prevEnded) {
           this.lastWorkTurnEndedAt.set(request.id, update.lastTurnEndedAt)
           if (
@@ -20553,6 +20555,7 @@ export class BotManager {
       (request.status === 'delivered' || request.status === 'failed') &&
       prevStatus !== request.status
     ) {
+      noteTurnEnd(request, update.lastTurnEndedAt)
       if (update.lastTurnEndedAt != null) {
         this.lastWorkTurnEndedAt.set(request.id, update.lastTurnEndedAt)
       }
@@ -20560,6 +20563,7 @@ export class BotManager {
       return
     }
     if (request.status === 'cancelled' && prevStatus !== 'cancelled') {
+      noteTurnEnd(request, update.lastTurnEndedAt)
       this.pendingRework.delete(request.id)
       this.wakeBoundaries.delete(request.id)
       this.lastWaitingProbeFailure.delete(request.id)

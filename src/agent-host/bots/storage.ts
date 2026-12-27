@@ -134,6 +134,7 @@ import type { BotRecordStore } from './records/calls'
 import { BOT_RECORDS_FILE } from './records/db'
 import { readHandoffLedger, type HandoffLedger } from './handoff-ledger'
 import { RequestStore } from './request-store'
+import { parseRequestTimes } from './request-times'
 import { sweepTempFolder, type TempSweep, type TempSweepOptions } from './temp-sweep'
 import { parseResume } from './remote-resume'
 import { parseHeldReplyFiles, type HeldReplyFile } from './reply-files'
@@ -1545,6 +1546,7 @@ function parseRequest(raw: unknown): BotRequest | null {
       ? { worktreeBase: normalizeWorktreeBaseBranch(o.worktreeBase) }
       : {}),
     ...(isTime(o.remoteResumedAt) ? { remoteResumedAt: o.remoteResumedAt } : {}),
+    ...parseRequestTimes(o),
     branch: typeof o.branch === 'string' ? o.branch : null,
     sessionId: typeof o.sessionId === 'string' ? o.sessionId : null,
     ...(ignoredRemoteSessionIds ? { ignoredRemoteSessionIds } : {}),
