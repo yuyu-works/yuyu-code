@@ -971,7 +971,10 @@ export struct YuyuRoutineCardPage {
             else void this.closeEditor(true);
           } });
       } else {
-        Button(stringsFor(this.lang).back).onClick((): void => { void this.closeEditor(); });
+        RoutineSheetHeader({ palette: this.palette, lang: this.lang, sizeIndex: this.store.textSizeIndex,
+          title: this.editor === 'agent' ? routineCopy(this.lang).fieldAgent :
+            this.editor === 'model' ? routineCopy(this.lang).fieldModel : routineCopy(this.lang).fieldProject,
+          showSave: false, onCancel: (): void => { void this.closeEditor(); } });
       }
       if (!this.hostOnline() || this.errorText || this.promptError) {
         Text(!this.hostOnline() ? routineCopy(this.lang).offlineNote : this.promptError || this.errorText)

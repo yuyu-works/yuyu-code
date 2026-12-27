@@ -865,3 +865,18 @@ test('waiting and running share stop in the menu, only a running card also shows
     assert.equal(stopped.length, button ? 2 : 1);
   }
 });
+
+test('immediate choice editors show a centered heading and close without a save button', async t => {
+  for (const [key, title] of [['agent', 'fieldAgent'], ['model', 'fieldModel'], ['project', 'fieldProject']]) {
+    const { page, edit, writes } = await detail(t, { row: { botId: undefined } });
+    edit(key);
+    textOn(page);
+    const header = mountedComponent(page, scope.RoutineSheetHeader);
+    assert.equal(header.title, scope.routineCopy('en')[title]);
+    assert.equal(header.showSave, false);
+    assert.equal(controls(header).length, 1);
+    controls(header)[0].press();
+    assert.equal(page.editor, '');
+    assert.deepEqual(writes, []);
+  }
+});

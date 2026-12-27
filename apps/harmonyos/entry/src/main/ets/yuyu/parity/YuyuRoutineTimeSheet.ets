@@ -52,6 +52,7 @@ export struct RoutineSheetHeader {
   @Prop palette: ThemePalette;
   @Prop sizeIndex: number = 2;
   @Prop usable: boolean = true;
+  @Prop showSave: boolean = true;
   onCancel: () => void = () => {};
   onSave: () => void = () => {};
 
@@ -63,10 +64,14 @@ export struct RoutineSheetHeader {
       .onClick((): void => this.onCancel());
       Text(this.title).fontSize(scaledFont(17, this.sizeIndex)).fontWeight(600).fontColor(this.palette.ink)
         .layoutWeight(1).textAlign(TextAlign.Center);
-      Button({ type: ButtonType.Circle }) {
-        YuyuIcon({ icon: 'check', iconSize: 20, tint: this.palette.onFill });
-      }.width(44).height(44).backgroundColor(this.palette.control).accessibilityText(routineCopy(this.lang).save)
-      .enabled(this.usable).onClick((): void => { if (this.usable) this.onSave(); });
+      if (this.showSave) {
+        Button({ type: ButtonType.Circle }) {
+          YuyuIcon({ icon: 'check', iconSize: 20, tint: this.palette.onFill });
+        }.width(44).height(44).backgroundColor(this.palette.control).accessibilityText(routineCopy(this.lang).save)
+        .enabled(this.usable).onClick((): void => { if (this.usable) this.onSave(); });
+      } else {
+        Row().width(44).height(44).accessibilityLevel('no');
+      }
     }.width('100%').padding({ left: 2, right: 2, bottom: 12 });
   }
 }
