@@ -1071,6 +1071,7 @@ import {
 import {
   activitySession,
   type ActivitySession,
+  canUpgradeTurnLimit,
   changesPlan,
   limitWindowOf,
   lastTurnLimit,
@@ -35224,18 +35225,12 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
     const last = record?.lastTurn
-    const canUpgrade =
-      last?.reason === 'failed' ||
-      (last?.reason === 'limit' &&
-        last.limit?.resetsAt == null &&
-        last.continuesAt === undefined &&
-        limit.resetsAt !== null)
     if (
       !record ||
       record.provider ||
       !last ||
       live?.thread.session.status === 'auth_required' ||
-      !canUpgrade ||
+      !canUpgradeTurnLimit(last, limit) ||
       last.rateLimited ||
       this.nonLimitFailedTurns.has(sessionId) ||
       isNonLimitTurnError(last.error) ||
