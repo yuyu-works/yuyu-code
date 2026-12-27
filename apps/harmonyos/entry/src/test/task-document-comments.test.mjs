@@ -93,8 +93,13 @@ async function fixture(review = false, markdown = '# Plan\n\nA short passage.', 
     if (method === 'artifacts.reply') {
       row.comments.push(note(p.body, row.comments.length));
       row.sentAt = null;
-    } else if (method === 'artifacts.resolve') row.resolvedAt = p.resolved ? 500 : null;
-    else if (method === 'sessions.queue') {
+    } else if (method === 'artifacts.resolve') {
+      row.resolvedAt = p.resolved ? 500 : null;
+      if (!p.resolved) {
+        row.sentAt = null;
+        row.sentTo = null;
+      }
+    } else if (method === 'sessions.queue') {
       await f.onQueue?.();
       return reply({ itemId: 'q' });
     } else if (method === 'artifacts.markSent') {
@@ -232,6 +237,29 @@ const sendBoth = 'Send 2 open comments to the original session';
 const markBoth = 'Retry marking 2 as sent';
 
 const queues = f => f.writes.filter(w => w.method === 'sessions.queue').map(w => w.p);
+
+test('resending a reopened thread marks an empty scope and leaves later replies sendable', async () => {
+  const f = await fixture();
+  const page = await comments(f);
+  await press(page, 'Send to session');
+  await press(page, 'Mark resolved');
+  await press(page, 'Reopen');
+  await press(page, 'Send to session');
+  assert.deepEqual(f.writes.at(-1).p.sentComments, [{ threadId: 'first', comments: [] }]);
+  assert.equal(f.threads[0].sentAt, 900);
+  assert.equal(f.disk.size, 0);
+
+  for (const body of ['First reply', 'Second reply']) {
+    await draft(page, body);
+    await press(page, 'Send reply');
+  }
+  await press(page, 'Send to session');
+  assert.equal(queues(f).length, 3);
+  assert.match(queues(f)[2].content[0].text, /First reply[\s\S]*Second reply/);
+  assert.deepEqual(f.writes.at(-1).p.sentComments, [{ threadId: 'first', comments: [
+    { n: 1, createdAt: 101 }, { n: 2, createdAt: 102 },
+  ] }]);
+});
 
 for (const change of ['reply', 'version']) {
   test('a confirmed missing queue can be replaced after a document ' + change, async () => {

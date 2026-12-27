@@ -301,7 +301,7 @@ async function markScope(row: ArtifactCommentThreadFull, saved: SavedThread): Pr
     if (!refs || !refs.length || await legacyFingerprint(original) !== saved.legacy) return undefined;
     return refs;
   }
-  if (!saved.comments.length || !saved.comments.every(ref => row.comments.some(c =>
+  if (!saved.comments.every(ref => row.comments.some(c =>
     c.authorSession === null && c.n === ref.n && c.createdAt === ref.createdAt))) return undefined;
   return saved.comments;
 }
