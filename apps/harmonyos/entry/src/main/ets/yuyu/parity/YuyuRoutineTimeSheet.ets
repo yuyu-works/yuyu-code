@@ -303,7 +303,7 @@ export struct YuyuRoutineTimeSheet {
             this.Every();
           } else if (this.mode === 'cron') {
             TextInput({ text: this.cron, placeholder: routineCopy(this.lang).schedCronPlaceholder })
-              .fontFamily(MONO_FONT_FAMILY).fontSize(this.font(22)).height(72).textAlign(TextAlign.Center)
+              .placeholderColor(this.palette.faint).fontFamily(MONO_FONT_FAMILY).fontSize(this.font(22)).height(72).textAlign(TextAlign.Center)
               .backgroundColor(this.palette.card).fontColor(this.palette.ink).borderRadius(22)
               .onChange((value: string): void => { this.cron = value; this.update(); });
             Text(routineCopy(this.lang).schedCronHelp).fontSize(this.font(14)).fontColor(this.palette.ink2);
