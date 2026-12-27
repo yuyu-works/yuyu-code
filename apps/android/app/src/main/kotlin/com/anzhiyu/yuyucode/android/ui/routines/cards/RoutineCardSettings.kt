@@ -44,38 +44,6 @@ import java.time.format.DateTimeFormatter
 
 internal enum class Editor { TIME, AGENT, MODEL, PROJECT, LEVEL, PROMPT, NAME, DELETE }
 
-// One instance per (host, routine) page. The lock-aware window may disappear at any
-// time, so its dismissal is neither a submission nor permission to forget the text.
-internal class RoutineTextDrafts {
-    class Draft(val base: Routine, val text: String)
-    private val fields = mutableStateMapOf<Editor, Draft>()
-
-    operator fun get(field: Editor): Draft? = fields[field]
-    fun base(field: Editor, current: Routine): Routine = fields[field]?.base ?: current
-
-    fun write(field: Editor, base: Routine, text: String) {
-        fields[field] = Draft(base, text)
-    }
-
-    fun keepMine(field: Editor, current: Routine) {
-        fields[field]?.let { write(field, current, it.text) }
-    }
-
-    fun discard(field: Editor) {
-        fields.remove(field)
-    }
-
-    fun finish(change: RoutineChange, saved: Boolean) {
-        if (!saved) return
-        val (field, value) = when (change) {
-            is RoutineChange.Name -> Editor.NAME to change.name
-            is RoutineChange.Prompt -> Editor.PROMPT to change.prompt
-            else -> return
-        }
-        if (fields[field]?.text?.trim() == value) discard(field)
-    }
-}
-
 internal fun Routine.projectLabel(state: HostUiState): String? = projectPath?.let { path ->
     state.projects.firstOrNull { it.path == path }?.name
         ?: path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { path }

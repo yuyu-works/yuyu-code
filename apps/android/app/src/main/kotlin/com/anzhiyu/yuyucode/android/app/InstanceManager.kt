@@ -5,6 +5,9 @@ import android.content.RestrictionsManager
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.SystemClock
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.share.FilePendingBotShareStorage
 import com.anzhiyu.yuyucode.android.share.PendingBotShareStore
@@ -13,6 +16,7 @@ import com.anzhiyu.yuyucode.android.system.AndroidSecureStore
 import com.anzhiyu.yuyucode.android.ui.common.isDecodableAvatarImage
 import com.anzhiyu.yuyucode.android.ui.newsession.AndroidNewSessionAttachmentStorage
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionDrafts
+import com.anzhiyu.yuyucode.android.ui.routines.cards.RoutineTextDrafts
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarFetchResult
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarFetcher
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarStore
@@ -107,6 +111,13 @@ class InstanceScope internal constructor(
     val teams: ServerTeams?,
     private val pinnedClient: OkHttpClient?,
 ) {
+    internal var routineDrafts by mutableStateOf(RoutineTextDrafts())
+
+    internal fun clearRoutineDrafts() {
+        routineDrafts.clear()
+        routineDrafts = RoutineTextDrafts()
+    }
+
     /** Reads and shows this server's teams until it is cancelled. */
     suspend fun followTeams() {
         teams?.follow(ServerTeams.Line(account, accountFetcher))

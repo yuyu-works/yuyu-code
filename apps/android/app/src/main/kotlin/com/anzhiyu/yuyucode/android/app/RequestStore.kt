@@ -367,6 +367,7 @@ class RequestStore(
     private val scope: CoroutineScope,
     /** Once what a session waits for was read, for what is shown outside the app's own pages. */
     private val onAsksRead: (hostId: String, sessionId: String) -> Unit = { _, _ -> },
+    private val onRoutineRemoved: (host: HostModel, routineId: String) -> Unit = { _, _ -> },
 ) {
     data class Snapshot(
         val asksByKey: Map<String, OpenRequests> = emptyMap(),
@@ -690,6 +691,12 @@ class RequestStore(
             if (routineFollowJobs[hostId]?.isActive == true) continue
             routineFollowJobs[hostId] = scope.launch {
                 runCatching { host.client.routines() }.onSuccess { list ->
+                    if (list.problem == null) {
+                        val ids = list.routines.mapTo(mutableSetOf()) { it.id }
+                        _state.value.routinesByHost[hostId].orEmpty().forEach { old ->
+                            if (old.id !in ids) onRoutineRemoved(host, old.id)
+                        }
+                    }
                     _state.update { cur ->
                         cur.copy(routinesByHost = cur.routinesByHost + (hostId to list.routines))
                     }
@@ -709,6 +716,7 @@ class RequestStore(
                         }
                         "routine.removed" -> {
                             val removedId = ev.payload.str("routineId") ?: return@collect
+                            onRoutineRemoved(host, removedId)
                             _state.update { cur ->
                                 val next = cur.routinesByHost[hostId].orEmpty().filterNot { it.id == removedId }
                                 cur.copy(routinesByHost = cur.routinesByHost + (hostId to next))

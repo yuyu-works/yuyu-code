@@ -113,6 +113,7 @@ import com.anzhiyu.yuyucode.android.widget.WidgetSnapshotStore
 import com.anzhiyu.yuyucode.android.widget.buildWidgetPlanHostInput
 import com.anzhiyu.yuyucode.android.widget.carryInvalidations
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionDrafts
+import com.anzhiyu.yuyucode.android.ui.routines.cards.RoutineTextDrafts
 import com.anzhiyu.yuyucode.android.widget.resolveWidgetRequest
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarStore
 import com.anzhiyu.yuyucode.kit.account.AccountClientInfo
@@ -483,6 +484,7 @@ class AppModel(val context: Context) {
 
     val deviceCache: DeviceCache get() = activeScope.deviceCache
     val drafts: DraftStore get() = activeScope.drafts
+    internal val routineDrafts: RoutineTextDrafts get() = activeScope.routineDrafts
     internal val newSessionDrafts: NewSessionDrafts get() = activeScope.newSessionDrafts
     /** What waits for a Bot on the server in use. It stays with that server when another takes its place. */
     val pendingBotShares: PendingBotShareStore get() = activeScope.pendingBotShares
@@ -511,7 +513,12 @@ class AppModel(val context: Context) {
         scope = scope,
     )
     val fleetUpdates = FleetUpdateController(this)
-    val requests = RequestStore(scope, onAsksRead = ::dropGoneApproval)
+    val requests = RequestStore(
+        scope, onAsksRead = ::dropGoneApproval,
+        onRoutineRemoved = { host, id ->
+            if (hostById(host.id) === host) routineDrafts.remove(host.id, id)
+        },
+    )
     val agentInbox = AgentInboxStore(scope)
     val pairingRequests: PairingRequestsController = PairingRequestsController(
         scope = scope,
@@ -1039,6 +1046,7 @@ class AppModel(val context: Context) {
                         }
                         return@collect
                     }
+                    if (transition.notifyAccountChanged) targetScope.clearRoutineDrafts()
                     val signedIn = status is AccountStatus.SignedIn
                     val clearBotAvatars = shouldClearBotAvatarsOnAccountChange(
                         previousAccountId = lastSettledAccountId,
@@ -1389,6 +1397,12 @@ class AppModel(val context: Context) {
         liveUpdates.cancel()
 
         val nextScope = prepared ?: instanceManager.createScope(target)
+        if (previousScope.instance.key == target.key && prepared == null) {
+            // Rebuilding the same server after a certificate change keeps the sign-in.
+            nextScope.routineDrafts = previousScope.routineDrafts
+        } else {
+            previousScope.clearRoutineDrafts()
+        }
         activeScope = nextScope
         nextScope.regions.cellularOnly = lastCellularOnly
         nextScope.account.setForeground(foregroundState.isInForeground())

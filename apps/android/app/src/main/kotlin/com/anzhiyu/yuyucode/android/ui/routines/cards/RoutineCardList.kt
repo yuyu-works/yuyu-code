@@ -386,6 +386,7 @@ internal fun RoutineCardList(
         val host = entry.host
         val routine = entry.routine
         if (!host.isOnline || busy[entry.key] == true) return
+        val drafts = app.routineDrafts
         busy[entry.key] = true
         scope.launch {
             try {
@@ -400,6 +401,7 @@ internal fun RoutineCardList(
                     }
                     ListAction.DELETE -> {
                         host.client.deleteRoutine(routine.id)
+                        drafts.remove(host.id, routine.id)
                         lists.applyReceipt(host.id, entry.computer.routines, routine.id, updated = null)
                         app.showToast(tr(zh, "Routine deleted", "已删除定时任务"))
                     }

@@ -73,7 +73,7 @@ internal class RoutinePageState(
 ) {
     val coordinator = RoutineDetailAutoSaveCoordinator(host, id, scope)
     val results = RoutineResults(app, host, id)
-    val drafts = RoutineTextDrafts()
+    val drafts = app.routineDrafts.forRoutine(host.id, id)
     var hostTimeZone by mutableStateOf<String?>(null)
         private set
     var routine by mutableStateOf(app.requests.state.value.routinesByHost[host.id]?.firstOrNull { it.id == id })
@@ -116,6 +116,7 @@ internal class RoutinePageState(
     fun remove() {
         if (deleted) return
         deleted = true
+        drafts.remove()
         coordinator.markDeleted()
         app.showToast(t("Routine deleted"))
     }
@@ -135,6 +136,7 @@ internal class RoutinePageState(
             val item = list.routines.firstOrNull { it.id == id }
             if (revision == version) {
                 if (item == null) {
+                    drafts.remove()
                     loadError = t("Routine no longer exists")
                     routine = null
                     return
@@ -165,6 +167,7 @@ internal class RoutinePageState(
     // delta, keeping both an outstanding write and its failure notice tied to this host.
     fun save(base: Routine, change: RoutineChange, previewZone: ZoneId? = null) {
         if (busy) return
+        val submittedDraft = drafts.submission(change)
         val text = change is RoutineChange.Prompt || change is RoutineChange.Name
         if (!text) editing = null
         if (!host.isOnline || deleted || app.lock.locked.value) {
@@ -211,8 +214,11 @@ internal class RoutinePageState(
                 pending.invokeOnCompletion { cause ->
                     if (cause != null) app.showToast(t("The change wasn’t saved."))
                 }
+                // The RPC outlives the page. Its receipt must outlive the page as well.
+                if (submittedDraft != null) app.launchPersistentAction {
+                    drafts.finish(submittedDraft, pending.await().isSuccess)
+                }
                 val outcome = pending.await()
-                drafts.finish(change, outcome.isSuccess)
                 outcome.onSuccess { saved ->
                     accept(saved)
                     editing = null
@@ -298,7 +304,7 @@ internal class RoutinePageState(
 internal fun RoutineCardPage(
     app: AppModel, host: HostModel, routineId: String, onBack: () -> Unit, onNavigate: (AppRoute) -> Unit,
 ) {
-    key(host, routineId) {
+    key(host, routineId, app.routineDrafts) {
         val scope = rememberCoroutineScope()
         val page = remember { RoutinePageState(app, host, routineId, scope) }
         val state by host.state.collectAsState()
