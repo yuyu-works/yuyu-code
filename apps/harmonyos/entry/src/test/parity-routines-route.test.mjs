@@ -321,6 +321,108 @@ for (const source of ['automatic', 'pull']) {
   });
 }
 
+async function openScopeDetail(t, save) {
+  const detail = await openDetail(t, save, undefined, {
+    RoutineScopeRows: load('components/RoutineForm.ets', { ...scope, yuyuRoutineText }).RoutineScopeRows,
+  });
+  const level = name => controls(detail.page).find(c => c.label.startsWith(name + ' ')).press;
+  const web = () => all(detail.page, 'Toggle').at(-1).onChange[0];
+  return { ...detail, level, web };
+}
+
+test('routine scope keeps the stricter settings until a prompt conflict is resolved', async t => {
+  const { page, field, refresh, writes, level } = await openScopeDetail(t);
+  field().onChange[0]('Editing');
+  await refresh({ prompt: 'Second', scope: { level: 'read', web: false } });
+  level('Run commands')();
+  await tick();
+  assert.deepEqual(writes, []);
+  assert.equal(page.editingPrompt, 'Editing');
+  assert.match(textOn(page), /prompt changed on the computer/);
+  controls(page).find(c => c.label === 'Discard prompt edits').press();
+  assert.equal(page.editingPrompt, 'Second');
+  level('Edit files')();
+  await tick();
+  assert.deepEqual(writes, [{ scope: { level: 'edit', web: false } }]);
+});
+
+test('routine scope rejects the old web switch before redraw and uses the reviewed level', async t => {
+  const { page, refresh, writes, web } = await openScopeDetail(t);
+  const old = web();
+  await refresh({ prompt: 'Second', scope: { level: 'read', web: false } });
+  page.routineListChanged();
+  old(true);
+  await tick();
+  assert.deepEqual(writes, []);
+  assert.equal(page.errorText, yuyuRoutineText('en').routineChangedReconfirm);
+  assert.equal(page.editingPrompt, 'Second');
+  web()(true);
+  await tick();
+  assert.deepEqual(writes, [{ scope: { level: 'read', web: true } }]);
+});
+
+test('routine scope rejects a changed revision even before the list watcher runs', async t => {
+  const { page, refresh, writes, level } = await openScopeDetail(t);
+  const edit = level('Edit files');
+  await refresh({});
+  edit();
+  await tick();
+  assert.deepEqual(writes, []);
+  assert.equal(page.errorText, yuyuRoutineText('en').routineChangedReconfirm);
+});
+
+test('routine scope cancels a queued change if the target changes before dispatch', async t => {
+  const { page, refresh, web, writes } = await openScopeDetail(t);
+  const queued = Promise.withResolvers();
+  const client = page.store.clients.get('h1');
+  const send = client.call;
+  client.call = async (request, upload, current) => {
+    if (request.method === 'routines.update') {
+      assert.ok(!current || current());
+      await queued.promise;
+      if (current && !current()) throw new Error('Routine changed');
+    }
+    return send(request);
+  };
+  web()(true);
+  await tick();
+  assert.equal(page.savingScope, true);
+  await refresh({ prompt: 'Second', scope: { level: 'read', web: false } });
+  queued.resolve();
+  await tick();
+  assert.deepEqual(writes, []);
+  assert.equal(page.errorText, yuyuRoutineText('en').routineChangedReconfirm);
+});
+
+test('routine scope checks the computer again before writing and can still revoke full access', async t => {
+  const { page, refresh, writes, level } = await openScopeDetail(t);
+  const edit = level('Edit files');
+  await refresh({ prompt: 'Second', botFullAccess: true }, () => {});
+  edit();
+  await tick();
+  assert.deepEqual(writes, []);
+  assert.equal(page.editingPrompt, 'Second');
+  assert.equal(page.errorText, yuyuRoutineText('en').routineChangedReconfirm);
+  level('Read only')();
+  await tick();
+  assert.deepEqual(writes, [{ scope: { level: 'read', web: false }, botFullAccess: false }]);
+});
+
+test('routine scope does not apply an edit made before or during a prompt save', async t => {
+  const gate = Promise.withResolvers();
+  const { field, writes, web } = await openScopeDetail(t, () => gate.promise);
+  field().onChange[0]('Editing');
+  web()(true);
+  await tick();
+  assert.deepEqual(writes, []);
+  field().onBlur[0]();
+  web()(true);
+  await tick();
+  gate.resolve();
+  await tick();
+  assert.deepEqual(writes, [{ prompt: 'Editing' }]);
+});
+
 test('routine consent shows the refreshed prompt before asking on the same page', async t => {
   const { field, refresh, writes, dialogs, displayed } = await openDetail(t);
   await refresh({ prompt: 'Second', projectPath: '/other' });
