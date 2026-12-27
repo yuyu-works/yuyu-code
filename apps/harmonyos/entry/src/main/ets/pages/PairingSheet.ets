@@ -35,6 +35,7 @@ export struct PairingSheet {
   @State scanError: string = '';
   @Prop @Watch('consumeScanRequest') scanRequested: boolean = false;
   private scanning: boolean = false;
+  // Order edits, scans and pastes by when they start, even if a scan is cancelled.
   private inputRevision: number = 0;
   private inputLookupId?: number;
   @State private expandedReview: number = -1;
@@ -68,7 +69,6 @@ export struct PairingSheet {
   }
 
   private changeInput(value: string): void {
-    this.inputRevision++;
     this.inputLookupId = undefined;
     this.linkInput = value;
     this.scanError = '';
@@ -87,7 +87,7 @@ export struct PairingSheet {
     const linkError = sheet.kind === 'link' && sheet.step === 'error' && sheet.failure === '';
     if (sheet.step !== 'input' && !linkError) return;
     const session = accountSession.sessionGeneration;
-    const revision = this.inputRevision;
+    const revision = ++this.inputRevision;
     this.scanning = true;
     this.scanError = '';
     try {
@@ -111,8 +111,10 @@ export struct PairingSheet {
   }
 
   private async pasteFromClipboard(): Promise<void> {
+    const revision = ++this.inputRevision;
     try {
       const data = await pasteboard.getSystemPasteboard().getData();
+      if (this.inputRevision !== revision) return;
       const text = data.getPrimaryText();
       if (text !== undefined && text !== null && text.trim().length > 0) {
         this.changeInput(text.trim());
@@ -933,7 +935,10 @@ export struct PairingSheet {
               .backgroundColor(this.palette.subtle)
               .borderRadius(12)
               .padding({ left: 12, right: 12 })
-              .onChange((val: string) => this.changeInput(val));
+              .onChange((val: string) => {
+                this.inputRevision++;
+                this.changeInput(val);
+              });
 
             if (this.store.pairing.step === 'error') {
               Column({ space: 6 }) {

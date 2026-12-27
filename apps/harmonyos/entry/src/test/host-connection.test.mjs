@@ -900,15 +900,21 @@ async function failedCodeSheet(source, status = 404) {
   const f = daemonFixture();
   const input = source === 'scan' ? 'yuyu://pairing#K7M9-P4X2' : 'k7m9 p4x2';
   const rescan = gate();
+  const clipboard = gate();
+  let reads = 0;
   let firstScan = source === 'scan';
   let lookups = 0;
   f.lookup = async () => { lookups++; return { status }; };
   f.store.openPairingSheet();
-  const sheet = openPairingSheet(f, pairingScanner(async () => {
+  const scanner = pairingScanner(async () => {
     if (!firstScan) return rescan.promise;
     firstScan = false;
     return { originalValue: input };
-  }));
+  });
+  const sheet = openPairingSheet(f, {
+    ...scanner, PasteButtonOnClickResult: { SUCCESS: 1 },
+    pasteboard: { getSystemPasteboard: () => ({ getData() { reads++; return clipboard.promise; } }) },
+  });
   const edit = value => all(sheet, 'TextInput')[0].onChange[0](value);
   if (source === 'scan') {
     scanButton(sheet)();
@@ -924,6 +930,14 @@ async function failedCodeSheet(source, status = 404) {
   assert.equal(f.store.pairing.errorMessage, status === 404 ? 'code_not_found' : 'rate_limited');
   assert.equal(lookups, 1);
   assert.equal(sheet.linkInput, input);
+  const paste = () => {
+    all(sheet, 'PasteButton')[0].onClick[0]({}, 1);
+    assert.equal(reads, 1);
+  };
+  const finishPaste = async (value = input) => {
+    clipboard.resolve({ getPrimaryText: () => value });
+    await new Promise(resolve => setImmediate(resolve));
+  };
   const finishScan = async value => {
     const failure = f.store.pairing;
     const sent = lookups;
@@ -936,7 +950,7 @@ async function failedCodeSheet(source, status = 404) {
     assert.equal(lookups, sent);
     assert.deepEqual(f.events(), []);
   };
-  return { sheet, input, edit, finishScan, store: f.store };
+  return { sheet, input, edit, paste, finishPaste, rescan, finishScan, store: f.store, raw: f.raw };
 }
 
 for (const source of ['scan', 'input']) {
@@ -948,6 +962,43 @@ for (const source of ['scan', 'input']) {
     assert.ok(!controls(sheet).some(c => c.label === 'Try again'));
   });
 }
+
+for (const when of ['before', 'after']) {
+  test(`an earlier paste finishing ${when} a rescan cannot replace the new target`, async () => {
+    const { sheet, paste, finishPaste, rescan, store, raw } = await failedCodeSheet('input');
+    paste();
+    scanButton(sheet)();
+    if (when === 'before') await finishPaste();
+    rescan.resolve({ originalValue: raw });
+    await new Promise(resolve => setImmediate(resolve));
+    const target = await pairingPreview(store);
+    if (when === 'after') await finishPaste();
+    assert.deepEqual(target.addresses, ['127.0.0.1:4831']);
+    assert.equal(store.pairing.preview, target);
+    assert.equal(sheet.linkInput, raw);
+    store.answerPairingReview(target.id, false);
+  });
+
+  test(`an earlier paste finishing ${when} rescan cancellation cannot restore an expired code`, async () => {
+    const { sheet, paste, finishPaste, finishScan } = await failedCodeSheet('input');
+    paste();
+    scanButton(sheet)();
+    if (when === 'before') await finishPaste();
+    await finishScan();
+    if (when === 'after') await finishPaste();
+    assert.equal(sheet.linkInput, '');
+    assert.ok(!controls(sheet).some(c => c.label === 'Try again'));
+  });
+}
+
+test('a paste started after a rescan takes precedence even while the clipboard is pending', async () => {
+  const { sheet, paste, finishPaste, finishScan, raw } = await failedCodeSheet('input');
+  scanButton(sheet)();
+  paste();
+  await finishScan(raw);
+  await finishPaste('M7K9-P4X2');
+  assert.equal(sheet.linkInput, 'M7K9-P4X2');
+});
 
 test('cancelling a rescan preserves edits before and during scanning and a rate-limited code', async () => {
   for (const when of ['before', 'during', 'retyped', 'rate-limited']) {
