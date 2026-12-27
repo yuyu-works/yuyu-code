@@ -48,7 +48,7 @@ struct HostMemoryPage: View {
           PopButton {
             addItems(overview)
           } label: {
-            Image(icon: .plus).font(Typography.icon(19)).frame(width: 30, height: 30).contentShape(Rectangle())
+            PlusLabel.memory
           }
           .disabled(!connected)
           .accessibilityLabel("Add memory")
