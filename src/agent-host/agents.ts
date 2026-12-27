@@ -5040,7 +5040,7 @@ export class AgentManager {
       throw invalidParams(t('agent.binaryInstall.unavailable', { command: plan.command }))
     }
     if (plan.id === 'archive') return this.installArchive(h, plan, root)
-    const verify = async (): Promise<void> => {
+    const verify = async (env: Env): Promise<void> => {
       this.cliVersions.clear()
       await Promise.all([...this.harnesses.values()].map((other) => this.detect(other)))
       if (this.programRuns(h)) return
@@ -5053,6 +5053,7 @@ export class AgentManager {
       const folder = await installedFolder(plan, installs, {
         platform: this.deps.platform,
         home: os.homedir(),
+        env,
         npmPrefix: () => this.npmPrefix(plan.tool, h.def.id),
       })
       const command = programOf(h.def)?.command ?? agent
@@ -5109,7 +5110,7 @@ export class AgentManager {
             fetch: this.network.fetchFor(h.def.id),
             onOutput,
           })
-          await verify()
+          await verify(env)
         },
         (message) => t('agent.installFailed', { agent, message }),
         plan.id,
@@ -5130,20 +5131,23 @@ export class AgentManager {
       plan.command,
       async (signal, onOutput) => {
         await this.assertScriptsRun(h, plan)
-        const attempt = async (step: typeof run): Promise<ProgramRun> =>
-          this.runInstaller(h.def.id, {
+        const attempt = async (step: typeof run) => {
+          const env = {
+            ...(await this.network.toolEnv(h.def.id)),
+            ...('env' in step ? step.env : undefined),
+          }
+          const result = await this.runInstaller(h.def.id, {
             program: step.program,
             args: step.args,
             cwd: home,
-            env: {
-              ...(await this.network.toolEnv(h.def.id)),
-              ...('env' in step ? step.env : undefined),
-            },
+            env,
             platform,
             timeoutMs,
             signal,
             onOutput,
           })
+          return { result, env }
+        }
         const again = 'folder' in plan ? plan : null
         // yuyu: A process from before the program stopped working may still hold its files.
         if (again && (platform === 'win32' || h.def.id === 'doubao')) {
@@ -5151,7 +5155,7 @@ export class AgentManager {
         }
         diagnostics.event(h.def.id, 'install', plan.command)
         if (again?.first) await attempt(again.first)
-        const result = await attempt(run)
+        const { result, env } = await attempt(run)
         const name = path.basename(run.program).replace(/\.(?:cmd|exe)$/i, '')
         const failure = programFailure(name, result, timeoutMs)
         if (failure) {
@@ -5160,7 +5164,7 @@ export class AgentManager {
         }
         // The script adds its folder to PATH in shell startup files, which a new login shell reads.
         await this.deps.env.reload()
-        await verify()
+        await verify(env)
       },
       (message) => t('agent.installFailed', { agent, message }),
       plan.id,
