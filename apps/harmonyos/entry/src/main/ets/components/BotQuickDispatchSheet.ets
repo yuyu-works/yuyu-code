@@ -54,6 +54,7 @@ interface DispatchAttempt {
   knownIds: Set<string>;
   matches: Map<string, BotRequest>;
   result: Promise<BotRequest>;
+  previous?: DispatchAttempt;
 }
 
 // Checking the work list can mean leaving this sheet. Keep the original call across a reopen.
@@ -388,6 +389,7 @@ export struct BotQuickDispatchSheet {
       startedAt: this.store.hostClockNow(this.hostId),
       knownIds: new Set(this.store.requestsForBot(this.hostId, params.botId).map((r: BotRequest): string => r.id)),
       matches: new Map<string, BotRequest>(),
+      previous: this.attempt,
       result: this.store.dispatchBot(this.hostId, params),
     };
     this.attempts().set(this.dispatchKey(), attempt);
@@ -402,23 +404,30 @@ export struct BotQuickDispatchSheet {
     this.failedRequest = undefined;
     this.queuedOfflineRequest = undefined;
     let request: BotRequest | undefined = undefined;
+    let refusal: Error | undefined = undefined;
     try {
       request = await attempt.result;
     } catch (error) {
-      if (this.current(attempt) && botCreationRefused(error as Error)) {
-        this.clearAttempt();
-        this.errorMessage = (error as Error).message;
-        return;
-      }
+      if (botCreationRefused(error as Error)) refusal = error as Error;
     } finally {
       this.submitting = false;
     }
     if (!this.current(attempt)) return;
-    if (request !== undefined && (request.id?.trim().length ?? 0) > 0) {
+    if (refusal !== undefined) {
+      if (attempt.previous === undefined) {
+        this.clearAttempt();
+        this.errorMessage = refusal.message;
+        return;
+      }
+      // Only the resend was refused. A late receipt still belongs to the original search window.
+      this.attempt = attempt.previous;
+      this.attempts().set(this.dispatchKey(), attempt.previous);
+    } else if (request !== undefined && (request.id?.trim().length ?? 0) > 0) {
       this.clearAttempt();
       this.handleDispatchResult(request);
       return;
     }
+    attempt.previous = undefined;
     this.reviewing = true;
     await this.checkDispatch();
   }

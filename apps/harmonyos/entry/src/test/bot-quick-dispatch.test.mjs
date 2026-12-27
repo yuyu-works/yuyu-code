@@ -241,6 +241,78 @@ test('a definite refusal still allows ordinary retry', async () => {
   assert.equal(sent.length, 2);
 });
 
+test('an offline resend leaves retry checking the first dispatch for a late receipt', async () => {
+  const { page, store, sent, alerts, received } = fixture();
+  const known = request({ id: 'known' });
+  store.requests = [known];
+  await page.submit();
+  store.requests = [];
+  store.hostClockNow = () => 2000;
+  store.dispatchBot = async (home, params) => {
+    sent.push({ home, params });
+    throw new Error('offline');
+  };
+  button(page, 'Send again')();
+  alerts[0].secondaryButton.action();
+  await setImmediate();
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1], sent[0]);
+
+  const retry = controls(page).find(c => c.label === 'Retry' || c.label.endsWith('Check again'));
+  assert.ok(retry);
+  retry.press();
+  await setImmediate();
+  assert.equal(sent.length, 2);
+  assert.match(textOn(page), /Check the Bot.*work list/);
+  store.requests = [known, request({ createdAt: 1001 })];
+  button(page, 'Check again')();
+  await setImmediate();
+  assert.deepEqual(received, ['work']);
+  assert.equal(sent.length, 2);
+});
+
+test('an offline resend keeps the original draft and confirmation across reopens', async () => {
+  const { page, store, show, sent, alerts, received } = fixture();
+  page.customAgentId = 'custom';
+  page.customModel = 'small';
+  page.useWorktree = true;
+  await page.submit();
+  const resend = Promise.withResolvers();
+  store.hostClockNow = () => 2000;
+  store.dispatchBot = (home, params) => {
+    sent.push({ home, params });
+    return resend.promise;
+  };
+  button(page, 'Send again')();
+  alerts[0].secondaryButton.action();
+  await setImmediate();
+  page.aboutToDisappear();
+  const waiting = show();
+  resend.reject(new Error('offline'));
+  await setImmediate();
+  waiting.aboutToDisappear();
+  const reopened = show();
+  await setImmediate();
+  assert.equal(reopened.taskPrompt, sent[0].params.prompt);
+  assert.equal(reopened.taskTitle, sent[0].params.title);
+  assert.equal(reopened.customAgentId, 'custom');
+  assert.equal(reopened.customModel, 'small');
+  assert.equal(reopened.useWorktree, true);
+  assert.match(textOn(reopened), /Lab.*\/sample/);
+  await reopened.submit();
+  button(reopened, 'Send again')();
+  assert.match(alerts[1].message, /duplicate job/);
+  alerts[1].primaryButton.action();
+  assert.equal(sent.length, 2);
+  assert.deepEqual(received, []);
+  store.requests = [request({ agentId: 'custom', model: 'small' })];
+  button(reopened, 'Check again')();
+  await setImmediate();
+  assert.deepEqual(received, ['work']);
+  assert.equal(sent.length, 2);
+  assert.equal(show().taskPrompt, '');
+});
+
 for (const status of ['failed', 'waiting_host']) {
   test('a ' + status + ' request keeps the numbered retry path, even after reconciliation', async () => {
     for (const lost of [false, true]) {
