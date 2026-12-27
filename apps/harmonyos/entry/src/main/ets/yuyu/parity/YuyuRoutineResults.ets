@@ -437,19 +437,30 @@ export struct YuyuRoutineResults {
   }
 
   @Builder
+  private ActionButtons(run: RoutineRun, paired: boolean) {
+    if (run.sessionId) {
+      Button(resultWords(this.lang).open).fontSize(this.font(15)).fontWeight(600).fontColor(this.palette.ink)
+        .backgroundColor(this.palette.subtle).constraintSize({ minHeight: 44 })
+        .layoutWeight(paired ? 1 : 0).width(paired ? '50%' : '100%')
+        .enabled(this.online()).onClick((): void => this.openRun(run));
+    }
+    Button(resultWords(this.lang).stop).fontSize(this.font(15)).fontWeight(600).fontColor(this.palette.danger)
+      .backgroundColor(this.palette.subtle).constraintSize({ minHeight: 44 })
+      .layoutWeight(paired ? 1 : 0).width(paired ? '50%' : '100%')
+      .enabled(this.online() && !this.stopping).onClick((): void => this.onStop(run));
+  }
+
+  @Builder
   private Actions(run: RoutineRun) {
-    Flex({ direction: routineLargeText(this.store.textSizeIndex) ? FlexDirection.Column : FlexDirection.Row }) {
-      if (run.sessionId) {
-        Button(resultWords(this.lang).open).fontSize(this.font(15)).fontWeight(600).fontColor(this.palette.ink)
-          .backgroundColor(this.palette.subtle).constraintSize({ minHeight: 44 }).flexGrow(1)
-          .margin({ right: routineLargeText(this.store.textSizeIndex) ? 0 : 10,
-            bottom: routineLargeText(this.store.textSizeIndex) ? 10 : 0 })
-          .enabled(this.online()).onClick((): void => this.openRun(run));
-      }
-      Button(resultWords(this.lang).stop).fontSize(this.font(15)).fontWeight(600).fontColor(this.palette.danger)
-        .backgroundColor(this.palette.subtle).constraintSize({ minHeight: 44 }).flexGrow(1)
-        .enabled(this.online() && !this.stopping).onClick((): void => this.onStop(run));
-    }.width('100%').margin({ top: 12 });
+    if (run.sessionId && !routineLargeText(this.store.textSizeIndex)) {
+      Row({ space: 10 }) {
+        this.ActionButtons(run, true);
+      }.width('100%').margin({ top: 12 });
+    } else {
+      Column({ space: 10 }) {
+        this.ActionButtons(run, false);
+      }.width('100%').margin({ top: 12 });
+    }
   }
 
   @Builder

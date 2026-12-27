@@ -1042,3 +1042,15 @@ test('the destructive label uses the same answer colors and insets as the list i
     assert.deepEqual(tag.padding[0], { left: 5, right: 5, top: 2, bottom: 2 });
   }
 });
+
+test('running actions share the row equally or fill each line when stacked or alone', async t => {
+  for (const [sessionId, size, weights] of [['s', 2, [1, 1]], ['s', 5, [0, 0]], [undefined, 2, [0]]]) {
+    const activeRun = { id: 'live', routineId: 'daily', sessionId, status: 'running', startedAt: 1 };
+    const { page, store } = await detail(t, { row: { activeRun } });
+    store.textSizeIndex = size;
+    const list = mountedComponent(page, scope.YuyuRoutineResults);
+    const buttons = all(list, 'Button');
+    assert.deepEqual(buttons.map(b => b.layoutWeight[0]), weights);
+    assert.deepEqual(buttons.map(b => b.width[0]), weights.map(w => w ? '50%' : '100%'));
+  }
+});
