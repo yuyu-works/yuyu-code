@@ -251,6 +251,93 @@ import UniformTypeIdentifiers
   }
 }
 
+@Suite struct ArtifactShareRecovery {
+  private let manager = FileManager.default
+  private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+  private func sample(in folder: URL, modified: Date) throws -> URL {
+    try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+    let url = folder.appending(component: "report.pdf")
+    try Data("sample".utf8).write(to: url)
+    try manager.setAttributes([.modificationDate: modified], ofItemAtPath: folder.path)
+    return url
+  }
+
+  @Test func relaunchDuringLateReadReclaimsTheBatchWithoutAnotherShare() throws {
+    let root = manager.temporaryDirectory.appending(component: UUID().uuidString)
+    defer { try? manager.removeItem(at: root) }
+    let sender = ArtifactShareStorage(root: root)
+    let receiver = ArtifactShareStorage(root: root)
+    let old = now.addingTimeInterval(-86_400)
+    let first = try sample(in: sender.newDirectory(), modified: old)
+    let download = try sample(in: root.appending(component: "kettu-dl-" + UUID().uuidString), modified: old)
+    let second = try sender.adoptDownload(download)
+    #expect(!manager.fileExists(atPath: download.deletingLastPathComponent().path))
+    #expect(second.lastPathComponent == download.lastPathComponent)
+    let live = try sample(in: receiver.newDirectory(), modified: old)
+    let handoff = now.addingTimeInterval(-30)
+    ArtifactShareStorage.markHandoff(in: first.deletingLastPathComponent(), at: old)
+    for url in [first, second] {
+      ArtifactShareStorage.markHandoff(in: url.deletingLastPathComponent(), at: handoff)
+    }
+    #expect(receiver.recover(launched: now, now: now))
+    #expect(receiver.recover(launched: now, now: handoff.addingTimeInterval(119)))
+    for url in [first, second, live] { #expect(try Data(contentsOf: url) == Data("sample".utf8)) }
+    #expect(!receiver.recover(launched: now, now: handoff.addingTimeInterval(120)))
+    for url in [first, second] { #expect(!manager.fileExists(atPath: url.deletingLastPathComponent().path)) }
+    #expect(!receiver.recover(launched: now, now: now.addingTimeInterval(86_400)))
+    #expect(try Data(contentsOf: live) == Data("sample".utf8))
+  }
+
+  @Test func onlyRecoversOwnedDirectoriesFromPastLaunches() throws {
+    let root = manager.temporaryDirectory.appending(component: UUID().uuidString)
+    defer { try? manager.removeItem(at: root) }
+    let previous = ArtifactShareStorage(root: root)
+    let current = ArtifactShareStorage(root: root)
+    let old = now.addingTimeInterval(-86_400)
+    let finished = try sample(in: previous.newDirectory(), modified: old)
+    ArtifactShareStorage.markHandoff(in: finished.deletingLastPathComponent(), at: old)
+    let interrupted = try sample(in: previous.newDirectory(), modified: old)
+    let legacy = try sample(in: root.appending(component: "artifact-" + UUID().uuidString), modified: old)
+    let original = try sample(in: root.appending(component: "original"), modified: old)
+    let download = try sample(in: root.appending(component: "kettu-dl-" + UUID().uuidString), modified: old)
+    let other = try sample(in: root.appending(component: "artifact-share-other"), modified: old)
+    let mixed = try sample(in: previous.newDirectory(), modified: old)
+    let extra = mixed.deletingLastPathComponent().appending(component: "unrelated.txt")
+    try Data("sample".utf8).write(to: extra)
+    let regular = URL(filePath: previous.newDirectory().path, directoryHint: .notDirectory)
+    try Data("sample".utf8).write(to: regular)
+    let link = previous.newDirectory()
+    try manager.createSymbolicLink(at: link, withDestinationURL: original.deletingLastPathComponent())
+    #expect(throws: HostRequestError.self) { try previous.adoptDownload(original) }
+    #expect(current.recover(launched: now, now: now))
+    #expect(!manager.fileExists(atPath: finished.path))
+    #expect(manager.fileExists(atPath: interrupted.path))
+    #expect(manager.fileExists(atPath: legacy.path))
+    #expect(!current.recover(launched: now, now: now.addingTimeInterval(86_400)))
+    #expect(!manager.fileExists(atPath: interrupted.path))
+    #expect(!manager.fileExists(atPath: legacy.path))
+    for url in [
+      original, download, other, mixed, extra, regular, link.appending(component: original.lastPathComponent),
+    ] {
+      #expect(try Data(contentsOf: url) == Data("sample".utf8))
+    }
+  }
+
+  @Test func repeatedShortLaunchesDoNotResetAnInterruptedHandoff() throws {
+    let root = manager.temporaryDirectory.appending(component: UUID().uuidString)
+    defer { try? manager.removeItem(at: root) }
+    let sender = ArtifactShareStorage(root: root)
+    let file = try sample(in: sender.newDirectory(), modified: now.addingTimeInterval(-86_400))
+    for seconds in [0, 30, 119, 120] {
+      let launch = now.addingTimeInterval(TimeInterval(seconds))
+      let storage = ArtifactShareStorage(root: root)
+      #expect(storage.recover(launched: launch, now: launch) == (seconds < 120))
+      #expect(manager.fileExists(atPath: file.path) == (seconds < 120))
+    }
+  }
+}
+
 @Suite struct ArtifactExportAttempts {
   @Test @MainActor func rejectsDoubleTapAndIgnoresLateReplyAfterRetry() async throws {
     let job = ArtifactExportJob()

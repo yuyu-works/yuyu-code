@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
   ) -> Bool {
     // Set before launch ends, so an answer that launched the app reaches it.
     UNUserNotificationCenter.current().delegate = self
+    ArtifactShareFile.recoverAfterLaunch()
     LiveAnswers.answer = { notice, allow in await NotificationsModel.shared.answer(notice, allow: allow) }
     LiveAnswers.answerOption = { notice, optionId, isQuestion, allows in
       await NotificationsModel.shared.answerOption(notice, optionId: optionId, isQuestion: isQuestion, allows: allows)
