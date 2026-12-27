@@ -10,7 +10,9 @@ import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.fenceToolOutput
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class RoutineQuickPermissionTest {
@@ -93,6 +95,19 @@ class RoutineQuickPermissionTest {
         assertNull(quick(command, codex.copy(options = options + options.first().copy(id = "other"))))
         assertNull(quick(command, codex.copy(options = options + options[2])))
         assertNull(quick(command, codex.copy(options = options.take(2))))
+    }
+
+    @Test
+    fun refreshedRequestMustStillBeTheOnlyUnchangedOne() {
+        val shown = requireNotNull(quick(command))
+        val changed = requireNotNull(quick(command.copy(rawInput = "pnpm build")))
+        assertTrue(sameRoutinePermission(shown, listOf(shown), 1, 0, 1))
+        assertFalse(sameRoutinePermission(shown, listOf(changed), 1, 0, 1))
+        assertFalse(sameRoutinePermission(shown, listOf(shown, changed), 2, 0, 2))
+        assertFalse(sameRoutinePermission(shown, listOf(shown), 2, 0, 1))
+        assertFalse(sameRoutinePermission(shown, listOf(shown), 1, 1, 1))
+        assertFalse(sameRoutinePermission(shown, listOf(shown), 1, 0, 2))
+        assertFalse(sameRoutinePermission(shown, emptyList(), 0, 0, 0))
     }
 
     @Test

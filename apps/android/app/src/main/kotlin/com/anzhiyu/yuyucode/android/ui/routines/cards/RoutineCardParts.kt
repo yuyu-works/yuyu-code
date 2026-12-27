@@ -48,6 +48,8 @@ import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
 import com.anzhiyu.yuyucode.kit.model.unwrapFencedOutput
 import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
 @Composable
@@ -275,6 +277,14 @@ internal fun routineQuickPermission(requests: List<ThreadRequest>): ThreadReques
     return request
 }
 
+internal fun sameRoutinePermission(
+    request: ThreadRequest.Permission,
+    current: List<ThreadRequest>,
+    entries: Int,
+    suggestions: Int,
+    reported: Int,
+): Boolean = entries == 1 && suggestions == 0 && reported <= 1 && routineQuickPermission(current) == request
+
 @Composable
 internal fun RoutineAnswerButtons(
     app: AppModel,
@@ -289,36 +299,53 @@ internal fun RoutineAnswerButtons(
     val state = answers[sessionId]
     var sending by remember(host, sessionId, request) { mutableStateOf<PermissionKind?>(null) }
 
+    val scope = rememberCoroutineScope()
+
+    fun stillCurrent(epoch: Long): Boolean {
+        if (app.lock.locked.value || !app.requests.isCurrent(host, sessionId, epoch) ||
+            host.answers.of(sessionId).hides(request)
+        ) return false
+        val snapshot = app.requests.state.value
+        val open = snapshot.asksByKey["${host.id}/$sessionId"] ?: return false
+        val state = host.state.value
+        val current = snapshot.waitingRequestsFor(host.id, sessionId, botRequests = state.botRequests)
+        return sameRoutinePermission(
+            request, current, open.entries.size, open.suggestions.orEmpty().size,
+            state.session(sessionId)?.permissionCount ?: 0,
+        )
+    }
+
     fun send(kind: PermissionKind) {
         if (sending != null || !enabled || locked || app.lock.locked.value || !host.isOnline ||
             host.answers.of(sessionId).hides(request)
         ) return
-        val snapshot = app.requests.state.value
-        val open = snapshot.asksByKey["${host.id}/$sessionId"]
-        val current = snapshot.waitingRequestsFor(host.id, sessionId, botRequests = host.state.value.botRequests)
-        if (open == null || open.entries.size != 1 || !open.suggestions.isNullOrEmpty() ||
-            (host.state.value.session(sessionId)?.permissionCount ?: 0) > 1 ||
-            routineQuickPermission(current) != request
-        ) {
-            app.showToast(YuyuStrings.t("Couldn't send your answer"))
-            app.requests.rereadSession(host, sessionId)
-            return
-        }
         val option = request.permission.routineAnswerOption(kind) ?: return
-        val accepted = host.answers.answer(
-            sessionId = sessionId,
-            request = request,
-            decision = kind.rawValue,
-            payload = mapOf("optionId" to option.id),
-            onAccepted = { sending = kind },
-            onFailed = { app.showToast(it) },
-            onSettled = { sending = null },
-            onAnswered = {
-                app.requests.invalidateSession(host.id, sessionId)
-                host.scheduleRefresh()
-            },
-        )
-        if (!accepted) app.showToast(YuyuStrings.t("Couldn't send your answer"))
+        val epoch = host.state.value.connectionEpoch
+        sending = kind
+        scope.launch(Dispatchers.Main.immediate) {
+            if (!app.requests.waitUntilCurrent(host, sessionId, epoch) || !stillCurrent(epoch)) {
+                app.requests.requireReview(host.id, sessionId)
+                sending = null
+                app.showToast(YuyuStrings.t("Couldn't send your answer"))
+                return@launch
+            }
+            val accepted = host.answers.answer(
+                sessionId = sessionId,
+                request = request,
+                decision = kind.rawValue,
+                payload = mapOf("optionId" to option.id),
+                onFailed = { app.showToast(it) },
+                onSettled = { sending = null },
+                onAnswered = {
+                    app.requests.invalidateSession(host.id, sessionId)
+                    host.scheduleRefresh()
+                },
+            )
+            if (!accepted) {
+                sending = null
+                app.showToast(YuyuStrings.t("Couldn't send your answer"))
+            }
+        }
     }
 
     val busy = sending != null || state?.hides(request) == true

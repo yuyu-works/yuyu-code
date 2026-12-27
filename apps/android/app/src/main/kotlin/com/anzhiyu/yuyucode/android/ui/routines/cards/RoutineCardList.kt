@@ -277,10 +277,11 @@ private fun rememberEntry(app: AppModel, computer: Computer, routine: Routine, r
     val host = computer.host
     val open = requests.asksByKey["${host.id}/$sid"]
     val reported = computer.state.session(sid)?.permissionCount ?: 0
-    val waiting = remember(host, sid, open, reported, computer.state.botRequests) {
+    val keepsAnswers by app.requests.answerSessions.collectSliceAsState(host.id, sid) { "${host.id}/$sid" in it }
+    val waiting = remember(host, sid, open, reported, computer.state.botRequests, keepsAnswers) {
         val asks = requests.waitingRequestsFor(host.id, sid, botRequests = computer.state.botRequests)
         val count = maxOf(reported, asks.size, open?.entries.orEmpty().size + open?.suggestions.orEmpty().size)
-        val quick = if (count == 1 && open?.entries?.size == 1) routineQuickPermission(asks) else null
+        val quick = if (keepsAnswers && count == 1 && open?.entries?.size == 1) routineQuickPermission(asks) else null
         Waiting(asks.singleOrNull(), count, quick, requests.askedAtFor(host.id, sid)?.toLong())
     }
     LaunchedEffect(host, sid, run.id, computer.state.connectionEpoch) {

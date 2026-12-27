@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.android.app
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -434,7 +435,20 @@ class RequestStore(
     private val _state = MutableStateFlow(Snapshot())
     val state: StateFlow<Snapshot> = _state.asStateFlow()
 
-    private val askReads = WaitingReads()
+    private val _answerSessions = MutableStateFlow(emptySet<String>())
+    internal val answerSessions = _answerSessions.asStateFlow()
+    private val askReads = WaitingReads(_answerSessions)
+
+    internal suspend fun waitUntilCurrent(host: HostModel, sessionId: String, epoch: Long): Boolean =
+        askReads.waitUntilCurrent("${host.id}/$sessionId", epoch) && isCurrent(host, sessionId, epoch)
+
+    internal fun isCurrent(host: HostModel, sessionId: String, epoch: Long): Boolean =
+        host.isOnline && host.state.value.connectionEpoch == epoch &&
+            askReads.isCurrent("${host.id}/$sessionId", epoch)
+
+    internal fun requireReview(hostId: String, sessionId: String) {
+        _answerSessions.update { it - "$hostId/$sessionId" }
+    }
 
     /** How many requests each session was last said to wait on, by a `session.summary` event. */
     private val waitingCounts = ConcurrentHashMap<String, Int>()
@@ -606,7 +620,7 @@ class RequestStore(
         if (before == count) return
         // A Bot's main chat can wait on what its own count leaves out.
         if (count == 0 && summary.origin != SessionOrigin.BOT_MAIN) {
-            askReads.redo(key)
+            askReads.forget(key)
             _state.update { cur -> if (key in cur.asksByKey) cur.copy(asksByKey = cur.asksByKey - key) else cur }
             return
         }
@@ -975,7 +989,7 @@ internal data class AskTarget(
  * to read next, instead of being dropped: a read that dies with its connection would otherwise
  * swallow the one the new connection asked for.
  */
-internal class WaitingReads {
+internal class WaitingReads(private val answerSessions: MutableStateFlow<Set<String>>? = null) {
     /**
      * What a read answers for: the item's `updatedAt`, the connection it went over, and how many
      * requests waited, which can change while `updatedAt` does not.
@@ -983,7 +997,34 @@ internal class WaitingReads {
     data class Mark(val stamp: Double, val connectionEpoch: Long, val waiting: Int = 0)
 
     private val done = HashMap<String, Mark>()
-    private val running = HashMap<String, Mark>()
+    // A null mark drains a forgotten read without storing it or starting another.
+    private val running = HashMap<String, Mark?>()
+    private val waiters = HashMap<String, CompletableDeferred<Boolean>>()
+
+    // A refresh keeps the previous buttons visible, but a tap belongs to one read only.
+    @Synchronized
+    fun isCurrent(key: String, epoch: Long): Boolean =
+        key !in running && done[key]?.connectionEpoch == epoch && answerSessions?.value?.contains(key) == true
+
+    suspend fun waitUntilCurrent(key: String, epoch: Long): Boolean {
+        val pending = synchronized(this) {
+            val reading = running[key] ?: return isCurrent(key, epoch)
+            if (reading.connectionEpoch != epoch || answerSessions?.value?.contains(key) != true) return false
+            waiters.getOrPut(key) { CompletableDeferred() }
+        }
+        return pending.await() && isCurrent(key, epoch)
+    }
+
+    private fun settle(key: String, ok: Boolean) {
+        answerSessions?.update { keys ->
+            when {
+                ok == (key in keys) -> keys
+                ok -> keys + key
+                else -> keys - key
+            }
+        }
+        waiters.remove(key)?.complete(ok)
+    }
 
     /** Being read, but from before something that asks for another read. */
     private val outdated = HashSet<String>()
@@ -992,6 +1033,10 @@ internal class WaitingReads {
     @Synchronized
     fun begin(key: String, mark: Mark, hasValue: Boolean): Boolean {
         if (key in running) {
+            if (running[key] != mark && answerSessions != null) {
+                outdated.add(key)
+                waiters.remove(key)?.complete(false)
+            }
             running[key] = mark
             return false
         }
@@ -1003,10 +1048,18 @@ internal class WaitingReads {
     /** Ends a read of [mark]. Returns what was asked for meanwhile and must be read next, if anything. */
     @Synchronized
     fun finish(key: String, mark: Mark, ok: Boolean): Mark? {
-        if (outdated.remove(key)) return running[key]
+        if (outdated.remove(key)) {
+            val wanted = running[key]
+            if (wanted == null) running.remove(key)
+            return wanted
+        }
         if (ok) done[key] = mark
         val wanted = running[key]?.takeIf { it != mark }
-        if (wanted == null) running.remove(key)
+        if (wanted == null) {
+            running.remove(key)
+            if (!ok && answerSessions != null) done.remove(key)
+            settle(key, ok)
+        }
         return wanted
     }
 
@@ -1014,12 +1067,15 @@ internal class WaitingReads {
     fun abandon(key: String) {
         running.remove(key)
         outdated.remove(key)
+        if (answerSessions != null) done.remove(key)
+        settle(key, false)
     }
 
     /** Has the next [begin] read [key] whatever its mark, and a read on its way go again. */
     @Synchronized
     fun redo(key: String) {
         done.remove(key)
+        waiters.remove(key)?.complete(false)
         if (key in running) outdated.add(key)
     }
 
@@ -1029,10 +1085,16 @@ internal class WaitingReads {
     @Synchronized
     fun forget(key: String) {
         done.remove(key)
+        if (answerSessions != null && key in running) {
+            running[key] = null
+            outdated.add(key)
+        }
+        settle(key, false)
     }
 
     @Synchronized
     fun forgetIf(matches: (key: String) -> Boolean) {
-        done.keys.removeAll { matches(it) }
+        if (answerSessions == null) done.keys.removeAll { matches(it) }
+        else (done.keys + running.keys + answerSessions.value).filter(matches).forEach(::forget)
     }
 }

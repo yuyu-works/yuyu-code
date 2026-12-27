@@ -567,7 +567,10 @@ internal fun AttentionResult(
     }
     val reported = sid?.let { state.session(it)?.permissionCount } ?: 0
     val count = maxOf(reported, asks.size, snapshot?.entries.orEmpty().size + snapshot?.suggestions.orEmpty().size)
-    val quick = if (current && count == 1 && snapshot?.entries?.size == 1) routineQuickPermission(asks) else null
+    val keepsAnswers by app.requests.answerSessions.collectSliceAsState(host.id, sid) { "${host.id}/$sid" in it }
+    val quick = if (current && keepsAnswers && count == 1 && snapshot?.entries?.size == 1) {
+        routineQuickPermission(asks)
+    } else null
     val since = sid?.let { requests.askedAtFor(host.id, it) } ?: run.startedAt?.plus(run.workingMs)
     val waited = since?.let { tf("Waiting %@", clock.interval(clock.now - state.phoneTime(it).toLong())) }
     ResultHeading(run, time, results.blue(run), waited, t("Needs you"))
