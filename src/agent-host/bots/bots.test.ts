@@ -6507,7 +6507,14 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
   let notices: Array<{ title: string; body: string }> = []
   let remoteCalls: BotRemoteCall[] = []
 
-  function makeManager(options: { waitHostMs?: number } = {}): BotManager {
+  function makeManager({
+    remoteHook,
+    ...options
+  }: {
+    waitHostMs?: number
+    reportDebounceMs?: number
+    remoteHook?: (call: BotRemoteCall) => BotRemoteAnswer | Promise<BotRemoteAnswer> | undefined
+  } = {}): BotManager {
     const made = new BotManager({
       userDataPath: tmpDir,
       platform: 'darwin',
@@ -6536,6 +6543,8 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
           }
         }
         if (!online) return { ok: false, code: 'offline', message: 'DevBox is offline.' }
+        const answer = remoteHook?.(call)
+        if (answer) return answer
         if (call.kind === 'dispatch_session') {
           return { ok: true, data: { sessionId: `remote-${remoteSeq++}`, branch: null } }
         }
@@ -6610,9 +6619,9 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     reason: 'limit' | 'failed',
     endedAt: number | null = 500,
     level: 'commands' | 'full' = 'commands',
+    manager = makeManager(),
   ) {
     online = true
-    const manager = makeManager()
     const bot = await makeBot(manager, level)
     const work = await dispatchRemote(manager, bot.id)
     const hostId = 'devbox'
@@ -6856,6 +6865,105 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     await probe
     expect(reads()).toBe(2)
     expect(await current()).toMatchObject({ status: 'delivered', summary: 'New result' })
+  })
+
+  async function pauseRemoteRetry(at: 'work_delivery' | 'read_session_artifacts') {
+    const started = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<BotRemoteAnswer>()
+    let paused = false
+    const manager = makeManager({
+      // Flush each turn explicitly so the debounce cannot combine two reports.
+      reportDebounceMs: 60_000,
+      remoteHook: (call) => {
+        if (call.kind === 'dispatch_session' && at === 'work_delivery') {
+          return { ok: true, data: { sessionId: 'remote-work', branch: 'fix/work' } }
+        }
+        if (call.kind !== at || paused || (call.kind === 'work_delivery' && call.op !== 'read')) {
+          return
+        }
+        paused = true
+        started.resolve()
+        return gate.promise
+      },
+    })
+    const { update, current, failed } = await beginRemoteRetry('limit', 500, 'commands', manager)
+    const state = manager as unknown as {
+      flushMainReports(botId: string): Promise<void>
+      unattendedRounds: Map<string, number>
+    }
+    const flush = () => state.flushMainReports(failed.botId)
+    const rounds = () => state.unattendedRounds.get(failed.botId) ?? 0
+    online = true
+    const running = {
+      ...update,
+      agentId: 'claude-code~backup' as const,
+      status: 'running',
+      permissionCount: 0,
+      resumedAt: 700,
+    }
+    await manager.onRemoteEvent(running)
+    const before = rounds()
+    const ended = { ...running, status: 'ready', lastTurnReason: 'end_turn' as const }
+    pendingReply = Promise.resolve({ ok: true, data: 'OLD_REPLY' })
+    const late = manager.onRemoteEvent({
+      ...ended,
+      lastTurnEndedAt: 900,
+      ...(at === 'work_delivery' ? { deliveryAt: 850 } : {}),
+    })
+    await Promise.race([started.promise, late])
+    expect(paused).toBe(true)
+    const release = async (data: unknown) => {
+      gate.resolve({ ok: true, data })
+      await late
+      await flush()
+    }
+    const finishNext = async () => {
+      pendingReply = Promise.resolve({ ok: true, data: 'NEW_REPLY' })
+      await manager.onRemoteEvent({ ...ended, resumedAt: 1_000, lastTurnEndedAt: 1_100 })
+      await flush()
+    }
+    const reports = () => ({
+      replies: sessions.sent.filter((s) => s.kettu && s.text.includes('NEW_REPLY')).length,
+      rounds: rounds() - before,
+    })
+    return { manager, running, current, release, finishNext, reports }
+  }
+
+  it('ignores a remote retry end overtaken while reading its delivery card', async () => {
+    const { manager, running, current, release, finishNext, reports } =
+      await pauseRemoteRetry('work_delivery')
+    await manager.onRemoteEvent({ ...running, resumedAt: 1_000 })
+    await release({ delivery: { summary: 'Old change', reportedAt: 850 } })
+    const work = await current()
+    expect(work).toMatchObject({ status: 'running', summary: null, remoteResumedAt: 1_000 })
+    expect(work.delivery).toBeUndefined()
+    expect(remoteCalls.some((call) => call.kind === 'read_session_reply')).toBe(false)
+    expect(reports()).toEqual({ replies: 0, rounds: 0 })
+    await finishNext()
+    expect(await current()).toMatchObject({ status: 'delivered', summary: 'NEW_REPLY' })
+    expect(reports()).toEqual({ replies: 1, rounds: 1 })
+  })
+
+  it('reports only the new turn when a remote retry artifact read finishes late', async () => {
+    const { current, release, finishNext, reports } =
+      await pauseRemoteRetry('read_session_artifacts')
+    await finishNext()
+    expect(reports()).toEqual({ replies: 1, rounds: 1 })
+    await release([
+      {
+        kind: 'artifact',
+        artifactId: 'old',
+        version: 1,
+        title: 'Old result',
+        artifactType: 'sheet',
+        hostId: 'devbox',
+        projectPath: '/srv/api',
+      },
+    ])
+    expect(reports()).toEqual({ replies: 1, rounds: 1 })
+    const work = await current()
+    expect(work).toMatchObject({ status: 'delivered', summary: 'NEW_REPLY' })
+    expect(work.deliverables ?? []).toEqual([])
   })
 
   it('keeps a remote retry within the original grant when a wider grant is available', async () => {

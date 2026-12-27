@@ -819,7 +819,7 @@ export class BotManager {
   /** Requests whose worktree is being removed. */
   private readonly deliveryCleaning = new Set<string>()
   /** Requests currently running `finishRequest`, preventing premature auto-archive before report scheduling. */
-  private readonly finishingRequests = new Set<string>()
+  private readonly finishingRequests = new Map<string, symbol>()
   /** Ref-counted requests whose completion reports are currently being flushed to Bot chats. */
   private readonly reportingRequests = new Map<string, number>()
   /** Requests currently executing host-initiated auto-archive to prevent duplicate archive calls. */
@@ -11672,7 +11672,7 @@ export class BotManager {
    * Asks work on another computer, once its outcome is read, what it has received by now. Without
    * an answer the ledger may not cover all that a report of it says.
    */
-  private async proveRemoteOutcome(request: BotRequest): Promise<void> {
+  private async proveRemoteOutcome(request: BotRequest, current: () => boolean): Promise<void> {
     this.provenOutcomes.delete(request.id)
     if (
       request.targetHostId === null ||
@@ -11680,7 +11680,7 @@ export class BotManager {
     )
       return
     const probe = await this.readWorkStateProbe(request)
-    if (probe.kind === 'found') this.provenOutcomes.add(request.id)
+    if (probe.kind === 'found' && current()) this.provenOutcomes.add(request.id)
   }
 
   /**
@@ -18225,6 +18225,7 @@ export class BotManager {
         }
       }
       if (!request || this.remoteRetries.ignore(request, event)) return
+      const resumedAt = event.resumedAt ?? request.remoteResumedAt
       const confirming = this.remoteRetries.confirmUpdate(request, event)
       if (confirming && !(await confirming)) return
       this.workers.seen(event.hostId, event.sessionId, event)
@@ -18232,12 +18233,15 @@ export class BotManager {
       if (this.remoteRetries.shouldNoteResume(request, event, reading)) {
         await this.noteRemoteResume(request, event)
       }
+      if ((request.remoteResumedAt ?? 0) > (resumedAt ?? 0)) return
       // Read a newer delivery first, so the turn that reported it ends with its card.
       if (
         typeof event.deliveryAt === 'number' &&
         event.deliveryAt !== (request.delivery?.reportedAt ?? null)
       ) {
-        await this.pullRemoteDelivery(request)
+        const current = this.workTurnGuard(request)
+        await this.pullRemoteDelivery(request, current)
+        if (!current()) return
       }
       if (adopted) {
         await this.applyAdoptedSessionState(request, event)
@@ -18246,6 +18250,19 @@ export class BotManager {
       }
       if (event.seen) await this.failures.sessionSeen(event.hostId, event.sessionId)
     }
+  }
+
+  /** The runner can start another turn while the request is still running here.
+   * A local rearm can also reuse the request and session without a new remote timestamp. */
+  private workTurnGuard(request: BotRequest): () => boolean {
+    const { sessionId, remoteResumedAt } = request
+    const rearmed = this.reworkRearmTokens.get(request)
+    return () =>
+      !this.disposed &&
+      this.requests.get(request.id) === request &&
+      request.sessionId === sessionId &&
+      request.remoteResumedAt === remoteResumedAt &&
+      this.reworkRearmTokens.get(request) === rearmed
   }
 
   /**
@@ -19998,13 +20015,14 @@ export class BotManager {
       request.targetHostId !== null && this.workOrigins.joinRemoteOrigin(request, update.received)
     const earlier = this.updateTurns.get(request.id)
     if (joined || earlier) {
+      const current = this.workTurnGuard(request)
       // Only its start waits, since what an update sets off may wait for the next one.
       const turn = Promise.allSettled([joined ? this.persistRequests() : undefined, earlier])
       this.updateTurns.set(request.id, turn)
       const [saved] = await turn
       if (this.updateTurns.get(request.id) === turn) this.updateTurns.delete(request.id)
       if (saved.status === 'rejected') throw saved.reason
-      if (this.disposed) return
+      if (!current()) return
     }
     await this.applyInTurn(request, update)
   }
@@ -20374,7 +20392,8 @@ export class BotManager {
             else setWorkErrorTemplate(request, null)
             request.endedAt = this.now()
             this.readingWorkReply.set(request.id, update)
-            const current = () => this.readingWorkReply.get(request.id) === update
+            const sameTurn = this.workTurnGuard(request)
+            const current = () => sameTurn() && this.readingWorkReply.get(request.id) === update
             try {
               const reply = await this.readWorkReply(request)
               if (
@@ -20385,7 +20404,7 @@ export class BotManager {
                 return
               }
               // A later turn can finish before this read returns, with the same status.
-              if (this.disposed || request.status !== status || !current()) return
+              if (request.status !== status || !current()) return
               if (status === 'failed') {
                 const childOutcome = this.synthesizeChildHandoffOutcome(request)
                 request.error =
@@ -20396,7 +20415,9 @@ export class BotManager {
               await this.markDeliveryStopped(bot, request)
               if (!current() || request.status !== status) return
             } finally {
-              if (current()) this.readingWorkReply.delete(request.id)
+              if (this.readingWorkReply.get(request.id) === update) {
+                this.readingWorkReply.delete(request.id)
+              }
             }
           }
         }
@@ -20494,7 +20515,12 @@ export class BotManager {
     prevStatus: BotRequest['status'],
   ): Promise<void> {
     let scheduled: boolean
-    this.finishingRequests.add(request.id)
+    const { status } = request
+    const sameTurn = this.workTurnGuard(request)
+    const finish = Symbol()
+    this.finishingRequests.set(request.id, finish)
+    const ownsFinish = () => this.finishingRequests.get(request.id) === finish
+    const current = () => ownsFinish() && sameTurn() && request.status === status
     try {
       this.pendingRework.delete(request.id)
       this.wakeBoundaries.delete(request.id)
@@ -20502,9 +20528,12 @@ export class BotManager {
       const hadChildOutcomes = this.requestChildHandoffs.delete(request.id)
       this.releaseStartupAutoResumeSlot(request.id)
       this.recordBotWork(bot.id, request.endedAt ?? this.now())
-      await this.collectRequestDeliverables(bot, request)
-      await this.proveRemoteOutcome(request)
+      await this.collectRequestDeliverables(bot, request, current)
+      if (!current()) return
+      await this.proveRemoteOutcome(request, current)
+      if (!current()) return
       await this.persistRequests()
+      if (!current()) return
       this.syncMainDispatchCard(bot, request)
       this.emitRequest(request)
       if (request.delivery) void this.deliveryActions.cleanUpDelivery(request)
@@ -20532,10 +20561,12 @@ export class BotManager {
         !this.isBotInFront(latestBot)
       ) {
         await this.setBotUnread(latestBot.id, true, { emit: false })
+        if (!current()) return
       }
       this.markCallResult(request)
       this.noteWebhookEnd(this.bots.get(request.botId) ?? bot, request)
       await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
+      if (!current()) return
       void this.deliverExternalOutcome(bot, request)
       scheduled = request.parentRequestId ? false : this.scheduleMainReport(bot, request)
       await this.reconcileHandoffsForRequest(request, { allowSettle: !scheduled })
@@ -20551,8 +20582,10 @@ export class BotManager {
       }
       this.drainAfter(request)
     } finally {
-      this.finishingRequests.delete(request.id)
-      this.wakeAfter(request)
+      if (ownsFinish()) {
+        this.finishingRequests.delete(request.id)
+        this.wakeAfter(request)
+      }
     }
     if (!scheduled) {
       const latest = this.requests.get(request.id)
@@ -20789,7 +20822,10 @@ export class BotManager {
    * Reads the delivery a work session on another computer reported and shows its card; what the
    * user answered on the card here stays as it is.
    */
-  private async pullRemoteDelivery(request: BotRequest): Promise<void> {
+  private async pullRemoteDelivery(
+    request: BotRequest,
+    current = this.workTurnGuard(request),
+  ): Promise<void> {
     if (!request.sessionId || request.targetHostId === null || !this.requestHasWorktree(request)) {
       return
     }
@@ -20799,7 +20835,7 @@ export class BotManager {
       sessionId: request.sessionId,
       op: 'read',
     })
-    if (!answer.ok) return
+    if (!answer.ok || !current()) return
     const data = answer.data as { delivery?: unknown } | null
     const remote = parseBotDelivery(data?.delivery)
     const latest = this.requests.get(request.id)
@@ -22145,7 +22181,11 @@ export class BotManager {
    * work session artifacts into `request.deliverables` before a finished request is persisted and
    * reported back to its parent chat or handoff.
    */
-  private async collectRequestDeliverables(bot: Bot, request: BotRequest): Promise<void> {
+  private async collectRequestDeliverables(
+    bot: Bot,
+    request: BotRequest,
+    current: () => boolean,
+  ): Promise<void> {
     const collected: BotDeliverable[] = []
     if (request.targetHostId === null) {
       const deliveryFiles = await this.storage
@@ -22175,6 +22215,7 @@ export class BotManager {
         // Remote artifact collection is best-effort and never blocks request completion.
       }
     }
+    if (!current()) return
     if (request.delivery) {
       collected.push({ kind: 'code_change', requestId: request.id })
     }
