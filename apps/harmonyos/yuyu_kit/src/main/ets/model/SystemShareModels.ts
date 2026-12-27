@@ -355,6 +355,8 @@ export interface PendingSystemShare {
   newSession: boolean;
   hostId: string;
   projectPath: string;
+  /** The agent chosen on this computer. Older shares defer to the draft. */
+  agentId?: string;
 }
 
 export interface ShareArrival {

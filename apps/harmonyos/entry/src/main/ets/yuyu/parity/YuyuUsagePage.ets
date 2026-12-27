@@ -11,10 +11,11 @@ import { UsageLimitsSection } from '../../components/UsageLimitsSection';
 import { UsageSubscriptionRow } from '../../components/UsageSubscriptionRow';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import type { AppStore } from '../../state/AppStore';
+import { effectiveUsageRange } from '../../state/UsageFeed';
 import { usageLimitsFullestLine, usageLimitsReadAt, usageLimitsWindowName } from '../../state/UsageLimitsFormat';
 import { usageLimitsHeading, usageLimitsSpendable } from '../../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode, UsageLimitsCard, UsageLimitsWindow } from '../../state/UsageLimitsModel';
-import type { UsageHost, UsageMetric, UsageRange, UsageScope } from '../../state/UsageTypes';
+import type { UsageHost, UsageMetric, UsageRange, UsageScope, UsageState } from '../../state/UsageTypes';
 import { BarSize, DrawerSize, TypeSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
 import type { PopAnchor } from '../../theme/PopPlace';
@@ -25,7 +26,7 @@ import { scaledFont } from '../../theme/Typography';
 import { usageFilterStrings } from '../../theme/UsageFilterStrings';
 import { partsWords } from '../YuyuParityText';
 import { emptyUsageBoard, focusFor, moveQuota, orderedQuota, planWindows, usageBoard } from './YuyuUsageModel';
-import type { QuotaSort, UsageBoard, UsageFocus, UsageIssue, UsageRecordActions, UsageRecordRow } from './YuyuUsageModel';
+import type { QuotaSort, UsageBoard, UsageFocus, UsageInput, UsageIssue, UsageRecordActions, UsageRecordRow } from './YuyuUsageModel';
 import { usageWords } from './YuyuUsageText';
 import type { UsageWords } from './YuyuUsageText';
 
@@ -40,17 +41,19 @@ type UsageMenu = 'hosts' | 'sort' | 'windows' | 'export';
 export struct YuyuUsagePage {
   @ObjectLink @Watch('update') store: AppStore;
   @Prop palette: ThemePalette;
-  @Prop language: AppLanguage = 'en';
+  @Prop @Watch('update') language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
   @Prop reduceMotion: boolean = false;
   @Prop textSizeIndex: number = 2;
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
-  @Prop initialHostId: string = '';
+  @Prop @Watch('hostChanged') initialHostId: string = '';
+  @Prop @Watch('update') input: UsageInput | null = null;
   @Prop @Watch('update') recordActions: UsageRecordActions[] = [];
   // The owner publishes the focus with its matching statistics, never ahead of them.
   @Prop focus: UsageFocus | null = null;
   onLeave: () => void = () => {};
+  onOpenFilters: () => void = () => {};
   onRefresh: (hostId: string) => void = () => {};
   onSelectHost: (hostId: string) => void = () => {};
   onRangeChange: (range: UsageRange) => void = () => {};
@@ -60,6 +63,7 @@ export struct YuyuUsagePage {
   onOpenCard: (card: UsageLimitsCard) => void = () => {};
   onSpendReset: (card: UsageLimitsCard) => void = () => {};
   onOpenRecords: (hostId: string, action: 'logs' | 'clear') => void = () => {};
+  @Prop exporting: boolean = false;
   onExport: (file: UsageFile) => void = () => {};
   @StorageLink(SORT_KEY) sort: QuotaSort = 'risk';
   @StorageLink(ORDER_KEY) saved: string = '';
@@ -68,7 +72,6 @@ export struct YuyuUsagePage {
   @State private agent: string = '';
   @State private metric: UsageMetric = 'tokens';
   @State private stats: boolean = false;
-  @State private revision: number = 0;
   @State private now: number = Date.now();
   @State private ids: Map<string, string> = new Map<string, string>();
   @State private orderError: boolean = false;
@@ -93,16 +96,27 @@ export struct YuyuUsagePage {
     this.pendingKeys = [];
   }
 
+  private hostChanged(): void {
+    if (this.hostId === this.initialHostId) return;
+    this.hostId = this.initialHostId;
+    this.agent = '';
+    this.menuOpen = false;
+    this.update();
+  }
+
+  private usage(): UsageState | null { return this.input ? this.input.usage : this.store.usage; }
+
+  private failedHosts(): string[] { return this.input?.failedHosts ?? this.store.usageLimitsFailedHosts; }
+
   private update(): void {
     this.now = Date.now();
-    this.board = usageBoard({
+    this.board = usageBoard(this.input ?? {
       hosts: this.store.hosts.map((host): UsageHost =>
         ({ id: host.id, name: host.name, online: this.store.hostOnline(host.id) })),
       usage: this.store.usage, limits: this.store.usageLimits, limitHosts: this.store.usageLimitHosts,
       phase: this.store.usageLimitsPhase, busy: this.store.usageLimitsBusy,
       failedHosts: this.store.usageLimitsFailedHosts, actions: this.recordActions,
-    }, this.hostId, this.agent, this.now);
-    this.revision++;
+    }, this.hostId, this.agent, this.now, this.metric, this.language);
     const keys = this.board.accounts.map(card => card.key);
     if (keys.length !== this.pendingKeys.length || keys.some((key, i) => key !== this.pendingKeys[i])) {
       this.pendingKeys = keys;
@@ -194,7 +208,7 @@ export struct YuyuUsagePage {
 
   private share(format: UsageFileFormat): void {
     const page = this.board.page;
-    if (!page || this.board.stats !== 'ready') return;
+    if (this.exporting || !page || this.board.stats !== 'ready') return;
     this.exportError = false;
     try {
       const file = usageExport(page, this.metric, this.agent || null, this.board.names, format);
@@ -276,13 +290,13 @@ export struct YuyuUsagePage {
       .justifyContent(FlexAlign.Center).accessibilityText(this.hostTitle())
       .onClick((): void => { if (this.board.hosts.length > 1) this.showMenu('hosts'); });
       GlassButton({ icon: 'refresh', label: this.words().again, palette: this.palette, isDark: this.isDark,
-        usable: this.board.online && !this.store.usageLimitsBusy && !this.store.usage?.loading,
+        usable: this.board.online && !(this.input?.busy ?? this.store.usageLimitsBusy) && !this.usage()?.loading,
         onTap: (): void => this.onRefresh(this.hostId) });
     }.constraintSize({ minHeight: BarSize.top }).width('100%');
   }
 
   private statsLine(): string {
-    if (this.board.month > 0) {
+    if (this.board.windowTotal !== null || this.board.month > 0) {
       return usageFilterStrings(this.language).today + ' · ' + UsageFormat.figure(this.board.today, this.language) +
         ' ' + usageFilterStrings(this.language).tokens;
     }
@@ -309,8 +323,9 @@ export struct YuyuUsagePage {
       }.width('100%');
       Text(stats ? this.statsLine() : this.quotaLine()).fontColor(this.palette.ink)
         .fontSize(scaledFont(TypeSize.title, this.textSizeIndex)).fontWeight(FontWeight.Medium);
-      if (stats && this.board.month > 0) {
-        Text(this.words().month + ' · ' + UsageFormat.figure(this.board.month, this.language))
+      if (stats && (this.board.windowTotal !== null || this.board.month > 0)) {
+        Text((this.board.windowTotal !== null ? this.words().thisWindow : this.words().month) + ' · ' +
+          UsageFormat.figure(this.board.windowTotal ?? this.board.month, this.language))
           .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
       } else if (!stats && this.board.fullest?.card.readAt) {
         Text(this.words().cached + ' ' + usageLimitsReadAt(this.board.fullest!.card.readAt!, this.now, this.language))
@@ -371,40 +386,55 @@ export struct YuyuUsagePage {
             .fontSize(scaledFont(TypeSize.facts, this.textSizeIndex)).fontColor(this.palette.ink2);
         }
       }
-      if (this.board.quota !== 'ready' || this.store.usageLimitsFailedHosts.length) {
-        Text(this.store.usageLimitsFailedHosts.length ?
-          this.store.usageLimitsFailedHosts.join(' · ') + ' · ' + this.words().failed : this.quotaLine())
+      if (this.board.quota !== 'ready' || this.failedHosts().length) {
+        Text(this.failedHosts().length ?
+          this.failedHosts().join(' · ') + ' · ' + this.words().failed : this.quotaLine())
           .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex));
       }
+      ForEach(this.input?.missingLimits ?? [], (name: string) => {
+        Text(name + ' · ' + this.words().unsupported)
+          .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex));
+      });
     }.width('100%').alignItems(HorizontalAlign.Start);
   }
 
+  private card(key: string): UsageLimitsCard {
+    return this.board.accounts.find(card => card.key === key)!;
+  }
+
+  private moveAccount(key: string, by: number): void {
+    const index = this.cards().findIndex(card => card.key === key);
+    if (index >= 0) this.move(index, index + by);
+  }
+
   @Builder
-  private Account(card: UsageLimitsCard, index: number) {
-    Column() {
-      UsageSubscriptionRow({ card, heading: usageLimitsHeading(card, this.board.accounts),
-        palette: this.palette, language: this.language, isDark: this.isDark, textSizeIndex: this.textSizeIndex,
-        displayMode: this.store.planLimitDisplayMode, now: this.now, onOpen: (): void => this.onOpenCard(card) });
-      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-        Text(this.words().stats).fontColor(this.palette.control)
-          .fontSize(scaledFont(TypeSize.facts, this.textSizeIndex)).padding(10)
-          .constraintSize({ minHeight: BarSize.button }).accessibilityRole(AccessibilityRoleType.BUTTON)
-          .onClick((): void => this.showStats(card));
-        if (card.resets?.connected && usageLimitsSpendable(card.resets, this.now)) {
-          Text(this.words().spend).fontColor(this.palette.control)
+  private CurrentAccount(key: string) {
+    if (this.board.accounts.some(card => card.key === key)) {
+      Column() {
+        UsageSubscriptionRow({ card: this.card(key), heading: usageLimitsHeading(this.card(key), this.board.accounts),
+          palette: this.palette, language: this.language, isDark: this.isDark, textSizeIndex: this.textSizeIndex,
+          displayMode: this.store.planLimitDisplayMode, now: this.now, onOpen: (): void => this.onOpenCard(this.card(key)) });
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+          Text(this.words().stats).fontColor(this.palette.control)
             .fontSize(scaledFont(TypeSize.facts, this.textSizeIndex)).padding(10)
             .constraintSize({ minHeight: BarSize.button }).accessibilityRole(AccessibilityRoleType.BUTTON)
-            .onClick((): void => this.onSpendReset(card));
-        }
-        if (this.canMove()) {
-          GlassButton({ icon: 'arrow-up', label: projectStrings(this.language).moveUp, usable: index > 0,
-            palette: this.palette, isDark: this.isDark, onTap: (): void => this.move(index, index - 1) });
-          GlassButton({ icon: 'arrow-down', label: projectStrings(this.language).moveDown,
-            usable: index + 1 < this.board.accounts.length, palette: this.palette, isDark: this.isDark,
-            onTap: (): void => this.move(index, index + 1) });
-        }
-      }.width('100%').padding({ left: 4, right: 4, bottom: 6 });
-    }.width('100%').backgroundColor(this.palette.card).borderRadius(DrawerSize.groupRadius);
+            .onClick((): void => this.showStats(this.card(key)));
+          if (this.card(key).resets?.connected && usageLimitsSpendable(this.card(key).resets!, this.now)) {
+            Text(this.words().spend).fontColor(this.palette.control)
+              .fontSize(scaledFont(TypeSize.facts, this.textSizeIndex)).padding(10)
+              .constraintSize({ minHeight: BarSize.button }).accessibilityRole(AccessibilityRoleType.BUTTON)
+              .onClick((): void => this.onSpendReset(this.card(key)));
+          }
+          if (this.canMove()) {
+            GlassButton({ icon: 'arrow-up', label: projectStrings(this.language).moveUp, usable: this.cards()[0]?.key !== key,
+              palette: this.palette, isDark: this.isDark, onTap: (): void => this.moveAccount(key, -1) });
+            GlassButton({ icon: 'arrow-down', label: projectStrings(this.language).moveDown,
+              usable: this.cards()[this.board.accounts.length - 1]?.key !== key, palette: this.palette, isDark: this.isDark,
+              onTap: (): void => this.moveAccount(key, 1) });
+          }
+        }.width('100%').padding({ left: 4, right: 4, bottom: 6 });
+      }.width('100%').backgroundColor(this.palette.card).borderRadius(DrawerSize.groupRadius);
+    }
   }
 
   @Builder
@@ -427,6 +457,7 @@ export struct YuyuUsagePage {
 
   private issueText(issue: UsageIssue): string {
     const state = issue.phase === 'offline' ? usageFilterStrings(this.language).offline :
+      issue.phase === 'unsupported' ? this.words().unsupported :
       issue.phase === 'failed' ? this.words().failed : projectStrings(this.language).readingDots;
     return issue.name + ' · ' + state + (issue.readAt === null ? '' :
       ' · ' + this.words().cached + ' ' + usageLimitsReadAt(issue.readAt, this.now, this.language));
@@ -454,19 +485,21 @@ export struct YuyuUsagePage {
   @Builder
   private StatsTools() {
     UsageFilters({ palette: this.palette, language: this.language, isDark: this.isDark,
-      textSizeIndex: this.textSizeIndex, range: this.store.usage!.range, scope: this.store.usage!.scope,
+      textSizeIndex: this.textSizeIndex, range: effectiveUsageRange(this.usage()!.range, this.board.page), scope: this.usage()!.scope,
       metric: this.metric, agentId: this.agent, hostId: this.hostId, hosts: this.board.hosts,
-      agents: this.board.agents, firstUsage: this.board.page?.summary.first ?? null,
+      agents: this.board.agents, allHostsValue: this.board.allHostsValue, allAgentsValue: this.board.allAgentsValue,
+      onOpenFilters: this.onOpenFilters, firstUsage: this.board.page?.summary.first ?? null,
       firstWeekday: this.board.page?.calendar.firstWeekday ?? 0, usedDays: this.board.usedDays,
-      fromComputer: this.store.usage?.status?.fromComputer === true,
+      fromComputer: this.usage()?.status?.fromComputer === true,
       onHostChange: (id: string): void => this.selectHost(id),
       onAgentChange: (id: string): void => this.selectAgent(id),
       onRangeChange: (range: UsageRange): void => this.selectRange(range),
-      onMetricChange: (metric: UsageMetric): void => { this.metric = metric; },
+      onMetricChange: (metric: UsageMetric): void => { this.metric = metric; this.update(); },
       onScopeChange: this.onScopeChange, onReset: (): void => {
         this.selectHost('');
         this.selectAgent('');
         this.metric = 'tokens';
+        this.update();
         this.onScopeChange('computer');
       } });
     Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
@@ -487,6 +520,7 @@ export struct YuyuUsagePage {
       if (this.board.stats === 'ready') {
         Text(this.words().export).fontColor(this.palette.control)
           .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).id('usage-export')
+          .enabled(!this.exporting).opacity(this.exporting ? 0.5 : 1)
           .padding(10).constraintSize({ minHeight: BarSize.button }).accessibilityRole(AccessibilityRoleType.BUTTON)
           .onClick((): void => this.showMenu('export'));
       }
@@ -496,14 +530,14 @@ export struct YuyuUsagePage {
   @Builder
   private Statistics() {
     Column({ space: 10 }) {
-      if (this.store.usage) {
+      if (this.usage()) {
         this.StatsTools();
       }
       ForEach(this.board.issues, (issue: UsageIssue) => {
         Text(this.issueText(issue)).fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex))
           .padding(10).backgroundColor(this.palette.subtle).borderRadius(14);
       });
-      if (this.exportError || this.store.usage?.syncError) {
+      if (this.exportError || this.usage()?.syncError) {
         Text(this.exportError ? this.words().exportFailed : this.words().syncFailed)
           .fontColor(this.palette.dangerStrong).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
       }
@@ -515,6 +549,10 @@ export struct YuyuUsagePage {
         Text(this.words().status(this.board.stats, projectStrings(this.language).readingDots,
           this.board.never ? this.words().empty : this.words().emptyRange))
           .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).padding(12);
+      }
+      if (this.metric === 'cost' && this.board.page?.summary.pricesAsOf) {
+        Text(this.words().prices(this.board.page!.summary.pricesAsOf))
+          .fontColor(this.palette.ink3).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
       }
       ForEach(this.board.records, (row: UsageRecordRow) => {
         this.Records(row);
@@ -541,15 +579,14 @@ export struct YuyuUsagePage {
           } else {
             ListItem() { this.QuotaTools(); }
             if (this.canMove()) {
-              ForEach(this.cards(), (card: UsageLimitsCard, index: number) => {
-                ListItem() { this.Account(card, index); }
-              }, (card: UsageLimitsCard, index: number): string =>
-                this.revision + '/' + index + '/' + this.ids.get(card.key))
+              ForEach(this.cards(), (card: UsageLimitsCard) => {
+                ListItem() { this.CurrentAccount(card.key); }
+              }, (card: UsageLimitsCard): string => card.key)
                 .onMove((from: number, to: number): void => this.move(from, to));
             } else {
-              ForEach(this.cards(), (card: UsageLimitsCard, index: number) => {
-                ListItem() { this.Account(card, index); }
-              }, (_card: UsageLimitsCard, index: number): string => this.revision + '/' + this.sort + '/' + index);
+              ForEach(this.cards(), (card: UsageLimitsCard) => {
+                ListItem() { this.CurrentAccount(card.key); }
+              }, (card: UsageLimitsCard): string => card.key);
             }
             ListItem() { this.Providers(); }
           }

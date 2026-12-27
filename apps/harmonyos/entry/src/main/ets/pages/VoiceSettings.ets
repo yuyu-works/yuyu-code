@@ -20,6 +20,7 @@ const resources: string[] = [ASR_RESOURCE, 'volc.seedasr.sauc.concurrent', 'volc
 @Component
 export struct VoiceSettings {
   @Prop language: string;
+  @Prop isDark: boolean = false;
   @Prop palette: ThemePalette;
   @Prop textSizeIndex: number = 2;
   @StorageProp(VOLCENGINE_SELECTED) selected: boolean = false;
@@ -213,7 +214,7 @@ export struct VoiceSettings {
     }, (): boolean => id === this.attempt && this.current(), (): void => this.confirmClear());
   }
 
-  private get feedback(): string {
+  private feedback(): string {
     const copy = voiceText(this.language);
     switch (this.notice) {
       case '': return '';
@@ -243,6 +244,7 @@ export struct VoiceSettings {
       text: field === 'API Key' ? this.apiKey : field === 'App ID' ? this.appId : this.token,
       placeholder: field + '  ' + (field === 'API Key' ? this.maskedKey : field === 'App ID' ? this.maskedId : this.maskedToken),
     })
+      .placeholderColor(this.palette.ink2)
       .type(InputType.Password).showPasswordIcon(false).enableAutoFill(false).copyOption(CopyOptions.None)
       .fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
       .onChange((value: string): void => {
@@ -273,6 +275,13 @@ export struct VoiceSettings {
   }
 
   build() {
+    WithTheme({ colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
+      this.VoiceContent();
+    }
+  }
+
+  @Builder
+  private VoiceContent() {
     Column({ space: 14 }) {
       Column({ space: 10 }) {
         YuyuButton({
@@ -312,6 +321,7 @@ export struct VoiceSettings {
             .onSelect((index: number): void => { this.changed(); this.resource = resources[index] ?? ''; });
           if (!resources.includes(this.resource)) {
             TextInput({ text: this.resource, placeholder: ASR_RESOURCE })
+              .placeholderColor(this.palette.ink2)
               .enableAutoFill(false).fontSize(scaledFont(14, this.textSizeIndex))
               .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
               .onChange((value: string): void => { this.changed(); this.resource = value; });
@@ -346,7 +356,7 @@ export struct VoiceSettings {
         });
       }
       if (this.notice) {
-        Text(this.feedback).width('100%').fontSize(scaledFont(14, this.textSizeIndex))
+        Text(this.feedback()).width('100%').fontSize(scaledFont(14, this.textSizeIndex))
           .fontColor(this.palette.ink).padding(12).backgroundColor(this.palette.subtle).borderRadius(12);
       }
     }.width('100%');

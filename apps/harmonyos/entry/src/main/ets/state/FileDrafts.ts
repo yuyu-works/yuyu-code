@@ -1,7 +1,13 @@
 import type { HostFolderPlatform, HostFsEntry, HostFsRoot } from '../../../../../yuyu_kit/src/main/ets/index';
 import { HostCallError } from './HostSessions';
 
+export interface HostFilesPosition {
+  filter: string;
+  firstIndex: number;
+}
+
 export interface HostFilesView {
+  returnPosition?: HostFilesPosition;
   hostId: string;
   path: string;
   hidden: boolean;
@@ -155,9 +161,9 @@ export class FileDrafts {
     return scope;
   }
 
-  forgetHost(hostId: string): void {
+  forgetHost(hostId: string, instance: string = this.instance): void {
     this.scopes.forEach((scope: FileDraftScope, key: string): void => {
-      if (scope.instance !== this.instance || scope.hostId !== hostId) return;
+      if (scope.instance !== instance || scope.hostId !== hostId) return;
       scope.clear();
       this.scopes.delete(key);
     });

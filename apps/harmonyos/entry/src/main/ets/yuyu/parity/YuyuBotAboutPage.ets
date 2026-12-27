@@ -16,6 +16,7 @@ import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { partsWords } from '../YuyuParityText';
 import { personalAgentCopy } from '../YuyuPersonalAgentText';
+import { homeWaitingCount } from '../YuyuWaitingText';
 import { botAbout, botAboutFacts, botAboutToday } from './YuyuBotAboutModel';
 import type {
   BotAbout, BotAboutFacts, BotAboutGroup, BotAboutPanel, BotAboutRead, BotAboutRow,
@@ -36,6 +37,7 @@ export struct YuyuBotAboutPage {
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
 
+  @Prop @Watch('targetChanged') actionEpoch: number = 0;
   onLeave: () => void = () => {};
   onRefresh: (hostId: string, botId: string) => void = () => {};
   onNewChat: (hostId: string, botId: string) => void = () => {};
@@ -72,8 +74,11 @@ export struct YuyuBotAboutPage {
       this.menuOpen = false;
       return;
     }
-    this.facts = botAboutFacts(bot, this.store.channelsForHost(this.hostId), this.store.routines,
-      this.store.routinesLoadedByHost[this.hostId] === true, this.language);
+    const cached = this.store.routinesLoadedByHost[this.hostId] === true && !this.store.routinesErrorByHost?.[this.hostId];
+    const local = this.readings.find((item: BotAboutRead): boolean =>
+      item.hostId === this.hostId && item.botId === this.botId)?.routines;
+    this.facts = botAboutFacts(bot, this.store.channelsForHost(this.hostId),
+      cached ? this.store.routines : local ?? [], cached || local !== undefined, this.language);
     this.waiting = this.store.botPageWaitingCount(bot);
     this.working = this.store.botPageActiveCount(bot);
     if (!this.waiting && !this.working) {
@@ -90,6 +95,7 @@ export struct YuyuBotAboutPage {
   private readLabel(): string {
     switch (this.profile.state) {
       case 'reading': return projectStrings(this.language).readingDots;
+      case 'unsupported': return botAboutWords(this.language).unsupported;
       case 'failed': return botAboutWords(this.language).failed;
       case 'offline': return botStrings(this.language).offline;
       case 'empty': return botV2Strings(this.language).botNotFound;
@@ -98,7 +104,7 @@ export struct YuyuBotAboutPage {
   }
 
   private taskNote(): string {
-    if (this.waiting > 0) return stringsFor(this.language).homeNeedYou.replace('%d', String(this.waiting));
+    if (this.waiting > 0) return homeWaitingCount(this.language, this.waiting);
     const w = botAboutWords(this.language);
     return this.working > 0 ? w.working.replace('{n}', String(this.working)) :
       w.today.replace('{n}', String(this.today));
@@ -107,8 +113,11 @@ export struct YuyuBotAboutPage {
   private panelNote(panel: BotAboutPanel): string {
     if (panel === 'tasks') return this.taskNote();
     if (panel === 'space') return this.profile.files === undefined ? '' : String(this.profile.files);
-    const pending = this.store.botMemoryProposalsFor(this.hostId, this.botId).length;
+    const read = this.readings.find(item => item.hostId === this.hostId && item.botId === this.botId);
     const count = String(this.profile.bot!.memoryCount);
+    if (read?.reviewsFailed) return count + ' · ' + botAboutWords(this.language).reviewFailed;
+    if (read?.phase === 'reading') return count + ' · ' + projectStrings(this.language).readingDots;
+    const pending = read?.reviews ?? this.store.botMemoryProposalsFor(this.hostId, this.botId).length;
     return pending > 0 ? count + ' · ' + botAboutWords(this.language).review.replace('{n}', String(pending)) : count;
   }
 
@@ -212,8 +221,13 @@ export struct YuyuBotAboutPage {
     }
     if (this.profile.togglePause) {
       const s = botStrings(this.language);
+      const epoch = this.actionEpoch;
+      const paused = bot.paused;
       rows.push(PopEntry.row(bot.paused ? s.resume : s.pause, bot.paused ? 'play' : 'pause',
-        (): void => this.onSetPaused(bot.hostId, bot.id, !bot.paused)));
+        (): void => {
+          if (epoch === this.actionEpoch && bot.hostId === this.hostId && bot.id === this.botId &&
+            this.profile.bot?.paused === paused) this.onSetPaused(bot.hostId, bot.id, !paused);
+        }));
     }
     return rows;
   }
@@ -300,6 +314,17 @@ export struct YuyuBotAboutPage {
     return chat ? botV2Strings(this.language).newChat : botAboutWords(this.language).dispatch;
   }
 
+  private startTap(chat: boolean): () => void {
+    const hostId = this.hostId;
+    const botId = this.botId;
+    const epoch = this.actionEpoch;
+    return (): void => {
+      if (epoch !== this.actionEpoch || hostId !== this.hostId || botId !== this.botId || !this.profile.canStart) return;
+      if (chat) this.onNewChat(hostId, botId);
+      else this.onDispatch(hostId, botId);
+    };
+  }
+
   @Builder
   private Action(chat: boolean) {
     Column() {
@@ -315,10 +340,7 @@ export struct YuyuBotAboutPage {
       .borderRadius(DrawerSize.groupRadius).opacity(this.profile.canStart ? 1 : 0.5)
       .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.actionLabel(chat))
       .enabled(this.profile.canStart)
-      .onClick((): void => {
-        if (chat) this.onNewChat(this.hostId, this.botId);
-        else this.onDispatch(this.hostId, this.botId);
-      });
+      .onClick(this.startTap(chat));
     }
     .padding(4).flexGrow(1).width(this.textSizeIndex > 2 ? '100%' : '50%');
   }

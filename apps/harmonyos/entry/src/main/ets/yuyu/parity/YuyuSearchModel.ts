@@ -13,6 +13,9 @@ type Outcome = Pending | 'empty' | 'results';
 
 export interface SearchRead {
   hostId: string;
+  revision?: number;
+  routineRows?: SearchRoutine[];
+  botRows?: BotView[];
   sessions?: SearchLoad;
   projects?: SearchLoad;
   bots?: SearchLoad;
@@ -74,6 +77,7 @@ export interface SearchOptions {
 }
 
 export interface SearchRow {
+  revision?: number;
   kind: 'session' | 'bot' | 'project' | 'artifact' | 'routine' | 'setting';
   hostId: string;
   id: string;
@@ -94,6 +98,7 @@ export interface SearchGroup {
 }
 
 export interface SearchNotice {
+  hostId?: string;
   name: string;
   scope: SearchScope;
   state: Pending;
@@ -202,7 +207,7 @@ function notices(input: SearchInput, options: SearchOptions, scope: SearchScope)
     const read = input.reads.find(r => r.hostId === host.id);
     const add = (area: SearchScope, state?: SearchLoad | Pending): void => {
       if (!state || state === 'unsupported' || state === 'ready' || !applies(scope, area)) return;
-      out.push({ name: host.name, scope: area, state });
+      out.push({ hostId: host.id, name: host.name, scope: area, state });
     };
     const signal = host.signal ?? (host.connection === 'offline' ? 'offline' : 'connected');
     if (signal !== 'connected') {
@@ -238,6 +243,7 @@ export function searchPage(index: SearchIndex, options: SearchOptions): SearchDi
   const library: SearchRow[] = [];
   for (const a of found.artifacts) {
     library.push({ kind: 'artifact', hostId: a.hostId, id: a.id, title: a.title,
+      revision: input.reads.find(read => read.hostId === a.hostId)?.revision,
       time: a.updatedAt, detail: a.scratch ? '' : a.project });
   }
   for (const r of found.routines) library.push({ kind: 'routine', hostId: r.hostId, id: r.id, title: r.name });

@@ -18,6 +18,7 @@ const plan = (token, changes = {}) => parseInspectedPluginPlan({
 function setup(ids = 'ABC') {
   const installed = [], discarded = [], refreshed = [], inspected = [];
   const store = {
+    hostWriteGuard: () => () => true,
     hosts: [...ids].map(id => ({ id, name: id, connection: 'direct' })),
     refreshHostPlugins: async id => { refreshed.push(id); return []; },
     inspectPluginSource: async (id, kind, value) => {
@@ -334,4 +335,29 @@ test('deselecting a failed replacement asks for a computer and keeps the retry a
   store.installInspectedPlugin = install;
   await batch.submit(accepted);
   assert.equal(page.primaryButtonLabel(), 'Installed');
+});
+
+test('plugin plans stop before the next host after a connection changes mid-install', async () => {
+  const { batch, store } = setup('ABC');
+  let connection = 1;
+  store.hostWriteGuard = id => {
+    const captured = connection;
+    return () => id !== 'C' && captured === connection;
+  };
+  const accepted = await batch.prepare();
+  assert.deepEqual(batch.targets.map(row => row.id), ['A', 'B']);
+  batch.toggle('B');
+  const pending = Promise.withResolvers();
+  const sent = [];
+  store.installInspectedPlugin = async id => {
+    sent.push(id);
+    await pending.promise;
+  };
+  const running = batch.submit(accepted);
+  await settle();
+  assert.deepEqual(sent, ['A']);
+  connection++;
+  pending.resolve();
+  await running;
+  assert.deepEqual(sent, ['A']);
 });

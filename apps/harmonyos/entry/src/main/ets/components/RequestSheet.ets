@@ -269,6 +269,15 @@ export struct RequestSheet {
     }
   }
 
+  private artifactOpener(hostId: string): ((url: string, workHostId?: string) => void) | undefined {
+    const open = this.onOpenArtifactLink;
+    if (open === undefined || hostId.length === 0) return undefined;
+    return (url: string, workHostId?: string): void => {
+      this.onDismiss();
+      open(url, workHostId ?? hostId);
+    };
+  }
+
   private jumpLabel(item: NeedItem): string {
     const ps = projectStrings(this.lang);
     if (item.kind === 'bot_work' && item.botName !== undefined && item.botName.length > 0) {
@@ -372,12 +381,7 @@ export struct RequestSheet {
             this.compareHostId = item.hostId;
             this.compareSessionId = item.sessionId ?? '';
           },
-          onOpenArtifactLink: (rawUrl: string): void => {
-            if (this.onOpenArtifactLink !== undefined) {
-              this.onDismiss();
-              this.onOpenArtifactLink(rawUrl, item.hostId);
-            }
-          },
+          onOpenArtifactLink: this.artifactOpener(item.hostId),
         });
       } else if (req.kind === 'questions' && req.entry?.question !== undefined && item.sessionId !== undefined) {
         QuestionCard({
@@ -424,6 +428,7 @@ export struct RequestSheet {
         item.sessionId !== undefined) {
         BotWorkRequestCard({
           store: this.store,
+          onOpenArtifactLink: this.artifactOpener(item.hostId),
           hostId: item.hostId,
           sessionId: item.sessionId,
           entry: req.entry.botWorkRequest,
@@ -456,6 +461,7 @@ export struct RequestSheet {
       } else if (req.kind === 'genui' && req.entry?.genUi !== undefined && item.sessionId !== undefined) {
         GenUiCard({
           entry: req.entry.genUi,
+          onOpenArtifactLink: this.artifactOpener(item.hostId),
           online: item.hostOnline,
           palette: this.approvalPalette(),
           lang: this.lang,

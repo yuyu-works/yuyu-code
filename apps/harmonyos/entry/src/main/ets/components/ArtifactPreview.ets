@@ -27,6 +27,13 @@ const NO_PEERS = "for(const k of ['RTCPeerConnection','webkitRTCPeerConnection',
 const waiting: Set<() => void> = new Set();
 let rendering = 0;
 const pictures = new Map<string, image.PixelMap>();
+
+/** Return an existing thumbnail for this exact revision without starting a renderer or a host read. */
+export function cachedArtifactPreview(art: ArtifactSummary, dark: boolean): image.PixelMap | undefined {
+  return pictures.get(JSON.stringify([art.hostId, art.id, art.version, dark])) ??
+    pictures.get(JSON.stringify([art.hostId, art.id, art.version, !dark]));
+}
+
 function pump(): void {
   for (const start of waiting) {
     if (rendering >= 2) break;

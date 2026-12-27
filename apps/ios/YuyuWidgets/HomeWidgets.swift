@@ -1,7 +1,7 @@
 import AppIntents
-import YuyuKit
 import SwiftUI
 import WidgetKit
+import YuyuKit
 
 /// One moment of a widget: what the app last wrote, and what the widget was told to show.
 nonisolated struct GlanceEntry: TimelineEntry {
@@ -37,6 +37,8 @@ nonisolated struct GlanceEntry: TimelineEntry {
 
 /// The provider of every widget over what the app wrote: they differ in what their intent picks.
 nonisolated struct GlanceProvider<Intent: WidgetConfigurationIntent & GlanceIntent>: AppIntentTimelineProvider {
+  var expiresAtMidnight = false
+
   func placeholder(in context: Context) -> GlanceEntry {
     _ = ShownLanguage.syncFromAppGroup()
     return .preview()
@@ -52,6 +54,12 @@ nonisolated struct GlanceProvider<Intent: WidgetConfigurationIntent & GlanceInte
   func timeline(for configuration: Intent, in context: Context) async -> Timeline<GlanceEntry> {
     _ = ShownLanguage.syncFromAppGroup()
     let entry = await read(configuration)
+    if expiresAtMidnight, let midnight = Calendar.current.dateInterval(of: .day, for: entry.date)?.end {
+      // Expire yesterday's numbers even if the app is asleep when the day changes.
+      return Timeline(
+        entries: [entry, GlanceEntry(date: midnight)],
+        policy: .after(min(midnight, entry.date.addingTimeInterval(3600))))
+    }
     guard Intent.followsLimits else { return entry.timeline() }
     // A limit's number goes back to zero the moment it resets.
     let resets = (entry.usage?.accounts ?? []).flatMap(\.allLimits).compactMap(\.resetsAt)
@@ -587,7 +595,9 @@ private struct LimitInline: View {
 
 struct UsageWidget: Widget {
   var body: some WidgetConfiguration {
-    AppIntentConfiguration(kind: "usage", intent: PlainIntent.self, provider: GlanceProvider<PlainIntent>()) {
+    AppIntentConfiguration(
+      kind: "usage", intent: PlainIntent.self, provider: GlanceProvider<PlainIntent>(expiresAtMidnight: true)
+    ) {
       UsageWidgetView(entry: $0)
     }
     .configurationDisplayName("Usage")
@@ -604,7 +614,7 @@ private struct UsageWidgetView: View {
   var body: some View {
     CardRoot(date: entry.date) {
       Group {
-        if let spend = entry.usage?.spend {
+        if let spend = entry.usage?.spend(on: entry.date) {
           if family == .systemMedium { SpendMediumCard(spend: spend) } else { SpendSmallCard(spend: spend) }
         } else {
           EmptyCard(title: "No usage yet", line: LocalizedStringKey("Open Kettu to read it from your computers."))

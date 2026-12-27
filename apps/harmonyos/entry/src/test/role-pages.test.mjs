@@ -47,6 +47,19 @@ const rebuild = page => {
   return manage(page.store, page.hostId);
 };
 
+test('role fields use readable placeholders when creating or editing on a dark surface', async () => {
+  for (const action of ['New role', 'Review']) {
+    const page = manage();
+    page.palette = { ink2: '#dddddd', subtle: '#222222' };
+    await settle();
+    press(page, action);
+    const fields = [...all(page, 'TextInput').slice(0, 2), ...all(page, 'TextArea')];
+    assert.equal(fields.length, 3);
+    for (const field of fields) assert.deepEqual(field.placeholderColor, [page.palette.ink2]);
+    page.aboutToDisappear();
+  }
+});
+
 test('a rebuilt role editor keeps the original, edits and hints until the user discards', async () => {
   const page = manage();
   await settle();
@@ -338,7 +351,7 @@ function rolePage(draft, owner = 'alice') {
   });
   Object.assign(page.store, {
     workflowOwner: () => owner, projectWorkflow: () => '', draftOptions: () => undefined, setDraftOptions() {},
-    restoreAttachments() {}, flushDraft() {}, availableAgents: async () => [{ id: 'pi' }, { id: 'codex~one' }],
+    restoreAttachments() {}, closeDraftBox() {}, availableAgents: async () => [{ id: 'pi' }, { id: 'codex~one' }],
     listProjects: async () => [], refreshWorkflows() {}, refreshAgentOptions() {}, refreshPluginRefs() {},
     refreshHostModelProviders() {}, rows: [{ ...plugin, suggests: { agent: 'codex', model: 'Large' } }],
   });

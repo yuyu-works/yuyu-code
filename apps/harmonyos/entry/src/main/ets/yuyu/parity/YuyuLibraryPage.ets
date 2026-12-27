@@ -21,7 +21,7 @@ import { usageFilterStrings } from '../../theme/UsageFilterStrings';
 import { blockedReasonText, formatRelativeTimestamp } from '../../theme/WorkflowStrings';
 import { partsWords } from '../YuyuParityText';
 import { currentRetryStep, libraryModel } from './YuyuLibraryModel';
-import type { LibraryDisplay, LibraryGroup, LibraryItem, LibraryNotice, LibraryProject, LibraryRead,
+import type { LibraryArea, LibraryDisplay, LibraryGroup, LibraryItem, LibraryNotice, LibraryProject, LibraryRead,
   LibraryScope, LibraryTask, TaskStand } from './YuyuLibraryModel';
 import { libraryWords, LibraryWords } from './YuyuLibraryText';
 
@@ -36,6 +36,7 @@ export struct YuyuLibraryPage {
   @Prop @Watch('refresh') strings: YuyuStrings;
   @Prop @Watch('refresh') reads: LibraryRead[] = [];
   @Prop @Watch('refresh') loading: boolean = false;
+  @Prop restoration: number = 0;
   @Prop @Watch('refresh') allTasks: boolean = false;
   @Prop isDark: boolean = false;
   @Prop reduceMotion: boolean = false;
@@ -44,11 +45,11 @@ export struct YuyuLibraryPage {
   @StorageProp(INSTANCE_STATE_KEY) @Watch('refresh') instance: InstanceViewSnapshot = emptyInstanceSnapshot();
 
   onBack: () => void = () => {};
-  onAddComputer: () => void = () => {};
+  onAddComputer: (revision: number) => void = () => {};
   onCreate: () => void = () => {};
-  onRetry: () => void = () => {};
+  onRetry: (hostId?: string, area?: LibraryArea) => void = () => {};
   onOpenArtifact: (artifact: ArtifactSummary) => void = () => {};
-  onOpenArtifacts: (destination: ArtifactDestination) => void = () => {};
+  onOpenArtifacts: (destination: ArtifactDestination, hostId?: string, project?: string) => void = () => {};
   onOpenTasks: () => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onTaskActions: (hostId: string, taskId: string) => void = () => {};
@@ -89,25 +90,27 @@ export struct YuyuLibraryPage {
     const store = this.store;
     const projects: LibraryProject[] = [];
     const reads: LibraryRead[] = [];
+    const tasks = store.tasks;
     for (const host of store.hosts) {
       const id = host.id;
       const read = this.reads.find(r => r.hostId === id);
       for (const project of store.projectsForHost(id)) {
         projects.push({ hostId: id, path: project.path, name: project.name });
       }
-      reads.push({ hostId: id,
+      reads.push({ hostId: id, revision: read?.revision, skills: read?.skills,
         artifacts: read?.artifacts === 'unsupported' ? 'unsupported' :
           store.artifactLoading.includes(id) ? 'loading' :
             store.artifactFailures.includes(id) ? 'failed' : read?.artifacts,
-        tasks: read?.tasks, retryStep: read?.retryStep, market: read?.market, installed: read?.installed,
+        tasks: read?.tasks, retryStep: read?.retryStep,
+        market: read?.updating && read.installed ? 'ready' : read?.market, installed: read?.installed,
         updates: read?.updates, updating: read?.updating });
     }
     const views: TaskViewSummary[] = [];
-    for (const task of store.tasks) {
+    for (const task of tasks) {
       const view = store.taskViewFor(task.hostId, task.id);
       if (view) views.push(view);
     }
-    this.page = libraryModel({ hosts: store.hosts, reads, projects, tasks: store.tasks, views,
+    this.page = libraryModel({ hosts: store.hosts, reads, projects, tasks, views,
       taskSessions: store.taskSessions, artifacts: this.allTasks ? [] : store.artifacts,
       language: this.strings.language, now: Date.now(), loading: this.loading,
       unreadable: store.hostsUnread || store.unreadableHostIds.length > 0,
@@ -145,7 +148,7 @@ export struct YuyuLibraryPage {
       }
     }
     for (const h of this.store.hosts) {
-      const projects = this.page.projects.filter(p => p.hostId === h.id).slice(0, 12);
+      const projects = this.page.projects.filter(p => p.hostId === h.id);
       if (!projects.length) continue;
       items.push(PopEntry.line());
       if (several) items.push(PopEntry.head(h.name));
@@ -284,11 +287,11 @@ export struct YuyuLibraryPage {
       Row({ space: 6 }) {
         Text(this.notice(note)).fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink2).layoutWeight(1);
         if (note.state === 'failed') {
-          this.Link(this.strings.retry, this.onRetry);
+          this.Link(this.strings.retry, (): void => this.onRetry(note.hostId, area));
         }
       }.width('100%').padding({ left: 12, right: 8, top: 6, bottom: 6 })
       .backgroundColor(this.palette.subtle).borderRadius(HomeSize.selectedRadius);
-    }, (note: LibraryNotice, i: number) => String(i) + this.notice(note));
+    }, (note: LibraryNotice, i: number) => note.hostId + String(i) + this.notice(note));
   }
 
   @Builder
@@ -395,13 +398,18 @@ export struct YuyuLibraryPage {
     .onClick((): void => this.onOpenArtifact(art));
   }
 
+  private openArtifacts(destination: ArtifactDestination): void {
+    const scope = this.page.scope;
+    this.onOpenArtifacts(destination, scope.hostId, scope.project);
+  }
+
   @Builder
   private Artifacts() {
     Row() {
       Text(this.strings.tabArtifacts + (this.page.artifacts.total ? '  ' + this.page.artifacts.total : ''))
         .fontSize(this.font(TypeSize.title)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).layoutWeight(1);
       if (this.page.artifacts.total > 0) {
-        this.Link(marketplaceStrings(this.strings.language).seeAll, (): void => this.onOpenArtifacts('all'));
+        this.Link(marketplaceStrings(this.strings.language).seeAll, (): void => this.openArtifacts('all'));
       }
     }.width('100%').constraintSize({ minHeight: BarSize.button });
     if (this.page.artifacts.rows.length) {
@@ -422,8 +430,8 @@ export struct YuyuLibraryPage {
     }
     this.Notices('artifacts');
     Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
-      this.Link(artifactCopy(this.strings.language).layoutByProject, (): void => this.onOpenArtifacts('byProject'));
-      this.Link(artifactCopy(this.strings.language).recentlyDeleted, (): void => this.onOpenArtifacts('trash'));
+      this.Link(artifactCopy(this.strings.language).layoutByProject, (): void => this.openArtifacts('byProject'));
+      this.Link(artifactCopy(this.strings.language).recentlyDeleted, (): void => this.openArtifacts('trash'));
     }.width('100%');
   }
 
@@ -467,6 +475,13 @@ export struct YuyuLibraryPage {
     }.width('100%').padding({ top: 6, bottom: 6 });
   }
 
+  private updateAction(): () => void {
+    const items = this.page.updates;
+    return (): void => {
+      if (this.active && this.canBrowse() && !this.page.updating) this.onUpdate(items);
+    };
+  }
+
   @Builder
   private Marketplace() {
     Row() {
@@ -489,13 +504,12 @@ export struct YuyuLibraryPage {
               Text(formatTerminalNameList(this.page.updates.map(update => update.item.name), this.strings.language))
                 .fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink2);
             }.layoutWeight(1).alignItems(HorizontalAlign.Start);
-            Text(this.page.updates.length === 1 ? marketplaceStrings(this.strings.language).installedActionUpdate :
+            Text(this.page.updating ? marketplaceStrings(this.strings.language).installedUpdatingAll :
+              this.page.updates.length === 1 ? marketplaceStrings(this.strings.language).installedActionUpdate :
               marketplaceStrings(this.strings.language).installedUpdateAll)
               .fontSize(this.font(TypeSize.detail)).fontColor(this.palette.control)
               .constraintSize({ minHeight: BarSize.button }).enabled(!this.page.updating)
-              .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => {
-                if (this.canBrowse() && !this.page.updating) this.onUpdate(this.page.updates);
-              });
+              .accessibilityRole(AccessibilityRoleType.BUTTON).onClick(this.updateAction());
           }.width('100%');
         }
         if (this.page.market.total > 0) {
@@ -553,6 +567,11 @@ export struct YuyuLibraryPage {
     }
   }
 
+  private pairingAction(): () => void {
+    const revision = this.restoration;
+    return (): void => this.onAddComputer(revision);
+  }
+
   @Builder
   private Content() {
     if (!this.allTasks && this.longFilter()) {
@@ -560,22 +579,22 @@ export struct YuyuLibraryPage {
     }
     if (this.store.hostsUnread || this.store.unreadableHostIds.length) {
       Text(this.strings.hostStorageFailed).fontSize(this.font(TypeSize.detail)).fontColor(this.palette.ink2);
-      this.Link(this.strings.retry, this.onRetry);
+      this.Link(this.strings.retry, (): void => this.onRetry());
     }
     if (this.page.state === 'loading') {
       Text(providersThemesStrings(this.strings.language).loading).fontSize(this.font(TypeSize.detail))
         .fontColor(this.palette.ink2);
     } else if (this.page.state !== 'failed') {
-      if (this.allTasks) {
-        this.TaskList();
-      } else if (this.page.state === 'empty') {
+      if (this.page.state === 'empty') {
         Column({ space: 10 }) {
           YuyuIcon({ icon: 'library', iconSize: HomeSize.face, tint: this.palette.ink3 });
           Text(this.strings.addComputer).fontSize(this.font(TypeSize.title)).fontColor(this.palette.ink);
           Text(this.words().addBody).fontSize(this.font(TypeSize.detail)).fontColor(this.palette.ink2)
             .textAlign(TextAlign.Center);
-          this.Link(this.strings.addComputer, this.onAddComputer);
+          this.Link(this.strings.addComputer, this.pairingAction());
         }.width('100%').padding(20);
+      } else if (this.allTasks) {
+        this.TaskList();
       } else {
         if (this.page.artifacts.state !== 'hidden') {
           this.Artifacts();

@@ -1,15 +1,17 @@
 import { moveHomeBotOrder } from '../../../../../../yuyu_kit/src/main/ets/model/ProjectSessionOrder';
 import type { UsageFilterOption } from '../../components/UsageFilterState';
-import { usageDayTotals, usageFigures } from '../../components/UsageStats';
+import { UsageFormat } from '../../components/UsageFormat';
+import { usageDayTotals, usageFigures, usageKind, usageValue } from '../../components/UsageStats';
 import { showUsageReading, usageNeverCounted } from '../../state/UsageFeed';
 import type { UsageLimitsPhase } from '../../state/UsageLimitsFeed';
 import { usageLimitsBalanceOnly, usageLimitsFullest, usageLimitsHeading, usageLimitsLength,
   usageLimitsTightest, usageLimitsWindows } from '../../state/UsageLimitsModel';
 import type { UsageExternalCard, UsageLimitsAgent, UsageLimitsCard, UsageLimitsCards, UsageLimitsFullest,
   UsageLimitsHost, UsageLimitsPlace, UsageLimitsWindow } from '../../state/UsageLimitsModel';
-import type { UsageHost, UsagePage, UsageState } from '../../state/UsageTypes';
+import { UsageCalendar } from '../../state/UsageCalendar';
+import type { DayRange, UsageHost, UsageMetric, UsagePage, UsageRange, UsageState } from '../../state/UsageTypes';
 
-export type UsagePhase = 'reading' | 'failed' | 'offline' | 'empty' | 'ready';
+export type UsagePhase = 'reading' | 'failed' | 'offline' | 'unsupported' | 'empty' | 'ready';
 export type QuotaSort = 'risk' | 'reset' | 'name' | 'custom';
 
 export interface UsageRecordActions {
@@ -33,6 +35,8 @@ export interface UsageInput {
   failedHosts: string[];
   limitHosts: UsageLimitsHost[];
   actions: UsageRecordActions[];
+  unsupported?: string[];
+  missingLimits?: string[];
 }
 
 export interface UsageIssue {
@@ -58,9 +62,12 @@ export interface UsageBoard {
   page: UsagePage | null;
   hosts: UsageFilterOption[];
   agents: UsageFilterOption[];
+  allHostsValue: string;
+  allAgentsValue: string;
   names: Map<string, string>;
   today: number;
   month: number;
+  windowTotal: number | null;
   usedDays: number[];
   never: boolean;
   online: boolean;
@@ -68,15 +75,26 @@ export interface UsageBoard {
 
 export function emptyUsageBoard(): UsageBoard {
   return { stats: 'reading', quota: 'reading', accounts: [], balances: [], external: [], unreported: [],
-    fullest: null, issues: [], records: [], page: null, hosts: [], agents: [], names: new Map<string, string>(),
-    today: 0, month: 0, usedDays: [], never: false, online: false };
+    fullest: null, issues: [], records: [], page: null, hosts: [], agents: [], allHostsValue: '—', allAgentsValue: '—', names: new Map<string, string>(),
+    today: 0, month: 0, windowTotal: null, usedDays: [], never: false, online: false };
 }
 
 // Account identity, the chosen reading and its places all come from the limits feed.
-export function usageBoard(input: UsageInput, hostId: string, agent: string, now: number): UsageBoard {
+export function usageBoard(input: UsageInput, hostId: string, agent: string, now: number,
+  metric: UsageMetric = 'tokens', language: string = 'en'): UsageBoard {
   const board = emptyUsageBoard();
-  board.hosts = input.hosts.map((host: UsageHost): UsageFilterOption =>
-    ({ id: host.id, name: host.name, online: host.online, value: '' }));
+  let total = 0;
+  let reported = false;
+  board.hosts = input.hosts.map((host: UsageHost): UsageFilterOption => {
+    const value = host.online ? input.usage?.today[host.id] : undefined;
+    if (value !== undefined) {
+      total += value.total;
+      reported = true;
+    }
+    return { id: host.id, name: host.name, online: host.online,
+      value: value === undefined ? '—' : UsageFormat.count(value.total, language) };
+  });
+  if (reported) board.allHostsValue = UsageFormat.count(total, language);
   const hosts = input.hosts.filter(host => !hostId || host.id === hostId);
   const ids = hosts.map(host => host.id);
   board.online = hosts.some(host => host.online);
@@ -112,28 +130,52 @@ export function usageBoard(input: UsageInput, hostId: string, agent: string, now
   }
   for (const host of state.hosts) {
     const failed = host.error !== null || host.status?.unavailable === true;
-    if (!host.online || failed || state.late.includes(host.id) || host.readAt === null) {
-      board.issues.push({ name: host.name, phase: !host.online ? 'offline' : failed ? 'failed' : 'reading',
+    const unsupported = input.unsupported?.includes(host.id);
+    if (!host.online || unsupported || failed || state.late.includes(host.id) || host.readAt === null) {
+      board.issues.push({ name: host.name, phase: !host.online ? 'offline' : unsupported ? 'unsupported' : failed ? 'failed' : 'reading',
         readAt: host.readAt });
     }
     const actions = input.actions.find(item => item.hostId === host.id);
-    if (!host.online || !actions || !host.status || host.status.unavailable) continue;
+    if (!host.online || unsupported || !actions || !host.status || host.status.unavailable) continue;
     const clear = actions.clear && host.status.recordSince !== null;
     if (actions.logs || clear) board.records.push({ hostId: host.id, name: host.name, logs: actions.logs, clear });
   }
   const page = state.page;
   if (state.error !== null || board.issues.some(item => item.phase === 'failed')) board.stats = 'failed';
+  if (board.online && hosts.every(host => !host.online || input.unsupported?.includes(host.id))) board.stats = 'unsupported';
+  if (board.quota === 'empty' && input.missingLimits?.length) board.quota = 'unsupported';
   if (!page || page.hostIds?.some(id => !ids.includes(id))) return board;
   board.page = page;
   for (const host of input.limitHosts) {
     if (!(page.hostIds ?? ids).includes(host.id)) continue;
     for (const item of host.agents) if (!board.names.has(item.id)) board.names.set(item.id, item.name);
   }
+  const totals = new Map<string, number>();
+  let sum = 0;
+  for (const row of page.summary.days) {
+    const at = page.starts[row.day];
+    if (at >= page.range.from && at < page.range.to) {
+      const value = usageValue(row.parts, metric, page.scope) ?? 0;
+      totals.set(row.agentId, (totals.get(row.agentId) ?? 0) + value);
+      sum += value;
+    }
+  }
+  const format = (value: number): string =>
+    value > 0 ? UsageFormat.value(value, usageKind(metric, page.scope), language) : '—';
+  board.allAgentsValue = format(sum);
   board.agents = page.summary.agents.map((id: string): UsageFilterOption =>
-    ({ id, name: board.names.get(id) ?? id, value: '' }));
+    ({ id, name: board.names.get(id) ?? id, value: format(totals.get(id) ?? 0) }));
   const days = usageDayTotals(page.summary.days, page.starts);
-  board.today = usageFigures(days, page.calendar.range({ kind: 'days', days: 1 }, page.today, null)).tokens;
-  board.month = usageFigures(days, page.calendar.range({ kind: 'days', days: 30 }, page.today, null)).tokens;
+  // PlanCalendar.range always returns the exact quota window. Its buckets still split at local midnight.
+  const tomorrow = page.calendar.add(1, page.today);
+  if (page.calendar instanceof PlanCalendar) {
+    board.windowTotal = usageFigures(days, page.range).tokens;
+    board.today = usageFigures(days, { from: Math.max(page.today, page.range.from),
+      to: Math.min(tomorrow, page.range.to) }).tokens;
+  } else {
+    board.today = usageFigures(days, { from: page.today, to: tomorrow }).tokens;
+    board.month = usageFigures(days, { from: page.calendar.add(-29, page.today), to: tomorrow }).tokens;
+  }
   board.usedDays = days.filter(day => day.agents.size > 0).map(day => day.day);
   board.never = usageNeverCounted(page, agent);
   const selected = agent ? usageDayTotals(page.summary.days, page.starts, agent) : days;
@@ -191,4 +233,50 @@ export function moveQuota(cards: UsageLimitsCard[], ids: Map<string, string>, sa
   const visible = cards.map(card => ids.get(card.key) ?? '');
   if (!visible[from] || !visible[to] || visible.includes('')) return saved;
   return moveHomeBotOrder(visible[from], visible[to], visible, saved) ?? saved;
+}
+
+
+// Keep the actual quota boundaries even for a window that starts in the middle of a local day.
+export class PlanCalendar extends UsageCalendar {
+  private readonly span: DayRange;
+
+  constructor(calendar: UsageCalendar, span: DayRange) {
+    super(calendar.firstWeekday, calendar.timeZone);
+    this.span = span;
+  }
+
+  range(_choice: UsageRange, _today: number, _first: number | null): DayRange { return this.span; }
+  clockRange(_range: DayRange): DayRange { return this.span; }
+
+  dayStarts(_range: DayRange): number[] {
+    const starts = [this.span.from];
+    for (let day = this.add(1, this.day(this.span.from)); day < this.span.to; day = this.add(1, day)) starts.push(day);
+    starts.push(this.span.to);
+    return starts;
+  }
+}
+
+export function usageCalendar(calendar: UsageCalendar, focus: UsageFocus | null): UsageCalendar {
+  const end = focus?.window?.resetsAt;
+  const length = focus?.window ? usageLimitsLength(focus.window.window) : null;
+  return end && length ? new PlanCalendar(calendar, { from: end - length, to: end }) : calendar;
+}
+
+interface UsageRow { agentId: string; }
+interface Report {
+  days: UsageRow[];
+  models: UsageRow[];
+  projects: UsageRow[];
+  clock?: UsageRow[];
+  agents: string[];
+}
+
+// Filter before the feed merges machines. An agent id alone doesn't identify a plan.
+export function planSummary(reply: Object | null, hostId: string, focus: UsageFocus | null): Object | null {
+  if (!focus || !reply) return reply;
+  const ids = focus.places.filter(p => p.hostId === hostId).map(p => p.agentId);
+  const keep = (row: UsageRow): boolean => ids.includes(row.agentId);
+  const raw = reply as Report;
+  return { ...raw, days: raw.days.filter(keep), models: raw.models.filter(keep), projects: raw.projects.filter(keep),
+    clock: raw.clock?.filter(keep), agents: raw.agents.filter(id => ids.includes(id)) };
 }

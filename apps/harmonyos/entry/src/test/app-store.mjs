@@ -9,7 +9,7 @@ import * as agentSettings from '../main/ets/state/AgentSettingsModel.ts';
 import { ATTACHMENT_COUNT, AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { joinDraftText, normalizeLoadedDraft, serializeDraftForStorage } from '../main/ets/state/DraftTypes.ts';
-import { HostCallError, HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
 import * as sends from '../main/ets/state/PendingSend.ts';
 import { SUBSCRIPTION_DATES } from '../main/ets/state/UsageSubscriptions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
@@ -18,6 +18,7 @@ import { ThreadReadAhead } from '../main/ets/state/ThreadReadAhead.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
 import { fullAccessVerifyPrompt } from '../main/ets/yuyu/YuyuNewBotText.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
+import { tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { yuyuSecurityText } from '../main/ets/yuyu/YuyuSecurityText.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 
@@ -29,20 +30,26 @@ const SOURCE = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppS
 export function openApp(disk = new Map(), system = {}) {
   const app = { disk, calls: [], background: 0, uploads: 0, removed: [], answers: {} };
   class PreferencesDraftStorage {
+    async removePrefix(prefix) {
+      for (const key of disk.keys()) if (key.startsWith(prefix)) disk.delete(key);
+    }
     read(id) {
       const v = disk.get(id);
       return v === undefined ? '' : (typeof v === 'string' ? v : JSON.stringify(v));
     }
     async write(id, encoded) {
       if (encoded === null) disk.delete(id);
+      else if (id.endsWith('.unreadable')) disk.set(id, encoded);
       else disk.set(id, JSON.parse(encoded));
     }
   }
   const deps = {
-    ...kit, SUBSCRIPTION_DATES, ...agentSettings, ...drafts, ...sends, ATTACHMENT_COUNT, AttachmentDraft, HostCallError, HostSessions, isUnsentHostRequest,
+    ...kit, SUBSCRIPTION_DATES, ...agentSettings, ...drafts, ...sends, ATTACHMENT_COUNT, AttachmentDraft, HostCallError,
+    HostRequestNotStarted, HostSessions, isUnsentHostRequest,
     joinDraftText, normalizeLoadedDraft, PreferencesDraftStorage,
     personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withSessionChanges, withThread,
     currentHostStorageScope: () => 'official',
+    LiveHost: { pairingKey: id => JSON.stringify(['official', id, 0]) },
     deleteAppearancePref(key) { disk.delete(key); },
     sessionStrings: () => ({ maybeArrived: '{host}' }),
     util: { generateRandomUUID: randomUUID },
@@ -66,7 +73,7 @@ export function openApp(disk = new Map(), system = {}) {
         app.background--;
       }
     },
-    fullAccessVerifyPrompt, rpcFailureWords, yuyuSecurityText,
+    fullAccessVerifyPrompt, rpcFailureWords, yuyuSecurityText, tabComputers,
     notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
     securityLock: { mayChooseFullAccess: async () => true, confirmRoutineFullAccess: async () => true },
     ...system,

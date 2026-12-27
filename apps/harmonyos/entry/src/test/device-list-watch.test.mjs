@@ -220,14 +220,17 @@ async function deviceList(t, devices = [], sessions = [other, mine], pageName = 
     listTerminalsFull: async () => [], hostById: () => ({}), findSession: id => sessions.find(s => s.id === id),
     listAllowedDevices: async () => ['phone'], forgetAllowedDevice: async (...args) => calls.push(['forget',...args]),
     hostOnline: () => true, isHostConnected: () => true, desktopReachable: () => true,
+    refreshBrowserTabs: async () => [], browserTabsForSession: () => [],
     retainDeviceListWatch: (host, token) => calls.push(['retain',host,token]),
     releaseDeviceListWatch: (host, token) => calls.push(['release',host,token]),
     onHostEvent: fn => { store.event = fn; return () => { store.event = null; }; },
     deviceOpen: async (...args) => { calls.push(['open',...args]); return used; },
     showToast: message => toasts.push(message),
   };
+  const { deviceDisconnectLabel, formatLiveCopy } = load('components/LiveSurfaceParts.ets', kit);
   const parts = {
-    formatLiveCopy: (template, key, value) => template.replace('{' + key + '}', value),
+    deviceDisconnectLabel, formatLiveCopy,
+    ListScroller: class { scrollToIndex() {} },
     ...kit, ...load('theme/TerminalDevicesStrings.ets'), deviceOpenMatches, parseMobileDeviceWireEvent, parseTerminalWireEvent: () => null,
     ...await import('../main/ets/yuyu/YuyuDeviceText.ts'),
     ...await import('../main/ets/yuyu/YuyuProjectToolsText.ts'),
@@ -440,4 +443,27 @@ test('only a successful current read can show an empty device picker', async t =
   await page.refreshDevicesList();
   assert.ok(!textOn(page).includes('No other devices'));
   assert.ok(textOn(page).includes('Retry'));
+});
+
+test('device rows identify the system, connection and owning session, keeping availability warnings', async t => {
+  const { page } = await deviceList(t, [{ ...used, model: 'iPad Pro', osVersion: '18.5' }]);
+  assert.match(textOn(page), /Simulator · iPadOS 18.5 · Used by My session/);
+  const phone = { ...free, name: 'Phone', kind: 'physical', state: 'connected', osVersion: '18' };
+  assert.match(page.detail({ ...phone, connection: 'usb' }), /iOS 18 · Connected by USB/);
+  assert.match(page.detail({ ...phone, connection: 'network' }), /On the same Wi-Fi/);
+  assert.doesNotMatch(page.detail(phone), /Wi-Fi|USB|not connected/i);
+  assert.match(page.detail({ ...phone, state: 'unavailable' }), /isn't connected/);
+  assert.match(page.detail({ ...free, kind: 'emulator', platform: 'android', state: 'shutdown' }),
+    /Emulator · Android · This device is shut down/);
+  page.language = 'zh-CN';
+  assert.match(page.detail({ ...phone, connection: 'usb' }), /通过 USB 连接/);
+});
+
+test('the session menu explains what happens on disconnect without implying a shut down device is running', async t => {
+  const { page } = await deviceList(t, [used], [mine], 'SurfacesPage');
+  const label = device => page.deviceTabMenu(device).find(item => item.value.startsWith('Disconnect')).value;
+  assert.equal(label(used), 'Disconnect (It stays on)');
+  assert.match(label({ ...used, bootedByHost: true }), /shuts down/);
+  assert.equal(label({ ...used, kind: 'physical' }), 'Disconnect (It stays connected)');
+  assert.equal(label({ ...used, state: 'shutdown' }), 'Disconnect');
 });

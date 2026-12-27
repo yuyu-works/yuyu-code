@@ -30,7 +30,7 @@ import { formatRelativeTimestamp } from '../../theme/WorkflowStrings';
 import { yuyuInstanceCopy } from '../YuyuInstanceText';
 import { voiceText } from '../YuyuVoiceText';
 import { openKey, recentStrings, rememberRecent, savedHit, searchIndex, searchPage } from './YuyuSearchModel';
-import type { SearchDisplay, SearchGroup, SearchIndex, SearchLoad, SearchNotice, SearchProject,
+import type { SearchDisplay, SearchGroup, SearchIndex, SearchNotice, SearchProject,
   SearchRead, SearchReply, SearchRow, SearchScope, SearchSetting } from './YuyuSearchModel';
 import { searchWords, SearchWords } from './YuyuSearchText';
 
@@ -66,9 +66,9 @@ export struct YuyuSearchPage {
   onOpenBot: (hostId: string, id: string) => void = () => {};
   onOpenBotChat: (hostId: string, botId: string, chatId: string, hit: SearchHit) => void = () => {};
   onOpenProject: (hostId: string, path: string) => void = () => {};
-  onOpenArtifact: (hostId: string, id: string) => void = () => {};
+  onOpenArtifact: (row: SearchRow) => boolean = () => false;
   onOpenRoutine: (hostId: string, id: string) => void = () => {};
-  onRetry: () => void = () => {};
+  onRetry: (notice: SearchNotice) => void = () => {};
 
   @State private query: string = '';
   @State private scope: SearchScope = 'all';
@@ -78,13 +78,11 @@ export struct YuyuSearchPage {
   private previous: string = '';
   private step: number = 0;
   private active: boolean = false;
-  private generation: number = 0;
-  private hostKey: string = '';
+  private versions: Map<string, string> = new Map();
+  private lookups: Map<string, ConversationLookup> = new Map();
   private index?: SearchIndex;
   private replies: SearchReply[] = [];
-  private lookup: ConversationLookup = new ConversationLookup();
-  private routines: SearchRoutine[] = [];
-  private routineState: Map<string, SearchLoad> = new Map();
+  private lastReads?: SearchRead[];
   private noSearch: Set<string> = new Set();
   private editor: SearchController = new SearchController();
 
@@ -95,9 +93,11 @@ export struct YuyuSearchPage {
 
   aboutToDisappear(): void {
     this.active = false;
-    this.generation++;
-    this.hostKey = '';
-    this.lookup.cancel();
+    this.lookups.forEach(lookup => lookup.cancel());
+    this.lookups.clear();
+    this.versions.clear();
+    this.noSearch.clear();
+    this.replies = [];
     backSteps.close(this.step);
     this.step = 0;
   }
@@ -120,7 +120,7 @@ export struct YuyuSearchPage {
     if (this.signedIn) local('account', s.accountTitle);
     local('none', s.youName);
     list.push({ hostId: '', id: 'computers', title: s.youComputers, detail: s.addComputer });
-    if (this.store.hosts.some(h => this.routineState.get(h.id) === 'ready')) {
+    if (this.store.hosts.some(h => this.access(h.id)?.routines === 'ready')) {
       list.push({ hostId: '', id: 'routines', title: s.tabRoutines, detail: s.youComputers });
     }
     local('notifications', s.youNotifications, w.alertSounds);
@@ -170,64 +170,61 @@ export struct YuyuSearchPage {
   private refresh(): void {
     if (!this.active) return;
     const hosts = this.store.hosts;
-    const key = JSON.stringify([this.instance.activeId, hosts.map(h => [h.id, h.version, this.store.hostSignal(h)]),
-      this.reads.map(r => [r.hostId, r.routines, r.conversations, r.artifacts])]);
-    const changed = key !== this.hostKey;
-    if (changed) {
-      this.hostKey = key;
-      const generation = ++this.generation;
-      this.routines = [];
-      this.routineState.clear();
-      this.noSearch.clear();
-      this.replies = [];
-      for (const host of hosts) {
-        if (!this.store.hostOnline(host.id)) continue;
-        const read = this.access(host.id);
-        if (read?.routines !== 'unsupported') void this.readRoutines(host.id, generation);
-        if (read?.artifacts !== 'unsupported' && !this.store.artifactLoading.includes(host.id)) void this.store.refreshArtifacts(host.id);
-      }
+    const versions = new Map<string, string>();
+    for (const h of hosts) {
+      const read = this.access(h.id);
+      versions.set(h.id, JSON.stringify([this.instance.activeId, h.version, this.store.hostSignal(h),
+        read?.revision, read?.conversations]));
     }
+    let changed = hosts.length !== this.versions.size;
+    this.versions.forEach((value, id) => {
+      if (versions.get(id) === value) return;
+      this.lookups.get(id)?.cancel();
+      this.lookups.delete(id);
+      this.noSearch.delete(id);
+      changed = true;
+    });
+    this.versions = versions;
     this.rebuild();
     if (this.project && !hosts.some(h => h.id === this.project?.hostId)) this.leaveProject();
-    else if (changed) this.search();
-  }
-
-  private async readRoutines(id: string, generation: number): Promise<void> {
-    this.routineState.set(id, 'loading');
-    try {
-      const rows = await this.store.searchRoutines(id);
-      if (generation !== this.generation) return;
-      this.routines = this.routines.concat(rows.filter(r => r.hostId === id));
-      this.routineState.set(id, 'ready');
-    } catch (error) {
-      if (generation !== this.generation) return;
-      this.routineState.set(id, unavailable(error as Error) ? 'unsupported' : 'failed');
-    }
-    this.rebuild();
+    else if (changed) this.search(undefined, true);
   }
 
   private rebuild(): void {
     const store = this.store;
     const projects: SearchProject[] = [];
     const reads: SearchRead[] = [];
+    const routines: SearchRoutine[] = [];
+    let bots = store.bots;
     for (const h of store.hosts) {
       const read = this.access(h.id);
       const artifacts = store.artifactLoading.includes(h.id) ? 'loading' :
         store.artifactFailures.includes(h.id) ? 'failed' : 'ready';
-      reads.push({ hostId: h.id, sessions: read?.sessions ?? (store.failedListHosts.includes(h.id) ? 'failed' : 'ready'),
-        projects: read?.projects, bots: read?.bots, artifacts: read?.artifacts ?? artifacts,
-        routines: this.routineState.get(h.id) ?? read?.routines });
+      if (read?.routineRows) {
+        for (const row of read.routineRows) if (row.hostId === h.id) routines.push(row);
+      } else {
+        for (const r of store.routines) {
+          if (r.hostId === h.id) routines.push({ hostId: h.id, id: r.id, name: r.name, prompt: r.prompt, enabled: r.enabled });
+        }
+      }
+      if (read?.botRows && !bots.some(bot => bot.hostId === h.id)) bots = bots.concat(read.botRows);
+      reads.push({ hostId: h.id, revision: read?.revision,
+        sessions: read?.sessions ?? (store.failedListHosts.includes(h.id) ? 'failed' : 'ready'),
+        projects: read?.projects, bots: read?.bots, artifacts: artifacts === 'ready' ? read?.artifacts : artifacts,
+        routines: read?.routines });
       for (const p of store.projectsForHost(h.id)) projects.push({ hostId: h.id, path: p.path, name: p.name });
     }
     const before = this.index?.input;
     const settings = this.settings();
     const unreadable = store.hostsUnread || store.unreadableHostIds.length > 0;
     if (before && before.sessions === store.sessions && before.bots === store.bots &&
-      before.artifacts === store.artifacts && before.routines === this.routines && before.hosts === store.hosts &&
+      before.artifacts === store.artifacts && this.lastReads === this.reads && JSON.stringify(before.routines) === JSON.stringify(routines) &&
+      before.hosts === store.hosts &&
       before.unreadable === unreadable && JSON.stringify([before.projects, before.reads, before.settings]) ===
         JSON.stringify([projects, reads, settings])) return;
-    this.index = searchIndex({ hosts: store.hosts, sessions: store.sessions, bots: store.bots,
-      artifacts: store.artifacts, routines: this.routines, projects, reads, settings, unreadable });
+    this.lastReads = this.reads;
+    this.index = searchIndex({ hosts: store.hosts, sessions: store.sessions, bots,
+      artifacts: store.artifacts, routines, projects, reads, settings, unreadable });
     this.drawResults();
   }
 
@@ -236,13 +233,14 @@ export struct YuyuSearchPage {
       replies: this.replies, project: this.project, limit: this.limit, opened: recentStrings(this.opened, 12) });
   }
 
-  private async readBodies(id: string, query: string, generation: number): Promise<ConversationSearch> {
+  private async readBodies(id: string, query: string, lookup: ConversationLookup): Promise<ConversationSearch> {
     if (this.store.hostOnline(id) && !this.noSearch.has(id) && this.access(id)?.conversations !== 'unsupported') {
       try {
         return await this.store.searchConversations(id, query);
       } catch (error) {
         if (!unavailable(error as Error)) throw error as Error;
-        if (generation === this.generation) this.noSearch.add(id);
+        if (this.lookups.get(id) !== lookup) throw error as Error;
+        this.noSearch.add(id);
       }
     }
     const hits: SearchHit[] = [];
@@ -256,7 +254,7 @@ export struct YuyuSearchPage {
     }
     let read = 0;
     for (const full of Array.from(ids)) {
-      if (!this.active || generation !== this.generation || query !== this.query.trim()) break;
+      if (!this.active || this.lookups.get(id) !== lookup || query !== this.query.trim()) break;
       const raw = rawSessionId(full, id);
       let thread = this.store.threads[full];
       if (!thread && notes?.has(raw)) {
@@ -274,25 +272,41 @@ export struct YuyuSearchPage {
     return { hits, indexing: false };
   }
 
-  private search(): void {
+  private search(retry?: string, keepOthers: boolean = false): void {
     const query = this.query.trim();
-    const generation = this.generation;
+    const replies: SearchReply[] = [];
     const hosts = this.store.hosts.filter(h => !this.project || h.id === this.project.hostId);
-    this.replies = conversationQueryReady(query) ? hosts.map((h): SearchReply =>
-      ({ hostId: h.id, state: 'loading', hits: [] })) : [];
+    if (!keepOthers) {
+      this.lookups.forEach(lookup => lookup.cancel());
+      this.lookups.clear();
+    }
+    if (conversationQueryReady(query)) {
+      for (const host of hosts) {
+        const id = host.id;
+        const previous = this.replies.find(r => r.hostId === id);
+        if (id !== retry && this.lookups.has(id) && previous) {
+          replies.push(previous);
+          continue;
+        }
+        this.lookups.get(id)?.cancel();
+        const lookup = new ConversationLookup();
+        this.lookups.set(id, lookup);
+        replies.push({ hostId: id, state: 'loading', hits: [] });
+        lookup.run(query, [id], (key, text) => this.readBodies(key, text, lookup), (key, result) => {
+          this.replies = this.replies.map((r): SearchReply => r.hostId !== key ? r :
+            { hostId: key, state: !result ? 'failed' : result.indexing ? 'indexing' : 'ready', hits: result?.hits ?? [] });
+          this.drawResults();
+        });
+      }
+    }
+    this.replies = replies;
     this.drawResults();
-    this.lookup.run(query, hosts.map(h => h.id), (id, text) => this.readBodies(id, text, generation),
-      (id, result) => {
-        this.replies = this.replies.map((r): SearchReply => r.hostId !== id ? r :
-          { hostId: id, state: !result ? 'failed' : result.indexing ? 'indexing' : 'ready', hits: result?.hits ?? [] });
-        this.drawResults();
-      });
   }
 
   private change(text: string): void {
     this.query = text;
     this.limit = 24;
-    if (!text.trim()) this.scope = 'all';
+    if (!text.trim()) this.scope = this.project ? 'sessions' : 'all';
     this.search();
   }
 
@@ -309,6 +323,7 @@ export struct YuyuSearchPage {
   }
 
   private choose(item: SearchRow): void {
+    if (item.kind === 'artifact' && (!this.active || !this.onOpenArtifact(item))) return;
     this.remember();
     const host = item.hostId;
     if (item.kind === 'project') {
@@ -322,11 +337,11 @@ export struct YuyuSearchPage {
     if (item.kind === 'session' || item.kind === 'artifact' || item.kind === 'routine') {
       this.opened = rememberRecent(openKey(item), recentStrings(this.opened, 12), 12);
     }
+    if (item.kind === 'artifact') return;
     if (item.kind === 'session') {
       const pos = item.hit?.pos ?? -1;
       this.onOpenSession(item.id, item.hit?.entryId ?? '', pos < 0 ? undefined : pos);
-    } else if (item.kind === 'artifact') this.onOpenArtifact(host, item.id);
-    else if (item.kind === 'routine') this.onOpenRoutine(host, item.id);
+    } else if (item.kind === 'routine') this.onOpenRoutine(host, item.id);
     else if (item.kind === 'bot') {
       if (item.hit && item.chatId) this.onOpenBotChat(host, item.id, item.chatId, item.hit);
       else this.onOpenBot(host, item.id);
@@ -549,11 +564,10 @@ export struct YuyuSearchPage {
               .backgroundColor(this.palette.subtle).padding(10).borderRadius(HomeSize.selectedRadius)
               .constraintSize({ minHeight: BarSize.button }).width('100%')
               .enabled(note.state === 'failed').onClick((): void => {
-                this.onRetry();
-                this.hostKey = '';
-                this.refresh();
+                if (note.scope === 'conversations') this.search(note.hostId, true);
+                else this.onRetry(note);
               });
-          }, (note: SearchNotice, i: number) => String(i) + this.message(note));
+          }, (note: SearchNotice, i: number) => String(i) + (note.hostId ?? '') + this.message(note));
         }.alignItems(HorizontalAlign.Start).width('100%').padding({ bottom: 24 });
       }.layoutWeight(1).width('100%').align(Alignment.Top);
     }

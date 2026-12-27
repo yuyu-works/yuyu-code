@@ -325,7 +325,7 @@ sealed interface AppRoute {
         val section: BotPanelSection = BotPanelSection.Tasks,
     ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "BotWorkRecord")
-    @Serializable data class BotWorkRecord(val hostId: String, val botId: String) : AppRoute
+    @Serializable data class BotWorkRecord(val hostId: String, val botId: String, val projectId: String? = null) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "BotDoneIssues")
     @Serializable data class BotDoneIssues(val hostId: String, val botId: String) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "BotTaskDetail")

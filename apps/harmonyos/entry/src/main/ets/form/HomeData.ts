@@ -121,7 +121,7 @@ export function homeData(name: string, data: HomeSnapshot | null, zh: boolean, n
     if (choice.ownerId !== data.ownerId) return result;
     const computer = data.hosts.find((host: CardComputer): boolean => host.id === selected.split('/')[0]);
     if (!computer) {
-      if (!data.ready) result.hint = words.update;
+      if (!(data.hostsReady ?? data.ready)) result.hint = words.update;
       return result;
     }
     if (computer.offline || computer.loading) {

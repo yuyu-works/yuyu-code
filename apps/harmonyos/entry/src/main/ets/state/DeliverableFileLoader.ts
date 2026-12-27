@@ -76,20 +76,29 @@ function concatChunks(chunks: Uint8Array[], totalBytes: number): Uint8Array {
 interface FileChunk {
   /** The size of the whole file. */
   total: number;
+  offset: number;
+  length: number;
   bytes: Uint8Array;
 }
 
 /** Reads a file to its end. Null when a part is missing, which must not pass for the file. */
 async function readWhole(readChunk: (offset: number) => Promise<FileChunk | null>): Promise<Uint8Array | null> {
   const chunks: Uint8Array[] = [];
+  let total: number | undefined;
   let offset = 0;
   for (let round = 0; round < MAX_DELIVERABLE_READ_CHUNKS; round++) {
     const chunk = await readChunk(offset);
-    if (chunk === null) return null;
+    if (chunk === null || chunk.offset !== offset || chunk.length !== chunk.bytes.byteLength ||
+        chunk.length > MEDIA_CHUNK_BYTES) return null;
+    if (total === undefined) {
+      if (!Number.isSafeInteger(chunk.total) || chunk.total < 0) return null;
+      total = chunk.total;
+    }
+    if (chunk.total !== total || offset + chunk.length > total) return null;
     chunks.push(chunk.bytes);
-    offset += chunk.bytes.byteLength;
-    if (offset >= chunk.total) return concatChunks(chunks, offset);
-    if (chunk.bytes.byteLength === 0) return null;
+    offset += chunk.length;
+    if (offset === total) return concatChunks(chunks, total);
+    if (chunk.length === 0) return null;
   }
   return null;
 }
@@ -104,7 +113,8 @@ function streamViaMediaRead(
   return readWhole(async (offset: number): Promise<FileChunk | null> => {
     const res = await deps.readMedia(hostId, workspacePath, filePath, offset, MEDIA_CHUNK_BYTES);
     if (res.kind !== 'granted') return null;
-    return { total: res.media?.size ?? expectedSize, bytes: res.bytes ?? new Uint8Array(0) };
+    return { total: res.media?.size ?? expectedSize, offset: res.offset, length: res.length,
+      bytes: res.bytes ?? new Uint8Array(0) };
   });
 }
 
@@ -116,7 +126,8 @@ function streamViaRawFileRead(
 ): Promise<Uint8Array | null> {
   return readWhole(async (offset: number): Promise<FileChunk | null> => {
     const res = await readRawFile(hostId, filePath, workspacePath, offset, MEDIA_CHUNK_BYTES);
-    return res.kind === 'granted' ? { total: res.size, bytes: res.bytes ?? new Uint8Array(0) } : null;
+    if (res.kind !== 'granted') return null;
+    return { total: res.size, offset: res.offset, length: res.length, bytes: res.bytes ?? new Uint8Array(0) };
   });
 }
 
