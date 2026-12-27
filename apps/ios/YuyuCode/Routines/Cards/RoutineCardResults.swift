@@ -434,7 +434,6 @@ private struct RoutineWaitingResult<Header: View>: View {
       $0.run.id == run.id && $0.sessionId == run.sessionId
     }
     let sources = RoutineNeeds.sources(waiting)
-    let key = asks.key(sources)
     VStack(alignment: .leading, spacing: 4) {
       if let item = waiting.first {
         request(item.sessionId)
@@ -443,10 +442,7 @@ private struct RoutineWaitingResult<Header: View>: View {
         review
       }
     }
-    .task(id: key) {
-      guard !sources.isEmpty else { return }
-      await asks.refresh(sources)
-    }
+    .modifier(RoutineRequestReads(sources: sources))
   }
 
   private func details(@ViewBuilder _ content: () -> some View) -> some View {

@@ -1,6 +1,6 @@
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// The requests waiting for the user on every paired computer, whatever the computer scope: what
 /// the bar over the tab bar and its drawer show, and what Home counts. Kept once for the whole app,
@@ -119,6 +119,10 @@ final class RequestStore {
 }
 
 extension AppModel {
+  func requestReadOwner(_ phase: ScenePhase) -> RequestReadOwner {
+    RequestReadOwner(active: phase == .active, root: tabRootShows, overview: isOverviewInFront, drawer: requests.sheet)
+  }
+
   /// A tab's root is on screen, where the request bar shows: with no page pushed over it on a
   /// compact width, and in the list on a regular one, whatever is open beside it.
   var tabRootShows: Bool {
@@ -168,7 +172,7 @@ struct RequestReads: ViewModifier {
   func body(content: Content) -> some View {
     let store = app.requests
     let active = phase == .active
-    let reading = active && (app.tabRootShows || app.isOverviewInFront || store.sheet)
+    let reading = app.requestReadOwner(phase) == .app
     let sources = reading ? store.sources(in: app) : []
     let tasks = reading ? store.tasks(on: app.hosts) : []
     let shows = RequestPlaces(root: app.tabRootShows, overview: app.isOverviewInFront, drawer: store.sheet)

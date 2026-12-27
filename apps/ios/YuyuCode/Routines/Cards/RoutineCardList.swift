@@ -90,10 +90,7 @@ struct RoutineCardList: View {
     }
     .deleteRoutineAlert($deleting, store: store)
     .routineFailure(store)
-    .task(id: app.requests.asks.key(sources)) {
-      // RequestReads owns the tab. A pushed list uses its same reader when the tab is covered.
-      if !sources.isEmpty { await app.requests.asks.refresh(sources) }
-    }
+    .modifier(RoutineRequestReads(sources: sources))
     .onChange(of: phase) { _, phase in
       if phase == .active { day = Calendar.current.startOfDay(for: .now) }
     }

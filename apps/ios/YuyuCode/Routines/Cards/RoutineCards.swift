@@ -211,3 +211,19 @@ struct RoutineCardSurface: ViewModifier {
       .contentShape(shape)
   }
 }
+
+/// On iPad the tab root may still be visible beside a pushed routine. Never
+/// refresh just its sessions while RequestReads is reading all waiting sessions.
+struct RoutineRequestReads: ViewModifier {
+  let sources: [AskSource]
+  @Environment(AppModel.self) private var app
+  @Environment(\.scenePhase) private var phase
+
+  func body(content: Content) -> some View {
+    let reading = !sources.isEmpty && app.requestReadOwner(phase) == .page
+    content.task(id: reading ? app.requests.asks.key(sources) : nil) {
+      guard reading, !Task.isCancelled, app.requestReadOwner(phase) == .page else { return }
+      await app.requests.asks.refresh(sources)
+    }
+  }
+}
