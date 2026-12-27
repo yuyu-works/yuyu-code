@@ -69,9 +69,12 @@ function inbox(t) {
   t.after(() => fs.rmSync(filesDir, { recursive: true, force: true }));
   const accountSession = { state: { status: 'signedOut' } };
   const prefs = new Map();
+  const context = { filesDir, preferencesDir: join(filesDir, 'preferences') };
+  fs.mkdirSync(context.preferencesDir);
   let scope = 'official';
   const storage = {
     getSync: (key, fallback) => prefs.get(key) ?? fallback,
+    hasSync: key => prefs.has(key),
     putSync: (key, value) => prefs.set(key, value),
     deleteSync: key => prefs.delete(key),
     flush: async () => {},
@@ -105,11 +108,11 @@ function inbox(t) {
       ' readOfflineShares, writeOfflineShares, claims: () => readOfflineShareClaims(), shareOwner, pendingShares,' +
       ' savePendingShare, removePendingShare,' +
       ' stagedShareFileExists, cleanupStagedShareFiles };')(...Object.values(deps));
-    store.initializeOfflineShares({ filesDir });
+    store.initializeOfflineShares(context);
     return store;
   };
   deps.stagePath = join(filesDir, 'shared-intake');
-  return { restart, filesDir, accountSession, switchScope: (next) => { scope = next; }, deps, storage, prefs };
+  return { restart, filesDir, context, accountSession, switchScope: (next) => { scope = next; }, deps, storage, prefs };
 }
 
 function incoming(disk) {
@@ -174,6 +177,124 @@ test('queue recovery and the next handoff use the same startup snapshot', async 
   // The live queue can update a recipient before its next save.
   disk.readOfflineShares()[0].accountId = 'changed';
   assert.equal(disk.readOfflineShares()[0].accountId, undefined);
+});
+
+for (const miss of ['queue', 'file', 'cache']) {
+  test('a default read of the ' + miss + ' preserves queued files until recovery', async (t) => {
+    const { restart, deps, context, prefs, storage } = inbox(t);
+    const original = restart();
+    const first = offlineApp(original);
+    const file = join(deps.stagePath, '123456789abc-kept.txt');
+    fs.writeFileSync(file, 'copy');
+    await first.handOverToBot(first.bots[0], 'Hello', '', [pathToFileURL(file).href], ['kept.txt'], ['file'], 'share-one');
+    const before = new Map(prefs);
+    const { getSync, hasSync } = storage;
+    if (miss === 'file') {
+      // During a failed XML load even key lookups see an empty cache.
+      fs.writeFileSync(join(context.preferencesDir, 'kettu-offline-bot-shares'),
+        '<preferences version="1.0"><string key="queue">' + prefs.get('queue') + '</string></preferences>');
+    }
+    if (miss !== 'queue') storage.hasSync = () => false;
+    storage.getSync = (key, fallback) => miss !== 'queue' || key === 'queue' ? fallback : getSync(key, fallback);
+    const disk = miss === 'cache' ? original : restart();
+    if (miss === 'cache') disk.initializeOfflineShares(context);
+    const app = offlineApp(disk);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'copy');
+    assert.equal(disk.readOfflineShares(), undefined);
+    await assert.rejects(app.handOverToBot(app.bots[0], 'Next', '', [], [], [], 'share-two'));
+    assert.deepEqual(prefs, before);
+    Object.assign(storage, { getSync, hasSync });
+    app.loadOfflineBotShares();
+    await app.handOverToBot(app.bots[0], 'Next', '', [], [], [], 'share-two');
+    assert.deepEqual(restart().readOfflineShares().map(item => item.promptText), ['Hello', 'Next']);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'copy');
+  });
+}
+
+test('a default receipt read cannot reopen a completed share', (t) => {
+  const { restart, prefs, storage } = inbox(t);
+  const share = incoming(restart());
+  const id = JSON.stringify(['official', '', share.payload.id]);
+  prefs.set('claims', JSON.stringify([{ id, hostId: 'h1', botId: 'bot-a' }]));
+  const read = storage.getSync;
+  storage.getSync = (key, fallback) => key === 'claims' ? fallback : read(key, fallback);
+  const disk = restart();
+  assert.deepEqual(disk.pendingShares(), []);
+  assert.equal(disk.removePendingShare(share.payload.id, true), false);
+  storage.getSync = read;
+  assert.deepEqual(disk.readOfflineShares(), []);
+  assert.deepEqual(disk.pendingShares(), []);
+});
+
+test('both new and previously drained preferences accept a first share', async (t) => {
+  const { restart, context } = inbox(t);
+  assert.deepEqual(restart().readOfflineShares(), []);
+  fs.writeFileSync(join(context.preferencesDir, 'kettu-offline-bot-shares'),
+    '<?xml version="1.0" encoding="UTF-8"?>\n<preferences version="1.0"/>\n');
+  const disk = restart();
+  assert.deepEqual(disk.readOfflineShares(), []);
+  await disk.writeOfflineShares([{ id: 'first', hostId: 'h1', botId: 'bot-a' }]);
+  assert.equal(restart().readOfflineShares()[0].id, 'first');
+  await disk.writeOfflineShares([]);
+  assert.deepEqual(restart().readOfflineShares(), []);
+});
+
+test('a failed handoff cannot claim an edited note on same-process initialization', async (t) => {
+  const { restart, context, storage, prefs } = inbox(t);
+  const disk = restart();
+  const item = incoming(disk);
+  const app = offlineApp(disk);
+  await app.handOverToBot(app.bots[0], 'Previous', '', [], [], [], 'share-previous');
+  const before = new Map(prefs);
+  const flush = storage.flush;
+  storage.flush = async () => { throw new Error('full'); };
+  await assert.rejects(app.handOverToBot(app.bots[0], 'Hello', '', [], [], [], item.payload.id));
+  assert.ok(disk.savePendingShare({ ...item, note: 'Revised' }));
+  storage.flush = flush;
+  disk.initializeOfflineShares(context);
+  assert.deepEqual(disk.pendingShares().map(entry => entry.note), ['Revised']);
+  assert.deepEqual(prefs, before);
+  const reloaded = restart();
+  assert.deepEqual(reloaded.pendingShares().map(entry => entry.note), ['Revised']);
+  const retry = offlineApp(reloaded);
+  await retry.handOverToBot(retry.bots[0], 'Revised', '', [], [], [], item.payload.id);
+  assert.deepEqual(restart().readOfflineShares().map(entry => entry.promptText), ['Previous', 'Revised']);
+});
+
+test('a tentative claim stays out of the inbox during flush and after a failed rollback', async (t) => {
+  const { restart, context, deps, storage, prefs } = inbox(t);
+  const disk = restart();
+  const item = incoming(disk);
+  const id = JSON.stringify(['official', '', item.payload.id]);
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  storage.flush = () => { started.resolve(); return finish.promise; };
+  const save = disk.writeOfflineShares([{ id, hostId: 'h1', botId: 'bot-a' }]);
+  await started.promise;
+  disk.initializeOfflineShares(context);
+  assert.deepEqual(disk.readOfflineShares(), []);
+  assert.equal(disk.savePendingShare({ ...item, note: 'Too soon' }), false);
+  storage.deleteSync = () => { throw new Error('unavailable'); };
+  finish.reject(new Error('full'));
+  await assert.rejects(save, /full/);
+  assert.ok(disk.savePendingShare({ ...item, note: 'Revised' }));
+  deps.preferences.removePreferencesFromCacheSync = () => prefs.clear();
+  disk.initializeOfflineShares(context);
+  assert.deepEqual(disk.readOfflineShares(), []);
+  assert.deepEqual(disk.pendingShares().map(entry => entry.note), ['Revised']);
+});
+
+test('a failed drain rolls back the receipt together with the queue', async (t) => {
+  const { restart, prefs, storage } = inbox(t);
+  const disk = restart();
+  const item = incoming(disk);
+  const id = JSON.stringify(['official', '', item.payload.id]);
+  await disk.writeOfflineShares([{ id, hostId: 'h1', botId: 'bot-a' }]);
+  const before = new Map(prefs);
+  storage.flush = async () => { throw new Error('full'); };
+  await assert.rejects(disk.writeOfflineShares([]), /full/);
+  assert.deepEqual(prefs, before);
+  assert.equal(restart().readOfflineShares()[0].id, id);
 });
 
 for (const missing of ['queue', 'claims']) {

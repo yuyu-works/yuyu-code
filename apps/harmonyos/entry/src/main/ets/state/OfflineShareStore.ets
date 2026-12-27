@@ -23,11 +23,19 @@ const PREFS_KEY_QUEUE: string = 'queue';
 const PREFS_KEY_CLAIMS: string = 'claims';
 const STAGE_SUBDIR: string = 'shared-intake';
 
+interface ShareSnapshot {
+  queue: string;
+  claims: string;
+}
+
 let sharePrefs: preferences.Preferences | undefined;
+let prefsDir: string = '';
+let expectSnapshot: boolean = false;
+let invalidateCache: boolean = false;
 let stageDir: string = '';
 let inboxPath: string = '';
 let inbox: PendingSystemShare[] | undefined;
-let queueSnapshot: string | undefined;
+let snapshot: ShareSnapshot | undefined;
 let writingClaims: Set<string> | undefined;
 const unverified = new Set<string>();
 const botClaims: Map<string, QueuedBotShare> = new Map();
@@ -66,13 +74,12 @@ export function readOfflineShareClaims(): QueuedBotShare[] {
 
 function pruneStoredClaims(): void {
   persistTail = persistTail.then(async (): Promise<void> => {
-    const saved = readStoredClaims();
-    if (!sharePrefs || !saved?.length) return;
+    if (!snapshot) return;
+    const saved = parseStoredBotShares(snapshot.claims);
+    if (!saved?.length) return;
     const retained = saved.filter((item: QueuedBotShare): boolean => botClaims.has(item.id));
     if (retained.length === saved.length) return;
-    if (retained.length) sharePrefs.putSync(PREFS_KEY_CLAIMS, JSON.stringify(retained));
-    else sharePrefs.deleteSync(PREFS_KEY_CLAIMS);
-    await sharePrefs.flush();
+    await persistSnapshot(snapshot.queue || '[]', retained);
   }).catch((): void => {
     // The inbox is already clear. The next queue save also prunes these claims.
   });
@@ -172,7 +179,7 @@ export function removePendingShare(id: string, discard: boolean): boolean {
   if (botClaims.delete(claim)) pruneStoredClaims();
   if (discard) {
     // A crash after a Bot accepted the files may have left both records.
-    const queued = queueSnapshot === undefined ? undefined : parseStoredBotShares(queueSnapshot);
+    const queued = snapshot === undefined ? undefined : parseStoredBotShares(snapshot.queue);
     if (queued) {
       const files = share.payload.fileItems.map((item: IncomingShareItem): string => item.uri ?? '');
       cleanupStagedShareFiles(files.filter((uri: string): boolean =>
@@ -189,16 +196,25 @@ export interface StagedShareFileResult {
 }
 
 export function initializeOfflineShares(context: common.Context): void {
+  // Recreating the ability during a flush must not reconcile the inbox against tentative claims.
+  if (writingClaims !== undefined) return;
   stageDir = `${context.filesDir}/${STAGE_SUBDIR}`;
   ensureStageDir();
   try {
+    const dir = context.preferencesDir;
+    if (dir !== prefsDir) expectSnapshot = false;
+    prefsDir = dir;
+    if (invalidateCache) {
+      preferences.removePreferencesFromCacheSync(context, PREFS_NAME);
+      invalidateCache = false;
+    }
     sharePrefs = preferences.getPreferencesSync(context, { name: PREFS_NAME });
   } catch {
     sharePrefs = undefined;
   }
   inboxPath = context.filesDir + '/shared-inbox.json';
   inbox = readInbox();
-  queueSnapshot = undefined;
+  snapshot = undefined;
   botClaims.clear();
   unverified.clear();
   const queued = restoreShareQueue();
@@ -212,12 +228,13 @@ export function initializeOfflineShares(context: common.Context): void {
 
 /** Reconcile receipts and the inbox with the exact queue the app will resume. */
 function restoreShareQueue(): QueuedBotShare[] | undefined {
-  const retained = readStoredClaims();
-  const raw = readStoredText(PREFS_KEY_QUEUE);
-  if (!retained || raw === undefined) return undefined;
-  const queued = parseStoredBotShares(raw);
-  if (!queued) return undefined;
-  queueSnapshot = raw;
+  const saved = readSnapshot();
+  if (!saved) return undefined;
+  const retained = parseStoredBotShares(saved.claims);
+  const queued = parseStoredBotShares(saved.queue);
+  if (!retained || !queued) return undefined;
+  snapshot = saved;
+  expectSnapshot = !!saved.queue || !!saved.claims;
   unverified.clear();
   keepInboxClaims(retained.concat(queued));
   if (inbox) {
@@ -351,55 +368,90 @@ export function cleanupStagedShareFiles(uris: ReadonlyArray<string>): void {
   }
 }
 
-function readStoredText(key: string): string | undefined {
+// A failed XML load can make both getSync and hasSync report missing keys. Only a new
+// store or the empty XML left by older versions after draining the queue proves absence.
+function emptyPreferences(): boolean {
+  if (!prefsDir || expectSnapshot) return false;
+  const files = fileIo.listFileSync(prefsDir);
+  if (files.some((name: string): boolean => name.startsWith(PREFS_NAME + '.') && name !== PREFS_NAME + '.lock')) {
+    return false;
+  }
+  if (!files.includes(PREFS_NAME)) return true;
+  const path = prefsDir + '/' + PREFS_NAME;
+  if (fileIo.statSync(path).size > 256) return false;
+  return /^(?:<\?xml version="1\.0" encoding="UTF-8"\?>\s*)?<preferences version="1\.0"\s*\/>$/.test(
+    fileIo.readTextSync(path).trim());
+}
+
+function readSnapshot(): ShareSnapshot | undefined {
   if (sharePrefs === undefined) return undefined;
   try {
-    const raw = sharePrefs.getSync(key, '');
-    return typeof raw === 'string' ? raw : undefined;
+    const claims = sharePrefs.getSync(PREFS_KEY_CLAIMS, '');
+    const queue = sharePrefs.getSync(PREFS_KEY_QUEUE, '');
+    if (typeof claims !== 'string' || typeof queue !== 'string') return undefined;
+    if ((!claims && sharePrefs.hasSync(PREFS_KEY_CLAIMS)) || (!queue && sharePrefs.hasSync(PREFS_KEY_QUEUE))) {
+      return undefined;
+    }
+    if (!queue && !claims && !emptyPreferences()) return undefined;
+    return { queue, claims };
   } catch {
     return undefined;
   }
 }
 
-function readStoredClaims(): QueuedBotShare[] | undefined {
-  const raw = readStoredText(PREFS_KEY_CLAIMS);
-  return raw === undefined ? undefined : parseStoredBotShares(raw);
+function cacheSnapshot(prefs: preferences.Preferences, value: ShareSnapshot): void {
+  if (value.claims) prefs.putSync(PREFS_KEY_CLAIMS, value.claims);
+  else prefs.deleteSync(PREFS_KEY_CLAIMS);
+  if (value.queue) prefs.putSync(PREFS_KEY_QUEUE, value.queue);
+  else prefs.deleteSync(PREFS_KEY_QUEUE);
+}
+
+async function persistSnapshot(
+  queue: string,
+  claims: QueuedBotShare[],
+  items?: ReadonlyArray<QueuedBotShare>,
+): Promise<void> {
+  const prefs = sharePrefs;
+  const previous = snapshot;
+  if (!prefs || !previous) throw new Error('Share storage is unavailable.');
+  // A queue entry is itself a claim. Keep receipts only for shares that left the queue
+  // while the inbox still had a copy, in the same flush as the queue.
+  const queued = new Set<string>((items ?? []).map((item: QueuedBotShare): string => item.id));
+  const retained = claims.filter((item: QueuedBotShare): boolean => !queued.has(item.id));
+  const next: ShareSnapshot = { queue, claims: retained.length ? JSON.stringify(retained) : '' };
+  writingClaims = queued;
+  try {
+    cacheSnapshot(prefs, next);
+    await prefs.flush();
+    snapshot = next;
+    expectSnapshot = true;
+  } catch (error) {
+    // Preferences caches changes before flush, even if the write later fails.
+    try {
+      cacheSnapshot(prefs, previous);
+    } catch {
+      sharePrefs = undefined;
+      invalidateCache = true;
+    }
+    throw error as Error;
+  } finally {
+    writingClaims = undefined;
+  }
+  if (items) keepInboxClaims(retained.concat(items));
 }
 
 /** The stored queue; undefined when it could not be read, which is not the same as empty. */
 export function readOfflineShares(): QueuedBotShare[] | undefined {
   // A failed startup read can be retried when the app loads the queue. Never retry on a
   // write: the caller may have built its replacement from an incomplete list.
-  return queueSnapshot === undefined ? restoreShareQueue() : parseStoredBotShares(queueSnapshot);
+  return snapshot === undefined ? restoreShareQueue() : parseStoredBotShares(snapshot.queue);
 }
 
 /** Resolves once the queue is on disk; rejects when it could not be written. */
 export function writeOfflineShares(items: ReadonlyArray<QueuedBotShare>): Promise<void> {
-  if (queueSnapshot === undefined) return Promise.reject(new Error('Share storage is unavailable.'));
+  if (snapshot === undefined) return Promise.reject(new Error('Share storage is unavailable.'));
   const encoded = JSON.stringify(items);
-  const next = persistTail.then(async (): Promise<void> => {
-    if (sharePrefs === undefined) throw new Error('Share storage is unavailable.');
-    // A queue entry is itself a claim. If the inbox still has it when it leaves the queue,
-    // keep the receipt in the same flush, separate from anything eligible for delivery.
-    const queued = new Set<string>(items.map((item: QueuedBotShare): string => item.id));
-    const retained = readOfflineShareClaims().filter((item: QueuedBotShare): boolean => !queued.has(item.id));
-    if (retained.length) sharePrefs.putSync(PREFS_KEY_CLAIMS, JSON.stringify(retained));
-    else sharePrefs.deleteSync(PREFS_KEY_CLAIMS);
-    if (items.length === 0) {
-      sharePrefs.deleteSync(PREFS_KEY_QUEUE);
-    } else {
-      sharePrefs.putSync(PREFS_KEY_QUEUE, encoded);
-    }
-    // Keep the inbox version stable until the queue has taken ownership or the save fails.
-    writingClaims = queued;
-    try {
-      await sharePrefs.flush();
-      queueSnapshot = encoded;
-      keepInboxClaims(retained.concat(items));
-    } finally {
-      writingClaims = undefined;
-    }
-  });
+  const next = persistTail.then((): Promise<void> => persistSnapshot(encoded, readOfflineShareClaims(), items));
   persistTail = next.catch((): void => {});
   return next;
 }
